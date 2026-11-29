@@ -347,7 +347,7 @@ public sealed partial class MainWindow
                 : hasUpdate ? "업데이트 있음"
                 : !status.IsInstalled ? "설치 필요"
                 : status.UpdateRequired ? "확인 필요" : "최신 상태";
-            return new(name, label, hasUpdate) { Target = context };
+            return new(name, label, hasUpdate) { Target = RuntimeTarget(context, status.AvailableVersion) };
         }
         catch (Exception) when (!token.IsCancellationRequested)
         {

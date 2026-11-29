@@ -78,7 +78,9 @@ public sealed partial class MainWindow
         try
         {
             var config = await RunProjectConfig(project, read);
-            return await _uiBackend.ReadAuthorizedRuntimeAsync(read, config, token);
+            var observation = await _uiBackend.ReadAuthorizedRuntimeAsync(read, config, token);
+            TrackPreviousRuntime(read, config, observation, context);
+            return observation;
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
