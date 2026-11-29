@@ -28,7 +28,7 @@ internal sealed record LauncherUiOperationContext(bool Managed, string ProjectId
 
 internal sealed record LauncherUiOperationResult(LauncherConfig Config, ReleaseSelection? Selection,
     ManagedProjectStatus Status, RuntimeObservation? Runtime,LauncherUiCompletion Completion=LauncherUiCompletion.Checked,
-    LauncherUiPostCommitFailure? FollowUpFailure=null);
+    LauncherUiPostCommitFailure? FollowUpFailure=null, Task? SupervisorExited = null);
 internal sealed record LauncherUiPostCommitFailure(string Stage,Exception Error);
 internal enum LauncherUiCompletion{Checked,Completed,CommittedLaunchSkipped,CommittedRefreshRequired}
 internal enum LauncherTroubleshootAction { OfferInstall, Complete, Repair }
@@ -59,6 +59,8 @@ internal interface ILauncherUiBackend
     Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context,LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default);
     Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
         Task.FromResult<RuntimeObservation?>(null);
+    Task<RuntimeObservation?> ReadTrackedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
+        ReadAuthorizedRuntimeAsync(context, config, token);
 }
 internal sealed class LauncherUiBackend : ILauncherUiBackend
 {
@@ -66,6 +68,8 @@ internal sealed class LauncherUiBackend : ILauncherUiBackend
     public Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context,LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default)=>LauncherUiOperations.ExecuteAsync(context,config,repair,launch,progress,logger,token);
     public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
         LauncherUiOperations.ReadAuthorizedRuntimeAsync(context, config, token);
+    public Task<RuntimeObservation?> ReadTrackedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
+        LauncherUiOperations.ReadTrackedRuntimeAsync(context, config, token);
 }
 
 internal static class LauncherUiOperations
@@ -139,6 +143,29 @@ internal static class LauncherUiOperations
         }, token);
     }
 
+    internal static async Task<RuntimeObservation?> ReadTrackedRuntimeAsync(LauncherUiOperationContext context,
+        LauncherConfig config, CancellationToken token)
+    {
+        // The completed check/launch supplied this already-bound target. Never resolve a different recommendation here.
+        if (context.Managed)
+        {
+            var response = await new ManagedAgentClient().SendRuntimeAsync("runtime-inspect", config, cancellationToken: token);
+            response.ThrowIfFailed();
+            return response.Runtime;
+        }
+        return await Task.Run(() => RuntimeStore.Observe(config), token);
+    }
+
+    private static async Task ObserveSupervisorExitAsync(System.Diagnostics.Process supervisor)
+    {
+        using (supervisor)
+        {
+            try { await supervisor.WaitForExitAsync().ConfigureAwait(false); }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            { /* The runtime record, rather than the process handle, determines readiness. */ }
+        }
+    }
+
     internal static async Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context,
         LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default)
     {
@@ -156,11 +183,12 @@ internal static class LauncherUiOperations
             if(response.Operation is {Phase:"Cancelled"} cancelled)throw new LauncherUiCancelledException(cancelled,response.RetainedPartialDownload);
             response.ThrowIfFailed();BindManagedSelection(context,config,response);
             RuntimeObservation? runtime=null;
+            Task? supervisorExited = null;
             var committed=response.InstallationCommitted==true || response.Operation?.Phase=="Completed";
             var completed=token.IsCancellationRequested?LauncherUiCompletion.CommittedLaunchSkipped:LauncherUiCompletion.Completed;
             if(launch&&!token.IsCancellationRequested)
             {
-                try{_=await ManagedAppLauncher.LaunchAsync(config,token);}
+                try{supervisorExited = ObserveSupervisorExitAsync(await ManagedAppLauncher.LaunchAsync(config,token));}
                 catch(OperationCanceledException)when(committed){completed=LauncherUiCompletion.CommittedLaunchSkipped;}
                 catch(Exception error)when(committed)
                 {return CommittedFailure(config,response.ProjectStatus,"Launch",error);}
@@ -169,7 +197,8 @@ internal static class LauncherUiOperations
                 return new(config,config.SelectedRelease,new(true,config.SelectedRelease?.Version,null,false,0,0,false),null,LauncherUiCompletion.CommittedRefreshRequired);
             try {var observed=await client.SendRuntimeAsync("runtime-inspect",config);observed.ThrowIfFailed();runtime=observed.Runtime;}
             catch(Exception)when(committed){return new(config,config.SelectedRelease,response.ProjectStatus!,null,LauncherUiCompletion.CommittedRefreshRequired);}
-            return new(config,config.SelectedRelease,response.ProjectStatus ?? throw new InvalidDataException("설치 상태를 확인할 수 없습니다."),runtime,completed);
+            return new(config,config.SelectedRelease,response.ProjectStatus ?? throw new InvalidDataException("설치 상태를 확인할 수 없습니다."),
+                runtime,completed, SupervisorExited: supervisorExited);
         }
         return await Task.Run(async ()=>
         {
@@ -186,6 +215,8 @@ internal static class LauncherUiOperations
                 if(value.Stage=="Download")operation.Phase("Downloading");else if(value.Stage=="Apply")operation.Phase("Applying");
                 progress(value);
             },logger,echoToConsole:false);
+            Task? supervisorExited = null;
+            engine.SupervisorStarted = process => supervisorExited = ObserveSupervisorExitAsync(process);
             running=engine;
             try{await engine.RunAsync(operation.Token);operation.Finish(true);}
             catch(OperationCanceledException)when(engine.InstallationCommitted){operation.Finish(true);}
@@ -197,7 +228,9 @@ internal static class LauncherUiOperations
             try{installed=await JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath);}
             catch(Exception)when(engine.InstallationCommitted){return new(config,config.SelectedRelease,new(true,config.SelectedRelease?.Version,null,false,0,0,false),null,LauncherUiCompletion.CommittedRefreshRequired);}
             var result=new LauncherUiOperationResult(config,config.SelectedRelease,
-                new(true,installed.Version,installed.Version,false,0,0,BackupManager.List(config.BackupDir).Count>0),RuntimeStore.Observe(config),token.IsCancellationRequested?LauncherUiCompletion.CommittedLaunchSkipped:LauncherUiCompletion.Completed);
+                new(true,installed.Version,installed.Version,false,0,0,BackupManager.List(config.BackupDir).Count>0),RuntimeStore.Observe(config),
+                token.IsCancellationRequested?LauncherUiCompletion.CommittedLaunchSkipped:LauncherUiCompletion.Completed,
+                SupervisorExited: supervisorExited);
             context.Validate(result);return result;
         },token);
     }

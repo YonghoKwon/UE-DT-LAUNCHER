@@ -142,6 +142,7 @@ public sealed partial class MainWindow
             context.Validate(result);
             var change = RecommendationChange.Find(context.VersionPolicy, SelectedCatalogRelease(project.ProjectId), result.Status);
             var runtime = LauncherDashboardViewModel.RequireRuntimeObservation(result.Runtime);
+            TrackRuntime(context, result);
             if (runtime.State != RuntimeState.Quiescent)
                 return new(context, GeneralLauncherState.RuntimeBlocked,
                     LauncherDashboardViewModel.RuntimeLabel(runtime.State), "다시 확인", RecommendationChanged: change is not null);
