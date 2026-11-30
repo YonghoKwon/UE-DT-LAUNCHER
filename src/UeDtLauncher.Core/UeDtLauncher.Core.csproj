@@ -13,6 +13,7 @@
     <InternalsVisibleTo Include="UeDtLauncher.Agent" />
     <InternalsVisibleTo Include="UeDtLauncher.Tests" />
     <InternalsVisibleTo Include="UeDtLauncher.RuntimeFaultHarness" />
+    <InternalsVisibleTo Include="LauncherUpdateTrialFixture" />
   </ItemGroup>
 
   <ItemGroup>

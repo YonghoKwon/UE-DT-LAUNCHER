@@ -6,12 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import time
+import threading
 import zipfile
 
 from ci_text import configure_console
@@ -122,6 +124,7 @@ def main():
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
+    parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
     parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
     args = parser.parse_args()
     root = args.root.resolve()
@@ -145,8 +148,8 @@ def main():
         env["UE_DT_TRIAL_FIXTURE_LEGACY"] = "1"
     launches = []
 
-    def run(binary, *values, expected=0, capture_result=False):
-        result = subprocess.run([str(binary), *map(str, values)], cwd=portable, env=env,
+    def run(binary, *values, expected=0, capture_result=False, directory=portable):
+        result = subprocess.run([str(binary), *map(str, values)], cwd=directory, env=env,
                                 capture_output=True, timeout=90, encoding="utf-8")
         if result.returncode != expected:
             raise RuntimeError(f"Fixture command failed ({values[0]}): {result.stderr} {result.stdout}")
@@ -444,6 +447,7 @@ def main():
             assert state()["failures"][-1]["reason"] == "interrupted-trial"
             assert state()["trial"] is None and build() == promoted_build
         extended = {}
+        confirmed_pair = None
         if args.package_next:
             stop_server(service)
             later = publish_ftp(args.package_next.resolve())
@@ -559,6 +563,7 @@ def main():
             finally:
                 local_signature.write_bytes(local_original)
             extended["malformedActiveSignatureUsesPrevious"] = True
+            confirmed_pair = state()
         if windows and args.gui_stall:
             import ctypes.wintypes as wintypes
             fixture_exe = args.gui_stall.resolve()
@@ -707,6 +712,68 @@ def main():
                 wait_for(lambda: window_for(previous))
                 assert state()["pending"] is None and build() == healthy
                 close_window(previous)
+        if args.restart_actor and confirmed_pair:
+            restart_cuts = {}
+            for after in (False, True):
+                edge = "after" if after else "before"
+                replica = root / ("restart-reject-committed-" + edge)
+                shutil.copytree(portable, replica)
+                replica_exe = replica / launcher.name
+                replica_state = replica / "launcher-update-state" / "general.json"
+                saved = dict(confirmed_pair, failures=state()["failures"])
+                write(replica_state, saved)
+                specification = replica / "restart-actor.json"
+                previous_slot = saved["previous"]
+                write(specification, dict(root=str(replica), platform=platform, operation="RejectCommitted",
+                    after=after, initial=dict(schema=1, active=previous_slot,
+                        acceptedAttempt=saved["previousAcceptedAttempt"]), candidate=saved["active"],
+                    attempt=saved["acceptedAttempt"], channel="unused"))
+                actor = subprocess.Popen([str(args.restart_actor.resolve()), "--crash-actor", str(specification), "controller"],
+                                         cwd=replica, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         text=True, encoding="utf-8")
+                lines = queue.Queue()
+                def capture_actor(process=actor):
+                    for line in process.stdout:
+                        lines.put(line.strip())
+                threading.Thread(target=capture_actor, daemon=True).start()
+                try:
+                    assert lines.get(timeout=20) == "ready"
+                    actor.stdin.write("start\n")
+                    actor.stdin.flush()
+                    assert lines.get(timeout=20) == "cut"
+                finally:
+                    if actor.poll() is None:
+                        actor.kill()
+                    actor.wait(15)
+                expected = previous_slot if after else saved["active"]
+                expected_path = (replica / "launcher-versions" /
+                                 (expected["version"] + "-" + expected["manifestHash"]) / launcher.name)
+                queried = json.loads(run(replica_exe, "--build-info", directory=replica))["version"]
+                assert queried.split("+", 1)[0] == expected["version"]
+                restarted = subprocess.Popen([str(replica_exe), *([] if windows else ["run", "--no-launch"])],
+                                              cwd=replica, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if windows:
+                    wait_for(lambda: window_for(expected_path))
+                    if args.gui_stall:
+                        run(args.gui_stall.resolve(), "--activate-existing", directory=replica)
+                    close_window(expected_path)
+                    restarted.wait(15)
+                else:
+                    def owned_slot_process():
+                        if restarted.poll() is not None:
+                            return False
+                        try:
+                            children = (Path("/proc") / str(restarted.pid) / "task" /
+                                        str(restarted.pid) / "children").read_text().split()
+                            return any((Path("/proc") / pid / "exe").resolve(strict=True) == expected_path
+                                       for pid in children)
+                        except OSError:
+                            return False
+                    wait_for(owned_slot_process, seconds=10)
+                    restarted.communicate(timeout=90)
+                assert restarted.returncode == 0
+                restart_cuts[edge] = dict(statusVersion=queried, restartedVersion=expected["version"])
+            extended["rejectCommittedStatusAndFixedRestart"] = restart_cuts
         write(root / "summary.json", {"platform": platform, "ee3ec99": old, "manualOverlay": baseline,
               "updated": promoted_build, "failureReason": state()["failures"][0]["reason"], "stallSeconds": timeout_result,
               "interruptedRestartSeconds": interruption_result, "rollbackSeconds": round(elapsed, 3),

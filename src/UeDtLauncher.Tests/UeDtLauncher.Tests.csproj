@@ -21,5 +21,6 @@
     <ProjectReference Include="..\UeDtLauncher.Core\UeDtLauncher.Core.csproj" />
     <ProjectReference Include="../../tools/ConsoleStreamHarness/ConsoleStreamHarness.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../tools/AuthorityHarness/AuthorityHarness.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../tools/LauncherUpdateTrialFixture/LauncherUpdateTrialFixture.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+if (args is ["--crash-actor", var specification, var role])
+    return await LauncherCrashActor.RunAsync(specification, role);
 if (!OperatingSystem.IsWindows()) return 2;
 if (args.Contains("--build-info", StringComparer.Ordinal))
 {

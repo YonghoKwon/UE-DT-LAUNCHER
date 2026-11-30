@@ -1,5 +1,6 @@
 using System.Net;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -392,6 +393,209 @@ public sealed class PortableLauncherUpdateTests
         foreach (var actor in new[] { "controller", "candidate" })
         foreach (var after in new[] { false, true })
             yield return [phase, actor, after];
+    }
+
+    public static IEnumerable<object[]> ProcessCrashCuts()
+    {
+        var operations = new[]
+        {
+            "Pending", "Trial", "Health", "Window", "Ack", "Confirmation", "Publish",
+            "RejectCommitted", "Reject", "Revoke", "RecoverTrial", "RecoverActive",
+            "StorageSet", "StorageClear", "SnapshotFlush", "Cleanup"
+        };
+        foreach (var operation in operations)
+        {
+            if (operation == "Window" && !OperatingSystem.IsWindows()) continue;
+            foreach (var actor in new[] { "controller", "candidate", "previous" })
+            foreach (var after in new[] { false, true })
+                yield return [operation, actor, after];
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ProcessCrashCuts))]
+    public async Task RealActorExitPreservesStatusAndRestartSelection(string operation, string actor, bool after)
+    {
+        using var fixture = new Fixture(OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var previousClient = fixture.Client(null, deadline);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, previousClient);
+        var first = fixture.Update.ReadState();
+        var previous = Assert.IsType<LauncherUpdateSlot>(first.Pending);
+        var firstAttempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(first with { Trial = previous });
+        fixture.WriteCandidateProof(previous, firstAttempt);
+        fixture.ConfirmAndCommit(previous, firstAttempt);
+        var initial = fixture.Update.ReadState();
+
+        using var nextClient = fixture.Client(null, deadline, "3.0.0");
+        await fixture.Update.StageAsync(fixture.Config, previous.Version, deadline.Token, nextClient);
+        var staged = fixture.Update.ReadState();
+        var candidate = Assert.IsType<LauncherUpdateSlot>(staged.Pending);
+        var attempt = Guid.NewGuid().ToString("N");
+        var stateFile = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+        var partial = Path.Combine(fixture.Root, "staging", "launcher", "3.0.0", Guid.NewGuid().ToString("N"));
+        if (operation == "Cleanup")
+        {
+            Directory.CreateDirectory(partial);
+            File.WriteAllBytes(Path.Combine(partial, fixture.Update.ExecutableName), [1, 2]);
+        }
+        var state = operation switch
+        {
+            "Pending" => staged with { Pending = null },
+            "Trial" or "Revoke" => staged,
+            "StorageClear" => staged with { StorageLimited = true, StorageLimitedVersion = candidate.Version },
+            "RecoverActive" => staged with
+            {
+                // The first write must record the interrupted trial, the second reject the unconfirmed active.
+                Active = candidate with { Version = "4.0.0" },
+                AcceptedAttempt = Guid.NewGuid().ToString("N"),
+                Previous = previous,
+                PreviousAcceptedAttempt = firstAttempt,
+                Trial = candidate
+            },
+            _ => staged with { Trial = candidate }
+        };
+        fixture.Update.Save(state);
+        if (operation is "Publish" or "RejectCommitted" or "Confirmation")
+        {
+            fixture.WriteCandidateProof(candidate, attempt);
+            if (operation != "Confirmation")
+                fixture.Update.ConfirmCandidate(candidate, attempt, Environment.ProcessId);
+            if (operation == "RejectCommitted") fixture.Update.Commit(candidate, attempt);
+        }
+        var spec = Path.Combine(fixture.Root, "actor.json");
+        await JsonFiles.WriteAsync(spec, new
+        {
+            fixture.Root, Platform = fixture.PlatformId, Operation = operation, After = after,
+            Initial = initial, Candidate = candidate, Attempt = attempt, Channel = Guid.NewGuid().ToString("N")
+        }, deadline.Token);
+        using var controller = ChildActor.Start(spec, "controller");
+        using var candidateProcess = ChildActor.Start(spec, "candidate");
+        using var previousProcess = ChildActor.Start(spec, "previous");
+        var actors = new Dictionary<string, ChildActor>
+        {
+            ["controller"] = controller, ["candidate"] = candidateProcess, ["previous"] = previousProcess
+        };
+        var ownerName = operation is "Health" or "Window" || operation == "Ack" && !after ? "candidate" : "controller";
+        var owner = actors[ownerName];
+        await Task.WhenAll(actors.Values.Select(child => child.ExpectAsync("ready", deadline.Token)));
+        foreach (var child in actors.Values) await child.SendAsync("start", deadline.Token);
+        await owner.ExpectAsync("cut", deadline.Token);
+        var stopped = actors[actor];
+        await stopped.CrashAsync(deadline.Token);
+
+        LauncherUpdateSlot? Status(LauncherUpdateState snapshot) =>
+            LauncherUpdateStartup.UseKnownSlot(fixture.Update.ConfirmedSlots(snapshot), (slot, token) =>
+            {
+                fixture.Update.VerifySlotAsync(fixture.Config, slot, token).GetAwaiter().GetResult();
+                return slot;
+            });
+        var atCut = fixture.Update.ReadState();
+        var expectedStatus = operation == "Publish" && after || operation == "RejectCommitted" && !after ? candidate : previous;
+        Assert.Equal(expectedStatus, Status(atCut));
+        if (operation == "RejectCommitted")
+        {
+            Assert.Equal(after ? previous : candidate, atCut.Active);
+            Assert.Equal(after ? firstAttempt : attempt, atCut.AcceptedAttempt);
+        }
+        if (operation == "RecoverActive")
+        {
+            Assert.Null(atCut.Trial);
+            Assert.Equal(after ? previous.Version : "4.0.0", atCut.Active!.Version);
+            Assert.Equal(after ? 2 : 1, atCut.Failures!.Length);
+        }
+        if (operation == "Cleanup") Assert.Equal(!after, Directory.Exists(partial));
+
+        if (actor != ownerName) await owner.SendAsync("resume", deadline.Token);
+        foreach (var pair in actors.Where(pair => pair.Key != actor))
+            await pair.Value.ExpectAsync("done", deadline.Token);
+        foreach (var pair in actors.Where(pair => pair.Key != actor))
+            await pair.Value.ExitAsync(deadline.Token);
+
+        // Recovery gets a new process-independent store and an OS lease after the cut.
+        var recovered = new PortableLauncherUpdate(fixture.Root, fixture.PlatformId, "general");
+        Assert.True(recovered.TryLock(out var lease));
+        LauncherUpdateState restarted;
+        using (lease) restarted = recovered.RecoverStartupState();
+        var expectedRestart = operation switch
+        {
+            "Publish" => after || actor != ownerName ? candidate : previous,
+            "RejectCommitted" => !after && actor == ownerName ? candidate : previous,
+            "Ack" => actor == "previous" ? candidate : previous,
+            _ => previous
+        };
+        Assert.Equal(expectedRestart, Status(restarted));
+        Assert.Equal(expectedRestart, restarted.Active);
+        Assert.Null(restarted.Trial);
+        Assert.True(File.Exists(stateFile));
+        if (operation == "RecoverActive")
+            Assert.Equal(2, restarted.Failures!.Length);
+    }
+
+    private sealed class ChildActor : IDisposable
+    {
+        private readonly Process _process;
+        private readonly Task<string> _stderr;
+
+        private ChildActor(Process process)
+        {
+            _process = process;
+            _stderr = process.StandardError.ReadToEndAsync();
+        }
+
+        internal static ChildActor Start(string spec, string role)
+        {
+            var output = new DirectoryInfo(AppContext.BaseDirectory);
+            var root = output;
+            while (!File.Exists(Path.Combine(root.FullName, "UeDtLauncher.sln")))
+                root = root.Parent ?? throw new IOException("Fixture source root not found.");
+            var debugOrRelease = output.Parent!.Name;
+            var actor = Path.Combine(root.FullName, "tools", "LauncherUpdateTrialFixture", "bin",
+                debugOrRelease, "net8.0", "LauncherUpdateTrialFixture.dll");
+            var command = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                ArgumentList = { actor, "--crash-actor", spec, role }
+            };
+            return new(Process.Start(command) ?? throw new IOException("Could not start fixture actor."));
+        }
+
+        internal async Task ExpectAsync(string expected, CancellationToken token)
+        {
+            var line = await _process.StandardOutput.ReadLineAsync(token);
+            Assert.True(line == expected, $"Expected '{expected}', got '{line}' from {_process.Id}. " +
+                (_stderr.IsCompletedSuccessfully ? _stderr.Result : ""));
+        }
+
+        internal async Task SendAsync(string line, CancellationToken token)
+        {
+            await _process.StandardInput.WriteLineAsync(line.AsMemory(), token);
+            await _process.StandardInput.FlushAsync(token);
+        }
+
+        internal async Task CrashAsync(CancellationToken token)
+        {
+            Assert.False(_process.HasExited);
+            _process.Kill();
+            await _process.WaitForExitAsync(token);
+            Assert.NotEqual(0, _process.ExitCode);
+        }
+
+        internal async Task ExitAsync(CancellationToken token)
+        {
+            await SendAsync("exit", token);
+            await _process.WaitForExitAsync(token);
+            Assert.Equal(0, _process.ExitCode);
+        }
+
+        public void Dispose()
+        {
+            // Failure cleanup touches only the handle created by this fixture.
+            if (!_process.HasExited) { _process.Kill(); _process.WaitForExit(); }
+            _process.Dispose();
+        }
     }
 
     public enum PersistedPhase
