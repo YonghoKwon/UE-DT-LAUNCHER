@@ -14,8 +14,11 @@ expected = {"README.md", "feature-workflow.md", "distribution-workflow.md", "int
             "guide-03-launcher-usage.md", "launcher-user-guide.md", "launcher-ui-customization.md",
             "runtime-safety.md", "service-mode.md", "commercial-deployment.md"}
 assert {p.name for p in reference.iterdir() if p.is_file()} == expected
-assert {p.name for p in (root / "docs").iterdir()} == {"reference", "images"}
-screenshots = tuple((root / "docs/images").iterdir())
+assert {p.name for p in (root / "docs").iterdir()} == {"reference", "images", "guides"}
+assert {p.name for p in (root / "docs/guides").iterdir()} == {"windows-test-server.md"}
+images = root / "docs/images"
+lab_images = images / "windows-test-server"
+screenshots = tuple(p for p in images.iterdir() if p != lab_images) + tuple(lab_images.iterdir())
 assert screenshots
 assert all(path.is_file() and path.suffix == ".png" for path in screenshots)
 assert (reference / "archive/README.md").is_file()
@@ -40,4 +43,4 @@ for path in files:
             errors.append(f"{path.relative_to(root)} -> {link} (missing anchor)")
         links += 1
 assert not errors, "\n".join(errors)
-print(f"PASS: 4 root documents, 9 current guides + index, {len(files)} Markdown files, {links} local links")
+print(f"PASS: 4 root documents, 9 reference guides + index, 1 practical guide, {len(files)} Markdown files, {links} local links")

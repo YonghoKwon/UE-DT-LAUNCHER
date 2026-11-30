@@ -73,7 +73,7 @@ flowchart LR
 | 버전마다 | B5 | 관리자 / Linux 터미널 | 쉬운 방법 `console` 1현황 → 2snapshot 상세 → 3승인·버전 재입력. 직접 실행 list/inspect/approve | `published`, 배포 폴더 자동 생성; 추천은 그대로 |
 | 검증 후 | B6 | 개발자·관리자 / PC·Linux | 개발자 exact 검증 → console 6현재 추천/revision·사유·버전 확인. 직접 실행 promotion inspect/promote | PC별 최신 추천 갱신; revision 변경은 재조회 |
 | 사용할 때 | C1 | 사용자 / Windows 런처 | 일반 화면 **내 프로그램**에서 카드 선택. 허용 프로젝트가 하나면 상세 화면으로 바로 이동. 개발자는 프로젝트·필요한 버전 선택 | 설치 상태·가능한 작업 표시 |
-| 사용할 때 | C2 | 사용자 / Windows 일반 런처 | 설치 후 실행 / 업데이트 후 실행 / 실행. 권장 버전이 낮아졌다면 변경 안내 확인 | 선택 버전을 설치·실행하거나 기존 버전을 유지 |
+| 사용할 때 | C2 | 사용자 / Windows 일반 런처 | 설치 / 업데이트 / 실행. 권장 버전이 낮아졌다면 변경 안내 확인 | 선택 버전을 설치·실행하거나 기존 버전을 유지 |
 | 창을 닫을 때 | C3 | 사용자 / Windows 알림 영역 | 창 닫기 → 아이콘에서 **열기**, **업데이트 확인** 또는 **종료** | 창이 숨겨지고 조회·창 열기 가능. 런처 종료 뒤 실행 중인 DT는 계속 동작 |
 | 문제 발생 시 | D | 사용자 / Windows GUI, PC 관리자 / PowerShell, 서버 관리자 / Bash | 지원 정보 복사 → `doctor --online` → 원인별 점검·복구 | 원인·지원 ID와 다음 조치 확보. [장애 런북](commercial-deployment.md#장애-대응-런북) |
 
@@ -331,9 +331,33 @@ Linux 개발 PC의 터미널에서는 같은 옵션에 `./UeDtLauncher`를 사�
 
 성공하면 이번 실행의 작업 사본만 지웁니다. `--keep-work`는 성공 사본도 보존하며, 실패 시에는 보존된 경로를 안내합니다. 원본 ZIP·다른 작업 폴더·예상 밖에 추가된 자료는 삭제하지 않습니다. 사본 생성 전 ZIP 크기+64 MB 예비 공간을 조회하지만 실제 공간 예약은 아닙니다. 원본/사본 hash를 비교하고 ZIP 검증을 유지합니다. 종료255는 주소·포트·키 인증·호스트 키 등록을 확인하고, mkdir 오류는 기존 ID/쓰기 권한, 전송 오류는 네트워크·디스크 부족을 확인한 뒤 새 ID로 재시도합니다. OpenSSH 미설치는 Windows 선택 기능의 OpenSSH 클라이언트를 준비합니다.
 
+#### UE 패키지 ZIP 준비
+
+Unreal이 만든 배포 결과 폴더(예: `Windows`)를 통째로 묶습니다. ZIP에서 `Windows/Engine/`, `Windows/Demo/`, `Windows/Demo.exe`가 보여야 이 예제의 `payloadRoot: Windows`와 맞습니다. `upload`와 `release-metadata` 모두 `--payload-root Windows --entry-point Demo.exe` 또는 같은 값의 프로젝트 프로필을 사용합니다. 실행 경로는 payload root 기준입니다.
+
+```powershell
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$Package = (Resolve-Path -LiteralPath .\Windows).Path
+$Zip = Join-Path (Get-Location).Path 'Windows.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($Package, $Zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+```
+
+기존 ZIP의 최상위에 `Engine/`, `Demo/`, `Demo.exe`가 곧바로 보이면, 신뢰된 자체 빌드를 새 staging 폴더의 `Windows` 안에 풀고 다시 묶으세요. 아래 예시는 원본 ZIP과 새 ZIP을 따로 보존합니다.
+
+```powershell
+$Staging = Join-Path (Get-Location).Path ('repack-' + [Guid]::NewGuid().ToString('N'))
+$Windows = Join-Path $Staging 'Windows'
+Expand-Archive -LiteralPath .\UE-flat.zip -DestinationPath $Windows
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$Zip = Join-Path $Staging 'Windows.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($Windows, $Zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+```
+
+이미 루트 파일 ZIP을 운영 중이라면 CLI에서 명시적으로 `--payload-root .`를 쓸 수 있습니다. 예제 프로젝트 프로필이나 WIN-LAB 명령에 `Windows`를 지정한 경우에는 ZIP에도 같은 폴더가 있어야 합니다.
+
 #### 직접 실행: release-metadata로 JSON 생성
 
-`release-metadata`도 동일한 프로젝트 프로필과 노트 옵션을 사용합니다. 예를 들어 `release-metadata --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 --notes-file notes.md --output release.json`으로 파일을 생성할 수 있습니다.
+`release-metadata`도 동일한 프로젝트 프로필과 노트 옵션을 사용합니다. [ZIP의 최상위 폴더](#ue-패키지-zip-준비)가 프로필의 payload root와 맞는지 확인합니다. 예를 들어 `release-metadata --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 --notes-file notes.md --output release.json`으로 파일을 생성할 수 있습니다.
 
 B2~B3는 같은 PowerShell 창에서 실행합니다. 새 창이면 아래 변수를 다시 정의합니다. 소스 저장소 루트 기준입니다.
 
@@ -523,13 +547,14 @@ flowchart TD
 | 내 프로그램 | 카드 / 카드의 작업 버튼 | 상세 열기 / 같은 프로젝트의 상태를 다시 확인한 뒤 선택한 작업 |
 | 허용 프로그램 없음 | 배포 다시 확인 | 허용 목록 조회 |
 | 확인 중 | 기다리기 | 상태 확인만 하며 자동 설치하지 않음 |
-| 미설치 | 설치 후 실행 | 필요한 파일 설치 후 실행 |
-| 변경·업데이트 필요 | 업데이트 후 실행 | 필요한 파일 갱신 후 실행 |
+| 미설치 | 설치 | 필요한 파일 설치 후 실행 |
+| 변경·업데이트 필요 | 업데이트 | 필요한 파일 갱신 후 실행 |
 | 최신 상태 | 실행 | 배포 확인 경로를 거친 뒤 변경 없으면 실행 |
+| 실행 중 | 앱에서 정상 종료 | 종료가 확인되면 메인 화면·카드·트레이가 자동 갱신됨 |
 | 권장 버전 변경 | 권장 버전으로 변경 / 나중에 | 권장 버전이 이미 설치돼 있어도 안내. 권장 버전과 이전 설치의 실행 상태를 확인한 뒤 필요한 경우 설치하고 실행 / 안내를 닫고 배지 유지. 재개 시에도 이전 설치의 실행 상태를 다시 확인 |
 | 확인 실패 | 다시 확인 / 문제 해결 | 안내에 따라 연결·파일 상태 점검 |
 
-‘실행’도 네트워크 없이 로컬 파일만 즉시 실행하는 오프라인 기능으로 해석하지 않습니다. 인증된 동일 프로젝트/환경/채널/OS의 이전 설치 기록을 확인하면 `기존 설치 버전 / 최신 배포 버전 / 업데이트 후 실행`으로 안내합니다. 이전 기록을 확인하지 못하면 미설치로 표시할 수 있습니다. 새 버전은 별도 경로에 설치하며 이전 설치를 덮어쓰거나 자동 삭제하지 않습니다. Portable은 `로컬 모드`로 표시하고 Agent 없이 현재 계정의 엔진과 runtime을 사용합니다.
+‘실행’도 네트워크 없이 로컬 파일만 즉시 실행하는 오프라인 기능으로 해석하지 않습니다. 인증된 동일 프로젝트/환경/채널/OS의 이전 설치 기록을 확인하면 기존 설치 버전과 최신 배포 버전을 표시하고 **업데이트**를 제공합니다. 이전 기록을 확인하지 못하면 미설치로 표시할 수 있습니다. 새 버전은 별도 경로에 설치하며 이전 설치를 덮어쓰거나 자동 삭제하지 않습니다. Portable은 `로컬 모드`로 표시하고 Agent 없이 현재 계정의 엔진과 runtime을 사용합니다.
 
 개발자는 프로젝트 → 환경 → 채널을 선택한 뒤 현재 추천을 사용하거나 **버전 목록**에서 이 PC에 허용된 정확한 버전을 고릅니다. **선택한 배포**와 **이 선택의 설치 상태**에서 대상 버전·백업을 확인한 뒤 실행합니다. Windows GUI는 Windows 배포, Linux CLI는 Linux 배포를 대상으로 설정합니다. 정확한 이전 버전을 별도 설치하는 것과 백업을 복원하는 rollback은 다릅니다.
 
