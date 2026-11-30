@@ -4,6 +4,7 @@
 import argparse
 import base64
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -34,6 +35,7 @@ LEGACY = BASE / ".dt-legacy"
 UNIT_NAME = "ue-dt-distribution.service"
 USER_CONFIG = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config"
 UNIT = USER_CONFIG / "systemd/user" / UNIT_NAME
+USER_UNIT_DIRECTORIES = (USER_CONFIG, UNIT.parent.parent, UNIT.parent)
 RUNNER = BASE / "tools/dt-setup-cron.py"
 GUARD = BASE / "tools/dt_setup_guard.py"
 CRON_JOB = "@reboot /usr/bin/python3 -B " + str(RUNNER) + " boot # uedt-dt-setup"
@@ -579,6 +581,9 @@ class Transaction:
         self.save()
 
     def commit(self, state):
+        need(all(action["after"] is not None for action in self.data["undo"]
+                 if action["kind"] == "directory"),
+             "Cannot commit an unconfirmed directory creation.")
         validate_journal(self.data)
         state["last_tx"] = self.data["id"]
         write_json(STATE, state)
@@ -623,7 +628,8 @@ def validate_journal(data):
         install_pairs.update((str(stage / name), str(BASE / folder / name)) for name in names)
     rollback_pairs = {(dest, src) for src, dest in legacy_pairs}
     directories = {str(BASE / folder) for folder in ("config", "keys", "publish", "tools")}
-    directories.update(str(p) for p in (LEGACY, VERSIONS, UNIT.parent, UNIT.parent.parent))
+    directories.update(str(p) for p in (LEGACY, VERSIONS))
+    user_directories = {str(p) for p in USER_UNIT_DIRECTORIES}
     for action in data["undo"]:
         need(isinstance(action, dict), "Invalid journal action.")
         kind = action.get("kind")
@@ -638,19 +644,20 @@ def validate_journal(data):
             need(allowed and inode_record(action.get("inode")) and type(action.get("uid")) is int,
                  "Journal rename is outside the operation's permitted paths.")
         elif kind == "directory":
-            user_config = path == str(USER_CONFIG) and data["mode"] == "systemd"
-            need(operation == "install" and isinstance(path, str) and (path in directories or user_config) and
+            user_directory = isinstance(path, str) and path in user_directories and data["mode"] == "systemd"
+            need(operation == "install" and isinstance(path, str) and (path in directories or user_directory) and
                  (action.get("after") is None or inode_record(action["after"])),
                  "Journal directory is outside the operation's permitted paths.")
-            if user_config:
+            if user_directory:
                 need("after" in action, "Missing user configuration directory identity.")
-                # Recovery can resume before the mkdir or after the recorded rmdir.
-                if exists(USER_CONFIG):
-                    need(identity(USER_CONFIG, stat.S_ISDIR) == action["after"],
-                         "Created directory identity changed: {}.".format(USER_CONFIG))
+                directory = Path(path)
+                if exists(directory):
+                    current = identity(directory, stat.S_ISDIR)
+                    need(action["after"] is None or current == action["after"],
+                         "Created directory identity changed: {}.".format(path))
                 else:
                     need(action["after"] is None or data.get("undo_started") is True,
-                         "Created directory is missing: {}.".format(USER_CONFIG))
+                         "Created directory is missing: {}.".format(path))
         elif kind in ("file", "link"):
             old, new = action.get("old"), action.get("new")
             if kind == "file":
@@ -697,6 +704,11 @@ def unchanged_rename(path, action):
         [info.st_dev, info.st_ino] == action["inode"] and info.st_uid == action["uid"]
 
 
+def unconfirmed_user_directory(path, action):
+    # An interruption between mkdir and the inode write leaves no proof of creation.
+    return path in USER_UNIT_DIRECTORIES and action["after"] is None
+
+
 def validate_undo_identities(data, state):
     # Validate entries visible now before stopping a live service. Reverse replay
     # verifies the intermediate identities as newer actions uncover them.
@@ -716,7 +728,8 @@ def validate_undo_identities(data, state):
                      "Former user unit identity changed in the journal.")
             if path not in affected:
                 if kind == "directory":
-                    need(not exists(path) or identity(path, stat.S_ISDIR) == action["after"],
+                    need(not exists(path) or unconfirmed_user_directory(path, action) or
+                         identity(path, stat.S_ISDIR) == action["after"],
                          "Created directory identity changed: {}".format(path))
                 else:
                     file_type, read_value = (stat.S_ISLNK, previous_value) if kind == "link" else \
@@ -786,9 +799,14 @@ def undo_action(action, transaction_id):
             set_link(path, action["old"], temp)
     elif kind == "directory":
         path = Path(action["path"])
-        if exists(path):
+        if exists(path) and not unconfirmed_user_directory(path, action):
             need(identity(path, stat.S_ISDIR) == action["after"], "Created directory identity changed: {}".format(path))
-            path.rmdir()
+            try:
+                path.rmdir()
+            except OSError as error:
+                if path not in USER_UNIT_DIRECTORIES or error.errno != errno.ENOTEMPTY:
+                    raise
+                return
             sync_dir(path.parent)
     elif kind == "file":
         path = Path(action["path"])
@@ -940,6 +958,9 @@ def install(config, state, bundle):
              "Existing user unit conflicts with the install.")
         need(USER_CONFIG.parent.is_dir(), "The dt2prod home directory must exist.")
         need(UNIT.parent.resolve() == UNIT.parent, "User unit path must not contain symlinks.")
+        for directory in USER_UNIT_DIRECTORIES:
+            if exists(directory):
+                identity(directory, stat.S_ISDIR)
     else:
         need("uedt-dt-setup" not in (cron_lines() or ""), "Existing managed cron entry conflicts.")
     with mutation("install") as tx:

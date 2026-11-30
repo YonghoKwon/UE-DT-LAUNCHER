@@ -102,7 +102,7 @@ stage_bundle "$first_archive" "$first"
 stage_bundle "$next_archive" "$next"
 
 inventory() {
-    find /dt "$user_home" -printf '%p %y %m %U %G %l\n' | sort
+    find /dt "$user_home" -printf '%p %y %m %U %G %i %l\n' | sort
     find /dt "$user_home" -type f -print0 | sort -z | xargs -0r sha256sum
 }
 
@@ -144,6 +144,68 @@ grep -qF 'Restoring interrupted or failed install.' "$fixture/failure"
 inventory > "$fixture/after"
 diff -u "$fixture/before" "$fixture/after"
 echo "PASS automatic rollback with identical inventory ($home_mode home)"
+
+if [[ $home_mode == clean ]]; then
+    # Simulate loss of the installer after the mkdir, before persisting its inode.
+    cat >"$fixture/interruption.py" <<'PYTHON'
+import os
+import runpy
+import sys
+
+setup = sys.argv[1]
+sys.argv[1:] = ['install']
+sys.path.insert(0, os.path.dirname(setup))
+module = runpy.run_path(setup)
+transaction = module['Transaction']
+save = transaction.save
+
+def interrupt_config_save(self):
+    if self.data['undo']:
+        last = self.data['undo'][-1]
+        if (last.get('kind') == 'directory' and last['path'] == str(module['USER_CONFIG'])
+                and last['after'] is not None):
+            os._exit(44)
+    save(self)
+
+transaction.save = interrupt_config_save
+sys.exit(module['main']())
+PYTHON
+    if as_user python3 -B "$fixture/interruption.py" "$first/dt-setup.py"; then
+        echo 'Expected abrupt exit after creating .config' >&2
+        exit 1
+    else
+        [[ $? == 44 ]]
+    fi
+    [[ -f /dt/.dt-setup/pending.json && -d $user_home/.config ]]
+    config_inode=$(stat -c '%i' "$user_home/.config")
+    if as_user env PATH="$fixture/shims:$PATH" "$first/dt-setup.sh" install > "$fixture/recovery" 2>&1; then
+        echo 'Expected recovery followed by the injected start failure' >&2
+        exit 1
+    fi
+    cat "$fixture/recovery"
+    [[ $(grep -cF 'Restoring interrupted or failed install.' "$fixture/recovery") == 2 ]]
+    [[ ! -e /dt/.dt-setup/pending.json && $(stat -c '%i' "$user_home/.config") == "$config_inode" ]]
+    # Only the test can confirm that the interrupted mkdir created this path.
+    as_user rmdir "$user_home/.config"
+    inventory > "$fixture/after"
+    diff -u "$fixture/before" "$fixture/after"
+    echo 'PASS fresh-process recovery preserved the unconfirmed directory and restored all other paths'
+else
+    # A writable, foreign-owned ancestor must not receive the user's unit.
+    chmod 0777 "$user_home/.config"
+    chown root:root "$user_home/.config"
+    inventory > "$fixture/foreign-before"
+    if as_user "$first/dt-setup.sh" install > "$fixture/foreign" 2>&1; then
+        echo 'Expected foreign-owned .config to be rejected' >&2
+        exit 1
+    fi
+    grep -qF 'Unexpected owner or type:' "$fixture/foreign"
+    inventory > "$fixture/after"
+    diff -u "$fixture/foreign-before" "$fixture/after"
+    chown dt2prod:dt2prod "$user_home/.config"
+    chmod 0700 "$user_home/.config"
+    echo 'PASS foreign-owned .config rejected without changes'
+fi
 
 as_user "$first/dt-setup.sh" install
 as_user systemctl --user is-active --quiet ue-dt-distribution.service
