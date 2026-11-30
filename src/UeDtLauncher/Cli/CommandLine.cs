@@ -122,7 +122,7 @@ public static partial class Program
         output.WriteLine("    [--server-url http://10.20.30.40] [--project-id id] [--platform windows-x64|linux-x64] [--profile general|developer]");
         output.WriteLine("    [--deployment-mode managed-agent|portable] [--auth request-signature-v1|bearer] [--credential-name name] [--signing-key-id id] [--public-key path]");
         output.WriteLine("  credential keygen --name name --key-id pc-key --public-out device-public.json [--storage managed|portable]");
-        output.WriteLine("  enroll prepare --name name --key-id id --client pc-id --output folder [--storage managed|portable] [--force]");
+        output.WriteLine("  enroll prepare --name name --key-id id --client pc-id --output folder [--address IPv4] [--storage managed|portable] [--force]");
         output.WriteLine("  enroll finish --server-url origin --project-id id --platform windows-x64|linux-x64 --credential-name name --signing-key-id id --public-key pem --output config.json [--storage managed|portable] [--force]");
         output.WriteLine("    Managed: protected release-public.pem in Agent config. Finish saves <output>.doctor.json.");
         output.WriteLine("  operation status|cancel|resume|discard --id <operation-id> [--config portable.json] [--endpoint pipe-or-socket]");

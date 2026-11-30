@@ -32,6 +32,7 @@ internal static partial class ClientEnrollment
 
         async Task<(EnrollmentPlan Plan, string Fingerprint, object[] Clients)> Prepare()
         {
+            RequireNoClientPolicyChange(store.Root);
             var original = await ReadPolicyAsync(path);
             var policy = ParsePolicy(original);
             var now = DateTimeOffset.UtcNow;

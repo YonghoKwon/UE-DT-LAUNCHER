@@ -20,6 +20,7 @@ internal static partial class ClientEnrollment
             var settings = await JsonFiles.ReadAsync<DistributionSettings>(options.Config);
             var inputs = await EnrollmentInputs.ReadAsync(options);
             var store = IntakeStore.OpenForEnrollmentValidation(settings);
+            RequireNoClientPolicyChange(store.Root);
             var keys = new DistributionDeviceKeys(store);
             var policyPath = Path.GetFullPath(settings.PolicyPath);
             var plan = await BuildPlanAsync(policyPath, keys, inputs);
@@ -32,6 +33,7 @@ internal static partial class ClientEnrollment
             beforeWriterLease?.Invoke();
             using (var writer = store.LockWriter())
             {
+                RequireNoClientPolicyChange(store.Root);
                 // Validate against the current keys while holding the same writer lease as client-key add.
                 plan = await BuildPlanAsync(policyPath, keys, inputs);
                 if (plan.HasChanges)
@@ -44,6 +46,11 @@ internal static partial class ClientEnrollment
         {
             await error.WriteLineAsync("Enrollment rejected:");
             foreach (var issue in invalid.Issues) await error.WriteLineAsync("- " + issue);
+            return 1;
+        }
+        catch (ClientPolicyPendingException pending)
+        {
+            await error.WriteLineAsync(pending.Message);
             return 1;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or System.Data.Common.DbException or PlatformNotSupportedException)
@@ -67,12 +74,18 @@ internal static partial class ClientEnrollment
         var clientIds = existingPolicy.Clients.Select(client => client.Id).ToHashSet(StringComparer.Ordinal);
         // Find can latch expiration and write audit state. List inspects metadata without mutating it.
         var registered = keys.List().ToDictionary(key => key.KeyId, StringComparer.Ordinal);
+        var revoked = keys.RevokedClients();
         var rows = new List<EnrollmentRow>();
         var clientsToAdd = new List<ClientAccess>();
         var uploadChanges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var candidate in inputs.Candidates)
         {
             var bundle = candidate.Bundle;
+            if (revoked.Contains(bundle.ClientId))
+            {
+                errors.Add($"Bundle {candidate.Number}: the client is permanently revoked.");
+                continue;
+            }
             var old = registered.GetValueOrDefault(bundle.KeyId);
             if (old is not null && (old.ClientId != bundle.ClientId || old.PublicKeyPem != bundle.PublicKeyPem))
             {
@@ -258,7 +271,11 @@ internal static partial class ClientEnrollment
                 row.Candidate.Bundle.KeyId,
                 Key = row.AddKey ? "add" : "existing key retained",
                 Policy = row.KeepPolicy ? "기존 항목 유지" : "add",
-                row.UploadGrants
+                row.UploadGrants,
+                AddressLabels = row.Candidate.AddressLabels ?? [],
+                AddressLabelWarnings = (row.Candidate.AddressLabels ?? []).Where(label => !row.Candidate.Addresses.Any(address =>
+                    AccessPolicyEvaluator.ParseNetwork(address).Contains(System.Net.IPAddress.Parse(label))))
+                    .Select(label => $"Display address {label} differs from the selected address source.")
             })
         }, PlanJson));
 

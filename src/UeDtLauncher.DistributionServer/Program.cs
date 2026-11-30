@@ -17,6 +17,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("client-key add --client id --public-key device-public.json | client-key list | client-key revoke --key-id id; append --config server.json");
     Console.WriteLine("client-enroll --from folder --grant project:environment:channel [--grant project:environment:channel] [--allow-upload] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
     Console.WriteLine("client-upload list | grant/revoke --client id [--client id] --dry-run or --confirm fingerprint; append --config server.json.");
+    Console.WriteLine("client list [--json] | set-address --client id --address IP/CIDR [--dry-run] | revoke --client id --dry-run or --confirm; append --config server.json.");
     Console.WriteLine("token-issue client [--expires-at UTC/offset-ISO] | token-list | token-revoke-id --id management-id; client-key add also accepts --expires-at. No expiry is invented for existing credentials.");
     Console.WriteLine("backup plan/create --output new-dir/verify --backup dir; restore plan/stage --backup dir --target empty-dir/activate --target dir --confirm");
     Console.WriteLine("retention inspect/plan --jobs failed-id or --temporary processing/dir --output plan.json/apply --plan plan.json --confirm; stop serve/watch before apply.");
@@ -36,7 +37,7 @@ var configIndex = arguments.IndexOf("--config");
 var configPath = configIndex >= 0 ? arguments[configIndex + 1] : "/etc/ue-dt-distribution/server.json";
 if (configIndex >= 0) arguments.RemoveRange(configIndex, 2);
 var action = arguments.FirstOrDefault() ?? "list";
-reportingUsage = action is "usage" or "retention-policy";
+reportingUsage = action is "usage" or "retention-policy" or "client";
 if (action == "retention-policy")
 {
     Environment.ExitCode = await RetentionPolicy.RunAsync(configPath, arguments.Skip(1).ToArray(), Console.Out, Console.Error);
@@ -46,6 +47,39 @@ var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
 if (action == "console")
 {
     await new OperationsConsole(settings, configPath, Console.In, Console.Out, !Console.IsInputRedirected).RunAsync();
+    return;
+}
+if (action == "client")
+{
+    var command = arguments.ElementAtOrDefault(1);
+    if (command == "list" && (arguments.Count == 2 || arguments.Count == 3 && arguments[2] == "--json"))
+    {
+        var rows = await ClientEnrollment.ListClientsAsync(settings);
+        if (arguments.Count == 3) Console.WriteLine(JsonSerializer.Serialize(rows, JsonFiles.Options));
+        else ClientEnrollment.WriteClientTable(Console.Out, rows);
+        return;
+    }
+    var options = new Dictionary<string, string?>(StringComparer.Ordinal);
+    for (var i = 2; i < arguments.Count; i++)
+    {
+        var flag = arguments[i];
+        string? value = null;
+        if (flag is "--client" or "--address")
+        {
+            if (i + 1 == arguments.Count || arguments[i + 1].StartsWith("--", StringComparison.Ordinal))
+                throw new ArgumentException("Missing client option value.");
+            value = arguments[++i];
+        }
+        else if (flag is not ("--dry-run" or "--confirm")) throw new ArgumentException("Invalid client option.");
+        if (!options.TryAdd(flag, value)) throw new ArgumentException("Duplicate client option.");
+    }
+    var dry = options.ContainsKey("--dry-run");
+    var confirm = options.ContainsKey("--confirm");
+    var address = options.GetValueOrDefault("--address");
+    if (options.GetValueOrDefault("--client") is not { } id ||
+        !(command == "set-address" && address is not null && !confirm || command == "revoke" && address is null && dry != confirm))
+        throw new ArgumentException("Use client set-address --client <id> --address <IP/CIDR> [--dry-run], or client revoke --client <id> --dry-run or --confirm.");
+    Console.WriteLine(JsonSerializer.Serialize(await ClientEnrollment.ChangeClientAsync(settings, command, id, address, dry), JsonFiles.Options));
     return;
 }
 string RequiredOption(string name)

@@ -116,7 +116,26 @@ UeDtLauncher.DistributionServer client-key revoke --key-id pc-001-v1 --config /d
 
 `credential delete --name …`는 로컬 파일만 삭제한다. 서버 키 폐기와 구분한다. 키 수명 자동화·회사 API·무인 주기는 후속 범위이다.
 
-**IP 변경:** PC 관리자는 `doctor --online`을 실행하고 서버 관리자는 nginx가 관측한 주소·PC ID·기존 grant를 확인한다. `client-enroll` 재실행은 기존 PC 주소를 유지한다. 기존 주소를 갱신하는 관리 CLI는 현재 없다. 회사 T9에서 승인된 정책 편집 절차를 정한 뒤, 서버 관리자가 `/dt/config/access-policy.json`의 해당 PC `addresses`만 수정할 후보를 준비한다. 스키마와 주소를 확인하고 소유자·모드·ACL을 보존한 같은 디렉터리의 파일을 원자 교체한다. 배치 등록과 정책 편집은 겹치지 않게 운영한다. 같은 PC의 서명된 Catalog 및 grant 확인으로 복구를 판정한다. PROD-06B는 주소가 달라졌을 때 403, 원주소 복귀 후 200을 확인했다. 정책 편집에 의한 복구는 미실행이다.
+### 등록 PC 조회·주소 변경·폐기
+
+새 공개 묶음에 IP를 표시하려면 PC에서 `enroll prepare`에 `--address 192.0.2.10`을 추가합니다. 예를 들어 `pc-demo@192.0.2.10.enroll.json`이 생성됩니다. 묶음을 `pc-demo@192.0.2.10` 폴더에 모을 수도 있습니다. `clientId`, `keyId`, 관측 주소 JSON은 기존 값과 같습니다. 서버는 `--address-source`로 선택한 주소만 정책에 반영하며, 표시 주소가 선택한 네트워크에 속하지 않으면 등록 미리보기와 적용 결과에 경고를 표시합니다. 기존 묶음은 같은 이름으로 계속 사용할 수 있습니다.
+
+서버 운영자는 시험 값 대신 승인된 PC ID와 주소를 넣어 실행합니다. 예제의 `$Server`는 게시 서버 실행 파일입니다.
+
+```bash
+"$Server" client list --config ./server.json
+"$Server" client list --json --config ./server.json
+"$Server" client set-address --client pc-demo --address 192.0.2.20/32 --dry-run --config ./server.json
+"$Server" client set-address --client pc-demo --address 192.0.2.20/32 --config ./server.json
+"$Server" client revoke --client pc-demo --dry-run --config ./server.json
+"$Server" client revoke --client pc-demo --confirm --config ./server.json
+```
+
+콘솔 13번과 `client list`는 키별 등록·만료·폐기 상태, IP/CIDR, 배포 권한과 업로드 권한을 표시합니다. 키 등록일은 보존된 등록 감사 기록에서 가져옵니다. 마지막 성공 인증의 조사가 필요하면 운영 환경의 nginx 접근 로그에서 주소와 시각을 대조합니다.
+
+`set-address`는 해당 PC의 허용 주소 목록을 한 주소 또는 CIDR로 교체합니다. 기존 키와 배포·업로드 권한은 유지합니다. 새 주소에서 `doctor --online`으로 인증을 확인합니다. `revoke`를 확인하면 해당 PC의 키와 토큰을 영구 폐기하고 주소·배포·업로드 권한을 비활성화합니다. 감사 이력과 ID는 보존합니다. 개별 `client-key revoke`는 선택한 키에 적용됩니다. 변경 감사의 대상은 `clientId/작업ID`입니다.
+
+관리 명령과 서비스는 이 기능을 지원하는 같은 번들로 실행합니다. 중단된 주소 변경은 해당 PC에 503을 응답하고, 폐기 중에는 해당 PC에 401을 응답합니다. 동일한 인수의 관리 명령으로 완료한 뒤 이전 번들로 전환합니다.
 
 ## 호환·검증 한계
 

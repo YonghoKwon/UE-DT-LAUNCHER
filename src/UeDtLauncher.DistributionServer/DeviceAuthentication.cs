@@ -36,6 +36,7 @@ public sealed class DistributionDeviceKeys(IntakeStore store, TimeProvider? cloc
         CredentialLifecycle.LatchExpiry(store, true, keyId); return found with { Revoked = true, Expired = true };
     }
     public IReadOnlyList<RegisteredDeviceKey> List() => store.Credentials.ListDeviceKeys();
+    internal HashSet<string> RevokedClients() => store.Credentials.RevokedClients();
 
     internal static bool IsActive(RegisteredDeviceKey key, DateTimeOffset now) =>
         !key.Revoked && !key.Expired && !CredentialLifecycle.Due(key.ExpiresAtUtc, now);

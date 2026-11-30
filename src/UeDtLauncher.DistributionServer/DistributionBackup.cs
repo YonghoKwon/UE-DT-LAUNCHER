@@ -103,6 +103,7 @@ public static class DistributionBackup
         ReleaseRetention.RejectPending(root);
         SignedUploadSessions.RequireNoActiveSessions(root);
         FtpIntake.RequireNoPending(root);
+        ClientEnrollment.RequireNoClientPolicyChange(root);
         VerifyReleaseLocations(authority, root);
         foreach(var journal in Directory.EnumerateFiles(root,"retention-*.json"))
             if(new FileInfo(journal).Length>64*1024*1024 || (await JsonFiles.ReadAsync<RetentionJournal>(journal)).Phase!="Completed")
@@ -277,6 +278,8 @@ public static class DistributionBackup
         SignedUploadSessions.RequireNoActiveSessions(target);
         FtpIntake.RequireNoPending(original);
         FtpIntake.RequireNoPending(target);
+        ClientEnrollment.RequireNoClientPolicyChange(original);
+        ClientEnrollment.RequireNoClientPolicyChange(target);
         VerifyReleaseLocations(authority, original);
         VerifyReleaseLocations(staged, target);
         if(File.Exists(Path.Combine(current.Root,"restore-staged.json")))throw new InvalidDataException("Staged source is not current authority.");

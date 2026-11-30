@@ -10,6 +10,77 @@ namespace UeDtLauncher.Tests;
 public sealed class ClientEnrollmentTests
 {
     [Fact]
+    public async Task AddressLabelIsOnlyDisplayMetadata()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        var bundle = await fixture.AddBundleAsync("pc-a", "key-a");
+        var folder = Path.Combine(fixture.Root, "bundles");
+        File.Move(Path.Combine(folder, "pc-a.enroll.json"), Path.Combine(folder, "pc-a@192.0.2.7.enroll.json"));
+        var before = fixture.Snapshot();
+        var output = await fixture.RunAsync(extra: ["--dry-run"]);
+        Assert.Equal(0, output.Code);
+        Assert.Contains("Display address 192.0.2.7 differs", output.Output);
+        Assert.Equal(before, fixture.Snapshot());
+        Assert.Equal(0, (await fixture.RunAsync()).Code);
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        Assert.Equal(bundle.Ipv4Addresses, Assert.Single(policy.Clients).Addresses);
+        var key = Assert.Single(fixture.Keys.List());
+        Assert.Equal("pc-a", key.ClientId);
+        Assert.Equal("key-a", key.KeyId);
+    }
+
+    [Fact]
+    public async Task ClientManagementDryRunAndInterruptedRevokePreserveAuditAndOtherClients()
+    {
+        using var fixture = new Fixture();
+        fixture.Settings.AuthenticationMode = "request-signature-v1";
+        fixture.Settings.HttpUploads = new(Enabled: true);
+        await fixture.InitializeAsync();
+        var bundle = await fixture.AddBundleAsync("pc-a", "key-a");
+        await fixture.AddBundleAsync("pc-b", "key-b");
+        Assert.Equal(0, (await fixture.RunAsync(extra: ["--allow-upload"])).Code);
+        var untouched = fixture.Snapshot();
+        await ClientEnrollment.ChangeClientAsync(fixture.Settings, "set-address", "pc-a", "192.0.2.0/24", true);
+        await ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-a", null, true);
+        Assert.Equal(untouched, fixture.Snapshot());
+        await Assert.ThrowsAsync<InvalidDataException>(() => ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "missing", null, false));
+        Assert.Equal(untouched, fixture.Snapshot());
+
+        await ClientEnrollment.ChangeClientAsync(fixture.Settings, "set-address", "pc-a", "192.0.2.0/24", false);
+        var beforeNoOp = fixture.Snapshot();
+        await ClientEnrollment.ChangeClientAsync(fixture.Settings, "set-address", "pc-a", "192.0.2.0/24", false);
+        Assert.Equal(beforeNoOp, fixture.Snapshot());
+        var listed = (await ClientEnrollment.ListClientsAsync(fixture.Settings)).Single(row => row.ClientId == "pc-a");
+        Assert.True(listed.HasUploadPermission);
+        Assert.NotNull(listed.RegisteredAtUtc);
+        Assert.Equal("192.0.2.0/24", Assert.Single(listed.Addresses));
+
+        await Assert.ThrowsAsync<IOException>(() => ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-a", null, false,
+            () => throw new IOException("interrupted before policy rename")));
+        Assert.True(fixture.Keys.List().Single(key => key.KeyId == "key-a").Revoked);
+        Assert.Equal(1, (await fixture.RunAsync(extra: ["--allow-upload"])).Code);
+        await ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-a", null, false);
+        var rows = await ClientEnrollment.ListClientsAsync(fixture.Settings);
+        var disabled = rows.Single(row => row.ClientId == "pc-a");
+        Assert.True(disabled.ClientRevoked);
+        Assert.Empty(disabled.Addresses);
+        Assert.Empty(disabled.Grants);
+        Assert.Empty(disabled.UploadGrants);
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        var persisted = policy.Clients.Single(row => row.Id == "pc-a");
+        Assert.Empty(persisted.Addresses);
+        Assert.Empty(persisted.Grants);
+        Assert.Empty(persisted.UploadGrants!);
+        Assert.True(rows.Single(row => row.ClientId == "pc-b").HasUploadPermission);
+        Assert.Throws<InvalidDataException>(() => fixture.Keys.Add("pc-a", new(1, "new-key", bundle.PublicKeyPem)));
+        Assert.Equal(1, (await fixture.RunAsync()).Code);
+        var store = new IntakeStore(fixture.Settings);
+        var audit = store.Authority.ReadAudit(store.Authority.ReadSnapshot()).ToArray();
+        Assert.Single(audit, row => row.Action == "client-address-changed" && row.Job.StartsWith("pc-a/", StringComparison.Ordinal));
+        Assert.Single(audit, row => row.Action == "client-revoked" && row.Job.StartsWith("pc-a/", StringComparison.Ordinal));
+    }
+    [Fact]
     public async Task AllowUploadEnrollmentUsesExistingPolicyAndDoesNotBroadenReadGrants()
     {
         using var fixture = new Fixture();

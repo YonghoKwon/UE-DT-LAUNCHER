@@ -19,11 +19,55 @@ internal sealed class CredentialAuthority(AuthorityStore store)
     internal IReadOnlyList<RegisteredDeviceKey> ListDeviceKeys() => Read().DeviceKeys
         .OrderBy(key => key.KeyId, StringComparer.Ordinal).Select(key => key.Registration).ToArray();
 
+    internal HashSet<string> RevokedClients() => RevokedClients(store.ReadSnapshot());
+
+    internal static (RegisteredDeviceKey[] Keys, CredentialMetadata[] Tokens, HashSet<string> Revoked) ClientInventory(AuthoritySnapshot snapshot)
+    {
+        var document = Read(snapshot);
+        return (document.DeviceKeys.Select(key => key.Registration).ToArray(),
+            document.Tokens.Select(token => token.Metadata).ToArray(), RevokedClients(snapshot));
+    }
+
+    private static HashSet<string> RevokedClients(AuthoritySnapshot snapshot) => RevokedClients(snapshot.Store.ReadAudit(snapshot));
+
+    private static HashSet<string> RevokedClients(IEnumerable<StoredAuthorityEvent> events) => events.Where(row => row.Action == "client-revoked")
+        .Select(row => row.Job.Split('/', 2)[0]).ToHashSet(StringComparer.Ordinal);
+
+    internal void CompleteClientChange(string client, string action, Guid operationId, AuthorityStore.WriterLease writer)
+    {
+        store.CommitUnderHeldLock(writer, snapshot =>
+        {
+            var document = Read(snapshot);
+            var revoked = action == "revoke";
+            var eventAction = revoked ? "client-revoked" : "client-address-changed";
+            var eventId = $"{client}/{operationId:N}";
+            var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
+            if (audit.Any(row => row.Action == eventAction && row.Job == eventId)) return CommitPlan.Audit();
+            RejectRevoked(RevokedClients(audit), client);
+            if (!revoked) return CommitPlan.Audit(Event(eventAction, eventId));
+            for (var i = 0; i < document.DeviceKeys.Count; i++)
+                if (document.DeviceKeys[i].ClientId == client) document.DeviceKeys[i] = document.DeviceKeys[i] with { Revoked = true };
+            for (var i = 0; i < document.Tokens.Count; i++)
+                if (document.Tokens[i].Client == client) document.Tokens[i] = document.Tokens[i] with { Revoked = true };
+            return new(new Dictionary<AuthorityArea, JsonElement>
+            {
+                [AuthorityArea.Auth] = JsonSerializer.SerializeToElement(document, AuthorityDocuments.Json)
+            }, [Event(eventAction, eventId)]);
+        });
+    }
+
+    private static void RejectRevoked(HashSet<string> revoked, string client)
+    {
+        if (revoked.Contains(client))
+            throw new InvalidDataException("The client is permanently revoked.");
+    }
+
     internal void IssueToken(string hash, string client, string? expiry, IDisposable? heldWriter = null)
     {
         var id = Guid.NewGuid().ToString("N");
         Change(document =>
         {
+            RejectRevoked(RevokedClients(), client);
             if (document.Tokens.Exists(token => token.Hash == hash || token.Id == id))
                 throw new InvalidDataException("Token identity already exists.");
             document.Tokens.Add(new(hash, id, client, false, expiry, false));
@@ -51,6 +95,7 @@ internal sealed class CredentialAuthority(AuthorityStore store)
 
     internal void AddDeviceKey(string client, DevicePublicKey key, string? expiry) => Change(document =>
     {
+        RejectRevoked(RevokedClients(), client);
         if (document.DeviceKeys.Exists(existing => existing.KeyId == key.KeyId))
             throw new InvalidDataException("Device key already exists.");
         document.DeviceKeys.Add(new(key.KeyId, client, key.PublicKeyPem, false, expiry, false));
@@ -75,8 +120,10 @@ internal sealed class CredentialAuthority(AuthorityStore store)
         {
             var keys = document.DeviceKeys.ToDictionary(key => key.KeyId, StringComparer.Ordinal);
             var events = new List<AuthorityEvent>();
+            var revoked = RevokedClients();
             foreach (var candidate in candidates)
             {
+                RejectRevoked(revoked, candidate.ClientId);
                 if (keys.TryGetValue(candidate.KeyId, out var existing))
                 {
                     if (existing.ClientId != candidate.ClientId || existing.PublicKeyPem != candidate.PublicKeyPem)

@@ -211,6 +211,12 @@ public static class DistributionHttp
 
             try
             {
+                // Check after reading the policy so a just-published policy cannot bypass its pending intent.
+                if (await ClientEnrollment.PendingClientStatusAsync(store.Root, clientId) is { } pendingStatus)
+                {
+                    context.Response.StatusCode = pendingStatus;
+                    return;
+                }
                 var client = policy.FindClient(clientId);
                 if (client is null || address is null || !client.AllowsAddress(address))
                 {
