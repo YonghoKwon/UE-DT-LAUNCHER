@@ -73,6 +73,8 @@ public sealed partial class MainWindow
             if (existing is not null && (existing.Observing || existing.BlockedRecommendations.Count != 0) &&
                 (!foreground || existing.BlockedRecommendations.Count != 0))
             {
+                if (observation.State == RuntimeState.Quiescent)
+                    existing.Config = config;
                 existing.Reconcile.TrySetResult();
                 if (!existing.Observing && observation.State == RuntimeState.Quiescent)
                     _ = RefreshWhenRuntimeEndsAsync(target, existing, _trayLifetime.Token);

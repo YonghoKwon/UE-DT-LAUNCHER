@@ -147,6 +147,10 @@ internal static class LauncherUiOperations
         LauncherConfig config, CancellationToken token)
     {
         // The completed check/launch supplied this already-bound target. Never resolve a different recommendation here.
+        if (context.Managed != config.IsManagedDeployment || config.ProjectId != context.ProjectId ||
+            config.Environment != context.Environment || config.Channel != context.Channel || config.TargetPlatform != context.Platform ||
+            config.SelectedRelease != context.Selection)
+            throw new InvalidDataException("The runtime inspection configuration does not match the tracked target.");
         if (context.Managed)
         {
             var response = await new ManagedAgentClient().SendRuntimeAsync("runtime-inspect", config, cancellationToken: token);

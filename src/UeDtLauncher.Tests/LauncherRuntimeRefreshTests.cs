@@ -33,6 +33,24 @@ public sealed class LauncherRuntimeRefreshTests
     public Task AStandaloneCatalogRefreshesTheExactInstalledTarget() =>
         AssertRefreshAsync(false, null, 0, standaloneCatalog: true);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TrackedAgentRuntimeRejectsUnboundOrMismatchedSelection(bool differentVersion)
+    {
+        var target = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "1.0.0");
+        var context = new LauncherUiOperationContext(true, "demo", "prod", "stable", target.Platform, "exact",
+            target.Version, target);
+        var config = new LauncherConfig
+        {
+            DeploymentMode = "managed-agent", ProjectId = target.ProjectId, TargetPlatform = target.Platform,
+            SelectedRelease = differentVersion ? target with { Version = "2.0.0" } : null
+        };
+        // The guard must fail before IPC is attempted, even when the request has been cancelled.
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            LauncherUiOperations.ReadTrackedRuntimeAsync(context, config, new CancellationToken(canceled: true)));
+    }
+
     private static async Task AssertRefreshAsync(bool managed, int? supervisorDelay, int appExitCode,
         RuntimeState endingState = RuntimeState.Quiescent, bool reconcileFromSideRead = false, bool standaloneCatalog = false)
     {
@@ -155,7 +173,8 @@ public sealed class LauncherRuntimeRefreshTests
                 { RecommendationHistory = new(previous) },
             Recommendation = recommended,
             RecommendedRuntime = new(recommendedRunsFirst ? RuntimeState.Running : RuntimeState.Quiescent, "recommended", ""),
-            Observation = new(initialPrior, "previous", "")
+            Observation = new(initialPrior, "previous", ""),
+            FailBeforeBinding = managed && trayChecksFirst && initialPrior == RuntimeState.Unknown
         };
         var window = new MainWindow(new(Path.Combine(fixture.Path, "launcher.json"), LauncherConfigSource.Explicit, true),
             model, new() { KeepInTray = false }, false, backend, runtimeConfigLoader: _ => Task.FromResult(Config()));
@@ -197,6 +216,8 @@ public sealed class LauncherRuntimeRefreshTests
                 !timeout.IsCancellationRequested)
                 await Task.Delay(20);
             Assert.Contains(previous, backend.RuntimeSelections);
+            if (trayChecksFirst)
+                Assert.Contains((previous, previous), backend.TrackedBindings);
             Assert.Equal(expected, ReadInstallState());
             if (!projectCard)
                 Assert.Equal(finalPrior == RuntimeState.Quiescent ? PrimaryActionKind.Launch : PrimaryActionKind.Disabled,
@@ -226,26 +247,40 @@ public sealed class LauncherRuntimeRefreshTests
     {
         internal RuntimeObservation Observation = new(RuntimeState.Running, "running", "Running");
         internal int RuntimeReads;
-        internal int InstallChecks;
         internal ManagedProjectStatus? Installed;
         internal ReleaseSelection? Recommendation;
+        internal bool FailBeforeBinding;
         internal RuntimeObservation RecommendedRuntime = new(RuntimeState.Quiescent, "stopped", "Recommended release is stopped");
         internal readonly List<ReleaseSelection?> RuntimeSelections = [];
+        internal readonly List<(ReleaseSelection? Target, ReleaseSelection? Bound)> TrackedBindings = [];
 
         public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context,
             LauncherConfig config, CancellationToken token = default)
         {
             RuntimeReads++;
             RuntimeSelections.Add(context.Selection);
+            if (FailBeforeBinding)
+            {
+                FailBeforeBinding = false;
+                throw new IOException("The first Agent catalog read failed before binding.");
+            }
+            config.SelectedRelease = context.Selection;
             return Task.FromResult<RuntimeObservation?>(Recommendation is not null && context.Selection == Recommendation
                 ? RecommendedRuntime : Observation);
+        }
+
+        public Task<RuntimeObservation?> ReadTrackedRuntimeAsync(LauncherUiOperationContext context,
+            LauncherConfig config, CancellationToken token = default)
+        {
+            TrackedBindings.Add((context.Selection, config.SelectedRelease));
+            Assert.Equal(context.Selection, config.SelectedRelease);
+            return ReadAuthorizedRuntimeAsync(context, config, token);
         }
 
         public Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context, LauncherConfig config,
             Action<LauncherProgress> progress, CancellationToken token = default)
         {
             var status = Installed ?? throw new InvalidOperationException("A runtime refresh must not run a full install check.");
-            InstallChecks++;
             config.SelectedRelease = context.Selection;
             return Task.FromResult(new LauncherUiOperationResult(config, context.Selection, status,
                 RecommendedRuntime));
