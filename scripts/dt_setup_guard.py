@@ -71,10 +71,11 @@ def recognized_store(expected=None):
         head = json.loads(raw, object_pairs_hook=unique_object)
         fields = ("schema", "generation", "files", "sha256", "previous", "headSha256")
         need(isinstance(head, dict) and tuple(head) == fields and
-             type(head["schema"]) is int and head["schema"] == 1 and
+             type(head["schema"]) is int and head["schema"] in (1, 2) and
              type(head["generation"]) is int and 0 <= head["generation"] <= 2**63 - 1,
              "Invalid authority HEAD schema.")
         generation = head["generation"]
+        need(generation != 0 or head["schema"] == 1, "Invalid initial authority HEAD schema.")
         need((head["previous"] is None if generation == 0 else
               type(head["previous"]) is int and head["previous"] == generation - 1),
              "Invalid authority HEAD predecessor.")

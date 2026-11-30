@@ -174,10 +174,14 @@ internal sealed partial class AuthorityStore
             var changes = plan.Areas.ToDictionary(pair => pair.Key,
                 pair => AuthorityDocuments.ValidateArea(pair.Value, pair.Key == AuthorityArea.Catalog).Clone());
             var updates = changes.ToDictionary(pair => pair.Key, pair => AuthorityDocuments.Encode(pair.Value));
+            var schema = changes.TryGetValue(AuthorityArea.Catalog, out var catalog)
+                ? catalog.GetProperty("schemaVersion").GetInt32() : snapshot.Head.Schema;
+            if (schema < snapshot.Head.Schema)
+                throw new InvalidDataException("Authority Catalog format cannot be downgraded.");
             foreach (var area in updates.Keys) AuthorityDocuments.Name(area);
             var nextAreas = AuthorityDocuments.Areas.ToDictionary(area => area,
                 area => changes.TryGetValue(area, out var updated) ? updated : snapshot.Get(area));
-            var next = Publish(DirectoryPath, snapshot.Head, generation, updates, batch);
+            var next = Publish(DirectoryPath, snapshot.Head, generation, schema, updates, batch);
             var catalogSourceBytes = updates.TryGetValue(AuthorityArea.Catalog, out var catalogBytes)
                 ? catalogBytes.Length : snapshot.CatalogSourceBytes;
             var nextSnapshot = new AuthoritySnapshot(this, next, nextAreas, catalogSourceBytes);
@@ -293,7 +297,8 @@ internal sealed partial class AuthorityStore
         var content = ReadCommittedFile(relative);
         size = content.Length;
         VerifyHash(content, digest);
-        return (area == AuthorityArea.Catalog ? catalogCache : cache).Parse(relative, digest, content);
+        var document = (area == AuthorityArea.Catalog ? catalogCache : cache).Parse(relative, digest, content);
+        return ValidateCatalogFormat(head, area, document);
     }
 
     private JsonElement ReadRequestArea(AuthorityHead head, AuthorityArea area, ref RequestArea? slot, bool verifyBytes, out int size)
@@ -308,13 +313,20 @@ internal sealed partial class AuthorityStore
                 // Continue checking that the selected file exists and its path is regular.
                 _ = ResolveCommittedFile(key.Item1, requireFile: true);
                 size = current.SourceBytes;
-                return current.Document;
+                return ValidateCatalogFormat(head, area, current.Document);
             }
             var document = ReadArea(head, area, out size);
             Volatile.Write(ref slot, size <= AuthorityAreaCache.ByteLimit ? new RequestArea(key, document, size) : null);
             return document;
         }
         catch { Volatile.Write(ref slot, null); throw; }
+    }
+
+    private static JsonElement ValidateCatalogFormat(AuthorityHead head, AuthorityArea area, JsonElement document)
+    {
+        if (area == AuthorityArea.Catalog && document.GetProperty("schemaVersion").GetInt32() != head.Schema)
+            throw new InvalidDataException("Authority HEAD and Catalog formats differ.");
+        return document;
     }
 
     private sealed record RequestArea((string Path, string Digest) Key, JsonElement Document, int SourceBytes);
@@ -487,7 +499,7 @@ internal sealed partial class AuthorityStore
         }
     }
 
-    private AuthorityHead Publish(string directory, AuthorityHead previous, long generation,
+    private AuthorityHead Publish(string directory, AuthorityHead previous, long generation, int schema,
         IReadOnlyDictionary<AuthorityArea, byte[]> updates, AuthorityEventBatch batch)
     {
         var files = new Dictionary<string, string>(previous.Files);
@@ -495,7 +507,7 @@ internal sealed partial class AuthorityStore
         foreach (var (area, bytes) in updates) WriteGeneration(AuthorityDocuments.Name(area), bytes);
         WriteGeneration(AuthorityDocuments.Events, AuthorityDocuments.Encode(batch));
 
-        var head = AuthorityDocuments.Seal(new(AuthorityDocuments.Schema, generation, files, hashes, previous.Generation, ""));
+        var head = AuthorityDocuments.Seal(new(schema, generation, files, hashes, previous.Generation, ""));
         AuthorityDisk.Write(Path.Combine(directory, "HEAD"), AuthorityDocuments.Encode(head), head: true);
         AuthorityDisk.CompleteHeadPublication(directory, generation);
         return AuthorityDocuments.Freeze(head);

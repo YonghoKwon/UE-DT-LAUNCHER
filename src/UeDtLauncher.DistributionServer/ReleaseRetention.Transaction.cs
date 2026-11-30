@@ -135,6 +135,15 @@ internal static partial class ReleaseRetention
             (cursor.Completed && cursor.Candidate != plan.Candidates.Count))
             throw new InvalidDataException("Release maintenance cursor is invalid.");
 
+        // Recovery must check the completed prefix before trusting a resumed or terminal cursor.
+        foreach (var completed in plan.Candidates.Take(cursor.Candidate))
+        {
+            var (source, destination) = Locations(root, plan, completed);
+            if (Path.Exists(source) || (purge && Path.Exists(destination)))
+                throw new InvalidDataException("A completed release maintenance path was recreated. Preserve the journal for review.");
+            if (!purge) await VerifyInventoryAsync(destination, completed);
+        }
+
         void Checkpoint(Cursor value)
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(value, JsonFiles.Options);
@@ -246,18 +255,29 @@ internal static partial class ReleaseRetention
             var (source, destination) = Locations(root, plan, candidate);
             foreach (var path in new[] { source, destination })
             {
-                var existing = path;
-                while (!Directory.Exists(existing)) existing = Path.GetDirectoryName(existing)!;
-                if (AuthorityDisk.DirectoryMountId(existing) != mount)
-                    throw new IOException("Published, archive and quarantine directories must share the store mount.");
+                var directory = root;
+                foreach (var component in Path.GetRelativePath(root, path).Split(Path.DirectorySeparatorChar))
+                {
+                    directory = Path.Combine(directory, component);
+                    CheckExistingDirectory(directory, mount);
+                }
                 foreach (var entry in candidate.Directories)
                 {
-                    var directory = entry.Path == "." ? path : SafePath.ResolveInsideChecked(path, entry.Path);
-                    if (Directory.Exists(directory) && AuthorityDisk.DirectoryMountId(directory) != mount)
-                        throw new IOException("A release contains a separate mount.");
+                    if (entry.Path != ".") CheckExistingDirectory(SafePath.ResolveInsideChecked(path, entry.Path), mount);
                 }
             }
         }
+    }
+
+    private static void CheckExistingDirectory(string directory, string? mount)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(directory); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return; }
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new InvalidDataException("A release maintenance directory is occupied by a file or link.");
+        if (AuthorityDisk.DirectoryMountId(directory) != mount)
+            throw new IOException("Published, archive and quarantine directories must share the store mount.");
     }
 
     private static void EnsureDestinationParents(string root, string destination)

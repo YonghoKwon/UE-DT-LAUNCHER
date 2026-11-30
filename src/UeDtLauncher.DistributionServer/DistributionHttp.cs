@@ -187,7 +187,8 @@ public static class DistributionHttp
                     await next(); return;
                 }
                 var path = context.Request.Path.Value ?? "";
-                if (path == "/internal/authorize")
+                var authorizationSubrequest = path == "/internal/authorize";
+                if (authorizationSubrequest)
                 {
                     if (signedRequests) { context.Response.StatusCode = 404; return; }
                     path = context.Request.Headers["X-Original-URI"].ToString().Split('?')[0];
@@ -200,7 +201,7 @@ public static class DistributionHttp
                         ReadReleaseAuthority(() => store.Catalog.RetiredRequestMetadata(releaseId, authority)) is { } retired &&
                         client.AllowsRelease(retired))
                     {
-                        if (ConsumeProof()) context.Response.StatusCode = 404;
+                        if (ConsumeProof()) context.Response.StatusCode = authorizationSubrequest ? 204 : 404;
                         return;
                     }
                 }

@@ -131,9 +131,12 @@ def main():
 
     request_url = build_opener(ProxyHandler({})).open
 
-    def request(path, token=fixture_token):
-        with request_url(Request(address + path, headers={"Authorization": "Bearer " + token}), timeout=5) as response:
-            return response.read()
+    def request(path, token=fixture_token, original_uri=None):
+        headers = {"Authorization": "Bearer " + token}
+        if original_uri:
+            headers["X-Original-URI"] = original_uri
+        with request_url(Request(address + path, headers=headers), timeout=5) as response:
+            return response.status, response.read()
 
     catalog_path = "/api/v1/catalog?selectionPolicy=explicit-promotion-v1"
 
@@ -145,7 +148,7 @@ def main():
                 deadline = time.monotonic() + 30
                 while True:
                     try:
-                        yield_payload = json.loads(base64.b64decode(json.loads(request(catalog_path))["payload"]))
+                        yield_payload = json.loads(base64.b64decode(json.loads(request(catalog_path)[1])["payload"]))
                         break
                     except HTTPError as error:
                         raise RuntimeError(f"Owned server returned Catalog HTTP {error.code}") from error
@@ -175,10 +178,12 @@ def main():
     require("Create a new backup" in stale_restore.stderr, "Activation did not explain stale archive state")
     with live("after-archive") as releases:
         require(len(releases) == 10, "After: expected 10 catalog versions")
-        require(request("/releases/demo/prod/stable/1.0.13/windows-x64/files/game.exe") ==
+        require(request("/releases/demo/prod/stable/1.0.13/windows-x64/files/game.exe")[1] ==
                 b"synthetic release 1.0.13", "Published file was unavailable")
         for release_id in archived_ids:
             path = "/releases/" + release_id + "/files/game.exe"
+            require(request("/internal/authorize", original_uri=path)[0] == 204,
+                    "nginx auth_request would not reach the retired release route")
             for credential, code in ((fixture_token, 404), (limited_token, 403)):
                 try:
                     request(path, credential)
@@ -186,6 +191,12 @@ def main():
                     require(error.code == code, f"After: expected HTTP {code} for retired file")
                 else:
                     raise RuntimeError("Retired release file was served")
+            try:
+                request("/internal/authorize", limited_token, original_uri=path)
+            except HTTPError as error:
+                require(error.code == 403, "nginx auth_request accepted an unauthorized retired release")
+            else:
+                raise RuntimeError("nginx auth_request accepted an unauthorized retired release")
 
     archived_backup = backup("archive-backup")
     restored = root / "archive-restored"

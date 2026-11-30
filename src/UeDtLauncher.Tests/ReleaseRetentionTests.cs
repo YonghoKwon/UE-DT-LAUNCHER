@@ -55,6 +55,7 @@ public sealed class ReleaseRetentionTests : IDisposable
         await ReleaseRetention.ApplyAsync(Settings, "prune", plan, true, warnings.Add);
         Assert.Equal(ReleaseRetention.FirstArchiveWarning, Assert.Single(warnings));
         Assert.Equal(AuthorityDocuments.ReleaseLifecycleCatalogSchema, Schema());
+        Assert.Equal(Schema(), store.Authority.ReadSnapshot().Head.Schema);
         var promotions = new ReleasePromotions(new IntakeStore(Settings));
         Assert.Equal(10, promotions.Snapshot().Releases.Count);
         Assert.Equal("release-retired", Assert.Throws<ReleaseMaintenanceException>(() =>
@@ -67,6 +68,20 @@ public sealed class ReleaseRetentionTests : IDisposable
         });
         Assert.Empty((await ReleaseRetention.PlanAsync(Settings, "prune", null)).Candidates);
         Assert.Empty((await ReleaseRetention.PlanAsync(Settings, "purge", null)).Candidates);
+    }
+
+    [Fact]
+    public async Task ArchiveDestinationAncestorCollisionDoesNotCreateJournalOrUpgradeHead()
+    {
+        Seed("1.0.0");
+        var plan = await ReleaseRetention.PlanAsync(Settings, "delete", Selection("1.0.0"));
+        var archive = Directory.CreateDirectory(Path.Combine(root, ReleaseRetention.ArchiveArea)).FullName;
+        await File.WriteAllTextAsync(Path.Combine(archive, "demo"), "occupied");
+        var before = Inventory();
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReleaseRetention.ApplyAsync(Settings, "delete", plan, true));
+        Assert.False(ReleaseRetention.Pending(root));
+        Assert.Equal(AuthorityDocuments.Schema, store.Authority.ReadSnapshot().Head.Schema);
+        Assert.Equal(before, Inventory());
     }
 
     [Fact]
@@ -108,6 +123,53 @@ public sealed class ReleaseRetentionTests : IDisposable
         Assert.Empty(new ReleasePromotions(store).Snapshot().Releases);
         Assert.Single(FileAuthorityFixtures.Audit(store, "release-archived"));
         Assert.True(File.Exists(Path.Combine(root, ReleaseRetention.ArchiveArea, Selection("1.0.0").ReleaseId, "file.bin")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryKeepsFenceWhenCompletedArchiveIsLostOrItsSourceReappears(bool sourceReappears)
+    {
+        Settings.ReleaseRetention = new(1);
+        Seed("1.0.0"); Seed("2.0.0"); Seed("3.0.0");
+        var plan = await ReleaseRetention.PlanAsync(Settings, "prune", null);
+        var moves = 0;
+        ReleaseRetention.Boundary.Value = step =>
+        {
+            if (step == "directory-moved" && ++moves == 2) throw new IOException("test interruption");
+        };
+        try { await Assert.ThrowsAsync<IOException>(() => ReleaseRetention.ApplyAsync(Settings, "prune", plan, true)); }
+        finally { ReleaseRetention.Boundary.Value = null; }
+        var first = plan.Candidates[0].ReleaseId;
+        var previous = sourceReappears ? Path.Combine(root, "releases", first) : Path.Combine(root, "displaced");
+        Directory.Move(Path.Combine(root, ReleaseRetention.ArchiveArea, first), previous);
+        var before = Inventory();
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReleaseRetention.RecoverAsync(Settings));
+        Assert.Equal(before, Inventory());
+        Assert.True(ReleaseRetention.Pending(root));
+    }
+
+    [Fact]
+    public async Task PurgeProtectsNewPendingReferenceAndRefusesUnknownIntakeIdentity()
+    {
+        Settings.ReleaseRetention = new(10, 0);
+        Seed("1.0.0");
+        var archive = await ReleaseRetention.PlanAsync(Settings, "delete", Selection("1.0.0"));
+        await ReleaseRetention.ApplyAsync(Settings, "delete", archive, true);
+        var unprotected = await ReleaseRetention.PlanAsync(Settings, "purge", null);
+        Assert.Single(unprotected.Candidates);
+
+        var snapshot = Directory.CreateDirectory(Path.Combine(root, "processing", "pending-duplicate")).FullName;
+        await File.WriteAllBytesAsync(Path.Combine(snapshot, "release.json"), SidecarPackageValidator.SerializeForGeneration(Metadata("1.0.0")));
+        store.Save(new("pending-duplicate", Path.Combine(root, "incoming", "pending-duplicate"), "pending", snapshot, null));
+        var protectedPlan = await ReleaseRetention.PlanAsync(Settings, "purge", null);
+        Assert.Empty(protectedPlan.Candidates);
+        Assert.Equal(Selection("1.0.0").ReleaseId, Assert.Single(protectedPlan.Protected).ReleaseId);
+        var before = Inventory();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReleaseRetention.ApplyAsync(Settings, "purge", unprotected, true));
+        Assert.Equal(before, Inventory());
+        store.Save(new("unresolved", Path.Combine(root, "incoming", "unresolved"), "validating", null, null));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReleaseRetention.PlanAsync(Settings, "purge", null));
     }
 
     [Theory]

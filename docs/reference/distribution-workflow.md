@@ -387,7 +387,7 @@ UeDtLauncher agent update --project demo --environment dev --channel dev --versi
 
 ### 공개 릴리스 버전 정리
 
-서버 운영자가 Linux 터미널에서 활성 게시본의 서버 실행 파일을 사용합니다. 아래 `"$Server"`는 DistributionServer 실행 파일 경로이고 `/dt/config/server.json`은 dt-setup 환경의 설정입니다. `releaseRetention` 기본값은 `{"maxReleasesPerTrack":10,"archiveDays":7}`입니다. 0 상한은 무제한이며, 보관 0일은 별도 purge 계획을 즉시 만들 수 있다는 뜻입니다. 트랙은 프로젝트·환경·채널·OS의 조합입니다.
+서버 운영자가 Linux 터미널에서 활성 게시본의 서버 실행 파일을 사용합니다. 아래 `"$Server"`는 DistributionServer 실행 파일 경로이고 `/dt/config/server.json`은 dt-setup 환경의 설정입니다. `releaseRetention` 기본값은 `{"maxReleasesPerTrack":10,"archiveDays":7}`입니다. 정책을 바꾸려면 운영 설정에 이 객체를 추가하고 현재 번들의 `dt-setup.sh verify`를 실행합니다. 0 상한은 무제한이며, 보관 0일은 별도 purge 계획을 즉시 만들 수 있다는 뜻입니다. 트랙은 프로젝트·환경·채널·OS의 조합입니다.
 
 | 순서 | 서버 운영 명령 | 확인할 결과 |
 |---|---|---|
@@ -401,7 +401,7 @@ UeDtLauncher agent update --project demo --environment dev --channel dev --versi
 
 `console`의 **9 버전 정리**도 같은 후보와 보호 규칙을 표시합니다. 표시한 계획 ID를 입력하면 동일한 적용 경로를 실행합니다. 보관한 판의 승격·재게시는 거부됩니다. 해당 버전에 권한 있는 인증 요청에서도 다운로드는 404입니다.
 
-첫 archive의 Catalog 형식 변경은 되돌릴 수 없으며 구 서버 바이너리가 해당 형식을 읽을 수 없습니다. 설치/update와 미리보기·usage만 실행한 상태에서는 형식 1이 유지됩니다. 상향 이후 현재 번들의 `dt-setup.sh rollback`은 이전 바이너리가 호환되지 않을 경우 서비스 중지 전에 거부합니다. 이전 형식으로의 복구에는 별도 승인된 상향 전 백업 복구 절차가 필요합니다. 상향된 원본에서 일반 복원 활성화를 할 때는 **현재 원본의 새 백업**을 만들고 다시 stage해야 합니다. 상향 전 백업을 그대로 activate하면 현재 archive 상태와 달라 거부됩니다. 과거 자격이나 순번을 재활성화하는 우회는 금지합니다.
+첫 archive는 HEAD와 Catalog를 형식 2로 전환합니다. 구 서버 바이너리는 해당 형식을 읽을 수 없습니다. 설치/update와 미리보기·usage만 실행한 상태에서는 형식 1이 유지됩니다. 상향 이후 현재 번들의 `dt-setup.sh rollback`은 이전 바이너리가 호환되지 않을 경우 서비스 중지 전에 거부하고 상향 전 백업을 안내합니다. 구 번들의 명령도 HEAD 형식 검사에서 서비스 중지 전에 거부됩니다. 이전 형식으로의 복구에는 별도 승인된 상향 전 백업 복구 절차가 필요합니다. 상향된 원본에서 일반 복원 활성화를 할 때는 **현재 원본의 새 백업**을 만들고 다시 stage해야 합니다. 상향 전 백업을 그대로 activate하면 현재 archive 상태와 달라 거부됩니다. 과거 자격이나 순번을 재활성화하는 우회는 금지합니다.
 접수·승인 상태 변경과 다운로드 거부는 권위 이벤트에 기록합니다. `authority/audit.jsonl`은 이벤트에서 복원할 수 있는 조회용 파생 파일입니다. nginx 접근 로그는 토큰을 포함하지 않아야 하며, 서비스 로그와 함께 접근 거부를 확인합니다.
 
 백업/복원은 앞의 전용 CLI로 수행합니다. 미완료 retention을 먼저 정리하고, `backup create/verify`로 HEAD·참조 세대·전체 이벤트·release-meta·audit.jsonl·릴리스 파일의 inventory/hash와 정책을 확인합니다. private signing key는 별도 보호 백업이 필요합니다.

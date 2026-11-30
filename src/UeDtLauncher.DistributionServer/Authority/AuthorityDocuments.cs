@@ -134,7 +134,8 @@ internal static class AuthorityDocuments
 
     internal static void Validate(AuthorityHead head, AuthorityLayout layout)
     {
-        if (head.Schema != Schema || head.Generation < 0 ||
+        if (head.Schema is not (Schema or ReleaseLifecycleCatalogSchema) || head.Generation < 0 ||
+            (head.Generation == 0 && head.Schema != Schema) ||
             head.Previous != (head.Generation == 0 ? null : head.Generation - 1) ||
             head.Files?.Count != Areas.Count + 1 || head.Sha256?.Count != Areas.Count + 1 ||
             head.HeadSha256 != Seal(head).HeadSha256)

@@ -403,11 +403,12 @@ if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
     as_user "$server" usage --config "$config" > "$root/usage.json"
     as_user "$server" release prune --dry-run --config "$config" > "$root/preview.json"
     [[ $(as_user "$server" release format --config "$config") == 1 ]]
-    setup "$two" rollback
+    setup "$one" rollback
     [[ $(readlink /dt/publish/dt-current) == "$original_active" ]]
     setup "$one" verify
     echo 'PASS preview and usage allow rollback to the legacy server'
 
+    as_user python3 -c 'import json,sys; p=sys.argv[1]; data=json.load(open(p)); data["releaseRetention"]={"maxReleasesPerTrack":4,"archiveDays":7}; open(p,"w").write(json.dumps(data))' "$config"
     setup "$two" update
     incoming=/dt/store/incoming/release-lifecycle
     as_user mkdir "$incoming"
@@ -431,6 +432,9 @@ if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
     expect_failure setup "$two" rollback > "$root/blocked-rollback" 2>&1
     grep -qF 'Rollback refused before stopping the service' "$root/blocked-rollback"
     grep -qF 'pre-upgrade backup' "$root/blocked-rollback"
+    # The retained older script validates the outer HEAD before it can open a rollback transaction.
+    expect_failure setup "$one" rollback > "$root/blocked-legacy-entrypoint" 2>&1
+    grep -qF 'Invalid authority HEAD schema' "$root/blocked-legacy-entrypoint"
     [[ $(readlink /dt/publish/dt-current) == "$upgraded_active" && ! -e /dt/.dt-setup/pending.json ]]
     [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
     sha256sum -c "$root/before-blocked-rollback"

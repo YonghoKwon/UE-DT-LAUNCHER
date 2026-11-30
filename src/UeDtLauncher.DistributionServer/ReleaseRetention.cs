@@ -70,17 +70,22 @@ internal static partial class ReleaseRetention
         var tracks = new List<ReleaseRetentionTrack>();
         var candidates = new List<PublishedRelease>();
         var protectedReleases = new List<ReleaseRetentionProtection>();
+        var intake = IntakeJobs.Read(snapshot);
+        var protection = await ProtectionAsync(root, view, intake);
         if (action == "purge")
         {
             var archiveDuration = TimeSpan.FromDays(policy.ArchiveDays);
-            candidates.AddRange(catalog.Retired(snapshot)
-                .Where(row => row.PurgedAt is null && createdAt - row.ArchivedAt >= archiveDuration)
-                .Select(row => row.Release).OrderBy(row => row.ReleaseId, StringComparer.Ordinal));
+            foreach (var row in catalog.Retired(snapshot).Where(row => row.PurgedAt is null)
+                .OrderBy(row => row.Release.ReleaseId, StringComparer.Ordinal))
+            {
+                if (protection.TryGetValue(row.Release.ReleaseId, out var reasons))
+                    protectedReleases.Add(new(row.Release.ReleaseId, reasons));
+                else if (createdAt - row.ArchivedAt >= archiveDuration)
+                    candidates.Add(row.Release);
+            }
         }
         else
         {
-            var intake = IntakeJobs.Read(snapshot);
-            var protection = await ProtectionAsync(root, view, intake);
             var jobs = intake.Jobs.ToDictionary(job => job.Id, StringComparer.Ordinal);
             var publicationHistory = new Lazy<ILookup<string, DateTimeOffset>>(() => snapshot.Store.ReadAudit(snapshot)
                 .Where(entry => entry.Action == "published").ToLookup(entry => entry.Job, entry => entry.At));
