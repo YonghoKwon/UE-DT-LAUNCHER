@@ -38,7 +38,7 @@ internal sealed class SignedUploadSessions
         this.boundary = boundary;
         keys = new DistributionDeviceKeys(store, clock);
         settings = store.Settings.HttpUploads;
-        if (settings.MaxSessionBytes is <= 0 or > (long)UploadProtocol.MaxChunks * UploadProtocol.ChunkBytes ||
+        if (settings.MaxSessionBytes is <= 0 or > UploadProtocol.MaxPackageBytes ||
             settings.MaxActiveSessions is < 1 or > 128 || settings.MaxActivePerKey < 1 ||
             settings.MaxActivePerKey > settings.MaxActiveSessions || settings.IdleHours is < 1 or > 720)
             throw new InvalidDataException("Invalid HTTP upload limits.");
@@ -239,7 +239,7 @@ internal sealed class SignedUploadSessions
     {
         if (record.Id != id || string.IsNullOrEmpty(record.ClientId) || string.IsNullOrEmpty(record.KeyId) ||
             string.IsNullOrEmpty(record.SessionIdentity) || record.Release is null ||
-            record.Release.PackageSize <= 0 || record.Release.PackageSize > maximumBytes)
+            record.Release.PackageSize <= 0 || record.Release.PackageSize > UploadProtocol.MaxPackageBytes)
             throw new InvalidDataException("Upload reservation fields are invalid.");
         ReleaseSidecar.Segment(record.ClientId);
         ReleaseSidecar.Segment(record.KeyId);

@@ -18,6 +18,7 @@ public static class UploadProtocol
     public const int ChunkBytes = 768 * 1024;
     public const int MaxSidecarBytes = 1024 * 1024;
     public const int MaxChunks = 131072;
+    public const long MaxPackageBytes = (long)ChunkBytes * MaxChunks;
 
     public static UploadRoute? Parse(string method, string raw)
     {

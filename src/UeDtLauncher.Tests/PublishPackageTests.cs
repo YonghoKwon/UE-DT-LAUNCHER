@@ -173,6 +173,59 @@ public sealed class PublishPackageTests : IDisposable
         await app.StopAsync();
     }
 
+    [Fact]
+    public async Task LowerLimitAtRestartDoesNotHideReceiptsOrStrandEarlierSessions()
+    {
+        settings.HttpUploads = settings.HttpUploads with { MaxSessionBytes = 1024, IdleHours = 1 };
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        new DistributionDeviceKeys(store).Add("primary", new(1, "primary-key", key.ExportSubjectPublicKeyInfoPem()));
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy { Clients = [Client("primary", true)] });
+        var bytes = new byte[] { 1, 2, 3 };
+        var data = JsonSerializer.SerializeToUtf8Bytes(Metadata(bytes), JsonFiles.Options);
+        var submitted = Guid.NewGuid().ToString("N");
+        var unfinished = Guid.NewGuid().ToString("N");
+        var area = Path.Combine(settings.Root, ".http-uploads");
+        string Url(string id, string operation) => UploadProtocol.Prefix + id + "/" + operation;
+        await using (var original = DistributionHttp.CreateApplication(store))
+        {
+            await original.StartAsync();
+            using var client = ClientFor(original);
+            Assert.Equal(HttpStatusCode.Created, await Put(client, key, "primary-key", Url(submitted, "start"), data));
+            Assert.Equal(HttpStatusCode.OK, await Put(client, key, "primary-key", Url(submitted, "chunks/0"), bytes));
+            Assert.Equal(HttpStatusCode.Accepted, await Put(client, key, "primary-key", Url(submitted, "complete"), []));
+            var active = Path.Combine(area, "active", submitted);
+            for (var attempt = 0; attempt < 100 && Directory.Exists(active); attempt++) await Task.Delay(100);
+            Assert.False(Directory.Exists(active));
+            Assert.Equal(HttpStatusCode.Created, await Put(client, key, "primary-key", Url(unfinished, "start"), data));
+            await original.StopAsync();
+        }
+        var record = Path.Combine(area, "active", unfinished, "session.json");
+        var old = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(record))!.AsObject();
+        old["updatedAt"] = DateTimeOffset.UtcNow.AddHours(-2).ToString("O");
+        await JsonFiles.WriteAsync(record, old);
+        settings.HttpUploads = settings.HttpUploads with { MaxSessionBytes = 2 };
+        await using var restarted = DistributionHttp.CreateApplication(new IntakeStore(settings));
+        await restarted.StartAsync();
+        using var browser = ClientFor(restarted);
+        using (var receipt = await Send(browser, key, "primary-key", HttpMethod.Get, Url(submitted, "status")))
+        {
+            Assert.Equal(HttpStatusCode.OK, receipt.StatusCode);
+            var envelope = await receipt.Content.ReadAsStringAsync();
+            var signed = JsonSerializer.Deserialize<SignedUploadStatus>(envelope, JsonFiles.Options)!;
+            Assert.Equal("submitted", JsonSerializer.Deserialize<UploadStatusReceipt>(signed.Payload, JsonFiles.Options)!.State);
+        }
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, await Put(browser, key, "primary-key", Url(Guid.NewGuid().ToString("N"), "start"), data));
+        for (var attempt = 0; attempt < 100 && File.Exists(record); attempt++) await Task.Delay(100);
+        SignedUploadSessions.RequireNoActiveSessions(settings.Root);
+        using (var expired = await Send(browser, key, "primary-key", HttpMethod.Get, Url(unfinished, "status")))
+        {
+            Assert.Equal(HttpStatusCode.OK, expired.StatusCode);
+            var signed = JsonSerializer.Deserialize<SignedUploadStatus>(await expired.Content.ReadAsStringAsync(), JsonFiles.Options)!;
+            Assert.Equal("expired", JsonSerializer.Deserialize<UploadStatusReceipt>(signed.Payload, JsonFiles.Options)!.State);
+        }
+        await restarted.StopAsync();
+    }
+
     [Theory]
     [InlineData("rootless", "Windows")]
     [InlineData("wrapped", "Original")]
