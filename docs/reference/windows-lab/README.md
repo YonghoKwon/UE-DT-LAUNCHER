@@ -11,7 +11,9 @@
 
 ```powershell
 $Lab = '.\tools\windows-lab\WindowsLab.cmd'
-& $Lab Start -Address 192.168.50.10 -ServerExe .\publish\server-win-x64\UeDtLauncher.DistributionServer.exe -LauncherExe .\publish\client-win-x64\UeDtLauncher.exe -CaddyZip .\caddy_2.11.9_windows_amd64.zip
+$CaddyZip = Join-Path (Get-Location).Path 'caddy_2.11.9_windows_amd64.zip'
+Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_windows_amd64.zip' -OutFile $CaddyZip -ErrorAction Stop
+& $Lab Start -Address 192.168.50.10 -ServerExe .\publish\server-win-x64\UeDtLauncher.DistributionServer.exe -LauncherExe .\publish\client-win-x64\UeDtLauncher.exe -CaddyZip $CaddyZip
 ```
 
 예시 IP를 개발 PC의 테스트 LAN IPv4로 바꾸세요. 폴더 기본값은 `%LOCALAPPDATA%\UeDtWindowsLab`입니다. 다른 위치를 쓰면 매번 같은 `-Root`를 사용합니다. `Start` 재실행은 저장된 주소·키·프로세스를 재사용합니다. 주소를 바꾸려면 새 시험 폴더를 만드세요.
@@ -23,18 +25,24 @@ $Lab = '.\tools\windows-lab\WindowsLab.cmd'
 대상 PC에서 고유 PC ID로 다음을 실행하고 `pc01.enroll.json`만 개발 PC에 전달합니다. Linux는 `./UeDtLauncher`를, Windows 관리형 스트리밍은 아래 설명대로 `--storage managed`를 사용합니다.
 
 ```powershell
-.\UeDtLauncher.exe enroll prepare --name ue-dt-win-lab --key-id pc01-key --client pc01 --output .\enroll --storage portable
-& $Lab Add-Client -Enrollment .\enroll\pc01.enroll.json -ClientAddress 192.168.50.21 -Project lab-demo -ClientKind WindowsClient
+$ClientId = 'pc01'
+.\UeDtLauncher.exe enroll prepare --name $ClientId --key-id "$ClientId-key" --client $ClientId --output .\enroll --storage portable | Out-Host
+# 개발 PC에서 동일한 $ClientId를 지정하고 전달받은 등록 요청을 사용합니다.
+& $Lab Add-Client -Enrollment ".\enroll\$ClientId.enroll.json" -ClientAddress 192.168.50.21 -Project lab-demo -ClientKind WindowsClient -CredentialName $ClientId
 ```
 
-개발 PC에서 프록시가 볼 실제 PC IPv4를 넣습니다. `-ClientKind LinuxStreaming` 또는 `WindowsStreaming`을 선택할 수 있습니다. 기본 권한은 `prod/stable`입니다. 준비 때 다른 이름을 썼으면 `-CredentialName`에도 같은 이름을 넣으세요. 출력된 `client-pc01` 폴더의 공개 설정과 PEM을 대상 PC에 신뢰된 경로로 전달합니다. PC 요청 개인키는 대상 PC에 남습니다.
+세 곳에 같은 고유 이름을 씁니다. 대상 PC의 `enroll prepare --name`과 `--client`를 같은 값으로 지정하고, 개발 PC의 `-Enrollment`에는 그 이름으로 생성된 JSON을, `-CredentialName`에는 같은 이름을 지정합니다. 기존 등록 이름을 재사용하지 마세요. 이름이 어긋났다면 새 이름과 새 키로 준비부터 다시 등록합니다.
+
+개발 PC에서 프록시가 볼 실제 PC IPv4를 넣습니다. `-ClientKind LinuxStreaming` 또는 `WindowsStreaming`을 선택할 수 있습니다. 기본 권한은 `prod/stable`입니다. 출력된 `client-pc01` 폴더의 공개 설정과 PEM을 대상 PC에 신뢰된 경로로 전달합니다. PC 요청 개인키는 대상 PC에 남습니다.
 
 ## 3. ZIP 올리기·승인·승격
 
 `& $Lab Publish`가 incoming과 서버 콘솔 명령을 표시합니다. 직접 올릴 때는 매번 새 incoming 하위 폴더에 ZIP과 외부 `release.json`을 둡니다. 두 파일을 `.uploading` 이름으로 복사한 뒤 ZIP부터 최종 이름으로 바꾸세요. ZIP 이름은 `packageFile`과 일치해야 합니다.
 
+UE 패키징 결과 폴더(예: `Windows`)를 통째로 ZIP에 넣으세요. 이미 압축한 파일의 최상위에 `Engine/`, `Demo/`, `Demo.exe`가 바로 보이면 새 `Windows` 폴더 안에 풀어 다시 묶습니다. ZIP에 담긴 `Windows`를 payload root로, 그 안의 `Demo.exe`를 실행 경로로 지정합니다. [폴더를 다시 묶는 명령](../feature-workflow.md#ue-패키지-zip-준비)
+
 ```powershell
-& $Lab Publish -Zip .\Demo.zip -Project lab-demo -Version 1.0.0 -PayloadRoot Demo -EntryPoint Demo.exe
+& $Lab Publish -Zip .\Windows.zip -Project lab-demo -Version 1.0.0 -PayloadRoot Windows -EntryPoint Demo.exe
 ```
 
 Linux ZIP에는 `-Platform linux-x64 -EntryPoint Demo.sh -ExecutablePaths Demo.sh`처럼 실제 실행 경로를 지정하세요. 콘솔에서 **pending 확인 → 승인 → 현재 revision 확인 → 명시 승격**합니다. v2도 같은 순서입니다. 이후 v1을 다시 승격해 추천 변경을 시험합니다. [콘솔 운영 절차](../distribution-workflow.md) · [release.json 만들기](../feature-workflow.md)
@@ -45,7 +53,7 @@ Linux ZIP에는 `-Platform linux-x64 -EntryPoint Demo.sh -ExecutablePaths Demo.s
 
 ### Windows 고성능 클라이언트
 
-받은 묶음 옆에서 `UeDtLauncher.exe gui --config .\launcher.config.json`으로 열고 목록 → v1 설치·실행 → 앱 정상 종료 → v2 추천에서 업데이트를 확인합니다. v1 재승격 후 새로고침해 **권장 버전 변경 안내**를 확인합니다. 개발자 PC는 별도 PC ID·키·credential 이름으로 준비하고 `& $Lab Add-Client`에 `-Developer`를 추가해 등록합니다. `UeDtLauncher.Developer.exe`의 08D 화면에서 `dev/beta` 목록과 설치를 확인합니다.
+받은 묶음 옆에서 `UeDtLauncher.exe gui --config .\launcher.config.json`으로 열고 v1 설치·실행 → 앱 정상 종료 → 실행 버튼 자동 복귀를 확인합니다. v2 승격과 v1 재승격의 새 추천은 **상태 확인**으로 조회합니다. 개발자 PC는 자체 고유 PC ID·키로 준비하고 같은 등록 이름을 일관되게 사용합니다. `& $Lab Add-Client`에 `-Developer`를 추가하고 `UeDtLauncher.Developer.exe`에서 `dev/beta` 목록과 설치를 확인합니다.
 
 ### Linux 스트리밍 서버
 
@@ -60,3 +68,11 @@ Linux ZIP에는 `-Platform linux-x64 -EntryPoint Demo.sh -ExecutablePaths Demo.s
 ## 5. 정리
 
 `& $Lab Status` → `& $Lab Stop` → `& $Lab Status`로 소유 프로세스가 모두 종료됐는지 확인합니다. 보존할 자료를 확인한 뒤 시험 폴더를 정리하고 시험에 추가한 방화벽 규칙을 제거합니다.
+
+## 자주 막히는 곳
+
+| 증상 | 확인과 조치 |
+|---|---|
+| HTTPS `curl.exe`가 코드 35 또는 `CRYPT_E_NO_REVOCATION_CHECK`로 실패 | Windows의 Caddy ZIP은 1절의 `Invoke-WebRequest`로 받습니다. 두 도구가 막히면 조직이 승인한 다른 PC에서 받은 공식 ZIP을 반입하고 `Start`의 해시 검사를 통과시킵니다. |
+| 등록 뒤 `doctor`에 `authentication-failed` | PC의 `--name`과 `--client`, 서버의 `-Enrollment` 파일과 `-CredentialName`을 대조합니다. 이름이 어긋났다면 새 이름과 새 키로 처음부터 등록합니다. |
+| 게시에서 payload root 또는 실행 파일을 찾지 못함 | ZIP 최상위에 패키지 폴더가 보이는지, `-EntryPoint`가 그 폴더 기준인지 확인합니다. |

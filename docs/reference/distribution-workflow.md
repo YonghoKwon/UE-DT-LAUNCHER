@@ -67,6 +67,8 @@ RHEL 8.4 x86-64의 기존 nginx 1.14.1 포트 80에서 request-signature-v1 파�
 
 DT-SETUP의 [로컬] Rocky 8.4 검증은 nginx 1.14.1·XFS에서 공존/전환/실패 원복, crond 경로와 게시본 연속 원복을 확인했습니다. 회사 사용자 systemd 서비스 및 실제 재부팅, 관리자 nginx 적용, PC 인증·전송은 이관 항목입니다.
 
+회사 RHEL에서 외부 HTTPS 다운로드가 정책이나 인증서 검증으로 막히면 승인된 PC에서 승인 번들을 받아 반입하세요. Windows의 `curl.exe`가 코드 35로 실패할 때는 [WIN-LAB의 PowerShell 다운로드 방식](windows-lab/README.md#1-서버-준비와-시작)을 사용할 수 있습니다. 반입 전에 신뢰된 경로로 전달받은 SHA-256을 대조합니다. 설치 뒤 요청서의 사내 HTTP 상태 확인에는 기존 `curl`을 사용합니다.
+
 새 번들에서 기존 설정을 지정해 `./dt-setup.sh update --config /승인경로/dt-setup.conf`를 실행합니다. 검증된 서버·CLI 쌍을 준비한 다음 서비스를 중지하고 `/dt/publish/dt-current`를 새 버전으로 바꿉니다. 시작이나 loopback 401 확인 실패 시 이전 게시본과 서비스를 복원합니다. 중단 기록이 있으면 설치된 번들의 `install`로 복구한 뒤 작업을 다시 시도합니다. `rollback`은 직전 update를 되돌리거나 첫 설치의 서비스를 해제하고 옛 경로를 돌려놓습니다. `/dt/store`, 권한 정책, 서명키 및 비활성 게시본은 보존합니다. 첫 설치 원복 시 담당자와 nginx 원복을 먼저 조율합니다. 옛 자료 삭제는 보관 절차를 따릅니다.
 
 서명 공개키는 `/dt/keys/release-public.pem`에 있습니다. 초기에는 dt2prod가 승인된 ZIP 및 외부 release.json을 `/dt/store/incoming`에 배치합니다. PC 등록 및 버전 권한은 [사내 HTTP 등록 절차](intranet-auth.md)를 따릅니다.
