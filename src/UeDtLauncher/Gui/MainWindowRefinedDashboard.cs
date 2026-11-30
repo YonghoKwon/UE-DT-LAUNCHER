@@ -54,7 +54,6 @@ public sealed partial class MainWindow : Window
     private readonly bool _allowAutomaticChecks;
     private readonly string? _preferencesPath;
     internal Task StartupCompletion { get; private set; } = Task.CompletedTask;
-    private EventHandler<Avalonia.Platform.PlatformColorValues>? _colorValuesChanged;
     private int _layoutBucket = -1;
     private int _nextTabIndex;
     private readonly DispatcherTimer _agentStatusTimer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -129,27 +128,10 @@ public sealed partial class MainWindow : Window
         else { ResetTrayStatus(); SelectProject(); }
         _showStartupSkeleton = startServices && _configurationError is null;
         Build();
-        if (startServices && PlatformSettings is not null)
-        {
-            _colorValuesChanged = (_, _) => Dispatcher.UIThread.Post(() => { Build(); RefreshOpenDialogs(); RecordDisplayDiagnostic(); });
-            PlatformSettings.ColorValuesChanged += _colorValuesChanged;
-        }
+
         _agentStatusTimer.Tick += async (_, _) => await PollStatusAsync();
         StartStatusPolling();
-        Closed += (_, _) =>
-        {
-            _windowClosed = true;
-            _trayLifetime.Cancel();
-            _trayLifetime.Dispose();
-            _trayNotice?.Close();
-            _projectCardLifetime.Cancel();
-            _runtimeWatches.Clear();
-            _agentStatusTimer.Stop();
-            if (_colorValuesChanged is not null && PlatformSettings is not null) PlatformSettings.ColorValuesChanged -= _colorValuesChanged;
-            foreach (var bitmap in _projectVisualCache.Values) bitmap.Dispose();
-            _projectVisualCache.Clear();
-            _brandLogo?.Dispose();
-        };
+        AttachPresentation(this);
         if (startServices) Opened += (_, _) =>
         {
             if (!_startupStarted)
@@ -158,16 +140,7 @@ public sealed partial class MainWindow : Window
                 StartupCompletion = StartAsync();
             }
         };
-        SizeChanged += (_, args) =>
-        {
-            UpdateActionDetailsLimit(); RecordDisplayDiagnostic();
-            var nextBucket = GeneralLayoutBucket(args.NewSize.Width);
-            if (_windowMetricsInitialized && nextBucket != _layoutBucket)
-            {
-                _layoutBucket = nextBucket;
-                Build();
-            }
-        };
+
     }
 
     private async Task StartAsync()
@@ -220,7 +193,7 @@ public sealed partial class MainWindow : Window
     {
         if (!_showStartupSkeleton) return;
         _showStartupSkeleton = false;
-        if (IsVisible && !ShowsProjectCards) Build();
+        if (IsPresentationVisible && !ShowsProjectCards) Build();
     }
 
     private void LoadConfig() => ApplyDisplayConfig(ReadDisplayConfig(ConfigPath));
@@ -308,9 +281,14 @@ public sealed partial class MainWindow : Window
         return _viewModel.VisibleProjects();
     }
 
-    private void Build() => BuildEnterprise();
+    private void Build()
+    {
+        if (!_windowClosed && (!_releasePresentation || _presentationWindow is not null))
+            BuildEnterprise();
+    }
 
-    private double CurrentLayoutWidth() => ClientSize.Width > 0 ? ClientSize.Width : Width;
+    private double CurrentLayoutWidth() => PresentationWindow.ClientSize.Width > 0
+        ? PresentationWindow.ClientSize.Width : PresentationWindow.Width;
     private int VisibleProjectCount() => _viewModel.ProjectsForProfile().Take(2).Count();
     private LauncherLayoutPolicy CurrentLayout() => LauncherLayoutPolicy.For(CurrentLayoutWidth(), VisibleProjectCount(), IsDeveloper);
     private static int GeneralLayoutBucket(double width) => width < 800 ? 0 : width < 1100 ? 1 : 2;

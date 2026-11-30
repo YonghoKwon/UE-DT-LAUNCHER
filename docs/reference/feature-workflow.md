@@ -74,7 +74,7 @@ flowchart LR
 | 검증 후 | B6 | 개발자·관리자 / PC·Linux | 개발자 exact 검증 → console 6현재 추천/revision·사유·버전 확인. 직접 실행 promotion inspect/promote | PC별 최신 추천 갱신; revision 변경은 재조회 |
 | 사용할 때 | C1 | 사용자 / Windows 런처 | 일반 화면 **내 프로그램**에서 카드 선택. 허용 프로젝트가 하나면 상세 화면으로 바로 이동. 개발자는 프로젝트·필요한 버전 선택 | 설치 상태·가능한 작업 표시 |
 | 사용할 때 | C2 | 사용자 / Windows 일반 런처 | 설치 / 업데이트 / 실행. 권장 버전이 낮아졌다면 변경 안내 확인 | 선택 버전을 설치·실행하거나 기존 버전을 유지 |
-| 창을 닫을 때 | C3 | 사용자 / Windows 알림 영역 | 창 닫기 → 아이콘에서 **열기**, **새 버전 확인** 또는 **종료** | 창이 숨겨지고 조회·창 열기 가능. 런처 종료 뒤 실행 중인 DT는 계속 동작 |
+| 창을 닫을 때 | C3 | 사용자 / Windows 알림 영역 | 창 닫기 → 아이콘에서 **열기**, **새 버전 확인** 또는 **종료** | 창과 화면 이미지를 해제하고 세션 유지. 다시 열면 창 재생성. 런처 종료 뒤 실행 중인 DT는 계속 동작 |
 | 문제 발생 시 | D | 사용자 / Windows GUI, PC 관리자 / PowerShell, 서버 관리자 / Bash | 지원 정보 복사 → `doctor --online` → 원인별 점검·복구 | 원인·지원 ID와 다음 조치 확보. [장애 런북](commercial-deployment.md#장애-대응-런북) |
 
 ## 3. 명령어 예시의 공통 조건
@@ -552,7 +552,7 @@ flowchart TD
     launch -->|"시작 실패"| guidance
     detail -->|"창 닫기, 상주 켜짐"| tray["C3 Windows 알림 영역"]
     cards -->|"창 닫기, 상주 켜짐"| tray
-    tray -->|"열기"| restoredWindow["기존 런처 창 표시"]
+    tray -->|"열기"| restoredWindow["같은 세션에서 런처 창 재생성"]
     tray -->|"새 버전 확인"| trayCheck["추천·설치 상태 조회"]
     trayCheck --> tray
     tray -->|"종료"| exitLauncher["런처 종료, 실행 중 DT 유지"]

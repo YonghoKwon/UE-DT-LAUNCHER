@@ -64,6 +64,50 @@ public sealed class LauncherTrayTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PresentationCloseReleasesAssetsAndReopenUsesTheSameTraySession(bool reopen)
+    {
+        using var fixture = new Fixture(noticeSeen: false);
+        var dashboard = fixture.CreateWindow(new(), startServices: false);
+        Window? presentation = dashboard;
+        var exits = 0;
+        dashboard.EnablePresentationRelease(window => presentation = window, () => exits++);
+        var cache = (Dictionary<string, Bitmap>)Field(dashboard, "_projectVisualCache");
+        cache.Add("fixture", new WriteableBitmap(new(1, 1), new(96, 96)));
+        try
+        {
+            dashboard.Show();
+            dashboard.Close();
+            Assert.Null(presentation);
+            Assert.Null(dashboard.Content);
+            Assert.Empty(cache);
+            Assert.Equal(0, exits);
+            await dashboard.TrayNoticeSaved;
+            Assert.True(Assert.IsType<Window>(Field(dashboard, "_trayNotice")).IsVisible);
+
+            await dashboard.CheckTrayUpdatesAsync();
+            Assert.True(dashboard.TrayStatus.HasUpdate);
+            Assert.Equal(0, fixture.Backend.Executions);
+
+            if (reopen)
+            {
+                Assert.True(dashboard.OpenFromTray());
+                var reopened = Assert.IsType<Window>(presentation);
+                Assert.NotSame(dashboard, reopened);
+                Assert.NotNull(reopened.Content);
+                Assert.Null(FieldOrNull(dashboard, "_trayNotice"));
+                reopened.Close();
+                Assert.Null(reopened.Content);
+                Assert.Null(presentation);
+                Assert.Null(FieldOrNull(dashboard, "_trayNotice"));
+            }
+        }
+        finally { await dashboard.ExitFromTrayAsync(); }
+        Assert.Equal(1, exits);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task FirstCloseAfterMissingOrCorruptPreferencesShowsOneNotice(bool corrupt)
     {
         using var fixture = new Fixture(noticeSeen: false);

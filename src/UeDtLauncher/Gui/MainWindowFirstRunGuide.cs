@@ -7,13 +7,13 @@ public sealed partial class MainWindow
 {
     private async Task ShowFirstRunGuideAsync()
     {
-        if (IsDeveloper || !IsVisible) return;
+        if (IsDeveloper || !IsPresentationVisible) return;
         try
         {
             var (_, claimed) = await LauncherUiPreferences.UpdateAsync(_preferencesPath,
                 latest => latest with { HasSeenFirstRunGuide = true });
-            if (claimed && IsVisible)
-                ShowFirstRunGuide(this).Closed += (_, _) => Dispatcher.UIThread.Post(OfferRecommendationChange);
+            if (claimed && IsPresentationVisible)
+                ShowFirstRunGuide(PresentationWindow).Closed += (_, _) => Dispatcher.UIThread.Post(OfferRecommendationChange);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

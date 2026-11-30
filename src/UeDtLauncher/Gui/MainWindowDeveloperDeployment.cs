@@ -218,7 +218,7 @@ public sealed partial class MainWindow
     private ListBox? FindDeveloperVersionListForFocus(string? id)
     {
         if (id?.StartsWith("developer-version-", StringComparison.Ordinal) != true) return null;
-        return this.GetVisualDescendants().OfType<ListBox>().FirstOrDefault(list =>
+        return PresentationWindow.GetVisualDescendants().OfType<ListBox>().FirstOrDefault(list =>
             AutomationProperties.GetAutomationId(list) == "developer-version-list" &&
             list.SelectedItem is CatalogReleaseOption release && id == DeveloperVersionId(release));
     }
@@ -236,7 +236,7 @@ public sealed partial class MainWindow
 
     private string? FocusAfterDeveloperVersionCheck(CatalogReleaseOption? release)
     {
-        if (release is null || !IsVisible || !ReferenceEquals(SelectedCatalogRelease(), release)) return null;
+        if (release is null || !IsPresentationVisible || !ReferenceEquals(SelectedCatalogRelease(), release)) return null;
         if (FocusManager?.GetFocusedElement() is Control { IsEffectivelyEnabled: true } focused && focused is not Window)
             return AutomationProperties.GetAutomationId(focused);
         return DeveloperVersionId(release);

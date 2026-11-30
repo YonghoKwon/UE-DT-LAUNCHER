@@ -43,7 +43,6 @@ public sealed partial class MainWindow
         _trayCatalogLoader = loadCatalog;
         _trayClock = clock ?? TimeProvider.System;
         if (queryTimeout is { } timeout) _trayQueryTimeout = timeout;
-        Closing += HideToTrayOnClose;
         StartStatusPolling();
     }
 
@@ -72,14 +71,29 @@ public sealed partial class MainWindow
 
     private void HideToTrayOnClose(object? sender, WindowClosingEventArgs args)
     {
-        if (_exitingFromTray || !_preferences.KeepInTray || args.CloseReason != WindowCloseReason.WindowClosing)
+        if (_trayCatalogLoader is null || _exitingFromTray || !_preferences.KeepInTray ||
+            args.CloseReason != WindowCloseReason.WindowClosing)
             return;
 
-        args.Cancel = true;
         // Closing dialogs completes pending confirmations with their default result.
         foreach (var dialog in _openDialogs.ToArray().Reverse())
             if (dialog != _trayNotice && dialog.IsVisible) dialog.Close();
+
+        if (_releasePresentation)
+        {
+            var window = (Window)sender!;
+            RememberWindowPlacement(window);
+            _closeToTray = true;
+            return;
+        }
+
+        args.Cancel = true;
         Hide();
+        BeginTrayNotice();
+    }
+
+    private void BeginTrayNotice()
+    {
         if (!_preferences.HasSeenTrayNotice && _trayNoticeSave.IsCompleted)
             _trayNoticeSave = ClaimTrayNoticeAsync();
     }
@@ -89,8 +103,7 @@ public sealed partial class MainWindow
         const string title = "알림 영역에 계속 실행 중";
         const string message = "런처는 알림 영역에서 계속 실행됩니다. 종료하려면 아이콘 메뉴의 [종료]를 누르세요.";
         var close = Identify(PrimaryButton("확인", (_, _) => _trayNotice?.Close(), 40), "tray-notice-close", "확인");
-        var notice = AccessibleDialog(title, Txt(message, LauncherVisualTokens.FontBody, false), close);
-        notice.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        var notice = AccessibleDialog(null, title, Txt(message, LauncherVisualTokens.FontBody, false), close);
         notice.Closed += (_, _) => _trayNotice = null;
         _trayNotice = notice;
         notice.Show();
@@ -103,7 +116,7 @@ public sealed partial class MainWindow
             var (value, claimed) = await LauncherUiPreferences.UpdateAsync(_preferencesPath, latest =>
                 latest.KeepInTray ? latest with { HasSeenTrayNotice = true } : latest);
             _preferences = _preferences with { HasSeenTrayNotice = value.HasSeenTrayNotice };
-            if (claimed && !_windowClosed && !_exitingFromTray) ShowTrayNotice();
+            if (claimed && !_windowClosed && !_exitingFromTray && !IsPresentationVisible) ShowTrayNotice();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -116,10 +129,11 @@ public sealed partial class MainWindow
         if (_windowClosed || _exitingFromTray) return false;
         if (_config.IsManagedDeployment) _trayCheck?.Cancel();
         _trayNotice?.Close();
-        if (!IsVisible) Show();
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
-        return IsVisible && WindowState != WindowState.Minimized;
+        var window = _releasePresentation ? _presentationWindow ?? CreatePresentation() : this;
+        if (!window.IsVisible) window.Show();
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        window.Activate();
+        return window.IsVisible && window.WindowState != WindowState.Minimized;
     }
 
     internal async Task ExitFromTrayAsync()
@@ -127,7 +141,9 @@ public sealed partial class MainWindow
         if (_windowClosed || _exitingFromTray) return;
         _exitingFromTray = true;
         await _trayNoticeSave;
-        if (!_windowClosed) Close();
+        if (_windowClosed) return;
+        if (_releasePresentation && _presentationWindow is null) EndSession();
+        else PresentationWindow.Close();
     }
 
     private void StartStatusPolling()
@@ -183,7 +199,7 @@ public sealed partial class MainWindow
         var manual = _trayCheckRequested;
         // The legacy Agent serializes commands. Reserve automatic managed reads for the hidden window.
         if (!manual && (!automatic || !StartupCompletion.IsCompleted || TimeUntilTrayCheck() > TimeSpan.Zero ||
-            (_config.IsManagedDeployment && IsVisible))) return;
+            (_config.IsManagedDeployment && IsPresentationVisible))) return;
         _trayCheckRequested = false;
         var capturedConfig = _config;
         var context = DisplaySelectionContext();

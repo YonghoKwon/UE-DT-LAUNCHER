@@ -62,11 +62,11 @@ public sealed partial class MainWindow
             finally { if (!cancellation.IsCancellationRequested && currentGeneration == generation) onlineButton.IsEnabled = true; }
         }
         onlineButton = Identify(SecondaryButton("온라인 연결 점검", async (_, _) => await CheckAsync(true), 40), "readiness-online", "온라인 연결 점검");
-        var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) => { if (Clipboard is not null) await Clipboard.SetTextAsync(support.Text ?? ""); }, 40), "readiness-copy", "점검 지원 ID 복사");
+        var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) => { if (PresentationWindow.Clipboard is { } clipboard) await clipboard.SetTextAsync(support.Text ?? ""); }, 40), "readiness-copy", "점검 지원 ID 복사");
         dialog = AccessibleDialog("연결·준비 상태 점검", new StackPanel { Spacing = 14, Children = { summary, resultBody, support } }, close, copy, onlineButton);
         dialog.Closed += (_, _) => cancellation.Cancel();
         dialog.Opened += async (_, _) => await CheckAsync(false);
-        dialog.Show(this);
+        dialog.Show(PresentationWindow);
         return dialog;
     }
 }

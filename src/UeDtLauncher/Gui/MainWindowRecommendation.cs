@@ -134,7 +134,7 @@ public sealed partial class MainWindow
 
     private void OfferRecommendationChange()
     {
-        if (IsDeveloper || _running || _cardOperation || ShowsProjectCards || !IsVisible ||
+        if (IsDeveloper || _running || _cardOperation || ShowsProjectCards || !IsPresentationVisible ||
             _openDialogs.Count != 0 || !ShowRecommendationBadge || _checkedRecommendation is not { } change || LowerRecommendation() != change ||
             !_shownRecommendations.Add(change.Recommended))
             return;
@@ -178,7 +178,7 @@ public sealed partial class MainWindow
         Build();
         RecordSelectedCardStatus();
         dialog = AccessibleDialog("권장 버전이 바뀌었습니다", DialogCard(body), later, accept);
-        _ = dialog.ShowDialog(this);
+        _ = dialog.ShowDialog(PresentationWindow);
     }
 
     private bool ShowRecommendationBadge => !IsDeveloper &&
