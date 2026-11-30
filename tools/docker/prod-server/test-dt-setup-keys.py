@@ -10,6 +10,7 @@ from pathlib import Path
 import pty
 import pwd
 import select
+import shutil
 import signal
 import stat
 import subprocess
@@ -32,8 +33,13 @@ PLAINTEXT = (b"-----BEGIN PRIVATE KEY-----", b"-----BEGIN EC PRIVATE KEY-----")
 
 
 def run(*args, **kwargs):
-    return subprocess.run([str(arg) for arg in args], check=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, timeout=90, **kwargs).stdout
+    result = subprocess.run([str(arg) for arg in args], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=90, **kwargs)
+    if result.returncode:
+        assert not any(secret in result.stdout for secret in (PASSWORD, WRONG) + PLAINTEXT), "Secret in subprocess output"
+        raise AssertionError("{} exited {}: {}".format(Path(args[0]).name, result.returncode,
+                                                       result.stdout.decode("utf-8", "replace")))
+    return result.stdout
 
 
 def server(*args):
@@ -134,7 +140,7 @@ def prove_client(config, work, label):
     assert len(list(app.rglob("game.sh"))) == 1
 
 
-def prove_start_is_fenced():
+def prove_start_is_fenced(executable):
     # Execute the real server entry point during the passphrase prompt, after the
     # restore has acquired the exclusive lock and before any key can be published.
     with Path("/dt/store/.maintenance.lock").open("rb") as lock:
@@ -144,7 +150,7 @@ def prove_start_is_fenced():
             pass
         else:
             raise AssertionError("Restore did not hold the server maintenance fence")
-    process = subprocess.run([str(SERVER), "serve", "--config", str(SETTINGS)], stdout=subprocess.PIPE,
+    process = subprocess.run([str(executable), "serve", "--config", str(SETTINGS)], stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, timeout=10)
     assert process.returncode == 1
     assert not run("ss", "-H", "-ltn", "sport = :18500")
@@ -167,9 +173,6 @@ def main(setup, boot):
         client_data = work / "client-data"
         client_data.mkdir()
         os.environ["XDG_DATA_HOME"] = str(client_data)
-        proof_temp = work / "proof-tmp"
-        proof_temp.mkdir()
-        os.environ["TMPDIR"] = str(proof_temp)
         config = prepare_client(work, settings)
         prove_client(config, work, "before")
         released = {p: (p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
@@ -245,8 +248,12 @@ def main(setup, boot):
                     expected=b"differs from")
         assert inventory() == foreign_inventory
         SIGNING.unlink()
+        # A rejected CLI command may write a diagnostic beside its executable.
+        # Use an identical disposable copy so the installed publish stays immutable.
+        probe = work / "startup-probe"
+        shutil.copytree(str(SERVER.parent), str(probe))
         key_command(setup, "key-restore", "--backup", backup, "--confirm", prompts=((enter, PASSWORD),),
-                    before_input=prove_start_is_fenced)
+                    before_input=lambda: prove_start_is_fenced(probe / SERVER.name))
         print("PASS foreign existing key preserved and concurrent server startup fenced")
         assert stat.S_IMODE(SIGNING.stat().st_mode) == 0o400
         assert run("openssl", "pkey", "-in", SIGNING, "-pubout", "-outform", "DER") == der
@@ -260,11 +267,12 @@ def main(setup, boot):
 
         credential, = client_data.rglob("key-recovery-pc.keycred")
         assert stat.S_IMODE(credential.stat().st_mode) == 0o600
-        assert not list(proof_temp.iterdir()), "Key proof left temporary files"
+        assert not list(Path(tempfile.gettempdir()).glob("dt-setup-key-proof-*")), "Key proof left temporary files"
         control = Path("/dt/.dt-setup")
         for path in list(work.rglob("*")) + list(KEYS.rglob("*")) + list(control.rglob("*")) + [
                 Path.home() / ".bash_history"]:
-            if path.is_file() and path not in (SIGNING, credential):
+            probe_payload = path.parent == probe and (SERVER.parent / path.name).is_file()
+            if path.is_file() and path not in (SIGNING, credential) and not probe_payload:
                 data = path.read_bytes()
                 assert not any(secret in data for secret in (PASSWORD, WRONG) + PLAINTEXT), str(path)
         if boot == "systemd":
