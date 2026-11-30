@@ -55,14 +55,15 @@ internal static partial class ReleaseRetention
     private static DistributionMaintenanceLease Offline(string root)
     {
         _ = AuthorityStore.InspectExisting(root, validateHistory: false);
+        DistributionMaintenanceLease lease;
+        try { lease = DistributionMaintenanceLease.Acquire(root, exclusive: true, create: false); }
+        catch (IOException error) { throw new ReleaseMaintenanceException("release-maintenance-lock", StopService, error); }
         try
         {
-            var lease = DistributionMaintenanceLease.Acquire(root, exclusive: true, create: false);
             if (!Path.Exists(SafePath.ResolveInsideChecked(root, "restore-staged.json"))) return lease;
-            lease.Dispose();
             throw new ReleaseMaintenanceException("release-staged-root", "Release maintenance cannot run against a staged restore.");
         }
-        catch (IOException error) { throw new ReleaseMaintenanceException("release-maintenance-lock", StopService, error); }
+        catch { lease.Dispose(); throw; }
     }
 
     private static AuthenticationProcessLease? ExistingAuthenticationLease(string root)

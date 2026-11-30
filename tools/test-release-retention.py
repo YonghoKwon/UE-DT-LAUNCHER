@@ -1,4 +1,7 @@
 """Published server release lifecycle and forced recovery on a new private fixture."""
+from ci_text import configure_console
+configure_console()
+
 import argparse
 import base64
 import contextlib
@@ -126,10 +129,10 @@ def main():
     archived_ids = [f"demo/prod/stable/1.0.{index}/windows-x64" for index in range(1, 4)]
     require([row["releaseId"] for row in preview["plan"]["candidates"]] == archived_ids, "Prune did not select the first three")
 
-    loopback_client = build_opener(ProxyHandler({}))
+    request_url = build_opener(ProxyHandler({})).open
 
     def request(path, token=fixture_token):
-        with loopback_client.open(Request(address + path, headers={"Authorization": "Bearer " + token}), timeout=5) as response:
+        with request_url(Request(address + path, headers={"Authorization": "Bearer " + token}), timeout=5) as response:
             return response.read()
 
     catalog_path = "/api/v1/catalog?selectionPolicy=explicit-promotion-v1"

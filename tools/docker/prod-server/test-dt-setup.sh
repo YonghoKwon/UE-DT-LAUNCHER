@@ -423,6 +423,7 @@ if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
     as_user "$server" release delete --apply --plan "$lifecycle/delete.json" --confirm --config "$config"
     [[ $(as_user "$server" release format --config "$config") == 2 ]]
     as_user python3 -B /dt/tools/dt-setup-cron.py start
+    wait_http /api/v1/catalog 401
     setup "$two" verify
     upgraded_active=$(readlink /dt/publish/dt-current)
     service_before=$(ss -H -ltnp 'sport = :18500')
