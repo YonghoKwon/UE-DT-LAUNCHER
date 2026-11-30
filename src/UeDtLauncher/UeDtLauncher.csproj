@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="UeDtLauncher.Tests" />
+    <InternalsVisibleTo Include="LauncherUpdateTrialFixture" />
     <AvaloniaResource Include="Assets/Branding/posco-dx-korean.png" />
     <AvaloniaResource Include="Assets/Tray/*.ico" />
   </ItemGroup>

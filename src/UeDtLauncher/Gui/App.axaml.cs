@@ -9,6 +9,7 @@ namespace UeDtLauncher.Gui;
 public sealed partial class App : Application
 {
     internal LauncherGuiInstance? GuiInstance { get; set; }
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -19,29 +20,92 @@ public sealed partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var startup = LauncherStartupOptions.Discover(desktop.Args ?? Array.Empty<string>());
-            var window = new MainWindow(startup);
-            desktop.MainWindow = window;
-            desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
-            if (GuiInstance is { } instance)
-                instance.SetActivationHandler(token => Dispatcher.UIThread.InvokeAsync(
-                    window.OpenFromTray, DispatcherPriority.Normal, token).GetTask());
-
-            var icon = new TrayIcon { IsVisible = false };
-            if (icon.NativeMenuExporter is not null)
-            {
-                var tray = new LauncherTray(this, window, icon);
-                desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                window.EnablePresentationRelease(presentation => desktop.MainWindow = presentation, () =>
-                {
-                    tray.Dispose();
-                    Dispatcher.UIThread.Post(() => desktop.TryShutdown());
-                });
-                desktop.Exit += (_, _) => window.EndSession();
-            }
-            else icon.Dispose();
+            var startup = LauncherStartupOptions.Discover(desktop.Args ?? Array.Empty<string>(),
+                baseDirectory: LauncherUpdateStartup.BaseDirectory);
+            StartDesktop(desktop, startup);
         }
 
         base.OnFrameworkInitializationCompleted();
     }
+
+    private void StartDesktop(IClassicDesktopStyleApplicationLifetime desktop, LauncherStartupOptions startup)
+    {
+        var trial = LauncherUpdateStartup.IsTrial;
+        var window = new MainWindow(startup, null, null, startServices: true, deferServices: trial);
+        desktop.MainWindow = window;
+        desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+        if (trial)
+        {
+            window.Opacity = 0;
+            window.IsEnabled = false;
+            window.ShowActivated = false;
+            if (!window.CanConfirmLauncherStartup) throw new InvalidDataException("Launcher window could not load its configuration.");
+        }
+
+        var icon = new TrayIcon { IsVisible = false };
+        LauncherTray? tray = null;
+        if (icon.NativeMenuExporter is not null)
+        {
+            tray = new LauncherTray(this, window, icon, activate: !trial);
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            window.EnablePresentationRelease(presentation => desktop.MainWindow = presentation, () =>
+            {
+                tray.Dispose();
+                Dispatcher.UIThread.Post(() => desktop.TryShutdown());
+            });
+            desktop.Exit += (_, _) => window.EndSession();
+        }
+        else
+        {
+            icon.Dispose();
+            if (trial) throw new InvalidOperationException("Launcher tray is unavailable.");
+        }
+
+        if (trial)
+        {
+            window.Opened += async (_, _) =>
+            {
+                LauncherGuiInstance? reserved = null;
+                var enabled = 0;
+                if (!await LauncherUpdateStartup.ConfirmTrialAsync(() =>
+                {
+                    reserved = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
+                        LauncherUpdateStartup.TrialAttempt);
+                    if (reserved is null) return false;
+                    reserved.SetActivationHandler(token => Volatile.Read(ref enabled) == 1
+                        ? Dispatcher.UIThread.InvokeAsync(window.OpenFromTray, DispatcherPriority.Normal, token).GetTask()
+                        : Task.FromResult(false));
+                    return true;
+                }, () => reserved?.Dispose(), async () => await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    window.Opacity = 1;
+                    return window.IsVisible;
+                }, DispatcherPriority.Background)))
+                {
+                    desktop.Shutdown(1);
+                    return;
+                }
+                desktop.Exit += (_, _) => reserved!.Dispose();
+                tray!.Activate();
+                window.IsEnabled = true;
+                window.ShowActivated = true;
+                window.Activate();
+                Volatile.Write(ref enabled, 1);
+                window.StartDeferredServices();
+                LauncherUpdateStartup.BeginStaging();
+                _ = LauncherUpdateStartup.WatchTrialControllerAsync(() =>
+                    Dispatcher.UIThread.Post(() => desktop.TryShutdown()));
+            };
+        }
+        else
+        {
+            if (GuiInstance is { } instance) BindActivation(instance, window);
+            window.Opened += (_, _) => LauncherUpdateStartup.BeginStaging();
+        }
+        desktop.Exit += (_, _) => LauncherUpdateStartup.EndStaging();
+    }
+
+    private static void BindActivation(LauncherGuiInstance instance, MainWindow window) =>
+        instance.SetActivationHandler(token => Dispatcher.UIThread.InvokeAsync(
+            window.OpenFromTray, DispatcherPriority.Normal, token).GetTask());
 }

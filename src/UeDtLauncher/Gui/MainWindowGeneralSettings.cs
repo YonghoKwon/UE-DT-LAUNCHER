@@ -49,6 +49,8 @@ public sealed partial class MainWindow
             KeyValue("런처 버전", LauncherDisplayVersion),
             KeyValue("PC 이름", Environment.MachineName),
             KeyValue("지원 ID", LauncherUiError.IsSupportTag(supportId) ? supportId! : "없음"))));
+        if (LauncherUpdateStartup.Notice() is { } launcherNotice)
+            info.Children.Add(Muted(launcherNotice, LauncherVisualTokens.FontCaption));
         info.Children.Add(EnterpriseButton("지원 정보 복사", "settings-copy-support-info", async (_, _) =>
         {
             try

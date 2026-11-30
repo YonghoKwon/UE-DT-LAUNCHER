@@ -51,7 +51,7 @@ public sealed partial class MainWindow : Window
     private readonly Func<string, bool, DoctorTarget?, CancellationToken, Task<DoctorReport>> _doctor;
     private readonly Func<Task<ManagedAgentResponse>> _agentStatusProbe;
     private bool _windowMetricsInitialized;
-    private readonly bool _allowAutomaticChecks;
+    private bool _allowAutomaticChecks;
     private readonly string? _preferencesPath;
     internal Task StartupCompletion { get; private set; } = Task.CompletedTask;
     private int _layoutBucket = -1;
@@ -75,7 +75,7 @@ public sealed partial class MainWindow : Window
     private long _speedLastTickMs;
     private double _speedBytesPerSecond;
 
-    private string BaseDir => Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+    private string BaseDir => LauncherUpdateStartup.BaseDirectory;
     private string ConfigPath => ResolvePath(_configPathBox?.Text ?? _configDraft ?? _startupOptions.ConfigPath);
     private bool IsDeveloper => _viewModel.IsDeveloper;
     private string CurrentPlatform => OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
@@ -101,7 +101,8 @@ public sealed partial class MainWindow : Window
         Func<LauncherConfig, Task<RollbackPreview?>>? managedRollbackPreview = null,
         string? preferencesPath = null,
         Func<Task<ManagedAgentResponse>>? agentStatusProbe = null,
-        Func<LauncherConfig, bool, Action<string>, Task<PortableMaintenanceResult>>? runPortableMaintenance = null)
+        Func<LauncherConfig, bool, Action<string>, Task<PortableMaintenanceResult>>? runPortableMaintenance = null,
+        bool deferServices = false)
     {
         _uiBackend = backend ?? new LauncherUiBackend();
         _runtimeConfigLoader = runtimeConfigLoader ?? (path => LauncherPaths.LoadResolvedAsync(path));
@@ -117,7 +118,7 @@ public sealed partial class MainWindow : Window
         _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunAsync(path, online, token, target: target));
         _agentStatusProbe = agentStatusProbe ?? (() => new ManagedAgentClient().SendAsync("status", timeout: TimeSpan.FromSeconds(2)));
         _startupOptions = startupOptions;
-        _allowAutomaticChecks = startServices;
+        _allowAutomaticChecks = startServices && !deferServices;
         _preferencesPath = preferencesPath;
         if (model is not null) _viewModel = model;
         if (IsDeveloper) _developerHistory.CollectionChanged += (_, _) => RefreshDeveloperHistory();
@@ -131,16 +132,24 @@ public sealed partial class MainWindow : Window
 
         _agentStatusTimer.Tick += async (_, _) => await PollStatusAsync();
         StartStatusPolling();
-        AttachPresentation(this);
-        if (startServices) Opened += (_, _) =>
-        {
-            if (!_startupStarted)
-            {
-                _startupStarted = true;
-                StartupCompletion = StartAsync();
-            }
-        };
+        AttachPresentation(this, startServices);
+        if (_allowAutomaticChecks) Opened += (_, _) => StartOpenedServices();
+    }
 
+    internal bool CanConfirmLauncherStartup => _configurationError is null;
+
+    internal void StartDeferredServices()
+    {
+        _allowAutomaticChecks = true;
+        StartStatusPolling();
+        StartOpenedServices();
+    }
+
+    private void StartOpenedServices()
+    {
+        if (_startupStarted) return;
+        _startupStarted = true;
+        StartupCompletion = StartAsync();
     }
 
     private async Task StartAsync()

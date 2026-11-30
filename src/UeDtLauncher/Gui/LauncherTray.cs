@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Platform;
 using Avalonia.Styling;
+using Avalonia.Threading;
 
 namespace UeDtLauncher.Gui;
 
@@ -22,26 +23,37 @@ internal sealed class LauncherTray : IDisposable
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
 
-    internal LauncherTray(Application app, MainWindow window, TrayIcon icon)
+    internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true)
     {
         (_app, _window, _icon) = (app, window, icon);
         var open = new NativeMenuItem("열기");
         var exit = new NativeMenuItem("종료");
-        open.Click += (_, _) => window.OpenFromTray();
-        _check.Click += async (_, _) => await window.CheckTrayUpdatesAsync();
-        exit.Click += async (_, _) => await window.ExitFromTrayAsync();
+        open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
+        _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
+        exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
         _menu.Items.Add(open);
         _menu.Items.Add(_check);
         _menu.Items.Add(new NativeMenuItemSeparator());
         _menu.Items.Add(exit);
-        _menu.Opening += (_, _) => _check.IsEnabled = window.TrayCheckAvailable;
+        _menu.Opening += (_, _) =>
+        {
+            open.IsEnabled = exit.IsEnabled = _active;
+            _check.IsEnabled = _active && window.TrayCheckAvailable;
+        };
         _icon.Menu = _menu;
-        _icon.Clicked += (_, _) => window.OpenFromTray();
+        _icon.Clicked += (_, _) => { if (_active) window.OpenFromTray(); };
         _window.TrayStatusChanged += Render;
+        LauncherUpdateStartup.StatusChanged += QueueRender;
         Render();
         TrayIcon.SetIcons(app, new TrayIcons { icon });
         _icon.IsVisible = true;
         window.EnableTray((config, platform, token) => CatalogSnapshotService.LoadAsync(config, platform, token, includeImages: false));
+        if (activate) Activate();
+    }
+
+    internal void Activate()
+    {
+        _active = true;
     }
 
     private void Render()
@@ -54,6 +66,8 @@ internal sealed class LauncherTray : IDisposable
         _menu.Items.Remove(_separator);
         foreach (var row in _rows) _menu.Items.Remove(row);
         _rows.Clear();
+        if (LauncherUpdateStartup.Notice() is { } launcherNotice)
+            _rows.Add(new NativeMenuItem(launcherNotice) { IsEnabled = false });
         foreach (var project in status.Projects.Take(5))
             _rows.Add(new NativeMenuItem($"{project.Name}: {project.Status}") { IsEnabled = false });
         if (status.Projects.Count > 5)
@@ -63,6 +77,14 @@ internal sealed class LauncherTray : IDisposable
         for (var index = 0; index < _rows.Count; index++)
             _menu.Items.Insert(3 + index, _rows[index]);
     }
+
+    private void QueueRender() => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_disposed) Render();
+    });
+
+    private bool _disposed;
+    private bool _active;
 
     internal static NativeMenuItem CreateCheckItem() => new(CheckLabel) { ToolTip = CheckDescription };
 
@@ -84,6 +106,8 @@ internal sealed class LauncherTray : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        LauncherUpdateStartup.StatusChanged -= QueueRender;
         _window.TrayStatusChanged -= Render;
         // Avalonia removes and disposes the former icon when its collection is detached.
         TrayIcon.SetIcons(_app, null);

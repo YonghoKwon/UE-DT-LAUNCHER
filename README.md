@@ -31,6 +31,8 @@ flowchart LR
 
 nginx를 통해 허용된 PC가 Catalog·파일을 받습니다. 관리형에서는 업데이트 서비스가 설치하고, 런처는 사용자 세션에서 앱을 실행합니다.
 
+Windows portable GUI와 Linux portable CLI는 권한이 있는 런처 권장판을 받아 다음 시작에 적용합니다. 기존에 설정된 PC는 최초 한 번 신뢰한 ZIP으로 실행 파일을 같은 경로에 덮어씁니다. 관리형 런처 업데이트는 관리자가 진행합니다. [portable 런처 업데이트](docs/reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)
+
 ## 배포 흐름
 
 ```mermaid

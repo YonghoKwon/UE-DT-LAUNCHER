@@ -171,7 +171,8 @@ publish/bin/obj, 테스트 로그·권위 저장소·인증서·토큰, 패키�
 ### 에디션·설치본·CI
 
 - 일반/개발자 GUI는 LauncherBuildInfo의 컴파일 에디션으로 결정한다. config/env/실행 옵션/파일명으로 바꾸지 않는다. Core clientProfile는 CLI/legacy 선택 호환용이며 서버 권한과 혼용하지 않는다.
-- General/Developer GUI의 obj/bin·assembly를 분리하고 Developer의 브랜드 URI는 실제 assembly로 해석한다. 공통 runtime-host UeDtLauncher는 developer ZIP/설치본에도 포함한다. 런처 self-update 자동 교체는 사용하지 않고 원본 설정/pending을 보존한다.
+- General/Developer GUI의 obj/bin·assembly를 분리하고 Developer의 브랜드 URI는 실제 assembly로 해석한다. 공통 runtime-host UeDtLauncher는 developer ZIP/설치본에도 포함한다.
+- Windows x64 portable GUI와 Linux x64 portable CLI는 배포 프로젝트 `ue-dt-launcher`의 OS별 prod/stable 권장판을 인증·서명·전체 파일 해시 검증 후 자동 준비한다. 다음 시작에서 현재 권한을 조회한다. 후보의 준비 응답과 Windows 창 확인을 검증하고 시도별 확인 표식을 저장한 뒤에만 활성 슬롯을 게시한다. 재시작·빌드 정보도 확인 표식이 일치하는 활성판·이전판만 사용한다. 실패 시 직전 정상판을 시작하고 같은 판 재시도를 차단한다. 설정·credential·설치 상태·기존 self-update 입력과 pending을 보존한다. 관리형 런처는 설치본 경로를 사용하며 Agent·서비스는 자체 교체하지 않는다.
 - 일반 MSI는 일반/Agent, 개발자 MSI는 일반/개발자/Agent이며 같은 제품 계열의 동일 버전 중복을 차단한다. RPM developer addon은 exact base version 의존성과 별도 파일 소유권을 가진다. 실제 설치/계정은 별도 인수다.
 - RPM은 고유 실행 폴더·정확한 파일 경로·data-only newc 검사·payload hash/권한 확인을 지킨다. stale wildcard/미검증 publish 생략을 금지한다. stable은 같은 commit functional gate와 signer/fingerprint 검증 후에만 공개하며 실제 인증서/설치 인수와 구분한다.
 - 회사 인수 준비 도구는 미실행 계획만 생성한다. 현재 호스트의 install/service/account/reboot를 수행하지 않는다. Git 없는 mirror의 source 상태를 clean/0으로 보충하지 않으며 출처 hash·사후 copy 대조와 build attestation을 구분한다.
@@ -195,7 +196,7 @@ publish/bin/obj, 테스트 로그·권위 저장소·인증서·토큰, 패키�
 - 개발자 명령을 보존하되 서버 권한을 확대하지 않습니다. 배포 서버 모드 GUI는 현재 OS용 릴리스를 선택합니다.
 - 이미지 누락·손상·과대 파일은 브랜드 fallback으로 처리합니다. 키보드·focus·스크린리더·DPI를 확인합니다.
 - single-file 네이티브 라이브러리 포함 옵션과 XAML의 &amp; escaping을 유지합니다.
-- 일반 GUI는 자동 점검만 합니다. 설치는 사용자 동작, rollback은 확인 후 실행합니다. 무인 서비스와 구분합니다.
+- 일반 GUI의 DT 프로그램 자동 작업은 점검에 한정합니다. DT 설치는 사용자 동작, rollback은 확인 후 실행합니다. Windows portable 런처 자체 업데이트는 위 에디션·설치본 정책을 적용합니다.
 - 재시도 context는 첫 비동기 I/O 전에 현재 작업과 정확한 선택에 결속한다. 복원 preview 실패는 새 preview/확인으로, 정리 실패는 같은 정리로만 재시도한다. 확인 취소는 이전 presentation·선택·유효 resume를 보존한다.
 - 복구 commit 뒤 mutation cancellation을 종료하고 읽기 전용 후속 조회 제목/단계를 사용한다. 관리형 preview의 응답 selection이 다르면 확인창을 열지 않는다. 완료 후 조회 실패는 재적용 근거가 아니다.
 - 수동 정리의 삭제 성공/실패/실제 잔여 수를 반환하며 일부 실패를 보관 완료로 표시하지 않는다. 자동 엔진 prune 정책과 수동 결과를 구분하고 staging/backups 전용 경로만 정리한다.

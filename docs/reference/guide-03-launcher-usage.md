@@ -282,7 +282,30 @@ UE 인수는 앱의 독자적인 쓰기 위치를 강제 변경하지 않습니�
 
 기본 CLI 오류는 코드·정제된 원인·다음 조치·지원 ID 한 줄입니다. 명시적 `--error-details`는 예외 타입 체인만 추가하며 stack/예외 원문은 출력하지 않습니다. crash 로그에는 개인키·토큰/인증 헤더·사용자 프로필을 정제한 상세를 남기고 지원 ID로 연결합니다. 리디렉션 출력은 UTF-8이며 OS 콘솔 코드 페이지를 변경하지 않습니다.
 
-`ServiceModeConfig.RollbackOnHealthCheckFailure`와 `ProcessName`, `SelfUpdateConfig.AutoApply`, `AppPidInfo`는 JSON/모델 호환을 위해 남긴 값입니다. 현재 운영 진입점은 자동 health-failure rollback·이름 기반 프로세스 제어·런처 자동 적용을 하지 않습니다. 기존 `AppPidPath`의 불명 실행 차단은 계속 사용합니다.
+`ServiceModeConfig.RollbackOnHealthCheckFailure`와 `ProcessName`, `SelfUpdateConfig.AutoApply`, `AppPidInfo`는 JSON/모델 호환 값입니다. DT 프로그램의 서비스 복원은 운영자가 확인하고 기존 `AppPidPath`의 불명 실행 차단을 사용합니다. 런처 자체 업데이트는 아래에서 설명하는 별도 배포 프로젝트의 권한과 서명을 사용합니다.
+
+## Portable 런처 자체 업데이트
+
+지원 경로는 Windows x64 portable GUI와 Linux x64 portable CLI `run`입니다. Windows에서는 평소처럼 `%LOCALAPPDATA%\UE-DT-Launcher\windows\UeDtLauncher.exe`를 실행하고, Linux에서는 기존 디렉터리에서 `./UeDtLauncher run --config launcher.config.json`을 사용합니다. 개발자 에디션은 기존 에디션 실행 파일을 사용합니다. 관리형 런처 업데이트는 관리자가 진행합니다. MSI/RPM, Agent, 서비스, 예약 점검은 자체 교체 경로를 사용하지 않습니다.
+
+### 기존 PC의 최초 한 번
+
+1. 운영자가 지정한 Release에서 해당 OS 및 에디션의 portable ZIP을 받고 게시된 SHA-256과 비교합니다. Windows PowerShell은 `Get-FileHash -Algorithm SHA256 -LiteralPath <ZIP>`, Linux는 `sha256sum <ZIP>`을 사용합니다.
+2. 런처를 종료합니다. Windows에서 트레이에 남아 있으면 트레이의 **종료**를 선택합니다. Linux에서는 먼저 해당 CLI의 작업이 끝나도록 기다립니다.
+3. ZIP을 임시 폴더에 풀고 해당 에디션의 실행 파일을 현재 portable 디렉터리의 같은 이름으로 덮어씁니다. 개발자 ZIP은 함께 포함된 일반 실행 파일도 복사합니다. Linux에서 필요하면 복사한 실행 파일에 `chmod u+x`를 적용합니다. 기존 `launcher.config.json`, 등록 키, 공개 검증 키, 설치된 DT 앱과 데이터는 그대로 둡니다. 이 단계는 이전 판으로 이미 설정된 PC에 한 번만 필요합니다.
+4. 원래 실행 경로로 시작합니다. 서버에서 런처 프로젝트 권한을 받은 PC는 Windows GUI 시작 및 트레이 점검에서, Linux는 정상 `run` 완료 뒤에 새 판을 받아 둡니다. 다음 시작에 아직 권장되고 권한이 있는지 확인합니다. 오프라인 또는 인증 실패 시 현재 정상판으로 시작하며 준비 기록을 보존합니다.
+
+Windows 트레이·설정의 **런처 새 버전 있음 — 다음 시작 때 적용**은 다운로드와 전체 검증 완료를 의미합니다. 첫 실행 확인에 실패하면 이전 정상판을 실행하고 실패한 버전과 사유를 알립니다. 같은 릴리스는 다시 시도하지 않습니다. `--build-info`는 현재 실행 가능한 정상판의 버전과 커밋을 조회합니다. 실행 중인 DT 프로그램과 기존 설치·자격 증명을 보존합니다. 런처 다운로드와 버전 슬롯은 설치당 총 4 GiB까지 사용합니다. 한도에 도달하면 기존 슬롯을 보존하고 새 다운로드를 보류합니다.
+
+저장 한도 안내는 보류된 권장판에 적용합니다. 온라인 확인에서 해당 권장판이 바뀌면 기존 안내를 해제합니다. 공간 확보가 필요하면 관리자는 해당 portable 설치의 런처와 여기서 시작한 DT 프로그램을 정상 종료합니다. `launcher-update-state`의 일반·개발자 상태에서 `active`, `previous`, `pending`, `trial`이 참조하는 슬롯을 모두 확인해 유지합니다. `launcher-versions`에서 그 외 슬롯만 별도의 사용자 소유 보관 위치로 이동합니다. 슬롯 이름은 버전과 Manifest 해시로 구성됩니다. 상태 파일과 고정 실행 파일은 유지합니다. 원래 경로에서 런처를 다시 실행해 다운로드가 재개되는지 확인합니다.
+
+### 런처 판 발행
+
+1. 운영자는 동일 커밋 및 증가하는 제품 버전의 General/Developer portable 단일 파일을 OS별로 공식 게시하고 지정된 서명 정책을 적용합니다. 해당 OS에서 `python tools/package-launcher-update.py --general <일반 실행 파일> --developer <개발자 실행 파일> --output <새 폴더>`로 두 실행 파일과 빌드 설명이 담긴 ZIP, 외부 `release.json`을 생성합니다.
+2. 기본 FTP 경로에서는 생성된 ZIP과 `release.json`을 지정 반입 폴더에 전송한 뒤 운영자가 기존 `uedt-intake.sh <반입 폴더>`를 실행합니다. 서명 HTTP가 활성화된 환경에서는 패키징 명령에 `--http-config <개발자 portable 설정>`을 추가합니다. 이 옵션은 동일 ZIP을 기존 `publish-package`에 넘기며, 중단 시 출력된 작업 경로를 `publish-package --resume`으로 이어받습니다. 해당 개발자 PC는 `ue-dt-launcher:prod:stable` 릴리스 및 별도 업로드 권한이 필요합니다.
+3. 운영자는 두 반입 경로 모두에서 제품 승인과 승격을 별도로 확인합니다. 프로젝트는 `ue-dt-launcher`, 환경은 `prod`, 채널은 `stable`, 플랫폼은 `windows-x64` 또는 `linux-x64`입니다. 업데이트 대상 PC에는 기존 릴리스 grant 정책으로 해당 트랙 접근을 부여합니다. 이 프로젝트는 DT 프로젝트 카드에서 숨깁니다. [서버 접수와 승격 절차](distribution-workflow.md#선택형-서명-http-업로드)
+
+## 업로드와 플랫폼별 안내
 
 개발자 업로드는 공통 CLI `upload`이며 일반/개발자 빌드 모두 사용할 수 있습니다. 서버 권한을 늘리는 옵션은 없습니다. 프로필 최초 준비와 버전마다 전송·서버 console 확인 순서는 [기능 지도 B2~B6](feature-workflow.md#b2-releasejson-만들기--개발-pc-powershell)를 따릅니다.
 

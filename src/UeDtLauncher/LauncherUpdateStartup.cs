@@ -1,0 +1,529 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+using UeDtLauncher.Gui;
+
+namespace UeDtLauncher;
+
+internal static class LauncherUpdateStartup
+{
+    private const string SlotArgument = "--launcher-slot-session";
+    private const string Administrator = "런처 업데이트는 관리자가 진행합니다.";
+    private static string? _root;
+    private static PortableLauncherUpdate? _update;
+    private static LauncherConfig? _config;
+    private static bool _managed;
+    private static NamedPipeClientStream? _trial;
+    private static NamedPipeClientStream? _trialController;
+    private static string? _attempt;
+    private static LauncherUpdateSlot? _trialSlot;
+    private static SingleInstanceLock? _session;
+    private static readonly CancellationTokenSource StagingLifetime = new();
+    private static Task? _staging;
+    private sealed record TrialProcess(Process Process, NamedPipeServerStream? Channel, LauncherGuiInstance? Receiver) : IDisposable
+    {
+        public void Dispose()
+        {
+            Channel?.Dispose();
+            Receiver?.Dispose();
+            Process.Dispose();
+        }
+    }
+
+    internal static string BaseDirectory => _root ?? AppContext.BaseDirectory;
+
+    internal static string? Notice()
+    {
+        if (_managed) return Administrator;
+        try { return _update?.Notice; }
+        catch (Exception error) when (Expected(error)) { return null; }
+    }
+
+    internal static bool IsTrial => _trial is not null;
+    internal static string TrialAttempt => _attempt ?? throw new InvalidOperationException("No launcher trial was started.");
+    internal static event Action? StatusChanged;
+
+    internal static bool WantsGui(string[] args) =>
+        Program.StartsGui(args.Length >= 3 && args[0] == SlotArgument ? args[3..] : args);
+
+    internal static bool TryEnter(ref string[] args, out int exit)
+    {
+        exit = 0;
+        var executable = Environment.ProcessPath;
+        if (executable is null || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+            !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return false;
+        var directory = Path.GetDirectoryName(executable)!;
+        var dispatch = args.Length >= 3 && args[0] == SlotArgument;
+        string? pipe = null;
+        if (dispatch)
+        {
+            var parent = Directory.GetParent(directory);
+            if (parent?.Name != PortableLauncherUpdate.VersionsDirectory ||
+                parent.Parent is null || args[1] is not ("active" or "trial" or "probe") ||
+                !Guid.TryParseExact(args[2], "N", out _))
+            {
+                exit = 2;
+                return true;
+            }
+            _root = parent.Parent.FullName;
+            if (args[1] == "trial") pipe = args[2];
+            args = args[3..];
+        }
+        else _root = directory;
+
+        var gui = Program.StartsGui(args);
+        var buildInfo = args.SequenceEqual(["--build-info"]);
+        var cli = OperatingSystem.IsLinux() && !gui && Program.StartsClientRun(args);
+        var applicable = OperatingSystem.IsWindows() && gui || cli || buildInfo;
+        if (!applicable) return false;
+
+        try
+        {
+            var update = new PortableLauncherUpdate(_root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+            if (!string.Equals(Path.GetFileName(executable), update.ExecutableName, StringComparison.Ordinal)) return false;
+            if (dispatch && buildInfo) return false;
+            var configPath = gui || buildInfo && OperatingSystem.IsWindows()
+                ? LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: _root).ConfigPath
+                : Program.ClientConfigPath(args);
+            _managed = IsManagedRoot(_root);
+            if (!File.Exists(configPath))
+            {
+                if (pipe is not null) throw new InvalidDataException("Launcher trial configuration is unavailable.");
+                return false;
+            }
+            // Managed GUI display configurations can contain only the selected project.
+            var config = JsonFiles.ReadAsync<LauncherConfig>(configPath).GetAwaiter().GetResult();
+            _managed |= config.IsManagedDeployment;
+            if (_managed)
+            {
+                if (pipe is not null) throw new InvalidDataException("Launcher trial cannot use a managed configuration.");
+                if (cli) Console.Error.WriteLine(Administrator);
+                return false;
+            }
+            if (config.Security is null || config.Security.TrustedSigningKeys is null ||
+                config.Security.TrustedSigningKeys.Any(key => key is null) || config.Performance is null)
+                throw new InvalidDataException("Launcher update configuration is incomplete.");
+            LauncherPaths.ResolveInPlace(config, configPath);
+            LauncherConfigValidator.Validate(config);
+            if (!PortableLauncherUpdate.Eligible(config))
+            {
+                if (pipe is not null) throw new InvalidDataException("Launcher trial configuration is ineligible.");
+                return false;
+            }
+            update.CheckProtectedPaths(config, configPath);
+            _update = update;
+            _config = config;
+
+            if (pipe is not null)
+            {
+                _trialSlot = update.ReadState().Trial;
+                if (_trialSlot is null || !SafePath.FileSystemComparer.Equals(executable, update.Executable(_trialSlot)))
+                    throw new InvalidDataException("Launcher process does not match the staged trial.");
+                _attempt = pipe;
+                _trial = new NamedPipeClientStream(".", "ue-dt-launcher-update-" + pipe, PipeDirection.InOut,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                _trial.Connect(5000);
+                if (cli && !ConfirmTrialAsync().GetAwaiter().GetResult())
+                {
+                    exit = 1;
+                    return true;
+                }
+                return false;
+            }
+            if (buildInfo)
+            {
+                var output = UseKnownSlot(update.ConfirmedSlots(update.ReadState()), (slot, token) =>
+                {
+                    var expected = update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                    return ProbeAsync(update.Executable(slot), expected, token).GetAwaiter().GetResult();
+                });
+                if (output is null) return false;
+                Console.Write(output);
+                return true;
+            }
+
+            if (dispatch)
+            {
+                if (gui) HoldSession(update);
+                return false;
+            }
+            var initial = update.ReadState();
+            TrialProcess? promoted = null;
+            var lockUnavailable = false;
+            SingleInstanceLock? lease = null;
+            try { update.TryLock(out lease); }
+            catch (Exception error) when (Expected(error)) { lockUnavailable = true; }
+            if (lease is not null)
+            {
+                using (lease)
+                {
+                    var state = update.RecoverStartupState();
+                    var ownsSession = !gui || HoldSession(update);
+                    if (!ownsSession && ActivateExistingGui()) return true;
+                    if (ownsSession && state.Pending is { } pending)
+                    {
+                        promoted = TryCandidate(update, config, state, pending, args, gui);
+                        if (promoted is null) state = update.ReadState();
+                    }
+                    initial = state;
+                }
+            }
+            else if (gui && !lockUnavailable)
+            {
+                if (ActivateExistingGui() || initial.Trial is not null) return true;
+                HoldSession(update);
+            }
+            if (promoted is not null)
+            {
+                using (promoted)
+                {
+                    if (gui)
+                    {
+                        promoted.Process.WaitForExit();
+                        exit = promoted.Process.ExitCode;
+                    }
+                    else
+                    {
+                        try { exit = ForwardCliAsync(promoted.Process).GetAwaiter().GetResult(); }
+                        catch (Exception error) when (Expected(error)) { exit = 1; }
+                    }
+                }
+                return true;
+            }
+            if (cli && update.Notice is { } status) Console.Error.WriteLine(status);
+            var launchArgs = args;
+            using var normal = UseKnownSlot(update.ConfirmedSlots(initial), (slot, token) =>
+            {
+                update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                ReleaseSession();
+                return Start(update.Executable(slot), launchArgs, "active");
+            });
+            if (normal is null) return false;
+            if (!gui)
+            {
+                normal.WaitForExit();
+                exit = normal.ExitCode;
+            }
+            return true;
+        }
+        catch (Exception error) when (Expected(error))
+        {
+            if (!dispatch) return false;
+            exit = 1;
+            return true;
+        }
+    }
+
+    private static bool ActivateExistingGui() =>
+        LauncherGuiInstance.ActivateExisting(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+
+    internal static void ReleaseSession()
+    {
+        _session?.Dispose();
+        _session = null;
+    }
+
+    internal static async Task<bool> ConfirmTrialAsync(Func<bool>? reserveActivation = null, Action? releaseActivation = null,
+        Func<Task<bool>>? showTrialWindow = null)
+    {
+        var pipe = _trial;
+        _trial = null;
+        if (pipe is null) return true;
+        var accepted = false;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            await WritePhaseAsync(pipe, 1, timeout.Token).ConfigureAwait(false);
+            await ReadPhaseAsync(pipe, 2, timeout.Token).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows() && reserveActivation?.Invoke() != true)
+                return false;
+            _update!.WriteHealth(_attempt!, _trialSlot!);
+            await WritePhaseAsync(pipe, 3, timeout.Token).ConfigureAwait(false);
+            await ReadPhaseAsync(pipe, 4, timeout.Token).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows())
+            {
+                if (showTrialWindow is null || !await showTrialWindow().WaitAsync(timeout.Token).ConfigureAwait(false))
+                    return false;
+                _update.WriteWindowStarted(_attempt!, _trialSlot!);
+            }
+            await WritePhaseAsync(pipe, 5, timeout.Token).ConfigureAwait(false);
+            // After acknowledging readiness, the durable record is the only commit decision.
+            accepted = await WaitForCommitAsync(pipe, () => _update.IsCommitted(_attempt!, _trialSlot!),
+                controllerRequired: OperatingSystem.IsWindows()).ConfigureAwait(false);
+            if (accepted && OperatingSystem.IsWindows()) _trialController = pipe;
+            return accepted;
+        }
+        catch (Exception error) when (Expected(error)) { return false; }
+        finally
+        {
+            if (!accepted) releaseActivation?.Invoke();
+            if (!ReferenceEquals(_trialController, pipe)) pipe.Dispose();
+        }
+    }
+
+    internal static async Task<bool> WaitForCommitAsync(Stream pipe, Func<bool> committed, bool controllerRequired)
+    {
+        using var stop = new CancellationTokenSource();
+        var closed = pipe.ReadAsync(new byte[1], stop.Token).AsTask();
+        try
+        {
+            while (!closed.IsCompleted)
+            {
+                if (committed()) return true;
+                await Task.WhenAny(closed, Task.Delay(50)).ConfigureAwait(false);
+            }
+            return !controllerRequired && committed();
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await closed.ConfigureAwait(false); }
+            catch (Exception error) when (Expected(error)) { }
+        }
+    }
+
+    internal static async Task WatchTrialControllerAsync(Action disconnected)
+    {
+        using var pipe = Interlocked.Exchange(ref _trialController, null);
+        if (pipe is null) return;
+        try { await pipe.ReadAsync(new byte[1], StagingLifetime.Token).ConfigureAwait(false); }
+        catch (Exception error) when (Expected(error)) { }
+        if (!StagingLifetime.IsCancellationRequested) disconnected();
+    }
+
+    internal static void BeginStaging()
+    {
+        if (_config is not null && _update is not null && _staging?.IsCompleted != false)
+            _staging = Task.Run(() => StageAsync(StagingLifetime.Token));
+    }
+
+    internal static void EndStaging()
+    {
+        StagingLifetime.Cancel();
+    }
+
+    internal static async Task StageAsync(CancellationToken cancellationToken)
+    {
+        if (_config is null || _update is null) return;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        try
+        {
+            await _update.StageAsync(_config, LauncherBuildInfo.Version, timeout.Token).ConfigureAwait(false);
+            StatusChanged?.Invoke();
+        }
+        catch (Exception error) when (Expected(error)) { }
+    }
+
+    private static bool HoldSession(PortableLauncherUpdate update) =>
+        _session is not null || update.TrySession(out _session);
+
+    private static TrialProcess? TryCandidate(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state,
+        LauncherUpdateSlot pending, string[] args, bool gui)
+    {
+        var candidateExited = 0;
+        try
+        {
+            using var authorize = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            if (!update.AuthorizeAsync(config, pending, authorize.Token).GetAwaiter().GetResult())
+            {
+                update.Save(state with { Pending = null });
+                return null;
+            }
+        }
+        catch (Exception error) when (Expected(error)) { return null; }
+
+        Process? candidate = null;
+        NamedPipeServerStream? channel = null;
+        LauncherGuiInstance? productionReceiver = null;
+        var transferred = false;
+        var published = 0;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var build = update.VerifySlotAsync(config, pending, timeout.Token).GetAwaiter().GetResult();
+            var executable = update.Executable(pending);
+            update.Save(state with { Trial = pending });
+            ProbeAsync(executable, build, timeout.Token).GetAwaiter().GetResult();
+            var name = Guid.NewGuid().ToString("N");
+            channel = new NamedPipeServerStream("ue-dt-launcher-update-" + name, PipeDirection.InOut, 1,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            candidate = Start(executable, args, "trial", name, redirectOutput: !gui);
+            using var untilExit = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            candidate.EnableRaisingEvents = true;
+            candidate.Exited += (_, _) =>
+            {
+                Interlocked.Exchange(ref candidateExited, 1);
+                try { untilExit.Cancel(); }
+                catch (ObjectDisposedException) { }
+            };
+            if (candidate.HasExited)
+            {
+                Interlocked.Exchange(ref candidateExited, 1);
+                untilExit.Cancel();
+            }
+            channel.WaitForConnectionAsync(untilExit.Token).GetAwaiter().GetResult();
+            if (PeerPid(channel) != candidate.Id) throw new InvalidDataException("Launcher startup peer did not match.");
+            CompleteTrialAsync(channel, () =>
+            {
+                if (!gui) return;
+                productionReceiver = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition)
+                    ?? throw new IOException("The launcher activation receiver is in use.");
+                productionReceiver.SetActivationHandler(token => Volatile.Read(ref published) != 0 && !candidate.HasExited
+                    ? LauncherGuiInstance.ActivateTrialAsync(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition, name, token)
+                    : Task.FromResult(false));
+            }, () =>
+            {
+                if (candidate.HasExited || !update.HasHealth(name, pending, candidate.Id))
+                    throw new InvalidDataException("Launcher startup confirmation was invalid.");
+            }, () =>
+            {
+                if (candidate.HasExited) throw new InvalidDataException("Launcher exited before publication.");
+                update.ConfirmCandidate(pending, name, candidate.Id);
+                untilExit.Token.ThrowIfCancellationRequested();
+                try { update.Commit(pending, name); }
+                catch (Exception error) when (Expected(error) && update.IsCommitted(name, pending)) { }
+            }, untilExit.Token).GetAwaiter().GetResult();
+            if (gui && candidate.HasExited)
+            {
+                update.RejectCommitted(state, pending, name, "candidate-exited");
+                return null;
+            }
+            Volatile.Write(ref published, 1);
+            if (!gui) channel.Dispose();
+            transferred = true;
+            return new(candidate, gui ? channel : null, productionReceiver);
+        }
+        catch (Exception error) when (Expected(error))
+        {
+            var reason = Volatile.Read(ref candidateExited) != 0 ? "candidate-exited" :
+                error is OperationCanceledException ? "startup-timeout" : "startup-verification-failed";
+            update.Reject(state, pending, reason);
+            return null;
+        }
+        finally
+        {
+            if (!transferred)
+            {
+                channel?.Dispose();
+                productionReceiver?.Dispose();
+                candidate?.Dispose();
+            }
+        }
+    }
+
+    internal static async Task ReadPhaseAsync(Stream pipe, byte expected, CancellationToken token)
+    {
+        var response = new byte[1];
+        if (await pipe.ReadAsync(response, token) != 1 || response[0] != expected)
+            throw new InvalidDataException("Launcher startup phase was invalid.");
+    }
+
+    private static ValueTask WritePhaseAsync(Stream pipe, byte phase, CancellationToken token) =>
+        pipe.WriteAsync(new byte[] { phase }, token);
+
+    internal static async Task CompleteTrialAsync(Stream pipe, Action prepareActivation, Action checkHealth, Action commit, CancellationToken token)
+    {
+        await ReadPhaseAsync(pipe, 1, token);
+        prepareActivation();
+        await WritePhaseAsync(pipe, 2, token);
+        await ReadPhaseAsync(pipe, 3, token);
+        checkHealth();
+        await WritePhaseAsync(pipe, 4, token);
+        await ReadPhaseAsync(pipe, 5, token);
+        token.ThrowIfCancellationRequested();
+        commit();
+    }
+
+    internal static T? UseKnownSlot<T>(IEnumerable<LauncherUpdateSlot> candidates, Func<LauncherUpdateSlot, CancellationToken, T?> use) where T : class
+    {
+        foreach (var slot in candidates)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                if (use(slot, timeout.Token) is { } result) return result;
+            }
+            catch (Exception error) when (Expected(error)) { }
+        }
+        return null;
+    }
+
+    private static async Task<string> ProbeAsync(string executable, LauncherPayloadBuild build, CancellationToken token)
+    {
+        var (output, result) = await ReadBuildInfoAsync(executable, token);
+        using var json = JsonDocument.Parse(output);
+        var value = json.RootElement;
+        var expected = LauncherBuildInfo.Edition == LauncherEdition.Developer ? build.Developer : build.General;
+        if (result != 0 || value.GetProperty("version").GetString() != expected ||
+            value.GetProperty("edition").GetString() != LauncherBuildInfo.Edition.ToString() ||
+            value.GetProperty("platform").GetString() != LauncherBuildInfo.Platform)
+            throw new InvalidDataException("Launcher build-info does not match the signed payload.");
+        return output;
+    }
+
+    private static async Task<(string Output, int Exit)> ReadBuildInfoAsync(string executable, CancellationToken token)
+    {
+        using var process = Start(executable, ["--build-info"], "probe", redirectOutput: true);
+        var buffer = new char[4097];
+        var count = await process.StandardOutput.ReadBlockAsync(buffer, token);
+        if (count == buffer.Length) throw new InvalidDataException("Launcher build-info is too large.");
+        await process.WaitForExitAsync(token);
+        return (new string(buffer, 0, count), process.ExitCode);
+    }
+
+    private static async Task<int> ForwardCliAsync(Process process)
+    {
+        using var stdout = Console.OpenStandardOutput();
+        using var stderr = Console.OpenStandardError();
+        await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(stdout),
+            process.StandardError.BaseStream.CopyToAsync(stderr), process.WaitForExitAsync());
+        return process.ExitCode;
+    }
+
+    private static Process Start(string executable, string[] args, string mode, string? attempt = null, bool redirectOutput = false)
+    {
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = redirectOutput,
+            RedirectStandardError = redirectOutput
+        };
+        start.ArgumentList.Add(SlotArgument);
+        start.ArgumentList.Add(mode);
+        start.ArgumentList.Add(attempt ?? Guid.NewGuid().ToString("N"));
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        return Process.Start(start) ?? throw new IOException("The launcher slot could not start.");
+    }
+
+    internal static bool IsManagedRoot(string root, string? overrideInstallRoot = null) =>
+        SafePath.IsInside(ManagedLauncherPathLayout.SystemDefault().InstallRoot, root, SafePath.FileSystemComparison) ||
+        SafePath.IsInside(overrideInstallRoot ?? ManagedLauncherPathLayout.Current().InstallRoot, root, SafePath.FileSystemComparison);
+
+    private static int PeerPid(NamedPipeServerStream pipe)
+    {
+        var handle = pipe.SafePipeHandle;
+        if (OperatingSystem.IsWindows())
+            return GetNamedPipeClientProcessId(handle, out var pid) ? pid : -1;
+        uint size = 3 * sizeof(int);
+        return GetPeerCredentials(handle, 1, 17, out var credentials, ref size) == 0 && size == 3 * sizeof(int)
+            ? credentials.Pid : -1;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PeerCredentials { public int Pid; public uint User; public uint Group; }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out int processId);
+
+    [DllImport("libc", EntryPoint = "getsockopt")]
+    private static extern int GetPeerCredentials(SafePipeHandle socket, int level, int option, out PeerCredentials value, ref uint size);
+
+    internal static bool Expected(Exception error) => error is IOException or InvalidDataException or FormatException or UnauthorizedAccessException or
+        ArgumentException or InvalidOperationException or OperationCanceledException or HttpRequestException or
+        CryptographicException or JsonException or System.ComponentModel.Win32Exception or KeyNotFoundException;
+}

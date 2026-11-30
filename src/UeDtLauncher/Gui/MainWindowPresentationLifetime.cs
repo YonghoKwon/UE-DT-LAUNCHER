@@ -25,18 +25,19 @@ public sealed partial class MainWindow
         _sessionEnded = sessionEnded;
     }
 
-    private void AttachPresentation(Window window)
+    private void AttachPresentation(Window window, bool? trackEnvironment = null)
     {
         _presentationWindow = window;
         var platform = window.PlatformSettings;
-        if (_allowAutomaticChecks && platform is not null)
+        var observeEnvironment = trackEnvironment ?? _allowAutomaticChecks;
+        if (observeEnvironment && platform is not null)
             platform.ColorValuesChanged += OnColorValuesChanged;
         window.Closing += HideToTrayOnClose;
         window.SizeChanged += OnSizeChanged;
         window.ScalingChanged += OnScalingChanged;
         window.Closed += (_, _) =>
         {
-            if (_allowAutomaticChecks && platform is not null)
+            if (observeEnvironment && platform is not null)
                 platform.ColorValuesChanged -= OnColorValuesChanged;
             window.Closing -= HideToTrayOnClose;
             window.SizeChanged -= OnSizeChanged;

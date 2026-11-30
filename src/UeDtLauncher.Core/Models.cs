@@ -69,7 +69,7 @@ public sealed class LauncherConfig
     public List<ProjectUiConfig> Projects { get; set; } = new();
 
     [JsonIgnore] public string? ResolvedReleaseVersion { get; set; }
-    [JsonIgnore] public bool IsManagedDeployment => DeploymentMode.Equals("managed-agent", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore] public bool IsManagedDeployment => string.Equals(DeploymentMode, "managed-agent", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class LauncherPerformanceConfig
@@ -149,7 +149,7 @@ public sealed class SelfUpdateConfig
     public string? ManifestPublicKeyPath { get; set; }
     public string InstallDir { get; set; } = "launcher-update";
     public string EntryPoint { get; set; } = OperatingSystem.IsWindows() ? "UeDtLauncher.exe" : "UeDtLauncher";
-    /// <summary>Legacy JSON compatibility only. Production entry points never automatically apply launcher updates.</summary>
+    /// <summary>Legacy JSON compatibility only. Portable slot updates do not use this setting.</summary>
     public bool AutoApply { get; set; }
 }
 

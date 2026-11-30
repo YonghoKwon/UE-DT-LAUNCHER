@@ -23,16 +23,23 @@ public static partial class Program
         if (args.SequenceEqual(new[] { "runtime-host" }))
         { CliErrors.ConfigureRedirectedConsole(); return RuntimeHost.RunSessionAsync().GetAwaiter().GetResult(); }
 
-        var wantsGui = Has(args, "--gui");
-        var wantsCli = Has(args, "--cli");
-        var isGui = StartsGui(args);
-        // WinExe CLI calls attach before any Console stream initialization; GUI startup never attaches.
-        if (!isGui)
+        try { return RunEntry(ref args); }
+        finally { LauncherUpdateStartup.ReleaseSession(); }
+    }
+
+    private static int RunEntry(ref string[] args)
+    {
+        // Attach before delegation so the fixed entry point preserves the caller's redirected streams.
+        if (!LauncherUpdateStartup.WantsGui(args))
         {
             if (OperatingSystem.IsWindows()) AttachParentConsole();
             CliErrors.ConfigureRedirectedConsole();
         }
-        CrashReporter.Install(Path.Combine(AppContext.BaseDirectory, "logs"));
+        if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit)) return updateExit;
+        var wantsGui = Has(args, "--gui");
+        var wantsCli = Has(args, "--cli");
+        var isGui = StartsGui(args);
+        CrashReporter.Install(Path.Combine(LauncherUpdateStartup.BaseDirectory, "logs"));
         if (args.SequenceEqual(new[] { "--build-info" }))
         {
             Console.WriteLine(JsonSerializer.Serialize(new { version=LauncherBuildInfo.Version, edition=LauncherBuildInfo.Edition.ToString(), platform=LauncherBuildInfo.Platform },JsonFiles.Options));
@@ -52,7 +59,8 @@ public static partial class Program
         }
 
         var diagnosticCommand = !isGui && CliArgs(args, wantsCli).FirstOrDefault() is "doctor" or "diagnostics" or "scheduled-check" or "operation";
-        if (File.Exists(SelfUpdateManager.PendingFilePath)) Console.Error.WriteLine(LauncherBuildInfo.UpdateNotice);
+        if (File.Exists(Path.Combine(LauncherUpdateStartup.BaseDirectory, "self-update-pending.json")))
+            Console.Error.WriteLine(LauncherBuildInfo.UpdateNotice);
 
         if (isGui)
         {
@@ -69,11 +77,18 @@ public static partial class Program
 
             try
             {
-                using var instance = LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
-                if (instance is null) return 0;
+                var isTrial = LauncherUpdateStartup.IsTrial;
+                using var instance = isTrial ? null :
+                    LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+                if (!isTrial && instance is null) return 0;
                 return BuildAvaloniaApp()
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)
                     .StartWithClassicDesktopLifetime(GuiArgs(args));
+            }
+            catch (Exception ex) when (LauncherUpdateStartup.IsTrial)
+            {
+                CrashReporter.Report(ex, "launcher-update-trial");
+                return 1;
             }
             catch (Exception ex) when (OperatingSystem.IsLinux())
             {
@@ -88,8 +103,21 @@ public static partial class Program
             }
         }
 
-        return MainAsync(CliArgs(args, wantsCli)).GetAwaiter().GetResult();
+        var result = MainAsync(CliArgs(args, wantsCli)).GetAwaiter().GetResult();
+        if (result == 0 && OperatingSystem.IsLinux() && StartsClientRun(args))
+            LauncherUpdateStartup.StageAsync(CancellationToken.None).GetAwaiter().GetResult();
+        return result;
     }
+
+    internal static bool StartsClientRun(string[] args)
+    {
+        var cli = CliArgs(args, Has(args, "--cli"));
+        return cli.FirstOrDefault()?.Equals("run", StringComparison.OrdinalIgnoreCase) == true &&
+            !Has(args, "--help") && !Has(args, "-h") && !Has(args, "--gui");
+    }
+
+    internal static string ClientConfigPath(string[] args) =>
+        Get(CliArgs(args, Has(args, "--cli")), "--config") ?? "launcher.config.json";
 
     // Returns true when running on Linux with neither X11 (DISPLAY) nor Wayland (WAYLAND_DISPLAY) available.
     internal static bool GuiUnavailable(bool isLinux, string? display, string? wayland)

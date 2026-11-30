@@ -1,0 +1,850 @@
+using System.Net;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace UeDtLauncher.Tests;
+
+public sealed class PortableLauncherUpdateTests
+{
+    private const string Origin = "https://localhost";
+    private const string Platform = "windows-x64";
+    private const string Version = "2.0.0";
+
+    [Theory]
+    [InlineData("catalog-signature")]
+    [InlineData("manifest-signature")]
+    [InlineData("file-hash")]
+    [InlineData("cancelled-download")]
+    [InlineData("catalog-expired")]
+    public async Task StageRejectsUnverifiedOrIncompletePayload(string failure)
+    {
+        using var fixture = new Fixture();
+        using var cancel = new CancellationTokenSource();
+        using var client = fixture.Client(failure, cancel);
+        if (failure == "cancelled-download")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client));
+        else if (failure == "catalog-expired")
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client));
+            Assert.True(LauncherUpdateStartup.Expected(error));
+        }
+        else
+            await Assert.ThrowsAnyAsync<CryptographicException>(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client));
+
+        Assert.Null(fixture.Update.ReadState().Pending);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)));
+    }
+
+    [Fact]
+    public async Task InterruptedCommitPreservesPreviousAndRejectsCandidateExactlyOnce()
+    {
+        using var fixture = new Fixture();
+        using var cancel = new CancellationTokenSource();
+        using var client = fixture.Client(null, cancel);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client);
+        var staged = fixture.Update.ReadState();
+        var candidate = Assert.IsType<LauncherUpdateSlot>(staged.Pending);
+        var previous = candidate with { Version = "1.0.0", ManifestHash = new string('7', 64) };
+        fixture.Update.Save(staged with { Active = previous, Trial = candidate });
+        var attempt = Guid.NewGuid().ToString("N");
+        fixture.Update.WriteHealth(attempt, candidate);
+        Assert.True(fixture.Update.HasHealth(attempt, candidate, Environment.ProcessId));
+        Assert.False(fixture.Update.HasHealth(attempt, previous, Environment.ProcessId));
+        Assert.False(fixture.Update.HasHealth(attempt, candidate, Environment.ProcessId + 1));
+        Assert.False(fixture.Update.IsCommitted(attempt, candidate));
+
+        RuntimeStatePersistence.Boundary.Value = (_, boundary) =>
+        {
+            if (boundary == "replace") throw new IOException("Simulated interruption before pointer commit");
+        };
+        try { Assert.Throws<IOException>(() => fixture.Update.Save(staged with { Active = candidate, Previous = previous, Pending = null })); }
+        finally { RuntimeStatePersistence.Boundary.Value = null; }
+
+        var recovered = fixture.Update.ReadState();
+        Assert.Equal(previous, recovered.Active);
+        Assert.Equal(candidate, recovered.Trial);
+        fixture.Update.Reject(recovered, candidate, "interrupted-trial");
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client);
+        recovered = fixture.Update.ReadState();
+        Assert.Equal(previous, recovered.Active);
+        Assert.Null(recovered.Trial);
+        Assert.Null(recovered.Pending);
+        Assert.Equal(candidate, Assert.Single(recovered.Failures!).Slot);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ParentCannotCommitBeforeCandidatePreparesAndTakesSession(bool candidateTakesSession)
+    {
+        using var fixture = new Fixture();
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var client = fixture.Client(null, time);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", time.Token, client);
+        var staged = fixture.Update.ReadState();
+        var slot = Assert.IsType<LauncherUpdateSlot>(staged.Pending);
+        var attempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(staged with { Trial = slot });
+        using var parent = new NamedPipeServerStream(attempt, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var child = new NamedPipeClientStream(".", attempt, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(parent.WaitForConnectionAsync(time.Token), child.ConnectAsync(time.Token));
+        var released = false;
+        var accept = LauncherUpdateStartup.CompleteTrialAsync(parent, () => released = true, () => { },
+            () => fixture.ConfirmAndCommit(slot, attempt), time.Token);
+        Assert.False(released);
+        await child.WriteAsync(new byte[] { 1 }, time.Token);
+        await LauncherUpdateStartup.ReadPhaseAsync(child, 2, time.Token);
+        Assert.True(released);
+        Assert.False(fixture.Update.IsCommitted(attempt, slot));
+        if (!candidateTakesSession)
+        {
+            child.Dispose();
+            await Assert.ThrowsAnyAsync<Exception>(() => accept);
+            Assert.Equal(slot, fixture.Update.ReadState().Trial);
+            return;
+        }
+        await child.WriteAsync(new byte[] { 3 }, time.Token);
+        await LauncherUpdateStartup.ReadPhaseAsync(child, 4, time.Token);
+        Assert.False(fixture.Update.IsCommitted(attempt, slot));
+        Assert.Throws<InvalidDataException>(() => fixture.Update.Commit(slot, attempt));
+        fixture.WriteCandidateProof(slot, attempt);
+        await child.WriteAsync(new byte[] { 5 }, time.Token);
+        await accept;
+        Assert.True(fixture.Update.IsCommitted(attempt, slot));
+        Assert.False(fixture.Update.IsCommitted(Guid.NewGuid().ToString("N"), slot));
+    }
+
+    [Theory]
+    [InlineData("cancel-before-ack")]
+    [InlineData("disconnect-before-ack")]
+    [InlineData("exit-after-ack")]
+    [InlineData("cancel-during-publication")]
+    public async Task FinalAcknowledgementDeterminesCommitAcrossPipeAndProcessRaces(string outcome)
+    {
+        using var fixture = new Fixture();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var controller = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+        var previous = new LauncherUpdateSlot("1.0.0", new string('a', 64), Origin);
+        var candidate = previous with { Version = "2.0.0" };
+        var initial = new LauncherUpdateState(Active: previous, Pending: candidate, Trial: candidate);
+        fixture.Update.Save(initial);
+        var attempt = Guid.NewGuid().ToString("N");
+        using var parent = new NamedPipeServerStream(attempt, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var child = new NamedPipeClientStream(".", attempt, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(parent.WaitForConnectionAsync(limit.Token), child.ConnectAsync(limit.Token));
+        var operation = LauncherUpdateStartup.CompleteTrialAsync(parent, () => { }, () => { }, () =>
+        {
+            if (outcome == "exit-after-ack") throw new InvalidDataException("Owned candidate already exited.");
+            fixture.ConfirmAndCommit(candidate, attempt);
+            controller.Cancel(); // The old implementation lost the final byte at this boundary.
+        }, controller.Token);
+        await child.WriteAsync(new byte[] { 1 }, limit.Token);
+        await LauncherUpdateStartup.ReadPhaseAsync(child, 2, limit.Token);
+        await child.WriteAsync(new byte[] { 3 }, limit.Token);
+        await LauncherUpdateStartup.ReadPhaseAsync(child, 4, limit.Token);
+        if (outcome == "cancel-during-publication")
+        {
+            fixture.WriteCandidateProof(candidate, attempt);
+            await child.WriteAsync(new byte[] { 5 }, limit.Token);
+            var decision = LauncherUpdateStartup.WaitForCommitAsync(child,
+                () => fixture.Update.IsCommitted(attempt, candidate), controllerRequired: true);
+            await operation.WaitAsync(limit.Token);
+            Assert.True(await decision.WaitAsync(limit.Token));
+            Assert.Equal(candidate, fixture.Update.ReadState().Active);
+            Assert.True(fixture.Update.RejectCommitted(initial, candidate, attempt, "candidate-exited"));
+            Assert.False(fixture.Update.RejectCommitted(initial, candidate, attempt, "candidate-exited"));
+            Assert.Equal(previous, fixture.Update.ReadState().Active);
+            return;
+        }
+        if (outcome == "cancel-before-ack") controller.Cancel();
+        else if (outcome == "disconnect-before-ack") child.Dispose();
+        else await child.WriteAsync(new byte[] { 5 }, limit.Token);
+        var rejection = await Record.ExceptionAsync(() => operation.WaitAsync(limit.Token));
+        Assert.True(rejection is InvalidDataException or IOException or OperationCanceledException);
+        Assert.Equal(previous, fixture.Update.ReadState().Active);
+        Assert.False(fixture.Update.IsCommitted(attempt, candidate));
+    }
+
+    [Fact]
+    public async Task SchemaThreeManifestRejectsLegacySigningKeyEvenWhenConfigured()
+    {
+        using var fixture = new Fixture();
+        using var legacy = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var publicPath = Path.Combine(fixture.Root, "legacy.pem");
+        File.WriteAllText(publicPath, legacy.ExportSubjectPublicKeyInfoPem());
+        fixture.Config.ManifestPublicKeyPath = publicPath;
+        const string payload = """{"appId":"ue-dt-launcher"}""";
+        var legacySignature = Convert.ToBase64String(legacy.SignData(Encoding.UTF8.GetBytes(payload), HashAlgorithmName.SHA256));
+        Assert.True(await PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, payload, legacySignature, default));
+        fixture.Config.SchemaVersion = 3;
+        Assert.False(await PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, payload, legacySignature, default));
+        Assert.True(await PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, payload, fixture.Sign(payload), default));
+        var badSignature = JsonSerializer.Serialize(new DetachedSignatureEnvelope { KeyId = "fixture", Signature = "!" }, JsonFiles.Options);
+        var invalid = await Assert.ThrowsAsync<FormatException>(() =>
+            PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, payload, badSignature, default));
+        Assert.True(LauncherUpdateStartup.Expected(invalid));
+    }
+
+    [Theory]
+    [InlineData("invalid")]
+    [InlineData("execution denied")]
+    [InlineData("timeout")]
+    public void KnownSlotSelectionTriesPreviousAfterInvalidOrUnstartableActive(string failure)
+    {
+        var active = new LauncherUpdateSlot("3.0.0", new string('a', 64), Origin);
+        var previous = active with { Version = "2.0.0" };
+        var state = new LauncherUpdateState(Active: active, Previous: previous);
+        var tokens = new List<CancellationToken>();
+        var selected = LauncherUpdateStartup.UseKnownSlot([state.Active!, state.Previous!], (slot, token) =>
+        {
+            tokens.Add(token);
+            if (slot == previous) return slot;
+            throw failure switch
+            {
+                "invalid" => new InvalidDataException("invalid state"),
+                "execution denied" => new Win32Exception(5),
+                _ => new OperationCanceledException(token)
+            };
+        });
+        Assert.Equal(previous, selected);
+        Assert.Equal(2, tokens.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task UnixSlotWithoutExecutePermissionIsNotOfferedForStart()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        using var time = new CancellationTokenSource();
+        using var client = fixture.Client(null, time);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", time.Token, client);
+        var slot = Assert.IsType<LauncherUpdateSlot>(fixture.Update.ReadState().Pending);
+        File.SetUnixFileMode(fixture.Update.Executable(slot), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Update.VerifySlotAsync(fixture.Config, slot, default));
+    }
+
+    [Fact]
+    public void PlatformManagedRootCannotBecomePortableWithAnOverride()
+    {
+        using var fixture = new Fixture();
+        var installed = ManagedLauncherPathLayout.SystemDefault().InstallRoot;
+        var overridden = Path.Combine(fixture.Root, "test-agent");
+        Assert.True(LauncherUpdateStartup.IsManagedRoot(Path.Combine(installed, "bin"), overridden));
+        Assert.True(LauncherUpdateStartup.IsManagedRoot(overridden, overridden));
+        Assert.False(LauncherUpdateStartup.IsManagedRoot(fixture.Root, overridden));
+    }
+
+    [Fact]
+    public void StoreBudgetPreservesSlotsAndRecoversAbandonedDownloads()
+    {
+        using var fixture = new Fixture();
+        var staging = Path.Combine(fixture.Root, "staging", "launcher", "2.0.0", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        var part = Path.Combine(staging, fixture.Update.ExecutableName);
+        File.WriteAllText(part, "partial payload");
+        var slots = Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory);
+        Directory.CreateDirectory(slots);
+        var active = Path.Combine(slots, "active-slot");
+        File.WriteAllText(active, "preserve");
+        Assert.Throws<LauncherUpdateStorageLimitException>(() =>
+            fixture.Update.CheckStoreBudget(PortableLauncherUpdate.MaxUpdateStoreBytes - 1));
+        if (OperatingSystem.IsWindows())
+        {
+            using var locked = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read);
+            fixture.Update.RecoverInterruptedDownloads();
+            Assert.True(File.Exists(part));
+        }
+        fixture.Update.RecoverInterruptedDownloads();
+        Assert.False(Directory.Exists(staging));
+        Assert.Equal("preserve", File.ReadAllText(active));
+        fixture.Update.CheckStoreBudget(PortableLauncherUpdate.MaxUpdateStoreBytes - 8);
+    }
+
+    [Theory]
+    [InlineData("null-algorithm")]
+    [InlineData("null-collection")]
+    [InlineData("null-entry")]
+    [InlineData("missing-field")]
+    public async Task MalformedLauncherSignatureValuesAreRejectedAsData(string defect)
+    {
+        using var fixture = new Fixture();
+        fixture.Config.SchemaVersion = 3;
+        var json = System.Text.Json.Nodes.JsonNode.Parse(fixture.Sign("{}"))!.AsObject();
+        switch (defect)
+        {
+            case "null-algorithm": json["algorithm"] = null; break;
+            case "null-collection": json["acceptedSignatures"] = null; break;
+            case "null-entry": json["acceptedSignatures"] = System.Text.Json.Nodes.JsonNode.Parse("[null]"); break;
+            default: json.Remove("keyId"); break;
+        }
+        var error = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, "{}", json.ToJsonString(), default));
+        Assert.True(LauncherUpdateStartup.Expected(error));
+    }
+
+    [Fact]
+    public void WindowsTrialReservesRealReceiverBeforeItCanSendReady()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var prefs = Path.Combine(fixture.Root, "ui-preferences.json");
+        var (pipe, lockPath) = Gui.LauncherGuiInstance.Endpoint(prefs, LauncherEdition.General);
+        using (var existing = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General))
+        {
+            Assert.NotNull(existing);
+            Assert.Null(Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General));
+        }
+        using (var external = new NamedPipeServerStream(pipe, PipeDirection.InOut, 1,
+                   PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
+        {
+            Assert.ThrowsAny<IOException>(() => Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General));
+            using var reopened = SingleInstanceLock.Acquire(lockPath);
+        }
+        using var valid = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General);
+        Assert.NotNull(valid);
+    }
+
+    [Fact]
+    public async Task WindowsCandidateHoldingTrialReceiverCannotBlockOperationalRollback()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var prefs = Path.Combine(fixture.Root, "ui-preferences.json");
+        var attempt = Guid.NewGuid().ToString("N");
+        using var trial = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General, attempt);
+        Assert.NotNull(trial);
+        trial.SetActivationHandler(_ => Task.FromResult(true));
+        using (var controller = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General))
+        {
+            Assert.NotNull(controller);
+            controller.SetActivationHandler(token => Gui.LauncherGuiInstance.ActivateTrialAsync(
+                prefs, LauncherEdition.General, attempt, token));
+            Assert.True(Gui.LauncherGuiInstance.ActivateExisting(prefs, LauncherEdition.General));
+        }
+        using var previous = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General);
+        Assert.NotNull(previous);
+        previous.SetActivationHandler(_ => Task.FromResult(true));
+        Assert.True(Gui.LauncherGuiInstance.ActivateExisting(prefs, LauncherEdition.General));
+        Assert.True(await Gui.LauncherGuiInstance.ActivateTrialAsync(prefs, LauncherEdition.General, attempt, default));
+    }
+
+    [Fact]
+    public async Task StorageNoticeClearsWhenAuthenticatedRecommendationReturnsToCurrentVersion()
+    {
+        using var fixture = new Fixture();
+        using var time = new CancellationTokenSource();
+        using var client = fixture.Client(null, time);
+        const string blocked = "3.0.0";
+        fixture.Update.Save(new(StorageLimited: true, StorageLimitedVersion: blocked));
+        Assert.Contains("4 GiB", fixture.Update.Notice);
+        await fixture.Update.StageAsync(fixture.Config, Version, time.Token, client);
+        Assert.False(fixture.Update.ReadState().StorageLimited);
+        Assert.Null(fixture.Update.Notice);
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
+    public void WindowsSessionLockDistinguishesSharingConflictFromAccessDenied()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        Assert.True(fixture.Update.TrySession(out var first));
+        using (first) Assert.False(fixture.Update.TrySession(out _));
+        var lockFile = Path.Combine(fixture.Root, "launcher-update-state", "general.session.lock");
+        File.SetAttributes(lockFile, FileAttributes.ReadOnly);
+        try
+        {
+            var error = Assert.Throws<UnauthorizedAccessException>(() => fixture.Update.TrySession(out _));
+            Assert.True(LauncherUpdateStartup.Expected(error));
+        }
+        finally { File.SetAttributes(lockFile, FileAttributes.Normal); }
+        Assert.True(fixture.Update.TryLock(out var updateLease));
+        updateLease!.Dispose();
+        lockFile = Path.Combine(fixture.Root, "launcher-update-state", "general.lock");
+        File.SetAttributes(lockFile, FileAttributes.ReadOnly);
+        try { Assert.Throws<UnauthorizedAccessException>(() => fixture.Update.TryLock(out _)); }
+        finally { File.SetAttributes(lockFile, FileAttributes.Normal); }
+    }
+
+    [Theory]
+    [InlineData("candidate-exited", "시작 중 종료")]
+    [InlineData("startup-timeout", "시작 시간 초과")]
+    [InlineData("interrupted-trial", "교체가 중단")]
+    [InlineData("untrusted failure display", "검증할 수 없음")]
+    public void RollbackNoticeUsesVersionAndAllowlistedReason(string code, string expected)
+    {
+        var message = PortableLauncherUpdate.FailureNotice(new(new(Version, new string('7', 64), Origin), code));
+        Assert.Contains(Version, message);
+        Assert.Contains(expected, message);
+        Assert.DoesNotContain(code, message);
+    }
+
+    public static IEnumerable<object[]> CrashCuts()
+    {
+        foreach (var phase in Enum.GetValues<PersistedPhase>())
+        foreach (var actor in new[] { "controller", "candidate" })
+        foreach (var after in new[] { false, true })
+            yield return [phase, actor, after];
+    }
+
+    public static IEnumerable<object[]> ProcessCrashCuts()
+    {
+        var operations = new[]
+        {
+            "Pending", "Trial", "Health", "Window", "Ack", "Confirmation", "Publish",
+            "RejectCommitted", "Reject", "Revoke", "RecoverTrial", "RecoverActive",
+            "StorageSet", "StorageClear", "SnapshotFlush", "Cleanup"
+        };
+        foreach (var operation in operations)
+        {
+            if (operation == "Window" && !OperatingSystem.IsWindows()) continue;
+            foreach (var actor in new[] { "controller", "candidate", "previous" })
+            foreach (var after in new[] { false, true })
+                yield return [operation, actor, after];
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ProcessCrashCuts))]
+    public async Task RealActorExitPreservesStatusAndRestartSelection(string operation, string actor, bool after)
+    {
+        using var fixture = new Fixture(OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var previousClient = fixture.Client(null, deadline);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, previousClient);
+        var first = fixture.Update.ReadState();
+        var previous = Assert.IsType<LauncherUpdateSlot>(first.Pending);
+        var firstAttempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(first with { Trial = previous });
+        fixture.WriteCandidateProof(previous, firstAttempt);
+        fixture.ConfirmAndCommit(previous, firstAttempt);
+        var initial = fixture.Update.ReadState();
+
+        using var nextClient = fixture.Client(null, deadline, "3.0.0");
+        await fixture.Update.StageAsync(fixture.Config, previous.Version, deadline.Token, nextClient);
+        var staged = fixture.Update.ReadState();
+        var candidate = Assert.IsType<LauncherUpdateSlot>(staged.Pending);
+        var attempt = Guid.NewGuid().ToString("N");
+        var stateFile = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+        var partial = Path.Combine(fixture.Root, "staging", "launcher", "3.0.0", Guid.NewGuid().ToString("N"));
+        if (operation == "Cleanup")
+        {
+            Directory.CreateDirectory(partial);
+            File.WriteAllBytes(Path.Combine(partial, fixture.Update.ExecutableName), [1, 2]);
+        }
+        var state = operation switch
+        {
+            "Pending" => staged with { Pending = null },
+            "Trial" or "Revoke" => staged,
+            "StorageClear" => staged with { StorageLimited = true, StorageLimitedVersion = candidate.Version },
+            "RecoverActive" => staged with
+            {
+                // The first write must record the interrupted trial, the second reject the unconfirmed active.
+                Active = candidate with { Version = "4.0.0" },
+                AcceptedAttempt = Guid.NewGuid().ToString("N"),
+                Previous = previous,
+                PreviousAcceptedAttempt = firstAttempt,
+                Trial = candidate
+            },
+            _ => staged with { Trial = candidate }
+        };
+        fixture.Update.Save(state);
+        if (operation is "Publish" or "RejectCommitted" or "Confirmation")
+        {
+            fixture.WriteCandidateProof(candidate, attempt);
+            if (operation != "Confirmation")
+                fixture.Update.ConfirmCandidate(candidate, attempt, Environment.ProcessId);
+            if (operation == "RejectCommitted") fixture.Update.Commit(candidate, attempt);
+        }
+        var spec = Path.Combine(fixture.Root, "actor.json");
+        await JsonFiles.WriteAsync(spec, new
+        {
+            fixture.Root, Platform = fixture.PlatformId, Operation = operation, After = after,
+            Initial = initial, Candidate = candidate, Attempt = attempt, Channel = Guid.NewGuid().ToString("N")
+        }, deadline.Token);
+        using var controller = ChildActor.Start(spec, "controller");
+        using var candidateProcess = ChildActor.Start(spec, "candidate");
+        using var previousProcess = ChildActor.Start(spec, "previous");
+        var actors = new Dictionary<string, ChildActor>
+        {
+            ["controller"] = controller, ["candidate"] = candidateProcess, ["previous"] = previousProcess
+        };
+        var ownerName = operation is "Health" or "Window" || operation == "Ack" && !after ? "candidate" : "controller";
+        var owner = actors[ownerName];
+        await Task.WhenAll(actors.Values.Select(child => child.ExpectAsync("ready", deadline.Token)));
+        foreach (var child in actors.Values) await child.SendAsync("start", deadline.Token);
+        await owner.ExpectAsync("cut", deadline.Token);
+        var stopped = actors[actor];
+        await stopped.CrashAsync(deadline.Token);
+
+        LauncherUpdateSlot? Status(LauncherUpdateState snapshot) =>
+            LauncherUpdateStartup.UseKnownSlot(fixture.Update.ConfirmedSlots(snapshot), (slot, token) =>
+            {
+                fixture.Update.VerifySlotAsync(fixture.Config, slot, token).GetAwaiter().GetResult();
+                return slot;
+            });
+        var atCut = fixture.Update.ReadState();
+        var expectedStatus = operation == "Publish" && after || operation == "RejectCommitted" && !after ? candidate : previous;
+        Assert.Equal(expectedStatus, Status(atCut));
+        if (operation == "RejectCommitted")
+        {
+            Assert.Equal(after ? previous : candidate, atCut.Active);
+            Assert.Equal(after ? firstAttempt : attempt, atCut.AcceptedAttempt);
+        }
+        if (operation == "RecoverActive")
+        {
+            Assert.Null(atCut.Trial);
+            Assert.Equal(after ? previous.Version : "4.0.0", atCut.Active!.Version);
+            Assert.Equal(after ? 2 : 1, atCut.Failures!.Length);
+        }
+        if (operation == "Cleanup") Assert.Equal(!after, Directory.Exists(partial));
+
+        if (actor != ownerName) await owner.SendAsync("resume", deadline.Token);
+        foreach (var pair in actors.Where(pair => pair.Key != actor))
+            await pair.Value.ExpectAsync("done", deadline.Token);
+        foreach (var pair in actors.Where(pair => pair.Key != actor))
+            await pair.Value.ExitAsync(deadline.Token);
+
+        // Recovery gets a new process-independent store and an OS lease after the cut.
+        var recovered = new PortableLauncherUpdate(fixture.Root, fixture.PlatformId, "general");
+        Assert.True(recovered.TryLock(out var lease));
+        LauncherUpdateState restarted;
+        using (lease) restarted = recovered.RecoverStartupState();
+        var expectedRestart = operation switch
+        {
+            "Publish" => after || actor != ownerName ? candidate : previous,
+            "RejectCommitted" => !after && actor == ownerName ? candidate : previous,
+            "Ack" => actor == "previous" ? candidate : previous,
+            _ => previous
+        };
+        Assert.Equal(expectedRestart, Status(restarted));
+        Assert.Equal(expectedRestart, restarted.Active);
+        Assert.Null(restarted.Trial);
+        Assert.True(File.Exists(stateFile));
+        if (operation == "RecoverActive")
+            Assert.Equal(2, restarted.Failures!.Length);
+    }
+
+    private sealed class ChildActor : IDisposable
+    {
+        private readonly Process _process;
+        private readonly Task<string> _stderr;
+
+        private ChildActor(Process process)
+        {
+            _process = process;
+            _stderr = process.StandardError.ReadToEndAsync();
+        }
+
+        internal static ChildActor Start(string spec, string role)
+        {
+            var output = new DirectoryInfo(AppContext.BaseDirectory);
+            var root = output;
+            while (!File.Exists(Path.Combine(root.FullName, "UeDtLauncher.sln")))
+                root = root.Parent ?? throw new IOException("Fixture source root not found.");
+            var debugOrRelease = output.Parent!.Name;
+            var actor = Path.Combine(root.FullName, "tools", "LauncherUpdateTrialFixture", "bin",
+                debugOrRelease, "net8.0", "LauncherUpdateTrialFixture.dll");
+            var command = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                ArgumentList = { actor, "--crash-actor", spec, role }
+            };
+            return new(Process.Start(command) ?? throw new IOException("Could not start fixture actor."));
+        }
+
+        internal async Task ExpectAsync(string expected, CancellationToken token)
+        {
+            var line = await _process.StandardOutput.ReadLineAsync(token);
+            Assert.True(line == expected, $"Expected '{expected}', got '{line}' from {_process.Id}. " +
+                (_stderr.IsCompletedSuccessfully ? _stderr.Result : ""));
+        }
+
+        internal async Task SendAsync(string line, CancellationToken token)
+        {
+            await _process.StandardInput.WriteLineAsync(line.AsMemory(), token);
+            await _process.StandardInput.FlushAsync(token);
+        }
+
+        internal async Task CrashAsync(CancellationToken token)
+        {
+            Assert.False(_process.HasExited);
+            _process.Kill();
+            await _process.WaitForExitAsync(token);
+            Assert.NotEqual(0, _process.ExitCode);
+        }
+
+        internal async Task ExitAsync(CancellationToken token)
+        {
+            await SendAsync("exit", token);
+            await _process.WaitForExitAsync(token);
+            Assert.Equal(0, _process.ExitCode);
+        }
+
+        public void Dispose()
+        {
+            // Failure cleanup touches only the handle created by this fixture.
+            if (!_process.HasExited) { _process.Kill(); _process.WaitForExit(); }
+            _process.Dispose();
+        }
+    }
+
+    public enum PersistedPhase
+    {
+        Download,
+        Verification,
+        Staging,
+        Pending,
+        Trial,
+        HealthProof,
+        WindowProof,
+        Acknowledgement,
+        Confirmation,
+        ActivePublication,
+        Commit,
+        SlotCleanup,
+        LegacyActiveWithoutConfirmation
+    }
+
+    [Theory]
+    [MemberData(nameof(CrashCuts))]
+    public async Task CrashMatrixSelectsOnlyLastConfirmedVersion(PersistedPhase phase, string actor, bool after)
+    {
+        using var fixture = new Fixture(OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64");
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var previousClient = fixture.Client(null, time);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", time.Token, previousClient);
+        var first = fixture.Update.ReadState();
+        var previous = Assert.IsType<LauncherUpdateSlot>(first.Pending);
+        var previousAttempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(first with { Trial = previous });
+        fixture.WriteCandidateProof(previous, previousAttempt);
+        fixture.ConfirmAndCommit(previous, previousAttempt);
+
+        const string next = "3.0.0";
+        var attempt = Guid.NewGuid().ToString("N");
+        var reached = (int)phase - (after ? 0 : 1);
+        bool Persisted(PersistedPhase value) => reached >= (int)value;
+        var legacyFault = phase == PersistedPhase.LegacyActiveWithoutConfirmation && after;
+        if (phase == PersistedPhase.LegacyActiveWithoutConfirmation) reached = (int)PersistedPhase.Trial;
+        var partial = Path.Combine(fixture.Root, "staging", "launcher", next, Guid.NewGuid().ToString("N"));
+        if (Persisted(PersistedPhase.Download) && !Persisted(PersistedPhase.Staging))
+        {
+            Directory.CreateDirectory(partial);
+            File.WriteAllText(Path.Combine(partial, fixture.Update.ExecutableName), actor);
+        }
+        if (Persisted(PersistedPhase.Verification))
+            Assert.True(await PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, "{}", fixture.Sign("{}"), time.Token));
+
+        LauncherUpdateSlot? candidate = null;
+        using var nextClient = fixture.Client(null, time, next);
+        if (Persisted(PersistedPhase.Staging) && !Persisted(PersistedPhase.Pending))
+        {
+            RuntimeStatePersistence.Boundary.Value = (_, edge) =>
+            {
+                if (edge == "replace") throw new IOException("Interrupted after verified staging before pending publication.");
+            };
+            try { await Assert.ThrowsAsync<IOException>(() => fixture.Update.StageAsync(fixture.Config, previous.Version, time.Token, nextClient)); }
+            finally { RuntimeStatePersistence.Boundary.Value = null; }
+        }
+        if (Persisted(PersistedPhase.Pending))
+        {
+            await fixture.Update.StageAsync(fixture.Config, previous.Version, time.Token, nextClient);
+            var staged = fixture.Update.ReadState();
+            candidate = Assert.IsType<LauncherUpdateSlot>(staged.Pending);
+            if (Persisted(PersistedPhase.Trial)) fixture.Update.Save(staged with { Trial = candidate });
+            if (Persisted(PersistedPhase.HealthProof)) fixture.Update.WriteHealth(attempt, candidate);
+            if (Persisted(PersistedPhase.WindowProof) && OperatingSystem.IsWindows()) fixture.Update.WriteWindowStarted(attempt, candidate);
+            if (Persisted(PersistedPhase.Confirmation)) fixture.Update.ConfirmCandidate(candidate, attempt, Environment.ProcessId);
+            if (legacyFault)
+            {
+                // Older code could leave a published active with no window or confirmation.
+                fixture.Update.Save(staged with
+                {
+                    Active = candidate, AcceptedAttempt = attempt, Pending = null, Trial = null,
+                    Previous = previous, PreviousAcceptedAttempt = previousAttempt
+                });
+            }
+            else if (Persisted(PersistedPhase.ActivePublication))
+            {
+                if (phase == PersistedPhase.ActivePublication || phase == PersistedPhase.Commit && !after)
+                {
+                    RuntimeStatePersistence.Boundary.Value = (_, edge) =>
+                    {
+                        if (edge == "ack") throw new IOException("Interrupted after the durable replacement.");
+                    };
+                    try { Assert.Throws<IOException>(() => fixture.Update.Commit(candidate, attempt)); }
+                    finally { RuntimeStatePersistence.Boundary.Value = null; }
+                }
+                else fixture.Update.Commit(candidate, attempt);
+            }
+            else if (Persisted(PersistedPhase.Confirmation))
+            {
+                RuntimeStatePersistence.Boundary.Value = (_, edge) =>
+                {
+                    if (edge == "replace") throw new IOException("Interrupted before the commit replacement.");
+                };
+                try { Assert.Throws<IOException>(() => fixture.Update.Commit(candidate, attempt)); }
+                finally { RuntimeStatePersistence.Boundary.Value = null; }
+            }
+        }
+        if (phase == PersistedPhase.SlotCleanup)
+        {
+            Directory.CreateDirectory(partial);
+            File.WriteAllText(Path.Combine(partial, fixture.Update.ExecutableName), actor);
+            if (after) fixture.Update.RecoverInterruptedDownloads();
+            Assert.Equal(!after, Directory.Exists(partial));
+        }
+        var expected = Persisted(PersistedPhase.ActivePublication) ? candidate : previous;
+        var restarted = new PortableLauncherUpdate(fixture.Root, fixture.PlatformId, "general");
+        LauncherUpdateSlot? Select(LauncherUpdateState state) =>
+            LauncherUpdateStartup.UseKnownSlot(restarted.ConfirmedSlots(state), (slot, token) =>
+            {
+                restarted.VerifySlotAsync(fixture.Config, slot, token).GetAwaiter().GetResult();
+                return slot;
+            });
+        Assert.Equal(expected, Select(restarted.ReadState())); // Also works when recovery cannot write.
+        Assert.True(restarted.TryLock(out var lease));
+        using (lease)
+        {
+            var recovered = restarted.RecoverStartupState();
+            Assert.Equal(expected, Select(recovered));
+            Assert.Equal(expected, recovered.Active);
+            Assert.Null(recovered.Trial);
+            if (legacyFault || Persisted(PersistedPhase.Trial) && !Persisted(PersistedPhase.ActivePublication))
+                Assert.Equal(candidate, Assert.Single(recovered.Failures!).Slot);
+        }
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        public string Root { get; } = Directory.CreateTempSubdirectory("self-update-").FullName;
+        public LauncherConfig Config { get; }
+        public PortableLauncherUpdate Update { get; }
+
+        public string PlatformId { get; }
+
+        public Fixture(string platform = Platform)
+        {
+            PlatformId = platform;
+            if (OperatingSystem.IsWindows())
+            {
+                using var identity = WindowsIdentity.GetCurrent();
+                var acl = new DirectorySecurity();
+                acl.SetAccessRuleProtection(true, false);
+                acl.SetOwner(identity.User!);
+                acl.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                new DirectoryInfo(Root).SetAccessControl(acl);
+            }
+            var publicKey = Path.Combine(Root, "key.pem");
+            File.WriteAllText(publicKey, _key.ExportSubjectPublicKeyInfoPem());
+            Config = new LauncherConfig
+            {
+                SchemaVersion = 2, RequireSignedManifests = true, DistributionServerUrl = Origin,
+                CatalogUrl = Origin + "/api/v1/catalog", InstallDir = Path.Combine(Root, "app"),
+                StateRootDir = Path.Combine(Root, "state"), LogDir = Path.Combine(Root, "logs"),
+                Security = new LauncherSecurityConfig
+                {
+                    CredentialName = "fixture", TrustedSigningKeys = [new() { KeyId = "fixture", PublicKeyPath = publicKey }]
+                }
+            };
+            Update = new PortableLauncherUpdate(Root, platform, "general");
+        }
+
+        public void WriteCandidateProof(LauncherUpdateSlot candidate, string attempt)
+        {
+            Update.WriteHealth(attempt, candidate);
+            if (PlatformId == "windows-x64") Update.WriteWindowStarted(attempt, candidate);
+        }
+
+        public void ConfirmAndCommit(LauncherUpdateSlot candidate, string attempt)
+        {
+            Update.ConfirmCandidate(candidate, attempt, Environment.ProcessId);
+            Update.Commit(candidate, attempt);
+        }
+
+        public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version)
+        {
+            var releasePath = $"/releases/ue-dt-launcher/prod/stable/{version}/{PlatformId}/";
+            var entry = Update.ExecutableName;
+            var developer = PlatformId == "windows-x64" ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.Developer";
+            const string descriptor = "launcher-build.json";
+            var commit = new string('a', 40);
+            var info = version + "+" + commit;
+            var files = new Dictionary<string, byte[]>
+            {
+                [entry] = [1], [developer] = [2],
+                [descriptor] = JsonSerializer.SerializeToUtf8Bytes(new LauncherPayloadBuild(version, commit, info, info), JsonFiles.Options)
+            };
+            var manifest = Json(new LauncherManifest
+            {
+                AppId = PortableLauncherUpdate.Project, Platform = PlatformId, Version = version, EntryPoint = entry,
+                BaseUrl = Origin + releasePath + "files",
+                Files = files.Select(file => new ManifestFile
+                {
+                    Path = file.Key, Size = file.Value.Length, Sha256 = Convert.ToHexString(SHA256.HashData(file.Value))
+                }).ToList()
+            });
+            var catalog = Json(new DistributionCatalog
+            {
+                SchemaVersion = 2, IssuedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-5).ToString("O"),
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(failure == "catalog-expired" ? -1 : 1).ToString("O"),
+                SelectionPolicy = CatalogRecommendation.ExplicitPolicy, Sequence = 2,
+                Projects = [new DistributionProject
+                {
+                    ProjectId = PortableLauncherUpdate.Project,
+                    Releases = [new DistributionRelease
+                    {
+                        Version = version, Environment = "prod", Channel = "stable", Platform = PlatformId, IsLatest = true,
+                        AllowedClientProfiles = ["general"], ManifestUrl = Origin + releasePath + "manifest.json",
+                        ManifestSignatureUrl = Origin + releasePath + "manifest.json.sig"
+                    }]
+                }]
+            });
+            var envelope = new DistributionEnvelope(Convert.ToBase64String(Encoding.UTF8.GetBytes(catalog)),
+                Sign(failure == "catalog-signature" ? "wrong catalog" : catalog));
+            return new HttpClient(new MemoryHttp(path =>
+            {
+                if (path == "/api/v1/catalog") return new StringContent(Json(envelope));
+                if (path == releasePath + "manifest.json") return new StringContent(manifest);
+                if (path == releasePath + "manifest.json.sig") return new StringContent(Sign(failure == "manifest-signature" ? "wrong manifest" : manifest));
+                var name = path[(path.LastIndexOf('/') + 1)..];
+                if (name == entry && failure == "cancelled-download")
+                {
+                    cancel.Cancel();
+                    cancel.Token.ThrowIfCancellationRequested();
+                }
+                return new ByteArrayContent(name == entry && failure == "file-hash" ? [7] : files[name]);
+            }));
+        }
+
+        internal string Sign(string value) => Json(new DetachedSignatureEnvelope
+        {
+            KeyId = "fixture", Signature = Convert.ToBase64String(_key.SignData(Encoding.UTF8.GetBytes(value), HashAlgorithmName.SHA256))
+        });
+        private static string Json<T>(T value) => JsonSerializer.Serialize(value, JsonFiles.Options);
+
+        public void Dispose()
+        {
+            _key.Dispose();
+            Directory.Delete(Root, recursive: true);
+        }
+    }
+
+    private sealed class MemoryHttp(Func<string, HttpContent> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = send(request.RequestUri!.AbsolutePath) });
+    }
+}

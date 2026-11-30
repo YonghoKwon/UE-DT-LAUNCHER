@@ -24,9 +24,21 @@ internal sealed class LauncherGuiInstance : IDisposable
     }
 
     internal static LauncherGuiInstance? AcquireOrActivate(string preferencesPath, LauncherEdition edition) =>
-        AcquireOrActivateAsync(preferencesPath, edition).GetAwaiter().GetResult();
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: false).GetAwaiter().GetResult().Instance;
 
-    private static async Task<LauncherGuiInstance?> AcquireOrActivateAsync(string preferencesPath, LauncherEdition edition)
+    internal static bool ActivateExisting(string preferencesPath, LauncherEdition edition) =>
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: true).GetAwaiter().GetResult().Activated;
+
+    internal static LauncherGuiInstance? TryReserve(string preferencesPath, LauncherEdition edition, string? attempt = null)
+    {
+        var (pipe, lockPath) = Endpoint(preferencesPath, edition, attempt);
+        if (!SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishWindowsContention: OperatingSystem.IsWindows()))
+            return null;
+        try { return new(pipe, lease!); }
+        catch { lease!.Dispose(); throw; }
+    }
+
+    internal static (string Pipe, string LockPath) Endpoint(string preferencesPath, LauncherEdition edition, string? attempt = null)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(preferencesPath))!;
         using var process = Process.GetCurrentProcess();
@@ -36,18 +48,44 @@ internal sealed class LauncherGuiInstance : IDisposable
                 Environment.GetEnvironmentVariable("DISPLAY") ?? Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
         var scope = OperatingSystem.IsWindows() ? directory.ToUpperInvariant() : directory;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{scope}\n{edition}\n{session}")));
-        var pipe = "ue-dt-gui-" + hash[..32];
-        var lockPath = Path.Combine(directory, pipe + ".lock");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        if (attempt is not null && !Guid.TryParseExact(attempt, "N", out _))
+            throw new ArgumentException("Invalid launcher trial attempt.", nameof(attempt));
+        var pipe = "ue-dt-gui-" + hash[..32] + (attempt is null ? "" : "-" + attempt);
+        return (pipe, Path.Combine(directory, pipe + ".lock"));
+    }
+
+    internal static async Task<bool> ActivateTrialAsync(string preferencesPath, LauncherEdition edition, string attempt,
+        CancellationToken token)
+    {
+        var (pipe, _) = Endpoint(preferencesPath, edition, attempt);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut,
+            PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+        try
+        {
+            await client.ConnectAsync(timeout.Token).ConfigureAwait(false);
+            var acknowledgement = new byte[1];
+            return await client.ReadAsync(acknowledgement, timeout.Token).ConfigureAwait(false) == 1 && acknowledgement[0] == 1;
+        }
+        catch (Exception error) when (error is IOException or OperationCanceledException or UnauthorizedAccessException)
+        { return false; }
+    }
+
+    private static async Task<(LauncherGuiInstance? Instance, bool Activated)> AcquireOrActivateAsync(
+        string preferencesPath, LauncherEdition edition, bool activateOnly)
+    {
+        var (pipe, lockPath) = Endpoint(preferencesPath, edition);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(activateOnly ? 2 : 30));
         var token = timeout.Token;
         var acknowledgement = new byte[1];
         try
         {
             while (!token.IsCancellationRequested)
             {
-                if (SingleInstanceLock.TryAcquire(lockPath, out var lease))
+                if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease))
                 {
-                    try { return new(pipe, lease!); }
+                    try { return (new(pipe, lease!), false); }
                     catch { lease!.Dispose(); throw; }
                 }
                 using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut,
@@ -56,7 +94,7 @@ internal sealed class LauncherGuiInstance : IDisposable
                 {
                     await client.ConnectAsync(250, token).ConfigureAwait(false);
                     if (await client.ReadAsync(acknowledgement, token).ConfigureAwait(false) == 1 &&
-                        acknowledgement[0] == 1) return null;
+                        acknowledgement[0] == 1) return (null, true);
                 }
                 catch (Exception error) when (error is TimeoutException or IOException) { }
                 // A closing owner may have dropped the pipe before releasing the lease.
@@ -64,6 +102,7 @@ internal sealed class LauncherGuiInstance : IDisposable
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        if (activateOnly) return (null, false);
         throw new IOException("기존 런처 창을 열 수 없습니다.");
     }
 
