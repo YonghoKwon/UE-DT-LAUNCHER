@@ -302,9 +302,18 @@ public static class DetachedSignatureVerifier
                         ?? throw new CryptographicException("Detached signature set does not contain this payload hash.");
         if (!candidate.Algorithm.Equals("ECDSA-P256-SHA256", StringComparison.Ordinal))
             throw new CryptographicException("Detached signature algorithm is not supported.");
-        var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(key => key.KeyId.Equals(candidate.KeyId, StringComparison.Ordinal))
-                      ?? throw new CryptographicException($"Detached signature keyId is not trusted: {candidate.KeyId}.");
-        ManifestSignatureVerifier.Verify(payload, candidate.Signature, await File.ReadAllTextAsync(trusted.PublicKeyPath, cancellationToken));
+        var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(key => key.KeyId.Equals(candidate.KeyId, StringComparison.Ordinal));
+        if (config.SchemaVersion == 3)
+        {
+            if (trusted is null) throw new SigningKeyMismatchException();
+            using var key = DeviceAuthenticationDiagnostics.OpenPublicationKey(trusted);
+            ManifestSignatureVerifier.Verify(payload, candidate.Signature, key);
+        }
+        else
+        {
+            if (trusted is null) throw new CryptographicException($"Detached signature keyId is not trusted: {candidate.KeyId}.");
+            ManifestSignatureVerifier.Verify(payload, candidate.Signature, await File.ReadAllTextAsync(trusted.PublicKeyPath, cancellationToken));
+        }
         return true;
     }
 }

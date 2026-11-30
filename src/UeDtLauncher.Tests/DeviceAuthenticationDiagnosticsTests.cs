@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using UeDtLauncher.Gui;
 using Xunit;
@@ -81,6 +82,56 @@ public sealed class DeviceAuthenticationDiagnosticsTests
         Assert.Equal("support-123", gui.SupportId);
         Assert.DoesNotContain("protected", gui.Message);
         Assert.DoesNotContain("pc-key", gui.Message);
+    }
+
+    [Fact]
+    public async Task MissingCredentialScanSkipsLinuxFifoWithoutWaitingForAWriter()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        fixture.Generate("stored-name", "configured-name");
+        var start = new ProcessStartInfo("mkfifo") { UseShellExecute = false };
+        start.ArgumentList.Add("-m");
+        start.ArgumentList.Add("600");
+        start.ArgumentList.Add(Path.Combine(fixture.Layout.CredentialRoot, "pipe.keycred"));
+        using var fifo = Process.Start(start)!;
+        await fifo.WaitForExitAsync();
+        Assert.Equal(0, fifo.ExitCode);
+
+        var report = await Task.Run(fixture.Doctor).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("credential-name-mismatch", Assert.Single(report.Checks, c => c.Name == "catalog-online").Code);
+    }
+
+    [Fact]
+    public async Task Schema3ManifestSignerLookupDoesNotReclassifyABadSignature()
+    {
+        using var fixture = new Fixture();
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        const string payload = "fixture manifest";
+        var document = new DetachedSignatureEnvelope { KeyId = "manifest-key",
+            Signature = ManifestSignatureVerifier.Sign(payload, signer.ExportPkcs8PrivateKeyPem()) };
+        using var http = new HttpClient(new SignatureDocumentTransport(document));
+        var config = fixture.Config;
+        var url = config.DistributionServerUrl + "/signature";
+        Task<bool> Verify() => DetachedSignatureVerifier.VerifyIfConfiguredAsync(payload, url, null, config, http);
+
+        var missingId = await Assert.ThrowsAsync<SigningKeyMismatchException>(Verify);
+        Assert.Equal("signing-key-mismatch", LauncherFailure.Code(missingId));
+        var signingKey = config.Security.TrustedSigningKeys[0];
+        signingKey.KeyId = document.KeyId;
+        var goodPath = signingKey.PublicKeyPath;
+        signingKey.PublicKeyPath += ".missing";
+        Assert.Equal("signing-key-mismatch", LauncherFailure.Code(await Assert.ThrowsAsync<SigningKeyMismatchException>(Verify)));
+        signingKey.PublicKeyPath = goodPath;
+        Assert.Equal("integrity-failed", LauncherFailure.Code(await Assert.ThrowsAsync<CryptographicException>(Verify)));
+        File.WriteAllText(goodPath, signer.ExportSubjectPublicKeyInfoPem());
+        Assert.True(await Verify());
+    }
+
+    private sealed class SignatureDocumentTransport(DetachedSignatureEnvelope document) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(document, options: JsonFiles.Options) });
     }
 
     private sealed class RejectingTransport(Action beforeRejecting) : HttpMessageHandler

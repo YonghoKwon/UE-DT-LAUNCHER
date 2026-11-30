@@ -132,6 +132,8 @@ public sealed partial class MainWindow : Window
         _installState = runtimeBlocked is null ? "오류" : runtimeBlocked.Observation.State == RuntimeState.Running ? "실행 중" : "실행 상태 확인 필요";
         _installDetail = IsDeveloper ? FriendlyError(ex) : uiError.Code switch
         {
+            "authentication-failed" when DeviceAuthenticationDiagnostics.IdentityFrom(ex) is null =>
+                "이 PC의 인증 정보를 확인해야 합니다. 지원 정보를 복사해 담당자에게 보내 주세요.",
             "access-denied" => "이 PC는 이 프로그램을 받을 권한이 없습니다. PC 이름과 IP를 담당자에게 알려 주세요.",
             "runtime-blocked" when runtimeBlocked?.Observation.State == RuntimeState.Running =>
                 "프로그램이 실행 중입니다. 닫으면 업데이트할 수 있습니다.",

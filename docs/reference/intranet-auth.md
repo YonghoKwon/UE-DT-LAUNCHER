@@ -104,7 +104,7 @@ ZIP + 외부 release.json 생성·접수·수동 승인 순서는 [기능 지도
 | nonce 수용 한도 초과 | 만료를 기다리고 요청 폭주 원인 확인. 살아 있는 nonce를 삭제하지 않음 |
 | 기존 HTTP/Bearer 설정 | HTTPS를 유지하거나 PC 키를 별도 등록한 schema 3 설정으로 명시적으로 이전 |
 
-PC의 `credentialName`은 키 저장 이름이고, key ID는 요청 서명에 포함되는 서버 등록 식별자다. 값은 서로 다를 수 있다. 이름 조회가 제한되거나 후보가 확정되지 않으면 설정 이름으로 키를 열 수 있는지만 보고한다. PEM 파일에는 배포 서명 ID가 들어 있지 않다. 런처는 요청 전 공개키가 열리는지 점검하고, 응답에 사용된 서명 ID와 공개키는 기존 Catalog 서명 검증에서 확인한다.
+PC의 `credentialName`은 키 저장 이름이고, key ID는 요청 서명에 포함되는 서버 등록 식별자다. 값은 서로 다를 수 있다. 이름 조회가 제한되거나 후보가 확정되지 않으면 설정 이름으로 키를 열 수 있는지만 보고한다. PEM 파일에는 배포 서명 ID가 들어 있지 않다. 런처는 요청 전 공개키가 열리는지 점검하고, 응답에 사용된 서명 ID와 공개키는 Catalog와 Manifest의 서명 검증에서 확인한다.
 
 서버 관리자는 요청 시각의 배포 서버 서비스 로그에서 `DeviceAuthenticationRejected`(이벤트 4101)의 `key-missing`, `key-revoked`, `key-expired`, `signature-mismatch`, `ip-mismatch`를 확인한다. 등록 상태는 `client-key list`로, 허용 주소는 접근 정책에서 대조한다. 사유 로그에는 코드만 기록한다. 401/403 응답 계약은 그대로 유지한다.
 

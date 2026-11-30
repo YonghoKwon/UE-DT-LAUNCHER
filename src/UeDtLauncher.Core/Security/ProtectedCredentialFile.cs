@@ -13,6 +13,7 @@ namespace UeDtLauncher;
 internal static class ProtectedCredentialFile
 {
     private const int NoFollow = 0x20000, CloseOnExec = 0x80000, DirectoryFlag = 0x10000;
+    private const int NonBlocking = 0x800;
     private const int Create = 0x40, Exclusive = 0x80, WriteOnly = 1;
     private const int MaxBytes = 64 * 1024;
     private const long LinuxX64Fstat = 5;
@@ -163,7 +164,8 @@ internal static class ProtectedCredentialFile
 
     private static SafeFileHandle OpenLinux(SafeFileHandle parent, string name, uint uid)
     {
-        var handle = Handle(openat(Fd(parent), name, NoFollow | CloseOnExec, 0));
+        // A FIFO must reach the descriptor type check without waiting for a writer.
+        var handle = Handle(openat(Fd(parent), name, NoFollow | CloseOnExec | NonBlocking, 0));
         var stat = Stat(Fd(handle));
         if (stat.Uid != uid || (stat.Mode & 0xfff) != 0x180 || (stat.Mode & 0xf000) != 0x8000 || stat.Links != 1)
         { handle.Dispose(); throw new UnauthorizedAccessException("Credential must be service/owner-owned, mode 0600 and a regular file with one link."); }
