@@ -56,12 +56,22 @@ public class EnterpriseLayoutTests
                 Assert.InRange(bitmap.PixelSize.Height, Math.Ceiling(1900 * fit), Math.Ceiling(36 * scale) + 1);
                 Assert.NotSame(previous, bitmap);
                 if (previous is not null)
-                    Assert.Throws<ObjectDisposedException>(() => { _ = previous.PixelSize; });
+                    AssertBitmapReleased(previous);
                 previous = bitmap;
             }
         }
         finally { window.Close(); }
-        Assert.Throws<ObjectDisposedException>(() => { _ = previous!.PixelSize; });
+        AssertBitmapReleased(Assert.IsType<Bitmap>(previous));
+    }
+
+    private static void AssertBitmapReleased(Bitmap bitmap)
+    {
+        // Avalonia clears the native reference on Dispose without a typed Bitmap accessor error.
+        var platformReference = typeof(Bitmap).GetProperty("PlatformImpl",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var reference = platformReference.GetValue(bitmap);
+        Assert.NotNull(reference);
+        Assert.Null(platformReference.PropertyType.GetProperty("Item")!.GetValue(reference));
     }
     [AvaloniaTheory][MemberData(nameof(Viewports))]
     public void LayoutKeepsActionsWithinViewport(bool developer,int pixelWidth,int pixelHeight,double scale)
