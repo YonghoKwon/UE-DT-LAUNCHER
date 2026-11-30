@@ -93,6 +93,9 @@ stage_bundle() {
 if [[ $home_mode == existing ]]; then
     as_user mkdir -m 0700 "$user_home/.config"
     as_user touch "$user_home/.config/original"
+    units=$user_home/.config/systemd/user
+    as_user mkdir -p "$units/default.target.wants" "$units/other.target.wants"
+    as_user ln -s "$units/ue-dt-distribution.service" "$units/other.target.wants/ue-dt-distribution.service"
 else
     [[ ! -e $user_home/.config ]]
 fi
