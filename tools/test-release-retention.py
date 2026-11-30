@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 import zipfile
 
 from fixture_contract import claim, digest, seal
@@ -58,7 +58,7 @@ def main():
     source = root / "store"
     source.mkdir()
     config = root / "server.json"
-    settings = {"root": str(source), "publicUrl": address, "listenUrl": address,
+    settings = {"root": str(source), "publicUrl": address.replace("http://", "https://", 1), "listenUrl": address,
                 "signingKeyPath": str(root / "private.pem"), "policyPath": str(root / "policy.json"),
                 "releaseRetention": {"maxReleasesPerTrack": 10, "archiveDays": 0}}
     write(config, settings)
@@ -126,8 +126,10 @@ def main():
     archived_ids = [f"demo/prod/stable/1.0.{index}/windows-x64" for index in range(1, 4)]
     require([row["releaseId"] for row in preview["plan"]["candidates"]] == archived_ids, "Prune did not select the first three")
 
+    loopback_client = build_opener(ProxyHandler({}))
+
     def request(path, token=fixture_token):
-        with urlopen(Request(address + path, headers={"Authorization": "Bearer " + token}), timeout=5) as response:
+        with loopback_client.open(Request(address + path, headers={"Authorization": "Bearer " + token}), timeout=5) as response:
             return response.read()
 
     catalog_path = "/api/v1/catalog?selectionPolicy=explicit-promotion-v1"
@@ -142,6 +144,8 @@ def main():
                     try:
                         yield_payload = json.loads(base64.b64decode(json.loads(request(catalog_path))["payload"]))
                         break
+                    except HTTPError as error:
+                        raise RuntimeError(f"Owned server returned Catalog HTTP {error.code}") from error
                     except (OSError, URLError):
                         require(process.poll() is None and time.monotonic() < deadline, "Owned server failed to start")
                         time.sleep(.1)

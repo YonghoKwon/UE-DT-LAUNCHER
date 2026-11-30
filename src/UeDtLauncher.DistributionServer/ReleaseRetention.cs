@@ -72,8 +72,9 @@ internal static partial class ReleaseRetention
         var protectedReleases = new List<ReleaseRetentionProtection>();
         if (action == "purge")
         {
+            var archiveDuration = TimeSpan.FromDays(policy.ArchiveDays);
             candidates.AddRange(catalog.Retired(snapshot)
-                .Where(row => row.PurgedAt is null && (createdAt - row.ArchivedAt).TotalDays >= policy.ArchiveDays)
+                .Where(row => row.PurgedAt is null && createdAt - row.ArchivedAt >= archiveDuration)
                 .Select(row => row.Release).OrderBy(row => row.ReleaseId, StringComparer.Ordinal));
         }
         else

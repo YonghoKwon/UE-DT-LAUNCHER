@@ -131,6 +131,41 @@ public sealed class ReleaseRetentionTests : IDisposable
             path => Path.GetFileName(path) == "file.bin");
     }
 
+    [Fact]
+    public async Task PurgeRequiresArchiveAgeAndRefusesUnapprovedDataAfterInterruption()
+    {
+        Seed("1.0.0");
+        var clock = new ManualClock { Now = DateTimeOffset.Parse("2026-11-30T00:00:00Z") };
+        ReleaseRetention.Clock.Value = clock;
+        try
+        {
+            var archive = await ReleaseRetention.PlanAsync(Settings, "delete", Selection("1.0.0"));
+            await ReleaseRetention.ApplyAsync(Settings, "delete", archive, true);
+            clock.Now = clock.Now.AddDays(7).AddTicks(-1);
+            Assert.Empty((await ReleaseRetention.PlanAsync(Settings, "purge", null)).Candidates);
+            clock.Now = clock.Now.AddTicks(1);
+            var purge = await ReleaseRetention.PlanAsync(Settings, "purge", null);
+            Assert.Single(purge.Candidates);
+            ReleaseRetention.Boundary.Value = step => { if (step == "entry-deleted") throw new IOException("test interruption"); };
+            await Assert.ThrowsAsync<IOException>(() => ReleaseRetention.ApplyAsync(Settings, "purge", purge, true));
+            ReleaseRetention.Boundary.Value = null;
+
+            var quarantine = Path.Combine(root, "archive/release-retention-quarantine", purge.PlanId.ToString("N"), Selection("1.0.0").ReleaseId);
+            var unapproved = Path.Combine(quarantine, "new-data.bin");
+            File.WriteAllText(unapproved, "unapproved");
+            var before = Inventory();
+            await Assert.ThrowsAsync<InvalidDataException>(() => ReleaseRetention.RecoverAsync(Settings));
+            Assert.Equal(before, Inventory());
+            Assert.Equal("unapproved", File.ReadAllText(unapproved));
+            Assert.True(ReleaseRetention.Pending(root));
+        }
+        finally
+        {
+            ReleaseRetention.Boundary.Value = null;
+            ReleaseRetention.Clock.Value = null;
+        }
+    }
+
     private void Seed(string version)
     {
         var metadata = Metadata(version);
@@ -146,6 +181,12 @@ public sealed class ReleaseRetentionTests : IDisposable
     };
 
     private int Schema() => store.Authority.ReadSnapshot().Get(AuthorityArea.Catalog).GetProperty("schemaVersion").GetInt32();
+    private sealed class ManualClock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     private string[] Inventory() => Directory.GetFileSystemEntries(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
         .Select(path => Path.GetRelativePath(root, path) + "|" +
             (Directory.Exists(path) ? "" : Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))))).ToArray();

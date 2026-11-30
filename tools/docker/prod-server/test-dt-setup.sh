@@ -393,7 +393,7 @@ capability='release format reports the current catalog schema and support for ca
 old_help=$(as_user "$one/server-linux-x64/UeDtLauncher.DistributionServer" --help)
 new_help=$(as_user "$two/server-linux-x64/UeDtLauncher.DistributionServer" --help)
 if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
-    lifecycle=$root/release-lifecycle
+    lifecycle=/dt/release-lifecycle-proof
     install -d -o dt2prod -g dt2prod -m 0700 "$lifecycle"
     original_active=$(readlink /dt/publish/dt-current)
     setup "$two" update
