@@ -13,6 +13,31 @@ namespace UeDtLauncher.Tests;
 public sealed class LauncherTrayTests
 {
     [AvaloniaFact]
+    public void PreparedUpdateWindowUsesTheRealPresentationWithItsServicesDeferred()
+    {
+        var directory = Directory.CreateTempSubdirectory("uedt-gui-trial-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "launcher.config.json");
+            File.WriteAllText(path, "{}");
+            var window = new MainWindow(new LauncherStartupOptions(path, LauncherConfigSource.Portable, true),
+                null, new LauncherUiPreferences(1.25), startServices: true, deferServices: true);
+            window.EnableTray((_, _, _) => throw new InvalidOperationException("Trial tray checked before commit."));
+            try
+            {
+                window.Show();
+                Assert.True(window.CanConfirmLauncherStartup);
+                Assert.True(window.IsVisible);
+                Assert.NotNull(window.Content);
+                Assert.False(window.StatusTimerRunning);
+                Assert.True(window.StartupCompletion.IsCompletedSuccessfully);
+            }
+            finally { window.Close(); }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [AvaloniaFact]
     public void NativeCheckItemNamesTheProgramUpdate()
     {
         var item = LauncherTray.CreateCheckItem();

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -225,6 +226,29 @@ def main():
     def slot(version):
         return next(versions.glob(version + "-*")) / launcher.name
 
+    def prepare_stall(version, commit):
+        stall_dir = root / ("stall-" + version)
+        stall_dir.mkdir()
+        stall_zip = stall_dir / "stall.zip"
+        stall_pid = stall_dir / "trial-pid"
+        info = version + "+" + commit
+        with zipfile.ZipFile(stall_zip, "x") as archive:
+            for edition, name in (("General", launcher.name), ("Developer", "UeDtLauncher.Developer")):
+                build_json = json.dumps(dict(version=info, edition=edition, platform=platform))
+                archive.writestr(name,
+                    '#!/bin/sh\nfor arg in "$@"; do\n'
+                    '  if [ "$arg" = --build-info ]; then\n'
+                    f"    printf '%s\\n' {shlex.quote(build_json)}; exit 0\n"
+                    '  fi\ndone\n'
+                    f'printf "%s" "$$" > {shlex.quote(str(stall_pid))}\n'
+                    'sleep 75\n')
+            archive.writestr("launcher-build.json",
+                json.dumps(dict(version=version, commit=commit, general=info, developer=info)))
+        run(launcher, "release-metadata", "--zip", stall_zip, "--project-id", "ue-dt-launcher",
+            "--version", version, "--platform", platform, "--entry-point", launcher.name,
+            "--executable-paths", "UeDtLauncher.Developer", "--output", stall_dir / "release.json")
+        return stall_dir, stall_pid
+
     try:
         wait_for(server_ready)
         run(launcher, "run", "--no-launch")
@@ -238,6 +262,19 @@ def main():
         replacement.replace(launcher)
         baseline = build()
         assert baseline != old and not versions.exists() and hash_files(protected) == protected_before
+        if windows:
+            update_directory = state_file.parent
+            update_directory.mkdir(exist_ok=True)
+            session_lock = update_directory / "general.session.lock"
+            session_lock.touch()
+            session_lock.chmod(0o444)
+            try:
+                start()
+                wait_for(lambda: window_for(launcher))
+                close_window(launcher)
+                launches[-1].wait(15)
+            finally:
+                session_lock.chmod(0o600)
         second, upload = publish_http(args.package_v2.resolve())
         stop_server(service)
         approve_http(second, upload)
@@ -295,10 +332,59 @@ def main():
             wait_for(lambda: window_for(slot(second)))
             close_window(slot(second))
         assert len(state()["failures"]) == 1 and state()["pending"] is None
+        valid_state = state_file.read_bytes()
+        try:
+            state_file.write_text('{"schema":-1}', encoding="utf-8")
+            assert build() == baseline and build() == baseline
+        finally:
+            state_file.write_bytes(valid_state)
+        timeout_result = None
+        interruption_result = None
+        if not windows:
+            version = "1.0.4"
+            commit = promoted_build.split("+", 1)[1]
+            stall_dir, stall_pid = prepare_stall(version, commit)
+            stop_server(service)
+            publish_ftp(stall_dir)
+            service = start_server()
+            wait_for(server_ready)
+            start()
+            wait_for(lambda: (state().get("pending") or {}).get("version") == version)
+            started = time.monotonic()
+            start()
+            timeout_result = round(time.monotonic() - started, 3)
+            pid = int(stall_pid.read_text(encoding="ascii"))
+            cmdline = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+            assert str(slot(version)).encode() in cmdline  # Trial still exits on its own.
+            assert timeout_result < 60 and state()["failures"][-1]["reason"] == "startup-timeout"
+            assert build() == promoted_build and hash_files(protected) == protected_before
+            version = "1.0.5"
+            stall_dir, stall_pid = prepare_stall(version, commit)
+            stop_server(service)
+            publish_ftp(stall_dir)
+            service = start_server()
+            wait_for(server_ready)
+            start()
+            wait_for(lambda: (state().get("pending") or {}).get("version") == version)
+            controller = subprocess.Popen([str(launcher), "run", "--no-launch"], cwd=portable, env=env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                wait_for(lambda: stall_pid.exists() and (state().get("trial") or {}).get("version") == version)
+            finally:
+                # Terminate the owned controller only, simulating interrupted publication.
+                if controller.poll() is None:
+                    controller.kill()
+                controller.wait(15)
+            started = time.monotonic()
+            start()
+            interruption_result = round(time.monotonic() - started, 3)
+            assert state()["failures"][-1]["reason"] == "interrupted-trial"
+            assert state()["trial"] is None and build() == promoted_build
         write(root / "summary.json", {"platform": platform, "ee3ec99": old, "manualOverlay": baseline,
-              "updated": promoted_build, "failureReason": state()["failures"][0]["reason"],
-              "rollbackSeconds": round(elapsed, 3), "protectedFilesUnchanged": len(protected_before),
-              "offlineDeferred": True,
+              "updated": promoted_build, "failureReason": state()["failures"][0]["reason"], "stallSeconds": timeout_result,
+              "interruptedRestartSeconds": interruption_result, "rollbackSeconds": round(elapsed, 3),
+              "protectedFilesUnchanged": len(protected_before),
+              "offlineDeferred": True, "corruptStateUsesBaseline": True, "readOnlyLockLaunch": windows,
               "signedHttpIntake": True, "ftpIntake": True,
               "fixedExecutableUnchanged": launcher.read_bytes() == baseline_executable.read_bytes()})
         print("PASS", root / "summary.json")

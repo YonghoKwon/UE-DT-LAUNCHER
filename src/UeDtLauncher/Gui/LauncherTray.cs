@@ -23,27 +23,37 @@ internal sealed class LauncherTray : IDisposable
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
 
-    internal LauncherTray(Application app, MainWindow window, TrayIcon icon)
+    internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true)
     {
         (_app, _window, _icon) = (app, window, icon);
         var open = new NativeMenuItem("열기");
         var exit = new NativeMenuItem("종료");
-        open.Click += (_, _) => window.OpenFromTray();
-        _check.Click += async (_, _) => await window.CheckTrayUpdatesAsync();
-        exit.Click += async (_, _) => await window.ExitFromTrayAsync();
+        open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
+        _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
+        exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
         _menu.Items.Add(open);
         _menu.Items.Add(_check);
         _menu.Items.Add(new NativeMenuItemSeparator());
         _menu.Items.Add(exit);
-        _menu.Opening += (_, _) => _check.IsEnabled = window.TrayCheckAvailable;
+        _menu.Opening += (_, _) =>
+        {
+            open.IsEnabled = exit.IsEnabled = _active;
+            _check.IsEnabled = _active && window.TrayCheckAvailable;
+        };
         _icon.Menu = _menu;
-        _icon.Clicked += (_, _) => window.OpenFromTray();
+        _icon.Clicked += (_, _) => { if (_active) window.OpenFromTray(); };
         _window.TrayStatusChanged += Render;
         LauncherUpdateStartup.StatusChanged += QueueRender;
         Render();
         TrayIcon.SetIcons(app, new TrayIcons { icon });
         _icon.IsVisible = true;
         window.EnableTray((config, platform, token) => CatalogSnapshotService.LoadAsync(config, platform, token, includeImages: false));
+        if (activate) Activate();
+    }
+
+    internal void Activate()
+    {
+        _active = true;
     }
 
     private void Render()
@@ -74,6 +84,7 @@ internal sealed class LauncherTray : IDisposable
     });
 
     private bool _disposed;
+    private bool _active;
 
     internal static NativeMenuItem CreateCheckItem() => new(CheckLabel) { ToolTip = CheckDescription };
 

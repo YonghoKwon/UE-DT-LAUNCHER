@@ -24,12 +24,13 @@ internal sealed class LauncherGuiInstance : IDisposable
     }
 
     internal static LauncherGuiInstance? AcquireOrActivate(string preferencesPath, LauncherEdition edition) =>
-        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: false).GetAwaiter().GetResult();
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: false).GetAwaiter().GetResult().Instance;
 
-    internal static void ActivateExisting(string preferencesPath, LauncherEdition edition) =>
-        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: true).GetAwaiter().GetResult();
+    internal static bool ActivateExisting(string preferencesPath, LauncherEdition edition) =>
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: true).GetAwaiter().GetResult().Activated;
 
-    private static async Task<LauncherGuiInstance?> AcquireOrActivateAsync(string preferencesPath, LauncherEdition edition, bool activateOnly)
+    private static async Task<(LauncherGuiInstance? Instance, bool Activated)> AcquireOrActivateAsync(
+        string preferencesPath, LauncherEdition edition, bool activateOnly)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(preferencesPath))!;
         using var process = Process.GetCurrentProcess();
@@ -50,7 +51,7 @@ internal sealed class LauncherGuiInstance : IDisposable
             {
                 if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease))
                 {
-                    try { return new(pipe, lease!); }
+                    try { return (new(pipe, lease!), false); }
                     catch { lease!.Dispose(); throw; }
                 }
                 using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut,
@@ -59,7 +60,7 @@ internal sealed class LauncherGuiInstance : IDisposable
                 {
                     await client.ConnectAsync(250, token).ConfigureAwait(false);
                     if (await client.ReadAsync(acknowledgement, token).ConfigureAwait(false) == 1 &&
-                        acknowledgement[0] == 1) return null;
+                        acknowledgement[0] == 1) return (null, true);
                 }
                 catch (Exception error) when (error is TimeoutException or IOException) { }
                 // A closing owner may have dropped the pipe before releasing the lease.
@@ -67,7 +68,7 @@ internal sealed class LauncherGuiInstance : IDisposable
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        if (activateOnly) return null;
+        if (activateOnly) return (null, false);
         throw new IOException("기존 런처 창을 열 수 없습니다.");
     }
 

@@ -124,11 +124,13 @@ internal static class LauncherUpdateStartup
             }
             if (buildInfo)
             {
-                if (VerifiedActive(update, config, update.ReadState()) is not { } active) return false;
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                var (output, result) = ReadBuildInfoAsync(update.Executable(active), timeout.Token).GetAwaiter().GetResult();
+                var output = UseKnownSlot(update.ReadState(), (slot, token) =>
+                {
+                    var expected = update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                    return ProbeAsync(update.Executable(slot), expected, token).GetAwaiter().GetResult();
+                });
+                if (output is null) return false;
                 Console.Write(output);
-                exit = result;
                 return true;
             }
 
@@ -138,39 +140,49 @@ internal static class LauncherUpdateStartup
                 return false;
             }
             var initial = update.ReadState();
-            if (initial.Active is null && initial.Pending is null && initial.Trial is null)
-            {
-                if (gui && !HoldSession(update))
-                {
-                    LauncherGuiInstance.ActivateExisting(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
-                    return true;
-                }
-                if (cli && update.Notice is { } notice) Console.Error.WriteLine(notice);
-                return false;
-            }
-            if (gui && !HoldSession(update))
-            {
-                LauncherGuiInstance.ActivateExisting(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
-                return true;
-            }
+            Process? promoted = null;
             if (update.TryLock(out var lease))
             {
                 using (lease)
                 {
                     var state = update.ReadState();
                     if (state.Trial is { } abandoned) state = update.Reject(state, abandoned, "interrupted-trial");
-                    if (state.Pending is { } pending)
+                    var ownsSession = !gui || HoldSession(update);
+                    if (!ownsSession && ActivateExistingGui()) return true;
+                    if (ownsSession && state.Pending is { } pending)
                     {
-                        if (TryCandidate(update, config, state, pending, args, gui, out exit)) return true;
-                        state = update.ReadState();
+                        promoted = TryCandidate(update, config, state, pending, args, gui);
+                        if (promoted is null) state = update.ReadState();
                     }
                     initial = state;
                 }
             }
+            else if (gui)
+            {
+                if (ActivateExistingGui() || initial.Trial is not null) return true;
+                HoldSession(update);
+            }
+            if (promoted is not null)
+            {
+                using (promoted)
+                {
+                    if (!gui)
+                    {
+                        try { exit = ForwardCliAsync(promoted).GetAwaiter().GetResult(); }
+                        catch (Exception error) when (Expected(error)) { exit = 1; }
+                    }
+                }
+                return true;
+            }
             if (cli && update.Notice is { } status) Console.Error.WriteLine(status);
-            if (VerifiedActive(update, config, initial) is not { } fallback) return false;
-            ReleaseSession();
-            using var normal = Start(update.Executable(fallback), args, "active");
+            var launchArgs = args;
+            using var normal = UseKnownSlot(initial, (slot, token) =>
+            {
+                update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                ReleaseSession();
+                return Start(update.Executable(slot), launchArgs, "active");
+            });
+            if (normal is null) return false;
             if (!gui)
             {
                 normal.WaitForExit();
@@ -186,6 +198,9 @@ internal static class LauncherUpdateStartup
         }
     }
 
+    private static bool ActivateExistingGui() =>
+        LauncherGuiInstance.ActivateExisting(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+
     internal static void ReleaseSession()
     {
         _session?.Dispose();
@@ -197,14 +212,23 @@ internal static class LauncherUpdateStartup
         using var pipe = _trial;
         _trial = null;
         if (pipe is null) return true;
+        var ready = false;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            await WritePhaseAsync(pipe, 1, timeout.Token);
+            await ReadPhaseAsync(pipe, 2, timeout.Token);
+            if (OperatingSystem.IsWindows() && !HoldSession(_update!)) return false;
             _update!.WriteHealth(_attempt!, _trialSlot!);
-            await pipe.WriteAsync(new byte[] { 1 }, timeout.Token);
-            var response = new byte[1];
-            var accepted = await pipe.ReadAsync(response, timeout.Token) == 1 && response[0] == 1;
-            return accepted && (!OperatingSystem.IsWindows() || _update is not null && HoldSession(_update));
+            ready = true;
+            await WritePhaseAsync(pipe, 3, timeout.Token);
+            await ReadPhaseAsync(pipe, 4, timeout.Token);
+        }
+        catch (Exception error) when (Expected(error)) { }
+        try
+        {
+            // Durable publication is authoritative even if the parent exited before its final byte.
+            return ready && _update!.IsCommitted(_attempt!, _trialSlot!);
         }
         catch (Exception error) when (Expected(error)) { return false; }
     }
@@ -236,10 +260,9 @@ internal static class LauncherUpdateStartup
     private static bool HoldSession(PortableLauncherUpdate update) =>
         _session is not null || update.TrySession(out _session);
 
-    private static bool TryCandidate(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state,
-        LauncherUpdateSlot pending, string[] args, bool gui, out int exit)
+    private static Process? TryCandidate(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state,
+        LauncherUpdateSlot pending, string[] args, bool gui)
     {
-        exit = 0;
         var candidateExited = 0;
         try
         {
@@ -247,11 +270,12 @@ internal static class LauncherUpdateStartup
             if (!update.AuthorizeAsync(config, pending, authorize.Token).GetAwaiter().GetResult())
             {
                 update.Save(state with { Pending = null });
-                return false;
+                return null;
             }
         }
-        catch (Exception error) when (Expected(error)) { return false; }
+        catch (Exception error) when (Expected(error)) { return null; }
 
+        Process? candidate = null;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -262,7 +286,7 @@ internal static class LauncherUpdateStartup
             var name = Guid.NewGuid().ToString("N");
             using var pipe = new NamedPipeServerStream("ue-dt-launcher-update-" + name, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            using var candidate = Start(executable, args, "trial", name);
+            candidate = Start(executable, args, "trial", name, redirectOutput: !gui);
             using var untilExit = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             candidate.EnableRaisingEvents = true;
             candidate.Exited += (_, _) =>
@@ -277,51 +301,62 @@ internal static class LauncherUpdateStartup
                 untilExit.Cancel();
             }
             pipe.WaitForConnectionAsync(untilExit.Token).GetAwaiter().GetResult();
-            var response = new byte[1];
-            if (pipe.ReadAsync(response, untilExit.Token).AsTask().GetAwaiter().GetResult() != 1 ||
-                response[0] != 1 || candidate.HasExited || PeerPid(pipe) != candidate.Id ||
-                !update.HasHealth(name, pending, candidate.Id))
-                throw new InvalidDataException("Launcher startup confirmation was invalid.");
-            update.Save(state with { Active = pending, Previous = state.Active, Pending = null, Trial = null });
-            ReleaseSession();
-            try { pipe.WriteAsync(new byte[] { 1 }, timeout.Token).AsTask().GetAwaiter().GetResult(); }
-            catch (Exception error) when (Expected(error))
+            if (PeerPid(pipe) != candidate.Id) throw new InvalidDataException("Launcher startup peer did not match.");
+            CompleteTrialAsync(pipe, ReleaseSession, () =>
             {
-                update.Reject(state, pending, "startup-acknowledgement-failed");
-                return false;
-            }
-            if (!gui)
-            {
-                candidate.WaitForExit();
-                exit = candidate.ExitCode;
-            }
-            return true;
+                if (candidate.HasExited || !update.HasHealth(name, pending, candidate.Id))
+                    throw new InvalidDataException("Launcher startup confirmation was invalid.");
+                try { update.Commit(state, pending, name); }
+                catch (Exception error) when (Expected(error) && update.IsCommitted(name, pending)) { }
+            }, untilExit.Token).GetAwaiter().GetResult();
+            return candidate;
         }
         catch (Exception error) when (Expected(error))
         {
+            candidate?.Dispose();
             var reason = Volatile.Read(ref candidateExited) != 0 ? "candidate-exited" :
                 error is OperationCanceledException ? "startup-timeout" : "startup-verification-failed";
             update.Reject(state, pending, reason);
-            return false;
+            return null;
         }
     }
 
-    private static LauncherUpdateSlot? VerifiedActive(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state)
+    internal static async Task ReadPhaseAsync(Stream pipe, byte expected, CancellationToken token)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var response = new byte[1];
+        if (await pipe.ReadAsync(response, token) != 1 || response[0] != expected)
+            throw new InvalidDataException("Launcher startup phase was invalid.");
+    }
+
+    private static ValueTask WritePhaseAsync(Stream pipe, byte phase, CancellationToken token) =>
+        pipe.WriteAsync(new byte[] { phase }, token);
+
+    internal static async Task CompleteTrialAsync(Stream pipe, Action releaseSession, Action commit, CancellationToken token)
+    {
+        await ReadPhaseAsync(pipe, 1, token);
+        releaseSession();
+        await WritePhaseAsync(pipe, 2, token);
+        await ReadPhaseAsync(pipe, 3, token);
+        commit();
+        try { await WritePhaseAsync(pipe, 4, token); }
+        catch (Exception error) when (Expected(error)) { /* Candidate can read the committed state. */ }
+    }
+
+    internal static T? UseKnownSlot<T>(LauncherUpdateState state, Func<LauncherUpdateSlot, CancellationToken, T?> use) where T : class
+    {
         foreach (var slot in new[] { state.Active, state.Previous }.OfType<LauncherUpdateSlot>())
         {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {
-                update.VerifySlotAsync(config, slot, timeout.Token).GetAwaiter().GetResult();
-                return slot;
+                if (use(slot, timeout.Token) is { } result) return result;
             }
             catch (Exception error) when (Expected(error)) { }
         }
         return null;
     }
 
-    private static async Task ProbeAsync(string executable, LauncherPayloadBuild build, CancellationToken token)
+    private static async Task<string> ProbeAsync(string executable, LauncherPayloadBuild build, CancellationToken token)
     {
         var (output, result) = await ReadBuildInfoAsync(executable, token);
         using var json = JsonDocument.Parse(output);
@@ -331,6 +366,7 @@ internal static class LauncherUpdateStartup
             value.GetProperty("edition").GetString() != LauncherBuildInfo.Edition.ToString() ||
             value.GetProperty("platform").GetString() != LauncherBuildInfo.Platform)
             throw new InvalidDataException("Launcher build-info does not match the signed payload.");
+        return output;
     }
 
     private static async Task<(string Output, int Exit)> ReadBuildInfoAsync(string executable, CancellationToken token)
@@ -343,12 +379,22 @@ internal static class LauncherUpdateStartup
         return (new string(buffer, 0, count), process.ExitCode);
     }
 
+    private static async Task<int> ForwardCliAsync(Process process)
+    {
+        using var stdout = Console.OpenStandardOutput();
+        using var stderr = Console.OpenStandardError();
+        await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(stdout),
+            process.StandardError.BaseStream.CopyToAsync(stderr), process.WaitForExitAsync());
+        return process.ExitCode;
+    }
+
     private static Process Start(string executable, string[] args, string mode, string? attempt = null, bool redirectOutput = false)
     {
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
-            RedirectStandardOutput = redirectOutput
+            RedirectStandardOutput = redirectOutput,
+            RedirectStandardError = redirectOutput
         };
         start.ArgumentList.Add(SlotArgument);
         start.ArgumentList.Add(mode);
@@ -357,11 +403,9 @@ internal static class LauncherUpdateStartup
         return Process.Start(start) ?? throw new IOException("The launcher slot could not start.");
     }
 
-    private static bool IsManagedRoot(string root)
-    {
-        var managed = Path.TrimEndingDirectorySeparator(ManagedLauncherPathLayout.Current().InstallRoot);
-        return SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(root), managed);
-    }
+    internal static bool IsManagedRoot(string root, string? overrideInstallRoot = null) =>
+        SafePath.IsInside(ManagedLauncherPathLayout.SystemDefault().InstallRoot, root, SafePath.FileSystemComparison) ||
+        SafePath.IsInside(overrideInstallRoot ?? ManagedLauncherPathLayout.Current().InstallRoot, root, SafePath.FileSystemComparison);
 
     private static int PeerPid(NamedPipeServerStream pipe)
     {
@@ -383,7 +427,7 @@ internal static class LauncherUpdateStartup
     [DllImport("libc", EntryPoint = "getsockopt")]
     private static extern int GetPeerCredentials(SafePipeHandle socket, int level, int option, out PeerCredentials value, ref uint size);
 
-    private static bool Expected(Exception error) => error is IOException or UnauthorizedAccessException or
+    internal static bool Expected(Exception error) => error is IOException or InvalidDataException or FormatException or UnauthorizedAccessException or
         ArgumentException or InvalidOperationException or OperationCanceledException or HttpRequestException or
         CryptographicException or JsonException or System.ComponentModel.Win32Exception or KeyNotFoundException;
 }

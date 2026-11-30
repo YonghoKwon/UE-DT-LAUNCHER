@@ -85,6 +85,11 @@ public static partial class Program
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)
                     .StartWithClassicDesktopLifetime(GuiArgs(args));
             }
+            catch (Exception ex) when (LauncherUpdateStartup.IsTrial)
+            {
+                CrashReporter.Report(ex, "launcher-update-trial");
+                return 1;
+            }
             catch (Exception ex) when (OperatingSystem.IsLinux())
             {
                 var supportId = CliErrors.Write(Console.Error, ex, Has(args, "--error-details"));
