@@ -20,6 +20,9 @@ public sealed partial class MainWindow
         internal HashSet<LauncherUiOperationContext> BlockedRecommendations { get; } = [];
     }
 
+    private sealed record RuntimeRefresh(RuntimeObservation? Observation,
+        (LauncherUiOperationContext Target, LauncherConfig? Config, RuntimeObservation Observation)? Previous = null);
+
     private static LauncherUiOperationContext RuntimeTarget(LauncherUiOperationContext context, string? version = null)
     {
         var exact = context.Selection?.Version ?? version ?? context.RequestedVersion;
@@ -74,7 +77,12 @@ public sealed partial class MainWindow
             if (observation.State == RuntimeState.Quiescent)
                 _runtimeWatches.Remove(target);
             else
-                _runtimeWatches[target] = new(_config, ConfigPath, config, observation, supervisorExited: null);
+            {
+                var unknown = new RuntimeWatch(_config, ConfigPath, config, observation, supervisorExited: null);
+                if (existing is not null) unknown.BlockedRecommendations.UnionWith(existing.BlockedRecommendations);
+                if (blockedRecommendation is not null) unknown.BlockedRecommendations.Add(blockedRecommendation);
+                _runtimeWatches[target] = unknown;
+            }
             SetTrayStatus(TrayStatus);
             return;
         }
@@ -121,16 +129,20 @@ public sealed partial class MainWindow
                 {
                     var generation = Interlocked.Read(ref _uiProgressGeneration);
                     var foreground = watch.ForegroundConfig;
-                    var observed = await ReadWatchedRuntimeAsync(target, watch.Config, token);
+                    var refresh = await ReadWatchedRuntimeAsync(target, watch, token);
                     if (!IsCurrent()) break;
                     if (!_running && generation == Interlocked.Read(ref _uiProgressGeneration) &&
-                        observed is not null && !RuntimeNeedsRefresh(observed))
+                        refresh.Observation is { } observed && !RuntimeNeedsRefresh(observed))
                     {
+                        if (refresh.Previous is { } previous)
+                            TrackPreviousRuntime(previous.Target, previous.Config ?? watch.DisplayConfig, previous.Observation, target);
                         watch.Observation = observed;
                         if (observed.State == RuntimeState.Quiescent) _runtimeWatches.Remove(target);
-                        ApplyRuntimeRefresh(target, watch, foreground, observed);
+                        ApplyRuntimeRefresh(target, watch, foreground, observed, refresh.Previous?.Observation);
                         if (observed.State == RuntimeState.Quiescent)
                             await RecheckRecommendationsAsync(watch);
+                        else
+                            ApplyPreviousRuntimeToDependents(watch, observed);
                         return;
                     }
                 }
@@ -161,8 +173,8 @@ public sealed partial class MainWindow
         if (removed) await RefreshProjectCardsAsync(pendingOnly: true);
     }
 
-    private async Task<RuntimeObservation?> ReadWatchedRuntimeAsync(LauncherUiOperationContext target,
-        LauncherConfig config, CancellationToken token)
+    private async Task<RuntimeRefresh> ReadWatchedRuntimeAsync(LauncherUiOperationContext target,
+        RuntimeWatch watch, CancellationToken token)
     {
         _runtimeReadInProgress = true;
         var request = ReadAsync();
@@ -171,7 +183,7 @@ public sealed partial class MainWindow
         catch (Exception) when (!token.IsCancellationRequested)
         {
             // Keep the mutation controls blocked until the owning store or Agent answers.
-            return null;
+            return new(null);
         }
         finally
         {
@@ -180,11 +192,25 @@ public sealed partial class MainWindow
             DispatchPendingTrayCheck();
         }
 
-        async Task<RuntimeObservation?> ReadAsync() => await _uiBackend.ReadTrackedRuntimeAsync(target, config, token);
+        async Task<RuntimeRefresh> ReadAsync()
+        {
+            var observation = await _uiBackend.ReadTrackedRuntimeAsync(target, watch.Config, token);
+            if (observation?.State != RuntimeState.Quiescent || IsDeveloper || !WatchScopeMatches(watch))
+                return new(observation);
+
+            var project = _viewModel.ProjectsForProfile().FirstOrDefault(item => item.ProjectId == target.ProjectId);
+            if (project is null || DisplayRuntimeTarget(project) != target)
+                return new(observation);
+            var context = DisplaySelectionContext(project);
+            var change = RecommendationChange.Find(context.VersionPolicy, SelectedCatalogRelease(project.ProjectId), watch.Installation);
+            return change is null
+                ? new(observation)
+                : new(observation, await ReadPreviousRecommendationRuntimeAsync(project, context, change, token, readOnly: true));
+        }
     }
 
     private void ApplyRuntimeRefresh(LauncherUiOperationContext target, RuntimeWatch watch,
-        LauncherConfig? foreground, RuntimeObservation observation)
+        LauncherConfig? foreground, RuntimeObservation observation, RuntimeObservation? previous)
     {
         var project = _viewModel.ProjectsForProfile().FirstOrDefault(item => item.ProjectId == target.ProjectId);
         if (project is not null && DisplayRuntimeTarget(project) == target)
@@ -195,14 +221,16 @@ public sealed partial class MainWindow
             {
                 var current = new LauncherUiOperationResult(foreground, foreground.SelectedRelease, status, observation,
                     LauncherUiCompletion.Completed);
-                if (ApplyUiResultState(current)) _presentation.Complete(_installState, showCompletion: false);
+                if (ApplyUiResultState(current) && (previous is null || !ApplyPreviousRuntimeBlock(previous)))
+                    _presentation.Complete(_installState, showCompletion: false);
                 RecordSelectedCardStatus();
                 Build();
             }
             else if (watch.Installation is { } installed && _projectCardStatuses.TryGetValue(project.ProjectId, out var card) &&
                 RuntimeTarget(card.Context) == target && card.State == GeneralLauncherState.RuntimeBlocked)
             {
-                var state = observation.State == RuntimeState.Quiescent
+                var state = observation.State == RuntimeState.Quiescent &&
+                            (previous is null || previous.State == RuntimeState.Quiescent)
                     ? LauncherDashboardViewModel.InstallationState(installed, developer: false)
                     : GeneralLauncherState.RuntimeBlocked;
                 var change = RecommendationChange.Find(card.Context.VersionPolicy, SelectedCatalogRelease(project.ProjectId), installed);
@@ -210,14 +238,46 @@ public sealed partial class MainWindow
                 {
                     State = state,
                     Label = state == GeneralLauncherState.RuntimeBlocked
-                        ? LauncherDashboardViewModel.RuntimeLabel(observation.State) : LauncherDashboardViewModel.InstallationLabel(state),
+                        ? LauncherDashboardViewModel.RuntimeLabel((previous ?? observation).State)
+                        : LauncherDashboardViewModel.InstallationLabel(state),
                     Action = CardAction(state, installed, change is not null && !RecommendationExplained(change)),
-                    Guidance = null
+                    Guidance = state == GeneralLauncherState.RuntimeBlocked && previous is not null
+                        ? PreviousRuntimeCardGuidance(previous) : null
                 };
                 if (_projectCardsView?.Items.TryGetValue(project.ProjectId, out var item) == true) UpdateProjectCard(project, item);
             }
         }
         SetTrayStatus(TrayStatus);
+    }
+
+    private void ApplyPreviousRuntimeToDependents(RuntimeWatch watch, RuntimeObservation observation)
+    {
+        bool IsBlockedByPrevious(LauncherUiOperationContext target) =>
+            watch.BlockedRecommendations.Contains(target) &&
+            (!_runtimeWatches.TryGetValue(target, out var own) || !WatchScopeMatches(own));
+
+        if (_viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked &&
+            IsBlockedByPrevious(DisplayRuntimeTarget(_selectedProject)))
+        {
+            ApplyPreviousRuntimeBlock(observation);
+            RecordSelectedCardStatus();
+            Build();
+        }
+
+        foreach (var (id, card) in _projectCardStatuses.ToArray())
+        {
+            if (card.State != GeneralLauncherState.RuntimeBlocked || !IsBlockedByPrevious(RuntimeTarget(card.Context))) continue;
+            _projectCardStatuses[id] = card with
+            {
+                Label = LauncherDashboardViewModel.RuntimeLabel(observation.State),
+                Guidance = PreviousRuntimeCardGuidance(observation)
+            };
+            if (_projectCardsView?.Items.TryGetValue(id, out var item) == true)
+            {
+                var project = _viewModel.ProjectsForProfile().FirstOrDefault(project => project.ProjectId == id);
+                if (project is not null) UpdateProjectCard(project, item);
+            }
+        }
     }
 
     private TrayProjectStatus PresentTrayRuntime(TrayProjectStatus project)

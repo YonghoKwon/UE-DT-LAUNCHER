@@ -153,7 +153,7 @@ public sealed partial class MainWindow
                 if (previous.State != RuntimeState.Quiescent)
                     return new(context, GeneralLauncherState.RuntimeBlocked,
                         LauncherDashboardViewModel.RuntimeLabel(previous.State), "다시 확인",
-                        previous.State == RuntimeState.Running ? "이전 설치 버전이 실행 중입니다." : "이전 설치 버전의 실행 상태를 확인해 주세요.",
+                        PreviousRuntimeCardGuidance(previous),
                         RecommendationChanged: true);
             }
 
@@ -170,6 +170,9 @@ public sealed partial class MainWindow
             return new(context, GeneralLauncherState.RecoverableError, "오류", "다시 확인", LauncherUiError.From(error).Message);
         }
     }
+
+    private static string PreviousRuntimeCardGuidance(RuntimeObservation observation) =>
+        observation.State == RuntimeState.Running ? "이전 설치 버전이 실행 중입니다." : "이전 설치 버전의 실행 상태를 확인해 주세요.";
 
     private static string CardAction(GeneralLauncherState state, ManagedProjectStatus? status, bool lowerRecommendation) =>
         state switch

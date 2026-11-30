@@ -332,6 +332,13 @@ public sealed partial class MainWindow
             if (recommendation is not null &&
                 !string.Equals(status.AvailableVersion, recommendation.Version, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The checked version is not the requested recommendation.");
+            var change = RecommendationChange.Find("latest", recommendation, status);
+            if (!IsDeveloper && change is not null && result.Runtime?.State == RuntimeState.Quiescent)
+            {
+                var prior = await QueryTrayAsync(context.Managed, queryToken =>
+                    ReadPreviousRecommendationRuntimeAsync(project, context, change, queryToken, readOnly: true), token);
+                TrackPreviousRuntime(prior.Target, prior.Config ?? _config, prior.Observation, context);
+            }
             TrackRuntime(context, result);
             var previous = status.PreviousInstallation?.Release;
             var previousMatchesTrack = previous is not null &&
@@ -342,7 +349,7 @@ public sealed partial class MainWindow
             var installed = status.IsInstalled ? status.InstalledVersion : previousMatchesTrack ? previous!.Version : null;
             var hasUpdate = installed is not null && status.AvailableVersion is { } available &&
                 !string.Equals(installed, available, StringComparison.OrdinalIgnoreCase);
-            var label = RecommendationChange.Find("latest", recommendation, status) is not null
+            var label = change is not null
                 ? "권장 버전 변경"
                 : hasUpdate ? "업데이트 있음"
                 : !status.IsInstalled ? "설치 필요"

@@ -72,19 +72,30 @@ public sealed partial class MainWindow
         LauncherUiOperationContext context, RecommendationChange change,
         CancellationToken token = default)
     {
+        var (target, config, observation) = await ReadPreviousRecommendationRuntimeAsync(project, context, change, token);
+        token.ThrowIfCancellationRequested();
+        TrackPreviousRuntime(target, config ?? _config, observation, context);
+        return observation;
+    }
+
+    private async Task<(LauncherUiOperationContext Target, LauncherConfig? Config, RuntimeObservation Observation)>
+        ReadPreviousRecommendationRuntimeAsync(ProjectUiConfig project, LauncherUiOperationContext context,
+            RecommendationChange change, CancellationToken token, bool readOnly = false)
+    {
         // A separate authorized read checks the previous installation. The operation context stays on the recommendation.
         var previous = change.Previous;
         var read = context with { VersionPolicy = "exact", RequestedVersion = previous.Version, Selection = previous };
+        LauncherConfig? config = null;
         try
         {
-            var config = await RunProjectConfig(project, read);
+            config = await RunProjectConfig(project, read, readOnly: readOnly, token: token);
             var observation = await _uiBackend.ReadAuthorizedRuntimeAsync(read, config, token);
-            TrackPreviousRuntime(read, config, observation, context);
-            return observation;
+            return (read, config, LauncherDashboardViewModel.RequireRuntimeObservation(observation));
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
-            return error.GetBaseException() is RuntimeBlockedException blocked ? blocked.Observation : null;
+            var observation = error.GetBaseException() is RuntimeBlockedException blocked ? blocked.Observation : null;
+            return (read, config, LauncherDashboardViewModel.RequireRuntimeObservation(observation));
         }
     }
 

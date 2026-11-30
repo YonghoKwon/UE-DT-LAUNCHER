@@ -111,8 +111,16 @@ public sealed class LauncherRuntimeRefreshTests
         finally { window.Close(); }
     }
 
-    [AvaloniaFact]
-    public async Task OlderRunningReleaseRechecksTheRecommendationWhenItStops()
+    [AvaloniaTheory]
+    [InlineData(RuntimeState.Running, RuntimeState.Quiescent, false, false, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Unknown, false, false, false)]
+    [InlineData(RuntimeState.Unknown, RuntimeState.Unknown, false, false, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Running, true, false, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Running, true, true, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Unknown, false, false, true)]
+    [InlineData(RuntimeState.Running, RuntimeState.Running, true, true, true)]
+    public async Task RecommendationStaysBlockedUntilBothReleasesAreQuiescent(RuntimeState initialPrior,
+        RuntimeState finalPrior, bool recommendedRunsFirst, bool managed, bool projectCard)
     {
         using var fixture = new TempDirectory();
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
@@ -121,35 +129,74 @@ public sealed class LauncherRuntimeRefreshTests
         LauncherConfig Config() => new()
         {
             ProjectId = "demo", TargetPlatform = platform, DistributionServerUrl = "https://fixture.invalid",
+            DeploymentMode = managed ? "managed-agent" : "portable",
             InstallDir = Path.Combine(fixture.Path, "app"), StateRootDir = Path.Combine(fixture.Path, "state"),
             Projects = [new() { ProjectId = "demo", DisplayName = "Test project" }]
         };
+        var displayConfig = Config();
+        if (projectCard)
+        {
+            displayConfig.Projects.Insert(0, new() { ProjectId = "other", DisplayName = "Other project" });
+            displayConfig.ProjectId = "other";
+        }
         var model = new LauncherDashboardViewModel
         {
-            Config = Config(),
+            Config = displayConfig,
             Catalog = new() { Releases = [new() { ProjectId = "demo", Environment = "prod", Channel = "stable",
                 Platform = platform, Version = "1.0.0", IsLatest = true }] }
         };
         var backend = new Backend
         {
             Installed = new(true, "1.0.0", "1.0.0", false, 0, 0, false)
-                { RecommendationHistory = new(previous) }
+                { RecommendationHistory = new(previous) },
+            Recommendation = recommended,
+            RecommendedRuntime = new(recommendedRunsFirst ? RuntimeState.Running : RuntimeState.Quiescent, "recommended", ""),
+            Observation = new(initialPrior, "previous", "")
         };
         var window = new MainWindow(new(Path.Combine(fixture.Path, "launcher.json"), LauncherConfigSource.Explicit, true),
             model, new() { KeepInTray = false }, false, backend, runtimeConfigLoader: _ => Task.FromResult(Config()));
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var cardStatuses = (System.Collections.IDictionary)typeof(MainWindow).GetField("_projectCardStatuses", fields)!.GetValue(window)!;
+        string? ReadInstallState()
+        {
+            if (!projectCard) return model.InstallState;
+            var card = cardStatuses["demo"];
+            return (string?)card?.GetType().GetProperty("Label")!.GetValue(card);
+        }
         try
         {
-            await (Task)typeof(MainWindow).GetMethod("RefreshInstallStatusAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(window, [true])!;
-            Assert.Equal(GeneralLauncherState.RuntimeBlocked, model.GeneralState);
-            backend.Observation = new(RuntimeState.Quiescent, "stopped", "Older release stopped");
+            var target = new LauncherUiOperationContext(managed, "demo", "prod", "stable", platform, "exact",
+                recommended.Version, recommended);
+            typeof(MainWindow).GetMethod("SetTrayStatus", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(window, [new LauncherTrayStatus([new("Test project", "권장 버전 변경") { Target = target }])]);
+            if (projectCard)
+                typeof(MainWindow).GetField("_hasAuthorizedCatalog", fields)!.SetValue(window, true);
+            var check = projectCard ? "RefreshProjectCardsAsync" : "RefreshInstallStatusAsync";
+            await (Task)typeof(MainWindow).GetMethod(check, fields)!.Invoke(window, [!projectCard])!;
+            Assert.Equal(LauncherDashboardViewModel.RuntimeLabel(recommendedRunsFirst ? RuntimeState.Running : initialPrior),
+                ReadInstallState());
+            backend.Observation = new(finalPrior, "previous", "");
+            backend.RecommendedRuntime = new(RuntimeState.Quiescent, "stopped", "");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            while (model.GeneralState != GeneralLauncherState.Ready && !timeout.IsCancellationRequested)
+            var expected = finalPrior == RuntimeState.Quiescent ? "최신 상태" : LauncherDashboardViewModel.RuntimeLabel(finalPrior);
+            while ((!backend.RuntimeSelections.Contains(previous) || ReadInstallState() != expected) &&
+                !timeout.IsCancellationRequested)
                 await Task.Delay(20);
-            Assert.Equal(GeneralLauncherState.Ready, model.GeneralState);
-            Assert.Equal(2, backend.InstallChecks);
-            Assert.Equal(3, backend.RuntimeSelections.Count);
-            Assert.All(backend.RuntimeSelections, selection => Assert.Equal(previous, selection));
+            Assert.Contains(previous, backend.RuntimeSelections);
+            Assert.Equal(expected, ReadInstallState());
+            if (!projectCard)
+                Assert.Equal(finalPrior == RuntimeState.Quiescent ? PrimaryActionKind.Launch : PrimaryActionKind.Disabled,
+                    model.PrimaryAction);
+            Assert.Equal(finalPrior == RuntimeState.Quiescent ? "권장 버전 변경" : expected,
+                Assert.Single(window.TrayStatus.Projects).Status);
+            if (recommendedRunsFirst)
+            {
+                Assert.Contains(recommended, backend.RuntimeSelections);
+                backend.Observation = new(RuntimeState.Quiescent, "stopped", "");
+                while (ReadInstallState() != "최신 상태" && !timeout.IsCancellationRequested)
+                    await Task.Delay(20);
+                Assert.Equal("최신 상태", ReadInstallState());
+            }
         }
         finally { window.Close(); }
     }
@@ -167,6 +214,8 @@ public sealed class LauncherRuntimeRefreshTests
         internal int RuntimeReads;
         internal int InstallChecks;
         internal ManagedProjectStatus? Installed;
+        internal ReleaseSelection? Recommendation;
+        internal RuntimeObservation RecommendedRuntime = new(RuntimeState.Quiescent, "stopped", "Recommended release is stopped");
         internal readonly List<ReleaseSelection?> RuntimeSelections = [];
 
         public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context,
@@ -174,7 +223,8 @@ public sealed class LauncherRuntimeRefreshTests
         {
             RuntimeReads++;
             RuntimeSelections.Add(context.Selection);
-            return Task.FromResult<RuntimeObservation?>(Observation);
+            return Task.FromResult<RuntimeObservation?>(Recommendation is not null && context.Selection == Recommendation
+                ? RecommendedRuntime : Observation);
         }
 
         public Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context, LauncherConfig config,
@@ -184,7 +234,7 @@ public sealed class LauncherRuntimeRefreshTests
             InstallChecks++;
             config.SelectedRelease = context.Selection;
             return Task.FromResult(new LauncherUiOperationResult(config, context.Selection, status,
-                new(RuntimeState.Quiescent, "stopped", "Recommended release is stopped")));
+                RecommendedRuntime));
         }
 
         public Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context, LauncherConfig config,
