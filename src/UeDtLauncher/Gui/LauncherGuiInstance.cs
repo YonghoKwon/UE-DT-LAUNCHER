@@ -24,9 +24,12 @@ internal sealed class LauncherGuiInstance : IDisposable
     }
 
     internal static LauncherGuiInstance? AcquireOrActivate(string preferencesPath, LauncherEdition edition) =>
-        AcquireOrActivateAsync(preferencesPath, edition).GetAwaiter().GetResult();
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: false).GetAwaiter().GetResult();
 
-    private static async Task<LauncherGuiInstance?> AcquireOrActivateAsync(string preferencesPath, LauncherEdition edition)
+    internal static void ActivateExisting(string preferencesPath, LauncherEdition edition) =>
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: true).GetAwaiter().GetResult();
+
+    private static async Task<LauncherGuiInstance?> AcquireOrActivateAsync(string preferencesPath, LauncherEdition edition, bool activateOnly)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(preferencesPath))!;
         using var process = Process.GetCurrentProcess();
@@ -38,14 +41,14 @@ internal sealed class LauncherGuiInstance : IDisposable
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{scope}\n{edition}\n{session}")));
         var pipe = "ue-dt-gui-" + hash[..32];
         var lockPath = Path.Combine(directory, pipe + ".lock");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(activateOnly ? 2 : 30));
         var token = timeout.Token;
         var acknowledgement = new byte[1];
         try
         {
             while (!token.IsCancellationRequested)
             {
-                if (SingleInstanceLock.TryAcquire(lockPath, out var lease))
+                if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease))
                 {
                     try { return new(pipe, lease!); }
                     catch { lease!.Dispose(); throw; }
@@ -64,6 +67,7 @@ internal sealed class LauncherGuiInstance : IDisposable
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        if (activateOnly) return null;
         throw new IOException("기존 런처 창을 열 수 없습니다.");
     }
 

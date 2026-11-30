@@ -118,7 +118,10 @@ public sealed partial class MainWindow
         body.Children.Add(trayInterval);
         body.Children.Add(EnterpriseButton("지원 로그 ZIP 저장","settings-export",(_,_)=>ExportLogsZip(),tracked:false));
         body.Children.Add(EnterpriseButton("연결·준비 상태 점검","settings-readiness",(_,_)=>ShowReadinessDialog(),tracked:false));
-        if(_config.SelfUpdate?.Enabled==true || File.Exists(SelfUpdateManager.PendingFilePath))body.Children.Add(Muted(LauncherBuildInfo.UpdateNotice,12));
+        if (LauncherUpdateStartup.Notice() is { } launcherNotice) body.Children.Add(Muted(launcherNotice, 12));
+        else if (_config.SelfUpdate?.Enabled == true ||
+                 File.Exists(Path.Combine(LauncherUpdateStartup.BaseDirectory, "self-update-pending.json")))
+            body.Children.Add(Muted(LauncherBuildInfo.UpdateNotice, 12));
         Window? dialog=null;
         var close=Identify(SecondaryButton("닫기",(_,_)=>dialog!.Close(),40),"dialog-cancel","닫기");
         var apply=Identify(PrimaryButton("적용",async (sender,_)=>

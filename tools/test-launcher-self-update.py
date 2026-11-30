@@ -1,0 +1,276 @@
+"""Published portable update proof using a private signed loopback distribution."""
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import zipfile
+
+from ci_text import configure_console
+from fixture_contract import claim
+from promotion_fixture_support import promote
+
+configure_console()
+
+
+def wait_for(check, seconds=60):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(.15)
+    raise TimeoutError("Fixture did not reach the expected state")
+
+
+def window_for(executable):
+    from ctypes import wintypes
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    found = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @callback
+    def inspect(window, _):
+        if not user.IsWindowVisible(window):
+            return True
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        process = kernel.OpenProcess(0x1000, False, pid.value)
+        if process:
+            try:
+                path = ctypes.create_unicode_buffer(32768)
+                size = wintypes.DWORD(len(path))
+                if (kernel.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size))
+                        and os.path.normcase(path.value) == os.path.normcase(str(executable))):
+                    found.append(window)
+            finally:
+                kernel.CloseHandle(process)
+        return True
+
+    user.EnumWindows(inspect, 0)
+    return found[0] if found else None
+
+
+def close_window(executable):
+    from ctypes import wintypes
+    window = wait_for(lambda: window_for(executable))
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    if not user.PostMessageW(window, 0x0010, 0, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    wait_for(lambda: not window_for(executable))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("root", "old", "bootstrap", "package-v2", "package-v3", "server"):
+        parser.add_argument("--" + arg, required=True, type=Path)
+    args = parser.parse_args()
+    root = args.root.resolve()
+    root.mkdir(mode=0o700)
+    claim(root)
+    windows = os.name == "nt"
+    platform = "windows-x64" if windows else "linux-x64"
+    suffix = ".exe" if windows else ""
+    portable = root / "portable"
+    portable.mkdir()
+    launcher = portable / ("UeDtLauncher" + suffix)
+    server = args.server.resolve()
+    server_config = root / "server.json"
+    private = root / "private"
+    private.mkdir(mode=0o700)
+    prefs = root / "preferences"
+    prefs.mkdir()
+    (prefs / "ui-preferences.json").write_text('{"keepInTray":false,"hasSeenFirstRunGuide":true}', encoding="utf-8")
+    env = dict(os.environ, UE_DT_AGENT_DATA_ROOT=str(private), UE_DT_UI_PREFERENCES_DIR=str(prefs))
+    launches = []
+
+    def run(binary, *values, expected=0):
+        result = subprocess.run([str(binary), *map(str, values)], cwd=portable, env=env,
+                                capture_output=True, timeout=90, encoding="utf-8")
+        if result.returncode != expected:
+            raise RuntimeError(f"Fixture command failed ({values[0]}): {result.stderr} {result.stdout}")
+        return result.stdout
+
+    def serve(*values):
+        return run(server, *values, "--config", server_config)
+
+    def build():
+        return json.loads(run(launcher, "--build-info"))["version"]
+
+    def write(file, value):
+        file.write_text(json.dumps(value), encoding="utf-8")
+
+    def hash_files(paths):
+        return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths if path.is_file()}
+
+    shutil.copy2(args.old.resolve(), launcher)
+    old = build()
+    if not old.split("+", 1)[-1].startswith("ee3ec99"):
+        raise ValueError("Migration requires an ee3ec99 publish.")
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    (root / "server").mkdir()
+    write(server_config, {"root": str(root / "server"), "publicUrl": origin, "listenUrl": origin,
+                          "signingKeyPath": str(root / "release.pem"), "policyPath": str(root / "policy.json"),
+                          "authenticationMode": "request-signature-v1"})
+    write(root / "policy.json", {"clients": [{"id": "portable", "addresses": ["127.0.0.1/32"],
+        "grants": [{"projectId": project, "environment": "prod", "channel": "stable"}
+                   for project in ("demo", "ue-dt-launcher")]}]})
+    run(launcher, "generate-signing-key", "--private-key", root / "release.pem", "--public-key", root / "release-public.pem")
+    run(launcher, "credential", "keygen", "--name", "device", "--key-id", "device-key",
+        "--public-out", root / "device.json", "--storage", "portable")
+    serve("client-key", "add", "--client", "portable", "--public-key", root / "device.json")
+    config = portable / "launcher.config.json"
+    run(launcher, "sample-config", "--server-url", origin, "--project-id", "demo", "--platform", platform,
+        "--deployment-mode", "portable", "--credential-name", "device", "--public-key", root / "release-public.pem",
+        "--output", config)
+
+    def publish(project, version, incoming):
+        job = json.loads(serve("ingest", incoming))
+        assert job["state"] == "pending"
+        serve("approve", job["id"])
+        promote(lambda *values: run(server, *values), server_config, project, version, platform)
+
+    incoming = root / "server" / "incoming"
+    demo = incoming / "demo"
+    demo.mkdir(parents=True)
+    package = demo / "demo.zip"
+    entry = "game.exe" if windows else "game"
+    with zipfile.ZipFile(package, "x") as archive:
+        archive.writestr(entry, "Synthetic payload. The fixture never executes this file.")
+    run(launcher, "release-metadata", "--zip", package, "--project-id", "demo", "--version", "1.0.0",
+        "--platform", platform, "--entry-point", entry, "--output", demo / "release.json")
+    publish("demo", "1.0.0", demo)
+
+    def publish_launcher(package_dir):
+        new_package = incoming / package_dir.name
+        shutil.copytree(package_dir, new_package)
+        metadata = json.loads((new_package / "release.json").read_text(encoding="utf-8"))
+        publish("ue-dt-launcher", metadata["version"], new_package)
+        return metadata["version"]
+
+    log = (root / "server.log").open("wb")
+    def start_server():
+        return subprocess.Popen([str(server), "serve", "--config", str(server_config)], env=env, stdout=log, stderr=log)
+
+    def stop_server(process):
+        if process.poll() is None:
+            process.terminate()
+            process.wait(15)
+
+    service = start_server()
+    versions = portable / "launcher-versions"
+    state_file = portable / "launcher-update-state" / "general.json"
+
+    def server_ready():
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            return False
+
+    def state():
+        return json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+
+    def start():
+        if windows:
+            launches.append(subprocess.Popen([str(launcher), "gui"], cwd=portable, env=env))
+        else:
+            run(launcher, "run", "--no-launch")
+
+    def slot(version):
+        return next(versions.glob(version + "-*")) / launcher.name
+
+    try:
+        wait_for(server_ready)
+        run(launcher, "run", "--no-launch")
+        protected = [config, *private.rglob("*.keycred"), *(portable / "app").rglob("*")]
+        protected_before = hash_files(protected)
+        assert any(path.suffix == ".keycred" for path in protected)
+        assert any(path.name == entry for path in protected)
+        baseline_executable = args.bootstrap.resolve()
+        replacement = portable / (launcher.name + ".overlay")
+        shutil.copy2(baseline_executable, replacement)
+        replacement.replace(launcher)
+        baseline = build()
+        assert baseline != old and not versions.exists() and hash_files(protected) == protected_before
+        second = publish_launcher(args.package_v2.resolve())
+        start()
+        wait_for(lambda: (state().get("pending") or {}).get("version") == second)
+        assert build() == baseline
+        if windows:
+            close_window(launcher)
+            launches[-1].wait(15)
+        stop_server(service)
+        if windows:
+            start()
+            wait_for(lambda: window_for(launcher))
+            close_window(launcher)
+            launches[-1].wait(15)
+        else:
+            # DT authorization still fails offline even though the launcher itself starts.
+            run(launcher, "run", "--no-launch", expected=1)
+        assert (state().get("pending") or {}).get("version") == second and build() == baseline
+        service = start_server()
+        wait_for(server_ready)
+        # The next real desktop/client start must apply the downloaded release.
+        start()
+        wait_for(lambda: (state().get("active") or {}).get("version") == second)
+        promoted_build = build()
+        assert promoted_build.startswith(second + "+") and hash_files(protected) == protected_before
+        if windows:
+            wait_for(lambda: window_for(slot(second)))
+        third = publish_launcher(args.package_v3.resolve())
+        if windows:
+            close_window(slot(second))
+            start()
+        else:
+            start()
+        wait_for(lambda: (state().get("pending") or {}).get("version") == third)
+        if windows:
+            close_window(slot(second))
+        started = time.monotonic()
+        start()
+        wait_for(lambda: len(state().get("failures") or []) == 1)
+        if windows:
+            wait_for(lambda: window_for(slot(second)))
+        elapsed = time.monotonic() - started
+        assert (elapsed < 60 and state()["failures"][0]["reason"] == "candidate-exited"
+                and build() == promoted_build and hash_files(protected) == protected_before)
+        if windows:
+            close_window(slot(second))
+        start()
+        if windows:
+            wait_for(lambda: window_for(slot(second)))
+            close_window(slot(second))
+        assert len(state()["failures"]) == 1 and state()["pending"] is None
+        write(root / "summary.json", {"platform": platform, "ee3ec99": old, "manualOverlay": baseline,
+              "updated": promoted_build, "failureReason": state()["failures"][0]["reason"],
+              "rollbackSeconds": round(elapsed, 3), "protectedFilesUnchanged": len(protected_before),
+              "offlineDeferred": True,
+              "fixedExecutableUnchanged": launcher.read_bytes() == baseline_executable.read_bytes()})
+        print("PASS", root / "summary.json")
+    finally:
+        stop_server(service)
+        log.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -149,7 +149,7 @@ public sealed class SelfUpdateConfig
     public string? ManifestPublicKeyPath { get; set; }
     public string InstallDir { get; set; } = "launcher-update";
     public string EntryPoint { get; set; } = OperatingSystem.IsWindows() ? "UeDtLauncher.exe" : "UeDtLauncher";
-    /// <summary>Legacy JSON compatibility only. Production entry points never automatically apply launcher updates.</summary>
+    /// <summary>Legacy JSON compatibility only. Portable slot updates do not use this setting.</summary>
     public bool AutoApply { get; set; }
 }
 

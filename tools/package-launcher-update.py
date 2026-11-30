@@ -1,0 +1,53 @@
+"""Create a portable launcher payload and sidecar for existing FTP/intake."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import zipfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--general", required=True, type=Path)
+    parser.add_argument("--developer", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    general, developer = args.general.resolve(), args.developer.resolve()
+    if any((binary.parent / "launcher-update-state").exists() for binary in (general, developer)):
+        raise ValueError("Use publication output from a new folder.")
+
+    def build_info(binary):
+        return json.loads(subprocess.check_output(
+            [str(binary), "--build-info"], cwd=binary.parent, encoding="utf-8", timeout=30))
+
+    primary, secondary = build_info(general), build_info(developer)
+    platform = primary["platform"]
+    version, separator, commit = primary["version"].partition("+")
+    suffix = ".exe" if platform == "windows-x64" else ""
+    if (platform not in ("windows-x64", "linux-x64")
+            or (general.name, developer.name) != ("UeDtLauncher" + suffix, "UeDtLauncher.Developer" + suffix)
+            or (primary["edition"], secondary["edition"]) != ("General", "Developer")
+            or secondary["platform"] != platform or secondary["version"] != primary["version"]
+            or not separator or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+        raise ValueError("Use native, matching official General and Developer publishes with full source revision.")
+
+    output = args.output.resolve()
+    output.mkdir()
+    archive = output / f"ue-dt-launcher-{version}-{platform}.zip"
+    descriptor = dict(version=version, commit=commit, general=primary["version"], developer=secondary["version"])
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as package:
+        package.write(general, general.name)
+        package.write(developer, developer.name)
+        package.writestr("launcher-build.json", json.dumps(descriptor))
+    subprocess.run([str(general), "release-metadata", "--zip", str(archive), "--project-id", "ue-dt-launcher",
+                    "--display-name", "UE-DT Launcher", "--version", version, "--environment", "prod",
+                    "--channel", "stable", "--platform", platform, "--entry-point", general.name,
+                    "--executable-paths", developer.name, "--output", str(output / "release.json")],
+                   cwd=output, check=True, timeout=30)
+
+
+if __name__ == "__main__":
+    main()

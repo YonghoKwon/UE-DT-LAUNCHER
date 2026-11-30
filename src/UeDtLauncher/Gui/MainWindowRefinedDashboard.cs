@@ -75,7 +75,7 @@ public sealed partial class MainWindow : Window
     private long _speedLastTickMs;
     private double _speedBytesPerSecond;
 
-    private string BaseDir => Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+    private string BaseDir => LauncherUpdateStartup.BaseDirectory;
     private string ConfigPath => ResolvePath(_configPathBox?.Text ?? _configDraft ?? _startupOptions.ConfigPath);
     private bool IsDeveloper => _viewModel.IsDeveloper;
     private string CurrentPlatform => OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";

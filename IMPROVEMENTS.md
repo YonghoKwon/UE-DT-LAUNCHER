@@ -30,6 +30,8 @@ P0=회사 투입 전 검증 조건, P1=초기 운영 안정성, P2=후속 개선
 
 가까운 다음 작업은 **남은 로컬 GUI 확인 → 회사 자료/권한이 필요한 검증 준비 → 데이터/운영 정책 확정**입니다. 새 기능을 한꺼번에 추가하거나 인증서·회사 계정 미준비 항목을 완료로 올리지 않습니다. 검증 문서가 archive로 이동해도 위 근거와 진행률은 바뀌지 않습니다.
 
+WO-NEXT-07에 Windows portable GUI와 Linux portable CLI의 런처 교체 및 복귀 경로를 추가합니다. [기존 설치 전환과 서버 반입 절차](docs/reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)를 기준으로 검증하며 회사 운영 수명주기 인수는 기존 조건을 따릅니다.
+
 ### 최근 스프린트 추가 체크포인트 — 2026-10-06 `1a7740f`
 
 현재 자동화와 실제 GUI 미실행은 [자동 생성 전체 진행표](docs/reference/archive/validation/local-completion-progress.md)와 [SPRINT-01 정제 근거](docs/reference/archive/validation/sprint-01-runtime.json)에서 확인합니다. 기존 고정 게시본의 GUI8/51은 [보존한 진행표](docs/reference/archive/history/local-completion-progress-pre-sprint-01.json)에 남기며 아래18/51은 그 이전 게시본 이력입니다. 숫자만 합산하지 않습니다.

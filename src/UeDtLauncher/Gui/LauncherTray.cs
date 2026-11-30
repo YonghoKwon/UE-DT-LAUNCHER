@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Platform;
 using Avalonia.Styling;
+using Avalonia.Threading;
 
 namespace UeDtLauncher.Gui;
 
@@ -38,6 +39,7 @@ internal sealed class LauncherTray : IDisposable
         _icon.Menu = _menu;
         _icon.Clicked += (_, _) => window.OpenFromTray();
         _window.TrayStatusChanged += Render;
+        LauncherUpdateStartup.StatusChanged += QueueRender;
         Render();
         TrayIcon.SetIcons(app, new TrayIcons { icon });
         _icon.IsVisible = true;
@@ -54,6 +56,8 @@ internal sealed class LauncherTray : IDisposable
         _menu.Items.Remove(_separator);
         foreach (var row in _rows) _menu.Items.Remove(row);
         _rows.Clear();
+        if (LauncherUpdateStartup.Notice() is { } launcherNotice)
+            _rows.Add(new NativeMenuItem(launcherNotice) { IsEnabled = false });
         foreach (var project in status.Projects.Take(5))
             _rows.Add(new NativeMenuItem($"{project.Name}: {project.Status}") { IsEnabled = false });
         if (status.Projects.Count > 5)
@@ -63,6 +67,13 @@ internal sealed class LauncherTray : IDisposable
         for (var index = 0; index < _rows.Count; index++)
             _menu.Items.Insert(3 + index, _rows[index]);
     }
+
+    private void QueueRender() => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_disposed) Render();
+    });
+
+    private bool _disposed;
 
     internal static NativeMenuItem CreateCheckItem() => new(CheckLabel) { ToolTip = CheckDescription };
 
@@ -84,6 +95,8 @@ internal sealed class LauncherTray : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        LauncherUpdateStartup.StatusChanged -= QueueRender;
         _window.TrayStatusChanged -= Render;
         // Avalonia removes and disposes the former icon when its collection is detached.
         TrayIcon.SetIcons(_app, null);

@@ -60,6 +60,7 @@ public static class CatalogSnapshotService
 
         foreach (var project in catalog.Projects)
         {
+            if (string.Equals(project.ProjectId, PortableLauncherUpdate.Project, StringComparison.OrdinalIgnoreCase)) continue;
             var releases = project.Releases
                 .Where(release => string.Equals(release.Platform, currentPlatform, StringComparison.OrdinalIgnoreCase))
                 .Where(release => release.AllowedClientProfiles.Any(profile => string.Equals(profile, config.ClientProfile, StringComparison.OrdinalIgnoreCase)))

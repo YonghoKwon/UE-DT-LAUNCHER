@@ -214,7 +214,7 @@ public sealed class LauncherEngine : IDisposable
 
         if (_config.SelfUpdate?.Enabled == true)
         {
-            Log("SelfUpdate", "Launcher updates require a new installer or ZIP. Existing self-update settings and pending files are preserved.", 94);
+            Log("SelfUpdate", "Legacy launcher self-update settings and pending files are preserved.", 94);
         }
 
         if (_config.LaunchAfterUpdate)
@@ -407,7 +407,7 @@ public sealed class LauncherEngine : IDisposable
                 { _performance.AddReusedBytes(file.Size); progress.Report(index, file.Size, completed: true); return; }
                 if (previousInstallations is null || !await previousInstallations.TryCopyAsync(file, stagingPath, HashMatchesAsync, _performance, token))
                 {
-                    var downloadUri = ResolveDownloadUri(remote, file);
+                    var downloadUri = ResolveDownloadUri(_config, remote, file);
                     await DownloadWithRetryAsync(downloadUri, stagingPath, file,
                         (bytes, retainedPartial) => progress.Report(index, bytes, retainedPartial: retainedPartial), token);
                 }
@@ -418,16 +418,16 @@ public sealed class LauncherEngine : IDisposable
         finally { _performance.AddDownload(started); }
     }
 
-    private Uri ResolveDownloadUri(LauncherManifest manifest, ManifestFile file)
+    internal static Uri ResolveDownloadUri(LauncherConfig config, LauncherManifest manifest, ManifestFile file)
     {
         if (Uri.TryCreate(file.Url, UriKind.Absolute, out var absolute))
         {
-            LauncherConfigValidator.ValidateUrl(_config, absolute, "file download");
+            LauncherConfigValidator.ValidateUrl(config, absolute, "file download");
             return absolute;
         }
         var baseUrl = manifest.BaseUrl ?? throw new InvalidOperationException($"File URL is relative but manifest.baseUrl is missing: {file.Path}");
         var resolved = new Uri(baseUrl.TrimEnd('/') + "/" + (file.Url ?? file.Path).TrimStart('/'));
-        LauncherConfigValidator.ValidateUrl(_config, resolved, "file download");
+        LauncherConfigValidator.ValidateUrl(config, resolved, "file download");
         return resolved;
     }
 

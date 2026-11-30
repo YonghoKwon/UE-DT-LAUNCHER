@@ -282,6 +282,12 @@ public static class DetachedSignatureVerifier
             config.Security.MaxSignatureBytes,
             cancellationToken)).Trim();
 
+        return await VerifyDocumentAsync(payload, signatureDocument, legacyPublicKeyPath, config, cancellationToken);
+    }
+
+    internal static async Task<bool> VerifyDocumentAsync(string payload, string signatureDocument,
+        string? legacyPublicKeyPath, LauncherConfig config, CancellationToken cancellationToken)
+    {
         if (!signatureDocument.StartsWith('{'))
         {
             if (string.IsNullOrWhiteSpace(legacyPublicKeyPath)) return false;

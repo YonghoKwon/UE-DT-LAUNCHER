@@ -100,7 +100,7 @@ internal static class RuntimeStatePersistence
             ? path
             : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
 
-    private static void FlushLinuxDirectory(string path)
+    internal static void FlushLinuxDirectory(string path)
     {
         // Linux ARM and AArch64 use a different O_DIRECTORY value.
         var directoryFlag = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 ? 0x4000 : 0x10000;

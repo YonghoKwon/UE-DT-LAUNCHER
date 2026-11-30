@@ -232,6 +232,7 @@ public sealed partial class MainWindow
                 return (config, await loadCatalog(config, context.Platform, queryToken));
             }, token);
             token.ThrowIfCancellationRequested();
+            LauncherUpdateStartup.BeginStaging();
             Publish();
             if (usesDistribution || !string.IsNullOrWhiteSpace(catalogConfig.CatalogUrl))
             {
