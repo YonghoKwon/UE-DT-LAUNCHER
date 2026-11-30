@@ -29,6 +29,7 @@ public sealed partial class MainWindow
     private bool _windowClosed;
     private bool _exitingFromTray;
     private Window? _trayNotice;
+    private bool _trayNoticePending;
     private Task _trayNoticeSave = Task.CompletedTask;
     internal LauncherTrayStatus TrayStatus { get; private set; } = new([]);
     internal event Action? TrayStatusChanged;
@@ -94,6 +95,12 @@ public sealed partial class MainWindow
 
     private void BeginTrayNotice()
     {
+        if (_trayNoticePending && !_windowClosed && !_exitingFromTray && !IsPresentationVisible)
+        {
+            _trayNoticePending = false;
+            ShowTrayNotice();
+            return;
+        }
         if (!_preferences.HasSeenTrayNotice && _trayNoticeSave.IsCompleted)
             _trayNoticeSave = ClaimTrayNoticeAsync();
     }
@@ -116,7 +123,11 @@ public sealed partial class MainWindow
             var (value, claimed) = await LauncherUiPreferences.UpdateAsync(_preferencesPath, latest =>
                 latest.KeepInTray ? latest with { HasSeenTrayNotice = true } : latest);
             _preferences = _preferences with { HasSeenTrayNotice = value.HasSeenTrayNotice };
-            if (claimed && !_windowClosed && !_exitingFromTray && !IsPresentationVisible) ShowTrayNotice();
+            if (claimed)
+            {
+                _trayNoticePending = true;
+                BeginTrayNotice();
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

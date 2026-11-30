@@ -119,6 +119,7 @@ public sealed partial class MainWindow
         _projectSearchEmpty = null;
         _enterpriseScroll = _actionDetails = null;
         _projectCardsView = null;
+        _projectCardImages.Clear();
         _actionButtons.Clear();
         _selectionControls.Clear();
         foreach (var bitmap in _projectVisualCache.Values)

@@ -16,6 +16,36 @@ namespace UeDtLauncher.Tests;
 
 public sealed class ProjectCardsTests
 {
+    [AvaloniaFact]
+    public async Task TrayRestoresCardImagesWithoutRecheckingProjectStatus()
+    {
+        using var fixture = new Fixture();
+        fixture.AddThumbnail();
+        var session = fixture.Window;
+        Window? presentation = session;
+        session.EnableTray((_, _, _) => Task.FromResult(fixture.Model.Catalog));
+        session.EnablePresentationRelease(window => presentation = window, () => { });
+        try
+        {
+            await fixture.Refresh();
+            await WaitFor(() => CardImages(session).Length == 1);
+            var before = CardImages(session).Single();
+            var checks = fixture.Backend.Checks.ToArray();
+            session.Close();
+            Assert.Empty(CardImages(session));
+            Assert.True(session.OpenFromTray());
+            Assert.NotNull(presentation);
+            await WaitFor(() => CardImages(presentation).Length == 1);
+            Assert.NotSame(before, CardImages(presentation).Single());
+            Assert.Equal(checks, fixture.Backend.Checks);
+        }
+        finally { await session.ExitFromTrayAsync(); }
+    }
+
+    private static Avalonia.Media.IImage?[] CardImages(Window window) =>
+        window.GetLogicalDescendants().OfType<Image>().Where(image => Id(image) != "brand-logo")
+            .Select(image => image.Source).ToArray();
+
     [AvaloniaTheory]
     [InlineData(0)]
     [InlineData(1)]
@@ -459,6 +489,7 @@ public sealed class ProjectCardsTests
         private readonly string _root = Path.Combine(Path.GetTempPath(), "uedt-project-cards-" + Guid.NewGuid().ToString("N"));
         public string[] Allowed { get; set; } = ["a", "b", "c"];
         public string RecommendedVersion { get; set; } = "1.0.0";
+        private string? _thumbnail;
         public LauncherDashboardViewModel Model { get; }
         public MainWindow Window { get; }
         public Backend Backend { get; } = new();
@@ -478,13 +509,22 @@ public sealed class ProjectCardsTests
             Window = new(new(path, LauncherConfigSource.Explicit, false), Model, new(), false, Backend,
                 (_, platform, _) => Task.FromResult(new CatalogSnapshot
                 {
-                    Projects = Allowed.Select(id => new CatalogProjectOption { ProjectId = id, DisplayName = "프로그램 " + id.ToUpperInvariant() }).ToList(),
+                    Projects = Allowed.Select(id => new CatalogProjectOption { ProjectId = id,
+                        DisplayName = "프로그램 " + id.ToUpperInvariant(), ThumbnailPath = id == "a" ? _thumbnail : null }).ToList(),
                     Releases = Allowed.Select(id => new CatalogReleaseOption
                     {
                         ProjectId = id, Version = RecommendedVersion, Environment = "prod", Channel = "stable", Platform = platform, IsLatest = true
                     }).ToList()
                 }), runtimeConfigLoader: _ => Task.FromResult(Config()));
             Window.Show();
+        }
+
+        public void AddThumbnail()
+        {
+            _thumbnail = Path.Combine(_root, "thumbnail.png");
+            using var image = new SkiaSharp.SKBitmap(4, 4);
+            using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+            File.WriteAllBytes(_thumbnail, data.ToArray());
         }
 
         public async Task Refresh()

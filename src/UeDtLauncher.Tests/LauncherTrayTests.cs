@@ -130,6 +130,29 @@ public sealed class LauncherTrayTests
     }
 
     [AvaloniaFact]
+    public async Task ReopenBeforeNoticeClaimCompletesShowsItOnTheNextClose()
+    {
+        using var fixture = new Fixture(noticeSeen: false);
+        var dashboard = fixture.CreateWindow(new(), startServices: false);
+        Window? presentation = dashboard;
+        dashboard.EnablePresentationRelease(view => presentation = view, () => { });
+        try
+        {
+            dashboard.Show();
+            using (SingleInstanceLock.Acquire(fixture.PreferencesPath + ".lock"))
+            {
+                dashboard.Close();
+                Assert.True(dashboard.OpenFromTray());
+            }
+            await dashboard.TrayNoticeSaved;
+            Assert.Null(FieldOrNull(dashboard, "_trayNotice"));
+            presentation!.Close();
+            Assert.True(Assert.IsType<Window>(Field(dashboard, "_trayNotice")).IsVisible);
+        }
+        finally { await dashboard.ExitFromTrayAsync(); }
+    }
+
+    [AvaloniaFact]
     public async Task TwoEditionsClaimTheSharedNoticeBeforeEitherShowsIt()
     {
         using var fixture = new Fixture(noticeSeen: false);

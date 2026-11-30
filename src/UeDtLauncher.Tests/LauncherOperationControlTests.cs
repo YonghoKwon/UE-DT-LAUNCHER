@@ -71,12 +71,16 @@ public class LauncherOperationControlTests
     }
 
     [AvaloniaTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CloseToTrayPreservesDownloadAndPendingCancellation(bool managed)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task CloseToTrayPreservesDownloadAndPendingCancellation(bool managed, bool releasePresentation)
     {
         using var fixture = new Fixture(managed, false, tray: true);
         var window = fixture.Window;
+        Window? presentation = window;
+        if (releasePresentation) window.EnablePresentationRelease(view => presentation = view, () => { });
         window.Show();
         try
         {
@@ -89,20 +93,24 @@ public class LauncherOperationControlTests
             Assert.True(fixture.Model.Running);
             Assert.False(fixture.Backend.Token.IsCancellationRequested);
             Assert.False(operation.IsCompleted);
+            var titleBeforeHiddenProgress = Presentation(window).Title;
+            fixture.Backend.Progress!(new("Manifest", "synthetic manifest", 20));
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotEqual(titleBeforeHiddenProgress, Presentation(window).Title);
             window.OpenFromTray();
-            Button(window, "cancel-operation")!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-            window.Close();
-            Assert.False(window.IsVisible);
+            Button(presentation!, "cancel-operation")!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            presentation!.Close();
+            Assert.False(presentation?.IsVisible ?? false);
             Assert.True(fixture.Model.Running);
             Assert.True(fixture.Backend.Token.IsCancellationRequested);
             Assert.False(operation.IsCompleted);
             window.OpenFromTray();
-            Assert.False(Button(window, "cancel-operation")!.IsEnabled);
+            Assert.False(Button(presentation!, "cancel-operation")!.IsEnabled);
             Assert.Contains("취소 요청 중", Presentation(window).Title);
             fixture.Backend.Terminal.SetException(new LauncherUiCancelledException(fixture.Record(true)));
             await operation;
             Assert.False(fixture.Model.Running);
-            Assert.NotNull(Button(window, "resume-operation"));
+            Assert.NotNull(Button(presentation!, "resume-operation"));
         }
         finally { await window.ExitFromTrayAsync(); }
     }
@@ -196,7 +204,7 @@ public class LauncherOperationControlTests
         Assert.Null(Button(fixture.Window,"cancel-operation"));
     }
 
-    private static Button? Button(MainWindow window,string id)=>window.GetVisualDescendants().OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
+    private static Button? Button(Window window,string id)=>window.GetVisualDescendants().OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
     private static LauncherOperationPresentation Presentation(MainWindow w)=>(LauncherOperationPresentation)typeof(MainWindow).GetField("_presentation",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(w)!;
     private static Task Invoke(MainWindow w,string name,params object?[] args)=>(Task)typeof(MainWindow).GetMethod(name,BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(w,args)!;
     private sealed class Backend:ILauncherUiBackend
