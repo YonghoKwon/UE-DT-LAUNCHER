@@ -22,17 +22,20 @@ internal sealed class SignedUploadSessions
     private readonly SemaphoreSlim bodySlots = new(8, 8);
     private readonly string area;
     private readonly string active;
+    private readonly string preparation;
     private readonly string receipts;
+    private readonly Action<string>? boundary;
     private long maximumBytes => Math.Min(store.Settings.Limits.MaxZipBytes, settings.MaxSessionBytes);
 
     private sealed record Session(string Id, string ClientId, string KeyId, ReleaseSidecar Release,
         string SidecarHash, string State, DateTimeOffset UpdatedAt, string SessionIdentity,
         string? Address = null, string? Identity = null);
 
-    internal SignedUploadSessions(IntakeStore store, IAccessPolicyProvider policy)
+    internal SignedUploadSessions(IntakeStore store, IAccessPolicyProvider policy, Action<string>? boundary = null)
     {
         this.store = store;
         this.policy = policy;
+        this.boundary = boundary;
         keys = new DistributionDeviceKeys(store);
         settings = store.Settings.HttpUploads;
         if (settings.MaxSessionBytes is <= 0 or > (long)UploadProtocol.MaxChunks * UploadProtocol.ChunkBytes ||
@@ -41,14 +44,18 @@ internal sealed class SignedUploadSessions
             throw new InvalidDataException("Invalid HTTP upload limits.");
         area = SafePath.ResolveInsideChecked(store.Root, PrivateArea);
         active = SafePath.ResolveInsideChecked(store.Root, PrivateArea + "/active");
+        preparation = SafePath.ResolveInsideChecked(store.Root, PrivateArea + "/preparing");
         receipts = SafePath.ResolveInsideChecked(store.Root, PrivateArea + "/receipts");
     }
 
     internal static void RequireNoActiveSessions(string root)
     {
-        var active = SafePath.ResolveInsideChecked(root, PrivateArea + "/active");
-        if (Directory.Exists(active) && Directory.EnumerateFileSystemEntries(active).Any())
-            throw new InvalidOperationException("Resolve active HTTP upload sessions before offline backup or restore.");
+        foreach (var folder in new[] { "active", "preparing" })
+        {
+            var path = SafePath.ResolveInsideChecked(root, PrivateArea + "/" + folder);
+            if (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any())
+                throw new InvalidOperationException("Resolve active HTTP upload sessions before offline backup or restore.");
+        }
     }
 
     internal async Task<(int Code, UploadStatusReceipt? Receipt)> HandleAsync(UploadRoute route, string clientId, string keyId,
@@ -123,36 +130,42 @@ internal sealed class SignedUploadSessions
         if (!await admission.WaitAsync(0, token)) return (429, null);
         try
         {
-            if (ReadSession(id) is not null || store.Authority.HasAudit(store.Authority.ReadSnapshot(), ReservationEvent, id))
+            var directory = Inside(preparation, id);
+            if (Path.Exists(directory) || Path.Exists(DirectoryFor(id)) || Path.Exists(ReceiptPath(id)) ||
+                store.Authority.HasAudit(store.Authority.ReadSnapshot(), ReservationEvent, id))
                 return (409, null);
-            var records = ActiveIds().Select(id => Read<Session>(StatePath(id))).ToArray();
-            var reservation = checked(release.PackageSize * 3 + records.Sum(row => row.Release.PackageSize * 3));
-            if (records.Length >= settings.MaxActiveSessions || records.Count(row => row.KeyId == key) >= settings.MaxActivePerKey ||
+            var pending = ActiveIds(active).Select(id => Inside(active, id))
+                .Concat(ActiveIds(preparation).Select(id => Inside(preparation, id))).ToArray();
+            var records = pending.Select(TryReadReservation).ToArray();
+            var reservation = checked(release.PackageSize * 3 + records.Sum(row => (row?.Release.PackageSize ?? maximumBytes) * 3));
+            if (pending.Length >= settings.MaxActiveSessions || records.Count(row => row?.KeyId == key) >= settings.MaxActivePerKey ||
                 IntakeDiskSpace.AvailableBytes(store.Root) < IntakeDiskSpace.Estimate(reservation))
                 return (429, null);
             MaintenanceStorage.PrivateDirectory(area);
             MaintenanceStorage.PrivateDirectory(active);
+            MaintenanceStorage.PrivateDirectory(preparation);
             MaintenanceStorage.PrivateDirectory(receipts);
             if (AuthorityDisk.DirectoryMountId(active) != AuthorityDisk.DirectoryMountId(Path.Combine(store.Root, "incoming")))
                 throw new IOException("Upload and incoming must be on the same mount.");
-            var directory = DirectoryFor(id);
             AuthorityDisk.ReserveInitializationDirectory(directory);
+            boundary?.Invoke("prepare-directory");
             var record = new Session(id, client, key, release, UploadProtocol.Digest(sidecar), "preparing",
                 DateTimeOffset.UtcNow, MaintenanceStorage.DirectoryIdentity(directory));
-            WriteState(record);
-            AuthorityDisk.ReserveInitializationDirectory(Pair(id));
+            Write(Inside(directory, "session.json"), record);
+            var pair = Inside(directory, "pair");
+            AuthorityDisk.ReserveInitializationDirectory(pair);
             AuthorityDisk.ReserveInitializationDirectory(Inside(directory, "chunks"));
-            AuthorityDisk.Write(Inside(Pair(id), "release.json"), sidecar);
-            using (var file = new FileStream(Package(record), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            AuthorityDisk.Write(Inside(pair, "release.json"), sidecar);
+            using (var file = new FileStream(Inside(pair, release.PackageFile), FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 file.Flush(flushToDisk: true);
-            AuthorityDisk.FlushDirectory(Pair(id));
+            AuthorityDisk.FlushDirectory(pair);
             AuthorityDisk.FlushDirectory(directory);
-            AuthorityDisk.FlushDirectory(active);
+            AuthorityDisk.FlushDirectory(preparation);
             store.Authority.Commit(snapshot => store.Authority.HasAudit(snapshot, ReservationEvent, id)
                 ? throw new InvalidOperationException("Upload ID was already reserved.")
                 : CommitPlan.Audit(new AuthorityEvent(DateTimeOffset.UtcNow, ReservationEvent, id)));
-            record = record with { State = "receiving" };
-            WriteState(record);
+            boundary?.Invoke("reserved");
+            record = PublishPrepared(directory, record);
             return (201, View(record));
         }
         finally { admission.Release(); }
@@ -160,7 +173,22 @@ internal sealed class SignedUploadSessions
 
     internal async Task RecoverAsync(Action<Exception> logFailure, CancellationToken token)
     {
-        foreach (var id in ActiveIds())
+        foreach (var id in ActiveIds(preparation))
+        {
+            token.ThrowIfCancellationRequested();
+            var lease = Shard(id);
+            if (!await lease.WaitAsync(0, token)) continue;
+            try
+            {
+                if (!await admission.WaitAsync(0, token)) continue;
+                try { RecoverPrepared(id); }
+                finally { admission.Release(); }
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+            { logFailure(error); }
+            finally { lease.Release(); }
+        }
+        foreach (var id in ActiveIds(active))
         {
             token.ThrowIfCancellationRequested();
             var lease = Shard(id);
@@ -170,19 +198,12 @@ internal sealed class SignedUploadSessions
                 var receiptPath = ReceiptPath(id);
                 if (Path.Exists(receiptPath))
                 {
-                    Clean(Read<Session>(receiptPath));
+                    Clean(DirectoryFor(id), ReadReceipt(id));
                     continue;
                 }
                 var record = ReadActive(id);
                 switch (record.State)
                 {
-                    case "preparing":
-                        var pair = Pair(id);
-                        if (Path.Exists(Package(record)) && File.Exists(Inside(pair, "release.json")) &&
-                            store.Authority.HasAudit(store.Authority.ReadSnapshot(), ReservationEvent, id))
-                            WriteState(record with { State = "receiving" });
-                        else if (Expired(record)) Close(record, "expired");
-                        break;
                     case "receiving" when Expired(record):
                         Close(record, "expired");
                         break;
@@ -196,6 +217,61 @@ internal sealed class SignedUploadSessions
             { logFailure(error); }
             finally { lease.Release(); }
         }
+    }
+
+    private Session? TryReadReservation(string directory)
+    {
+        try { return Read<Session>(Inside(directory, "session.json")); }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+        { return null; }
+    }
+
+    private void RecoverPrepared(string id)
+    {
+        var directory = Inside(preparation, id);
+        var state = Inside(directory, "session.json");
+        if (!Path.Exists(state))
+        {
+            // A pre-journal directory is owned by this private, nonpublic namespace. Unknown contents stay fenced.
+            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+                if (IsTemporary(Path.GetFileName(path), "session.json")) DeleteFile(Inside(directory, Path.GetFileName(path)));
+            Directory.Delete(directory, recursive: false);
+            AuthorityDisk.FlushDirectory(preparation);
+            return;
+        }
+        var record = Read<Session>(state);
+        if (record.Id != id || record.State is not ("preparing" or "receiving") ||
+            MaintenanceStorage.DirectoryIdentity(directory) != record.SessionIdentity)
+            throw new InvalidDataException("Unexpected upload preparation data.");
+        if (!store.Authority.HasAudit(store.Authority.ReadSnapshot(), ReservationEvent, id))
+        {
+            Clean(directory, record);
+            AuthorityDisk.FlushDirectory(preparation);
+            return;
+        }
+        var pair = Inside(directory, "pair");
+        byte[] metadata;
+        using (var input = AuthorityDisk.OpenReader(Inside(pair, "release.json")))
+        {
+            if (input.Length is < 1 or > UploadProtocol.MaxSidecarBytes) throw new InvalidDataException("Invalid prepared upload sidecar length.");
+            metadata = new byte[(int)input.Length];
+            input.ReadExactly(metadata);
+        }
+        if (UploadProtocol.Digest(metadata) != record.SidecarHash ||
+            new FileInfo(Inside(pair, record.Release.PackageFile)).Length != 0 ||
+            Directory.EnumerateFileSystemEntries(Inside(directory, "chunks")).Any())
+            throw new InvalidDataException("Reserved upload preparation is incomplete.");
+        _ = PublishPrepared(directory, record);
+    }
+
+    private Session PublishPrepared(string directory, Session record)
+    {
+        record = record with { State = "receiving" };
+        Write(Inside(directory, "session.json"), record);
+        AuthorityDisk.Rename(directory, DirectoryFor(record.Id), directory: true);
+        AuthorityDisk.FlushDirectory(preparation);
+        AuthorityDisk.FlushDirectory(active);
+        return record;
     }
 
     private async Task FinishAsync(Session record, CancellationToken token)
@@ -217,20 +293,27 @@ internal sealed class SignedUploadSessions
             Close(record, "failed");
             return;
         }
-        var current = keys.Find(record.KeyId);
-        var client = (await policy.LoadCompiledAsync(token)).FindClient(record.ClientId);
-        if (current is null || current.Revoked || current.ClientId != record.ClientId || client is null ||
-            !IPAddress.TryParse(record.Address, out var address) || !client.AllowsAddress(address) || !client.AllowsUpload(record.Release))
-        {
-            Close(record, "denied");
-            return;
-        }
         if (Path.Exists(destination)) throw new InvalidDataException("Upload destination already exists.");
         var identity = MaintenanceStorage.DirectoryIdentity(pair);
         if (record.State == "moving" && identity != record.Identity) throw new InvalidDataException("Upload staging identity changed.");
         record = record with { State = "moving", Identity = identity };
         WriteState(record);
-        AuthorityDisk.Rename(pair, destination, directory: true);
+        boundary?.Invoke("before-handoff");
+        var moved = false;
+        using (store.LockWriter())
+        {
+            // The same writer serializes supported credential and policy mutations. The hash and intent flush are outside it.
+            var client = (await policy.LoadCompiledAsync(token)).FindClient(record.ClientId);
+            var current = keys.List().SingleOrDefault(key => key.KeyId == record.KeyId);
+            if (current is not null && current.ClientId == record.ClientId && client is not null &&
+                IPAddress.TryParse(record.Address, out var address) && client.AllowsAddress(address) && client.AllowsUpload(record.Release) &&
+                DistributionDeviceKeys.IsActive(current, DateTimeOffset.UtcNow))
+            {
+                AuthorityDisk.Rename(pair, destination, directory: true);
+                moved = true;
+            }
+        }
+        if (!moved) { Close(record, "denied"); return; }
         AuthorityDisk.FlushDirectory(Path.GetDirectoryName(destination)!);
         AuthorityDisk.FlushDirectory(DirectoryFor(record.Id));
         Close(record, "submitted");
@@ -240,12 +323,11 @@ internal sealed class SignedUploadSessions
     {
         var receipt = record with { State = state };
         Write(ReceiptPath(record.Id), receipt);
-        Clean(receipt);
+        Clean(DirectoryFor(record.Id), receipt);
     }
 
-    private void Clean(Session record)
+    private void Clean(string directory, Session record)
     {
-        var directory = DirectoryFor(record.Id);
         if (MaintenanceStorage.DirectoryIdentity(directory) != record.SessionIdentity)
             throw new InvalidDataException("Upload session directory identity changed.");
         var chunks = Inside(directory, "chunks");
@@ -254,28 +336,40 @@ internal sealed class SignedUploadSessions
             foreach (var marker in Directory.EnumerateFileSystemEntries(chunks))
             {
                 var name = Path.GetFileName(marker);
-                if (!name.EndsWith(".json", StringComparison.Ordinal) ||
-                    !int.TryParse(name.AsSpan(0, name.Length - 5), NumberStyles.None, CultureInfo.InvariantCulture, out var index) ||
-                    index < 0 || index >= ChunkCount(record) || name != MarkerName(index))
+                var markerName = name.Split(".tmp-", StringSplitOptions.None)[0];
+                if (!markerName.EndsWith(".json", StringComparison.Ordinal) ||
+                    !int.TryParse(markerName.AsSpan(0, markerName.Length - 5), NumberStyles.None, CultureInfo.InvariantCulture, out var index) ||
+                    index < 0 || index >= ChunkCount(record) || markerName != MarkerName(index) ||
+                    (name != markerName && !IsTemporary(name, markerName)))
                     throw new InvalidDataException("Unexpected upload chunk record.");
                 DeleteFile(Inside(chunks, name));
             }
             Directory.Delete(chunks, recursive: false);
         }
-        var pair = Pair(record.Id);
+        var pair = Inside(directory, "pair");
         if (Directory.Exists(pair))
         {
-            DeleteFile(Package(record));
+            DeleteFile(Inside(pair, record.Release.PackageFile));
             DeleteFile(Inside(pair, "release.json"));
+            foreach (var path in Directory.EnumerateFileSystemEntries(pair))
+                if (IsTemporary(Path.GetFileName(path), "release.json")) DeleteFile(Inside(pair, Path.GetFileName(path)));
             Directory.Delete(pair, recursive: false);
         }
         // Keep the state until the cleanup layout is otherwise empty.
-        var state = StatePath(record.Id);
+        var state = Inside(directory, "session.json");
+        foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            if (IsTemporary(Path.GetFileName(path), "session.json")) DeleteFile(Inside(directory, Path.GetFileName(path)));
         if (Directory.EnumerateFileSystemEntries(directory).Any(path => !IntakeJobs.PathComparer.Equals(path, state)))
             throw new InvalidDataException("Unexpected upload staging data.");
         DeleteFile(state);
         Directory.Delete(directory, recursive: false);
         AuthorityDisk.FlushDirectory(active);
+    }
+
+    private static bool IsTemporary(string name, string target)
+    {
+        var prefix = target + ".tmp-";
+        return name.StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParseExact(name[prefix.Length..], "N", out _);
     }
 
     private static void DeleteFile(string path)
@@ -316,8 +410,8 @@ internal sealed class SignedUploadSessions
         return result;
     }
 
-    private IEnumerable<string> ActiveIds() => Directory.Exists(active)
-        ? Directory.EnumerateDirectories(active).Select(Path.GetFileName).OfType<string>()
+    private static IEnumerable<string> ActiveIds(string directory) => Directory.Exists(directory)
+        ? Directory.EnumerateDirectories(directory).Select(Path.GetFileName).OfType<string>()
             .Where(id => UploadProtocol.Parse("GET", UploadProtocol.Prefix + id + "/status") is not null).ToArray()
         : [];
 
@@ -336,7 +430,21 @@ internal sealed class SignedUploadSessions
     {
         var receipt = ReceiptPath(id);
         var state = StatePath(id);
-        return Path.Exists(receipt) ? Read<Session>(receipt) : Path.Exists(state) ? ReadActive(id) : null;
+        if (Path.Exists(receipt)) return ReadReceipt(id);
+        if (Path.Exists(state)) return ReadActive(id);
+        var pending = Inside(preparation, id);
+        if (!Path.Exists(Inside(pending, "session.json")) ||
+            !store.Authority.HasAudit(store.Authority.ReadSnapshot(), ReservationEvent, id)) return null;
+        var record = Read<Session>(Inside(pending, "session.json"));
+        if (record.Id != id || record.SessionIdentity != MaintenanceStorage.DirectoryIdentity(pending))
+            throw new InvalidDataException("Prepared upload identity changed.");
+        return record with { State = "preparing" };
+    }
+    private Session ReadReceipt(string id)
+    {
+        var record = Read<Session>(ReceiptPath(id));
+        if (record.Id != id) throw new InvalidDataException("Upload receipt identity changed.");
+        return record;
     }
     private Session ReadActive(string id)
     {
@@ -376,6 +484,9 @@ internal sealed class SignedUploadSessions
         if (json.RootElement.ValueKind != JsonValueKind.Object ||
             json.RootElement.EnumerateObject().Any(property => !names.Add(property.Name)))
             throw new InvalidDataException("Upload sidecar contains invalid or duplicate properties.");
+        foreach (var field in new[] { "schemaVersion", "projectId", "environment", "channel", "platform", "version", "entryPoint",
+                     "packageFile", "packageSize", "packageSha256" })
+            if (!names.Contains(field)) throw new InvalidDataException("Upload sidecar is missing a required wire field.");
         var release = SidecarPackageValidator.Parse(bytes);
         if (ReleaseSidecar.Relative(release.PackageFile) != release.PackageFile)
             throw new InvalidDataException("Upload ZIP name is invalid.");

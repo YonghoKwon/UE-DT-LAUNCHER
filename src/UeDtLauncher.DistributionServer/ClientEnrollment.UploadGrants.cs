@@ -19,7 +19,8 @@ internal static partial class ClientEnrollment
         if (action == "list")
         {
             var policy = ParsePolicy(await ReadPolicyAsync(path));
-            var active = credentials.List().Where(key => !key.Revoked && !key.Expired).ToLookup(key => key.ClientId, StringComparer.Ordinal);
+            var now = DateTimeOffset.UtcNow;
+            var active = credentials.List().Where(key => DistributionDeviceKeys.IsActive(key, now)).ToLookup(key => key.ClientId, StringComparer.Ordinal);
             return policy.Clients.Select(row => new { ClientId = row.Id, RegisteredKeys = active[row.Id].Count(),
                 UploadGrants = row.UploadGrants ?? [], ReleaseGrants = row.Grants }).ToArray();
         }
@@ -33,7 +34,8 @@ internal static partial class ClientEnrollment
         {
             var original = await ReadPolicyAsync(path);
             var policy = ParsePolicy(original);
-            var keys = credentials.List().Where(key => !key.Revoked && !key.Expired).Select(key => key.ClientId).ToHashSet(StringComparer.Ordinal);
+            var now = DateTimeOffset.UtcNow;
+            var keys = credentials.List().Where(key => DistributionDeviceKeys.IsActive(key, now)).Select(key => key.ClientId).ToHashSet(StringComparer.Ordinal);
             var rows = policy.Clients.Where(row => selected.Contains(row.Id)).ToArray();
             if (rows.Length != selected.Count || action == "grant" && rows.Any(row => !keys.Contains(row.Id) || row.Grants.Count == 0))
                 throw new EnrollmentInputException(["Each grant requires an existing client with an active key and a release grant."]);

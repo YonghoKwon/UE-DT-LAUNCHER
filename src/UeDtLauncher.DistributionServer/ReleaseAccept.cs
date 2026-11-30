@@ -24,14 +24,14 @@ internal static class ReleaseAccept
         IntakeJob job;
         while (true)
         {
-            var jobs = paths.Select(path => store.Find(IntakeStore.JobId(path))).OfType<IntakeJob>().ToArray();
-            if (jobs.Length > 1) throw new IntakeOperationException("Upload ID refers to more than one job. Specify the exact incoming folder name.");
+            var jobs = store.FindBySources(paths);
+            if (jobs.Count > 1) throw new IntakeOperationException("Upload ID refers to more than one job. Specify the exact incoming folder name.");
             if (jobs is [var current] && current.State is not ("waiting" or "validating" or "publishing"))
             {
                 job = current;
                 break;
             }
-            if (jobs.Length == 0 && !paths.Any(Directory.Exists))
+            if (jobs.Count == 0 && !paths.Any(Directory.Exists))
                 throw new IntakeOperationException("Upload has not been submitted.");
             if (timer.Elapsed > TimeSpan.FromMinutes(30)) throw new IntakeOperationException("Intake still processing. Check list/inspect before retrying.");
             await Task.Delay(TimeSpan.FromSeconds(1), token);

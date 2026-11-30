@@ -2,11 +2,31 @@ using System.IO.Compression;
 
 namespace UeDtLauncher;
 
-internal sealed class PackagePathTree(string platform)
+internal sealed class PackagePathTree
 {
-    private readonly Dictionary<string, Entry> paths = new(platform == "windows-x64"
-        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly Dictionary<string, Entry> paths;
+    private readonly Dictionary<string, string> preferred;
     internal sealed record Entry(string Path, bool Directory);
+
+    internal PackagePathTree(string platform)
+    {
+        var comparer = platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        paths = new(comparer);
+        preferred = new(comparer);
+    }
+
+    internal void Prefer(string relative)
+    {
+        var current = "";
+        foreach (var part in ReleaseSidecar.Relative(relative).Split('/'))
+        {
+            var path = current.Length == 0 ? part : current + "/" + part;
+            if (preferred.TryGetValue(path, out var old) && old != path)
+                throw new InvalidDataException("Required package paths use conflicting directory or file casing.");
+            preferred.TryAdd(path, path);
+            current = path;
+        }
+    }
 
     internal Entry Add(string relative, bool directory)
     {
@@ -17,6 +37,7 @@ internal sealed class PackagePathTree(string platform)
         for (var index = 0; index < parts.Length; index++)
         {
             var name = current.Length == 0 ? parts[index] : current + "/" + parts[index];
+            name = preferred.GetValueOrDefault(name, name);
             var isDirectory = directory || index != parts.Length - 1;
             if (paths.TryGetValue(name, out var existing))
             {

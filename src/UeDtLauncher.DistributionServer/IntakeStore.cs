@@ -144,6 +144,8 @@ public sealed partial class IntakeStore
     public void Reject(string id)
     {
         using var jobLock = LockJob(id);
+        var job = Find(id);
+        if (job is { State: "pending" }) FtpIntake.RejectIfCleanupStarted(Root, job);
         if (!ChangeState(id, "pending", "rejected")) throw new InvalidOperationException("Only pending jobs can be rejected.");
     }
     public void Retry(string id)

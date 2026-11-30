@@ -57,6 +57,10 @@ public sealed class PublishPackageTests : IDisposable
             using (var unsigned = await browser.PutAsync(path + "start", new ByteArrayContent(data)))
                 Assert.Equal(HttpStatusCode.Unauthorized, unsigned.StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, await Put(browser, reader, "reader-key", path + "start", data));
+            var incomplete = System.Text.Json.Nodes.JsonNode.Parse(data)!.AsObject();
+            incomplete.Remove("platform");
+            Assert.Equal(HttpStatusCode.BadRequest, await Put(browser, primary, "primary-key", path + "start",
+                JsonSerializer.SerializeToUtf8Bytes(incomplete, JsonFiles.Options)));
             Assert.Equal(HttpStatusCode.BadRequest, await Put(browser, primary, "primary-key", path + "start", data, UploadProtocol.Digest([1])));
             Assert.Equal(HttpStatusCode.Created, await Put(browser, primary, "primary-key", path + "start", data));
             Assert.Equal(HttpStatusCode.Conflict, await Put(browser, primary, "primary-key", path + "start", data));
@@ -90,6 +94,42 @@ public sealed class PublishPackageTests : IDisposable
             Assert.Equal(HttpStatusCode.Conflict, await Put(browser, primary, "primary-key", path + "start", data));
             await application.StopAsync();
         }
+    }
+
+    [Fact]
+    public async Task InterruptedAdmissionAndRevocationBeforeHandoffDoNotLeaveIncomingData()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var registration = new DistributionDeviceKeys(store);
+        registration.Add("primary", new(1, "primary-key", key.ExportSubjectPublicKeyInfoPem()));
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy { Clients = [Client("primary", true)] });
+        var interrupted = 0;
+        var hooks = new DistributionHttp.TestHooks
+        {
+            UploadBoundary = phase =>
+            {
+                if (phase == "prepare-directory" && Interlocked.Increment(ref interrupted) == 1)
+                    throw new IOException("Owned interruption before staging record.");
+                if (phase == "before-handoff") registration.Revoke("primary-key");
+            }
+        };
+        await using var app = DistributionHttp.CreateApplicationCore(store, hooks);
+        await app.StartAsync();
+        using var browser = ClientFor(app);
+        var bytes = new byte[] { 1, 2, 3 };
+        var metadata = JsonSerializer.SerializeToUtf8Bytes(Metadata(bytes), JsonFiles.Options);
+        var first = UploadProtocol.Prefix + Guid.NewGuid().ToString("N") + "/";
+        var second = Guid.NewGuid().ToString("N");
+        var path = UploadProtocol.Prefix + second + "/";
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await Put(browser, key, "primary-key", first + "start", metadata));
+        Assert.Equal(HttpStatusCode.Created, await Put(browser, key, "primary-key", path + "start", metadata));
+        Assert.Equal(HttpStatusCode.OK, await Put(browser, key, "primary-key", path + "chunks/0", bytes));
+        Assert.Equal(HttpStatusCode.Accepted, await Put(browser, key, "primary-key", path + "complete", []));
+        var receipt = Path.Combine(settings.Root, ".http-uploads", "receipts", second + ".json");
+        for (var attempt = 0; attempt < 100 && !File.Exists(receipt); attempt++) await Task.Delay(100);
+        Assert.Contains("\"state\": \"denied\"", await File.ReadAllTextAsync(receipt));
+        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(settings.Root, "incoming")));
+        await app.StopAsync();
     }
 
     [Theory]
@@ -148,6 +188,24 @@ public sealed class PublishPackageTests : IDisposable
     }
 
     [Fact]
+    public async Task WindowsZipUsesSidecarEntrySpellingOnCaseSensitiveDisk()
+    {
+        var source = Path.Combine(root, "case.zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(source, ZipArchiveMode.Create))
+        {
+            zip.CreateEntry("engine/");
+            ZipFile(zip, "engine/Game.exe", "game");
+        }
+        var release = Metadata(await File.ReadAllBytesAsync(source));
+        release.EntryPoint = "Engine/game.exe";
+        var output = Path.Combine(root, "extracted");
+        await SidecarPackageValidator.ValidateAndExtractAsync(source, release, output);
+        var child = Assert.Single(Directory.EnumerateDirectories(output));
+        Assert.Equal("Engine", Path.GetFileName(child));
+        Assert.Equal("game.exe", Path.GetFileName(Assert.Single(Directory.EnumerateFiles(child))));
+    }
+
+    [Fact]
     public async Task FtpSuccessfulIntakeRemovesOriginalAndFailureRemainsRetentionEligible()
     {
         var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
@@ -166,6 +224,75 @@ public sealed class PublishPackageTests : IDisposable
         Assert.False(Directory.Exists(bad));
         Assert.Equal(store.Get(failed.JobId).Source, failed.PreservedAt);
         Assert.Contains(RetentionMaintenance.InspectCandidates(settings), candidate => candidate.JobId == failed.JobId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FtpPreservesOriginalWhenSnapshotDisappearsOrSourceInodeChanges(bool replaceOriginal)
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "drop", valid: true);
+        IntakeJob? observed = null;
+        FtpIntake.Boundary.Value = (phase, job) =>
+        {
+            if (phase != "intake-completed") return;
+            observed = job;
+            if (replaceOriginal)
+            {
+                var original = Path.Combine(job.Source, "package.zip");
+                var displaced = Path.Combine(root, "displaced.zip");
+                File.Move(original, displaced);
+                File.Copy(displaced, original);
+            }
+            else File.Delete(Path.Combine(job.Snapshot!, "package.zip"));
+        };
+        try { await Assert.ThrowsAsync<IntakeOperationException>(() => FtpIntake.SubmitAsync(store, source, default)); }
+        finally { FtpIntake.Boundary.Value = null; }
+        Assert.NotNull(observed);
+        Assert.True(File.Exists(Path.Combine(observed!.Source, "package.zip")));
+        Assert.True(File.Exists(Path.Combine(observed.Source, "release.json")));
+        Assert.Throws<InvalidOperationException>(() => FtpIntake.RequireNoPending(settings.Root));
+    }
+
+    [Fact]
+    public async Task DurableFtpDeletionIntentFencesRejectionAndResumes()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "drop", valid: true);
+        IntakeJob? observed = null;
+        FtpIntake.Boundary.Value = (phase, job) =>
+        {
+            if (phase != "delete-intent") return;
+            observed = job;
+            throw new InvalidOperationException("Owned interruption at FTP deletion intent.");
+        };
+        try { await Assert.ThrowsAsync<InvalidOperationException>(() => FtpIntake.SubmitAsync(store, source, default)); }
+        finally { FtpIntake.Boundary.Value = null; }
+        Assert.NotNull(observed);
+        Assert.Throws<IntakeOperationException>(() => store.Reject(observed!.Id));
+        await FtpIntake.RecoverAsync(store, error => throw error, default);
+        FtpIntake.RequireNoPending(settings.Root);
+        Assert.False(Directory.Exists(observed!.Source));
+    }
+
+    [Fact]
+    public async Task RestorePreservesTheStoredFtpJobIdForAccept()
+    {
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy());
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "drop", valid: true);
+        var submission = await FtpIntake.SubmitAsync(store, source, default);
+        var backup = Path.Combine(root, "backup");
+        var restored = Path.Combine(root, "restored");
+        _ = await DistributionBackup.CreateAsync(settings, backup);
+        _ = await DistributionBackup.StageAsync(backup, restored, settings);
+        _ = await DistributionBackup.ActivateAsync(restored, settings, true);
+        var target = new DistributionSettings { Root = restored, SigningKeyPath = settings.SigningKeyPath, PublicUrl = settings.PublicUrl };
+        const string release = "demo/prod/stable/1.0.0/windows-x64";
+        Assert.Equal(0, await ReleaseAccept.RunAsync(target, submission.UploadId, null, true,
+            new StringReader($"approve {release}\n"), new StringWriter(), true));
+        Assert.Equal("published", new IntakeStore(target).Get(submission.JobId).State);
     }
 
     [Fact]
@@ -203,6 +330,15 @@ public sealed class PublishPackageTests : IDisposable
         var revoked = await JsonFiles.ReadAsync<AccessPolicy>(settings.PolicyPath);
         Assert.Single(revoked.Clients[0].Grants);
         Assert.Null(revoked.Clients[0].UploadGrants);
+    }
+
+    [Fact]
+    public void UploadEligibilityDoesNotTreatUnlatchedExpiredKeyAsActive()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var key = new RegisteredDeviceKey("key", "id", "public", false, now.AddMinutes(-1).ToString("O"));
+        Assert.False(DistributionDeviceKeys.IsActive(key, now));
+        Assert.True(DistributionDeviceKeys.IsActive(key with { ExpiresAtUtc = now.AddMinutes(1).ToString("O") }, now));
     }
 
     private static ClientAccess Client(string id, bool upload) => new()

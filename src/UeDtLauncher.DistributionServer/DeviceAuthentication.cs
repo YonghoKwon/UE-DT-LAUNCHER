@@ -36,6 +36,11 @@ public sealed class DistributionDeviceKeys(IntakeStore store, TimeProvider? cloc
         CredentialLifecycle.LatchExpiry(store, true, keyId); return found with { Revoked = true, Expired = true };
     }
     public IReadOnlyList<RegisteredDeviceKey> List() => store.Credentials.ListDeviceKeys();
+
+    internal static bool IsActive(RegisteredDeviceKey key, DateTimeOffset now) =>
+        !key.Revoked && !key.Expired && (key.ExpiresAtUtc is null ||
+            DateTimeOffset.TryParseExact(key.ExpiresAtUtc, "O", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var expiry) && expiry > now);
 }
 
 public sealed class DeviceAuthenticationState : IDisposable

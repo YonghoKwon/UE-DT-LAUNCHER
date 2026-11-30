@@ -152,6 +152,11 @@ public static class SidecarPackageValidator
         {
         if (archive.Entries.Count > limits.MaxFiles) throw new InvalidDataException("ZIP entry limit exceeded.");
         var entries = new PackagePathTree(metadata.Platform);
+        var prefix = metadata.PayloadRoot == "." ? "" : ReleaseSidecar.Relative(metadata.PayloadRoot) + "/";
+        var required = metadata.ExecutablePaths.Append(metadata.EntryPoint)
+            .Concat(new[] { metadata.HeroPath, metadata.ThumbnailPath }.OfType<string>())
+            .Select(path => prefix + ReleaseSidecar.Relative(path)).ToArray();
+        foreach (var path in required) entries.Prefer(path);
         long expanded = 0;
         foreach (var entry in archive.Entries)
         {
@@ -160,11 +165,9 @@ public static class SidecarPackageValidator
             expanded = checked(expanded + entry.Length);
             if (expanded > limits.MaxExpandedBytes) throw new InvalidDataException("Expanded ZIP size limit exceeded.");
         }
-        var prefix = metadata.PayloadRoot == "." ? "" : ReleaseSidecar.Relative(metadata.PayloadRoot) + "/";
-        foreach (var required in metadata.ExecutablePaths.Append(metadata.EntryPoint)
-                     .Concat(new[] { metadata.HeroPath, metadata.ThumbnailPath }.OfType<string>()))
-            if (entries.Find(prefix + ReleaseSidecar.Relative(required)) is not { Directory: false })
-                throw new InvalidDataException("Required file is absent from ZIP: " + required);
+        foreach (var path in required)
+            if (entries.Find(path) is not { Directory: false })
+                throw new InvalidDataException("Required file is absent from ZIP: " + path);
 
         return (entries, expanded, archive);
         }

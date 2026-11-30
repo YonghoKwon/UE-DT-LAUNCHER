@@ -12,7 +12,8 @@ internal static class FtpIntake
     internal const string Inbox = "ftp-inbox";
     private const string WorkArea = ".ftp-intake";
     private sealed record Transfer(string Id, string SourceName, string PackageFile, string ZipHash,
-        string MetadataHash, string DirectoryIdentity, string Phase);
+        string MetadataHash, string DirectoryIdentity, string ZipIdentity, string MetadataIdentity, long ZipBytes, string Phase);
+    internal static readonly AsyncLocal<Action<string, IntakeJob>?> Boundary = new();
 
     internal static void RequireNoPending(string root)
     {
@@ -36,7 +37,9 @@ internal static class FtpIntake
         ReleaseSidecar.Segment(name);
         source = SafePath.ResolveInsideChecked(inbox, name);
         if (!Directory.Exists(source)) throw new IntakeOperationException("FTP folder is missing.");
-        if (RuntimeIdentities.DirectoryOwner(source) != RuntimeIdentities.Current().Owner)
+        var actor = RuntimeIdentities.Current();
+        var owner = RuntimeIdentities.DirectoryOwner(source);
+        if (owner != actor.Owner && (!actor.Administrator || owner != RuntimeIdentities.DirectoryOwner(store.Root)))
             throw new IntakeOperationException("FTP folder must belong to the store operator.");
         var income = SafePath.ResolveInsideChecked(store.Root, "incoming");
         if (AuthorityDisk.DirectoryMountId(source) != AuthorityDisk.DirectoryMountId(income))
@@ -44,13 +47,25 @@ internal static class FtpIntake
 
         var sidecarPath = SafePath.ResolveInsideChecked(source, "release.json");
         byte[] sidecar;
+        string metadataIdentity;
         await using (var input = OpenRegular(sidecarPath))
+        {
+            metadataIdentity = MaintenanceStorage.RegularFileIdentity(input);
             sidecar = await EnrollmentInputs.ReadBoundedAsync(input, UploadProtocol.MaxSidecarBytes);
+        }
         var release = SidecarPackageValidator.Parse(sidecar);
         if (ReleaseSidecar.Relative(release.PackageFile) != release.PackageFile)
             throw new InvalidDataException("Invalid FTP package filename.");
+        var package = SafePath.ResolveInsideChecked(source, release.PackageFile);
+        string zipIdentity;
+        await using (var input = OpenRegular(package))
+        {
+            if (input.Length != release.PackageSize) throw new InvalidDataException("FTP ZIP length differs from release.json.");
+            zipIdentity = MaintenanceStorage.RegularFileIdentity(input);
+        }
         var record = new Transfer(Guid.NewGuid().ToString("N"), name, release.PackageFile, release.PackageSha256.ToLowerInvariant(),
-            Convert.ToHexString(SHA256.HashData(sidecar)).ToLowerInvariant(), MaintenanceStorage.DirectoryIdentity(source), "prepared");
+            Convert.ToHexString(SHA256.HashData(sidecar)).ToLowerInvariant(), MaintenanceStorage.DirectoryIdentity(source),
+            zipIdentity, metadataIdentity, release.PackageSize, "prepared");
 
         // Only move a completed pair. Intake will verify its own private copy again.
         await VerifyAsync(source, record, partial: false, token);
@@ -76,15 +91,25 @@ internal static class FtpIntake
             await Task.Delay(TimeSpan.FromSeconds(1), token);
             job = store.Find(jobId);
         }
+        Boundary.Value?.Invoke("intake-completed", job);
         for (var attempt = 0; ; attempt++)
         {
             try { await ReconcileAsync(store, record.Id, token); break; }
             catch (IOException) when (attempt < 4 && File.Exists(Journal(store.Root, record.Id)))
             { await Task.Delay(TimeSpan.FromMilliseconds(250), token); }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
-            { throw new IntakeOperationException($"FTP job {jobId}: original or journal preserved at {target}. Inspect before retrying."); }
+            { throw new IntakeOperationException($"FTP job {jobId}: inspect {target} and {Quarantine(store.Root, record.Id)} before retrying."); }
         }
         return new(record.Id, jobId, job.State, !Directory.Exists(target), Directory.Exists(target) ? target : null);
+    }
+
+    internal static void RejectIfCleanupStarted(string root, IntakeJob job)
+    {
+        var name = Path.GetFileName(job.Source);
+        if (!name.StartsWith("ftp-", StringComparison.Ordinal) || !Guid.TryParseExact(name[4..], "N", out _)) return;
+        var journal = Journal(root, name[4..]);
+        if (File.Exists(journal) && ReadJournal(journal).Phase == "delete-intent")
+            throw new IntakeOperationException("Resume the FTP original cleanup before rejecting this job.");
     }
 
     internal static async Task RecoverAsync(IntakeStore store, Action<Exception> logFailure, CancellationToken token)
@@ -110,7 +135,7 @@ internal static class FtpIntake
         using var lease = Lock(store.Root, id);
         var journal = Journal(store.Root, id);
         if (!File.Exists(journal)) return;
-        var record = await JsonFiles.ReadAsync<Transfer>(journal, token);
+        var record = ReadJournal(journal);
         if (record.Id != id || record.Phase is not ("prepared" or "moved" or "delete-intent"))
             throw new InvalidDataException("Invalid FTP intake journal.");
         var target = Incoming(store.Root, id);
@@ -130,24 +155,31 @@ internal static class FtpIntake
         }
         if (job.State is not ("pending" or "published") || job.Snapshot is null)
             return;
-        var snapshotSidecar = SafePath.ResolveInsideChecked(job.Snapshot, "release.json");
-        if (await HashRegularAsync(snapshotSidecar, token) != record.MetadataHash)
-            throw new InvalidDataException("The validated FTP snapshot has a different sidecar.");
-        if (Directory.Exists(target))
+        await VerifyDurableSnapshotAsync(job.Snapshot, record, token);
+        var quarantine = Quarantine(store.Root, id);
+        if (record.Phase != "delete-intent")
         {
-            await VerifyAsync(target, record, partial: record.Phase == "delete-intent", token);
-            if (record.Phase != "delete-intent")
-            {
-                record = record with { Phase = "delete-intent" };
-                Write(store.Root, record);
-            }
-            File.Delete(SafePath.ResolveInsideChecked(target, record.PackageFile));
-            File.Delete(SafePath.ResolveInsideChecked(target, "release.json"));
-            Directory.Delete(target, recursive: false);
-            AuthorityDisk.FlushDirectory(Path.GetDirectoryName(target)!);
+            await VerifyAsync(target, record, partial: false, token);
+            if (Path.Exists(quarantine)) throw new InvalidDataException("FTP quarantine destination is occupied.");
+            if (AuthorityDisk.DirectoryMountId(target) != AuthorityDisk.DirectoryMountId(Path.GetDirectoryName(quarantine)!))
+                throw new InvalidDataException("FTP quarantine must be on the same mount.");
+            record = record with { Phase = "delete-intent" };
+            Write(store.Root, record);
+            Boundary.Value?.Invoke("delete-intent", job);
         }
-        else if (record.Phase != "delete-intent" || Path.Exists(target))
-            throw new InvalidDataException("FTP source disappeared without a durable deletion intent.");
+        if (Path.Exists(target))
+        {
+            if (Path.Exists(quarantine)) throw new InvalidDataException("FTP source reappeared during cleanup.");
+            await VerifyAsync(target, record, partial: false, token);
+            AuthorityDisk.Rename(target, quarantine, directory: true);
+            AuthorityDisk.FlushDirectory(Path.GetDirectoryName(target)!);
+            AuthorityDisk.FlushDirectory(Path.GetDirectoryName(quarantine)!);
+        }
+        if (Directory.Exists(quarantine)) await VerifyAsync(quarantine, record, partial: true, token);
+        await DeleteOriginalAsync(store.Root, quarantine, id, record.PackageFile, record.ZipIdentity, record.ZipHash, token);
+        await DeleteOriginalAsync(store.Root, quarantine, id, "release.json", record.MetadataIdentity, record.MetadataHash, token);
+        if (Directory.Exists(quarantine)) Directory.Delete(quarantine, recursive: false);
+        AuthorityDisk.FlushDirectory(Path.GetDirectoryName(quarantine)!);
 
         store.Authority.Commit(snapshot =>
         {
@@ -202,18 +234,65 @@ internal static class FtpIntake
         {
             var name = Path.GetFileName(entry);
             var path = SafePath.ResolveInsideChecked(directory, name);
-            if (!approved.TryGetValue(name, out var hash) || await HashRegularAsync(path, token) != hash)
+            var identity = name == "release.json" ? record.MetadataIdentity : record.ZipIdentity;
+            if (!approved.TryGetValue(name, out var hash))
                 throw new InvalidDataException("FTP source changed or contains unapproved files.");
+            await VerifyFileAsync(path, identity, hash, token);
         }
     }
 
+    private static async Task VerifyDurableSnapshotAsync(string snapshot, Transfer record, CancellationToken token)
+    {
+        var sidecar = SafePath.ResolveInsideChecked(snapshot, "release.json");
+        await VerifyFileAsync(sidecar, null, record.MetadataHash, token);
+        var package = SafePath.ResolveInsideChecked(snapshot, record.PackageFile);
+        await using (var input = OpenRegular(package))
+        {
+            if (input.Length != record.ZipBytes ||
+                Convert.ToHexString(await SHA256.HashDataAsync(input, token)).ToLowerInvariant() != record.ZipHash)
+                throw new InvalidDataException("The private FTP ZIP differs from the verified original.");
+        }
+        if (OperatingSystem.IsLinux()) AuthorityDisk.SyncFileSystem(snapshot);
+        else
+        {
+            foreach (var file in new[] { sidecar, package })
+            {
+                using var handle = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.Read);
+                handle.Flush(flushToDisk: true);
+            }
+        }
+    }
+
+    private static async Task DeleteOriginalAsync(string root, string quarantine, string id, string name, string identity,
+        string hash, CancellationToken token)
+    {
+        var original = SafePath.ResolveInsideChecked(quarantine, name);
+        var slot = name == "release.json" ? "metadata" : "zip";
+        var detached = SafePath.ResolveInsideChecked(root, WorkArea + "/" + id + "." + slot + ".deleting");
+        if (Path.Exists(original))
+        {
+            if (Path.Exists(detached)) throw new InvalidDataException("An FTP original reappeared during cleanup.");
+            AuthorityDisk.Rename(original, detached);
+            AuthorityDisk.FlushDirectory(quarantine);
+            AuthorityDisk.FlushDirectory(Path.GetDirectoryName(detached)!);
+        }
+        if (!Path.Exists(detached)) return;
+        await VerifyFileAsync(detached, identity, hash, token);
+        File.Delete(detached);
+        AuthorityDisk.FlushDirectory(Path.GetDirectoryName(detached)!);
+    }
+
     private static FileStream OpenRegular(string path) => OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
-    private static async Task<string> HashRegularAsync(string path, CancellationToken token)
+    private static async Task VerifyFileAsync(string path, string? identity, string digest, CancellationToken token)
     {
         await using var stream = OpenRegular(path);
-        return Convert.ToHexString(await SHA256.HashDataAsync(stream, token)).ToLowerInvariant();
+        var observed = MaintenanceStorage.RegularFileIdentity(stream);
+        if (identity is not null && observed != identity ||
+            Convert.ToHexString(await SHA256.HashDataAsync(stream, token)).ToLowerInvariant() != digest)
+            throw new InvalidDataException("FTP file identity or digest changed.");
     }
     private static string Incoming(string root, string id) => SafePath.ResolveInsideChecked(root, "incoming/ftp-" + id);
+    private static string Quarantine(string root, string id) => SafePath.ResolveInsideChecked(root, WorkArea + "/" + id + ".delete");
     private static string Journal(string root, string id) => SafePath.ResolveInsideChecked(root, WorkArea + "/" + id + ".json");
     private static FileStream Lock(string root, string id) => new(SafePath.ResolveInsideChecked(root, WorkArea + "/" + id + ".lock"),
         FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -222,6 +301,15 @@ internal static class FtpIntake
         var path = Journal(root, record.Id);
         AuthorityDisk.Write(path, JsonSerializer.SerializeToUtf8Bytes(record, JsonFiles.Options), head: File.Exists(path));
         AuthorityDisk.FlushDirectory(Path.GetDirectoryName(path)!);
+    }
+    private static Transfer ReadJournal(string path)
+    {
+        using var stream = AuthorityDisk.OpenReader(path);
+        if (stream.Length is < 1 or > 65536) throw new InvalidDataException("Invalid FTP journal size.");
+        var bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        return JsonSerializer.Deserialize<Transfer>(bytes, JsonFiles.Options)
+            ?? throw new InvalidDataException("FTP journal is empty.");
     }
     private static void RemoveJournal(string path)
     {
