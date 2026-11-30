@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         foreach(var dialog in _openDialogs)
         {
             dialog.Background=PageBrush;
-            dialog.RequestedThemeVariant=RequestedThemeVariant;
+            dialog.RequestedThemeVariant=PresentationWindow.RequestedThemeVariant;
             dialog.Classes.Set("high-contrast",HighContrast);
             foreach (var card in dialog.GetLogicalDescendants().OfType<Border>().Where(b => b.Classes.Contains("dialog-card")))
             {
@@ -52,17 +52,24 @@ public sealed partial class MainWindow
         return card;
     }
     private Window AccessibleDialog(string title,Control body,Button cancel,params Button[] actions) =>
-        AccessibleDialog(this,title,body,cancel,actions);
+        AccessibleDialog(PresentationWindow,title,body,cancel,actions);
 
-    private Window AccessibleDialog(Window owner,string title,Control body,Button cancel,params Button[] actions)
+    private Window AccessibleDialog(Window? owner,string title,Control body,Button cancel,params Button[] actions)
     {
-        var origin=owner.FocusManager?.GetFocusedElement() as Control;
+        var origin=owner?.FocusManager?.GetFocusedElement() as Control;
         var originId=origin is null?null:AutomationProperties.GetAutomationId(origin);
-        var screen=Screens.ScreenFromWindow(owner)??Screens.Primary;
+        var dialog=new Window();
+        var screen=(owner is null ? null : owner.Screens.ScreenFromWindow(owner))??dialog.Screens.Primary;
         var maxWidth=(screen?.WorkingArea.Width??1200)/(screen?.Scaling??1)-32;
         var maxHeight=(screen?.WorkingArea.Height??800)/(screen?.Scaling??1)-80;
-        var dialog=new Window {Title=title,Width=Math.Min(640,maxWidth),Height=Math.Min(540,maxHeight),MinWidth=Math.Min(360,maxWidth),MinHeight=Math.Min(240,maxHeight),
-            WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=PageBrush,RequestedThemeVariant=RequestedThemeVariant};
+        dialog.Title=title;
+        dialog.Width=Math.Min(640,maxWidth);
+        dialog.Height=Math.Min(540,maxHeight);
+        dialog.MinWidth=Math.Min(360,maxWidth);
+        dialog.MinHeight=Math.Min(240,maxHeight);
+        dialog.WindowStartupLocation=owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
+        dialog.Background=PageBrush;
+        dialog.RequestedThemeVariant=PresentationWindow.RequestedThemeVariant;
         if(HighContrast)dialog.Classes.Add("high-contrast");
         _openDialogs.Add(dialog);
         cancel.IsCancel=true; cancel.IsDefault=false; foreach(var button in actions)button.IsDefault=false;
@@ -80,19 +87,20 @@ public sealed partial class MainWindow
             _openDialogs.Remove(dialog);
             Dispatcher.UIThread.Post(()=>
             {
-                if(owner.IsVisible)
-                    (owner==this?FindFocusTarget(originId):origin)?.Focus(NavigationMethod.Tab);
+                if(owner?.IsVisible == true)
+                    (owner==PresentationWindow?FindFocusTarget(originId):origin)?.Focus(NavigationMethod.Tab);
             });
         };
         return dialog;
     }
     private async Task<bool> ShowConfirmationAsync(string title,Control body,string actionLabel)
     {
+        if (_releasePresentation && !IsPresentationVisible) return false;
         Window? dialog=null;
         var cancel=Identify(SecondaryButton("취소",(_,_)=>dialog!.Close(false),40),"dialog-cancel","취소");
         var accept=Identify(PrimaryButton(actionLabel,(_,_)=>dialog!.Close(true),40),"dialog-confirm",actionLabel);
         dialog=AccessibleDialog(title,body,cancel,accept);
-        return await dialog.ShowDialog<bool>(this);
+        return await dialog.ShowDialog<bool>(PresentationWindow);
     }
     internal Window ShowEnterpriseSettings(bool developer) => developer ? ShowDeveloperSettings() : ShowGeneralSettings();
 
@@ -126,16 +134,17 @@ public sealed partial class MainWindow
             catch(Exception ex){RecordDeveloperHistory("화면 설정", "저장", LauncherHistoryResult.Failed);MarkError(ex,"화면 설정 저장 실패");}
             finally {if(sender is Button sourceButton)sourceButton.IsEnabled=true;}
         },40),"dialog-confirm","화면 설정 적용");
-        dialog=AccessibleDialog("개발자 설정",body,close,apply);dialog.Show(this);return dialog;
+        dialog=AccessibleDialog("개발자 설정",body,close,apply);dialog.Show(PresentationWindow);return dialog;
     }
     private void ShowEnterpriseError(string title,string message)
     {
+        if (_releasePresentation && !IsPresentationVisible) return;
         var retry=_presentation.Retry;
         Window? dialog=null;
         var close=Identify(SecondaryButton("닫기",(_,_)=>dialog!.Close(),40),"dialog-cancel","닫기");
         var again=Identify(SecondaryButton("다시 시도",async (_,_)=>{dialog!.Close();if(retry is not null&&ReferenceEquals(retry,_presentation.Retry))await RetryCurrentAsync();else await RefreshInstallStatusAsync();},40),"dialog-retry","같은 작업 다시 시도");
-        var copy=Identify(SecondaryButton("지원 ID 복사",async (_,_)=>{if(Clipboard is not null)await Clipboard.SetTextAsync(_presentation.SupportId??"");},40),"copy-support-id","지원 ID 복사");
-        dialog=AccessibleDialog(title,new StackPanel {Spacing=14,Children={Txt(message,14,false),copy}},close,again);dialog.Show(this);
+        var copy=Identify(SecondaryButton("지원 ID 복사",async (_,_)=>{if(PresentationWindow.Clipboard is { } clipboard)await clipboard.SetTextAsync(_presentation.SupportId??"");},40),"copy-support-id","지원 ID 복사");
+        dialog=AccessibleDialog(title,new StackPanel {Spacing=14,Children={Txt(message,14,false),copy}},close,again);dialog.Show(PresentationWindow);
     }
     private static int SemanticTabIndex(string id) => id switch
     {

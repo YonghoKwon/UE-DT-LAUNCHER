@@ -30,6 +30,7 @@ public sealed partial class MainWindow
     private readonly Dictionary<string, (string? Path, Bitmap? Bitmap)> _projectCardImages = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _projectCardLifetime = new();
     private ProjectCardsView? _projectCardsView;
+    private bool _loadingProjectCardImages;
     private bool _hasAuthorizedCatalog;
     private bool _showProjectDetails;
     private bool _cardOperation;
@@ -67,10 +68,14 @@ public sealed partial class MainWindow
 
     private async Task RefreshProjectCardsAsync(bool pendingOnly = false)
     {
+        if (!pendingOnly)
+        {
+            foreach (var (id, image) in _projectCardImages)
+                if (image.Bitmap is null) _projectCardImages.Remove(id);
+        }
         var projects = _viewModel.ProjectsForProfile()
             .DistinctBy(project => project.ProjectId, StringComparer.OrdinalIgnoreCase)
-            .Where(project => !pendingOnly || !_projectCardStatuses.ContainsKey(project.ProjectId) ||
-                !_projectCardImages.ContainsKey(project.ProjectId))
+            .Where(project => !pendingOnly || !_projectCardStatuses.ContainsKey(project.ProjectId))
             .ToList();
         if (projects.Count == 0) return;
         _running = true;
@@ -84,14 +89,9 @@ public sealed partial class MainWindow
                 var id = project.ProjectId;
                 var token = _projectCardLifetime.Token;
                 var context = DisplaySelectionContext(project);
-                var bitmap = _projectCardImages.TryGetValue(id, out var image) && image.Bitmap is not null
-                    ? image.Bitmap : await LoadProjectCardImageAsync(project);
-                if (token.IsCancellationRequested) break;
                 var status = await ReadProjectCardStatusAsync(project, context, token);
                 if (token.IsCancellationRequested) break;
-                var changed = !_projectCardStatuses.TryGetValue(id, out var previous) || previous != status ||
-                    _projectCardImages.GetValueOrDefault(id).Bitmap != bitmap;
-                _projectCardImages[id] = (project.ThumbnailPath, bitmap);
+                var changed = !_projectCardStatuses.TryGetValue(id, out var previous) || previous != status;
                 _projectCardStatuses[id] = status;
                 if (changed && _projectCardsView?.Items.TryGetValue(id, out var card) == true)
                     UpdateProjectCard(project, card);
@@ -105,13 +105,36 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<Bitmap?> LoadProjectCardImageAsync(ProjectUiConfig project)
+    private async Task LoadVisibleProjectCardImagesAsync()
     {
-        if (string.IsNullOrWhiteSpace(project.ThumbnailPath)) return null;
+        if (_loadingProjectCardImages) return;
+        _loadingProjectCardImages = true;
+        try
+        {
+            while (!_windowClosed && !HighContrast && _projectCardsView is { } view)
+            {
+                var project = VisibleProjects().DistinctBy(item => item.ProjectId, StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.ThumbnailPath) &&
+                    (!_projectCardImages.TryGetValue(item.ProjectId, out var image) || image.Path != item.ThumbnailPath));
+                if (project is null) break;
+                var path = project.ThumbnailPath;
+                var configPath = ConfigPath;
+                bool IsCurrent() => !_windowClosed && ReferenceEquals(view, _projectCardsView) &&
+                    ConfigPath == configPath && project.ThumbnailPath == path && VisibleProjects().Contains(project);
+                var bitmap = await LoadProjectCardImageAsync(project, configPath, IsCurrent);
+                if (!IsCurrent()) continue;
+                _projectCardImages[project.ProjectId] = (path, bitmap);
+                if (view.Items.TryGetValue(project.ProjectId, out var card))
+                    UpdateProjectCard(project, card);
+            }
+        }
+        finally { _loadingProjectCardImages = false; }
+    }
 
-        var configPath = ConfigPath;
+    private async Task<Bitmap?> LoadProjectCardImageAsync(ProjectUiConfig project, string configPath, Func<bool> isCurrent)
+    {
         var asset = await Task.Run(() => ProjectVisualResolver.Resolve(project, configPath, ProjectVisualKind.Thumbnail));
-        if (asset.ResolvedPath is not { } path || _projectCardLifetime.IsCancellationRequested) return null;
+        if (asset.ResolvedPath is not { } path || !isCurrent()) return null;
         if (_projectVisualCache.TryGetValue(path, out var cached)) return cached;
         var bitmap = await Task.Run(() =>
         {
@@ -119,10 +142,11 @@ public sealed partial class MainWindow
             catch { return null; }
         });
         if (bitmap is null) return null;
-        if (_projectCardLifetime.IsCancellationRequested) { bitmap.Dispose(); return null; }
+        if (!isCurrent()) { bitmap.Dispose(); return null; }
         if (_projectVisualCache.TryGetValue(path, out cached)) { bitmap.Dispose(); return cached; }
         _projectVisualCache.Add(path, bitmap);
         return bitmap;
+
     }
 
     private async Task<ProjectCardStatus> ReadProjectCardStatusAsync(ProjectUiConfig project,
@@ -313,6 +337,7 @@ public sealed partial class MainWindow
         view.Notice.Text = _projectListNotice;
         AutomationProperties.SetName(view.Notice, _projectListNotice);
         view.Error.IsVisible = _catalogState == "카탈로그 오류";
+        if (ReferenceEquals(view, _projectCardsView)) _ = LoadVisibleProjectCardImagesAsync();
     }
 
     private void UpdateProjectCardsAvailability()

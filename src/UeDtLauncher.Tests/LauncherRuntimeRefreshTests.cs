@@ -14,6 +14,12 @@ public sealed class LauncherRuntimeRefreshTests
         AssertRefreshAsync(managed, null, 0);
 
     [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RecreatedWindowUsesTheRuntimeStateReconciledInTheTray(bool managed) =>
+        AssertRefreshAsync(managed, 150, 0, releasePresentation: true);
+
+    [AvaloniaTheory]
     [InlineData(false, 1500, 0)]
     [InlineData(true, 21000, 0)]
     [InlineData(false, 120, 9)]
@@ -52,7 +58,8 @@ public sealed class LauncherRuntimeRefreshTests
     }
 
     private static async Task AssertRefreshAsync(bool managed, int? supervisorDelay, int appExitCode,
-        RuntimeState endingState = RuntimeState.Quiescent, bool reconcileFromSideRead = false, bool standaloneCatalog = false)
+        RuntimeState endingState = RuntimeState.Quiescent, bool reconcileFromSideRead = false, bool standaloneCatalog = false,
+        bool releasePresentation = false)
     {
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
         var release = new ReleaseSelection("demo", "prod", "stable", platform, "1.0.0");
@@ -72,7 +79,14 @@ public sealed class LauncherRuntimeRefreshTests
         };
         var backend = new Backend();
         var window = new MainWindow(new("runtime-refresh.json", LauncherConfigSource.Explicit, true),
-            model, new() { KeepInTray = false }, false, backend);
+            model, new() { KeepInTray = releasePresentation, HasSeenTrayNotice = true }, false, backend);
+        Avalonia.Controls.Window? recreated = null;
+        if (releasePresentation)
+        {
+            window.EnableTray((_, _, _) => Task.FromResult(model.Catalog));
+            window.EnablePresentationRelease(view => recreated = view, () => { });
+            window.Show();
+        }
         try
         {
             var selection = standaloneCatalog ? null : release;
@@ -100,6 +114,11 @@ public sealed class LauncherRuntimeRefreshTests
                 .Invoke(window, [context, observed]);
             Assert.Equal(GeneralLauncherState.RuntimeBlocked, model.GeneralState);
             Assert.Equal("실행 중", Assert.Single(window.TrayStatus.Projects).Status);
+            if (releasePresentation)
+            {
+                window.Close();
+                Assert.Null(window.Content);
+            }
             if (supervisorDelay is > 0)
             {
                 await Task.Delay(supervisorDelay.Value);
@@ -125,8 +144,19 @@ public sealed class LauncherRuntimeRefreshTests
                 model.PrimaryAction);
             Assert.Equal(expectedLabel, Assert.Single(window.TrayStatus.Projects).Status);
             Assert.Equal(1, backend.RuntimeReads);
+            if (releasePresentation)
+            {
+                Assert.True(window.OpenFromTray());
+                Assert.NotNull(recreated);
+                Assert.NotSame(window, recreated);
+                Assert.True(recreated.IsVisible);
+            }
         }
-        finally { window.Close(); }
+        finally
+        {
+            if (releasePresentation) await window.ExitFromTrayAsync();
+            else window.Close();
+        }
     }
 
     [AvaloniaTheory]

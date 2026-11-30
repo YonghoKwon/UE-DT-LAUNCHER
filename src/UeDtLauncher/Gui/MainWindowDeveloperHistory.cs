@@ -49,7 +49,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                if (Clipboard is not { } clipboard) throw new InvalidOperationException();
+                if (PresentationWindow.Clipboard is not { } clipboard) throw new InvalidOperationException();
                 await clipboard.SetTextAsync(DeveloperHistoryText());
                 SetStatus("작업 기록을 복사했습니다.");
             }

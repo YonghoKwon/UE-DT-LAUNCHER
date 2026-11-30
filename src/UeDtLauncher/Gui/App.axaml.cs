@@ -31,7 +31,13 @@ public sealed partial class App : Application
             if (icon.NativeMenuExporter is not null)
             {
                 var tray = new LauncherTray(this, window, icon);
-                window.Closed += (_, _) => tray.Dispose();
+                desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                window.EnablePresentationRelease(presentation => desktop.MainWindow = presentation, () =>
+                {
+                    tray.Dispose();
+                    Dispatcher.UIThread.Post(() => desktop.TryShutdown());
+                });
+                desktop.Exit += (_, _) => window.EndSession();
             }
             else icon.Dispose();
         }

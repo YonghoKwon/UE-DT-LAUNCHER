@@ -33,9 +33,8 @@ public sealed partial class MainWindow : Window
             _presentation.Stage(p.Stage);
             if (!IsDeveloper && p.BytesDownloaded == p.TotalBytes)
                 _presentation.VerifyingDownloads();
-            if (_statusText is not null)
-                SetStatus(IsDeveloper ? $"다운로드 중 · 파일 {p.FileIndex}/{p.FileCount} · {speedText} · 전체 {overall:0}%"
-                    : $"{FormatBytes(p.BytesDownloaded.Value)} / {FormatBytes(p.TotalBytes.Value)} · {speedText} · 남은 시간 {RemainingDownloadTime(p.BytesDownloaded, p.TotalBytes, _speedBytesPerSecond, Environment.TickCount64 - _speedSampleStartMs)}");
+            SetStatus(IsDeveloper ? $"다운로드 중 · 파일 {p.FileIndex}/{p.FileCount} · {speedText} · 전체 {overall:0}%"
+                : $"{FormatBytes(p.BytesDownloaded.Value)} / {FormatBytes(p.TotalBytes.Value)} · {speedText} · 남은 시간 {RemainingDownloadTime(p.BytesDownloaded, p.TotalBytes, _speedBytesPerSecond, Environment.TickCount64 - _speedSampleStartMs)}");
             Progress(overall, measured: true);
             return; // byte-level ticks update the status line only, not the log
         }
@@ -101,7 +100,7 @@ public sealed partial class MainWindow : Window
         var wasCommitting = _presentation.Committing;
         _viewModel.ApplyProgressStage(stage); _presentation.Stage(stage);
         if (!IsDeveloper && !wasCommitting && _presentation.Committing) Build();
-        if (_statusText is not null) SetStatus(FriendlyProgress(stage, message));
+        SetStatus(FriendlyProgress(stage, message));
         if (percent.HasValue) Progress(percent.Value); else Progress(stage switch { "Catalog" => 10, "Manifest" => 20, "Plan" => 35, "Download" => Math.Max(_progress?.Value ?? 0, 45), "Apply" => 85, "Package" => 88, "Launch" => 95, _ => Math.Max(_progress?.Value ?? 0, 5) });
         AppendLog(IsDeveloper ? $"[{stage}] {message}" : FriendlyProgress(stage, message));
     }

@@ -11,11 +11,15 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using SkiaSharp;
 
 namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow : Window
 {
+    private const long MaxHeroSourcePixels = 16L * 1024 * 1024;
+    private readonly Dictionary<int, Dictionary<string, Bitmap>> _heroBitmapsByWidth = [];
+
     private Control Hero(double h)
     {
         var hero = new Grid { Height = h };
@@ -42,7 +46,7 @@ public sealed partial class MainWindow : Window
 
     private Control ProjectHeroVisual(ProjectVisualAsset asset)
     {
-        var bitmap = CachedProjectBitmap(asset);
+        var bitmap = CachedHeroBitmap(asset);
         if (bitmap is not null)
         {
             return new Border
@@ -108,6 +112,56 @@ public sealed partial class MainWindow : Window
         {
             var bitmap = new Bitmap(asset.ResolvedPath);
             _projectVisualCache[asset.ResolvedPath] = bitmap;
+            return bitmap;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private Bitmap? CachedHeroBitmap(ProjectVisualAsset asset)
+    {
+        if (asset.ResolvedPath is not { } path) return null;
+        var maxWidth = PresentationWindow.RenderScaling switch
+        {
+            <= 1 => 960,
+            <= 1.25 => 1200,
+            <= 1.5 => 1440,
+            _ => 1920
+        };
+        if (!_heroBitmapsByWidth.TryGetValue(maxWidth, out var cache))
+        {
+            cache = new(StringComparer.OrdinalIgnoreCase);
+            _heroBitmapsByWidth.Add(maxWidth, cache);
+        }
+        if (cache.TryGetValue(path, out var cached)) return cached;
+
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > ProjectVisualResolver.MaxAssetBytes) return null;
+            SKImageInfo dimensions;
+            using (var codec = SKCodec.Create(new SKManagedStream(stream, false)))
+            {
+                if (codec is null) return null;
+                dimensions = codec.Info;
+            }
+            if (dimensions.Width <= 0 || dimensions.Height <= 0 ||
+                (long)dimensions.Width * dimensions.Height > MaxHeroSourcePixels)
+                return null;
+
+            stream.Position = 0;
+            var maxHeight = maxWidth * 9 / 16;
+            var widthScale = (double)maxWidth / dimensions.Width;
+            var heightScale = (double)maxHeight / dimensions.Height;
+            // Avalonia floors the opposite axis when preserving the aspect ratio.
+            if (Math.Min(widthScale, heightScale) * Math.Min(dimensions.Width, dimensions.Height) < 1)
+                return null;
+            var bitmap = widthScale >= 1 && heightScale >= 1 ? new Bitmap(stream)
+                : widthScale <= heightScale ? Bitmap.DecodeToWidth(stream, maxWidth)
+                : Bitmap.DecodeToHeight(stream, maxHeight);
+            cache.Add(path, bitmap);
             return bitmap;
         }
         catch

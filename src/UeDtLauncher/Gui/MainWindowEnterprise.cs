@@ -34,7 +34,7 @@ public sealed partial class MainWindow
     private bool _helpExpanded;
     private TextBlock? _downloadCancellationGuidance;
     private int _detailsTabIndex;
-    private bool HighContrast => _preferences.HighContrast || PlatformSettings?.GetColorValues().ContrastPreference == ColorContrastPreference.High;
+    private bool HighContrast => _preferences.HighContrast || PresentationWindow.PlatformSettings?.GetColorValues().ContrastPreference == ColorContrastPreference.High;
     private IBrush PageBrush => HighContrast ? Brushes.Black : LauncherVisualTokens.Brush(LauncherVisualTokens.PageColor(IsDeveloper, false));
     private IBrush SurfaceBrush => HighContrast ? Brushes.Black : LauncherVisualTokens.Brush(LauncherVisualTokens.SurfaceColor(IsDeveloper, false));
     private bool HasProject => _viewModel.ProjectsForProfile().Any(p => p.ProjectId == _selectedProject.ProjectId);
@@ -74,7 +74,8 @@ public sealed partial class MainWindow
         _building=true;
         try
         {
-            var focused=FocusManager?.GetFocusedElement() as Control;
+            var window=PresentationWindow;
+            var focused=window.FocusManager?.GetFocusedElement() as Control;
             var focusId=_workspaceFocus ?? (focused is null?null:AutomationProperties.GetAutomationId(focused));
             _workspaceFocus = null;
             if(focused is ListBoxItem && focusId?.StartsWith("project-",StringComparison.Ordinal)==true)
@@ -88,23 +89,23 @@ public sealed partial class MainWindow
             _enterpriseProjects=null; _projectSearchEmpty=null;
             _projectCardsView = null;
             _actionButtons.Clear(); _selectionControls.Clear(); _nextTabIndex=0;
-            Title=IsDeveloper?"POSCO DX · DT Launcher — 개발자":"POSCO DX · DT Launcher";
-            RequestedThemeVariant=IsDeveloper||HighContrast?Avalonia.Styling.ThemeVariant.Dark:Avalonia.Styling.ThemeVariant.Light;
-            var screen=Screens.ScreenFromWindow(this) ?? Screens.Primary;
+            window.Title=IsDeveloper?"POSCO DX · DT Launcher — 개발자":"POSCO DX · DT Launcher";
+            window.RequestedThemeVariant=IsDeveloper||HighContrast?Avalonia.Styling.ThemeVariant.Dark:Avalonia.Styling.ThemeVariant.Light;
+            var screen=window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary;
             var availableWidth=screen?.WorkingArea.Width / (screen?.Scaling ?? 1) ?? 1280;
             var availableHeight=screen?.WorkingArea.Height / (screen?.Scaling ?? 1) ?? 760;
-            MinWidth=Math.Min(640,availableWidth-32); MinHeight=Math.Min(360,availableHeight-64);
+            window.MinWidth=Math.Min(640,availableWidth-32); window.MinHeight=Math.Min(360,availableHeight-64);
             if(!_windowMetricsInitialized)
             {
-                Width=Math.Min(IsDeveloper?1280:1120,availableWidth-32);
-                Height=Math.Min(740,availableHeight-64); _windowMetricsInitialized=true;
+                window.Width=Math.Min(IsDeveloper?1280:1120,availableWidth-32);
+                window.Height=Math.Min(740,availableHeight-64); _windowMetricsInitialized=true;
             }
             var width=CurrentLayoutWidth(); _layoutBucket=GeneralLayoutBucket(width);
             var wide=width>=1100; var projects=_viewModel.ProjectsForProfile().ToList();
             var sidebar=wide && (IsDeveloper || (!_hasAuthorizedCatalog && projects.Count>1));
-            Background=PageBrush;
-            Classes.Set("high-contrast",HighContrast);
-            Resources["LauncherProjectSelectionBrush"] = LauncherVisualTokens.Brush(
+            window.Background=PageBrush;
+            window.Classes.Set("high-contrast",HighContrast);
+            window.Resources["LauncherProjectSelectionBrush"] = LauncherVisualTokens.Brush(
                 LauncherVisualTokens.ProjectSelectionColor(IsDeveloper, HighContrast));
             _logBox = null;
             _developerHistoryText = null;
@@ -205,12 +206,13 @@ public sealed partial class MainWindow
                 _progress = null;
                 _actionDetails = null;
             }
-            Content=root;
+            window.Content=root;
             UpdateActionDetailsLimit(); SetBusy(_running); RefreshPresentation();
             Dispatcher.UIThread.Post(()=>
             {
+                if (!ReferenceEquals(window.Content, root)) return;
                 if(_enterpriseScroll is not null)_enterpriseScroll.Offset=offset;
-                if(focusId is null || !ReferenceEquals(Content, root))return;
+                if(focusId is null)return;
                 var control=FindFocusTarget(focusId);
                 if(control is TextBox box) {box.CaretIndex=Math.Min(caret,box.Text?.Length??0);box.SelectionStart=Math.Min(selectionStart,box.Text?.Length??0);box.SelectionEnd=Math.Min(selectionEnd,box.Text?.Length??0);}
                 control?.Focus(NavigationMethod.Tab);
@@ -452,12 +454,12 @@ public sealed partial class MainWindow
     }
     private void UpdateActionDetailsLimit()
     {
-        if(_actionDetails is not null)_actionDetails.MaxHeight=Math.Max(48,Math.Min(140,ClientSize.Height*0.18));
+        if(_actionDetails is not null)_actionDetails.MaxHeight=Math.Max(48,Math.Min(140,PresentationWindow.ClientSize.Height*0.18));
     }
     private Control? FindFocusTarget(string? id)
     {
         if (FindDeveloperVersionListForFocus(id) is { } versions) return FindDeveloperVersionFocusTarget(versions);
-        var controls=this.GetVisualDescendants().OfType<Control>().Where(c=>c.IsEffectivelyVisible&&c.IsEnabled&&c.Focusable).ToList();
+        var controls=PresentationWindow.GetVisualDescendants().OfType<Control>().Where(c=>c.IsEffectivelyVisible&&c.IsEnabled&&c.Focusable).ToList();
         foreach(var candidate in new[]{id,"project-list","compact-project","status-check","card-refresh","settings"})
         {
             if(candidate is null)continue;
@@ -468,10 +470,11 @@ public sealed partial class MainWindow
     }
     private void RecordDisplayDiagnostic()
     {
-        var screen=Screens.ScreenFromWindow(this)??Screens.Primary;
+        var window=PresentationWindow;
+        var screen=window.Screens.ScreenFromWindow(window)??window.Screens.Primary;
         var value=System.Text.Json.JsonSerializer.Serialize(new {profile=_config.ClientProfile,sessionId=_displaySessionId,
             sessionStartedUtc=_displaySessionStarted,processId=Environment.ProcessId,screenPixels=screen?.Bounds.ToString(),
-            workingPixels=screen?.WorkingArea.ToString(),renderScaling=RenderScaling,clientDip=ClientSize.ToString(),
+            workingPixels=screen?.WorkingArea.ToString(),renderScaling=window.RenderScaling,clientDip=window.ClientSize.ToString(),
             textScale=_preferences.TextScale,highContrast=HighContrast});
         if(value==_lastDisplayDiagnostic)return;
         _lastDisplayDiagnostic=value;_fileLogger?.Log("UiDisplay",value);

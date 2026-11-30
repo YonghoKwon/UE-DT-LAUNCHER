@@ -201,7 +201,7 @@ public sealed partial class MainWindow
         dialog = AccessibleDialog("설정", SettingsPanel(tabs, Identify(feedback, "settings-feedback", "설정 작업 결과")), close, export, apply);
         _settingsConnectionChanged += ShowConnection;
         dialog.Closed += (_, _) => _settingsConnectionChanged -= ShowConnection;
-        _ = dialog.ShowDialog(this);
+        _ = dialog.ShowDialog(PresentationWindow);
         return dialog;
     }
 

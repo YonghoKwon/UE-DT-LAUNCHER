@@ -81,7 +81,7 @@ public sealed partial class MainWindow
         var capturedInfo = SupportInfo(diagnostic.SupportId, diagnostic.OccurredAt);
         var copy = EnterpriseButton("지원 정보 복사", "copy-support-info", async (_, _) =>
         {
-            if (Clipboard is not null) await Clipboard.SetTextAsync(capturedInfo);
+            if (PresentationWindow.Clipboard is { } clipboard) await clipboard.SetTextAsync(capturedInfo);
         });
         var details = new StackPanel { Spacing = 8 };
         details.Children.Add(Identify(Muted($"오류 코드 {diagnostic.Code} · 단계 {diagnostic.Stage}", 14), "safe-error-details", "오류 코드와 발생 단계"));
