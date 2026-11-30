@@ -77,7 +77,7 @@ P0=회사 투입 전 검증 조건, P1=초기 운영 안정성, P2=후속 개선
 | SEC-01 | 개별 만료/폐기·durable latch/audit | audit 실패·동시 만료·시계 역행 회귀 | 양 OS 게시 만료/폐기·HTTPS 토큰 | 실제 운영 교체·서명키 수명/회사 정책 수용 | 50% |
 | SEC-02 | canonical IP·opt-in 한도·bounded memory | actual HTTP429/슬롯 반환/시간 창 회귀 | 양 OS 게시 권한/위조 헤더 회귀 | 모든 HEAD/image/Range 경계·회사 proxy 인수 | 50% |
 | DEV-01 | 기존 Core/Backend 경계 + CLI handler/parser·오류 정제·View partial 분리 | SPRINT-01 Windows890건·기본 build·신규/이동 파일 서식 검사 | 같은 게시본 HTTP readiness8/headless3·CLI dry-run 확인 | 새 게시본 실제 GUI 수용·동기 I/O 경계 후속 | 50% |
-| UI-04 | 창 리소스 해제·트레이 메뉴·단일 인스턴스·추천 조회 주기 설정 | Windows PROD-19 자동 회귀, 격리 prefs·조회 전용 호출·작업 수명 검사 | Windows 알림 영역 직접 관측은 후보별 수용 기록에 따름 | 최종 동일 게시본 네 조합 확인 | 50% |
+| UI-04 | 창 리소스 해제·로고 DPI별 로드·트레이 메뉴·단일 인스턴스·추천 조회 주기 설정 | Windows PROD-19 자동 회귀, 격리 prefs·조회 전용 호출·작업 수명 검사 | Windows 알림 영역 직접 관측은 후보별 수용 기록에 따름 | 최종 동일 게시본 네 조합 확인 | 50% |
 | USER-03 | 등록 ACK/commit 결과·owner cache 예약·discard archive | 양 OS753개와 취소·재개/저장 경계 회귀 | final-win2 네 조합 실제 수신 취소·즉시 재개·Range·해시·v1 보존·자동 실행0건 | 회사 계정·적용/부분 파일 전체 장애 인수 별도 | 75% |
 | USER-04 | 새 launch 온라인 권한 재확인·기존 앱 미종료 정책 | Windows 회귀/HTTP 게시 실행 | 합성 온라인 실행 통과 | 폐기/단절 실행 전수·회사 인수 대기 | 50% |
 | PERF-01 | 병렬 다운로드·해시·상태 검사 확인 | 상한·취소·재시도 회귀 확인 | publish 실행·반복 측정 확인 | 재현 범위 충족 | 100% |

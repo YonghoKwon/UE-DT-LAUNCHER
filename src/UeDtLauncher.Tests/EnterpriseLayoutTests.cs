@@ -1,9 +1,11 @@
+using System.Reflection;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
+using Avalonia.Media.Imaging;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -25,6 +27,38 @@ public class EnterpriseLayoutTests
     {
         var model=new LauncherDashboardViewModel(developer?LauncherEdition.Developer:LauncherEdition.General) { Config=new LauncherConfig {ClientProfile=developer?"developer":"general",Projects=[new(){ProjectId="demo",DisplayName="포스코DX 디지털 트윈 프로젝트 — 긴 프로젝트 이름 접근성 확인",Description="릴리스 설명"}]},GeneralState=GeneralLauncherState.Ready };
         return new(new("/nonexistent/fixture.json",LauncherConfigSource.Missing,false),model,new(textScale,false),false);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BrandLogoMatchesPhysicalDisplaySizeAcrossDpiChanges(bool developer)
+    {
+        var window = Create(developer);
+        var changeScaling = typeof(TopLevel).GetMethod("HandleScalingChanged",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        try
+        {
+            window.Show();
+            Bitmap? previous = null;
+            foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0, 1.0 })
+            {
+                changeScaling.Invoke(window, [scale]);
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                var image = window.GetLogicalDescendants().OfType<Image>()
+                    .Single(control => AutomationProperties.GetAutomationId(control) == "brand-logo");
+                var bitmap = Assert.IsType<Bitmap>(image.Source);
+                var fit = Math.Min(image.Bounds.Width / 3955, image.Bounds.Height / 1900) * scale;
+
+                Assert.True(fit > 0);
+                Assert.True(bitmap.PixelSize.Width >= Math.Ceiling(3955 * fit));
+                Assert.InRange(bitmap.PixelSize.Height, Math.Ceiling(1900 * fit), Math.Ceiling(36 * scale) + 1);
+                Assert.NotSame(previous, bitmap);
+                previous = bitmap;
+            }
+        }
+        finally { window.Close(); }
     }
     [AvaloniaTheory][MemberData(nameof(Viewports))]
     public void LayoutKeepsActionsWithinViewport(bool developer,int pixelWidth,int pixelHeight,double scale)
