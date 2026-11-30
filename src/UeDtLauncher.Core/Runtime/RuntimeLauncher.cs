@@ -16,6 +16,16 @@ public static class RuntimeLauncher
         return host;
     }
 
+    internal static string ShortcutExecutable()
+    {
+        var host = HostExecutable();
+        var slots = Directory.GetParent(Path.GetDirectoryName(host)!);
+        if (slots?.Name != PortableLauncherUpdate.VersionsDirectory || slots.Parent is not { } root)
+            return host;
+        var entry = Path.Combine(root.FullName, Path.GetFileName(host));
+        return File.Exists(entry) ? entry : host;
+    }
+
     public static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

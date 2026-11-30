@@ -209,7 +209,7 @@ public sealed class LauncherEngine : IDisposable
         if (!_config.IsManagedDeployment && (_config.WindowsIntegration.CreateDesktopShortcut || _config.WindowsIntegration.CreateStartMenuShortcut || _config.WindowsIntegration.RegisterAppEntry))
         {
             Log("Integration", "Applying Windows integration settings...", 90);
-            WindowsIntegration.Apply(_config, RuntimeLauncher.HostExecutable(), Log);
+            WindowsIntegration.Apply(_config, RuntimeLauncher.ShortcutExecutable(), Log);
         }
 
         if (_config.SelfUpdate?.Enabled == true)

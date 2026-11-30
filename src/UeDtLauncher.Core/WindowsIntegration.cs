@@ -74,7 +74,7 @@ public static class WindowsIntegration
 
         if (integration.RegisterAppEntry)
         {
-            var registrationPath = Path.Combine(AppContext.BaseDirectory, "windows-app-registration.txt");
+            var registrationPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(launcherTargetPath))!, "windows-app-registration.txt");
             File.WriteAllText(registrationPath,
                 $"AppName={integration.AppName}{Environment.NewLine}" +
                 $"Publisher={integration.Publisher}{Environment.NewLine}" +
