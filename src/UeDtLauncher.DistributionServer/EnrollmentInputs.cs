@@ -11,7 +11,7 @@ internal sealed class EnrollmentInputException(IReadOnlyList<string> issues) : E
     internal IReadOnlyList<string> Issues { get; } = issues;
 }
 
-internal sealed record EnrollmentOptions(string Config, string Folder, string AddressSource, List<string> Grants, bool DryRun)
+internal sealed record EnrollmentOptions(string Config, string Folder, string AddressSource, List<string> Grants, bool DryRun, bool AllowUpload = false)
 {
     internal static EnrollmentOptions Parse(string[] args)
     {
@@ -22,6 +22,7 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
             var option = args[index];
             if (option == "--error-details") continue;
             if (option == "--dry-run" && options.TryAdd(option, "")) continue;
+            if (option == "--allow-upload" && options.TryAdd(option, "")) continue;
             if (option is not ("--config" or "--from" or "--grant" or "--address-source"))
                 throw new EnrollmentInputException(["Unknown or duplicate option. See client-enroll --help."]);
             if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("--", StringComparison.Ordinal))
@@ -35,13 +36,13 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
         var source = options.GetValueOrDefault("--address-source", "observed");
         if (source != "observed" && !(source.StartsWith("file:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(source[5..])))
             throw new EnrollmentInputException(["--address-source must be observed or file:<csv>."]);
-        return new(config, folder, source, grants, options.ContainsKey("--dry-run"));
+        return new(config, folder, source, grants, options.ContainsKey("--dry-run"), options.ContainsKey("--allow-upload"));
     }
 }
 
 internal sealed record EnrollmentCandidate(int Number, DeviceEnrollmentBundle Bundle, List<string> Addresses);
 
-internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, List<ReleaseGrant> Grants, List<string> Errors)
+internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, List<ReleaseGrant> Grants, List<string> Errors, bool AllowUpload = false)
 {
     private const int MaxBundles = 1000;
 
@@ -78,7 +79,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
                 errors.Add($"Bundle {number}: invalid schema, identifiers or public key, or unreadable file.");
             }
         }
-        return new(candidates, grants, errors);
+        return new(candidates, grants, errors, options.AllowUpload);
     }
 
     private static async Task<DeviceEnrollmentBundle> ReadBundleAsync(string path)

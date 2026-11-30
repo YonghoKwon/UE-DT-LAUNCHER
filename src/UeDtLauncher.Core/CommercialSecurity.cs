@@ -195,9 +195,15 @@ public static partial class CredentialStore
 
 public static class SecureHttpClientFactory
 {
-    public static HttpClient Create(LauncherConfig config)
+    public static HttpClient Create(LauncherConfig config) => Create(config, allowUploads: false);
+
+    public static HttpClient CreateForUpload(LauncherConfig config) => Create(config, allowUploads: true);
+
+    private static HttpClient Create(LauncherConfig config, bool allowUploads)
     {
         LauncherConfigValidator.Validate(config);
+        if (allowUploads && (config.SchemaVersion != 3 || config.Security.AuthenticationMode != "request-signature-v1"))
+            throw new InvalidOperationException("HTTP uploads require schema 3 request-signature authentication.");
         DevicePrivateKey? device = null;
         if (config.Security.AuthenticationMode == "request-signature-v1")
         {
@@ -222,7 +228,7 @@ public static class SecureHttpClientFactory
         if (config.Security.AuthenticationMode == "bearer" && !string.IsNullOrWhiteSpace(config.Security.CredentialName) && string.IsNullOrWhiteSpace(bearer))
         { handler.Dispose(); throw new InvalidOperationException("Configured Bearer credential is missing; no unauthenticated fallback is allowed."); }
         HttpMessageHandler authentication = device is not null
-            ? new DeviceSignatureHandler(config, handler, device)
+            ? new DeviceSignatureHandler(config, handler, device, allowUploads)
             : new BearerCredentialHandler(config, bearer, handler);
         var client = new HttpClient(authentication) { Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds)) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("UE-DT-Launcher/1.0");

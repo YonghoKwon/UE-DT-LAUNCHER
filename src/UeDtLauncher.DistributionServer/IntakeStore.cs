@@ -22,6 +22,7 @@ public sealed class DistributionSettings
     public string AuthenticationMode { get; set; } = "bearer";
     public int? MaxApiRequestsPerSecond { get; set; }
     public int? MaxConcurrentDownloads { get; set; }
+    public HttpUploadSettings HttpUploads { get; set; } = new();
     public ReleaseRetentionSettings ReleaseRetention { get; set; } = new();
     public DiskWarningSettings DiskWarning { get; set; } = new();
 }
@@ -77,7 +78,7 @@ public sealed partial class IntakeStore
         var incoming = Path.Combine(Root, "incoming");
         if (!string.Equals(Path.GetDirectoryName(source), incoming, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new InvalidDataException("Upload must be an immediate child of incoming.");
-        var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant()[..24];
+        var id = JobId(source);
         using var jobLock = LockJob(id);
         var previous = Find(id);
         if (previous is { State: "pending" or "published" or "rejected" or "failed" or "publishing" }) return previous;
@@ -136,6 +137,9 @@ public sealed partial class IntakeStore
         }
         return job;
     }
+
+    internal static string JobId(string source) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant()[..24];
 
     public void Reject(string id)
     {

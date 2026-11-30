@@ -45,7 +45,7 @@ flowchart LR
 | Unreal 패키징·ZIP 만들기 | 배포할 프로그램 원본 준비 | Unreal/압축 도구에서 하는 외부 작업. 이 런처가 UE 빌드를 대신하지 않음 |
 | `release-metadata` | ZIP의 프로젝트·버전·OS·실행 위치를 적은 외부 설명서 생성 | 구현. ZIP 크기·해시 자동 계산, ZIP 자체는 수정하지 않음 |
 | `upload` | ZIP 검사·외부 JSON 생성·두 파일 SSH 전송을 한 명령으로 처리 | 새 로컬 작업 폴더와 새 업로드 ID, 실패 단계·잔여 가능 자료 안내, 네트워크 없는 dry-run |
-| 서버 `console` | 접수/상세·승인/거절/재시도·승격·정리·자격을 번호로 안내 | 기존 내부 경로, 대상 재입력, 동작별 잠금. 웹 화면·HTTP 쓰기 API 없음 |
+| 서버 `console` | 접수/상세·승인/거절/재시도·승격·정리·자격을 번호로 안내 | 기존 내부 경로, 대상 재입력, 동작별 잠금. HTTP 접수는 선택형이며 운영자 승인은 터미널에서 수행 |
 | 배포 서버 | 두 파일 접수, 검사, 승인 대기, 서명·게시 | 구현. 폴더 감지와 관리 CLI, 관리자 웹 화면은 없음 |
 | nginx·인증 | PC가 접속하는 다운로드 입구 | HTTP 요청 서명 또는 기존 HTTPS/Bearer. API는 loopback, HTTP 내용은 평문 |
 | PC 권한 | 어느 PC가 어떤 프로그램을 받을지 결정 | IP/CIDR + PC 인증키(기존은 토큰) + 배포 허용 목록, 기본 거부 |
@@ -68,7 +68,7 @@ flowchart LR
 | PC 추가 시 | A4 | 관리자 / 클라이언트 PC | `enroll finish`로 운영 설정, 관리형은 별도 GUI 표시 설정과 서비스 반영 | Portable 온라인 진단, 관리형은 반영 후 진단 |
 | 버전마다 | B1 | 개발자 / Unreal·작업 PC | Windows/Linux 각각 패키징·ZIP | 완성된 ZIP |
 | 버전마다 | B2 | 개발자 / Windows PowerShell·Linux 터미널 | 승인된 SSH는 `upload --zip …`가 검사·외부 JSON 생성. 회사 Windows FTP는 `Compress-Archive`로 `Windows/`를 묶고 `release-metadata` 실행 | 새 작업 폴더의 payload.zip + release.json |
-| 버전마다 | B3 | 개발자·`dt2prod` / 작업 PC·Linux | SSH는 `upload` 후 `upload status --upload-id ID --wait`. 회사 FTP는 새 `~/upload-<버전>/`로 전송 후 `uedt-intake.sh` · `list` | 최종 ZIP + JSON, 동일 작업의 상태 확인 |
+| 버전마다 | B3 | 개발자·`dt2prod` / 작업 PC·Linux | SSH는 `upload` 후 `upload status --upload-id ID --wait`. 회사 FTP는 `/dt/store/ftp-inbox/upload-<버전>/`로 전송 후 `/dt/tools/uedt-intake.sh`를 실행 | 최종 ZIP + JSON, 동일 작업의 상태 확인 |
 | 자동 | B4 | 배포 서버 | 폴더 감지·크기/해시/경로/압축 검사 | `pending` 승인 대기 |
 | 버전마다 | B5 | 관리자 / Linux 터미널 | 쉬운 방법 `console` 1현황 → 2snapshot 상세 → 3승인·버전 재입력. 직접 실행 list/inspect/approve | `published`, 배포 폴더 자동 생성; 추천은 그대로 |
 | 검증 후 | B6 | 개발자·관리자 / PC·Linux | 개발자 exact 검증 → console 6현재 추천/revision·사유·버전 확인. 직접 실행 promotion inspect/promote | PC별 최신 추천 갱신; revision 변경은 재조회 |
@@ -240,15 +240,17 @@ Agent 운영 설정은 보통 `C:\ProgramData\UE-DT Launcher\config\launcher.con
 
 ## B. 새 버전마다: ZIP → 승인된 배포
 
-독립 SSH 업로드는 T7에서 전용 계정을 인수한 환경과 격리 리허설에서 사용합니다. 회사 파일럿에서는 SSH 비밀번호와 2차 인증 때문에 FTP 반입과 `dt2prod` 접수 스크립트를 사용합니다. 두 경로는 서버의 비공개 검사부터 같은 승인·승격 절차를 따릅니다. [회사 FTP 상세 명령](distribution-workflow.md#회사-ftp-반입과-접수)
+독립 SSH 업로드는 T7에서 전용 계정을 인수한 환경과 격리 리허설에서 사용합니다. 회사 파일럿에서는 SSH 비밀번호와 2차 인증 때문에 FTP 반입과 `dt2prod` 접수 스크립트를 사용합니다. FTP·기존 SSH·선택형 서명 HTTP는 비공개 검사부터 같은 승인·승격 절차를 따릅니다. [회사 FTP 상세 명령](distribution-workflow.md#회사-ftp-반입과-접수)
 
 ```mermaid
 flowchart TD
     setup["최초 준비: SSH 프로필 또는 검증한 번들의 접수 스크립트"] -->|SSH| preflight["개발자: upload check 조회"]
     setup -->|회사 FTP| ftpZip["B1~B2 개발자: Windows/ 재압축·release-metadata"]
-    ftpZip --> ftpSend["B3 개발자: FTP로 홈의 새 upload-버전 폴더에 전송"]
+    ftpZip --> ftpSend["B3 개발자: FTP로 /dt/store/ftp-inbox의 새 폴더에 전송"]
     ftpSend --> ftpIntake["B3 dt2prod: uedt-intake.sh로 해시 확인·폴더 이동"]
     ftpIntake --> validate
+    setup -->|선택형 서명 HTTP| signedUpload["개발자: publish-package 또는 --resume"]
+    signedUpload --> validate
     ftpIntake --> ftpStatus["B4 dt2prod: 출력 경로로 list·inspect"]
     validate -.-> ftpStatus
     preflight --> checked{"ssh/scp·키 인증·incoming 확인?"}
@@ -277,11 +279,13 @@ flowchart TD
 
 | 시점 | 회사 FTP 담당 / 위치 | 명령·동작 | 정상 결과 |
 |---|---|---|---|
-| 최초 준비 | `dt2prod` / Linux Bash | 번들 해시 확인 후 `install -m 700 tools/uedt-intake.sh "$HOME/uedt-intake.sh"` | 홈 접수 스크립트 준비 |
+| 최초 준비 | `dt2prod` / Linux Bash | 번들 해시 확인 후 `dt-setup.sh install` 또는 `update` | `/dt/tools/uedt-intake.sh` 준비 |
 | B1~B2 매 버전 | 개발자 / PowerShell | `Compress-Archive -LiteralPath $Windows -DestinationPath $Zip` → `release-metadata --payload-root Windows` | `Windows/` ZIP과 외부 `release.json` |
-| B3 매 버전 | 개발자·`dt2prod` / FTP·Linux Bash | 서버 홈의 새 `~/upload-1.2.0/`에 두 파일 전송 → `"$HOME/uedt-intake.sh" "$HOME/upload-1.2.0"` | `Submitted:`에 접수 폴더 출력 |
+| B3 매 버전 | 개발자·`dt2prod` / FTP·Linux Bash | `/dt/store/ftp-inbox/upload-1.2.0/`에 전송 → `/dt/tools/uedt-intake.sh /dt/store/ftp-inbox/upload-1.2.0` | pending 후 원본 정리 또는 실패 원본 보존 |
 | B4~B5 검사 후 | `dt2prod` / Linux Bash | 출력의 정확한 폴더로 `list` 조회 → `inspect` → pending snapshot 확인 후 `approve` | `published` |
 | B6 검증 후 | 개발자·`dt2prod` / PC·Linux Bash | exact 검증 → `promotion inspect` → `promote --expected-revision …` | 확인한 트랙의 추천판 갱신 |
+
+선택형 HTTP는 관리자 upload grant 부여 → 개발자 publish-package → 운영자 release accept 또는 콘솔 10 순입니다. [서명 FTP 대안](distribution-workflow.md#선택형-서명-http-업로드)
 
 FTP 경로의 버전·프로젝트·파일 값은 예시입니다. [ZIP·FTP·접수 예제 전문](distribution-workflow.md#회사-ftp-반입과-접수)
 
@@ -461,7 +465,7 @@ if ($LASTEXITCODE -ne 0) { throw 'JSON 이름 변경 실패. 서버 폴더 상�
 
 ```text
 승인 대기 1 · 검사 중 0 · 실패 0 · 게시됨 0 · 대기 0
-1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 0 종료
+1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 12 접수 승인·승격 | 0 종료
 번호 | 상태(한국어) | 프로젝트 | 버전 | 플랫폼 | 크기 | 진행 | 작업 ID 앞 8자
    1 | 승인 대기     | demo            | 1.2.0        | windows-x64  |      1 KB | 100%           | 01234567
 ```
@@ -621,7 +625,7 @@ flowchart LR
 | 증상 | 먼저 할 일 | 명령·조치 | 정상 복귀 기준 |
 |---|---|---|---|
 | 서버 작업 waiting | ZIP/JSON 둘 다 있는지, .uploading이 남았는지 확인 | `list`, `inspect JOB_ID` | 자동 검사 후 pending |
-| FTP 접수 스크립트 오류·연결 끊김 | Linux `dt2prod`가 출력의 `Intake path:`로 기존 접수 여부를 먼저 조회 | 미접수 확인 후 ZIP·JSON·SHA-256 또는 유지보수 상태를 확인하고 `uedt-intake.sh` 재실행 | 기존 작업을 이어가거나 새 `Submitted:` 경로 확인 |
+| FTP 접수 스크립트 오류·연결 끊김 | Linux `dt2prod`가 출력의 `Intake path:`로 기존 접수 여부를 먼저 조회 | 미접수 확인 후 ZIP·JSON·SHA-256 또는 유지보수 상태를 확인하고 `uedt-intake.sh` 재실행 | 기존 작업·실패 원본 보존 위치 확인 |
 | FTP 검사 `Duplicate ZIP path.` | ZIP 루트와 대소문자를 무시한 중복 경로 검사 | PowerShell에서 `Compress-Archive`로 다시 묶고 `release-metadata`로 JSON 재생성. 파일 경로가 충돌하면 패키지부터 수정 | 새 FTP 폴더로 반입 후 새 작업 `pending` |
 | FTP 실패·거절 자료 정리 | Linux `dt2prod`가 `inspect JOB_ID`로 오류·ID 확인 | `retention inspect` → `retention plan --jobs JOB_ID --output 계획.json` → 계획 확인·serve/watch 중지 → `retention apply --plan 계획.json --confirm` | 승인된 자료만 정리, 서비스 재시작 뒤 verify |
 | failed | inspect의 크기·해시·경로 등 오류 확인, 원본 쌍 수정 | `retry JOB_ID` 후 감지 대기 또는 ingest | pending. 버전 충돌이면 새 버전/업로드 ID 사용 |

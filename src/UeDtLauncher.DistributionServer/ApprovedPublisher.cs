@@ -13,16 +13,26 @@ public sealed class ApprovedPublisher(IntakeStore store)
     public PublishedRelease? Find(string releaseId) => store.Catalog.Find(releaseId);
     public PublishedRelease? FindByJob(string jobId) => store.Catalog.Find(jobId, byJob: true);
 
-    public async Task<PublishedRelease> ApproveAsync(string id, CancellationToken token = default,
-        IProgress<PackageWorkProgress>? observer = null)
+    public Task<PublishedRelease> ApproveAsync(string id, CancellationToken token = default,
+        IProgress<PackageWorkProgress>? observer = null) => ApproveCoreAsync(id, null, token, observer);
+
+    internal Task<PublishedRelease> ApproveConfirmedAsync(string id, string digest, CancellationToken token) =>
+        ApproveCoreAsync(id, digest, token, null);
+
+    private async Task<PublishedRelease> ApproveCoreAsync(string id, string? expectedDigest, CancellationToken token,
+        IProgress<PackageWorkProgress>? observer)
     {
         using var operation = DistributionMaintenanceLease.Acquire(store.Root, false);
         using var jobLock = store.LockJob(id);
         var job = store.Get(id);
-        if (job.State == "published") return FindByJob(id) ?? throw new InvalidDataException("Published release record missing.");
+        if (job.State == "published" && expectedDigest is null) return FindByJob(id) ?? throw new InvalidDataException("Published release record missing.");
+        if (expectedDigest is not null && job.State == "published")
+            throw new InvalidOperationException("Job was published during confirmation. Inspect it again.");
         if (job.State is not ("pending" or "publishing")) throw new InvalidOperationException("Job is not awaiting approval.");
         var snapshot = job.Snapshot ?? throw new InvalidDataException("Missing private snapshot.");
         var metadataBytes = await SidecarPackageValidator.ReadDocumentAsync(Path.Combine(snapshot, "release.json"), token);
+        if (expectedDigest is not null && AuthorityDocuments.Hash(metadataBytes) != expectedDigest)
+            throw new InvalidOperationException("The private snapshot changed during confirmation.");
         var metadata = SidecarPackageValidator.Parse(metadataBytes);
         var existing = Find(metadata.ReleaseId);
         if (existing is not null)

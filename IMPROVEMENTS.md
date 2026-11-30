@@ -129,6 +129,8 @@ P0=회사 투입 전 검증 조건, P1=초기 운영 안정성, P2=후속 개선
 | OPS-09/P0 | 75% | 부분 · GUI/현장 검증 대기 | 누락 기록 fail-closed, 서비스 snapshot/barrier·이전/대상 잠금, 위험 migration apply 차단. 기존 각 393개·저장 경계 종료·health/대상 분리·CLI E2E 통과. 이번 portable 자식 수명·실행 중 변경 버튼 차단 추가 | 이전 관리형 복구/rollback과 이번 portable 증거는 게시본별 이력. 새 후보 양 모드 전체 GUI 수용, 모든 진입점/상태 조합의 실제 전수 검증과 회사 UE/계정·원격 CI는 미완료. [기존 기록](docs/reference/archive/validation/managed-gui-safety-validation.md), [이번 기록](docs/reference/archive/validation/ui-acceptance-finalization.md) |
 | OPS-10/P1 | 50% | 부분 진행 · 격리 SSH와 업로드 상태 확인 | PROD-03I의 두 업로드 SHA-256 4/4 일치 및 `pending`, PROD-04B의 동일 ID 상태 전이 5/5와 격리 권한 거부 확인. fix-01 한국어 출력·조회 전용 사전 점검·확인형 콘솔의 [이전 검증](docs/reference/archive/validation/sprint-01-quality-admin-validation.md) | 회사 SSH 계정·known-host·서비스 읽기 ACL, 실제 운영 터미널 및 동일 후보 리허설이 남음. [PROD-03I](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/39) · [PROD-04B](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/41) |
 
+WO-NEXT-06에서 회사 기본 FTP 접수·원본 정리와 선택형 서명 HTTP 업로드를 추가했습니다. 회사 FTP 접근과 실제 운영 터미널 인수는 남아 있습니다. [업로드 운영 절차](docs/reference/distribution-workflow.md#선택형-서명-http-업로드)
+
 ## 성능·저장 공간
 
 PROD-02D [로컬] 대용량 측정에서 환경 적합 M2 동시 10의 최종 실패는 0/30이었고 M0 대비 총 처리량은 9.53~10.04%로 T13-2 발동선 50% 미만이었습니다. 기존 PERF-03 체크포인트는 유지하며 PROD-13 착수 결정과 회사망 인수를 남깁니다. PROD-01D-r2 및 PROD-02D의 용량 측정과 보관 환산은 [운영 가이드](docs/reference/distribution-workflow.md#서버-용량과-보관)에 기록했습니다. [PROD-01D-r2](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/35) · [PROD-02D](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/38)

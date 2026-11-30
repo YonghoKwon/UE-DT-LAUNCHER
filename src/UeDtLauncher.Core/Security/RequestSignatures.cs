@@ -12,7 +12,7 @@ public sealed record CatalogRequestBinding(string KeyId, string Nonce, string Me
 public sealed record AuthChallenge(string Challenge, int ExpiresInSeconds = 60);
 
 /// <summary>Deliberately restricted RFC 9421 GET/HEAD profile, not a general Structured Fields parser.</summary>
-public static class RequestSignatures
+public static partial class RequestSignatures
 {
     public const string ChallengeHeader = "X-UE-DT-Challenge";
     public static readonly HttpRequestOptionsKey<RequestSignatureContext> ContextKey = new("UE-DT.request-proof");
@@ -88,7 +88,8 @@ public static class RequestSignatures
     }
 }
 
-internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageHandler inner, DevicePrivateKey? device = null) : DelegatingHandler(inner)
+internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageHandler inner, DevicePrivateKey? device = null,
+    bool allowUploads = false) : DelegatingHandler(inner)
 {
     private readonly DevicePrivateKey credential = device ?? DeviceAuthenticationDiagnostics.ReadCredential(config);
     private readonly SemaphoreSlim challengeGate = new(1, 1);
@@ -101,8 +102,18 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
         LauncherConfigValidator.ValidateUrl(config, uri, "signed request");
         if (RequestSignatures.Origin(uri) != RequestSignatures.Origin(new Uri(config.DistributionServerUrl!)) || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
             throw new InvalidOperationException("Device authentication may only be sent to its configured distribution origin.");
-        if (request.Method.Method is not ("GET" or "HEAD") || request.Content is not null || request.Headers.Any(h => h.Key.StartsWith("If-", StringComparison.OrdinalIgnoreCase)))
+        var upload = allowUploads && UploadProtocol.Parse(request.Method.Method, uri.PathAndQuery) is not null;
+        if ((!upload && (request.Method.Method is not ("GET" or "HEAD") || request.Content is not null)) ||
+            request.Headers.Any(h => h.Key.StartsWith("If-", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Unsupported signed request.");
+        byte[]? body = null;
+        if (upload && request.Method == HttpMethod.Put)
+        {
+            if (request.Content?.Headers.ContentLength is not long length || length > UploadProtocol.MaxSidecarBytes)
+                throw new InvalidOperationException("Invalid upload body length.");
+            body = await request.Content.ReadAsByteArrayAsync(token);
+            if (body.LongLength != length) throw new InvalidDataException("Upload body length changed.");
+        }
         for (var attempt = 0; ; attempt++)
         {
             using var outgoing = new HttpRequestMessage(request.Method, uri);
@@ -111,7 +122,17 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
                     outgoing.Headers.TryAddWithoutValidation(header.Key, header.Value);
             var challenge = await ChallengeAsync(token);
             var context = new RequestSignatureContext(credential.KeyId, RequestSignatures.NewNonce(), request.Method.Method, RequestSignatures.Target(uri));
-            var signed = RequestSignatures.Sign(context, challenge, outgoing.Headers.Range?.ToString(), credential.PrivateKeyPem);
+            string? digest = null;
+            if (body is not null)
+            {
+                outgoing.Content = new ByteArrayContent(body);
+                outgoing.Content.Headers.ContentLength = body.Length;
+                digest = UploadProtocol.Digest(body);
+                outgoing.Content.Headers.TryAddWithoutValidation("Content-Digest", digest);
+            }
+            var signed = upload
+                ? RequestSignatures.SignUpload(context, challenge, body?.Length, digest, credential.PrivateKeyPem)
+                : RequestSignatures.Sign(context, challenge, outgoing.Headers.Range?.ToString(), credential.PrivateKeyPem);
             outgoing.Headers.TryAddWithoutValidation(RequestSignatures.ChallengeHeader, challenge);
             outgoing.Headers.TryAddWithoutValidation("Signature-Input", signed.Input);
             outgoing.Headers.TryAddWithoutValidation("Signature", signed.Signature);

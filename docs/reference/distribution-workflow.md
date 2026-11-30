@@ -167,7 +167,7 @@ UeDtLauncher credential set --name company-distribution
 
 콘솔 1·2는 번호 또는 전체 ID로 선택한 비공개 snapshot을 한국어 표/상세로 표시합니다. 3승인은 버전, 4거절·5실패 재시도는 작업 ID 앞8자를 확인 값으로 입력합니다. 선택 후와 확인 후 대상을 다시 읽으며 바뀐 대상은 적용하지 않습니다. 6승격은 트랙별 현재 추천 표시 → 번호 선택 → revision·사유 → 버전 재입력 순서입니다. 승인과 승격은 합치지 않습니다. 각 작업 뒤 메뉴로 돌아가고 잘못된 메뉴는 다시 묻습니다. EOF와 메뉴0은 종료합니다.
 
-7정리의 목록은 파일 내용 해시 없이 상태·크기·디렉터리 신원만 읽습니다. 선택 후 한 번 만든 계획의 전체 hash/inventory·보호·잠금 검사는 유지합니다. 계획은 `console-retention-<id>.json`에 보존되고 콘솔 적용 성공 후 삭제합니다. 시작 전 잠금 실패는 serve/watch 정상 중지 후 같은 계획으로 적용하고, 중간 I/O 실패는 자료가 일부 처리됐을 수 있으므로 같은 계획/journal로 재개합니다. 새 계획으로 덮지 않습니다. 8자격 조회는 비밀을 출력하지 않습니다. 메뉴/확인 입력 대기 동안 세션 전체 lease는 잡지 않으며 비터미널은 변경 없이 종료합니다. HTTP 쓰기 API는 없습니다.
+7정리의 목록은 파일 내용 해시 없이 상태·크기·디렉터리 신원만 읽습니다. 선택 후 한 번 만든 계획의 전체 hash/inventory·보호·잠금 검사는 유지합니다. 계획은 `console-retention-<id>.json`에 보존되고 콘솔 적용 성공 후 삭제합니다. 시작 전 잠금 실패는 serve/watch 정상 중지 후 같은 계획으로 적용하고, 중간 I/O 실패는 자료가 일부 처리됐을 수 있으므로 같은 계획/journal로 재개합니다. 새 계획으로 덮지 않습니다. 8자격 조회는 비밀을 출력하지 않습니다. 메뉴/확인 입력 대기 동안 세션 전체 lease는 잡지 않으며 비터미널은 변경 없이 종료합니다. 콘솔 10은 upload ID의 승인과 승격을 각각 확인합니다.
 
 Windows PowerShell에서 `upload check --profile upload.profile.json`으로 최초 준비를 확인합니다. Linux 터미널은 `./UeDtLauncher upload check --profile upload.profile.json`을 사용합니다. 키 인증 전용(BatchMode)이고 비밀번호를 묻지 않으며, 미등록 호스트 키는 최초1회 터미널 ssh로 직접 확인·등록합니다. check는 디렉터리/쓰기 권한 조회만 하므로 실제 전송·디스크 공간·서비스 읽기 ACL 인수를 대신하지 않습니다. 기본 출력은 한국어이며 기계 연동에는 `upload check`에 `--format json`을 붙입니다.
 
@@ -194,9 +194,10 @@ upload는 셸 없이 ArgumentList로 ssh/scp를 호출합니다. 원격 경로·
 ```mermaid
 flowchart LR
     zip["개발자 PowerShell: Windows/ 재압축"] --> sidecar["release-metadata로 외부 JSON 생성"]
-    sidecar --> ftp["FTP: 홈의 새 upload-버전 폴더"]
-    ftp --> submit["dt2prod: uedt-intake.sh로 복사·해시 확인·디렉터리 이동"]
+    sidecar --> ftp["FTP: /dt/store/ftp-inbox의 새 폴더"]
+    ftp --> submit["dt2prod: uedt-intake.sh로 해시 확인·같은 마운트에서 이동"]
     submit --> check["서버: 비공개 사본 검사"]
+    check -->|"pending"| removeOriginal["서버: 승인된 FTP 원본 정리"]
     check -->|"pending"| decision{"dt2prod: 비공개 사본 확인"}
     decision -->|"승인"| approve["dt2prod: 명시 승인"]
     approve --> exact["개발자: exact 검증"]
@@ -208,10 +209,10 @@ flowchart LR
 
 | 시점 | 담당 / 위치 | 입력·명령 | 정상 결과 |
 |---|---|---|---|
-| 최초 준비 | `dt2prod` / Linux Bash | 승인된 번들을 풀고 번들 루트에서 `sha256sum -c SHA256SUMS --quiet` 후 `install -m 700 tools/uedt-intake.sh "$HOME/uedt-intake.sh"` | 실행 가능한 홈 스크립트 |
+| 최초 준비 | `dt2prod` / Linux Bash | 승인된 번들 검증 → `dt-setup.sh install` 또는 `update` | `/dt/tools/uedt-intake.sh`와 `/dt/store/ftp-inbox` 준비 |
 | 매 버전 | 개발자 / PowerShell | `Compress-Archive -LiteralPath $Windows -DestinationPath $Zip` → `release-metadata --payload-root Windows` | 맨 위가 `Windows/`인 ZIP과 짝이 맞는 외부 `release.json` |
-| 매 버전 | 개발자 / FTP | ZIP과 JSON을 서버 홈의 새 `~/upload-<버전>/` 폴더에 올림 | 이름 그대로 두 파일 수신 완료 |
-| 매 버전 | `dt2prod` / Linux Bash | `"$HOME/uedt-intake.sh" "$HOME/upload-1.2.0"` → 출력 경로로 `list` · `inspect` | `Submitted: /dt/store/incoming/manual-…` 이후 같은 작업이 `pending` |
+| 매 버전 | 개발자 / FTP | ZIP과 JSON을 `/dt/store/ftp-inbox/upload-<버전>/`에 올리고 전송을 닫음 | 이름 그대로 두 파일 수신 완료 |
+| 매 버전 | `dt2prod` / Linux Bash | `/dt/tools/uedt-intake.sh /dt/store/ftp-inbox/upload-1.2.0` | `pending`이면 원본 정리, 실패하면 보존 경로와 작업 ID 출력 |
 | 검사 통과 후 | `dt2prod`·개발자 / Linux Bash·PC | `approve` → 개발자 exact 검증 → `promotion inspect` · `promote --expected-revision …` | 게시 확인과 별도 추천판 갱신 |
 | 검사 실패·거절 시 | `dt2prod` / Linux Bash | `inspect`로 원인 확인 → 새 FTP 폴더에 수정본 접수 → 필요 시 예전 작업 `retention inspect → plan → apply --confirm` | 재접수는 새 작업 ID, 정리는 승인된 실패·거절 자료만 처리 |
 
@@ -283,18 +284,17 @@ Get-ChildItem -LiteralPath $Out
 
 #### Linux 접수·결과 확인
 
-FTP 전송이 완료된 뒤 `dt2prod`가 Linux 터미널에서 아래 명령을 실행합니다. ZIP 이름과 `release.json`을 그대로 옮기고, ZIP을 다시 만들면 JSON도 다시 생성합니다. 접수 스크립트는 공유 유지보수 잠금을 잡고 감시 폴더 밖에서 파일을 복사합니다. 해시를 확인한 뒤 같은 파일시스템에서 디렉터리 전체를 `/dt/store/incoming/manual-…`으로 옮깁니다. 오프라인 유지보수 중이면 종료 후 다시 접수합니다. 복원 준비 상태라면 관리자가 활성화를 완료한 뒤 접수합니다. `Submitted:`는 감시 폴더에 두 파일이 도착했다는 뜻이며 정식 검사는 서버가 수행합니다.
+FTP 전송을 완료한 뒤 `dt2prod`가 완료 폴더를 선택합니다. 두 파일의 해시와 신원을 확인한 뒤 폴더를 같은 마운트의 `/dt/store/incoming/ftp-…`으로 이동합니다. 검사용 비공개 snapshot이 `pending`으로 확정되면 원본 ZIP·JSON·빈 폴더를 정리합니다. 전환 전 FTP 계정과 서비스 계정의 실제 폴더 접근을 확인합니다.
 
 ```bash
-"$HOME/uedt-intake.sh" "$HOME/upload-1.2.0"
+/dt/tools/uedt-intake.sh /dt/store/ftp-inbox/upload-1.2.0
 Server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 ServerConfig=/dt/config/server.json
-Drop=/dt/store/incoming/manual-실제-출력-이름
-"$Server" list --config "$ServerConfig" | python3 -c \
-  'import json,sys; [print(j["id"],j["state"]) for j in json.load(sys.stdin) if j["source"] == sys.argv[1]]' "$Drop"
+"$Server" inspect JOB_ID --config "$ServerConfig"
+"$Server" release accept --upload-id UPLOAD_ID --no-promote --config "$ServerConfig"
 ```
 
-출력이 없거나 `waiting`/`validating`이면 같은 경로를 다시 조회합니다. 연결이 끊기거나 `Submitted:`가 보이지 않으면 이동 전에 출력된 `Intake path:`로 먼저 조회합니다. 이 경로가 이미 incoming에 있거나 작업이 조회되면 해당 접수를 이어갑니다. `JOB_ID`를 해당 출력의 전체 ID로 바꿔 `"$Server" inspect JOB_ID --config "$ServerConfig"`를 실행합니다. `pending`이면 비공개 snapshot의 `release.json`과 버전·트랙을 확인한 후 `"$Server" approve JOB_ID --config "$ServerConfig"`를 실행합니다. `published`와 개발자 exact 검증을 확인한 뒤 [추천 승격](#31-개발자-검증-후-추천-승격)을 진행합니다.
+예시의 `JOB_ID`와 `UPLOAD_ID`는 출력된 값을 사용합니다. 연결이 끊기면 먼저 `Intake path:`와 `list`로 기존 접수를 확인합니다. 검사 실패 시 원본은 `PreservedAt`의 `/dt/store/incoming/ftp-…`에 보존됩니다. 실패 메시지의 job ID로 콘솔 7 또는 다음 절의 retention을 사용합니다. 승인 후 exact 검증과 명시 승격을 진행합니다.
 
 #### 실패 접수 정리
 
@@ -310,6 +310,21 @@ systemctl --user stop ue-dt-distribution.service &&
 ```
 
 적용 결과를 확인한 뒤 `systemctl --user start ue-dt-distribution.service`로 서비스를 다시 시작하고 번들에서 `./dt-setup.sh verify`로 상태를 확인합니다. 중간 I/O 실패는 계획과 journal을 보존하고 원인을 해결한 뒤 같은 계획을 재개합니다. 공개·승격·승인 대기·활성 자료는 보호됩니다.
+
+### 선택형 서명 HTTP 업로드
+
+서버 운영자가 `/dt/config/server.json`에 `"httpUploads": {"enabled": true}`를 설정하고 서버를 정상 재시작합니다. 기본값은 비활성입니다. 기존 nginx 구성으로 `/releases/_uploads/`를 전달합니다. 등록 PC 키·요청 본문 해시·IP/CIDR·기존 release grant·별도 upload grant를 모두 확인합니다.
+
+| 담당 / 위치 | 입력과 명령 | 확인할 결과 |
+|---|---|---|
+| 서버 관리자 / Linux Bash | 기존 `client-enroll … --grant demo:prod:stable --allow-upload` | 신규 또는 기존 정책의 승인된 트랙에서 upload grant가 표시됩니다. |
+| 서버 관리자 / Linux Bash | `client-upload list --config /dt/config/server.json` | 등록 PC별 upload grant와 기존 release grant가 표시됩니다. |
+| 서버 관리자 / Linux Bash | `client-upload grant --client DEV1 --client DEV2 --dry-run --config /dt/config/server.json` → 동일 인수로 `--dry-run`을 `--confirm <fingerprint>`로 교체합니다. `revoke`도 같은 절차를 따릅니다. | 선택한 개발자 PC의 기존 트랙과 upload grant의 교집합만 적용됩니다. |
+| 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --project-id demo --entry-point game.exe --version 1.2.0 --source C:\UE\Windows --config .\launcher.config.json` | 원본을 보존하며 별도 작업 폴더에 ZIP·JSON을 쓰고 전송합니다. 서버 검사 후 pending과 upload ID를 표시합니다. |
+| 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --resume "<Saved work>" --config .\launcher.config.json` | 같은 ID와 받은 조각 기준으로 전송을 재개합니다. |
+| 운영자 / Linux Bash | `release accept --upload-id <id> --reason "<사유>" --config /dt/config/server.json` 또는 콘솔 10 | 릴리스와 승인 확인 입력 후 게시합니다. 현재 revision과 대상 확인을 별도로 받은 뒤 승격합니다. `--no-promote`는 승인만 합니다. |
+
+PC에는 등록된 사용자 portable 키와 schema 3 설정이 필요합니다. 보호된 관리형 업데이트 서비스 키는 별도 운영 자격입니다. `--dry-run`은 입력 재구성 계획을 조회합니다. 조각은 최대 768 KiB입니다. 전송 완료 ID를 다시 제출할 수 없습니다. 백업·복원 전에 활성 업로드와 FTP 원본을 처리합니다.
 
 ### 3.1 개발자 검증 후 추천 승격
 
