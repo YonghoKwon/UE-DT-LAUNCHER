@@ -23,6 +23,8 @@ public sealed partial class MainWindow
     private ListBox? _enterpriseProjects;
     private Control? _projectSearchEmpty;
     private ScrollViewer? _enterpriseScroll;
+    private const double BrandLogoWidth = 128;
+    private const double BrandLogoHeight = 36;
     private Bitmap? _brandLogo;
     private bool _building;
     private string? _configDraft;
@@ -72,6 +74,7 @@ public sealed partial class MainWindow
     {
         if(_building) return;
         _building=true;
+        Bitmap? replacementLogo = null;
         try
         {
             var window=PresentationWindow;
@@ -110,8 +113,17 @@ public sealed partial class MainWindow
             _logBox = null;
             _developerHistoryText = null;
             _developerServiceVersion = null;
+            // The landscape logo fits this box by height. An extra source row keeps
+            // the proportional width above the display width after the decoder rounds it down.
+            var logoPixelHeight = (int)Math.Ceiling(BrandLogoHeight * window.RenderScaling) + 1;
+            if (_brandLogo?.PixelSize.Height != logoPixelHeight)
+            {
+                using var stream = AssetLoader.Open(new Uri(
+                    $"avares://{typeof(App).Assembly.GetName().Name}/Assets/Branding/posco-dx-korean.png"));
+                replacementLogo = Bitmap.DecodeToHeight(stream, logoPixelHeight);
+            }
             var root=new Grid { RowDefinitions=new("Auto,*,Auto"), RowSpacing=LauncherVisualTokens.SpaceMd, Background=PageBrush, Margin=new Thickness(width<800?LauncherVisualTokens.SpaceMd:LauncherVisualTokens.SpaceXl) };
-            root.Children.Add(EnterpriseHeader());
+            root.Children.Add(EnterpriseHeader((replacementLogo ?? _brandLogo)!));
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };
@@ -207,6 +219,13 @@ public sealed partial class MainWindow
                 _actionDetails = null;
             }
             window.Content=root;
+            if (replacementLogo is not null)
+            {
+                var retiredLogo = _brandLogo;
+                _brandLogo = replacementLogo;
+                replacementLogo = null;
+                retiredLogo?.Dispose();
+            }
             UpdateActionDetailsLimit(); SetBusy(_running); RefreshPresentation();
             Dispatcher.UIThread.Post(()=>
             {
@@ -218,13 +237,16 @@ public sealed partial class MainWindow
                 control?.Focus(NavigationMethod.Tab);
             });
         }
-        finally {_building=false;}
+        finally
+        {
+            replacementLogo?.Dispose();
+            _building = false;
+        }
     }
-    private Control EnterpriseHeader()
+    private Control EnterpriseHeader(Bitmap brandLogo)
     {
-        _brandLogo ??= new Bitmap(AssetLoader.Open(new Uri($"avares://{typeof(App).Assembly.GetName().Name}/Assets/Branding/posco-dx-korean.png")));
         var grid=new Grid {ColumnDefinitions=new("Auto,*,Auto"),ColumnSpacing=14};
-        var logo=Identify(new Image {Source=_brandLogo,Width=128,Height=36,Stretch=Stretch.Uniform},"brand-logo","포스코DX");
+        var logo=Identify(new Image {Source=brandLogo,Width=BrandLogoWidth,Height=BrandLogoHeight,Stretch=Stretch.Uniform},"brand-logo","포스코DX");
         grid.Children.Add(new Border {Background=Brushes.White,Padding=new Thickness(12,8),CornerRadius=new CornerRadius(6),Child=logo});
         grid.Children.Add(At(new StackPanel {Spacing=LauncherVisualTokens.SpaceXs,VerticalAlignment=VerticalAlignment.Center,Children={Txt("DT Launcher",LauncherVisualTokens.FontSection,true),Muted(IsDeveloper?"개발자 배포 작업 공간":"디지털 트윈 프로그램",LauncherVisualTokens.FontCaption)}},1));
         _serviceLabel=Identify(Muted(_agentState,LauncherVisualTokens.FontCaption),"service-status","업데이트 서비스 상태");
