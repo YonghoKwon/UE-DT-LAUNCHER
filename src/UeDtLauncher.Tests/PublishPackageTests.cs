@@ -215,7 +215,8 @@ public sealed class PublishPackageTests : IDisposable
             Assert.Equal("submitted", JsonSerializer.Deserialize<UploadStatusReceipt>(signed.Payload, JsonFiles.Options)!.State);
         }
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, await Put(browser, key, "primary-key", Url(Guid.NewGuid().ToString("N"), "start"), data));
-        for (var attempt = 0; attempt < 100 && File.Exists(record); attempt++) await Task.Delay(100);
+        var activeDirectory = Path.GetDirectoryName(record)!;
+        for (var attempt = 0; attempt < 100 && Directory.Exists(activeDirectory); attempt++) await Task.Delay(100);
         SignedUploadSessions.RequireNoActiveSessions(settings.Root);
         using (var expired = await Send(browser, key, "primary-key", HttpMethod.Get, Url(unfinished, "status")))
         {
