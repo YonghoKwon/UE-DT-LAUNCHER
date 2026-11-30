@@ -40,9 +40,14 @@ def publish(project, version, environment):
     run(LAUNCHER, "release-metadata", "--zip", archive, "--project-id", project, "--version", version,
         "--platform", "linux-x64", "--environment", environment, "--entry-point", "game.sh", "--output",
         upload / "release.json")
-    receipt = server("ingest", upload)
-    assert receipt["state"] == "pending"
-    run(SERVER, "approve", receipt["id"], "--config", CONFIG)
+    try:
+        receipt = server("ingest", upload)
+        assert receipt["state"] == "pending", receipt["state"]
+        run(SERVER, "approve", receipt["id"], "--config", CONFIG)
+    except AssertionError:
+        for report in sorted((SERVER.parent / "logs").glob("crash-*.json"))[-1:]:
+            print("Fixture publication failure {} {}: {}".format(project, version, json.loads(report.read_text())["message"]))
+        raise
     released = STORE / "releases" / project / environment / "stable" / version / "linux-x64"
     assert json.loads((released / "publication.json").read_text())["jobId"] == receipt["id"]
     return released, archive.stat().st_size
@@ -70,8 +75,9 @@ def exercise_thresholds(setup):
             blocks = stat.f_blocks * percent // 100 - (stat.f_blocks - stat.f_bfree)
             assert blocks > 0
             # Grow one allocation so deferred XFS extent reclamation cannot change the second target.
-            allocated += blocks * stat.f_frsize
-            run("fallocate", "-l", allocated, filler)
+            additional = blocks * stat.f_frsize
+            run("fallocate", "-o", allocated, "-l", additional, filler)
+            allocated += additional
             capacity = server("usage", "--capacity-only")
             assert capacity["status"] == state and abs(capacity["usedPercent"] - percent) < 1, capacity
             verify_disk(setup, marker, code)
@@ -134,6 +140,24 @@ def main(setup):
         CONFIG.write_bytes(original)
     print("PASS G2 real XFS WARN/FAIL, recovery and server.json override")
 
+    # Catalog scale setup is offline so the benchmark measures one usage process.
+    runner = (sys.executable, "-B", "/dt/tools/dt-setup-cron.py")
+    run(*runner, "stop")
+    try:
+        measure_usage()
+    finally:
+        run(*runner, "start")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        check = subprocess.run(["curl", "--noproxy", "*", "-s", "--max-time", "2", "-o", "/dev/null",
+                                "-w", "%{http_code}", "http://127.0.0.1:18500/api/v1/catalog"], stdout=subprocess.PIPE)
+        if check.returncode == 0 and check.stdout == b"401":
+            return
+        time.sleep(0.2)
+    raise AssertionError("Cron server did not become ready after the usage measurement")
+
+
+def measure_usage():
     for version in range(3, 31):
         publish("alpha", "{}.0.0".format(version), "prod")
     with tempfile.TemporaryDirectory(prefix="disk-scale-", dir=str(STORE / "staging")) as fixture:
