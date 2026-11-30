@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace UeDtLauncher.Distribution.Authority;
 
-internal sealed class AuthorityAreaCache() : AuthorityParsedCache<JsonElement>(
-    bytes => AuthorityDocuments.ValidateArea(AuthorityDocuments.Decode<JsonElement>(bytes)));
+internal sealed class AuthorityAreaCache(bool catalog = false) : AuthorityParsedCache<JsonElement>(
+    bytes => AuthorityDocuments.ValidateArea(AuthorityDocuments.Decode<JsonElement>(bytes), catalog));
 
 internal class AuthorityParsedCache<T>(Func<byte[], T> parse, int entryLimit = 64)
 {

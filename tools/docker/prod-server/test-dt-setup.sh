@@ -387,3 +387,52 @@ setup "$one" install
 setup "$one" verify
 authority | diff -u "$root/authority" -
 echo 'PASS initial rollback and reinstall preserve authority and keys'
+
+# The real format-transition rehearsal requires a legacy first bundle and an archive-capable second bundle.
+capability='release format reports the current catalog schema and support for catalog schema 2.'
+old_help=$(as_user "$one/server-linux-x64/UeDtLauncher.DistributionServer" --help)
+new_help=$(as_user "$two/server-linux-x64/UeDtLauncher.DistributionServer" --help)
+if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
+    lifecycle=$root/release-lifecycle
+    install -d -o dt2prod -g dt2prod -m 0700 "$lifecycle"
+    original_active=$(readlink /dt/publish/dt-current)
+    setup "$two" update
+    server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+    launcher=/dt/publish/dt-current/linux-x64/UeDtLauncher
+    config=/dt/config/server.json
+    as_user "$server" usage --config "$config" > "$root/usage.json"
+    as_user "$server" release prune --dry-run --config "$config" > "$root/preview.json"
+    [[ $(as_user "$server" release format --config "$config") == 1 ]]
+    setup "$two" rollback
+    [[ $(readlink /dt/publish/dt-current) == "$original_active" ]]
+    setup "$one" verify
+    echo 'PASS preview and usage allow rollback to the legacy server'
+
+    setup "$two" update
+    incoming=/dt/store/incoming/release-lifecycle
+    as_user mkdir "$incoming"
+    as_user python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"x"); z.writestr("game.bin",b"fixture"); z.close()' "$incoming/fixture.zip"
+    track=(--project-id demo --environment prod --channel stable --platform linux-x64 --version 1.0.0)
+    as_user "$launcher" release-metadata --zip "$incoming/fixture.zip" "${track[@]}" --entry-point game.bin --output "$incoming/release.json"
+    job=$(as_user "$server" ingest "$incoming" --config "$config" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+    as_user "$server" approve "$job" --config "$config"
+    as_user python3 -B /dt/tools/dt-setup-cron.py stop
+    as_user "$server" backup create --output "$lifecycle/pre-upgrade" --config "$config"
+    as_user "$server" backup verify --backup "$lifecycle/pre-upgrade" --config "$config"
+    as_user "$server" release delete "${track[@]}" --plan "$lifecycle/delete.json" --config "$config"
+    as_user "$server" release delete --apply --plan "$lifecycle/delete.json" --confirm --config "$config"
+    [[ $(as_user "$server" release format --config "$config") == 2 ]]
+    as_user python3 -B /dt/tools/dt-setup-cron.py start
+    setup "$two" verify
+    upgraded_active=$(readlink /dt/publish/dt-current)
+    service_before=$(ss -H -ltnp 'sport = :18500')
+    sha256sum /dt/.dt-setup/state.json /dt/store/authority/HEAD > "$root/before-blocked-rollback"
+    expect_failure setup "$two" rollback > "$root/blocked-rollback" 2>&1
+    grep -qF 'Rollback refused before stopping the service' "$root/blocked-rollback"
+    grep -qF 'pre-upgrade backup' "$root/blocked-rollback"
+    [[ $(readlink /dt/publish/dt-current) == "$upgraded_active" && ! -e /dt/.dt-setup/pending.json ]]
+    [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+    sha256sum -c "$root/before-blocked-rollback"
+    setup "$two" verify
+    echo 'PASS archive format transition refuses legacy rollback before touching the active service'
+fi

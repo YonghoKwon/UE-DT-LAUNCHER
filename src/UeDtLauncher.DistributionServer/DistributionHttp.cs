@@ -194,7 +194,16 @@ public static class DistributionHttp
                 }
                 PublishedRelease? release = null;
                 if (TryGetReleaseId(path, out var releaseId))
+                {
                     release = ReadReleaseAuthority(() => store.Catalog.FindForRequest(releaseId, authority));
+                    if (release is null &&
+                        ReadReleaseAuthority(() => store.Catalog.RetiredRequestMetadata(releaseId, authority)) is { } retired &&
+                        client.AllowsRelease(retired))
+                    {
+                        if (ConsumeProof()) context.Response.StatusCode = 404;
+                        return;
+                    }
+                }
                 if (release is null || !client.AllowsRelease(release.Metadata))
                 {
                     try { store.Audit("download-denied", clientId); }

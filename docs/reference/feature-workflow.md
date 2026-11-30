@@ -461,7 +461,7 @@ if ($LASTEXITCODE -ne 0) { throw 'JSON 이름 변경 실패. 서버 폴더 상�
 
 ```text
 승인 대기 1 · 검사 중 0 · 실패 0 · 게시됨 0 · 대기 0
-1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 0 종료
+1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 0 종료
 번호 | 상태(한국어) | 프로젝트 | 버전 | 플랫폼 | 크기 | 진행 | 작업 ID 앞 8자
    1 | 승인 대기     | demo            | 1.2.0        | windows-x64  |      1 KB | 100%           | 01234567
 ```
@@ -610,6 +610,10 @@ flowchart LR
     retention --> confirm{"dt2prod: 계획 확인·serve/watch 중지?"}
     confirm -->|"예"| apply["retention apply --confirm → 서비스 재시작·verify"]
     confirm -->|"아니오"| retain["자료 보존"]
+    server -->|"공개판 수 초과"| preview["서버 운영자: usage·prune 미리보기"]
+    preview -->|"보호·후보 확인"| releaseConfirm["서버 운영자: 서비스 정지·백업·계획 확인"]
+    releaseConfirm -->|"명시 적용"| archive["서버: HEAD·파일 확인 후 보관"]
+    archive -->|"운영자 재시작"| recheck
 ```
 
 서버 증상별 조치와 복귀 기준은 [장애 대응 런북](commercial-deployment.md#장애-대응-런북)에 있습니다. PC에서 오류 화면의 **지원 정보 복사**로 지원 ID를 확보한 다음 아래 점검·재시도 표를 따릅니다.
@@ -625,6 +629,7 @@ flowchart LR
 | publishing 중 중단 | 같은 작업인지 확인 | 같은 `approve JOB_ID` 재실행 | 이전 공개판 유지하며 게시 완료 |
 | rejected | 거절 이유 확인 | 수정본을 **새 업로드 폴더**에 접수 | 새 job으로 검사 |
 | 목록에 프로젝트 없음 | 해당 PC의 IP·인증키/토큰·grant 및 OS 확인 | 서버 정책 확인, 런처 상태 재확인 | 허용된 배포만 표시 |
+| 트랙 공개판 수 초과 | 서버 운영자 Bash에서 `usage` → `release prune --dry-run` | 서비스 정지 → 첫 적용 전 오프라인 백업 검증 → `release prune --plan prune.json` → 보호·대상 확인 후 `release prune --apply --plan prune.json --confirm` → 서비스 재시작 | 공개 수·보호 때문에 남은 초과 수를 확인합니다. 특정 판 보관과 기한 이후 삭제는 별도 계획을 확인합니다. [공개 릴리스 버전 정리](distribution-workflow.md#공개-릴리스-버전-정리) |
 | 서비스 연결 필요 | Agent 실행·설정·권한 확인 | `agent status` | running |
 | 파일 손상 | 먼저 상태 확인 | GUI 문제 해결 또는 `agent repair --project demo --environment prod --channel stable --version 1.2.0` | 해시 검사·복구 후 정상 |
 | 미설치/아직 받지 않은 새 버전 | 원하는 버전과 설치 안내 확인 | 문제 해결은 조회만 수행. 설치하려면 주 설치/업데이트 버튼 사용 | 동의하지 않은 설치·실행 없음 |

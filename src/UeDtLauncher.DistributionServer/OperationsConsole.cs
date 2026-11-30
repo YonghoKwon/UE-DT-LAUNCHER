@@ -22,7 +22,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
         while (!token.IsCancellationRequested && !inputEnded)
         {
             OperationsConsoleTables.Summary(output, await SharedAsync(store => Task.FromResult(store.List())));
-            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 0 종료");
+            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 0 종료");
             var action = await input.ReadLineAsync(token);
             if (action is null or "0") return;
             try
@@ -35,10 +35,12 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                     case "6": await PromoteAsync(token); break;
                     case "7": await CleanupAsync(token); break;
                     case "8": await CredentialsAsync(); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~8에서 다시 선택하세요. 변경 없음."); break;
+                    case "9": await ReleaseCleanupAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~9에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (ReleaseMaintenanceException error) { output.WriteLine(error.Message); }
             catch (Exception error) { CliErrors.Write(output, error, server: true); }
         }
     }
@@ -237,6 +239,43 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
     }
 
     private static string Quote(string text) => "'" + text.Replace("'", OperatingSystem.IsWindows() ? "''" : "'\\''") + "'";
+
+    private async Task ReleaseCleanupAsync(CancellationToken token)
+    {
+        var answer = await PromptAsync("1 트랙 상한 정리 | 2 특정 버전 보관 | 3 보관 기한 지난 버전 삭제", token);
+        if (answer is null) return;
+        var action = answer switch { "1" => "prune", "2" => "delete", "3" => "purge", _ => null };
+        if (action is null) { output.WriteLine("1~3에서 선택하세요."); return; }
+        ReleaseSelection? selection = null;
+        if (action == "delete")
+        {
+            var releases = await SharedAsync(store => Task.FromResult(store.Catalog.Snapshot().Releases
+                .OrderBy(release => release.ReleaseId, StringComparer.Ordinal).ToArray()));
+            for (var i = 0; i < releases.Length; i++)
+                output.WriteLine($"{i + 1} {HumanText.Safe(releases[i].ReleaseId)}");
+            if (releases.Length == 0) return;
+            var input = await PromptAsync("번호 또는 정확한 버전 ID", token);
+            if (input is null) return;
+            var selected = Select(input, releases, release => release.ReleaseId)
+                ?? throw new ArgumentException("Select an exact published release.");
+            var metadata = selected.Metadata;
+            selection = new(metadata.ProjectId, metadata.Environment, metadata.Channel, metadata.Platform, metadata.Version);
+        }
+
+        var plan = await ReleaseRetention.PlanAsync(settings, action, selection);
+        foreach (var track in plan.Tracks)
+            output.WriteLine($"{track.Track} 공개 {track.Published}개, 계획 {track.Planned}개, 적용 후 초과 {track.RemainingOverLimit}개");
+        foreach (var row in plan.Protected)
+            output.WriteLine($"보호됨 {row.ReleaseId} ({string.Join(", ", row.Reasons)})");
+        foreach (var row in plan.Candidates) output.WriteLine("대상 " + row.ReleaseId);
+        if (plan.Candidates.Count == 0) { output.WriteLine("적용할 버전이 없습니다."); return; }
+        output.WriteLine(ReleaseRetention.StopService);
+        if (plan.CatalogSchema == 1)
+            output.WriteLine("첫 보관은 되돌릴 수 없는 저장소 형식 변경입니다. 이전 서버 버전으로 rollback 할 수 없습니다. 확인 직전에 오프라인 백업을 만들고 검증하세요.");
+        if (!await ConfirmAsync(plan.PlanId.ToString(), token)) return;
+        await ReleaseRetention.ApplyAsync(settings, action, plan, true);
+        output.WriteLine("버전 정리 적용 완료.");
+    }
 
     private async Task CredentialsAsync()
     {

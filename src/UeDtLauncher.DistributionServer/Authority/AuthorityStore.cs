@@ -11,6 +11,7 @@ internal sealed partial class AuthorityStore
     internal static readonly AsyncLocal<Action?> BeforeAcquireWriter = new();
 
     private readonly AuthorityAreaCache cache = new();
+    private readonly AuthorityAreaCache catalogCache = new(catalog: true);
     private readonly AuthorityAuditProjection projection;
     private readonly AuthorityLayout layout;
     private readonly DistributionMaintenanceLease? inspectionLease;
@@ -170,7 +171,8 @@ internal sealed partial class AuthorityStore
 
             var generation = checked(snapshot.Generation + 1);
             var batch = AuthorityDocuments.MakeBatch(generation, plan.Events);
-            var changes = plan.Areas.ToDictionary(pair => pair.Key, pair => AuthorityDocuments.ValidateArea(pair.Value).Clone());
+            var changes = plan.Areas.ToDictionary(pair => pair.Key,
+                pair => AuthorityDocuments.ValidateArea(pair.Value, pair.Key == AuthorityArea.Catalog).Clone());
             var updates = changes.ToDictionary(pair => pair.Key, pair => AuthorityDocuments.Encode(pair.Value));
             foreach (var area in updates.Keys) AuthorityDocuments.Name(area);
             var nextAreas = AuthorityDocuments.Areas.ToDictionary(area => area,
@@ -291,7 +293,7 @@ internal sealed partial class AuthorityStore
         var content = ReadCommittedFile(relative);
         size = content.Length;
         VerifyHash(content, digest);
-        return cache.Parse(relative, digest, content);
+        return (area == AuthorityArea.Catalog ? catalogCache : cache).Parse(relative, digest, content);
     }
 
     private JsonElement ReadRequestArea(AuthorityHead head, AuthorityArea area, ref RequestArea? slot, bool verifyBytes, out int size)

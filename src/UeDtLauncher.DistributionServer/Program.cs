@@ -17,6 +17,8 @@ if (arguments.Contains("--help"))
     Console.WriteLine("token-issue client [--expires-at UTC/offset-ISO] | token-list | token-revoke-id --id management-id; client-key add also accepts --expires-at. No expiry is invented for existing credentials.");
     Console.WriteLine("backup plan/create --output new-dir/verify --backup dir; restore plan/stage --backup dir --target empty-dir/activate --target dir --confirm");
     Console.WriteLine("retention inspect/plan --jobs failed-id or --temporary processing/dir --output plan.json/apply --plan plan.json --confirm; stop serve/watch before apply.");
+    Console.WriteLine("release prune|delete|purge --dry-run or --plan new.json; release prune|delete|purge --apply --plan plan.json --confirm. Preview first and stop serve/watch before applying.");
+    Console.WriteLine("release format reports the current catalog schema and support for catalog schema 2.");
     Console.WriteLine("console --config server.json: terminal-only Korean guided operations; approvals and promotions remain separate. --error-details shows exception types only.");
     return;
 }
@@ -89,9 +91,46 @@ if(action=="retention")
     Console.WriteLine(JsonSerializer.Serialize(result,JsonFiles.Options));return;
 }
 if(action=="cleanup" && arguments.Contains("--apply"))throw new InvalidOperationException("Use retention plan followed by retention apply --plan ... --confirm; legacy unconfirmed cleanup apply is disabled.");
+ReleaseSelection Selection(bool version) => new(RequiredOption("--project-id"), RequiredOption("--environment"), RequiredOption("--channel"), RequiredOption("--platform"), version ? RequiredOption("--version") : "inspect");
+if (action == "release")
+{
+    var command = arguments.ElementAtOrDefault(1) ?? "";
+    if (command == "format")
+    {
+        ReleaseRetention.RejectPending(settings.Root);
+        var snapshot = AuthorityStore.InspectExisting(settings.Root, validateHistory: false);
+        Console.WriteLine(snapshot.Get(AuthorityArea.Catalog).GetProperty("schemaVersion").GetInt32());
+        return;
+    }
+    if (command is not ("prune" or "delete" or "purge")) throw new ArgumentException("Use release prune, delete or purge.");
+    var apply = arguments.Contains("--apply");
+    var preview = arguments.Contains("--dry-run");
+    var confirm = arguments.Contains("--confirm");
+    var hasPlan = arguments.Contains("--plan");
+    if (apply && (preview || !hasPlan || !confirm) || !apply && (confirm || (!preview && !hasPlan)))
+        throw new ArgumentException("Preview with --dry-run or --plan, or apply with --apply --plan <file> --confirm.");
+    object result;
+    if (apply)
+    {
+        result = await ReleaseRetention.ApplyAsync(settings, command, ReleaseRetention.ReadPlan(RequiredOption("--plan")),
+            confirm, Console.Error.WriteLine);
+    }
+    else
+    {
+        var plan = await ReleaseRetention.PlanAsync(settings, command, command == "delete" ? Selection(true) : null);
+        if (hasPlan)
+        {
+            await using var output = new FileStream(RequiredOption("--plan"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            await JsonSerializer.SerializeAsync(output, plan, JsonFiles.Options);
+        }
+        result = ReleaseRetention.Preview(plan);
+    }
+    Console.WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options));
+    return;
+}
+if (action is "serve" or "watch") await ReleaseRetention.RecoverAsync(settings);
 var store = new IntakeStore(settings);
 using var operationLease = DistributionMaintenanceLease.Acquire(settings.Root, false);
-ReleaseSelection Selection(bool version) => new(RequiredOption("--project-id"), RequiredOption("--environment"), RequiredOption("--channel"), RequiredOption("--platform"), version ? RequiredOption("--version") : "inspect");
 switch (action)
 {
     case "promote":
@@ -151,6 +190,11 @@ catch (AuthorityRootException error) when (error.Kind == AuthorityRootKind.Missi
 catch (AuthorityRootException error) when (error.Kind == AuthorityRootKind.MountMismatch)
 {
     Console.Error.WriteLine("ERROR [authority-mount-mismatch] The authority store, initialization staging, and authority directories must share one mount.");
+    Environment.ExitCode = 1;
+}
+catch (ReleaseMaintenanceException error)
+{
+    Console.Error.WriteLine($"ERROR [{error.Code}] {error.Message}");
     Environment.ExitCode = 1;
 }
 catch(Exception error)

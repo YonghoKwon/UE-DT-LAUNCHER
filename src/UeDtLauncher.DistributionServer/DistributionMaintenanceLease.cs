@@ -40,6 +40,11 @@ public sealed class DistributionMaintenanceLease : IDisposable
         { file.Dispose(); throw new PlatformNotSupportedException("Maintenance locking supports Windows/Linux only."); }
         if(!exclusive && File.Exists(SafePath.ResolveInsideChecked(root,"restore-staged.json")))
         {file.Dispose();throw new InvalidDataException("Staged restored root rejects live operations.");}
+        if (!exclusive)
+        {
+            try { ReleaseRetention.RejectPending(root); }
+            catch { file.Dispose(); throw; }
+        }
         return new(file, root, exclusive);
     }
 

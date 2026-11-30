@@ -1085,7 +1085,7 @@ def rollback(state):
     previous = history[-1] if history else None
     if previous:
         check_version(previous)
-    with mutation("rollback") as tx:
+    with rollback_authority_guard(state["active"], previous), mutation("rollback") as tx:
         tx.service(mode, service_active(mode))
         stop(mode)
         tx.link(CURRENT, previous)
@@ -1099,6 +1099,32 @@ def rollback(state):
                 tx.move(LEGACY / name, BASE / name)
         tx.commit(dict(state, active=previous, history=history[:-1]))
         print("Rollback complete. Authority, access policy and signing keys are preserved.")
+
+
+@contextlib.contextmanager
+def rollback_authority_guard(active, previous):
+    if previous is None:
+        yield
+        return
+    check_version(active)
+    current = Path(active) / SERVER
+    candidate = Path(previous) / SERVER
+    capability = "release format reports the current catalog schema and support for catalog schema 2."
+    if capability not in output(current, "--help").splitlines():
+        yield
+        return
+    # Hold the same shared flock as serve across the compatibility check and the rollback transaction.
+    with os.fdopen(os.open(str(BASE / "store/.maintenance.lock"), os.O_RDONLY | os.O_NOFOLLOW), "rb") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError("Release maintenance owns the store. Complete it before rollback.")
+        schema = output(current, "release", "format", "--config", BASE / "config/server.json")
+        need(schema in ("1", "2"), "Cannot determine rollback compatibility for the current Catalog format.")
+        need(schema == "1" or capability in output(candidate, "--help").splitlines(),
+             "Rollback refused before stopping the service. Release archive upgraded the Catalog format. "
+             "An earlier server requires recovery from a verified pre-upgrade backup.")
+        yield
 
 
 def verify(config, state):
