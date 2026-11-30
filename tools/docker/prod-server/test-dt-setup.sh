@@ -489,6 +489,29 @@ if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
     if [[ -n $harness ]]; then
         sha256sum /dt/store/authority/HEAD /dt/.dt-setup/state.json > "$root/before-pending-archive"
         pending_active=$(readlink /dt/publish/dt-current)
+        as_user python3 - "$server" "$config" "$lifecycle/delete.json" <<'PYTHON'
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/dt/tools")
+import dt_setup_guard
+
+# Take exactly the legacy guard's lease, then attempt real archive apply before exec.
+state = dt_setup_guard.read_control(dt_setup_guard.STATE)
+lease = dt_setup_guard.admit_legacy(state["store_id"])
+try:
+    result = subprocess.run(
+        [sys.argv[1], "release", "delete", "--apply", "--plan", sys.argv[3], "--confirm", "--config", sys.argv[2]],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    if result.returncode == 0 or b"release-maintenance-lock" not in result.stderr:
+        raise RuntimeError("Archive apply crossed legacy admission's shared lease")
+finally:
+    os.close(lease)
+PYTHON
+        [[ ! -e /dt/store/.release-retention.json ]]
+        sha256sum -c "$root/before-pending-archive"
+        echo 'PASS legacy startup admission holds the shared lease before server handoff'
         as_user python3 - "$harness" "$config" "$lifecycle/delete.json" <<'PYTHON'
 import select
 import subprocess

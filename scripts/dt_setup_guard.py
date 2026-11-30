@@ -59,7 +59,7 @@ def read_control(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
 
 
-def recognized_store(expected=None):
+def recognized_store(expected=None, schemas=(1, 2)):
     # HEAD changes on every authority publish; bind stable directories and
     # validate the current, checksummed HEAD instead of pinning a generation.
     found = [identity(STORE, stat.S_ISDIR), identity(HEAD.parent, stat.S_ISDIR)]
@@ -73,7 +73,7 @@ def recognized_store(expected=None):
         head = json.loads(raw, object_pairs_hook=unique_object)
         fields = ("schema", "generation", "files", "sha256", "previous", "headSha256")
         need(isinstance(head, dict) and tuple(head) == fields and
-             type(head["schema"]) is int and head["schema"] in (1, 2) and
+             type(head["schema"]) is int and head["schema"] in schemas and
              type(head["generation"]) is int and 0 <= head["generation"] <= 2**63 - 1,
              "Invalid authority HEAD schema.")
         generation = head["generation"]
@@ -159,19 +159,45 @@ def allow_start():
     identity(Path(target), stat.S_ISDIR)
     need(Path(target).resolve() == Path(target), "Installed publish path contains a link.")
     need(selection.get("store_id") is not None, "Installed authority identity is missing.")
-    recognized_store(selection["store_id"])
-    if os.path.lexists(str(STORE / ".release-retention.json")):
-        supported = subprocess.check_output([str(Path(target) / SERVER), "--help"],
-                                            universal_newlines=True, timeout=15)
-        need(RELEASE_LIFECYCLE_CAPABILITY in supported.splitlines(),
+    supported = subprocess.check_output([str(Path(target) / SERVER), "--help"],
+                                        universal_newlines=True, timeout=15)
+    if RELEASE_LIFECYCLE_CAPABILITY in supported.splitlines():
+        # The capable server acquires its own exclusive lease if journal recovery is needed.
+        recognized_store(selection["store_id"])
+        return None
+    return admit_legacy(selection["store_id"])
+
+
+def admit_legacy(store_id):
+    # Keep this flock open through exec so archive cannot enter the gap before the
+    # legacy server acquires its own shared lease, including before HEAD publication.
+    lease = os.open(str(STORE / ".maintenance.lock"), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        need(stat.S_ISREG(os.fstat(lease).st_mode), "Invalid store maintenance lock.")
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError("Release maintenance owns the store. Complete it before legacy startup.")
+        recognized_store(store_id, schemas=(1,))
+        need(not os.path.lexists(str(STORE / ".release-retention.json")),
              "Release retention journal requires a compatible server. Restore the current publish and resume maintenance.")
+        return lease
+    except BaseException:
+        os.close(lease)
+        raise
 
 
 def main():
     try:
-        allow_start()
+        lease = allow_start()
         executable = str(CURRENT / SERVER)
-        os.execv(executable, [executable, "serve", "--config", "/dt/config/server.json"])
+        try:
+            if lease is not None:
+                os.set_inheritable(lease, True)
+            os.execv(executable, [executable, "serve", "--config", "/dt/config/server.json"])
+        finally:
+            if lease is not None:
+                os.close(lease)
     except (SetupError, OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
         print("FAIL {}".format(error), file=sys.stderr)
         return 1
