@@ -13,6 +13,25 @@ namespace UeDtLauncher.Tests;
 public sealed class LauncherTrayTests
 {
     [AvaloniaFact]
+    public void NativeCheckItemNamesTheProgramUpdate()
+    {
+        var item = LauncherTray.CreateCheckItem();
+        Assert.Equal("새 버전 확인", item.Header);
+        Assert.Equal("3D 프로그램 새 버전 확인", item.ToolTip);
+        var presenter = new MenuFlyoutPresenter();
+        var generated = new MenuItem { Header = item.Header };
+        presenter.Items.Add(generated);
+        var host = new Window { Content = presenter };
+        try
+        {
+            host.Show();
+            host.UpdateLayout();
+            Assert.Equal(item.ToolTip, AutomationProperties.GetName(generated));
+        }
+        finally { host.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task TenCloseAndOpenCyclesKeepTheSameTimerUntilExplicitExit()
     {
         using var fixture = new Fixture();

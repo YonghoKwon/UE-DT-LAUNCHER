@@ -90,6 +90,7 @@ public static class DistributionHttp
             RequestSignatureContext? proof = null;
             long challengeDeadline = 0;
             AuthoritySnapshot authority;
+            var deviceFailure = "invalid-request";
             var previous = CredentialAuthority.RequestSnapshot.Value;
             try
             {
@@ -116,8 +117,15 @@ public static class DistributionHttp
                     var range = context.Request.Headers.ContainsKey("Range") ? Header(context, "Range") : null;
                     proof = RequestSignatures.Parse(Header(context, "Signature-Input"), context.Request.Method, target, range is not null);
                     var registered = deviceKeys.Find(proof.KeyId);
-                    if (registered is null || registered.Revoked || !RequestSignatures.Verify(proof, challenge, range, Header(context, "Signature"), registered.PublicKeyPem))
-                    { context.Response.StatusCode = 401; return; }
+                    if (registered is null || registered.Revoked)
+                    {
+                        RejectDevice(context, 401, registered is null ? "key-missing" : registered.Expired ? "key-expired" : "key-revoked");
+                        return;
+                    }
+                    var signature = Header(context, "Signature");
+                    deviceFailure = "signature-mismatch";
+                    if (!RequestSignatures.Verify(proof, challenge, range, signature, registered.PublicKeyPem))
+                    { RejectDevice(context, 401, deviceFailure); return; }
                     if (!authentication.TryValidate(challenge, proof.KeyId, out challengeDeadline))
                     { context.Response.StatusCode = 401; context.Response.Headers["X-UE-DT-Auth-Error"] = "stale-challenge"; return; }
                     clientId = registered.ClientId;
@@ -132,7 +140,11 @@ public static class DistributionHttp
                 }
             }
             catch (Exception ex) when (ex is InvalidDataException or ArgumentException or FormatException or CryptographicException)
-            { context.Response.StatusCode = 401; return; }
+            {
+                if (signedRequests) RejectDevice(context, 401, deviceFailure);
+                else context.Response.StatusCode = 401;
+                return;
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { store.Catalog.InvalidateRequestSnapshot(); AuthorityUnavailable(context); return; }
             finally { CredentialAuthority.RequestSnapshot.Value = previous; }
@@ -157,7 +169,12 @@ public static class DistributionHttp
             try
             {
                 var client = policy.FindClient(clientId);
-                if (client is null || address is null || !client.AllowsAddress(address)) { context.Response.StatusCode = 403; return; }
+                if (client is null || address is null || !client.AllowsAddress(address))
+                {
+                    if (signedRequests) RejectDevice(context, 403, client is null ? "client-missing" : "ip-mismatch");
+                    else context.Response.StatusCode = 403;
+                    return;
+                }
                 if (context.Request.Path == "/api/v1/catalog")
                 {
                     var query = context.Request.Query;
@@ -195,6 +212,14 @@ public static class DistributionHttp
                 context.Response.StatusCode = 503;
             }
         });
+
+        void RejectDevice(HttpContext context, int status, string reason)
+        {
+            app.Logger.LogInformation(new EventId(4101, "DeviceAuthenticationRejected"),
+                "Device authentication rejected ({ReasonCode})", reason);
+            context.Response.StatusCode = status;
+        }
+
         if(hooks?.BeforeFile is not null)app.Use(async(context,next)=>{if(context.Request.Path.Value?.Contains("/files/",StringComparison.Ordinal)==true)await hooks.BeforeFile(context);await next();});
         app.MapMethods("/api/v1/catalog", new[] { "GET", "HEAD" }, async (HttpContext context) =>
         {

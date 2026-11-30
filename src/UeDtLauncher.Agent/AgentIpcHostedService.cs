@@ -581,6 +581,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
             var failure=Error(request, "failed", DiagnosticRedactor.Redact(ex.Message), identity);
             failure.ErrorCode=LauncherFailure.Code(ex);
             failure.RetryAfterSeconds=HttpFailures.RetryAfter(ex);
+            failure.AuthenticationIdentity=DeviceAuthenticationDiagnostics.IdentityFrom(ex);
             return failure;
         }
         finally

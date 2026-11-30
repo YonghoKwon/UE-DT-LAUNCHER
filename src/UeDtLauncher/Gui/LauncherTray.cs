@@ -1,11 +1,16 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Platform;
+using Avalonia.Styling;
 
 namespace UeDtLauncher.Gui;
 
 internal sealed class LauncherTray : IDisposable
 {
+    private const string CheckLabel = "새 버전 확인";
+    private const string CheckDescription = "3D 프로그램 새 버전 확인";
     private readonly Application _app;
     private readonly MainWindow _window;
     private readonly TrayIcon _icon;
@@ -13,7 +18,7 @@ internal sealed class LauncherTray : IDisposable
     private readonly WindowIcon _update = LoadIcon("update");
     private readonly WindowIcon _disconnected = LoadIcon("disconnected");
     private readonly NativeMenu _menu = new();
-    private readonly NativeMenuItem _check = new("업데이트 확인");
+    private readonly NativeMenuItem _check = CreateCheckItem();
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
 
@@ -45,7 +50,7 @@ internal sealed class LauncherTray : IDisposable
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")
             : status.HasUpdate ? (_update, $"{edition} · 업데이트 있음")
-            : status.CheckFailed ? (_normal, $"{edition} · 업데이트 확인 필요") : (_normal, edition);
+            : status.CheckFailed ? (_normal, $"{edition} · 새 버전 확인 필요") : (_normal, edition);
         _menu.Items.Remove(_separator);
         foreach (var row in _rows) _menu.Items.Remove(row);
         _rows.Clear();
@@ -58,6 +63,17 @@ internal sealed class LauncherTray : IDisposable
         for (var index = 0; index < _rows.Count; index++)
             _menu.Items.Insert(3 + index, _rows[index]);
     }
+
+    internal static NativeMenuItem CreateCheckItem() => new(CheckLabel) { ToolTip = CheckDescription };
+
+    // Avalonia's Windows tray creates a managed MenuItem and copies the tooltip,
+    // while the automation name belongs to the generated control.
+    internal static Style CheckItemAccessibilityStyle() => new(selector => selector
+        .OfType<MenuFlyoutPresenter>().Descendant().OfType<MenuItem>()
+        .PropertyEquals(HeaderedSelectingItemsControl.HeaderProperty, CheckLabel))
+    {
+        Setters = { new Setter(AutomationProperties.NameProperty, CheckDescription) }
+    };
 
     private static WindowIcon LoadIcon(string state)
     {

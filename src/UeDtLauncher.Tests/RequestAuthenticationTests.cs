@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using UeDtLauncher.Distribution;
 using UeDtLauncher.Distribution.Authority;
 using Xunit;
@@ -13,6 +15,60 @@ namespace UeDtLauncher.Tests;
 
 public sealed class RequestAuthenticationTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task DeviceRejectionReasonsStayInServerLogs()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var logs = new AuthenticationLog();
+        fixture.Services.GetRequiredService<ILoggerFactory>().AddProvider(logs);
+        const string catalog = "/api/v1/catalog";
+        var challenge = await fixture.Challenge();
+        var absent = fixture.Proof(catalog) with { KeyId = "unregistered-fixture" };
+        var proof = fixture.Proof(catalog);
+        using var signatureMismatch = fixture.Message(proof, challenge);
+        using var differentSigner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var wrongSignature = RequestSignatures.Sign(proof, challenge, null,
+            differentSigner.ExportPkcs8PrivateKeyPem()).Signature;
+        signatureMismatch.Headers.Remove("Signature");
+        signatureMismatch.Headers.Add("Signature", wrongSignature);
+
+        await Check(await fixture.Send(absent, await fixture.Challenge(absent.KeyId)), HttpStatusCode.Unauthorized);
+        await Check(await fixture.Http.SendAsync(signatureMismatch), HttpStatusCode.Unauthorized);
+        await Check(await fixture.Send(fixture.Proof(catalog), challenge, ip: "192.0.2.1"), HttpStatusCode.Forbidden);
+        new DistributionDeviceKeys(fixture.Store).Revoke(fixture.Public.KeyId);
+        await Check(await fixture.Send(fixture.Proof(catalog), challenge), HttpStatusCode.Unauthorized);
+
+        Assert.Equal(new[] { "key-missing", "signature-mismatch", "ip-mismatch", "key-revoked" }
+            .Select(reason => $"Device authentication rejected ({reason})"), logs.Messages);
+        foreach (var secret in new[] { "Authorization", "Signature", challenge, wrongSignature, fixture.Private })
+            Assert.DoesNotContain(logs.Messages, message => message.Contains(secret, StringComparison.Ordinal));
+
+        static async Task Check(HttpResponseMessage response, HttpStatusCode status)
+        {
+            using (response)
+            {
+                Assert.Equal(status, response.StatusCode);
+                Assert.Empty(await response.Content.ReadAsByteArrayAsync());
+                Assert.False(response.Headers.Contains("X-UE-DT-Auth-Error"));
+                Assert.False(response.Headers.Contains("WWW-Authenticate"));
+                Assert.True(response.Headers.CacheControl!.NoStore);
+            }
+        }
+    }
+
+    private sealed class AuthenticationLog : ILoggerProvider, ILogger
+    {
+        internal List<string> Messages { get; } = [];
+        public ILogger CreateLogger(string categoryName) => this;
+        public void Dispose() { }
+        public bool IsEnabled(LogLevel level) => true;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState, Exception?, string> format)
+        {
+            if (id.Name == "DeviceAuthenticationRejected") Messages.Add(format(state, exception));
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -436,6 +492,7 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         public string Private = "";
         public HttpClient Http = null!;
         private WebApplication app = null!;
+        public IServiceProvider Services => app.Services;
         public static async Task<Fixture> CreateAsync(Action<DistributionSettings>? configure=null,DistributionHttp.TestHooks? hooks=null,
             DateTimeOffset? expiresAt=null, bool reopen=false)
         {

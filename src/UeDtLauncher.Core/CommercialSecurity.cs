@@ -198,6 +198,12 @@ public static class SecureHttpClientFactory
     public static HttpClient Create(LauncherConfig config)
     {
         LauncherConfigValidator.Validate(config);
+        DevicePrivateKey? device = null;
+        if (config.Security.AuthenticationMode == "request-signature-v1")
+        {
+            device = DeviceAuthenticationDiagnostics.ReadCredential(config);
+            DeviceAuthenticationDiagnostics.CheckPublicationKeys(config);
+        }
         var handler = new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.All };
         if (!string.IsNullOrWhiteSpace(config.Security.CustomCaCertificatePath))
         {
@@ -215,8 +221,8 @@ public static class SecureHttpClientFactory
         var bearer = config.Security.AuthenticationMode == "bearer" ? CredentialStore.Read(config.Security.CredentialName) : null;
         if (config.Security.AuthenticationMode == "bearer" && !string.IsNullOrWhiteSpace(config.Security.CredentialName) && string.IsNullOrWhiteSpace(bearer))
         { handler.Dispose(); throw new InvalidOperationException("Configured Bearer credential is missing; no unauthenticated fallback is allowed."); }
-        HttpMessageHandler authentication = config.Security.AuthenticationMode == "request-signature-v1"
-            ? new DeviceSignatureHandler(config, handler)
+        HttpMessageHandler authentication = device is not null
+            ? new DeviceSignatureHandler(config, handler, device)
             : new BearerCredentialHandler(config, bearer, handler);
         var client = new HttpClient(authentication) { Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds)) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("UE-DT-Launcher/1.0");
@@ -296,9 +302,18 @@ public static class DetachedSignatureVerifier
                         ?? throw new CryptographicException("Detached signature set does not contain this payload hash.");
         if (!candidate.Algorithm.Equals("ECDSA-P256-SHA256", StringComparison.Ordinal))
             throw new CryptographicException("Detached signature algorithm is not supported.");
-        var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(key => key.KeyId.Equals(candidate.KeyId, StringComparison.Ordinal))
-                      ?? throw new CryptographicException($"Detached signature keyId is not trusted: {candidate.KeyId}.");
-        ManifestSignatureVerifier.Verify(payload, candidate.Signature, await File.ReadAllTextAsync(trusted.PublicKeyPath, cancellationToken));
+        var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(key => key.KeyId.Equals(candidate.KeyId, StringComparison.Ordinal));
+        if (config.SchemaVersion == 3)
+        {
+            if (trusted is null) throw new SigningKeyMismatchException();
+            using var key = DeviceAuthenticationDiagnostics.OpenPublicationKey(trusted);
+            ManifestSignatureVerifier.Verify(payload, candidate.Signature, key);
+        }
+        else
+        {
+            if (trusted is null) throw new CryptographicException($"Detached signature keyId is not trusted: {candidate.KeyId}.");
+            ManifestSignatureVerifier.Verify(payload, candidate.Signature, await File.ReadAllTextAsync(trusted.PublicKeyPath, cancellationToken));
+        }
         return true;
     }
 }

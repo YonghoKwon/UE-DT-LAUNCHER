@@ -8,6 +8,7 @@ public sealed class AgentOperationException(string code,string correlationId,str
     public string ErrorCode { get; } = code;
     public string CorrelationId { get; } = correlationId;
     public int? RetryAfterSeconds { get; } = retryAfterSeconds;
+    public DeviceAuthenticationIdentity? AuthenticationIdentity { get; init; }
 }
 public sealed class AgentConnectionException(Exception inner) : IOException("Update service connection unavailable.",inner);
 public static class LauncherFailure
@@ -17,6 +18,8 @@ public static class LauncherFailure
         for(Exception? ex=error;ex is not null;ex=ex.InnerException)
         {
             if(ex is AgentOperationException agent) return agent.ErrorCode;
+            if(ex is DeviceAuthenticationException authentication) return authentication.Code;
+            if(ex is SigningKeyMismatchException) return "signing-key-mismatch";
             if(ex is HttpStatusFailureException status) return status.Code;
             if(ex is NoPromotedReleaseException) return "no-promoted-release";
             if(ex is RuntimeDataException) return "runtime-data-unavailable";

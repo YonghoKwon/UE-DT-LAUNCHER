@@ -94,7 +94,8 @@ public sealed class ManagedAgentResponse
         if (Success) return;
         if (Runtime is not null) { var blocked=new RuntimeBlockedException(Runtime);blocked.Data["CorrelationId"]=CorrelationId;throw blocked; }
         if (Status == "client-upgrade-required") throw new RuntimeBlockedException(new(RuntimeState.Unknown, Status, "런처와 업데이트 서비스를 함께 업데이트해 주세요."));
-        throw new AgentOperationException(ErrorCode ?? Status,CorrelationId,Message,RetryAfterSeconds);
+        throw new AgentOperationException(ErrorCode ?? Status,CorrelationId,Message,RetryAfterSeconds)
+        { AuthenticationIdentity = AuthenticationIdentity is { IsValid: true } ? AuthenticationIdentity : null };
     }
     public int ProtocolVersion { get; set; } = ManagedAgentProtocol.Version;
     public string CorrelationId { get; set; } = string.Empty;
@@ -105,6 +106,8 @@ public sealed class ManagedAgentResponse
     public string? ClientIdentity { get; set; }
     public string? ErrorCode { get; set; }
     public int? RetryAfterSeconds { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DeviceAuthenticationIdentity? AuthenticationIdentity { get; set; }
     public RollbackPreview? RollbackPreview { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<BackupListEntry>? RollbackBackups { get; set; }
