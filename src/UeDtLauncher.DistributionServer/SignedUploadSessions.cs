@@ -138,8 +138,10 @@ internal sealed class SignedUploadSessions
                 .Concat(ActiveIds(preparation).Select(id => Inside(preparation, id))).ToArray();
             var records = pending.Select(TryReadReservation).ToArray();
             var reservation = checked(release.PackageSize * 3 + records.Sum(row => (row?.Release.PackageSize ?? maximumBytes) * 3));
+            var largestZip = Math.Max(release.PackageSize, StorageMaintenance.LargestZip(store.Catalog.Snapshot().Releases));
+            var capacity = DiskCapacity.Read(store.Root, largestZip, store.Settings.DiskWarning);
             if (pending.Length >= settings.MaxActiveSessions || records.Count(row => row?.KeyId == key) >= settings.MaxActivePerKey ||
-                IntakeDiskSpace.AvailableBytes(store.Root) < IntakeDiskSpace.Estimate(reservation))
+                capacity.Status == "critical" || capacity.FreeBytes < IntakeDiskSpace.Estimate(reservation))
                 return (429, null);
             MaintenanceStorage.PrivateDirectory(area);
             MaintenanceStorage.PrivateDirectory(active);

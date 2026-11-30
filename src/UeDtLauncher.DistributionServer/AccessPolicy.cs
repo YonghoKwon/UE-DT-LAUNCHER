@@ -75,6 +75,7 @@ public sealed class FileAccessPolicyProvider(string path) : IAccessPolicyProvide
                 DistributionPerformance.RecordPolicyReuse();
                 return previousPolicy!;
             }
+            ValidateUploadGrantFields(bytes);
             var compiled = CompiledAccessPolicy.Create(JsonSerializer.Deserialize<AccessPolicy>(bytes, JsonFiles.Options)
                 ?? throw new InvalidDataException("Access policy is null."));
             previousBytes = bytes;
@@ -82,6 +83,20 @@ public sealed class FileAccessPolicyProvider(string path) : IAccessPolicyProvide
             DistributionPerformance.RecordPolicyCompilation();
             return compiled;
         }
+    }
+
+    internal static void ValidateUploadGrantFields(byte[] bytes)
+    {
+        using var document = JsonDocument.Parse(bytes);
+        if (document.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid access policy root.");
+        var clients = document.RootElement.EnumerateObject()
+            .Where(property => property.Name.Equals("clients", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (clients.Length > 1) throw new InvalidDataException("Duplicate policy clients field.");
+        if (clients.Length == 0 || clients[0].Value.ValueKind != JsonValueKind.Array) return;
+        foreach (var client in clients[0].Value.EnumerateArray())
+            if (client.ValueKind == JsonValueKind.Object && client.EnumerateObject()
+                .Count(property => property.Name.Equals("uploadGrants", StringComparison.OrdinalIgnoreCase)) > 1)
+                throw new InvalidDataException("Duplicate upload grants field.");
     }
 }
 

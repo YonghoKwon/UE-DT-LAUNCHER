@@ -143,6 +143,7 @@ internal static partial class ClientEnrollment
             throw new EnrollmentInputException(["Access policy exceeds the allowed size."]);
         try
         {
+            FileAccessPolicyProvider.ValidateUploadGrantFields(bytes);
             using var document = JsonDocument.Parse(bytes);
             if (document.RootElement.ValueKind != JsonValueKind.Object || document.RootElement.EnumerateObject()
                     .Count(property => property.Name.Equals("clients", StringComparison.OrdinalIgnoreCase)) > 1)
