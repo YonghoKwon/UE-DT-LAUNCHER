@@ -25,7 +25,7 @@ import tempfile
 import time
 import uuid
 import warnings
-from dt_setup_guard import (SetupError, UUID, identity, need, process_stamp,
+from dt_setup_guard import (RELEASE_LIFECYCLE_CAPABILITY, SetupError, UUID, identity, need, process_stamp,
                             read_control, recognized_store, version_path)
 
 BASE = Path("/dt")
@@ -1075,6 +1075,26 @@ def install(config, state, bundle):
         print("Install complete. Generate the one-time administrator request.")
 
 
+def stage_update_guard(tx, bundle, installed_digest):
+    expected = bundle[1][GUARD.name]
+    if expected == installed_digest:
+        return None
+    source = BUNDLE / GUARD.name
+    need(source.is_file() and not source.is_symlink(), "Missing verified startup guard.")
+    with source.open("rb") as original:
+        data = original.read(65537)
+    need(len(data) <= 65536 and hashlib.sha256(data).hexdigest() == expected,
+         "Startup guard no longer matches the verified bundle.")
+    staged = tx.stage / "new-guard.py"
+    with staged.open("xb") as destination:
+        destination.write(data)
+        destination.flush()
+        os.fsync(destination.fileno())
+    sync_dir(tx.stage)
+    need(digest(staged) == expected, "Staged startup guard does not match the verified bundle.")
+    return staged
+
+
 def update(state, bundle):
     need(state and state["active"], "Install before updating.")
     if state["active"] == str(VERSIONS / ("release-" + bundle[0])):
@@ -1088,19 +1108,19 @@ def update(state, bundle):
     with mutation("update") as tx:
         print("Staging verified server and CLI.", flush=True)
         candidate = stage_publish(tx, bundle)
+        staged_guard = stage_update_guard(tx, bundle, state["guard"])
         tx.service(state["boot"], True)
         print("Stopping the service and selecting the new publish.", flush=True)
         stop(state["boot"])
-        guard = BUNDLE / GUARD.name
-        if digest(guard) != state["guard"]:
-            staged_guard = tx.stage / "new-guard.py"
-            atomic_write(staged_guard, guard.read_text(encoding="utf-8"))
+        if staged_guard is not None:
             # Renaming both files preserves the inodes used by interrupted undo.
             tx.move(GUARD, tx.stage / "previous-guard.py")
             tx.move(staged_guard, GUARD)
+        expected_guard = bundle[1][GUARD.name]
+        need(digest(GUARD) == expected_guard, "Installed startup guard differs from the verified bundle.")
         tx.link(CURRENT, candidate)
         tx.start_service(state["boot"], candidate, state["store_id"])
-        tx.commit(dict(state, active=candidate, history=state["history"] + [state["active"]], guard=digest(GUARD)))
+        tx.commit(dict(state, active=candidate, history=state["history"] + [state["active"]], guard=expected_guard))
         print("Update complete.")
 
 
@@ -1134,8 +1154,7 @@ def rollback_authority_guard(active, previous):
     check_version(active)
     current = Path(active) / SERVER
     candidate = Path(previous) / SERVER
-    capability = "release format reports the current catalog schema and support for catalog schema 2."
-    if capability not in output(current, "--help").splitlines():
+    if RELEASE_LIFECYCLE_CAPABILITY not in output(current, "--help").splitlines():
         yield
         return
     # Hold the same shared flock as serve across the compatibility check and the rollback transaction.
@@ -1146,7 +1165,7 @@ def rollback_authority_guard(active, previous):
             raise SetupError("Release maintenance owns the store. Complete it before rollback.")
         schema = output(current, "release", "format", "--config", BASE / "config/server.json")
         need(schema in ("1", "2"), "Cannot determine rollback compatibility for the current Catalog format.")
-        need(schema == "1" or capability in output(candidate, "--help").splitlines(),
+        need(schema == "1" or RELEASE_LIFECYCLE_CAPABILITY in output(candidate, "--help").splitlines(),
              "Rollback refused before stopping the service. Release archive upgraded the Catalog format. "
              "An earlier server requires recovery from a verified pre-upgrade backup.")
         yield

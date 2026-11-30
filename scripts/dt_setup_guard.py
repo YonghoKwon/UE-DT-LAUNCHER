@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import time
 
@@ -22,6 +23,7 @@ STORE = BASE / "store"
 HEAD = STORE / "authority/HEAD"
 SHA = re.compile(r"[a-f0-9]{64}")
 UUID = re.compile(r"[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}")
+RELEASE_LIFECYCLE_CAPABILITY = "release format reports the current catalog schema and support for catalog schema 2."
 
 
 class SetupError(Exception):
@@ -158,6 +160,11 @@ def allow_start():
     need(Path(target).resolve() == Path(target), "Installed publish path contains a link.")
     need(selection.get("store_id") is not None, "Installed authority identity is missing.")
     recognized_store(selection["store_id"])
+    if os.path.lexists(str(STORE / ".release-retention.json")):
+        supported = subprocess.check_output([str(Path(target) / SERVER), "--help"],
+                                            universal_newlines=True, timeout=15)
+        need(RELEASE_LIFECYCLE_CAPABILITY in supported.splitlines(),
+             "Release retention journal requires a compatible server. Restore the current publish and resume maintenance.")
 
 
 def main():
@@ -165,7 +172,7 @@ def main():
         allow_start()
         executable = str(CURRENT / SERVER)
         os.execv(executable, [executable, "serve", "--config", "/dt/config/server.json"])
-    except (SetupError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+    except (SetupError, OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
         print("FAIL {}".format(error), file=sys.stderr)
         return 1
 
