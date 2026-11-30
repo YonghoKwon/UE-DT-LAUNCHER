@@ -7,18 +7,30 @@ if [[ $# -ne 1 ]]; then
 fi
 
 exec python3 - "$1" <<'PY'
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import sys
 import tempfile
 import time
 
 
+def unique_properties(pairs):
+    properties = {}
+    for name, value in pairs:
+        key = name.casefold()
+        if key in properties:
+            raise ValueError("release.json contains a duplicate property.")
+        properties[key] = value
+    return properties
+
+
 def submit(source):
-    incoming = Path("/dt/store/incoming")
     metadata = source / "release.json"
     if metadata.is_symlink() or not metadata.is_file():
         raise ValueError("release.json is missing or is not a regular file.")
@@ -27,29 +39,58 @@ def submit(source):
         document = metadata_file.read(limit + 1)
     if len(document) > limit:
         raise ValueError("release.json exceeds 1 MiB.")
-    release = json.loads(document.decode("utf-8-sig"))
-    name = release["packageFile"]
-    digest = release["packageSha256"]
+    release = json.loads(document.decode("utf-8-sig"), object_pairs_hook=unique_properties)
+    name = release["packagefile"]
+    digest = release["packagesha256"]
     if (not isinstance(name, str) or not name.lower().endswith(".zip")
             or any(char in name for char in "/\\:")
             or any(ord(char) < 32 for char in name)):
         raise ValueError("packageFile must name a ZIP in the upload directory.")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
         raise ValueError("packageSha256 must be a SHA-256 digest.")
-    summary = "Release: {projectId}/{environment}/{channel}/{version}/{platform}".format_map(release)
+    track = [release[key] for key in ("projectid", "environment", "channel", "version", "platform")]
+    if any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value)
+           for value in track):
+        raise ValueError("Invalid release identifier.")
+    summary = "/".join(track)
 
     package = source / name
     if package.is_symlink() or not package.is_file():
         raise ValueError("ZIP is missing or is not a regular file: {}".format(name))
 
+    store = Path("/dt/store")
+    if store.is_symlink() or not store.is_dir():
+        raise ValueError("Distribution store must be a real directory.")
+    lock = store / ".maintenance.lock"
+    flags = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(str(lock), flags, 0o600), "rb") as lease:
+        if not stat.S_ISREG(os.fstat(lease.fileno()).st_mode):
+            raise ValueError("Maintenance lock must be a regular file.")
+        try:
+            fcntl.flock(lease.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Offline maintenance owns the distribution store.")
+        if os.path.lexists(str(store / "restore-staged.json")):
+            raise ValueError("Staged restored root rejects live operations.")
+        incoming = store / "incoming"
+        if incoming.is_symlink() or not incoming.is_dir():
+            raise ValueError("Incoming must be a real directory.")
+        drop = publish_pair(incoming, package, document, digest)
+    # A closed output pipe cannot undo a completed rename. The pre-rename path can be queried.
+    try:
+        os.write(1, "Submitted: {}\nRelease: {}\n".format(drop, summary).encode("ascii"))
+    except OSError:
+        pass
+
+
+def publish_pair(incoming, package, document, digest):
     # The watcher scans only incoming's immediate children. Stage the whole pair beside it.
     prefix = "manual-" + time.strftime("%Y%m%d%H%M%S", time.gmtime()) + "-"
-    with tempfile.TemporaryDirectory(dir=str(incoming.parent), prefix="." + prefix) as staging:
-        staged = Path(staging) / "pair"
-        staged.mkdir(mode=0o700)
+    staged = Path(tempfile.mkdtemp(dir=str(incoming.parent), prefix="." + prefix))
+    try:
         actual = hashlib.sha256()
-        print("Checking SHA-256: {}".format(name), flush=True)
-        with package.open("rb") as original, (staged / name).open("xb") as copy:
+        print("Checking SHA-256: {}".format(json.dumps(package.name)), flush=True)
+        with package.open("rb") as original, (staged / package.name).open("xb") as copy:
             for block in iter(lambda: original.read(1024 * 1024), b""):
                 copy.write(block)
                 actual.update(block)
@@ -57,13 +98,17 @@ def submit(source):
             raise ValueError("ZIP SHA-256 mismatch.")
         (staged / "release.json").write_bytes(document)
 
-        drop = incoming / Path(staging).name[1:]
+        drop = incoming / staged.name[1:]
         if os.path.lexists(str(drop)):
             raise FileExistsError("Intake directory already exists: {}".format(drop))
+        print("Intake path: {}".format(drop), flush=True)
         # os.rename fails on a different filesystem instead of falling back to a copy.
         os.rename(str(staged), str(drop))
-    print("Submitted: {}".format(drop))
-    print(summary)
+    except BaseException:
+        if staged.exists():
+            shutil.rmtree(str(staged))
+        raise
+    return drop
 
 
 try:

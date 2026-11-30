@@ -6,7 +6,8 @@ set -euo pipefail
 work=$(mktemp -d)
 cleanup() {
     rm -f -- "$work/bundle/tools/uedt-intake.sh" "$work/bundle/SHA256SUMS" \
-        "$work/upload/release.json" "$work/upload/package with space.zip" "$work/output"
+        "$work/upload/release.json" "$work/upload/package with space.zip" "$work/output" \
+        "$work/sitecustomize.py"
     rmdir -- "$work/bundle/tools" "$work/bundle" "$work/upload" "$work"
 }
 mkdir -p "$work/bundle" "$work/upload" /dt/store/incoming
@@ -23,7 +24,7 @@ intake=$work/bundle/tools/uedt-intake.sh
 upload=$work/upload
 package=$upload/'package with space.zip'
 empty_store() {
-    [[ $(find /dt/store -mindepth 1 -printf '%P\n') == incoming ]]
+    [[ $(find /dt/store -mindepth 1 ! -name .maintenance.lock -printf '%P\n') == incoming ]]
 }
 expect_failure() {
     local message=$1 code=0
@@ -34,8 +35,10 @@ expect_failure() {
     printf 'PASS: %s (exit %s, no staging residue)\n' "$message" "$code"
 }
 metadata() {
-    printf '{"packageFile":"package with space.zip","packageSha256":"%s","projectId":"demo","version":"1.0.0","environment":"prod","channel":"stable","platform":"windows-x64"}\n' \
-        "$1" >"$upload/release.json"
+    local size=1
+    if [[ -f $package ]]; then size=$(stat -c %s "$package"); fi
+    printf '{"schemaVersion":1,"packageFile":"package with space.zip","packageSize":%s,"packageSha256":"%s","projectId":"%s","version":"1.0.0","environment":"prod","channel":"stable","platform":"windows-x64","payloadRoot":"Windows","entryPoint":"Demo.exe"%s}\n' \
+        "$size" "$1" "${2:-demo}" "${3:-}" >"$upload/release.json"
 }
 
 expect_failure "release.json is missing"
@@ -49,8 +52,27 @@ with ZipFile(sys.argv[1], "w") as archive:
     archive.writestr("Windows/Demo.exe", "synthetic payload\n")
 PY
 expect_failure "ZIP SHA-256 mismatch"
-metadata "$(sha256sum <"$package" | cut -d' ' -f1)"
-"$intake" "$upload" | tee "$work/output"
+digest=$(sha256sum <"$package" | cut -d' ' -f1)
+metadata "$digest" demo ',"PackageFile":"other.zip"'
+expect_failure "release.json contains a duplicate property"
+metadata "$digest" 'demo\nforged'
+expect_failure "Invalid release identifier"
+metadata "$digest"
+(
+    flock --exclusive --nonblock 9
+    expect_failure "Offline maintenance owns the distribution store"
+) 9<>/dt/store/.maintenance.lock
+touch /dt/store/restore-staged.json
+"$intake" "$upload" >"$work/output" 2>&1 && exit 1
+grep -F "Staged restored root rejects live operations" "$work/output"
+[[ -f /dt/store/restore-staged.json ]]
+rm -- /dt/store/restore-staged.json
+empty_store
+printf 'PASS: staged restore rejects intake without leaving staged files\n'
+(
+    flock --shared --nonblock 9
+    "$intake" "$upload" | tee "$work/output"
+) 9</dt/store/.maintenance.lock
 drop=$(sed -n 's/^Submitted: //p' "$work/output")
 [[ $drop == /dt/store/incoming/manual-* && -d $drop ]]
 cmp "$package" "$drop/package with space.zip"
@@ -58,4 +80,25 @@ cmp "$upload/release.json" "$drop/release.json"
 [[ $(find /dt/store/incoming -mindepth 1 -maxdepth 1 -type d | wc -l) == 1 ]]
 [[ $(find "$drop" -mindepth 1 | wc -l) == 2 ]]
 [[ -z $(find /dt/store \( -name '*.uploading' -o -name '.manual-*' \) -print -quit) ]]
+[[ -f /dt/store/.maintenance.lock ]]
 printf 'PASS: valid pair (exit 0, 2 files, no staging residue)\n'
+
+# Inject a broken final confirmation only. This uses Python's test environment, not a script option.
+cat >"$work/sitecustomize.py" <<'PY'
+import os
+
+write = os.write
+def close_confirmation(fd, data):
+    if fd == 1 and data.startswith(b"Submitted:"):
+        raise BrokenPipeError()
+    return write(fd, data)
+os.write = close_confirmation
+PY
+PYTHONPATH="$work" PYTHONDONTWRITEBYTECODE=1 "$intake" "$upload" >"$work/output"
+second=$(sed -n 's/^Intake path: //p' "$work/output")
+[[ $second == /dt/store/incoming/manual-* && $second != "$drop" && -d $second ]]
+if grep -q '^Submitted:' "$work/output"; then exit 1; fi
+cmp "$package" "$second/package with space.zip"
+cmp "$upload/release.json" "$second/release.json"
+[[ -z $(find /dt/store \( -name '*.uploading' -o -name '.manual-*' \) -print -quit) ]]
+printf 'PASS: final confirmation pipe failure preserves committed pair and exit 0\n'

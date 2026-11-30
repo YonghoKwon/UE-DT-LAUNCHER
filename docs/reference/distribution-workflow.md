@@ -174,10 +174,13 @@ flowchart LR
     sidecar --> ftp["FTP: 홈의 새 upload-버전 폴더"]
     ftp --> submit["dt2prod: uedt-intake.sh로 복사·해시 확인·디렉터리 이동"]
     submit --> check["서버: 비공개 사본 검사"]
-    check -->|"pending"| approve["dt2prod: 확인 후 승인"]
+    check -->|"pending"| decision{"dt2prod: 비공개 사본 확인"}
+    decision -->|"승인"| approve["dt2prod: 명시 승인"]
     approve --> exact["개발자: exact 검증"]
     exact --> promote["dt2prod: 최신 revision 확인 후 승격"]
-    check -->|"failed / rejected"| cleanup["dt2prod: 원인 확인·retention 계획 및 확인 적용"]
+    check -->|"자동 검사 failed"| cleanup["dt2prod: 원인 확인·retention 계획 및 확인 적용"]
+    decision -->|"명시 거절"| rejected["rejected"]
+    rejected --> cleanup
 ```
 
 | 시점 | 담당 / 위치 | 입력·명령 | 정상 결과 |
@@ -205,21 +208,31 @@ $Out = Join-Path $Work "upload-$Version"
 $Zip = Join-Path $Out "Demo-$Version.zip"
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-function Get-ZipFiles($Path) {
-    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+function Get-ZipFiles($Path, [switch]$AllowRepeatedDirectories) {
+    $paths = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::OrdinalIgnoreCase)
     $files = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::OrdinalIgnoreCase)
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
         foreach ($item in $archive.Entries) {
             $name = $item.FullName.Replace('\', '/')
-            if (!$paths.Add($name.TrimEnd('/'))) { throw "Duplicate ZIP path: $name" }
-            if (!$name.EndsWith('/')) { $files.Add($name, $item.Length) }
+            $key = $name.TrimEnd('/')
+            $directory = $name.EndsWith('/')
+            $kind = ($item.ExternalAttributes -shr 16) -band 0xF000
+            if ($kind -notin 0, 0x4000, 0x8000 -or ($directory -and ($item.Length -ne 0 -or $kind -eq 0x8000))) {
+                throw "지원하지 않는 ZIP 엔트리: $name"
+            }
+            if ($paths.ContainsKey($key)) {
+                if ($AllowRepeatedDirectories -and $directory -and $paths[$key]) { continue }
+                throw "Duplicate ZIP path: $name"
+            }
+            $paths.Add($key, $directory)
+            if (!$directory) { $files.Add($name, $item.Length) }
         }
     } finally { $archive.Dispose() }
     return ,$files
 }
 
-$sourceFiles = Get-ZipFiles $SourceZip
+$sourceFiles = Get-ZipFiles $SourceZip -AllowRepeatedDirectories
 if (!$sourceFiles.ContainsKey($Entry)) { throw "원본 ZIP 루트에 $Entry 파일이 없습니다." }
 New-Item -ItemType Directory -Path $Work | Out-Null
 New-Item -ItemType Directory -Path $Windows, $Out | Out-Null
@@ -243,11 +256,11 @@ if ($LASTEXITCODE -ne 0) { throw 'release.json 생성 실패' }
 Get-ChildItem -LiteralPath $Out
 ```
 
-회사 FTP 경로에서는 위 `Compress-Archive` 방식을 사용합니다. 합성 시험에서 `tar.exe -a -cf`는 대소문자만 다른 비어 있지 않은 폴더를 각각 디렉터리 엔트리로 기록했고, Windows용 서버 검사에서 같은 경로로 간주돼 `Duplicate ZIP path.`로 거부됐습니다. 같은 입력을 `Compress-Archive`로 묶으면 두 하위 파일이 유지돼 검사를 통과했습니다. 대소문자만 다른 **파일**이나 충돌하는 빈 폴더는 두 도구에서 모두 거부됐으므로 원본 패키지 경로를 바로잡습니다. 이 시험은 합성 자료를 사용했으며 회사에서 거부된 ZIP의 정확한 엔트리 쌍은 확인이 필요합니다.
+회사 FTP 경로에서는 위 `Compress-Archive` 방식을 사용합니다. 합성 시험에서 `tar.exe -a -cf`는 대소문자만 다른 비어 있지 않은 폴더를 각각 디렉터리 엔트리로 기록했고, Windows용 서버 검사에서 같은 경로로 간주돼 `Duplicate ZIP path.`로 거부됐습니다. 같은 입력을 `Compress-Archive`로 묶으면 두 하위 파일이 유지돼 검사를 통과했습니다. 빈 폴더의 대소문자 충돌은 원본 폴더를 직접 묶었을 때 두 도구에서 모두 거부됐습니다. 예제는 원본 ZIP을 풀 때 디렉터리 엔트리만 겹치는 경우를 허용하고, 제출용 ZIP에는 중복 검사를 그대로 적용합니다. 파일 경로가 충돌하면 원본 패키지를 수정합니다. 회사에서 거부된 ZIP의 정확한 엔트리 쌍은 확인이 필요합니다.
 
 #### Linux 접수·결과 확인
 
-FTP 전송이 완료된 뒤 `dt2prod`가 Linux 터미널에서 아래 명령을 실행합니다. ZIP 이름과 `release.json`을 그대로 옮기고, ZIP을 다시 만들면 JSON도 다시 생성합니다. 접수 스크립트는 감시 폴더 밖에서 파일을 복사하고 해시를 확인한 뒤 같은 파일시스템에서 디렉터리 전체를 `/dt/store/incoming/manual-…`으로 옮깁니다. 이 출력은 감시 폴더에 두 파일이 도착했다는 뜻입니다. 정식 검사는 서버가 계속 수행합니다.
+FTP 전송이 완료된 뒤 `dt2prod`가 Linux 터미널에서 아래 명령을 실행합니다. ZIP 이름과 `release.json`을 그대로 옮기고, ZIP을 다시 만들면 JSON도 다시 생성합니다. 접수 스크립트는 공유 유지보수 잠금을 잡고 감시 폴더 밖에서 파일을 복사합니다. 해시를 확인한 뒤 같은 파일시스템에서 디렉터리 전체를 `/dt/store/incoming/manual-…`으로 옮깁니다. 오프라인 유지보수 중이면 종료 후 다시 접수합니다. 복원 준비 상태라면 관리자가 활성화를 완료한 뒤 접수합니다. `Submitted:`는 감시 폴더에 두 파일이 도착했다는 뜻이며 정식 검사는 서버가 수행합니다.
 
 ```bash
 "$HOME/uedt-intake.sh" "$HOME/upload-1.2.0"
@@ -258,7 +271,7 @@ Drop=/dt/store/incoming/manual-실제-출력-이름
   'import json,sys; [print(j["id"],j["state"]) for j in json.load(sys.stdin) if j["source"] == sys.argv[1]]' "$Drop"
 ```
 
-출력이 없거나 `waiting`/`validating`이면 같은 경로를 다시 조회합니다. `JOB_ID`를 해당 출력의 전체 ID로 바꿔 `"$Server" inspect JOB_ID --config "$ServerConfig"`를 실행합니다. `pending`이면 비공개 snapshot의 `release.json`과 버전·트랙을 확인한 후 `"$Server" approve JOB_ID --config "$ServerConfig"`를 실행합니다. `published`와 개발자 exact 검증을 확인한 뒤 [추천 승격](#31-개발자-검증-후-추천-승격)을 진행합니다.
+출력이 없거나 `waiting`/`validating`이면 같은 경로를 다시 조회합니다. 연결이 끊기거나 `Submitted:`가 보이지 않으면 이동 전에 출력된 `Intake path:`로 먼저 조회합니다. 이 경로가 이미 incoming에 있거나 작업이 조회되면 해당 접수를 이어갑니다. `JOB_ID`를 해당 출력의 전체 ID로 바꿔 `"$Server" inspect JOB_ID --config "$ServerConfig"`를 실행합니다. `pending`이면 비공개 snapshot의 `release.json`과 버전·트랙을 확인한 후 `"$Server" approve JOB_ID --config "$ServerConfig"`를 실행합니다. `published`와 개발자 exact 검증을 확인한 뒤 [추천 승격](#31-개발자-검증-후-추천-승격)을 진행합니다.
 
 #### 실패 접수 정리
 

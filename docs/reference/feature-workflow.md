@@ -617,7 +617,7 @@ flowchart LR
 | 증상 | 먼저 할 일 | 명령·조치 | 정상 복귀 기준 |
 |---|---|---|---|
 | 서버 작업 waiting | ZIP/JSON 둘 다 있는지, .uploading이 남았는지 확인 | `list`, `inspect JOB_ID` | 자동 검사 후 pending |
-| FTP 접수 스크립트 실패 | Linux `dt2prod`가 ZIP·JSON 유무와 SHA-256 오류 확인 | PC에서 올바른 쌍 생성·전송 완료 확인 → 홈의 FTP 폴더로 `uedt-intake.sh` 실행 | 새 `Submitted:` 경로가 출력됨 |
+| FTP 접수 스크립트 오류·연결 끊김 | Linux `dt2prod`가 출력의 `Intake path:`로 기존 접수 여부를 먼저 조회 | 미접수 확인 후 ZIP·JSON·SHA-256 또는 유지보수 상태를 확인하고 `uedt-intake.sh` 재실행 | 기존 작업을 이어가거나 새 `Submitted:` 경로 확인 |
 | FTP 검사 `Duplicate ZIP path.` | ZIP 루트와 대소문자를 무시한 중복 경로 검사 | PowerShell에서 `Compress-Archive`로 다시 묶고 `release-metadata`로 JSON 재생성. 파일 경로가 충돌하면 패키지부터 수정 | 새 FTP 폴더로 반입 후 새 작업 `pending` |
 | FTP 실패·거절 자료 정리 | Linux `dt2prod`가 `inspect JOB_ID`로 오류·ID 확인 | `retention inspect` → `retention plan --jobs JOB_ID --output 계획.json` → 계획 확인·serve/watch 중지 → `retention apply --plan 계획.json --confirm` | 승인된 자료만 정리, 서비스 재시작 뒤 verify |
 | failed | inspect의 크기·해시·경로 등 오류 확인, 원본 쌍 수정 | `retry JOB_ID` 후 감지 대기 또는 ingest | pending. 버전 충돌이면 새 버전/업로드 ID 사용 |
