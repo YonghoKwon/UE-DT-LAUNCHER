@@ -100,6 +100,8 @@ public static class DistributionBackup
         using var lease = DistributionMaintenanceLease.Acquire(root, true, create: false);
         var authority = ReadValidatedAuthority(root);
         using var oldServer = new AuthenticationProcessLease(root);
+        ReleaseRetention.RejectPending(root);
+        VerifyReleaseLocations(authority, root);
         foreach(var journal in Directory.EnumerateFiles(root,"retention-*.json"))
             if(new FileInfo(journal).Length>64*1024*1024 || (await JsonFiles.ReadAsync<RetentionJournal>(journal)).Phase!="Completed")
                 throw new InvalidDataException("Complete interrupted retention before backup.");
@@ -138,7 +140,9 @@ public static class DistributionBackup
         }
         if (!expected.SetEquals(Files(content).Select(Path.GetFullPath))) throw new InvalidDataException("Backup contains unlisted files.");
         if (Digest(await File.ReadAllBytesAsync(Path.Combine(directory, "policy.json"))) != manifest.PolicySha256) throw new InvalidDataException("Backup policy mismatch.");
-        ValidateAudit(ReadValidatedAuthority(content));
+        var snapshot = ReadValidatedAuthority(content);
+        ValidateAudit(snapshot);
+        VerifyReleaseLocations(snapshot, content);
         return manifest;
     }
 
@@ -165,8 +169,8 @@ public static class DistributionBackup
             for (long generation = 0; generation < snapshot.Generation; generation++)
                 yield return AuthorityDocuments.RelativeFile(AuthorityLayout.Default.EventsDirectory, generation);
             var catalog = new CatalogAuthority(snapshot.Store, Path.GetDirectoryName(snapshot.Store.DirectoryPath)!);
-            foreach (var release in catalog.Snapshot(snapshot).Releases)
-                yield return AuthorityLayout.Default.ReleaseMetadataDirectory + "/" + release.ReleaseId + ".json";
+            foreach (var releaseId in catalog.MetadataIds(snapshot))
+                yield return AuthorityLayout.Default.ReleaseMetadataDirectory + "/" + releaseId + ".json";
         }
         foreach (var path in FilesInSnapshot())
         {
@@ -263,8 +267,12 @@ public static class DistributionBackup
         using var firstLease=DistributionMaintenanceLease.Acquire(ordered[0],true,create:false);
         using var secondLease=DistributionMaintenanceLease.Acquire(ordered[1],true,create:false);
         var authority = ReadValidatedAuthority(original);
-        _ = ReadValidatedAuthority(target);
+        var staged = ReadValidatedAuthority(target);
         using var oldServer = new AuthenticationProcessLease(current.Root);
+        ReleaseRetention.RejectPending(original);
+        ReleaseRetention.RejectPending(target);
+        VerifyReleaseLocations(authority, original);
+        VerifyReleaseLocations(staged, target);
         if(File.Exists(Path.Combine(current.Root,"restore-staged.json")))throw new InvalidDataException("Staged source is not current authority.");
         var fence = Path.Combine(target, "restore-staged.json");
         var manifest = await JsonFiles.ReadAsync<DistributionBackupManifest>(fence);
@@ -272,7 +280,14 @@ public static class DistributionBackup
         if (manifest.Origin != current.PublicUrl.TrimEnd('/') || manifest.SigningKeyId != current.SigningKeyId || manifest.SigningPublicKeySha256 != Signer(current)) throw new InvalidDataException("Current origin/signer changed.");
         var intake = IntakeJobs.Read(authority);
         var deletionPaths = intake.MaintenanceDeletions.Select(item => item.Path).ToHashSet(IntakeJobs.PathComparer);
-        var catalog = new CatalogAuthority(authority.Store, original).Snapshot(authority);
+        var catalog = new CatalogAuthority(authority.Store, original);
+        var stagedCatalog = new CatalogAuthority(staged.Store, target);
+        var retired = catalog.Retired(authority);
+        if (!retired.Select(ReleaseState).SequenceEqual(stagedCatalog.Retired(staged).Select(ReleaseState)))
+            throw new ReleaseMaintenanceException("release-backup-outdated",
+                "Release archive or purge state changed since the backup. Create a new backup from the current source and stage it before activation.");
+        static object ReleaseState(ReleaseLifecycle row) =>
+            (row.Release.ReleaseId, row.ArchivedAt, row.PurgedAt, row.Fingerprint);
         async Task MatchDirectory(string directory)
         {
             var relative=Path.GetRelativePath(original,Path.GetFullPath(directory));var destination=SafePath.ResolveInsideChecked(target,relative);
@@ -295,7 +310,9 @@ public static class DistributionBackup
         foreach (var path in required) await MatchDirectory(IntakeJobs.Resolve(original, path));
         // Check the entire public tree in both directions, then independently verify each signed release.
         await MatchDirectory(SafePath.ResolveInsideChecked(original, "releases"));
-        foreach (var release in catalog.Releases)
+        var archive = SafePath.ResolveInsideChecked(original, ReleaseRetention.ArchiveArea);
+        if (Directory.Exists(archive) && Files(archive).Count > 0) await MatchDirectory(archive);
+        foreach (var release in catalog.Snapshot(authority).Releases.Concat(retired.Where(row => row.PurgedAt is null).Select(row => row.Release)))
         {
             var restored = SafePath.ResolveInsideChecked(target, Path.GetRelativePath(original, release.Directory));
             await VerifyPublishedReleaseAsync(restored, release.ReleaseId, release.Metadata, current);
@@ -313,5 +330,38 @@ public static class DistributionBackup
         File.Delete(fence); // Final public fence transition; failures before this stay blocked.
         AuthorityDisk.FlushDirectory(target);
         return new { Activated = true, Target = target, PolicyPath = Path.Combine(target, "restored-policy.json"), PrivateKeyIncluded = false };
+    }
+
+    private static void VerifyReleaseLocations(AuthoritySnapshot snapshot, string root)
+    {
+        var catalog = new CatalogAuthority(snapshot.Store, root);
+        var retired = catalog.Retired(snapshot);
+        if (retired.Count == 0) return; // Format 1 backups use the existing intake archive layout.
+        var active = catalog.Snapshot(snapshot).Releases;
+        foreach (var release in active)
+        {
+            if (!Directory.Exists(release.Directory)) throw new InvalidDataException("Published release directory is missing.");
+        }
+        foreach (var row in retired)
+        {
+            var published = SafePath.ResolveInsideChecked(root, "releases/" + row.Release.ReleaseId);
+            if (Path.Exists(published) || (row.PurgedAt is null ? !Directory.Exists(row.Release.Directory) : Path.Exists(row.Release.Directory)))
+                throw new InvalidDataException("Retired release payload location disagrees with authority.");
+        }
+        void MatchArea(string area, IEnumerable<PublishedRelease> rows)
+        {
+            var scope = SafePath.ResolveInsideChecked(root, area);
+            if (!Directory.Exists(scope)) return;
+            var expected = rows.Select(row => row.ReleaseId).ToHashSet(StringComparer.Ordinal);
+            foreach (var file in Files(scope))
+            {
+                var parts = Path.GetRelativePath(scope, file).Replace('\\', '/').Split('/');
+                if (parts.Length < 6 || !expected.Contains(string.Join('/', parts.Take(5))))
+                    throw new InvalidDataException("Release area contains unlisted payload.");
+            }
+        }
+        MatchArea("releases", active);
+        MatchArea(ReleaseRetention.ArchiveArea, retired.Where(row => row.PurgedAt is null).Select(row => row.Release));
+        MatchArea("archive/release-retention-quarantine", []);
     }
 }

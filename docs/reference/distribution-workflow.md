@@ -384,6 +384,24 @@ UeDtLauncher agent update --project demo --environment dev --channel dev --versi
 서버 `intakeWorkers`는 기본1/최대2입니다. 접수 상태·점유는 `authority/HEAD`가 선택한 jobs 세대에서 읽습니다. OS 작업 잠금은 진행 중 폴더를 보호합니다. inspect의 단계·처리 바이트·예상 추가 공간은 현재 claim의 별도 진행 파일을 읽습니다. 이 파일이 없거나 손상되면 진행 수치가 비어 있을 수 있습니다. 게시·승격·인증·순번·정리 이력도 같은 파일 저장소를 사용합니다. 게시 상태와 공개 릴리스 색인, 감사 이벤트는 하나의 HEAD 변경으로 함께 반영됩니다. 목록과 상세 조회의 게시 완료 시각은 이 세대에 기록됩니다. 구/신 서버를 같은 root에서 동시에 실행하지 마세요. 2-worker는 선택 기능이며 API 간섭까지 함께 측정해야 합니다. [측정·검증](archive/validation/operations-closure-validation.md)
 
 `usage`는 용량 조회입니다. 운영 정리는 앞의 `retention inspect → plan → apply --confirm` 절차를 사용합니다. 기존 `cleanup`은 scratch 조회용이며 `cleanup --apply`는 거부됩니다. 중단 journal의 이동/삭제 의도와 directory identity를 유지하고 재생성 source를 수집하지 않습니다. 완료 삭제는 jobs 권위 영역의 삭제 ledger에 남깁니다.
+
+### 공개 릴리스 버전 정리
+
+서버 운영자가 Linux 터미널에서 활성 게시본의 서버 실행 파일을 사용합니다. 아래 `"$Server"`는 DistributionServer 실행 파일 경로이고 `/dt/config/server.json`은 dt-setup 환경의 설정입니다. `releaseRetention` 기본값은 `{"maxReleasesPerTrack":10,"archiveDays":7}`입니다. 정책을 바꾸려면 운영 설정에 이 객체를 추가하고 현재 번들의 `dt-setup.sh verify`를 실행합니다. 0 상한은 무제한이며, 보관 0일은 별도 purge 계획을 즉시 만들 수 있다는 뜻입니다. 트랙은 프로젝트·환경·채널·OS의 조합입니다.
+
+| 순서 | 서버 운영 명령 | 확인할 결과 |
+|---|---|---|
+| 1 | `"$Server" usage --config /dt/config/server.json` → `"$Server" release prune --dry-run --config /dt/config/server.json` | 트랙별 공개 수·보호 사유·후보·잔여 초과 수. 현재 및 직전 권장, pending/processing에서 참조하는 버전은 후보에서 빠집니다. 오래된 게시부터 선택하고 게시 시각 동률은 SemVer를 적용합니다. |
+| 2 | `systemctl --user stop ue-dt-distribution.service` | serve/watch와 기타 작업을 정상 종료합니다. 진행 중 다운로드는 서비스의 공유 잠금으로 보호합니다. cron 운영은 기존 cron runner의 stop/start를 사용합니다. |
+| 3 | 첫 보관 직전에 `"$Server" backup create --output 새백업 --config /dt/config/server.json` → `"$Server" backup verify --backup 새백업 --config /dt/config/server.json` | 상향 전 오프라인 백업을 검증합니다. 서명키는 별도로 보관합니다. |
+| 4 | `"$Server" release prune --plan prune.json --config /dt/config/server.json` → 확인 후 `"$Server" release prune --apply --plan prune.json --confirm --config /dt/config/server.json` | HEAD와 inventory가 같으면 보관합니다. HEAD가 달라졌으면 새 계획을 작성합니다. |
+| 5 | 특정 판의 경우 `"$Server" release delete --project-id demo --environment prod --channel stable --platform windows-x64 --version 1.0.0 --plan delete.json --config /dt/config/server.json` → `"$Server" release delete --apply --plan delete.json --confirm --config /dt/config/server.json` | 정확한 버전 하나를 보관합니다. 보관 경로는 `/dt/store/archive/release-retention/`입니다. |
+| 6 | 보관 기한이 지나면 `"$Server" release purge --plan purge.json --config /dt/config/server.json` → `"$Server" release purge --apply --plan purge.json --confirm --config /dt/config/server.json` | 확인된 archive payload를 삭제하고 릴리스 ID·감사·승격 이력을 보존합니다. |
+| 7 | `systemctl --user start ue-dt-distribution.service` → `./dt-setup.sh verify` | 서비스 재시작과 요청 서명 점검. 중단 journal이 있으면 기동 중 같은 계획의 파일 작업을 복구합니다. |
+
+`console`의 **9 버전 정리**도 같은 후보와 보호 규칙을 표시합니다. 표시한 계획 ID를 입력하면 동일한 적용 경로를 실행합니다. 보관한 판의 승격·재게시는 거부됩니다. 해당 버전에 권한 있는 인증 요청에서도 다운로드는 404입니다.
+
+첫 archive는 HEAD와 Catalog를 형식 2로 전환합니다. 구 서버 바이너리는 해당 형식을 읽을 수 없습니다. 설치/update와 미리보기·usage만 실행한 상태에서는 형식 1이 유지됩니다. 설치된 시작 도구는 형식 1에서도 공유 잠금으로 archive 적용과 구 서버 시작을 직렬화하며, 확인된 정리 journal이 남아 있으면 해당 작업의 복구를 지원하는 서버만 시작합니다. 상향 이후 현재 번들의 `dt-setup.sh rollback`은 이전 바이너리가 호환되지 않을 경우 서비스 중지 전에 거부하고 상향 전 백업을 안내합니다. 구 번들의 명령도 HEAD 형식 검사에서 서비스 중지 전에 거부됩니다. 이전 형식으로의 복구에는 별도 승인된 상향 전 백업 복구 절차가 필요합니다. 상향된 원본에서 일반 복원 활성화를 할 때는 **현재 원본의 새 백업**을 만들고 다시 stage해야 합니다. 상향 전 백업을 그대로 activate하면 현재 archive 상태와 달라 거부됩니다. 과거 자격이나 순번을 재활성화하는 우회는 금지합니다.
 접수·승인 상태 변경과 다운로드 거부는 권위 이벤트에 기록합니다. `authority/audit.jsonl`은 이벤트에서 복원할 수 있는 조회용 파생 파일입니다. nginx 접근 로그는 토큰을 포함하지 않아야 하며, 서비스 로그와 함께 접근 거부를 확인합니다.
 
 백업/복원은 앞의 전용 CLI로 수행합니다. 미완료 retention을 먼저 정리하고, `backup create/verify`로 HEAD·참조 세대·전체 이벤트·release-meta·audit.jsonl·릴리스 파일의 inventory/hash와 정책을 확인합니다. private signing key는 별도 보호 백업이 필요합니다.

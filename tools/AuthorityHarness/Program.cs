@@ -10,6 +10,19 @@ try
 {
     if (args[0] is "intake-crash" or "intake-reopen") return RunIntake(args);
     if (args[0] == "intake-claim-barrier") return await RunIntakeClaimBarrier(args);
+    if (args[0] == "release-retention-crash")
+    {
+        var settings = await JsonFiles.ReadAsync<DistributionSettings>(args[1]);
+        var plan = ReleaseRetention.ReadPlan(args[2]);
+        ReleaseRetention.Boundary.Value = phase =>
+        {
+            if (phase != args[3]) return;
+            Console.WriteLine("RELEASE-MAINTENANCE " + phase);
+            Console.ReadLine();
+        };
+        await ReleaseRetention.ApplyAsync(settings, plan.Action, plan, true);
+        throw new InvalidOperationException("The requested release maintenance boundary was not interrupted.");
+    }
     if (args[0] == "sequence-crash")
     {
         var intake = new IntakeStore(new() { Root = args[1] });

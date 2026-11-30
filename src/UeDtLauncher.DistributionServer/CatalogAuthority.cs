@@ -4,6 +4,8 @@ using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
+internal sealed record ReleaseLifecycle(PublishedRelease Release, DateTimeOffset ArchivedAt, DateTimeOffset? PurgedAt, string Fingerprint);
+
 internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
 {
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
@@ -103,6 +105,9 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
         lock (httpSetGate) Volatile.Write(ref httpSet, null);
     }
 
+    internal ReleaseSidecar? RetiredRequestMetadata(string releaseId, AuthoritySnapshot snapshot) =>
+        ReadCatalog(snapshot).Releases.Find(row => row.Id == releaseId && row.ArchivedAt is not null)?.Fields.ToRequestMetadata();
+
     private PromotionSnapshot BuildSnapshot(AuthoritySnapshot snapshot, bool projectionOnly)
     {
         var catalog = ReadCatalog(snapshot);
@@ -111,13 +116,32 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
         var checkedDirectories = new HashSet<string>(PathComparer);
         using var measurement = DistributionPerformance.MeasurePhase("authority-release-read");
         return new PromotionSnapshot(catalog.PromotionReady,
-            catalog.Releases.Select(entry => LoadRelease(entry, checkedDirectories, projectionOnly)).ToArray(), catalog.Promotions.ToArray());
+            catalog.Releases.Where(entry => entry.ArchivedAt is null)
+                .Select(entry => LoadRelease(entry, checkedDirectories, projectionOnly)).ToArray(), catalog.Promotions.ToArray());
+    }
+
+    internal IReadOnlyList<ReleaseLifecycle> Retired(AuthoritySnapshot snapshot) => ReadCatalog(snapshot).Releases
+        .Where(entry => entry.ArchivedAt is not null)
+        .Select(entry => new ReleaseLifecycle(LoadRelease(entry), entry.ArchivedAt!.Value, entry.PurgedAt, entry.Fingerprint!)).ToArray();
+
+    internal IEnumerable<string> MetadataIds(AuthoritySnapshot snapshot) => ReadCatalog(snapshot).Releases.Select(entry => entry.Id);
+
+    internal CommitPlan Retire(AuthoritySnapshot snapshot, ReleaseRetentionPlan plan, DateTimeOffset at)
+    {
+        var catalog = ReadCatalog(snapshot);
+        var ids = plan.Candidates.Select(candidate => candidate.ReleaseId).ToHashSet(StringComparer.Ordinal);
+        var purge = plan.Action == "purge";
+        var releases = catalog.Releases.Select(entry => !ids.Contains(entry.Id) ? entry : purge
+            ? entry with { PurgedAt = at, Fingerprint = plan.Fingerprint }
+            : entry with { ArchivedAt = at, Fingerprint = plan.Fingerprint }).ToList();
+        return Change(catalog with { SchemaVersion = AuthorityDocuments.ReleaseLifecycleCatalogSchema, Releases = releases },
+            plan.Candidates.Select(candidate => new AuthorityEvent(at, purge ? "release-purged" : "release-archived", candidate.ReleaseId)).ToArray());
     }
 
     internal PublishedRelease? Find(string value, bool byJob = false, AuthoritySnapshot? snapshot = null)
     {
         var catalog = ReadCatalog(snapshot ?? store.ReadSnapshot());
-        var entry = catalog.Releases.Find(row => (byJob ? row.Job : row.Id) == value);
+        var entry = catalog.Releases.Find(row => row.ArchivedAt is null && (byJob ? row.Job : row.Id) == value);
         using var measurement = DistributionPerformance.MeasurePhase("authority-release-read");
         return entry is null ? null : LoadRelease(entry);
     }
@@ -130,6 +154,8 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
             var catalog = ReadCatalog(snapshot);
             var target = catalog.Releases.Find(row => row.Id == selection.ReleaseId && row.Fields.Track == track)
                 ?? throw new InvalidOperationException("Only a published release in this exact track can be promoted.");
+            if (target.ArchivedAt is not null)
+                throw new ReleaseMaintenanceException("release-retired", "Archived or purged releases cannot be promoted.");
             _ = LoadRelease(target);
             var history = catalog.Promotions.Where(entry => entry.Track == track).ToList();
             var current = history.LastOrDefault();
@@ -148,7 +174,7 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
             history.Add(promoted);
             result = new(true, track, revision, target.Id, history);
             var change = Change(catalog with { Promotions = [.. catalog.Promotions, promoted] },
-                new(now, "release-promoted", target.Id));
+                new AuthorityEvent(now, "release-promoted", target.Id));
             ReleasePromotions.BeforeCommit.Value?.Invoke();
             return change;
         });
@@ -183,7 +209,7 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
             var entry = new CatalogRelease(metadata.ReleaseId, jobId, relative, AuthorityDocuments.Hash(bytes), CatalogFields.From(metadata));
             var completedAt = DateTimeOffset.UtcNow;
             var change = Change(catalog with { Releases = [.. catalog.Releases, entry] },
-                new(completedAt, "published", jobId));
+                new AuthorityEvent(completedAt, "published", jobId));
             var jobs = IntakeJobs.Read(snapshot);
             claim.CompletePublication(jobs, completedAt);
             var areas = new Dictionary<AuthorityArea, JsonElement>(change.Areas)
@@ -244,12 +270,13 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
 
     private static void Validate(CatalogDocument catalog)
     {
-        if (catalog.SchemaVersion != AuthorityDocuments.Schema || !catalog.PromotionReady ||
+        if (catalog.SchemaVersion is not (AuthorityDocuments.Schema or AuthorityDocuments.ReleaseLifecycleCatalogSchema) || !catalog.PromotionReady ||
             catalog.Releases is null || catalog.Promotions is null)
             throw new InvalidDataException("Catalog authority is invalid or unready.");
         var tracks = new Dictionary<string, string>(StringComparer.Ordinal);
         var paths = new HashSet<string>(PathComparer);
         var jobs = new HashSet<string>(StringComparer.Ordinal);
+        var retired = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in catalog.Releases)
         {
             if (entry?.Fields is not { } fields || entry.Job is null || entry.MetadataSha256 is not { Length: 64 } ||
@@ -263,9 +290,20 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
             if (entry.Id != selection.ReleaseId || entry.Directory != "releases/" + entry.Id ||
                 !paths.Add(entry.Id) || !tracks.TryAdd(entry.Id, track) || !jobs.Add(entry.Job))
                 throw new InvalidDataException("Catalog release identity or path is invalid.");
+            if (entry.ArchivedAt is { } archived)
+            {
+                if (catalog.SchemaVersion != AuthorityDocuments.ReleaseLifecycleCatalogSchema ||
+                    entry.PurgedAt < archived || entry.Fingerprint is not { Length: 64 } ||
+                    entry.Fingerprint.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+                    throw new InvalidDataException("Catalog release lifecycle is invalid.");
+                retired.Add(entry.Id);
+            }
+            else if (entry.PurgedAt is not null || entry.Fingerprint is not null)
+                throw new InvalidDataException("Published release has unexpected lifecycle fields.");
         }
 
         var current = new Dictionary<string, string>(StringComparer.Ordinal);
+        var previous = new Dictionary<string, string?>(StringComparer.Ordinal);
         long revision = 0;
         foreach (var entry in catalog.Promotions)
         {
@@ -277,7 +315,10 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
                     System.Globalization.DateTimeStyles.None, out _))
                 throw new InvalidDataException("Catalog promotion history is invalid.");
             current[track] = entry.ReleaseId;
+            previous[track] = entry.PreviousRelease;
         }
+        if (current.Values.Any(retired.Contains) || previous.Values.OfType<string>().Any(retired.Contains))
+            throw new InvalidDataException("A protected recommendation was retired.");
     }
 
     private PublishedRelease LoadRelease(CatalogRelease entry, HashSet<string>? checkedDirectories = null, bool projectionOnly = false)
@@ -298,7 +339,8 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
         }
         if (metadata.ReleaseId != entry.Id || CatalogFields.From(metadata) != entry.Fields)
             throw new InvalidDataException("Published metadata identity or catalog fields differ.");
-        var directory = ResolveChecked(payloadRoot, entry.Directory, checkedDirectories);
+        var directory = ResolveChecked(payloadRoot, entry.ArchivedAt is null ? entry.Directory :
+            ReleaseRetention.ArchiveArea + "/" + entry.Id, checkedDirectories);
         if (projectionOnly)
             return new(entry.Id, entry.Job, directory, entry.Fields.ToRequestMetadata());
         // Public callers get their own mutable metadata object, never the cached instance.
@@ -343,20 +385,23 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
     }
 
-    private static CommitPlan Change(CatalogDocument catalog, AuthorityEvent audit)
+    private static CommitPlan Change(CatalogDocument catalog, params AuthorityEvent[] audit)
     {
         Validate(catalog);
         return new(new Dictionary<AuthorityArea, JsonElement>
         {
             [AuthorityArea.Catalog] = JsonSerializer.SerializeToElement(catalog, AuthorityDocuments.Json)
-        }, [audit]);
+        }, audit);
     }
 
     private sealed record CatalogDocument([property: JsonRequired] int SchemaVersion,
         [property: JsonRequired] List<CatalogRelease> Releases, [property: JsonRequired] List<PromotionEvent> Promotions,
         [property: JsonRequired] bool PromotionReady);
 
-    private sealed record CatalogRelease(string Id, string Job, string Directory, string MetadataSha256, CatalogFields Fields);
+    private sealed record CatalogRelease(string Id, string Job, string Directory, string MetadataSha256, CatalogFields Fields,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ArchivedAt = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? PurgedAt = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Fingerprint = null);
     private sealed record HttpCatalogSet((string Path, string Digest) Key, long HeadGeneration, PromotionSnapshot View);
 
     private sealed record CatalogFields(string ProjectId, string? DisplayName, string Environment, string Channel,

@@ -100,6 +100,18 @@ jobs:
           fi
           "$py" tools/test-release-promotion.py --root "$PWD/publish/promotion-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --catalog-proof
 
+      - name: Controlled release retention and recovery proof
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            rid=win-x64; suffix=.exe; py=python
+          else
+            rid=linux-x64; suffix=; py=python3
+          fi
+          dotnet publish tools/AuthorityHarness -c Release -r "$rid" --self-contained false -o publish/authority-harness
+          "$py" -B tools/test-release-retention.py --root "$PWD/publish/release-retention-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --harness "publish/authority-harness/UeDtLauncher.AuthorityHarness$suffix"
+
       - name: Install isolated distribution E2E prerequisites
         if: runner.os == 'Linux'
         run: |

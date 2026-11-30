@@ -18,7 +18,7 @@ public static class RetentionMaintenance
     internal static readonly AsyncLocal<Action<string>?> Boundary = new(); // Test seam only, never CLI/environment input.
     private static StringComparison Comparison => OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
     private static string Hash(object value) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, JsonFiles.Options))).ToLowerInvariant();
-    private static List<RetentionDirectory> Directories(string root)
+    internal static List<RetentionDirectory> Directories(string root)
     {
         var result=new List<RetentionDirectory>();
         void Visit(string path,int depth)
@@ -177,6 +177,7 @@ public static class RetentionMaintenance
             throw new InvalidDataException("Valid plan and explicit --confirm are required.");
         _ = AuthorityStore.InspectExisting(settings.Root, validateHistory: false);
         using var maintenance = ApplyMaintenanceLease(settings.Root);
+        ReleaseRetention.RejectPending(settings.Root);
         var authority = AuthorityStore.InspectExisting(settings.Root).Store;
         using var oldServer = ApplyAuthenticationLease(settings.Root);
         var journalPath = SafePath.ResolveInsideChecked(settings.Root,"retention-" + plan.Fingerprint + ".json");

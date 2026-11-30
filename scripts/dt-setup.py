@@ -25,7 +25,7 @@ import tempfile
 import time
 import uuid
 import warnings
-from dt_setup_guard import (SetupError, UUID, identity, need, process_stamp,
+from dt_setup_guard import (RELEASE_LIFECYCLE_CAPABILITY, SetupError, UUID, identity, need, process_stamp,
                             read_control, recognized_store, version_path)
 
 BASE = Path("/dt")
@@ -135,6 +135,17 @@ def server_config(config):
         "policyPath": str(BASE / "config/access-policy.json"),
         "limits": {"maxZipBytes": 21474836480, "maxExpandedBytes": 22548578304, "maxFiles": 250000},
     }
+
+
+def validate_installed_server_config(config):
+    installed = read_json(BASE / "config/server.json")
+    need(isinstance(installed, dict), "Invalid installed server settings.")
+    retention = installed.pop("releaseRetention", {})
+    maximums = {"maxReleasesPerTrack": 2**31 - 1, "archiveDays": 365000}
+    need(isinstance(retention, dict) and all(key in maximums and type(value) is int and
+         0 <= value <= maximums[key] for key, value in retention.items()),
+         "Invalid releaseRetention in /dt/config/server.json.")
+    need(installed == server_config(config), "The installed origin, signing identity or server settings differ.")
 
 
 def digest(path):
@@ -283,8 +294,7 @@ def managed_paths(config, state):
     if state:
         need(state.get("store_id") is not None, "Installed authority identity is missing. Review the existing authority.")
         recognized_store(state["store_id"])
-        need(read_json(BASE / "config/server.json") == server_config(config),
-             "The installed origin, signing identity or server settings differ.")
+        validate_installed_server_config(config)
         for name, mode in (("signing.pem", 0o400), ("release-public.pem", 0o644)):
             path = BASE / "keys" / name
             need(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.getuid() and
@@ -645,6 +655,8 @@ def validate_journal(data):
                           ("keys", ("signing.pem", "release-public.pem"))):
         install_pairs.update((str(stage / name), str(BASE / folder / name)) for name in names)
     rollback_pairs = {(dest, src) for src, dest in legacy_pairs}
+    update_guard_pairs = {(str(GUARD), str(stage / "previous-guard.py")),
+                          (str(stage / "new-guard.py"), str(GUARD))}
     directories = {str(BASE / folder) for folder in ("config", "keys", "publish", "tools")}
     directories.update(str(p) for p in (LEGACY, VERSIONS))
     user_directories = {str(p) for p in USER_UNIT_DIRECTORIES}
@@ -657,7 +669,7 @@ def validate_journal(data):
             need(isinstance(source, str) and isinstance(dest, str), "Invalid journal rename paths.")
             publish = source == str(stage / "publish") and version_path(dest)
             allowed = (operation == "install" and ((source, dest) in install_pairs or publish) or
-                       operation == "update" and publish or
+                       operation == "update" and (publish or (source, dest) in update_guard_pairs) or
                        operation == "rollback" and (source, dest) in rollback_pairs)
             need(allowed and inode_record(action.get("inode")) and type(action.get("uid")) is int,
                  "Journal rename is outside the operation's permitted paths.")
@@ -767,6 +779,10 @@ def validate_undo_identities(data, state):
         kind = action["kind"]
         if kind == "rename":
             source, dest = Path(action["src"]), Path(action["dest"])
+            if source == GUARD:
+                former = dest if unchanged_rename(dest, action) else source
+                need(state and unchanged_rename(former, action) and digest(former) == state["guard"],
+                     "Former startup guard identity changed in the journal.")
             if not affected.intersection((source, dest)):
                 need(unchanged_rename(source, action) or unchanged_rename(dest, action),
                      "Moved entry identity changed: {}".format(dest))
@@ -806,6 +822,8 @@ def finish_transaction(data):
     if exists(stage):
         allowed = {".owner.json", "publish", "store", "empty-store", "server.json",
                    "access-policy.json", "signing.pem", "release-public.pem"}
+        if data["operation"] == "update":
+            allowed.update(("previous-guard.py", "new-guard.py"))
         need(all(entry.name in allowed for entry in stage.iterdir()), "Unexpected files in transaction staging.")
         for parent, dirs, files in os.walk(str(stage), followlinks=False):
             for name in dirs + files:
@@ -1057,6 +1075,26 @@ def install(config, state, bundle):
         print("Install complete. Generate the one-time administrator request.")
 
 
+def stage_update_guard(tx, bundle, installed_digest):
+    expected = bundle[1][GUARD.name]
+    if expected == installed_digest:
+        return None
+    source = BUNDLE / GUARD.name
+    need(source.is_file() and not source.is_symlink(), "Missing verified startup guard.")
+    with source.open("rb") as original:
+        data = original.read(65537)
+    need(len(data) <= 65536 and hashlib.sha256(data).hexdigest() == expected,
+         "Startup guard no longer matches the verified bundle.")
+    staged = tx.stage / "new-guard.py"
+    with staged.open("xb") as destination:
+        destination.write(data)
+        destination.flush()
+        os.fsync(destination.fileno())
+    sync_dir(tx.stage)
+    need(digest(staged) == expected, "Staged startup guard does not match the verified bundle.")
+    return staged
+
+
 def update(state, bundle):
     need(state and state["active"], "Install before updating.")
     if state["active"] == str(VERSIONS / ("release-" + bundle[0])):
@@ -1070,12 +1108,19 @@ def update(state, bundle):
     with mutation("update") as tx:
         print("Staging verified server and CLI.", flush=True)
         candidate = stage_publish(tx, bundle)
+        staged_guard = stage_update_guard(tx, bundle, state["guard"])
         tx.service(state["boot"], True)
         print("Stopping the service and selecting the new publish.", flush=True)
         stop(state["boot"])
+        if staged_guard is not None:
+            # Renaming both files preserves the inodes used by interrupted undo.
+            tx.move(GUARD, tx.stage / "previous-guard.py")
+            tx.move(staged_guard, GUARD)
+        expected_guard = bundle[1][GUARD.name]
+        need(digest(GUARD) == expected_guard, "Installed startup guard differs from the verified bundle.")
         tx.link(CURRENT, candidate)
         tx.start_service(state["boot"], candidate, state["store_id"])
-        tx.commit(dict(state, active=candidate, history=state["history"] + [state["active"]]))
+        tx.commit(dict(state, active=candidate, history=state["history"] + [state["active"]], guard=expected_guard))
         print("Update complete.")
 
 
@@ -1085,7 +1130,7 @@ def rollback(state):
     previous = history[-1] if history else None
     if previous:
         check_version(previous)
-    with mutation("rollback") as tx:
+    with rollback_authority_guard(state["active"], previous), mutation("rollback") as tx:
         tx.service(mode, service_active(mode))
         stop(mode)
         tx.link(CURRENT, previous)
@@ -1099,6 +1144,31 @@ def rollback(state):
                 tx.move(LEGACY / name, BASE / name)
         tx.commit(dict(state, active=previous, history=history[:-1]))
         print("Rollback complete. Authority, access policy and signing keys are preserved.")
+
+
+@contextlib.contextmanager
+def rollback_authority_guard(active, previous):
+    if previous is None:
+        yield
+        return
+    check_version(active)
+    current = Path(active) / SERVER
+    candidate = Path(previous) / SERVER
+    if RELEASE_LIFECYCLE_CAPABILITY not in output(current, "--help").splitlines():
+        yield
+        return
+    # Hold the same shared flock as serve across the compatibility check and the rollback transaction.
+    with os.fdopen(os.open(str(BASE / "store/.maintenance.lock"), os.O_RDONLY | os.O_NOFOLLOW), "rb") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError("Release maintenance owns the store. Complete it before rollback.")
+        schema = output(current, "release", "format", "--config", BASE / "config/server.json")
+        need(schema in ("1", "2"), "Cannot determine rollback compatibility for the current Catalog format.")
+        need(schema == "1" or RELEASE_LIFECYCLE_CAPABILITY in output(candidate, "--help").splitlines(),
+             "Rollback refused before stopping the service. Release archive upgraded the Catalog format. "
+             "An earlier server requires recovery from a verified pre-upgrade backup.")
+        yield
 
 
 def verify(config, state):

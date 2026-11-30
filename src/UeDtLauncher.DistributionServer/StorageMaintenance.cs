@@ -8,7 +8,9 @@ public static class StorageMaintenance
     {
         Jobs = store.List().Count,
         Directories = new[] { "incoming", "processing", "archive", "releases" }.Select(name => new
-        { Name = name, Bytes = Directory.EnumerateFiles(Path.Combine(store.Root, name), "*", SearchOption.AllDirectories).Sum(p => new FileInfo(p).Length) })
+        { Name = name, Bytes = Directory.EnumerateFiles(Path.Combine(store.Root, name), "*", SearchOption.AllDirectories).Sum(p => new FileInfo(p).Length) }),
+        ReleaseTracks = store.Catalog.Snapshot().Releases.GroupBy(row => ReleaseRetention.Track(row.Metadata))
+            .OrderBy(group => group.Key, StringComparer.Ordinal).Select(group => new { Track = group.Key, Published = group.Count() })
     };
     public static object Cleanup(IntakeStore store, bool apply)
     {

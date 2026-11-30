@@ -2,6 +2,8 @@
 # Run only as root in the isolated dt-setup.Dockerfile container, with a free loop device.
 set -euo pipefail
 [[ ( $# == 2 || $# == 3 ) && -f $1 && -f $2 && -d /dt && -z $(ls -A /dt) ]]
+harness=${UE_DT_RELEASE_PROOF_HARNESS:-}
+[[ -z $harness || -x $harness ]]
 root=$(mktemp -d /var/tmp/uedt-dt-setup.XXXXXXXX)
 chmod 0755 "$root"
 loop=
@@ -348,6 +350,70 @@ rm "$bad/curl"
 setup "$one" verify
 echo 'PASS failed update restored the previous publish and service'
 
+if ! cmp -s "$one/dt_setup_guard.py" "$two/dt_setup_guard.py"; then
+    cat > "$root/guard-staging.py" <<'PYTHON'
+import importlib.util
+import io
+import os
+from pathlib import Path
+import sys
+
+script = Path(sys.argv[1])
+fault = sys.argv[2]
+sys.path.insert(0, str(script.parent))
+spec = importlib.util.spec_from_file_location("fixture_dt_setup", str(script))
+setup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(setup)
+if fault == "digest":
+    publish = setup.stage_publish
+    path_open = Path.open
+
+    def changed_guard(path, *args, **kwargs):
+        if path == script.parent / "dt_setup_guard.py":
+            return io.BytesIO(b"changed after manifest validation")
+        return path_open(path, *args, **kwargs)
+
+    def stage(tx, bundle):
+        candidate = publish(tx, bundle)
+        Path.open = changed_guard
+        return candidate
+
+    setup.stage_publish = stage
+else:
+    fsync = os.fsync
+
+    def stop_during_copy(fd):
+        if os.readlink("/proc/self/fd/{}".format(fd)).endswith("/new-guard.py"):
+            os.ftruncate(fd, 1)
+            os._exit(46)
+        return fsync(fd)
+
+    os.fsync = stop_during_copy
+sys.argv = [str(script), "update"]
+sys.exit(setup.main())
+PYTHON
+    service_before=$(ss -H -ltnp 'sport = :18500')
+    sha256sum /dt/tools/dt_setup_guard.py /dt/.dt-setup/state.json > "$root/before-guard-stage"
+    expect_failure as_user python3 -B "$root/guard-staging.py" "$two/dt-setup.py" digest > "$root/guard-digest" 2>&1
+    grep -qF 'Startup guard no longer matches the verified bundle' "$root/guard-digest"
+    [[ ! -e /dt/.dt-setup/pending.json ]]
+    sha256sum -c "$root/before-guard-stage"
+    [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+    if as_user python3 -B "$root/guard-staging.py" "$two/dt-setup.py" interrupt; then
+        echo 'Expected interruption during startup guard staging' >&2
+        exit 1
+    else
+        [[ $? == 46 ]]
+    fi
+    [[ -f /dt/.dt-setup/pending.json ]]
+    expect_failure setup "$two" install > "$root/guard-recovery" 2>&1
+    grep -qF 'Another bundle is installed. Use update.' "$root/guard-recovery"
+    [[ ! -e /dt/.dt-setup/pending.json && $(readlink /dt/publish/dt-current) == "$active" ]]
+    sha256sum -c "$root/before-guard-stage"
+    [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+    echo 'PASS changed guard digest and interrupted guard staging preserve the active service'
+fi
+
 setup "$two" update
 [[ $(readlink /dt/publish/dt-current) != "$active" ]]
 second=$(readlink /dt/publish/dt-current)
@@ -387,3 +453,107 @@ setup "$one" install
 setup "$one" verify
 authority | diff -u "$root/authority" -
 echo 'PASS initial rollback and reinstall preserve authority and keys'
+
+# The real format-transition rehearsal requires a legacy first bundle and an archive-capable second bundle.
+capability='release format reports the current catalog schema and support for catalog schema 2.'
+old_help=$(as_user "$one/server-linux-x64/UeDtLauncher.DistributionServer" --help)
+new_help=$(as_user "$two/server-linux-x64/UeDtLauncher.DistributionServer" --help)
+if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
+    lifecycle=/dt/release-lifecycle-proof
+    install -d -o dt2prod -g dt2prod -m 0700 "$lifecycle"
+    original_active=$(readlink /dt/publish/dt-current)
+    setup "$two" update
+    server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+    launcher=/dt/publish/dt-current/linux-x64/UeDtLauncher
+    config=/dt/config/server.json
+    as_user "$server" usage --config "$config" > "$root/usage.json"
+    as_user "$server" release prune --dry-run --config "$config" > "$root/preview.json"
+    [[ $(as_user "$server" release format --config "$config") == 1 ]]
+    setup "$one" rollback
+    [[ $(readlink /dt/publish/dt-current) == "$original_active" ]]
+    setup "$one" verify
+    echo 'PASS preview and usage allow rollback to the legacy server'
+
+    setup "$two" update
+    incoming=/dt/store/incoming/release-lifecycle
+    as_user mkdir "$incoming"
+    as_user python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"x"); z.writestr("game.bin",b"fixture"); z.close()' "$incoming/fixture.zip"
+    track=(--project-id demo --environment prod --channel stable --platform linux-x64 --version 1.0.0)
+    as_user "$launcher" release-metadata --zip "$incoming/fixture.zip" "${track[@]}" --entry-point game.bin --output "$incoming/release.json"
+    job=$(as_user "$server" ingest "$incoming" --config "$config" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+    as_user "$server" approve "$job" --config "$config"
+    as_user python3 -B /dt/tools/dt-setup-cron.py stop
+    as_user "$server" backup create --output "$lifecycle/pre-upgrade" --config "$config"
+    as_user "$server" backup verify --backup "$lifecycle/pre-upgrade" --config "$config"
+    as_user "$server" release delete "${track[@]}" --plan "$lifecycle/delete.json" --config "$config"
+    if [[ -n $harness ]]; then
+        sha256sum /dt/store/authority/HEAD /dt/.dt-setup/state.json > "$root/before-pending-archive"
+        pending_active=$(readlink /dt/publish/dt-current)
+        as_user python3 - "$server" "$config" "$lifecycle/delete.json" <<'PYTHON'
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/dt/tools")
+import dt_setup_guard
+
+# Take exactly the legacy guard's lease, then attempt real archive apply before exec.
+state = dt_setup_guard.read_control(dt_setup_guard.STATE)
+lease = dt_setup_guard.admit_legacy(state["store_id"])
+try:
+    result = subprocess.run(
+        [sys.argv[1], "release", "delete", "--apply", "--plan", sys.argv[3], "--confirm", "--config", sys.argv[2]],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    if result.returncode == 0 or b"release-maintenance-lock" not in result.stderr:
+        raise RuntimeError("Archive apply crossed legacy admission's shared lease")
+finally:
+    os.close(lease)
+PYTHON
+        [[ ! -e /dt/store/.release-retention.json ]]
+        sha256sum -c "$root/before-pending-archive"
+        echo 'PASS legacy startup admission holds the shared lease before server handoff'
+        as_user python3 - "$harness" "$config" "$lifecycle/delete.json" <<'PYTHON'
+import select
+import subprocess
+import sys
+
+command = [sys.argv[1], "release-retention-crash", sys.argv[2], sys.argv[3], "journal-written"]
+child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+try:
+    ready, _, _ = select.select([child.stdout], [], [], 30)
+    if not ready or child.stdout.readline() != b"RELEASE-MAINTENANCE journal-written\n":
+        raise RuntimeError("Owned archive apply did not reach its pre-HEAD boundary")
+finally:
+    child.kill()
+    child.wait(timeout=10)
+PYTHON
+        sha256sum /dt/store/.release-retention.json >> "$root/before-pending-archive"
+        expect_failure setup "$one" rollback > "$root/blocked-pending-archive" 2>&1
+        grep -qF 'Release retention journal requires a compatible server' /dt/.dt-setup/cron.log
+        sha256sum -c "$root/before-pending-archive"
+        [[ $(readlink /dt/publish/dt-current) == "$pending_active" && ! -e /dt/.dt-setup/pending.json ]]
+        [[ -z $(ss -H -ltn 'sport = :18500') ]]
+        echo 'PASS retained legacy setup cannot start while the schema-1 archive journal is pending'
+    else
+        as_user "$server" release delete --apply --plan "$lifecycle/delete.json" --confirm --config "$config"
+    fi
+    as_user python3 -B /dt/tools/dt-setup-cron.py start
+    wait_http /api/v1/catalog 401
+    [[ $(as_user "$server" release format --config "$config") == 2 && ! -e /dt/store/.release-retention.json ]]
+    as_user python3 -c 'import json,sys; p=sys.argv[1]; data=json.load(open(p)); data["releaseRetention"]={"maxReleasesPerTrack":4,"archiveDays":7}; open(p,"w").write(json.dumps(data))' "$config"
+    setup "$two" verify
+    upgraded_active=$(readlink /dt/publish/dt-current)
+    service_before=$(ss -H -ltnp 'sport = :18500')
+    sha256sum /dt/.dt-setup/state.json /dt/store/authority/HEAD > "$root/before-blocked-rollback"
+    expect_failure setup "$two" rollback > "$root/blocked-rollback" 2>&1
+    grep -qF 'Rollback refused before stopping the service' "$root/blocked-rollback"
+    grep -qF 'pre-upgrade backup' "$root/blocked-rollback"
+    # The retained older script validates the outer HEAD before it can open a rollback transaction.
+    expect_failure setup "$one" rollback > "$root/blocked-legacy-entrypoint" 2>&1
+    grep -qF 'Invalid authority HEAD schema' "$root/blocked-legacy-entrypoint"
+    [[ $(readlink /dt/publish/dt-current) == "$upgraded_active" && ! -e /dt/.dt-setup/pending.json ]]
+    [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+    sha256sum -c "$root/before-blocked-rollback"
+    setup "$two" verify
+    echo 'PASS archive format transition refuses legacy rollback before touching the active service'
+fi

@@ -74,6 +74,7 @@ internal sealed class AuthoritySnapshot(
 internal static class AuthorityDocuments
 {
     internal const int Schema = 1;
+    internal const int ReleaseLifecycleCatalogSchema = 2;
     internal const string Events = "events";
     internal static IReadOnlyList<AuthorityArea> Areas { get; } = Array.AsReadOnly(Enum.GetValues<AuthorityArea>());
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -133,7 +134,8 @@ internal static class AuthorityDocuments
 
     internal static void Validate(AuthorityHead head, AuthorityLayout layout)
     {
-        if (head.Schema != Schema || head.Generation < 0 ||
+        if (head.Schema is not (Schema or ReleaseLifecycleCatalogSchema) || head.Generation < 0 ||
+            (head.Generation == 0 && head.Schema != Schema) ||
             head.Previous != (head.Generation == 0 ? null : head.Generation - 1) ||
             head.Files?.Count != Areas.Count + 1 || head.Sha256?.Count != Areas.Count + 1 ||
             head.HeadSha256 != Seal(head).HeadSha256)
@@ -150,7 +152,7 @@ internal static class AuthorityDocuments
         }
     }
 
-    internal static JsonElement ValidateArea(JsonElement document)
+    internal static JsonElement ValidateArea(JsonElement document, bool catalog = false)
     {
         if (document.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Authority area must be a JSON object.");
@@ -159,7 +161,8 @@ internal static class AuthorityDocuments
             if (!names.Add(property.Name))
                 throw new InvalidDataException("Authority area has a duplicate field.");
         if (!document.TryGetProperty("schemaVersion", out var version) ||
-            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var schema) || schema != Schema)
+            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var schema) ||
+            (schema != Schema && (!catalog || schema != ReleaseLifecycleCatalogSchema)))
             throw new InvalidDataException("Authority area schema is unsupported.");
         return document;
     }

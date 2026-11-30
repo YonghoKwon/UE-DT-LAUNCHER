@@ -187,14 +187,24 @@ public static class DistributionHttp
                     await next(); return;
                 }
                 var path = context.Request.Path.Value ?? "";
-                if (path == "/internal/authorize")
+                var authorizationSubrequest = path == "/internal/authorize";
+                if (authorizationSubrequest)
                 {
                     if (signedRequests) { context.Response.StatusCode = 404; return; }
                     path = context.Request.Headers["X-Original-URI"].ToString().Split('?')[0];
                 }
                 PublishedRelease? release = null;
                 if (TryGetReleaseId(path, out var releaseId))
+                {
                     release = ReadReleaseAuthority(() => store.Catalog.FindForRequest(releaseId, authority));
+                    if (release is null &&
+                        ReadReleaseAuthority(() => store.Catalog.RetiredRequestMetadata(releaseId, authority)) is { } retired &&
+                        client.AllowsRelease(retired))
+                    {
+                        if (ConsumeProof()) context.Response.StatusCode = authorizationSubrequest ? 204 : 404;
+                        return;
+                    }
+                }
                 if (release is null || !client.AllowsRelease(release.Metadata))
                 {
                     try { store.Audit("download-denied", clientId); }

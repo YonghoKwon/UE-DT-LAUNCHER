@@ -22,6 +22,7 @@ public sealed class DistributionSettings
     public string AuthenticationMode { get; set; } = "bearer";
     public int? MaxApiRequestsPerSecond { get; set; }
     public int? MaxConcurrentDownloads { get; set; }
+    public ReleaseRetentionSettings ReleaseRetention { get; set; } = new();
 }
 
 public sealed partial class IntakeStore
