@@ -25,6 +25,7 @@ public static class DistributionHttp
         internal Func<HttpContext, Task>? BeforeFile;
         internal TimeProvider? Clock;
         internal Action<long>? AfterCatalogSnapshotRead;
+        internal Action<string>? UploadBoundary;
     }
     internal static WebApplication CreateApplicationCore(IntakeStore store,TestHooks? hooks)
     {
@@ -41,6 +42,14 @@ public static class DistributionHttp
         if (publicUri.Scheme is not ("http" or "https") || publicUri.UserInfo.Length != 0 || publicUri.AbsolutePath != "/" || publicUri.Query.Length != 0 || publicUri.Fragment.Length != 0)
             throw new InvalidDataException("PublicUrl must be a plain HTTP(S) origin.");
         var signedRequests = store.Settings.AuthenticationMode == "request-signature-v1";
+        IAccessPolicyProvider provider = new FileAccessPolicyProvider(store.Settings.PolicyPath);
+        if (store.Settings.HttpUploads is null) throw new InvalidDataException("Missing HTTP upload settings.");
+        var uploads = store.Settings.HttpUploads.Enabled && signedRequests ? new SignedUploadSessions(store, provider, hooks?.UploadBoundary, hooks?.Clock) : null;
+        if (uploads is not null)
+        {
+            builder.Services.AddSingleton(uploads);
+            builder.Services.AddHostedService<SignedUploadRecovery>();
+        }
         builder.Services.AddSingleton<AuthenticationProcessLease>(_ => new(store.Root));
         builder.Services.AddSingleton<DeviceAuthenticationState>(_ => new(RequestSignatures.Origin(publicUri)));
         // Never log request targets: the authentication challenge query and headers are not diagnostics.
@@ -56,7 +65,6 @@ public static class DistributionHttp
         var assets = new PublishedAssetCache(store.Catalog.ValidateRequestReleasePath);
         var limits = new DistributionRequestLimits(store.Settings,hooks?.Clock);
         var sequences = new CatalogSequenceAllocator(store);
-        IAccessPolicyProvider provider = new FileAccessPolicyProvider(store.Settings.PolicyPath);
         app.Lifetime.ApplicationStopped.Register(() => app.Logger.LogInformation("DistributionPerformance {Metrics}",
             JsonSerializer.Serialize(DistributionPerformance.Snapshot())));
         app.Use(async (context, next) =>
@@ -64,7 +72,38 @@ public static class DistributionHttp
             using var measurement = DistributionPerformance.MeasureRequest();
             // Catalogs contain client-specific grants and a fresh anti-replay sequence, including errors.
             if (context.Request.Path == "/api/v1/catalog") context.Response.Headers.CacheControl = "no-store";
-            if (context.Request.Method is not ("GET" or "HEAD")) { context.Response.StatusCode = 405; return; }
+            var uploadPath = context.Request.Path.StartsWithSegments("/releases/_uploads", StringComparison.OrdinalIgnoreCase);
+            if (!uploadPath && context.Request.Method is not ("GET" or "HEAD")) { context.Response.StatusCode = 405; return; }
+            UploadRoute? upload = null;
+            string? digest = null;
+            long? bodyLength = null;
+            if (uploadPath)
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                if (!signedRequests) { context.Response.StatusCode = 401; return; }
+                if (uploads is null) { context.Response.StatusCode = 404; return; }
+                var rawUpload = context.Features.Get<IHttpRequestFeature>()?.RawTarget ?? "";
+                upload = UploadProtocol.Parse(context.Request.Method, rawUpload);
+                if (upload is null) { context.Response.StatusCode = 400; return; }
+                var headers = context.Request.Headers;
+                if (!headers.ContainsKey("Signature") || !headers.ContainsKey("Signature-Input") ||
+                    !headers.ContainsKey(RequestSignatures.ChallengeHeader))
+                { context.Response.StatusCode = 401; return; }
+                if (headers.ContainsKey("Transfer-Encoding") || headers.ContainsKey("Content-Encoding") || headers.ContainsKey("Range"))
+                { context.Response.StatusCode = 400; return; }
+                if (context.Request.Method == "PUT")
+                {
+                    var values = headers["Content-Digest"];
+                    bodyLength = context.Request.ContentLength;
+                    if (bodyLength is null || values.Count != 1 || string.IsNullOrEmpty(values[0]))
+                    { context.Response.StatusCode = 400; return; }
+                    digest = values[0];
+                    var maximum = upload.Operation == "chunks" ? UploadProtocol.ChunkBytes : UploadProtocol.MaxSidecarBytes;
+                    if (bodyLength > maximum) { context.Response.StatusCode = 413; return; }
+                }
+                else if (context.Request.ContentLength is > 0 || headers.ContainsKey("Content-Digest"))
+                { context.Response.StatusCode = 400; return; }
+            }
             var address = DistributionClientAddress.Resolve(context.Connection.RemoteIpAddress, context.Request.Headers["X-Distribution-Client-IP"].ToArray());
             if (!limits.AllowRequest()) { context.Response.StatusCode = 429; context.Response.Headers.RetryAfter = "1"; return; }
             using var downloadSlot = context.Request.Path.Value?.Contains("/files/", StringComparison.Ordinal) == true ? limits.Download() : null;
@@ -96,13 +135,13 @@ public static class DistributionHttp
             {
                 using var authMeasurement = DistributionPerformance.MeasureAuthentication();
                 authority = store.Authority.ReadRequestSnapshot(
-                    !signedRequests || context.Request.Path != "/internal/authorize",
+                    upload is null && (!signedRequests || context.Request.Path != "/internal/authorize"),
                     verifyCatalogBytes: context.Request.Path == "/api/v1/catalog");
                 if (context.Request.Path == "/api/v1/catalog") hooks?.AfterCatalogSnapshotRead?.Invoke(authority.Generation);
                 CredentialAuthority.RequestSnapshot.Value = authority;
                 if (signedRequests)
                 {
-                    if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding") ||
+                    if (upload is null && (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding")) ||
                         context.Request.Headers.Keys.Any(k => k.StartsWith("If-", StringComparison.OrdinalIgnoreCase)) || context.Request.Headers.ContainsKey("Authorization"))
                         throw new InvalidDataException("Unsupported signed request.");
                     static string Header(HttpContext c, string name)
@@ -115,7 +154,9 @@ public static class DistributionHttp
                     var target = RequestSignatures.Origin(publicUri) + raw;
                     var challenge = Header(context, RequestSignatures.ChallengeHeader);
                     var range = context.Request.Headers.ContainsKey("Range") ? Header(context, "Range") : null;
-                    proof = RequestSignatures.Parse(Header(context, "Signature-Input"), context.Request.Method, target, range is not null);
+                    var input = Header(context, "Signature-Input");
+                    proof = upload is null ? RequestSignatures.Parse(input, context.Request.Method, target, range is not null)
+                        : RequestSignatures.ParseUpload(input, context.Request.Method, target);
                     var registered = deviceKeys.Find(proof.KeyId);
                     if (registered is null || registered.Revoked)
                     {
@@ -124,7 +165,9 @@ public static class DistributionHttp
                     }
                     var signature = Header(context, "Signature");
                     deviceFailure = "signature-mismatch";
-                    if (!RequestSignatures.Verify(proof, challenge, range, signature, registered.PublicKeyPem))
+                    var verified = upload is null ? RequestSignatures.Verify(proof, challenge, range, signature, registered.PublicKeyPem)
+                        : RequestSignatures.VerifyUpload(proof, challenge, bodyLength, digest, signature, registered.PublicKeyPem);
+                    if (!verified)
                     { RejectDevice(context, 401, deviceFailure); return; }
                     if (!authentication.TryValidate(challenge, proof.KeyId, out challengeDeadline))
                     { context.Response.StatusCode = 401; context.Response.Headers["X-UE-DT-Auth-Error"] = "stale-challenge"; return; }
@@ -173,6 +216,26 @@ public static class DistributionHttp
                 {
                     if (signedRequests) RejectDevice(context, 403, client is null ? "client-missing" : "ip-mismatch");
                     else context.Response.StatusCode = 403;
+                    return;
+                }
+                if (upload is not null)
+                {
+                    if (!ConsumeProof()) return;
+                    try
+                    {
+                        var result = await uploads!.HandleAsync(upload, clientId, proof!.KeyId, address, client, context.Request.Body,
+                            bodyLength, digest, context.RequestAborted);
+                        context.Response.StatusCode = result.Code;
+                        if (result.Code == 429) context.Response.Headers.RetryAfter = "1";
+                        if (result.Receipt is not null)
+                        {
+                            var payload = JsonSerializer.Serialize(result.Receipt, JsonFiles.Options);
+                            var receipt = new SignedUploadStatus(payload, publisher.Sign(UploadProtocol.Binding(proof, payload)));
+                            await Results.Json(receipt, JsonFiles.Options, statusCode: result.Code).ExecuteAsync(context);
+                        }
+                    }
+                    catch (Exception error) when (error is InvalidDataException or ArgumentException or JsonException)
+                    { context.Response.StatusCode = 400; }
                     return;
                 }
                 if (context.Request.Path == "/api/v1/catalog")

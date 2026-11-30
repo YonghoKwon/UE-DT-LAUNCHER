@@ -6,6 +6,19 @@ if [[ $# -ne 1 ]]; then
     exit 2
 fi
 
+server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+if [[ -x $server ]]; then
+    exec "$server" release intake-ftp --source "$1" --config /dt/config/server.json
+fi
+# Preserve the bundled standalone copy workflow used before the service is installed.
+# The managed same-filesystem FTP inbox always needs the active server command.
+case $1 in
+    /dt/store/ftp-inbox|/dt/store/ftp-inbox/*)
+        printf 'The managed FTP inbox requires the active DistributionServer.\n' >&2
+        exit 1
+        ;;
+esac
+
 exec python3 - "$1" <<'PY'
 import fcntl
 import hashlib

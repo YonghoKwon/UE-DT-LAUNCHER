@@ -74,8 +74,8 @@ Windows 개발 PC에서 먼저 연습하려면 [Windows 시험 배포 서버 실
 
 ### 개발자
 
-1. OS별 패키지 ZIP과 업로드 프로필을 준비합니다. 전용 SSH 계정이 승인된 환경에서 `upload`로 제출합니다.
-2. `upload status --profile upload.profile.json --upload-id <ID> --wait`로 접수를 확인하고 운영자가 서버 콘솔에서 승인합니다.
+1. 회사 기본 경로는 FTP입니다. 개발자는 ZIP과 외부 JSON을 제출하고 운영자는 `/dt/tools/uedt-intake.sh`로 접수합니다. [회사 FTP 반입](docs/reference/distribution-workflow.md#회사-ftp-반입과-접수)
+2. 관리자가 허용한 개발자 PC는 `publish-package`로 서명 HTTP 업로드를 선택할 수 있습니다. 운영자는 접수 상태를 확인하고 `release accept` 또는 콘솔로 승인합니다. [선택형 서명 HTTP 업로드](docs/reference/distribution-workflow.md#선택형-서명-http-업로드)
 3. 개발자 런처에서 허용된 정확한 버전을 검증합니다. 운영자가 콘솔에서 해당 버전을 권장판으로 승격합니다. [개발자·운영자 배포 단계](docs/reference/feature-workflow.md#b-새-버전마다-zip--승인된-배포)
 
 ### 사용자

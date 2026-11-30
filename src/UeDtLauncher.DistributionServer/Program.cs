@@ -15,13 +15,15 @@ if (arguments.Contains("--help"))
     Console.WriteLine("usage [--capacity-only] reports disk headroom and, by default, logical storage bytes and published release counts.");
     Console.WriteLine("promote --project-id id --environment prod --channel stable --platform windows-x64 --version version --expected-revision N --reason text; promotion inspect uses the same track flags without version/revision/reason.");
     Console.WriteLine("client-key add --client id --public-key device-public.json | client-key list | client-key revoke --key-id id; append --config server.json");
-    Console.WriteLine("client-enroll --from folder --grant project:environment:channel [--grant project:environment:channel] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
+    Console.WriteLine("client-enroll --from folder --grant project:environment:channel [--grant project:environment:channel] [--allow-upload] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
+    Console.WriteLine("client-upload list | grant/revoke --client id [--client id] --dry-run or --confirm fingerprint; append --config server.json.");
     Console.WriteLine("token-issue client [--expires-at UTC/offset-ISO] | token-list | token-revoke-id --id management-id; client-key add also accepts --expires-at. No expiry is invented for existing credentials.");
     Console.WriteLine("backup plan/create --output new-dir/verify --backup dir; restore plan/stage --backup dir --target empty-dir/activate --target dir --confirm");
     Console.WriteLine("retention inspect/plan --jobs failed-id or --temporary processing/dir --output plan.json/apply --plan plan.json --confirm; stop serve/watch before apply.");
     Console.WriteLine("release prune|delete|purge --dry-run or --plan new.json; release prune|delete|purge --apply --plan plan.json --confirm. Preview first and stop serve/watch before applying.");
     Console.WriteLine("release format reports the current catalog schema and support for catalog schema 2.");
     Console.WriteLine("retention-policy show | set [--project ID] [--max-releases-per-track N] [--archive-days D] | unset --project ID. Repeat set/unset with --confirm <preview confirmation> to save settings only.");
+    Console.WriteLine("release intake-ftp --source <completed-ftp-folder>; release accept --upload-id id --reason text or --no-promote; append --config server.json.");
     Console.WriteLine("console --config server.json: terminal-only Korean guided operations; approvals and promotions remain separate. --error-details shows exception types only.");
     return;
 }
@@ -59,6 +61,29 @@ DateTimeOffset? Expiry()
         (!text.EndsWith('Z') && !System.Text.RegularExpressions.Regex.IsMatch(text, @"[+-]\d\d:\d\d$")))
         throw new ArgumentException("--expires-at requires an explicit UTC/offset ISO timestamp.");
     return value;
+}
+if (action == "client-upload")
+{
+    var ids = new List<string>();
+    string? fingerprint = null;
+    var dry = false;
+    for (var index = 2; index < arguments.Count; index++)
+    {
+        var flag = arguments[index];
+        if (flag == "--dry-run" && !dry) { dry = true; continue; }
+        if (flag is not ("--client" or "--confirm") || index + 1 == arguments.Count ||
+            arguments[index + 1].StartsWith("--", StringComparison.Ordinal))
+            throw new ArgumentException("Invalid client-upload option.");
+        var value = arguments[++index];
+        if (flag == "--client") ids.Add(value);
+        else if (fingerprint is null) fingerprint = value;
+        else throw new ArgumentException("Duplicate confirmation.");
+    }
+    var verb = arguments.ElementAtOrDefault(1) ?? "";
+    if (verb == "list" && (ids.Count != 0 || dry || fingerprint is not null)) throw new ArgumentException("client-upload list takes no filters.");
+    var result = await ClientEnrollment.UploadGrantsAsync(settings, verb, ids.ToArray(), dry, fingerprint);
+    Console.WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options));
+    return;
 }
 if (action == "promotion" && arguments.ElementAtOrDefault(1) == "migrate")
 {
@@ -104,6 +129,28 @@ ReleaseSelection Selection(bool version) => new(RequiredOption("--project-id"), 
 if (action == "release")
 {
     var command = arguments.ElementAtOrDefault(1) ?? "";
+    if (command == "accept")
+    {
+        var reason = arguments.Contains("--reason") ? RequiredOption("--reason") : null;
+        Environment.ExitCode = await ReleaseAccept.RunAsync(settings, RequiredOption("--upload-id"), reason,
+            arguments.Contains("--no-promote"), Console.In, Console.Out, !Console.IsInputRedirected);
+        return;
+    }
+    if (command == "intake-ftp")
+    {
+        var submission = await FtpIntake.SubmitAsync(new IntakeStore(settings), RequiredOption("--source"), CancellationToken.None,
+            path => Console.WriteLine("Intake path: " + path));
+        Console.WriteLine(JsonSerializer.Serialize(submission, JsonFiles.Options));
+        if (submission.PreservedAt is { } path)
+        {
+            var cleanup = submission.State is "failed" or "rejected"
+                ? $"Use console 7 or retention plan --jobs {submission.JobId}."
+                : "Review the pending FTP journal before cleanup.";
+            Console.Error.WriteLine("FTP original preserved at " + path + ". " + cleanup);
+            Environment.ExitCode = 1;
+        }
+        return;
+    }
     if (command == "format")
     {
         ReleaseRetention.RejectPending(settings.Root);
@@ -210,6 +257,11 @@ catch (AuthorityRootException error) when (error.Kind == AuthorityRootKind.Mount
 catch (ReleaseMaintenanceException error)
 {
     Console.Error.WriteLine($"ERROR [{error.Code}] {error.Message}");
+    Environment.ExitCode = 1;
+}
+catch (IntakeOperationException error)
+{
+    Console.Error.WriteLine(error.Message);
     Environment.ExitCode = 1;
 }
 catch(Exception error)

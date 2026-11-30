@@ -4,7 +4,7 @@ using System.Text.Unicode;
 
 namespace UeDtLauncher.Distribution;
 
-internal static class ClientEnrollment
+internal static partial class ClientEnrollment
 {
     private static readonly JsonSerializerOptions PlanJson = new(JsonFiles.Options)
     {
@@ -69,6 +69,7 @@ internal static class ClientEnrollment
         var registered = keys.List().ToDictionary(key => key.KeyId, StringComparer.Ordinal);
         var rows = new List<EnrollmentRow>();
         var clientsToAdd = new List<ClientAccess>();
+        var uploadChanges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var candidate in inputs.Candidates)
         {
             var bundle = candidate.Bundle;
@@ -80,13 +81,27 @@ internal static class ClientEnrollment
             }
             var keepPolicy = clientIds.Contains(bundle.ClientId);
             if (!keepPolicy)
-                clientsToAdd.Add(new ClientAccess { Id = bundle.ClientId, Addresses = candidate.Addresses, Grants = inputs.Grants });
-            rows.Add(new(candidate, old is null, keepPolicy));
+                clientsToAdd.Add(new ClientAccess
+                {
+                    Id = bundle.ClientId, Addresses = candidate.Addresses, Grants = inputs.Grants,
+                    UploadGrants = inputs.AllowUpload ? UploadScopes(inputs.Grants) : null
+                });
+            var current = existingPolicy.Clients.SingleOrDefault(client => client.Id == bundle.ClientId);
+            var scopes = current is null ? inputs.AllowUpload ? UploadScopes(inputs.Grants) : null : current.UploadGrants;
+            if (current is not null && inputs.AllowUpload)
+            {
+                var proposed = (scopes ?? []).Concat(UploadScopes(current.Grants)).Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal).ToList();
+                if (!(scopes ?? []).SequenceEqual(proposed, StringComparer.Ordinal)) uploadChanges.Add(current.Id, proposed);
+                scopes = proposed;
+            }
+            rows.Add(new(candidate, old is null, keepPolicy, scopes));
         }
         if (errors.Count != 0) throw new EnrollmentInputException(errors);
-        if (clientsToAdd.Count == 0) return new(rows, original, null);
+        if (clientsToAdd.Count == 0 && uploadChanges.Count == 0) return new(rows, original, null);
 
-        var merged = AppendClients(original, clientsToAdd);
+        var merged = clientsToAdd.Count == 0 ? original : AppendClients(original, clientsToAdd);
+        if (uploadChanges.Count > 0) merged = ReplaceUploadScopes(merged, uploadChanges);
         _ = ParsePolicy(merged);
         return new(rows, original, merged);
     }
@@ -128,6 +143,7 @@ internal static class ClientEnrollment
             throw new EnrollmentInputException(["Access policy exceeds the allowed size."]);
         try
         {
+            FileAccessPolicyProvider.ValidateUploadGrantFields(bytes);
             using var document = JsonDocument.Parse(bytes);
             if (document.RootElement.ValueKind != JsonValueKind.Object || document.RootElement.EnumerateObject()
                     .Count(property => property.Name.Equals("clients", StringComparison.OrdinalIgnoreCase)) > 1)
@@ -241,11 +257,12 @@ internal static class ClientEnrollment
                 row.Candidate.Bundle.ClientId,
                 row.Candidate.Bundle.KeyId,
                 Key = row.AddKey ? "add" : "existing key retained",
-                Policy = row.KeepPolicy ? "기존 항목 유지" : "add"
+                Policy = row.KeepPolicy ? "기존 항목 유지" : "add",
+                row.UploadGrants
             })
         }, PlanJson));
 
-    private sealed record EnrollmentRow(EnrollmentCandidate Candidate, bool AddKey, bool KeepPolicy);
+    private sealed record EnrollmentRow(EnrollmentCandidate Candidate, bool AddKey, bool KeepPolicy, List<string>? UploadGrants);
     private sealed record EnrollmentPlan(List<EnrollmentRow> Rows, byte[] OriginalPolicy, byte[]? MergedPolicy)
     {
         internal bool HasChanges => MergedPolicy is not null || Rows.Any(row => row.AddKey);

@@ -81,6 +81,20 @@ internal static class MaintenanceStorage
         handle.Dispose();
         return null;
     }
+
+    internal static string RegularFileIdentity(FileStream stream)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            var identity = LinuxFileAccess.Inspect(stream.SafeFileHandle);
+            if ((identity.Mode & 0xf000) != 0x8000) throw new IOException("Expected a regular file.");
+            return $"linux:{identity.Device}:{identity.Inode}";
+        }
+        if (OperatingSystem.IsWindows() && GetFileInformationByHandle(stream.SafeFileHandle, out var info) &&
+            ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) == 0)
+            return $"win:{info.Volume}:{info.IndexHigh}:{info.IndexLow}";
+        throw new IOException("Regular file identity is unavailable.");
+    }
     [StructLayout(LayoutKind.Sequential)]private struct FileInfoNative{public uint Attributes,CreationLow,CreationHigh,AccessLow,AccessHigh,WriteLow,WriteHigh,Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;}
     [DllImport("kernel32.dll",EntryPoint="CreateFileW",CharSet=CharSet.Unicode,SetLastError=true)]private static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
     [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]private static extern bool GetFileInformationByHandle(SafeFileHandle handle,out FileInfoNative info);

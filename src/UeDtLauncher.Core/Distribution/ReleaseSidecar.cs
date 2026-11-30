@@ -56,6 +56,12 @@ public sealed class ReleaseSidecar
 
     public static string Relative(string value)
     {
+        if (string.IsNullOrEmpty(value) || value.Length > 4096)
+            throw new InvalidDataException("Package path exceeds its length limit.");
+        var depth = 1;
+        foreach (var character in value)
+            if (character is '/' or '\\' && ++depth > 128)
+                throw new InvalidDataException("Package directory depth exceeds its limit.");
         var normalized = value.Replace('\\', '/');
         if (string.IsNullOrWhiteSpace(value) || normalized.Split('/').Any(s =>
                 s is "" or "." or ".." || s.EndsWith('.') || s.EndsWith(' ') ||
@@ -124,7 +130,7 @@ public static class SidecarPackageValidator
         return result.Expanded;
     }
 
-    private static async Task<(Dictionary<string, bool> Entries, long Expanded, ZipArchive Archive)> InspectArchiveAsync(
+    private static async Task<(PackagePathTree Entries, long Expanded, ZipArchive Archive)> InspectArchiveAsync(
         string zipPath, ReleaseSidecar metadata, ZipIntakeLimits? limits, CancellationToken token,
         IProgress<PackageWorkProgress>? progress)
     {
@@ -151,32 +157,23 @@ public static class SidecarPackageValidator
         try
         {
         if (archive.Entries.Count > limits.MaxFiles) throw new InvalidDataException("ZIP entry limit exceeded.");
-        var comparer = metadata.Platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var entries = new Dictionary<string, bool>(comparer);
+        var entries = new PackagePathTree(metadata.Platform);
+        var prefix = metadata.PayloadRoot == "." ? "" : ReleaseSidecar.Relative(metadata.PayloadRoot) + "/";
+        var required = metadata.ExecutablePaths.Append(metadata.EntryPoint)
+            .Concat(new[] { metadata.HeroPath, metadata.ThumbnailPath }.OfType<string>())
+            .Select(path => prefix + ReleaseSidecar.Relative(path)).ToArray();
+        foreach (var path in required) entries.Prefer(path);
         long expanded = 0;
         foreach (var entry in archive.Entries)
         {
-            var directory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
-            var relative = ReleaseSidecar.Relative(entry.FullName.TrimEnd('/', '\\'));
-            var type = (entry.ExternalAttributes >> 16) & 0xF000;
-            if (type != 0 && type != 0x8000 && type != 0x4000)
-                throw new InvalidDataException("Links and special ZIP entries are not allowed.");
-            if (!entries.TryAdd(relative, directory)) throw new InvalidDataException("Duplicate ZIP path.");
+            var item = PackagePathTree.Inspect(entry);
+            entries.Add(item.Path, item.Directory);
             expanded = checked(expanded + entry.Length);
             if (expanded > limits.MaxExpandedBytes) throw new InvalidDataException("Expanded ZIP size limit exceeded.");
         }
-        foreach (var path in entries.Keys)
-        {
-            var parts = path.Split('/');
-            for (var i = 1; i < parts.Length; i++)
-                if (entries.TryGetValue(string.Join('/', parts.Take(i)), out var directory) && !directory)
-                    throw new InvalidDataException("ZIP file/directory collision.");
-        }
-        var prefix = metadata.PayloadRoot == "." ? "" : ReleaseSidecar.Relative(metadata.PayloadRoot) + "/";
-        foreach (var required in metadata.ExecutablePaths.Append(metadata.EntryPoint)
-                     .Concat(new[] { metadata.HeroPath, metadata.ThumbnailPath }.OfType<string>()))
-            if (!entries.TryGetValue(prefix + ReleaseSidecar.Relative(required), out var directory) || directory)
-                throw new InvalidDataException("Required file is absent from ZIP: " + required);
+        foreach (var path in required)
+            if (entries.Find(path) is not { Directory: false })
+                throw new InvalidDataException("Required file is absent from ZIP: " + path);
 
         return (entries, expanded, archive);
         }
@@ -200,9 +197,9 @@ public static class SidecarPackageValidator
         foreach (var entry in archive.Entries)
         {
             token.ThrowIfCancellationRequested();
-            var relative = ReleaseSidecar.Relative(entry.FullName.TrimEnd('/', '\\'));
-            var target = SafePath.ResolveInsideChecked(destination, relative);
-            if (entries[relative]) { Directory.CreateDirectory(target); continue; }
+            var item = entries.Find(entry.FullName.TrimEnd('/', '\\'))!;
+            var target = SafePath.ResolveInsideChecked(destination, item.Path);
+            if (item.Directory) { Directory.CreateDirectory(target); continue; }
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             await using var input = entry.Open();
             await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
@@ -218,7 +215,7 @@ public static class SidecarPackageValidator
             }
             if (written != entry.Length) throw new InvalidDataException("Truncated ZIP entry.");
         }
-        return metadata.PayloadRoot == "." ? destination : SafePath.ResolveInside(destination, metadata.PayloadRoot);
+        return metadata.PayloadRoot == "." ? destination : SafePath.ResolveInside(destination, entries.Find(metadata.PayloadRoot)!.Path);
     }
 }
 

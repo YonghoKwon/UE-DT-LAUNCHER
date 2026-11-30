@@ -99,7 +99,7 @@ internal sealed class CredentialAuthority(AuthorityStore store)
         return [Event("device-key-revoked", keyId)];
     });
 
-    internal void LatchExpiry(bool deviceKey, string id) => Change(document =>
+    internal void LatchExpiry(bool deviceKey, string id, AuthorityStore.WriterLease? writer = null) => Change(document =>
     {
         if (deviceKey)
         {
@@ -114,7 +114,7 @@ internal sealed class CredentialAuthority(AuthorityStore store)
             document.Tokens[index] = document.Tokens[index] with { Expired = true };
         }
         return [Event("credential-expired", id)];
-    });
+    }, writer);
 
     private static AuthorityEvent Event(string action, string id) => new(DateTimeOffset.UtcNow, action, id);
 

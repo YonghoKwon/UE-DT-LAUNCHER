@@ -12,6 +12,8 @@ public sealed class ClientAccess
     public string Id { get; set; } = "";
     public List<string> Addresses { get; set; } = new();
     public List<ReleaseGrant> Grants { get; set; } = new();
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? UploadGrants { get; set; }
 }
 public sealed class ReleaseGrant
 {
@@ -73,13 +75,29 @@ public sealed class FileAccessPolicyProvider(string path) : IAccessPolicyProvide
                 DistributionPerformance.RecordPolicyReuse();
                 return previousPolicy!;
             }
-            var compiled = CompiledAccessPolicy.Create(JsonSerializer.Deserialize<AccessPolicy>(bytes, JsonFiles.Options)
-                ?? throw new InvalidDataException("Access policy is null."));
+            var policy = JsonSerializer.Deserialize<AccessPolicy>(bytes, JsonFiles.Options)
+                ?? throw new InvalidDataException("Access policy is null.");
+            ValidateUploadGrantFields(bytes);
+            var compiled = CompiledAccessPolicy.Create(policy);
             previousBytes = bytes;
             previousPolicy = compiled;
             DistributionPerformance.RecordPolicyCompilation();
             return compiled;
         }
+    }
+
+    internal static void ValidateUploadGrantFields(byte[] bytes)
+    {
+        using var document = JsonDocument.Parse(bytes);
+        if (document.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid access policy root.");
+        var clients = document.RootElement.EnumerateObject()
+            .Where(property => property.Name.Equals("clients", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (clients.Length > 1) throw new InvalidDataException("Duplicate policy clients field.");
+        if (clients.Length == 0 || clients[0].Value.ValueKind != JsonValueKind.Array) return;
+        foreach (var client in clients[0].Value.EnumerateArray())
+            if (client.ValueKind == JsonValueKind.Object && client.EnumerateObject()
+                .Count(property => property.Name.Equals("uploadGrants", StringComparison.OrdinalIgnoreCase)) > 1)
+                throw new InvalidDataException("Duplicate upload grants field.");
     }
 }
 
@@ -111,6 +129,7 @@ public sealed class CompiledClientAccess
 {
     private readonly IPNetwork[] networks;
     private readonly Grant[] grants;
+    private readonly FrozenSet<string> uploadGrants;
     private sealed record Grant(string ProjectId, string Environment, string Channel, FrozenSet<string> Versions)
     {
         public bool Allows(ReleaseSidecar r) => ProjectId == r.ProjectId && Environment == r.Environment &&
@@ -134,6 +153,9 @@ public sealed class CompiledClientAccess
             }
             return new Grant(grant.ProjectId, grant.Environment, grant.Channel, grant.Versions.ToFrozenSet(StringComparer.Ordinal));
         }).ToArray();
+        var configured = client.UploadGrants ?? [];
+        uploadGrants = configured.Select(ValidateUploadScope).ToFrozenSet(StringComparer.Ordinal);
+        if (uploadGrants.Count != configured.Count) throw new InvalidDataException("Duplicate upload grants.");
     }
     public bool AllowsAddress(IPAddress address)
     {
@@ -141,6 +163,21 @@ public sealed class CompiledClientAccess
         return networks.Any(network => network.Contains(address));
     }
     public bool AllowsRelease(ReleaseSidecar release) => grants.Any(grant => grant.Allows(release));
+    internal bool MightUpload => uploadGrants.Count > 0;
+    internal bool AllowsUpload(ReleaseSidecar release) =>
+        uploadGrants.Contains(UploadScope(release.ProjectId, release.Environment, release.Channel)) && AllowsRelease(release);
+    internal static string UploadScope(string project, string environment, string channel) => $"upload:{project}:{environment}:{channel}";
+
+    private static string ValidateUploadScope(string value)
+    {
+        var pieces = value?.Split(':');
+        if (pieces is not { Length: 4 } || pieces[0] != "upload")
+            throw new InvalidDataException("Invalid upload grant.");
+        ReleaseSidecar.Segment(pieces[1]);
+        try { KnownValues.ValidateReleaseTuple("windows-x64", pieces[2], pieces[3]); }
+        catch (ArgumentException error) { throw new InvalidDataException("Invalid upload grant track.", error); }
+        return value!;
+    }
 }
 public static class AccessPolicyEvaluator
 {

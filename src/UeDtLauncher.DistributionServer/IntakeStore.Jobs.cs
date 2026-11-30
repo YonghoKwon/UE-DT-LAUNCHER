@@ -6,6 +6,15 @@ namespace UeDtLauncher.Distribution;
 
 public sealed partial class IntakeStore
 {
+    internal IReadOnlyList<IntakeJob> FindBySources(IEnumerable<string> paths)
+    {
+        var sources = paths.Select(path => IntakeJobs.Relative(Root, path)).ToHashSet(IntakeJobs.PathComparer);
+        var snapshot = Authority.ReadSnapshot();
+        var publicationTimes = LegacyPublicationTimes(snapshot);
+        return IntakeJobs.Read(snapshot).Jobs.Where(job => sources.Contains(job.Source))
+            .Select(job => Present(job, snapshot, publicationTimes)).ToArray();
+    }
+
     public List<IntakeJob> List() => List(Authority.ReadSnapshot());
 
     internal List<IntakeJob> List(AuthoritySnapshot snapshot)

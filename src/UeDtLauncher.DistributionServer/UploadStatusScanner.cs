@@ -12,6 +12,7 @@ internal static class UploadStatusScanner
             await projection.RefreshAsync(token);
             while (!token.IsCancellationRequested)
             {
+                await FtpIntake.RecoverAsync(store, logFailure, token);
                 // A scan can do synchronous work before its first yield. Give the status
                 // timer its own continuation so it can observe the live job during that work.
                 var scan = Task.Run(() => store.ScanAsync(token), token);

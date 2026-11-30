@@ -43,6 +43,9 @@ UNIT_WANTS = UNIT.parent / "default.target.wants"
 UNIT_ENABLEMENT = UNIT_WANTS / UNIT_NAME
 RUNNER = BASE / "tools/dt-setup-cron.py"
 GUARD = BASE / "tools/dt_setup_guard.py"
+FTP_HELPER = BASE / "tools/uedt-intake.sh"
+FTP_INBOX = BASE / "store/ftp-inbox"
+FTP_BUNDLE_HELPER = "tools/uedt-intake.sh"
 CRON_JOB = "@reboot /usr/bin/python3 -B " + str(RUNNER) + " boot # uedt-dt-setup"
 SERVER = "server-linux-x64/UeDtLauncher.DistributionServer"
 LAUNCHER = "linux-x64/UeDtLauncher"
@@ -157,6 +160,15 @@ def validate_installed_server_config(config):
     need(valid_limits(fields) and isinstance(projects, dict) and
          all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", project) and valid_limits(values)
              for project, values in projects.items()), "Invalid releaseRetention in /dt/config/server.json.")
+    uploads = installed.pop("httpUploads", {})
+    upload_bounds = {"maxSessionBytes": 131072 * 768 * 1024, "maxActivePerKey": 128,
+                     "maxActiveSessions": 128, "idleHours": 720}
+    need(isinstance(uploads, dict) and all(
+        type(value) is bool if key == "enabled" else
+        key in upload_bounds and type(value) is int and 1 <= value <= upload_bounds[key]
+        for key, value in uploads.items()) and
+        uploads.get("maxActivePerKey", 2) <= uploads.get("maxActiveSessions", 16),
+        "Invalid httpUploads in /dt/config/server.json.")
     need(installed == server_config(config), "The installed origin, signing identity or server settings differ.")
 
 
@@ -669,6 +681,7 @@ def validate_journal(data):
     rollback_pairs = {(dest, src) for src, dest in legacy_pairs}
     update_guard_pairs = {(str(GUARD), str(stage / "previous-guard.py")),
                           (str(stage / "new-guard.py"), str(GUARD))}
+    ftp_helper = (str(stage / "ftp-helper.sh"), str(FTP_HELPER))
     directories = {str(BASE / folder) for folder in ("config", "keys", "publish", "tools")}
     directories.update(str(p) for p in (LEGACY, VERSIONS))
     user_directories = {str(p) for p in USER_UNIT_DIRECTORIES}
@@ -682,12 +695,14 @@ def validate_journal(data):
             publish = source == str(stage / "publish") and version_path(dest)
             allowed = (operation == "install" and ((source, dest) in install_pairs or publish) or
                        operation == "update" and (publish or (source, dest) in update_guard_pairs) or
+                       operation in ("install", "update") and (source, dest) == ftp_helper or
                        operation == "rollback" and (source, dest) in rollback_pairs)
             need(allowed and inode_record(action.get("inode")) and type(action.get("uid")) is int,
                  "Journal rename is outside the operation's permitted paths.")
         elif kind == "directory":
             user_directory = isinstance(path, str) and path in user_directories and data["mode"] == "systemd"
-            need(operation == "install" and isinstance(path, str) and (path in directories or user_directory) and
+            need((operation == "install" and isinstance(path, str) and (path in directories or user_directory) or
+                  operation in ("install", "update") and path == str(FTP_INBOX)) and
                  (action.get("after") is None or inode_record(action["after"])),
                  "Journal directory is outside the operation's permitted paths.")
             if user_directory:
@@ -836,6 +851,8 @@ def finish_transaction(data):
                    "access-policy.json", "signing.pem", "release-public.pem"}
         if data["operation"] == "update":
             allowed.update(("previous-guard.py", "new-guard.py"))
+        if data["operation"] in ("install", "update"):
+            allowed.add("ftp-helper.sh")
         need(all(entry.name in allowed for entry in stage.iterdir()), "Unexpected files in transaction staging.")
         for parent, dirs, files in os.walk(str(stage), followlinks=False):
             for name in dirs + files:
@@ -1060,6 +1077,7 @@ def install(config, state, bundle):
             # Bootstrap is limited to the store created by this install.
             command(Path(candidate) / SERVER, "list", "--config", BASE / "config/server.json",
                     stdout=subprocess.DEVNULL)
+        prepare_ftp(tx, bundle)
         store_id = recognized_store(state["store_id"] if state else None)
         legacy = {}
         print("Backing up legacy paths without deleting their contents.", flush=True)
@@ -1085,6 +1103,35 @@ def install(config, state, bundle):
                    "store_id": store_id, "guard": digest(GUARD),
                    "unit": digest(UNIT) if mode == "systemd" else None})
         print("Install complete. Generate the one-time administrator request.")
+
+
+def prepare_ftp(tx, bundle):
+    expected = bundle[1].get(FTP_BUNDLE_HELPER)
+    if expected is None:
+        return
+    if exists(FTP_INBOX):
+        owned_directory(FTP_INBOX, private=True)
+    else:
+        tx.directory(FTP_INBOX, 0o700)
+    if exists(FTP_HELPER):
+        need(FTP_HELPER.is_file() and not FTP_HELPER.is_symlink() and
+             FTP_HELPER.stat().st_uid == os.getuid() and digest(FTP_HELPER) == expected and
+             os.access(str(FTP_HELPER), os.X_OK), "Installed FTP helper is unmanaged or changed.")
+        return
+    source = BUNDLE / FTP_BUNDLE_HELPER
+    need(source.is_file() and not source.is_symlink(), "The FTP helper is not a regular bundle entry.")
+    with source.open("rb") as original:
+        data = original.read(65537)
+    need(len(data) <= 65536 and hashlib.sha256(data).hexdigest() == expected,
+         "The FTP helper no longer matches the verified bundle.")
+    staged = tx.stage / "ftp-helper.sh"
+    with staged.open("xb") as stream:
+        os.fchmod(stream.fileno(), 0o700)
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_dir(tx.stage)
+    tx.move(staged, FTP_HELPER)
 
 
 def stage_update_guard(tx, bundle, installed_digest):
@@ -1121,6 +1168,7 @@ def update(state, bundle):
         print("Staging verified server and CLI.", flush=True)
         candidate = stage_publish(tx, bundle)
         staged_guard = stage_update_guard(tx, bundle, state["guard"])
+        prepare_ftp(tx, bundle)
         tx.service(state["boot"], True)
         print("Stopping the service and selecting the new publish.", flush=True)
         stop(state["boot"])

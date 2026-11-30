@@ -9,6 +9,29 @@ namespace UeDtLauncher.Tests;
 
 public sealed class ClientEnrollmentTests
 {
+    [Fact]
+    public async Task AllowUploadEnrollmentUsesExistingPolicyAndDoesNotBroadenReadGrants()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "key-a");
+        await fixture.AddBundleAsync("pc-b", "key-b");
+        await File.WriteAllTextAsync(fixture.Settings.PolicyPath, """
+            {"clients":[{"id":"pc-a","addresses":["10.1.2.3"],"grants":[
+              {"projectId":"existing","environment":"prod","channel":"stable","versions":["1.0.0"]}]}]}
+            """);
+        var before = fixture.Snapshot();
+        Assert.Equal(0, (await fixture.RunAsync(extra: ["--dry-run", "--allow-upload"])).Code);
+        Assert.Equal(before, fixture.Snapshot());
+        Assert.Equal(0, (await fixture.RunAsync(extra: ["--allow-upload"])).Code);
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        var existing = policy.Clients.Single(row => row.Id == "pc-a");
+        Assert.Equal("upload:existing:prod:stable", Assert.Single(existing.UploadGrants!));
+        Assert.Equal("1.0.0", Assert.Single(Assert.Single(existing.Grants).Versions));
+        var added = policy.Clients.Single(row => row.Id == "pc-b");
+        Assert.Equal("upload:demo:prod:stable", Assert.Single(added.UploadGrants!));
+    }
+
     [Theory]
     [InlineData("invalid-ip", "Invalid observed IPv4")]
     [InlineData("duplicate-key", "duplicate key ID")]
