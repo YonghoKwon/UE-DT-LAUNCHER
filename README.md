@@ -63,6 +63,8 @@ flowchart TD
 2. `dt2prod`로 `./dt-setup.sh check`, `./dt-setup.sh install`을 실행합니다. `./dt-setup.sh admin-request`를 전달하면 root 담당자가 기존 nginx 설정을 적용합니다.
 3. `./dt-setup.sh verify` 후 PC 공개키와 허용 정책을 등록합니다. [서버 설치와 관리자 인계](docs/reference/distribution-workflow.md#dt2prod-설치와-nginx-전환) · [PC 등록](docs/reference/intranet-auth.md)
 
+Windows 개발 PC에서 먼저 연습하려면 [Windows 시험 배포 서버 실습](docs/guides/windows-test-server.md)을 따릅니다.
+
 ### 개발자
 
 1. OS별 패키지 ZIP과 업로드 프로필을 준비합니다. 전용 SSH 계정이 승인된 환경에서 `upload`로 제출합니다.
@@ -96,6 +98,6 @@ flowchart TD
 | 실행 중 변경 차단·수동 복구 | [실행 안전성](docs/reference/runtime-safety.md) |
 | Agent·무인 점검·서비스 실행 설정 | [서비스 모드](docs/reference/service-mode.md) |
 | MSI/RPM 제작과 회사 이관 | [설치본·운영 인수](docs/reference/commercial-deployment.md) |
-| 개발용 Windows PC에서 로컬 ZIP 접수와 LAN 배포 시험 | [Windows 배포 시험 가이드](docs/reference/windows-lab/README.md) |
+| 개발용 Windows PC에서 로컬 ZIP 접수와 LAN 배포 시험 | [Windows 시험 배포 서버 실습](docs/guides/windows-test-server.md) · [WindowsLab 도구 레퍼런스](docs/reference/windows-lab/README.md) |
 | 목표·진척·검증 근거 확인 | [프로젝트 목표](PROJECT_GOALS.md) · [개선 대장](IMPROVEMENTS.md) · [검증 이력](docs/reference/archive/README.md) |
 | 문서 전체 탐색과 기여 규칙 확인 | [참고 문서 모음](docs/reference/README.md) · [개발 규칙](AGENTS.md) |

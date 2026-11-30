@@ -1,6 +1,8 @@
-# 개발 PC에서 Windows 배포 시험
+# WindowsLab 도구 레퍼런스
 
 개발용 Windows x64 PC와 테스트 LAN을 사용합니다. HTTP 요청은 서명하지만 전송 내용은 평문입니다. 테스트 프로젝트·키·패키지를 사용하세요.
+
+소스 ZIP 준비부터 두 버전과 다른 PC를 확인하는 순서는 [Windows 시험 배포 서버 실습](../../guides/windows-test-server.md)을 따릅니다.
 
 ## 1. 서버 준비와 시작
 
