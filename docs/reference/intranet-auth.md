@@ -92,7 +92,10 @@ ZIP + 외부 release.json 생성·접수·수동 승인 순서는 [기능 지도
 | 증상 | 확인/조치 |
 |---|---|
 | credential 검사 실패 | 관리자 `credential status --name …`로 유형·접근 확인. 관리형 `doctor`는 Agent 계정에서 검사 |
-| 401 / 인증 실패 | 서버 `client-key list --config …`에서 key ID·폐기 여부 확인. 자동 Bearer fallback 없음 |
+| `credential-name-mismatch` | 설정한 이름의 키 파일이 없고 그 이름을 key ID로 가진 보호된 키가 다른 이름으로 하나만 확인됨. 화면에 표시된 두 이름을 PC 관리자에게 전달하고 등록 정보를 대조 |
+| `credential-missing` | 설정한 이름의 키가 없음. PC 관리자는 설정의 `credentialName`과 키를 준비할 때 사용한 `--name`을 대조하고 필요한 키를 준비 |
+| `signing-key-mismatch` | 배포 서명 ID나 공개키 파일을 확인할 수 없음. PC 관리자는 배포 서버의 서명 ID와 신뢰된 공개키를 다시 대조 |
+| 401 / `authentication-failed` | 로컬 점검이 통과하면 화면 또는 `doctor --online`에 표시된 설정 이름과 key ID를 관리자에게 전달. 서버 관리자는 `client-key list --config …`에서 key ID·폐기·만료 여부 확인 |
 | 403 / 접근 거부 | PC 실제 IP/CIDR와 grants 확인. GUI 프로필 변경으로 해결하지 않음 |
 | rate-limited / 429 | 잠시 후 조회 재시도. Retry-After가 있으면 숫자 안내 반영, 반복되면 관리자에게 요청 한도 점검 요청 |
 | stale-challenge | 자동 재발급1회 이후에도 실패. PC 시계·서버 재시작·프록시를 관리자가 확인. 인증키 미등록/폐기/만료 원인을 화면에 더 노출하지 않음 |
@@ -100,6 +103,10 @@ ZIP + 외부 release.json 생성·접수·수동 승인 순서는 [기능 지도
 | 서명/요청 결속 오류 | 배포 공개키·key ID·서버 주소 확인. 검증 옵션을 끄지 않음 |
 | nonce 수용 한도 초과 | 만료를 기다리고 요청 폭주 원인 확인. 살아 있는 nonce를 삭제하지 않음 |
 | 기존 HTTP/Bearer 설정 | HTTPS를 유지하거나 PC 키를 별도 등록한 schema 3 설정으로 명시적으로 이전 |
+
+PC의 `credentialName`은 키 저장 이름이고, key ID는 요청 서명에 포함되는 서버 등록 식별자다. 값은 서로 다를 수 있다. 이름 조회가 제한되거나 후보가 확정되지 않으면 설정 이름으로 키를 열 수 있는지만 보고한다. PEM 파일에는 배포 서명 ID가 들어 있지 않다. 런처는 요청 전 공개키가 열리는지 점검하고, 응답에 사용된 서명 ID와 공개키는 기존 Catalog 서명 검증에서 확인한다.
+
+서버 관리자는 요청 시각의 배포 서버 서비스 로그에서 `DeviceAuthenticationRejected`(이벤트 4101)의 `key-missing`, `key-revoked`, `key-expired`, `signature-mismatch`, `ip-mismatch`를 확인한다. 등록 상태는 `client-key list`로, 허용 주소는 접근 정책에서 대조한다. 사유 로그에는 코드만 기록한다. 401/403 응답 계약은 그대로 유지한다.
 
 교체: **새 이름/key ID로 생성 → 공개키 등록 → 새 설정 연결 확인 → 이전 key ID 폐기**.
 

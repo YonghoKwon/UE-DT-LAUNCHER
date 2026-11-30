@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -80,8 +81,8 @@ public static class RequestSignatures
             ?? throw new CryptographicException("Missing binding signature.");
         if (signature.SchemaVersion != 2 || signature.Algorithm != "ECDSA-P256-SHA256") throw new CryptographicException("Unsupported binding signature.");
         var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(k => k.KeyId == signature.KeyId)
-            ?? throw new CryptographicException("Untrusted binding signing key.");
-        using var verifier = ECDsa.Create(); verifier.ImportFromPem(File.ReadAllText(trusted.PublicKeyPath));
+            ?? throw new SigningKeyMismatchException();
+        using var verifier = DeviceAuthenticationDiagnostics.OpenPublicationKey(trusted);
         if (!verifier.VerifyData(BindingBytes(expected, hash), Convert.FromBase64String(signature.Signature), HashAlgorithmName.SHA256))
             throw new CryptographicException("Catalog request binding signature is invalid.");
     }
@@ -89,7 +90,7 @@ public static class RequestSignatures
 
 internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageHandler inner, DevicePrivateKey? device = null) : DelegatingHandler(inner)
 {
-    private readonly DevicePrivateKey credential = device ?? DeviceCredentials.Read(config.Security.CredentialName!, DeviceCredentials.StorageLayout(config));
+    private readonly DevicePrivateKey credential = device ?? DeviceAuthenticationDiagnostics.ReadCredential(config);
     private readonly SemaphoreSlim challengeGate = new(1, 1);
     private string? cachedChallenge;
     private long acquired;
@@ -116,7 +117,7 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
             outgoing.Headers.TryAddWithoutValidation("Signature", signed.Signature);
             outgoing.Options.Set(RequestSignatures.ContextKey, context);
             var response = await base.SendAsync(outgoing, token);
-            if (attempt == 0 && response.StatusCode == System.Net.HttpStatusCode.Unauthorized &&
+            if (attempt == 0 && response.StatusCode == HttpStatusCode.Unauthorized &&
                 response.Headers.TryGetValues("X-UE-DT-Auth-Error", out var values) && values.SingleOrDefault() == "stale-challenge")
             {
                 response.Dispose();
@@ -124,6 +125,11 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
                 try { if (cachedChallenge == challenge) cachedChallenge = null; }
                 finally { challengeGate.Release(); }
                 continue;
+            }
+            if (response.StatusCode == HttpStatusCode.Unauthorized && !HttpFailures.IsStaleChallenge(response))
+            {
+                response.Dispose();
+                ThrowUnauthorized();
             }
             return response;
         }
@@ -137,6 +143,8 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
             if (cachedChallenge is not null && System.Diagnostics.Stopwatch.GetElapsedTime(acquired) < TimeSpan.FromSeconds(45)) return cachedChallenge;
             using var request = new HttpRequestMessage(HttpMethod.Get, config.DistributionServerUrl!.TrimEnd('/') + "/api/v1/auth/challenge?keyId=" + Uri.EscapeDataString(credential.KeyId));
             using var response = await base.SendAsync(request, token);
+            if (response.StatusCode == HttpStatusCode.Unauthorized && !HttpFailures.IsStaleChallenge(response))
+                ThrowUnauthorized();
             HttpFailures.EnsureSuccess(response);
             var json = await SecureHttpClientFactory.ReadBoundedStringAsync(response, 4096, token);
             var value = JsonSerializer.Deserialize<AuthChallenge>(json, JsonFiles.Options) ?? throw new InvalidDataException("Invalid challenge response.");
@@ -144,6 +152,14 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
             cachedChallenge = value.Challenge; acquired = System.Diagnostics.Stopwatch.GetTimestamp(); return cachedChallenge;
         }
         finally { challengeGate.Release(); }
+    }
+
+    private void ThrowUnauthorized()
+    {
+        _ = DeviceAuthenticationDiagnostics.ReadCredential(config);
+        DeviceAuthenticationDiagnostics.CheckPublicationKeys(config);
+        throw new DeviceAuthenticationException("authentication-failed",
+            new(config.Security.CredentialName!, credential.KeyId), HttpStatusCode.Unauthorized);
     }
 }
 

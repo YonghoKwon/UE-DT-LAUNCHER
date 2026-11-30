@@ -63,6 +63,27 @@ internal static class ProtectedCredentialFile
         return ReadBounded(stream);
     }
 
+    internal static string[] ListDeviceCredentialNames(string directory, bool managed, int limit)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            CheckAncestors(directory);
+            ValidateWindowsAcl(new DirectoryInfo(directory).GetAccessControl(), managed, true);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            using var handle = OpenDirectory(directory, managed);
+            // Enumerate the validated directory through its open descriptor.
+            directory = $"/proc/self/fd/{Fd(handle)}";
+            return Enumerate();
+        }
+        else throw new PlatformNotSupportedException();
+
+        return Enumerate();
+        string[] Enumerate() => Directory.EnumerateFiles(directory, "*.keycred")
+            .Take(limit).Select(path => Path.GetFileNameWithoutExtension(path)!).ToArray();
+    }
+
     public static string RepairLinux(string path, bool managed, bool apply)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Permission repair is Linux-only.");

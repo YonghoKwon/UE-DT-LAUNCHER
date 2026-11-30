@@ -21,11 +21,13 @@ public static class HttpFailures
             int? seconds = wait is { } value ? (int)Math.Clamp(Math.Ceiling(value.TotalSeconds), 0, 86400) : null;
             throw new HttpStatusFailureException("rate-limited", response.StatusCode, seconds);
         }
-        if (response.StatusCode == HttpStatusCode.Unauthorized &&
-            response.Headers.TryGetValues("X-UE-DT-Auth-Error", out var values) && values.Contains("stale-challenge"))
+        if (response.StatusCode == HttpStatusCode.Unauthorized && IsStaleChallenge(response))
             throw new HttpStatusFailureException("stale-challenge", response.StatusCode);
         response.EnsureSuccessStatusCode();
     }
+
+    internal static bool IsStaleChallenge(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("X-UE-DT-Auth-Error", out var values) && values.Contains("stale-challenge");
 
     public static int? RetryAfter(Exception error)
     {

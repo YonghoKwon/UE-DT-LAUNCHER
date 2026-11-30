@@ -4,7 +4,15 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
 {
     public static LauncherGuidance For(Exception error)
     {
-        var guidance = For(LauncherFailure.Code(error));
+        var code = LauncherFailure.Code(error);
+        var guidance = For(code);
+        if (DeviceAuthenticationDiagnostics.IdentityFrom(error) is { } identity)
+        {
+            if (code == "authentication-failed")
+                guidance = guidance with { NextAction = $"서버에 이 PC(이름 {identity.CredentialName}, 키 ID {identity.KeyId})가 등록됐는지 관리자에게 확인해 주세요." };
+            else if (code == "credential-name-mismatch" && identity.StoredName is not null)
+                guidance = guidance with { NextAction = $"이 PC의 저장된 이름({identity.StoredName})과 설정 이름({identity.CredentialName})을 관리자에게 알려 주세요. 관리자가 등록 정보를 대조한 뒤 설정을 수정합니다." };
+        }
         return HttpFailures.RetryAfter(error) is { } seconds
             ? guidance with { NextAction = $"{seconds}초 이후 다시 시도해 주세요. " + guidance.NextAction }
             : guidance;
@@ -21,6 +29,9 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
         "storage-failed" => new("필요한 파일을 읽거나 저장할 수 없습니다.", "설정 파일의 존재 여부와 저장 공간을 확인하고, 반복되면 관리자에게 문의해 주세요.", "user"),
         "file-access-denied" => new("필요한 파일에 접근할 권한이 없습니다.", "관리자에게 파일 소유자와 접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
         "authentication-failed" or "credential" => new("PC 인증을 확인할 수 없습니다.", "관리자에게 인증키 등록·폐기·접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
+        "credential-name-mismatch" => new("이 PC의 저장된 등록 이름과 설정 이름이 다릅니다.", "관리자에게 등록 이름과 런처 설정을 대조해 달라고 요청해 주세요.", "admin"),
+        "credential-missing" => new("설정된 이름으로 이 PC의 인증키를 찾을 수 없습니다.", "관리자에게 이 PC의 등록 이름을 확인하고 인증키를 준비해 달라고 요청해 주세요.", "admin"),
+        "signing-key-mismatch" => new("배포 서명 키 ID에 맞는 공개키를 확인할 수 없습니다.", "관리자에게 배포 서명 키 ID와 함께 받은 공개키를 확인해 달라고 요청해 주세요.", "admin"),
         "access-denied" => new("이 PC에 허용되지 않은 배포입니다.", "관리자에게 PC 주소와 선택 배포의 접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
         "integrity-failed" or "signing-keys" => new("업데이트 보안 검증에 실패했습니다.", "검증을 끄지 말고 관리자에게 공개키와 배포 파일 확인을 요청해 주세요.", "admin"),
         "configuration-invalid" or "not-configured" => new("런처 설정이 필요합니다. 관리자에게 문의해 주세요.", "관리자가 설정을 확인한 뒤 다시 확인을 눌러 주세요.", "admin"),

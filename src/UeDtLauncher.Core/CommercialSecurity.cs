@@ -198,6 +198,12 @@ public static class SecureHttpClientFactory
     public static HttpClient Create(LauncherConfig config)
     {
         LauncherConfigValidator.Validate(config);
+        DevicePrivateKey? device = null;
+        if (config.Security.AuthenticationMode == "request-signature-v1")
+        {
+            device = DeviceAuthenticationDiagnostics.ReadCredential(config);
+            DeviceAuthenticationDiagnostics.CheckPublicationKeys(config);
+        }
         var handler = new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.All };
         if (!string.IsNullOrWhiteSpace(config.Security.CustomCaCertificatePath))
         {
@@ -215,8 +221,8 @@ public static class SecureHttpClientFactory
         var bearer = config.Security.AuthenticationMode == "bearer" ? CredentialStore.Read(config.Security.CredentialName) : null;
         if (config.Security.AuthenticationMode == "bearer" && !string.IsNullOrWhiteSpace(config.Security.CredentialName) && string.IsNullOrWhiteSpace(bearer))
         { handler.Dispose(); throw new InvalidOperationException("Configured Bearer credential is missing; no unauthenticated fallback is allowed."); }
-        HttpMessageHandler authentication = config.Security.AuthenticationMode == "request-signature-v1"
-            ? new DeviceSignatureHandler(config, handler)
+        HttpMessageHandler authentication = device is not null
+            ? new DeviceSignatureHandler(config, handler, device)
             : new BearerCredentialHandler(config, bearer, handler);
         var client = new HttpClient(authentication) { Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds)) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("UE-DT-Launcher/1.0");

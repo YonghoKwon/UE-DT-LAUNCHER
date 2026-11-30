@@ -18,9 +18,12 @@ public static class DeviceCredentials
         return new(root, Path.Combine(root, "config"), Path.Combine(root, "state"), Path.Combine(root, "apps"), Path.Combine(root, "logs"), Path.Combine(root, "credentials"));
     }
     internal static ManagedLauncherPathLayout? StorageLayout(LauncherConfig config) => config.SchemaVersion == 3 && !config.IsManagedDeployment ? StorageLayout("portable") : null;
+    internal static bool IsIdentifier(string? value) => value is not null &&
+        Regex.IsMatch(value, "\\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z", RegexOptions.CultureInvariant);
+
     public static string ValidateIdentifier(string value)
     {
-        if (!Regex.IsMatch(value, "\\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z", RegexOptions.CultureInvariant))
+        if (!IsIdentifier(value))
             throw new ArgumentException("Credential and key identifiers require 1-64 letters, digits, '.', '_' or '-'.");
         return value;
     }

@@ -11,8 +11,8 @@ public static class DistributionEnvelopeVerifier
         var signature = System.Text.Json.JsonSerializer.Deserialize<DetachedSignatureEnvelope>(envelope.SignatureDocument, JsonFiles.Options)
             ?? throw new InvalidDataException("Missing catalog signature.");
         var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(k => k.KeyId == signature.KeyId)
-            ?? throw new System.Security.Cryptography.CryptographicException("Untrusted catalog signing key.");
-        using var key = System.Security.Cryptography.ECDsa.Create(); key.ImportFromPem(File.ReadAllText(trusted.PublicKeyPath));
+            ?? throw new SigningKeyMismatchException();
+        using var key = DeviceAuthenticationDiagnostics.OpenPublicationKey(trusted);
         if (!key.VerifyData(bytes, Convert.FromBase64String(signature.Signature), System.Security.Cryptography.HashAlgorithmName.SHA256))
             throw new System.Security.Cryptography.CryptographicException("Invalid catalog signature.");
         return System.Text.Encoding.UTF8.GetString(bytes);
