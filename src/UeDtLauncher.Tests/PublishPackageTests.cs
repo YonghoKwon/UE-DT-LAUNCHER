@@ -65,7 +65,7 @@ public sealed class PublishPackageTests : IDisposable
             Assert.Equal(HttpStatusCode.Created, await Put(browser, primary, "primary-key", path + "start", data));
             Assert.Equal(HttpStatusCode.Conflict, await Put(browser, primary, "primary-key", path + "start", data));
             Assert.Equal(HttpStatusCode.TooManyRequests, await Put(browser, primary, "primary-key",
-                UploadProtocol.Prefix + Guid.NewGuid().ToString("N") + "/start", data));
+                UploadProtocol.Prefix + Guid.NewGuid().ToString("N") + "/start", data, retryBusy: false));
             Assert.Equal(HttpStatusCode.Conflict, await Put(browser, primary, "primary-key", path + "chunks/1", last));
             Assert.Equal(HttpStatusCode.Forbidden, await Put(browser, other, "other-key", path + "chunks/0", first));
             Assert.Equal(HttpStatusCode.RequestEntityTooLarge, await Put(browser, primary, "primary-key", path + "chunks/0", bytes));
@@ -488,13 +488,26 @@ public sealed class PublishPackageTests : IDisposable
     private static HttpClient ClientFor(WebApplication app) => new(new HttpClientHandler { AllowAutoRedirect = false })
         { BaseAddress = new Uri(app.Urls.Single()) };
 
-    private async Task<HttpStatusCode> Put(HttpClient browser, ECDsa key, string keyId, string path, byte[] data, string? digest = null)
+    private async Task<HttpStatusCode> Put(HttpClient browser, ECDsa key, string keyId, string path, byte[] data,
+        string? digest = null, bool retryBusy = true)
     {
-        using var response = await Send(browser, key, keyId, HttpMethod.Put, path, data, digest);
+        using var response = await Send(browser, key, keyId, HttpMethod.Put, path, data, digest, retryBusy);
         return response.StatusCode;
     }
 
     private async Task<HttpResponseMessage> Send(HttpClient browser, ECDsa key, string keyId, HttpMethod method, string path,
+        byte[]? data = null, string? digest = null, bool retryBusy = true)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var response = await SendOnce(browser, key, keyId, method, path, data, digest);
+            if (response.StatusCode != HttpStatusCode.TooManyRequests || !retryBusy || attempt == 4) return response;
+            response.Dispose();
+            await Task.Delay(250);
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendOnce(HttpClient browser, ECDsa key, string keyId, HttpMethod method, string path,
         byte[]? data = null, string? digest = null)
     {
         var raw = await browser.GetStringAsync("/api/v1/auth/challenge?keyId=" + keyId);
