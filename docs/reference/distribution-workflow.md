@@ -313,7 +313,7 @@ systemctl --user stop ue-dt-distribution.service &&
 
 ### 선택형 서명 HTTP 업로드
 
-서버 운영자가 `/dt/config/server.json`에 `"httpUploads": {"enabled": true}`를 설정하고 서버를 정상 재시작합니다. 기본값은 비활성입니다. 기존 nginx 구성으로 `/releases/_uploads/`를 전달합니다. 등록 PC 키·요청 본문 해시·IP/CIDR·기존 release grant·별도 upload grant를 모두 확인합니다.
+서명 업로드는 dt-setup의 coexist/cutover 프로필에서 기존 `/releases/` 프록시를 사용합니다. 독립 예제 `packaging/linux/distribution-nginx-http-signature.conf`는 1 KiB 본문 한도가 있는 조회·다운로드용입니다. 서버 운영자는 dt-setup 환경의 `/dt/config/server.json`에 `"httpUploads": {"enabled": true}`를 설정한 뒤 서버를 정상 재시작합니다. 기본값은 비활성입니다. 등록 PC 키·요청 본문 해시·IP/CIDR·기존 release grant·별도 upload grant를 모두 확인합니다.
 
 | 담당 / 위치 | 입력과 명령 | 확인할 결과 |
 |---|---|---|
