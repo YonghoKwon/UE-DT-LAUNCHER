@@ -237,7 +237,10 @@ def main():
         assert promoted_build.startswith(second + "+") and hash_files(protected) == protected_before
         if windows:
             wait_for(lambda: window_for(slot(second)))
+        stop_server(service)
         third = publish_launcher(args.package_v3.resolve())
+        service = start_server()
+        wait_for(server_ready)
         if windows:
             close_window(slot(second))
             start()
