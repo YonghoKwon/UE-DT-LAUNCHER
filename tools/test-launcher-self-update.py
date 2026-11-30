@@ -109,6 +109,13 @@ def reserve_windows_pipe(preferences):
     return lambda: kernel.CloseHandle(handle)
 
 
+def processes_for(executable):
+    import psutil
+    expected = os.path.normcase(str(executable))
+    return [process.pid for process in psutil.process_iter(["exe"])
+            if os.path.normcase(process.info["exe"] or "") == expected]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("root", "old", "bootstrap", "package-v2", "package-v3", "server"):
@@ -511,6 +518,10 @@ def main():
                     with start_clone(occupied) as rejected:
                         wait_for(lambda: failed_trial(occupied_state))
                         rejected.wait(15)
+                    occupied_previous = next((occupied.parent / "launcher-versions").glob(second + "-*")) / launcher.name
+                    # The fixed entry delegates the fallback asynchronously. Keep its incumbent
+                    # available until the delegated process has received activation and exited.
+                    wait_for(lambda: not processes_for(occupied_previous), seconds=15)
                     assert window_for(other / launcher.name)
                 finally:
                     close_window(other / launcher.name)
