@@ -64,3 +64,5 @@ docker --context desktop-linux exec $id bash /tmp/test-dt-setup.sh /tmp/first.ta
 `$firstBundle`과 `$nextBundle`은 각 tar.gz의 절대 경로입니다. 스크립트는 XFS·dt2prod·구 nginx 사이트를 만들고 사전 검사·롤백·공존·교체를 시험합니다. 일반 컨테이너에서는 cron에 등록된 부팅 명령을 dt2prod로 실행하고, 생성된 root 명령은 `systemctl reload nginx`만 `nginx -s reload`로 연결해 그대로 사용합니다. systemd 사용자 unit과 실제 재부팅은 이관에서 확인합니다.
 
 종료 후 컨테이너와 이미지의 `uedt.run`이 이번 ID인지 확인하고 해당 리소스를 제거합니다. 스크립트의 종료 훅이 이번 루프 장치를 해제합니다. 전후 Docker 리소스 인벤토리를 대조합니다.
+
+사용자 systemd 회귀는 `test-dt-setup-systemd.sh <first.tar.gz> <next.tar.gz> <clean|existing>`로 확인합니다. 같은 Rocky 8.4 이미지에서 `systemd-logind.service` 마스크를 해제하고, PID 1을 `/sbin/init`으로 실행하는 새 컨테이너를 홈 유형별로 하나씩 만듭니다. Docker Desktop에서는 `--network none --cgroupns private --privileged --tmpfs /run --tmpfs /run/lock -e container=docker`를 사용합니다. 양쪽 홈에서 실제 사용자 bus와 linger, 서비스 시작 실패 원복의 파일 인벤토리, 설치, 요청서의 실제 nginx reload, 공존 확인, update와 rollback을 시험합니다.

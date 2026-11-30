@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -31,7 +32,8 @@ CURRENT = BASE / "publish/dt-current"
 VERSIONS = BASE / "publish/dt-versions"
 LEGACY = BASE / ".dt-legacy"
 UNIT_NAME = "ue-dt-distribution.service"
-UNIT = Path.home() / ".config/systemd/user" / UNIT_NAME
+USER_CONFIG = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config"
+UNIT = USER_CONFIG / "systemd/user" / UNIT_NAME
 RUNNER = BASE / "tools/dt-setup-cron.py"
 GUARD = BASE / "tools/dt_setup_guard.py"
 CRON_JOB = "@reboot /usr/bin/python3 -B " + str(RUNNER) + " boot # uedt-dt-setup"
@@ -636,9 +638,19 @@ def validate_journal(data):
             need(allowed and inode_record(action.get("inode")) and type(action.get("uid")) is int,
                  "Journal rename is outside the operation's permitted paths.")
         elif kind == "directory":
-            need(operation == "install" and isinstance(path, str) and path in directories and
+            user_config = path == str(USER_CONFIG) and data["mode"] == "systemd"
+            need(operation == "install" and isinstance(path, str) and (path in directories or user_config) and
                  (action.get("after") is None or inode_record(action["after"])),
                  "Journal directory is outside the operation's permitted paths.")
+            if user_config:
+                need("after" in action, "Missing user configuration directory identity.")
+                # Recovery can resume before the mkdir or after the recorded rmdir.
+                if exists(USER_CONFIG):
+                    need(identity(USER_CONFIG, stat.S_ISDIR) == action["after"],
+                         "Created directory identity changed: {}.".format(USER_CONFIG))
+                else:
+                    need(action["after"] is None or data.get("undo_started") is True,
+                         "Created directory is missing: {}.".format(USER_CONFIG))
         elif kind in ("file", "link"):
             old, new = action.get("old"), action.get("new")
             if kind == "file":
@@ -926,6 +938,7 @@ def install(config, state, bundle):
     if mode == "systemd":
         need(not exists(UNIT) and not succeeds("systemctl", "--user", "cat", UNIT_NAME),
              "Existing user unit conflicts with the install.")
+        need(USER_CONFIG.parent.is_dir(), "The dt2prod home directory must exist.")
         need(UNIT.parent.resolve() == UNIT.parent, "User unit path must not contain symlinks.")
     else:
         need("uedt-dt-setup" not in (cron_lines() or ""), "Existing managed cron entry conflicts.")
