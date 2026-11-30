@@ -18,6 +18,7 @@ public sealed partial class MainWindow
         internal Task? SupervisorExited { get; } = supervisorExited;
         internal TaskCompletionSource Reconcile { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal HashSet<LauncherUiOperationContext> BlockedRecommendations { get; } = [];
+        internal bool Observing { get; set; }
     }
 
     private sealed record RuntimeRefresh(RuntimeObservation? Observation,
@@ -45,18 +46,19 @@ public sealed partial class MainWindow
             result.SupervisorExited, result.Status, foreground, blockedRecommendation: null);
 
     private void TrackPreviousRuntime(LauncherUiOperationContext previous, LauncherConfig config, RuntimeObservation? observation,
-        LauncherUiOperationContext recommended) =>
-        TrackRuntimeCore(RuntimeTarget(previous), config, observation, null, null, false, RuntimeTarget(recommended));
+        LauncherUiOperationContext recommended, bool appliesRecommendation = false) =>
+        TrackRuntimeCore(RuntimeTarget(previous), config, observation, null, null, false, RuntimeTarget(recommended), appliesRecommendation);
 
     private void TrackRuntimeCore(LauncherUiOperationContext target, LauncherConfig config, RuntimeObservation? observation,
-        Task? supervisorExited, ManagedProjectStatus? installation, bool foreground, LauncherUiOperationContext? blockedRecommendation)
+        Task? supervisorExited, ManagedProjectStatus? installation, bool foreground,
+        LauncherUiOperationContext? blockedRecommendation, bool appliesRecommendation = false)
     {
         if (_windowClosed || observation is null) return;
         if (_runtimeWatches.TryGetValue(target, out var existing) && !WatchScopeMatches(existing))
             existing = null;
         if (!RuntimeNeedsRefresh(observation))
         {
-            if (observation.State == RuntimeState.Quiescent && blockedRecommendation is not null &&
+            if (observation.State == RuntimeState.Quiescent && appliesRecommendation && blockedRecommendation is not null &&
                 existing?.BlockedRecommendations.Remove(blockedRecommendation) == true &&
                 existing.BlockedRecommendations.Count == 0 &&
                 (existing.ForegroundConfig is null || DisplayRuntimeTarget(_selectedProject) != target))
@@ -68,10 +70,12 @@ public sealed partial class MainWindow
             }
             // A side read must not cancel the foreground reconciliation. Wake the watch and
             // recheck after the side operation releases the UI/Agent gate.
-            if (existing is not null && RuntimeNeedsRefresh(existing.Observation) &&
+            if (existing is not null && (existing.Observing || existing.BlockedRecommendations.Count != 0) &&
                 (!foreground || existing.BlockedRecommendations.Count != 0))
             {
                 existing.Reconcile.TrySetResult();
+                if (!existing.Observing && observation.State == RuntimeState.Quiescent)
+                    _ = RefreshWhenRuntimeEndsAsync(target, existing, _trayLifetime.Token);
                 return;
             }
             if (observation.State == RuntimeState.Quiescent)
@@ -116,6 +120,7 @@ public sealed partial class MainWindow
         bool IsCurrent() => WatchScopeMatches(watch) && _runtimeWatches.TryGetValue(target, out var latest) &&
             ReferenceEquals(latest, watch);
 
+        watch.Observing = true;
         try
         {
             // A completed task also catches an exit that occurred before the first Running snapshot reached the UI.
@@ -131,19 +136,28 @@ public sealed partial class MainWindow
                     var foreground = watch.ForegroundConfig;
                     var refresh = await ReadWatchedRuntimeAsync(target, watch, token);
                     if (!IsCurrent()) break;
-                    if (!_running && generation == Interlocked.Read(ref _uiProgressGeneration) &&
-                        refresh.Observation is { } observed && !RuntimeNeedsRefresh(observed))
+                    if (!_running && generation == Interlocked.Read(ref _uiProgressGeneration))
                     {
-                        if (refresh.Previous is { } previous)
-                            TrackPreviousRuntime(previous.Target, previous.Config ?? watch.DisplayConfig, previous.Observation, target);
-                        watch.Observation = observed;
-                        if (observed.State == RuntimeState.Quiescent) _runtimeWatches.Remove(target);
-                        ApplyRuntimeRefresh(target, watch, foreground, observed, refresh.Previous?.Observation);
-                        if (observed.State == RuntimeState.Quiescent)
-                            await RecheckRecommendationsAsync(watch);
-                        else
-                            ApplyPreviousRuntimeToDependents(watch, observed);
-                        return;
+                        if (refresh.Observation is { } observed && !RuntimeNeedsRefresh(observed))
+                        {
+                            if (refresh.Previous is { } previous)
+                                TrackPreviousRuntime(previous.Target, previous.Config ?? watch.DisplayConfig, previous.Observation, target);
+                            watch.Observation = observed;
+                            if (observed.State == RuntimeState.Quiescent) _runtimeWatches.Remove(target);
+                            ApplyRuntimeRefresh(target, watch, foreground, observed, refresh.Previous?.Observation);
+                            if (observed.State == RuntimeState.Quiescent)
+                                await RecheckRecommendationsAsync(watch);
+                            else
+                                ApplyPreviousRuntimeToDependents(watch, observed);
+                            return;
+                        }
+                        if (!RuntimeNeedsRefresh(watch.Observation))
+                        {
+                            if (refresh.Observation is not { } resumed) return;
+                            watch.Observation = resumed;
+                            ApplyPreviousRuntimeToDependents(watch, resumed);
+                            SetTrayStatus(TrayStatus);
+                        }
                     }
                 }
                 await Task.Delay(RuntimeReadInterval, token);
@@ -152,6 +166,7 @@ public sealed partial class MainWindow
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
         {
+            watch.Observing = false;
             if (_runtimeWatches.TryGetValue(target, out var latest) && ReferenceEquals(latest, watch) && !WatchScopeMatches(watch))
                 _runtimeWatches.Remove(target);
         }

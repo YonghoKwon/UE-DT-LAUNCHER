@@ -74,7 +74,7 @@ public sealed partial class MainWindow
     {
         var (target, config, observation) = await ReadPreviousRecommendationRuntimeAsync(project, context, change, token);
         token.ThrowIfCancellationRequested();
-        TrackPreviousRuntime(target, config ?? _config, observation, context);
+        TrackPreviousRuntime(target, config ?? _config, observation, context, appliesRecommendation: true);
         return observation;
     }
 

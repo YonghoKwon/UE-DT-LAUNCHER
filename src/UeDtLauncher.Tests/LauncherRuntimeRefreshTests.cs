@@ -112,15 +112,18 @@ public sealed class LauncherRuntimeRefreshTests
     }
 
     [AvaloniaTheory]
-    [InlineData(RuntimeState.Running, RuntimeState.Quiescent, false, false, false)]
-    [InlineData(RuntimeState.Running, RuntimeState.Unknown, false, false, false)]
-    [InlineData(RuntimeState.Unknown, RuntimeState.Unknown, false, false, false)]
-    [InlineData(RuntimeState.Running, RuntimeState.Running, true, false, false)]
-    [InlineData(RuntimeState.Running, RuntimeState.Running, true, true, false)]
-    [InlineData(RuntimeState.Running, RuntimeState.Unknown, false, false, true)]
-    [InlineData(RuntimeState.Running, RuntimeState.Running, true, true, true)]
+    [InlineData(RuntimeState.Running, RuntimeState.Quiescent, false, false, false, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Unknown, false, false, false, false)]
+    [InlineData(RuntimeState.Unknown, RuntimeState.Unknown, false, false, false, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Running, true, false, false, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Running, true, true, false, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Unknown, false, false, true, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Running, true, true, true, false)]
+    [InlineData(RuntimeState.Running, RuntimeState.Quiescent, false, false, false, true)]
+    [InlineData(RuntimeState.Running, RuntimeState.Quiescent, false, true, true, true)]
+    [InlineData(RuntimeState.Unknown, RuntimeState.Quiescent, false, true, false, true)]
     public async Task RecommendationStaysBlockedUntilBothReleasesAreQuiescent(RuntimeState initialPrior,
-        RuntimeState finalPrior, bool recommendedRunsFirst, bool managed, bool projectCard)
+        RuntimeState finalPrior, bool recommendedRunsFirst, bool managed, bool projectCard, bool trayChecksFirst)
     {
         using var fixture = new TempDirectory();
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
@@ -142,8 +145,9 @@ public sealed class LauncherRuntimeRefreshTests
         var model = new LauncherDashboardViewModel
         {
             Config = displayConfig,
-            Catalog = new() { Releases = [new() { ProjectId = "demo", Environment = "prod", Channel = "stable",
-                Platform = platform, Version = "1.0.0", IsLatest = true }] }
+            Catalog = new() { Projects = [new() { ProjectId = "demo", DisplayName = "Test project" }],
+                Releases = [new() { ProjectId = "demo", Environment = "prod", Channel = "stable",
+                    Platform = platform, Version = "1.0.0", IsLatest = true }] }
         };
         var backend = new Backend
         {
@@ -167,8 +171,11 @@ public sealed class LauncherRuntimeRefreshTests
         {
             var target = new LauncherUiOperationContext(managed, "demo", "prod", "stable", platform, "exact",
                 recommended.Version, recommended);
-            typeof(MainWindow).GetMethod("SetTrayStatus", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(window, [new LauncherTrayStatus([new("Test project", "권장 버전 변경") { Target = target }])]);
+            if (trayChecksFirst)
+                window.EnableTray((_, _, _) => Task.FromResult(model.Catalog));
+            else
+                typeof(MainWindow).GetMethod("SetTrayStatus", fields)!
+                    .Invoke(window, [new LauncherTrayStatus([new("Test project", "권장 버전 변경") { Target = target }])]);
             if (projectCard)
                 typeof(MainWindow).GetField("_hasAuthorizedCatalog", fields)!.SetValue(window, true);
             var check = projectCard ? "RefreshProjectCardsAsync" : "RefreshInstallStatusAsync";
@@ -177,6 +184,13 @@ public sealed class LauncherRuntimeRefreshTests
                 ReadInstallState());
             backend.Observation = new(finalPrior, "previous", "");
             backend.RecommendedRuntime = new(RuntimeState.Quiescent, "stopped", "");
+            if (trayChecksFirst)
+            {
+                Assert.Equal(previous, Assert.Single(backend.RuntimeSelections));
+                await window.CheckTrayUpdatesAsync();
+                Assert.Equal(new[] { previous, previous }, backend.RuntimeSelections);
+                Assert.Single(window.TrayStatus.Projects);
+            }
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var expected = finalPrior == RuntimeState.Quiescent ? "최신 상태" : LauncherDashboardViewModel.RuntimeLabel(finalPrior);
             while ((!backend.RuntimeSelections.Contains(previous) || ReadInstallState() != expected) &&
