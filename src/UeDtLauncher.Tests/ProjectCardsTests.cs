@@ -46,6 +46,44 @@ public sealed class ProjectCardsTests
         window.GetLogicalDescendants().OfType<Image>().Where(image => Id(image) != "brand-logo")
             .Select(image => image.Source).ToArray();
 
+    [AvaloniaFact]
+    public async Task ExplicitCardRefreshRetriesAThumbnailThatWasMissing()
+    {
+        using var fixture = new Fixture();
+        fixture.AddThumbnail(available: false);
+        await fixture.Refresh();
+        await WaitFor(() => CardImageCache(fixture.Window).ContainsKey("a"));
+        Assert.Empty(CardImages(fixture.Window));
+
+        fixture.WriteThumbnail();
+        await fixture.Refresh();
+        await WaitFor(() => CardImages(fixture.Window).Length == 1);
+    }
+
+    [AvaloniaFact]
+    public async Task DuplicateProjectIdsLoadOnlyTheDisplayedRowsThumbnail()
+    {
+        using var fixture = new Fixture();
+        fixture.AddThumbnail();
+        await fixture.Refresh();
+        await WaitFor(() => CardImageCache(fixture.Window).ContainsKey("a"));
+        var path = CardImageCache(fixture.Window)["a"].Path;
+        fixture.Model.Config.Projects.Add(new()
+        {
+            ProjectId = "a", DisplayName = "zz-duplicate", ThumbnailPath = path + ".png", SortOrder = int.MaxValue
+        });
+        var build = typeof(MainWindow).GetMethod("Build", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        CardImageCache(fixture.Window).Clear();
+        build.Invoke(fixture.Window, null);
+        var loading = typeof(MainWindow).GetField("_loadingProjectCardImages", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await WaitFor(() => Equals(loading.GetValue(fixture.Window), false));
+        Assert.Equal(path, CardImageCache(fixture.Window)["a"].Path);
+    }
+
+    private static Dictionary<string, (string? Path, Avalonia.Media.Imaging.Bitmap? Bitmap)> CardImageCache(MainWindow window) =>
+        (Dictionary<string, (string?, Avalonia.Media.Imaging.Bitmap?)>)typeof(MainWindow)
+            .GetField("_projectCardImages", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+
     [AvaloniaTheory]
     [InlineData(0)]
     [InlineData(1)]
@@ -519,12 +557,17 @@ public sealed class ProjectCardsTests
             Window.Show();
         }
 
-        public void AddThumbnail()
+        public void AddThumbnail(bool available = true)
         {
             _thumbnail = Path.Combine(_root, "thumbnail.png");
+            if (available) WriteThumbnail();
+        }
+
+        public void WriteThumbnail()
+        {
             using var image = new SkiaSharp.SKBitmap(4, 4);
             using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
-            File.WriteAllBytes(_thumbnail, data.ToArray());
+            File.WriteAllBytes(_thumbnail!, data.ToArray());
         }
 
         public async Task Refresh()

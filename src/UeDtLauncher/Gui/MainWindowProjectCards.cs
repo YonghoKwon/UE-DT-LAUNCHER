@@ -68,6 +68,11 @@ public sealed partial class MainWindow
 
     private async Task RefreshProjectCardsAsync(bool pendingOnly = false)
     {
+        if (!pendingOnly)
+        {
+            foreach (var (id, image) in _projectCardImages)
+                if (image.Bitmap is null) _projectCardImages.Remove(id);
+        }
         var projects = _viewModel.ProjectsForProfile()
             .DistinctBy(project => project.ProjectId, StringComparer.OrdinalIgnoreCase)
             .Where(project => !pendingOnly || !_projectCardStatuses.ContainsKey(project.ProjectId))
@@ -108,7 +113,8 @@ public sealed partial class MainWindow
         {
             while (!_windowClosed && !HighContrast && _projectCardsView is { } view)
             {
-                var project = VisibleProjects().FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.ThumbnailPath) &&
+                var project = VisibleProjects().DistinctBy(item => item.ProjectId, StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.ThumbnailPath) &&
                     (!_projectCardImages.TryGetValue(item.ProjectId, out var image) || image.Path != item.ThumbnailPath));
                 if (project is null) break;
                 var path = project.ThumbnailPath;
