@@ -285,7 +285,7 @@ flowchart TD
 | B4~B5 검사 후 | `dt2prod` / Linux Bash | 출력의 정확한 폴더로 `list` 조회 → `inspect` → pending snapshot 확인 후 `approve` | `published` |
 | B6 검증 후 | 개발자·`dt2prod` / PC·Linux Bash | exact 검증 → `promotion inspect` → `promote --expected-revision …` | 확인한 트랙의 추천판 갱신 |
 
-선택형 HTTP는 관리자 upload grant 부여 → 개발자 publish-package → 운영자 release accept 또는 콘솔 11 순입니다. [선택형 서명 HTTP](distribution-workflow.md#선택형-서명-http-업로드)
+선택형 HTTP는 관리자 upload grant 부여 → 개발자 publish-package → 운영자 release accept 또는 콘솔 12 순입니다. [선택형 서명 HTTP](distribution-workflow.md#선택형-서명-http-업로드)
 
 FTP 경로의 버전·프로젝트·파일 값은 예시입니다. [ZIP·FTP·접수 예제 전문](distribution-workflow.md#회사-ftp-반입과-접수)
 

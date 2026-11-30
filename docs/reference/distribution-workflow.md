@@ -167,7 +167,7 @@ UeDtLauncher credential set --name company-distribution
 
 콘솔 1·2는 번호 또는 전체 ID로 선택한 비공개 snapshot을 한국어 표/상세로 표시합니다. 3승인은 버전, 4거절·5실패 재시도는 작업 ID 앞8자를 확인 값으로 입력합니다. 선택 후와 확인 후 대상을 다시 읽으며 바뀐 대상은 적용하지 않습니다. 6승격은 트랙별 현재 추천 표시 → 번호 선택 → revision·사유 → 버전 재입력 순서입니다. 승인과 승격은 합치지 않습니다. 각 작업 뒤 메뉴로 돌아가고 잘못된 메뉴는 다시 묻습니다. EOF와 메뉴0은 종료합니다.
 
-7정리의 목록은 파일 내용 해시 없이 상태·크기·디렉터리 신원만 읽습니다. 선택 후 한 번 만든 계획의 전체 hash/inventory·보호·잠금 검사는 유지합니다. 계획은 `console-retention-<id>.json`에 보존되고 콘솔 적용 성공 후 삭제합니다. 시작 전 잠금 실패는 serve/watch 정상 중지 후 같은 계획으로 적용하고, 중간 I/O 실패는 자료가 일부 처리됐을 수 있으므로 같은 계획/journal로 재개합니다. 새 계획으로 덮지 않습니다. 8자격 조회는 비밀을 출력하지 않습니다. 메뉴/확인 입력 대기 동안 세션 전체 lease는 잡지 않으며 비터미널은 변경 없이 종료합니다. 콘솔 11은 upload ID의 승인과 승격을 각각 확인합니다.
+7정리의 목록은 파일 내용 해시 없이 상태·크기·디렉터리 신원만 읽습니다. 선택 후 한 번 만든 계획의 전체 hash/inventory·보호·잠금 검사는 유지합니다. 계획은 `console-retention-<id>.json`에 보존되고 콘솔 적용 성공 후 삭제합니다. 시작 전 잠금 실패는 serve/watch 정상 중지 후 같은 계획으로 적용하고, 중간 I/O 실패는 자료가 일부 처리됐을 수 있으므로 같은 계획/journal로 재개합니다. 새 계획으로 덮지 않습니다. 8자격 조회는 비밀을 출력하지 않습니다. 메뉴/확인 입력 대기 동안 세션 전체 lease는 잡지 않으며 비터미널은 변경 없이 종료합니다. 콘솔 12는 upload ID의 승인과 승격을 각각 확인합니다.
 
 Windows PowerShell에서 `upload check --profile upload.profile.json`으로 최초 준비를 확인합니다. Linux 터미널은 `./UeDtLauncher upload check --profile upload.profile.json`을 사용합니다. 키 인증 전용(BatchMode)이고 비밀번호를 묻지 않으며, 미등록 호스트 키는 최초1회 터미널 ssh로 직접 확인·등록합니다. check는 디렉터리/쓰기 권한 조회만 하므로 실제 전송·디스크 공간·서비스 읽기 ACL 인수를 대신하지 않습니다. 기본 출력은 한국어이며 기계 연동에는 `upload check`에 `--format json`을 붙입니다.
 
@@ -322,7 +322,7 @@ systemctl --user stop ue-dt-distribution.service &&
 | 서버 관리자 / Linux Bash | `client-upload grant --client DEV1 --client DEV2 --dry-run --config /dt/config/server.json` → 동일 인수로 `--dry-run`을 `--confirm <fingerprint>`로 교체합니다. `revoke`도 같은 절차를 따릅니다. | 선택한 개발자 PC의 기존 트랙과 upload grant의 교집합만 적용됩니다. |
 | 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --project-id demo --entry-point game.exe --version 1.2.0 --source C:\UE\Windows --config .\launcher.config.json` | 원본을 보존하며 별도 작업 폴더에 ZIP·JSON을 쓰고 전송합니다. 서버 검사 후 pending과 upload ID를 표시합니다. |
 | 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --resume "<Saved work>" --config .\launcher.config.json` | 같은 ID와 받은 조각 기준으로 전송을 재개합니다. |
-| 운영자 / Linux Bash | `release accept --upload-id <id> --reason "<사유>" --config /dt/config/server.json` 또는 콘솔 11 | 릴리스와 승인 확인 입력 후 게시합니다. 현재 revision과 대상 확인을 별도로 받은 뒤 승격합니다. `--no-promote`는 승인만 합니다. |
+| 운영자 / Linux Bash | `release accept --upload-id <id> --reason "<사유>" --config /dt/config/server.json` 또는 콘솔 12 | 릴리스와 승인 확인 입력 후 게시합니다. 현재 revision과 대상 확인을 별도로 받은 뒤 승격합니다. `--no-promote`는 승인만 합니다. |
 
 PC에는 등록된 사용자 portable 키와 schema 3 설정이 필요합니다. 보호된 관리형 업데이트 서비스 키는 별도 운영 자격입니다. `--dry-run`은 입력 재구성 계획을 조회합니다. 조각은 최대 768 KiB입니다. 세션 크기 상한은 새 시작에 적용합니다. 이미 받은 자료는 기존 바이트 수로 계산하고 상태 조회와 비활성 만료를 계속 지원합니다. 전송 완료 ID를 다시 제출할 수 없습니다. 백업·복원 전에 활성 업로드와 FTP 원본을 처리합니다.
 
