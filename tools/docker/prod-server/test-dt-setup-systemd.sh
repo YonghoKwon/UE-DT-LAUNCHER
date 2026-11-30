@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run as root inside one disposable Rocky 8.4 systemd container with an empty /dt.
 set -euo pipefail
-[[ $# == 3 && -f $1 && -f $2 && $3 =~ ^(clean|existing)$ && -z $(ls -A /dt) ]]
+[[ ( $# == 3 || $# == 4 ) && -f $1 && -f $2 && $3 =~ ^(clean|existing)$ && -z $(ls -A /dt) ]]
 [[ $(cat /proc/1/comm) == systemd ]]
 first_archive=$(realpath "$1")
 next_archive=$(realpath "$2")
@@ -10,6 +10,9 @@ fixture=$(mktemp -d /var/tmp/dt-setup-systemd.XXXXXXXX)
 chmod 0755 "$fixture"
 user_home=$(getent passwd dt2prod | cut -d: -f6)
 loop=
+
+# The optional secret-residue test reads the private container's volatile journal.
+if [[ $# == 4 ]]; then usermod -aG systemd-journal dt2prod; fi
 
 as_user() {
     runuser -u dt2prod -- env XDG_RUNTIME_DIR=/run/user/301 \
@@ -279,6 +282,7 @@ for attempt in {1..40}; do
 done
 as_user "$first/dt-setup.sh" verify
 echo "PASS administrator request, actual nginx reload and coexistence ($home_mode home)"
+if [[ $# == 4 ]]; then as_user python3 -B "$4" "$first/dt-setup.sh" systemd; fi
 
 active=$(readlink /dt/publish/dt-current)
 as_user "$next/dt-setup.sh" update

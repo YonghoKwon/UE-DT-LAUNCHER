@@ -63,6 +63,8 @@ flowchart TD
 2. `dt2prod`로 `./dt-setup.sh check`, `./dt-setup.sh install`을 실행합니다. `./dt-setup.sh admin-request`를 전달하면 root 담당자가 기존 nginx 설정을 적용합니다.
 3. `./dt-setup.sh verify` 후 PC 공개키와 허용 정책을 등록합니다. [서버 설치와 관리자 인계](docs/reference/distribution-workflow.md#dt2prod-설치와-nginx-전환) · [PC 등록](docs/reference/intranet-auth.md)
 
+배포 서명키는 `dt2prod`의 `key-backup`, `key-verify`, `key-restore`로 관리합니다. [암호화 백업과 유실 복구 절차](docs/reference/distribution-workflow.md#dt2prod-배포-서명키-백업과-복구)
+
 Windows 개발 PC에서 먼저 연습하려면 [Windows 시험 배포 서버 실습](docs/guides/windows-test-server.md)을 따릅니다.
 
 ### 개발자
