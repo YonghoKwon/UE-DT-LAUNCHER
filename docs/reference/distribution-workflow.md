@@ -77,6 +77,29 @@ DT-SETUP의 [로컬] Rocky 8.4 검증은 nginx 1.14.1·XFS에서 공존/전환/�
 
 서비스는 부팅 때 커밋된 게시본과 설치 때 확인한 저장소 신원 및 현재 HEAD를 검사합니다. 미완료 작업이나 신원이 다른 저장소는 시작을 차단합니다. 설치 기록의 신원이 누락되거나 journal 경로·신원이 일치하지 않으면 자료를 보존하고 담당자가 대조합니다. `verify`는 loopback·공개 origin의 서명 challenge 형식과 origin 결속도 검사합니다. 여러 번 갱신했다면 `rollback`을 반복해 이전 게시본을 순서대로 선택할 수 있습니다.
 
+#### dt2prod 배포 서명키 백업과 복구
+
+`dt2prod`로 Linux 터미널에서 검증된 번들의 `dt-setup.sh`를 실행합니다. 현재 설치에 사용한 설정이 번들 밖에 있으면 각 명령에 `--config`로 지정합니다. 로컬 XFS의 운영 디렉터리 밖에 `dt2prod` 전용 백업 폴더를 준비합니다. 아래 경로는 예시입니다.
+
+```bash
+install -d -m 0700 /dt/key-backups
+./dt-setup.sh key-backup --output /dt/key-backups/signing.pem
+./dt-setup.sh key-verify --backup "$backup"
+```
+
+`key-backup`이 출력한 실제 파일 경로를 `backup` 셸 변수에 넣습니다. 파일명에는 서명 키 ID, UTC 일시, DER 공개키 SHA-256 앞 12자가 들어갑니다. 기존 파일과 충돌하면 새 파일을 쓰지 않습니다. 백업은 0600의 AES-256-CBC 암호화 PKCS#8 PEM이며 PBKDF2-HMAC-SHA256을 600,000회 적용합니다. 생성할 때 비밀번호를 터미널에서 에코 없이 두 번 입력합니다. `key-verify`에서 한 번 입력하면 설치 때 기록한 공개키와 바이트를 대조하고, 임시 메시지의 서명과 검증을 수행합니다.
+
+검증한 암호화 PEM만 승인된 FTP 경로에서 바이너리 모드로 관리자 PC에 내려받아 보관하고 오프라인 매체에도 사본을 둡니다. 두 사본의 SHA-256을 `key-backup` 출력과 대조합니다. 비밀번호는 사용자가 직접 별도로 보관합니다. 작업 기록에는 백업 SHA-256과 공개키 지문을 남깁니다.
+
+`/dt/keys/signing.pem` 유실 시 `release-public.pem`과 기존 설치 기록이 있어야 복구할 수 있습니다. 가져온 백업은 `dt2prod` 소유의 비공개 폴더에 두고 `chmod 0600 "$backup"`을 실행한 뒤 해시를 대조합니다. systemd 배치는 `systemctl --user stop ue-dt-distribution.service`, crond 배치는 `python3 -B /dt/tools/dt-setup-cron.py stop`으로 중지합니다. 복구가 끝날 때까지 서비스 시작을 보류합니다. 다음 명령을 순서대로 실행합니다.
+
+```bash
+./dt-setup.sh key-restore --backup "$backup"
+./dt-setup.sh key-restore --backup "$backup" --confirm
+```
+
+미리보기에서 복구 대상 누락과 백업 검증 성공을 확인합니다. 확인 적용은 키가 유실된 경우에만 0400으로 복원하고, 동일 키가 있으면 그대로 둡니다. 공개키 불일치나 서비스 활성 상태에서는 복구가 거부됩니다. 성공 후 systemd 배치는 `systemctl --user start ue-dt-distribution.service`, crond 배치는 현재 설치된 번들의 `./dt-setup.sh install`로 시작합니다. `./dt-setup.sh verify`와 기존 등록 PC에서의 조회로 서비스와 클라이언트 신뢰를 확인합니다.
+
 #### nginx 담당자
 
 1. 요청서의 선택 모드와 loopback Catalog 401을 확인합니다. 신뢰된 채널의 번들 SHA-256 및 `SHA256SUMS`를 대조하고 root 통제 디렉터리에서 후보를 검토합니다. `nginx -T`로 기존 포트 80 default vhost, 공개·Basic 인증 경로, 캐시·오류·rewrite 상속, 접근 로그와 문서 루트 접근을 확인합니다. loopback 18500은 기존 nginx가 사용합니다.

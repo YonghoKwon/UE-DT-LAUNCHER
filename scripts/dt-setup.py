@@ -6,6 +6,7 @@ import base64
 import contextlib
 import errno
 import fcntl
+import getpass
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 import platform
 import pwd
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -22,6 +24,7 @@ import sys
 import tempfile
 import time
 import uuid
+import warnings
 from dt_setup_guard import (SetupError, UUID, identity, need, process_stamp,
                             read_control, recognized_store, version_path)
 
@@ -259,6 +262,16 @@ def previous_value(path):
     return os.readlink(str(path)) if path.is_symlink() else None
 
 
+def managed_service_paths(state):
+    need(RUNNER.is_file() and not RUNNER.is_symlink() and digest(RUNNER) == state["runner"],
+         "Cron supervisor differs from the installed file.")
+    need(GUARD.is_file() and not GUARD.is_symlink() and digest(GUARD) == state["guard"],
+         "Startup guard differs from the installed file.")
+    if state["active"] and state["boot"] == "systemd":
+        need(UNIT.is_file() and not UNIT.is_symlink() and digest(UNIT) == state["unit"],
+             "User unit differs from the installed file.")
+
+
 def managed_paths(config, state):
     for path in (BASE / "config", BASE / "keys", BASE / "store", CONTROL):
         owned_directory(path, private=True)
@@ -283,13 +296,7 @@ def managed_paths(config, state):
         recorded_public = command("openssl", "pkey", "-pubin", "-in", BASE / "keys/release-public.pem",
                                   "-outform", "DER", stdout=subprocess.PIPE)
         need(generated_public.stdout == recorded_public.stdout, "The installed signing key pair no longer matches.")
-        need(RUNNER.is_file() and not RUNNER.is_symlink() and digest(RUNNER) == state["runner"],
-             "Cron supervisor differs from the installed file.")
-        need(GUARD.is_file() and not GUARD.is_symlink() and digest(GUARD) == state["guard"],
-             "Startup guard differs from the installed file.")
-        if state["active"] and state["boot"] == "systemd":
-            need(UNIT.is_file() and not UNIT.is_symlink() and digest(UNIT) == state["unit"],
-                 "User unit differs from the installed file.")
+        managed_service_paths(state)
     else:
         for relative in ("config/server.json", "config/access-policy.json", "keys/signing.pem",
                          "keys/release-public.pem", "tools/dt-setup-cron.py", "tools/dt_setup_guard.py"):
@@ -1113,6 +1120,179 @@ def verify(config, state):
     print("PASS {} service and disk {}".format(state["boot"], disk()))
 
 
+def read_key_file(path, modes):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+             stat.S_IMODE(info.st_mode) in modes, "Unsafe key file: {}".format(path))
+        data = stream.read(65537)
+        need(0 < len(data) <= 65536, "Empty or oversized key file: {}".format(path))
+        return data
+
+
+def key_password(confirm=False):
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            first = getpass.getpass("Backup passphrase: ")
+            if confirm:
+                need(first == getpass.getpass("Repeat backup passphrase: "),
+                     "Passphrases differ.")
+    except (OSError, EOFError, getpass.GetPassWarning):
+        raise SetupError("An interactive terminal with echo disabled is required.") from None
+    encoded = first.encode("utf-8")
+    need(0 < len(encoded) <= 1023 and not any(c in encoded for c in (b"\0", b"\r", b"\n")),
+         "Invalid passphrase length or characters.")
+    return encoded + b"\n"
+
+
+def key_openssl(*args, data, password=None):
+    try:
+        if password is None:
+            return command("openssl", *args, input=data, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE).stdout
+        read_fd, write_fd = os.pipe()
+        try:
+            with os.fdopen(write_fd, "wb") as writer:
+                writer.write(password)
+            return command("openssl", *args, "fd:{}".format(read_fd), pass_fds=(read_fd,),
+                           input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+        finally:
+            os.close(read_fd)
+    except subprocess.CalledProcessError:
+        raise SetupError("OpenSSL {} failed. Check the key, backup and passphrase.".format(args[0])) from None
+
+
+def private_key_public(private_key):
+    return key_openssl("pkey", "-passin", "pass:", "-pubout", "-outform", "DER", data=private_key)
+
+
+def verify_private_key(private_key, public_pem, public_der):
+    need(private_key_public(private_key) == public_der,
+         "The backup key differs from the installed signing identity.")
+    # Only the challenge, its signature and the public key are written here.
+    with tempfile.TemporaryDirectory(prefix="dt-setup-key-proof-") as temporary:
+        directory = Path(temporary)
+        message, signature, public = (directory / name for name in ("message", "signature", "public.pem"))
+        message.write_bytes(os.urandom(32))
+        signature.write_bytes(key_openssl("dgst", "-sha256", "-sign", "/dev/stdin", "-passin", "pass:",
+                                          message, data=private_key))
+        public.write_bytes(public_pem)
+        key_openssl("dgst", "-sha256", "-verify", public, "-signature", signature, message, data=b"")
+
+
+def write_key_once(path, data, mode, before_publish=None):
+    # O_TMPFILE keeps a partially written key out of the directory even on SIGKILL.
+    directory = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(".", os.O_WRONLY | os.O_TMPFILE, mode, dir_fd=directory)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(fd)
+            if before_publish is not None:
+                before_publish()
+            os.link("/proc/self/fd/{}".format(fd), path.name, dst_dir_fd=directory, follow_symlinks=True)
+            os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def signing_service_stopped(state):
+    if state["boot"] == "systemd":
+        status = output("systemctl", "--user", "show", "--property=ActiveState", UNIT_NAME)
+        need(status in ("ActiveState=inactive", "ActiveState=failed"),
+             "Stop the systemd user service before restoring its signing key.")
+    else:
+        need(state["boot"] == "cron" and not service_active("cron"),
+             "Stop the cron service before restoring its signing key.")
+    need(not listener(18500), "Port 18500 is still in use. Stop the service before restoring.")
+
+
+def lock_installed_file(path, stack, busy):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    stack.callback(os.close, fd)
+    info = os.fstat(fd)
+    need(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
+         "Unsafe installed lock: {}".format(path))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SetupError(busy) from None
+
+
+def key_operation(args, config, state, stack):
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    need(state and version_path(state["active"]) and previous_value(CURRENT) == state["active"],
+         "No active dt-setup installation.")
+    owned_directory(BASE / "config", private=True)
+    need(read_json(BASE / "config/server.json") == server_config(config),
+         "The installed origin, signing identity or server settings differ.")
+    keys = BASE / "keys"
+    owned_directory(keys, private=True)
+    signing = keys / "signing.pem"
+    public_pem = read_key_file(keys / "release-public.pem", (0o644,))
+    need(hashlib.sha256(public_pem).hexdigest() == state["public_key"],
+         "Signing public key differs from the installed identity.")
+    public_der = key_openssl("pkey", "-pubin", "-outform", "DER", data=public_pem)
+    fingerprint = hashlib.sha256(public_der).hexdigest()
+
+    if args.operation == "key-backup":
+        private_key = read_key_file(signing, (0o400,))
+        verify_private_key(private_key, public_pem, public_der)
+        parent = args.output.parent.resolve(strict=True)
+        owned_directory(parent, private=True)
+        managed = (keys, CONTROL, LEGACY, BASE / "store", BASE / "ue-dt-updates",
+                   BASE / "incoming", BASE / "config", BASE / "tools", BASE / "publish")
+        need(not any(parent == path or path in parent.parents for path in managed),
+             "Choose a private backup directory outside managed installation paths.")
+        name = "{}-{}-{}-{}{}".format(args.output.stem, config["signingKeyId"],
+                                      time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()),
+                                      fingerprint[:12], args.output.suffix or ".pem")
+        destination = parent / name
+        encrypted = key_openssl("pkcs8", "-topk8", "-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA256",
+                                "-iter", "600000", "-passout", data=private_key, password=key_password(confirm=True))
+        write_key_once(destination, encrypted, 0o600)
+        print("Backup: {}\nSHA-256: {}\nPublic key SHA-256 (DER): {}".format(
+            destination, hashlib.sha256(encrypted).hexdigest(), fingerprint))
+        return
+
+    restoring = args.operation == "key-restore"
+    if restoring:
+        owned_directory(BASE / "tools")
+        managed_service_paths(state)
+        signing_service_stopped(state)
+        if state["boot"] == "cron":
+            # The supervisor holds this lock from before bind until its child exits.
+            lock_installed_file(CONTROL / "cron.lock", stack, "The cron supervisor is active or starting.")
+        store = BASE / "store"
+        owned_directory(store, private=True)
+        # The published server (including earlier dt-setup bundles) takes this same
+        # flock before serving. Keep it through publication of the restored key.
+        lock_installed_file(store / ".maintenance.lock", stack,
+                            "Stop the distribution server and tools before restoring its signing key.")
+        need(state.get("store_id") is not None, "Installed authority identity is missing.")
+        recognized_store(state["store_id"])
+    encrypted = read_key_file(args.backup, (0o400, 0o600))
+    need(encrypted.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----\n"),
+         "Expected an encrypted PKCS#8 PEM backup.")
+    private_key = key_openssl("pkcs8", "-passin", data=encrypted, password=key_password())
+    verify_private_key(private_key, public_pem, public_der)
+    print("PASS signing key proof, public key SHA-256 (DER): {}".format(fingerprint))
+    if restoring:
+        if exists(signing):
+            verify_private_key(read_key_file(signing, (0o400,)), public_pem, public_der)
+            print("The same signing key already exists. No changes made.")
+        elif not args.confirm:
+            print("Signing key is missing. Repeat with --confirm to restore it.")
+            return
+        else:
+            write_key_once(signing, private_key, 0o400, lambda: signing_service_stopped(state))
+            print("Restored {} with mode 0400.".format(signing))
+        print("Start the service with the installed bundle, then run dt-setup.sh verify.")
+
+
 def admin_request(config, state, bundle, directory):
     need(state and state["active"] and service_active(state["boot"]) and
          curl_code(LOOPBACK + CATALOG) == "401", "Start the installed backend and verify loopback first.")
@@ -1182,9 +1362,17 @@ def interrupted(signum, frame):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("check", "install", "admin-request", "verify",
-                                              "update", "rollback"))
+                                              "update", "rollback", "key-backup", "key-verify", "key-restore"))
     parser.add_argument("--config", type=Path, default=BUNDLE / "dt-setup.conf")
+    parser.add_argument("--output", type=Path, help="Backup filename prefix for key-backup")
+    parser.add_argument("--backup", type=Path, help="Encrypted PEM for key-verify or key-restore")
+    parser.add_argument("--confirm", action="store_true", help="Write a missing signing key with key-restore")
     args = parser.parse_args()
+    key_command = args.operation.startswith("key-")
+    if (bool(args.output) != (args.operation == "key-backup") or
+            bool(args.backup) != (args.operation in ("key-verify", "key-restore")) or
+            (args.confirm and args.operation != "key-restore")):
+        parser.error("Use --output for key-backup, --backup for key-verify/key-restore, and --confirm only for key-restore.")
     os.umask(0o077)
     os.environ["LC_ALL"] = "C"
     signal.signal(signal.SIGTERM, interrupted)
@@ -1214,6 +1402,10 @@ def main():
             if args.operation == "check":
                 need(not pending, "Pending transaction. Run install to recover it.")
                 return 0 if check(config, state, bundle_info()) else 1
+            if key_command:
+                need(not pending, "Recover the pending transaction with install before handling keys.")
+                key_operation(args, config, state, stack)
+                return 0
             if pending:
                 need(args.operation == "install", "Run install to recover the pending transaction.")
                 need(check(config, state, bundle_info(), recovery=True), "Preflight failed.")

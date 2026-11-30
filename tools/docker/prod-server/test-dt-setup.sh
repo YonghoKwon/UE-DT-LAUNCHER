@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run only as root in the isolated dt-setup.Dockerfile container, with a free loop device.
 set -euo pipefail
-[[ $# == 2 && -f $1 && -f $2 && -d /dt && -z $(ls -A /dt) ]]
+[[ ( $# == 2 || $# == 3 ) && -f $1 && -f $2 && -d /dt && -z $(ls -A /dt) ]]
 root=$(mktemp -d /var/tmp/uedt-dt-setup.XXXXXXXX)
 chmod 0755 "$root"
 loop=
@@ -324,6 +324,11 @@ apply_request "$one" coexist
 env PATH="$root_bin:$PATH" bash "$root/apply"
 wait_http /api/v1/catalog 401
 setup "$one" verify
+if [[ $# == 3 ]]; then
+    as_user python3 -B "$3" "$one/dt-setup.sh" cron
+    # The key fixture deliberately enrolled a PC and published a release.
+    authority > "$root/authority"
+fi
 bad_command curl 'if [[ "$*" == *"/api/v1/auth/challenge"* ]]; then printf "%s" "{\"challenge\":\"fake\",\"expiresInSeconds\":60}"; exit; fi; exec /usr/bin/curl "$@"'
 expect_failure as_user env PATH="$bad:$PATH" "$one/dt-setup.sh" verify
 rm "$bad/curl"

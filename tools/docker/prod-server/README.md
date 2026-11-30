@@ -61,6 +61,8 @@ docker --context desktop-linux exec $id sed -i 's/\r$//' /tmp/test-dt-setup.sh
 docker --context desktop-linux exec $id bash /tmp/test-dt-setup.sh /tmp/first.tar.gz /tmp/next.tar.gz
 ```
 
+서명키 복구까지 시험할 때는 `tools/docker/prod-server/test-dt-setup-keys.py`를 같은 컨테이너의 `/tmp`에 복사하고 마지막 인수에 `/tmp/test-dt-setup-keys.py`를 전달합니다. 첫 번들에 세 키 명령이 있어야 합니다. crond 및 systemd 시험 스크립트는 이 인수를 받으면 합성 릴리스·PC를 등록하고 서비스 활성 복원 거부와 정지 후 복원을 확인합니다. 같은 PC 자격으로 복구 전에 게시한 Manifest를 다시 확인합니다.
+
 `$firstBundle`과 `$nextBundle`은 각 tar.gz의 절대 경로입니다. 스크립트는 XFS·dt2prod·구 nginx 사이트를 만들고 사전 검사·롤백·공존·교체를 시험합니다. 일반 컨테이너에서는 cron에 등록된 부팅 명령을 dt2prod로 실행하고, 생성된 root 명령은 `systemctl reload nginx`만 `nginx -s reload`로 연결해 그대로 사용합니다. systemd 사용자 unit과 실제 재부팅은 이관에서 확인합니다.
 
 종료 후 컨테이너와 이미지의 `uedt.run`이 이번 ID인지 확인하고 해당 리소스를 제거합니다. 스크립트의 종료 훅이 이번 루프 장치를 해제합니다. 전후 Docker 리소스 인벤토리를 대조합니다.
