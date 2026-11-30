@@ -44,7 +44,7 @@ public static class DistributionHttp
         var signedRequests = store.Settings.AuthenticationMode == "request-signature-v1";
         IAccessPolicyProvider provider = new FileAccessPolicyProvider(store.Settings.PolicyPath);
         if (store.Settings.HttpUploads is null) throw new InvalidDataException("Missing HTTP upload settings.");
-        var uploads = store.Settings.HttpUploads.Enabled && signedRequests ? new SignedUploadSessions(store, provider, hooks?.UploadBoundary) : null;
+        var uploads = store.Settings.HttpUploads.Enabled && signedRequests ? new SignedUploadSessions(store, provider, hooks?.UploadBoundary, hooks?.Clock) : null;
         if (uploads is not null)
         {
             builder.Services.AddSingleton(uploads);

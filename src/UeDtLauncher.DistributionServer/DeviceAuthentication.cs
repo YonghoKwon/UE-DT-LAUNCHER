@@ -38,9 +38,16 @@ public sealed class DistributionDeviceKeys(IntakeStore store, TimeProvider? cloc
     public IReadOnlyList<RegisteredDeviceKey> List() => store.Credentials.ListDeviceKeys();
 
     internal static bool IsActive(RegisteredDeviceKey key, DateTimeOffset now) =>
-        !key.Revoked && !key.Expired && (key.ExpiresAtUtc is null ||
-            DateTimeOffset.TryParseExact(key.ExpiresAtUtc, "O", System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.None, out var expiry) && expiry > now);
+        !key.Revoked && !key.Expired && !CredentialLifecycle.Due(key.ExpiresAtUtc, now);
+
+    internal RegisteredDeviceKey? FindForHandoff(Authority.AuthorityStore.WriterLease writer, string keyId)
+    {
+        var key = store.Credentials.FindDeviceKey(keyId);
+        if (key is null || key.Revoked || key.Expired) return null;
+        if (!CredentialLifecycle.Due(key.ExpiresAtUtc, (clock ?? TimeProvider.System).GetUtcNow())) return key;
+        store.Credentials.LatchExpiry(true, keyId, writer);
+        return null;
+    }
 }
 
 public sealed class DeviceAuthenticationState : IDisposable

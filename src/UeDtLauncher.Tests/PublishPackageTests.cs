@@ -96,21 +96,32 @@ public sealed class PublishPackageTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task InterruptedAdmissionAndRevocationBeforeHandoffDoNotLeaveIncomingData()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InterruptedAdmissionAndCredentialChangeBeforeHandoffDoNotLeaveIncomingData(bool expire)
     {
+        // The interrupted directory reserves the configured maximum until recovery runs.
+        settings.HttpUploads = settings.HttpUploads with { MaxSessionBytes = 1024 * 1024 };
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var registration = new DistributionDeviceKeys(store);
-        registration.Add("primary", new(1, "primary-key", key.ExportSubjectPublicKeyInfoPem()));
+        var clock = new MutableClock();
+        var start = clock.Now;
+        registration.Add("primary", new(1, "primary-key", key.ExportSubjectPublicKeyInfoPem()), expire ? start.AddMinutes(1) : null);
         await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy { Clients = [Client("primary", true)] });
         var interrupted = 0;
         var hooks = new DistributionHttp.TestHooks
         {
+            Clock = clock,
             UploadBoundary = phase =>
             {
                 if (phase == "prepare-directory" && Interlocked.Increment(ref interrupted) == 1)
                     throw new IOException("Owned interruption before staging record.");
-                if (phase == "before-handoff") registration.Revoke("primary-key");
+                if (phase == "before-handoff")
+                {
+                    if (expire) clock.Now = start.AddMinutes(2);
+                    else registration.Revoke("primary-key");
+                }
             }
         };
         await using var app = DistributionHttp.CreateApplicationCore(store, hooks);
@@ -129,6 +140,36 @@ public sealed class PublishPackageTests : IDisposable
         for (var attempt = 0; attempt < 100 && !File.Exists(receipt); attempt++) await Task.Delay(100);
         Assert.Contains("\"state\": \"denied\"", await File.ReadAllTextAsync(receipt));
         Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(settings.Root, "incoming")));
+        clock.Now = start;
+        using (var response = await Send(browser, key, "primary-key", HttpMethod.Get, path + "status"))
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var snapshot = store.Authority.ReadSnapshot();
+        Assert.Equal(expire ? 1 : 0, store.Authority.ReadAudit(snapshot)
+            .Count(entry => entry.Action == "credential-expired" && entry.Job == "primary-key"));
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task MalformedReservationIsKeptWithoutBreakingAnUnrelatedAdmission()
+    {
+        settings.HttpUploads = settings.HttpUploads with { MaxSessionBytes = 1024 * 1024 };
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        new DistributionDeviceKeys(store).Add("primary", new(1, "primary-key", key.ExportSubjectPublicKeyInfoPem()));
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy { Clients = [Client("primary", true)] });
+        var area = Path.Combine(settings.Root, ".http-uploads");
+        MaintenanceStorage.PrivateDirectory(area);
+        var active = Path.Combine(area, "active");
+        MaintenanceStorage.PrivateDirectory(active);
+        var unknown = Path.Combine(active, Guid.NewGuid().ToString("N"));
+        MaintenanceStorage.PrivateDirectory(unknown);
+        await File.WriteAllTextAsync(Path.Combine(unknown, "session.json"), "{\"release\":null}");
+        await using var app = DistributionHttp.CreateApplication(store);
+        await app.StartAsync();
+        using var browser = ClientFor(app);
+        var path = UploadProtocol.Prefix + Guid.NewGuid().ToString("N") + "/start";
+        var sidecar = JsonSerializer.SerializeToUtf8Bytes(Metadata([1, 2, 3]), JsonFiles.Options);
+        Assert.Equal(HttpStatusCode.Created, await Put(browser, key, "primary-key", path, sidecar));
+        Assert.Equal("{\"release\":null}", await File.ReadAllTextAsync(Path.Combine(unknown, "session.json")));
         await app.StopAsync();
     }
 
@@ -206,6 +247,17 @@ public sealed class PublishPackageTests : IDisposable
     }
 
     [Fact]
+    public async Task SidecarRequiredPathDepthIsBoundedBeforeZipLookup()
+    {
+        var source = Path.Combine(root, "input.zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(source, ZipArchiveMode.Create)) ZipFile(zip, "game.exe", "game");
+        var release = Metadata(await File.ReadAllBytesAsync(source));
+        release.EntryPoint = string.Join('/', Enumerable.Repeat("dir", 129)) + "/game.exe";
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => SidecarPackageValidator.ValidateArchiveAsync(source, release));
+        Assert.Contains("depth", error.Message);
+    }
+
+    [Fact]
     public async Task FtpSuccessfulIntakeRemovesOriginalAndFailureRemainsRetentionEligible()
     {
         var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
@@ -255,15 +307,17 @@ public sealed class PublishPackageTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => FtpIntake.RequireNoPending(settings.Root));
     }
 
-    [Fact]
-    public async Task DurableFtpDeletionIntentFencesRejectionAndResumes()
+    [Theory]
+    [InlineData("delete-intent")]
+    [InlineData("custody")]
+    public async Task DurableFtpDeletionIntentFencesRejectionAndResumes(string boundary)
     {
         var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
         var source = await MakeDrop(inbox, "drop", valid: true);
         IntakeJob? observed = null;
         FtpIntake.Boundary.Value = (phase, job) =>
         {
-            if (phase != "delete-intent") return;
+            if (phase != boundary) return;
             observed = job;
             throw new InvalidOperationException("Owned interruption at FTP deletion intent.");
         };
@@ -274,6 +328,27 @@ public sealed class PublishPackageTests : IDisposable
         await FtpIntake.RecoverAsync(store, error => throw error, default);
         FtpIntake.RequireNoPending(settings.Root);
         Assert.False(Directory.Exists(observed!.Source));
+    }
+
+    [Fact]
+    public async Task MissingFtpOriginalBeforeCustodyDoesNotCommitDeletionLedger()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "drop", valid: true);
+        string? quarantine = null;
+        FtpIntake.Boundary.Value = (phase, job) =>
+        {
+            if (phase != "quarantined") return;
+            quarantine = Path.Combine(settings.Root, ".ftp-intake", Path.GetFileName(job.Source)[4..] + ".delete");
+            File.Move(Path.Combine(quarantine, "package.zip"), Path.Combine(root, "unexpectedly-moved.zip"));
+        };
+        try { await Assert.ThrowsAsync<IntakeOperationException>(() => FtpIntake.SubmitAsync(store, source, default)); }
+        finally { FtpIntake.Boundary.Value = null; }
+        Assert.NotNull(quarantine);
+        Assert.True(File.Exists(Path.Combine(quarantine!, "release.json")));
+        var snapshot = store.Authority.ReadSnapshot();
+        Assert.DoesNotContain(store.Authority.ReadAudit(snapshot), entry => entry.Action == "ftp-source-deleted");
+        Assert.Throws<InvalidOperationException>(() => FtpIntake.RequireNoPending(settings.Root));
     }
 
     [Fact]
@@ -347,6 +422,12 @@ public sealed class PublishPackageTests : IDisposable
         Grants = [new() { ProjectId = "demo", Environment = "prod", Channel = "stable" }],
         UploadGrants = upload ? ["upload:demo:prod:stable"] : null
     };
+
+    private sealed class MutableClock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
 
     private static HttpClient ClientFor(WebApplication app) => new(new HttpClientHandler { AllowAutoRedirect = false })
         { BaseAddress = new Uri(app.Urls.Single()) };

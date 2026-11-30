@@ -75,9 +75,10 @@ public sealed class FileAccessPolicyProvider(string path) : IAccessPolicyProvide
                 DistributionPerformance.RecordPolicyReuse();
                 return previousPolicy!;
             }
+            var policy = JsonSerializer.Deserialize<AccessPolicy>(bytes, JsonFiles.Options)
+                ?? throw new InvalidDataException("Access policy is null.");
             ValidateUploadGrantFields(bytes);
-            var compiled = CompiledAccessPolicy.Create(JsonSerializer.Deserialize<AccessPolicy>(bytes, JsonFiles.Options)
-                ?? throw new InvalidDataException("Access policy is null."));
+            var compiled = CompiledAccessPolicy.Create(policy);
             previousBytes = bytes;
             previousPolicy = compiled;
             DistributionPerformance.RecordPolicyCompilation();

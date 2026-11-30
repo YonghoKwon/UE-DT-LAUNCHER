@@ -6,6 +6,10 @@ internal sealed class PackagePathTree
 {
     private readonly Dictionary<string, Entry> paths;
     private readonly Dictionary<string, string> preferred;
+    private const int MaxPreferredCharacters = 2 * 1024 * 1024;
+    private const int MaxRetainedCharacters = 64 * 1024 * 1024;
+    private int retainedCharacters;
+    private int preferredCharacters;
     internal sealed record Entry(string Path, bool Directory);
 
     internal PackagePathTree(string platform)
@@ -23,7 +27,13 @@ internal sealed class PackagePathTree
             var path = current.Length == 0 ? part : current + "/" + part;
             if (preferred.TryGetValue(path, out var old) && old != path)
                 throw new InvalidDataException("Required package paths use conflicting directory or file casing.");
-            preferred.TryAdd(path, path);
+            if (!preferred.ContainsKey(path))
+            {
+                preferredCharacters += path.Length;
+                if (preferredCharacters > MaxPreferredCharacters)
+                    throw new InvalidDataException("Required package paths exceed the canonicalization limit.");
+                preferred.Add(path, path);
+            }
             current = path;
         }
     }
@@ -31,7 +41,6 @@ internal sealed class PackagePathTree
     internal Entry Add(string relative, bool directory)
     {
         var parts = ReleaseSidecar.Relative(relative).Split('/');
-        if (parts.Length > 128) throw new InvalidDataException("Package directory depth exceeds its limit.");
         var current = "";
         Entry? result = null;
         for (var index = 0; index < parts.Length; index++)
@@ -47,6 +56,9 @@ internal sealed class PackagePathTree
             }
             else
             {
+                retainedCharacters += name.Length;
+                if (retainedCharacters > MaxRetainedCharacters)
+                    throw new InvalidDataException("Package paths exceed the canonicalization limit.");
                 result = new(name, isDirectory);
                 paths.Add(name, result);
             }

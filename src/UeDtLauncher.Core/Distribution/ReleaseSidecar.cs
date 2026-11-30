@@ -56,6 +56,12 @@ public sealed class ReleaseSidecar
 
     public static string Relative(string value)
     {
+        if (string.IsNullOrEmpty(value) || value.Length > 4096)
+            throw new InvalidDataException("Package path exceeds its length limit.");
+        var depth = 1;
+        foreach (var character in value)
+            if (character is '/' or '\\' && ++depth > 128)
+                throw new InvalidDataException("Package directory depth exceeds its limit.");
         var normalized = value.Replace('\\', '/');
         if (string.IsNullOrWhiteSpace(value) || normalized.Split('/').Any(s =>
                 s is "" or "." or ".." || s.EndsWith('.') || s.EndsWith(' ') ||

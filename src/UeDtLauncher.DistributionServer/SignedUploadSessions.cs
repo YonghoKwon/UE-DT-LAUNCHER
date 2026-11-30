@@ -31,12 +31,12 @@ internal sealed class SignedUploadSessions
         string SidecarHash, string State, DateTimeOffset UpdatedAt, string SessionIdentity,
         string? Address = null, string? Identity = null);
 
-    internal SignedUploadSessions(IntakeStore store, IAccessPolicyProvider policy, Action<string>? boundary = null)
+    internal SignedUploadSessions(IntakeStore store, IAccessPolicyProvider policy, Action<string>? boundary = null, TimeProvider? clock = null)
     {
         this.store = store;
         this.policy = policy;
         this.boundary = boundary;
-        keys = new DistributionDeviceKeys(store);
+        keys = new DistributionDeviceKeys(store, clock);
         settings = store.Settings.HttpUploads;
         if (settings.MaxSessionBytes is <= 0 or > (long)UploadProtocol.MaxChunks * UploadProtocol.ChunkBytes ||
             settings.MaxActiveSessions is < 1 or > 128 || settings.MaxActivePerKey < 1 ||
@@ -223,9 +223,26 @@ internal sealed class SignedUploadSessions
 
     private Session? TryReadReservation(string directory)
     {
-        try { return Read<Session>(Inside(directory, "session.json")); }
+        try
+        {
+            var record = Read<Session>(Inside(directory, "session.json"));
+            ValidateReservation(record, Path.GetFileName(directory));
+            if (record.SessionIdentity != MaintenanceStorage.DirectoryIdentity(directory))
+                throw new InvalidDataException("Upload reservation identity changed.");
+            return record;
+        }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         { return null; }
+    }
+
+    private void ValidateReservation(Session record, string id)
+    {
+        if (record.Id != id || string.IsNullOrEmpty(record.ClientId) || string.IsNullOrEmpty(record.KeyId) ||
+            string.IsNullOrEmpty(record.SessionIdentity) || record.Release is null ||
+            record.Release.PackageSize <= 0 || record.Release.PackageSize > maximumBytes)
+            throw new InvalidDataException("Upload reservation fields are invalid.");
+        ReleaseSidecar.Segment(record.ClientId);
+        ReleaseSidecar.Segment(record.KeyId);
     }
 
     private void RecoverPrepared(string id)
@@ -242,6 +259,7 @@ internal sealed class SignedUploadSessions
             return;
         }
         var record = Read<Session>(state);
+        ValidateReservation(record, id);
         if (record.Id != id || record.State is not ("preparing" or "receiving") ||
             MaintenanceStorage.DirectoryIdentity(directory) != record.SessionIdentity)
             throw new InvalidDataException("Unexpected upload preparation data.");
@@ -302,14 +320,13 @@ internal sealed class SignedUploadSessions
         WriteState(record);
         boundary?.Invoke("before-handoff");
         var moved = false;
-        using (store.LockWriter())
+        using (var writer = store.LockWriter())
         {
             // The same writer serializes supported credential and policy mutations. The hash and intent flush are outside it.
             var client = (await policy.LoadCompiledAsync(token)).FindClient(record.ClientId);
-            var current = keys.List().SingleOrDefault(key => key.KeyId == record.KeyId);
+            var current = keys.FindForHandoff(writer, record.KeyId);
             if (current is not null && current.ClientId == record.ClientId && client is not null &&
-                IPAddress.TryParse(record.Address, out var address) && client.AllowsAddress(address) && client.AllowsUpload(record.Release) &&
-                DistributionDeviceKeys.IsActive(current, DateTimeOffset.UtcNow))
+                IPAddress.TryParse(record.Address, out var address) && client.AllowsAddress(address) && client.AllowsUpload(record.Release))
             {
                 AuthorityDisk.Rename(pair, destination, directory: true);
                 moved = true;
@@ -438,6 +455,7 @@ internal sealed class SignedUploadSessions
         if (!Path.Exists(Inside(pending, "session.json")) ||
             !store.Authority.HasAudit(store.Authority.ReadSnapshot(), ReservationEvent, id)) return null;
         var record = Read<Session>(Inside(pending, "session.json"));
+        ValidateReservation(record, id);
         if (record.Id != id || record.SessionIdentity != MaintenanceStorage.DirectoryIdentity(pending))
             throw new InvalidDataException("Prepared upload identity changed.");
         return record with { State = "preparing" };
@@ -445,12 +463,14 @@ internal sealed class SignedUploadSessions
     private Session ReadReceipt(string id)
     {
         var record = Read<Session>(ReceiptPath(id));
+        ValidateReservation(record, id);
         if (record.Id != id) throw new InvalidDataException("Upload receipt identity changed.");
         return record;
     }
     private Session ReadActive(string id)
     {
         var record = Read<Session>(StatePath(id));
+        ValidateReservation(record, id);
         if (record.Id != id || MaintenanceStorage.DirectoryIdentity(DirectoryFor(id)) != record.SessionIdentity)
             throw new InvalidDataException("Upload session identity changed.");
         return record;
