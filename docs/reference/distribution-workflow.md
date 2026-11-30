@@ -140,7 +140,7 @@ UeDtLauncher credential set --name company-distribution
 
 ## 3. 접수 및 승인
 
-전용 SSH 계정을 승인·인수한 환경은 개발 PC의 `UeDtLauncher upload`를 사용합니다. 초기 dt2prod 파일럿은 승인된 ZIP과 외부 release.json을 운영자가 배치합니다. 서버 운영자는 [A2의 활성 게시본](feature-workflow.md#a2-linux-서버-구성--관리자)에서 `"$Server" console --config /dt/config/server.json`을 실행합니다. OpenSSH 호스트 키와 incoming 권한은 최초 준비이며 이후 버전마다 새 업로드 ID를 사용합니다. 명령줄 값은 `--profile`의 접속 값과 `--project-profile`의 ZIP·프로젝트 값보다 우선합니다. `--dry-run`은 로컬 ZIP을 검사하고 전송 계획을 표시합니다. [B2~B6 실행 안내](feature-workflow.md#b2-releasejson-만들기--개발-pc-powershell)
+전용 SSH 계정을 승인·인수한 환경은 개발 PC의 `UeDtLauncher upload`를 사용합니다. 회사 파일럿의 SSH는 비밀번호와 2차 인증을 요구하므로 아래 FTP 반입 절차를 사용합니다. 서버 운영자는 [A2의 활성 게시본](feature-workflow.md#a2-linux-서버-구성--관리자)에서 `"$Server" console --config /dt/config/server.json`을 실행합니다. OpenSSH 호스트 키와 incoming 권한은 최초 준비이며 이후 버전마다 새 업로드 ID를 사용합니다. 명령줄 값은 `--profile`의 접속 값과 `--project-profile`의 ZIP·프로젝트 값보다 우선합니다. `--dry-run`은 로컬 ZIP을 검사하고 전송 계획을 표시합니다. [B2~B6 실행 안내](feature-workflow.md#b2-releasejson-만들기--개발-pc-powershell)
 
 콘솔 1·2는 번호 또는 전체 ID로 선택한 비공개 snapshot을 한국어 표/상세로 표시합니다. 3승인은 버전, 4거절·5실패 재시도는 작업 ID 앞8자를 확인 값으로 입력합니다. 선택 후와 확인 후 대상을 다시 읽으며 바뀐 대상은 적용하지 않습니다. 6승격은 트랙별 현재 추천 표시 → 번호 선택 → revision·사유 → 버전 재입력 순서입니다. 승인과 승격은 합치지 않습니다. 각 작업 뒤 메뉴로 돌아가고 잘못된 메뉴는 다시 묻습니다. EOF와 메뉴0은 종료합니다.
 
@@ -165,6 +165,128 @@ upload는 셸 없이 ArgumentList로 ssh/scp를 호출합니다. 원격 경로·
 - rejected: 운영자가 거절함. 수정한 업로드는 새 업로드 폴더를 사용
 
 관리 명령은 전용 서비스 계정 또는 허용된 OS 관리자만 실행합니다. 원본과 외부 JSON은 job.snapshot에 기록된 비공개 폴더에 보관됩니다. approve는 서명된 릴리스를 등록하지만 latest를 바꾸지 않습니다. 첫 버전도 별도 promote가 필요합니다. latest는 그 PC가 허용받은 승격 이력의 마지막 판이며 개발자는 허용된 미승격판도 exact로 선택할 수 있습니다.
+
+### 회사 FTP 반입과 접수
+
+```mermaid
+flowchart LR
+    zip["개발자 PowerShell: Windows/ 재압축"] --> sidecar["release-metadata로 외부 JSON 생성"]
+    sidecar --> ftp["FTP: 홈의 새 upload-버전 폴더"]
+    ftp --> submit["dt2prod: uedt-intake.sh로 복사·해시 확인·디렉터리 이동"]
+    submit --> check["서버: 비공개 사본 검사"]
+    check -->|"pending"| decision{"dt2prod: 비공개 사본 확인"}
+    decision -->|"승인"| approve["dt2prod: 명시 승인"]
+    approve --> exact["개발자: exact 검증"]
+    exact --> promote["dt2prod: 최신 revision 확인 후 승격"]
+    check -->|"자동 검사 failed"| cleanup["dt2prod: 원인 확인·retention 계획 및 확인 적용"]
+    decision -->|"명시 거절"| rejected["rejected"]
+    rejected --> cleanup
+```
+
+| 시점 | 담당 / 위치 | 입력·명령 | 정상 결과 |
+|---|---|---|---|
+| 최초 준비 | `dt2prod` / Linux Bash | 승인된 번들을 풀고 번들 루트에서 `sha256sum -c SHA256SUMS --quiet` 후 `install -m 700 tools/uedt-intake.sh "$HOME/uedt-intake.sh"` | 실행 가능한 홈 스크립트 |
+| 매 버전 | 개발자 / PowerShell | `Compress-Archive -LiteralPath $Windows -DestinationPath $Zip` → `release-metadata --payload-root Windows` | 맨 위가 `Windows/`인 ZIP과 짝이 맞는 외부 `release.json` |
+| 매 버전 | 개발자 / FTP | ZIP과 JSON을 서버 홈의 새 `~/upload-<버전>/` 폴더에 올림 | 이름 그대로 두 파일 수신 완료 |
+| 매 버전 | `dt2prod` / Linux Bash | `"$HOME/uedt-intake.sh" "$HOME/upload-1.2.0"` → 출력 경로로 `list` · `inspect` | `Submitted: /dt/store/incoming/manual-…` 이후 같은 작업이 `pending` |
+| 검사 통과 후 | `dt2prod`·개발자 / Linux Bash·PC | `approve` → 개발자 exact 검증 → `promotion inspect` · `promote --expected-revision …` | 게시 확인과 별도 추천판 갱신 |
+| 검사 실패·거절 시 | `dt2prod` / Linux Bash | `inspect`로 원인 확인 → 새 FTP 폴더에 수정본 접수 → 필요 시 예전 작업 `retention inspect → plan → apply --confirm` | 재접수는 새 작업 ID, 정리는 승인된 실패·거절 자료만 처리 |
+
+#### Windows ZIP과 release.json 만들기
+
+아래 값은 예시입니다. 승인된 프로젝트·트랙·실행 파일과 실제 런처 경로로 바꿉니다. 원본 ZIP에 `Engine/`, `Demo/`, `Demo.exe`가 바로 보이는 경우에만 이 예제처럼 풀어서 `Windows/`로 감쌉니다. 이미 Windows 폴더로 패키징했다면 그 폴더를 통째로 압축합니다. 압축 해제본과 새 ZIP을 함께 둘 공간을 확보합니다. 숨김 파일이나 단일 2GB 초과 파일이 포함된 패키지는 운영자와 해당 파일을 보존하는 ZIP 도구를 확인합니다. [Microsoft Compress-Archive 제약](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.archive/compress-archive?view=powershell-5.1)
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$SourceZip = 'D:\ftp\Demo-original.zip'
+$Launcher = 'C:\DT\windows\UeDtLauncher.exe'
+$Version = '1.2.0'
+$Entry = 'Demo.exe'
+$Work = Join-Path (Split-Path -Parent $SourceZip) "package-$Version"
+$Windows = Join-Path $Work 'Windows'
+$Out = Join-Path $Work "upload-$Version"
+$Zip = Join-Path $Out "Demo-$Version.zip"
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function Get-ZipFiles($Path, [switch]$AllowRepeatedDirectories) {
+    $paths = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::OrdinalIgnoreCase)
+    $files = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::OrdinalIgnoreCase)
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($item in $archive.Entries) {
+            $name = $item.FullName.Replace('\', '/')
+            $key = $name.TrimEnd('/')
+            $directory = $name.EndsWith('/')
+            $kind = ($item.ExternalAttributes -shr 16) -band 0xF000
+            if ($kind -notin 0, 0x4000, 0x8000 -or ($directory -and ($item.Length -ne 0 -or $kind -eq 0x8000))) {
+                throw "지원하지 않는 ZIP 엔트리: $name"
+            }
+            if ($paths.ContainsKey($key)) {
+                if ($AllowRepeatedDirectories -and $directory -and $paths[$key]) { continue }
+                throw "Duplicate ZIP path: $name"
+            }
+            $paths.Add($key, $directory)
+            if (!$directory) { $files.Add($name, $item.Length) }
+        }
+    } finally { $archive.Dispose() }
+    return ,$files
+}
+
+$sourceFiles = Get-ZipFiles $SourceZip -AllowRepeatedDirectories
+if (!$sourceFiles.ContainsKey($Entry)) { throw "원본 ZIP 루트에 $Entry 파일이 없습니다." }
+New-Item -ItemType Directory -Path $Work | Out-Null
+New-Item -ItemType Directory -Path $Windows, $Out | Out-Null
+Expand-Archive -LiteralPath $SourceZip -DestinationPath $Windows
+Compress-Archive -LiteralPath $Windows -DestinationPath $Zip
+$packedFiles = Get-ZipFiles $Zip
+if ($packedFiles.Count -ne $sourceFiles.Count) { throw 'ZIP 파일 수가 원본과 다릅니다.' }
+foreach ($name in $sourceFiles.Keys) {
+    $packedName = "Windows/$name"
+    if (!$packedFiles.ContainsKey($packedName) -or $packedFiles[$packedName] -ne $sourceFiles[$name]) {
+        throw "ZIP 경로 또는 파일 크기 불일치: $packedName"
+    }
+}
+$metadataArgs = @(
+    '--zip', $Zip, '--project-id', 'demo', '--version', $Version,
+    '--environment', 'prod', '--channel', 'stable', '--platform', 'windows-x64',
+    '--payload-root', 'Windows', '--entry-point', $Entry, '--output', (Join-Path $Out 'release.json')
+)
+& $Launcher release-metadata @metadataArgs | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'release.json 생성 실패' }
+Get-ChildItem -LiteralPath $Out
+```
+
+회사 FTP 경로에서는 위 `Compress-Archive` 방식을 사용합니다. 합성 시험에서 `tar.exe -a -cf`는 대소문자만 다른 비어 있지 않은 폴더를 각각 디렉터리 엔트리로 기록했고, Windows용 서버 검사에서 같은 경로로 간주돼 `Duplicate ZIP path.`로 거부됐습니다. 같은 입력을 `Compress-Archive`로 묶으면 두 하위 파일이 유지돼 검사를 통과했습니다. 빈 폴더의 대소문자 충돌은 원본 폴더를 직접 묶었을 때 두 도구에서 모두 거부됐습니다. 예제는 원본 ZIP을 풀 때 디렉터리 엔트리만 겹치는 경우를 허용하고, 제출용 ZIP에는 중복 검사를 그대로 적용합니다. 파일 경로가 충돌하면 원본 패키지를 수정합니다. 회사에서 거부된 ZIP의 정확한 엔트리 쌍은 확인이 필요합니다.
+
+#### Linux 접수·결과 확인
+
+FTP 전송이 완료된 뒤 `dt2prod`가 Linux 터미널에서 아래 명령을 실행합니다. ZIP 이름과 `release.json`을 그대로 옮기고, ZIP을 다시 만들면 JSON도 다시 생성합니다. 접수 스크립트는 공유 유지보수 잠금을 잡고 감시 폴더 밖에서 파일을 복사합니다. 해시를 확인한 뒤 같은 파일시스템에서 디렉터리 전체를 `/dt/store/incoming/manual-…`으로 옮깁니다. 오프라인 유지보수 중이면 종료 후 다시 접수합니다. 복원 준비 상태라면 관리자가 활성화를 완료한 뒤 접수합니다. `Submitted:`는 감시 폴더에 두 파일이 도착했다는 뜻이며 정식 검사는 서버가 수행합니다.
+
+```bash
+"$HOME/uedt-intake.sh" "$HOME/upload-1.2.0"
+Server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+ServerConfig=/dt/config/server.json
+Drop=/dt/store/incoming/manual-실제-출력-이름
+"$Server" list --config "$ServerConfig" | python3 -c \
+  'import json,sys; [print(j["id"],j["state"]) for j in json.load(sys.stdin) if j["source"] == sys.argv[1]]' "$Drop"
+```
+
+출력이 없거나 `waiting`/`validating`이면 같은 경로를 다시 조회합니다. 연결이 끊기거나 `Submitted:`가 보이지 않으면 이동 전에 출력된 `Intake path:`로 먼저 조회합니다. 이 경로가 이미 incoming에 있거나 작업이 조회되면 해당 접수를 이어갑니다. `JOB_ID`를 해당 출력의 전체 ID로 바꿔 `"$Server" inspect JOB_ID --config "$ServerConfig"`를 실행합니다. `pending`이면 비공개 snapshot의 `release.json`과 버전·트랙을 확인한 후 `"$Server" approve JOB_ID --config "$ServerConfig"`를 실행합니다. `published`와 개발자 exact 검증을 확인한 뒤 [추천 승격](#31-개발자-검증-후-추천-승격)을 진행합니다.
+
+#### 실패 접수 정리
+
+`failed`/`rejected` 작업은 `inspect`의 메시지와 실제 ID를 확인합니다. 원인을 고친 쌍은 새 FTP 폴더와 새 incoming ID로 접수합니다. 기존 작업의 자료가 정리 대상이면 `dt2prod`가 아래에서 `FAILED_JOB_ID`와 새 계획 파일 경로를 지정합니다. 예시는 systemd 사용자 서비스를 사용하는 회사 배치입니다. 다른 방식에서는 해당 배포의 절차로 `serve`/`watch`를 정상 중지하고 다시 시작합니다.
+
+```bash
+"$Server" retention inspect --config "$ServerConfig"
+Plan="$HOME/retention-failed-실제-ID.json"
+"$Server" retention plan --jobs FAILED_JOB_ID --output "$Plan" --config "$ServerConfig"
+# 계획의 ID, 파일과 영향을 먼저 확인하고 승인된 중지 시간에 실행합니다.
+systemctl --user stop ue-dt-distribution.service &&
+  "$Server" retention apply --plan "$Plan" --confirm --config "$ServerConfig"
+```
+
+적용 결과를 확인한 뒤 `systemctl --user start ue-dt-distribution.service`로 서비스를 다시 시작하고 번들에서 `./dt-setup.sh verify`로 상태를 확인합니다. 중간 I/O 실패는 계획과 journal을 보존하고 원인을 해결한 뒤 같은 계획을 재개합니다. 공개·승격·승인 대기·활성 자료는 보호됩니다.
 
 ### 3.1 개발자 검증 후 추천 승격
 

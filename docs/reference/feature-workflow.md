@@ -67,8 +67,8 @@ flowchart LR
 | PC 추가 시 | A3 | 관리자 / 서버와 PC | 사내 HTTP `enroll prepare` → 서버 `client-enroll`; 기존 HTTPS는 토큰 | 공개키, PC IP와 허용 트랙 등록 |
 | PC 추가 시 | A4 | 관리자 / 클라이언트 PC | `enroll finish`로 운영 설정, 관리형은 별도 GUI 표시 설정과 서비스 반영 | Portable 온라인 진단, 관리형은 반영 후 진단 |
 | 버전마다 | B1 | 개발자 / Unreal·작업 PC | Windows/Linux 각각 패키징·ZIP | 완성된 ZIP |
-| 버전마다 | B2 | 개발자 / Windows PowerShell·Linux 터미널 | 쉬운 방법 `upload --zip …`가 ZIP 검사·외부 JSON 생성. 직접 실행 `release-metadata` | 새 작업 폴더의 payload.zip + release.json |
-| 버전마다 | B3 | 개발자 / 같은 PC | 같은 `upload`가 새 incoming 폴더 생성 → 두 전송 → 두 이름 변경 → 확인. 전송 뒤 `upload status --profile upload.profile.json --upload-id ID --wait` | 최종 ZIP + JSON, 상태 조회에 승인 대기 또는 이후 상태 |
+| 버전마다 | B2 | 개발자 / Windows PowerShell·Linux 터미널 | 승인된 SSH는 `upload --zip …`가 검사·외부 JSON 생성. 회사 Windows FTP는 `Compress-Archive`로 `Windows/`를 묶고 `release-metadata` 실행 | 새 작업 폴더의 payload.zip + release.json |
+| 버전마다 | B3 | 개발자·`dt2prod` / 작업 PC·Linux | SSH는 `upload` 후 `upload status --upload-id ID --wait`. 회사 FTP는 새 `~/upload-<버전>/`로 전송 후 `uedt-intake.sh` · `list` | 최종 ZIP + JSON, 동일 작업의 상태 확인 |
 | 자동 | B4 | 배포 서버 | 폴더 감지·크기/해시/경로/압축 검사 | `pending` 승인 대기 |
 | 버전마다 | B5 | 관리자 / Linux 터미널 | 쉬운 방법 `console` 1현황 → 2snapshot 상세 → 3승인·버전 재입력. 직접 실행 list/inspect/approve | `published`, 배포 폴더 자동 생성; 추천은 그대로 |
 | 검증 후 | B6 | 개발자·관리자 / PC·Linux | 개발자 exact 검증 → console 6현재 추천/revision·사유·버전 확인. 직접 실행 promotion inspect/promote | PC별 최신 추천 갱신; revision 변경은 재조회 |
@@ -240,11 +240,17 @@ Agent 운영 설정은 보통 `C:\ProgramData\UE-DT Launcher\config\launcher.con
 
 ## B. 새 버전마다: ZIP → 승인된 배포
 
-독립 SSH 업로드는 T7에서 전용 계정을 인수한 환경과 격리 리허설에서 사용합니다. 초기 `dt2prod` 파일럿에서는 운영자가 승인된 ZIP과 외부 release.json을 incoming에 배치한 뒤 같은 콘솔 절차로 진행합니다. [회사 파일럿 운영](distribution-workflow.md#dt2prod-설치와-nginx-전환)
+독립 SSH 업로드는 T7에서 전용 계정을 인수한 환경과 격리 리허설에서 사용합니다. 회사 파일럿에서는 SSH 비밀번호와 2차 인증 때문에 FTP 반입과 `dt2prod` 접수 스크립트를 사용합니다. 두 경로는 서버의 비공개 검사부터 같은 승인·승격 절차를 따릅니다. [회사 FTP 상세 명령](distribution-workflow.md#회사-ftp-반입과-접수)
 
 ```mermaid
 flowchart TD
-    setup["개발자: 최초 접속·프로젝트 프로필 준비"] --> preflight["개발자: upload check 조회"]
+    setup["최초 준비: SSH 프로필 또는 검증한 번들의 접수 스크립트"] -->|SSH| preflight["개발자: upload check 조회"]
+    setup -->|회사 FTP| ftpZip["B1~B2 개발자: Windows/ 재압축·release-metadata"]
+    ftpZip --> ftpSend["B3 개발자: FTP로 홈의 새 upload-버전 폴더에 전송"]
+    ftpSend --> ftpIntake["B3 dt2prod: uedt-intake.sh로 해시 확인·폴더 이동"]
+    ftpIntake --> validate
+    ftpIntake --> ftpStatus["B4 dt2prod: 출력 경로로 list·inspect"]
+    validate -.-> ftpStatus
     preflight --> checked{"ssh/scp·키 인증·incoming 확인?"}
     checked -->|"실패: 원인 해결 후 조회 재시도"| preflight
     checked -->|"통과"| package["B1 개발자: ZIP 준비"]
@@ -257,7 +263,7 @@ flowchart TD
     paired -->|"예: 업로드 ID 사용"| status["B3 개발자: upload status --upload-id ID --wait"]
     validate -.->|"서버가 상태 파일 갱신"| status
     validate --> valid{"검사 통과?"}
-    valid -->|"아니오"| fix["원인 확인 후 수정·재접수"]
+    valid -->|"아니오"| fix["원인 확인 후 수정·재접수, 필요 시 D 정리"]
     valid -->|"예"| pending["B5 승인 대기"]
     pending --> approved{"관리자 console 2·3: 번호 선택·버전 확인?"}
     approved -->|"보류·거절"| private["다운로드 비공개 유지"]
@@ -268,6 +274,16 @@ flowchart TD
     revision -->|"예"| visible["PC별 허용 승격판 추천"]
     revision -->|"아니오: 재조회·새 확인"| promote
 ```
+
+| 시점 | 회사 FTP 담당 / 위치 | 명령·동작 | 정상 결과 |
+|---|---|---|---|
+| 최초 준비 | `dt2prod` / Linux Bash | 번들 해시 확인 후 `install -m 700 tools/uedt-intake.sh "$HOME/uedt-intake.sh"` | 홈 접수 스크립트 준비 |
+| B1~B2 매 버전 | 개발자 / PowerShell | `Compress-Archive -LiteralPath $Windows -DestinationPath $Zip` → `release-metadata --payload-root Windows` | `Windows/` ZIP과 외부 `release.json` |
+| B3 매 버전 | 개발자·`dt2prod` / FTP·Linux Bash | 서버 홈의 새 `~/upload-1.2.0/`에 두 파일 전송 → `"$HOME/uedt-intake.sh" "$HOME/upload-1.2.0"` | `Submitted:`에 접수 폴더 출력 |
+| B4~B5 검사 후 | `dt2prod` / Linux Bash | 출력의 정확한 폴더로 `list` 조회 → `inspect` → pending snapshot 확인 후 `approve` | `published` |
+| B6 검증 후 | 개발자·`dt2prod` / PC·Linux Bash | exact 검증 → `promotion inspect` → `promote --expected-revision …` | 확인한 트랙의 추천판 갱신 |
+
+FTP 경로의 버전·프로젝트·파일 값은 예시입니다. [ZIP·FTP·접수 예제 전문](distribution-workflow.md#회사-ftp-반입과-접수)
 
 ### B1. 완성된 ZIP 준비
 
@@ -589,6 +605,11 @@ flowchart LR
     report["사용자: 지원 정보 복사"] --> diagnose["PC 관리자: doctor --online"]
     diagnose --> server["서버 관리자: 키·IP·승격·디스크·저장소 점검"]
     server --> recheck["사용자: 상태 다시 확인"]
+    intake["FTP 접수 실패: dt2prod가 스크립트 출력 또는 inspect 확인"] --> correction["개발자: 원인 수정·새 폴더로 재접수"]
+    intake --> retention["failed/rejected 작업: retention inspect·plan"]
+    retention --> confirm{"dt2prod: 계획 확인·serve/watch 중지?"}
+    confirm -->|"예"| apply["retention apply --confirm → 서비스 재시작·verify"]
+    confirm -->|"아니오"| retain["자료 보존"]
 ```
 
 서버 증상별 조치와 복귀 기준은 [장애 대응 런북](commercial-deployment.md#장애-대응-런북)에 있습니다. PC에서 오류 화면의 **지원 정보 복사**로 지원 ID를 확보한 다음 아래 점검·재시도 표를 따릅니다.
@@ -596,6 +617,9 @@ flowchart LR
 | 증상 | 먼저 할 일 | 명령·조치 | 정상 복귀 기준 |
 |---|---|---|---|
 | 서버 작업 waiting | ZIP/JSON 둘 다 있는지, .uploading이 남았는지 확인 | `list`, `inspect JOB_ID` | 자동 검사 후 pending |
+| FTP 접수 스크립트 오류·연결 끊김 | Linux `dt2prod`가 출력의 `Intake path:`로 기존 접수 여부를 먼저 조회 | 미접수 확인 후 ZIP·JSON·SHA-256 또는 유지보수 상태를 확인하고 `uedt-intake.sh` 재실행 | 기존 작업을 이어가거나 새 `Submitted:` 경로 확인 |
+| FTP 검사 `Duplicate ZIP path.` | ZIP 루트와 대소문자를 무시한 중복 경로 검사 | PowerShell에서 `Compress-Archive`로 다시 묶고 `release-metadata`로 JSON 재생성. 파일 경로가 충돌하면 패키지부터 수정 | 새 FTP 폴더로 반입 후 새 작업 `pending` |
+| FTP 실패·거절 자료 정리 | Linux `dt2prod`가 `inspect JOB_ID`로 오류·ID 확인 | `retention inspect` → `retention plan --jobs JOB_ID --output 계획.json` → 계획 확인·serve/watch 중지 → `retention apply --plan 계획.json --confirm` | 승인된 자료만 정리, 서비스 재시작 뒤 verify |
 | failed | inspect의 크기·해시·경로 등 오류 확인, 원본 쌍 수정 | `retry JOB_ID` 후 감지 대기 또는 ingest | pending. 버전 충돌이면 새 버전/업로드 ID 사용 |
 | pending | 정상적인 승인 대기 | 관리자 `approve JOB_ID` | published |
 | publishing 중 중단 | 같은 작업인지 확인 | 같은 `approve JOB_ID` 재실행 | 이전 공개판 유지하며 게시 완료 |
@@ -608,7 +632,7 @@ flowchart LR
 | 저장 경로 준비 실패 | 사용자/버전별 데이터 설정·owner/권한·설치 경로 중첩 확인 | 관리자 `doctor --config <설정>`; 실행 host의 write preflight 실패는 수동 점검 | 경로 검사를 유지하고 사용자 host가 안전한 외부 폴더를 준비 |
 | 원인 전달 필요 | 비밀정보 없는 진단 자료 생성 | `diagnostics export --config launcher.config.json --output diagnostics.zip` | 관리자에게 안전하게 전달 |
 
-서버 명령 앞에는 B5의 프로그램 경로·서비스 계정을 붙입니다. PC 명령 앞에는 `UeDtLauncher.exe` 또는 `./UeDtLauncher`를 붙입니다. 일시적 다운로드 오류의 제한된 자동 재시도/Range 기능은 있지만, 프로세스 종료 후 언제나 같은 바이트부터 재개한다고 보장하지 않습니다.
+서버 명령 앞에는 B5의 프로그램 경로·서비스 계정을 붙입니다. 회사 FTP 정리는 [실패 접수 정리](distribution-workflow.md#실패-접수-정리)의 전체 명령과 중지·재시작 순서를 따릅니다. PC 명령 앞에는 `UeDtLauncher.exe` 또는 `./UeDtLauncher`를 붙입니다. 일시적 다운로드 오류의 제한된 자동 재시도/Range 기능은 있지만, 프로세스 종료 후 언제나 같은 바이트부터 재개한다고 보장하지 않습니다.
 
 GUI 문제 해결은 관리형/portable 모두 **점검 → 설치된 선택 버전의 손상만 복구 → 재검증** 순서입니다. 정상 설치는 점검만 하며 앱을 자동 실행하지 않습니다. Portable의 파일 복구는 Agent 명령 대신 GUI의 로컬 엔진을 사용합니다. 백업 복원은 별도 설치 버전으로의 전환이 아니며, 확인한 backup이 바뀌면 적용하지 않고 새 확인을 요구합니다.
 
