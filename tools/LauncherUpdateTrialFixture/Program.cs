@@ -63,6 +63,12 @@ if (Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_ACK_FAULT") is { } f
     }));
     await pipe.WriteAsync(new byte[] { 3 }, startup.Token);
     if (await pipe.ReadAsync(grant, startup.Token) != 1 || grant[0] != 4) return 1;
+    if (fault == "hold-before-window")
+    {
+        File.WriteAllText(Path.Combine(preferences, "trial-before-window.pid"), Environment.ProcessId.ToString());
+        await Task.Delay(TimeSpan.FromSeconds(40));
+        return 47;
+    }
     if (fault == "exit-after-ack") await pipe.WriteAsync(new byte[] { 5 }, startup.Token);
     else
     {

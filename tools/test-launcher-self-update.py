@@ -654,6 +654,59 @@ def main():
                     assert len([row for row in state()["failures"] if row["slot"]["version"] == version]) == 1
                     close_window(previous)
                 extended["windowsAckFaultRollbackSeconds"] = ack_proof
+                env["UE_DT_TRIAL_FIXTURE_VERSION"] = "1.0.10"
+                env["UE_DT_TRIAL_FIXTURE_ACK_FAULT"] = "hold-before-window"
+                omitted, folder = gui_fixture_package("legacy-without-confirmation")
+                stop_server(service)
+                publish_ftp(folder)
+                service = start_server()
+                wait_for(server_ready)
+                start()
+                wait_for(lambda: (state().get("pending") or {}).get("version") == omitted)
+                close_window(previous)
+                controller = subprocess.Popen([str(launcher), "gui"], cwd=portable, env=env)
+                boundary = prefs / "trial-before-window.pid"
+                try:
+                    wait_for(boundary.exists)
+                    interrupted = state()
+                    assert interrupted["trial"]["version"] == omitted
+                finally:
+                    # Simulate failure of the owned update controller while leaving the candidate running.
+                    if controller.poll() is None:
+                        controller.kill()
+                    controller.wait(15)
+                actual_slot = interrupted["active"]
+                old_attempt = interrupted["acceptedAttempt"]
+                abandoned_attempt = next(
+                    path.stem for path in state_file.parent.glob("*.health")
+                    if json.loads(path.read_text(encoding="utf-8"))["slot"] == interrupted["trial"])
+                assert not (state_file.parent / (abandoned_attempt + ".window")).exists()
+                assert not (state_file.parent / (abandoned_attempt + ".confirmed")).exists()
+                # Recreate the on-disk state an older controller could have left before confirming a window.
+                interrupted.update(active=interrupted["trial"], acceptedAttempt=abandoned_attempt,
+                                   previous=actual_slot, previousAcceptedAttempt=old_attempt, pending=None, trial=None)
+                write(state_file, interrupted)
+                assert build() == healthy
+                started = time.monotonic()
+                start()
+                wait_for(lambda: window_for(previous))
+                run(fixture_exe, "--activate-existing")
+                saved = state()
+                assert saved["active"] == actual_slot and saved["acceptedAttempt"] == old_attempt
+                assert len([row for row in saved["failures"] if row["slot"]["version"] == omitted]) == 1
+                handle = kernel.OpenProcess(0x100000, False, int(boundary.read_text(encoding="ascii")))
+                if not handle:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    assert kernel.WaitForSingleObject(handle, 0) == 258
+                finally:
+                    kernel.CloseHandle(handle)
+                extended["windowsLegacyUnconfirmedActiveRollbackSeconds"] = round(time.monotonic() - started, 3)
+                close_window(previous)
+                start()
+                wait_for(lambda: window_for(previous))
+                assert state()["pending"] is None and build() == healthy
+                close_window(previous)
         write(root / "summary.json", {"platform": platform, "ee3ec99": old, "manualOverlay": baseline,
               "updated": promoted_build, "failureReason": state()["failures"][0]["reason"], "stallSeconds": timeout_result,
               "interruptedRestartSeconds": interruption_result, "rollbackSeconds": round(elapsed, 3),

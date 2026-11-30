@@ -16,7 +16,7 @@ internal sealed class LauncherUpdateStorageLimitException : IOException
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,
     LauncherUpdateSlot? Previous = null, LauncherUpdateSlot? Pending = null, LauncherUpdateSlot? Trial = null,
     LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false,
-    string? StorageLimitedVersion = null);
+    string? StorageLimitedVersion = null, string? PreviousAcceptedAttempt = null);
 
 internal sealed class PortableLauncherUpdate(string root, string platform, string profile)
 {
@@ -75,7 +75,8 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                      .Concat((state.Failures ?? []).Select(failure => failure.Slot)).OfType<LauncherUpdateSlot>())
             ValidateSlot(slot);
         if (state.Trial is not null && state.Trial != state.Pending ||
-            state.AcceptedAttempt is not null && (state.Active is null || !Guid.TryParseExact(state.AcceptedAttempt, "N", out _)))
+            state.AcceptedAttempt is not null && (state.Active is null || !Guid.TryParseExact(state.AcceptedAttempt, "N", out _)) ||
+            state.PreviousAcceptedAttempt is not null && (state.Previous is null || !Guid.TryParseExact(state.PreviousAcceptedAttempt, "N", out _)))
             throw new InvalidDataException("Launcher trial does not match pending.");
         return state;
     }
@@ -90,7 +91,12 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         var failures = state.Failures ?? [];
         if (!failures.Any(failure => failure.Slot == slot))
             failures = failures.Append(new(slot, reason)).ToArray();
-        var rejected = state with { Pending = null, Trial = null, Failures = failures };
+        var rejected = state with
+        {
+            Pending = state.Pending == slot ? null : state.Pending,
+            Trial = state.Trial == slot ? null : state.Trial,
+            Failures = failures
+        };
         Save(rejected);
         return rejected;
     }
@@ -121,17 +127,40 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     internal bool IsCommitted(string attempt, LauncherUpdateSlot slot)
     {
         var state = ReadState();
-        return state.Active == slot && state.AcceptedAttempt == attempt;
+        return state.Active == slot && state.AcceptedAttempt == attempt && HasConfirmation(slot, attempt);
     }
 
-    internal void Commit(LauncherUpdateState state, LauncherUpdateSlot pending, string attempt) =>
-        Save(state with { Active = pending, Previous = state.Active, Pending = null, Trial = null, AcceptedAttempt = attempt });
+    internal void ConfirmCandidate(LauncherUpdateSlot pending, string attempt, int pid)
+    {
+        var state = ReadState();
+        if (state.Trial != pending || state.Pending != pending || !HasHealth(attempt, pending, pid) ||
+            (platform == "windows-x64" && !HasStartedWindow(attempt, pending, pid)))
+            throw new InvalidDataException("Launcher candidate has no startup confirmation.");
+        RuntimeStatePersistence.WriteSnapshot(HealthPath(attempt, ".confirmed"), new LauncherUpdateHealth(attempt, pending, pid));
+    }
+
+    internal void Commit(LauncherUpdateSlot pending, string attempt)
+    {
+        var state = ReadState();
+        if (state.Trial != pending || state.Pending != pending || !HasConfirmation(pending, attempt))
+            throw new InvalidDataException("Launcher candidate has no confirmed trial to publish.");
+        Save(state with
+        {
+            Active = pending,
+            Previous = state.Active,
+            PreviousAcceptedAttempt = state.AcceptedAttempt,
+            Pending = null,
+            Trial = null,
+            AcceptedAttempt = attempt
+        });
+    }
 
     internal bool RejectCommitted(LauncherUpdateState previous, LauncherUpdateSlot candidate, string attempt, string reason)
     {
         var current = ReadState();
         if (current.Active != candidate || current.AcceptedAttempt != attempt) return false;
-        Reject(current with { Active = previous.Active, Previous = previous.Previous, AcceptedAttempt = previous.AcceptedAttempt },
+        Reject(current with { Active = previous.Active, Previous = previous.Previous, AcceptedAttempt = previous.AcceptedAttempt,
+                PreviousAcceptedAttempt = previous.PreviousAcceptedAttempt },
             candidate, reason);
         return true;
     }
@@ -145,6 +174,42 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         return File.Exists(path) &&
             JsonSerializer.Deserialize<LauncherUpdateHealth>(ReadBounded(path, 4096), JsonFiles.Options) ==
             new LauncherUpdateHealth(attempt, slot, pid);
+    }
+
+    private bool HasConfirmation(LauncherUpdateSlot? slot, string? attempt)
+    {
+        if (slot is null || attempt is null) return false;
+        try
+        {
+            var path = HealthPath(attempt, ".confirmed");
+            if (!File.Exists(path)) return false;
+            var proof = JsonSerializer.Deserialize<LauncherUpdateHealth>(ReadBounded(path, 4096), JsonFiles.Options);
+            return proof is { Pid: > 0 } && proof.Attempt == attempt && proof.Slot == slot;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
+        { return false; }
+    }
+
+    internal IEnumerable<LauncherUpdateSlot> ConfirmedSlots(LauncherUpdateState state)
+    {
+        if (state.Active is { } active && HasConfirmation(active, state.AcceptedAttempt)) yield return active;
+        if (state.Previous is { } previous && HasConfirmation(previous, state.PreviousAcceptedAttempt)) yield return previous;
+    }
+
+    // The caller owns the same update lease that was released by the interrupted process.
+    internal LauncherUpdateState RecoverStartupState()
+    {
+        var state = ReadState();
+        if (state.Trial is { } abandoned) state = Reject(state, abandoned, "interrupted-trial");
+        if (state.Active is not { } active || HasConfirmation(active, state.AcceptedAttempt)) return state;
+        var hasPrevious = HasConfirmation(state.Previous, state.PreviousAcceptedAttempt);
+        return Reject(state with
+        {
+            Active = hasPrevious ? state.Previous : null,
+            AcceptedAttempt = hasPrevious ? state.PreviousAcceptedAttempt : null,
+            Previous = null,
+            PreviousAcceptedAttempt = null
+        }, active, "interrupted-trial");
     }
 
     private string HealthPath(string attempt, string suffix = ".health")

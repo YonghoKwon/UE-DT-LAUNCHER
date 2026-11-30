@@ -76,7 +76,11 @@ public sealed partial class App : Application
                         ? Dispatcher.UIThread.InvokeAsync(window.OpenFromTray, DispatcherPriority.Normal, token).GetTask()
                         : Task.FromResult(false));
                     return true;
-                }, () => reserved?.Dispose()))
+                }, () => reserved?.Dispose(), async () => await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    window.Opacity = 1;
+                    return window.IsVisible;
+                }, DispatcherPriority.Background)))
                 {
                     desktop.Shutdown(1);
                     return;
@@ -84,14 +88,8 @@ public sealed partial class App : Application
                 desktop.Exit += (_, _) => reserved!.Dispose();
                 tray!.Activate();
                 window.IsEnabled = true;
-                window.Opacity = 1;
                 window.ShowActivated = true;
                 window.Activate();
-                if (!LauncherUpdateStartup.MarkTrialWindowStarted())
-                {
-                    desktop.Shutdown(1);
-                    return;
-                }
                 Volatile.Write(ref enabled, 1);
                 window.StartDeferredServices();
                 LauncherUpdateStartup.BeginStaging();

@@ -97,7 +97,7 @@ public sealed class PortableLauncherUpdateTests
         await Task.WhenAll(parent.WaitForConnectionAsync(time.Token), child.ConnectAsync(time.Token));
         var released = false;
         var accept = LauncherUpdateStartup.CompleteTrialAsync(parent, () => released = true, () => { },
-            () => fixture.Update.Commit(staged, slot, attempt), time.Token);
+            () => fixture.ConfirmAndCommit(slot, attempt), time.Token);
         Assert.False(released);
         await child.WriteAsync(new byte[] { 1 }, time.Token);
         await LauncherUpdateStartup.ReadPhaseAsync(child, 2, time.Token);
@@ -113,6 +113,8 @@ public sealed class PortableLauncherUpdateTests
         await child.WriteAsync(new byte[] { 3 }, time.Token);
         await LauncherUpdateStartup.ReadPhaseAsync(child, 4, time.Token);
         Assert.False(fixture.Update.IsCommitted(attempt, slot));
+        Assert.Throws<InvalidDataException>(() => fixture.Update.Commit(slot, attempt));
+        fixture.WriteCandidateProof(slot, attempt);
         await child.WriteAsync(new byte[] { 5 }, time.Token);
         await accept;
         Assert.True(fixture.Update.IsCommitted(attempt, slot));
@@ -140,7 +142,7 @@ public sealed class PortableLauncherUpdateTests
         var operation = LauncherUpdateStartup.CompleteTrialAsync(parent, () => { }, () => { }, () =>
         {
             if (outcome == "exit-after-ack") throw new InvalidDataException("Owned candidate already exited.");
-            fixture.Update.Commit(initial, candidate, attempt);
+            fixture.ConfirmAndCommit(candidate, attempt);
             controller.Cancel(); // The old implementation lost the final byte at this boundary.
         }, controller.Token);
         await child.WriteAsync(new byte[] { 1 }, limit.Token);
@@ -149,6 +151,7 @@ public sealed class PortableLauncherUpdateTests
         await LauncherUpdateStartup.ReadPhaseAsync(child, 4, limit.Token);
         if (outcome == "cancel-during-publication")
         {
+            fixture.WriteCandidateProof(candidate, attempt);
             await child.WriteAsync(new byte[] { 5 }, limit.Token);
             var decision = LauncherUpdateStartup.WaitForCommitAsync(child,
                 () => fixture.Update.IsCommitted(attempt, candidate), controllerRequired: true);
@@ -199,7 +202,7 @@ public sealed class PortableLauncherUpdateTests
         var previous = active with { Version = "2.0.0" };
         var state = new LauncherUpdateState(Active: active, Previous: previous);
         var tokens = new List<CancellationToken>();
-        var selected = LauncherUpdateStartup.UseKnownSlot(state, (slot, token) =>
+        var selected = LauncherUpdateStartup.UseKnownSlot([state.Active!, state.Previous!], (slot, token) =>
         {
             tokens.Add(token);
             if (slot == previous) return slot;
@@ -383,6 +386,141 @@ public sealed class PortableLauncherUpdateTests
         Assert.DoesNotContain(code, message);
     }
 
+    public static IEnumerable<object[]> CrashCuts()
+    {
+        foreach (var phase in Enum.GetValues<PersistedPhase>())
+        foreach (var actor in new[] { "controller", "candidate" })
+        foreach (var after in new[] { false, true })
+            yield return [phase, actor, after];
+    }
+
+    public enum PersistedPhase
+    {
+        Download,
+        Verification,
+        Staging,
+        Pending,
+        Trial,
+        HealthProof,
+        WindowProof,
+        Acknowledgement,
+        Confirmation,
+        ActivePublication,
+        Commit,
+        SlotCleanup,
+        LegacyActiveWithoutConfirmation
+    }
+
+    [Theory]
+    [MemberData(nameof(CrashCuts))]
+    public async Task CrashMatrixSelectsOnlyLastConfirmedVersion(PersistedPhase phase, string actor, bool after)
+    {
+        using var fixture = new Fixture(OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64");
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var previousClient = fixture.Client(null, time);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", time.Token, previousClient);
+        var first = fixture.Update.ReadState();
+        var previous = Assert.IsType<LauncherUpdateSlot>(first.Pending);
+        var previousAttempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(first with { Trial = previous });
+        fixture.WriteCandidateProof(previous, previousAttempt);
+        fixture.ConfirmAndCommit(previous, previousAttempt);
+
+        const string next = "3.0.0";
+        var attempt = Guid.NewGuid().ToString("N");
+        var reached = (int)phase - (after ? 0 : 1);
+        bool Persisted(PersistedPhase value) => reached >= (int)value;
+        var legacyFault = phase == PersistedPhase.LegacyActiveWithoutConfirmation && after;
+        if (phase == PersistedPhase.LegacyActiveWithoutConfirmation) reached = (int)PersistedPhase.Trial;
+        var partial = Path.Combine(fixture.Root, "staging", "launcher", next, Guid.NewGuid().ToString("N"));
+        if (Persisted(PersistedPhase.Download) && !Persisted(PersistedPhase.Staging))
+        {
+            Directory.CreateDirectory(partial);
+            File.WriteAllText(Path.Combine(partial, fixture.Update.ExecutableName), actor);
+        }
+        if (Persisted(PersistedPhase.Verification))
+            Assert.True(await PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, "{}", fixture.Sign("{}"), time.Token));
+
+        LauncherUpdateSlot? candidate = null;
+        using var nextClient = fixture.Client(null, time, next);
+        if (Persisted(PersistedPhase.Staging) && !Persisted(PersistedPhase.Pending))
+        {
+            RuntimeStatePersistence.Boundary.Value = (_, edge) =>
+            {
+                if (edge == "replace") throw new IOException("Interrupted after verified staging before pending publication.");
+            };
+            try { await Assert.ThrowsAsync<IOException>(() => fixture.Update.StageAsync(fixture.Config, previous.Version, time.Token, nextClient)); }
+            finally { RuntimeStatePersistence.Boundary.Value = null; }
+        }
+        if (Persisted(PersistedPhase.Pending))
+        {
+            await fixture.Update.StageAsync(fixture.Config, previous.Version, time.Token, nextClient);
+            var staged = fixture.Update.ReadState();
+            candidate = Assert.IsType<LauncherUpdateSlot>(staged.Pending);
+            if (Persisted(PersistedPhase.Trial)) fixture.Update.Save(staged with { Trial = candidate });
+            if (Persisted(PersistedPhase.HealthProof)) fixture.Update.WriteHealth(attempt, candidate);
+            if (Persisted(PersistedPhase.WindowProof) && OperatingSystem.IsWindows()) fixture.Update.WriteWindowStarted(attempt, candidate);
+            if (Persisted(PersistedPhase.Confirmation)) fixture.Update.ConfirmCandidate(candidate, attempt, Environment.ProcessId);
+            if (legacyFault)
+            {
+                // Older code could leave a published active with no window or confirmation.
+                fixture.Update.Save(staged with
+                {
+                    Active = candidate, AcceptedAttempt = attempt, Pending = null, Trial = null,
+                    Previous = previous, PreviousAcceptedAttempt = previousAttempt
+                });
+            }
+            else if (Persisted(PersistedPhase.ActivePublication))
+            {
+                if (phase == PersistedPhase.ActivePublication || phase == PersistedPhase.Commit && !after)
+                {
+                    RuntimeStatePersistence.Boundary.Value = (_, edge) =>
+                    {
+                        if (edge == "ack") throw new IOException("Interrupted after the durable replacement.");
+                    };
+                    try { Assert.Throws<IOException>(() => fixture.Update.Commit(candidate, attempt)); }
+                    finally { RuntimeStatePersistence.Boundary.Value = null; }
+                }
+                else fixture.Update.Commit(candidate, attempt);
+            }
+            else if (Persisted(PersistedPhase.Confirmation))
+            {
+                RuntimeStatePersistence.Boundary.Value = (_, edge) =>
+                {
+                    if (edge == "replace") throw new IOException("Interrupted before the commit replacement.");
+                };
+                try { Assert.Throws<IOException>(() => fixture.Update.Commit(candidate, attempt)); }
+                finally { RuntimeStatePersistence.Boundary.Value = null; }
+            }
+        }
+        if (phase == PersistedPhase.SlotCleanup)
+        {
+            Directory.CreateDirectory(partial);
+            File.WriteAllText(Path.Combine(partial, fixture.Update.ExecutableName), actor);
+            if (after) fixture.Update.RecoverInterruptedDownloads();
+            Assert.Equal(!after, Directory.Exists(partial));
+        }
+        var expected = Persisted(PersistedPhase.ActivePublication) ? candidate : previous;
+        var restarted = new PortableLauncherUpdate(fixture.Root, fixture.PlatformId, "general");
+        LauncherUpdateSlot? Select(LauncherUpdateState state) =>
+            LauncherUpdateStartup.UseKnownSlot(restarted.ConfirmedSlots(state), (slot, token) =>
+            {
+                restarted.VerifySlotAsync(fixture.Config, slot, token).GetAwaiter().GetResult();
+                return slot;
+            });
+        Assert.Equal(expected, Select(restarted.ReadState())); // Also works when recovery cannot write.
+        Assert.True(restarted.TryLock(out var lease));
+        using (lease)
+        {
+            var recovered = restarted.RecoverStartupState();
+            Assert.Equal(expected, Select(recovered));
+            Assert.Equal(expected, recovered.Active);
+            Assert.Null(recovered.Trial);
+            if (legacyFault || Persisted(PersistedPhase.Trial) && !Persisted(PersistedPhase.ActivePublication))
+                Assert.Equal(candidate, Assert.Single(recovered.Failures!).Slot);
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -390,8 +528,11 @@ public sealed class PortableLauncherUpdateTests
         public LauncherConfig Config { get; }
         public PortableLauncherUpdate Update { get; }
 
-        public Fixture()
+        public string PlatformId { get; }
+
+        public Fixture(string platform = Platform)
         {
+            PlatformId = platform;
             if (OperatingSystem.IsWindows())
             {
                 using var identity = WindowsIdentity.GetCurrent();
@@ -414,25 +555,37 @@ public sealed class PortableLauncherUpdateTests
                     CredentialName = "fixture", TrustedSigningKeys = [new() { KeyId = "fixture", PublicKeyPath = publicKey }]
                 }
             };
-            Update = new PortableLauncherUpdate(Root, Platform, "general");
+            Update = new PortableLauncherUpdate(Root, platform, "general");
         }
 
-        public HttpClient Client(string? failure, CancellationTokenSource cancel)
+        public void WriteCandidateProof(LauncherUpdateSlot candidate, string attempt)
         {
-            const string releasePath = "/releases/ue-dt-launcher/prod/stable/2.0.0/windows-x64/";
-            const string entry = "UeDtLauncher.exe";
-            const string developer = "UeDtLauncher.Developer.exe";
+            Update.WriteHealth(attempt, candidate);
+            if (PlatformId == "windows-x64") Update.WriteWindowStarted(attempt, candidate);
+        }
+
+        public void ConfirmAndCommit(LauncherUpdateSlot candidate, string attempt)
+        {
+            Update.ConfirmCandidate(candidate, attempt, Environment.ProcessId);
+            Update.Commit(candidate, attempt);
+        }
+
+        public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version)
+        {
+            var releasePath = $"/releases/ue-dt-launcher/prod/stable/{version}/{PlatformId}/";
+            var entry = Update.ExecutableName;
+            var developer = PlatformId == "windows-x64" ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.Developer";
             const string descriptor = "launcher-build.json";
             var commit = new string('a', 40);
-            var info = Version + "+" + commit;
+            var info = version + "+" + commit;
             var files = new Dictionary<string, byte[]>
             {
                 [entry] = [1], [developer] = [2],
-                [descriptor] = JsonSerializer.SerializeToUtf8Bytes(new LauncherPayloadBuild(Version, commit, info, info), JsonFiles.Options)
+                [descriptor] = JsonSerializer.SerializeToUtf8Bytes(new LauncherPayloadBuild(version, commit, info, info), JsonFiles.Options)
             };
             var manifest = Json(new LauncherManifest
             {
-                AppId = PortableLauncherUpdate.Project, Platform = Platform, Version = Version, EntryPoint = entry,
+                AppId = PortableLauncherUpdate.Project, Platform = PlatformId, Version = version, EntryPoint = entry,
                 BaseUrl = Origin + releasePath + "files",
                 Files = files.Select(file => new ManifestFile
                 {
@@ -449,7 +602,7 @@ public sealed class PortableLauncherUpdateTests
                     ProjectId = PortableLauncherUpdate.Project,
                     Releases = [new DistributionRelease
                     {
-                        Version = Version, Environment = "prod", Channel = "stable", Platform = Platform, IsLatest = true,
+                        Version = version, Environment = "prod", Channel = "stable", Platform = PlatformId, IsLatest = true,
                         AllowedClientProfiles = ["general"], ManifestUrl = Origin + releasePath + "manifest.json",
                         ManifestSignatureUrl = Origin + releasePath + "manifest.json.sig"
                     }]

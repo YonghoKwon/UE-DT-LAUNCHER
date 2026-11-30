@@ -135,7 +135,7 @@ internal static class LauncherUpdateStartup
             }
             if (buildInfo)
             {
-                var output = UseKnownSlot(update.ReadState(), (slot, token) =>
+                var output = UseKnownSlot(update.ConfirmedSlots(update.ReadState()), (slot, token) =>
                 {
                     var expected = update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
                     return ProbeAsync(update.Executable(slot), expected, token).GetAwaiter().GetResult();
@@ -160,8 +160,7 @@ internal static class LauncherUpdateStartup
             {
                 using (lease)
                 {
-                    var state = update.ReadState();
-                    if (state.Trial is { } abandoned) state = update.Reject(state, abandoned, "interrupted-trial");
+                    var state = update.RecoverStartupState();
                     var ownsSession = !gui || HoldSession(update);
                     if (!ownsSession && ActivateExistingGui()) return true;
                     if (ownsSession && state.Pending is { } pending)
@@ -196,7 +195,7 @@ internal static class LauncherUpdateStartup
             }
             if (cli && update.Notice is { } status) Console.Error.WriteLine(status);
             var launchArgs = args;
-            using var normal = UseKnownSlot(initial, (slot, token) =>
+            using var normal = UseKnownSlot(update.ConfirmedSlots(initial), (slot, token) =>
             {
                 update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
                 ReleaseSession();
@@ -227,7 +226,8 @@ internal static class LauncherUpdateStartup
         _session = null;
     }
 
-    internal static async Task<bool> ConfirmTrialAsync(Func<bool>? reserveActivation = null, Action? releaseActivation = null)
+    internal static async Task<bool> ConfirmTrialAsync(Func<bool>? reserveActivation = null, Action? releaseActivation = null,
+        Func<Task<bool>>? showTrialWindow = null)
     {
         var pipe = _trial;
         _trial = null;
@@ -243,6 +243,12 @@ internal static class LauncherUpdateStartup
             _update!.WriteHealth(_attempt!, _trialSlot!);
             await WritePhaseAsync(pipe, 3, timeout.Token).ConfigureAwait(false);
             await ReadPhaseAsync(pipe, 4, timeout.Token).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows())
+            {
+                if (showTrialWindow is null || !await showTrialWindow().WaitAsync(timeout.Token).ConfigureAwait(false))
+                    return false;
+                _update.WriteWindowStarted(_attempt!, _trialSlot!);
+            }
             await WritePhaseAsync(pipe, 5, timeout.Token).ConfigureAwait(false);
             // After acknowledging readiness, the durable record is the only commit decision.
             accepted = await WaitForCommitAsync(pipe, () => _update.IsCommitted(_attempt!, _trialSlot!),
@@ -277,17 +283,6 @@ internal static class LauncherUpdateStartup
             try { await closed.ConfigureAwait(false); }
             catch (Exception error) when (Expected(error)) { }
         }
-    }
-
-    internal static bool MarkTrialWindowStarted()
-    {
-        try
-        {
-            if (!_update!.IsCommitted(_attempt!, _trialSlot!)) return false;
-            _update.WriteWindowStarted(_attempt!, _trialSlot!);
-            return true;
-        }
-        catch (Exception error) when (Expected(error)) { return false; }
     }
 
     internal static async Task WatchTrialControllerAsync(Action disconnected)
@@ -387,20 +382,15 @@ internal static class LauncherUpdateStartup
             }, () =>
             {
                 if (candidate.HasExited) throw new InvalidDataException("Launcher exited before publication.");
-                try { update.Commit(state, pending, name); }
+                update.ConfirmCandidate(pending, name, candidate.Id);
+                untilExit.Token.ThrowIfCancellationRequested();
+                try { update.Commit(pending, name); }
                 catch (Exception error) when (Expected(error) && update.IsCommitted(name, pending)) { }
             }, untilExit.Token).GetAwaiter().GetResult();
-            if (gui)
+            if (gui && candidate.HasExited)
             {
-                // The production receiver is still held by this controller while display is verified.
-                bool displayed;
-                try { displayed = WaitForWindowAsync(() => update.HasStartedWindow(name, pending, candidate.Id), candidate).GetAwaiter().GetResult(); }
-                catch (Exception error) when (Expected(error)) { displayed = false; }
-                if (!displayed)
-                {
-                    update.RejectCommitted(state, pending, name, candidate.HasExited ? "candidate-exited" : "startup-timeout");
-                    return null;
-                }
+                update.RejectCommitted(state, pending, name, "candidate-exited");
+                return null;
             }
             Volatile.Write(ref published, 1);
             if (!gui) channel.Dispose();
@@ -423,18 +413,6 @@ internal static class LauncherUpdateStartup
                 candidate?.Dispose();
             }
         }
-    }
-
-    internal static async Task<bool> WaitForWindowAsync(Func<bool> displayed, Process candidate)
-    {
-        var deadline = Stopwatch.StartNew();
-        do
-        {
-            if (displayed()) return true;
-            if (candidate.HasExited) return false;
-            await Task.Delay(50).ConfigureAwait(false);
-        } while (deadline.Elapsed < TimeSpan.FromSeconds(5));
-        return displayed();
     }
 
     internal static async Task ReadPhaseAsync(Stream pipe, byte expected, CancellationToken token)
@@ -460,9 +438,9 @@ internal static class LauncherUpdateStartup
         commit();
     }
 
-    internal static T? UseKnownSlot<T>(LauncherUpdateState state, Func<LauncherUpdateSlot, CancellationToken, T?> use) where T : class
+    internal static T? UseKnownSlot<T>(IEnumerable<LauncherUpdateSlot> candidates, Func<LauncherUpdateSlot, CancellationToken, T?> use) where T : class
     {
-        foreach (var slot in new[] { state.Active, state.Previous }.OfType<LauncherUpdateSlot>())
+        foreach (var slot in candidates)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
