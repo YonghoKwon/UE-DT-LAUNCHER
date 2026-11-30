@@ -64,23 +64,29 @@ def verify_disk(setup, marker, code):
 def exercise_thresholds(setup):
     with tempfile.TemporaryDirectory(prefix="disk-fill-", dir="/dt") as work:
         filler = Path(work) / "allocation"
+        allocated = 0
         for percent, state, marker, code in ((83, "warn", "WARN", 0), (93, "critical", "FAIL", 1)):
             stat = os.statvfs("/dt")
             blocks = stat.f_blocks * percent // 100 - (stat.f_blocks - stat.f_bfree)
             assert blocks > 0
-            run("fallocate", "-l", blocks * stat.f_frsize, filler)
-            try:
-                capacity = server("usage", "--capacity-only")
-                assert capacity["status"] == state and abs(capacity["usedPercent"] - percent) < 1
-                verify_disk(setup, marker, code)
-                if state == "warn":
-                    command = str(SERVER) + " console --config " + str(CONFIG)
-                    console = run("script", "-qefc", command, "/dev/null", data=b"9\n0\n").decode("utf-8")
-                    assert console.index("디스크 경고") < console.index("9 디스크 사용량")
-                    assert "alpha | 2 |" in console and "staging |" in console
-                    print("PASS console PTY banner and disk menu")
-            finally:
-                filler.unlink()
+            # Grow one allocation so deferred XFS extent reclamation cannot change the second target.
+            allocated += blocks * stat.f_frsize
+            run("fallocate", "-l", allocated, filler)
+            capacity = server("usage", "--capacity-only")
+            assert capacity["status"] == state and abs(capacity["usedPercent"] - percent) < 1, capacity
+            verify_disk(setup, marker, code)
+            if state == "warn":
+                command = str(SERVER) + " console --config " + str(CONFIG)
+                console = run("script", "-qefc", command, "/dev/null", data=b"9\n0\n").decode("utf-8")
+                assert console.index("디스크 경고") < console.index("9 디스크 사용량")
+                assert "alpha | 2 |" in console and "staging |" in console
+                print("PASS console PTY banner and disk menu")
+            else:
+                publish("gamma", "1.0.0", "prod")
+                print("PASS small release still ingested and approved at critical capacity")
+    deadline = time.monotonic() + 10
+    while server("usage", "--capacity-only")["status"] != "ok" and time.monotonic() < deadline:
+        time.sleep(0.2)
     verify_disk(setup, "PASS", 0)
 
 
@@ -128,7 +134,7 @@ def main(setup):
         CONFIG.write_bytes(original)
     print("PASS G2 real XFS WARN/FAIL, recovery and server.json override")
 
-    for version in range(3, 32):
+    for version in range(3, 31):
         publish("alpha", "{}.0.0".format(version), "prod")
     with tempfile.TemporaryDirectory(prefix="disk-scale-", dir=str(STORE / "staging")) as fixture:
         for batch in range(100):
