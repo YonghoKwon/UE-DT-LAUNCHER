@@ -9,6 +9,8 @@ if (!OperatingSystem.IsWindows()) return 2;
 if (args.Contains("--build-info", StringComparer.Ordinal))
 {
     var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    if (Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_VERSION") is { } fixtureVersion)
+        version = fixtureVersion + "+" + version.Split('+', 2)[1];
     var edition = Path.GetFileName(Environment.ProcessPath!).Contains(".Developer", StringComparison.Ordinal) ? "Developer" : "General";
     Console.WriteLine(JsonSerializer.Serialize(new { version, edition, platform = "windows-x64" }));
     return 0;
@@ -49,6 +51,26 @@ using var locked = new FileStream(Path.Combine(preferences, name + ".lock"), Fil
 using var receiver = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 File.WriteAllText(Path.Combine(preferences, "trial-receiver.pid"), Environment.ProcessId.ToString());
+if (Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_ACK_FAULT") is { } fault)
+{
+    var root = new DirectoryInfo(Path.GetDirectoryName(Environment.ProcessPath!)!).Parent!.Parent!;
+    var statePath = Path.Combine(root.FullName, "launcher-update-state", "general.json");
+    using var state = JsonDocument.Parse(File.ReadAllText(statePath));
+    var health = Path.Combine(root.FullName, "launcher-update-state", args[2] + ".health");
+    File.WriteAllText(health, JsonSerializer.Serialize(new
+    {
+        attempt = args[2], slot = state.RootElement.GetProperty("trial"), pid = Environment.ProcessId
+    }));
+    await pipe.WriteAsync(new byte[] { 3 }, startup.Token);
+    if (await pipe.ReadAsync(grant, startup.Token) != 1 || grant[0] != 4) return 1;
+    if (fault == "exit-after-ack") await pipe.WriteAsync(new byte[] { 5 }, startup.Token);
+    else
+    {
+        pipe.Dispose();
+        await Task.Delay(TimeSpan.FromSeconds(8));
+    }
+    return 47;
+}
 // Simulate an unresponsive candidate after reserving its receiver. It exits independently.
 await Task.Delay(TimeSpan.FromSeconds(80));
 return 0;

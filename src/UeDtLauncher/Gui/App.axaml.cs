@@ -86,8 +86,13 @@ public sealed partial class App : Application
                 window.IsEnabled = true;
                 window.Opacity = 1;
                 window.ShowActivated = true;
-                Volatile.Write(ref enabled, 1);
                 window.Activate();
+                if (!LauncherUpdateStartup.MarkTrialWindowStarted())
+                {
+                    desktop.Shutdown(1);
+                    return;
+                }
+                Volatile.Write(ref enabled, 1);
                 window.StartDeferredServices();
                 LauncherUpdateStartup.BeginStaging();
                 _ = LauncherUpdateStartup.WatchTrialControllerAsync(() =>

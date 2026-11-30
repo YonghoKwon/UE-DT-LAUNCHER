@@ -232,27 +232,21 @@ internal static class LauncherUpdateStartup
         var pipe = _trial;
         _trial = null;
         if (pipe is null) return true;
-        var ready = false;
         var accepted = false;
-        var connected = false;
         try
         {
-            try
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
-                await WritePhaseAsync(pipe, 1, timeout.Token).ConfigureAwait(false);
-                await ReadPhaseAsync(pipe, 2, timeout.Token).ConfigureAwait(false);
-                if (OperatingSystem.IsWindows() && reserveActivation?.Invoke() != true)
-                    return false;
-                _update!.WriteHealth(_attempt!, _trialSlot!);
-                ready = true;
-                await WritePhaseAsync(pipe, 3, timeout.Token).ConfigureAwait(false);
-                await ReadPhaseAsync(pipe, 4, timeout.Token).ConfigureAwait(false);
-                connected = true;
-            }
-            catch (Exception error) when (Expected(error)) { }
-            // Durable publication is authoritative even if the parent exited before its final byte.
-            accepted = ready && (!OperatingSystem.IsWindows() || connected) && _update!.IsCommitted(_attempt!, _trialSlot!);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            await WritePhaseAsync(pipe, 1, timeout.Token).ConfigureAwait(false);
+            await ReadPhaseAsync(pipe, 2, timeout.Token).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows() && reserveActivation?.Invoke() != true)
+                return false;
+            _update!.WriteHealth(_attempt!, _trialSlot!);
+            await WritePhaseAsync(pipe, 3, timeout.Token).ConfigureAwait(false);
+            await ReadPhaseAsync(pipe, 4, timeout.Token).ConfigureAwait(false);
+            await WritePhaseAsync(pipe, 5, timeout.Token).ConfigureAwait(false);
+            // After acknowledging readiness, the durable record is the only commit decision.
+            accepted = await WaitForCommitAsync(pipe, () => _update.IsCommitted(_attempt!, _trialSlot!),
+                controllerRequired: OperatingSystem.IsWindows()).ConfigureAwait(false);
             if (accepted && OperatingSystem.IsWindows()) _trialController = pipe;
             return accepted;
         }
@@ -262,6 +256,38 @@ internal static class LauncherUpdateStartup
             if (!accepted) releaseActivation?.Invoke();
             if (!ReferenceEquals(_trialController, pipe)) pipe.Dispose();
         }
+    }
+
+    internal static async Task<bool> WaitForCommitAsync(Stream pipe, Func<bool> committed, bool controllerRequired)
+    {
+        using var stop = new CancellationTokenSource();
+        var closed = pipe.ReadAsync(new byte[1], stop.Token).AsTask();
+        try
+        {
+            while (!closed.IsCompleted)
+            {
+                if (committed()) return true;
+                await Task.WhenAny(closed, Task.Delay(50)).ConfigureAwait(false);
+            }
+            return !controllerRequired && committed();
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await closed.ConfigureAwait(false); }
+            catch (Exception error) when (Expected(error)) { }
+        }
+    }
+
+    internal static bool MarkTrialWindowStarted()
+    {
+        try
+        {
+            if (!_update!.IsCommitted(_attempt!, _trialSlot!)) return false;
+            _update.WriteWindowStarted(_attempt!, _trialSlot!);
+            return true;
+        }
+        catch (Exception error) when (Expected(error)) { return false; }
     }
 
     internal static async Task WatchTrialControllerAsync(Action disconnected)
@@ -358,10 +384,25 @@ internal static class LauncherUpdateStartup
             {
                 if (candidate.HasExited || !update.HasHealth(name, pending, candidate.Id))
                     throw new InvalidDataException("Launcher startup confirmation was invalid.");
+            }, () =>
+            {
+                if (candidate.HasExited) throw new InvalidDataException("Launcher exited before publication.");
                 try { update.Commit(state, pending, name); }
                 catch (Exception error) when (Expected(error) && update.IsCommitted(name, pending)) { }
-                Volatile.Write(ref published, 1);
             }, untilExit.Token).GetAwaiter().GetResult();
+            if (gui)
+            {
+                // The production receiver is still held by this controller while display is verified.
+                bool displayed;
+                try { displayed = WaitForWindowAsync(() => update.HasStartedWindow(name, pending, candidate.Id), candidate).GetAwaiter().GetResult(); }
+                catch (Exception error) when (Expected(error)) { displayed = false; }
+                if (!displayed)
+                {
+                    update.RejectCommitted(state, pending, name, candidate.HasExited ? "candidate-exited" : "startup-timeout");
+                    return null;
+                }
+            }
+            Volatile.Write(ref published, 1);
             if (!gui) channel.Dispose();
             transferred = true;
             return new(candidate, gui ? channel : null, productionReceiver);
@@ -384,6 +425,18 @@ internal static class LauncherUpdateStartup
         }
     }
 
+    internal static async Task<bool> WaitForWindowAsync(Func<bool> displayed, Process candidate)
+    {
+        var deadline = Stopwatch.StartNew();
+        do
+        {
+            if (displayed()) return true;
+            if (candidate.HasExited) return false;
+            await Task.Delay(50).ConfigureAwait(false);
+        } while (deadline.Elapsed < TimeSpan.FromSeconds(5));
+        return displayed();
+    }
+
     internal static async Task ReadPhaseAsync(Stream pipe, byte expected, CancellationToken token)
     {
         var response = new byte[1];
@@ -394,15 +447,17 @@ internal static class LauncherUpdateStartup
     private static ValueTask WritePhaseAsync(Stream pipe, byte phase, CancellationToken token) =>
         pipe.WriteAsync(new byte[] { phase }, token);
 
-    internal static async Task CompleteTrialAsync(Stream pipe, Action prepareActivation, Action commit, CancellationToken token)
+    internal static async Task CompleteTrialAsync(Stream pipe, Action prepareActivation, Action checkHealth, Action commit, CancellationToken token)
     {
         await ReadPhaseAsync(pipe, 1, token);
         prepareActivation();
         await WritePhaseAsync(pipe, 2, token);
         await ReadPhaseAsync(pipe, 3, token);
+        checkHealth();
+        await WritePhaseAsync(pipe, 4, token);
+        await ReadPhaseAsync(pipe, 5, token);
+        token.ThrowIfCancellationRequested();
         commit();
-        try { await WritePhaseAsync(pipe, 4, token); }
-        catch (Exception error) when (Expected(error)) { /* Candidate can read the committed state. */ }
     }
 
     internal static T? UseKnownSlot<T>(LauncherUpdateState state, Func<LauncherUpdateSlot, CancellationToken, T?> use) where T : class

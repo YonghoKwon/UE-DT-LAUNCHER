@@ -562,19 +562,23 @@ def main():
         if windows and args.gui_stall:
             import ctypes.wintypes as wintypes
             fixture_exe = args.gui_stall.resolve()
-            fixture_build = json.loads(run(fixture_exe, "--build-info"))["version"]
-            stall_version, commit = fixture_build.split("+", 1)
-            stall_directory = root / "gui-stall"
-            stall_directory.mkdir()
-            stall_archive = stall_directory / "stall.zip"
-            with zipfile.ZipFile(stall_archive, "x") as archive:
-                archive.write(fixture_exe, launcher.name)
-                archive.write(fixture_exe, "UeDtLauncher.Developer.exe")
-                archive.writestr("launcher-build.json", json.dumps(
-                    dict(version=stall_version, commit=commit, general=fixture_build, developer=fixture_build)))
-            run(launcher, "release-metadata", "--zip", stall_archive, "--project-id", "ue-dt-launcher",
-                "--version", stall_version, "--platform", platform, "--entry-point", launcher.name,
-                "--executable-paths", "UeDtLauncher.Developer.exe", "--output", stall_directory / "release.json")
+            def gui_fixture_package(label):
+                info = json.loads(run(fixture_exe, "--build-info"))["version"]
+                version, commit = info.split("+", 1)
+                folder = root / label
+                folder.mkdir()
+                bundle = folder / "trial.zip"
+                with zipfile.ZipFile(bundle, "x") as archive:
+                    archive.write(fixture_exe, launcher.name)
+                    archive.write(fixture_exe, "UeDtLauncher.Developer.exe")
+                    archive.writestr("launcher-build.json", json.dumps(
+                        dict(version=version, commit=commit, general=info, developer=info)))
+                run(launcher, "release-metadata", "--zip", bundle, "--project-id", "ue-dt-launcher",
+                    "--version", version, "--platform", platform, "--entry-point", launcher.name,
+                    "--executable-paths", "UeDtLauncher.Developer.exe", "--output", folder / "release.json")
+                return version, folder
+
+            stall_version, stall_directory = gui_fixture_package("gui-stall")
             stop_server(service)
             publish_ftp(stall_directory)
             service = start_server()
@@ -620,6 +624,36 @@ def main():
                     close_window(previous)
             finally:
                 kernel.CloseHandle(handle)
+            if not args.legacy_gui_stall:
+                ack_proof = {}
+                healthy = build()
+                for candidate_version, fault in (("1.0.8", "disconnect-before-ack"), ("1.0.9", "exit-after-ack")):
+                    env["UE_DT_TRIAL_FIXTURE_VERSION"] = candidate_version
+                    env["UE_DT_TRIAL_FIXTURE_ACK_FAULT"] = fault
+                    version, folder = gui_fixture_package(fault)
+                    stop_server(service)
+                    publish_ftp(folder)
+                    service = start_server()
+                    wait_for(server_ready)
+                    start()
+                    wait_for(lambda: (state().get("pending") or {}).get("version") == version)
+                    close_window(previous)
+                    expected_attempt = state()["acceptedAttempt"]
+                    started = time.monotonic()
+                    start()
+                    wait_for(lambda: any(row["slot"]["version"] == version for row in state()["failures"]))
+                    wait_for(lambda: window_for(previous))
+                    run(fixture_exe, "--activate-existing")
+                    saved = state()
+                    assert saved["active"]["version"] == previous_version and saved["acceptedAttempt"] == expected_attempt
+                    assert saved["pending"] is None and saved["trial"] is None and build() == healthy
+                    ack_proof[fault] = round(time.monotonic() - started, 3)
+                    close_window(previous)
+                    start()
+                    wait_for(lambda: window_for(previous))
+                    assert len([row for row in state()["failures"] if row["slot"]["version"] == version]) == 1
+                    close_window(previous)
+                extended["windowsAckFaultRollbackSeconds"] = ack_proof
         write(root / "summary.json", {"platform": platform, "ee3ec99": old, "manualOverlay": baseline,
               "updated": promoted_build, "failureReason": state()["failures"][0]["reason"], "stallSeconds": timeout_result,
               "interruptedRestartSeconds": interruption_result, "rollbackSeconds": round(elapsed, 3),

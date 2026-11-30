@@ -96,7 +96,7 @@ public sealed class PortableLauncherUpdateTests
         using var child = new NamedPipeClientStream(".", attempt, PipeDirection.InOut, PipeOptions.Asynchronous);
         await Task.WhenAll(parent.WaitForConnectionAsync(time.Token), child.ConnectAsync(time.Token));
         var released = false;
-        var accept = LauncherUpdateStartup.CompleteTrialAsync(parent, () => released = true,
+        var accept = LauncherUpdateStartup.CompleteTrialAsync(parent, () => released = true, () => { },
             () => fixture.Update.Commit(staged, slot, attempt), time.Token);
         Assert.False(released);
         await child.WriteAsync(new byte[] { 1 }, time.Token);
@@ -112,9 +112,61 @@ public sealed class PortableLauncherUpdateTests
         }
         await child.WriteAsync(new byte[] { 3 }, time.Token);
         await LauncherUpdateStartup.ReadPhaseAsync(child, 4, time.Token);
+        Assert.False(fixture.Update.IsCommitted(attempt, slot));
+        await child.WriteAsync(new byte[] { 5 }, time.Token);
         await accept;
         Assert.True(fixture.Update.IsCommitted(attempt, slot));
         Assert.False(fixture.Update.IsCommitted(Guid.NewGuid().ToString("N"), slot));
+    }
+
+    [Theory]
+    [InlineData("cancel-before-ack")]
+    [InlineData("disconnect-before-ack")]
+    [InlineData("exit-after-ack")]
+    [InlineData("cancel-during-publication")]
+    public async Task FinalAcknowledgementDeterminesCommitAcrossPipeAndProcessRaces(string outcome)
+    {
+        using var fixture = new Fixture();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var controller = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+        var previous = new LauncherUpdateSlot("1.0.0", new string('a', 64), Origin);
+        var candidate = previous with { Version = "2.0.0" };
+        var initial = new LauncherUpdateState(Active: previous, Pending: candidate, Trial: candidate);
+        fixture.Update.Save(initial);
+        var attempt = Guid.NewGuid().ToString("N");
+        using var parent = new NamedPipeServerStream(attempt, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var child = new NamedPipeClientStream(".", attempt, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(parent.WaitForConnectionAsync(limit.Token), child.ConnectAsync(limit.Token));
+        var operation = LauncherUpdateStartup.CompleteTrialAsync(parent, () => { }, () => { }, () =>
+        {
+            if (outcome == "exit-after-ack") throw new InvalidDataException("Owned candidate already exited.");
+            fixture.Update.Commit(initial, candidate, attempt);
+            controller.Cancel(); // The old implementation lost the final byte at this boundary.
+        }, controller.Token);
+        await child.WriteAsync(new byte[] { 1 }, limit.Token);
+        await LauncherUpdateStartup.ReadPhaseAsync(child, 2, limit.Token);
+        await child.WriteAsync(new byte[] { 3 }, limit.Token);
+        await LauncherUpdateStartup.ReadPhaseAsync(child, 4, limit.Token);
+        if (outcome == "cancel-during-publication")
+        {
+            await child.WriteAsync(new byte[] { 5 }, limit.Token);
+            var decision = LauncherUpdateStartup.WaitForCommitAsync(child,
+                () => fixture.Update.IsCommitted(attempt, candidate), controllerRequired: true);
+            await operation.WaitAsync(limit.Token);
+            Assert.True(await decision.WaitAsync(limit.Token));
+            Assert.Equal(candidate, fixture.Update.ReadState().Active);
+            Assert.True(fixture.Update.RejectCommitted(initial, candidate, attempt, "candidate-exited"));
+            Assert.False(fixture.Update.RejectCommitted(initial, candidate, attempt, "candidate-exited"));
+            Assert.Equal(previous, fixture.Update.ReadState().Active);
+            return;
+        }
+        if (outcome == "cancel-before-ack") controller.Cancel();
+        else if (outcome == "disconnect-before-ack") child.Dispose();
+        else await child.WriteAsync(new byte[] { 5 }, limit.Token);
+        var rejection = await Record.ExceptionAsync(() => operation.WaitAsync(limit.Token));
+        Assert.True(rejection is InvalidDataException or IOException or OperationCanceledException);
+        Assert.Equal(previous, fixture.Update.ReadState().Active);
+        Assert.False(fixture.Update.IsCommitted(attempt, candidate));
     }
 
     [Fact]

@@ -127,10 +127,30 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     internal void Commit(LauncherUpdateState state, LauncherUpdateSlot pending, string attempt) =>
         Save(state with { Active = pending, Previous = state.Active, Pending = null, Trial = null, AcceptedAttempt = attempt });
 
-    private string HealthPath(string attempt)
+    internal bool RejectCommitted(LauncherUpdateState previous, LauncherUpdateSlot candidate, string attempt, string reason)
+    {
+        var current = ReadState();
+        if (current.Active != candidate || current.AcceptedAttempt != attempt) return false;
+        Reject(current with { Active = previous.Active, Previous = previous.Previous, AcceptedAttempt = previous.AcceptedAttempt },
+            candidate, reason);
+        return true;
+    }
+
+    internal void WriteWindowStarted(string attempt, LauncherUpdateSlot slot) =>
+        RuntimeStatePersistence.WriteSnapshot(HealthPath(attempt, ".window"), new LauncherUpdateHealth(attempt, slot, Environment.ProcessId));
+
+    internal bool HasStartedWindow(string attempt, LauncherUpdateSlot slot, int pid)
+    {
+        var path = HealthPath(attempt, ".window");
+        return File.Exists(path) &&
+            JsonSerializer.Deserialize<LauncherUpdateHealth>(ReadBounded(path, 4096), JsonFiles.Options) ==
+            new LauncherUpdateHealth(attempt, slot, pid);
+    }
+
+    private string HealthPath(string attempt, string suffix = ".health")
     {
         if (!Guid.TryParseExact(attempt, "N", out _)) throw new ArgumentException("Invalid launcher attempt.", nameof(attempt));
-        return PathFor("launcher-update-state", attempt + ".health");
+        return PathFor("launcher-update-state", attempt + suffix);
     }
 
     internal async Task StageAsync(LauncherConfig config, string runningVersion, CancellationToken token,
