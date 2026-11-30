@@ -16,11 +16,14 @@ ARCHIVE = "ue-dt-server-rhel84.tar.gz"
 
 
 def normalized_scripts(stage):
-    for source in (REPO / "packaging/linux/dt-setup").rglob("*"):
-        if source.is_file():
-            dest = stage / source.relative_to(REPO / "packaging/linux/dt-setup")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+    packaging = REPO / "packaging/linux/dt-setup"
+    for name in ("dt-setup.conf.example", "ue-dt-distribution.service",
+                 "nginx/uedt-signed-proxy.inc", "nginx/coexist/ue-dt-updates.conf",
+                 "nginx/cutover/ue-dt-updates.conf", "tools/uedt-intake.sh"):
+        dest = stage / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes((packaging / name).read_bytes().replace(b"\r\n", b"\n"))
+        dest.chmod(0o755 if dest.suffix == ".sh" else 0o644)
     for name in ("dt-setup.sh", "dt-setup.py", "dt-setup-cron.py", "dt_setup_guard.py",
                  "prepare-server-store.sh", "server-disk-usage.sh"):
         dest = stage / name
