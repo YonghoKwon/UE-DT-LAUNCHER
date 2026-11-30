@@ -717,8 +717,12 @@ def main():
             for after in (False, True):
                 edge = "after" if after else "before"
                 replica = root / ("restart-reject-committed-" + edge)
-                shutil.copytree(portable, replica)
+                replica.mkdir()
+                for relative in ("launcher-versions", "launcher-update-state"):
+                    shutil.copytree(portable / relative, replica / relative)
                 replica_exe = replica / launcher.name
+                shutil.copy2(launcher, replica_exe)
+                shutil.copy2(config, replica / config.name)
                 replica_state = replica / "launcher-update-state" / "general.json"
                 saved = dict(confirmed_pair, failures=state()["failures"])
                 write(replica_state, saved)
@@ -770,7 +774,10 @@ def main():
                         except OSError:
                             return False
                     wait_for(owned_slot_process, seconds=10)
-                    restarted.communicate(timeout=90)
+                    output, error = restarted.communicate(timeout=90)
+                    if restarted.returncode:
+                        raise RuntimeError(f"Owned fixed-path CLI failed ({restarted.returncode}): "
+                                           f"{output.decode(errors='replace')} {error.decode(errors='replace')}")
                 assert restarted.returncode == 0
                 restart_cuts[edge] = dict(statusVersion=queried, restartedVersion=expected["version"])
             extended["rejectCommittedStatusAndFixedRestart"] = restart_cuts
