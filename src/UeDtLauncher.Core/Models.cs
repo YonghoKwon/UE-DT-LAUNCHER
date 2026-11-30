@@ -69,7 +69,7 @@ public sealed class LauncherConfig
     public List<ProjectUiConfig> Projects { get; set; } = new();
 
     [JsonIgnore] public string? ResolvedReleaseVersion { get; set; }
-    [JsonIgnore] public bool IsManagedDeployment => DeploymentMode.Equals("managed-agent", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore] public bool IsManagedDeployment => string.Equals(DeploymentMode, "managed-agent", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class LauncherPerformanceConfig

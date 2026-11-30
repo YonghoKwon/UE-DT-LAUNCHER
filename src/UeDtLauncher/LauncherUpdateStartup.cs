@@ -83,7 +83,8 @@ internal static class LauncherUpdateStartup
                 if (pipe is not null) throw new InvalidDataException("Launcher trial configuration is unavailable.");
                 return false;
             }
-            var config = LauncherPaths.LoadResolvedAsync(configPath, readOnly: true).GetAwaiter().GetResult();
+            // Managed GUI display configurations can contain only the selected project.
+            var config = JsonFiles.ReadAsync<LauncherConfig>(configPath).GetAwaiter().GetResult();
             _managed |= config.IsManagedDeployment;
             if (_managed)
             {
@@ -91,6 +92,11 @@ internal static class LauncherUpdateStartup
                 if (cli) Console.Error.WriteLine(Administrator);
                 return false;
             }
+            if (config.Security is null || config.Security.TrustedSigningKeys is null ||
+                config.Security.TrustedSigningKeys.Any(key => key is null) || config.Performance is null)
+                throw new InvalidDataException("Launcher update configuration is incomplete.");
+            LauncherPaths.ResolveInPlace(config, configPath);
+            LauncherConfigValidator.Validate(config);
             if (!PortableLauncherUpdate.Eligible(config))
             {
                 if (pipe is not null) throw new InvalidDataException("Launcher trial configuration is ineligible.");
@@ -238,7 +244,11 @@ internal static class LauncherUpdateStartup
         try
         {
             using var authorize = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            if (!update.AuthorizeAsync(config, pending, authorize.Token).GetAwaiter().GetResult()) return false;
+            if (!update.AuthorizeAsync(config, pending, authorize.Token).GetAwaiter().GetResult())
+            {
+                update.Save(state with { Pending = null });
+                return false;
+            }
         }
         catch (Exception error) when (Expected(error)) { return false; }
 

@@ -48,7 +48,8 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     {
         if (!File.Exists(StatePath)) return new();
         var state = JsonSerializer.Deserialize<LauncherUpdateState>(ReadBounded(StatePath, 1024 * 1024), JsonFiles.Options);
-        if (state is not { Schema: 1 } || state.Failures is { Length: > 1024 })
+        if (state is not { Schema: 1 } || state.Failures is { Length: > 1024 } ||
+            state.Failures?.Any(failure => failure?.Slot is null || string.IsNullOrWhiteSpace(failure.Reason)) == true)
             throw new InvalidDataException("Launcher update state is invalid.");
         foreach (var slot in new[] { state.Active, state.Previous, state.Pending, state.Trial }
                      .Concat((state.Failures ?? []).Select(failure => failure.Slot)).OfType<LauncherUpdateSlot>())
