@@ -4,12 +4,14 @@
 import argparse
 import base64
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import shlex
 import shutil
@@ -31,7 +33,11 @@ CURRENT = BASE / "publish/dt-current"
 VERSIONS = BASE / "publish/dt-versions"
 LEGACY = BASE / ".dt-legacy"
 UNIT_NAME = "ue-dt-distribution.service"
-UNIT = Path.home() / ".config/systemd/user" / UNIT_NAME
+USER_CONFIG = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config"
+UNIT = USER_CONFIG / "systemd/user" / UNIT_NAME
+USER_UNIT_DIRECTORIES = (USER_CONFIG, UNIT.parent.parent, UNIT.parent)
+UNIT_WANTS = UNIT.parent / "default.target.wants"
+UNIT_ENABLEMENT = UNIT_WANTS / UNIT_NAME
 RUNNER = BASE / "tools/dt-setup-cron.py"
 GUARD = BASE / "tools/dt_setup_guard.py"
 CRON_JOB = "@reboot /usr/bin/python3 -B " + str(RUNNER) + " boot # uedt-dt-setup"
@@ -460,13 +466,22 @@ def reload_unit():
 
 def configure_boot(tx, mode, enable):
     if mode == "systemd":
-        tx.record("systemd", enable=not enable)
         if enable:
+            before = control_identity(UNIT_WANTS, stat.S_ISDIR)
+            need(not exists(UNIT_ENABLEMENT), "Existing default-target enablement conflicts with the install.")
+            action = tx.record("systemd", enable=False, wants_before=before, wants_after=None,
+                               link_after=None)
             tx.directory(UNIT.parent)
             tx.file(UNIT, (BUNDLE / UNIT_NAME).read_text(encoding="utf-8"))
             reload_unit()
             user_unit("enable", UNIT_NAME)
+            action["wants_after"] = identity(UNIT_WANTS, stat.S_ISDIR)
+            action["link_after"] = identity(UNIT_ENABLEMENT, stat.S_ISLNK)
+            sync_dir(UNIT_WANTS)
+            sync_dir(UNIT_WANTS.parent)
+            tx.save()
         else:
+            tx.record("systemd", enable=True)
             user_unit("disable", UNIT_NAME)
             tx.file(UNIT, None)
             reload_unit()
@@ -546,8 +561,8 @@ class Transaction:
             # umask 077 would prevent nginx from traversing the legacy backup.
             path.chmod(mode)
             action["after"] = identity(path, stat.S_ISDIR)
-            self.save()
             sync_dir(path.parent)
+            self.save()
 
     def move(self, source, dest):
         self.record("rename", src=str(source), dest=str(dest), inode=inode(source),
@@ -577,6 +592,9 @@ class Transaction:
         self.save()
 
     def commit(self, state):
+        need(all(action["after"] is not None for action in self.data["undo"]
+                 if action["kind"] == "directory"),
+             "Cannot commit an unconfirmed directory creation.")
         validate_journal(self.data)
         state["last_tx"] = self.data["id"]
         write_json(STATE, state)
@@ -621,7 +639,8 @@ def validate_journal(data):
         install_pairs.update((str(stage / name), str(BASE / folder / name)) for name in names)
     rollback_pairs = {(dest, src) for src, dest in legacy_pairs}
     directories = {str(BASE / folder) for folder in ("config", "keys", "publish", "tools")}
-    directories.update(str(p) for p in (LEGACY, VERSIONS, UNIT.parent, UNIT.parent.parent))
+    directories.update(str(p) for p in (LEGACY, VERSIONS))
+    user_directories = {str(p) for p in USER_UNIT_DIRECTORIES}
     for action in data["undo"]:
         need(isinstance(action, dict), "Invalid journal action.")
         kind = action.get("kind")
@@ -636,9 +655,20 @@ def validate_journal(data):
             need(allowed and inode_record(action.get("inode")) and type(action.get("uid")) is int,
                  "Journal rename is outside the operation's permitted paths.")
         elif kind == "directory":
-            need(operation == "install" and isinstance(path, str) and path in directories and
+            user_directory = isinstance(path, str) and path in user_directories and data["mode"] == "systemd"
+            need(operation == "install" and isinstance(path, str) and (path in directories or user_directory) and
                  (action.get("after") is None or inode_record(action["after"])),
                  "Journal directory is outside the operation's permitted paths.")
+            if user_directory:
+                need("after" in action, "Missing user configuration directory identity.")
+                directory = Path(path)
+                if exists(directory):
+                    current = identity(directory, stat.S_ISDIR)
+                    need(action["after"] is None or current == action["after"],
+                         "Created directory identity changed: {}.".format(path))
+                else:
+                    need(action["after"] is None or data.get("undo_started") is True,
+                         "Created directory is missing: {}.".format(path))
         elif kind in ("file", "link"):
             old, new = action.get("old"), action.get("new")
             if kind == "file":
@@ -668,6 +698,12 @@ def validate_journal(data):
         elif kind == "systemd":
             need(data["mode"] == "systemd" and operation in ("install", "rollback") and
                  action.get("enable") is (operation == "rollback"), "Invalid journal systemd action.")
+            enablement_keys = ("wants_before", "wants_after", "link_after")
+            if any(key in action for key in enablement_keys):
+                need(operation == "install" and all(key in action and
+                     (action[key] is None or inode_record(action[key]))
+                     for key in enablement_keys),
+                     "Invalid systemd enablement directory identity.")
         else:
             raise SetupError("Unrecognized journal action.")
         for key in ("path", "src", "dest"):
@@ -683,6 +719,37 @@ def unchanged_rename(path, action):
     info = path.lstat()
     return (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) and \
         [info.st_dev, info.st_ino] == action["inode"] and info.st_uid == action["uid"]
+
+
+def unconfirmed_user_directory(path, action):
+    # An interruption between mkdir and the inode write leaves no proof of creation.
+    return path in USER_UNIT_DIRECTORIES and action["after"] is None
+
+
+def undo_install_enablement(action):
+    need(UNIT_WANTS.parent.resolve() == UNIT_WANTS.parent, "Linked user unit directory.")
+    if not exists(UNIT_WANTS):
+        return
+    current = identity(UNIT_WANTS, stat.S_ISDIR)
+    expected = action.get("wants_after") or action.get("wants_before")
+    need(expected is None or current == expected, "User unit enablement directory changed.")
+    if exists(UNIT_ENABLEMENT):
+        expected_link = action.get("link_after")
+        if expected_link is None:
+            # A crash during enablement can leave an unrecorded or replaced link.
+            return
+        need(identity(UNIT_ENABLEMENT, stat.S_ISLNK) == expected_link and
+             previous_value(UNIT_ENABLEMENT) == str(UNIT), "User unit enablement link changed.")
+        UNIT_ENABLEMENT.unlink()
+        sync_dir(UNIT_WANTS)
+    if action.get("wants_before") is None and action.get("wants_after") == current:
+        try:
+            UNIT_WANTS.rmdir()
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise
+        else:
+            sync_dir(UNIT_WANTS.parent)
 
 
 def validate_undo_identities(data, state):
@@ -704,7 +771,8 @@ def validate_undo_identities(data, state):
                      "Former user unit identity changed in the journal.")
             if path not in affected:
                 if kind == "directory":
-                    need(not exists(path) or identity(path, stat.S_ISDIR) == action["after"],
+                    need(not exists(path) or unconfirmed_user_directory(path, action) or
+                         identity(path, stat.S_ISDIR) == action["after"],
                          "Created directory identity changed: {}".format(path))
                 else:
                     file_type, read_value = (stat.S_ISLNK, previous_value) if kind == "link" else \
@@ -774,9 +842,14 @@ def undo_action(action, transaction_id):
             set_link(path, action["old"], temp)
     elif kind == "directory":
         path = Path(action["path"])
-        if exists(path):
+        if exists(path) and not unconfirmed_user_directory(path, action):
             need(identity(path, stat.S_ISDIR) == action["after"], "Created directory identity changed: {}".format(path))
-            path.rmdir()
+            try:
+                path.rmdir()
+            except OSError as error:
+                if path not in USER_UNIT_DIRECTORIES or error.errno != errno.ENOTEMPTY:
+                    raise
+                return
             sync_dir(path.parent)
     elif kind == "file":
         path = Path(action["path"])
@@ -811,9 +884,10 @@ def recover_pending():
     if mode and not pending.get("undo_started"):
         if (mode == "cron" and RUNNER.exists()) or service_active(mode):
             stop(mode)
-        if mode == "systemd" and any(a["kind"] == "systemd" and not a["enable"] for a in pending["undo"]):
-            if UNIT.exists():
-                user_unit("disable", UNIT_NAME)
+        if mode == "systemd" and UNIT.exists():
+            for action in pending["undo"]:
+                if action["kind"] == "systemd" and not action["enable"]:
+                    undo_install_enablement(action)
         pending["undo_started"] = True
         write_json(PENDING, pending)
     while pending["undo"]:
@@ -926,7 +1000,14 @@ def install(config, state, bundle):
     if mode == "systemd":
         need(not exists(UNIT) and not succeeds("systemctl", "--user", "cat", UNIT_NAME),
              "Existing user unit conflicts with the install.")
+        need(USER_CONFIG.parent.is_dir(), "The dt2prod home directory must exist.")
         need(UNIT.parent.resolve() == UNIT.parent, "User unit path must not contain symlinks.")
+        for directory in USER_UNIT_DIRECTORIES:
+            if exists(directory):
+                identity(directory, stat.S_ISDIR)
+        if exists(UNIT_WANTS):
+            identity(UNIT_WANTS, stat.S_ISDIR)
+        need(not exists(UNIT_ENABLEMENT), "Existing default-target enablement conflicts with the install.")
     else:
         need("uedt-dt-setup" not in (cron_lines() or ""), "Existing managed cron entry conflicts.")
     with mutation("install") as tx:
