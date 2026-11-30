@@ -129,8 +129,9 @@ def main():
     (root / "server").mkdir()
     write(server_config, {"root": str(root / "server"), "publicUrl": origin, "listenUrl": origin,
                           "signingKeyPath": str(root / "release.pem"), "policyPath": str(root / "policy.json"),
-                          "authenticationMode": "request-signature-v1"})
+                          "authenticationMode": "request-signature-v1", "httpUploads": {"enabled": True}})
     write(root / "policy.json", {"clients": [{"id": "portable", "addresses": ["127.0.0.1/32"],
+        "uploadGrants": ["upload:ue-dt-launcher:prod:stable"],
         "grants": [{"projectId": project, "environment": "prod", "channel": "stable"}
                    for project in ("demo", "ue-dt-launcher")]}]})
     run(launcher, "generate-signing-key", "--private-key", root / "release.pem", "--public-key", root / "release-public.pem")
@@ -159,12 +160,38 @@ def main():
         "--platform", platform, "--entry-point", entry, "--output", demo / "release.json")
     publish("demo", "1.0.0", demo)
 
-    def publish_launcher(package_dir):
-        new_package = incoming / package_dir.name
-        shutil.copytree(package_dir, new_package)
-        metadata = json.loads((new_package / "release.json").read_text(encoding="utf-8"))
-        publish("ue-dt-launcher", metadata["version"], new_package)
-        return metadata["version"]
+    def package_fields(package_dir):
+        return json.loads((package_dir / "release.json").read_text(encoding="utf-8"))
+
+    def publish_http(package_dir):
+        fields = package_fields(package_dir)
+        version = fields["version"]
+        output = run(launcher, "publish-package", "--source", package_dir / fields["packageFile"],
+                     "--project-id", "ue-dt-launcher", "--version", version, "--platform", platform,
+                     "--entry-point", launcher.name, "--executable-paths", "UeDtLauncher.Developer" + suffix,
+                     "--config", config)
+        receipt = json.loads(output[output.index("{"):])
+        assert receipt["state"] == "submitted" and receipt["intakeState"] == "pending"
+        return version, receipt["id"]
+
+    def approve_http(version, upload):
+        folder = str(incoming / ("http-" + upload))
+        jobs = json.loads(serve("list"))
+        job, = [item for item in jobs if item["source"] == folder]
+        assert job["state"] == "pending"
+        serve("approve", job["id"])
+        promote(lambda *values: run(server, *values), server_config, "ue-dt-launcher", version, platform)
+
+    def publish_ftp(package_dir):
+        version = package_fields(package_dir)["version"]
+        drop = root / "server" / "ftp-inbox" / package_dir.name
+        shutil.copytree(package_dir, drop)
+        output = serve("release", "intake-ftp", "--source", drop)
+        receipt = json.loads(output[output.index("{"):])
+        assert receipt["state"] == "pending" and receipt["originalRemoved"] and not drop.exists()
+        serve("approve", receipt["jobId"])
+        promote(lambda *values: run(server, *values), server_config, "ue-dt-launcher", version, platform)
+        return version
 
     log = (root / "server.log").open("wb")
     def start_server():
@@ -211,7 +238,11 @@ def main():
         replacement.replace(launcher)
         baseline = build()
         assert baseline != old and not versions.exists() and hash_files(protected) == protected_before
-        second = publish_launcher(args.package_v2.resolve())
+        second, upload = publish_http(args.package_v2.resolve())
+        stop_server(service)
+        approve_http(second, upload)
+        service = start_server()
+        wait_for(server_ready)
         start()
         wait_for(lambda: (state().get("pending") or {}).get("version") == second)
         assert build() == baseline
@@ -238,7 +269,7 @@ def main():
         if windows:
             wait_for(lambda: window_for(slot(second)))
         stop_server(service)
-        third = publish_launcher(args.package_v3.resolve())
+        third = publish_ftp(args.package_v3.resolve())
         service = start_server()
         wait_for(server_ready)
         if windows:
@@ -268,6 +299,7 @@ def main():
               "updated": promoted_build, "failureReason": state()["failures"][0]["reason"],
               "rollbackSeconds": round(elapsed, 3), "protectedFilesUnchanged": len(protected_before),
               "offlineDeferred": True,
+              "signedHttpIntake": True, "ftpIntake": True,
               "fixedExecutableUnchanged": launcher.read_bytes() == baseline_executable.read_bytes()})
         print("PASS", root / "summary.json")
     finally:

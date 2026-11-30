@@ -13,6 +13,7 @@ def main():
     parser.add_argument("--general", required=True, type=Path)
     parser.add_argument("--developer", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--http-config", type=Path, help="Submit through publish-package using an authorized portable config.")
     args = parser.parse_args()
     general, developer = args.general.resolve(), args.developer.resolve()
     if any((binary.parent / "launcher-update-state").exists() for binary in (general, developer)):
@@ -47,6 +48,11 @@ def main():
                     "--channel", "stable", "--platform", platform, "--entry-point", general.name,
                     "--executable-paths", developer.name, "--output", str(output / "release.json")],
                    cwd=output, check=True, timeout=30)
+    if args.http_config is not None:
+        subprocess.run([str(general), "publish-package", "--source", str(archive), "--project-id", "ue-dt-launcher",
+                        "--display-name", "UE-DT Launcher", "--version", version, "--environment", "prod",
+                        "--channel", "stable", "--platform", platform, "--entry-point", general.name,
+                        "--executable-paths", developer.name, "--config", str(args.http_config.resolve())], check=True)
 
 
 if __name__ == "__main__":

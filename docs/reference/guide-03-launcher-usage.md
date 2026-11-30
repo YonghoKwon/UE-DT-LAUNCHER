@@ -300,7 +300,8 @@ Windows 트레이·설정의 **런처 새 버전 있음 — 다음 시작 때 �
 ### 런처 판 발행
 
 1. 운영자는 동일 커밋 및 증가하는 제품 버전의 General/Developer portable 단일 파일을 OS별로 공식 게시하고 지정된 서명 정책을 적용합니다. 해당 OS에서 `python tools/package-launcher-update.py --general <일반 실행 파일> --developer <개발자 실행 파일> --output <새 폴더>`로 두 실행 파일과 빌드 설명이 담긴 ZIP, 외부 `release.json`을 생성합니다.
-2. 개발자는 기존 FTP 반입 경로로 두 파일을 전송하고, 운영자는 기존 `ingest`, `approve`, `promote`를 순서대로 실행합니다. 프로젝트는 `ue-dt-launcher`, 환경은 `prod`, 채널은 `stable`, 플랫폼은 `windows-x64` 또는 `linux-x64`입니다. 기존 grant 정책에서 대상 PC에 해당 트랙을 부여합니다. 이 프로젝트는 DT 프로젝트 카드에서 숨깁니다. [서버 접수와 승격 절차](distribution-workflow.md)
+2. 기본 FTP 경로에서는 생성된 ZIP과 `release.json`을 지정 반입 폴더에 전송한 뒤 운영자가 기존 `uedt-intake.sh <반입 폴더>`를 실행합니다. 서명 HTTP가 활성화된 환경에서는 패키징 명령에 `--http-config <개발자 portable 설정>`을 추가합니다. 이 옵션은 동일 ZIP을 기존 `publish-package`에 넘기며, 중단 시 출력된 작업 경로를 `publish-package --resume`으로 이어받습니다. 해당 개발자 PC는 `ue-dt-launcher:prod:stable` 릴리스 및 별도 업로드 권한이 필요합니다.
+3. 운영자는 두 반입 경로 모두에서 제품 승인과 승격을 별도로 확인합니다. 프로젝트는 `ue-dt-launcher`, 환경은 `prod`, 채널은 `stable`, 플랫폼은 `windows-x64` 또는 `linux-x64`입니다. 업데이트 대상 PC에는 기존 릴리스 grant 정책으로 해당 트랙 접근을 부여합니다. 이 프로젝트는 DT 프로젝트 카드에서 숨깁니다. [서버 접수와 승격 절차](distribution-workflow.md#선택형-서명-http-업로드)
 
 ## 업로드와 플랫폼별 안내
 

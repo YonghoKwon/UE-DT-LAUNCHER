@@ -123,7 +123,7 @@ $Launcher = (Resolve-Path .\publish\client-win-x64\UeDtLauncher.exe).Path
 
 하나의 커밋에서 두 에디션·Agent·서버와 시험용 합성 앱을 함께 게시하려면 `python tools/publish_runtime_cohort.py --output <새폴더> --rid win-x64`를 사용합니다. `--source-ref <커밋>`을 생략하면 HEAD가 기준입니다. 게시된 런처의 `--build-info`와 `cohort.json`의 소스 커밋·파일 해시·에디션·SDK를 대조합니다.
 
-런처 자체 배포는 별도 `ue-dt-launcher/prod/stable` OS별 트랙을 FTP, 접수, 승인, 승격 순서로 운영합니다. 사용자 실행 경로와 최초 ZIP 전환 절차는 [portable 런처 자체 업데이트](guide-03-launcher-usage.md#portable-런처-자체-업데이트)를 따릅니다.
+런처 자체 배포는 OS별 `ue-dt-launcher/prod/stable` 트랙을 사용합니다. 기본 FTP 또는 선택형 서명 HTTP로 접수한 뒤 운영자가 승인과 승격을 구분해 확인합니다. 사용자 실행 경로와 최초 ZIP 전환 절차는 [portable 런처 자체 업데이트](guide-03-launcher-usage.md#portable-런처-자체-업데이트)를 따릅니다.
 
 문서 변경은 `python tools/check-documentation.py`와 `python tools/check-improvement-ledger.py`로 검사합니다. [개발 규칙](../../AGENTS.md)
 
