@@ -83,8 +83,8 @@ def exercise_thresholds(setup):
             verify_disk(setup, marker, code)
             if state == "warn":
                 command = str(SERVER) + " console --config " + str(CONFIG)
-                console = run("script", "-qefc", command, "/dev/null", data=b"9\n0\n").decode("utf-8")
-                assert console.index("디스크 경고") < console.index("9 디스크 사용량")
+                console = run("script", "-qefc", command, "/dev/null", data=b"10\n0\n").decode("utf-8")
+                assert console.index("디스크 경고") < console.index("9 버전 정리 | 10 디스크 사용량")
                 assert "alpha | 2 |" in console and "staging |" in console
                 print("PASS console PTY banner and disk menu")
             else:
@@ -123,6 +123,8 @@ def main(setup):
         assert projects["beta"]["bytes"] == b and projects["beta"]["releaseCount"] == 1
         assert sorted(track["bytes"] for track in projects["alpha"]["tracks"]) == sorted((a_prod, a_dev))
         assert all(track["releaseCount"] == 1 for track in projects["alpha"]["tracks"])
+        assert {track["track"]: track["published"] for track in usage["releaseTracks"]} == {
+            track["track"]: track["releaseCount"] for project in projects.values() for track in project["tracks"]}
         assert usage["largestReleaseBytes"] == max(a_prod, a_dev, b)
         assert sum(project["bytes"] for project in projects.values()) == apparent_bytes(STORE / "releases")
         print("PASS G3 du -b apparent regular-file bytes: alpha={} beta={} largest={}".format(a_prod + a_dev, b, max(a_prod, a_dev, b)))
@@ -134,8 +136,11 @@ def main(setup):
     original = CONFIG.read_bytes()
     try:
         config["diskWarning"] = {"warnUsedPercent": 0}
+        config["releaseRetention"] = {"maxReleasesPerTrack": 12, "archiveDays": 7}
         CONFIG.write_text(json.dumps(config))
+        configured = CONFIG.read_bytes()
         verify_disk(setup, "WARN", 0)
+        assert CONFIG.read_bytes() == configured
     finally:
         CONFIG.write_bytes(original)
     print("PASS G2 real XFS WARN/FAIL, recovery and server.json override")
