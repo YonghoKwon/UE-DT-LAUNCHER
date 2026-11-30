@@ -1156,6 +1156,7 @@ def stage_update_guard(tx, bundle, installed_digest):
 
 def update(state, bundle):
     need(state and state["active"], "Install before updating.")
+    need(not exists(BASE / "store/.client-policy-change.json"), "Complete the pending client policy change before updating.")
     if state["active"] == str(VERSIONS / ("release-" + bundle[0])):
         check_version(state["active"])
         start(state["boot"])
@@ -1186,6 +1187,7 @@ def update(state, bundle):
 
 def rollback(state):
     need(state and state["active"], "There is no active install or update to roll back.")
+    need(not exists(BASE / "store/.client-policy-change.json"), "Complete the pending client policy change before rollback.")
     mode, history = state["boot"], state["history"]
     previous = history[-1] if history else None
     if previous:

@@ -14,7 +14,7 @@ public static partial class Program
         var options = args.Skip(1).ToArray();
         var values = action switch
         {
-            "prepare" => new[] { "--name", "--key-id", "--client", "--output", "--storage" },
+            "prepare" => new[] { "--name", "--key-id", "--client", "--output", "--storage", "--address" },
             "finish" => new[] { "--server-url", "--project-id", "--platform", "--credential-name", "--signing-key-id", "--public-key", "--output", "--storage" },
             _ => throw new CliArgumentException("Use enroll prepare or enroll finish.")
         };
@@ -37,7 +37,11 @@ public static partial class Program
         ReleaseSidecar.Segment(keyId);
         var client = Required(args, "--client");
         ReleaseSidecar.Segment(client);
-        var output = Path.Combine(Path.GetFullPath(Required(args, "--output")), client + ".enroll.json");
+        var label = Has(args, "--address") ? Required(args, "--address") : null;
+        if (label is not null && !EnrollmentAddressLabel.IsIpv4(label))
+            throw new CliArgumentException("--address requires an IPv4 address in dotted decimal format.");
+        var output = Path.Combine(Path.GetFullPath(Required(args, "--output")),
+            client + (label is null ? "" : "@" + label) + ".enroll.json");
         var overwrite = Has(args, "--force");
         RefuseExistingEnrollmentOutput(output, overwrite);
 

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +16,119 @@ namespace UeDtLauncher.Tests;
 
 public sealed class RequestAuthenticationTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task ManagedClientAddressAndRevocationApplyToRealConnections()
+    {
+        // Linux routes the entire 127/8 loopback block without modifying the host network.
+        if (!OperatingSystem.IsLinux()) return;
+        await using var fixture = await Fixture.CreateAsync(settings => settings.HttpUploads = new(Enabled: true));
+        using var secondKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        new DistributionDeviceKeys(fixture.Store).Add("pc-b", new(1, "pc-b-key", secondKey.ExportSubjectPublicKeyInfoPem()));
+        var policy = new AccessPolicy { Clients = [Policy("pc"), Policy("pc-b")] };
+        await JsonFiles.WriteAsync(fixture.Store.Settings.PolicyPath, policy);
+        using var oldSource = WithSource("127.0.0.1");
+        using var newSource = WithSource("127.0.0.2");
+
+        Assert.Equal(HttpStatusCode.OK, await Catalog(oldSource, "pc-key"));
+        Assert.Equal(HttpStatusCode.Forbidden, await Catalog(newSource, "pc-key"));
+        await Assert.ThrowsAsync<IOException>(() => ClientEnrollment.ChangeClientAsync(fixture.Store.Settings,
+            "set-address", "pc", "127.0.0.2/32", false, beforePolicyReplace: () => throw new IOException("before rename")));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await Catalog(oldSource, "pc-key"));
+        await Assert.ThrowsAsync<IOException>(() => ClientEnrollment.ChangeClientAsync(fixture.Store.Settings,
+            "set-address", "pc", "127.0.0.2/32", false, afterPolicyReplace: () => throw new IOException("after rename")));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await Catalog(newSource, "pc-key"));
+        Assert.Equal(HttpStatusCode.OK, await Catalog(oldSource, "pc-b-key", secondKey.ExportPkcs8PrivateKeyPem()));
+        await ClientEnrollment.ChangeClientAsync(fixture.Store.Settings, "set-address", "pc", "127.0.0.2/32", dryRun: false);
+        Assert.Equal(HttpStatusCode.Forbidden, await Catalog(oldSource, "pc-key"));
+        Assert.Equal(HttpStatusCode.OK, await Catalog(newSource, "pc-key"));
+        Assert.True((await ClientEnrollment.ListClientsAsync(fixture.Store.Settings)).Single(row => row.ClientId == "pc").HasUploadPermission);
+        Assert.Equal(HttpStatusCode.Created, await StartUpload());
+
+        await ClientEnrollment.ChangeClientAsync(fixture.Store.Settings, "revoke", "pc", null, dryRun: false);
+        Assert.Equal(HttpStatusCode.Unauthorized, await Catalog(newSource, "pc-key"));
+        Assert.Equal(HttpStatusCode.Unauthorized, await StartUpload());
+        Assert.Equal(HttpStatusCode.OK, await Catalog(oldSource, "pc-b-key", secondKey.ExportPkcs8PrivateKeyPem()));
+        Assert.False((await ClientEnrollment.ListClientsAsync(fixture.Store.Settings)).Single(row => row.ClientId == "pc").HasUploadPermission);
+        Assert.Single(fixture.Store.Authority.ReadAudit(fixture.Store.Authority.ReadSnapshot()), row => row.Action == "client-address-changed");
+        output.WriteLine("G1 real source IPs: old 403, new 200. G2 revoked 401, other PC 200.");
+
+        static ClientAccess Policy(string id) => new() { Id = id, Addresses = ["127.0.0.1"],
+            Grants = [new ReleaseGrant { ProjectId = "demo", Environment = "prod", Channel = "stable" }],
+            UploadGrants = ["upload:demo:prod:stable"] };
+
+        HttpClient WithSource(string ip) => new(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            ConnectCallback = async (context, token) =>
+            {
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                try
+                {
+                    socket.Bind(new IPEndPoint(IPAddress.Parse(ip), 0));
+                    await socket.ConnectAsync(context.DnsEndPoint, token);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch { socket.Dispose(); throw; }
+            }
+        }) { BaseAddress = fixture.Http.BaseAddress };
+
+        async Task<HttpStatusCode> Catalog(HttpClient http, string keyId, string? privatePem = null)
+        {
+            var proof = fixture.Proof("/api/v1/catalog") with { KeyId = keyId };
+            using var message = fixture.Message(proof, await fixture.Challenge(keyId), privatePem: privatePem);
+            using var response = await http.SendAsync(message);
+            return response.StatusCode;
+        }
+
+        async Task<HttpStatusCode> StartUpload()
+        {
+            var path = $"/releases/_uploads/{Guid.NewGuid():N}/start";
+            var data = SidecarPackageValidator.SerializeForGeneration(new ReleaseSidecar
+            {
+                ProjectId = "demo", Version = "2.0.0", EntryPoint = "game.exe", PackageFile = "fixture.zip",
+                PackageSize = 10, PackageSha256 = new string('0', 64)
+            });
+            var digest = UploadProtocol.Digest(data);
+            var proof = fixture.Proof(path) with { Method = "PUT" };
+            var challenge = await fixture.Challenge();
+            var signed = RequestSignatures.SignUpload(proof, challenge, data.Length, digest, fixture.Private);
+            using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent(data) };
+            request.Content.Headers.ContentLength = data.Length;
+            request.Content.Headers.TryAddWithoutValidation("Content-Digest", digest);
+            request.Headers.Add(RequestSignatures.ChallengeHeader, challenge);
+            request.Headers.Add("Signature-Input", signed.Input);
+            request.Headers.Add("Signature", signed.Signature);
+            using var response = await newSource.SendAsync(request);
+            return response.StatusCode;
+        }
+    }
+
+    [Fact]
+    public async Task ClientRevocationAlsoDisablesExistingBearerCredentials()
+    {
+        await using var fixture = await Fixture.CreateAsync(settings =>
+        {
+            settings.AuthenticationMode = "bearer";
+            settings.PublicUrl = "https://127.0.0.1:18500";
+            settings.HttpUploads = new(Enabled: true);
+        });
+        var token = new DistributionTokens(fixture.Store).Issue("pc");
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Store.Settings.PolicyPath);
+        policy.Clients.Single().UploadGrants = ["upload:demo:prod:stable"];
+        await JsonFiles.WriteAsync(fixture.Store.Settings.PolicyPath, policy);
+        Assert.False(Assert.Single(await ClientEnrollment.ListClientsAsync(fixture.Store.Settings)).HasUploadPermission);
+        Assert.Equal(HttpStatusCode.OK, await Catalog());
+        await ClientEnrollment.ChangeClientAsync(fixture.Store.Settings, "revoke", "pc", null, false);
+        Assert.Equal(HttpStatusCode.Unauthorized, await Catalog());
+
+        async Task<HttpStatusCode> Catalog()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/catalog");
+            request.Headers.Authorization = new("Bearer", token);
+            using var response = await fixture.Http.SendAsync(request);
+            return response.StatusCode;
+        }
+    }
     [Fact]
     public async Task DeviceRejectionReasonsStayInServerLogs()
     {
@@ -520,10 +634,10 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         public async Task<string> Challenge(string keyId = "pc-key") =>
             (await Http.GetFromJsonAsync<AuthChallenge>("/api/v1/auth/challenge?keyId=" + keyId, JsonFiles.Options))!.Challenge;
         public RequestSignatureContext Proof(string path) => new("pc-key", RequestSignatures.NewNonce(), "GET", Store.Settings.PublicUrl + path);
-        public HttpRequestMessage Message(RequestSignatureContext proof, string challenge, string? range = null, string? ip = null)
+        public HttpRequestMessage Message(RequestSignatureContext proof, string challenge, string? range = null, string? ip = null, string? privatePem = null)
         {
             var message = new HttpRequestMessage(new HttpMethod(proof.Method), new Uri(proof.TargetUri).PathAndQuery);
-            var signed = RequestSignatures.Sign(proof, challenge, range, Private);
+            var signed = RequestSignatures.Sign(proof, challenge, range, privatePem ?? Private);
             message.Headers.Add("Signature-Input", signed.Input); message.Headers.Add("Signature", signed.Signature); message.Headers.Add(RequestSignatures.ChallengeHeader, challenge);
             if (range is not null) message.Headers.TryAddWithoutValidation("Range", range);
             if (ip is not null) message.Headers.Add("X-Distribution-Client-IP", ip);

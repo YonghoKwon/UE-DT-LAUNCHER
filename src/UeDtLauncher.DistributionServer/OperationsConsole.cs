@@ -43,7 +43,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                 return snapshot is null ? [] : IntakeJobs.Read(snapshot).Jobs.Select(job => job.State).ToArray();
             });
             OperationsConsoleTables.Summary(output, states);
-            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 12 접수 승인·승격 | 0 종료");
+            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 12 접수 승인·승격 | 13 등록 PC | 0 종료");
             var action = await input.ReadLineAsync(token);
             if (action is null or "0") return;
             try
@@ -60,7 +60,8 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                     case "10": OperationsConsoleTables.Usage(output, StorageMaintenance.Usage(settings)); break;
                     case "11": await ReleasePolicyAsync(token); break;
                     case "12": await AcceptUploadAsync(token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~12에서 다시 선택하세요. 변경 없음."); break;
+                    case "13": ClientEnrollment.WriteClientTable(output, await ClientEnrollment.ListClientsAsync(settings)); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~13에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }

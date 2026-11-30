@@ -40,7 +40,8 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
     }
 }
 
-internal sealed record EnrollmentCandidate(int Number, DeviceEnrollmentBundle Bundle, List<string> Addresses);
+internal sealed record EnrollmentCandidate(int Number, DeviceEnrollmentBundle Bundle, List<string> Addresses,
+    IReadOnlyList<string>? AddressLabels = null);
 
 internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, List<ReleaseGrant> Grants, List<string> Errors, bool AllowUpload = false)
 {
@@ -63,12 +64,15 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
             var number = index + 1;
             try
             {
-                var bundle = await ReadBundleAsync(entries[index]);
+                var (bundle, fileLabel) = await ReadBundleAsync(entries[index]);
                 if (!keyIds.Add(bundle.KeyId)) errors.Add($"Bundle {number}: duplicate key ID.");
                 if (!clientIds.Add(bundle.ClientId)) errors.Add($"Bundle {number}: duplicate client ID.");
                 var addresses = csv is null ? bundle.Ipv4Addresses.ToList() : csv.GetValueOrDefault(bundle.ClientId, []);
                 if (addresses.Count == 0) errors.Add($"Bundle {number}: no address in the selected address source.");
-                candidates.Add(new(number, bundle, addresses.Distinct(StringComparer.Ordinal).ToList()));
+                var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(options.Folder));
+                var folderLabel = AddressLabel(folderName, bundle.ClientId);
+                candidates.Add(new(number, bundle, addresses.Distinct(StringComparer.Ordinal).ToList(),
+                    new[] { fileLabel, folderLabel }.OfType<string>().Distinct(StringComparer.Ordinal).ToArray()));
             }
             catch (EnrollmentInputException invalid)
             {
@@ -82,7 +86,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         return new(candidates, grants, errors, options.AllowUpload);
     }
 
-    private static async Task<DeviceEnrollmentBundle> ReadBundleAsync(string path)
+    private static async Task<(DeviceEnrollmentBundle Bundle, string? AddressLabel)> ReadBundleAsync(string path)
     {
         var file = new FileInfo(path);
         if (file.LinkTarget is not null || file.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -100,7 +104,9 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
 
         ReleaseSidecar.Segment(bundle.ClientId);
         ReleaseSidecar.Segment(bundle.KeyId);
-        if (!string.Equals(file.Name, bundle.ClientId + ".enroll.json", StringComparison.Ordinal))
+        var stem = file.Name[..^".enroll.json".Length];
+        var label = AddressLabel(stem, bundle.ClientId);
+        if (file.Name != bundle.ClientId + ".enroll.json" && (label is null || file.Name != bundle.ClientId + "@" + label + ".enroll.json"))
             throw new EnrollmentInputException(["File name does not match the client ID."]);
         var pem = bundle.PublicKeyPem.Trim();
         if (!PemEncoding.TryFind(pem, out var fields) || fields.Location.GetOffsetAndLength(pem.Length) != (0, pem.Length) ||
@@ -111,7 +117,15 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         if (bundle.Ipv4Addresses.Any(value => !IPAddress.TryParse(value, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
             ip.ToString() != value || IPAddress.IsLoopback(ip) || ip.GetAddressBytes() is [169, 254, _, _]))
             throw new EnrollmentInputException(["Invalid observed IPv4 address."]);
-        return bundle;
+        return (bundle, label);
+    }
+
+    private static string? AddressLabel(string name, string clientId)
+    {
+        var prefix = clientId + "@";
+        if (!name.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var suffix = name[prefix.Length..];
+        return EnrollmentAddressLabel.IsIpv4(suffix) ? suffix : null;
     }
 
     private static List<ReleaseGrant> ParseGrants(List<string> values, List<string> errors)

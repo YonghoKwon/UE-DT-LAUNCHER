@@ -325,7 +325,8 @@ internal sealed class SignedUploadSessions
             // The same writer serializes supported credential and policy mutations. The hash and intent flush are outside it.
             var client = (await policy.LoadCompiledAsync(token)).FindClient(record.ClientId);
             var current = keys.FindForHandoff(writer, record.KeyId);
-            if (current is not null && current.ClientId == record.ClientId && client is not null &&
+            if (await ClientEnrollment.PendingClientStatusAsync(store.Root, record.ClientId) is null &&
+                current is not null && current.ClientId == record.ClientId && client is not null &&
                 IPAddress.TryParse(record.Address, out var address) && client.AllowsAddress(address) && client.AllowsUpload(record.Release))
             {
                 AuthorityDisk.Rename(pair, destination, directory: true);
