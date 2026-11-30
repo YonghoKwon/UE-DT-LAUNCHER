@@ -8,12 +8,14 @@ internal static partial class ReleaseRetention
     private sealed record Cursor(string Fingerprint, int Candidate, int Entry, bool DeleteIntent, bool Completed = false);
 
     internal static async Task<object> ApplyAsync(DistributionSettings settings, string action, ReleaseRetentionPlan plan, bool confirm,
-        Action<string>? notice = null)
+        Action<string>? notice = null, Func<DistributionSettings>? refreshSettings = null)
     {
         if (!confirm) throw new ArgumentException("Release maintenance apply requires --confirm.");
         var root = Root(settings);
         ValidatePlan(root, action, plan);
         using var maintenance = Offline(root);
+        // Policy saves hold a shared maintenance lease through config publication.
+        if (refreshSettings is not null) settings = refreshSettings();
         using var authentication = ExistingAuthenticationLease(root);
         var journal = SafePath.ResolveInsideChecked(root, JournalName);
         var validated = false;

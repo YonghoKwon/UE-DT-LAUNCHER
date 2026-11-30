@@ -43,6 +43,101 @@ public sealed class OperationsConsoleTests : IDisposable
     }
 
     [Fact]
+    public async Task RetentionPolicyMenuPreviewsCancelsSavesAndUnsetsOnlyConfiguration()
+    {
+        var publisher = new ApprovedPublisher(store);
+        await publisher.ApproveAsync((await UploadAsync("1.0")).Id);
+        await publisher.ApproveAsync((await UploadAsync("2.0")).Id);
+        var path = Path.Combine(root, "server.json");
+        await JsonFiles.WriteAsync(path, new { settings.Root, Extra = "preserved" });
+        var before = File.ReadAllBytes(path);
+        var head = store.Authority.ReadSnapshot().Head.HeadSha256;
+
+        var display = await RunAsync(new StringReader("11\n0\n0\n"));
+        Assert.Contains("전체 기본 | 트랙 상한 10 | 보관 7일", display);
+        Assert.Contains("demo/prod/stable/windows-x64 | 현재 2개", display);
+        var cancel = await RunAsync(new StringReader("11\n2\ndemo\n1\n\n취소\n0\n"));
+        Assert.Contains("보관 후보 0 → 1개", cancel);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.False(File.Exists(path + ".bak"));
+
+        var save = await RunAsync(new StringReader("11\n2\ndemo\n1\n\n저장\n0\n"));
+        Assert.Contains("정책 저장 완료", save);
+        Assert.Equal(before, File.ReadAllBytes(path + ".bak"));
+        Assert.Equal(new ReleaseRetentionSettings(1, 7), RetentionPolicy.ReadSettings(path).ReleaseRetention.Effective("demo"));
+        Assert.Contains("preserved", File.ReadAllText(path));
+
+        var updated = File.ReadAllBytes(path);
+        var unset = await RunAsync(new StringReader("11\n3\ndemo\n저장\n0\n"));
+        Assert.Contains("보관 후보 1 → 0개", unset);
+        Assert.Null(RetentionPolicy.ReadSettings(path).ReleaseRetention.Projects);
+        Assert.Equal(updated, File.ReadAllBytes(path + ".bak"));
+
+        var reset = File.ReadAllBytes(path);
+        var defaults = await RunAsync(new StringReader("11\n1\n4\n3\n저장\n0\n"));
+        Assert.Contains("전체 기본 | 트랙 상한 4 | 보관 3일", defaults);
+        Assert.Equal(new ReleaseRetentionSettings(4, 3), RetentionPolicy.ReadSettings(path).ReleaseRetention);
+        Assert.Equal(reset, File.ReadAllBytes(path + ".bak"));
+        Assert.Equal(head, store.Authority.ReadSnapshot().Head.HeadSha256);
+    }
+
+    [Fact]
+    public async Task RetentionPolicyRefusesStaleConfirmationAndKeepsConfigOnInterruptedSave()
+    {
+        await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("1.0")).Id);
+        var path = Path.Combine(root, "server.json");
+        await JsonFiles.WriteAsync(path, new { settings.Root, Extra = "old" });
+        var change = new RetentionPolicyChange("demo", 0, null);
+        var old = await RetentionPolicy.PreviewAsync(path, change);
+        await JsonFiles.WriteAsync(path, new { settings.Root, Extra = "new" });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RetentionPolicy.SaveAsync(path, change, old.Confirmation));
+        Assert.False(File.Exists(path + ".bak"));
+        var current = File.ReadAllBytes(path);
+        var staleHead = await RetentionPolicy.PreviewAsync(path, change);
+        await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("2.0")).Id);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RetentionPolicy.SaveAsync(path, change, staleHead.Confirmation));
+        Assert.False(File.Exists(path + ".bak"));
+        var preview = await RetentionPolicy.PreviewAsync(path, change);
+        RetentionPolicy.BeforeReplace.Value = () => throw new IOException("Injected interruption before replacement");
+        try { await Assert.ThrowsAsync<IOException>(() => RetentionPolicy.SaveAsync(path, change, preview.Confirmation)); }
+        finally { RetentionPolicy.BeforeReplace.Value = null; }
+        Assert.Equal(current, File.ReadAllBytes(path));
+        Assert.Null(RetentionPolicy.ReadSettings(path).ReleaseRetention.Projects);
+    }
+
+    [Fact]
+    public async Task RetentionPolicySupportsLegacyCaseAndRejectsDuplicatePolicyFieldsAndRootChanges()
+    {
+        var path = Path.Combine(root, "server.json");
+        await JsonFiles.WriteAsync(path, new { settings.Root, ReleaseRetention = new Dictionary<string, int> { ["MaxReleasesPerTrack"] = 3, ["ArchiveDays"] = 4 } });
+        Assert.Equal(new ReleaseRetentionSettings(3, 4), RetentionPolicy.ReadSettings(path).ReleaseRetention);
+        var changed = await RunAsync(new StringReader("11\n0\n0\n"));
+        Assert.Contains("트랙 상한 3 | 보관 4일", changed);
+        await JsonFiles.WriteAsync(path, new { settings.Root, ReleaseRetention = new Dictionary<string, int> { ["ArchiveDays"] = 4, ["archiveDays"] = 1 } });
+        Assert.Throws<InvalidDataException>(() => RetentionPolicy.ReadSettings(path));
+        await JsonFiles.WriteAsync(path, new { Root = Path.Combine(root, "other") });
+        Assert.Contains("배포 저장소 경로가 변경됐습니다", await RunAsync(new StringReader("9\n1\n0\n")));
+    }
+
+    [Theory]
+    [InlineData("demo", "-1")]
+    [InlineData("demo", "ten")]
+    [InlineData("missing", "1")]
+    public async Task RetentionPolicyCliRejectsInvalidInputWithoutChangingConfig(string project, string value)
+    {
+        await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("1.0")).Id);
+        var path = Path.Combine(root, "server.json");
+        await JsonFiles.WriteAsync(path, new { settings.Root });
+        var before = File.ReadAllBytes(path);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Assert.Equal(1, await RetentionPolicy.RunAsync(path, ["set", "--project", project, "--max-releases-per-track", value], stdout, stderr));
+        Assert.Contains("버전 보관 정책:", stderr.ToString());
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.False(File.Exists(path + ".bak"));
+    }
+
+    [Fact]
     public void EmptyStorageReportsZeroContentAndNoZipShortfall()
     {
         var usage = StorageMaintenance.Usage(store);

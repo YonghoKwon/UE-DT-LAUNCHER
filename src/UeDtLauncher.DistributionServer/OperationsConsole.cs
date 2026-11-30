@@ -43,7 +43,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                 return snapshot is null ? [] : IntakeJobs.Read(snapshot).Jobs.Select(job => job.State).ToArray();
             });
             OperationsConsoleTables.Summary(output, states);
-            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 0 종료");
+            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 0 종료");
             var action = await input.ReadLineAsync(token);
             if (action is null or "0") return;
             try
@@ -58,7 +58,8 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                     case "8": await CredentialsAsync(); break;
                     case "9": await ReleaseCleanupAsync(token); break;
                     case "10": OperationsConsoleTables.Usage(output, StorageMaintenance.Usage(settings)); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~10에서 다시 선택하세요. 변경 없음."); break;
+                    case "11": await ReleasePolicyAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~11에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -265,6 +266,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
         if (answer is null) return;
         var action = answer switch { "1" => "prune", "2" => "delete", "3" => "purge", _ => null };
         if (action is null) { output.WriteLine("1~3에서 선택하세요."); return; }
+        var policySettings = RetentionPolicy.ReadSettings(configPath, settings.Root);
         ReleaseSelection? selection = null;
         if (action == "delete")
         {
@@ -281,7 +283,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
             selection = new(metadata.ProjectId, metadata.Environment, metadata.Channel, metadata.Platform, metadata.Version);
         }
 
-        var plan = await ReleaseRetention.PlanAsync(settings, action, selection);
+        var plan = await ReleaseRetention.PlanAsync(policySettings, action, selection);
         foreach (var track in plan.Tracks)
             output.WriteLine($"{track.Track} 공개 {track.Published}개, 계획 {track.Planned}개, 적용 후 초과 {track.RemainingOverLimit}개");
         foreach (var row in plan.Protected)
@@ -292,8 +294,57 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
         if (plan.CatalogSchema == 1)
             output.WriteLine("첫 보관은 되돌릴 수 없는 저장소 형식 변경입니다. 이전 서버 버전으로 rollback 할 수 없습니다. 확인 직전에 오프라인 백업을 만들고 검증하세요.");
         if (!await ConfirmAsync(plan.PlanId.ToString(), token)) return;
-        await ReleaseRetention.ApplyAsync(settings, action, plan, true);
+        await ReleaseRetention.ApplyAsync(policySettings, action, plan, true,
+            refreshSettings: () => RetentionPolicy.ReadSettings(configPath, policySettings.Root));
         output.WriteLine("버전 정리 적용 완료.");
+    }
+
+    private async Task ReleasePolicyAsync(CancellationToken token)
+    {
+        static string Limit(int? value) => value switch { null => "상속", 0 => "무제한(0)", _ => value.Value.ToString() };
+        static string Days(int? value) => value is { } days ? days + "일" : "상속";
+        void Show(RetentionPolicyView view)
+        {
+            output.WriteLine($"전체 기본 | 트랙 상한 {Limit(view.Defaults.MaxReleasesPerTrack)} | 보관 {Days(view.Defaults.ArchiveDays)}");
+            foreach (var project in view.Projects)
+            {
+                output.WriteLine($"{HumanText.Safe(project.ProjectId)} | 지정 {Limit(project.Override?.MaxReleasesPerTrack)} / {Days(project.Override?.ArchiveDays)} | 적용 {Limit(project.Effective.MaxReleasesPerTrack)} / {Days(project.Effective.ArchiveDays)}");
+                if (!project.Known) output.WriteLine("  경고: 게시 또는 보관 목록에서 프로젝트를 확인할 수 없습니다.");
+                foreach (var track in project.Tracks) output.WriteLine($"  {HumanText.Safe(track.Track)} | 현재 {track.Published}개");
+            }
+        }
+
+        try
+        {
+            Show(RetentionPolicy.Show(configPath, settings.Root));
+            var action = await PromptAsync("1 전체 기본값 변경 | 2 프로젝트 설정 변경 | 3 프로젝트 설정 해제 | 0 돌아가기", token);
+            if (action is null or "0") return;
+            if (action is not ("1" or "2" or "3")) throw new ArgumentException("0~3에서 선택하세요.");
+            var project = action == "1" ? null : await PromptAsync("프로젝트 ID", token);
+            if (inputEnded) return;
+            int? limit = null, days = null;
+            if (action != "3")
+            {
+                var limitText = await PromptAsync("트랙 상한 (0 무제한, 빈칸 유지)", token);
+                if (limitText is null) return;
+                var daysText = await PromptAsync("보관 기간 일수 (빈칸 유지)", token);
+                if (daysText is null) return;
+                if (limitText.Length != 0) limit = RetentionPolicy.Number(limitText, "트랙 상한");
+                if (daysText.Length != 0) days = RetentionPolicy.Number(daysText, "보관 기간");
+            }
+            var change = new RetentionPolicyChange(project, limit, days, action == "3");
+            var preview = await RetentionPolicy.PreviewAsync(configPath, change, settings.Root);
+            output.WriteLine($"미리보기 | 보관 후보 {preview.CurrentArchiveCandidates} → {preview.ArchiveCandidates}개 | 삭제 후보 {preview.CurrentPurgeCandidates} → {preview.PurgeCandidates}개");
+            Show(preview.Proposed);
+            if (!await ConfirmAsync("저장", token)) return;
+            var saved = await RetentionPolicy.SaveAsync(configPath, change, preview.Confirmation, settings.Root);
+            output.WriteLine("버전 보관 정책 저장 완료. 버전 정리는 메뉴 9에서 진행하세요.");
+            Show(saved);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException or InvalidOperationException)
+        {
+            output.WriteLine("버전 보관 정책: " + error.Message);
+        }
     }
 
     private async Task CredentialsAsync()

@@ -143,9 +143,20 @@ def validate_installed_server_config(config):
     installed.pop("diskWarning", None)  # Operator-owned reporting policy, preserved across setup operations.
     retention = installed.pop("releaseRetention", {})
     maximums = {"maxReleasesPerTrack": 2**31 - 1, "archiveDays": 365000}
-    need(isinstance(retention, dict) and all(key in maximums and type(value) is int and
-         0 <= value <= maximums[key] for key, value in retention.items()),
-         "Invalid releaseRetention in /dt/config/server.json.")
+    need(isinstance(retention, dict), "Invalid releaseRetention in /dt/config/server.json.")
+    fields = {key.lower(): value for key, value in retention.items()}
+    need(len(fields) == len(retention), "Duplicate releaseRetention field in /dt/config/server.json.")
+    projects = fields.pop("projects", {})
+    maximums = {key.lower(): value for key, value in maximums.items()}
+
+    def valid_limits(values):
+        return isinstance(values, dict) and len({key.lower() for key in values}) == len(values) and all(
+            key.lower() in maximums and type(value) is int and 0 <= value <= maximums[key.lower()]
+            for key, value in values.items())
+
+    need(valid_limits(fields) and isinstance(projects, dict) and
+         all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", project) and valid_limits(values)
+             for project, values in projects.items()), "Invalid releaseRetention in /dt/config/server.json.")
     need(installed == server_config(config), "The installed origin, signing identity or server settings differ.")
 
 

@@ -64,6 +64,8 @@ flowchart TD
 3. `./dt-setup.sh verify` 후 PC 공개키와 허용 정책을 등록합니다. [서버 설치와 관리자 인계](docs/reference/distribution-workflow.md#dt2prod-설치와-nginx-전환) · [PC 등록](docs/reference/intranet-auth.md)
 4. 트랙별 공개 버전 수는 `usage`로 확인합니다. 운영자가 `release prune`을 미리 보고 확인한 뒤 보관합니다. 첫 보관 전에는 오프라인 백업을 만들고 검증합니다. [공개 릴리스 버전 정리](docs/reference/distribution-workflow.md#공개-릴리스-버전-정리)
 
+트랙 상한과 보관 기간은 콘솔 11번 또는 `retention-policy`에서 기본값과 프로젝트별 값으로 설정합니다. [프로젝트별 버전 보관 정책](docs/reference/distribution-workflow.md#프로젝트별-버전-보관-정책)
+
 배포 서명키는 `dt2prod`의 `key-backup`, `key-verify`, `key-restore`로 관리합니다. [암호화 백업과 유실 복구 절차](docs/reference/distribution-workflow.md#dt2prod-배포-서명키-백업과-복구)
 
 `verify`, 서버 `usage`, 운영 콘솔 10번에서 디스크 경고를 확인할 수 있습니다. `usage`와 콘솔 10번은 프로젝트·트랙별 게시 분량도 표시합니다. [디스크 사용량과 경고](docs/reference/distribution-workflow.md#디스크-사용량과-경고)
