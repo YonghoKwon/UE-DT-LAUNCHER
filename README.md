@@ -66,6 +66,8 @@ flowchart TD
 
 배포 서명키는 `dt2prod`의 `key-backup`, `key-verify`, `key-restore`로 관리합니다. [암호화 백업과 유실 복구 절차](docs/reference/distribution-workflow.md#dt2prod-배포-서명키-백업과-복구)
 
+`verify`, 서버 `usage`, 운영 콘솔 10번에서 디스크 경고를 확인할 수 있습니다. `usage`와 콘솔 10번은 프로젝트·트랙별 게시 분량도 표시합니다. [디스크 사용량과 경고](docs/reference/distribution-workflow.md#디스크-사용량과-경고)
+
 Windows 개발 PC에서 먼저 연습하려면 [Windows 시험 배포 서버 실습](docs/guides/windows-test-server.md)을 따릅니다.
 
 ### 개발자

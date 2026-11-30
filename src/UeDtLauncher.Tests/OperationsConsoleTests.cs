@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using UeDtLauncher.Distribution;
+using UeDtLauncher.Distribution.Authority;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -39,6 +40,62 @@ public sealed class OperationsConsoleTests : IDisposable
         using var output = new StringWriter();
         await new OperationsConsole(settings, Path.Combine(root, "server.json"), input, output, interactive).RunAsync();
         return output.ToString();
+    }
+
+    [Fact]
+    public void EmptyStorageReportsZeroContentAndNoZipShortfall()
+    {
+        var usage = StorageMaintenance.Usage(store);
+        Assert.Equal(0, usage.Jobs);
+        Assert.Empty(usage.Projects);
+        Assert.Equal(0, usage.LargestReleaseBytes);
+        Assert.Equal(0, usage.Capacity.LargestZipBytes);
+        Assert.DoesNotContain(usage.Capacity.Reasons, reason => reason.StartsWith("free-", StringComparison.Ordinal));
+        Assert.Equal(new[] { "incoming", "processing", "archive", "releases", "staging" }, usage.Directories.Select(area => area.Name));
+        Assert.All(usage.Directories, area => Assert.Equal(0, area.Bytes));
+    }
+
+    [Fact]
+    public async Task UsageAndDiskMenuLeaveUninitializedAuthorityUntouched()
+    {
+        var empty = Directory.CreateDirectory(Path.Combine(root, "uninitialized")).FullName;
+        settings.Root = empty;
+        Assert.Empty(StorageMaintenance.Usage(settings).Projects);
+        Assert.Contains("10 디스크 사용량", await RunAsync(new StringReader("10\n0\n")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(empty));
+
+        Directory.CreateDirectory(Path.Combine(empty, ".authority-init.v1"));
+        Assert.Throws<FileNotFoundException>(() => StorageMaintenance.Usage(settings));
+        Assert.Single(Directory.EnumerateFileSystemEntries(empty));
+
+        File.WriteAllBytes(Path.Combine(empty, ".maintenance.lock"), []);
+        var before = Directory.GetFileSystemEntries(empty).Order().ToArray();
+        Assert.Throws<AuthorityRootException>(() => StorageMaintenance.Usage(settings));
+        Assert.Equal(before, Directory.GetFileSystemEntries(empty).Order());
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(empty, ".authority-init.v1")));
+    }
+
+    [Fact]
+    public async Task DiskMenuShowsThresholdWarningAndPublishedTrackTotals()
+    {
+        var publisher = new ApprovedPublisher(store);
+        var prod = await publisher.ApproveAsync((await UploadAsync("1.0")).Id);
+        var dev = await publisher.ApproveAsync((await UploadAsync("2.0", "dev")).Id);
+        settings.DiskWarning.WarnUsedPercent = 0;
+        var usage = StorageMaintenance.Usage(store);
+        var project = Assert.Single(usage.Projects);
+        Assert.Equal("demo", project.ProjectId);
+        Assert.Equal(2, project.ReleaseCount);
+        Assert.Equal(2, project.Tracks.Count);
+        Assert.Equal(project.Tracks.Sum(track => track.Bytes), project.Bytes);
+        Assert.Equal(project.Tracks.Select(track => (track.Track, track.ReleaseCount)), usage.ReleaseTracks.Select(track => (track.Track, track.Published)));
+        Assert.Equal(usage.Directories.Single(area => area.Name == "releases").Bytes, project.Bytes);
+        Assert.Equal(Math.Max(prod.Metadata.PackageSize, dev.Metadata.PackageSize), usage.Capacity.LargestZipBytes);
+        var output = await RunAsync(new StringReader("10\n0\n"));
+        Assert.StartsWith("디스크 ", output);
+        Assert.Contains("9 버전 정리 | 10 디스크 사용량", output);
+        Assert.Contains("demo | 2 |", output);
+        foreach (var track in project.Tracks) Assert.Contains(track.Track + " | 1 |", output);
     }
 
     [Fact]

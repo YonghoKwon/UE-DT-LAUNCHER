@@ -53,6 +53,34 @@ internal static class MaintenanceStorage
         try{if(FstatSyscall(LinuxX64Fstat,fd,stat)!=0)throw new IOException("Directory identity unavailable.");return "linux:"+Marshal.ReadInt64(stat,0)+":"+Marshal.ReadInt64(stat,8);}
         finally{Marshal.FreeHGlobal(stat);close(fd);}
     }
+    internal static long UnlinkedFileLength(string path)
+    {
+        using var handle = CreateFile(path, 0x80, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero); // OPEN_REPARSE_POINT
+        if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
+        {
+            if (Marshal.GetLastPInvokeError() is 2 or 3) return 0;
+            throw new IOException("Storage usage file metadata is unavailable.");
+        }
+        return info.Links == 1 && (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0
+            ? checked((long)((ulong)info.SizeHigh << 32 | info.SizeLow)) : 0;
+    }
+
+    internal static SafeFileHandle? OpenUsageDirectory(string path)
+    {
+        // Keep the directory name stable across enumeration and descendant opens.
+        var handle = CreateFile(path, 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
+        {
+            var error = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            if (error is 2 or 3 or 267) return null;
+            throw new IOException("Storage usage directory metadata is unavailable.");
+        }
+        if ((info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) == (uint)FileAttributes.Directory)
+            return handle;
+        handle.Dispose();
+        return null;
+    }
     [StructLayout(LayoutKind.Sequential)]private struct FileInfoNative{public uint Attributes,CreationLow,CreationHigh,AccessLow,AccessHigh,WriteLow,WriteHigh,Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;}
     [DllImport("kernel32.dll",EntryPoint="CreateFileW",CharSet=CharSet.Unicode,SetLastError=true)]private static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
     [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]private static extern bool GetFileInformationByHandle(SafeFileHandle handle,out FileInfoNative info);

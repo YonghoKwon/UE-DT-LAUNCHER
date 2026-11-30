@@ -11,6 +11,8 @@ public sealed record ConsoleCleanupChoice(string Key, string? JobId, string? Tem
 public sealed class OperationsConsole(DistributionSettings settings, string configPath, TextReader input, TextWriter output, bool interactive)
 {
     private bool inputEnded;
+    private (string Path, string Digest)? diskCatalog;
+    private long largestZip;
 
     public async Task RunAsync(CancellationToken token = default)
     {
@@ -21,8 +23,27 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
         }
         while (!token.IsCancellationRequested && !inputEnded)
         {
-            OperationsConsoleTables.Summary(output, await SharedAsync(store => Task.FromResult(store.List())));
-            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 0 종료");
+            var states = StorageMaintenance.Inspect<string[]>(settings, snapshot =>
+            {
+                try
+                {
+                    (string, string)? key = snapshot is null ? null : (snapshot.Head.Files["catalog"], snapshot.Head.Sha256["catalog"]);
+                    if (diskCatalog != key)
+                    {
+                        largestZip = StorageMaintenance.LargestZip(StorageMaintenance.Releases(settings.Root, snapshot));
+                        diskCatalog = key;
+                    }
+                    var capacity = DiskCapacity.Read(settings.Root, largestZip, settings.DiskWarning);
+                    if (capacity.Status != "ok") OperationsConsoleTables.Disk(output, capacity);
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    output.WriteLine("디스크 상태 확인 실패. 10번 디스크 사용량에서 다시 확인하세요.");
+                }
+                return snapshot is null ? [] : IntakeJobs.Read(snapshot).Jobs.Select(job => job.State).ToArray();
+            });
+            OperationsConsoleTables.Summary(output, states);
+            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 0 종료");
             var action = await input.ReadLineAsync(token);
             if (action is null or "0") return;
             try
@@ -36,7 +57,8 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                     case "7": await CleanupAsync(token); break;
                     case "8": await CredentialsAsync(); break;
                     case "9": await ReleaseCleanupAsync(token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~9에서 다시 선택하세요. 변경 없음."); break;
+                    case "10": OperationsConsoleTables.Usage(output, StorageMaintenance.Usage(settings)); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~10에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -201,10 +223,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
         output.WriteLine("정리 후보의 상태·크기를 조회합니다. 파일 내용의 전체 해시는 선택 후 계획 단계에서 계산합니다.");
         var choices = await SharedAsync(async store =>
         {
-            var usage = JsonSerializer.SerializeToElement(StorageMaintenance.Usage(store), JsonFiles.Options);
-            output.WriteLine("저장 구분 | 크기");
-            foreach (var entry in usage.GetProperty("directories").EnumerateArray())
-                output.WriteLine(HumanText.Safe(entry.GetProperty("name").GetString()) + " | " + HumanText.Size(entry.GetProperty("bytes").GetInt64()));
+            OperationsConsoleTables.StorageAreas(output, StorageMaintenance.DirectoryTotals(store.Root));
             output.WriteLine("공개·승격·pending·active 자료는 정리에서 보호합니다.");
             return await CleanupChoicesAsync(store);
         });

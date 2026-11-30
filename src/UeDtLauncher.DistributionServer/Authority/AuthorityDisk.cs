@@ -192,14 +192,16 @@ internal static class AuthorityDisk
             if (error == 2) return null;
             throw NativeError("Open authority directory for mount identification", error);
         }
-        try
-        {
-            const string field = "mnt_id:";
-            foreach (var line in File.ReadLines(FormattableString.Invariant($"/proc/self/fdinfo/{descriptor}")))
-                if (line.StartsWith(field, StringComparison.Ordinal)) return line[field.Length..].Trim();
-            throw new AuthorityFileSystemException("The authority mount ID is unavailable in procfs.");
-        }
+        try { return LinuxMountId(descriptor); }
         finally { Close(descriptor); }
+    }
+
+    internal static string LinuxMountId(int descriptor)
+    {
+        const string field = "mnt_id:";
+        foreach (var line in File.ReadLines(FormattableString.Invariant($"/proc/self/fdinfo/{descriptor}")))
+            if (line.StartsWith(field, StringComparison.Ordinal)) return line[field.Length..].Trim();
+        throw new AuthorityFileSystemException("The authority mount ID is unavailable in procfs.");
     }
 
     internal static bool MatchesInitializationPrefix(string path, byte[] expected)
@@ -235,6 +237,32 @@ internal static class AuthorityDisk
             var count = file.ReadAtLeast(prefix, prefix.Length, false);
             return count <= expected.Length && prefix.AsSpan(0, count).SequenceEqual(expected.AsSpan(0, count));
         }
+    }
+
+    internal static SafeFileHandle? OpenUsageEntry(string path, bool directory)
+    {
+        var noFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 ? 0x8000 : 0x20000;
+        var descriptor = OpenDirectory(path, noFollow | 0x200000 | 0x80000 | (directory ? DirectoryFlag : 0));
+        if (descriptor < 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            if (error is 2 or 20 or 40) return null;
+            throw NativeError("Open storage usage entry", error);
+        }
+        return new SafeFileHandle((IntPtr)descriptor, true);
+    }
+
+    internal static long UnlinkedFileLength(string path, string mount)
+    {
+        using var handle = OpenUsageEntry(path, directory: false);
+        if (handle is null) return 0;
+        var descriptor = (int)handle.DangerousGetHandle();
+        const uint required = 0x205; // STATX_TYPE | STATX_NLINK | STATX_SIZE
+        if (Statx(descriptor, "", 0x1000, required, out var stat) != 0) // AT_EMPTY_PATH
+            throw NativeError("Inspect storage usage file", Marshal.GetLastPInvokeError());
+        if ((stat.Mask & required) != required) throw new IOException("Storage usage file metadata is unavailable.");
+        return (stat.Mode & 0xf000) == 0x8000 && stat.Links == 1 && LinuxMountId(descriptor) == mount
+            ? checked((long)stat.Length) : 0;
     }
 
     private static int DirectoryFlag => RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 ? 0x4000 : 0x10000;
@@ -303,6 +331,7 @@ internal static class AuthorityDisk
         [FieldOffset(16)] internal uint Links;
         [FieldOffset(20)] internal uint User;
         [FieldOffset(28)] internal ushort Mode;
+        [FieldOffset(40)] internal ulong Length;
     }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", SetLastError = true, CharSet = CharSet.Unicode)]

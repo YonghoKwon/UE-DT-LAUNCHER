@@ -4,6 +4,7 @@ using UeDtLauncher.Distribution;
 using UeDtLauncher.Distribution.Authority;
 
 CliErrors.ConfigureRedirectedConsole();
+var reportingUsage = false;
 try
 {
 var arguments = args.ToList();
@@ -11,6 +12,7 @@ if (arguments.Contains("--help"))
 {
     Console.WriteLine("UeDtLauncher.DistributionServer <serve|watch|ingest directory|list|inspect id|approve id|promote|promotion inspect|promotion migrate --dry-run|--apply|reject id|retry id|token-issue client|token-revoke client|usage|cleanup> --config server.json");
     Console.WriteLine("cleanup only reports scratch data. For deletion, use retention plan followed by retention apply --plan plan.json --confirm.");
+    Console.WriteLine("usage [--capacity-only] reports disk headroom and, by default, logical storage bytes and published release counts.");
     Console.WriteLine("promote --project-id id --environment prod --channel stable --platform windows-x64 --version version --expected-revision N --reason text; promotion inspect uses the same track flags without version/revision/reason.");
     Console.WriteLine("client-key add --client id --public-key device-public.json | client-key list | client-key revoke --key-id id; append --config server.json");
     Console.WriteLine("client-enroll --from folder --grant project:environment:channel [--grant project:environment:channel] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
@@ -30,8 +32,9 @@ if (arguments.FirstOrDefault() == "client-enroll")
 var configIndex = arguments.IndexOf("--config");
 var configPath = configIndex >= 0 ? arguments[configIndex + 1] : "/etc/ue-dt-distribution/server.json";
 if (configIndex >= 0) arguments.RemoveRange(configIndex, 2);
-var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
 var action = arguments.FirstOrDefault() ?? "list";
+reportingUsage = action == "usage";
+var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
 if (action == "console")
 {
     await new OperationsConsole(settings, configPath, Console.In, Console.Out, !Console.IsInputRedirected).RunAsync();
@@ -129,6 +132,12 @@ if (action == "release")
     return;
 }
 if (action is "serve" or "watch") await ReleaseRetention.RecoverAsync(settings);
+if (action == "usage")
+{
+    if (arguments.Contains("--capacity-only")) Console.WriteLine(JsonSerializer.Serialize(StorageMaintenance.Capacity(settings), JsonFiles.Options));
+    else Console.WriteLine(JsonSerializer.Serialize(StorageMaintenance.Usage(settings), JsonFiles.Options));
+    return;
+}
 var store = new IntakeStore(settings);
 using var operationLease = DistributionMaintenanceLease.Acquire(settings.Root, false);
 switch (action)
@@ -158,7 +167,6 @@ switch (action)
         }
         break;
     case "serve": await DistributionHttp.RunAsync(store); break;
-    case "usage": Console.WriteLine(JsonSerializer.Serialize(StorageMaintenance.Usage(store), JsonFiles.Options)); break;
     case "cleanup": Console.WriteLine(JsonSerializer.Serialize(StorageMaintenance.Cleanup(store, arguments.Contains("--apply")), JsonFiles.Options)); break;
     case "token-issue": Console.WriteLine(new DistributionTokens(store).Issue(arguments[1], Expiry())); break;
     case "token-revoke": new DistributionTokens(store).Revoke(arguments[1]); break;
@@ -200,6 +208,6 @@ catch (ReleaseMaintenanceException error)
 catch(Exception error)
 {
     var supportId = CliErrors.Write(Console.Error, error, args.Contains("--error-details", StringComparer.OrdinalIgnoreCase), server: true);
-    CrashReporter.Report(error, "distribution-command:" + supportId);
+    if (!reportingUsage) CrashReporter.Report(error, "distribution-command:" + supportId);
     Environment.ExitCode=1;
 }

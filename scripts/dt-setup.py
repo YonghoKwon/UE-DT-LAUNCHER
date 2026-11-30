@@ -140,6 +140,7 @@ def server_config(config):
 def validate_installed_server_config(config):
     installed = read_json(BASE / "config/server.json")
     need(isinstance(installed, dict), "Invalid installed server settings.")
+    installed.pop("diskWarning", None)  # Operator-owned reporting policy, preserved across setup operations.
     retention = installed.pop("releaseRetention", {})
     maximums = {"maxReleasesPerTrack": 2**31 - 1, "archiveDays": 365000}
     need(isinstance(retention, dict) and all(key in maximums and type(value) is int and
@@ -1187,7 +1188,20 @@ def verify(config, state):
     for endpoint in (LOOPBACK, config["publicUrl"]):
         signed_challenge(endpoint, config["publicUrl"])
         print("PASS signed challenge at {}".format(endpoint))
-    print("PASS {} service and disk {}".format(state["boot"], disk()))
+    print("PASS {} service".format(state["boot"]))
+    check_version(state["active"])
+    server = Path(state["active"]) / SERVER
+    if "usage [--capacity-only]" not in output(server, "--help"):
+        print("PASS Disk /dt {} (legacy bundle)".format(disk()))
+        return True
+    disk_report = json.loads(output(server, "usage", "--capacity-only", "--config", BASE / "config/server.json"))
+    status = disk_report.get("status")
+    levels = {"ok": "PASS", "warn": "WARN", "critical": "FAIL"}
+    need(status in levels, "Disk status is unavailable from the active server bundle.")
+    print("{} Disk /dt {:.2f}% used, {} bytes available, largest ZIP {} bytes{}".format(
+        levels[status], disk_report["usedPercent"], disk_report["freeBytes"], disk_report["largestZipBytes"],
+        " ({})".format(", ".join(disk_report["reasons"])) if disk_report["reasons"] else ""))
+    return status != "critical"
 
 
 def read_key_file(path, modes):
@@ -1297,8 +1311,7 @@ def key_operation(args, config, state, stack):
     need(state and version_path(state["active"]) and previous_value(CURRENT) == state["active"],
          "No active dt-setup installation.")
     owned_directory(BASE / "config", private=True)
-    need(read_json(BASE / "config/server.json") == server_config(config),
-         "The installed origin, signing identity or server settings differ.")
+    validate_installed_server_config(config)
     keys = BASE / "keys"
     owned_directory(keys, private=True)
     signing = keys / "signing.pem"
@@ -1455,7 +1468,7 @@ def main():
             need(not exists(PENDING), "Recover the pending transaction with install.")
             managed_paths(config, state)
             if args.operation == "verify":
-                verify(config, state)
+                return 0 if verify(config, state) else 1
             else:
                 admin_request(config, state, bundle_info(), args.config.resolve().parent)
             return 0

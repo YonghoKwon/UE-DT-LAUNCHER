@@ -7,6 +7,7 @@ harness=${UE_DT_RELEASE_PROOF_HARNESS:-}
 root=$(mktemp -d /var/tmp/uedt-dt-setup.XXXXXXXX)
 chmod 0755 "$root"
 loop=
+disk_mount=
 cleanup() {
     local code=$?
     set +e
@@ -14,6 +15,10 @@ cleanup() {
         runuser -u dt2prod -- python3 -B /dt/tools/dt-setup-cron.py stop
     fi
     nginx -s quit >/dev/null 2>&1
+    if [[ -n $disk_mount ]]; then
+        umount "$disk_mount/file" || code=1
+        umount "$disk_mount/directory" || code=1
+    fi
     if [[ -n $loop ]]; then
         umount /dt && losetup -d "$loop"
         if losetup "$loop" > /dev/null 2>&1; then code=1; fi
@@ -327,8 +332,24 @@ env PATH="$root_bin:$PATH" bash "$root/apply"
 wait_http /api/v1/catalog 401
 setup "$one" verify
 if [[ $# == 3 ]]; then
+    if [[ $(basename "$3") == test-dt-setup-disk.py ]]; then
+        disk_mount=/dt/store/staging
+        install -d -m 0700 -o dt2prod -g dt2prod "$disk_mount" "$disk_mount/directory"
+        mkdir "$root/mounted-payload"
+        printf 'excluded mount contents\n' > "$root/mounted-payload/source"
+        touch "$disk_mount/file"
+        mount --bind "$root/mounted-payload" "$disk_mount/directory"
+        mount --bind "$root/mounted-payload/source" "$disk_mount/file"
+    fi
     as_user python3 -B "$3" "$one/dt-setup.sh" cron
-    # The key fixture deliberately enrolled a PC and published a release.
+    if [[ -n $disk_mount ]]; then
+        umount "$disk_mount/file"
+        umount "$disk_mount/directory"
+        rm "$disk_mount/file"
+        rmdir "$disk_mount/directory" "$disk_mount"
+        disk_mount=
+    fi
+    # Optional feature fixtures may deliberately publish releases.
     authority > "$root/authority"
 fi
 bad_command curl 'if [[ "$*" == *"/api/v1/auth/challenge"* ]]; then printf "%s" "{\"challenge\":\"fake\",\"expiresInSeconds\":60}"; exit; fi; exec /usr/bin/curl "$@"'
@@ -416,6 +437,9 @@ fi
 
 setup "$two" update
 [[ $(readlink /dt/publish/dt-current) != "$active" ]]
+if [[ $# == 3 && $(basename "$3") == test-dt-setup-disk.py ]]; then
+    setup "$one" verify | grep -F 'legacy bundle'
+fi
 second=$(readlink /dt/publish/dt-current)
 setup "$three" update
 [[ $(readlink /dt/publish/dt-current) != "$second" ]]

@@ -23,6 +23,7 @@ public sealed class DistributionSettings
     public int? MaxApiRequestsPerSecond { get; set; }
     public int? MaxConcurrentDownloads { get; set; }
     public ReleaseRetentionSettings ReleaseRetention { get; set; } = new();
+    public DiskWarningSettings DiskWarning { get; set; } = new();
 }
 
 public sealed partial class IntakeStore
