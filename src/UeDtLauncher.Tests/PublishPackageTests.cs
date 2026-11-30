@@ -137,7 +137,9 @@ public sealed class PublishPackageTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, await Put(browser, key, "primary-key", path + "chunks/0", bytes));
         Assert.Equal(HttpStatusCode.Accepted, await Put(browser, key, "primary-key", path + "complete", []));
         var receipt = Path.Combine(settings.Root, ".http-uploads", "receipts", second + ".json");
-        for (var attempt = 0; attempt < 100 && !File.Exists(receipt); attempt++) await Task.Delay(100);
+        var active = Path.Combine(settings.Root, ".http-uploads", "active", second);
+        for (var attempt = 0; attempt < 100 && Directory.Exists(active); attempt++) await Task.Delay(100);
+        Assert.False(Directory.Exists(active));
         Assert.Contains("\"state\": \"denied\"", await File.ReadAllTextAsync(receipt));
         Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(settings.Root, "incoming")));
         clock.Now = start;
