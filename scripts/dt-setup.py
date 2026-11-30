@@ -734,9 +734,11 @@ def undo_install_enablement(action):
     expected = action.get("wants_after") or action.get("wants_before")
     need(expected is None or current == expected, "User unit enablement directory changed.")
     if exists(UNIT_ENABLEMENT):
-        current_link = identity(UNIT_ENABLEMENT, stat.S_ISLNK)
         expected_link = action.get("link_after")
-        need((expected_link is None or current_link == expected_link) and
+        if expected_link is None:
+            # A crash during enablement can leave an unrecorded or replaced link.
+            return
+        need(identity(UNIT_ENABLEMENT, stat.S_ISLNK) == expected_link and
              previous_value(UNIT_ENABLEMENT) == str(UNIT), "User unit enablement link changed.")
         UNIT_ENABLEMENT.unlink()
         sync_dir(UNIT_WANTS)

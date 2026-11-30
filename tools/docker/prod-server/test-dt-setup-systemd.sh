@@ -208,6 +208,49 @@ else
     chown dt2prod:dt2prod "$user_home/.config"
     chmod 0700 "$user_home/.config"
     echo 'PASS foreign-owned .config rejected without changes'
+
+    cat >"$fixture/enablement-interruption.py" <<'PYTHON'
+import os
+import runpy
+import sys
+
+setup = sys.argv[1]
+sys.argv[1:] = ['install']
+sys.path.insert(0, os.path.dirname(setup))
+module = runpy.run_path(setup)
+transaction = module['Transaction']
+save = transaction.save
+
+def interrupt_enablement_save(self):
+    if any(action.get('link_after') is not None for action in self.data['undo']):
+        os._exit(45)
+    save(self)
+
+transaction.save = interrupt_enablement_save
+sys.exit(module['main']())
+PYTHON
+    if as_user python3 -B "$fixture/enablement-interruption.py" "$first/dt-setup.py"; then
+        echo 'Expected abrupt exit after enabling the unit' >&2
+        exit 1
+    else
+        [[ $? == 45 ]]
+    fi
+    link=$units/default.target.wants/ue-dt-distribution.service
+    as_user mv -- "$link" "$link.interrupted"
+    as_user ln -s "$units/ue-dt-distribution.service" "$link"
+    replacement_inode=$(stat -c '%i' "$link")
+    if as_user "$first/dt-setup.sh" install > "$fixture/enablement-recovery" 2>&1; then
+        echo 'Expected a preserved conflicting enablement link' >&2
+        exit 1
+    fi
+    cat "$fixture/enablement-recovery"
+    grep -qF 'Restoring interrupted or failed install.' "$fixture/enablement-recovery"
+    grep -qF 'Existing default-target enablement conflicts with the install.' "$fixture/enablement-recovery"
+    [[ ! -e /dt/.dt-setup/pending.json && $(stat -c '%i' "$link") == "$replacement_inode" ]]
+    as_user rm -- "$link" "$link.interrupted"
+    inventory > "$fixture/after"
+    diff -u "$fixture/before" "$fixture/after"
+    echo 'PASS fresh-process recovery preserved the replacement enablement link'
 fi
 
 as_user "$first/dt-setup.sh" install
