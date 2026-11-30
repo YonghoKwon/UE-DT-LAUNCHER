@@ -174,6 +174,12 @@ public sealed partial class MainWindow
     private bool ApplyUiResult(LauncherUiOperationContext context,LauncherUiOperationResult result)
     {
         ValidateUiResult(context,result);
+        TrackRuntime(context, result, foreground: true);
+        return ApplyUiResultState(result);
+    }
+
+    private bool ApplyUiResultState(LauncherUiOperationResult result)
+    {
         _selectedRuntimeConfig=result.Config;_viewModel.ApplyProjectStatus(result.Status);
         if (!SelectedInstallationDamaged) _damageDiagnostic = null;
         _installState=LauncherDashboardViewModel.InstallationLabel(_viewModel.GeneralState);

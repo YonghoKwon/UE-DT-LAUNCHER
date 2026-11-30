@@ -220,7 +220,9 @@ public sealed class LauncherEngine : IDisposable
         if (_config.LaunchAfterUpdate)
         {
             Log("Launch", "Launching application...", 98);
-            _ = await RuntimeLauncher.LaunchAsync(_config, cancellationToken);
+            var supervisor = await RuntimeLauncher.LaunchAsync(_config, cancellationToken);
+            if (SupervisorStarted is { } started) started(supervisor);
+            else supervisor.Dispose();
             Log("Complete", "Application launched.", 100);
         }
         else
@@ -228,6 +230,8 @@ public sealed class LauncherEngine : IDisposable
             Log("Complete", "Update completed. Launch skipped by configuration.", 100);
         }
     }
+
+    internal Action<System.Diagnostics.Process>? SupervisorStarted { get; set; }
 
     private void Log(string stage, string message, double? percent = null)
     {

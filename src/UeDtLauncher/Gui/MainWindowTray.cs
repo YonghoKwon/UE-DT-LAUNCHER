@@ -3,7 +3,11 @@ using Avalonia.Threading;
 
 namespace UeDtLauncher.Gui;
 
-internal sealed record TrayProjectStatus(string Name, string Status, bool HasUpdate = false);
+internal sealed record TrayProjectStatus(string Name, string Status, bool HasUpdate = false)
+{
+    internal LauncherUiOperationContext? Target { get; init; }
+    internal string? UnblockedStatus { get; init; }
+}
 internal sealed record LauncherTrayStatus(IReadOnlyList<TrayProjectStatus> Projects, bool ConnectionFailed = false, bool CheckFailed = false)
 {
     internal bool HasUpdate => Projects.Any(project => project.HasUpdate);
@@ -145,7 +149,7 @@ public sealed partial class MainWindow
     internal async Task PollStatusAsync()
     {
         if (!_config.IsManagedDeployment && !_windowClosed) StartStatusPolling();
-        if (_windowClosed || _running || _agentStatusRefreshing || _trayCheck is not null) return;
+        if (_windowClosed || _running || _agentStatusRefreshing || _runtimeReadInProgress || _trayCheck is not null) return;
         if (_config.IsManagedDeployment && !await RefreshAgentStatusAsync())
         {
             if (_windowClosed || _trayCatalogLoader is null) return;
@@ -174,7 +178,7 @@ public sealed partial class MainWindow
 
     private async Task RunTrayCheckIfReadyAsync(bool automatic)
     {
-        if (!TrayCheckAvailable || _running || _agentStatusRefreshing || _trayCheck is not null ||
+        if (!TrayCheckAvailable || _running || _agentStatusRefreshing || _runtimeReadInProgress || _trayCheck is not null ||
             _trayCatalogLoader is not { } loadCatalog) return;
         var manual = _trayCheckRequested;
         // The legacy Agent serializes commands. Reserve automatic managed reads for the hidden window.
@@ -328,6 +332,14 @@ public sealed partial class MainWindow
             if (recommendation is not null &&
                 !string.Equals(status.AvailableVersion, recommendation.Version, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The checked version is not the requested recommendation.");
+            var change = RecommendationChange.Find("latest", recommendation, status);
+            if (!IsDeveloper && change is not null && result.Runtime?.State == RuntimeState.Quiescent)
+            {
+                var prior = await QueryTrayAsync(context.Managed, queryToken =>
+                    ReadPreviousRecommendationRuntimeAsync(project, context, change, queryToken, readOnly: true), token);
+                TrackPreviousRuntime(prior.Target, prior.Config ?? _config, prior.Observation, context);
+            }
+            TrackRuntime(context, result);
             var previous = status.PreviousInstallation?.Release;
             var previousMatchesTrack = previous is not null &&
                 string.Equals(previous.ProjectId, context.ProjectId, StringComparison.OrdinalIgnoreCase) &&
@@ -337,12 +349,12 @@ public sealed partial class MainWindow
             var installed = status.IsInstalled ? status.InstalledVersion : previousMatchesTrack ? previous!.Version : null;
             var hasUpdate = installed is not null && status.AvailableVersion is { } available &&
                 !string.Equals(installed, available, StringComparison.OrdinalIgnoreCase);
-            var label = RecommendationChange.Find("latest", recommendation, status) is not null
+            var label = change is not null
                 ? "권장 버전 변경"
                 : hasUpdate ? "업데이트 있음"
                 : !status.IsInstalled ? "설치 필요"
                 : status.UpdateRequired ? "확인 필요" : "최신 상태";
-            return new(name, label, hasUpdate);
+            return new(name, label, hasUpdate) { Target = RuntimeTarget(context, status.AvailableVersion) };
         }
         catch (Exception) when (!token.IsCancellationRequested)
         {
@@ -352,6 +364,7 @@ public sealed partial class MainWindow
 
     private void SetTrayStatus(LauncherTrayStatus status)
     {
+        status = status with { Projects = status.Projects.Select(PresentTrayRuntime).ToArray() };
         if (status.ConnectionFailed == TrayStatus.ConnectionFailed && status.CheckFailed == TrayStatus.CheckFailed &&
             status.Projects.SequenceEqual(TrayStatus.Projects))
             return;

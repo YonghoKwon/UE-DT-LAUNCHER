@@ -143,6 +143,7 @@ public sealed partial class MainWindow : Window
             _trayLifetime.Dispose();
             _trayNotice?.Close();
             _projectCardLifetime.Cancel();
+            _runtimeWatches.Clear();
             _agentStatusTimer.Stop();
             if (_colorValuesChanged is not null && PlatformSettings is not null) PlatformSettings.ColorValuesChanged -= _colorValuesChanged;
             foreach (var bitmap in _projectVisualCache.Values) bitmap.Dispose();
