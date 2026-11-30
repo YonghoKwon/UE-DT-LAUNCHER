@@ -37,10 +37,10 @@ public class EnterpriseLayoutTests
         var window = Create(developer);
         var changeScaling = typeof(TopLevel).GetMethod("HandleScalingChanged",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Bitmap? previous = null;
         try
         {
             window.Show();
-            Bitmap? previous = null;
             foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0, 1.0 })
             {
                 changeScaling.Invoke(window, [scale]);
@@ -55,10 +55,13 @@ public class EnterpriseLayoutTests
                 Assert.True(bitmap.PixelSize.Width >= Math.Ceiling(3955 * fit));
                 Assert.InRange(bitmap.PixelSize.Height, Math.Ceiling(1900 * fit), Math.Ceiling(36 * scale) + 1);
                 Assert.NotSame(previous, bitmap);
+                if (previous is not null)
+                    Assert.Throws<ObjectDisposedException>(() => { _ = previous.PixelSize; });
                 previous = bitmap;
             }
         }
         finally { window.Close(); }
+        Assert.Throws<ObjectDisposedException>(() => { _ = previous!.PixelSize; });
     }
     [AvaloniaTheory][MemberData(nameof(Viewports))]
     public void LayoutKeepsActionsWithinViewport(bool developer,int pixelWidth,int pixelHeight,double scale)
