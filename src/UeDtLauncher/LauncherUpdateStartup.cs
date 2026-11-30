@@ -17,11 +17,21 @@ internal static class LauncherUpdateStartup
     private static LauncherConfig? _config;
     private static bool _managed;
     private static NamedPipeClientStream? _trial;
+    private static NamedPipeClientStream? _trialController;
     private static string? _attempt;
     private static LauncherUpdateSlot? _trialSlot;
     private static SingleInstanceLock? _session;
     private static readonly CancellationTokenSource StagingLifetime = new();
     private static Task? _staging;
+    private sealed record TrialProcess(Process Process, NamedPipeServerStream? Channel, LauncherGuiInstance? Receiver) : IDisposable
+    {
+        public void Dispose()
+        {
+            Channel?.Dispose();
+            Receiver?.Dispose();
+            Process.Dispose();
+        }
+    }
 
     internal static string BaseDirectory => _root ?? AppContext.BaseDirectory;
 
@@ -33,6 +43,7 @@ internal static class LauncherUpdateStartup
     }
 
     internal static bool IsTrial => _trial is not null;
+    internal static string TrialAttempt => _attempt ?? throw new InvalidOperationException("No launcher trial was started.");
     internal static event Action? StatusChanged;
 
     internal static bool WantsGui(string[] args) =>
@@ -140,7 +151,7 @@ internal static class LauncherUpdateStartup
                 return false;
             }
             var initial = update.ReadState();
-            Process? promoted = null;
+            TrialProcess? promoted = null;
             var lockUnavailable = false;
             SingleInstanceLock? lease = null;
             try { update.TryLock(out lease); }
@@ -170,9 +181,14 @@ internal static class LauncherUpdateStartup
             {
                 using (promoted)
                 {
-                    if (!gui)
+                    if (gui)
                     {
-                        try { exit = ForwardCliAsync(promoted).GetAwaiter().GetResult(); }
+                        promoted.Process.WaitForExit();
+                        exit = promoted.Process.ExitCode;
+                    }
+                    else
+                    {
+                        try { exit = ForwardCliAsync(promoted.Process).GetAwaiter().GetResult(); }
                         catch (Exception error) when (Expected(error)) { exit = 1; }
                     }
                 }
@@ -213,11 +229,12 @@ internal static class LauncherUpdateStartup
 
     internal static async Task<bool> ConfirmTrialAsync(Func<bool>? reserveActivation = null, Action? releaseActivation = null)
     {
-        using var pipe = _trial;
+        var pipe = _trial;
         _trial = null;
         if (pipe is null) return true;
         var ready = false;
         var accepted = false;
+        var connected = false;
         try
         {
             try
@@ -225,27 +242,35 @@ internal static class LauncherUpdateStartup
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
                 await WritePhaseAsync(pipe, 1, timeout.Token).ConfigureAwait(false);
                 await ReadPhaseAsync(pipe, 2, timeout.Token).ConfigureAwait(false);
-                if (OperatingSystem.IsWindows() && (!HoldSession(_update!) || reserveActivation?.Invoke() != true))
+                if (OperatingSystem.IsWindows() && reserveActivation?.Invoke() != true)
                     return false;
                 _update!.WriteHealth(_attempt!, _trialSlot!);
                 ready = true;
                 await WritePhaseAsync(pipe, 3, timeout.Token).ConfigureAwait(false);
                 await ReadPhaseAsync(pipe, 4, timeout.Token).ConfigureAwait(false);
+                connected = true;
             }
             catch (Exception error) when (Expected(error)) { }
             // Durable publication is authoritative even if the parent exited before its final byte.
-            accepted = ready && _update!.IsCommitted(_attempt!, _trialSlot!);
+            accepted = ready && (!OperatingSystem.IsWindows() || connected) && _update!.IsCommitted(_attempt!, _trialSlot!);
+            if (accepted && OperatingSystem.IsWindows()) _trialController = pipe;
             return accepted;
         }
         catch (Exception error) when (Expected(error)) { return false; }
         finally
         {
-            if (!accepted)
-            {
-                releaseActivation?.Invoke();
-                ReleaseSession();
-            }
+            if (!accepted) releaseActivation?.Invoke();
+            if (!ReferenceEquals(_trialController, pipe)) pipe.Dispose();
         }
+    }
+
+    internal static async Task WatchTrialControllerAsync(Action disconnected)
+    {
+        using var pipe = Interlocked.Exchange(ref _trialController, null);
+        if (pipe is null) return;
+        try { await pipe.ReadAsync(new byte[1], StagingLifetime.Token).ConfigureAwait(false); }
+        catch (Exception error) when (Expected(error)) { }
+        if (!StagingLifetime.IsCancellationRequested) disconnected();
     }
 
     internal static void BeginStaging()
@@ -275,7 +300,7 @@ internal static class LauncherUpdateStartup
     private static bool HoldSession(PortableLauncherUpdate update) =>
         _session is not null || update.TrySession(out _session);
 
-    private static Process? TryCandidate(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state,
+    private static TrialProcess? TryCandidate(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state,
         LauncherUpdateSlot pending, string[] args, bool gui)
     {
         var candidateExited = 0;
@@ -291,6 +316,10 @@ internal static class LauncherUpdateStartup
         catch (Exception error) when (Expected(error)) { return null; }
 
         Process? candidate = null;
+        NamedPipeServerStream? channel = null;
+        LauncherGuiInstance? productionReceiver = null;
+        var transferred = false;
+        var published = 0;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -299,7 +328,7 @@ internal static class LauncherUpdateStartup
             update.Save(state with { Trial = pending });
             ProbeAsync(executable, build, timeout.Token).GetAwaiter().GetResult();
             var name = Guid.NewGuid().ToString("N");
-            using var pipe = new NamedPipeServerStream("ue-dt-launcher-update-" + name, PipeDirection.InOut, 1,
+            channel = new NamedPipeServerStream("ue-dt-launcher-update-" + name, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             candidate = Start(executable, args, "trial", name, redirectOutput: !gui);
             using var untilExit = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
@@ -315,24 +344,43 @@ internal static class LauncherUpdateStartup
                 Interlocked.Exchange(ref candidateExited, 1);
                 untilExit.Cancel();
             }
-            pipe.WaitForConnectionAsync(untilExit.Token).GetAwaiter().GetResult();
-            if (PeerPid(pipe) != candidate.Id) throw new InvalidDataException("Launcher startup peer did not match.");
-            CompleteTrialAsync(pipe, ReleaseSession, () =>
+            channel.WaitForConnectionAsync(untilExit.Token).GetAwaiter().GetResult();
+            if (PeerPid(channel) != candidate.Id) throw new InvalidDataException("Launcher startup peer did not match.");
+            CompleteTrialAsync(channel, () =>
+            {
+                if (!gui) return;
+                productionReceiver = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition)
+                    ?? throw new IOException("The launcher activation receiver is in use.");
+                productionReceiver.SetActivationHandler(token => Volatile.Read(ref published) != 0 && !candidate.HasExited
+                    ? LauncherGuiInstance.ActivateTrialAsync(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition, name, token)
+                    : Task.FromResult(false));
+            }, () =>
             {
                 if (candidate.HasExited || !update.HasHealth(name, pending, candidate.Id))
                     throw new InvalidDataException("Launcher startup confirmation was invalid.");
                 try { update.Commit(state, pending, name); }
                 catch (Exception error) when (Expected(error) && update.IsCommitted(name, pending)) { }
+                Volatile.Write(ref published, 1);
             }, untilExit.Token).GetAwaiter().GetResult();
-            return candidate;
+            if (!gui) channel.Dispose();
+            transferred = true;
+            return new(candidate, gui ? channel : null, productionReceiver);
         }
         catch (Exception error) when (Expected(error))
         {
-            candidate?.Dispose();
             var reason = Volatile.Read(ref candidateExited) != 0 ? "candidate-exited" :
                 error is OperationCanceledException ? "startup-timeout" : "startup-verification-failed";
             update.Reject(state, pending, reason);
             return null;
+        }
+        finally
+        {
+            if (!transferred)
+            {
+                channel?.Dispose();
+                productionReceiver?.Dispose();
+                candidate?.Dispose();
+            }
         }
     }
 
@@ -346,10 +394,10 @@ internal static class LauncherUpdateStartup
     private static ValueTask WritePhaseAsync(Stream pipe, byte phase, CancellationToken token) =>
         pipe.WriteAsync(new byte[] { phase }, token);
 
-    internal static async Task CompleteTrialAsync(Stream pipe, Action releaseSession, Action commit, CancellationToken token)
+    internal static async Task CompleteTrialAsync(Stream pipe, Action prepareActivation, Action commit, CancellationToken token)
     {
         await ReadPhaseAsync(pipe, 1, token);
-        releaseSession();
+        prepareActivation();
         await WritePhaseAsync(pipe, 2, token);
         await ReadPhaseAsync(pipe, 3, token);
         commit();

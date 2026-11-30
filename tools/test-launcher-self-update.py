@@ -114,6 +114,8 @@ def main():
     for arg in ("root", "old", "bootstrap", "package-v2", "package-v3", "server"):
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
+    parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
+    parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
     args = parser.parse_args()
     root = args.root.resolve()
     root.mkdir(mode=0o700)
@@ -132,6 +134,8 @@ def main():
     prefs.mkdir()
     (prefs / "ui-preferences.json").write_text('{"keepInTray":false,"hasSeenFirstRunGuide":true}', encoding="utf-8")
     env = dict(os.environ, UE_DT_AGENT_DATA_ROOT=str(private), UE_DT_UI_PREFERENCES_DIR=str(prefs))
+    if args.legacy_gui_stall:
+        env["UE_DT_TRIAL_FIXTURE_LEGACY"] = "1"
     launches = []
 
     def run(binary, *values, expected=0, capture_result=False):
@@ -448,8 +452,20 @@ def main():
                     notice = run(launcher, "run", "--no-launch", capture_result=True).stderr
                     assert "4 GiB" in notice and state()["storageLimited"] and build() == promoted_build
                     extended["storageLimitNotice"] = True
+                    stop_server(service)
+                    promote(lambda *values: run(server, *values), server_config, "ue-dt-launcher", second, platform)
+                    service = start_server()
+                    wait_for(server_ready)
+                    start()
+                    assert not state()["storageLimited"]
+                    assert "4 GiB" not in run(launcher, "run", "--no-launch", capture_result=True).stderr
+                    extended["storageLimitNoticeClearsAfterRecommendationRollback"] = True
                 finally:
                     quota.unlink()
+                stop_server(service)
+                promote(lambda *values: run(server, *values), server_config, "ue-dt-launcher", later, platform)
+                service = start_server()
+                wait_for(server_ready)
             start()
             wait_for(lambda: (state().get("pending") or {}).get("version") == later)
             if windows:
@@ -532,6 +548,67 @@ def main():
             finally:
                 local_signature.write_bytes(local_original)
             extended["malformedActiveSignatureUsesPrevious"] = True
+        if windows and args.gui_stall:
+            import ctypes.wintypes as wintypes
+            fixture_exe = args.gui_stall.resolve()
+            fixture_build = json.loads(run(fixture_exe, "--build-info"))["version"]
+            stall_version, commit = fixture_build.split("+", 1)
+            stall_directory = root / "gui-stall"
+            stall_directory.mkdir()
+            stall_archive = stall_directory / "stall.zip"
+            with zipfile.ZipFile(stall_archive, "x") as archive:
+                archive.write(fixture_exe, launcher.name)
+                archive.write(fixture_exe, "UeDtLauncher.Developer.exe")
+                archive.writestr("launcher-build.json", json.dumps(
+                    dict(version=stall_version, commit=commit, general=fixture_build, developer=fixture_build)))
+            run(launcher, "release-metadata", "--zip", stall_archive, "--project-id", "ue-dt-launcher",
+                "--version", stall_version, "--platform", platform, "--entry-point", launcher.name,
+                "--executable-paths", "UeDtLauncher.Developer.exe", "--output", stall_directory / "release.json")
+            stop_server(service)
+            publish_ftp(stall_directory)
+            service = start_server()
+            wait_for(server_ready)
+            previous_version = state()["active"]["version"]
+            previous = slot(previous_version)
+            start()
+            wait_for(lambda: (state().get("pending") or {}).get("version") == stall_version)
+            close_window(previous)
+            started = time.monotonic()
+            start()
+            marker = prefs / "trial-receiver.pid"
+            wait_for(marker.exists)
+            pid = int(marker.read_text(encoding="ascii"))
+            wait_for(lambda: state()["failures"][-1]["reason"] == "startup-timeout")
+            assert state()["active"]["version"] == previous_version
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x100000, False, pid)
+            if not handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                if args.legacy_gui_stall:
+                    run(fixture_exe, "--activate-existing", expected=1)
+                    assert not window_for(previous) and kernel.WaitForSingleObject(handle, 0) == 258
+                    extended["preFixTrialBlocksOperationalWindowAndAck"] = True
+                    # This process exits on its own. Its private receiver is never force-released.
+                    assert kernel.WaitForSingleObject(handle, 60000) == 0
+                else:
+                    window = wait_for(lambda: window_for(previous), seconds=15)
+                    user32 = ctypes.WinDLL("user32", use_last_error=True)
+                    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                    user32.IsIconic.argtypes = [wintypes.HWND]
+                    user32.ShowWindow(window, 6)
+                    wait_for(lambda: user32.IsIconic(window), seconds=5)
+                    run(fixture_exe, "--activate-existing")
+                    wait_for(lambda: not user32.IsIconic(window), seconds=5)
+                    assert kernel.WaitForSingleObject(handle, 0) == 258
+                    extended["windowsStallRollbackAndActivationSeconds"] = round(time.monotonic() - started, 3)
+                    assert extended["windowsStallRollbackAndActivationSeconds"] < 60
+                    close_window(previous)
+            finally:
+                kernel.CloseHandle(handle)
         write(root / "summary.json", {"platform": platform, "ee3ec99": old, "manualOverlay": baseline,
               "updated": promoted_build, "failureReason": state()["failures"][0]["reason"], "stallSeconds": timeout_result,
               "interruptedRestartSeconds": interruption_result, "rollbackSeconds": round(elapsed, 3),

@@ -1,0 +1,54 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+if (!OperatingSystem.IsWindows()) return 2;
+if (args.Contains("--build-info", StringComparer.Ordinal))
+{
+    var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    var edition = Path.GetFileName(Environment.ProcessPath!).Contains(".Developer", StringComparison.Ordinal) ? "Developer" : "General";
+    Console.WriteLine(JsonSerializer.Serialize(new { version, edition, platform = "windows-x64" }));
+    return 0;
+}
+
+// This test executable requires a private fixture preferences directory.
+var preferences = Environment.GetEnvironmentVariable("UE_DT_UI_PREFERENCES_DIR");
+if (preferences is null || !Path.IsPathFullyQualified(preferences)) return 2;
+using var process = Process.GetCurrentProcess();
+var scope = Path.GetFullPath(preferences).ToUpperInvariant();
+var binding = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{scope}\nGeneral\n{process.SessionId}")));
+var production = "ue-dt-gui-" + binding[..32];
+if (args.SequenceEqual(["--activate-existing"]))
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+    using var existing = new NamedPipeClientStream(".", production, PipeDirection.InOut, PipeOptions.Asynchronous);
+    try
+    {
+        await existing.ConnectAsync(deadline.Token);
+        var acknowledgement = new byte[1];
+        return await existing.ReadAsync(acknowledgement, deadline.Token) == 1 && acknowledgement[0] == 1 ? 0 : 1;
+    }
+    catch (Exception error) when (error is OperationCanceledException or IOException) { return 1; }
+}
+if (args.Length < 3 || args[0] != "--launcher-slot-session" || args[1] != "trial" ||
+    !Guid.TryParseExact(args[2], "N", out _)) return 2;
+using var pipe = new NamedPipeClientStream(".", "ue-dt-launcher-update-" + args[2],
+    PipeDirection.InOut, PipeOptions.Asynchronous);
+using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+await pipe.ConnectAsync(startup.Token);
+await pipe.WriteAsync(new byte[] { 1 }, startup.Token);
+var grant = new byte[1];
+if (await pipe.ReadAsync(grant, startup.Token) != 1 || grant[0] != 2) return 1;
+var legacy = Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_LEGACY") == "1";
+var name = legacy ? production : production + "-" + args[2];
+using var locked = new FileStream(Path.Combine(preferences, name + ".lock"), FileMode.OpenOrCreate,
+    FileAccess.ReadWrite, FileShare.None);
+using var receiver = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+File.WriteAllText(Path.Combine(preferences, "trial-receiver.pid"), Environment.ProcessId.ToString());
+// Simulate an unresponsive candidate after reserving its receiver. It exits independently.
+await Task.Delay(TimeSpan.FromSeconds(80));
+return 0;

@@ -15,7 +15,8 @@ internal sealed class LauncherUpdateStorageLimitException : IOException
 }
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,
     LauncherUpdateSlot? Previous = null, LauncherUpdateSlot? Pending = null, LauncherUpdateSlot? Trial = null,
-    LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false);
+    LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false,
+    string? StorageLimitedVersion = null);
 
 internal sealed class PortableLauncherUpdate(string root, string platform, string profile)
 {
@@ -145,6 +146,11 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             using var ownedClient = testClient is null ? SecureHttpClientFactory.Create(config) : null;
             var client = testClient ?? ownedClient!;
             var release = await RecommendedAsync(config, client, token);
+            if (state.StorageLimited && !string.Equals(release?.Version, state.StorageLimitedVersion, StringComparison.Ordinal))
+            {
+                state = state with { StorageLimited = false, StorageLimitedVersion = null };
+                Save(state);
+            }
             if (release is null || !Version.TryParse(release.Version, out var version) ||
                 !Version.TryParse(runningVersion.Split('+', 2)[0], out var running) || version <= running ||
                 state.Active is not null && version <= Version.Parse(state.Active.Version) ||
@@ -169,7 +175,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                 try { CheckStoreBudget(bytes); }
                 catch (LauncherUpdateStorageLimitException)
                 {
-                    if (!state.StorageLimited) Save(state with { StorageLimited = true });
+                    if (!state.StorageLimited) Save(state with { StorageLimited = true, StorageLimitedVersion = slot.Version });
                     return;
                 }
                 var attempt = PathFor("staging", "launcher", slot.Version, Guid.NewGuid().ToString("N"));
@@ -204,7 +210,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             }
             await VerifySlotAsync(config, slot, token);
             token.ThrowIfCancellationRequested();
-            Save(state with { Pending = slot, StorageLimited = false });
+            Save(state with { Pending = slot, StorageLimited = false, StorageLimitedVersion = null });
         }
     }
 

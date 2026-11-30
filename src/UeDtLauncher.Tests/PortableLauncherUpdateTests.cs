@@ -257,6 +257,45 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task WindowsCandidateHoldingTrialReceiverCannotBlockOperationalRollback()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var prefs = Path.Combine(fixture.Root, "ui-preferences.json");
+        var attempt = Guid.NewGuid().ToString("N");
+        using var trial = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General, attempt);
+        Assert.NotNull(trial);
+        trial.SetActivationHandler(_ => Task.FromResult(true));
+        using (var controller = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General))
+        {
+            Assert.NotNull(controller);
+            controller.SetActivationHandler(token => Gui.LauncherGuiInstance.ActivateTrialAsync(
+                prefs, LauncherEdition.General, attempt, token));
+            Assert.True(Gui.LauncherGuiInstance.ActivateExisting(prefs, LauncherEdition.General));
+        }
+        using var previous = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General);
+        Assert.NotNull(previous);
+        previous.SetActivationHandler(_ => Task.FromResult(true));
+        Assert.True(Gui.LauncherGuiInstance.ActivateExisting(prefs, LauncherEdition.General));
+        Assert.True(await Gui.LauncherGuiInstance.ActivateTrialAsync(prefs, LauncherEdition.General, attempt, default));
+    }
+
+    [Fact]
+    public async Task StorageNoticeClearsWhenAuthenticatedRecommendationReturnsToCurrentVersion()
+    {
+        using var fixture = new Fixture();
+        using var time = new CancellationTokenSource();
+        using var client = fixture.Client(null, time);
+        const string blocked = "3.0.0";
+        fixture.Update.Save(new(StorageLimited: true, StorageLimitedVersion: blocked));
+        Assert.Contains("4 GiB", fixture.Update.Notice);
+        await fixture.Update.StageAsync(fixture.Config, Version, time.Token, client);
+        Assert.False(fixture.Update.ReadState().StorageLimited);
+        Assert.Null(fixture.Update.Notice);
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
     public void WindowsSessionLockDistinguishesSharingConflictFromAccessDenied()
     {
         if (!OperatingSystem.IsWindows()) return;

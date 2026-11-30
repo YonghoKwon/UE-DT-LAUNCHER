@@ -69,7 +69,8 @@ public sealed partial class App : Application
                 var enabled = 0;
                 if (!await LauncherUpdateStartup.ConfirmTrialAsync(() =>
                 {
-                    reserved = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+                    reserved = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
+                        LauncherUpdateStartup.TrialAttempt);
                     if (reserved is null) return false;
                     reserved.SetActivationHandler(token => Volatile.Read(ref enabled) == 1
                         ? Dispatcher.UIThread.InvokeAsync(window.OpenFromTray, DispatcherPriority.Normal, token).GetTask()
@@ -89,6 +90,8 @@ public sealed partial class App : Application
                 window.Activate();
                 window.StartDeferredServices();
                 LauncherUpdateStartup.BeginStaging();
+                _ = LauncherUpdateStartup.WatchTrialControllerAsync(() =>
+                    Dispatcher.UIThread.Post(() => desktop.TryShutdown()));
             };
         }
         else
