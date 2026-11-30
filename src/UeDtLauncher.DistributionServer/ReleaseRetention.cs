@@ -1,9 +1,37 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
-public sealed record ReleaseRetentionSettings(int MaxReleasesPerTrack = 10, int ArchiveDays = 7);
+public sealed record ReleaseRetentionOverride(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxReleasesPerTrack = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ArchiveDays = null);
+
+public sealed record ReleaseRetentionSettings(int MaxReleasesPerTrack = 10, int ArchiveDays = 7,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyDictionary<string, ReleaseRetentionOverride>? Projects = null)
+{
+    internal ReleaseRetentionSettings Effective(string projectId)
+    {
+        var project = Projects?.GetValueOrDefault(projectId);
+        return new(project?.MaxReleasesPerTrack ?? MaxReleasesPerTrack, project?.ArchiveDays ?? ArchiveDays);
+    }
+
+    internal static void Validate(ReleaseRetentionSettings? settings)
+    {
+        if (settings is null || settings.MaxReleasesPerTrack < 0 || settings.ArchiveDays is < 0 or > 365000)
+            throw new InvalidDataException("버전 보관 기본값은 0 이상의 개수와 0~365000일이어야 합니다.");
+        if (settings.Projects is null) return;
+        foreach (var (id, project) in settings.Projects)
+        {
+            try { ReleaseSidecar.Segment(id); }
+            catch (InvalidDataException error) { throw new InvalidDataException("프로젝트 ID 형식이 올바르지 않습니다.", error); }
+            if (project is null || project.MaxReleasesPerTrack < 0 || project.ArchiveDays is < 0 or > 365000)
+                throw new InvalidDataException("프로젝트별 보관값은 0 이상의 개수와 0~365000일이어야 합니다.");
+        }
+    }
+}
 
 internal sealed record ReleaseRetentionProtection(string ReleaseId, IReadOnlyList<string> Reasons);
 internal sealed record ReleaseRetentionTrack(string Track, int Published, int Protected, int Planned, int RemainingOverLimit);
@@ -59,14 +87,28 @@ internal static partial class ReleaseRetention
         ReleaseSelection? selection, DateTimeOffset createdAt, Guid id)
     {
         var root = Root(settings);
-        var policy = settings.ReleaseRetention;
-        if (policy is null || policy.MaxReleasesPerTrack < 0 || policy.ArchiveDays is < 0 or > 365000)
-            throw new InvalidDataException("Invalid releaseRetention policy.");
         if (action is not ("prune" or "delete" or "purge") || (action == "delete") != (selection is not null))
             throw new InvalidDataException("Invalid release maintenance selection.");
         selection?.Validate();
         var catalog = new CatalogAuthority(snapshot.Store, root);
         var view = catalog.Snapshot(snapshot);
+        var selected = await SelectAsync(root, snapshot, view, catalog, settings.ReleaseRetention, action, selection, createdAt);
+        var approved = new List<ReleaseRetentionCandidate>();
+        foreach (var release in selected.Candidates)
+            approved.Add(await InventoryAsync(release.ReleaseId, release.Directory));
+        var plan = new ReleaseRetentionPlan(1, id, root, action, selection, snapshot.Head.HeadSha256,
+            snapshot.Get(AuthorityArea.Catalog).GetProperty("schemaVersion").GetInt32(),
+            settings.ReleaseRetention, createdAt, selected.Tracks, selected.Protected, approved, "");
+        return plan with { Fingerprint = Hash(plan) };
+    }
+
+    internal sealed record SelectionSummary(IReadOnlyList<ReleaseRetentionTrack> Tracks,
+        IReadOnlyList<ReleaseRetentionProtection> Protected, IReadOnlyList<PublishedRelease> Candidates);
+
+    internal static async Task<SelectionSummary> SelectAsync(string root, AuthoritySnapshot snapshot, PromotionSnapshot view,
+        CatalogAuthority catalog, ReleaseRetentionSettings policy, string action, ReleaseSelection? selection, DateTimeOffset createdAt)
+    {
+        ReleaseRetentionSettings.Validate(policy);
         var tracks = new List<ReleaseRetentionTrack>();
         var candidates = new List<PublishedRelease>();
         var protectedReleases = new List<ReleaseRetentionProtection>();
@@ -74,13 +116,12 @@ internal static partial class ReleaseRetention
         var protection = await ProtectionAsync(root, view, intake);
         if (action == "purge")
         {
-            var archiveDuration = TimeSpan.FromDays(policy.ArchiveDays);
             foreach (var row in catalog.Retired(snapshot).Where(row => row.PurgedAt is null)
                 .OrderBy(row => row.Release.ReleaseId, StringComparer.Ordinal))
             {
                 if (protection.TryGetValue(row.Release.ReleaseId, out var reasons))
                     protectedReleases.Add(new(row.Release.ReleaseId, reasons));
-                else if (createdAt - row.ArchivedAt >= archiveDuration)
+                else if (createdAt - row.ArchivedAt >= TimeSpan.FromDays(policy.Effective(row.Release.Metadata.ProjectId).ArchiveDays))
                     candidates.Add(row.Release);
             }
         }
@@ -108,7 +149,7 @@ internal static partial class ReleaseRetention
                     }
                     else available.Add(release);
                 }
-                var limit = policy.MaxReleasesPerTrack;
+                var limit = policy.Effective(group.First().Metadata.ProjectId).MaxReleasesPerTrack;
                 var excess = limit == 0 ? 0 : Math.Max(0, group.Count() - limit);
                 var selected = action == "delete"
                     ? available.Where(row => row.ReleaseId == selection!.ReleaseId).ToArray()
@@ -120,13 +161,7 @@ internal static partial class ReleaseRetention
             }
         }
 
-        var approved = new List<ReleaseRetentionCandidate>();
-        foreach (var release in candidates)
-            approved.Add(await InventoryAsync(release.ReleaseId, release.Directory));
-        var plan = new ReleaseRetentionPlan(1, id, root, action, selection, snapshot.Head.HeadSha256,
-            snapshot.Get(AuthorityArea.Catalog).GetProperty("schemaVersion").GetInt32(),
-            policy, createdAt, tracks, protectedReleases, approved, "");
-        return plan with { Fingerprint = Hash(plan) };
+        return new(tracks, protectedReleases, candidates);
     }
 
     private static async Task<Dictionary<string, List<string>>> ProtectionAsync(string root, PromotionSnapshot view, IntakeJobs intake)

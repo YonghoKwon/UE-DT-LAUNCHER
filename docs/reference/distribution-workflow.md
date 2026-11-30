@@ -401,7 +401,35 @@ UeDtLauncher agent update --project demo --environment dev --channel dev --versi
 
 ### 공개 릴리스 버전 정리
 
-서버 운영자가 Linux 터미널에서 활성 게시본의 서버 실행 파일을 사용합니다. 아래 `"$Server"`는 DistributionServer 실행 파일 경로이고 `/dt/config/server.json`은 dt-setup 환경의 설정입니다. `releaseRetention` 기본값은 `{"maxReleasesPerTrack":10,"archiveDays":7}`입니다. 정책을 바꾸려면 운영 설정에 이 객체를 추가하고 현재 번들의 `dt-setup.sh verify`를 실행합니다. 0 상한은 무제한이며, 보관 0일은 별도 purge 계획을 즉시 만들 수 있다는 뜻입니다. 트랙은 프로젝트·환경·채널·OS의 조합입니다.
+서버 운영자가 Linux 터미널에서 활성 게시본의 서버 실행 파일을 사용합니다. 아래 `"$Server"`는 DistributionServer 실행 파일 경로이고 `/dt/config/server.json`은 dt-setup 환경의 설정입니다. 트랙은 프로젝트·환경·채널·OS의 조합입니다. 0 상한은 무제한이며, 보관 0일이면 별도 purge 계획을 즉시 만들 수 있습니다.
+
+#### 프로젝트별 버전 보관 정책
+
+`releaseRetention`의 전체 기본값은 트랙당 10개·보관 7일입니다. `projects`는 게시 또는 보관 목록에 있는 프로젝트에 필드별 기본값을 덮어씁니다. 아래 설정에서 `demo`는 트랙당 3개와 보관 7일, `lab`은 전체 상한 10개와 보관 2일을 적용합니다.
+
+```json
+{
+  "releaseRetention": {
+    "maxReleasesPerTrack": 10,
+    "archiveDays": 7,
+    "projects": {
+      "demo": { "maxReleasesPerTrack": 3 },
+      "lab": { "archiveDays": 2 }
+    }
+  }
+}
+```
+
+`dt2prod`는 콘솔 11번에서 전체 기본값과 프로젝트 지정값·적용값·트랙별 게시판 수를 봅니다. 기본값 변경, 프로젝트 설정 변경, 프로젝트 덮어쓰기 해제 중 하나를 선택합니다. 변경 화면의 빈칸은 기존 값을 유지합니다. 미리보기에 보관 후보와 기간 만료 삭제 후보가 각각 표시됩니다. 확인란에 `저장`을 입력하면 설정을 원자적으로 교체하고 다시 읽어 확인합니다. 이전 설정은 `server.json.bak` 한 파일로 보관합니다. 해제 이후에는 그 프로젝트의 두 필드에 전체 기본값을 적용합니다.
+
+```bash
+"$Server" retention-policy show --config /dt/config/server.json
+"$Server" retention-policy set --project demo --max-releases-per-track 3 --config /dt/config/server.json
+"$Server" retention-policy set --project demo --max-releases-per-track 3 --confirm "$confirmation" --config /dt/config/server.json
+"$Server" retention-policy unset --project demo --config /dt/config/server.json
+```
+
+`$confirmation`에는 같은 인수로 미리보기한 응답의 `confirmation`을 입력합니다. 전체 기본값을 변경할 때는 `--project`를 생략합니다. `unset`도 미리보기 후 같은 인수에 `--confirm`을 추가해 확정합니다. 미리보기 이후 설정이나 서버 목록이 달라지면 새 확인 값이 필요합니다. 저장 후 `./dt-setup.sh verify`로 운영 설정과 서비스 상태를 확인합니다. 정책 저장은 설정 파일에 적용되며 실제 보관·삭제는 아래의 메뉴 9 또는 `release` 명령에서 별도 계획과 확인을 거칩니다. 프로젝트별 값을 사용하는 운영 환경에서는 이 형식을 지원하는 번들로 정리 계획과 적용을 수행합니다.
 
 | 순서 | 서버 운영 명령 | 확인할 결과 |
 |---|---|---|

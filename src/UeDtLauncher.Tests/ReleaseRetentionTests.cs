@@ -14,6 +14,54 @@ public sealed class ReleaseRetentionTests : IDisposable
     public ReleaseRetentionTests() => store = new(new() { Root = root });
     public void Dispose() => Directory.Delete(root, recursive: true);
 
+    [Fact]
+    public async Task ProjectPolicyUsesIndependentLimitsAndArchiveDays()
+    {
+        foreach (var version in new[] { "1.0.0", "2.0.0", "3.0.0" })
+        {
+            Seed(version);
+            Seed(version, "other");
+        }
+        Settings.ReleaseRetention = new(2, 7, new Dictionary<string, ReleaseRetentionOverride>
+        {
+            ["demo"] = new(1, 0),
+            ["other"] = new(0)
+        });
+        var prune = await ReleaseRetention.PlanAsync(Settings, "prune", null);
+        Assert.Equal(new[] { Selection("1.0.0").ReleaseId, Selection("2.0.0").ReleaseId }, prune.Candidates.Select(candidate => candidate.ReleaseId));
+        Assert.Equal(0, prune.Tracks.Single(track => track.Track.StartsWith("other/")).Planned);
+        await ReleaseRetention.ApplyAsync(Settings, "prune", prune, true);
+        var archiveOther = await ReleaseRetention.PlanAsync(Settings, "delete", Selection("1.0.0", "other"));
+        await ReleaseRetention.ApplyAsync(Settings, "delete", archiveOther, true);
+        var purge = await ReleaseRetention.PlanAsync(Settings, "purge", null);
+        Assert.Equal(prune.Candidates.Select(candidate => candidate.ReleaseId), purge.Candidates.Select(candidate => candidate.ReleaseId));
+        Assert.Equal(7, Settings.ReleaseRetention.Effective("other").ArchiveDays);
+        Assert.Equal(new ReleaseRetentionSettings(2, 7), Settings.ReleaseRetention.Effective("unlisted"));
+        var legacy = System.Text.Json.JsonSerializer.Serialize(new ReleaseRetentionSettings(), JsonFiles.Options);
+        Assert.DoesNotContain("projects", legacy);
+    }
+
+    [Fact]
+    public async Task LegacySerializedPolicyAndFingerprintRemainValidForInterruptedJournal()
+    {
+        Seed("1.0.0");
+        var plan = await ReleaseRetention.PlanAsync(Settings, "delete", Selection("1.0.0"));
+        byte[] Legacy(string fingerprint) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            plan.SchemaVersion, plan.PlanId, plan.Root, plan.Action, plan.Selection, plan.Head, plan.CatalogSchema,
+            Policy = new { MaxReleasesPerTrack = 10, ArchiveDays = 7 }, plan.CreatedAt, plan.Tracks, plan.Protected,
+            plan.Candidates, Fingerprint = fingerprint
+        }, JsonFiles.Options);
+        var legacyHash = AuthorityDocuments.Hash(Legacy(""));
+        Assert.Equal(legacyHash, plan.Fingerprint);
+        var journal = Path.Combine(root, ".release-retention.json");
+        File.WriteAllBytes(journal, Legacy(legacyHash));
+        Assert.Equal(plan.Policy, ReleaseRetention.ReadPlan(journal).Policy);
+        await ReleaseRetention.RecoverAsync(Settings);
+        Assert.False(ReleaseRetention.Pending(root));
+        Assert.True(File.Exists(Path.Combine(root, ReleaseRetention.ArchiveArea, Selection("1.0.0").ReleaseId, "file.bin")));
+    }
+
     [Theory]
     [InlineData("1.0.0", "previous recommendation")]
     [InlineData("2.0.0", "current recommendation")]
@@ -228,17 +276,17 @@ public sealed class ReleaseRetentionTests : IDisposable
         }
     }
 
-    private void Seed(string version)
+    private void Seed(string version, string project = "demo")
     {
-        var metadata = Metadata(version);
-        FileAuthorityFixtures.SeedRelease(store, metadata, version);
+        var metadata = Metadata(version, project);
+        FileAuthorityFixtures.SeedRelease(store, metadata, project == "demo" ? version : project + "-" + version);
         File.WriteAllText(Path.Combine(root, "releases", metadata.ReleaseId, "file.bin"), version);
     }
 
-    private static ReleaseSelection Selection(string version) => new("demo", "prod", "stable", "windows-x64", version);
-    private static ReleaseSidecar Metadata(string version) => new()
+    private static ReleaseSelection Selection(string version, string project = "demo") => new(project, "prod", "stable", "windows-x64", version);
+    private static ReleaseSidecar Metadata(string version, string project = "demo") => new()
     {
-        ProjectId = "demo", Version = version, Platform = "windows-x64", EntryPoint = "game.exe",
+        ProjectId = project, Version = version, Platform = "windows-x64", EntryPoint = "game.exe",
         PackageFile = "fixture.zip", PackageSha256 = new string('0', 64), PackageSize = 10
     };
 

@@ -65,6 +65,8 @@ docker --context desktop-linux exec $id bash /tmp/test-dt-setup.sh /tmp/first.ta
 
 디스크 경고 시험은 같은 위치에 `test-dt-setup-disk.py`를 복사하고 마지막 인수로 전달합니다. 첫 번들에 `usage --capacity-only`가 있어야 합니다. 루프 XFS를 `fallocate`로 채워 경고·위험 종료 코드와 콘솔을 확인하고, `du -b`와 프로젝트 합계를 대조한 뒤 10만 파일의 조회 시간을 기록합니다.
 
+프로젝트별 버전 보관 정책 시험은 `test-dt-setup-retention-policy.py`를 마지막 인수로 전달합니다. 첫 번들의 `retention-policy`로 두 프로젝트의 상한을 각각 지정하고 `release prune --dry-run`, 설정 백업, `verify`를 확인합니다.
+
 `$firstBundle`과 `$nextBundle`은 각 tar.gz의 절대 경로입니다. 스크립트는 XFS·dt2prod·구 nginx 사이트를 만들고 사전 검사·롤백·공존·교체를 시험합니다. 일반 컨테이너에서는 cron에 등록된 부팅 명령을 dt2prod로 실행하고, 생성된 root 명령은 `systemctl reload nginx`만 `nginx -s reload`로 연결해 그대로 사용합니다. systemd 사용자 unit과 실제 재부팅은 이관에서 확인합니다.
 
 종료 후 컨테이너와 이미지의 `uedt.run`이 이번 ID인지 확인하고 해당 리소스를 제거합니다. 스크립트의 종료 훅이 이번 루프 장치를 해제합니다. 전후 Docker 리소스 인벤토리를 대조합니다.

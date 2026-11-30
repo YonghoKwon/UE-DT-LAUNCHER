@@ -21,6 +21,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("retention inspect/plan --jobs failed-id or --temporary processing/dir --output plan.json/apply --plan plan.json --confirm; stop serve/watch before apply.");
     Console.WriteLine("release prune|delete|purge --dry-run or --plan new.json; release prune|delete|purge --apply --plan plan.json --confirm. Preview first and stop serve/watch before applying.");
     Console.WriteLine("release format reports the current catalog schema and support for catalog schema 2.");
+    Console.WriteLine("retention-policy show | set [--project ID] [--max-releases-per-track N] [--archive-days D] | unset --project ID. Repeat set/unset with --confirm <preview confirmation> to save settings only.");
     Console.WriteLine("console --config server.json: terminal-only Korean guided operations; approvals and promotions remain separate. --error-details shows exception types only.");
     return;
 }
@@ -33,7 +34,12 @@ var configIndex = arguments.IndexOf("--config");
 var configPath = configIndex >= 0 ? arguments[configIndex + 1] : "/etc/ue-dt-distribution/server.json";
 if (configIndex >= 0) arguments.RemoveRange(configIndex, 2);
 var action = arguments.FirstOrDefault() ?? "list";
-reportingUsage = action == "usage";
+reportingUsage = action is "usage" or "retention-policy";
+if (action == "retention-policy")
+{
+    Environment.ExitCode = await RetentionPolicy.RunAsync(configPath, arguments.Skip(1).ToArray(), Console.Out, Console.Error);
+    return;
+}
 var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
 if (action == "console")
 {
@@ -116,10 +122,11 @@ if (action == "release")
     if (apply)
     {
         result = await ReleaseRetention.ApplyAsync(settings, command, ReleaseRetention.ReadPlan(RequiredOption("--plan")),
-            confirm, Console.Error.WriteLine);
+            confirm, Console.Error.WriteLine, () => RetentionPolicy.ReadSettings(configPath, settings.Root));
     }
     else
     {
+        settings = RetentionPolicy.ReadSettings(configPath);
         var plan = await ReleaseRetention.PlanAsync(settings, command, command == "delete" ? Selection(true) : null);
         if (hasPlan)
         {
