@@ -29,8 +29,16 @@ internal sealed class LauncherGuiInstance : IDisposable
     internal static bool ActivateExisting(string preferencesPath, LauncherEdition edition) =>
         AcquireOrActivateAsync(preferencesPath, edition, activateOnly: true).GetAwaiter().GetResult().Activated;
 
-    private static async Task<(LauncherGuiInstance? Instance, bool Activated)> AcquireOrActivateAsync(
-        string preferencesPath, LauncherEdition edition, bool activateOnly)
+    internal static LauncherGuiInstance? TryReserve(string preferencesPath, LauncherEdition edition)
+    {
+        var (pipe, lockPath) = Endpoint(preferencesPath, edition);
+        if (!SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishWindowsContention: OperatingSystem.IsWindows()))
+            return null;
+        try { return new(pipe, lease!); }
+        catch { lease!.Dispose(); throw; }
+    }
+
+    internal static (string Pipe, string LockPath) Endpoint(string preferencesPath, LauncherEdition edition)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(preferencesPath))!;
         using var process = Process.GetCurrentProcess();
@@ -41,7 +49,13 @@ internal sealed class LauncherGuiInstance : IDisposable
         var scope = OperatingSystem.IsWindows() ? directory.ToUpperInvariant() : directory;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{scope}\n{edition}\n{session}")));
         var pipe = "ue-dt-gui-" + hash[..32];
-        var lockPath = Path.Combine(directory, pipe + ".lock");
+        return (pipe, Path.Combine(directory, pipe + ".lock"));
+    }
+
+    private static async Task<(LauncherGuiInstance? Instance, bool Activated)> AcquireOrActivateAsync(
+        string preferencesPath, LauncherEdition edition, bool activateOnly)
+    {
+        var (pipe, lockPath) = Endpoint(preferencesPath, edition);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(activateOnly ? 2 : 30));
         var token = timeout.Token;
         var acknowledgement = new byte[1];

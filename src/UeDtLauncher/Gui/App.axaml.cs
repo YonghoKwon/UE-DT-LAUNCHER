@@ -65,23 +65,27 @@ public sealed partial class App : Application
         {
             window.Opened += async (_, _) =>
             {
-                if (!await LauncherUpdateStartup.ConfirmTrialAsync())
+                LauncherGuiInstance? reserved = null;
+                var enabled = 0;
+                if (!await LauncherUpdateStartup.ConfirmTrialAsync(() =>
+                {
+                    reserved = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+                    if (reserved is null) return false;
+                    reserved.SetActivationHandler(token => Volatile.Read(ref enabled) == 1
+                        ? Dispatcher.UIThread.InvokeAsync(window.OpenFromTray, DispatcherPriority.Normal, token).GetTask()
+                        : Task.FromResult(false));
+                    return true;
+                }, () => reserved?.Dispose()))
                 {
                     desktop.Shutdown(1);
                     return;
                 }
-                var instance = LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
-                if (instance is null)
-                {
-                    desktop.Shutdown(0);
-                    return;
-                }
-                BindActivation(instance, window);
-                desktop.Exit += (_, _) => instance.Dispose();
+                desktop.Exit += (_, _) => reserved!.Dispose();
                 tray!.Activate();
                 window.IsEnabled = true;
                 window.Opacity = 1;
                 window.ShowActivated = true;
+                Volatile.Write(ref enabled, 1);
                 window.Activate();
                 window.StartDeferredServices();
                 LauncherUpdateStartup.BeginStaging();

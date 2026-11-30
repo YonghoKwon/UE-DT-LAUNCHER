@@ -141,7 +141,11 @@ internal static class LauncherUpdateStartup
             }
             var initial = update.ReadState();
             Process? promoted = null;
-            if (update.TryLock(out var lease))
+            var lockUnavailable = false;
+            SingleInstanceLock? lease = null;
+            try { update.TryLock(out lease); }
+            catch (Exception error) when (Expected(error)) { lockUnavailable = true; }
+            if (lease is not null)
             {
                 using (lease)
                 {
@@ -157,7 +161,7 @@ internal static class LauncherUpdateStartup
                     initial = state;
                 }
             }
-            else if (gui)
+            else if (gui && !lockUnavailable)
             {
                 if (ActivateExistingGui() || initial.Trial is not null) return true;
                 HoldSession(update);
@@ -207,30 +211,41 @@ internal static class LauncherUpdateStartup
         _session = null;
     }
 
-    internal static async Task<bool> ConfirmTrialAsync()
+    internal static async Task<bool> ConfirmTrialAsync(Func<bool>? reserveActivation = null, Action? releaseActivation = null)
     {
         using var pipe = _trial;
         _trial = null;
         if (pipe is null) return true;
         var ready = false;
+        var accepted = false;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
-            await WritePhaseAsync(pipe, 1, timeout.Token);
-            await ReadPhaseAsync(pipe, 2, timeout.Token);
-            if (OperatingSystem.IsWindows() && !HoldSession(_update!)) return false;
-            _update!.WriteHealth(_attempt!, _trialSlot!);
-            ready = true;
-            await WritePhaseAsync(pipe, 3, timeout.Token);
-            await ReadPhaseAsync(pipe, 4, timeout.Token);
-        }
-        catch (Exception error) when (Expected(error)) { }
-        try
-        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+                await WritePhaseAsync(pipe, 1, timeout.Token).ConfigureAwait(false);
+                await ReadPhaseAsync(pipe, 2, timeout.Token).ConfigureAwait(false);
+                if (OperatingSystem.IsWindows() && (!HoldSession(_update!) || reserveActivation?.Invoke() != true))
+                    return false;
+                _update!.WriteHealth(_attempt!, _trialSlot!);
+                ready = true;
+                await WritePhaseAsync(pipe, 3, timeout.Token).ConfigureAwait(false);
+                await ReadPhaseAsync(pipe, 4, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (Expected(error)) { }
             // Durable publication is authoritative even if the parent exited before its final byte.
-            return ready && _update!.IsCommitted(_attempt!, _trialSlot!);
+            accepted = ready && _update!.IsCommitted(_attempt!, _trialSlot!);
+            return accepted;
         }
         catch (Exception error) when (Expected(error)) { return false; }
+        finally
+        {
+            if (!accepted)
+            {
+                releaseActivation?.Invoke();
+                ReleaseSession();
+            }
+        }
     }
 
     internal static void BeginStaging()

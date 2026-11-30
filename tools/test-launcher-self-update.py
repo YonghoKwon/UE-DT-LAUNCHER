@@ -40,13 +40,14 @@ def window_for(executable):
     kernel.QueryFullProcessImageNameW.argtypes = [
         wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.IsWindowEnabled.argtypes = [wintypes.HWND]
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     found = []
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     @callback
     def inspect(window, _):
-        if not user.IsWindowVisible(window):
+        if not user.IsWindowVisible(window) or not user.IsWindowEnabled(window):
             return True
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(window, ctypes.byref(pid))
@@ -70,16 +71,49 @@ def close_window(executable):
     from ctypes import wintypes
     window = wait_for(lambda: window_for(executable))
     user = ctypes.WinDLL("user32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    if not user.PostMessageW(window, 0x0010, 0, 0):
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    pid = wintypes.DWORD()
+    user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+    process = kernel.OpenProcess(0x100000, False, pid.value)
+    if not process:
         raise ctypes.WinError(ctypes.get_last_error())
-    wait_for(lambda: not window_for(executable))
+    try:
+        if not user.PostMessageW(window, 0x0010, 0, 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if kernel.WaitForSingleObject(process, 15000) != 0:
+            raise TimeoutError("The owned launcher window did not exit after closing.")
+    finally:
+        kernel.CloseHandle(process)
+
+
+def reserve_windows_pipe(preferences):
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    session = wintypes.DWORD()
+    if not kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    key = f"{str(preferences).upper()}\nGeneral\n{session.value}".encode()
+    pipe = r"\\.\pipe\ue-dt-gui-" + hashlib.sha256(key).hexdigest()[:32].upper()
+    kernel.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+                                        wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
+    kernel.CreateNamedPipeW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateNamedPipeW(pipe, 0x80003, 0, 1, 4096, 4096, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return lambda: kernel.CloseHandle(handle)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("root", "old", "bootstrap", "package-v2", "package-v3", "server"):
         parser.add_argument("--" + arg, required=True, type=Path)
+    parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     args = parser.parse_args()
     root = args.root.resolve()
     root.mkdir(mode=0o700)
@@ -100,12 +134,12 @@ def main():
     env = dict(os.environ, UE_DT_AGENT_DATA_ROOT=str(private), UE_DT_UI_PREFERENCES_DIR=str(prefs))
     launches = []
 
-    def run(binary, *values, expected=0):
+    def run(binary, *values, expected=0, capture_result=False):
         result = subprocess.run([str(binary), *map(str, values)], cwd=portable, env=env,
                                 capture_output=True, timeout=90, encoding="utf-8")
         if result.returncode != expected:
             raise RuntimeError(f"Fixture command failed ({values[0]}): {result.stderr} {result.stdout}")
-        return result.stdout
+        return result if capture_result else result.stdout
 
     def serve(*values):
         return run(server, *values, "--config", server_config)
@@ -287,6 +321,24 @@ def main():
             close_window(launcher)
             launches[-1].wait(15)
         stop_server(service)
+        signature = (root / "server" / "releases" / "ue-dt-launcher" / "prod" / "stable" /
+                     second / platform / "manifest.json.sig")
+        signed = signature.read_bytes()
+        malformed = json.loads(signed)
+        malformed["algorithm"] = None
+        write(signature, malformed)
+        service = start_server()
+        try:
+            wait_for(server_ready)
+            start()
+            if windows:
+                wait_for(lambda: window_for(launcher))
+                close_window(launcher)
+                launches[-1].wait(15)
+            assert (state().get("pending") or {}).get("version") == second and build() == baseline
+        finally:
+            stop_server(service)
+            signature.write_bytes(signed)
         if windows:
             start()
             wait_for(lambda: window_for(launcher))
@@ -380,13 +432,114 @@ def main():
             interruption_result = round(time.monotonic() - started, 3)
             assert state()["failures"][-1]["reason"] == "interrupted-trial"
             assert state()["trial"] is None and build() == promoted_build
+        extended = {}
+        if args.package_next:
+            stop_server(service)
+            later = publish_ftp(args.package_next.resolve())
+            service = start_server()
+            wait_for(server_ready)
+            if not windows:
+                quota = portable / "staging" / "launcher" / "fixture-quota.bin"
+                with quota.open("xb") as sparse:
+                    sparse.truncate(4 * 1024**3)
+                try:
+                    start()
+                    assert state()["storageLimited"] and state()["pending"] is None
+                    notice = run(launcher, "run", "--no-launch", capture_result=True).stderr
+                    assert "4 GiB" in notice and state()["storageLimited"] and build() == promoted_build
+                    extended["storageLimitNotice"] = True
+                finally:
+                    quota.unlink()
+            start()
+            wait_for(lambda: (state().get("pending") or {}).get("version") == later)
+            if windows:
+                close_window(slot(second))
+                untouched = state_file.read_bytes()
+                interrupted = state()
+                interrupted["trial"] = interrupted["pending"]
+                write(state_file, interrupted)
+                update_lock = state_file.parent / "general.lock"
+                update_lock.chmod(0o444)
+                try:
+                    for _ in range(2):
+                        start()
+                        wait_for(lambda: window_for(slot(second)))
+                        assert state() == interrupted
+                        close_window(slot(second))
+                finally:
+                    update_lock.chmod(0o600)
+                    state_file.write_bytes(untouched)
+                extended["readOnlyUpdateLockRollback"] = True
+
+                def cloned_launcher(name):
+                    clone = root / name
+                    shutil.copytree(portable, clone)
+                    return clone / launcher.name, clone / "launcher-update-state" / "general.json"
+
+                def start_clone(path):
+                    return subprocess.Popen([str(path), "gui"], cwd=path.parent, env=env)
+
+                def failed_trial(path):
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                    return saved["active"]["version"] == second and any(
+                        reject["slot"]["version"] == later for reject in saved["failures"])
+
+                occupied, occupied_state = cloned_launcher("receiver-occupied")
+                other = root / "receiver-owner"
+                other.mkdir()
+                shutil.copy2(launcher, other / launcher.name)
+                shutil.copy2(config, other / config.name)
+                owner = start_clone(other / launcher.name)
+                try:
+                    wait_for(lambda: window_for(other / launcher.name))
+                    with start_clone(occupied) as rejected:
+                        wait_for(lambda: failed_trial(occupied_state))
+                        rejected.wait(15)
+                    assert window_for(other / launcher.name)
+                finally:
+                    close_window(other / launcher.name)
+                    owner.wait(15)
+                broken, broken_state = cloned_launcher("receiver-create-failure")
+                release_pipe = reserve_windows_pipe(prefs)
+                try:
+                    rejected = start_clone(broken)
+                    wait_for(lambda: failed_trial(broken_state))
+                finally:
+                    release_pipe()
+                rejected.wait(15)
+                previous = next((broken.parent / "launcher-versions").glob(second + "-*")) / launcher.name
+                if not window_for(previous):
+                    start_clone(broken)
+                wait_for(lambda: window_for(previous))
+                close_window(previous)
+                extended["activationReceiverFailuresPreservedPrevious"] = True
+            start()
+            wait_for(lambda: (state().get("active") or {}).get("version") == later)
+            if windows:
+                close_window(slot(later))
+            local_signature = slot(later).parent / "manifest.sig"
+            local_original = local_signature.read_bytes()
+            bad_local = json.loads(local_original)
+            bad_local["acceptedSignatures"] = [None]
+            write(local_signature, bad_local)
+            try:
+                for _ in range(2):
+                    start()
+                    if windows:
+                        wait_for(lambda: window_for(slot(second)))
+                        close_window(slot(second))
+                    assert build() == promoted_build
+            finally:
+                local_signature.write_bytes(local_original)
+            extended["malformedActiveSignatureUsesPrevious"] = True
         write(root / "summary.json", {"platform": platform, "ee3ec99": old, "manualOverlay": baseline,
               "updated": promoted_build, "failureReason": state()["failures"][0]["reason"], "stallSeconds": timeout_result,
               "interruptedRestartSeconds": interruption_result, "rollbackSeconds": round(elapsed, 3),
               "protectedFilesUnchanged": len(protected_before),
               "offlineDeferred": True, "corruptStateUsesBaseline": True, "readOnlyLockLaunch": windows,
+              "malformedServerSignatureKeepsPending": True,
               "signedHttpIntake": True, "ftpIntake": True,
-              "fixedExecutableUnchanged": launcher.read_bytes() == baseline_executable.read_bytes()})
+              "fixedExecutableUnchanged": launcher.read_bytes() == baseline_executable.read_bytes(), **extended})
         print("PASS", root / "summary.json")
     finally:
         stop_server(service)

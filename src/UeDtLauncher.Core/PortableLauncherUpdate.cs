@@ -9,9 +9,13 @@ internal sealed record LauncherPayloadBuild(string Version, string Commit, strin
 internal sealed record LauncherUpdateSlot(string Version, string ManifestHash, string Origin);
 internal sealed record LauncherUpdateFailure(LauncherUpdateSlot Slot, string Reason);
 internal sealed record LauncherUpdateHealth(string Attempt, LauncherUpdateSlot Slot, int Pid);
+internal sealed class LauncherUpdateStorageLimitException : IOException
+{
+    internal LauncherUpdateStorageLimitException() : base("Launcher update store limit reached.") { }
+}
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,
     LauncherUpdateSlot? Previous = null, LauncherUpdateSlot? Pending = null, LauncherUpdateSlot? Trial = null,
-    LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null);
+    LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false);
 
 internal sealed class PortableLauncherUpdate(string root, string platform, string profile)
 {
@@ -32,6 +36,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         get
         {
             var state = ReadState();
+            if (state.StorageLimited) return "런처 업데이트 저장 한도(4 GiB) 도달 — 관리자에게 이전 슬롯 정리 요청";
             if (state.Pending is not null) return "런처 새 버전 있음 — 다음 시작 때 적용";
             var failure = state.Failures?.LastOrDefault(failure => state.Active is null ||
                 Version.Parse(failure.Slot.Version) > Version.Parse(state.Active.Version));
@@ -92,7 +97,8 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     internal bool TryLock(out SingleInstanceLock? lease)
     {
         Directory.CreateDirectory(StateDirectory);
-        return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".lock"), out lease);
+        return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".lock"), out lease,
+            distinguishWindowsContention: OperatingSystem.IsWindows());
     }
 
     internal bool TrySession(out SingleInstanceLock? lease)
@@ -160,7 +166,12 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             {
                 RecoverInterruptedDownloads();
                 var bytes = manifest.Files.Sum(file => file.Size) + Encoding.UTF8.GetByteCount(json) + Encoding.UTF8.GetByteCount(signature);
-                CheckStoreBudget(bytes);
+                try { CheckStoreBudget(bytes); }
+                catch (LauncherUpdateStorageLimitException)
+                {
+                    if (!state.StorageLimited) Save(state with { StorageLimited = true });
+                    return;
+                }
                 var attempt = PathFor("staging", "launcher", slot.Version, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(attempt);
                 try
@@ -193,7 +204,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             }
             await VerifySlotAsync(config, slot, token);
             token.ThrowIfCancellationRequested();
-            Save(state with { Pending = slot });
+            Save(state with { Pending = slot, StorageLimited = false });
         }
     }
 
@@ -276,7 +287,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     throw new InvalidDataException("Launcher update store inventory is invalid.");
                 if ((attributes & FileAttributes.Directory) != 0) directories.Enqueue((path, directory.Depth + 1));
                 else remaining -= new FileInfo(path).Length;
-                if (remaining < 0) throw new IOException("Launcher update store limit reached. Existing slots were preserved.");
+                if (remaining < 0) throw new LauncherUpdateStorageLimitException();
             }
         }
     }
@@ -308,9 +319,49 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         return (json, signature, ParseManifest(json, release.Version));
     }
 
-    internal static Task<bool> VerifyManifestSignatureAsync(LauncherConfig config, string json, string signature, CancellationToken token) =>
-        DetachedSignatureVerifier.VerifyDocumentAsync(json, signature,
+    internal static Task<bool> VerifyManifestSignatureAsync(LauncherConfig config, string json, string signature, CancellationToken token)
+    {
+        signature = signature.Trim();
+        if (signature.StartsWith('{'))
+        {
+            using var document = JsonDocument.Parse(signature);
+            var envelope = ReadSignatureFields(document.RootElement);
+            if (!envelope.TryGetValue("schemaVersion", out var schema) || schema.ValueKind != JsonValueKind.Number ||
+                !schema.TryGetInt32(out var version) || version != 2)
+                throw new InvalidDataException("Launcher signature envelope schema was not recognized.");
+            RequireSignatureFields(envelope, requireDigest: false);
+            if (envelope.TryGetValue("acceptedSignatures", out var accepted))
+            {
+                if (accepted.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Launcher signature set was invalid.");
+                foreach (var entry in accepted.EnumerateArray())
+                    RequireSignatureFields(ReadSignatureFields(entry), requireDigest: true);
+            }
+        }
+        return DetachedSignatureVerifier.VerifyDocumentAsync(json, signature,
             config.SchemaVersion >= 3 ? null : config.ManifestPublicKeyPath, config, token);
+    }
+
+    private static Dictionary<string, JsonElement> ReadSignatureFields(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Launcher signature entry was invalid.");
+        var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in element.EnumerateObject())
+            if (!fields.TryAdd(property.Name, property.Value)) throw new InvalidDataException("Launcher signature has duplicate fields.");
+        return fields;
+    }
+
+    private static void RequireSignatureFields(Dictionary<string, JsonElement> fields, bool requireDigest)
+    {
+        foreach (var required in new[] { "keyId", "algorithm", "signature" })
+            if (!fields.TryGetValue(required, out var field) || field.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(field.GetString()))
+                throw new InvalidDataException("Launcher signature is missing a required value.");
+        if (fields.TryGetValue("payloadSha256", out var digest) && digest.ValueKind != JsonValueKind.Null || requireDigest)
+        {
+            if (digest.ValueKind != JsonValueKind.String || digest.GetString() is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit))
+                throw new InvalidDataException("Launcher signature payload digest was invalid.");
+        }
+    }
 
     private LauncherManifest ParseManifest(string json, string version)
     {

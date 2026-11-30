@@ -198,7 +198,8 @@ public sealed class PortableLauncherUpdateTests
         Directory.CreateDirectory(slots);
         var active = Path.Combine(slots, "active-slot");
         File.WriteAllText(active, "preserve");
-        Assert.Throws<IOException>(() => fixture.Update.CheckStoreBudget(PortableLauncherUpdate.MaxUpdateStoreBytes - 1));
+        Assert.Throws<LauncherUpdateStorageLimitException>(() =>
+            fixture.Update.CheckStoreBudget(PortableLauncherUpdate.MaxUpdateStoreBytes - 1));
         if (OperatingSystem.IsWindows())
         {
             using var locked = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -209,6 +210,50 @@ public sealed class PortableLauncherUpdateTests
         Assert.False(Directory.Exists(staging));
         Assert.Equal("preserve", File.ReadAllText(active));
         fixture.Update.CheckStoreBudget(PortableLauncherUpdate.MaxUpdateStoreBytes - 8);
+    }
+
+    [Theory]
+    [InlineData("null-algorithm")]
+    [InlineData("null-collection")]
+    [InlineData("null-entry")]
+    [InlineData("missing-field")]
+    public async Task MalformedLauncherSignatureValuesAreRejectedAsData(string defect)
+    {
+        using var fixture = new Fixture();
+        fixture.Config.SchemaVersion = 3;
+        var json = System.Text.Json.Nodes.JsonNode.Parse(fixture.Sign("{}"))!.AsObject();
+        switch (defect)
+        {
+            case "null-algorithm": json["algorithm"] = null; break;
+            case "null-collection": json["acceptedSignatures"] = null; break;
+            case "null-entry": json["acceptedSignatures"] = System.Text.Json.Nodes.JsonNode.Parse("[null]"); break;
+            default: json.Remove("keyId"); break;
+        }
+        var error = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await PortableLauncherUpdate.VerifyManifestSignatureAsync(fixture.Config, "{}", json.ToJsonString(), default));
+        Assert.True(LauncherUpdateStartup.Expected(error));
+    }
+
+    [Fact]
+    public void WindowsTrialReservesRealReceiverBeforeItCanSendReady()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var prefs = Path.Combine(fixture.Root, "ui-preferences.json");
+        var (pipe, lockPath) = Gui.LauncherGuiInstance.Endpoint(prefs, LauncherEdition.General);
+        using (var existing = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General))
+        {
+            Assert.NotNull(existing);
+            Assert.Null(Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General));
+        }
+        using (var external = new NamedPipeServerStream(pipe, PipeDirection.InOut, 1,
+                   PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
+        {
+            Assert.ThrowsAny<IOException>(() => Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General));
+            using var reopened = SingleInstanceLock.Acquire(lockPath);
+        }
+        using var valid = Gui.LauncherGuiInstance.TryReserve(prefs, LauncherEdition.General);
+        Assert.NotNull(valid);
     }
 
     [Fact]
@@ -225,6 +270,12 @@ public sealed class PortableLauncherUpdateTests
             var error = Assert.Throws<UnauthorizedAccessException>(() => fixture.Update.TrySession(out _));
             Assert.True(LauncherUpdateStartup.Expected(error));
         }
+        finally { File.SetAttributes(lockFile, FileAttributes.Normal); }
+        Assert.True(fixture.Update.TryLock(out var updateLease));
+        updateLease!.Dispose();
+        lockFile = Path.Combine(fixture.Root, "launcher-update-state", "general.lock");
+        File.SetAttributes(lockFile, FileAttributes.ReadOnly);
+        try { Assert.Throws<UnauthorizedAccessException>(() => fixture.Update.TryLock(out _)); }
         finally { File.SetAttributes(lockFile, FileAttributes.Normal); }
     }
 
