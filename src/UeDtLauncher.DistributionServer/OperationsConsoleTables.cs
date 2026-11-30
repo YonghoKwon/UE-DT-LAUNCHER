@@ -14,8 +14,42 @@ internal static class OperationsConsoleTables
         "published" => "게시됨",
         _ => "미확인"
     };
-    internal static void Summary(TextWriter output, IReadOnlyList<IntakeJob> jobs)
-        => output.WriteLine($"승인 대기 {jobs.Count(j => j.State == "pending")} · 검사 중 {jobs.Count(j => j.State == "validating")} · 실패 {jobs.Count(j => j.State == "failed")} · 게시됨 {jobs.Count(j => j.State == "published")} · 대기 {jobs.Count(j => j.State == "waiting")}");
+    internal static void Summary(TextWriter output, IReadOnlyList<string> states)
+        => output.WriteLine($"승인 대기 {states.Count(state => state == "pending")} · 검사 중 {states.Count(state => state == "validating")} · 실패 {states.Count(state => state == "failed")} · 게시됨 {states.Count(state => state == "published")} · 대기 {states.Count(state => state == "waiting")}");
+
+    internal static void Disk(TextWriter output, DiskCapacity capacity)
+    {
+        var label = capacity.Status switch { "critical" => "위험", "warn" => "경고", _ => "정상" };
+        var reasons = capacity.Reasons.Select(reason => reason switch
+        {
+            "used-percent-critical" => "사용률이 위험 기준 이상",
+            "used-percent-warning" => "사용률이 경고 기준 이상",
+            "free-below-critical-zip-multiple" => "여유 공간이 위험 기준 미만",
+            _ => "여유 공간이 경고 기준 미만"
+        });
+        var details = string.Join(", ", reasons);
+        output.WriteLine(FormattableString.Invariant($"디스크 {label} | 사용률 {capacity.UsedPercent:F2}% | 전체 {HumanText.Size(capacity.TotalBytes)} | 여유 {HumanText.Size(capacity.FreeBytes)}{(details.Length == 0 ? "" : " | " + details)}"));
+    }
+
+    internal static void Usage(TextWriter output, StorageUsage usage)
+    {
+        Disk(output, usage.Capacity);
+        output.WriteLine($"최대 ZIP {HumanText.Size(usage.Capacity.LargestZipBytes)} | 최대 게시 버전 {HumanText.Size(usage.LargestReleaseBytes)}");
+        StorageAreas(output, usage.Directories);
+        output.WriteLine("프로젝트 / 트랙 | 게시 버전 수 | 크기");
+        foreach (var project in usage.Projects)
+        {
+            output.WriteLine($"{HumanText.Safe(project.ProjectId)} | {project.ReleaseCount} | {HumanText.Size(project.Bytes)}");
+            foreach (var track in project.Tracks)
+                output.WriteLine($"  {HumanText.Safe(track.Track)} | {track.ReleaseCount} | {HumanText.Size(track.Bytes)}");
+        }
+    }
+
+    internal static void StorageAreas(TextWriter output, IReadOnlyList<StorageDirectoryUsage> directories)
+    {
+        output.WriteLine("저장 구분 | 크기");
+        foreach (var area in directories) output.WriteLine($"{area.Name} | {HumanText.Size(area.Bytes)}");
+    }
 
     private static string Cell(string? text, int max = 24)
     {

@@ -16,7 +16,7 @@ public sealed class DistributionMaintenanceLease : IDisposable
         this.root = root;
         this.exclusive = exclusive;
     }
-    public static DistributionMaintenanceLease Acquire(string root, bool exclusive, bool create = true)
+    public static DistributionMaintenanceLease Acquire(string root, bool exclusive, bool create = true, bool openExistingLock = false)
     {
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (!Directory.Exists(root))
@@ -32,7 +32,7 @@ public sealed class DistributionMaintenanceLease : IDisposable
                 throw new UnauthorizedAccessException("Offline maintenance requires the server owner or an administrator.");
         }
         var path = SafePath.ResolveInsideChecked(root, ".maintenance.lock");
-        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read,
+        var file = new FileStream(path, openExistingLock ? FileMode.Open : FileMode.OpenOrCreate, FileAccess.Read,
             OperatingSystem.IsWindows() ? exclusive ? FileShare.None : FileShare.Read : FileShare.ReadWrite);
         if (OperatingSystem.IsLinux() && flock(checked((int)file.SafeFileHandle.DangerousGetHandle()), (exclusive ? 2 : 1) | 4) != 0)
         { file.Dispose(); throw new IOException("Server/workers are active or another maintenance operation owns this root."); }

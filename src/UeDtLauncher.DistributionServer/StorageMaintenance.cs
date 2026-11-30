@@ -2,16 +2,60 @@ using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
+public sealed record StorageDirectoryUsage(string Name, long Bytes);
+public sealed record StorageTrackUsage(string Track, long Bytes, int ReleaseCount);
+public sealed record StorageReleaseTrackCount(string Track, int Published);
+public sealed record StorageProjectUsage(string ProjectId, long Bytes, int ReleaseCount, IReadOnlyList<StorageTrackUsage> Tracks);
+public sealed record StorageUsage(int Jobs, IReadOnlyList<StorageDirectoryUsage> Directories, IReadOnlyList<StorageReleaseTrackCount> ReleaseTracks, DiskCapacity Capacity,
+    IReadOnlyList<StorageProjectUsage> Projects, long LargestReleaseBytes);
+
 public static class StorageMaintenance
 {
-    public static object Usage(IntakeStore store) => new
+    private static readonly string[] Areas = ["incoming", "processing", "archive", "releases", "staging"];
+
+    public static StorageUsage Usage(IntakeStore store) => Usage(store.Settings);
+
+    public static StorageUsage Usage(DistributionSettings settings) => Inspect<StorageUsage>(settings, snapshot =>
     {
-        Jobs = store.List().Count,
-        Directories = new[] { "incoming", "processing", "archive", "releases" }.Select(name => new
-        { Name = name, Bytes = Directory.EnumerateFiles(Path.Combine(store.Root, name), "*", SearchOption.AllDirectories).Sum(p => new FileInfo(p).Length) }),
-        ReleaseTracks = store.Catalog.Snapshot().Releases.GroupBy(row => ReleaseRetention.Track(row.Metadata))
-            .OrderBy(group => group.Key, StringComparer.Ordinal).Select(group => new { Track = group.Key, Published = group.Count() })
-    };
+        var releases = Releases(settings.Root, snapshot);
+        var capacity = DiskCapacity.Read(settings.Root, LargestZip(releases), settings.DiskWarning);
+        var releaseBytes = releases.ToDictionary(release => release.Directory, _ => 0L, IntakeJobs.PathComparer);
+        var directories = DirectoryTotals(settings.Root, releaseBytes);
+        var projects = releases.GroupBy(release => release.Metadata.ProjectId, StringComparer.Ordinal)
+            .OrderBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group => new StorageProjectUsage(group.Key, group.Sum(release => releaseBytes[release.Directory]), group.Count(),
+                group.GroupBy(Track, StringComparer.Ordinal).OrderBy(track => track.Key, StringComparer.Ordinal)
+                    .Select(track => new StorageTrackUsage(track.Key, track.Sum(release => releaseBytes[release.Directory]), track.Count())).ToArray()))
+            .ToArray();
+        var counts = projects.SelectMany(project => project.Tracks).OrderBy(track => track.Track, StringComparer.Ordinal)
+            .Select(track => new StorageReleaseTrackCount(track.Track, track.ReleaseCount)).ToArray();
+        return new(snapshot is null ? 0 : IntakeJobs.Read(snapshot).Jobs.Count, directories, counts, capacity, projects, releaseBytes.Values.DefaultIfEmpty().Max());
+    });
+
+    internal static StorageDirectoryUsage[] DirectoryTotals(string root, Dictionary<string, long>? releaseBytes = null)
+        => StorageUsageScan.Read(root, Areas, releaseBytes);
+
+    internal static IReadOnlyList<PublishedRelease> Releases(string root, AuthoritySnapshot? snapshot)
+        => snapshot is null ? [] : new CatalogAuthority(snapshot.Store, Path.GetFullPath(root)).Snapshot(snapshot).Releases;
+
+    internal static long LargestZip(IReadOnlyList<PublishedRelease> releases)
+        => releases.Select(release => release.Metadata.PackageSize).DefaultIfEmpty().Max();
+
+    internal static DiskCapacity Capacity(DistributionSettings settings) => Inspect(settings, snapshot =>
+        DiskCapacity.Read(settings.Root, LargestZip(Releases(settings.Root, snapshot)), settings.DiskWarning));
+
+    internal static T Inspect<T>(DistributionSettings settings, Func<AuthoritySnapshot?, T> action)
+    {
+        var root = Path.GetFullPath(settings.Root);
+        if (!Directory.Exists(root)) throw new AuthorityRootException(AuthorityRootKind.MissingRoot, "The server root is unavailable.");
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new IOException("Storage usage refuses a linked root.");
+        if (!Directory.EnumerateFileSystemEntries(root).Any()) return action(null);
+        using var lease = DistributionMaintenanceLease.Acquire(root, false, create: false, openExistingLock: true);
+        return action(AuthorityStore.InspectExisting(root, validateHistory: false));
+    }
+
+    private static string Track(PublishedRelease release) => ReleaseRetention.Track(release.Metadata);
+
     public static object Cleanup(IntakeStore store, bool apply)
     {
         List<string> candidates = [];
