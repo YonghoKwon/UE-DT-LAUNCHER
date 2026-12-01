@@ -49,7 +49,7 @@ internal sealed record EnrollmentSession(
     [property: JsonRequired] EnrollmentProfile Profile,
     [property: JsonRequired] DeviceEnrollmentBundle Bundle);
 
-internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, bool HasObservation);
+internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, bool HasObservation, string RequestSha256);
 internal sealed record EnrollmentCompletion(bool Confirmed, string ReportPath, DoctorReport Doctor, string? ShortcutNotice);
 
 internal static class EnrollmentWizard
@@ -88,12 +88,13 @@ internal static class EnrollmentWizard
         if (session.Profile != profile || session.Bundle.ClientId != name)
             throw new InvalidDataException("This folder contains a different enrollment. Choose a new folder.");
         var requestPath = RequestPath(sessionPath, session.Bundle);
-        try { await PublishUnchangedAsync(requestPath, JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options)); }
+        var requestBytes = JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options);
+        try { await PublishUnchangedAsync(requestPath, requestBytes); }
         catch (IOException) when (File.Exists(requestPath))
         {
             throw new CliArgumentException("출력 폴더의 기존 공개 요청을 확인하세요. 구형 요청이 있는 경우 해당 파일을 보관하고 새 폴더를 --output에 지정해 같은 PC 이름으로 다시 시작하세요.");
         }
-        return new(requestPath, sessionPath, session.Bundle.Observation is not null);
+        return new(requestPath, sessionPath, session.Bundle.Observation is not null, Digest(requestBytes));
     }
 
     internal static string RequestPath(string sessionPath, DeviceEnrollmentBundle bundle)
@@ -117,12 +118,16 @@ internal static class EnrollmentWizard
     }
 
     internal static async Task<EnrollmentCompletion> FinishAsync(string profilePath, string sessionPath, string output,
-        EnrollmentProfile? displayedProfile = null, Func<string, string?>? finishShortcuts = null)
+        EnrollmentProfile? displayedProfile = null, Func<string, string?>? finishShortcuts = null,
+        string? displayedRequestSha256 = null)
     {
         var profile = await ReadProfileAsync(profilePath);
         var session = await ReadSessionAsync(sessionPath);
         if (profile != session.Profile || displayedProfile is not null && profile != displayedProfile)
             throw new CliArgumentException("등록을 시작할 때 사용한 사내 배포 프로필과 일치하지 않습니다. 승인된 원본 프로필을 확인하세요.");
+        var requestSha256 = RequestDigest(session);
+        if (displayedRequestSha256 is not null && requestSha256 != displayedRequestSha256)
+            throw ChangedRequest();
         var configurationPath = Path.GetFullPath(output);
         var (config, trustPath) = BuildConfiguration(profile, session, configurationPath);
         var directory = Path.GetDirectoryName(configurationPath)!;
@@ -147,7 +152,11 @@ internal static class EnrollmentWizard
         var currentReport = await ReadOwnedReportAsync(reportPath, owner);
         if (priorReport is null ? currentReport is not null : currentReport is null || !priorReport.SequenceEqual(currentReport))
             throw new IOException("The existing enrollment diagnosis changed during verification.");
-        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
+        var currentSession = await ReadSessionAsync(sessionPath);
+        if (currentSession.Profile != profile || RequestDigest(currentSession) != requestSha256)
+            throw ChangedRequest();
+        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, RequestSha256 = requestSha256,
+            Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
         string? shortcutNotice = null;
         if (confirmed)
         {
@@ -158,7 +167,13 @@ internal static class EnrollmentWizard
         return new(confirmed, reportPath, doctor, shortcutNotice);
     }
 
-    internal static async Task<string?> PreviousFailedReportPathAsync(EnrollmentSession session, string output)
+    private static string RequestDigest(EnrollmentSession session) =>
+        Digest(JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options));
+
+    private static CliArgumentException ChangedRequest() =>
+        new("표시된 등록 요청이 바뀌었습니다. 창을 닫고 다시 열어 요청 파일과 승인 대상을 확인하세요.");
+
+    internal static async Task<string?> PreviousFailedReportPathAsync(EnrollmentSession session, string output, string requestSha256)
     {
         var path = Path.GetFullPath(output);
         var reportPath = path + ".doctor.json";
@@ -168,7 +183,9 @@ internal static class EnrollmentWizard
         var bytes = await ReadOwnedReportAsync(reportPath, owner);
         if (bytes is null) return null;
         using var report = JsonDocument.Parse(bytes);
-        return report.RootElement.TryGetProperty("confirmed", out var confirmed) && confirmed.ValueKind == JsonValueKind.False
+        return report.RootElement.TryGetProperty("confirmed", out var confirmed) && confirmed.ValueKind == JsonValueKind.False &&
+            report.RootElement.TryGetProperty("requestSha256", out var request) && request.ValueKind == JsonValueKind.String &&
+            request.GetString() == requestSha256
             ? reportPath : null;
     }
 

@@ -55,6 +55,7 @@ public sealed partial class MainWindow
         var confirmed = false;
         var busy = false;
         EnrollmentProfile? displayedProfile = null;
+        EnrollmentPreparation? displayedRequest = null;
         dialog.Closing += (_, args) => args.Cancel = busy;
 
         void ShowStep(int step)
@@ -114,8 +115,9 @@ public sealed partial class MainWindow
                     name.Text = session.Bundle.ClientId;
                     name.IsReadOnly = true;
                     var prepared = await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile);
-                    ShowRequest(prepared);
-                    var previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, ConfigPath);
+                    string? previousReport;
+                    try { previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, ConfigPath, prepared.RequestSha256); }
+                    finally { ShowRequest(prepared); }
                     if (previousReport is not null)
                     {
                         ShowStep(3);
@@ -132,6 +134,7 @@ public sealed partial class MainWindow
 
         void ShowRequest(EnrollmentPreparation result)
         {
+            displayedRequest = result;
             name.IsReadOnly = true;
             prepare.IsEnabled = prepare.IsVisible = false;
             request.Text = result.RequestPath;
@@ -164,7 +167,7 @@ public sealed partial class MainWindow
         };
         finish.Click += async (_, _) =>
         {
-            if (busy) return;
+            if (busy || displayedRequest is null) return;
             if (confirmed) { dialog.Close(); return; }
             finish.IsEnabled = false;
             busy = true;
@@ -175,7 +178,8 @@ public sealed partial class MainWindow
             status.Text = "배포 서버에서 등록과 권한을 확인 중입니다.";
             try
             {
-                var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, ConfigPath, displayedProfile, finishShortcuts);
+                var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, ConfigPath, displayedProfile,
+                    finishShortcuts, displayedRequest.RequestSha256);
                 confirmed = result.Confirmed;
                 if (confirmed)
                 {
