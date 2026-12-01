@@ -36,17 +36,19 @@ public static class CatalogSnapshotService
         LoadAsync(config, currentPlatform, cancellationToken, includeImages: true);
 
     internal static async Task<CatalogSnapshot> LoadAsync(LauncherConfig config, string currentPlatform,
-        CancellationToken cancellationToken, bool includeImages, Action<LauncherProgress>? progress = null, string? cacheProfile = null)
+        CancellationToken cancellationToken, bool includeImages, Action<LauncherProgress>? progress = null, string? cacheProfile = null,
+        ManagedAgentClient? agent = null, string? imageCacheRoot = null)
     {
         if (!config.IsManagedDeployment && string.IsNullOrWhiteSpace(config.CatalogUrl))
         {
             return new CatalogSnapshot { Status = "직접 manifest 모드" };
         }
 
+        var managedAgent = config.IsManagedDeployment ? agent ?? new ManagedAgentClient() : null;
         DistributionCatalog catalog;
-        if (config.IsManagedDeployment)
+        if (managedAgent is not null)
         {
-            var response = await new ManagedAgentClient().SendStreamingAsync("catalog", null,
+            var response = await managedAgent.SendStreamingAsync("catalog", null,
                 value => progress?.Invoke(value.ToLauncherProgress()), cancellationToken: cancellationToken);
             response.ThrowIfFailed();
             if (response.Catalog is null) throw new InvalidDataException("배포 목록을 가져오지 못했습니다.");
@@ -75,8 +77,8 @@ public static class CatalogSnapshotService
 
             allowedProjects.Add(new CatalogProjectOption
             {
-                HeroPath = includeImages ? await LoadImageAsync(project.ProjectId, "hero", project.Hero, config, cacheProfile, cancellationToken) : null,
-                ThumbnailPath = includeImages ? await LoadImageAsync(project.ProjectId, "thumbnail", project.Thumbnail, config, cacheProfile, cancellationToken) : null,
+                HeroPath = includeImages ? await LoadImageAsync(project.ProjectId, "hero", project.Hero, config, cacheProfile, cancellationToken, managedAgent, imageCacheRoot) : null,
+                ThumbnailPath = includeImages ? await LoadImageAsync(project.ProjectId, "thumbnail", project.Thumbnail, config, cacheProfile, cancellationToken, managedAgent, imageCacheRoot) : null,
                 ProjectId = project.ProjectId,
                 DisplayName = string.IsNullOrWhiteSpace(project.DisplayName) ? project.ProjectId : project.DisplayName,
                 UsesProjectIdAsName = string.IsNullOrWhiteSpace(project.DisplayName),
@@ -111,24 +113,24 @@ public static class CatalogSnapshotService
     }
 
     private static async Task<string?> LoadImageAsync(string projectId, string kind, RemoteProjectAsset? asset,
-        LauncherConfig config, string? profile, CancellationToken token)
+        LauncherConfig config, string? profile, CancellationToken token, ManagedAgentClient? agent, string? imageCacheRoot)
     {
         if (asset is null) return null;
-        var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "images");
+        var cache = imageCacheRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "images");
         var scoped = ProjectAssetCache.IsProjectInfoAsset(asset);
         try
         {
             if (scoped)
                 cache = ProjectAssetCache.ScopedDirectory(cache, asset, profile ?? config.ClientProfile, projectId, kind);
-            var path = config.IsManagedDeployment
+            var path = agent is not null
                 ? await ProjectAssetCache.FindAsync(asset, cache, token)
-                    ?? await new ManagedAgentClient().GetProjectAssetAsync(projectId, kind, cache, token, expected: asset)
+                    ?? await agent.GetProjectAssetAsync(projectId, kind, cache, token, expected: asset)
                 : await ProjectAssetCache.GetAsync(asset, config, cache, token);
             if (scoped && path is not null) ProjectAssetCache.PruneScopedDirectory(path);
             return path;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or UriFormatException)
+        catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or UnauthorizedAccessException or UriFormatException)
         { return null; }
     }
 
