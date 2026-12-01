@@ -147,7 +147,7 @@ internal static class Native
         $launcher = {{PowerShellQuote(target)}}
         $missing = {{PowerShellQuote(missing)}}
         $file = {{PowerShellQuote(output)}}
-        & $launcher --help
+        & $launcher doctor --config $missing --format text
         Start-Sleep -Milliseconds 700
         $text = (& $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ }) -join [char]10
         if ($LASTEXITCODE -ne 1 -or $text -notmatch '지원 ID') {
