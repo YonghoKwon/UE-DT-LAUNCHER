@@ -12,6 +12,7 @@ namespace UeDtLauncher;
 public sealed class LauncherSecurityConfig
 {
     public const int MaximumManifestBytes = 128 * 1024 * 1024;
+    public const long MaximumResumeCacheBytes = 512L * 1024 * 1024 * 1024;
     public string AuthenticationMode { get; set; } = "bearer";
     public bool RequireHttps { get; set; } = true;
     public string? CredentialName { get; set; }
@@ -72,7 +73,7 @@ public static class LauncherConfigValidator
             throw new InvalidOperationException("performance.downloadConcurrency must be between 1 and 8.");
         if (config.Performance.HashConcurrency is < 1 or > 4)
             throw new InvalidOperationException("performance.hashConcurrency must be between 1 and 4.");
-        if (config.Performance.ResumeCacheBytes is < 0 or > 549755813888L)
+        if (config.Performance.ResumeCacheBytes is < 0 or > LauncherSecurityConfig.MaximumResumeCacheBytes)
             throw new InvalidOperationException("performance.resumeCacheBytes must be null or between 0 and 512 GiB.");
         if (config.Security.AuthenticationMode is not ("bearer" or "request-signature-v1"))
             throw new InvalidOperationException("Unsupported authentication mode.");

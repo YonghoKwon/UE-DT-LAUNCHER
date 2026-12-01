@@ -10,6 +10,8 @@ public sealed record ResumeRecord(int SchemaVersion,string ReleaseId,string Mani
 internal sealed class ResumeCache
 {
     internal const long DefaultPortableBudget = 4L * 1024 * 1024 * 1024;
+    internal static long? EffectiveBudget(LauncherConfig config) =>
+        config.Performance.ResumeCacheBytes ?? (config.IsManagedDeployment ? (long?)null : DefaultPortableBudget);
     private readonly string root;
     private long budget;
     private readonly object gate=new();
@@ -27,7 +29,7 @@ internal sealed class ResumeCache
     internal static string Digest(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     internal static ResumeCache? Open(LauncherConfig config,ManifestDocument document)
     {
-        var budget=config.Performance.ResumeCacheBytes ?? (config.IsManagedDeployment ? (long?)null : DefaultPortableBudget);
+        var budget=EffectiveBudget(config);
         if(budget is null or <=0 || !document.SignatureVerified || config.SelectedRelease is null)return null;
         if(document.Manifest.Files.Count>0 && document.Manifest.Files.All(file=>file.Size>budget))return null;
         var owner=config.IsManagedDeployment ? config.TrustedOperationOwner : RuntimeIdentities.Current();

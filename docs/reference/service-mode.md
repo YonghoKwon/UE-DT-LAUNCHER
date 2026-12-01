@@ -81,4 +81,18 @@ PC 관리자는 격리된 Windows 시험 PC에서 서명·해시가 확인된 �
 
 Linux Agent unit은 `packaging/linux/ue-dt-launcher-agent.service`이며 `uedt`로 실행합니다. portable loop와 Agent가 같은 설치를 동시에 소유하지 않도록 하세요.
 
+### Linux 사용자 소유 portable 설치
+
+Linux 클라이언트에서 평소 실행하는 계정으로 승인된 [설치 스크립트](../../scripts/install-linux-portable.py)와 Linux x64 tar.gz를 사용합니다. 승인 경로의 SHA-256을 별도로 확인해 `APPROVED_SHA256`에 입력합니다. Python 3.6 이상, glibc 2.28 이상, `readelf`(binutils)가 필요합니다. 기본 실행 파일은 `/dt/uedt/launcher/UeDtLauncher`에 설치됩니다. 이 디렉터리를 소유하거나 만들 수 없으면 `--install-dir "$HOME/uedt/launcher"`처럼 사용자 전용 경로를 선택하세요.
+
+```bash
+python3 ./install-linux-portable.py --archive ./linux-x64.tar.gz --sha256 "$APPROVED_SHA256" --config "$HOME/uedt/pc/launcher.config.json"
+```
+
+설치기는 SHA-256, Linux x86-64 ELF, glibc 및 게시본 시작을 확인한 뒤 실행 파일을 교체합니다. 이전 실행 파일은 같은 디렉터리의 `UeDtLauncher.previous`로 보관합니다. 기존 config, 키, 설치 앱, 캐시 및 런처 업데이트 슬롯은 보존됩니다. 자체 업데이트는 해당 설치의 서명된 권장판을 기존 규칙에 따라 선택합니다.
+
+기존 설정이 있으면 출력된 `run --config`로 실행합니다. 신규 등록 프로필 지원판은 출력된 `enroll prepare --profile`을 사용하고, 다른 판은 기존 등록 명령을 사용합니다. 이어받기 예산은 portable의 `performance.resumeCacheBytes`가 빠지거나 null이면 4 GiB, 양수면 그 값, 0이면 비활성입니다. 파일 재사용은 서명 검증된 정확한 릴리스에서 이뤄집니다.
+
+배포 담당자는 소스 체크아웃에서 `bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive`로 기존 게시 디렉터리와 별도 `publish/linux-x64.tar.gz` 및 SHA-256 파일을 만듭니다. 설치기 및 승인한 체크섬은 신뢰된 경로로 전달합니다.
+
 현재 합성 앱의 health 500/timeout/연결 실패·중간 CLI 종료는 Windows/WSL에서 검증했습니다. 실제 설치 서비스 계정·UE/RHEL 운영 시험은 미완료입니다. [후속 검증](archive/validation/runtime-safety-completion-validation.md)과 [상용 배포 준비](commercial-deployment.md)를 확인하세요.

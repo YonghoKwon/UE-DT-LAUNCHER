@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Exercise the installer with a published Linux launcher under a normal account."""
+
+import argparse
+import fcntl
+import hashlib
+import io
+import json
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+REPO = Path(__file__).resolve().parents[1]
+NAME = "UeDtLauncher"
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as data:
+        for block in iter(lambda: data.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run(command, directory, expected=0):
+    home = directory / "home"
+    home.mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"))
+    proc = subprocess.run(command, cwd=str(directory), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    stdout = proc.stdout.decode("utf-8")
+    stderr = proc.stderr.decode("utf-8")
+    assert proc.returncode == expected, (proc.returncode, stdout, stderr)
+    return stdout + stderr
+
+
+def test(launcher, old_launcher, root, archive=None):
+    if archive is None:
+        archive = root / "approved.tar.gz"
+        with tarfile.open(str(archive), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+            bundle.add(str(launcher), arcname=NAME)
+    else:
+        sidecar = Path(str(archive) + ".sha256").read_text(encoding="ascii").split()
+        assert sidecar == [sha256(archive), archive.name]
+    approved_sha = sha256(archive)
+    install = root / "launcher with spaces"
+    pc = root / "test-pc"
+    pc.mkdir()
+    config = pc / "launcher.config.json"
+    installed = install / NAME
+
+    def invoke(bundle=archive, digest=approved_sha, destination=install, expected=0):
+        return run([sys.executable, str(REPO / "scripts/install-linux-portable.py"), "--archive", str(bundle),
+                    "--sha256", digest, "--install-dir", str(destination), "--config", str(config)],
+                   root, expected)
+
+    assert "SHA-256" in invoke(digest="0" * 64, expected=1)
+    assert not install.exists() and not config.exists()
+    first = invoke()
+    assert "enroll prepare --profile" in first and "4294967296" in first
+    assert os.access(str(installed), os.X_OK)
+    assert sha256(installed) == sha256(launcher)
+    assert not config.exists() and not (install / (NAME + ".previous")).exists()
+    assert not (install / "launcher-versions").exists() and not (install / "launcher-update-state").exists()
+    build_info = json.loads(run([str(installed), "--build-info"], root))
+    assert set(build_info) == {"version", "edition", "platform"}
+    assert build_info["platform"] == "linux-x64"
+
+    if old_launcher:
+        shutil.copyfile(str(old_launcher), str(installed))
+        assert json.loads(run([str(installed), "--build-info"], root))["platform"] == "linux-x64"
+    else:
+        installed.write_bytes(b"isolated prior executable")
+    old_sha = sha256(installed)
+    state = {}
+    for name in ("keys/keycred", "apps/installed", "state/resume-cache/file",
+                 "launcher/launcher-versions/releases/active", "launcher/launcher-update-state/pending"):
+        path = ((install / name.split("/", 1)[1]) if name.startswith("launcher/") else pc / name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode("utf-8"))
+        state[path] = sha256(path)
+    config.write_bytes(b'{"schemaVersion":3,"deploymentMode":"portable","performance":{"resumeCacheBytes":2147483648}}\n')
+    config_sha = sha256(config)
+    updated = invoke()
+    assert "2147483648" in updated and "기존 설정" in updated and "run --config" in updated
+    assert sha256(installed) == sha256(launcher)
+    assert sha256(install / (NAME + ".previous")) == old_sha
+    assert sha256(config) == config_sha and all(sha256(item) == value for item, value in state.items())
+    for setting, message in (("0", "명시 0"), ("null", "기본")):
+        config.write_text('{"performance":{"resumeCacheBytes":' + setting + '}}', encoding="utf-8")
+        digest = sha256(config)
+        assert message in invoke()
+        assert sha256(config) == digest
+
+    config.write_bytes(b'{"deploymentMode":"managed-agent"}')
+    digest = sha256(config)
+    assert "portable" in invoke(expected=1)
+    assert sha256(config) == digest and sha256(installed) == sha256(launcher)
+    config.write_bytes(b'{}')
+
+    for filename in ("../outside", "/outside", NAME):
+        bad = root / "bad.tar.gz"
+        with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+            member = tarfile.TarInfo(filename)
+            member.size = 1
+            bundle.addfile(member, io.BytesIO(b"x"))
+            if filename == NAME:
+                bundle.addfile(member, io.BytesIO(b"x"))
+        assert ("추가 엔트리" if filename == NAME else "아카이브") in invoke(bad, sha256(bad), expected=1)
+        assert sha256(installed) == sha256(launcher)
+    with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+        member = tarfile.TarInfo(NAME)
+        member.type = tarfile.SYMTYPE
+        member.linkname = "outside"
+        bundle.addfile(member)
+    assert "일반 파일" in invoke(bad, sha256(bad), expected=1)
+    bad.write_bytes(archive.read_bytes()[:-4])
+    invoke(bad, sha256(bad), expected=1)
+    sample = bytearray(launcher.read_bytes()[:20])
+    sample[18:20] = b"\xb7\x00"  # aarch64
+    with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+        member = tarfile.TarInfo(NAME)
+        member.size = len(sample)
+        bundle.addfile(member, io.BytesIO(sample))
+    assert "x86-64 ELF" in invoke(bad, sha256(bad), expected=1)
+    needs = subprocess.check_output(["readelf", "--wide", "--version-info", str(launcher)]).split(b"Version needs section", 1)[1]
+    version = re.search(rb"\bGLIBC_(\d+(?:\.\d+)+)\b", needs)[1]
+    payload = launcher.read_bytes().replace(b"GLIBC_" + version, b"GLIBC_" + re.sub(rb"\d", b"9", version), 1)
+    with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+        member = tarfile.TarInfo(NAME)
+        member.size = len(payload)
+        bundle.addfile(member, io.BytesIO(payload))
+    assert "glibc" in invoke(bad, sha256(bad), expected=1)
+    alias = root / "alias"
+    alias.symlink_to(install, target_is_directory=True)
+    invoke(destination=alias, expected=1)
+    with (install / ".portable-install.lock").open("rb+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert "다른 설치" in invoke(expected=1)
+    closed = root / "read-only"
+    closed.mkdir(mode=0o500)
+    try:
+        assert "쓸 수 있어야" in invoke(destination=closed, expected=1)
+    finally:
+        closed.chmod(0o700)
+    assert sha256(installed) == sha256(launcher)
+    assert all(sha256(item) == value for item, value in state.items())
+    assert not list(install.glob(".portable-install-*"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--launcher", type=Path, required=True)
+    parser.add_argument("--legacy-launcher", type=Path)
+    parser.add_argument("--archive", type=Path)
+    args = parser.parse_args()
+    assert os.geteuid() != 0, "Run the proof as a normal Linux account"
+    with tempfile.TemporaryDirectory(prefix="uedt-portable-proof-") as root:
+        test(args.launcher.resolve(strict=True), args.legacy_launcher.resolve(strict=True) if args.legacy_launcher else None,
+             Path(root), args.archive.resolve(strict=True) if args.archive else None)
+    print("PASS: published Linux bootstrap, atomic replacement, config/cache preservation, archive and lock refusals")
+
+
+if __name__ == "__main__":
+    main()
