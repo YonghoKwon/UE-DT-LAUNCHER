@@ -5,7 +5,13 @@ using UeDtLauncher.Distribution.Authority;
 
 CliErrors.ConfigureRedirectedConsole();
 var reportingUsage = false;
-string? crashLogRoot = null;
+var publishDirectory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+var crashLogRoot = OperatingSystem.IsLinux() &&
+    (publishDirectory == "/dt/publish/dt-current/server-linux-x64" ||
+     (publishDirectory.StartsWith("/dt/publish/dt-versions/release-", StringComparison.Ordinal) &&
+      Path.GetFileName(publishDirectory) == "server-linux-x64"))
+    ? "/dt/config/distribution-logs"
+    : null;
 try
 {
 var arguments = args.ToList();
@@ -42,7 +48,6 @@ if (arguments.FirstOrDefault() == "client-enroll")
 var configIndex = arguments.IndexOf("--config");
 var configPath = configIndex >= 0 ? arguments[configIndex + 1] : "/etc/ue-dt-distribution/server.json";
 if (configIndex >= 0) arguments.RemoveRange(configIndex, 2);
-crashLogRoot = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configPath))!, "distribution-logs");
 var action = arguments.FirstOrDefault() ?? "list";
 reportingUsage = action is "usage" or "retention-policy" or "client";
 if (action == "retention-policy")
@@ -326,7 +331,7 @@ catch (IntakeOperationException error)
 catch(Exception error)
 {
     var supportId = CliErrors.Write(Console.Error, error, args.Contains("--error-details", StringComparer.OrdinalIgnoreCase), server: true);
-    if (crashLogRoot is not null && !reportingUsage)
+    if (!reportingUsage)
         CrashReporter.Report(error, "distribution-command:" + supportId, crashLogRoot);
     Environment.ExitCode=1;
 }

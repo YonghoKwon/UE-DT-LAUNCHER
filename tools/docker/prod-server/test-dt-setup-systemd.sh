@@ -301,12 +301,18 @@ legacy_hash=$(sha256sum "$legacy_report")
 as_user "$next/dt-setup.sh" update
 [[ $(readlink /dt/publish/dt-current) != "$active" ]]
 server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+mapfile -t previous_crash_reports < <(compgen -G '/dt/config/distribution-logs/crash-*.json')
 if as_user "$server" rollout-fixture-unknown-command --config /dt/config/server.json; then
     echo 'Expected invalid command to fail and record a diagnostic' >&2
     exit 1
 fi
+if as_user "$server" --config; then
+    echo 'Expected a missing configuration argument to fail and record a diagnostic' >&2
+    exit 1
+fi
 [[ ! -e /dt/publish/dt-current/server-linux-x64/logs ]]
-compgen -G '/dt/config/distribution-logs/crash-*.json' >/dev/null
+mapfile -t crash_reports < <(compgen -G '/dt/config/distribution-logs/crash-*.json')
+[[ ${#crash_reports[@]} == $(( ${#previous_crash_reports[@]} + 2 )) ]]
 as_user "$next/dt-setup.sh" verify
 as_user "$next/dt-setup.sh" rollback
 [[ $(readlink /dt/publish/dt-current) == "$active" ]]

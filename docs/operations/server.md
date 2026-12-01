@@ -41,7 +41,7 @@
    ./dt-setup.sh verify
    ```
 
-   사용자 unit은 `journalctl --user -u ue-dt-distribution.service`, crond는 `/dt/.dt-setup/cron.log`로 확인합니다. 서버 CLI가 남긴 crash 보고서는 서버 설정 파일 옆 `distribution-logs/`에 저장됩니다. 설치 도구의 기본 경로는 `/dt/config/distribution-logs/`입니다. 재부팅·실제 PC 인증·Range는 [운영 인수](operational-acceptance.md)에서 기록합니다.
+   사용자 unit은 `journalctl --user -u ue-dt-distribution.service`, crond는 `/dt/.dt-setup/cron.log`로 확인합니다. 설치 도구로 배치한 서버 CLI의 crash 보고서는 `/dt/config/distribution-logs/`에 저장됩니다. 재부팅·실제 PC 인증·Range는 [운영 인수](operational-acceptance.md)에서 기록합니다.
 
 ## 업데이트와 원복
 
