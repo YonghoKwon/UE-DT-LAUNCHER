@@ -100,8 +100,14 @@ public class DeveloperDashboardTests
         Assert.Equal(1, backend.Executions);
         Assert.Equal("2.0.0", backend.ExecutedSelection?.Version);
 
+        window.Activate();
+        Dispatcher.UIThread.RunJobs();
         var recommended = Find<Button>(window, "developer-use-recommended");
-        Assert.True(recommended.Focus(NavigationMethod.Tab));
+        recommended.BringIntoView();
+        window.UpdateLayout();
+        Assert.True(recommended.IsEffectivelyEnabled);
+        recommended.Focus(NavigationMethod.Tab);
+        Assert.Same(recommended, window.FocusManager!.GetFocusedElement());
         window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
         Dispatcher.UIThread.RunJobs();
         Assert.Equal("latest", fixture.Model.Config.VersionPolicy);
