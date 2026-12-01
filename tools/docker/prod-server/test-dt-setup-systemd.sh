@@ -313,6 +313,16 @@ fi
 [[ ! -e /dt/publish/dt-current/server-linux-x64/logs ]]
 mapfile -t crash_reports < <(compgen -G '/dt/config/distribution-logs/crash-*.json')
 [[ ${#crash_reports[@]} == $(( ${#previous_crash_reports[@]} + 2 )) ]]
+manual=/dt/publish/dt-versions/release-debug/server-linux-x64
+as_user mkdir -p "$(dirname "$manual")"
+as_user cp -a "$(dirname "$server")" "$manual"
+if as_user "$manual/UeDtLauncher.DistributionServer" --config; then
+    echo 'Expected the manually copied server to record a diagnostic' >&2
+    exit 1
+fi
+compgen -G "$manual/logs/crash-*.json" >/dev/null
+mapfile -t crash_reports < <(compgen -G '/dt/config/distribution-logs/crash-*.json')
+[[ ${#crash_reports[@]} == $(( ${#previous_crash_reports[@]} + 2 )) ]]
 as_user "$next/dt-setup.sh" verify
 as_user "$next/dt-setup.sh" rollback
 [[ $(readlink /dt/publish/dt-current) == "$active" ]]

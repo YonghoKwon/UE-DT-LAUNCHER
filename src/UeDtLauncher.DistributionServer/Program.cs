@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using UeDtLauncher;
 using UeDtLauncher.Distribution;
 using UeDtLauncher.Distribution.Authority;
@@ -8,8 +9,7 @@ var reportingUsage = false;
 var publishDirectory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
 var crashLogRoot = OperatingSystem.IsLinux() &&
     (publishDirectory == "/dt/publish/dt-current/server-linux-x64" ||
-     (publishDirectory.StartsWith("/dt/publish/dt-versions/release-", StringComparison.Ordinal) &&
-      Path.GetFileName(publishDirectory) == "server-linux-x64"))
+     Regex.IsMatch(publishDirectory, @"\A/dt/publish/dt-versions/release-[a-f0-9]{64}/server-linux-x64\z"))
     ? "/dt/config/distribution-logs"
     : null;
 try
