@@ -7,10 +7,18 @@ internal sealed record TrayProjectStatus(string Name, string Status, bool HasUpd
 {
     internal LauncherUiOperationContext? Target { get; init; }
     internal string? UnblockedStatus { get; init; }
+    internal bool CheckFailed { get; init; }
 }
 internal sealed record LauncherTrayStatus(IReadOnlyList<TrayProjectStatus> Projects, bool ConnectionFailed = false, bool CheckFailed = false)
 {
     internal bool HasUpdate => Projects.Any(project => project.HasUpdate);
+    internal DateTimeOffset? LastCheckedAt { get; init; }
+    internal bool Checking { get; init; }
+    internal string UpdateLabel => HasUpdate ? "새 버전 있음"
+        : Checking ? "확인 중"
+        : CheckFailed || ConnectionFailed ? "확인 필요"
+        : LastCheckedAt is null ? "아직 확인하지 않음"
+        : "새 버전 없음";
 }
 
 public sealed partial class MainWindow
@@ -223,6 +231,8 @@ public sealed partial class MainWindow
         _trayCheck = check;
         var token = check.Token;
         _lastTrayCheckAt = _trayClock.GetTimestamp();
+        var priorStatus = TrayStatus;
+        SetTrayStatus(TrayStatus with { Checking = true });
         if (!_config.IsManagedDeployment) StartStatusPolling();
         try
         {
@@ -270,6 +280,10 @@ public sealed partial class MainWindow
                 projects.Add(await ReadTrayProjectAsync(_selectedProject, context, _selectedProject.DisplayName, null, token));
                 Publish();
             }
+            token.ThrowIfCancellationRequested();
+            if (MatchesTrayContext())
+                SetTrayStatus(new(projects.ToArray(), CheckFailed: projects.Any(project => project.CheckFailed))
+                { LastCheckedAt = _trayClock.GetUtcNow() });
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -282,10 +296,13 @@ public sealed partial class MainWindow
         catch (Exception error)
         {
             if (MatchesTrayContext())
-                SetTrayStatus(new(projects.ToArray(), ConnectionFailed: error is AgentConnectionException, CheckFailed: true));
+                SetTrayStatus(new(projects.ToArray(), ConnectionFailed: error is AgentConnectionException, CheckFailed: true)
+                { LastCheckedAt = _trayClock.GetUtcNow() });
         }
         finally
         {
+            if (TrayStatus.Checking)
+                SetTrayStatus(priorStatus with { ConnectionFailed = TrayStatus.ConnectionFailed });
             _trayCheck = null;
             DispatchPendingTrayCheck();
         }
@@ -296,7 +313,7 @@ public sealed partial class MainWindow
         void Publish()
         {
             if (!token.IsCancellationRequested && MatchesTrayContext())
-                SetTrayStatus(new(projects.ToArray()));
+                SetTrayStatus(new(projects.ToArray()) { Checking = true, LastCheckedAt = priorStatus.LastCheckedAt });
         }
     }
 
@@ -386,7 +403,7 @@ public sealed partial class MainWindow
         }
         catch (Exception) when (!token.IsCancellationRequested)
         {
-            return new(name, "확인 필요");
+            return new(name, "확인 필요") { CheckFailed = true };
         }
     }
 
@@ -394,6 +411,7 @@ public sealed partial class MainWindow
     {
         status = status with { Projects = status.Projects.Select(PresentTrayRuntime).ToArray() };
         if (status.ConnectionFailed == TrayStatus.ConnectionFailed && status.CheckFailed == TrayStatus.CheckFailed &&
+            status.LastCheckedAt == TrayStatus.LastCheckedAt && status.Checking == TrayStatus.Checking &&
             status.Projects.SequenceEqual(TrayStatus.Projects))
             return;
         TrayStatus = status;

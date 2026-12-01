@@ -10,7 +10,8 @@ public static partial class Program
         if (format is not ("json" or "text")) throw new ArgumentException("doctor --format must be json or text.");
         var configPath = Get(args, "--config") ?? "launcher.config.json";
         var report = await LauncherDoctor.RunAsync(configPath, Has(args, "--online"));
-        Console.WriteLine(format == "text" ? DoctorPresentation.FormatText(report) : DiagnosticRedactor.Redact(JsonSerializer.Serialize(report, JsonFiles.Options)));
+        if (format == "text") Console.WriteLine(DoctorPresentation.FormatText(report));
+        else MachineStdout().WriteLine(DiagnosticRedactor.Redact(JsonSerializer.Serialize(report, JsonFiles.Options)));
         return report.Healthy ? 0 : 1;
     }
 

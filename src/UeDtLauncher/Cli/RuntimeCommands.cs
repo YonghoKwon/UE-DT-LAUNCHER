@@ -38,13 +38,13 @@ public static partial class Program
             observation = serviceVersion is not null ? RuntimeServiceState.ConfirmSelection(config, RuntimeIdentities.Current(), serviceVersion)
                 : action == "recover" ? RuntimeStore.Recover(config, RuntimeIdentities.Current(), confirm) : RuntimeStore.Observe(config);
         }
-        Console.WriteLine(JsonSerializer.Serialize(observation, JsonFiles.Options)); return 0;
+        MachineStdout().WriteLine(JsonSerializer.Serialize(observation, JsonFiles.Options)); return 0;
     }
 
     private static async Task<int> ImportInstallAsync(string[] args)
     {
         var plan = await LegacyInstallImport.RunAsync(Required(args, "--config"), Required(args, "--destination-root"), Has(args, "--apply"));
-        Console.WriteLine(JsonSerializer.Serialize(plan, JsonFiles.Options)); return 0;
+        MachineStdout().WriteLine(JsonSerializer.Serialize(plan, JsonFiles.Options)); return 0;
     }
 
     private static async Task<int> RunLauncherAsync(string[] args)
@@ -149,17 +149,17 @@ public static partial class Program
                     "discard" => registry.Discard(id, peer),
                     _ => throw new ArgumentException("Unknown operation action.")
                 };
-                Console.WriteLine(JsonSerializer.Serialize(status, JsonFiles.Options)); return 0;
+                MachineStdout().WriteLine(JsonSerializer.Serialize(status, JsonFiles.Options)); return 0;
             }
         }
         var response = await new ManagedAgentClient(Get(args, "--endpoint")).SendOperationAsync(action, id);
-        Console.WriteLine(JsonSerializer.Serialize(response, JsonFiles.Options)); return response.Success ? 0 : 1;
+        MachineStdout().WriteLine(JsonSerializer.Serialize(response, JsonFiles.Options)); return response.Success ? 0 : 1;
     }
     private static async Task<int> RunScheduledCheckAsync(string[] args)
     {
         using var cancellation = new ConsoleCancellation();
         var result = await ScheduledChecks.RunOnceAsync(Required(args, "--config"), cancellation.Token);
-        Console.WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options)); return result.Status == "failed" ? 1 : 0;
+        MachineStdout().WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options)); return result.Status == "failed" ? 1 : 0;
     }
 
     private static async Task<int> RunServiceAsync(string[] args)

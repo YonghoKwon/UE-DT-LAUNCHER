@@ -59,6 +59,34 @@ Agent 운영 설정 기본 위치는 Windows `%ProgramData%\UE-DT Launcher\confi
 
 수동 정리는 삭제 성공·실패·실제 잔여 수를 표시합니다. **일부 백업 정리 필요**라면 사용 중인 파일/권한 문제를 해결한 뒤 같은 정리만 재시도하세요. 실행 중/불명 runtime·진행 transaction에서는 정리하지 않습니다. staging만 정리하고 재개 기록을 임시 파일로 삭제하지 않으며 자동 엔진의 보관 정책은 변경하지 않습니다.
 
+## 윈도우 바로가기와 시작 진단
+
+Windows portable 마법사의 **등록 확인 및 진단**과 `enroll finish --profile … --session …`는 등록을 확인하고 설정을 저장한 뒤 바탕화면과 시작 메뉴에 바로가기를 만듭니다. 일부 위치에 만들 수 없으면 등록 완료와 지원 ID가 함께 표시됩니다. 기존 등록 PC 또는 실패한 위치에서 바로가기를 다시 만들려면 다음 명령을 등록한 사용자 계정으로 실행합니다. 관리형이면 selection-only 화면 설정, portable이면 등록에 사용한 사용자 설정을 지정합니다. 관리자 권한은 필요하지 않습니다.
+
+```powershell
+& .\UeDtLauncher.exe shortcuts create --config 'C:\DT Tools\설정\launcher.config.json'
+```
+
+바로가기는 설정 경로를 저장하며 같은 설정에 대해 다시 만들면 이동한 실행 파일의 대상 경로를 갱신합니다. 이전에 만든 해당 바로가기는 설정을 확인하는 새 시작 인수로 갱신됩니다. Portable 버전 슬롯에서 실행한 경우에도 바로가기 대상은 고정 경로의 런처입니다. `shortcut-launcher-upgrade-required`가 표시되면 운영자가 지정한 최신 설치본 또는 portable 배포본으로 고정 실행 파일을 갱신하고 생성 명령을 다시 실행합니다. 고정 실행 파일이 지원하면 바로가기는 같은 설정을 확인할 수 있는 슬롯 또는 고정 실행 파일을 사용합니다.
+
+충돌하거나 쓰기 권한이 없는 위치는 다음 행동과 지원 ID를 표시합니다. 관리자에게 전달할 진단 기록은 해당 사용자 계정의 `%LOCALAPPDATA%\UE-DT Launcher\diagnostics`에서 같은 지원 ID로 찾을 수 있습니다. 개발자 바로가기를 만들 때는 개발자 EXE에서 같은 명령을 실행합니다. 실행 중인 런처와 설정을 바꾸려면 알림 영역에서 **완전 종료**를 선택한 뒤 원하는 바로가기를 엽니다.
+
+시작 확인이 실패하면 **진단 실행**으로 해당 설정의 준비 상태를 점검하고 **지원 ID 복사**로 오류를 전달할 수 있습니다. 시작 확인에 성공하면 그대로 프로그램 화면을 이용합니다.
+
+### Windows PowerShell 파이프와 파일 출력
+
+명령을 화면에서 바로 실행하면 한글을 유니코드로 표시합니다. Windows PowerShell 5.1이나 PowerShell 7에서 텍스트를 파이프로 보낼 때는 명령 앞에 **--powershell**을 지정하고 각 줄을 **ConvertFrom-Json**으로 읽습니다. 도움말과 stderr의 안내도 줄별 텍스트입니다. `doctor`의 기본 출력, `credential status`, `--build-info`, `--format json`을 지원하는 명령의 JSON 결과는 stdout 전체를 하나의 문서로 읽습니다. `prepare-package`와 `publish-package`의 JSON 문서에 딸린 진행 안내는 `--powershell` 사용 시 stderr에서 확인할 수 있습니다. 기계 연동은 기본 UTF-8 출력을 사용합니다.
+
+```powershell
+& .\UeDtLauncher.exe --powershell doctor --config '.\launcher.config.json' --format text |
+  ForEach-Object { ConvertFrom-Json $_ } | Out-File -Encoding utf8 -LiteralPath '.\doctor.txt'
+(& .\UeDtLauncher.exe --powershell doctor --config '.\launcher.config.json' --format json | ForEach-Object { $_ }) -join [char]10 | ConvertFrom-Json
+(& .\UeDtLauncher.exe --powershell credential status --name 'registered-pc' | ForEach-Object { $_ }) -join [char]10 | ConvertFrom-Json
+& .\UeDtLauncher.exe --powershell doctor --help | ForEach-Object { ConvertFrom-Json $_ }
+```
+
+stderr까지 확인하려면 호출 뒤에 `2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }`을 붙입니다. 종료 코드는 PowerShell의 `$LASTEXITCODE`에서 확인합니다.
+
 ## 기존 HTTPS/Bearer 관리 설정 예시
 
 Linux 경로 예시입니다. Windows에서는 경로를 Windows 관리 디렉터리로 바꾸고 `targetPlatform`을 `windows-x64`로 지정합니다. 공개키 상대 경로는 관리 설정 파일 기준입니다.
@@ -197,7 +225,7 @@ GUI 설정에서 **연결·준비 상태 점검**을 열면 오프라인 설정 
 
 창을 다시 열면 공식 로고를 현재 화면 배율에 맞는 픽셀 크기로 읽습니다. 창을 다른 배율의 화면으로 옮겨도 표시할 크기에 맞춰 다시 읽습니다.
 
-알림 영역의 DT Launcher 아이콘 메뉴에는 **열기**, **새 버전 확인**, 최대 다섯 프로젝트의 상태와 나머지 개수, **종료**가 표시됩니다. 새 추천 버전이 확인되면 아이콘에 점 배지가 나타납니다. **열기** 또는 같은 사용자·데스크톱의 동일 에디션 재실행은 기존 세션의 창을 다시 표시합니다. 창을 닫아 둔 경우 새 창을 구성합니다. **종료**를 선택하면 런처가 종료되고 이미 실행 중인 프로그램은 계속 실행됩니다.
+알림 영역의 DT Launcher 아이콘 메뉴에는 **열기**, **새 버전 확인**, **최근 확인**, **3D 프로그램**의 새 버전 상태, 최대 다섯 프로젝트의 상태와 나머지 개수, **완전 종료**가 표시됩니다. 최근 확인은 마지막으로 끝난 조회의 시각입니다. 새 추천 버전이 확인되면 아이콘에 점 배지가 나타납니다. **열기** 또는 같은 설정의 바로가기 실행은 기존 세션의 창을 다시 표시합니다. **완전 종료**를 선택하면 런처가 종료되고 이미 실행 중인 프로그램은 계속 실행됩니다.
 
 앱을 정상 종료하면 런처는 감독 종료를 확인한 뒤 앱 화면·카드·트레이를 자동으로 갱신합니다. 새 추천을 조회할 때는 **새 버전 확인**을 사용합니다. [종료 확인과 차단 조건](runtime-safety.md)
 
@@ -297,11 +325,13 @@ UE 인수는 앱의 독자적인 쓰기 위치를 강제 변경하지 않습니�
 ### 기존 PC의 최초 한 번
 
 1. 운영자가 지정한 Release에서 해당 OS 및 에디션의 portable ZIP을 받고 게시된 SHA-256과 비교합니다. Windows PowerShell은 `Get-FileHash -Algorithm SHA256 -LiteralPath <ZIP>`, Linux는 `sha256sum <ZIP>`을 사용합니다.
-2. 런처를 종료합니다. Windows에서 트레이에 남아 있으면 트레이의 **종료**를 선택합니다. Linux에서는 먼저 해당 CLI의 작업이 끝나도록 기다립니다.
+2. 런처를 종료합니다. Windows에서 트레이에 남아 있으면 트레이의 **완전 종료**를 선택합니다. Linux에서는 먼저 해당 CLI의 작업이 끝나도록 기다립니다.
 3. ZIP을 임시 폴더에 풀고 해당 에디션의 실행 파일을 현재 portable 디렉터리의 같은 이름으로 덮어씁니다. 개발자 ZIP은 함께 포함된 일반 실행 파일도 복사합니다. Linux에서 필요하면 복사한 실행 파일에 `chmod u+x`를 적용합니다. 기존 `launcher.config.json`, 등록 키, 공개 검증 키, 설치된 DT 앱과 데이터는 그대로 둡니다. 이 단계는 이전 판으로 이미 설정된 PC에 한 번만 필요합니다.
 4. 원래 실행 경로로 시작합니다. 서버에서 런처 프로젝트 권한을 받은 PC는 Windows GUI 시작 및 트레이 점검에서, Linux는 정상 `run` 완료 뒤에 새 판을 받아 둡니다. 다음 시작에 아직 권장되고 권한이 있는지 확인합니다. 오프라인 또는 인증 실패 시 현재 정상판으로 시작하며 준비 기록을 보존합니다.
 
 Windows 트레이·설정의 **런처 새 버전 있음 — 다음 시작 때 적용**은 다운로드와 전체 검증 완료를 의미합니다. 첫 실행 확인에 실패하면 이전 정상판을 실행하고 실패한 버전과 사유를 알립니다. 같은 릴리스는 다시 시도하지 않습니다. `--build-info`는 현재 실행 가능한 정상판의 버전과 커밋을 조회합니다. 실행 중인 DT 프로그램과 기존 설치·자격 증명을 보존합니다. 런처 다운로드와 버전 슬롯은 설치당 총 4 GiB까지 사용합니다. 한도에 도달하면 기존 슬롯을 보존하고 새 다운로드를 보류합니다.
+
+준비된 판이 설정을 확인하는 바로가기 시작을 지원하지 않으면 해당 판을 **호환되지 않음**으로 기록하고 현재 정상판으로 시작합니다. 관리자가 호환되는 새 버전을 게시하고 권장으로 지정하면 런처가 이후 온라인 확인에서 그 판을 자동으로 준비합니다.
 
 저장 한도 안내는 보류된 권장판에 적용합니다. 온라인 확인에서 해당 권장판이 바뀌면 기존 안내를 해제합니다. 공간 확보가 필요하면 관리자는 해당 portable 설치의 런처와 여기서 시작한 DT 프로그램을 정상 종료합니다. `launcher-update-state`의 일반·개발자 상태에서 `active`, `previous`, `pending`, `trial`이 참조하는 슬롯을 모두 확인해 유지합니다. `launcher-versions`에서 그 외 슬롯만 별도의 사용자 소유 보관 위치로 이동합니다. 슬롯 이름은 버전과 Manifest 해시로 구성됩니다. 상태 파일과 고정 실행 파일은 유지합니다. 원래 경로에서 런처를 다시 실행해 다운로드가 재개되는지 확인합니다.
 

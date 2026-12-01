@@ -11,7 +11,9 @@ public sealed partial class MainWindow
     private bool CanOpenEnrollment => OperatingSystem.IsWindows() && _configurationError is FileNotFoundException &&
         File.Exists(EnrollmentProfilePath);
 
-    private async Task OpenEnrollmentAsync()
+    private Task OpenEnrollmentAsync() => OpenEnrollmentAsync(EnrollmentProfilePath);
+
+    internal async Task OpenEnrollmentAsync(string profilePath, Func<string, string?>? finishShortcuts = null)
     {
         var dialog = new Window
         {
@@ -20,7 +22,7 @@ public sealed partial class MainWindow
         };
         var profileSummary = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var name = Identify(new TextBox { Watermark = "예: lab-pc01", MaxLength = 60 }, "enrollment-pc-name", "PC 이름");
-        var status = Identify(new TextBlock { TextWrapping = TextWrapping.Wrap }, "enrollment-status", "등록 상태");
+        var status = Identify(new SelectableTextBlock { TextWrapping = TextWrapping.Wrap }, "enrollment-status", "등록 상태");
         var request = Identify(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, IsVisible = false },
             "enrollment-request-path", "전달할 등록 요청 파일");
         var prepare = new Button { Content = "등록 요청 만들기", IsEnabled = false };
@@ -40,7 +42,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                var profile = await EnrollmentWizard.ReadProfileAsync(EnrollmentProfilePath);
+                var profile = await EnrollmentWizard.ReadProfileAsync(profilePath);
                 if (profile.Role != LauncherBuildInfo.Profile)
                 {
                     status.Text = "이 런처에 맞는 일반 또는 개발자 등록 프로필을 관리자에게 요청하세요.";
@@ -54,7 +56,7 @@ public sealed partial class MainWindow
                     if (session.Profile != profile) throw new InvalidDataException("Enrollment profile changed.");
                     name.Text = session.Bundle.ClientId;
                     name.IsReadOnly = true;
-                    ShowRequest(await EnrollmentWizard.PrepareAsync(EnrollmentProfilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile));
+                    ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile));
                 }
                 else prepare.IsEnabled = true;
             }
@@ -84,7 +86,7 @@ public sealed partial class MainWindow
         {
             prepare.IsEnabled = false;
             busy = true;
-            try { ShowRequest(await EnrollmentWizard.PrepareAsync(EnrollmentProfilePath, name.Text?.Trim() ?? "", EnrollmentDirectory, displayedProfile)); }
+            try { ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, name.Text?.Trim() ?? "", EnrollmentDirectory, displayedProfile)); }
             catch (CliArgumentException error) { status.Text = error.Message; prepare.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             {
@@ -102,7 +104,7 @@ public sealed partial class MainWindow
             status.Text = "배포 서버에서 등록과 권한을 확인 중입니다.";
             try
             {
-                var result = await EnrollmentWizard.FinishAsync(EnrollmentProfilePath, sessionPath, ConfigPath, displayedProfile);
+                var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, ConfigPath, displayedProfile, finishShortcuts);
                 confirmed = result.Confirmed;
                 if (confirmed)
                 {

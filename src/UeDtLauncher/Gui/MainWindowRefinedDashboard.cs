@@ -169,6 +169,7 @@ public sealed partial class MainWindow : Window
         if (!File.Exists(ConfigPath) || _configurationError is not null)
         {
             _viewModel.GeneralState = GeneralLauncherState.ConfigurationRequired;
+            CaptureStartupFailure();
             HideStartupSkeleton();
             return;
         }
@@ -195,14 +196,18 @@ public sealed partial class MainWindow : Window
             if (await RefreshCatalog(false, suppressDialog: true) && HasProject)
                 await RefreshAuthorizedSelectionAsync(suppressDialog: true);
         }
-        finally { HideStartupSkeleton(); }
+        finally
+        {
+            CaptureStartupFailure();
+            HideStartupSkeleton();
+        }
     }
 
     private void HideStartupSkeleton()
     {
         if (!_showStartupSkeleton) return;
         _showStartupSkeleton = false;
-        if (IsPresentationVisible && !ShowsProjectCards) Build();
+        if (IsPresentationVisible && (!ShowsProjectCards || StartupFailureVisible)) Build();
     }
 
     private void LoadConfig() => ApplyDisplayConfig(ReadDisplayConfig(ConfigPath));
@@ -248,6 +253,7 @@ public sealed partial class MainWindow : Window
             _presentation.Title = "런처 설정을 확인해 주세요.";
             RecordDeveloperHistory("화면 설정", "확인", LauncherHistoryResult.Failed);
             SetErrorDetails(error);
+            if (!_startupInitialized) _startupSupportId = error.SupportId;
             _installState = "설정 확인 필요";
             _installDetail = missing && IsDeveloper ? $"설정 파일이 없습니다: {ConfigPath}" : error.Message;
             _viewModel.GeneralState = GeneralLauncherState.ConfigurationRequired;

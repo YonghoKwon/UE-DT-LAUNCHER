@@ -92,8 +92,10 @@ public static partial class Program
         return new(existing.SchemaVersion, existing.KeyId, key.ExportSubjectPublicKeyInfoPem());
     }
 
-    private static async Task<int> RunEnrollmentWizardAsync(string[] args)
+    internal static async Task<int> RunEnrollmentWizardAsync(string[] args, TextWriter? output = null,
+        Func<string, string?>? finishShortcuts = null)
     {
+        output ??= Console.Out;
         var names = args[0] switch
         {
             "prepare" => new[] { "--profile", "--name", "--output" },
@@ -112,16 +114,17 @@ public static partial class Program
         if (args[0] == "prepare")
         {
             var prepared = await EnrollmentWizard.PrepareAsync(options["--profile"], options["--name"], options["--output"]);
-            Console.WriteLine($"이 공개 요청 파일만 관리자에게 전달하세요. {prepared.RequestPath}");
-            Console.WriteLine($"완료할 때 사용할 세션 파일은 이 PC에 보관하세요. {prepared.SessionPath}");
-            if (!prepared.HasObservation) Console.WriteLine("등록 요청이 서버에 도달한 주소를 확인하지 못했습니다. 관리자에게 허용 IP 확인을 요청하세요.");
+            output.WriteLine($"이 공개 요청 파일만 관리자에게 전달하세요. {prepared.RequestPath}");
+            output.WriteLine($"완료할 때 사용할 세션 파일은 이 PC에 보관하세요. {prepared.SessionPath}");
+            if (!prepared.HasObservation) output.WriteLine("등록 요청이 서버에 도달한 주소를 확인하지 못했습니다. 관리자에게 허용 IP 확인을 요청하세요.");
             return 0;
         }
-        var result = await EnrollmentWizard.FinishAsync(options["--profile"], options["--session"], options["--output"]);
-        Console.WriteLine($"진단 보고서 {result.ReportPath}");
-        Console.WriteLine(result.Confirmed ? "등록을 확인하고 런처 구성을 저장했습니다." :
+        var result = await EnrollmentWizard.FinishAsync(options["--profile"], options["--session"], options["--output"],
+            finishShortcuts: finishShortcuts);
+        output.WriteLine($"진단 보고서 {result.ReportPath}");
+        output.WriteLine(result.Confirmed ? "등록을 확인하고 런처 구성을 저장했습니다." :
             "등록을 확인하지 못했습니다. 진단 보고서와 관리자 등록 상태를 확인한 뒤 같은 enroll finish 명령을 다시 실행하세요.");
-        if (result.ShortcutNotice is not null) Console.WriteLine(result.ShortcutNotice);
+        if (result.ShortcutNotice is not null) output.WriteLine(result.ShortcutNotice);
         return result.Confirmed ? 0 : 1;
     }
 

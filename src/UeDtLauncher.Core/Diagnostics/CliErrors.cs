@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
 
 namespace UeDtLauncher;
 
@@ -12,24 +14,104 @@ public static class CliErrors
         ConfigureStream(error: false);
     }
 
-    private static void ConfigureStream(bool error)
+    [SupportedOSPlatform("windows")]
+    internal static TextWriter? ConfigurePowerShellRedirectedConsole()
+    {
+        ConfigureStream(error: true, quoteLines: true);
+        return ConfigureStream(error: false, quoteLines: true);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void ConfigureWindowsConsole()
+    {
+        var output = GetStdHandle(-11);
+        var error = GetStdHandle(-12);
+        if (GetConsoleMode(output, out _)) Console.SetOut(new UnicodeConsoleWriter(output));
+        if (GetConsoleMode(error, out _)) Console.SetError(new UnicodeConsoleWriter(error));
+    }
+
+    private sealed class UnicodeConsoleWriter(IntPtr handle) : TextWriter
+    {
+        public override Encoding Encoding => Encoding.Unicode;
+        public override void Write(char value) => Write(value.ToString());
+        public override void WriteLine(string? value) => Write(value + NewLine);
+
+        public override void Write(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return;
+            var offset = 0;
+            while (offset < value.Length)
+            {
+                var length = Math.Min(8192, value.Length - offset);
+                if (offset + length < value.Length && char.IsHighSurrogate(value[offset + length - 1])) length--;
+                var chunk = offset == 0 && length == value.Length ? value : value.Substring(offset, length);
+                if (!WriteConsole(handle, chunk, (uint)length, out var written, IntPtr.Zero) || written == 0)
+                    throw new IOException("Windows console output is unavailable.", Marshal.GetLastWin32Error());
+                offset += (int)written;
+            }
+        }
+    }
+
+    // PowerShell 7 can decode native pipes with a legacy code page that cannot
+    // represent Korean at all. JSON string escapes survive that decoding.
+    private sealed class PowerShellWriter(TextWriter output) : TextWriter
+    {
+        private readonly StringBuilder _line = new();
+        public override Encoding Encoding => output.Encoding;
+
+        public override void Write(char value)
+        {
+            if (value == '\n') Publish();
+            else _line.Append(value);
+        }
+
+        public override void Write(string? value)
+        {
+            if (value is null) return;
+            foreach (var character in value) Write(character);
+        }
+
+        public override void WriteLine(string? value)
+        {
+            Write(value);
+            Publish();
+        }
+
+        public override void Flush()
+        {
+            if (_line.Length > 0) Publish();
+            output.Flush();
+        }
+
+        private void Publish()
+        {
+            if (_line.Length > 0 && _line[^1] == '\r') _line.Length--;
+            output.WriteLine(System.Text.Json.JsonSerializer.Serialize(_line.ToString()));
+            _line.Clear();
+        }
+    }
+
+    private static TextWriter? ConfigureStream(bool error, bool quoteLines = false)
     {
         if (OperatingSystem.IsWindows())
         {
             // Do not initialize Console's cached redirection state while a WinExe has no console/standard handles yet.
-            if (RedirectedStandardHandle(error ? -12 : -11) == IntPtr.Zero) return;
+            if (RedirectedStandardHandle(error ? -12 : -11) == IntPtr.Zero) return null;
         }
-        else if (!(error ? Console.IsErrorRedirected : Console.IsOutputRedirected)) return;
+        else if (!(error ? Console.IsErrorRedirected : Console.IsOutputRedirected)) return null;
 
         try
         {
             var stream = error ? Console.OpenStandardError() : Console.OpenStandardOutput();
-            if (ReferenceEquals(stream, Stream.Null) || !stream.CanWrite) return;
-            var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+            if (ReferenceEquals(stream, Stream.Null) || !stream.CanWrite) return null;
+            var raw = TextWriter.Synchronized(new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true });
+            var writer = quoteLines ? new PowerShellWriter(raw) : raw;
             if (error) Console.SetError(writer);
             else Console.SetOut(writer);
+            return raw;
         }
         catch (IOException) { /* Preserve Console's existing behavior for unavailable handles. */ }
+        return null;
     }
 
     internal static IntPtr RedirectedStandardHandle(int id)
@@ -42,6 +124,9 @@ public static class CliErrors
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GetStdHandle(int id);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetFileType(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+    [DllImport("kernel32.dll", EntryPoint = "WriteConsoleW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool WriteConsole(IntPtr handle, string text, uint length, out uint written, IntPtr reserved);
 
     public static string Write(TextWriter output, Exception error, bool details = false, bool server = false)
     {

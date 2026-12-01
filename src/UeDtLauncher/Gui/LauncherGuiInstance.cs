@@ -15,26 +15,40 @@ internal sealed class LauncherGuiInstance : IDisposable
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _listener;
 
-    private LauncherGuiInstance(string pipeName, SingleInstanceLock lease)
+    private LauncherGuiInstance(string pipeName, SingleInstanceLock lease, string? configPath)
     {
         _lease = lease;
         // Publish a receiver before Avalonia starts loading fonts, assets and the window.
         var server = CreateReceiver(pipeName);
-        _listener = ListenAsync(pipeName, server, _stop.Token);
+        if (configPath is null)
+        {
+            _listener = ListenAsync(pipeName, server, _stop.Token);
+            return;
+        }
+        var configPipe = ConfigPipe(pipeName, configPath);
+        NamedPipeServerStream configReceiver;
+        try { configReceiver = CreateReceiver(configPipe); }
+        catch { server.Dispose(); _stop.Dispose(); throw; }
+        _listener = Task.WhenAll(ListenAsync(pipeName, server, _stop.Token),
+            ListenAsync(configPipe, configReceiver, _stop.Token));
     }
 
-    internal static LauncherGuiInstance? AcquireOrActivate(string preferencesPath, LauncherEdition edition) =>
-        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: false).GetAwaiter().GetResult().Instance;
+    internal static LauncherGuiInstance? AcquireOrActivate(string preferencesPath, LauncherEdition edition,
+        string? configPath = null, bool explicitConfig = false) =>
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: false, configPath, explicitConfig).GetAwaiter().GetResult().Instance;
 
-    internal static bool ActivateExisting(string preferencesPath, LauncherEdition edition) =>
-        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: true).GetAwaiter().GetResult().Activated;
+    internal static bool ActivateExisting(string preferencesPath, LauncherEdition edition, string? configPath = null,
+        TimeSpan? wait = null) =>
+        AcquireOrActivateAsync(preferencesPath, edition, activateOnly: true, configPath, configPath is not null, wait)
+            .GetAwaiter().GetResult().Activated;
 
-    internal static LauncherGuiInstance? TryReserve(string preferencesPath, LauncherEdition edition, string? attempt = null)
+    internal static LauncherGuiInstance? TryReserve(string preferencesPath, LauncherEdition edition, string? attempt = null,
+        string? configPath = null)
     {
         var (pipe, lockPath) = Endpoint(preferencesPath, edition, attempt);
         if (!SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishWindowsContention: OperatingSystem.IsWindows()))
             return null;
-        try { return new(pipe, lease!); }
+        try { return new(pipe, lease!, configPath); }
         catch { lease!.Dispose(); throw; }
     }
 
@@ -73,10 +87,12 @@ internal sealed class LauncherGuiInstance : IDisposable
     }
 
     private static async Task<(LauncherGuiInstance? Instance, bool Activated)> AcquireOrActivateAsync(
-        string preferencesPath, LauncherEdition edition, bool activateOnly)
+        string preferencesPath, LauncherEdition edition, bool activateOnly, string? configPath, bool explicitConfig,
+        TimeSpan? wait = null)
     {
         var (pipe, lockPath) = Endpoint(preferencesPath, edition);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(activateOnly ? 2 : 30));
+        var activationPipe = explicitConfig ? ConfigPipe(pipe, configPath!) : pipe;
+        using var timeout = new CancellationTokenSource(wait ?? TimeSpan.FromSeconds(activateOnly ? 2 : 30));
         var token = timeout.Token;
         var acknowledgement = new byte[1];
         try
@@ -85,10 +101,10 @@ internal sealed class LauncherGuiInstance : IDisposable
             {
                 if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease))
                 {
-                    try { return (new(pipe, lease!), false); }
+                    try { return (new(pipe, lease!, configPath), false); }
                     catch { lease!.Dispose(); throw; }
                 }
-                using var client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut,
+                using var client = new NamedPipeClientStream(".", activationPipe, PipeDirection.InOut,
                     PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
                 try
                 {
@@ -103,8 +119,12 @@ internal sealed class LauncherGuiInstance : IDisposable
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         if (activateOnly) return (null, false);
+        if (explicitConfig) throw new LauncherConfigActivationException();
         throw new IOException("기존 런처 창을 열 수 없습니다.");
     }
+
+    private static string ConfigPipe(string pipe, string path) =>
+        pipe + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())))[..32];
 
     internal void SetActivationHandler(Func<CancellationToken, Task<bool>> activate) => _activation.SetResult(activate);
 
@@ -153,3 +173,5 @@ internal sealed class LauncherGuiInstance : IDisposable
         }
     }
 }
+
+internal sealed class LauncherConfigActivationException : Exception;

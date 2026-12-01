@@ -1,0 +1,126 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Xunit;
+
+namespace UeDtLauncher.Tests;
+
+public sealed class LauncherShortcutTests
+{
+    [Fact]
+    public void ShortcutTargetsFixedEntryAndKeepsExistingArgumentsWhenTheTargetMoves()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        var desktop = Path.Combine(root.Path, "desktop");
+        var programs = Path.Combine(root.Path, "programs");
+        var first = MakeFile("처음 설치", "UeDtLauncher.exe");
+        var slot = MakeFile(Path.Combine("처음 설치", "launcher-versions", "2.0.0"), "UeDtLauncher.exe");
+        var second = MakeFile("새 설치", "UeDtLauncher.exe");
+        var config = MakeFile("설정 폴더", "사용자.json");
+        var arguments = "shortcut-gui --config \"" + config + "\"";
+
+        var registered = WindowsIntegration.CreateLauncherShortcuts(config, slot, desktop, programs);
+        Assert.Empty(registered.Failures);
+        Assert.Equal(2, registered.Paths.Count);
+        foreach (var path in registered.Paths)
+        {
+            Assert.Equal((first, arguments, Path.GetDirectoryName(config)), ReadShortcut(path));
+        }
+
+        var repeated = WindowsIntegration.CreateLauncherShortcuts(config, slot, desktop, programs);
+        Assert.Empty(repeated.Failures);
+        Assert.Equal(registered.Paths, repeated.Paths);
+        var workingDirectory = Path.Combine(root.Path, "custom");
+        using (var previousLink = new WindowsShellLink(registered.Paths[0]))
+        {
+            previousLink.Arguments = "gui --config \"" + config + "\"";
+            previousLink.WorkingDirectory = workingDirectory;
+            previousLink.Save(registered.Paths[0]);
+        }
+        var moved = WindowsIntegration.CreateLauncherShortcuts(config, second, desktop, programs);
+        Assert.Empty(moved.Failures);
+        Assert.Equal(registered.Paths, moved.Paths);
+        Assert.Equal((second, arguments, workingDirectory), ReadShortcut(moved.Paths[0]));
+        Assert.Equal((second, arguments, Path.GetDirectoryName(config)), ReadShortcut(moved.Paths[1]));
+
+        var collision = File.ReadAllBytes(registered.Paths[0]);
+        File.Delete(registered.Paths[0]);
+        using (var other = new WindowsShellLink { TargetPath = second, Arguments = "run" })
+            other.Save(registered.Paths[0]);
+        var differentLink = File.ReadAllBytes(registered.Paths[0]);
+        Assert.NotEqual(collision, differentLink);
+        var partial = WindowsIntegration.CreateLauncherShortcuts(config, second, desktop, programs);
+        Assert.Equal(new LauncherShortcutFailure("desktop", "shortcut-conflict"), Assert.Single(partial.Failures));
+        Assert.Equal(registered.Paths[1], Assert.Single(partial.Paths));
+        Assert.Equal(differentLink, File.ReadAllBytes(registered.Paths[0]));
+
+        string MakeFile(string folder, string name)
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(root.Path, folder));
+            var file = Path.Combine(directory.FullName, name);
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) File.Copy(ConsoleStreamsTests.Launcher, file);
+            else File.WriteAllText(file, "{}");
+            return file;
+        }
+    }
+
+    [Fact]
+    public void CurrentSlotRejectsAnOlderFixedEntryAndExplicitShortcutSkipsOlderSlots()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        var old = Path.Combine(root.Path, "UeDtLauncher.exe");
+        File.Copy(Environment.ProcessPath!, old);
+        var slot = Path.Combine(Directory.CreateDirectory(Path.Combine(root.Path, "launcher-versions", "2.0.0")).FullName, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, slot);
+        var config = Path.Combine(root.Path, "selection.json");
+        File.WriteAllText(config, "{}");
+        var desktop = Path.Combine(root.Path, "desktop");
+        var programs = Path.Combine(root.Path, "programs");
+
+        var result = WindowsIntegration.CreateLauncherShortcuts(config, slot, desktop, programs);
+        Assert.Empty(result.Paths);
+        Assert.Equal(new LauncherShortcutFailure("launcher", "shortcut-launcher-upgrade-required"), Assert.Single(result.Failures));
+        Assert.False(Directory.Exists(desktop));
+        Assert.False(Directory.Exists(programs));
+        Assert.False(LauncherUpdateStartup.CanDelegateLauncherStart(old, configBoundShortcut: true));
+        Assert.True(LauncherUpdateStartup.CanDelegateLauncherStart(slot, configBoundShortcut: true));
+        Assert.True(LauncherUpdateStartup.CanDelegateLauncherStart(old, configBoundShortcut: false));
+
+        var shortcutArgs = new[] { "shortcut-gui", "--config", config };
+        Assert.True(LauncherUpdateStartup.WantsGui(shortcutArgs));
+        Assert.Equal(new[] { "--config", config }, Program.GuiArgs(shortcutArgs));
+        Assert.False(LauncherUpdateStartup.WantsGui(["shortcut-gui"]));
+    }
+
+    [Fact]
+    public void ShortcutFailuresRecordTheSameSupportIdAndOnlyTheFixedCodes()
+    {
+        using var root = new TempDirectory();
+        using var errors = new StringWriter();
+        Program.WriteShortcutFailures([new("desktop", "file-access-denied"), new("start-menu", "storage-failed")], errors, root.Path);
+        var log = Assert.Single(Directory.EnumerateFiles(root.Path, "crash-*.json"));
+        using var document = JsonDocument.Parse(File.ReadAllText(log));
+        var lines = errors.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Length);
+        var id = Regex.Match(lines[0], "지원 ID: ([a-f0-9]{32})$").Groups[1].Value;
+        Assert.NotEmpty(id);
+        Assert.EndsWith(id, lines[1]);
+        Assert.Equal("shortcuts-create:" + id, document.RootElement.GetProperty("source").GetString());
+        Assert.Equal("desktop/file-access-denied, start-menu/storage-failed", document.RootElement.GetProperty("message").GetString());
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static (string, string, string?) ReadShortcut(string path)
+    {
+        using var shortcut = new WindowsShellLink(path);
+        return (shortcut.TargetPath, shortcut.Arguments, shortcut.WorkingDirectory);
+    }
+
+    private sealed class TempDirectory : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("uedt-shortcut-");
+        internal string Path => _directory.FullName;
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
+}

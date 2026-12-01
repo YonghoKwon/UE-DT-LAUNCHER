@@ -18,7 +18,7 @@
 | 1 | Windows PowerShell 또는 Linux PC 터미널 | 아래 `enroll prepare --profile` 명령으로 같은 요청을 만듭니다. |
 | 2 | PC 사용자 | 표시된 `.enroll.json` 한 개를 승인된 사내 파일 경로로 운영자에게 전달합니다. `enrollment-session.json`과 개인키는 PC에 둡니다. |
 | 3 | 서버 운영자 / Linux 터미널 | `UeDtLauncher.DistributionServer console --config server.json`의 **14 신규 PC 등록**을 엽니다. PC가 보고한 IP와 등록 요청이 서버에 도달한 주소가 나란히 표시됩니다. 허용 IP/CIDR을 별도로 확인해 입력합니다. 정확한 트랙들과 승인된 개발자 PC의 업로드 허용을 선택한 뒤 미리보기를 확인합니다. `REGISTER <PC 이름>`을 입력하면 적용됩니다. |
-| 4 | 등록한 PC / GUI 또는 CLI | 운영자 등록 후 **등록 확인 및 진단** 또는 `enroll finish --profile … --session …`을 실행합니다. CLI는 준비에 사용한 승인된 원본 프로필을 다시 지정합니다. 서명된 Catalog 확인이 성공하면 운영 구성 파일을 게시합니다. `<output>.doctor.json`에서 설치 준비 상태와 추가 조치를 확인합니다. 등록 대기나 연결 실패 후에는 같은 완료 동작을 다시 실행합니다. |
+| 4 | 등록한 PC / GUI 또는 CLI | 운영자 등록 후 **등록 확인 및 진단** 또는 `enroll finish --profile … --session …`을 실행합니다. CLI는 준비에 사용한 승인된 원본 프로필을 다시 지정합니다. 서명된 Catalog 확인이 성공하면 운영 설정과 진단 결과를 저장합니다. Windows는 바탕화면과 시작 메뉴에 바로가기를 만듭니다. 만들지 못한 위치가 있으면 등록을 완료한 뒤 지원 ID를 표시합니다. 등록 대기나 연결 실패 후에는 같은 완료 동작을 다시 실행합니다. |
 
 Windows PowerShell에서 다음 명령을 사용합니다. Linux에서는 `./UeDtLauncher`와 Linux 경로로 같은 인수를 전달합니다.
 

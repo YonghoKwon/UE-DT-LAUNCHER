@@ -141,7 +141,7 @@ internal static class LauncherUpdateStartup
                     return ProbeAsync(update.Executable(slot), expected, token).GetAwaiter().GetResult();
                 });
                 if (output is null) return false;
-                Console.Write(output);
+                Program.MachineStdout().Write(output);
                 return true;
             }
 
@@ -151,6 +151,9 @@ internal static class LauncherUpdateStartup
                 return false;
             }
             var initial = update.ReadState();
+            var configBoundShortcut = Program.StartsShortcutGui(args);
+            var activationConfig = gui && LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: _root)
+                .ConfigSource == LauncherConfigSource.Explicit ? configPath : null;
             TrialProcess? promoted = null;
             var lockUnavailable = false;
             SingleInstanceLock? lease = null;
@@ -162,10 +165,10 @@ internal static class LauncherUpdateStartup
                 {
                     var state = update.RecoverStartupState();
                     var ownsSession = !gui || HoldSession(update);
-                    if (!ownsSession && ActivateExistingGui()) return true;
+                    if (!ownsSession && ActivateExistingGui(activationConfig)) return true;
                     if (ownsSession && state.Pending is { } pending)
                     {
-                        promoted = TryCandidate(update, config, state, pending, args, gui);
+                        promoted = TryCandidate(update, config, state, pending, args, gui, configPath, configBoundShortcut);
                         if (promoted is null) state = update.ReadState();
                     }
                     initial = state;
@@ -173,7 +176,12 @@ internal static class LauncherUpdateStartup
             }
             else if (gui && !lockUnavailable)
             {
-                if (ActivateExistingGui() || initial.Trial is not null) return true;
+                if (ActivateExistingGui(activationConfig)) return true;
+                if (initial.Trial is not null)
+                {
+                    if (activationConfig is null || ActivateExistingGui(activationConfig, TimeSpan.FromSeconds(30))) return true;
+                    throw new LauncherConfigActivationException();
+                }
                 HoldSession(update);
             }
             if (promoted is not null)
@@ -198,8 +206,10 @@ internal static class LauncherUpdateStartup
             using var normal = UseKnownSlot(update.ConfirmedSlots(initial), (slot, token) =>
             {
                 update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                var target = update.Executable(slot);
+                if (!CanDelegateLauncherStart(target, configBoundShortcut)) return null;
                 ReleaseSession();
-                return Start(update.Executable(slot), launchArgs, "active");
+                return Start(target, launchArgs, "active");
             });
             if (normal is null) return false;
             if (!gui)
@@ -217,8 +227,11 @@ internal static class LauncherUpdateStartup
         }
     }
 
-    private static bool ActivateExistingGui() =>
-        LauncherGuiInstance.ActivateExisting(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+    private static bool ActivateExistingGui(string? configPath, TimeSpan? wait = null) =>
+        LauncherGuiInstance.ActivateExisting(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition, configPath, wait);
+
+    internal static bool CanDelegateLauncherStart(string executable, bool configBoundShortcut) =>
+        !configBoundShortcut || WindowsIntegration.SupportsConfigBoundShortcuts(executable);
 
     internal static void ReleaseSession()
     {
@@ -322,7 +335,7 @@ internal static class LauncherUpdateStartup
         _session is not null || update.TrySession(out _session);
 
     private static TrialProcess? TryCandidate(PortableLauncherUpdate update, LauncherConfig config, LauncherUpdateState state,
-        LauncherUpdateSlot pending, string[] args, bool gui)
+        LauncherUpdateSlot pending, string[] args, bool gui, string configPath, bool configBoundShortcut)
     {
         var candidateExited = 0;
         try
@@ -336,6 +349,10 @@ internal static class LauncherUpdateStartup
         }
         catch (Exception error) when (Expected(error)) { return null; }
 
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var build = VerifyPendingCandidate(update, config, state, pending, configBoundShortcut, timeout.Token);
+        if (build is null) return null;
+        var executable = update.Executable(pending);
         Process? candidate = null;
         NamedPipeServerStream? channel = null;
         LauncherGuiInstance? productionReceiver = null;
@@ -343,9 +360,6 @@ internal static class LauncherUpdateStartup
         var published = 0;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var build = update.VerifySlotAsync(config, pending, timeout.Token).GetAwaiter().GetResult();
-            var executable = update.Executable(pending);
             update.Save(state with { Trial = pending });
             ProbeAsync(executable, build, timeout.Token).GetAwaiter().GetResult();
             var name = Guid.NewGuid().ToString("N");
@@ -370,7 +384,7 @@ internal static class LauncherUpdateStartup
             CompleteTrialAsync(channel, () =>
             {
                 if (!gui) return;
-                productionReceiver = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition)
+                productionReceiver = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition, configPath: configPath)
                     ?? throw new IOException("The launcher activation receiver is in use.");
                 productionReceiver.SetActivationHandler(token => Volatile.Read(ref published) != 0 && !candidate.HasExited
                     ? LauncherGuiInstance.ActivateTrialAsync(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition, name, token)
@@ -413,6 +427,23 @@ internal static class LauncherUpdateStartup
                 candidate?.Dispose();
             }
         }
+    }
+
+    // The caller holds the startup lock. Verify signed bytes before making a
+    // capability rejection durable, so corrupt files cannot set that reason.
+    internal static LauncherPayloadBuild? VerifyPendingCandidate(PortableLauncherUpdate update, LauncherConfig config,
+        LauncherUpdateState state, LauncherUpdateSlot pending, bool configBoundShortcut, CancellationToken token)
+    {
+        LauncherPayloadBuild build;
+        try { build = update.VerifySlotAsync(config, pending, token).GetAwaiter().GetResult(); }
+        catch (Exception error) when (Expected(error))
+        {
+            update.Reject(state, pending, error is OperationCanceledException ? "startup-timeout" : "startup-verification-failed");
+            return null;
+        }
+        if (CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut)) return build;
+        update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason);
+        return null;
     }
 
     internal static async Task ReadPhaseAsync(Stream pipe, byte expected, CancellationToken token)

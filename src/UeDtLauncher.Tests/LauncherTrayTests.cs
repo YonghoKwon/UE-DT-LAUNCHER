@@ -231,6 +231,9 @@ public sealed class LauncherTrayTests
         {
             var model = (LauncherDashboardViewModel)Field(window, "_viewModel");
             await window.CheckTrayUpdatesAsync();
+            Assert.Equal(fixture.Clock.GetUtcNow(), window.TrayStatus.LastCheckedAt);
+            Assert.False(window.TrayStatus.Checking);
+            Assert.Equal("새 버전 있음", window.TrayStatus.UpdateLabel);
             Assert.Equal(["demo", "second"], fixture.Backend.Checks.Select(check => check.ProjectId));
             Assert.All(fixture.Backend.Checks, check => Assert.Equal("2.0.0", check.Selection?.Version));
             Assert.Equal(0, fixture.Backend.Executions);
@@ -247,6 +250,7 @@ public sealed class LauncherTrayTests
                 fixture.Clock.Advance(TimeSpan.FromSeconds(1));
                 await window.PollStatusAsync();
                 Assert.Equal(4, fixture.Backend.Checks.Count);
+                Assert.Equal(fixture.Clock.GetUtcNow(), window.TrayStatus.LastCheckedAt);
                 Assert.Equal(0, fixture.Backend.Executions);
             }
         }
@@ -496,7 +500,26 @@ public sealed class LauncherTrayTests
         private long _timestamp;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _timestamp;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(_timestamp);
         internal void Advance(TimeSpan time) => _timestamp += time.Ticks;
+    }
+
+    [Fact]
+    public void NamedActivationMatchesTheSettingsWithoutChangingTheLegacyEndpoint()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var temp = new TempDirectory();
+        var preferences = Path.Combine(temp.Path, "preferences.json");
+        var config = Path.Combine(temp.Path, "설정.json");
+        using var owner = LauncherGuiInstance.TryReserve(preferences, LauncherEdition.General, configPath: config);
+        Assert.NotNull(owner);
+        var activations = 0;
+        owner.SetActivationHandler(_ => { Interlocked.Increment(ref activations); return Task.FromResult(true); });
+        Assert.True(LauncherGuiInstance.ActivateExisting(preferences, LauncherEdition.General, config));
+        Assert.False(LauncherGuiInstance.ActivateExisting(preferences, LauncherEdition.General,
+            Path.Combine(temp.Path, "other.json"), TimeSpan.FromMilliseconds(250)));
+        Assert.True(LauncherGuiInstance.ActivateExisting(preferences, LauncherEdition.General));
+        Assert.Equal(2, activations);
     }
 
     private sealed class Backend : ILauncherUiBackend

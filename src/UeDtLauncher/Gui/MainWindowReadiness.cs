@@ -7,7 +7,7 @@ namespace UeDtLauncher.Gui;
 public sealed partial class MainWindow
 {
     private DoctorReport? _lastDoctorReport;
-    internal Window ShowReadinessDialog()
+    internal Window ShowReadinessDialog(bool onlineOnOpen = false)
     {
         var path = ConfigPath;
         var target = _configurationError is null ? DoctorTarget.From(_config) with { ProjectId = _selectedProject.ProjectId } : null;
@@ -65,7 +65,7 @@ public sealed partial class MainWindow
         var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) => { if (PresentationWindow.Clipboard is { } clipboard) await clipboard.SetTextAsync(support.Text ?? ""); }, 40), "readiness-copy", "점검 지원 ID 복사");
         dialog = AccessibleDialog("연결·준비 상태 점검", new StackPanel { Spacing = 14, Children = { summary, resultBody, support } }, close, copy, onlineButton);
         dialog.Closed += (_, _) => cancellation.Cancel();
-        dialog.Opened += async (_, _) => await CheckAsync(false);
+        dialog.Opened += async (_, _) => await CheckAsync(onlineOnOpen);
         dialog.Show(PresentationWindow);
         return dialog;
     }

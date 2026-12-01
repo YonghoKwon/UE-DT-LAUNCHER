@@ -8,10 +8,22 @@ namespace UeDtLauncher;
 
 public static partial class Program
 {
+    private static TextWriter? _powerShellRawStdout;
+
+    // The handler that emits the document knows its format. Help and error text
+    // stay on the normal writers even when the requested command usually emits JSON.
+    internal static TextWriter MachineStdout(TextWriter? writer = null)
+    {
+        var stdout = Console.Out;
+        return writer is null || ReferenceEquals(writer, stdout) ? _powerShellRawStdout ?? stdout : writer;
+    }
+
+    private static TextWriter DocumentProgress => _powerShellRawStdout is null ? Console.Out : Console.Error;
+
     private static readonly string[] KnownSubcommands =
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
-        "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "operation", "scheduled-check"
+        "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check"
     };
 
     [STAThread]
@@ -27,25 +39,43 @@ public static partial class Program
             return ReadPortableInstallInfo(args);
 
         try { return RunEntry(ref args); }
-        finally { LauncherUpdateStartup.ReleaseSession(); }
+        finally
+        {
+            _powerShellRawStdout = null;
+            LauncherUpdateStartup.ReleaseSession();
+        }
     }
 
     private static int RunEntry(ref string[] args)
     {
+        var powershell = OperatingSystem.IsWindows() && args.Length > 1 &&
+            args[0].Equals("--powershell", StringComparison.OrdinalIgnoreCase) &&
+            !LauncherUpdateStartup.WantsGui(args[1..]) && args[1] != "runtime-host";
+        if (powershell) args = args[1..];
         // Attach before delegation so the fixed entry point preserves the caller's redirected streams.
         if (!LauncherUpdateStartup.WantsGui(args))
         {
             if (OperatingSystem.IsWindows()) AttachParentConsole();
-            CliErrors.ConfigureRedirectedConsole();
+            if (OperatingSystem.IsWindows() && powershell)
+                _powerShellRawStdout = CliErrors.ConfigurePowerShellRedirectedConsole();
+            else CliErrors.ConfigureRedirectedConsole();
+            if (OperatingSystem.IsWindows()) CliErrors.ConfigureWindowsConsole();
         }
-        if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit)) return updateExit;
+        try
+        {
+            if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit)) return updateExit;
+        }
+        catch (LauncherConfigActivationException ex) when (OperatingSystem.IsWindows())
+        {
+            return ShowWindowsStartupFailure(ex, null);
+        }
         var wantsGui = Has(args, "--gui");
         var wantsCli = Has(args, "--cli");
         var isGui = StartsGui(args);
         CrashReporter.Install(Path.Combine(LauncherUpdateStartup.BaseDirectory, "logs"));
         if (args.SequenceEqual(new[] { "--build-info" }))
         {
-            Console.WriteLine(JsonSerializer.Serialize(new { version=LauncherBuildInfo.Version, edition=LauncherBuildInfo.Edition.ToString(), platform=LauncherBuildInfo.Platform },JsonFiles.Options));
+            MachineStdout().WriteLine(JsonSerializer.Serialize(new { version=LauncherBuildInfo.Version, edition=LauncherBuildInfo.Edition.ToString(), platform=LauncherBuildInfo.Platform },JsonFiles.Options));
             return 0;
         }
         if (args.Length == 1 && args[0].Equals("--version", StringComparison.OrdinalIgnoreCase))
@@ -81,8 +111,10 @@ public static partial class Program
             try
             {
                 var isTrial = LauncherUpdateStartup.IsTrial;
+                var startup = OperatingSystem.IsWindows() ? DiscoverStartup(args) : null;
                 using var instance = isTrial ? null :
-                    LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+                    LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
+                        startup?.ConfigPath, startup?.ConfigSource == LauncherConfigSource.Explicit);
                 if (!isTrial && instance is null) return 0;
                 return BuildAvaloniaApp()
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)
@@ -92,6 +124,10 @@ public static partial class Program
             {
                 CrashReporter.Report(ex, "launcher-update-trial");
                 return 1;
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows())
+            {
+                return ShowWindowsStartupFailure(ex, args);
             }
             catch (Exception ex) when (OperatingSystem.IsLinux())
             {
@@ -107,6 +143,11 @@ public static partial class Program
         }
 
         var result = MainAsync(CliArgs(args, wantsCli)).GetAwaiter().GetResult();
+        if (powershell)
+        {
+            Console.Out.Flush();
+            Console.Error.Flush();
+        }
         if (result == 0 && OperatingSystem.IsLinux() && StartsClientRun(args))
             LauncherUpdateStartup.StageAsync(CancellationToken.None).GetAwaiter().GetResult();
         return result;
@@ -128,13 +169,20 @@ public static partial class Program
 
     internal static bool StartsGui(string[] args)
         => !(Has(args, "--gui") && Has(args, "--cli")) &&
-           (Has(args, "--gui") || (!Has(args, "--cli") && (args.Length == 0 || args[0].Equals("gui", StringComparison.OrdinalIgnoreCase))));
+           (Has(args, "--gui") || (!Has(args, "--cli") && (args.Length == 0 ||
+               args[0].Equals("gui", StringComparison.OrdinalIgnoreCase) || StartsShortcutGui(args))));
+
+    internal static bool StartsShortcutGui(string[] args) =>
+        OperatingSystem.IsWindows() && args.Length == 3 &&
+        args[0].Equals(WindowsIntegration.ShortcutGuiCommand, StringComparison.OrdinalIgnoreCase) &&
+        args[1].Equals("--config", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(args[2]) && !args[2].StartsWith("--", StringComparison.Ordinal);
 
     // Strip a leading "gui" token and any "--gui" token before handing args to Avalonia.
     internal static string[] GuiArgs(string[] args)
     {
         IEnumerable<string> rest = args;
-        if (args.Length > 0 && string.Equals(args[0], "gui", StringComparison.OrdinalIgnoreCase))
+        if (StartsShortcutGui(args) || args.Length > 0 && string.Equals(args[0], "gui", StringComparison.OrdinalIgnoreCase))
         {
             rest = args.Skip(1);
         }
@@ -217,6 +265,7 @@ public static partial class Program
                 "generate-nginx-acl" => await GenerateNginxAclAsync(args.Skip(1).ToArray()),
                 "sample-config" => await WriteSampleConfigAsync(args.Skip(1).ToArray()),
                 "enroll" => await RunEnrollmentAsync(args.Skip(1).ToArray()),
+                "shortcuts" => CreateShortcuts(args.Skip(1).ToArray()),
                 "sign-manifest" => await SignManifestAsync(args.Skip(1).ToArray()),
                 "agent" => await RunAgentClientAsync(args.Skip(1).ToArray()),
                 "credential" => RunCredentialCommand(args.Skip(1).ToArray()),

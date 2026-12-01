@@ -2,6 +2,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using UeDtLauncher.Gui;
 using Xunit;
@@ -10,6 +11,45 @@ namespace UeDtLauncher.Tests;
 
 public sealed class ReadinessUiTests
 {
+    [AvaloniaFact]
+    public async Task InvalidStartupOffersAnExplicitDiagnosisWithoutRunningItAutomatically()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var folder = Directory.CreateTempSubdirectory("uedt-startup-");
+        var config = Path.Combine(folder.FullName, "invalid.json");
+        await File.WriteAllTextAsync(config, "{invalid");
+        var calls = 0;
+        var window = new MainWindow(new(config, LauncherConfigSource.Explicit, true), null, new(), true,
+            preferencesPath: Path.Combine(folder.FullName, "ui.json"), doctor: (path, online, target, _) =>
+            {
+                Assert.Equal(config, path);
+                Assert.False(online);
+                Assert.Null(target);
+                calls++;
+                return Task.FromResult(DoctorPresentation.Complete(new("now", false, "1", "test", [])));
+            });
+        try
+        {
+            window.Show();
+            await window.StartupCompletion;
+            Assert.Equal(0, calls);
+            var id = Assert.Single(window.GetLogicalDescendants().OfType<TextBox>(),
+                box => AutomationProperties.GetAutomationId(box) == "startup-support-id");
+            Assert.True(id.IsReadOnly);
+            Assert.True(LauncherUiError.IsSupportTag(id.Text));
+            var diagnosis = Assert.Single(window.GetLogicalDescendants().OfType<Button>(),
+                button => AutomationProperties.GetAutomationId(button) == "startup-diagnostics");
+            diagnosis.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1, calls);
+        }
+        finally
+        {
+            window.Close();
+            folder.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(System.Net.HttpStatusCode.Unauthorized)]
     [InlineData(System.Net.HttpStatusCode.Forbidden)]

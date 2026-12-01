@@ -20,7 +20,7 @@ public sealed class ConsoleStreamsTests : IDisposable
     }
     private static string Configuration => typeof(ConsoleStreamsTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
     private static string Harness => Path.Combine(Root, "tools/ConsoleStreamHarness/bin", Configuration, "net8.0/ConsoleStreamHarness.dll");
-    private static string Launcher => Path.Combine(Root, "src/UeDtLauncher/bin", typeof(Program).Assembly.GetName().Name!.EndsWith(".Developer") ? "Developer" : "General", Configuration, "net8.0", typeof(Program).Assembly.GetName().Name + ".exe");
+    internal static string Launcher => Path.Combine(Root, "src/UeDtLauncher/bin", typeof(Program).Assembly.GetName().Name!.EndsWith(".Developer") ? "Developer" : "General", Configuration, "net8.0", typeof(Program).Assembly.GetName().Name + ".exe");
 
     private async Task<(int Code, string Output, string Error)> RunAsync(string executable, IEnumerable<string> arguments, string? input = null)
     {
@@ -115,6 +115,27 @@ public sealed class ConsoleStreamsTests : IDisposable
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report));
         Assert.Empty(json.RootElement.GetProperty("text").GetString()!);
         Assert.Equal(1, json.RootElement.GetProperty("exitCode").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("powershell-korean")]
+    [InlineData("pwsh-korean")]
+    public async Task PowerShellDecodesKoreanWithAnUnrelatedConsoleCodePage(string shell)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(temporary);
+        var report = Path.Combine(temporary, "report.json");
+        var file = Path.Combine(temporary, "captured.txt");
+        var missing = Path.Combine(temporary, "한글 설정.json");
+        var launcher = Environment.GetEnvironmentVariable("UE_DT_TEST_PUBLISHED_LAUNCHER") ?? Launcher;
+        var process = await RunAsync("dotnet", [Harness, "console", launcher, shell, report, file, missing]);
+        Assert.Equal(0, process.Code);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report));
+        var screen = json.RootElement.GetProperty("text").GetString();
+        Assert.Contains("런처 설정을 읽거나 검증할 수 없습니다.", screen);
+        Assert.True(screen!.Contains("KOREAN_PIPE_FILE_JSON_OK"),
+            string.Join('\n', screen.Split('\n').TakeLast(30)));
+        Assert.Contains("지원 ID", await File.ReadAllTextAsync(file));
     }
 
     [Theory]

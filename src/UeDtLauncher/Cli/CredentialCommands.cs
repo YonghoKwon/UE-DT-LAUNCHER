@@ -44,7 +44,7 @@ public static partial class Program
         if (action.Equals("status", StringComparison.OrdinalIgnoreCase))
         {
             var inspection = DeviceCredentials.Inspect(name, layout);
-            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(inspection, JsonFiles.Options));
+            MachineStdout().WriteLine(System.Text.Json.JsonSerializer.Serialize(inspection, JsonFiles.Options));
             return inspection.Ready ? 0 : 1;
         }
         if (action == "keygen")

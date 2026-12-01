@@ -52,6 +52,9 @@ internal static class Native
         var input = CreateFile("CONIN$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         SetStdHandle(-10, input); SetStdHandle(-11, buffer); SetStdHandle(-12, buffer);
         var job = CreateJobObject(IntPtr.Zero, null);
+        var launcherExitName = shell == "powershell" ? $"Local\\uedt-console-{Guid.NewGuid():N}" : null;
+        using var launcherExit = launcherExitName is null ? null :
+            new EventWaitHandle(false, EventResetMode.ManualReset, launcherExitName);
         ProcessInformation process = default;
         try
         {
@@ -64,15 +67,21 @@ internal static class Native
                 executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
                 command = Quote(executable) + " /d /c echo CONSOLE_POSITIVE_CONTROL";
             }
-            else if (shell is "powershell" or "powershell-file")
+            else if (shell is "powershell" or "powershell-file" or "powershell-korean" or "pwsh-korean")
             {
-                executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell/v1.0/powershell.exe");
+                executable = shell == "pwsh-korean"
+                    ? Environment.GetEnvironmentVariable("UE_DT_TEST_POWERSHELL7") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell/7/pwsh.exe")
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell/v1.0/powershell.exe");
                 // A real interactive shell stays alive after launching WinExe; do not end -Command before its child can attach.
                 var values = shell == "powershell-file" ? arguments.Skip(1) : arguments;
-                var script = "& '" + target.Replace("'", "''") + "' " + string.Join(" ", values.Select(a => "'" + a.Replace("'", "''") + "'"));
+                var script = "& " + PowerShellQuote(target) + " " + string.Join(" ", values.Select(PowerShellQuote));
                 if (shell == "powershell-file")
                     script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script + " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'";
-                script += "; Start-Sleep -Seconds 2";
+                else if (shell is "powershell-korean" or "pwsh-korean")
+                    script = KoreanProofScript(target, arguments[0], arguments[1]);
+                script += launcherExitName is null ? "; Start-Sleep -Seconds 2"
+                    : $"; $fixtureExit = [Threading.EventWaitHandle]::OpenExisting('{launcherExitName}'); " +
+                      "if (!$fixtureExit.WaitOne(15000)) { throw 'The console launcher child did not exit' }; $fixtureExit.Dispose()";
                 command = Quote(executable) + " -NoLogo -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             }
             else if (shell is "cmd" or "cmd-file")
@@ -97,6 +106,7 @@ internal static class Native
             while (true)
             {
                 if (!QueryInformationJobObject(job, 1, out Accounting state, Marshal.SizeOf<Accounting>(), IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (state.TotalProcesses > 1 && state.ActiveProcesses == 1) launcherExit?.Set();
                 if (state.ActiveProcesses == 0) break;
                 if (Environment.TickCount64 - started > 30000) throw new TimeoutException("Owned console test process did not finish.");
                 Thread.Sleep(20);
@@ -130,6 +140,38 @@ internal static class Native
     }
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
+    private static string PowerShellQuote(string value) => "'" + value.Replace("'", "''") + "'";
+
+    private static string KoreanProofScript(string target, string output, string missing) => $$"""
+        [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)
+        $launcher = {{PowerShellQuote(target)}}
+        $missing = {{PowerShellQuote(missing)}}
+        $file = {{PowerShellQuote(output)}}
+        & $launcher doctor --config $missing --format text
+        Start-Sleep -Milliseconds 700
+        $text = (& $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ }) -join [char]10
+        if ($LASTEXITCODE -ne 1 -or $text -notmatch '지원 ID') {
+            throw "Text or exit code changed (exit=$LASTEXITCODE; characters=$($text.Length)): $text"
+        }
+        $stderr = (& $launcher --powershell run --config $missing 2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }) -join [char]10
+        if ($LASTEXITCODE -ne 1 -or $stderr -notmatch '다음 조치.*지원 ID') { throw 'Korean stderr did not survive' }
+        $argumentError = (& $launcher --powershell doctor --format 2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }) -join [char]10
+        if ($LASTEXITCODE -ne 2 -or $argumentError -notmatch '다음 조치.*지원 ID') { throw 'Argument error lost its standard format' }
+        $json = ((& $launcher --powershell doctor --config $missing --format json | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or -not $json.supportId) { throw 'Piped JSON did not parse' }
+        $name = 'fixture-' + [Guid]::NewGuid().ToString('N')
+        $credential = ((& $launcher --powershell --cli credential status --storage portable --name $name | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $credential -is [string] -or $credential.ready -ne $false) { throw 'Credential status is not a JSON document' }
+        $helpText = (& $launcher --powershell doctor --help | ForEach-Object { ConvertFrom-Json $_ }) -join [char]10
+        if ($LASTEXITCODE -ne 0 -or $helpText -notmatch '접속 프로필') { throw 'Doctor help is not decodable text' }
+        $build = ((& $launcher --powershell --build-info | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $build.version) { throw 'Build info is not a JSON document' }
+        & $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ } | Out-File -Encoding utf8 -LiteralPath $file
+        $saved = Get-Content -LiteralPath $file -Raw
+        if ($LASTEXITCODE -ne 1 -or -not ($saved -match '지원 ID')) { throw 'File text did not survive' }
+        if ([Console]::OutputEncoding.CodePage -ne 437) { throw 'Launcher changed parent encoding' }
+        'KOREAN_PIPE_FILE_JSON_OK'
+        """;
     [StructLayout(LayoutKind.Sequential)] internal struct Coord(short x, short y) { public short X = x; public short Y = y; }
     [StructLayout(LayoutKind.Sequential)] private struct Rectangle { public short Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct BufferInfo { public Coord Size, Cursor; public short Attributes; public Rectangle Window; public Coord Maximum; }
