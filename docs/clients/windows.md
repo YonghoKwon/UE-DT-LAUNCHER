@@ -29,7 +29,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\win-x64.zip
 
 ![Windows 일반 런처 목록 예시](../images/launcher-projects.png)
 
-권장판 변경 화면의 Windows 시험 서버 예시는 [Windows Lab](../guides/windows-test-server.md)에 있습니다.
+권장판 변경 화면의 Windows 시험 서버 예시는 [Windows Lab](../development/windows-lab.md)에 있습니다.
 
 ## 알림 영역
 

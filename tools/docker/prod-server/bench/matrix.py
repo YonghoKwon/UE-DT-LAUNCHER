@@ -20,7 +20,7 @@ from prepare_prod_server import (
 )
 
 ABORT = 3_000_000_000
-SUBNET = ipaddress.ip_network("172.30.229.0/24")
+SUBNET = ipaddress.ip_network("198.51.100.0/24")
 PROJECTS = ("prod-02d-20gb", "prod-02d-1gb", "m7at10-dt")
 
 

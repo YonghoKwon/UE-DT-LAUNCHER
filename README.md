@@ -58,8 +58,8 @@ dotnet test UeDtLauncher.sln -c Release --no-build
 ```
 
 - [목표와 운영 승인 조건](PROJECT_GOALS.md) · [개선 대장](IMPROVEMENTS.md)
-- [작업·검증 지침](AGENTS.md) · [검증 이력](docs/reference/archive/README.md)
-- [Windows 시험 서버 실습](docs/guides/windows-test-server.md) · [서버 번들 제작](docs/operations/server.md#번들-제작)
+- [작업·검증 지침](AGENTS.md) · [검증 이력](docs/archive/README.md)
+- [빌드·게시·검증](docs/development/build-test-release.md) · [Windows 시험 서버 실습](docs/development/windows-lab.md) · [서버 번들 제작](docs/operations/server.md#번들-제작)
 
 <a id="문서-색인"></a>
 <a id="화면-예시"></a>

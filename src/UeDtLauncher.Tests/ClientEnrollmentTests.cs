@@ -84,7 +84,7 @@ public sealed class ClientEnrollmentTests
         var fingerprint = await ClientEnrollment.RunSingleAsync(fixture.Settings, options, output);
         Assert.Equal(before, fixture.Snapshot());
         using var preview = JsonDocument.Parse(output.ToString());
-        Assert.Equal("10.1.2.3", preview.RootElement.GetProperty("reportedAddresses")[0].GetString());
+        Assert.Equal("198.51.100.3", preview.RootElement.GetProperty("reportedAddresses")[0].GetString());
         Assert.Equal("192.0.2.33", preview.RootElement.GetProperty("serverObservedAddress").GetString());
         Assert.Equal("192.0.2.44", preview.RootElement.GetProperty("grantedAddresses")[0].GetString());
         Assert.DoesNotContain(receipt.Proof, output.ToString());
@@ -193,7 +193,7 @@ public sealed class ClientEnrollmentTests
         await fixture.AddBundleAsync("pc-a", "key-a");
         await fixture.AddBundleAsync("pc-b", "key-b");
         await File.WriteAllTextAsync(fixture.Settings.PolicyPath, """
-            {"clients":[{"id":"pc-a","addresses":["10.1.2.3"],"grants":[
+            {"clients":[{"id":"pc-a","addresses":["198.51.100.3"],"grants":[
               {"projectId":"existing","environment":"prod","channel":"stable","versions":["1.0.0"]}]}]}
             """);
         var before = fixture.Snapshot();
@@ -470,7 +470,7 @@ public sealed class ClientEnrollmentTests
         {
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var bundle = new DeviceEnrollmentBundle(1, client, id, privatePem ? key.ExportPkcs8PrivateKeyPem() : key.ExportSubjectPublicKeyInfoPem(),
-                "test-host", [invalidAddress ? "invalid" : "10.1.2.3"], DateTimeOffset.UtcNow);
+                "test-host", [invalidAddress ? "invalid" : "198.51.100.3"], DateTimeOffset.UtcNow);
             await JsonFiles.WriteAsync(Path.Combine(Bundles, client + ".enroll.json"), bundle);
             return bundle;
         }

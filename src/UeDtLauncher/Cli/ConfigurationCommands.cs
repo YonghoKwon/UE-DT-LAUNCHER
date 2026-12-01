@@ -28,7 +28,7 @@ public static partial class Program
         if (mode == "distribution")
         {
             var distribution = LauncherConfigurationTemplates.Distribution(new DistributionTemplateOptions(
-                ServerUrl: Get(args, "--server-url") ?? "http://10.20.30.40", ProjectId: Get(args, "--project-id") ?? "ue-dt-simulator",
+                ServerUrl: Get(args, "--server-url") ?? "http://updates.example.com", ProjectId: Get(args, "--project-id") ?? "ue-dt-simulator",
                 Profile: Get(args, "--profile") ?? "general", Platform: Get(args, "--platform"),
                 DeploymentMode: Get(args, "--deployment-mode") ?? "managed-agent", AuthenticationMode: Get(args, "--auth") ?? "request-signature-v1",
                 CredentialName: Get(args, "--credential-name") ?? "ue-dt-device", SigningKeyId: Get(args, "--signing-key-id") ?? "release-1",

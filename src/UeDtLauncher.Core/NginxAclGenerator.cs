@@ -7,7 +7,7 @@ namespace UeDtLauncher;
 /// <summary>
 /// Server-side per-project IP allowlist. Kept as a separate server-only file (NOT in the
 /// client-facing catalog) because it is infrastructure access-control data.
-/// Shape: { "projects": { "&lt;projectId&gt;": ["10.10.20.0/24", "172.18.45.7", ...] } }
+/// Shape: { "projects": { "&lt;projectId&gt;": ["192.0.2.0/24", "198.51.100.7", ...] } }
 /// </summary>
 public sealed class ProjectIpAllowlist
 {
@@ -85,8 +85,8 @@ public static class NginxAclGenerator
         var value = (entry ?? string.Empty).Trim();
         if (value.Length == 0) throw new ArgumentException($"Project '{projectId}' has an empty IP/CIDR entry.");
 
-        // Accept either a bare address (allow 1.2.3.4;) or a CIDR network (allow 10.0.0.0/8;).
-        // nginx accepts CIDRs with host bits set (e.g. allow 10.0.0.5/24;), so validate the
+        // Accept either a bare address (allow 203.0.113.4;) or a CIDR network (allow 10.0.0.0/8;).
+        // nginx accepts CIDRs with host bits set (e.g. allow 192.0.2.5/24;), so validate the
         // address and prefix separately rather than via IPNetwork.TryParse (which rejects them).
         if (value.Contains('/'))
         {

@@ -128,7 +128,7 @@ class Acceptance:
         running = self.docker("ps", "--format", "{{.ID}} {{.Names}} {{.Ports}}").splitlines()
         self.case("preflight", runningContainers=running, dockerContext=self.docker("context", "show"))
         require(not any("uedt-prod" in row for row in running), "Another UE DT trial is running")
-        for address, port in (("192.168.0.2", 18080), ("127.0.0.1", 12222)):
+        for address, port in ((self.fixture.lan_address, 18080), ("127.0.0.1", 12222)):
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 try:

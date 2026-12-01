@@ -361,7 +361,7 @@ public sealed class DistributionPerformanceTests
         Assert.Equal(HttpStatusCode.Forbidden, unknown.StatusCode);
         using var noQueryTokens = await server.GetAsync(prefix + "manifest.json?token=" + server.Tokens["a"], null);
         Assert.Equal(HttpStatusCode.Unauthorized, noQueryTokens.StatusCode);
-        using var wrongIp = await server.GetAsync(prefix + "manifest.json", "a", ip: "10.0.0.1");
+        using var wrongIp = await server.GetAsync(prefix + "manifest.json", "a", ip: "192.0.2.1");
         Assert.Equal(HttpStatusCode.Forbidden, wrongIp.StatusCode);
 
         // An unrelated metadata failure breaks a full catalog read but file authorization needs the exact release.

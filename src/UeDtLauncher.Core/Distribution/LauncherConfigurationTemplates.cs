@@ -10,7 +10,7 @@ public sealed record ManagedClientDisplayConfig(string ProjectId,string TargetPl
 }
 
 public sealed record DistributionTemplateOptions(
-    string ServerUrl = "http://10.20.30.40", string ProjectId = "ue-dt-simulator", string Profile = "general",
+    string ServerUrl = "http://updates.example.com", string ProjectId = "ue-dt-simulator", string Profile = "general",
     string? Platform = null, string DeploymentMode = "managed-agent", string AuthenticationMode = "request-signature-v1",
     string CredentialName = "ue-dt-device", string SigningKeyId = "release-1", string PublicKeyPath = "release-public.pem");
 

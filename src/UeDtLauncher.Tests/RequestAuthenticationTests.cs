@@ -317,7 +317,7 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         using var full = await fixture.Send(fixture.Proof(path), challenge); Assert.Equal("abcdefghij", await full.Content.ReadAsStringAsync());
         using var range = await fixture.Send(fixture.Proof(path), challenge, "bytes=3-");
         Assert.Equal(HttpStatusCode.PartialContent, range.StatusCode); Assert.Equal("defghij", await range.Content.ReadAsStringAsync());
-        using var deniedIp = await fixture.Send(fixture.Proof(path), challenge, ip: "10.200.0.99"); Assert.Equal(HttpStatusCode.Forbidden, deniedIp.StatusCode);
+        using var deniedIp = await fixture.Send(fixture.Proof(path), challenge, ip: "203.0.113.99"); Assert.Equal(HttpStatusCode.Forbidden, deniedIp.StatusCode);
         await File.WriteAllTextAsync(fixture.Store.Settings.PolicyPath, "invalid policy");
         using var invalid = await fixture.Send(fixture.Proof(path), challenge); Assert.Equal(HttpStatusCode.ServiceUnavailable, invalid.StatusCode);
         await fixture.Policy(false);
@@ -522,7 +522,7 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         CheckCredentialResponse("rate limit", await fixture.Send(fixture.Proof(catalog), challenge), 429, retryAfter: "1");
         clock.Advance(1);
         CheckCredentialResponse("unregistered", await fixture.Send(fixture.Proof(catalog) with { KeyId = "unregistered" }, challenge), 401);
-        CheckCredentialResponse("IP outside policy", await fixture.Send(fixture.Proof(catalog), challenge, ip: "10.200.0.99"), 403);
+        CheckCredentialResponse("IP outside policy", await fixture.Send(fixture.Proof(catalog), challenge, ip: "203.0.113.99"), 403);
         clock.Advance(1);
         CheckCredentialResponse("stale challenge", await fixture.Send(fixture.Proof(catalog), "fixture-stale"), 401, authError: "stale-challenge");
 

@@ -1,0 +1,50 @@
+# 빌드·게시·검증
+
+저장소 루트에서 실행합니다. 기준 `.NET 8` 타깃과 CI의 SDK 설정을 확인하세요. Microsoft는 .NET 8 지원을 2026년 11월 10일에 종료했습니다. [Microsoft 지원 정책](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+
+## 기본 검증
+
+```text
+dotnet restore UeDtLauncher.sln
+dotnet build UeDtLauncher.sln -c Release --no-restore
+dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build
+python tools/check-documentation.py
+python tools/check-improvement-ledger.py
+python tools/test-markdown-anchors.py
+python tools/test-project-progress.py
+git diff --check
+```
+
+Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요합니다. PowerShell 7을 시스템에 설치하지 않는 시험에서는 공식 Windows x64 ZIP의 SHA-256을 확인해 격리 위치에 풀고, 테스트 프로세스의 `UE_DT_TEST_POWERSHELL7`에 그 `pwsh.exe` 절대 경로를 지정합니다. 해당 세션의 환경 변수로만 전달하세요. 최초 실행과 재검증 결과를 각각 기록합니다.
+
+## 게시와 검증 단위
+
+| 산출물 | 게시 도구·선택값 | 검증 기준 |
+|---|---|---|
+| Windows 일반 런처 | `dotnet publish src/UeDtLauncher/UeDtLauncher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true` | 게시 EXE의 `--build-info`, 같은 후보의 기능 시험 |
+| Windows 개발자 런처 | 위와 같은 RID에 `-p:LauncherEdition=Developer`. 일반 및 개발자 출력을 서로 다른 `-o` 경로로 지정 | 컴파일 에디션, 실물 EXE와 함께 제공한 일반 runtime-host |
+| Linux portable | `bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive` | archive·해시, 게시본 설치기와 실제 CLI의 [설치 확인](../clients/linux.md) |
+| Windows/Linux Agent | `dotnet publish src/UeDtLauncher.Agent/UeDtLauncher.Agent.csproj -c Release -r <RID> --self-contained true` | IPC·서비스 계정 구분, 동일 후보의 관리형 시험 |
+| Linux DistributionServer와 번들 | [번들 제작](../operations/server.md#번들-제작)의 별도 다중 파일 게시본 | ELF와 glibc 기준·번들 SHA-256·소스 커밋 |
+| Launcher 업데이트 ZIP | [런처 업데이트 발행](../operations/release.md#런처-업데이트-발행) | 같은 커밋의 에디션 파일·서명·해시 및 이전 정상판 복구 |
+| MSI·RPM | [설치본 제작](../clients/managed.md#설치본-제작) | `package-result.json`의 해당 실행 파일, 내장 파일 해시와 서명. 실제 설치·제거 시험 별도 |
+
+Windows와 Linux의 제품 빌드 결과는 각 OS의 기능·게시·E2E 증거로 기록합니다. 로컬 합성 환경에서는 시험용 자료와 실제 제품 산출물을 격리합니다. [GitHub build workflow](../../.github/workflows/build.yml)
+
+## E2E와 운영 증거
+
+| 대상 | 진입점 |
+|---|---|
+| 서명 HTTPS 배포 | `bash tools/test-distribution-e2e.sh <서버-exe> <런처-exe> <nginx-exe>` |
+| 요청 서명 HTTP와 관리형 Agent | `tools/test-intranet-auth.py`의 게시 server/launcher/agent와 nginx 입력 |
+| 승격·보존과 백업·복원 | `tools/test-release-promotion.py`, `tools/test-release-retention.py`, `tools/test-distribution-maintenance.py` |
+| 파일 권위 저장소 경계 | [AuthorityHarness](../../tools/AuthorityHarness/PLATFORM.md)의 플랫폼 suite |
+| Windows 개발 PC 시험 | [Windows Lab](windows-lab.md) |
+| Rocky 서버 합성 시험 | [Docker 재현](../../tools/docker/prod-server/README.md) |
+| 성능 재현 | [계측 절차와 과거 기록](../archive/validation/performance-validation.md) |
+
+제품 변경 후 환경·설정·커밋·파일 해시가 고정된 게시본으로 재검증합니다. 시험 경로, 입력, 테스트 수, 실패·미실행과 차단 조건을 기록하세요. 직접 GUI 수용은 [후보별 체크리스트](../archive/validation/gui-acceptance-checklist.md)와 대조합니다. [운영 인수](../operations/operational-acceptance.md)에는 대상 서버와 PC의 실측 결과를 기록합니다.
+
+## 공식 릴리스 게이트
+
+[release workflow](../../.github/workflows/release.yml)는 같은 커밋의 기능 검증과 서명·패키지·SBOM·attestation을 연결합니다. 안정 릴리스는 동일 후보로 증거를 확인합니다. Windows 공식 빌드는 코드서명·타임스탬프·MSI 내장 파일 검증을 요구합니다. Linux는 기본·개발자 RPM의 exact 버전 의존성, 파일 소유권·payload 해시·서명을 확인합니다. 릴리스 파일과 검증 로그는 해당 실행의 정확한 결과 경로로 대조하세요. [설치본·CI 계약](engineering-contracts.md#에디션설치본ci)

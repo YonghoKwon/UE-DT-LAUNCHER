@@ -1,0 +1,58 @@
+# 명령줄 레퍼런스
+
+게시본의 `--help`와 일치하는 옵션을 사용하세요. 설치·배포 실행 순서는 [역할별 절차](../README.md)에 있습니다. 표의 인수는 이름과 적용 범위를 설명합니다.
+
+## 런처와 Agent
+
+Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에서 `./UeDtLauncher`를 사용합니다. 일반·개발자 GUI는 게시된 EXE의 컴파일 에디션을 사용합니다. CLI의 `--config` 상대 경로는 호출한 작업 디렉터리 기준입니다. [설정 탐색](configuration.md#설정-주체와-탐색)
+
+| 명령 | 옵션과 판정 |
+|---|---|
+| `gui`, `--gui`, `--cli` | GUI는 `--config`로 화면 설정을 지정합니다. `--cli` 뒤 기본 명령은 `run`입니다. `--build-info`는 실제 에디션·버전·커밋을 조회합니다. |
+| `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
+| `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
+| `doctor`, `diagnostics export` | `doctor --config`는 읽기 전용이며 `--online`, `--format json\|text`를 지원합니다. export는 `--output`을 받습니다. [증상별 확인](../troubleshooting.md) |
+| `shortcuts create` | Windows에서 `--config`로 표시용 또는 등록한 portable 설정을 지정합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
+| `operation status/cancel/resume/discard` | `--id`와 선택한 portable `--config` 또는 관리형 `--endpoint`. 작업 소유자와 선택이 일치해야 합니다. |
+| `runtime inspect/recover` | `--config`, 버전별 설치의 `--version`. recover는 `--dry-run` 또는 실제 정지 확인 후 `--confirm-stopped`. 서비스 선택에는 `--service-selection`. [실행 상태](../troubleshooting.md#실행-상태-수동-확인) |
+| `rollback`, `import-install` | rollback의 `--list`와 `--backup`은 같은 설치의 보관본을 다룹니다. import는 `--destination-root` 미리보기 뒤 `--apply`로 복사합니다. |
+| `service`, `scheduled-check` | portable service는 `--interval` 또는 `--once`, 관리형은 `--once`. scheduled-check는 명시 설정된 조회 전용 한 회차입니다. [운영 모드](../clients/managed.md#서비스-실행과-예약-점검) |
+
+Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. `--error-details`는 민감한 메시지·스택 대신 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows.md#powershell-출력)
+
+## 등록과 패키징
+
+| 명령 | 옵션과 판정 |
+|---|---|
+| `sample-config` | `--mode distribution\|managed-client\|legacy-catalog`, `--output`, 기존 파일 교체의 `--force`. managed-client는 `--project-id`와 선택 관련 필드만 생성합니다. [설정 키](configuration.md) |
+| `credential keygen/status/delete/repair-permissions` | `--name`, 생성의 `--key-id`·`--public-out`, 지원 명령의 `--storage managed\|portable`. 권한 복구는 `--dry-run\|--apply`가 필요합니다. |
+| `enroll prepare/finish` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [등록](../enrollment.md) |
+| `prepare-package` | `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run\|--confirm`. [패키지 준비](../operations/release.md#패키지-준비) |
+| `release-metadata` | 기존 ZIP, `--entry-point`, `--platform`, `--version` 및 프로젝트 선택. `--payload-root`, `--executable-paths`, `--notes` 또는 `--notes-file` 등 메타데이터 옵션을 지원합니다. |
+| `upload init/project-init/check/status` | 프로필 파일은 `--output`. check/status는 SSH 조회입니다. status의 `--wait` 기본 제한 1,800초/간격 5초. 종료 0 성공, 1 조회 실패, 2 입력 오류, 3 검사 실패·거절, 4 제한시간 초과. |
+| `upload` | SSH 프로필 또는 `--server`·`--remote-incoming`, `--zip`과 프로젝트 메타데이터. `--dry-run`, `--keep-work`, `--format text\|json`. [SSH](../operations/release.md#ssh-전송) |
+| `publish-package` | `--project-profile` 또는 프로젝트·진입점, `--version`, `--source`, `--config`, `--dry-run\|--confirm`. 중단 후 `--resume`에 출력된 작업 폴더. [서명 HTTP](../operations/release.md#선택형-서명-http-업로드) |
+
+## 배포 서버
+
+서버 명령은 Linux 운영자 Bash의 현재 DistributionServer 실행 파일에 전달합니다. 설정은 `--config`로 지정합니다. 콘솔 번호는 동일 게시본의 `console` 메뉴와 대조합니다.
+
+| 명령과 콘솔 | 옵션과 판정 |
+|---|---|
+| `serve/watch/list/inspect`, 콘솔 1·2 | 접수 처리·현황과 작업 snapshot을 조회합니다. `inspect`에 작업 ID를 지정합니다. |
+| `approve/reject/retry`, 콘솔 3·4·5 | 작업 ID를 사용합니다. 승인 성공은 게시입니다. |
+| `release intake-ftp/accept`, 콘솔 12 | `--source`의 완료 폴더 또는 기존 작업의 `--ftp-upload-id`. HTTP·수동 접수는 `--incoming-name` 또는 충돌 없는 `--upload-id`. 승인만 하려면 `--no-promote`, 승격에는 `--reason`과 별도 확인. [반입](../operations/release.md#기본-ftp-반입과-게시) |
+| `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
+| `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 별도 `--allow-upload`. [PC 등록](../enrollment.md) |
+| `client list/set-address/revoke`, 콘솔 13 | list의 `--json`, 변경의 `--client`와 `--address`, revoke의 `--dry-run\|--confirm`. |
+| `client-key`, `client-upload`, 토큰 명령 | 키 add/list/revoke, upload list/grant/revoke. grant·revoke는 `--client`와 `--dry-run\|--confirm <fingerprint>`. 키·토큰 발급의 `--expires-at`는 UTC/오프셋 형식. [인증 경계](security.md) |
+| `usage`, `retention`, 콘솔 7·10 | 용량만 조회하는 `--capacity-only`, 실패 작업/임시 processing의 `plan`과 별도 `apply --plan --confirm`. |
+| `release prune/delete/purge`, `retention-policy`, 콘솔 9·11 | 릴리스 계획은 `--dry-run` 또는 `--plan`. 적용은 검토한 `--plan`, `--apply --confirm`. 정책의 `--confirm <preview confirmation>`은 설정만 저장합니다. [정비](../operations/maintenance.md) |
+| `backup`, `restore` | backup plan/create/verify, restore plan/stage/activate. activate는 `--target`·`--confirm`, 최신 생존 원본을 대조합니다. [백업과 복원](../operations/maintenance.md#오프라인-백업과-복원) |
+| `project-info show/set/unset/rollback`, 콘솔 15 | `--project`, set의 `--display-name`, `--hero`, `--thumbnail`, unset의 `--field`. [프로젝트 표시](../operations/project-appearance.md) |
+
+## 운영 도구
+
+- `dt-setup.sh`의 `check/install/admin-request/verify/update/rollback`은 비root 운영자 세션에서 사용합니다. `--config` 생략 시 번들의 `dt-setup.conf`를 사용합니다. 키 백업의 `--output`, verify/restore의 `--backup`, 복구 적용의 `--confirm`을 구분합니다. [서버 운영](../operations/server.md) · [서명키](../operations/maintenance.md#배포-서명키)
+- `install-linux-portable.py`는 `--archive`·`--sha256`을 요구하며 `--install-dir`, `--config`, `--enrollment-profile`을 지원합니다. `--fix-permissions`와 `--allow-shared-dir`는 서로 배타적입니다. [설치 순서](../clients/linux.md)
+- 정적 Manifest/Catalog 호환 명령은 현재 통합 서버의 운영 접수와 별도입니다. [이전 게시 도구 기록](../archive/release-publish-scripts.md)

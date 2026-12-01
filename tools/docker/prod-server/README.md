@@ -1,6 +1,6 @@
 # Rocky Linux 8.4 배포 서버 통합 시험
 
-Windows Docker Desktop의 Linux 엔진에서 새 실행 ID마다 격리된 스택을 띄웁니다. 서명 origin은 모든 시험 클라이언트에서 `http://host.docker.internal:18080`입니다. Windows의 `host.docker.internal`이 합성 fixture에서 지정한 호스트 바인딩 주소를 가리키는지 준비 스크립트가 검사합니다. `frontend-net`이 공개 HTTP 포트 `18080→80`과 nginx·dist가 공유하는 네트워크 네임스페이스를 유지합니다. dist는 그 네임스페이스의 `127.0.0.1:18500`에만 바인딩합니다. SSH 공개 포트는 `127.0.0.1:12222→22`입니다.
+Windows Docker Desktop의 Linux 엔진에서 새 실행 ID마다 격리된 스택을 띄웁니다. 서명 origin은 모든 시험 클라이언트에서 `http://host.docker.internal:18080`입니다. 시작 전 `host.docker.internal`이 시험에 사용할 사설 LAN 어댑터를 가리키는지 확인하세요. 준비 스크립트는 이 주소에 바인딩할 수 있는지 검사하고 실행 기록에 고정합니다. `frontend-net`이 공개 HTTP 포트 `18080→80`과 nginx·dist가 공유하는 네트워크 네임스페이스를 유지합니다. dist는 그 네임스페이스의 `127.0.0.1:18500`에만 바인딩합니다. SSH 공개 포트는 `127.0.0.1:12222→22`입니다.
 
 ## 준비와 기동
 
