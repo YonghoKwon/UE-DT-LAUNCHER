@@ -581,3 +581,48 @@ PYTHON
     setup "$two" verify
     echo 'PASS archive format transition refuses legacy rollback before touching the active service'
 fi
+
+# Test against an earlier bundle so a schema-2 marker alone cannot authorize schema 3.
+project_capability='release format supports catalog schema 3 for project information.'
+if [[ $old_help != *"$project_capability"* && $new_help == *"$project_capability"* ]]; then
+    setup "$two" update
+    server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+    launcher=/dt/publish/dt-current/linux-x64/UeDtLauncher
+    config=/dt/config/server.json
+    incoming=/dt/store/incoming/project-info-proof
+    as_user mkdir "$incoming"
+    as_user python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"x"); z.writestr("game.bin",b"fixture"); z.close()' "$incoming/fixture.zip"
+    as_user "$launcher" release-metadata --zip "$incoming/fixture.zip" --project-id project-info-proof \
+        --platform linux-x64 --version 1.0.0 --entry-point game.bin --output "$incoming/release.json"
+    job=$(as_user "$server" ingest "$incoming" --config "$config" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+    as_user "$server" approve "$job" --config "$config"
+    printf 'project-info-proof\n' | as_user script -q -e -c \
+        "$server project-info set --project project-info-proof --display-name Changed --config $config" /dev/null
+    [[ $(as_user "$server" release format --config "$config") == 3 ]]
+    sha256sum /dt/store/authority/HEAD > "$root/project-info-head"
+
+    as_user python3 -B /dt/tools/dt-setup-cron.py stop
+    [[ -z $(ss -H -ltn 'sport = :18500') ]]
+    setup "$two" update
+    wait_http /api/v1/catalog 401
+    setup "$two" verify
+    sha256sum -c "$root/project-info-head"
+
+    second=$(readlink /dt/publish/dt-current)
+    setup "$three" update
+    [[ $(readlink /dt/publish/dt-current) != "$second" ]]
+    wait_http /api/v1/catalog 401
+    setup "$three" verify
+    setup "$three" rollback
+    [[ $(readlink /dt/publish/dt-current) == "$second" ]]
+    setup "$two" verify
+    service_before=$(ss -H -ltnp 'sport = :18500')
+    expect_failure setup "$two" rollback > "$root/blocked-project-info-rollback" 2>&1
+    grep -qF 'Rollback refused before stopping the service' "$root/blocked-project-info-rollback"
+    [[ $(readlink /dt/publish/dt-current) == "$second" && ! -e /dt/.dt-setup/pending.json ]]
+    [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+    as_user "$server" project-info show --project project-info-proof --config "$config" |
+        python3 -c 'import json,sys; assert json.load(sys.stdin)["info"]["current"]["displayName"]=="Changed"'
+    sha256sum -c "$root/project-info-head"
+    echo 'PASS schema-3 project info through dt-setup restart, update and capability-checked rollback'
+fi

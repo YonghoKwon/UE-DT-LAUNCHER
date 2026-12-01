@@ -25,7 +25,7 @@ import tempfile
 import time
 import uuid
 import warnings
-from dt_setup_guard import (RELEASE_LIFECYCLE_CAPABILITY, SetupError, UUID, identity, need, process_stamp,
+from dt_setup_guard import (SetupError, UUID, catalog_schemas, identity, need, process_stamp,
                             read_control, recognized_store, version_path)
 
 BASE = Path("/dt")
@@ -1168,6 +1168,8 @@ def update(state, bundle):
     with mutation("update") as tx:
         print("Staging verified server and CLI.", flush=True)
         candidate = stage_publish(tx, bundle)
+        recognized_store(state["store_id"],
+                         schemas=catalog_schemas(output(Path(candidate) / SERVER, "--help")))
         staged_guard = stage_update_guard(tx, bundle, state["guard"])
         prepare_ftp(tx, bundle)
         tx.service(state["boot"], True)
@@ -1216,7 +1218,8 @@ def rollback_authority_guard(active, previous):
     check_version(active)
     current = Path(active) / SERVER
     candidate = Path(previous) / SERVER
-    if RELEASE_LIFECYCLE_CAPABILITY not in output(current, "--help").splitlines():
+    supported = catalog_schemas(output(current, "--help"))
+    if supported == (1,):
         yield
         return
     # Hold the same shared flock as serve across the compatibility check and the rollback transaction.
@@ -1226,9 +1229,9 @@ def rollback_authority_guard(active, previous):
         except BlockingIOError:
             raise SetupError("Release maintenance owns the store. Complete it before rollback.")
         schema = output(current, "release", "format", "--config", BASE / "config/server.json")
-        need(schema in ("1", "2"), "Cannot determine rollback compatibility for the current Catalog format.")
-        need(schema == "1" or RELEASE_LIFECYCLE_CAPABILITY in output(candidate, "--help").splitlines(),
-             "Rollback refused before stopping the service. Release archive upgraded the Catalog format. "
+        need(schema in tuple(map(str, supported)), "Cannot determine rollback compatibility for the current Catalog format.")
+        need(int(schema) in catalog_schemas(output(candidate, "--help")),
+             "Rollback refused before stopping the service. The Catalog format requires a compatible server. "
              "An earlier server requires recovery from a verified pre-upgrade backup.")
         yield
 

@@ -24,6 +24,17 @@ HEAD = STORE / "authority/HEAD"
 SHA = re.compile(r"[a-f0-9]{64}")
 UUID = re.compile(r"[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}")
 RELEASE_LIFECYCLE_CAPABILITY = "release format reports the current catalog schema and support for catalog schema 2."
+PROJECT_INFO_CAPABILITY = "release format supports catalog schema 3 for project information."
+
+
+def catalog_schemas(server_help):
+    advertised = server_help.splitlines()
+    schemas = [1]
+    if RELEASE_LIFECYCLE_CAPABILITY in advertised:
+        schemas.append(2)
+        if PROJECT_INFO_CAPABILITY in advertised:
+            schemas.append(3)
+    return tuple(schemas)
 
 
 class SetupError(Exception):
@@ -59,7 +70,7 @@ def read_control(path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
 
 
-def recognized_store(expected=None, schemas=(1, 2)):
+def recognized_store(expected=None, schemas=(1, 2, 3)):
     # HEAD changes on every authority publish; bind stable directories and
     # validate the current, checksummed HEAD instead of pinning a generation.
     found = [identity(STORE, stat.S_ISDIR), identity(HEAD.parent, stat.S_ISDIR)]
@@ -161,9 +172,10 @@ def allow_start():
     need(selection.get("store_id") is not None, "Installed authority identity is missing.")
     supported = subprocess.check_output([str(Path(target) / SERVER), "--help"],
                                         universal_newlines=True, timeout=15)
-    if RELEASE_LIFECYCLE_CAPABILITY in supported.splitlines():
+    schemas = catalog_schemas(supported)
+    if 2 in schemas:
         # The capable server acquires its own exclusive lease if journal recovery is needed.
-        recognized_store(selection["store_id"])
+        recognized_store(selection["store_id"], schemas=schemas)
         return None
     return admit_legacy(selection["store_id"])
 
