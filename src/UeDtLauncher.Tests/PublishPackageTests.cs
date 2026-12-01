@@ -523,7 +523,7 @@ public sealed class PublishPackageTests : IDisposable
     public async Task GuidedFtpResumesByFolderAndIdWithoutDuplicatingPublicationOrPromotion()
     {
         var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
-        var source = await MakeDrop(inbox, "guided", valid: true, build: "shipping");
+        var source = await MakeDrop(inbox, "guided", valid: true, build: "shipping", entryPoint: "Bin\\game.exe");
         var output = new StringWriter();
         const string release = "demo/prod/stable/1.0.0/windows-x64";
         var selection = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "1.0.0");
@@ -908,15 +908,17 @@ public sealed class PublishPackageTests : IDisposable
         PackageSize = bytes.Length, PackageSha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()
     };
 
-    private static async Task<string> MakeDrop(string inbox, string name, bool valid, string version = "1.0.0", string? build = null)
+    private static async Task<string> MakeDrop(string inbox, string name, bool valid, string version = "1.0.0",
+        string? build = null, string entryPoint = "game.exe")
     {
         var path = Directory.CreateDirectory(Path.Combine(inbox, name)).FullName;
         var zip = Path.Combine(path, "package.zip");
         using (var archive = System.IO.Compression.ZipFile.Open(zip, ZipArchiveMode.Create))
-            ZipFile(archive, valid ? "game.exe" : "missing.exe", "fixture");
+            ZipFile(archive, valid ? entryPoint.Replace('\\', '/') : "missing.exe", "fixture");
         var metadata = Metadata(await File.ReadAllBytesAsync(zip));
         metadata.Version = version;
         metadata.Build = build;
+        metadata.EntryPoint = entryPoint;
         await JsonFiles.WriteAsync(Path.Combine(path, "release.json"), metadata);
         return path;
     }

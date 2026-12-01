@@ -75,7 +75,7 @@ public static class DistributionBackup
         var manifest = JsonSerializer.Deserialize<LauncherManifest>(document, JsonFiles.Options)
             ?? throw new InvalidDataException("Missing release manifest.");
         if (manifest.AppId != metadata.ProjectId || manifest.Version != metadata.Version || manifest.Channel != metadata.Channel ||
-            manifest.Platform != metadata.Platform || manifest.EntryPoint != metadata.EntryPoint ||
+            manifest.Platform != metadata.Platform || manifest.EntryPoint != ReleaseSidecar.Relative(metadata.EntryPoint) ||
             manifest.BaseUrl != settings.PublicUrl.TrimEnd('/') + "/releases/" + releaseId + "/files" ||
             manifest.Files is null || manifest.Files.Count is < 1 or > 250000 ||
             manifest.Files.Any(file => file is null || file.Size < 0))
