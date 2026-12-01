@@ -124,22 +124,8 @@ internal static class EnrollmentWizard
         if (profile != session.Profile || displayedProfile is not null && profile != displayedProfile)
             throw new CliArgumentException("등록을 시작할 때 사용한 사내 배포 프로필과 일치하지 않습니다. 승인된 원본 프로필을 확인하세요.");
         var configurationPath = Path.GetFullPath(output);
-        ReleaseSidecar.Relative(Path.GetFileName(configurationPath));
-        if (!Path.GetExtension(configurationPath).Equals(".json", StringComparison.OrdinalIgnoreCase) ||
-            configurationPath.EndsWith(".enroll.json", StringComparison.OrdinalIgnoreCase) ||
-            configurationPath.EndsWith(".doctor.json", StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileName(configurationPath).Equals(SessionFileName, StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileName(configurationPath).Equals(ProfileFileName, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Choose a separate .json file for the launcher configuration.");
+        var (config, trustPath) = BuildConfiguration(profile, session, configurationPath);
         var directory = Path.GetDirectoryName(configurationPath)!;
-        var trustName = "release-public-" + profile.PublicKeySha256.ToLowerInvariant() + ".pem";
-        var trustPath = Path.Combine(directory, trustName);
-        var config = LauncherConfigurationTemplates.Distribution(new(ServerUrl: profile.Validate(), ProjectId: profile.ProjectId,
-            Profile: profile.Role, Platform: session.Platform, DeploymentMode: "portable", CredentialName: session.Bundle.ClientId,
-            SigningKeyId: profile.SigningKeyId, PublicKeyPath: trustName));
-        config.Environment = profile.Environment;
-        config.Channel = profile.Channel;
-        LauncherConfigValidator.Validate(config);
         var configBytes = JsonSerializer.SerializeToUtf8Bytes(config, JsonFiles.Options);
         var reportPath = configurationPath + ".doctor.json";
         var owner = Digest(configBytes);
@@ -170,6 +156,42 @@ internal static class EnrollmentWizard
                 shortcutNotice = finishShortcuts is null ? CompleteWindowsShortcuts(configurationPath) : finishShortcuts(configurationPath);
         }
         return new(confirmed, reportPath, doctor, shortcutNotice);
+    }
+
+    internal static async Task<string?> PreviousFailedReportPathAsync(EnrollmentSession session, string output)
+    {
+        var path = Path.GetFullPath(output);
+        var reportPath = path + ".doctor.json";
+        if (!File.Exists(reportPath)) return null;
+        var (config, _) = BuildConfiguration(session.Profile, session, path);
+        var owner = Digest(JsonSerializer.SerializeToUtf8Bytes(config, JsonFiles.Options));
+        var bytes = await ReadOwnedReportAsync(reportPath, owner);
+        if (bytes is null) return null;
+        using var report = JsonDocument.Parse(bytes);
+        return report.RootElement.TryGetProperty("confirmed", out var confirmed) && confirmed.ValueKind == JsonValueKind.False
+            ? reportPath : null;
+    }
+
+    private static (LauncherConfig Config, string TrustPath) BuildConfiguration(
+        EnrollmentProfile profile, EnrollmentSession session, string configurationPath)
+    {
+        ReleaseSidecar.Relative(Path.GetFileName(configurationPath));
+        if (!Path.GetExtension(configurationPath).Equals(".json", StringComparison.OrdinalIgnoreCase) ||
+            configurationPath.EndsWith(".enroll.json", StringComparison.OrdinalIgnoreCase) ||
+            configurationPath.EndsWith(".doctor.json", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(configurationPath).Equals(SessionFileName, StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(configurationPath).Equals(ProfileFileName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Choose a separate .json file for the launcher configuration.");
+        var directory = Path.GetDirectoryName(configurationPath)!;
+        var trustName = "release-public-" + profile.PublicKeySha256.ToLowerInvariant() + ".pem";
+        var trustPath = Path.Combine(directory, trustName);
+        var config = LauncherConfigurationTemplates.Distribution(new(ServerUrl: profile.Validate(), ProjectId: profile.ProjectId,
+            Profile: profile.Role, Platform: session.Platform, DeploymentMode: "portable", CredentialName: session.Bundle.ClientId,
+            SigningKeyId: profile.SigningKeyId, PublicKeyPath: trustName));
+        config.Environment = profile.Environment;
+        config.Channel = profile.Channel;
+        LauncherConfigValidator.Validate(config);
+        return (config, trustPath);
     }
 
     private static async Task<byte[]?> ReadOwnedReportAsync(string path, string owner)

@@ -4,9 +4,9 @@ public sealed partial class OperationsConsole
 {
     private async Task ProjectInformationAsync(CancellationToken token)
     {
-        var action = await PromptAsync("프로젝트 정보 조회 show · 변경 set · 해제 unset · 되돌리기 rollback", token);
+        var action = await ChooseAsync("프로젝트 정보 조회 show · 변경 set · 해제 unset · 되돌리기 rollback", token);
         if (action is not ("show" or "set" or "unset" or "rollback")) return;
-        var project = await PromptAsync("프로젝트 ID", token);
+        var project = await PromptAsync("프로젝트 ID (빈 줄 취소)", token);
         if (string.IsNullOrWhiteSpace(project)) return;
         var args = new List<string> { action, "--project", project };
         if (action == "set")
@@ -28,6 +28,6 @@ public sealed partial class OperationsConsole
             if (field is null) return;
             if (field.Length != 0) args.AddRange(["--field", field]);
         }
-        await ProjectInfoCommand.RunAsync(settings, args.ToArray(), input, output, interactive, token);
+        await ProjectInfoCommand.RunAsync(settings, args.ToArray(), input, output, interactive, token, prompt);
     }
 }

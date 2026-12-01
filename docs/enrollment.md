@@ -23,7 +23,7 @@ config=/dt/config/server.json
 openssl pkey -pubin -in release-public.pem -outform DER | openssl dgst -sha256
 ```
 
-**Windows 사용자 / 런처**. 같은 에디션의 프로필을 EXE 옆에 둡니다. **이 PC 등록**에서 출처, 서버, 프로젝트, 지문을 확인한 뒤 PC 이름을 입력해 **등록 요청 만들기**를 누릅니다. PC 이름은 운영자가 배정한 값을 사용합니다. 또는 아래 준비 명령을 실행합니다.
+**Windows 사용자 / 런처**. 같은 에디션의 프로필을 EXE 옆에 둡니다. **이 PC 등록**에서 배포 대상을 확인하고 **프로필 발급 출처 확인**에서 서명 키와 지문을 대조합니다. **1 요청 만들기**에서 운영자가 배정한 PC 이름을 입력해 **등록 요청 만들기**를 누릅니다. **2 관리자에게 전달**에서 **요청 파일 경로 복사**로 `.enroll.json`의 위치를 찾고 해당 파일을 운영자에게 전달합니다. 창을 닫았다가 열면 저장된 요청으로 이어집니다. 또는 아래 준비 명령을 실행합니다.
 
 ```powershell
 .\UeDtLauncher.exe enroll prepare --profile .\company-enrollment.json --name demo-pc --output .\enrollment | Out-Host
@@ -44,7 +44,7 @@ openssl pkey -pubin -in release-public.pem -outform DER | openssl dgst -sha256
 ```
 
 1. 운영 계정이 관리하는 `~/uedt-enroll`에 받은 `*.enroll.json`을 복사합니다. 다른 폴더를 쓰려면 서버 JSON의 `consoleEnrollmentInbox`에 절대 경로를 지정합니다.
-2. **14 신규 PC 등록**은 등록 ID, PC 이름, 보고 IP와 수신 추정 시각을 최신순으로 표시합니다. 시각은 서버 파일 수정 시각(UTC)입니다. 번호를 입력하거나 Enter로 1번을 선택합니다. 파일의 전체 경로를 직접 입력할 수도 있습니다. `취소`를 입력하면 메뉴로 돌아갑니다.
+2. **14 신규 PC 등록**은 등록 ID, PC 이름, 보고 IP와 수신 추정 시각을 최신순으로 표시합니다. 시각은 서버 파일 수정 시각(UTC)입니다. 번호를 입력하거나 Enter로 1번을 선택합니다. `0`은 메뉴로 돌아갑니다. 파일의 전체 경로를 직접 입력할 수도 있습니다. 목록이 비어 있으면 빈 줄로 돌아갑니다.
 3. 별도로 검증한 IP/CIDR와 다운로드·실행 트랙을 입력합니다. 현재 공개된 트랙의 번호나 `project:environment:channel`을 쉼표로 이어 입력합니다. 일반·개발자·런처 업데이트 예시는 서버가 공개한 트랙에 맞춰 표시합니다. 공개 전 트랙은 직접 입력할 수 있으며 콘솔에 안내가 표시됩니다.
 4. 승인된 개발자 PC에서 FTP 없이 `publish-package`로 올리게 하려면 별도 질문에 `YES`를 입력합니다. 빈 줄은 다운로드만 허용합니다. 미리보기에서 PC, 주소, 트랙과 업로드 권한을 대조하고 `REGISTER <등록 ID>`를 입력합니다.
 
@@ -61,7 +61,7 @@ read -r -p '미리보기 fingerprint: ' fingerprint
 "$server" client-enroll "${args[@]}" --confirm "$fingerprint"
 ```
 
-**PC 사용자 / 처음 요청한 같은 PC**. 등록 완료 통보를 받고 GUI의 **등록 확인 및 진단**을 선택하거나 같은 프로필과 세션으로 실행합니다.
+**PC 사용자 / 처음 요청한 같은 PC**. 등록 완료 통보를 받고 GUI의 **전달 후 등록 확인**을 누르면 **3 등록 확인**이 시작됩니다. 같은 프로필과 세션으로 아래 명령을 실행할 수도 있습니다.
 
 ```powershell
 .\UeDtLauncher.exe enroll finish --profile .\company-enrollment.json --session .\enrollment\enrollment-session.json --output .\launcher.config.json | Out-Host
@@ -71,7 +71,7 @@ read -r -p '미리보기 fingerprint: ' fingerprint
 ./UeDtLauncher enroll finish --profile ./company-enrollment.json --session ./enrollment/enrollment-session.json --output ./launcher.config.json
 ```
 
-서명된 Catalog 확인이 통과하면 설정과 진단 결과가 저장됩니다. Windows 바로가기 생성만 실패하면 등록 완료와 지원 ID가 함께 표시됩니다. 등록 대기나 인증 오류는 운영자가 **13 등록 PC**에서 키·주소·정확한 트랙을 확인한 뒤 동일 완료 단계로 재시도하세요.
+서명된 Catalog 확인이 통과하면 설정과 진단 결과가 저장됩니다. Windows 바로가기 생성만 실패하면 등록 완료와 지원 ID가 함께 표시됩니다. 등록 확인이 실패하면 **진단 보고서 경로 복사**로 보고서 위치를 확인하세요. 운영자가 **13 등록 PC**에서 키·주소·정확한 트랙을 확인한 뒤 **등록 다시 확인**을 누르면 됩니다. 실패 보고서가 같은 요청에 속하면 창을 다시 열어도 3단계로 돌아옵니다.
 
 ## 일괄 등록
 

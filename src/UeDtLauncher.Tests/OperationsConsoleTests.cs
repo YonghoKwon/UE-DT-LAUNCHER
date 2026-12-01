@@ -106,12 +106,14 @@ public sealed class OperationsConsoleTests : IDisposable
     [InlineData("list")]
     [InlineData("confirm")]
     [InlineData("decline")]
+    [InlineData("blank")]
     [InlineData("eof")]
     public async Task EnrollmentInboxRejectsStaleSelectionOrMissingConfirmation(string stop)
     {
         settings.ConsoleEnrollmentInbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
         var request = await WriteRequestAsync(settings.ConsoleEnrollmentInbox, "pc-a");
-        var lines = new[] { "14", "", "192.0.2.44", "demo:prod:stable", "", stop == "decline" ? "NO" : "REGISTER pc-a", "0" };
+        var confirmation = stop switch { "decline" => "NO", "blank" => "", _ => "REGISTER pc-a" };
+        var lines = new[] { "14", "", "192.0.2.44", "demo:prod:stable", "", confirmation, "0" };
         using var input = new ActionReader(stop == "eof" ? lines[..5] : lines, index =>
         {
             if (index == (stop == "list" ? 1 : stop == "confirm" ? 5 : -1))
@@ -123,7 +125,13 @@ public sealed class OperationsConsoleTests : IDisposable
             }
         });
         var transcript = await RunAsync(input);
-        Assert.Contains(stop is "list" or "confirm" ? "파일이 교체되었습니다" : "확인 불일치 또는 EOF", transcript);
+        Assert.Contains(stop switch
+        {
+            "list" or "confirm" => "파일이 교체되었습니다",
+            "eof" => "입력 종료 · 변경하지 않았습니다.",
+            "blank" => "취소 · 변경하지 않았습니다.",
+            _ => "확인 입력 불일치 · 변경하지 않았습니다."
+        }, transcript);
         Assert.Empty(new DistributionDeviceKeys(store).List());
         Assert.Empty((await JsonFiles.ReadAsync<AccessPolicy>(settings.PolicyPath)).Clients);
         Assert.True(File.Exists(request));
@@ -524,6 +532,7 @@ public sealed class OperationsConsoleTests : IDisposable
 
     [Theory]
     [InlineData("wrong\n0\n")]
+    [InlineData("\n0\n")]
     [InlineData("")]
     public async Task RetryPromotionAndCleanupRequireConfirmationEvenAtEof(string confirmation)
     {
@@ -531,10 +540,12 @@ public sealed class OperationsConsoleTests : IDisposable
         Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "payload"), "synthetic only");
         store.Save(new("failed", source, "failed", null, null));
-        await RunAsync(new StringReader("5\nfailed\n" + confirmation));
+        var rejected = confirmation switch { "" => "입력 종료", "\n0\n" => "취소", _ => "확인 입력 불일치" };
+        Assert.Contains(rejected + " · 변경하지 않았습니다.", await RunAsync(new StringReader("5\nfailed\n" + confirmation)));
         Assert.Equal("failed", store.Get("failed").State);
         var release = await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("1.0")).Id);
-        await RunAsync(new StringReader($"6\n{release.ReleaseId}\nvalidated\n" + confirmation));
+        Assert.Contains(rejected + " · 변경하지 않았습니다.",
+            await RunAsync(new StringReader($"6\n{release.ReleaseId}\nvalidated\n" + confirmation)));
         Assert.Empty(new ReleasePromotions(store).Inspect(new("demo", "prod", "stable", "windows-x64", "1.0")).History);
         await RunAsync(new StringReader("7\njob:failed\n" + confirmation));
         Assert.True(File.Exists(Path.Combine(source, "payload")));
@@ -606,9 +617,15 @@ public sealed class OperationsConsoleTests : IDisposable
     public void NumberedTableUsesKoreanStatesReadableSizesAndShortIds()
     {
         using var output = new StringWriter();
-        OperationsConsoleTables.Jobs(output, [new("0123456789abcdef", "pending", "awaiting-approval", 1024, 1024, "demo", "1.2.0", "windows-x64", 1024, "digest", null)]);
+        OperationsConsoleTables.Jobs(output,
+            [new("0123456789abcdef", "pending", "awaiting-approval", 1024, 1024, "프로젝트全角 이름", "1.2.0", "windows-x64", 1024, "digest", null)]);
         var text = output.ToString();
-        Assert.StartsWith("번호 | 상태(한국어) | 프로젝트 | 버전 | 플랫폼 | 크기 | 진행 | 작업 ID 앞 8자", text);
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(new[] { "번호", "상태", "프로젝트", "버전", "플랫폼", "크기", "진행", "작업 ID" },
+            lines[0].Split(" | ").Select(cell => cell.Trim()));
+        Assert.Contains("프로젝…", text);
+        Assert.All(lines, line => Assert.InRange(OperationsConsoleTables.DisplayWidth(line.TrimEnd('\r')), 1, 80));
+        Assert.Equal(8, OperationsConsoleTables.DisplayWidth("한Ａ글字"));
         Assert.Contains("   1 | 승인 대기", text);
         Assert.Contains("1 KB", text);
         Assert.Contains("100%", text);
@@ -652,7 +669,7 @@ public sealed class OperationsConsoleTests : IDisposable
     {
         var job = await UploadAsync("1.0");
         var output = await RunAsync(new StringReader($"3\n1\n{OperationsConsoleTables.ShortId(job.Id)}\n0\n"));
-        Assert.Contains("확인하려면 1.0 을 입력하세요", output);
+        Assert.Contains("확인 입력 · 1.0 (빈 줄 취소)", output);
         Assert.Equal("pending", store.Get(job.Id).State);
         Assert.Empty(new ApprovedPublisher(store).List());
     }
@@ -663,7 +680,7 @@ public sealed class OperationsConsoleTests : IDisposable
         await UploadAsync("1.0");
         var output = await RunAsync(new StringReader("99\n1\n0\n"));
         Assert.Contains("다시 선택하세요", output);
-        Assert.Contains("번호 | 상태(한국어)", output);
+        Assert.Contains("번호 | 상태", output);
         Assert.Contains("1 접수 현황", output);
         Assert.DoesNotContain("①", output);
     }
@@ -679,6 +696,8 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Contains("트랙: demo/prod/stable/windows-x64", output);
         Assert.Contains("* 추천", output);
         Assert.Contains(release.ReleaseId, output);
+        Assert.Contains("0 돌아가기", output);
+        Assert.DoesNotContain('\u001b', output);
     }
 
     [Fact]

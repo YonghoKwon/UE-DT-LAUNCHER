@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace UeDtLauncher.Distribution;
 
 internal static class OperationsConsoleTables
@@ -51,19 +54,70 @@ internal static class OperationsConsoleTables
         foreach (var area in directories) output.WriteLine($"{area.Name} | {HumanText.Size(area.Bytes)}");
     }
 
-    private static string Cell(string? text, int max = 24)
+    internal static string Cell(string? text, int width, bool pad = false)
     {
         var safe = HumanText.Safe(text);
-        return safe.Length > max ? safe[..(max - 1)] + "…" : safe;
+        var cells = DisplayWidth(safe);
+        if (cells <= width) return pad ? safe + new string(' ', width - cells) : safe;
+
+        var elements = StringInfo.GetTextElementEnumerator(safe);
+        var display = new StringBuilder();
+        var used = 0;
+        while (elements.MoveNext())
+        {
+            var element = elements.GetTextElement();
+            var size = GraphemeWidth(element);
+            if (used + size > width - 1) break;
+            display.Append(element);
+            used += size;
+        }
+        display.Append('…');
+        if (pad) display.Append(' ', width - used - 1);
+        return display.ToString();
     }
+
+    internal static int DisplayWidth(string text)
+    {
+        var cells = 0;
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext()) cells += GraphemeWidth(elements.GetTextElement());
+        return cells;
+    }
+
+    private static int GraphemeWidth(string element)
+    {
+        var width = 0;
+        foreach (var rune in element.EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format)
+                continue;
+            // CJK, Hangul, full-width forms and wide emoji occupy two terminal cells.
+            if (rune.Value is >= 0x1100 and <= 0x115F or 0x2329 or 0x232A or
+                >= 0x2E80 and <= 0xA4CF or >= 0xA960 and <= 0xA97C or >= 0xAC00 and <= 0xD7A3 or
+                >= 0xF900 and <= 0xFAFF or >= 0xFE10 and <= 0xFE19 or >= 0xFE30 and <= 0xFE6F or
+                >= 0xFF01 and <= 0xFF60 or >= 0xFFE0 and <= 0xFFE6 or >= 0x1F1E6 and <= 0x1F1FF or
+                >= 0x1F300 and <= 0x1FAFF or >= 0x20000 and <= 0x3FFFD)
+                return 2;
+            width = 1;
+        }
+        return width;
+    }
+
     internal static void Jobs(TextWriter output, IReadOnlyList<ConsoleJobDetail> rows)
     {
-        output.WriteLine("번호 | 상태(한국어) | 프로젝트 | 버전 | 플랫폼 | 크기 | 진행 | 작업 ID 앞 8자");
+        var numberWidth = Math.Max(4, rows.Count.ToString(CultureInfo.InvariantCulture).Length);
+        var projectWidth = 12 - numberWidth;
+        string Format(string number, string state, string? project, string? version, string? platform,
+            string size, string progress, string id) => string.Join(" | ", number,
+                Cell(state, 9, pad: true), Cell(project, projectWidth, pad: true), Cell(version, 7, pad: true),
+                Cell(platform, 11, pad: true), Cell(size, 6, pad: true), Cell(progress, 5, pad: true), Cell(id, 8));
+        output.WriteLine(Format(Cell("번호", numberWidth, pad: true), "상태", "프로젝트", "버전", "플랫폼", "크기", "진행", "작업 ID"));
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            var progress = row.TotalBytes > 0 ? Math.Clamp((double)row.ProcessedBytes / row.TotalBytes * 100, 0, 100).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "%" : Cell(row.Phase ?? "대기");
-            output.WriteLine($"{i + 1,4} | {State(row.State),-9} | {Cell(row.ProjectId),-15} | {Cell(row.Version),-12} | {Cell(row.Platform),-12} | {(row.PackageSize is { } size ? HumanText.Size(size) : "미확인"),9} | {progress,-14} | {ShortId(row.Id)}");
+            var progress = row.TotalBytes > 0 ? Math.Clamp((double)row.ProcessedBytes / row.TotalBytes * 100, 0, 100).ToString("0", CultureInfo.InvariantCulture) + "%" : row.Phase ?? "대기";
+            output.WriteLine(Format((i + 1).ToString(CultureInfo.InvariantCulture).PadLeft(numberWidth), State(row.State), row.ProjectId, row.Version,
+                row.Platform, row.PackageSize is { } size ? HumanText.Size(size) : "미확인", progress, ShortId(row.Id)));
         }
         if (rows.Count == 0) output.WriteLine("해당 작업이 없습니다.");
     }
@@ -84,16 +138,16 @@ internal static class OperationsConsoleTables
 
     internal static void Releases(TextWriter output, IReadOnlyList<PublishedRelease> releases, IReadOnlyList<PromotionEvent> events)
     {
-        output.WriteLine("번호 | 버전 | 현재 추천 | ReleaseId");
+        output.WriteLine("번호 | 버전         | 권장 상태 | ReleaseId (선택 후 상세)");
         string? previous = null;
         for (var i = 0; i < releases.Count; i++)
         {
             var release = releases[i];
             var meta = release.Metadata;
             var track = ReleasePromotions.Track(new(meta.ProjectId, meta.Environment, meta.Channel, meta.Platform, meta.Version));
-            if (track != previous) { output.WriteLine("트랙: " + HumanText.Safe(track)); previous = track; }
+            if (track != previous) { output.WriteLine("트랙: " + Cell(track, 72)); previous = track; }
             var current = events.LastOrDefault(e => e.Track == track)?.ReleaseId;
-            output.WriteLine($"{i + 1,4} | {Cell(meta.Version),-12} | {(current == release.ReleaseId ? "* 추천" : ""),-8} | {HumanText.Safe(release.ReleaseId)}");
+            output.WriteLine($"{i + 1,4} | {Cell(meta.Version, 12, pad: true)} | {Cell(current == release.ReleaseId ? "* 추천" : "", 9, pad: true)} | {Cell(release.ReleaseId, 38)}");
         }
         if (releases.Count == 0) output.WriteLine("게시된 버전이 없습니다.");
     }

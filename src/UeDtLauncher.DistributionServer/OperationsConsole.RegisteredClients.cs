@@ -12,27 +12,35 @@ public sealed partial class OperationsConsole
             output.WriteLine("등록된 PC가 없습니다.");
             return;
         }
-        output.WriteLine("등록 PC 번호와 키 상태");
+        output.WriteLine("번호 | 등록 ID (선택 후 주소·권한·키 상세)");
         for (var index = 0; index < clients.Length; index++)
         {
             var rows = clients[index];
-            output.WriteLine($"{index + 1} | {rows.Key}" + (rows.First().ClientRevoked ? " | 폐기됨" : ""));
-            ClientEnrollment.WriteClientTable(output, rows);
+            output.WriteLine($"{index + 1} | {OperationsConsoleTables.Cell(rows.Key, 60)}" + (rows.First().ClientRevoked ? " | 폐기됨" : ""));
         }
-        var answer = await PromptAsync("목록 번호 또는 id:<등록 ID> (빈 줄은 취소)", token);
+        var answer = await PromptAsync("목록 번호 또는 id:<등록 ID> (0 돌아가기, 빈 줄 취소)", token);
         if (string.IsNullOrWhiteSpace(answer)) return;
         var choice = answer.Trim();
+        if (choice == "0") return;
         IGrouping<string, ClientEnrollment.ClientRow>? selected = null;
         if (choice.StartsWith("id:", StringComparison.Ordinal))
             selected = clients.SingleOrDefault(row => row.Key == choice[3..]);
         else if (int.TryParse(choice, NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
                  number >= 1 && number <= clients.Length)
             selected = clients[number - 1];
-        if (selected is null || selected.First().ClientRevoked)
+        if (selected is null)
         {
             output.WriteLine("폐기되지 않은 등록 PC를 선택하세요.");
             return;
         }
+        output.WriteLine("등록 ID · " + HumanText.Safe(selected.Key));
+        foreach (var key in selected)
+        {
+            var status = key.ClientRevoked || key.KeyRevoked ? "폐기됨" : key.Expired ? "만료" : key.KeyId is null ? "키 없음" : "등록됨";
+            output.WriteLine($"키 · {HumanText.Safe(key.KeyId ?? "없음")} · {status}");
+            output.WriteLine($"  등록 UTC {key.RegisteredAtUtc:O} · 만료 UTC {HumanText.Safe(key.ExpiresAtUtc ?? "미지정")}");
+        }
+        if (selected.First().ClientRevoked) return;
 
         var pending = await ClientEnrollment.PendingClientEditAsync(settings);
         ClientEnrollment.ClientPolicyEdit edit;
@@ -47,7 +55,13 @@ public sealed partial class OperationsConsole
         }
         else
         {
-            var action = await PromptAsync("1 허용 IP/CIDR 교체 | 2 트랙 추가 | 3 트랙 제거 (빈 줄은 취소)", token);
+            var current = selected.First();
+            output.WriteLine("현재 허용 주소 · " + HumanText.Safe(string.Join(", ", current.Addresses)));
+            foreach (var grant in current.Grants)
+                output.WriteLine("현재 다운로드·실행 트랙 · " + HumanText.Safe(ClientEnrollment.ClientGrantTrack(grant)) +
+                    (grant.Versions.Count == 0 ? " (전체 버전)" : " (" + HumanText.Safe(string.Join(", ", grant.Versions)) + ")"));
+            output.WriteLine(current.HasUploadPermission ? "업로드 권한 있음" : "업로드 권한 없음");
+            var action = await ChooseAsync("1 허용 IP/CIDR 교체 | 2 트랙 추가 | 3 트랙 제거", token);
             switch (action)
             {
                 case "1":
@@ -80,13 +94,15 @@ public sealed partial class OperationsConsole
             output.WriteLine("현재 정책과 같아 변경할 내용이 없습니다.");
             return;
         }
-        output.WriteLine($"PC {edit.ClientId} | {DescribeClientEdit(edit)}");
         if (preview.Before is { } before) WritePolicyState("변경 전", before);
         WritePolicyState(preview.Before is null ? "현재 적용된 정책" : "변경 후", preview.After);
         if (edit.Action == "add-track")
             output.WriteLine("새 트랙의 현재·미래 버전에 다운로드·실행 권한을 부여합니다. 업로드 권한은 별도 승인입니다.");
         if (preview.Resumed) output.WriteLine("확인하면 이전에 승인한 변경을 재개합니다.");
-        if (!await ConfirmAsync((preview.Resumed ? "RESUME " : "UPDATE ") + edit.ClientId, token)) return;
+        var effect = preview.Resumed ? "이전에 승인한 정책 변경을 이어서 완료합니다."
+            : "표시된 PC의 주소와 트랙 정책에 미리보기 결과를 적용합니다.";
+        if (!await prompt.ConfirmAsync(DescribeClientEdit(edit), edit.ClientId, effect,
+            (preview.Resumed ? "RESUME " : "UPDATE ") + edit.ClientId, token)) return;
         await ClientEnrollment.ApplyClientEditAsync(settings, edit, preview.Confirmation);
         output.WriteLine($"등록 PC 정책 변경 완료 · {edit.ClientId}");
     }
@@ -103,6 +119,10 @@ public sealed partial class OperationsConsole
     {
         var releases = state.Grants.Select(grant => ClientEnrollment.ClientGrantTrack(grant) +
             (grant.Versions.Count == 0 ? " (전체 버전)" : $" ({string.Join(", ", grant.Versions)})"));
-        output.WriteLine($"{label} | IP/CIDR {string.Join(", ", state.Addresses)} | 다운로드·실행 {string.Join(", ", releases)} | 업로드 {string.Join(", ", state.UploadGrants)}");
+        output.WriteLine($"{label} | IP/CIDR {HumanText.Safe(string.Join(", ", state.Addresses))}");
+        if (state.Grants.Count == 0) output.WriteLine("  다운로드·실행 · 없음");
+        foreach (var release in releases) output.WriteLine("  다운로드·실행 · " + HumanText.Safe(release));
+        if (state.UploadGrants.Count == 0) output.WriteLine("  업로드 · 없음");
+        foreach (var grant in state.UploadGrants) output.WriteLine("  업로드 · " + HumanText.Safe(grant));
     }
 }
