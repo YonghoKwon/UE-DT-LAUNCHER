@@ -123,7 +123,8 @@ internal static class LauncherUiOperations
         if (directManifest is not null &&
             !string.Equals(directManifest.Version, installation.Status.InstalledVersion, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("점검한 배포와 설치 버전이 다릅니다. 상태를 다시 확인해 주세요.");
-        var supervisor = await RuntimeLauncher.LaunchAsync(config, token, directManifest);
+        // Ticket creation reads and writes the locked runtime state synchronously.
+        var supervisor = await Task.Run(() => RuntimeLauncher.LaunchAsync(config, token, directManifest), token);
         var supervisorExited = ObserveSupervisorExitAsync(supervisor);
         var tracked = context with { Selection = config.SelectedRelease };
         try

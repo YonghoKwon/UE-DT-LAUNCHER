@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -15,10 +17,11 @@ namespace UeDtLauncher.Tests;
 [Collection("Device authentication settings")]
 public sealed class DirectManifestLaunchTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ChangedSignedDirectManifestIsRejectedBeforeTheRuntimeBoundary(bool sameVersion)
+    [AvaloniaTheory]
+    [InlineData("2.0.0")]
+    [InlineData("1.0.0")]
+    [InlineData(null)]
+    public async Task ExplicitLaunchChecksSignedDirectManifestAndCreatesTicketOffTheUiThread(string? replacementVersion)
     {
         var root = Directory.CreateTempSubdirectory("uedt-direct-launch-");
         const string rootOverride = "UE_DT_AGENT_DATA_ROOT";
@@ -95,20 +98,35 @@ public sealed class DirectManifestLaunchTests
             Assert.Equal("1.0.0", installation.Status.InstalledVersion);
             Assert.False(installation.Status.UpdateRequired);
 
-            Volatile.Write(ref response, Sign(Manifest(sameVersion ? "1.0.0" : "2.0.0", "replacement B"u8.ToArray(), origin), signer));
-            var crossedBoundary = false;
-            RuntimeLauncher.Boundary.Value = _ =>
+            if (replacementVersion is not null)
+                Volatile.Write(ref response, Sign(Manifest(replacementVersion, "replacement B"u8.ToArray(), origin), signer));
+            using var cancellation = new CancellationTokenSource();
+            var stages = new List<string>();
+            RuntimeLauncher.Boundary.Value = stage =>
             {
-                crossedBoundary = true;
-                throw new InvalidOperationException("The test must never reach ticket or process creation.");
+                Assert.False(Dispatcher.UIThread.CheckAccess());
+                stages.Add(stage);
+                if (stage == "ticket-created") cancellation.Cancel();
             };
 
-            await Assert.ThrowsAsync<InvalidDataException>(() =>
-                LauncherUiOperations.LaunchInstalledAsync(context, installation, CancellationToken.None));
-            Assert.False(crossedBoundary);
+            Assert.True(Dispatcher.UIThread.CheckAccess());
+            if (replacementVersion is not null)
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    LauncherUiOperations.LaunchInstalledAsync(context, installation, CancellationToken.None));
+                Assert.Empty(stages);
+                Assert.Equal(before, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(config)));
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    LauncherUiOperations.LaunchInstalledAsync(context, installation, cancellation.Token));
+                Assert.Equal(new[] { "authorized", "ticket-created", "before-host-start" }, stages);
+                Assert.Equal(RuntimeState.Quiescent, RuntimeStore.Observe(config).State);
+                Assert.Equal("launch-aborted", RuntimeStore.Read(config)?.Origin);
+            }
             Assert.Equal("exact", config.VersionPolicy);
             Assert.Equal("1.0.0", config.RequestedVersion);
-            Assert.Equal(before, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(config)));
             Assert.Equal(payload, await File.ReadAllBytesAsync(entry));
         }
         finally
