@@ -194,6 +194,57 @@ public class ClientPerformanceTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LockedStagingDestinationDoesNotRedownloadOrLeaveOwnedScratch(bool useCache)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture(1);
+        var config = fixture.Config;
+        config.SelectedRelease = new("demo", "prod", "stable", "windows-x64", "2.0.0");
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        config.ManifestSignatureUrl = config.ManifestUrl + ".sig";
+        config.ManifestPublicKeyPath = Path.Combine(fixture.Root, "pub.pem");
+        File.WriteAllText(config.ManifestPublicKeyPath, key.ExportSubjectPublicKeyInfoPem());
+        var manifest = JsonSerializer.Serialize(fixture.Manifest, JsonFiles.Options);
+        var file = Assert.Single(fixture.Manifest.Files);
+        var partial = useCache ? ResumeCache.Open(config, new(fixture.Manifest, manifest, true))!.Partial(file) : null;
+        if (!useCache) config.Performance.ResumeCacheBytes = 0;
+        var destination = Path.Combine(config.StagingDir, file.Path);
+        config.MaxRetryCount = 1;
+        FileStream? locked = null;
+        try
+        {
+            using var handler = new PayloadHandler(fixture.Manifest, fixture.Payloads)
+            {
+                Signature = ManifestSignatureVerifier.Sign(manifest, key.ExportPkcs8PrivateKeyPem()),
+                BeforePayload = () =>
+                {
+                    if (locked is not null) return;
+                    File.WriteAllText(destination, "protected staging file");
+                    locked = File.Open(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
+                }
+            };
+            using var http = new HttpClient(handler);
+            using var engine = new LauncherEngine(config, null, null, false, http);
+            await Assert.ThrowsAnyAsync<Exception>(() => engine.PrepareAsync());
+            Assert.Equal(1, handler.Requests);
+            Assert.Equal("protected staging file", File.ReadAllText(destination));
+            Assert.Empty(Directory.EnumerateFiles(config.StagingDir, "*.download-*", SearchOption.AllDirectories));
+            if (partial is not null)
+            {
+                Assert.Equal(fixture.Payloads[file.Path], File.ReadAllBytes(partial));
+                locked!.Dispose();
+                using var prepared = await engine.PrepareAsync();
+                Assert.Equal(1, handler.Requests);
+                Assert.Equal(fixture.Payloads[file.Path], File.ReadAllBytes(destination));
+                Assert.Empty(Directory.EnumerateFiles(config.StagingDir, "*.download-*", SearchOption.AllDirectories));
+            }
+        }
+        finally { locked?.Dispose(); }
+    }
+
     [Fact]
     public async Task HashMismatch_RetriesAndCountsActualNetworkTraffic()
     {
@@ -270,6 +321,8 @@ public class ClientPerformanceTests
         private int _active, _peak, _requests;
         internal int Active => _active;
         internal int Peak => _peak;
+        internal int Requests => _requests;
+        internal Action? BeforePayload { get; init; }
         internal bool InterruptFirst { get; init; }
         internal bool CorruptFirst { get; init; }
         internal bool FailFirst { get; init; }
@@ -285,6 +338,7 @@ public class ClientPerformanceTests
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(manifest, JsonFiles.Options)) };
             var payload = payloads[Path.GetFileName(request.RequestUri.AbsolutePath)];
             var requestNumber = Interlocked.Increment(ref _requests);
+            BeforePayload?.Invoke();
             var active = Interlocked.Increment(ref _active);
             int observed;
             do { observed = _peak; if (active <= observed) break; } while (Interlocked.CompareExchange(ref _peak, active, observed) != observed);
