@@ -79,6 +79,7 @@ internal static partial class ClientEnrollment
             var plan = await BuildPlanAsync(policyPath, keys, inputs, strictNewClient: true);
             var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             {
+                store.Root, settings.PublicUrl, settings.SigningKeyId,
                 PolicyPath = policyPath, Policy = Convert.ToHexString(SHA256.HashData(plan.OriginalPolicy)),
                 inputs.Candidates, inputs.Grants, inputs.AllowUpload,
                 plan.Rows[0].AddKey, plan.Rows[0].KeepPolicy
@@ -94,7 +95,7 @@ internal static partial class ClientEnrollment
             using var writer = store.LockWriter();
             preview = await PreviewAsync();
             if (options.Confirmation != preview.Fingerprint)
-                throw new EnrollmentInputException(["Registration preview changed. Preview the request again before applying."]);
+                throw new EnrollmentInputException(["등록 미리보기가 바뀌었습니다. 요청을 다시 미리 본 뒤 적용하세요."]);
             if (preview.Plan.HasChanges) await ApplyAsync(preview.Plan, policyPath, store.Credentials, writer, beforePolicyReplace);
         }
 
@@ -150,16 +151,16 @@ internal static partial class ClientEnrollment
             if (strictNewClient)
             {
                 if (old is not null && !DistributionDeviceKeys.IsActive(old, DateTimeOffset.UtcNow))
-                { errors.Add("The key is revoked or expired. Review it with client list."); continue; }
+                { errors.Add("키가 폐기되었거나 만료되었습니다. client list로 등록 상태를 확인하세요."); continue; }
                 if (current is not null && (old is null ||
                     !current.Addresses.ToHashSet(StringComparer.Ordinal).SetEquals(candidate.Addresses) ||
                     current.Grants.Any(grant => grant.Versions.Count > 0) ||
                     !UploadScopes(current.Grants).SequenceEqual(UploadScopes(inputs.Grants), StringComparer.Ordinal) ||
                     !(current.UploadGrants ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(inputs.AllowUpload ? UploadScopes(inputs.Grants) : [])))
-                { errors.Add("This PC already has a different registration. Review it with client list and the existing client management commands."); continue; }
+                { errors.Add("이 PC에 다른 등록 정보가 있습니다. client list와 기존 등록 관리 명령에서 확인하세요."); continue; }
                 if (old is null && registered.Values.Any(key => key.ClientId.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)) ||
                     !keepPolicy && clientIds.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
-                { errors.Add("This PC name is already in use. Review it with client list."); continue; }
+                { errors.Add("이 PC 이름은 이미 사용 중입니다. client list로 확인하세요."); continue; }
             }
             if (!keepPolicy)
                 clientsToAdd.Add(new ClientAccess

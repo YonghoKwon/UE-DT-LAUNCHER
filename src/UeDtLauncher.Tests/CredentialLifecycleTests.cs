@@ -71,6 +71,8 @@ public sealed class CredentialLifecycleTests : IDisposable
         Assert.Null(DistributionClientAddress.Resolve(IPAddress.Loopback, ["1.2.3.4", "1.2.3.5"]));
         Assert.Null(DistributionClientAddress.Resolve(IPAddress.Loopback, ["bad"]));
         Assert.Equal(IPAddress.Parse("10.0.0.1"), DistributionClientAddress.Resolve(IPAddress.Parse("10.0.0.1"), ["1.2.3.4"]));
+        Assert.Equal(IPAddress.Parse("10.0.0.1"), DistributionClientAddress.Resolve(IPAddress.Parse("::ffff:10.0.0.1"), ["1.2.3.4"]));
+        Assert.Equal(IPAddress.Parse("1.2.3.4"), DistributionClientAddress.Resolve(IPAddress.Parse("::ffff:127.0.0.1"), ["1.2.3.4"]));
     }
     [Fact]
     public void RequestLimitsAreDisabledByDefaultAndNeverQueueExcessDownloads()

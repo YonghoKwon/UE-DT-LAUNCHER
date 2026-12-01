@@ -12,7 +12,7 @@ internal sealed class EnrollmentInputException(IReadOnlyList<string> issues) : E
 }
 
 internal sealed record EnrollmentOptions(string Config, string Folder, string AddressSource, List<string> Grants, bool DryRun, bool AllowUpload = false,
-    string? Request = null, string? Address = null, string? Confirmation = null)
+    string? Request = null, string? Address = null, string? Confirmation = null, string? DisplayedRequestSha256 = null)
 {
     internal static EnrollmentOptions Parse(string[] args)
     {
@@ -42,7 +42,8 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
         if (request is not null)
         {
             if (options.ContainsKey("--from") || options.ContainsKey("--address-source") || dry == (confirmation is not null))
-                throw new EnrollmentInputException(["Use --request with --dry-run or --confirm, optionally with --address."]);
+                throw new EnrollmentInputException(["--request에는 --dry-run 또는 --confirm 중 하나를 지정하세요."]);
+            if (address is null) throw new EnrollmentInputException(["별도로 확인한 허용 IP/CIDR을 --address에 지정하세요."]);
             return new(config, "", "", grants, dry, upload, request, address, confirmation);
         }
         if (!options.TryGetValue("--from", out var folder) || address is not null || confirmation is not null)
@@ -55,7 +56,7 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
 }
 
 internal sealed record EnrollmentCandidate(int Number, DeviceEnrollmentBundle Bundle, List<string> Addresses,
-    IReadOnlyList<string>? AddressLabels = null, string? ServerObservedAddress = null);
+    IReadOnlyList<string>? AddressLabels = null, string? ServerObservedAddress = null, string? RequestSha256 = null);
 
 internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, List<ReleaseGrant> Grants, List<string> Errors, bool AllowUpload = false)
 {
@@ -63,16 +64,15 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
 
     internal static async Task<EnrollmentCandidate> ReadRequestAsync(DistributionSettings settings, string path, string? address)
     {
-        var (bundle, label) = await ReadBundleAsync(path);
+        var (bundle, label, requestSha256) = await ReadBundleAsync(path);
         var observed = await EnrollmentObservations.VerifyAsync(settings, bundle);
-        address ??= observed;
         if (address is not null)
         {
             try { ValidateAddress(address); }
             catch (Exception ex) when (ex is FormatException or InvalidDataException or ArgumentException)
-            { throw new EnrollmentInputException(["Enter a canonical IP address or CIDR."]); }
+            { throw new EnrollmentInputException(["허용 주소는 정규 형식의 IP 또는 CIDR로 입력하세요."]); }
         }
-        return new(1, bundle, address is null ? [] : [address], label is null ? [] : [label], observed);
+        return new(1, bundle, address is null ? [] : [address], label is null ? [] : [label], observed, requestSha256);
     }
 
     internal static async Task<EnrollmentInputs> ReadSingleAsync(DistributionSettings settings, EnrollmentOptions options)
@@ -80,7 +80,9 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         var errors = new List<string>();
         var grants = ParseGrants(options.Grants, errors);
         var request = await ReadRequestAsync(settings, options.Request!, options.Address);
-        if (request.Addresses.Count == 0) errors.Add("Server observation unavailable. Confirm the address and supply --address, or generate a fresh request.");
+        if (options.DisplayedRequestSha256 is not null && request.RequestSha256 != options.DisplayedRequestSha256)
+            errors.Add("처음 표시한 등록 요청 파일이 바뀌었습니다. 요청과 주소를 처음부터 다시 확인하세요.");
+        if (request.Addresses.Count == 0) errors.Add("별도로 확인한 허용 IP/CIDR을 입력하세요.");
         return new([request], grants, errors, options.AllowUpload);
     }
 
@@ -101,7 +103,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
             var number = index + 1;
             try
             {
-                var (bundle, fileLabel) = await ReadBundleAsync(entries[index]);
+                var (bundle, fileLabel, _) = await ReadBundleAsync(entries[index]);
                 if (!keyIds.Add(bundle.KeyId)) errors.Add($"Bundle {number}: duplicate key ID.");
                 if (!clientIds.Add(bundle.ClientId)) errors.Add($"Bundle {number}: duplicate client ID.");
                 var addresses = csv is null ? bundle.Ipv4Addresses.ToList() : csv.GetValueOrDefault(bundle.ClientId, []);
@@ -123,14 +125,15 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         return new(candidates, grants, errors, options.AllowUpload);
     }
 
-    private static async Task<(DeviceEnrollmentBundle Bundle, string? AddressLabel)> ReadBundleAsync(string path)
+    private static async Task<(DeviceEnrollmentBundle Bundle, string? AddressLabel, string RequestSha256)> ReadBundleAsync(string path)
     {
         var file = new FileInfo(path);
         if (!file.Name.EndsWith(".enroll.json", StringComparison.Ordinal) || file.LinkTarget is not null ||
             (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
             throw new InvalidDataException("Linked bundle.");
         await using var stream = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
-        using var json = JsonDocument.Parse(await ReadBoundedAsync(stream, 16 * 1024));
+        var bytes = await ReadBoundedAsync(stream, 16 * 1024);
+        using var json = JsonDocument.Parse(bytes);
         if (json.RootElement.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Invalid bundle schema.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -162,7 +165,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         if (bundle.Ipv4Addresses.Any(value => !IPAddress.TryParse(value, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
             ip.ToString() != value || IPAddress.IsLoopback(ip) || ip.GetAddressBytes() is [169, 254, _, _]))
             throw new EnrollmentInputException(["Invalid observed IPv4 address."]);
-        return (bundle, label);
+        return (bundle, label, Convert.ToHexString(SHA256.HashData(bytes)));
     }
 
     private static string? AddressLabel(string name, string clientId)

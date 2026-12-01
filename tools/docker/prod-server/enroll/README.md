@@ -1,5 +1,29 @@
 # Reproduce PROD-06B locally
 
+## Cutover address observation and portable enrollment
+
+Run from the repository root with Docker Desktop in Linux mode. Use a fresh
+private publish directory outside the repository. The test mounts the current
+cutover vhost and include, runs the published server and CLI as the fixture's
+`dt2prod` user, and opens no host port.
+
+```powershell
+$publish = Join-Path $env:TEMP ('uedt-cutover-' + [guid]::NewGuid().ToString('N'))
+$nginx = (Resolve-Path 'packaging/linux/dt-setup/nginx').Path
+$case = (Resolve-Path 'tools/docker/prod-server/enroll/test-observation-cutover.py').Path
+dotnet publish src/UeDtLauncher/UeDtLauncher.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o "$publish/linux"
+dotnet publish src/UeDtLauncher.DistributionServer -c Release -r linux-x64 --self-contained true -o "$publish/server"
+docker build -f tools/docker/prod-server/dt-setup.Dockerfile -t uedt-observation-rocky .
+docker run --rm --mount "type=volume,target=/fixture" --mount "type=bind,source=$publish,target=/published,readonly" --mount "type=bind,source=$nginx/cutover/ue-dt-updates.conf,target=/fixture-cutover.conf,readonly" --mount "type=bind,source=$nginx/uedt-signed-proxy.inc,target=/etc/nginx/uedt-signed-proxy.inc,readonly" --mount "type=bind,source=$case,target=/test-observation.py,readonly" uedt-observation-rocky python3 /test-observation.py
+```
+
+Expected result is `PASS`. The test checks overwrite of external address
+headers, missing or invalid direct backend headers, explicit operator address,
+signed enrollment, and concurrent completion with different sessions. The
+observed address remains advisory when a local process can reach the backend.
+
+## Historical bulk enrollment
+
 Run in PowerShell from the UE-DT-LAUNCHER repository root. The commands
 publish the selected Git commit, using HEAD by default. Set the source SHA
 explicitly to reproduce the historical cohort recorded in [RESULT.md](RESULT.md).

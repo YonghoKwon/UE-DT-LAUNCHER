@@ -111,7 +111,8 @@ public static class DistributionHttp
                 else if (context.Request.ContentLength is > 0 || headers.ContainsKey("Content-Digest"))
                 { context.Response.StatusCode = 400; return; }
             }
-            var address = DistributionClientAddress.Resolve(context.Connection.RemoteIpAddress, context.Request.Headers["X-Distribution-Client-IP"].ToArray());
+            var address = DistributionClientAddress.Resolve(context.Connection.RemoteIpAddress,
+                context.Request.Headers[DistributionClientAddress.ProxyHeader].ToArray());
             if (!limits.AllowRequest()) { context.Response.StatusCode = 429; context.Response.Headers.RetryAfter = "1"; return; }
             using var downloadSlot = context.Request.Path.Value?.Contains("/files/", StringComparison.Ordinal) == true ? limits.Download() : null;
             if (context.Request.Path.Value?.Contains("/files/", StringComparison.Ordinal) == true && downloadSlot is null)

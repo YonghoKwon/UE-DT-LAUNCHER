@@ -91,28 +91,30 @@ public static partial class Program
         var names = args[0] switch
         {
             "prepare" => new[] { "--profile", "--name", "--output" },
-            "finish" => new[] { "--session", "--output" },
-            _ => throw new CliArgumentException("Use enroll prepare --profile or enroll finish --session.")
+            "finish" => new[] { "--profile", "--session", "--output" },
+            _ => throw new CliArgumentException("enroll prepare --profile 또는 enroll finish --profile --session을 사용하세요.")
         };
         var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var index = 1; index < args.Length; index += 2)
         {
             if (index + 1 >= args.Length || !names.Contains(args[index], StringComparer.OrdinalIgnoreCase) ||
                 string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("--", StringComparison.Ordinal) ||
-                !options.TryAdd(args[index], args[index + 1])) throw new CliArgumentException("Invalid or duplicate enrollment option.");
+                !options.TryAdd(args[index], args[index + 1])) throw new CliArgumentException("등록 옵션에 잘못된 값이나 중복이 있습니다. --help에서 사용법을 확인하세요.");
         }
-        if (options.Count != names.Length) throw new CliArgumentException("Supply all enrollment wizard options. See --help.");
+        if (options.Count != names.Length)
+            throw new CliArgumentException("등록에 필요한 옵션을 모두 지정하세요. 완료할 때는 승인된 원본 프로필을 --profile에 지정하세요. 옵션은 --help에서 확인하세요.");
         if (args[0] == "prepare")
         {
             var prepared = await EnrollmentWizard.PrepareAsync(options["--profile"], options["--name"], options["--output"]);
-            Console.WriteLine($"Transfer only: {prepared.RequestPath}");
-            Console.WriteLine($"Keep on this PC for enroll finish: {prepared.SessionPath}");
-            if (!prepared.HasObservation) Console.WriteLine("Server address could not be observed. Ask the operator to verify and enter the address.");
+            Console.WriteLine($"이 공개 요청 파일만 관리자에게 전달하세요. {prepared.RequestPath}");
+            Console.WriteLine($"완료할 때 사용할 세션 파일은 이 PC에 보관하세요. {prepared.SessionPath}");
+            if (!prepared.HasObservation) Console.WriteLine("등록 요청이 서버에 도달한 주소를 확인하지 못했습니다. 관리자에게 허용 IP 확인을 요청하세요.");
             return 0;
         }
-        var result = await EnrollmentWizard.FinishAsync(options["--session"], options["--output"]);
-        Console.WriteLine($"Diagnostics: {result.ReportPath}");
-        Console.WriteLine(result.Confirmed ? "Registration verified. Configuration ready." : "Registration could not be verified. Check the report and retry enroll finish.");
+        var result = await EnrollmentWizard.FinishAsync(options["--profile"], options["--session"], options["--output"]);
+        Console.WriteLine($"진단 보고서 {result.ReportPath}");
+        Console.WriteLine(result.Confirmed ? "등록을 확인하고 런처 구성을 저장했습니다." :
+            "등록을 확인하지 못했습니다. 진단 보고서와 관리자 등록 상태를 확인한 뒤 같은 enroll finish 명령을 다시 실행하세요.");
         if (result.ShortcutNotice is not null) Console.WriteLine(result.ShortcutNotice);
         return result.Confirmed ? 0 : 1;
     }

@@ -54,7 +54,7 @@ public sealed partial class MainWindow
                     if (session.Profile != profile) throw new InvalidDataException("Enrollment profile changed.");
                     name.Text = session.Bundle.ClientId;
                     name.IsReadOnly = true;
-                    ShowRequest(await EnrollmentWizard.PrepareAsync(EnrollmentProfilePath, session.Bundle.ClientId, EnrollmentDirectory));
+                    ShowRequest(await EnrollmentWizard.PrepareAsync(EnrollmentProfilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile));
                 }
                 else prepare.IsEnabled = true;
             }
@@ -85,6 +85,7 @@ public sealed partial class MainWindow
             prepare.IsEnabled = false;
             busy = true;
             try { ShowRequest(await EnrollmentWizard.PrepareAsync(EnrollmentProfilePath, name.Text?.Trim() ?? "", EnrollmentDirectory, displayedProfile)); }
+            catch (CliArgumentException error) { status.Text = error.Message; prepare.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             {
                 status.Text = "요청을 만들 수 없습니다. PC 이름, 기존 등록 키와 폴더 쓰기 권한을 확인하세요.";
@@ -101,7 +102,7 @@ public sealed partial class MainWindow
             status.Text = "배포 서버에서 등록과 권한을 확인 중입니다.";
             try
             {
-                var result = await EnrollmentWizard.FinishAsync(sessionPath, ConfigPath, displayedProfile);
+                var result = await EnrollmentWizard.FinishAsync(EnrollmentProfilePath, sessionPath, ConfigPath, displayedProfile);
                 confirmed = result.Confirmed;
                 if (confirmed)
                 {
@@ -120,6 +121,7 @@ public sealed partial class MainWindow
                     finish.IsEnabled = true;
                 }
             }
+            catch (CliArgumentException error) { status.Text = error.Message; finish.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             { status.Text = "등록을 완료할 수 없습니다. 기존 구성과 파일 쓰기 권한을 확인한 뒤 다시 시도하세요."; finish.IsEnabled = true; }
             finally { busy = false; }

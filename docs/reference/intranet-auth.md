@@ -17,24 +17,24 @@
 | 1 | Windows PC의 일반 또는 개발자 사용자 | 런처 옆에 해당 에디션의 프로필을 두고 **이 PC 등록**을 엽니다. 서버·프로젝트·서명키 지문을 확인하고 PC 이름을 한 번 입력해 **등록 요청 만들기**를 누릅니다. |
 | 1 | Windows PowerShell 또는 Linux PC 터미널 | 아래 `enroll prepare --profile` 명령으로 같은 요청을 만듭니다. |
 | 2 | PC 사용자 | 표시된 `.enroll.json` 한 개를 승인된 사내 파일 경로로 운영자에게 전달합니다. `enrollment-session.json`과 개인키는 PC에 둡니다. |
-| 3 | 서버 운영자 / Linux 터미널 | `UeDtLauncher.DistributionServer console --config server.json`의 **14 신규 PC 등록**을 엽니다. 요청 경로를 넣으면 PC가 보고한 IP와 서버가 본 IP가 나란히 표시됩니다. 서버 관측 IP를 기본으로 쓰거나 확인한 IP/CIDR을 입력합니다. 정확한 트랙들과 승인된 개발자 PC의 업로드 허용을 선택한 뒤 미리보기를 확인합니다. `REGISTER <PC 이름>`을 입력하면 적용됩니다. |
-| 4 | 등록한 PC / GUI 또는 CLI | 운영자 등록 후 **등록 확인 및 진단** 또는 `enroll finish --session`을 실행합니다. 서명된 Catalog 확인이 성공하면 운영 구성 파일을 게시합니다. `<output>.doctor.json`에서 설치 준비 상태와 추가 조치를 확인합니다. 등록 대기나 연결 실패 후에는 같은 완료 동작을 다시 실행합니다. |
+| 3 | 서버 운영자 / Linux 터미널 | `UeDtLauncher.DistributionServer console --config server.json`의 **14 신규 PC 등록**을 엽니다. PC가 보고한 IP와 등록 요청이 서버에 도달한 주소가 나란히 표시됩니다. 허용 IP/CIDR을 별도로 확인해 입력합니다. 정확한 트랙들과 승인된 개발자 PC의 업로드 허용을 선택한 뒤 미리보기를 확인합니다. `REGISTER <PC 이름>`을 입력하면 적용됩니다. |
+| 4 | 등록한 PC / GUI 또는 CLI | 운영자 등록 후 **등록 확인 및 진단** 또는 `enroll finish --profile … --session …`을 실행합니다. CLI는 준비에 사용한 승인된 원본 프로필을 다시 지정합니다. 서명된 Catalog 확인이 성공하면 운영 구성 파일을 게시합니다. `<output>.doctor.json`에서 설치 준비 상태와 추가 조치를 확인합니다. 등록 대기나 연결 실패 후에는 같은 완료 동작을 다시 실행합니다. |
 
 Windows PowerShell에서 다음 명령을 사용합니다. Linux에서는 `./UeDtLauncher`와 Linux 경로로 같은 인수를 전달합니다.
 
 ```powershell
 .\UeDtLauncher.exe enroll prepare --profile .\company-enrollment.json --name lab-pc01 --output .\enrollment | Out-Host
-.\UeDtLauncher.exe enroll finish --session .\enrollment\enrollment-session.json --output .\launcher.config.json | Out-Host
+.\UeDtLauncher.exe enroll finish --profile .\company-enrollment.json --session .\enrollment\enrollment-session.json --output .\launcher.config.json | Out-Host
 ```
 
 서버 터미널에서 직접 실행할 경우 아래처럼 미리보기의 `fingerprint`를 사용합니다. 파일 경로는 PC가 전달한 실제 이름을 쓰고 승인된 개발자 PC의 업로드 권한을 함께 등록할 때는 두 명령에 `--allow-upload`를 추가합니다. 트랙은 `--grant`를 반복해 지정합니다.
 
 ```bash
-./UeDtLauncher.DistributionServer client-enroll --request ./lab-pc01@192.0.2.44.enroll.json --grant demo:prod:stable --config ./server.json --dry-run
-./UeDtLauncher.DistributionServer client-enroll --request ./lab-pc01@192.0.2.44.enroll.json --grant demo:prod:stable --config ./server.json --confirm '<fingerprint>'
+./UeDtLauncher.DistributionServer client-enroll --request ./lab-pc01@192.0.2.44.enroll.json --address 192.0.2.44 --grant demo:prod:stable --config ./server.json --dry-run
+./UeDtLauncher.DistributionServer client-enroll --request ./lab-pc01@192.0.2.44.enroll.json --address 192.0.2.44 --grant demo:prod:stable --config ./server.json --confirm '<fingerprint>'
 ```
 
-서버는 기존 프록시의 요청 서명 challenge 경로에서 호출자 주소와 요청에 결속된 확인값을 반환합니다. 확인값은 최대 이틀 사용하며 서버의 온라인 인증이나 등록 승인을 대신하지 않습니다. 서버가 본 주소를 확인할 수 없다면 신뢰 가능한 출처에서 확인한 주소를 콘솔에 입력하거나 두 CLI 명령에 `--address <IP/CIDR>`를 지정합니다. 서버는 이 작업에 sudo나 nginx 변경 없이 기존 운영 권한을 사용합니다.
+서버는 기존 요청 서명 challenge 경로에서 등록 요청이 도달한 주소와 요청에 결속된 확인값을 반환합니다. nginx는 외부 주소 헤더를 교체하고 앱은 loopback 연결의 단일 전용 헤더를 사용합니다. 현재 배포에서는 백엔드에 연결할 수 있는 로컬 프로세스와 평문 HTTP의 중계·NAT 가능성이 있으므로 확인값은 최대 이틀 동안 참고 자료로 표시합니다. 허용 주소는 신뢰할 수 있는 별도 출처에서 확인해 콘솔에 입력하거나 두 CLI 명령의 `--address <IP/CIDR>`에 지정합니다. 서버는 이 작업에 sudo나 nginx 변경 없이 기존 운영 권한을 사용합니다.
 
 프로필 예시는 다음과 같습니다. `publicKeyPem`에는 허용한 P-256 공개키 PEM을 넣고 `publicKeySha256`에는 그 키의 SPKI DER SHA-256을 64자리 16진수로 넣습니다. 예시의 자리표시자를 실제 배포 정보로 교체합니다. 일반 GUI 프로필은 `general`과 `prod/stable`, 개발자 GUI 프로필은 `developer`와 권한을 받을 기본 트랙을 지정합니다.
 

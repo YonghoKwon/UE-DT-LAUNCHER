@@ -53,16 +53,26 @@ public sealed class ClientEnrollmentTests
         Assert.Equal("192.0.2.33", receipt.Address);
         await JsonFiles.WriteAsync(path, bundle with { Observation = receipt });
 
-        var options = new EnrollmentOptions("", "", "", ["demo:dev:beta"], true, true, path);
+        var options = new EnrollmentOptions("", "", "", ["demo:dev:beta"], true, true, path, Address: "192.0.2.44");
         using var output = new StringWriter();
         var before = fixture.Snapshot();
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { Address = null }, TextWriter.Null));
         var fingerprint = await ClientEnrollment.RunSingleAsync(fixture.Settings, options, output);
         Assert.Equal(before, fixture.Snapshot());
         using var preview = JsonDocument.Parse(output.ToString());
         Assert.Equal("10.1.2.3", preview.RootElement.GetProperty("reportedAddresses")[0].GetString());
         Assert.Equal("192.0.2.33", preview.RootElement.GetProperty("serverObservedAddress").GetString());
+        Assert.Equal("192.0.2.44", preview.RootElement.GetProperty("grantedAddresses")[0].GetString());
         Assert.DoesNotContain(receipt.Proof, output.ToString());
 
+        var firstDisplay = await EnrollmentInputs.ReadRequestAsync(fixture.Settings, path, null);
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { DisplayedRequestSha256 = firstDisplay.RequestSha256 }, TextWriter.Null));
+        await JsonFiles.WriteAsync(path, bundle with { Observation = receipt with { Address = "192.0.2.34" } });
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { DisplayedRequestSha256 = firstDisplay.RequestSha256 }, TextWriter.Null));
         await JsonFiles.WriteAsync(path, bundle with { HostName = "changed", Observation = receipt });
         await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
             options with { DryRun = false, Confirmation = fingerprint }, TextWriter.Null));
@@ -73,7 +83,7 @@ public sealed class ClientEnrollmentTests
 
         await ClientEnrollment.RunSingleAsync(fixture.Settings, options with { DryRun = false, Confirmation = fingerprint }, TextWriter.Null);
         var current = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients);
-        Assert.Equal("192.0.2.33", Assert.Single(current.Addresses));
+        Assert.Equal("192.0.2.44", Assert.Single(current.Addresses));
         Assert.Equal("upload:demo:dev:beta", Assert.Single(current.UploadGrants!));
         var registered = fixture.Snapshot();
         await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,

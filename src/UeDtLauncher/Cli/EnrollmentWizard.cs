@@ -70,10 +70,13 @@ internal static partial class EnrollmentWizard
         var profile = await ReadProfileAsync(profilePath);
         if (displayedProfile is not null && profile != displayedProfile) throw new InvalidDataException("The displayed enrollment profile changed.");
         var keyId = KeyId(name);
+        var layout = DeviceCredentials.StorageLayout("portable");
+        if (CredentialStore.Exists(name, layout))
+            throw new CliArgumentException("이 이름으로 저장된 Bearer 자격이 있습니다. 다른 PC 이름을 입력하세요.");
         var sessionPath = Path.Combine(Path.GetFullPath(directory), SessionFileName);
         if (!File.Exists(sessionPath))
         {
-            var pem = Program.EnrollmentPublicKey(name, keyId, DeviceCredentials.StorageLayout("portable"));
+            var pem = Program.EnrollmentPublicKey(name, keyId, layout);
             var bundle = Program.CreateEnrollmentBundle(name, keyId, pem);
             var observation = await ObserveAsync(profile.Validate(), bundle.ObservationDigest());
             var sessionCandidate = new EnrollmentSession(1, LauncherBuildInfo.Platform, profile, bundle with { Observation = observation });
@@ -108,16 +111,18 @@ internal static partial class EnrollmentWizard
         return session;
     }
 
-    internal static async Task<EnrollmentCompletion> FinishAsync(string sessionPath, string output, EnrollmentProfile? displayedProfile = null)
+    internal static async Task<EnrollmentCompletion> FinishAsync(string profilePath, string sessionPath, string output,
+        EnrollmentProfile? displayedProfile = null)
     {
+        var profile = await ReadProfileAsync(profilePath);
         var session = await ReadSessionAsync(sessionPath);
-        var profile = session.Profile;
-        if (displayedProfile is not null && profile != displayedProfile)
-            throw new InvalidDataException("The enrollment profile differs from the one displayed.");
+        if (profile != session.Profile || displayedProfile is not null && profile != displayedProfile)
+            throw new CliArgumentException("등록을 시작할 때 사용한 사내 배포 프로필과 일치하지 않습니다. 승인된 원본 프로필을 확인하세요.");
         var configurationPath = Path.GetFullPath(output);
         ReleaseSidecar.Relative(Path.GetFileName(configurationPath));
         if (!Path.GetExtension(configurationPath).Equals(".json", StringComparison.OrdinalIgnoreCase) ||
             configurationPath.EndsWith(".enroll.json", StringComparison.OrdinalIgnoreCase) ||
+            configurationPath.EndsWith(".doctor.json", StringComparison.OrdinalIgnoreCase) ||
             Path.GetFileName(configurationPath).Equals(SessionFileName, StringComparison.OrdinalIgnoreCase) ||
             Path.GetFileName(configurationPath).Equals(ProfileFileName, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Choose a separate .json file for the launcher configuration.");
@@ -133,15 +138,11 @@ internal static partial class EnrollmentWizard
         var configBytes = JsonSerializer.SerializeToUtf8Bytes(config, JsonFiles.Options);
         var reportPath = configurationPath + ".doctor.json";
         var owner = Digest(configBytes);
+        if (!SingleInstanceLock.TryAcquire(configurationPath + ".enrollment.lock", out var outputLock))
+            throw new CliArgumentException("이 경로에서 등록 완료를 진행 중이거나 잠글 수 없습니다. 작업이 끝난 뒤 다시 시도하거나 다른 출력 경로를 선택하세요.");
+        using var heldOutputLock = outputLock!;
         if (File.Exists(configurationPath)) await RequireSameBytesAsync(configurationPath, configBytes);
-        if (File.Exists(reportPath))
-        {
-            using var prior = JsonDocument.Parse(await ReadBytesAsync(reportPath, MaxInputBytes));
-            if (prior.RootElement.ValueKind != JsonValueKind.Object ||
-                !prior.RootElement.TryGetProperty("configurationSha256", out var hash) || hash.ValueKind != JsonValueKind.String ||
-                hash.GetString() != owner) throw new IOException("The existing diagnosis belongs to another configuration.");
-        }
-        var reportExists = File.Exists(reportPath);
+        var priorReport = await ReadOwnedReportAsync(reportPath, owner);
         await PublishUnchangedAsync(trustPath, Encoding.UTF8.GetBytes(profile.PublicKeyPem.Trim() + "\n"));
 
         var candidate = Path.Combine(directory, ".enroll-" + Guid.NewGuid().ToString("N") + ".json");
@@ -151,7 +152,11 @@ internal static partial class EnrollmentWizard
         finally { File.Delete(candidate); }
         var confirmed = doctor.Checks.Any(check => check.Name == "catalog-online" && check.Success);
         var sanitized = JsonSerializer.Deserialize<JsonElement>(DiagnosticRedactor.Redact(JsonSerializer.Serialize(doctor, JsonFiles.Options)));
-        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, Confirmed = confirmed, Doctor = sanitized }, overwrite: reportExists);
+        if (File.Exists(configurationPath)) await RequireSameBytesAsync(configurationPath, configBytes);
+        var currentReport = await ReadOwnedReportAsync(reportPath, owner);
+        if (priorReport is null ? currentReport is not null : currentReport is null || !priorReport.SequenceEqual(currentReport))
+            throw new IOException("The existing enrollment diagnosis changed during verification.");
+        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
         string? shortcutNotice = null;
         if (confirmed)
         {
@@ -159,6 +164,18 @@ internal static partial class EnrollmentWizard
             if (OperatingSystem.IsWindows()) CreateWindowsShortcuts(configurationPath, ref shortcutNotice);
         }
         return new(confirmed, reportPath, doctor, shortcutNotice);
+    }
+
+    private static async Task<byte[]?> ReadOwnedReportAsync(string path, string owner)
+    {
+        if (!File.Exists(path)) return null;
+        var bytes = await ReadBytesAsync(path, MaxInputBytes);
+        using var prior = JsonDocument.Parse(bytes);
+        RequireUniqueProperties(prior.RootElement);
+        if (prior.RootElement.ValueKind != JsonValueKind.Object ||
+            !prior.RootElement.TryGetProperty("configurationSha256", out var hash) || hash.ValueKind != JsonValueKind.String ||
+            hash.GetString() != owner) throw new IOException("The existing diagnosis belongs to another configuration.");
+        return bytes;
     }
 
     // Implemented by the Windows shortcut lane once its Core API is available.
