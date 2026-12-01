@@ -61,7 +61,7 @@ Agent 운영 설정 기본 위치는 Windows `%ProgramData%\UE-DT Launcher\confi
 
 ## 윈도우 바로가기와 시작 진단
 
-Windows PC에서 등록을 완료한 사용자 계정으로 실행합니다. 관리형이면 selection-only 화면 설정, portable이면 등록에 사용한 사용자 설정을 지정합니다. 실행 성공 시 바탕화면과 시작 메뉴에 같은 설정을 여는 바로가기 경로 두 개가 출력됩니다. 관리자 권한은 필요하지 않습니다.
+Windows portable 마법사의 **등록 확인 및 진단**과 `enroll finish --profile … --session …`는 등록을 확인하고 설정을 저장한 뒤 바탕화면과 시작 메뉴에 바로가기를 만듭니다. 일부 위치에 만들 수 없으면 등록 완료와 지원 ID가 함께 표시됩니다. 기존 등록 PC 또는 실패한 위치에서 바로가기를 다시 만들려면 다음 명령을 등록한 사용자 계정으로 실행합니다. 관리형이면 selection-only 화면 설정, portable이면 등록에 사용한 사용자 설정을 지정합니다. 관리자 권한은 필요하지 않습니다.
 
 ```powershell
 & .\UeDtLauncher.exe shortcuts create --config 'C:\DT Tools\설정\launcher.config.json'

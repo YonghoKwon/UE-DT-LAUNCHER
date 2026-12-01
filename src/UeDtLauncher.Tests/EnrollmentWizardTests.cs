@@ -2,6 +2,14 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Microsoft.AspNetCore.Builder;
+using UeDtLauncher.Distribution;
+using UeDtLauncher.Gui;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -13,6 +21,138 @@ public sealed class EnrollmentWizardTests : IDisposable
     private readonly string? originalRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
 
     public EnrollmentWizardTests() => Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", root);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CliWizardCreatesShortcutsAfterConfirmedRegistration(bool partialFailure)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var output = Path.Combine(root, "launcher.json");
+        var (profile, session, application) = await StartAuthorizedEnrollmentAsync(root);
+        await using var server = application;
+        using var transcript = new StringWriter();
+        var code = await Program.RunEnrollmentWizardAsync(
+            ["finish", "--profile", profile, "--session", session, "--output", output],
+            transcript, path => CompleteWithFixtureShortcuts(path, partialFailure));
+
+        Assert.Equal(0, code);
+        Assert.Contains("등록을 확인하고 런처 구성을 저장했습니다.", transcript.ToString());
+        Assert.True(File.Exists(output));
+        AssertShortcutResult(transcript.ToString(), partialFailure);
+    }
+
+    [AvaloniaFact]
+    public async Task GuiWizardShowsPartialShortcutFailureAndContinuesWithTheSavedRegistration()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var output = Path.Combine(root, "launcher.json");
+        var (profile, _, application) = await StartAuthorizedEnrollmentAsync(output + ".enrollment");
+        await using var server = application;
+        var window = new MainWindow(new(output, LauncherConfigSource.Explicit, false), null,
+            new() { HasSeenFirstRunGuide = true }, false, preferencesPath: Path.Combine(root, "ui.json"));
+        try
+        {
+            window.Show();
+            var completion = window.OpenEnrollmentAsync(profile, path => CompleteWithFixtureShortcuts(path, partialFailure: true));
+            var dialog = Assert.Single(window.OwnedWindows);
+            var finish = Assert.Single(dialog.GetLogicalDescendants().OfType<Button>(),
+                button => AutomationProperties.GetAutomationId(button) == "enrollment-finish");
+            var status = Assert.Single(dialog.GetLogicalDescendants().OfType<TextBlock>(),
+                text => AutomationProperties.GetAutomationId(text) == "enrollment-status");
+            Assert.IsType<SelectableTextBlock>(status);
+            await WaitForAsync(() => finish.IsEnabled);
+            finish.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitForAsync(() => finish.IsEnabled && Equals(finish.Content, "계속"));
+            AssertShortcutResult(status.Text!, partialFailure: true);
+            finish.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await completion.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.DoesNotContain(dialog, window.OwnedWindows);
+            Assert.False(dialog.IsVisible);
+            Assert.True(File.Exists(output));
+        }
+        finally
+        {
+            foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
+            window.Close();
+        }
+    }
+
+    private async Task<(string Profile, string Session, WebApplication Application)> StartAuthorizedEnrollmentAsync(string directory)
+    {
+        using var reservation = new TcpListener(IPAddress.Loopback, 0);
+        reservation.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)reservation.LocalEndpoint).Port}";
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var profile = new EnrollmentProfile(1, origin, "demo", "prod", "stable", LauncherBuildInfo.Profile, "release-1",
+            key.ExportSubjectPublicKeyInfoPem(), EnrollmentWizard.Digest(key.ExportSubjectPublicKeyInfo()));
+        var files = await WriteSessionAsync("pc-authorized", profile, directory);
+        var session = await EnrollmentWizard.ReadSessionAsync(files.Session);
+        var settings = new DistributionSettings
+        {
+            Root = Directory.CreateDirectory(Path.Combine(root, "server")).FullName,
+            PublicUrl = origin, ListenUrl = origin, AuthenticationMode = "request-signature-v1",
+            SigningKeyPath = Path.Combine(root, "signing.pem"), PolicyPath = Path.Combine(root, "policy.json")
+        };
+        await File.WriteAllTextAsync(settings.SigningKeyPath, key.ExportPkcs8PrivateKeyPem());
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy
+        {
+            Clients = [new() { Id = session.Bundle.ClientId, Addresses = ["127.0.0.1/32"],
+                Grants = [new() { ProjectId = "demo", Environment = "prod", Channel = "stable" }] }]
+        });
+        var store = new IntakeStore(settings);
+        new DistributionDeviceKeys(store).Add(session.Bundle.ClientId, new(1, session.Bundle.KeyId, session.Bundle.PublicKeyPem));
+        var app = DistributionHttp.CreateApplication(store);
+        reservation.Stop();
+        try { await app.StartAsync(); }
+        catch { await app.DisposeAsync(); throw; }
+        return (files.Profile, files.Session, app);
+    }
+
+    private string? CompleteWithFixtureShortcuts(string path, bool partialFailure)
+    {
+        // Confirm both durable files are present before Windows integration starts.
+        Assert.True(File.Exists(path));
+        using var report = JsonDocument.Parse(File.ReadAllText(path + ".doctor.json"));
+        Assert.True(report.RootElement.GetProperty("confirmed").GetBoolean());
+        var desktop = Path.Combine(root, "desktop");
+        var programs = Path.Combine(root, "programs");
+        if (partialFailure) File.WriteAllText(programs, "reserved test file");
+        return EnrollmentWizard.CompleteWindowsShortcuts(path, CreateLinks, Path.Combine(root, "shortcut-diagnostics"));
+
+        LauncherShortcutsResult CreateLinks(string config)
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            return WindowsIntegration.CreateLauncherShortcuts(config, ConsoleStreamsTests.Launcher, desktop, programs);
+        }
+    }
+
+    private void AssertShortcutResult(string text, bool partialFailure)
+    {
+        var desktop = Assert.Single(Directory.EnumerateFiles(Path.Combine(root, "desktop"), "*.lnk"));
+        Assert.True(File.Exists(desktop));
+        if (!partialFailure)
+        {
+            Assert.Single(Directory.EnumerateFiles(Path.Combine(root, "programs"), "*.lnk"));
+            Assert.DoesNotContain("지원 ID", text);
+            return;
+        }
+        Assert.Equal("reserved test file", File.ReadAllText(Path.Combine(root, "programs")));
+        Assert.Contains("등록을 완료했습니다", text);
+        Assert.Contains("shortcuts create --config", text);
+        var id = System.Text.RegularExpressions.Regex.Match(text, "지원 ID: ([a-f0-9]{32})").Groups[1].Value;
+        Assert.NotEmpty(id);
+        var log = Assert.Single(Directory.EnumerateFiles(Path.Combine(root, "shortcut-diagnostics"), "*.json"));
+        using var record = JsonDocument.Parse(File.ReadAllText(log));
+        Assert.Equal("shortcuts-create:" + id, record.RootElement.GetProperty("source").GetString());
+        Assert.Equal("start-menu/storage-failed", record.RootElement.GetProperty("message").GetString());
+    }
+
+    private static async Task WaitForAsync(Func<bool> ready)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!ready()) await Task.Delay(20, timeout.Token);
+    }
 
     [Fact]
     public async Task ReplacedSessionProfileIsRejectedBeforeNetworkOrPublication()
@@ -91,7 +231,8 @@ public sealed class EnrollmentWizardTests : IDisposable
         {
             try
             {
-                var result = await EnrollmentWizard.FinishAsync(input.Profile, input.Session, output);
+                var result = await EnrollmentWizard.FinishAsync(input.Profile, input.Session, output,
+                    finishShortcuts: _ => throw new InvalidOperationException("Unconfirmed enrollment cannot create shortcuts"));
                 Assert.False(result.Confirmed);
                 return true;
             }
@@ -99,12 +240,13 @@ public sealed class EnrollmentWizardTests : IDisposable
         }
     }
 
-    private async Task<(string Profile, string Session)> WriteSessionAsync(string name)
+    private async Task<(string Profile, string Session)> WriteSessionAsync(string name, EnrollmentProfile? profile = null,
+        string? directory = null)
     {
-        var directory = Path.Combine(root, name);
+        directory ??= Path.Combine(root, name);
         var profilePath = Path.Combine(directory, EnrollmentWizard.ProfileFileName);
         var sessionPath = Path.Combine(directory, EnrollmentWizard.SessionFileName);
-        var profile = MakeProfile();
+        profile ??= MakeProfile();
         await JsonFiles.WriteAsync(profilePath, profile);
         var device = DeviceCredentials.Generate(name, name + "-key");
         var bundle = new DeviceEnrollmentBundle(1, name, device.KeyId, device.PublicKeyPem, "fixture", [], DateTimeOffset.UtcNow);

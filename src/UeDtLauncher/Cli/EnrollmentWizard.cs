@@ -52,7 +52,7 @@ internal sealed record EnrollmentSession(
 internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, bool HasObservation);
 internal sealed record EnrollmentCompletion(bool Confirmed, string ReportPath, DoctorReport Doctor, string? ShortcutNotice);
 
-internal static partial class EnrollmentWizard
+internal static class EnrollmentWizard
 {
     internal const string ProfileFileName = "company-enrollment.json";
     internal const string SessionFileName = "enrollment-session.json";
@@ -117,7 +117,7 @@ internal static partial class EnrollmentWizard
     }
 
     internal static async Task<EnrollmentCompletion> FinishAsync(string profilePath, string sessionPath, string output,
-        EnrollmentProfile? displayedProfile = null)
+        EnrollmentProfile? displayedProfile = null, Func<string, string?>? finishShortcuts = null)
     {
         var profile = await ReadProfileAsync(profilePath);
         var session = await ReadSessionAsync(sessionPath);
@@ -166,7 +166,8 @@ internal static partial class EnrollmentWizard
         if (confirmed)
         {
             await PublishUnchangedAsync(configurationPath, configBytes);
-            if (OperatingSystem.IsWindows()) CreateWindowsShortcuts(configurationPath, ref shortcutNotice);
+            if (OperatingSystem.IsWindows())
+                shortcutNotice = finishShortcuts is null ? CompleteWindowsShortcuts(configurationPath) : finishShortcuts(configurationPath);
         }
         return new(confirmed, reportPath, doctor, shortcutNotice);
     }
@@ -183,8 +184,24 @@ internal static partial class EnrollmentWizard
         return bytes;
     }
 
-    // Implemented by the Windows shortcut lane once its Core API is available.
-    static partial void CreateWindowsShortcuts(string configurationPath, ref string? notice);
+    internal static string? CompleteWindowsShortcuts(string configurationPath,
+        Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null)
+    {
+        LauncherShortcutsResult result;
+        try { result = (create ?? WindowsIntegration.CreateLauncherShortcuts)(configurationPath); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+            NotSupportedException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
+        {
+            result = new([], [new("launcher", "storage-failed")]);
+        }
+
+        if (result.Failures.Count == 0) return null;
+        using var notice = new StringWriter();
+        notice.WriteLine("등록을 완료했습니다. 만들지 못한 바로가기가 있습니다.");
+        Program.WriteShortcutFailures(result.Failures, notice, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
+        notice.WriteLine("문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다.");
+        return notice.ToString().TrimEnd();
+    }
 
     private static string KeyId(string name)
     {

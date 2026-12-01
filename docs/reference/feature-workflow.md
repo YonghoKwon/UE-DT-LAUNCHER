@@ -65,7 +65,7 @@ flowchart LR
 | 처음 한 번 | A1 | 개발 담당 / 소스 저장소 | 런처·Agent·배포 서버 `dotnet publish` | OS별 실행 폴더 준비 |
 | 처음 한 번 | A2 | `dt2prod`·root / RHEL Bash | 번들 검사 → `check`·`install`·`admin-request` → root의 nginx 적용 → `verify`. 사용자 unit 전제인 linger는 필요 시 설치 전에 준비 | 로컬 `/dt` XFS, 사용자 서비스와 loopback·공개 Catalog 401 |
 | PC 추가 시 | A3 | PC 사용자·서버 운영자 | Portable **이 PC 등록** 또는 `enroll prepare --profile` → 공개 요청 전달 → 서버 콘솔 14에서 확인한 허용 주소 입력, 미리보기·확인 | 공개키, 명시한 허용 IP/CIDR과 승인 트랙 등록 |
-| PC 추가 시 | A4 | 사용자 / Portable PC | **등록 확인 및 진단** 또는 승인된 원본 프로필을 지정해 `enroll finish --profile … --session …` | 확인된 운영 설정 및 온라인 진단 저장 |
+| PC 추가 시 | A4 | 사용자 / Portable PC | **등록 확인 및 진단** 또는 승인된 원본 프로필을 지정해 `enroll finish --profile … --session …` | 확인된 운영 설정과 온라인 진단 저장. Windows에서는 사용자 바로가기 생성 |
 | 버전마다 | B1 | 개발자 / Unreal·작업 PC | Windows/Linux 각각 패키징·ZIP | 완성된 ZIP |
 | 버전마다 | B2 | 개발자 / Windows PowerShell·Linux 터미널 | 회사 FTP는 `prepare-package`로 UE 구조를 판별하고 확인 후 패키지를 생성. 승인된 SSH는 `upload --zip …` | 새 작업 폴더의 ZIP과 release.json |
 | 버전마다 | B3 | 개발자·`dt2prod` / 작업 PC·Linux | SSH는 `upload` 후 `upload status --upload-id ID --wait`. 회사 FTP는 `/dt/store/ftp-inbox/upload-<버전>/`로 전송 후 `/dt/tools/uedt-intake.sh`를 실행 | 최종 ZIP + JSON, 동일 작업의 상태 확인 |
@@ -95,6 +95,8 @@ flowchart LR
     installA --> prepareA["A3 Portable PC: 등록 요청 생성"]
     prepareA -->|"공개 요청 파일 전달"| enrollA["A3 서버 운영자: IP·권한 미리보기와 수동 확인"]
     enrollA --> finishA["A4 Portable PC: 등록 확인 및 온라인 진단"]
+    finishA -->|"Windows 등록 성공"| shortcutsA["자동: 사용자 바탕화면과 시작 메뉴 바로가기 생성"]
+    shortcutsA -->|"일부 생성 실패"| shortcutsHelpA["등록 완료와 다음 조치·지원 ID 표시"]
     installA --> batchA["A3·A4 관리형: 기존 등록, Agent 반영과 진단"]
 ```
 

@@ -11,10 +11,14 @@ public static partial class Program
         var result = WindowsIntegration.CreateLauncherShortcuts(args[2]);
         foreach (var path in result.Paths) Console.WriteLine($"런처 바로가기: {path}");
         if (result.Failures.Count == 0) return 0;
-        var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var logRoot = string.IsNullOrEmpty(localData) ? null : Path.Combine(localData, "UE-DT Launcher", "diagnostics");
-        WriteShortcutFailures(result.Failures, Console.Error, logRoot);
+        WriteShortcutFailures(result.Failures, Console.Error, ShortcutDiagnosticRoot());
         return 1;
+    }
+
+    internal static string? ShortcutDiagnosticRoot()
+    {
+        var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return string.IsNullOrEmpty(localData) ? null : Path.Combine(localData, "UE-DT Launcher", "diagnostics");
     }
 
     internal static void WriteShortcutFailures(IReadOnlyList<LauncherShortcutFailure> failures, TextWriter errors, string? logRoot)
