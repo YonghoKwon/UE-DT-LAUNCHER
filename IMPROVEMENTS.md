@@ -32,6 +32,8 @@ P0=회사 투입 전 검증 조건, P1=초기 운영 안정성, P2=후속 개선
 
 WO-NEXT-07에 Windows portable GUI와 Linux portable CLI의 런처 교체 및 복귀 경로를 추가합니다. [기존 설치 전환과 서버 반입 절차](docs/reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)를 기준으로 검증하며 회사 운영 수명주기 인수는 기존 조건을 따릅니다.
 
+WO-NEXT-18은 프로젝트 이름·이미지의 독립 변경과 되돌리기, 권한별 서명 목록·이미지 전송, Windows 표시 캐시를 추가합니다. 로컬 합성 자동 검증과 같은 후보의 게시본 수용, 회사 운영 인수는 각각의 증거에 따릅니다. 기존 항목의 단계 집계는 유지합니다. [프로젝트 정보 변경 절차](docs/reference/distribution-workflow.md#버전과-별도로-프로젝트-이름이미지-바꾸기)
+
 ### 최근 스프린트 추가 체크포인트 — 2026-10-06 `1a7740f`
 
 현재 자동화와 실제 GUI 미실행은 [자동 생성 전체 진행표](docs/reference/archive/validation/local-completion-progress.md)와 [SPRINT-01 정제 근거](docs/reference/archive/validation/sprint-01-runtime.json)에서 확인합니다. 기존 고정 게시본의 GUI8/51은 [보존한 진행표](docs/reference/archive/history/local-completion-progress-pre-sprint-01.json)에 남기며 아래18/51은 그 이전 게시본 이력입니다. 숫자만 합산하지 않습니다.

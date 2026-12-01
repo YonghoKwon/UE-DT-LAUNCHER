@@ -120,17 +120,22 @@ public sealed partial class MainWindow
         _projectSearchEmpty = null;
         _enterpriseScroll = _actionDetails = null;
         _projectCardsView = null;
-        _projectCardImages.Clear();
         _actionButtons.Clear();
         _selectionControls.Clear();
+        DisposeProjectBitmaps();
+        _brandLogo?.Dispose();
+        _brandLogo = null;
+    }
+
+    private void DisposeProjectBitmaps()
+    {
+        _projectCardImages.Clear();
         foreach (var bitmap in _projectVisualCache.Values)
             bitmap.Dispose();
         _projectVisualCache.Clear();
         foreach (var bitmap in _heroBitmapsByWidth.Values.SelectMany(cache => cache.Values))
             bitmap.Dispose();
         _heroBitmapsByWidth.Clear();
-        _brandLogo?.Dispose();
-        _brandLogo = null;
     }
 
     internal void EndSession()

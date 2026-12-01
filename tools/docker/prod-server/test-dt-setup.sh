@@ -581,3 +581,120 @@ PYTHON
     setup "$two" verify
     echo 'PASS archive format transition refuses legacy rollback before touching the active service'
 fi
+
+# Test against an earlier bundle so a schema-2 marker alone cannot authorize schema 3.
+project_capability='release format supports catalog schema 3 for project information.'
+if [[ $old_help != *"$project_capability"* && $new_help == *"$project_capability"* ]]; then
+    setup "$two" update
+    server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+    launcher=/dt/publish/dt-current/linux-x64/UeDtLauncher
+    config=/dt/config/server.json
+    incoming=/dt/store/incoming/project-info-proof
+    as_user mkdir "$incoming"
+    as_user python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"x"); z.writestr("game.bin",b"fixture"); z.close()' "$incoming/fixture.zip"
+    as_user "$launcher" release-metadata --zip "$incoming/fixture.zip" --project-id project-info-proof \
+        --platform linux-x64 --version 1.0.0 --entry-point game.bin --output "$incoming/release.json"
+    job=$(as_user "$server" ingest "$incoming" --config "$config" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+    as_user "$server" approve "$job" --config "$config"
+    cat > "$root/project-info-selection-race.py" <<'PYTHON'
+import fcntl
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+
+script, operation, server, config = sys.argv[1:]
+script = Path(script)
+sys.path.insert(0, str(script.parent))
+spec = importlib.util.spec_from_file_location("fixture_dt_setup", str(script))
+setup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(setup)
+
+def before_service(self, mode, restart):
+    # This is the former gap after the compatibility check and before stopping the live service.
+    with open("/dt/store/.catalog-format.lock", "rb") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError("Installer released the catalog format lock before service selection")
+    claim = subprocess.run(
+        ["script", "-q", "-e", "-c", server + " project-info set --project project-info-proof "
+         "--display-name Raced --config " + config, "/dev/null"],
+        input=b"project-info-proof\n", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    if claim.returncode == 0 or b"Type the project ID" not in claim.stdout or b"ERROR [catalog-format-lock]" not in claim.stdout:
+        raise AssertionError("Confirmed project info could cross the publish selection guard")
+    raise setup.SetupError("fixture stopped before service mutation")
+
+setup.Transaction.service = before_service
+sys.argv = [str(script), operation]
+sys.exit(setup.main())
+PYTHON
+    service_before=$(ss -H -ltnp 'sport = :18500')
+    prior_publish=$(readlink /dt/publish/dt-current)
+    sha256sum /dt/store/authority/HEAD /dt/.dt-setup/state.json > "$root/before-project-info-race"
+    for operation in update rollback; do
+        bundle=$three
+        [[ $operation != rollback ]] || bundle=$two
+        expect_failure as_user python3 -B "$root/project-info-selection-race.py" "$bundle/dt-setup.py" \
+            "$operation" "$server" "$config" > "$root/project-info-race-$operation" 2>&1
+        grep -qF 'fixture stopped before service mutation' "$root/project-info-race-$operation"
+        [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+        [[ $(readlink /dt/publish/dt-current) == "$prior_publish" && ! -e /dt/.dt-setup/pending.json ]]
+        sha256sum -c "$root/before-project-info-race"
+    done
+    echo 'PASS first project info change cannot cross update or rollback compatibility checks'
+
+    if [[ $old_help == *"$capability"* || $(as_user "$server" release format --config "$config") == 1 ]]; then
+        setup "$two" rollback
+        expect_failure bash -c 'printf "project-info-proof\n" | runuser -u dt2prod -- script -q -e -c "$1" /dev/null' \
+            _ "$prior_publish/server-linux-x64/UeDtLauncher.DistributionServer project-info set --project project-info-proof --display-name Stale --config $config" > "$root/project-info-stale" 2>&1
+        grep -qF 'Type the project ID' "$root/project-info-stale"
+        grep -qF 'ERROR [catalog-format-inactive-publish]' "$root/project-info-stale"
+        as_user "$prior_publish/server-linux-x64/UeDtLauncher.DistributionServer" release format --config "$config" |
+            grep -xE '1|2'
+        setup "$two" update
+        echo 'PASS previously selected project info executable cannot upgrade an older active publish'
+    fi
+
+    printf 'project-info-proof\n' | as_user script -q -e -c \
+        "$server project-info set --project project-info-proof --display-name Changed --config $config" /dev/null
+    [[ $(as_user "$server" release format --config "$config") == 3 ]]
+    sha256sum /dt/store/authority/HEAD > "$root/project-info-head"
+
+    as_user python3 -B /dt/tools/dt-setup-cron.py stop
+    [[ -z $(ss -H -ltn 'sport = :18500') ]]
+    as_user env LC_ALL=C "$two/dt-setup.sh" update
+    wait_http /api/v1/catalog 401
+    setup "$two" verify
+    sha256sum -c "$root/project-info-head"
+
+    second=$(readlink /dt/publish/dt-current)
+    as_user env LC_ALL=C "$three/dt-setup.sh" update
+    [[ $(readlink /dt/publish/dt-current) != "$second" ]]
+    wait_http /api/v1/catalog 401
+    setup "$three" verify
+    setup "$three" rollback
+    [[ $(readlink /dt/publish/dt-current) == "$second" ]]
+    setup "$two" verify
+    service_before=$(ss -H -ltnp 'sport = :18500')
+    expect_failure setup "$two" rollback > "$root/blocked-project-info-rollback" 2>&1
+    grep -qF 'Rollback refused before stopping the service' "$root/blocked-project-info-rollback"
+    [[ $(readlink /dt/publish/dt-current) == "$second" && ! -e /dt/.dt-setup/pending.json ]]
+    [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+    incompatible=$root/incompatible-update
+    cp -a "$one" "$incompatible"
+    for helper in dt-setup.sh dt-setup.py dt_setup_guard.py; do
+        cp "$two/$helper" "$incompatible/$helper"
+        (cd "$incompatible"; sed -i "/  $helper\$/d" SHA256SUMS; sha256sum "$helper" >> SHA256SUMS)
+    done
+    expect_failure setup "$incompatible" update > "$root/blocked-project-info-update" 2>&1
+    grep -qF 'Invalid authority HEAD schema' "$root/blocked-project-info-update"
+    [[ $(readlink /dt/publish/dt-current) == "$second" && ! -e /dt/.dt-setup/pending.json ]]
+    [[ $(ss -H -ltnp 'sport = :18500') == "$service_before" ]]
+    as_user "$server" project-info show --project project-info-proof --config "$config" |
+        python3 -c 'import json,sys; assert json.load(sys.stdin)["info"]["current"]["displayName"]=="Changed"'
+    sha256sum -c "$root/project-info-head"
+    echo 'PASS schema-3 project info through dt-setup restart, update and capability-checked rollback'
+fi

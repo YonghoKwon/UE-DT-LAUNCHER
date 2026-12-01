@@ -58,6 +58,8 @@ public sealed partial class MainWindow : Window
     private async Task<bool> RefreshCatalog(bool rebuild, bool suppressDialog = false)
     {
         var requested = DisplaySelectionContext();
+        var visualsChanged = false;
+        var obsoleteImages = false;
         var ownsBusy = !_running;
         var history = BeginDeveloperHistory("배포 목록");
         if (ownsBusy) { BeginOperation(LauncherUiOperation.Catalog); _running = true; SetBusy(true); }
@@ -67,18 +69,24 @@ public sealed partial class MainWindow : Window
             if (rebuild) Build();
             var catalogConfig = await RunConfig(false, false);
             var catalog = _catalogLoader is null
-                ? await CatalogSnapshotService.LoadAsync(catalogConfig, CurrentPlatform, CancellationToken.None,
-                    includeImages: true, progress: CreateUiProgress(history))
-                : await _catalogLoader(catalogConfig, CurrentPlatform, CancellationToken.None);
+                ? await CatalogSnapshotService.LoadAsync(catalogConfig, CurrentPlatform, _projectCardLifetime.Token,
+                    includeImages: !_releasePresentation || _presentationWindow is not null, progress: CreateUiProgress(history),
+                    cacheProfile: ConfigPath + "|" + catalogConfig.ClientProfile)
+                : await _catalogLoader(catalogConfig, CurrentPlatform, _projectCardLifetime.Token);
+            if (_windowClosed) return false;
             if (requested != DisplaySelectionContext()) throw new InvalidDataException("배포 선택이 변경되었습니다. 상태를 다시 확인해 주세요.");
             _catalog = catalog;
             _presentation.ErrorCode = null; _presentation.SupportId = null;
             _catalogState = _catalog.Status;
-            MergeCatalogProjects();
+            visualsChanged = MergeCatalogProjects(out obsoleteImages);
             if (HasProject && requested != DisplaySelectionContext()) InvalidateDisplayedInstallation();
             UpdateReleaseNotes();
             history?.Finish(HasProject ? LauncherHistoryResult.Completed : LauncherHistoryResult.Waiting);
             return true;
+        }
+        catch (OperationCanceledException) when (_projectCardLifetime.IsCancellationRequested)
+        {
+            return false;
         }
         catch (Exception ex)
         {
@@ -90,27 +98,50 @@ public sealed partial class MainWindow : Window
         finally
         {
             if (ownsBusy) { _running = false; SetBusy(false); }
-            if (rebuild || !HasProject || ShowsProjectCards != (_projectCardsView is not null)) Build();
+            if (obsoleteImages && (!_releasePresentation || _presentationWindow is not null))
+            {
+                PresentationWindow.Content = null;
+                DisposeProjectBitmaps();
+            }
+            if (visualsChanged || rebuild || !HasProject || ShowsProjectCards != (_projectCardsView is not null)) Build();
         }
     }
 
-    private void MergeCatalogProjects()
+    private bool MergeCatalogProjects(out bool obsoleteImages)
     {
+        var changed = false;
+        obsoleteImages = false;
         var previous = _viewModel.ProjectsForProfile().Select(project => project.ProjectId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var previousSelection = _selectedProject.ProjectId;
         if (UsesDistributionServer)
-            _config.Projects.RemoveAll(p => !_catalog.Projects.Any(c => c.ProjectId.Equals(p.ProjectId, StringComparison.OrdinalIgnoreCase)));
+        {
+            var authorized = _catalog.Projects.Select(project => project.ProjectId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            obsoleteImages = _config.Projects.Any(project => !authorized.Contains(project.ProjectId) &&
+                (project.HeroPath is not null || project.ThumbnailPath is not null));
+            changed = _config.Projects.RemoveAll(project => !authorized.Contains(project.ProjectId)) != 0;
+        }
         foreach (var cp in _catalog.Projects)
         {
+            _localProjectVisuals.TryGetValue(cp.ProjectId, out var local);
+            var name = cp.UsesProjectIdAsName || string.IsNullOrWhiteSpace(cp.DisplayName)
+                ? local.DisplayName ?? cp.ProjectId : cp.DisplayName;
+            var hero = cp.HeroPath ?? local.HeroPath;
+            var thumbnail = cp.ThumbnailPath ?? local.ThumbnailPath;
             var configured = _config.Projects.FirstOrDefault(p => string.Equals(p.ProjectId, cp.ProjectId, StringComparison.OrdinalIgnoreCase));
             if (configured is not null)
             {
-                if (UsesDistributionServer) { configured.DisplayName = cp.DisplayName; configured.HeroPath = cp.HeroPath; configured.ThumbnailPath = cp.ThumbnailPath; }
+                if (UsesDistributionServer && (configured.DisplayName != name || configured.HeroPath != hero || configured.ThumbnailPath != thumbnail))
+                {
+                    obsoleteImages |= (configured.HeroPath is not null && configured.HeroPath != hero) ||
+                        (configured.ThumbnailPath is not null && configured.ThumbnailPath != thumbnail);
+                    (configured.DisplayName, configured.HeroPath, configured.ThumbnailPath) = (name, hero, thumbnail);
+                    changed = true;
+                }
                 continue;
             }
-            _config.Projects.Add(new ProjectUiConfig { ProjectId = cp.ProjectId, DisplayName = cp.DisplayName, Description = "카탈로그에서 발견된 프로젝트입니다.", Status = $"릴리스 {cp.ReleaseCount}개", InstallPath = $"apps/{cp.ProjectId}", Technology = CurrentPlatform, SortOrder = 100, VisibleToProfiles = new List<string> { _config.ClientProfile } });
-            _config.Projects[^1].HeroPath = cp.HeroPath; _config.Projects[^1].ThumbnailPath = cp.ThumbnailPath;
+            _config.Projects.Add(new ProjectUiConfig { ProjectId = cp.ProjectId, DisplayName = name, Description = "카탈로그에서 발견된 프로젝트입니다.", Status = $"릴리스 {cp.ReleaseCount}개", InstallPath = $"apps/{cp.ProjectId}", Technology = CurrentPlatform, SortOrder = 100, VisibleToProfiles = new List<string> { _config.ClientProfile }, HeroPath = hero, ThumbnailPath = thumbnail });
+            changed = true;
         }
         if (_config.Projects.Count > 0) SelectProject();
         else
@@ -126,6 +157,7 @@ public sealed partial class MainWindow : Window
         }
         if (!IsDeveloper && UsesDistributionServer)
             UpdateProjectCardCatalog(previous, previousSelection);
+        return changed;
     }
 
     private IEnumerable<CatalogReleaseOption> MatchingReleases() => MatchingReleases(_selectedProject.ProjectId);

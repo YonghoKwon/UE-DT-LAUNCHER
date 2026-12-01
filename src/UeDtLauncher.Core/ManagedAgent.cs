@@ -385,14 +385,15 @@ public sealed class ManagedAgentClient(string? endpoint = null)
         return DoctorResponse.ValidateEnvelope(response, request);
     }
 
-    public async Task<string?> GetProjectAssetAsync(string projectId, string kind, string cacheRoot, CancellationToken cancellationToken = default)
+    public async Task<string?> GetProjectAssetAsync(string projectId, string kind, string cacheRoot, CancellationToken cancellationToken = default,
+        RemoteProjectAsset? expected = null)
     {
         var request = new ManagedAgentRequest { Command = "project-asset", ProjectId = projectId, AssetKind = kind, StreamProgress = true };
         var error = ManagedAgentProtocol.Validate(request); if (error is not null) throw new InvalidDataException(error);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); timeout.CancelAfter(TimeSpan.FromMinutes(2));
         await using var stream = await ConnectAsync(timeout.Token);
         await ManagedAgentFrameCodec.WriteAsync(stream, request, timeout.Token);
-        return await ManagedAssetReceiver.ReceiveAsync(stream, request.CorrelationId, cacheRoot, timeout.Token);
+        return await ManagedAssetReceiver.ReceiveAsync(stream, request.CorrelationId, cacheRoot, timeout.Token, expected);
     }
 
     public async Task<ManagedAgentResponse> SendAsync(

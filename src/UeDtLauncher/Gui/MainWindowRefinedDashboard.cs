@@ -228,9 +228,15 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private readonly Dictionary<string, (string? DisplayName, string? HeroPath, string? ThumbnailPath)> _localProjectVisuals =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private void ApplyDisplayConfig((LauncherConfig Config, Exception? Error) display)
     {
         (_config, _configurationError) = display;
+        _localProjectVisuals.Clear();
+        foreach (var project in _config.Projects)
+            _localProjectVisuals.TryAdd(project.ProjectId, (project.DisplayName, project.HeroPath, project.ThumbnailPath));
         ResetTrayStatus();
         ResetProjectCards();
         if (_configurationError is { } failure)

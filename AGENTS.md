@@ -73,6 +73,8 @@ publish/bin/obj, 테스트 로그·권위 저장소·인증서·토큰, 패키�
 - approve는 게시만 한다. 첫 버전도 명시적 promote가 필요하며 PC별 추천은 현재 허용된 승격 이력의 마지막 판이다. 프로젝트/환경/채널/플랫폼을 섞거나 미승격판으로 fallback하지 않는다.
 - 승격/감사 기록은 한 transaction, expected revision 재검사를 사용한다. same-target/current-revision은 no-op이며 승인/서버 재시작은 이력을 변경하지 않는다. 승격은 다운로드 grant·설치·실행 티켓을 변경하지 않는다.
 - Catalog의 release/promotion은 동일한 authority HEAD 세대에서 읽는다. 새 selectionPolicy 요청은 전체 허용 목록, 구형 요청은 승격된 허용 목록만 제공한다. 인증·권한·fresh sequence·서명·요청 결속을 유지한다.
+- 프로젝트 정보도 같은 HEAD에서 읽고 변경과 감사를 한 번에 게시한다. 첫 프로젝트 정보 변경의 서버 권위 형식은 3이며 기존 archive 기록을 보존한다. 형식 3의 후속 archive는 형식을 유지한다. 클라이언트 서명 Catalog 형식은 2를 유지한다. 프로젝트 이미지는 기존 릴리스 grant·인증·IP 검사 뒤 현재 해시만 제공한다. 오프라인 백업과 복원은 현재·직전 이미지의 inventory와 해시를 검사한다.
+- 프로젝트 정보 적용과 dt-setup의 update·rollback은 같은 카탈로그 형식 배타 잠금을 사용한다. 설치기는 잠금 안에서 서비스 중지 전 호환성을 확정하고, 프로젝트 정보 적용은 dt-setup의 현행 게시본에서 수행한다. archive의 maintenance 잠금 계약을 유지한다.
 - promotion migrate --dry-run/--apply는 현재 파일 형식에서 읽기 전용 no-op이다. 구형·혼합·손상 root는 변경 전 거부한다. 구형 저장소는 파일 이름으로만 판별하고 열지 않는다.
 - Catalog sequence reservation은 exclusive 인증 서버 수명 안에서 최대64개 high-water를 commit한 뒤 발급한다. 실패/재시작으로 번호를 재사용하지 않고 overflow/잘못된 순번 문서은 차단한다. 정상 예약은 복원 순번 우회가 아니며 Catalog/권한 캐시와 혼용하지 않는다. 비교의 느려진1연결·누락 지표를 숨기지 않는다.
 

@@ -75,6 +75,8 @@ internal static class AuthorityDocuments
 {
     internal const int Schema = 1;
     internal const int ReleaseLifecycleCatalogSchema = 2;
+    internal const int ProjectInfoCatalogSchema = 3;
+    internal static bool IsCatalogSchema(int schema) => schema is Schema or ReleaseLifecycleCatalogSchema or ProjectInfoCatalogSchema;
     internal const string Events = "events";
     internal static IReadOnlyList<AuthorityArea> Areas { get; } = Array.AsReadOnly(Enum.GetValues<AuthorityArea>());
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -134,7 +136,7 @@ internal static class AuthorityDocuments
 
     internal static void Validate(AuthorityHead head, AuthorityLayout layout)
     {
-        if (head.Schema is not (Schema or ReleaseLifecycleCatalogSchema) || head.Generation < 0 ||
+        if (!IsCatalogSchema(head.Schema) || head.Generation < 0 ||
             (head.Generation == 0 && head.Schema != Schema) ||
             head.Previous != (head.Generation == 0 ? null : head.Generation - 1) ||
             head.Files?.Count != Areas.Count + 1 || head.Sha256?.Count != Areas.Count + 1 ||
@@ -162,7 +164,7 @@ internal static class AuthorityDocuments
                 throw new InvalidDataException("Authority area has a duplicate field.");
         if (!document.TryGetProperty("schemaVersion", out var version) ||
             version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var schema) ||
-            (schema != Schema && (!catalog || schema != ReleaseLifecycleCatalogSchema)))
+            (catalog ? !IsCatalogSchema(schema) : schema != Schema))
             throw new InvalidDataException("Authority area schema is unsupported.");
         return document;
     }

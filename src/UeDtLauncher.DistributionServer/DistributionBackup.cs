@@ -154,6 +154,7 @@ public static class DistributionBackup
         if (!expected.SetEquals(Files(content).Select(Path.GetFullPath))) throw new InvalidDataException("Backup contains unlisted files.");
         if (Digest(await File.ReadAllBytesAsync(Path.Combine(directory, "policy.json"))) != manifest.PolicySha256) throw new InvalidDataException("Backup policy mismatch.");
         var snapshot = ReadValidatedAuthority(content);
+        VerifyProjectAssetInventory(snapshot, content);
         ValidateAudit(snapshot);
         VerifyReleaseLocations(snapshot, content);
         return manifest;
@@ -184,6 +185,8 @@ public static class DistributionBackup
             var catalog = new CatalogAuthority(snapshot.Store, Path.GetDirectoryName(snapshot.Store.DirectoryPath)!);
             foreach (var releaseId in catalog.MetadataIds(snapshot))
                 yield return AuthorityLayout.Default.ReleaseMetadataDirectory + "/" + releaseId + ".json";
+            foreach (var image in catalog.ReferencedProjectAssets(snapshot))
+                yield return image.StoragePath;
         }
         foreach (var path in FilesInSnapshot())
         {
@@ -281,6 +284,7 @@ public static class DistributionBackup
         using var secondLease=DistributionMaintenanceLease.Acquire(ordered[1],true,create:false);
         var authority = ReadValidatedAuthority(original);
         var staged = ReadValidatedAuthority(target);
+        VerifyProjectAssetInventory(staged, target);
         using var oldServer = new AuthenticationProcessLease(current.Root);
         ReleaseRetention.RejectPending(original);
         ReleaseRetention.RejectPending(target);
@@ -301,6 +305,9 @@ public static class DistributionBackup
         var deletionPaths = intake.MaintenanceDeletions.Select(item => item.Path).ToHashSet(IntakeJobs.PathComparer);
         var catalog = new CatalogAuthority(authority.Store, original);
         var stagedCatalog = new CatalogAuthority(staged.Store, target);
+        if (!catalog.ProjectInformation(authority).OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .SequenceEqual(stagedCatalog.ProjectInformation(staged).OrderBy(pair => pair.Key, StringComparer.Ordinal)))
+            throw new InvalidDataException("Project info changed since the backup. Stage a backup from the current source before activation.");
         var retired = catalog.Retired(authority);
         if (!retired.Select(ReleaseState).SequenceEqual(stagedCatalog.Retired(staged).Select(ReleaseState)))
             throw new ReleaseMaintenanceException("release-backup-outdated",
@@ -349,6 +356,18 @@ public static class DistributionBackup
         File.Delete(fence); // Final public fence transition; failures before this stay blocked.
         AuthorityDisk.FlushDirectory(target);
         return new { Activated = true, Target = target, PolicyPath = Path.Combine(target, "restored-policy.json"), PrivateKeyIncluded = false };
+    }
+
+    private static void VerifyProjectAssetInventory(AuthoritySnapshot snapshot, string root)
+    {
+        var expected = new CatalogAuthority(snapshot.Store, root).ReferencedProjectAssets(snapshot)
+            .Select(image => image.FileName).ToHashSet(StringComparer.Ordinal);
+        var directory = snapshot.Store.DataPath(ProjectImage.Directory);
+        var actual = Directory.Exists(directory)
+            ? Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName)
+            : [];
+        if (!expected.SetEquals(actual!))
+            throw new InvalidDataException("Project image backup contains unexpected or missing files.");
     }
 
     private static void VerifyReleaseLocations(AuthoritySnapshot snapshot, string root)

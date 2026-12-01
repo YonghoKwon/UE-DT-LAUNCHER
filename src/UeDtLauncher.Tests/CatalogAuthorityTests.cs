@@ -10,7 +10,7 @@ using static UeDtLauncher.Tests.AuthorityStoreFixture;
 
 namespace UeDtLauncher.Tests;
 
-public sealed class CatalogAuthorityTests
+public sealed partial class CatalogAuthorityTests
 {
     [Theory]
     [InlineData("GenerationWrite", false)]

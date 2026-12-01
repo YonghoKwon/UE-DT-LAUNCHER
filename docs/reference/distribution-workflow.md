@@ -402,6 +402,28 @@ PROD-01S3에서는 파일 저장소를 명시적으로 주입한 경로에서 �
 
 API v1의 `?selectionPolicy=explicit-promotion-v1` 요청은 전체 허용 승인 목록·추천을 받습니다. query 없는 구형 요청은 승격된 허용 목록만 받습니다. 서명/권한/Range·Catalog freshness 형식은 유지합니다. [검증·호환 범위](archive/validation/release-promotion-validation.md)
 
+### 버전과 별도로 프로젝트 이름·이미지 바꾸기
+
+서버 소유자 `dt2prod`가 변경합니다. FTP로 PNG 또는 JPEG를 반입한 뒤 서버 터미널에서 다음 예시를 실행합니다. `demo`와 파일 경로는 운영 대상에 맞게 바꾸세요. 관리 콘솔의 **프로젝트 정보**에서도 같은 확인 절차를 사용할 수 있습니다.
+
+```bash
+server=./UeDtLauncher.DistributionServer
+config=/dt/config/server.json
+"$server" project-info show --project demo --config "$config"
+"$server" project-info set --project demo --display-name '시뮬레이션' \
+  --hero /dt/store/ftp-inbox/demo-hero.png --thumbnail /dt/store/ftp-inbox/demo-thumb.jpg --config "$config"
+"$server" project-info unset --project demo --field hero --config "$config"
+"$server" project-info rollback --project demo --config "$config"
+```
+
+`set`에서 생략한 값은 유지됩니다. `unset`에서 `--field`를 생략하면 세 값을 모두 해제합니다. 이미지 크기는 각각 5 MiB, 각 축은 4096px까지입니다. 미리보기에서 현재·변경 후 이름과 이미지 해시·크기를 확인하고 프로젝트 ID를 입력합니다. 미리보기 이후 다른 운영자가 변경했다면 다시 확인합니다. `rollback`은 해당 프로젝트의 직전 설정을 적용합니다. FTP 원본 이미지는 운영자가 관리합니다.
+
+일반·개발자 Windows 런처가 다음 목록 확인에서 새 값을 표시합니다. 표시별 우선순위와 실패 시 대체 표시는 [런처 화면 사용자 설정](launcher-ui-customization.md)을 참고하세요. 이미지는 기존 `/releases/` 프록시 경로에서 현재 공개 릴리스에 대한 기존 권한이 있는 PC에 제공됩니다. 서버 설정에 사용하던 IP·서명/Bearer 인증과 nginx 설정을 그대로 사용합니다.
+
+dt-setup 환경에서는 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer`로 프로젝트 정보를 변경합니다. 업데이트나 원복이 진행 중이면 작업이 끝난 뒤 현재 게시본에서 미리보기부터 다시 실행합니다. 설치기는 같은 배타 잠금 안에서 형식 호환성을 확인하고 서비스를 전환합니다.
+
+첫 실제 변경은 서버 내부 HEAD와 Catalog 권위 형식을 3으로 올립니다. 신규 서버는 권위 형식 1, 2, 3을 읽습니다. 형식 3 사용 뒤 `dt-setup.sh update`와 `rollback`은 선택할 서버의 형식 3 지원을 확인합니다. 형식 2까지만 지원하는 서버로의 원복은 서비스를 중지하기 전에 거부합니다. 최초 archive가 먼저 실행된 저장소는 형식 2에서 3으로 올라가며, 형식 3에서 archive해도 3을 유지합니다. 클라이언트로 전송되는 서명 Catalog는 형식 2입니다. 오프라인 백업과 복원에는 현재·직전 프로젝트 이미지와 해시 검증이 포함됩니다. 서버 시작 시 배타적 정비 잠금을 얻으면 권위의 현재·직전 상태에서 쓰지 않는 검증된 이미지 사본을 정리합니다. 반입한 원본은 운영자가 관리합니다.
+
 ## 4. 클라이언트
 
 Agent 관리 설정에 `distributionServerUrl`, `installDir`(버전 설치 루트), `stateRootDir`, 공개키, credential 이름을 지정합니다. Windows 기본 위치는 ProgramData/UE-DT Launcher/config/launcher.config.json, Linux는 /etc/ue-dt-launcher/launcher.config.json입니다.
@@ -509,7 +531,7 @@ UeDtLauncher agent update --project demo --environment dev --channel dev --versi
 
 `console`의 **9 버전 정리**도 같은 후보와 보호 규칙을 표시합니다. 표시한 계획 ID를 입력하면 동일한 적용 경로를 실행합니다. 보관한 판의 승격·재게시는 거부됩니다. 해당 버전에 권한 있는 인증 요청에서도 다운로드는 404입니다.
 
-첫 archive는 HEAD와 Catalog를 형식 2로 전환합니다. 구 서버 바이너리는 해당 형식을 읽을 수 없습니다. 설치/update와 미리보기·usage만 실행한 상태에서는 형식 1이 유지됩니다. 설치된 시작 도구는 형식 1에서도 공유 잠금으로 archive 적용과 구 서버 시작을 직렬화하며, 확인된 정리 journal이 남아 있으면 해당 작업의 복구를 지원하는 서버만 시작합니다. 상향 이후 현재 번들의 `dt-setup.sh rollback`은 이전 바이너리가 호환되지 않을 경우 서비스 중지 전에 거부하고 상향 전 백업을 안내합니다. 구 번들의 명령도 HEAD 형식 검사에서 서비스 중지 전에 거부됩니다. 이전 형식으로의 복구에는 별도 승인된 상향 전 백업 복구 절차가 필요합니다. 상향된 원본에서 일반 복원 활성화를 할 때는 **현재 원본의 새 백업**을 만들고 다시 stage해야 합니다. 상향 전 백업을 그대로 activate하면 현재 archive 상태와 달라 거부됩니다. 과거 자격이나 순번을 재활성화하는 우회는 금지합니다.
+형식 1의 첫 archive는 HEAD와 Catalog를 형식 2로 전환합니다. 프로젝트 정보가 이미 형식 3을 게시했다면 archive 이후에도 형식 3을 유지합니다. 설치/update, 미리보기 및 usage는 현재 형식을 유지합니다. 설치된 시작 도구는 형식 1에서도 공유 잠금으로 archive 적용과 구 서버 시작을 직렬화하며, 확인된 정리 journal이 남아 있으면 해당 작업의 복구를 지원하는 서버만 시작합니다. 상향 이후 현재 번들의 `dt-setup.sh rollback`은 이전 바이너리가 호환되지 않을 경우 서비스 중지 전에 거부하고 상향 전 백업을 안내합니다. 구 번들의 명령도 HEAD 형식 검사에서 서비스 중지 전에 거부됩니다. 이전 형식으로의 복구에는 별도 승인된 상향 전 백업 복구 절차가 필요합니다. 상향된 원본에서 일반 복원 활성화를 할 때는 **현재 원본의 새 백업**을 만들고 다시 stage해야 합니다. 상향 전 백업을 그대로 activate하면 현재 archive 상태와 달라 거부됩니다. 과거 자격이나 순번을 재활성화하는 우회는 금지합니다.
 접수·승인 상태 변경과 다운로드 거부는 권위 이벤트에 기록합니다. `authority/audit.jsonl`은 이벤트에서 복원할 수 있는 조회용 파생 파일입니다. nginx 접근 로그는 토큰을 포함하지 않아야 하며, 서비스 로그와 함께 접근 거부를 확인합니다.
 
 백업/복원은 앞의 전용 CLI로 수행합니다. 미완료 retention을 먼저 정리하고, `backup create/verify`로 HEAD·참조 세대·전체 이벤트·release-meta·audit.jsonl·릴리스 파일의 inventory/hash와 정책을 확인합니다. 게시와 복원 활성화의 릴리스별 Manifest 상한은 128 MiB입니다. 활성화는 Manifest의 서명과 전체 파일 목록·해시를 검증합니다. private signing key는 별도 보호 백업이 필요합니다.

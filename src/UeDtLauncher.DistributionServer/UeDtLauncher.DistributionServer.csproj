@@ -7,5 +7,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="UeDtLauncher.Tests" />
     <ProjectReference Include="../UeDtLauncher.Core/UeDtLauncher.Core.csproj" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="2.88.9" />
   </ItemGroup>
 </Project>

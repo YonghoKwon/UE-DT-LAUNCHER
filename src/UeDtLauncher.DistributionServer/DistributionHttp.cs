@@ -11,11 +11,25 @@ public static class DistributionHttp
 {
     public static async Task RunAsync(IntakeStore store)
     {
+        PruneOfflineProjectAssets(store);
         await using var app = CreateApplication(store);
         var scanner = Task.Run(() => UploadStatusScanner.RunAsync(store,
             error => app.Logger.LogWarning("업로드 상태 파일을 갱신할 수 없습니다. 서버 상태 폴더를 확인하세요. ({ErrorType})",
                 error.GetType().Name), app.Lifetime.ApplicationStopping));
         await app.RunAsync(); await scanner;
+    }
+
+    private static void PruneOfflineProjectAssets(IntakeStore store)
+    {
+        if (!Directory.Exists(store.Authority.DataPath(ProjectImage.Directory))) return;
+        DistributionMaintenanceLease lease;
+        try { lease = DistributionMaintenanceLease.Acquire(store.Root, exclusive: true, create: false); }
+        catch (IOException) { return; } // Active workers keep their snapshot until the next offline startup.
+        using (lease)
+        {
+            ReleaseRetention.RejectPending(store.Root);
+            store.Catalog.PruneProjectAssets(lease);
+        }
     }
 
     public static WebApplication CreateApplication(IntakeStore store)
@@ -114,8 +128,10 @@ public static class DistributionHttp
             var address = DistributionClientAddress.Resolve(context.Connection.RemoteIpAddress,
                 context.Request.Headers[DistributionClientAddress.ProxyHeader].ToArray());
             if (!limits.AllowRequest()) { context.Response.StatusCode = 429; context.Response.Headers.RetryAfter = "1"; return; }
-            using var downloadSlot = context.Request.Path.Value?.Contains("/files/", StringComparison.Ordinal) == true ? limits.Download() : null;
-            if (context.Request.Path.Value?.Contains("/files/", StringComparison.Ordinal) == true && downloadSlot is null)
+            var isDownload = context.Request.Path.Value?.Contains("/files/", StringComparison.Ordinal) == true ||
+                context.Request.Path.StartsWithSegments(ProjectImageRoute.Prefix, StringComparison.Ordinal);
+            using var downloadSlot = isDownload ? limits.Download() : null;
+            if (isDownload && downloadSlot is null)
             { context.Response.StatusCode = 429; context.Response.Headers.RetryAfter = "1"; return; }
             if (signedRequests && context.Request.Path == "/api/v1/auth/challenge")
             {
@@ -279,6 +295,7 @@ public static class DistributionHttp
                     var snapshot = ReadReleaseAuthority(() => store.Catalog.RequestSnapshot(authority));
                     context.Items["promotion-snapshot"] = snapshot;
                     context.Items["allowed"] = snapshot.Releases.Where(r => client.AllowsRelease(r.Metadata)).ToList();
+                    context.Items["project-information"] = ReadReleaseAuthority(() => store.Catalog.ProjectInformation(authority));
                     if (!ConsumeProof()) return;
                     await next(); return;
                 }
@@ -288,6 +305,24 @@ public static class DistributionHttp
                 {
                     if (signedRequests) { context.Response.StatusCode = 404; return; }
                     path = context.Request.Headers["X-Original-URI"].ToString().Split('?')[0];
+                }
+                if (path == ProjectImageRoute.Prefix || path.StartsWith(ProjectImageRoute.Prefix + "/", StringComparison.Ordinal))
+                {
+                    context.Response.Headers.CacheControl = "no-store";
+                    var route = ProjectImageRoute.Parse(path);
+                    if (route is null) { context.Response.StatusCode = 404; return; }
+                    var allowed = ReadReleaseAuthority(() => store.Catalog.RequestSnapshot(authority)).Releases
+                        .Any(release => release.Metadata.ProjectId == route.Project && client.AllowsRelease(release.Metadata));
+                    if (!allowed) { context.Response.StatusCode = 403; return; }
+                    if (!ConsumeProof()) return;
+                    if (authorizationSubrequest) { context.Response.StatusCode = 204; return; }
+                    var info = ReadReleaseAuthority(() => store.Catalog.ProjectInformation(authority)).GetValueOrDefault(route.Project)?.Current;
+                    var image = info?.Hero?.FileName == route.FileName ? info.Hero :
+                        info?.Thumbnail?.FileName == route.FileName ? info.Thumbnail : null;
+                    if (image is null) { context.Response.StatusCode = 404; return; }
+                    var stream = await image.OpenVerifiedAsync(store.Authority.DataPath(image.StoragePath), context.RequestAborted);
+                    await Results.File(stream, image.ContentType, enableRangeProcessing: true).ExecuteAsync(context);
+                    return;
                 }
                 PublishedRelease? release = null;
                 if (TryGetReleaseId(path, out var releaseId))
@@ -341,7 +376,8 @@ public static class DistributionHttp
             using var catalogMeasurement=DistributionPerformance.MeasurePhase("catalog-build");
             var catalog = PromotionCatalog.Build((PromotionSnapshot)context.Items["promotion-snapshot"]!, releases,
                 context.Request.Query["selectionPolicy"].ToString() == PromotionCatalog.SelectionPolicy,
-                store.Settings.PublicUrl, assets, sequence, now);
+                store.Settings.PublicUrl, assets, sequence, now,
+                (IReadOnlyDictionary<string, ProjectInfoHistory>)context.Items["project-information"]!);
             var payload = JsonSerializer.Serialize(catalog, JsonFiles.Options);
             CatalogRequestBinding? binding = null;
             if (context.Items["request-proof"] is RequestSignatureContext proof)
