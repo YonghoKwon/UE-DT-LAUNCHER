@@ -16,6 +16,10 @@ public class ClientPerformanceTests
         Assert.Equal(2, legacy.Performance.DownloadConcurrency);
         Assert.Equal(2, legacy.Performance.HashConcurrency);
         Assert.True(legacy.Performance.ReusePreviousInstallations);
+        Assert.Equal(32 * 1024 * 1024, legacy.Security.MaxManifestBytes);
+        var explicitManifestLimit = JsonSerializer.Deserialize<LauncherConfig>(
+            "{\"security\":{\"maxManifestBytes\":8388608}}", JsonFiles.Options)!;
+        Assert.Equal(8 * 1024 * 1024, explicitManifestLimit.Security.MaxManifestBytes);
         legacy.Performance.DownloadConcurrency = 8;
         legacy.Performance.HashConcurrency = 4;
         var roundTrip = JsonSerializer.Deserialize<LauncherConfig>(JsonSerializer.Serialize(legacy, JsonFiles.Options), JsonFiles.Options)!;
@@ -54,6 +58,28 @@ public class ClientPerformanceTests
         Assert.Equal(200, reports[^1].BytesDownloaded);
         Assert.Equal(65, reports[^1].Percent);
         Assert.Equal(2, reports[^1].FileIndex);
+    }
+
+    [Fact]
+    public void PartialFileTransitionsShareTheGlobalProgressThrottle()
+    {
+        long clock = 0;
+        var reports = new List<LauncherProgress>();
+        var files = new[]
+        {
+            new ManifestFile { Path = "first", Size = 100 },
+            new ManifestFile { Path = "second", Size = 100 }
+        };
+        var progress = new DownloadProgressAggregator(files, reports.Add, () => clock);
+        progress.Report(0, 1, retainedPartial: true);
+        progress.Report(0, 100, completed: true);
+        progress.Report(1, 1, retainedPartial: true);
+        Assert.Empty(reports);
+        clock = Stopwatch.Frequency / 4;
+        progress.Report(1, 50, retainedPartial: true);
+        Assert.True(Assert.Single(reports).PauseAvailable);
+        progress.Report(1, 100, completed: true);
+        Assert.False(reports[^1].PauseAvailable);
     }
 
     [Fact]

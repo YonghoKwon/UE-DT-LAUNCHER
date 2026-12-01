@@ -20,7 +20,7 @@ public sealed class LauncherSecurityConfig
     public bool EnforceCatalogFreshness { get; set; } = true;
     public int MaxCatalogAgeHours { get; set; } = 168;
     public int MaxCatalogBytes { get; set; } = 2 * 1024 * 1024;
-    public int MaxManifestBytes { get; set; } = 8 * 1024 * 1024;
+    public int MaxManifestBytes { get; set; } = 32 * 1024 * 1024;
     public int MaxSignatureBytes { get; set; } = 64 * 1024;
     public int MaxManifestFiles { get; set; } = 200_000;
     public long MaxSingleFileBytes { get; set; } = 64L * 1024 * 1024 * 1024;

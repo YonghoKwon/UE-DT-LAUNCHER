@@ -64,7 +64,6 @@ internal sealed class DownloadProgressAggregator
             // A retried request or a restarted Range transfer never counts logical bytes twice.
             if (value > _highWater[index]) { _logicalBytes += value - _highWater[index]; _highWater[index] = value; }
             if (completed && !_completed[index]) { _completed[index] = true; _completedCount++; }
-            var wasAvailable = _retainedPartialCount > 0;
             if (_retainedPartial[index] != retainedPartial)
             {
                 _retainedPartial[index] = retainedPartial;
@@ -72,7 +71,9 @@ internal sealed class DownloadProgressAggregator
             }
             var available = _retainedPartialCount > 0;
             var now = _timestamp();
-            if (wasAvailable == available && _completedCount != _files.Count && Stopwatch.GetElapsedTime(_lastReport, now).TotalMilliseconds < 200) return;
+            // Small files may enter and leave the pauseable state on consecutive reads.
+            // Publish that signal with the same throttle as the rest of download progress.
+            if (_completedCount != _files.Count && Stopwatch.GetElapsedTime(_lastReport, now).TotalMilliseconds < 200) return;
             _lastReport = now;
             var percent = _total <= 0 ? 65 : 35 + Math.Clamp(_logicalBytes / (double)_total, 0, 1) * 30;
             _report(new LauncherProgress("DownloadProgress", _files[index].Path, percent,

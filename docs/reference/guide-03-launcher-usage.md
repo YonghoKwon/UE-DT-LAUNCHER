@@ -12,6 +12,8 @@
 
 Portable 캐시는 `stateRootDir/<project>/<environment>/<channel>/<version>/<platform>/resume-cache/v3/` 아래에 둡니다. 설치가 실패하거나 중단되면 같은 OS 사용자가 새 셸에서 같은 릴리스를 실행할 때 이전 파일을 검증해 사용합니다. 설치가 성공하면 해당 사용자의 정확한 릴리스와 Manifest 캐시를 정리합니다. 기존 v2와 다른 사용자·Manifest의 캐시는 보존합니다. 비활성 `operation discard`는 작업 기록을 archive하고 live 슬롯을 회복합니다.
 
+Manifest 크기 상한은 기본 32 MiB입니다. 이전 설정에 `security.maxManifestBytes`가 명시돼 있으면 그 값을 사용합니다. 대형 릴리스의 서명된 Manifest가 기존 상한을 넘으면 PC 또는 Agent 설정 관리자가 해당 값을 확인합니다.
+
 | 설정 | 역할 |
 | --- | --- |
 | Agent 보호 설정 | 서버 URL, credential 이름, 공개키, 설치·상태 루트와 실행 설정 |
