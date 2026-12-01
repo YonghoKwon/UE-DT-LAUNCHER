@@ -8,7 +8,7 @@ public sealed record ConsoleJobDetail(string Id, string State, string? Phase, lo
 public sealed record ConsoleCleanupChoice(string Key, string? JobId, string? Temporary, long Bytes);
 
 /// <summary>Terminal-only guided operations. Leases cover individual reads/mutations, never the session or prompts.</summary>
-public sealed class OperationsConsole(DistributionSettings settings, string configPath, TextReader input, TextWriter output, bool interactive)
+public sealed partial class OperationsConsole(DistributionSettings settings, string configPath, TextReader input, TextWriter output, bool interactive)
 {
     private bool inputEnded;
     private (string Path, string Digest)? diskCatalog;
@@ -43,7 +43,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                 return snapshot is null ? [] : IntakeJobs.Read(snapshot).Jobs.Select(job => job.State).ToArray();
             });
             OperationsConsoleTables.Summary(output, states);
-            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 12 접수 승인·승격 | 13 등록 PC | 14 신규 PC 등록 | 0 종료");
+            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 12 접수 승인·승격 | 13 등록 PC | 14 신규 PC 등록 | 15 프로젝트 정보 | 0 종료");
             var action = await input.ReadLineAsync(token);
             if (action is null or "0") return;
             try
@@ -62,7 +62,8 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                     case "12": await AcceptUploadAsync(token); break;
                     case "13": ClientEnrollment.WriteClientTable(output, await ClientEnrollment.ListClientsAsync(settings)); break;
                     case "14": await EnrollClientAsync(token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~14에서 다시 선택하세요. 변경 없음."); break;
+                    case "15": await ProjectInformationAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~15에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }

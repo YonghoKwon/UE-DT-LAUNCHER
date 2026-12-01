@@ -24,6 +24,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("retention inspect/plan --jobs failed-id or --temporary processing/dir --output plan.json/apply --plan plan.json --confirm; stop serve/watch before apply.");
     Console.WriteLine("release prune|delete|purge --dry-run or --plan new.json; release prune|delete|purge --apply --plan plan.json --confirm. Preview first and stop serve/watch before applying.");
     Console.WriteLine("release format reports the current catalog schema and support for catalog schema 2.");
+    Console.WriteLine(ProjectInfoCommand.Help);
     Console.WriteLine("retention-policy show | set [--project ID] [--max-releases-per-track N] [--archive-days D] | unset --project ID. Repeat set/unset with --confirm <preview confirmation> to save settings only.");
     Console.WriteLine("release intake-ftp --source <completed-ftp-folder>; release accept --upload-id id --reason text or --no-promote; append --config server.json.");
     Console.WriteLine("release accept (--source <완료-FTP-폴더> | --ftp-upload-id ID) (--reason <승격-사유> | --no-promote) --config server.json");
@@ -47,6 +48,12 @@ if (action == "retention-policy")
     return;
 }
 var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
+if (action == "project-info")
+{
+    Environment.ExitCode = await ProjectInfoCommand.RunAsync(settings, arguments.Skip(1).ToArray(),
+        Console.In, Console.Out, !Console.IsInputRedirected);
+    return;
+}
 if (action == "console")
 {
     await new OperationsConsole(settings, configPath, Console.In, Console.Out, !Console.IsInputRedirected).RunAsync();

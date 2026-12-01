@@ -6,7 +6,7 @@ namespace UeDtLauncher.Distribution;
 
 internal sealed record ReleaseLifecycle(PublishedRelease Release, DateTimeOffset ArchivedAt, DateTimeOffset? PurgedAt, string Fingerprint);
 
-internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
+internal sealed partial class CatalogAuthority(AuthorityStore store, string payloadRoot)
 {
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -36,7 +36,9 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
     {
         try
         {
-            _ = new CatalogAuthority(snapshot.Store, root).Snapshot(snapshot);
+            var catalog = new CatalogAuthority(snapshot.Store, root);
+            _ = catalog.Snapshot(snapshot);
+            catalog.VerifyProjectAssets(snapshot);
             _ = CatalogSequenceAllocator.ReadHighWater(snapshot);
             _ = IntakeJobs.Read(snapshot);
             CredentialAuthority.Validate(snapshot);
@@ -134,7 +136,7 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
         var releases = catalog.Releases.Select(entry => !ids.Contains(entry.Id) ? entry : purge
             ? entry with { PurgedAt = at, Fingerprint = plan.Fingerprint }
             : entry with { ArchivedAt = at, Fingerprint = plan.Fingerprint }).ToList();
-        return Change(catalog with { SchemaVersion = AuthorityDocuments.ReleaseLifecycleCatalogSchema, Releases = releases },
+        return Change(catalog with { SchemaVersion = Math.Max(catalog.SchemaVersion, AuthorityDocuments.ReleaseLifecycleCatalogSchema), Releases = releases },
             plan.Candidates.Select(candidate => new AuthorityEvent(at, purge ? "release-purged" : "release-archived", candidate.ReleaseId)).ToArray());
     }
 
@@ -270,7 +272,7 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
 
     private static void Validate(CatalogDocument catalog)
     {
-        if (catalog.SchemaVersion is not (AuthorityDocuments.Schema or AuthorityDocuments.ReleaseLifecycleCatalogSchema) || !catalog.PromotionReady ||
+        if (!AuthorityDocuments.IsCatalogSchema(catalog.SchemaVersion) || !catalog.PromotionReady ||
             catalog.Releases is null || catalog.Promotions is null)
             throw new InvalidDataException("Catalog authority is invalid or unready.");
         var tracks = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -292,7 +294,7 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
                 throw new InvalidDataException("Catalog release identity or path is invalid.");
             if (entry.ArchivedAt is { } archived)
             {
-                if (catalog.SchemaVersion != AuthorityDocuments.ReleaseLifecycleCatalogSchema ||
+                if (catalog.SchemaVersion < AuthorityDocuments.ReleaseLifecycleCatalogSchema ||
                     entry.PurgedAt < archived || entry.Fingerprint is not { Length: 64 } ||
                     entry.Fingerprint.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
                     throw new InvalidDataException("Catalog release lifecycle is invalid.");
@@ -319,6 +321,7 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
         }
         if (current.Values.Any(retired.Contains) || previous.Values.OfType<string>().Any(retired.Contains))
             throw new InvalidDataException("A protected recommendation was retired.");
+        ValidateProjectInfo(catalog);
     }
 
     private PublishedRelease LoadRelease(CatalogRelease entry, HashSet<string>? checkedDirectories = null, bool projectionOnly = false)
@@ -396,7 +399,8 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
 
     private sealed record CatalogDocument([property: JsonRequired] int SchemaVersion,
         [property: JsonRequired] List<CatalogRelease> Releases, [property: JsonRequired] List<PromotionEvent> Promotions,
-        [property: JsonRequired] bool PromotionReady);
+        [property: JsonRequired] bool PromotionReady,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, ProjectInfoHistory>? ProjectInfo = null);
 
     private sealed record CatalogRelease(string Id, string Job, string Directory, string MetadataSha256, CatalogFields Fields,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ArchivedAt = null,
