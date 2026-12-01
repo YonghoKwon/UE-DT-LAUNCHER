@@ -12,6 +12,16 @@ namespace UeDtLauncher.Tests;
 public sealed class ClientEnrollmentTests
 {
     [Fact]
+    public void ObservationDigestUsesPlatformIndependentJson()
+    {
+        var request = new DeviceEnrollmentBundle(1, "pc-a", "pc-a-key", "test\nkey", "fixture", ["192.0.2.44"],
+            new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+        const string expected = "e3c21c6ac284bfee829e0dece478c0bc23aea47cbfb7e31d972c3eb77a2fccf0";
+        Assert.Equal(expected, request.ObservationDigest());
+        Assert.Equal(expected, (request with { Observation = new("192.0.2.44", 0, "proof") }).ObservationDigest());
+    }
+
+    [Fact]
     public async Task SingleRequestPreviewUsesBoundServerObservationAndRejectsStaleConfirmation()
     {
         using var fixture = new Fixture();

@@ -14,11 +14,14 @@ public sealed record DeviceEnrollmentBundle(
     [property: JsonRequired] string[] Ipv4Addresses,
     [property: JsonRequired] DateTimeOffset CreatedAtUtc)
 {
+    // Indented JSON uses the platform's newline sequence. The digest is shared by Windows and Linux.
+    private static readonly JsonSerializerOptions ObservationJson = new(JsonFiles.Options) { WriteIndented = false };
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public EnrollmentObservation? Observation { get; init; }
 
     public string ObservationDigest() => Convert.ToHexString(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(this with { Observation = null }, JsonFiles.Options))).ToLowerInvariant();
+        JsonSerializer.SerializeToUtf8Bytes(this with { Observation = null }, ObservationJson))).ToLowerInvariant();
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
