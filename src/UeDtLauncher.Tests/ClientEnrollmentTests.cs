@@ -35,6 +35,41 @@ public sealed class ClientEnrollmentTests
     }
 
     [Fact]
+    public async Task InboxEnrollmentCanApproveARegeneratedRequestAfterPolicyStagingFails()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        var request = Path.Combine(fixture.Root, "bundles", "pc-a.enroll.json");
+        var original = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(request)));
+        var options = new EnrollmentOptions("", "", "", ["demo:prod:stable"], true, Request: request,
+            Address: "192.0.2.44", DisplayedRequestSha256: original, ArchiveInboxRequest: true);
+        var preview = await ClientEnrollment.RunSingleAsync(fixture.Settings, options, TextWriter.Null);
+        var state = AuthorityStore.InspectExisting(fixture.Settings.Root);
+        await Assert.ThrowsAsync<IOException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { DryRun = false, Confirmation = preview }, TextWriter.Null,
+            beforePolicyStage: () => throw new IOException("Cannot create the policy temporary file.")));
+        Assert.Empty(fixture.Keys.List());
+        Assert.Empty((await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients);
+        Assert.Equal(state.Generation, AuthorityStore.InspectExisting(fixture.Settings.Root).Generation);
+
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        var replacement = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(request)));
+        Assert.NotEqual(original, replacement);
+        options = options with { DisplayedRequestSha256 = replacement };
+        preview = await ClientEnrollment.RunSingleAsync(fixture.Settings, options, TextWriter.Null);
+        await ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { DryRun = false, Confirmation = preview }, TextWriter.Null);
+
+        state = AuthorityStore.InspectExisting(fixture.Settings.Root);
+        var audit = state.Store.ReadAudit(state).ToArray();
+        var binding = Assert.Single(audit, row => row.Action == "client-enrollment-inbox-bound");
+        Assert.EndsWith("/" + replacement, binding.Job);
+        Assert.Equal(Assert.Single(audit, row => row.Action == "device-key-added").TxId, binding.TxId);
+        Assert.Equal("pc-a", Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients).Id);
+    }
+
+    [Fact]
     public void ObservationDigestUsesPlatformIndependentJson()
     {
         var request = new DeviceEnrollmentBundle(1, "pc-a", "pc-a-key", "test\nkey", "fixture", ["192.0.2.44"],

@@ -202,7 +202,7 @@ public sealed class OperationsConsoleTests : IDisposable
     [Theory]
     [InlineData("directory")]
     [InlineData("entry")]
-    public async Task EnrollmentInboxSubstitutionsCannotPublishOrRestoreAnUnverifiedFile(string changed)
+    public async Task EnrollmentInboxSubstitutionsWarnAndPreserveFilesAtTheMoveBoundary(string changed)
     {
         if (!OperatingSystem.IsLinux()) return;
         settings.ConsoleEnrollmentInbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
@@ -211,7 +211,7 @@ public sealed class OperationsConsoleTests : IDisposable
         string? replacement = null;
         try
         {
-            EnrollmentArchive.BeforePublish.Value = (done, staged) =>
+            EnrollmentArchive.BeforeMove.Value = (done, source) =>
             {
                 if (changed == "directory")
                 {
@@ -221,15 +221,17 @@ public sealed class OperationsConsoleTests : IDisposable
                 }
                 else
                 {
-                    File.Move(staged, staged + ".original");
-                    replacement = staged;
+                    File.Move(source, source + ".original");
+                    File.WriteAllText(source, "replacement");
+                    replacement = Path.Combine(done, Convert.ToHexString(SHA256.HashData(original)) + ".enroll.json");
+                    return;
                 }
                 File.WriteAllText(replacement, "replacement");
             };
             using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n");
             Assert.Contains("등록 완료 · 파일 보관 필요", await RunAsync(input));
         }
-        finally { EnrollmentArchive.BeforePublish.Value = null; }
+        finally { EnrollmentArchive.BeforeMove.Value = null; }
 
         Assert.Equal("pc-a", Assert.Single(new DistributionDeviceKeys(store).List()).ClientId);
         Assert.NotNull(replacement);
@@ -242,8 +244,8 @@ public sealed class OperationsConsoleTests : IDisposable
         else
         {
             Assert.False(File.Exists(request));
-            Assert.Equal(original, await File.ReadAllBytesAsync(replacement + ".original"));
-            Assert.Empty(Directory.GetFiles(Path.Combine(settings.ConsoleEnrollmentInbox, "done")));
+            Assert.Equal(original, await File.ReadAllBytesAsync(request + ".original"));
+            Assert.Single(Directory.GetFiles(Path.Combine(settings.ConsoleEnrollmentInbox, "done")));
         }
     }
 

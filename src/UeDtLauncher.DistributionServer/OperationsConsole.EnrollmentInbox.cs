@@ -92,7 +92,9 @@ public sealed partial class OperationsConsole
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
         {
-            output.WriteLine($"등록 완료 · 파일 보관 필요. 요청 파일을 확인하세요. {recoveryPath}");
+            var detail = recoveryPath == selected.Path
+                ? "요청 파일을 확인하세요." : "이동한 파일과 최초 요청을 대조하세요.";
+            output.WriteLine($"등록 완료 · 파일 보관 필요. {detail} {recoveryPath}");
         }
     }
 }

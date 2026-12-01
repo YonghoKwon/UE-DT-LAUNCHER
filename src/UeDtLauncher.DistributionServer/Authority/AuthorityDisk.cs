@@ -33,7 +33,7 @@ internal static class AuthorityDisk
     internal static string Temporary(string path) => path + ".tmp-" + Guid.NewGuid().ToString("N");
 
     // Create exactly one entry. Directory.CreateDirectory can recreate missing ancestors.
-    internal static void ReserveInitializationDirectory(string path, bool exclusive = false)
+    internal static void ReserveInitializationDirectory(string path)
     {
         bool created;
         int alreadyExists;
@@ -50,7 +50,7 @@ internal static class AuthorityDisk
         else throw new PlatformNotSupportedException("Authority storage supports Windows or Linux.");
         if (created) return;
         var error = Marshal.GetLastPInvokeError();
-        if (exclusive || error != alreadyExists) throw NativeError("Reserve directory", error);
+        if (error != alreadyExists) throw NativeError("Reserve authority initialization directory", error);
     }
 
     internal static void Write(string path, byte[] bytes, bool head = false, string? initializationOwner = null)
