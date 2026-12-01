@@ -632,6 +632,7 @@ flowchart LR
 |---|---|---|---|
 | 서버 작업 waiting | ZIP/JSON 둘 다 있는지, .uploading이 남았는지 확인 | `list`, `inspect JOB_ID` | 자동 검사 후 pending |
 | FTP 접수 스크립트 오류·연결 끊김 | Linux `dt2prod`가 같은 FTP 폴더와 `--accept` 또는 출력된 FTP 업로드 ID로 재진입 | 현재 상태와 다음 할 일을 확인. 접수 전용 호출은 `Intake path:`로 먼저 조회 | 같은 작업 상태·실패 원본 보존 위치 확인 |
+| FTP 일시 검사 실패·원본 정리 오류 | Linux `dt2prod`가 콘솔 2에서 상태·검증 사본을 확인 | 일시 검사 실패 해결 후 콘솔 5로 같은 작업 재시도 → FTP 업로드 ID로 재진입. 원본 정리 오류는 화면에 표시된 보존 위치를 점검 | 원본 신원과 새 검증 사본을 확인한 경우 승인 대기, 불일치 시 자료 보존 |
 | FTP 검사 `Duplicate ZIP path.` | ZIP 루트와 대소문자를 무시한 중복 경로 검사 | PowerShell에서 `Compress-Archive`로 다시 묶고 `release-metadata`로 JSON 재생성. 파일 경로가 충돌하면 패키지부터 수정 | 새 FTP 폴더로 반입 후 새 작업 `pending` |
 | FTP 실패·거절 자료 정리 | Linux `dt2prod`가 `inspect JOB_ID`로 오류·ID 확인 | `retention inspect` → `retention plan --jobs JOB_ID --output 계획.json` → 계획 확인·serve/watch 중지 → `retention apply --plan 계획.json --confirm` | 승인된 자료만 정리, 서비스 재시작 뒤 verify |
 | failed | inspect의 크기·해시·경로 등 오류 확인, 원본 쌍 수정 | `retry JOB_ID` 후 감지 대기 또는 ingest | pending. 버전 충돌이면 새 버전/업로드 ID 사용 |
