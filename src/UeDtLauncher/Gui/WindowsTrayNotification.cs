@@ -7,17 +7,36 @@ internal static class WindowsTrayNotification
 {
     private static readonly Guid UserNotificationClass = new("0010890e-8789-413c-adbc-48f5b511b3af");
 
-    internal static void TryShow(string project, bool completed)
+    internal static void TryShow(string project, bool completed, Action<string> recordFailure)
     {
-        if (!OperatingSystem.IsWindows()) return;
-        // Shell Show can wait until dismissal. Keep it off both the UI thread and the thread pool.
-        var worker = new Thread(() =>
+        RunGuarded(() =>
         {
-            if (OperatingSystem.IsWindows()) Show(project, completed);
-        }) { IsBackground = true };
-        worker.SetApartmentState(ApartmentState.STA);
-        worker.Start();
+            if (!OperatingSystem.IsWindows()) return;
+            // Shell Show can wait until dismissal. Keep it off both the UI thread and the thread pool.
+            var worker = new Thread(() => RunGuarded(() =>
+            {
+                if (OperatingSystem.IsWindows()) Show(project, completed);
+            }, recordFailure)) { IsBackground = true };
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+        }, recordFailure);
     }
+
+    internal static void RunGuarded(Action display, Action<string> recordFailure)
+    {
+        try { display(); }
+        catch (Exception error) when (IsNonFatal(error))
+        {
+            try
+            {
+                recordFailure($"Windows 설치 알림 표시 실패 ({error.GetType().Name}, 0x{error.HResult:X8}).");
+            }
+            catch (Exception loggingError) when (IsNonFatal(loggingError)) { }
+        }
+    }
+
+    private static bool IsNonFatal(Exception error) =>
+        error is not (OutOfMemoryException or StackOverflowException or AccessViolationException);
 
     [SupportedOSPlatform("windows")]
     private static void Show(string project, bool completed)
@@ -37,11 +56,6 @@ internal static class WindowsTrayNotification
             notification.SetBalloonInfo(title, message, (completed ? 1u : 2u) | noSound | respectQuietTime);
             notification.SetBalloonRetry(5000, 0, 0);
             notification.Show(IntPtr.Zero, 1000, IntPtr.Zero);
-        }
-        catch (Exception error) when (error is COMException or InvalidCastException or MissingMethodException or
-            System.Reflection.TargetInvocationException)
-        {
-            // Windows settings or shell availability can suppress the balloon. The tray keeps the result.
         }
         finally
         {

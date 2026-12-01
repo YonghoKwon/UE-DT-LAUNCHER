@@ -30,7 +30,8 @@ internal sealed class LauncherTray : IDisposable
     internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true, Action<string, bool>? notify = null)
     {
         (_app, _window, _icon) = (app, window, icon);
-        _notify = notify ?? (icon.NativeMenuExporter is null ? null : WindowsTrayNotification.TryShow);
+        _notify = notify ?? (icon.NativeMenuExporter is null ? null : (project, completed) =>
+            WindowsTrayNotification.TryShow(project, completed, window.TrayNotificationFailureLogger()));
         var open = new NativeMenuItem("열기");
         var exit = new NativeMenuItem("완전 종료");
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };

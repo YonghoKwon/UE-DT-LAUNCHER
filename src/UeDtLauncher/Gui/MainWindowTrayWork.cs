@@ -23,6 +23,16 @@ public sealed partial class MainWindow
     internal event Action? TrayWorkChanged;
     internal event Action<string, bool>? TrayWorkEnded;
 
+    internal Action<string> TrayNotificationFailureLogger()
+    {
+        var logger = _fileLogger;
+        return message =>
+        {
+            System.Diagnostics.Trace.TraceWarning(message);
+            logger?.Log(LauncherLogLevel.Warning, "UI", message);
+        };
+    }
+
     private void SetTrayWorkLabel(string? label)
     {
         if (TrayWorkLabel == label) return;

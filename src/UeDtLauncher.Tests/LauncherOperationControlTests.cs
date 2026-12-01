@@ -116,18 +116,24 @@ public class LauncherOperationControlTests
     }
 
     [AvaloniaTheory]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    public async Task TrayShowsMeasuredBytesAndOneTerminalResultAfterHiding(bool managed, bool completed)
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public async Task TrayShowsMeasuredBytesAndOneTerminalResultAfterHiding(bool managed, bool completed, bool shellFailure)
     {
         using var fixture = new Fixture(managed, false, tray: true);
         var window = fixture.Window;
         using var icon = new TrayIcon();
         var notifications = new List<(string Project, bool Completed)>();
+        var failures = new List<string>();
         using var tray = new LauncherTray(Avalonia.Application.Current!, window, icon,
-            notify: (project, succeeded) => notifications.Add((project, succeeded)));
+            notify: (project, succeeded) => WindowsTrayNotification.RunGuarded(() =>
+            {
+                notifications.Add((project, succeeded));
+                if (shellFailure) throw new UnauthorizedAccessException("shell-fixture-private-reason");
+            }, failures.Add));
         window.Show();
         var updates = new List<string?>();
         window.TrayWorkChanged += () => updates.Add(window.TrayWorkLabel);
@@ -165,6 +171,13 @@ public class LauncherOperationControlTests
             Assert.Equal(terminal, row.Header);
             Assert.Equal(1, updates.Count(label => label == terminal));
             Assert.Equal(("synthetic", completed), Assert.Single(notifications));
+            if (shellFailure)
+            {
+                var error = Assert.Single(failures);
+                Assert.Contains(nameof(UnauthorizedAccessException), error);
+                Assert.DoesNotContain("shell-fixture-private-reason", error);
+            }
+            else Assert.Empty(failures);
         }
         finally
         {
