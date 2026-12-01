@@ -65,7 +65,7 @@ public class LauncherRecoveryFlowTests
             Assert.Equal(0, backend.Executions);
             Assert.Equal(fixture.Selection, backend.LastContext?.Selection);
             Assert.Equal(GeneralLauncherState.NotInstalled, model.GeneralState);
-            Assert.Equal(PrimaryActionKind.InstallAndLaunch, model.PrimaryAction);
+            Assert.Equal(PrimaryActionKind.Install, model.PrimaryAction);
             Assert.Null(presentation.ErrorCode);
             Assert.Null(presentation.SupportId);
             Assert.Contains("설치/업데이트가 필요", presentation.Title);
@@ -124,7 +124,7 @@ public class LauncherRecoveryFlowTests
             Assert.Equal(1, backend.Checks);
             Assert.Equal(0, backend.Executions);
             Assert.Equal(GeneralLauncherState.NotInstalled, model.GeneralState);
-            Assert.Equal(PrimaryActionKind.InstallAndLaunch, model.PrimaryAction);
+            Assert.Equal(PrimaryActionKind.Install, model.PrimaryAction);
             Assert.False(model.ProjectStatus!.IsInstalled);
             Assert.Null(model.ProjectStatus.InstalledVersion);
             Assert.Equal("백업 복원 완료", Presentation(window).Title);

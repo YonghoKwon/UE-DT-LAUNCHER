@@ -28,7 +28,7 @@ public class ManagedGuiRuntimeTests
     {
         var vm=new LauncherDashboardViewModel { GeneralState=GeneralLauncherState.NotInstalled };
         Assert.True(vm.ApplyRuntimeObservation(new(RuntimeState.Quiescent,"new-install","")));
-        Assert.Equal(PrimaryActionKind.InstallAndLaunch,vm.PrimaryAction);
+        Assert.Equal(PrimaryActionKind.Install,vm.PrimaryAction);
         Assert.False(LauncherDashboardViewModel.CanOfferRecoveryRollback(false,true,new IOException()));
         Assert.False(LauncherDashboardViewModel.CanOfferRecoveryRollback(true,false,new IOException()));
         Assert.True(LauncherDashboardViewModel.CanOfferRecoveryRollback(true,true,new IOException()));

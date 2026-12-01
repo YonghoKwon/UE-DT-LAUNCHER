@@ -79,8 +79,8 @@ public class GuiViewModelTests
 
     [Theory]
     [InlineData(GeneralLauncherState.Initializing, PrimaryActionKind.Disabled, "상태 확인 중...")]
-    [InlineData(GeneralLauncherState.NotInstalled, PrimaryActionKind.InstallAndLaunch, "설치 후 실행")]
-    [InlineData(GeneralLauncherState.UpdateAvailable, PrimaryActionKind.UpdateAndLaunch, "업데이트 후 실행")]
+    [InlineData(GeneralLauncherState.NotInstalled, PrimaryActionKind.Install, "설치")]
+    [InlineData(GeneralLauncherState.UpdateAvailable, PrimaryActionKind.Update, "업데이트")]
     [InlineData(GeneralLauncherState.Ready, PrimaryActionKind.Launch, "실행")]
     [InlineData(GeneralLauncherState.RecoverableError, PrimaryActionKind.RetryCheck, "다시 확인")]
     public void GeneralState_SelectsOnePrimaryAction(

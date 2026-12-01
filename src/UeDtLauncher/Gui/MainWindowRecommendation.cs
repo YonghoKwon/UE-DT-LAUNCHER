@@ -150,8 +150,8 @@ public sealed partial class MainWindow
             : SelectedInstallationDamaged
                 ? "설치 파일 확인이 필요합니다. 문제 해결을 먼저 실행해 주세요."
                 : _viewModel.ProjectStatus?.IsInstalled == true
-                    ? "권장 버전이 설치되어 바로 실행할 수 있습니다."
-                    : "권장 버전을 실행하려면 다운로드와 설치가 필요합니다.";
+                    ? "권장 버전이 설치되어 있습니다. 변경한 뒤 실행 버튼을 눌러 시작할 수 있습니다."
+                    : "권장 버전으로 변경하면 다운로드와 설치를 진행합니다.";
 
         var body = new StackPanel
         {
@@ -172,7 +172,8 @@ public sealed partial class MainWindow
                 _viewModel.GeneralState != state)
                 return;
             dialog!.Close();
-            await RunAsync(false, true, change.Recommended);
+            if (state == GeneralLauncherState.Ready) await RefreshInstallStatusAsync(suppressDialog: true);
+            else await RunAsync(false, false, change.Recommended);
         }, 40), "recommendation-change", label);
         accept.IsEnabled = canChange;
         Build();

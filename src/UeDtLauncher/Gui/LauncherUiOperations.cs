@@ -28,7 +28,8 @@ internal sealed record LauncherUiOperationContext(bool Managed, string ProjectId
 
 internal sealed record LauncherUiOperationResult(LauncherConfig Config, ReleaseSelection? Selection,
     ManagedProjectStatus Status, RuntimeObservation? Runtime,LauncherUiCompletion Completion=LauncherUiCompletion.Checked,
-    LauncherUiPostCommitFailure? FollowUpFailure=null, Task? SupervisorExited = null);
+    LauncherUiPostCommitFailure? FollowUpFailure=null, Task? SupervisorExited = null,
+    DirectManifestLaunchIdentity? DirectManifest = null);
 internal sealed record LauncherUiPostCommitFailure(string Stage,Exception Error);
 internal enum LauncherUiCompletion{Checked,Completed,CommittedLaunchSkipped,CommittedRefreshRequired}
 internal enum LauncherTroubleshootAction { OfferInstall, Complete, Repair }
@@ -59,6 +60,9 @@ internal interface ILauncherUiBackend
 {
     Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context,LauncherConfig config,Action<LauncherProgress> progress,CancellationToken token=default);
     Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context,LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default);
+    Task<LauncherUiOperationResult> LaunchInstalledAsync(LauncherUiOperationContext context,
+        LauncherUiOperationResult installation, CancellationToken token = default) =>
+        throw new NotSupportedException("The launcher backend does not support explicit execution.");
     Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config,
         CancellationToken token = default, Action<LauncherProgress>? progress = null) =>
         Task.FromResult<RuntimeObservation?>(null);
@@ -69,6 +73,9 @@ internal sealed class LauncherUiBackend : ILauncherUiBackend
 {
     public Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context,LauncherConfig config,Action<LauncherProgress> progress,CancellationToken token=default)=>LauncherUiOperations.CheckAsync(context,config,progress,token);
     public Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context,LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default)=>LauncherUiOperations.ExecuteAsync(context,config,repair,launch,progress,logger,token);
+    public Task<LauncherUiOperationResult> LaunchInstalledAsync(LauncherUiOperationContext context,
+        LauncherUiOperationResult installation, CancellationToken token = default) =>
+        LauncherUiOperations.LaunchInstalledAsync(context, installation, token);
     public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config,
         CancellationToken token = default, Action<LauncherProgress>? progress = null) =>
         LauncherUiOperations.ReadAuthorizedRuntimeAsync(context, config, token, progress: progress);
@@ -94,6 +101,46 @@ internal static class LauncherUiOperations
     internal static LauncherTroubleshootAction TroubleshootAction(ManagedProjectStatus status) =>
         !status.IsInstalled ? LauncherTroubleshootAction.OfferInstall : status.UpdateRequired ? LauncherTroubleshootAction.Repair : LauncherTroubleshootAction.Complete;
 
+    internal static async Task<LauncherUiOperationResult> LaunchInstalledAsync(LauncherUiOperationContext context,
+        LauncherUiOperationResult installation, CancellationToken token)
+    {
+        context.Validate(installation);
+        if (!installation.Status.IsInstalled || installation.Status.UpdateRequired)
+            throw new InvalidOperationException("선택한 배포를 먼저 설치하거나 업데이트해 주세요.");
+        var runtime = LauncherDashboardViewModel.RequireRuntimeObservation(installation.Runtime);
+        if (runtime.State != RuntimeState.Quiescent) throw new RuntimeBlockedException(runtime);
+
+        var config = installation.Config;
+        if (context.Selection is null)
+        {
+            config.RequestedVersion = installation.Status.InstalledVersion
+                ?? throw new InvalidDataException("설치 버전을 확인할 수 없습니다. 상태를 다시 확인해 주세요.");
+            config.VersionPolicy = "exact";
+        }
+        var directManifest = !context.Managed && string.IsNullOrWhiteSpace(config.CatalogUrl)
+            ? installation.DirectManifest ?? throw new InvalidDataException("서명된 배포 상태를 다시 확인해 주세요.")
+            : null;
+        if (directManifest is not null &&
+            !string.Equals(directManifest.Version, installation.Status.InstalledVersion, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("점검한 배포와 설치 버전이 다릅니다. 상태를 다시 확인해 주세요.");
+        // Ticket creation reads and writes the locked runtime state synchronously.
+        var supervisor = await Task.Run(() => RuntimeLauncher.LaunchAsync(config, token, directManifest), token);
+        var supervisorExited = ObserveSupervisorExitAsync(supervisor);
+        var tracked = context with { Selection = config.SelectedRelease };
+        try
+        {
+            runtime = LauncherDashboardViewModel.RequireRuntimeObservation(
+                await ReadTrackedRuntimeAsync(tracked, config, CancellationToken.None));
+        }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            // Starting the supervisor succeeded. A later read can only change our observation.
+            runtime = new(RuntimeState.Unknown, "runtime-observation-unavailable", "프로그램 실행 상태를 다시 확인해 주세요.");
+        }
+        return installation with { Selection = config.SelectedRelease, Runtime = runtime,
+            Completion = LauncherUiCompletion.Completed, SupervisorExited = supervisorExited };
+    }
+
     internal static async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context,
         LauncherConfig config, Action<LauncherProgress> progress, CancellationToken token=default)
     {
@@ -112,7 +159,10 @@ internal static class LauncherUiOperations
             await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
             var document=await ManifestDownloader.DownloadAsync(config,http,cancellationToken:token);
             var status=await ManagedProjectStatusInspector.InspectAsync(config,document.Manifest,token);
-            var result=new LauncherUiOperationResult(config,config.SelectedRelease,status,RuntimeStore.Observe(config));
+            var directManifest = string.IsNullOrWhiteSpace(config.CatalogUrl) && document.SignatureVerified
+                ? new DirectManifestLaunchIdentity(document.Manifest.Version, ResumeCache.Digest(document.Json)) : null;
+            var result = new LauncherUiOperationResult(config, config.SelectedRelease, status, RuntimeStore.Observe(config),
+                DirectManifest: directManifest);
             context.Validate(result);return result;
         },token);
     }

@@ -38,9 +38,9 @@ public class PreviousInstallationStatusTests
         var old=JsonSerializer.Deserialize<ManagedProjectStatus>("{\"isInstalled\":false,\"updateRequired\":true}",JsonFiles.Options)!;
         Assert.Null(old.PreviousInstallation);
         Assert.Null(old.RecommendationHistory);
-        var model=new LauncherDashboardViewModel();model.ApplyProjectStatus(old);Assert.Equal(PrimaryActionKind.InstallAndLaunch,model.PrimaryAction);
+        var model=new LauncherDashboardViewModel();model.ApplyProjectStatus(old);Assert.Equal(PrimaryActionKind.Install,model.PrimaryAction);
         var hint=new PreviousInstallation(new("demo","prod","stable","windows-x64","1"),"2026-09-28T00:00:00Z");
-        model.ApplyProjectStatus(old with {PreviousInstallation=hint});Assert.Equal(PrimaryActionKind.UpdateAndLaunch,model.PrimaryAction);
+        model.ApplyProjectStatus(old with {PreviousInstallation=hint});Assert.Equal(PrimaryActionKind.Update,model.PrimaryAction);
         model.ApplyProjectStatus(old with {IsInstalled=true,InstalledVersion="2",UpdateRequired=false,PreviousInstallation=hint});Assert.Equal(PrimaryActionKind.Launch,model.PrimaryAction);
         model=new LauncherDashboardViewModel(LauncherEdition.Developer);model.ApplyProjectStatus(old with {PreviousInstallation=hint});Assert.Equal(GeneralLauncherState.NotInstalled,model.GeneralState);
     }

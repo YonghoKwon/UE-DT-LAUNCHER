@@ -42,10 +42,12 @@ public sealed partial class MainWindow : Window
         }
         switch (_viewModel.PrimaryAction)
         {
-            case PrimaryActionKind.InstallAndLaunch:
-            case PrimaryActionKind.UpdateAndLaunch:
+            case PrimaryActionKind.Install:
+            case PrimaryActionKind.Update:
+                await RunAsync(false, false);
+                break;
             case PrimaryActionKind.Launch:
-                await RunAsync(false, true);
+                await LaunchInstalledAsync();
                 break;
             case PrimaryActionKind.RetryCheck:
                 await RefreshAgentStatusAsync();
@@ -55,24 +57,29 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task<bool> RefreshCatalog(bool rebuild, bool suppressDialog = false)
+    private async Task<bool> RefreshCatalog(bool rebuild, bool suppressDialog = false, bool readOnly = false,
+        CancellationToken cancellationToken = default)
     {
         var requested = DisplaySelectionContext();
         var visualsChanged = false;
         var obsoleteImages = false;
         var ownsBusy = !_running;
         var history = BeginDeveloperHistory("배포 목록");
+        using var linked = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _projectCardLifetime.Token) : null;
+        var token = linked?.Token ?? _projectCardLifetime.Token;
         if (ownsBusy) { BeginOperation(LauncherUiOperation.Catalog); _running = true; SetBusy(true); }
         try
         {
             _catalogState = "카탈로그 확인 중...";
             if (rebuild) Build();
-            var catalogConfig = await RunConfig(false, false);
+            var catalogConfig = await RunProjectConfig(_selectedProject, requested, readOnly: readOnly, token: token);
             var catalog = _catalogLoader is null
-                ? await CatalogSnapshotService.LoadAsync(catalogConfig, CurrentPlatform, _projectCardLifetime.Token,
+                ? await CatalogSnapshotService.LoadAsync(catalogConfig, CurrentPlatform, token,
                     includeImages: !_releasePresentation || _presentationWindow is not null, progress: CreateUiProgress(history),
                     cacheProfile: ConfigPath + "|" + catalogConfig.ClientProfile)
-                : await _catalogLoader(catalogConfig, CurrentPlatform, _projectCardLifetime.Token);
+                : await _catalogLoader(catalogConfig, CurrentPlatform, token);
+            token.ThrowIfCancellationRequested();
             if (_windowClosed) return false;
             if (requested != DisplaySelectionContext()) throw new InvalidDataException("배포 선택이 변경되었습니다. 상태를 다시 확인해 주세요.");
             _catalog = catalog;
@@ -87,6 +94,10 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) when (_projectCardLifetime.IsCancellationRequested)
         {
             return false;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -219,6 +230,8 @@ public sealed partial class MainWindow : Window
         _running = true; SetBusy(true);
         var operation = launch ? LauncherUiOperation.Launch : repair ? LauncherUiOperation.Repair : LauncherUiOperation.Update;
         var history = BeginDeveloperHistory(launch ? "실행" : repair ? "복구" : "업데이트");
+        var installationTitle = _viewModel.GeneralState == GeneralLauncherState.NotInstalled ||
+            _viewModel.ProjectStatus is { IsInstalled: false, PreviousInstallation: null } ? "설치 완료" : "업데이트 완료";
         using var operationCancellation = new CancellationTokenSource();
         RecommendationChange? recommendation = null;
         try
@@ -252,10 +265,13 @@ public sealed partial class MainWindow : Window
                 var outcome = !launch ? LauncherHistoryResult.Completed : result.FollowUpFailure?.Stage == "Launch"
                     ? LauncherHistoryResult.Failed : LauncherHistoryResult.Unknown;
                 history?.Finish(outcome, launch ? "실행" : null);
-                CommittedUiRefreshRequired(failure: result.FollowUpFailure);
+                CommittedUiRefreshRequired(!IsDeveloper && !repair && !launch ? installationTitle : "설치 완료",
+                    result.FollowUpFailure);
                 return;
             }
-            _presentation.Complete(result.Completion == LauncherUiCompletion.CommittedLaunchSkipped ? "설치 완료 · 프로그램 실행은 생략했습니다." : launch ? "실행 준비 완료" : repair ? "파일 복구 완료" : "업데이트 확인 완료");
+            _presentation.Complete(result.Completion == LauncherUiCompletion.CommittedLaunchSkipped
+                ? (!IsDeveloper && !repair && !launch ? installationTitle : "설치 완료 · 프로그램 실행은 생략했습니다.")
+                : launch ? "실행 준비 완료" : repair ? "파일 복구 완료" : IsDeveloper ? "업데이트 확인 완료" : installationTitle);
             var ready = ApplyUiResult(context, result);
             if (launch && result.Completion == LauncherUiCompletion.CommittedLaunchSkipped)
             {

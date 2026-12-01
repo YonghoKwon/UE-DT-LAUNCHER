@@ -423,7 +423,7 @@ public sealed partial class MainWindow
             : _viewModel.PrimaryAction switch
             {
                 PrimaryActionKind.Launch => LauncherIconKind.Play,
-                PrimaryActionKind.InstallAndLaunch or PrimaryActionKind.UpdateAndLaunch => LauncherIconKind.Download,
+                PrimaryActionKind.Install or PrimaryActionKind.Update => LauncherIconKind.Download,
                 _ => LauncherIconKind.Refresh
             };
         var primary=EnterpriseButton(_configurationError is not null?"설정 다시 확인":_readOnlyRecoveryFollowUp?"상태 다시 확인":IsDeveloper?"실행":GeneralActionText(),"primary-action",async (_,_)=>{if(IsDeveloper && _configurationError is null)await RunAsync(false,true);else await ExecutePrimaryActionAsync();},true,icon:primaryIcon);
