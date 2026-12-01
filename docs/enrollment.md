@@ -43,7 +43,14 @@ openssl pkey -pubin -in release-public.pem -outform DER | openssl dgst -sha256
 "$server" console --config "$config"
 ```
 
-**14 신규 PC 등록**에서 요청 파일, 검증한 주소, 정확한 트랙, 필요 시 승인된 개발자 upload grant를 선택합니다. 미리보기를 대조하고 `REGISTER <PC 이름>`을 입력합니다. 직접 CLI를 쓸 때는 출력된 fingerprint를 같은 인수의 확인 명령에 전달합니다. 아래 주소는 문서용입니다.
+1. 운영 계정이 관리하는 `~/uedt-enroll`에 받은 `*.enroll.json`을 복사합니다. 다른 폴더를 쓰려면 서버 JSON의 `consoleEnrollmentInbox`에 절대 경로를 지정합니다.
+2. **14 신규 PC 등록**은 등록 ID, PC 이름, 보고 IP와 수신 추정 시각을 최신순으로 표시합니다. 시각은 서버 파일 수정 시각(UTC)입니다. 번호를 입력하거나 Enter로 1번을 선택합니다. 파일의 전체 경로를 직접 입력할 수도 있습니다. `취소`를 입력하면 메뉴로 돌아갑니다.
+3. 별도로 검증한 IP/CIDR와 다운로드·실행 트랙을 입력합니다. 현재 공개된 트랙의 번호나 `project:environment:channel`을 쉼표로 이어 입력합니다. 일반·개발자·런처 업데이트 예시는 서버가 공개한 트랙에 맞춰 표시합니다. 공개 전 트랙은 직접 입력할 수 있으며 콘솔에 안내가 표시됩니다.
+4. 승인된 개발자 PC에서 FTP 없이 `publish-package`로 올리게 하려면 별도 질문에 `YES`를 입력합니다. 빈 줄은 다운로드만 허용합니다. 미리보기에서 PC, 주소, 트랙과 업로드 권한을 대조하고 `REGISTER <등록 ID>`를 입력합니다.
+
+등록이 완료되면 받은 편지함에서 선택한 파일을 그 안의 `done/`으로 옮깁니다. 같은 이름의 보관 파일은 보존됩니다. 받은 편지함 밖에서 직접 선택한 파일은 원래 위치에 둡니다. **등록 완료 · 파일 보관 필요**가 나오면 표시된 경로와 폴더 권한을 확인하세요. 파일이 받은 편지함에 남았다면 같은 주소와 권한으로 미리보기와 확인을 반복해 보관을 재시도할 수 있습니다. 이동 중 중단되어 `done/.pending-*`에 남은 파일은 등록 상태와 파일 내용을 확인하고 처리하세요.
+
+직접 CLI를 쓸 때는 출력된 fingerprint를 같은 인수의 확인 명령에 전달합니다. 아래 주소는 문서용입니다.
 
 ```bash
 args=(--request /dt/keys/enroll/demo-pc@192.0.2.44.enroll.json --address 192.0.2.44 --grant demo:prod:stable --config "$config")

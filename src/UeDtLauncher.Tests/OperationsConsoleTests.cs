@@ -23,7 +23,7 @@ public sealed class OperationsConsoleTests : IDisposable
         store = new(settings);
     }
 
-    private async Task<IntakeJob> UploadAsync(string version, string environment = "prod")
+    private async Task<IntakeJob> UploadAsync(string version, string environment = "prod", string project = "demo", string channel = "stable")
     {
         var source = Path.Combine(store.Root, "incoming", "v" + version + "-" + environment);
         Directory.CreateDirectory(source);
@@ -31,7 +31,7 @@ public sealed class OperationsConsoleTests : IDisposable
         using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
         using (var writer = new StreamWriter(archive.CreateEntry("app.exe").Open())) writer.Write("synthetic only");
         await SidecarPackageValidator.GenerateAsync(zip, Path.Combine(source, "release.json"), new()
-        { ProjectId = "demo", Version = version, Environment = environment, Platform = "windows-x64", EntryPoint = "app.exe" });
+        { ProjectId = project, Version = version, Environment = environment, Channel = channel, Platform = "windows-x64", EntryPoint = "app.exe" });
         return await store.IngestAsync(source);
     }
 
@@ -40,6 +40,126 @@ public sealed class OperationsConsoleTests : IDisposable
         using var output = new StringWriter();
         await new OperationsConsole(settings, Path.Combine(root, "server.json"), input, output, interactive).RunAsync();
         return output.ToString();
+    }
+
+    [Fact]
+    public async Task EnrollmentInboxListsValidRequestsAndPublishedTracksAndArchivesOnlyTheConfirmedSelection()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
+        settings.ConsoleEnrollmentInbox = inbox;
+        var older = await WriteRequestAsync(inbox, "pc-old");
+        var newest = await WriteRequestAsync(inbox, "pc-new");
+        File.SetLastWriteTimeUtc(older, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(newest, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+        await File.WriteAllTextAsync(Path.Combine(inbox, "invalid.enroll.json"), "{}");
+        var done = Directory.CreateDirectory(Path.Combine(inbox, "done")).FullName;
+        var existing = Path.Combine(done, Path.GetFileName(newest));
+        await File.WriteAllTextAsync(existing, "existing archive");
+        var publisher = new ApprovedPublisher(store);
+        await publisher.ApproveAsync((await UploadAsync("1.0", project: "actual-project")).Id);
+        await publisher.ApproveAsync((await UploadAsync("2.0", "dev", "actual-project", "beta")).Id);
+        await publisher.ApproveAsync((await UploadAsync("3.0", project: "ue-dt-launcher")).Id);
+
+        var requestBytes = await File.ReadAllBytesAsync(newest);
+        using var input = new StringReader("14\n\n192.0.2.44\n2,1,ue-dt-launcher:prod:stable\n\nREGISTER pc-new\n14\n2\n취소\n0\n");
+        var transcript = await RunAsync(input);
+        Assert.Contains("1 | pc-new / pc-new-host | 192.0.2.3 | 2026-01-02", transcript);
+        Assert.Contains("2 | pc-old / pc-old-host | 192.0.2.3 | 2026-01-01", transcript);
+        Assert.Contains("등록 요청 1개를 목록에서 제외", transcript);
+        Assert.Contains("일반 예시 actual-project:prod:stable", transcript);
+        Assert.Contains("개발자 예시 actual-project:prod:stable,actual-project:dev:beta", transcript);
+        Assert.Contains(",ue-dt-launcher:prod:stable 추가", transcript);
+        Assert.Contains("개발자 PC에서 FTP 없이 publish-package", transcript);
+        Assert.Contains("화면에 표시된 요청 번호를 선택하세요", transcript);
+        Assert.DoesNotContain("공개 릴리스가 현재 없습니다", transcript);
+        Assert.False(File.Exists(newest));
+        Assert.True(File.Exists(older));
+        Assert.Equal("existing archive", await File.ReadAllTextAsync(existing));
+        var archived = Assert.Single(Directory.GetFiles(done), path => path != existing);
+        Assert.Equal(requestBytes, await File.ReadAllBytesAsync(archived));
+        var client = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(settings.PolicyPath)).Clients);
+        Assert.Equal("pc-new", client.Id);
+        Assert.Equal(3, client.Grants.Count);
+        Assert.Empty(client.UploadGrants ?? []);
+
+        using var number = new StringReader("14\n1\n192.0.2.45\n1\nYES\nREGISTER pc-old\n0\n");
+        Assert.Contains("등록 완료 · 요청 파일 보관", await RunAsync(number));
+        Assert.False(File.Exists(older));
+        Assert.Equal(3, Directory.GetFiles(done).Length);
+    }
+
+    [Fact]
+    public async Task EnrollmentInboxDirectPathAndEmptyCancelWorkWithoutCreatingMissingInbox()
+    {
+        settings.ConsoleEnrollmentInbox = Path.Combine(root, "missing");
+        var request = await WriteRequestAsync(root, "pc-a");
+        using var input = new StringReader($"14\n\n14\n취소\n14\n{request}\n192.0.2.44\nfuture:dev:beta\n\nREGISTER pc-a\n0\n");
+        var transcript = await RunAsync(input);
+        Assert.Contains("받은 편지함에 선택할 수 있는 등록 요청이 없습니다", transcript);
+        Assert.Contains("직접 입력한 트랙 future:dev:beta의 공개 릴리스가 현재 없습니다", transcript);
+        Assert.True(File.Exists(request));
+        Assert.False(Directory.Exists(settings.ConsoleEnrollmentInbox));
+        Assert.Equal("pc-a", Assert.Single(new DistributionDeviceKeys(store).List()).ClientId);
+    }
+
+    [Theory]
+    [InlineData("list")]
+    [InlineData("confirm")]
+    [InlineData("decline")]
+    [InlineData("eof")]
+    public async Task EnrollmentInboxRejectsStaleSelectionOrMissingConfirmation(string stop)
+    {
+        settings.ConsoleEnrollmentInbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
+        var request = await WriteRequestAsync(settings.ConsoleEnrollmentInbox, "pc-a");
+        var lines = new[] { "14", "", "192.0.2.44", "demo:prod:stable", "", stop == "decline" ? "NO" : "REGISTER pc-a", "0" };
+        using var input = new ActionReader(stop == "eof" ? lines[..5] : lines, index =>
+        {
+            if (index == (stop == "list" ? 1 : stop == "confirm" ? 5 : -1))
+            {
+                // Replace rather than rewrite. Even the same bytes must not authorize moving the new file.
+                var replacement = request + ".new";
+                File.Copy(request, replacement);
+                File.Move(replacement, request, overwrite: true);
+            }
+        });
+        var transcript = await RunAsync(input);
+        Assert.Contains(stop is "list" or "confirm" ? "파일이 교체되었습니다" : "확인 불일치 또는 EOF", transcript);
+        Assert.Empty(new DistributionDeviceKeys(store).List());
+        Assert.Empty((await JsonFiles.ReadAsync<AccessPolicy>(settings.PolicyPath)).Clients);
+        Assert.True(File.Exists(request));
+        Assert.False(Directory.Exists(Path.Combine(settings.ConsoleEnrollmentInbox, "done")));
+    }
+
+    [Fact]
+    public async Task EnrollmentInboxArchiveFailurePreservesRegistrationAndCanBeRetriedWithoutWrites()
+    {
+        settings.ConsoleEnrollmentInbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
+        var request = await WriteRequestAsync(settings.ConsoleEnrollmentInbox, "pc-a");
+        var done = Path.Combine(settings.ConsoleEnrollmentInbox, "done");
+        await File.WriteAllTextAsync(done, "blocks archival");
+        const string lines = "14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n";
+        using var first = new StringReader(lines);
+        Assert.Contains("등록 완료 · 파일 보관 필요", await RunAsync(first));
+        Assert.Equal("pc-a", Assert.Single(new DistributionDeviceKeys(store).List()).ClientId);
+        Assert.Equal("pc-a", Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(settings.PolicyPath)).Clients).Id);
+        Assert.True(File.Exists(request));
+        var generation = store.Authority.ReadSnapshot().Generation;
+
+        File.Move(done, done + ".blocked");
+        using var retry = new StringReader(lines);
+        Assert.Contains("등록 완료 · 요청 파일 보관", await RunAsync(retry));
+        Assert.Equal(generation, store.Authority.ReadSnapshot().Generation);
+        Assert.False(File.Exists(request));
+        Assert.Single(Directory.GetFiles(done));
+    }
+
+    private static async Task<string> WriteRequestAsync(string folder, string client)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var path = Path.Combine(folder, client + ".enroll.json");
+        await JsonFiles.WriteAsync(path, new DeviceEnrollmentBundle(1, client, client + "-key", key.ExportSubjectPublicKeyInfoPem(),
+            client + "-host", ["192.0.2.3"], DateTimeOffset.UtcNow));
+        return path;
     }
 
     [Fact]
