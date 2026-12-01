@@ -32,6 +32,12 @@ class InstallError(Exception):
     pass
 
 
+def message(text, stream=None):
+    output = sys.stdout if stream is None else stream
+    output.buffer.write((text + "\n").encode("utf-8", errors="backslashreplace"))
+    output.buffer.flush()
+
+
 def copy_bounded(source, destination, limit, digest=None):
     total = 0
     while True:
@@ -254,26 +260,26 @@ def main():
             info, configured = probe_launcher(payload, config, Path(temp), version_tuple(match[1]))
             replaced, required, free = atomic_install(directory, payload)
         executable = shlex.quote(str(directory / LAUNCHER))
-        print("{} 완료: {} ({}, glibc {}, 사용자 UID {})".format(
+        message("{} 완료: {} ({}, glibc {}, 사용자 UID {})".format(
             "교체" if replaced else "설치", directory / LAUNCHER, info["version"], match[1], os.geteuid()))
-        print("검증: SHA-256 일치, Linux x86-64 ELF, glibc 및 게시본 시작 확인")
-        print("설정 경로: {}".format(config))
-        print("설치 필요 {} bytes, 시작 시 여유 {} bytes".format(required, free))
+        message("검증: SHA-256 일치, Linux x86-64 ELF, glibc 및 게시본 시작 확인")
+        message("설정 경로: {}".format(config))
+        message("설치 필요 {} bytes, 시작 시 여유 {} bytes".format(required, free))
         budget = info["resumeCacheBytes"]
-        print("이어받기: {} bytes ({})".format(budget, "기본" if info["resumeCacheSource"] == "default"
+        message("이어받기: {} bytes ({})".format(budget, "기본" if info["resumeCacheSource"] == "default"
                                            else "명시 0, 비활성" if budget == 0 else "기존 설정"))
-        print("기본 4 GiB는 portable 설정의 resumeCacheBytes가 누락되거나 null일 때 적용됩니다. 서명 검증된 정확한 릴리스에서 재사용합니다.")
+        message("기본 4 GiB는 portable 설정의 resumeCacheBytes가 누락되거나 null일 때 적용됩니다. 서명 검증된 정확한 릴리스에서 재사용합니다.")
         if replaced:
-            print("이전 베이스 실행 파일: {}".format(directory / (LAUNCHER + ".previous")))
+            message("이전 베이스 실행 파일: {}".format(directory / (LAUNCHER + ".previous")))
         if configured:
-            print("다음 실행: {} run --config {}".format(executable, shlex.quote(str(config))))
+            message("다음 실행: {} run --config {}".format(executable, shlex.quote(str(config))))
         else:
-            print("다음 등록(등록 프로필 지원판, WO-NEXT-15): {} enroll prepare --profile company-enrollment.json --name lab-pc01 --output ./enrollment".format(executable))
-            print("기존 등록 명령: {} enroll prepare --storage portable --name lab-pc01 --key-id lab-pc01 --client lab-pc01 --output ./enrollment".format(executable))
-            print("운영자 등록 승인 뒤 enroll finish로 설정 경로에 구성하고 진단하세요.")
+            message("다음 등록(등록 프로필 지원판, WO-NEXT-15): {} enroll prepare --profile company-enrollment.json --name lab-pc01 --output ./enrollment".format(executable))
+            message("기존 등록 명령: {} enroll prepare --storage portable --name lab-pc01 --key-id lab-pc01 --client lab-pc01 --output ./enrollment".format(executable))
+            message("운영자 등록 승인 뒤 enroll finish로 설정 경로에 구성하고 진단하세요.")
         return 0
     except (InstallError, OSError, ValueError, EOFError, tarfile.TarError, subprocess.SubprocessError) as error:
-        print("portable 설치 실패: {}".format(error), file=sys.stderr)
+        message("portable 설치 실패: {}".format(error), sys.stderr)
         return 1
 
 

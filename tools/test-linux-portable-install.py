@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Exercise the installer with a published Linux launcher under a normal account."""
 
+from ci_text import configure_console
+configure_console()
+
 import argparse
+from contextlib import contextmanager
 import fcntl
+import gzip
 import hashlib
 import io
 import json
@@ -20,6 +25,13 @@ REPO = Path(__file__).resolve().parents[1]
 NAME = "UeDtLauncher"
 
 
+@contextmanager
+def write_tar(path):
+    with gzip.GzipFile(filename=str(path), mode="wb") as compressed:
+        with tarfile.TarFile(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
+            yield bundle
+
+
 def sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as data:
@@ -31,7 +43,8 @@ def sha256(path):
 def run(command, directory, expected=0):
     home = directory / "home"
     home.mkdir(exist_ok=True)
-    env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"))
+    env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
+               PYTHONIOENCODING="ascii:strict")
     proc = subprocess.run(command, cwd=str(directory), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
     stdout = proc.stdout.decode("utf-8")
     stderr = proc.stderr.decode("utf-8")
@@ -42,7 +55,7 @@ def run(command, directory, expected=0):
 def test(launcher, old_launcher, root, archive=None):
     if archive is None:
         archive = root / "approved.tar.gz"
-        with tarfile.open(str(archive), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+        with write_tar(archive) as bundle:
             bundle.add(str(launcher), arcname=NAME)
     else:
         sidecar = Path(str(archive) + ".sha256").read_text(encoding="ascii").split()
@@ -105,7 +118,7 @@ def test(launcher, old_launcher, root, archive=None):
 
     for filename in ("../outside", "/outside", NAME):
         bad = root / "bad.tar.gz"
-        with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+        with write_tar(bad) as bundle:
             member = tarfile.TarInfo(filename)
             member.size = 1
             bundle.addfile(member, io.BytesIO(b"x"))
@@ -113,7 +126,7 @@ def test(launcher, old_launcher, root, archive=None):
                 bundle.addfile(member, io.BytesIO(b"x"))
         assert ("추가 엔트리" if filename == NAME else "아카이브") in invoke(bad, sha256(bad), expected=1)
         assert sha256(installed) == sha256(launcher)
-    with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+    with write_tar(bad) as bundle:
         member = tarfile.TarInfo(NAME)
         member.type = tarfile.SYMTYPE
         member.linkname = "outside"
@@ -123,7 +136,7 @@ def test(launcher, old_launcher, root, archive=None):
     invoke(bad, sha256(bad), expected=1)
     sample = bytearray(launcher.read_bytes()[:20])
     sample[18:20] = b"\xb7\x00"  # aarch64
-    with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+    with write_tar(bad) as bundle:
         member = tarfile.TarInfo(NAME)
         member.size = len(sample)
         bundle.addfile(member, io.BytesIO(sample))
@@ -131,7 +144,7 @@ def test(launcher, old_launcher, root, archive=None):
     needs = subprocess.check_output(["readelf", "--wide", "--version-info", str(launcher)]).split(b"Version needs section", 1)[1]
     version = re.search(rb"\bGLIBC_(\d+(?:\.\d+)+)\b", needs)[1]
     payload = launcher.read_bytes().replace(b"GLIBC_" + version, b"GLIBC_" + re.sub(rb"\d", b"9", version), 1)
-    with tarfile.open(str(bad), "w:gz", format=tarfile.USTAR_FORMAT) as bundle:
+    with write_tar(bad) as bundle:
         member = tarfile.TarInfo(NAME)
         member.size = len(payload)
         bundle.addfile(member, io.BytesIO(payload))
