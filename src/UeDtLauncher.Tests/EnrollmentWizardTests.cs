@@ -5,6 +5,7 @@ using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Microsoft.AspNetCore.Builder;
@@ -78,7 +79,153 @@ public sealed class EnrollmentWizardTests : IDisposable
         }
     }
 
-    private async Task<(string Profile, string Session, WebApplication Application)> StartAuthorizedEnrollmentAsync(string directory)
+    [AvaloniaFact]
+    public async Task GuiWizardCopiesThePublicRequestAndRestoresAnUnconfirmedReportOnReentry()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var output = Path.Combine(root, "launcher.json");
+        var (profile, sessionPath, application) = await StartAuthorizedEnrollmentAsync(output + ".enrollment", authorizeDevice: false);
+        await using var server = application;
+        var sessionBytes = await File.ReadAllBytesAsync(sessionPath);
+        var session = await EnrollmentWizard.ReadSessionAsync(sessionPath);
+        var request = EnrollmentWizard.RequestPath(sessionPath, session.Bundle);
+        var window = new MainWindow(new(output, LauncherConfigSource.Explicit, false), null,
+            new() { HasSeenFirstRunGuide = true }, false, preferencesPath: Path.Combine(root, "ui.json"));
+        try
+        {
+            window.Show();
+            var completion = window.OpenEnrollmentAsync(profile);
+            var dialog = Assert.Single(window.OwnedWindows);
+            var finish = FindControl<Button>(dialog, "enrollment-finish");
+            var step = FindControl<TextBlock>(dialog, "enrollment-step");
+            await WaitForAsync(() => finish.IsEnabled);
+            Assert.Equal("2 / 3 · 관리자에게 전달", step.Text);
+            await VerifyCopyAsync(dialog, "enrollment-copy-request-path", request);
+            finish.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitForAsync(() => finish.IsEnabled && Equals(finish.Content, "등록 다시 확인"));
+            Assert.Equal("3 / 3 · 등록 확인", step.Text);
+            Assert.False(File.Exists(output));
+            var report = output + ".doctor.json";
+            Assert.True(File.Exists(report));
+            await VerifyCopyAsync(dialog, "enrollment-copy-report-path", report);
+            dialog.Close();
+            await completion.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var reopening = window.OpenEnrollmentAsync(profile);
+            var restored = Assert.Single(window.OwnedWindows);
+            await WaitForAsync(() => FindControl<Button>(restored, "enrollment-copy-report-path").IsVisible);
+            Assert.Equal("3 / 3 · 등록 확인", FindControl<TextBlock>(restored, "enrollment-step").Text);
+            Assert.Equal(report, FindControl<TextBox>(restored, "enrollment-report-path").Text);
+            Assert.Equal(sessionBytes, await File.ReadAllBytesAsync(sessionPath));
+            Assert.False(File.Exists(output));
+            restored.Close();
+            await reopening.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
+            window.Close();
+        }
+
+        static T FindControl<T>(Window dialog, string id) where T : Control => Assert.Single(
+            dialog.GetLogicalDescendants().OfType<T>(), child => AutomationProperties.GetAutomationId(child) == id);
+
+        static async Task VerifyCopyAsync(Window dialog, string buttonId, string expected)
+        {
+            var clipboard = Assert.IsAssignableFrom<IClipboard>(dialog.Clipboard);
+            var button = FindControl<Button>(dialog, buttonId);
+            Assert.True(button.IsVisible);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitForAsync(() => FindControl<TextBlock>(dialog, "enrollment-copy-feedback").Text == "파일 경로를 복사했습니다.");
+            Assert.Equal(expected, await clipboard.TryGetTextAsync());
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task GuiWizardRejectsAnApprovedSessionSubstitutedAfterShowingADifferentRequest()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var output = Path.Combine(root, "launcher.json");
+        var (profilePath, approvedSession, application) = await StartAuthorizedEnrollmentAsync(Path.Combine(root, "approved"));
+        await using var server = application;
+        var profile = await EnrollmentWizard.ReadProfileAsync(profilePath);
+        var displayed = await WriteSessionAsync("pc-displayed", profile, output + ".enrollment");
+        var window = new MainWindow(new(output, LauncherConfigSource.Explicit, false), null,
+            new() { HasSeenFirstRunGuide = true }, false, preferencesPath: Path.Combine(root, "ui.json"));
+        var shortcutCalls = 0;
+        try
+        {
+            window.Show();
+            var operation = window.OpenEnrollmentAsync(displayed.Profile, _ => { shortcutCalls++; return null; });
+            var dialog = Assert.Single(window.OwnedWindows);
+            var finish = EnrollmentControl<Button>(dialog, "enrollment-finish");
+            var status = EnrollmentControl<TextBlock>(dialog, "enrollment-status");
+            await WaitForAsync(() => finish.IsEnabled);
+            Assert.EndsWith("pc-displayed.enroll.json", EnrollmentControl<TextBox>(dialog, "enrollment-request-path").Text);
+
+            File.Copy(approvedSession, displayed.Session, overwrite: true);
+            finish.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitForAsync(() => status.Text?.Contains("표시된 등록 요청이 바뀌었습니다.", StringComparison.Ordinal) == true && finish.IsEnabled);
+
+            Assert.False(File.Exists(output));
+            Assert.False(File.Exists(output + ".doctor.json"));
+            Assert.Empty(Directory.EnumerateFiles(root, "release-public-*.pem"));
+            Assert.Equal(0, shortcutCalls);
+            dialog.Close();
+            await operation.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task GuiWizardStartsAtDeliveryWhenTheSamePcHasANewRequest()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var output = Path.Combine(root, "launcher.json");
+        var (profile, sessionPath, application) = await StartAuthorizedEnrollmentAsync(output + ".enrollment", authorizeDevice: false);
+        await using var server = application;
+        var session = await EnrollmentWizard.ReadSessionAsync(sessionPath);
+        var previous = await EnrollmentWizard.PrepareAsync(profile, session.Bundle.ClientId, Path.GetDirectoryName(sessionPath)!);
+        var failed = await EnrollmentWizard.FinishAsync(profile, sessionPath, output, displayedRequestSha256: previous.RequestSha256);
+        Assert.False(failed.Confirmed);
+        var reportBytes = await File.ReadAllBytesAsync(failed.ReportPath);
+        File.Move(previous.RequestPath, Path.Combine(root, "previous.enroll.json"));
+        await JsonFiles.WriteAsync(sessionPath, session with
+        { Bundle = session.Bundle with { CreatedAtUtc = session.Bundle.CreatedAtUtc.AddMinutes(1) } });
+
+        var window = new MainWindow(new(output, LauncherConfigSource.Explicit, false), null,
+            new() { HasSeenFirstRunGuide = true }, false, preferencesPath: Path.Combine(root, "ui.json"));
+        try
+        {
+            window.Show();
+            var operation = window.OpenEnrollmentAsync(profile);
+            var dialog = Assert.Single(window.OwnedWindows);
+            var finish = EnrollmentControl<Button>(dialog, "enrollment-finish");
+            await WaitForAsync(() => finish.IsEnabled);
+            Assert.Equal("2 / 3 · 관리자에게 전달", EnrollmentControl<TextBlock>(dialog, "enrollment-step").Text);
+            Assert.False(EnrollmentControl<Button>(dialog, "enrollment-copy-report-path").IsVisible);
+            Assert.True(EnrollmentControl<Button>(dialog, "enrollment-copy-request-path").IsVisible);
+            Assert.NotEqual(previous.RequestSha256, EnrollmentWizard.Digest(await File.ReadAllBytesAsync(previous.RequestPath)));
+            Assert.Equal(reportBytes, await File.ReadAllBytesAsync(failed.ReportPath));
+            Assert.False(File.Exists(output));
+            dialog.Close();
+            await operation.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
+            window.Close();
+        }
+    }
+
+    private static T EnrollmentControl<T>(Window dialog, string id) where T : Control => Assert.Single(
+        dialog.GetLogicalDescendants().OfType<T>(), child => AutomationProperties.GetAutomationId(child) == id);
+
+    private async Task<(string Profile, string Session, WebApplication Application)> StartAuthorizedEnrollmentAsync(string directory, bool authorizeDevice = true)
     {
         using var reservation = new TcpListener(IPAddress.Loopback, 0);
         reservation.Start();
@@ -101,7 +248,8 @@ public sealed class EnrollmentWizardTests : IDisposable
                 Grants = [new() { ProjectId = "demo", Environment = "prod", Channel = "stable" }] }]
         });
         var store = new IntakeStore(settings);
-        new DistributionDeviceKeys(store).Add(session.Bundle.ClientId, new(1, session.Bundle.KeyId, session.Bundle.PublicKeyPem));
+        if (authorizeDevice)
+            new DistributionDeviceKeys(store).Add(session.Bundle.ClientId, new(1, session.Bundle.KeyId, session.Bundle.PublicKeyPem));
         var app = DistributionHttp.CreateApplication(store);
         reservation.Stop();
         try { await app.StartAsync(); }

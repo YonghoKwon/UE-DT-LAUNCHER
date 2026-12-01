@@ -8,7 +8,7 @@ internal static class ProjectInfoCommand
     internal const string Help = "project-info show|set|unset|rollback --project <id>; set [--display-name <name>] [--hero <file>] [--thumbnail <file>]; unset [--field display-name|hero|thumbnail]. Mutations require interactive confirmation.";
 
     internal static async Task<int> RunAsync(DistributionSettings settings, string[] args, TextReader input, TextWriter output,
-        bool interactive, CancellationToken token = default)
+        bool interactive, CancellationToken token = default, OperationsConsolePrompt? guided = null)
     {
         var action = args.FirstOrDefault() ?? "";
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -56,11 +56,19 @@ internal static class ProjectInfoCommand
             output.WriteLine("Project info already matches the requested value.");
             return 0;
         }
-        output.WriteLine($"Type the project ID '{project}' to apply.");
-        if (await input.ReadLineAsync(token) != project)
+        if (guided is not null)
         {
-            output.WriteLine("Confirmation did not match. Project info was unchanged.");
-            return 1;
+            if (!await guided.ConfirmAsync("프로젝트 정보 " + action, project, "미리 본 표시 이름과 이미지를 적용합니다.", project, token))
+                return 1;
+        }
+        else
+        {
+            output.WriteLine($"Type the project ID '{project}' to apply.");
+            if (await input.ReadLineAsync(token) != project)
+            {
+                output.WriteLine("Confirmation did not match. Project info was unchanged.");
+                return 1;
+            }
         }
         using var format = CatalogFormatLease.Acquire(root);
         using var lease = DistributionMaintenanceLease.Acquire(root, false, create: false);

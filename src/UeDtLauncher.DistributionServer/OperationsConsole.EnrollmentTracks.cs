@@ -29,7 +29,7 @@ public sealed partial class OperationsConsole
         for (var index = 0; index < tracks.Length; index++)
         {
             var track = tracks[index];
-            output.WriteLine($"{index + 1} | {track.Key}" + (track.Recommended ? "" : " | 권장판 없음"));
+            output.WriteLine($"{index + 1,3} | {OperationsConsoleTables.Cell(track.Key, 60)}" + (track.Recommended ? "" : " | 권장판 없음"));
         }
 
         var general = tracks.Where(row => row.Project != "ue-dt-launcher" && row is { Environment: "prod", Channel: "stable" }).ToArray();

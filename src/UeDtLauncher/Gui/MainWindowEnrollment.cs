@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
 
@@ -20,23 +21,77 @@ public sealed partial class MainWindow
             Title = "이 PC 등록", Width = 580, SizeToContent = SizeToContent.Height,
             MaxHeight = 650, WindowStartupLocation = WindowStartupLocation.CenterOwner, RequestedThemeVariant = PresentationWindow.RequestedThemeVariant
         };
-        var profileSummary = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var profileSummary = Identify(Txt("배포 대상을 확인하고 있습니다.", 15, true), "enrollment-target", "배포 대상");
+        var profileDetails = new Expander { Header = "프로필 발급 출처 확인", IsVisible = false };
+        var steps = new[] { Txt("1 요청 만들기", 15, true), Txt("2 관리자에게 전달", 15, false), Txt("3 등록 확인", 15, false) };
+        var stepStatus = Identify(Muted("1 / 3 · 요청 만들기", 14), "enrollment-step", "현재 등록 단계");
+        AutomationProperties.SetLiveSetting(stepStatus, AutomationLiveSetting.Polite);
+        var nameLabel = new TextBlock { Text = "PC 이름" };
         var name = Identify(new TextBox { Watermark = "예: lab-pc01", MaxLength = 60 }, "enrollment-pc-name", "PC 이름");
         var status = Identify(new SelectableTextBlock { TextWrapping = TextWrapping.Wrap }, "enrollment-status", "등록 상태");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        var copyFeedback = Identify(Muted("", 14), "enrollment-copy-feedback", "경로 복사 결과");
+        AutomationProperties.SetLiveSetting(copyFeedback, AutomationLiveSetting.Polite);
         var request = Identify(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, IsVisible = false },
             "enrollment-request-path", "전달할 등록 요청 파일");
         var prepare = new Button { Content = "등록 요청 만들기", IsEnabled = false };
-        var finish = new Button { Content = "등록 확인 및 진단", IsEnabled = false };
+        var finish = new Button { Content = "전달 후 등록 확인", IsEnabled = false, IsVisible = false };
+        var copyRequest = Identify(SecondaryButton("요청 파일 경로 복사", async (_, _) => await CopyPathAsync(request.Text), 40),
+            "enrollment-copy-request-path", "요청 파일 경로 복사");
+        var report = Identify(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, IsVisible = false },
+            "enrollment-report-path", "진단 보고서 경로");
+        var copyReport = Identify(SecondaryButton("진단 보고서 경로 복사", async (_, _) => await CopyPathAsync(report.Text), 40),
+            "enrollment-copy-report-path", "진단 보고서 경로 복사");
+        copyRequest.IsVisible = copyReport.IsVisible = false;
         Identify(prepare, "enrollment-prepare", "등록 요청 만들기");
-        Identify(finish, "enrollment-finish", "등록 확인 및 진단");
+        Identify(finish, "enrollment-finish", "전달 후 등록 확인");
+        var stepList = new WrapPanel { Children = { steps[0], steps[1], steps[2] } };
+        foreach (var label in steps) label.Margin = new Thickness(0, 0, 18, 0);
         var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12,
-            Children = { profileSummary, new TextBlock { Text = "PC 이름" }, name, prepare, request, finish, status } };
+            Children = { profileSummary, profileDetails, stepList, stepStatus, nameLabel, name, prepare, request,
+                copyRequest, finish, status, report, copyReport, copyFeedback } };
         dialog.Content = new ScrollViewer { Content = panel };
         var sessionPath = Path.Combine(EnrollmentDirectory, EnrollmentWizard.SessionFileName);
         var confirmed = false;
         var busy = false;
         EnrollmentProfile? displayedProfile = null;
+        EnrollmentPreparation? displayedRequest = null;
         dialog.Closing += (_, args) => args.Cancel = busy;
+
+        void ShowStep(int step)
+        {
+            stepStatus.Text = step switch
+            {
+                1 => "1 / 3 · 요청 만들기",
+                2 => "2 / 3 · 관리자에게 전달",
+                _ => "3 / 3 · 등록 확인"
+            };
+            for (var index = 0; index < steps.Length; index++)
+                steps[index].FontWeight = index == step - 1 ? FontWeight.Bold : FontWeight.Normal;
+        }
+
+        void FinishLabel(string text)
+        {
+            finish.Content = text;
+            AutomationProperties.SetName(finish, text);
+        }
+
+        void ShowReport(string? path)
+        {
+            report.Text = path;
+            report.IsVisible = copyReport.IsVisible = path is not null;
+        }
+
+        async Task CopyPathAsync(string? path)
+        {
+            try
+            {
+                if (path is null || dialog.Clipboard is not { } clipboard) throw new InvalidOperationException();
+                await clipboard.SetTextAsync(path);
+                copyFeedback.Text = "파일 경로를 복사했습니다.";
+            }
+            catch { copyFeedback.Text = "파일 경로를 복사할 수 없습니다. 표시된 경로를 선택해 복사하세요."; }
+        }
 
         async Task LoadAsync()
         {
@@ -49,14 +104,27 @@ public sealed partial class MainWindow
                     return;
                 }
                 displayedProfile = profile;
-                profileSummary.Text = $"{profile.ServerUrl}\n{profile.ProjectId} · {profile.Environment}/{profile.Channel}\n서명키 {profile.SigningKeyId}\nSHA-256 {profile.PublicKeySha256}\n사내 배포에서 받은 프로필인지 확인하세요.";
+                profileSummary.Text = $"배포 대상 · {profile.ProjectId} · {profile.Environment}/{profile.Channel}\n{profile.ServerUrl}";
+                profileDetails.Content = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap,
+                    Text = $"서명 키 {profile.SigningKeyId}\nSHA-256 {profile.PublicKeySha256}\n관리자가 제공한 프로필인지 확인하세요." };
+                profileDetails.IsVisible = true;
                 if (File.Exists(sessionPath))
                 {
                     var session = await EnrollmentWizard.ReadSessionAsync(sessionPath);
                     if (session.Profile != profile) throw new InvalidDataException("Enrollment profile changed.");
                     name.Text = session.Bundle.ClientId;
                     name.IsReadOnly = true;
-                    ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile));
+                    var prepared = await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile);
+                    string? previousReport;
+                    try { previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, ConfigPath, prepared.RequestSha256); }
+                    finally { ShowRequest(prepared); }
+                    if (previousReport is not null)
+                    {
+                        ShowStep(3);
+                        ShowReport(previousReport);
+                        FinishLabel("등록 다시 확인");
+                        status.Text = "이전 등록을 확인하지 못했습니다. 관리자의 승인과 사내망 연결을 확인한 뒤 다시 확인하세요.";
+                    }
                 }
                 else prepare.IsEnabled = true;
             }
@@ -66,14 +134,16 @@ public sealed partial class MainWindow
 
         void ShowRequest(EnrollmentPreparation result)
         {
+            displayedRequest = result;
             name.IsReadOnly = true;
-            prepare.IsEnabled = false;
+            prepare.IsEnabled = prepare.IsVisible = false;
             request.Text = result.RequestPath;
-            request.IsVisible = true;
-            finish.IsEnabled = true;
+            request.IsVisible = copyRequest.IsVisible = true;
+            finish.IsEnabled = finish.IsVisible = true;
+            ShowStep(2);
             status.Text = result.HasObservation
-                ? "표시된 공개 요청 파일만 관리자에게 전달한 뒤 등록을 확인하세요."
-                : "표시된 공개 요청 파일을 전달하세요. 서버 관측 주소를 확인할 수 없어 관리자가 IP를 확인해야 합니다.";
+                ? "표시된 공개 요청 파일(.enroll.json)을 관리자에게 전달하고 승인을 기다리세요."
+                : "공개 요청 파일(.enroll.json)을 관리자에게 전달하세요. 서버 관측 주소가 없어 관리자가 IP를 확인해야 합니다.";
         }
 
         dialog.Opened += async (_, _) =>
@@ -97,21 +167,26 @@ public sealed partial class MainWindow
         };
         finish.Click += async (_, _) =>
         {
+            if (busy || displayedRequest is null) return;
             if (confirmed) { dialog.Close(); return; }
             finish.IsEnabled = false;
             busy = true;
             var close = false;
+            ShowStep(3);
+            ShowReport(null);
+            copyFeedback.Text = "";
             status.Text = "배포 서버에서 등록과 권한을 확인 중입니다.";
             try
             {
-                var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, ConfigPath, displayedProfile, finishShortcuts);
+                var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, ConfigPath, displayedProfile,
+                    finishShortcuts, displayedRequest.RequestSha256);
                 confirmed = result.Confirmed;
                 if (confirmed)
                 {
                     if (result.ShortcutNotice is { } notice)
                     {
                         status.Text = notice;
-                        finish.Content = "계속";
+                        FinishLabel("계속");
                         finish.IsEnabled = true;
                     }
                     else close = true;
@@ -119,14 +194,19 @@ public sealed partial class MainWindow
                 else
                 {
                     var check = result.Doctor.Checks.FirstOrDefault(item => item.Name == "catalog-online");
-                    status.Text = $"등록을 확인할 수 없습니다. {check?.NextAction ?? "관리자 등록과 사내망 연결을 확인한 뒤 다시 시도하세요."}\n진단 보고서 {result.ReportPath}";
+                    status.Text = $"등록을 확인할 수 없습니다. {check?.NextAction ?? "관리자 등록과 사내망 연결을 확인한 뒤 다시 시도하세요."}";
+                    ShowReport(result.ReportPath);
                     finish.IsEnabled = true;
                 }
             }
             catch (CliArgumentException error) { status.Text = error.Message; finish.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             { status.Text = "등록을 완료할 수 없습니다. 기존 구성과 파일 쓰기 권한을 확인한 뒤 다시 시도하세요."; finish.IsEnabled = true; }
-            finally { busy = false; }
+            finally
+            {
+                if (!confirmed) FinishLabel("등록 다시 확인");
+                busy = false;
+            }
             if (close) dialog.Close();
         };
         await dialog.ShowDialog(PresentationWindow);

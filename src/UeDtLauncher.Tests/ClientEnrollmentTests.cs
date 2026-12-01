@@ -136,7 +136,7 @@ public sealed class ClientEnrollmentTests
         await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
 
         var transcript = output.ToString();
-        Assert.Contains("확인 불일치 또는 EOF", transcript);
+        Assert.Contains("확인 입력 불일치 · 변경하지 않았습니다.", transcript);
         Assert.Contains("변경 후 | IP/CIDR 192.0.2.41/32", transcript);
         Assert.Contains("트랙 추가 demo:dev:beta", transcript);
         Assert.Contains("업로드 권한은 별도 승인입니다", transcript);
@@ -290,7 +290,7 @@ public sealed class ClientEnrollmentTests
             using var input = new StringReader("13\n1\nNO\n13\n1\nRESUME pc-a\n0\n");
             using var transcript = new StringWriter();
             await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, transcript, true).RunAsync();
-            Assert.Contains("확인 불일치 또는 EOF", transcript.ToString());
+            Assert.Contains("확인 입력 불일치 · 변경하지 않았습니다.", transcript.ToString());
             Assert.Contains("등록 PC 정책 변경 완료 · pc-a", transcript.ToString());
         }
         else await ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, recovery.Confirmation);

@@ -8,7 +8,7 @@ internal static class ReleaseAccept
 {
     internal static async Task<int> RunAsync(DistributionSettings settings, string uploadId, string? reason,
         bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default,
-        bool exactIncoming = false)
+        bool exactIncoming = false, OperationsConsolePrompt? guided = null)
     {
         ReleaseSidecar.Segment(uploadId);
         if (!noPromote && (string.IsNullOrWhiteSpace(reason) || reason.Length > 2048 || reason.Any(char.IsControl)))
@@ -56,11 +56,12 @@ internal static class ReleaseAccept
             if (timer.Elapsed > TimeSpan.FromMinutes(30)) throw new IntakeOperationException("Intake still processing. Check list/inspect before retrying.");
             await Task.Delay(TimeSpan.FromSeconds(1), token);
         }
-        return await ConfirmAsync(store, job, reason, noPromote, input, output, ftpId: null, token);
+        return await ConfirmAsync(store, job, reason, noPromote, input, output, ftpId: null, token, guided);
     }
 
     internal static async Task<int> RunFtpAsync(DistributionSettings settings, string? source, string? uploadId,
-        string? reason, bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default)
+        string? reason, bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default,
+        OperationsConsolePrompt? guided = null)
     {
         if (!interactive || (source is null) == (uploadId is null) ||
             !noPromote && (string.IsNullOrWhiteSpace(reason) || reason.Length > 2048 || reason.Any(char.IsControl)))
@@ -96,7 +97,7 @@ internal static class ReleaseAccept
                 Next(output, "원본 정리 상태를 확인한 뒤 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
                 return 1;
             }
-            return await ConfirmAsync(store, job, reason, noPromote, input, output, submission.UploadId, token);
+            return await ConfirmAsync(store, job, reason, noPromote, input, output, submission.UploadId, token, guided);
         }
         catch (FtpSelectionException error)
         {
@@ -123,7 +124,7 @@ internal static class ReleaseAccept
     }
 
     private static async Task<int> ConfirmAsync(IntakeStore store, IntakeJob job, string? reason, bool noPromote,
-        TextReader input, TextWriter output, string? ftpId, CancellationToken token)
+        TextReader input, TextWriter output, string? ftpId, CancellationToken token, OperationsConsolePrompt? guided)
     {
         var ftp = ftpId is not null;
         if (job.State is "failed" or "rejected")
@@ -155,18 +156,21 @@ internal static class ReleaseAccept
                 }
                 output.WriteLine("게시 대상");
                 Summary(output, metadata, count, size);
-                Next(output, $"게시하려면 '{confirmation}'을 입력하세요. 빈 줄은 취소합니다.");
+                if (guided is null) Next(output, $"게시하려면 '{confirmation}'을 입력하세요. 빈 줄은 취소합니다.");
             }
             else
             {
                 output.WriteLine($"Pending {metadata.ReleaseId} | entry {HumanText.Safe(metadata.EntryPoint)} | ZIP {metadata.PackageSize} B | job {job.Id}");
-                output.WriteLine("Type " + confirmation);
+                if (guided is null) output.WriteLine("Type " + confirmation);
             }
-            if (await input.ReadLineAsync(token) != confirmation)
+            var approved = guided is null ? await input.ReadLineAsync(token) == confirmation :
+                await guided.ConfirmAsync("게시 승인", metadata.ReleaseId, "선택한 버전을 게시합니다. 권장판은 유지합니다.",
+                    confirmation, token, "게시하지 않았습니다.");
+            if (!approved)
             {
                 if (ftp)
                 {
-                    output.WriteLine("게시 확인이 취소되었습니다.");
+                    if (guided is null) output.WriteLine("게시 확인이 취소되었습니다.");
                     Next(output, "같은 폴더 또는 업로드 ID로 다시 실행해 게시 여부를 확인할 수 있습니다.");
                 }
                 return 1;
@@ -206,17 +210,20 @@ internal static class ReleaseAccept
             output.WriteLine("승격 대상");
             Summary(output, release, manifest.Files.Count, manifest.Files.Sum(file => file.Size));
             output.WriteLine("승격 사유: " + HumanText.Safe(reason));
-            Next(output, $"권장판으로 지정하려면 '{promote}'을 입력하세요. 빈 줄은 취소합니다.");
+            if (guided is null) Next(output, $"권장판으로 지정하려면 '{promote}'을 입력하세요. 빈 줄은 취소합니다.");
         }
         else
         {
             output.WriteLine($"Current recommendation {snapshot.RecommendedRelease ?? "(none)"} | revision {snapshot.Revision} | reason {HumanText.Safe(reason)}");
-            output.WriteLine("Type " + promote);
+            if (guided is null) output.WriteLine("Type " + promote);
         }
-        if (await input.ReadLineAsync(token) != promote)
+        var accepted = guided is null ? await input.ReadLineAsync(token) == promote :
+            await guided.ConfirmAsync("승격", published.ReleaseId, "이 트랙의 권장판을 선택한 버전으로 바꿉니다.",
+                promote, token, "게시 상태와 이전 권장판을 유지합니다.");
+        if (!accepted)
         {
             if (ftp) Next(output, "게시되었습니다. 승격하려면 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
-            else output.WriteLine("Published. Promotion confirmation was not received.");
+            else if (guided is null) output.WriteLine("Published. Promotion confirmation was not received.");
             return 1;
         }
         token.ThrowIfCancellationRequested();

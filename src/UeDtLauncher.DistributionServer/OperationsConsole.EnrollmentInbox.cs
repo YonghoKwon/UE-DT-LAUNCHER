@@ -50,21 +50,24 @@ public sealed partial class OperationsConsole
         if (rows.Count == 0) output.WriteLine("받은 편지함에 선택할 수 있는 등록 요청이 없습니다.");
         else
         {
-            output.WriteLine("번호 | 등록 ID / PC 이름 | PC가 보고한 IP | 수신 추정 (서버 파일 수정 시각, UTC)");
+            output.WriteLine("번호 | 등록 ID / PC 이름 | 보고 IP | 수신 추정 UTC (파일 수정 시각)");
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
-                output.WriteLine($"{index + 1} | {row.Bundle.ClientId} / {row.Bundle.HostName} | {string.Join(", ", row.Bundle.Ipv4Addresses)} | {row.ReceivedEstimate:O}");
+                var pc = OperationsConsoleTables.Cell($"{row.Bundle.ClientId} / {row.Bundle.HostName}", 26);
+                var addresses = OperationsConsoleTables.Cell(string.Join(", ", row.Bundle.Ipv4Addresses), 17);
+                output.WriteLine($"{index + 1} | {pc} | {addresses} | {row.ReceivedEstimate:yyyy-MM-dd HH:mm:ss}");
             }
         }
 
         var choice = (await PromptAsync(rows.Count > 0
-            ? "요청 번호 (Enter = 1번) 또는 등록 요청 파일 경로 (취소 = 뒤로)"
-            : "등록 요청 파일 경로 (빈 줄 또는 취소 = 뒤로)", token))?.Trim();
+            ? "요청 번호 (Enter = 1번, 0 돌아가기) 또는 등록 요청 파일 경로 (숫자 이름은 ./이름)"
+            : "등록 요청 파일 경로 (빈 줄 취소, 숫자 이름은 ./이름)", token))?.Trim();
         if (choice is null or "취소") return null;
         if (choice.Length == 0) return rows.FirstOrDefault();
         if (int.TryParse(choice, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
         {
+            if (number == 0 && rows.Count > 0) return null;
             if (number >= 1 && number <= rows.Count) return rows[number - 1];
             output.WriteLine("화면에 표시된 요청 번호를 선택하세요.");
             return null;

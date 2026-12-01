@@ -57,7 +57,10 @@ if (action == "project-info")
 }
 if (action == "console")
 {
-    await new OperationsConsole(settings, configPath, Console.In, Console.Out, !Console.IsInputRedirected).RunAsync();
+    var interactive = !Console.IsInputRedirected;
+    var color = interactive && !Console.IsOutputRedirected && Environment.GetEnvironmentVariable("NO_COLOR") is null &&
+        Environment.GetEnvironmentVariable("TERM") is { Length: > 0 } term && term != "dumb";
+    await new OperationsConsole(settings, configPath, Console.In, Console.Out, interactive, color).RunAsync();
     return;
 }
 if (action == "client")
