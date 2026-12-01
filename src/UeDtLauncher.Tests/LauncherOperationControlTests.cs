@@ -125,7 +125,9 @@ public class LauncherOperationControlTests
         using var fixture = new Fixture(managed, false, tray: true);
         var window = fixture.Window;
         using var icon = new TrayIcon();
-        using var tray = new LauncherTray(Avalonia.Application.Current!, window, icon);
+        var notifications = new List<(string Project, bool Completed)>();
+        using var tray = new LauncherTray(Avalonia.Application.Current!, window, icon,
+            notify: (project, succeeded) => notifications.Add((project, succeeded)));
         window.Show();
         var updates = new List<string?>();
         window.TrayWorkChanged += () => updates.Add(window.TrayWorkLabel);
@@ -162,6 +164,7 @@ public class LauncherOperationControlTests
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(terminal, row.Header);
             Assert.Equal(1, updates.Count(label => label == terminal));
+            Assert.Equal(("synthetic", completed), Assert.Single(notifications));
         }
         finally
         {
@@ -177,6 +180,7 @@ public class LauncherOperationControlTests
     [InlineData(false, "apply")]
     [InlineData(true, "apply-race")]
     [InlineData(false, "commit-after-cancel")]
+    [InlineData(true, "before-send")]
     [InlineData(true, "unknown")]
     public async Task CompleteExitUsesDefaultAndWaitsForTheCapturedOperation(bool managed, string outcome)
     {
@@ -213,12 +217,13 @@ public class LauncherOperationControlTests
                 await Task.Run(() => fixture.Backend.Progress!(new("Apply", "fixture apply while confirming")));
             confirm.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal(outcome is "cancel" or "unknown" or "commit-after-cancel", fixture.Backend.Token.IsCancellationRequested);
+            Assert.Equal(outcome is "cancel" or "before-send" or "unknown" or "commit-after-cancel", fixture.Backend.Token.IsCancellationRequested);
             Assert.False(exit.IsCompleted);
             Assert.False(closed);
 
             if (outcome == "cancel") fixture.Backend.Terminal.SetException(new LauncherUiCancelledException(fixture.Record(true)));
-            else if (outcome == "unknown") fixture.Backend.Terminal.SetException(new AgentConnectionException(new IOException()));
+            else if (outcome == "before-send") fixture.Backend.Terminal.SetException(new OperationCanceledException(fixture.Backend.Token));
+            else if (outcome == "unknown") fixture.Backend.Terminal.SetException(new LauncherUiManagedResultUnknownException(new AgentConnectionException(new IOException())));
             else fixture.Backend.Terminal.SetResult(fixture.Result(outcome == "commit-after-cancel"
                 ? LauncherUiCompletion.CommittedLaunchSkipped : LauncherUiCompletion.CommittedRefreshRequired));
             await operation.WaitAsync(TimeSpan.FromSeconds(5));

@@ -241,7 +241,6 @@ public sealed partial class MainWindow : Window
                 history?.Finish(LauncherHistoryResult.Waiting);
                 return;
             }
-            MarkTrayWorkDispatched();
             var result = await _uiBackend.ExecuteAsync(context, config, repair, launch, progress, _fileLogger, operationCancellation.Token);
             ValidateUiResult(context, result);
             if (result.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);
@@ -364,7 +363,7 @@ public sealed partial class MainWindow : Window
             if (action == LauncherTroubleshootAction.Repair)
             {
                 repairAttempted = true;
-                MarkTrayWorkDispatched(showInstall: true);
+                ShowTrayInstallWork();
                 var repaired = await _uiBackend.ExecuteAsync(context, config, true, false, CreateUiProgress(history), _fileLogger, cancellation.Token);
                 ValidateUiResult(context, repaired);
                 if (repaired.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);

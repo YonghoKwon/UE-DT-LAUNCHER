@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -17,6 +18,26 @@ public class ManagedAgentTests
     {
         using var cancelled=new CancellationTokenSource();cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>new ManagedAgentClient("uedt-unused").SendStreamingAsync("catalog",null,_=>{},cancellationToken:cancelled.Token));
+    }
+
+    [Fact]
+    public async Task ManagedCancelDuringCapabilityProbeDoesNotStartSendingMutation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var endpoint = "uedt-preflight-cancel-" + Guid.NewGuid().ToString("N");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        await using var server = new NamedPipeServerStream(endpoint, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var sending = false;
+        var mutation = new ManagedAgentClient(endpoint).SendCancellableAsync("update", "demo", _ => { },
+            () => sending = true, null, cancellation.Token, null);
+        await server.WaitForConnectionAsync(deadline.Token);
+        var probe = await ManagedAgentFrameCodec.ReadAsync<ManagedAgentRequest>(server, deadline.Token);
+        Assert.Equal("status", probe.Command);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => mutation);
+        Assert.False(sending);
     }
 
     [Fact]

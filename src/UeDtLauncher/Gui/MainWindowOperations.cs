@@ -72,7 +72,6 @@ public sealed partial class MainWindow
                 return;
             }
             BeginOperation(LauncherUiOperation.Update); Build();
-            MarkTrayWorkDispatched();
             var result=await _uiBackend.ExecuteAsync(context,config,previous.Command=="repair",false,progress,_fileLogger,cancellation.Token);
             ValidateUiResult(context, result);
             if (result.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);
@@ -234,7 +233,6 @@ public sealed partial class MainWindow
             if (_trayWork is null) BeginTrayWork(showInstall: false);
             _trayWork!.Restoring = true;
             SetTrayWorkLabel(null);
-            MarkTrayWorkDispatched();
             restoration=await _restorePreview(config,preview);
         }
         catch

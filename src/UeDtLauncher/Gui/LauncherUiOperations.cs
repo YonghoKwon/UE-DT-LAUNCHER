@@ -52,6 +52,8 @@ internal sealed class LauncherUiCancelledException(OperationStatus operation, bo
     internal OperationStatus Operation {get;}=operation;
     internal bool? RetainedPartialDownload {get;}=retainedPartialDownload;
 }
+internal sealed class LauncherUiManagedResultUnknownException(Exception cause) :
+    IOException("The update service result could not be confirmed.", cause);
 
 internal interface ILauncherUiBackend
 {
@@ -186,8 +188,19 @@ internal static class LauncherUiOperations
         if(context.Managed)
         {
             var client=new ManagedAgentClient();
-            var response=await client.SendCancellableAsync(resumed is null?repair?"repair":"update":"operation-resume",context.ProjectId,
-                value=>progress(value.ToLauncherProgress()),selection:context.Selection,token:token,resumeOperationId:resumed?.Id);
+            var sending = false;
+            ManagedAgentResponse response;
+            try
+            {
+                response = await client.SendCancellableAsync(resumed is null ? repair ? "repair" : "update" : "operation-resume",
+                    context.ProjectId, value => progress(value.ToLauncherProgress()), () => sending = true,
+                    context.Selection, token, resumed?.Id);
+            }
+            catch (Exception error) when (sending &&
+                error is IOException or TimeoutException or OperationCanceledException or AgentOperationException { ErrorCode: "cancellation-unacknowledged" })
+            {
+                throw new LauncherUiManagedResultUnknownException(error);
+            }
             if(response.Operation is {Phase:"Cancelled"} cancelled)throw new LauncherUiCancelledException(cancelled,response.RetainedPartialDownload);
             response.ThrowIfFailed();BindManagedSelection(context,config,response);
             RuntimeObservation? runtime=null;
@@ -234,13 +247,20 @@ internal static class LauncherUiOperations
             catch(Exception error)when(engine.InstallationCommitted)
             {operation.Finish(true);return CommittedFailure(config,null,completionStage,error);}
             catch{operation.Finish(engine.InstallationCommitted,failed:true);throw;}
-            LauncherManifest installed;
-            try{installed=await JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath);}
-            catch(Exception)when(engine.InstallationCommitted){return new(config,config.SelectedRelease,new(true,config.SelectedRelease?.Version,null,false,0,0,false),null,LauncherUiCompletion.CommittedRefreshRequired);}
-            var result=new LauncherUiOperationResult(config,config.SelectedRelease,
-                new(true,installed.Version,installed.Version,false,0,0,BackupManager.List(config.BackupDir).Count>0),RuntimeStore.Observe(config),
-                token.IsCancellationRequested?LauncherUiCompletion.CommittedLaunchSkipped:LauncherUiCompletion.Completed,
-                SupervisorExited: supervisorExited);
+            LauncherUiOperationResult result;
+            try
+            {
+                var installed = await JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath);
+                result = new(config, config.SelectedRelease,
+                    new(true, installed.Version, installed.Version, false, 0, 0, BackupManager.List(config.BackupDir).Count > 0),
+                    RuntimeStore.Observe(config),
+                    token.IsCancellationRequested ? LauncherUiCompletion.CommittedLaunchSkipped : LauncherUiCompletion.Completed,
+                    SupervisorExited: supervisorExited);
+            }
+            catch (Exception error) when (engine.InstallationCommitted)
+            {
+                return CommittedFailure(config, null, "Inspection", error) with { SupervisorExited = supervisorExited };
+            }
             context.Validate(result);return result;
         },token);
     }

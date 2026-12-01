@@ -4,14 +4,12 @@ public sealed partial class MainWindow
 {
     private enum TrayWorkResult { None, Completed, Cancelled, Failed, Unknown }
 
-    private sealed class TrayWork(string projectName, bool managed, bool showInstall)
+    private sealed class TrayWork(string projectName, bool showInstall)
     {
         private int _applying;
         internal string ProjectName { get; } = projectName;
-        internal bool Managed { get; } = managed;
         internal bool ShowInstall { get; set; } = showInstall;
         internal bool Restoring { get; set; }
-        internal bool Dispatched { get; set; }
         internal bool Applying => Volatile.Read(ref _applying) != 0;
         internal void BeginApply() => Volatile.Write(ref _applying, 1);
         internal TrayWorkResult Result { get; set; }
@@ -23,6 +21,7 @@ public sealed partial class MainWindow
     private bool _trayExitPending;
     internal string? TrayWorkLabel { get; private set; }
     internal event Action? TrayWorkChanged;
+    internal event Action<string, bool>? TrayWorkEnded;
 
     private void SetTrayWorkLabel(string? label)
     {
@@ -33,19 +32,15 @@ public sealed partial class MainWindow
 
     private void BeginTrayWork(bool showInstall)
     {
-        _trayWork = new(_selectedProject.DisplayName, _config.IsManagedDeployment, showInstall);
+        _trayWork = new(_selectedProject.DisplayName, showInstall);
         SetTrayWorkLabel(showInstall ? $"{_trayWork.ProjectName} · 설치 중" : null);
     }
 
-    private void MarkTrayWorkDispatched(bool showInstall = false)
+    private void ShowTrayInstallWork()
     {
-        if (_trayWork is not { } work) return;
-        if (showInstall && !work.ShowInstall)
-        {
-            work.ShowInstall = true;
-            SetTrayWorkLabel($"{work.ProjectName} · 설치 중");
-        }
-        work.Dispatched = true;
+        if (_trayWork is not { ShowInstall: false } work) return;
+        work.ShowInstall = true;
+        SetTrayWorkLabel($"{work.ProjectName} · 설치 중");
     }
 
     private void ReportTrayWork(TrayWork? work, LauncherProgress progress)
@@ -70,14 +65,12 @@ public sealed partial class MainWindow
 
     private bool ReportUnconfirmedTrayWork(Exception error)
     {
-        if (_trayWork is not { Managed: true, Dispatched: true, Result: TrayWorkResult.None } ||
-            error is not (IOException or TimeoutException or OperationCanceledException or
-                AgentOperationException { ErrorCode: "cancellation-unacknowledged" }))
+        if (error is not LauncherUiManagedResultUnknownException unknown)
             return false;
         RecordTrayWorkResult(TrayWorkResult.Unknown);
         _readOnlyRecoveryFollowUp = true;
         _presentation.Retry = CurrentContext(LauncherUiOperation.Check);
-        var supportId = (error as AgentOperationException)?.CorrelationId ?? Guid.NewGuid().ToString("N");
+        var supportId = (unknown.InnerException as AgentOperationException)?.CorrelationId ?? Guid.NewGuid().ToString("N");
         MarkError(new AgentOperationException("operation-outcome-unknown", supportId,
             "설치 작업 결과를 확인하지 못했습니다."), "설치 결과 확인 필요", showDialog: false);
         return true;
@@ -96,9 +89,12 @@ public sealed partial class MainWindow
             TrayWorkResult.Unknown => "설치 결과 확인 필요",
             _ => null
         };
-        SetTrayWorkLabel(!IsPresentationVisible && work.ShowInstall && !work.Restoring && status is not null
+        var isBackgroundInstall = !IsPresentationVisible && work.ShowInstall && !work.Restoring;
+        SetTrayWorkLabel(isBackgroundInstall && status is not null
             ? $"{work.ProjectName} · {status}" : null);
         work.Finished.TrySetResult(result);
+        if (isBackgroundInstall && result is TrayWorkResult.Completed or TrayWorkResult.Failed)
+            TrayWorkEnded?.Invoke(work.ProjectName, result == TrayWorkResult.Completed);
     }
 
     private bool CanCancelTrayWork(TrayWork work) =>

@@ -25,10 +25,12 @@ internal sealed class LauncherTray : IDisposable
     private readonly NativeMenuItem _work = new() { IsEnabled = false, IsVisible = false };
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
+    private readonly Action<string, bool>? _notify;
 
-    internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true)
+    internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true, Action<string, bool>? notify = null)
     {
         (_app, _window, _icon) = (app, window, icon);
+        _notify = notify ?? (icon.NativeMenuExporter is null ? null : WindowsTrayNotification.TryShow);
         var open = new NativeMenuItem("열기");
         var exit = new NativeMenuItem("완전 종료");
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
@@ -50,6 +52,7 @@ internal sealed class LauncherTray : IDisposable
         _icon.Clicked += (_, _) => { if (_active) window.OpenFromTray(); };
         _window.TrayStatusChanged += Render;
         _window.TrayWorkChanged += RenderWork;
+        _window.TrayWorkEnded += NotifyWork;
         LauncherUpdateStartup.StatusChanged += QueueRender;
         Render();
         RenderWork();
@@ -97,6 +100,11 @@ internal sealed class LauncherTray : IDisposable
         _work.IsVisible = _work.Header is not null;
     }
 
+    private void NotifyWork(string project, bool completed)
+    {
+        if (_active) _notify?.Invoke(project, completed);
+    }
+
     private void QueueRender() => Dispatcher.UIThread.Post(() =>
     {
         if (!_disposed) Render();
@@ -129,6 +137,7 @@ internal sealed class LauncherTray : IDisposable
         LauncherUpdateStartup.StatusChanged -= QueueRender;
         _window.TrayStatusChanged -= Render;
         _window.TrayWorkChanged -= RenderWork;
+        _window.TrayWorkEnded -= NotifyWork;
         // Avalonia removes and disposes the former icon when its collection is detached.
         TrayIcon.SetIcons(_app, null);
     }
