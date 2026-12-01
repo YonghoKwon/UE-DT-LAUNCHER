@@ -681,6 +681,19 @@ public sealed class PublishPackageTests : IDisposable
     }
 
     [Fact]
+    public async Task FtpSelectorRequiresEvidenceBeyondTheIncomingPrefix()
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var manualSource = await MakeDrop(Path.Combine(store.Root, "incoming"), "ftp-" + id, valid: true);
+        var manual = await store.IngestAsync(manualSource);
+        var output = new StringWriter();
+        Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, null, id, null, true,
+            new StringReader("승인 demo/prod/stable/1.0.0/windows-x64\n"), output, true));
+        Assert.DoesNotContain("게시 대상", output.ToString());
+        Assert.Equal("pending", store.Get(manual.Id).State);
+    }
+
+    [Fact]
     public async Task FtpRetryUsesDurableOriginalEvidenceBeforeApprovalAndPromotion()
     {
         var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
@@ -903,9 +916,8 @@ public sealed class PublishPackageTests : IDisposable
             ZipFile(archive, valid ? "game.exe" : "missing.exe", "fixture");
         var metadata = Metadata(await File.ReadAllBytesAsync(zip));
         metadata.Version = version;
-        var document = JsonSerializer.SerializeToNode(metadata, JsonFiles.Options)!.AsObject();
-        if (build is not null) document["build"] = build;
-        await JsonFiles.WriteAsync(Path.Combine(path, "release.json"), document);
+        metadata.Build = build;
+        await JsonFiles.WriteAsync(Path.Combine(path, "release.json"), metadata);
         return path;
     }
 

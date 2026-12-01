@@ -90,7 +90,7 @@ internal static class ReleaseAccept
                 throw new InvalidDataException("FTP intake job refers to another source.");
             output.WriteLine($"FTP 업로드 ID: {submission.UploadId} | 작업 ID: {job.Id} | {FtpState(job.State)}");
             if (submission.PreservedAt is { } preserved)
-                output.WriteLine("원본 보존 위치: " + HumanText.Safe(preserved));
+                output.WriteLine("원본 보존 위치: " + OperatorPath(preserved));
             if (job.State == "pending" && !submission.OriginalRemoved)
             {
                 Next(output, "원본 정리 상태를 확인한 뒤 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
@@ -107,7 +107,7 @@ internal static class ReleaseAccept
         catch (IntakeOperationException error) when (error.Cleanup is { } cleanup)
         {
             output.WriteLine($"FTP 원본 정리 실패 | 업로드 ID: {cleanup.UploadId} | 작업 ID: {cleanup.JobId}");
-            foreach (var path in cleanup.Locations) output.WriteLine("원본 및 정리 자료 확인 위치: " + HumanText.Safe(path));
+            foreach (var path in cleanup.Locations) output.WriteLine("원본 및 정리 자료 확인 위치: " + OperatorPath(path));
             Next(output, "콘솔 2번에서 작업 상태와 비공개 검증 사본을 확인하고, 표시된 위치와 보존된 정리 기록을 점검하세요.");
             return 1;
         }
@@ -134,7 +134,6 @@ internal static class ReleaseAccept
         }
         var publisher = new ApprovedPublisher(store);
         PublishedRelease published;
-        string? build = null;
         if (job.State == "pending" || ftp && job.State == "publishing")
         {
             var directory = job.Snapshot ?? throw new InvalidDataException("Missing private snapshot.");
@@ -144,7 +143,6 @@ internal static class ReleaseAccept
             var confirmation = (ftp ? "승인 " : "approve ") + metadata.ReleaseId;
             if (ftp)
             {
-                build = ReadBuild(bytes);
                 var payload = SafePath.ResolveInsideChecked(directory,
                     metadata.PayloadRoot == "." ? "payload" : "payload/" + ReleaseSidecar.Relative(metadata.PayloadRoot));
                 var count = 0;
@@ -156,7 +154,7 @@ internal static class ReleaseAccept
                     size = checked(size + new FileInfo(file).Length);
                 }
                 output.WriteLine("게시 대상");
-                Summary(output, metadata, count, size, build);
+                Summary(output, metadata, count, size);
                 Next(output, $"게시하려면 '{confirmation}'을 입력하세요. 빈 줄은 취소합니다.");
             }
             else
@@ -205,10 +203,8 @@ internal static class ReleaseAccept
             var (manifest, digest) = await DistributionBackup.ReadVerifiedManifestAsync(
                 published.Directory, published.ReleaseId, release, store.Settings, token);
             displayedManifestDigest = digest;
-            build ??= ReadBuild(await SidecarPackageValidator.ReadDocumentAsync(
-                SafePath.ResolveInsideChecked(store.Authority.ReleaseMetadataPath, published.ReleaseId + ".json"), token));
             output.WriteLine("승격 대상");
-            Summary(output, release, manifest.Files.Count, manifest.Files.Sum(file => file.Size), build);
+            Summary(output, release, manifest.Files.Count, manifest.Files.Sum(file => file.Size));
             output.WriteLine("승격 사유: " + HumanText.Safe(reason));
             Next(output, $"권장판으로 지정하려면 '{promote}'을 입력하세요. 빈 줄은 취소합니다.");
         }
@@ -246,29 +242,23 @@ internal static class ReleaseAccept
         return 0;
     }
 
-    private static string? ReadBuild(byte[] bytes)
+    private static void Summary(TextWriter output, ReleaseSidecar release, int count, long size)
     {
-        // WO-NEXT-13 writes an optional sidecar field. Display only the two supported values.
-        using var document = JsonDocument.Parse(bytes);
-        return document.RootElement.EnumerateObject()
-            .Where(property => property.Name.Equals("build", StringComparison.OrdinalIgnoreCase))
-            .Select(property => property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null)
-            .LastOrDefault() switch
+        var build = release.Build switch
         {
             "shipping" => "Shipping",
             "development" => "Development",
             _ => null
         };
-    }
-
-    private static void Summary(TextWriter output, ReleaseSidecar release, int count, long size, string? build)
-    {
         output.WriteLine($"프로젝트: {release.ProjectId} | 버전: {release.Version} | 환경: {release.Environment} | 채널: {release.Channel} | 플랫폼: {release.Platform}");
         output.WriteLine($"파일: {count}개 | 펼친 크기: {size} B | ZIP: {release.PackageSize} B" +
             (build is null ? "" : $" | 빌드: {build}"));
     }
 
     private static void Next(TextWriter output, string text) => output.WriteLine("다음 할 일: " + text);
+
+    private static string OperatorPath(string path) =>
+        string.Concat(path.Select(character => char.IsControl(character) ? $"\\u{(int)character:x4}" : character.ToString()));
 
     private static string FtpState(string state) => state switch
     {

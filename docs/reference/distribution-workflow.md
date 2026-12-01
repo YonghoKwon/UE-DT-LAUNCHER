@@ -240,7 +240,7 @@ flowchart LR
 ./UeDtLauncher prepare-package --project-profile ./project.json --source './Demo Linux.zip' --version 1.2.0
 ```
 
-미리보기에서 빌드, 플랫폼, 갈래, 진입점, 실제 바이너리, 파일 수와 압축 해제 용량을 확인하고 `y`를 입력합니다. 생성된 `package.zip`과 `release.json`을 출력된 `FtpDirectory`에 함께 올린 뒤 전송을 닫고 운영자에게 `IntakeCommand`를 전달합니다. 이 명령은 로컬 패키지를 준비합니다. 기본 출력은 원본 옆 새 폴더입니다. 다른 위치는 `--output-dir`로 지정합니다. `--dry-run`은 미리보기만 표시합니다. 자동화에서는 `--confirm`으로 생성을 승인합니다.
+미리보기에서 빌드, 플랫폼, 갈래, 진입점, 실제 바이너리, 파일 수와 압축 해제 용량을 확인하고 `y`를 입력합니다. 생성된 `package.zip`과 `release.json`을 출력된 `FtpDirectory`에 함께 올린 뒤 전송을 닫고 운영자에게 폴더 경로를 전달합니다. 운영자는 아래의 안내형 승인 경로를 사용하거나 접수만 할 때 출력된 `IntakeCommand`를 실행합니다. 기본 출력은 원본 옆 새 폴더입니다. 다른 위치는 `--output-dir`로 지정합니다. `--dry-run`은 미리보기만 표시합니다. 자동화에서는 `--confirm`으로 생성을 승인합니다.
 
 Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로젝트별 매핑은 프로필의 `buildTracks`에 설정합니다. 예를 들어 `"buildTracks": {"development": {"environment": "dev", "channel": "dev"}}`를 사용합니다. 명령줄 `--environment`와 `--channel`이 우선합니다. UE 빌드 판별 시 기존 프로필의 공통 `environment`·`channel` 대신 빌드별 규칙을 적용합니다. `prod/stable`은 일반 PC용 Shipping 갈래입니다. 도구와 서버는 그 갈래의 Development 패키지를 거부합니다. 서버는 접수와 승인 시 ZIP의 실행 파일을 확인하고, 허용된 사용자 지정 갈래는 `pending`으로 접수하면서 운영자에게 경고합니다.
 
