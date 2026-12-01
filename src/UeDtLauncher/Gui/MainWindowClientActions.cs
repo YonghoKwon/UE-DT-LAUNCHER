@@ -66,7 +66,10 @@ public sealed partial class MainWindow : Window
             _catalogState = "카탈로그 확인 중...";
             if (rebuild) Build();
             var catalogConfig = await RunConfig(false, false);
-            var catalog = await _catalogLoader(catalogConfig, CurrentPlatform, CancellationToken.None);
+            var catalog = _catalogLoader is null
+                ? await CatalogSnapshotService.LoadAsync(catalogConfig, CurrentPlatform, CancellationToken.None,
+                    includeImages: true, progress: CreateUiProgress(history))
+                : await _catalogLoader(catalogConfig, CurrentPlatform, CancellationToken.None);
             if (requested != DisplaySelectionContext()) throw new InvalidDataException("배포 선택이 변경되었습니다. 상태를 다시 확인해 주세요.");
             _catalog = catalog;
             _presentation.ErrorCode = null; _presentation.SupportId = null;
@@ -199,12 +202,13 @@ public sealed partial class MainWindow : Window
             Progress(0); ResetSpeedTracking(); StartCancellableUiOperation(operationCancellation);
             var config = await RunProjectConfig(_selectedProject, DisplaySelectionContext(), repair, launch,
                 token: operationCancellation.Token);
-            if (!await CanMutateRecommendationAsync(context, null, operationCancellation.Token))
+            var progress = CreateUiProgress(history);
+            if (!await CanMutateRecommendationAsync(context, null, operationCancellation.Token, progress))
             {
                 history?.Finish(LauncherHistoryResult.Waiting);
                 return;
             }
-            var result = await _uiBackend.ExecuteAsync(context, config, repair, launch, CreateUiProgress(history), _fileLogger, operationCancellation.Token);
+            var result = await _uiBackend.ExecuteAsync(context, config, repair, launch, progress, _fileLogger, operationCancellation.Token);
             if (history is not null) ValidateUiResult(context, result);
             _resumeOperation = null;
             if (_presentation.Committing || result.Completion == LauncherUiCompletion.CommittedLaunchSkipped) ShowInstallationNotice(result);
@@ -250,13 +254,14 @@ public sealed partial class MainWindow : Window
         {
             var context = CaptureUiOperation();
             BeginOperation(LauncherUiOperation.Check); _viewModel.GeneralState = GeneralLauncherState.Checking; Progress(0); Build();
-            var result = await _uiBackend.CheckAsync(context, await RunConfig(false, false), CreateUiProgress(history));
+            var progress = CreateUiProgress(history);
+            var result = await _uiBackend.CheckAsync(context, await RunConfig(false, false), progress);
             ValidateUiResult(context, result);
             var change = !IsDeveloper
                 ? RecommendationChange.Find(context.VersionPolicy, SelectedCatalogRelease(), result.Status)
                 : null;
             var priorRuntime = change is not null && result.Runtime?.State == RuntimeState.Quiescent
-                ? await ObservePreviousRecommendationRuntimeAsync(_selectedProject, context, change)
+                ? await ObservePreviousRecommendationRuntimeAsync(_selectedProject, context, change, progress: progress)
                 : null;
             focusAfterCheck = FocusAfterDeveloperVersionCheck(focusVersionAfterCheck);
             if (ApplyUiResult(context, result) && (change is null || !ApplyPreviousRuntimeBlock(priorRuntime)))

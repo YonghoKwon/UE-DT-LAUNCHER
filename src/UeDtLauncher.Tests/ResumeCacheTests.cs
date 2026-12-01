@@ -56,6 +56,17 @@ public sealed class ResumeCacheTests
         Assert.True(await reopened.TryCopyAsync(file, staging, default));
         var other = ResumeCache.Open(config, new(fixture.Manifest, "another", true))!;
         await other.StoreAsync(file, staging, default);
+        var cacheRoot = Path.GetDirectoryName(reopened.Partial(file))!;
+        var unrelated = Path.Combine(cacheRoot, "unrelated-review.new");
+        File.WriteAllText(unrelated, "preserve me");
+        var interruptedWrite = Path.ChangeExtension(reopened.Partial(file), ".verified.new");
+        File.WriteAllText(interruptedWrite, "owned temporary");
+        Assert.NotNull(ResumeCache.Open(config, manifest));
+        Assert.True(File.Exists(unrelated));
+        Assert.False(File.Exists(interruptedWrite));
+        Assert.False(reopened.ClearCompleted(config.StateRootDir, fixture.Manifest.Files));
+        Assert.True(File.Exists(unrelated));
+        File.Delete(unrelated);
         Assert.True(reopened.ClearCompleted(config.StateRootDir, fixture.Manifest.Files));
 
         File.Delete(staging);

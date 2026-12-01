@@ -34,7 +34,7 @@ public static class CatalogSnapshotService
         LoadAsync(config, currentPlatform, cancellationToken, includeImages: true);
 
     internal static async Task<CatalogSnapshot> LoadAsync(LauncherConfig config, string currentPlatform,
-        CancellationToken cancellationToken, bool includeImages)
+        CancellationToken cancellationToken, bool includeImages, Action<LauncherProgress>? progress = null)
     {
         if (!config.IsManagedDeployment && string.IsNullOrWhiteSpace(config.CatalogUrl))
         {
@@ -44,14 +44,16 @@ public static class CatalogSnapshotService
         DistributionCatalog catalog;
         if (config.IsManagedDeployment)
         {
-            var response = await new ManagedAgentClient().SendStreamingAsync("catalog", null, _ => { }, cancellationToken: cancellationToken);
+            var response = await new ManagedAgentClient().SendStreamingAsync("catalog", null,
+                value => progress?.Invoke(value.ToLauncherProgress()), cancellationToken: cancellationToken);
             response.ThrowIfFailed();
             if (response.Catalog is null) throw new InvalidDataException("배포 목록을 가져오지 못했습니다.");
             catalog = response.Catalog;
         }
         else
         {
-            using var httpClient = SecureHttpClientFactory.Create(config);
+            using var httpClient = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
+                progress?.Invoke(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds)))));
             catalog = await CatalogResolver.DownloadCatalogAsync(config, httpClient, cancellationToken: cancellationToken);
         }
 

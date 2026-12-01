@@ -125,6 +125,52 @@ public sealed class DistributionReadRetryTests
     private static HttpResponseMessage Limited(int seconds) => new(HttpStatusCode.TooManyRequests)
     { Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds)) } };
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyPreparedPackagesResetOperationWaitBudget(bool stalled)
+    {
+        using var fixture = new ClientPerformanceTests.Fixture(1);
+        var policy = new DistributionReadRetry(timeProvider: new RetryClock());
+        using var buffer = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, true))
+            zip.CreateEntry("settings.txt");
+        var archive = buffer.ToArray();
+        var hash = Convert.ToHexString(SHA256.HashData(archive));
+        for (var i = 0; i < 12; i++)
+            fixture.Config.Packages.Add(new()
+            {
+                Id = $"pkg{i}", Url = $"https://updates.example.com/pkg{i}.zip",
+                Size = archive.Length, Sha256 = hash, ExtractTo = $"settings/{i}", Format = "zip"
+            });
+        var seen = new HashSet<string>();
+        using var http = new HttpClient(new DistributionReadRetryHandler(policy, new PackageTransport(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/manifest.json")
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(fixture.Manifest, options: JsonFiles.Options) };
+            if (path == "/files/file0.bin")
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(fixture.Payloads["file0.bin"]) };
+            return stalled || seen.Add(path) ? Limited(60)
+                : new(HttpStatusCode.OK) { Content = new ByteArrayContent(archive) };
+        })));
+        using var engine = new LauncherEngine(fixture.Config, null, null, false, http, policy);
+        if (stalled)
+        {
+            await Assert.ThrowsAsync<HttpStatusFailureException>(() => engine.PrepareAsync());
+            Assert.False(File.Exists(fixture.Config.InstallStatePath));
+            return;
+        }
+        using var prepared = await engine.PrepareAsync();
+        Assert.Equal(12, prepared.Packages.AppliedPackageHashes.Count);
+    }
+
+    private sealed class PackageTransport(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(send(request));
+    }
+
     private sealed class SignedTransport : HttpMessageHandler
     {
         internal int Challenges { get; private set; }

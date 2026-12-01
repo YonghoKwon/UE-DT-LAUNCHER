@@ -167,6 +167,34 @@ public class ClientPerformanceTests
     }
 
     [Fact]
+    public async Task LockedCachePartialFallsBackToStagingWithoutDeletingIt()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture(1);
+        var config = fixture.Config;
+        config.SelectedRelease = new("demo", "prod", "stable", "windows-x64", "2.0.0");
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        config.ManifestSignatureUrl = config.ManifestUrl + ".sig";
+        config.ManifestPublicKeyPath = Path.Combine(fixture.Root, "pub.pem");
+        File.WriteAllText(config.ManifestPublicKeyPath, key.ExportSubjectPublicKeyInfoPem());
+        var manifest = JsonSerializer.Serialize(fixture.Manifest, JsonFiles.Options);
+        using var handler = new PayloadHandler(fixture.Manifest, fixture.Payloads)
+        { Signature = ManifestSignatureVerifier.Sign(manifest, key.ExportPkcs8PrivateKeyPem()) };
+        using var http = new HttpClient(handler);
+        var file = Assert.Single(fixture.Manifest.Files);
+        var partial = ResumeCache.Open(config, new(fixture.Manifest, manifest, true))!.Partial(file);
+        File.WriteAllBytes(partial, [0, 0, 0]);
+        using (File.Open(partial, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            using var engine = new LauncherEngine(config, null, null, false, http);
+            using var prepared = await engine.PrepareAsync();
+            Assert.True(handler.SawRange);
+            Assert.Equal(fixture.Payloads[file.Path], File.ReadAllBytes(Path.Combine(config.StagingDir, file.Path)));
+            Assert.Equal(new byte[] { 0, 0, 0 }, File.ReadAllBytes(partial));
+        }
+    }
+
+    [Fact]
     public async Task HashMismatch_RetriesAndCountsActualNetworkTraffic()
     {
         using var fixture = new Fixture(1);

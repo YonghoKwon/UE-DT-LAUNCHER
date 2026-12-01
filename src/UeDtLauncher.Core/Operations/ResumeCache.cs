@@ -68,12 +68,22 @@ internal sealed class ResumeCache
         }
         else RuntimeStatePersistence.Write(record,expected);
         var cache=new ResumeCache(root,budget.Value,stored);
-        foreach(var path in Directory.EnumerateFiles(root,"*.new")){try{File.Delete(path);cache.Refresh(path);}catch(IOException){}catch(UnauthorizedAccessException){}}
+        if (stored.Keys.Any(path => path.EndsWith(".verified.new", SafePath.FileSystemComparison)))
+        {
+            foreach (var file in document.Manifest.Files)
+            {
+                var path = cache.Temporary(file);
+                if (!stored.ContainsKey(path)) continue;
+                try { File.Delete(path); cache.Refresh(path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
         if(cache.AccountedBytes>budget)return null;
         return cache;
     }
     internal string Partial(ManifestFile file)=>SafePath.ResolveInsideChecked(root,Digest(file.Path)+".partial");
     private string Complete(ManifestFile file)=>SafePath.ResolveInsideChecked(root,Digest(file.Path)+".verified");
+    private string Temporary(ManifestFile file) => SafePath.ResolveInsideChecked(root, Digest(file.Path) + ".verified.new");
     internal Reservation? ReservePartial(ManifestFile file)=>Reserve(Partial(file),file.Size);
     private Reservation? Reserve(string path,long maximum)
     {
@@ -110,9 +120,19 @@ internal sealed class ResumeCache
         {
             lock (cache.gate)
             {
-                cache.Refresh(path);
-                if (cache.reservations.Remove(path, out var maximum))
-                    cache.reservedBytes -= Math.Max(0, maximum - cache.sizes.GetValueOrDefault(path));
+                if (!cache.reservations.TryGetValue(path, out var maximum)) return;
+                try { cache.Refresh(path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Keep the reservation charged as used bytes until a later refresh can inspect the file.
+                    var former = cache.sizes.GetValueOrDefault(path);
+                    var charged = Math.Max(former, maximum);
+                    cache.sizes[path] = charged;
+                    cache.storedBytes += charged - former;
+                    cache.reservedBytes -= charged - former;
+                }
+                cache.reservations.Remove(path);
+                cache.reservedBytes -= Math.Max(0, maximum - cache.sizes.GetValueOrDefault(path));
             }
         }
     }
@@ -133,8 +153,12 @@ internal sealed class ResumeCache
     }
     internal async Task StoreAsync(ManifestFile file,string staging,CancellationToken token)
     {
-        var target=Complete(file);var temporary=target+".new";
-        using var reserved=Reserve(temporary,file.Size);if(reserved is null)return;
+        var target=Complete(file);var temporary=Temporary(file);
+        Reservation? reservation;
+        try { reservation = Reserve(temporary, file.Size); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        using var reserved = reservation;
+        if (reserved is null) return;
         try
         {
             File.Copy(staging,temporary,false);
@@ -159,7 +183,7 @@ internal sealed class ResumeCache
             {
                 File.Delete(Partial(file));
                 File.Delete(Complete(file));
-                File.Delete(SafePath.ResolveInsideChecked(root, Digest(file.Path) + ".verified.new"));
+                File.Delete(Temporary(file));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             { removed = false; }

@@ -62,13 +62,15 @@ public sealed partial class MainWindow
         {
             var context=CaptureUiOperation(previous.Selection);var config=await RunConfig(false,false);config.UiResumeOperation=previous;
             interrupted ??= CheckedRecommendationFor(context);
-            if (!await CanMutateRecommendationAsync(context, interrupted, cancellation.Token))
+            StartCancellableUiOperation(cancellation);
+            var progress = CreateUiProgress(history);
+            if (!await CanMutateRecommendationAsync(context, interrupted, cancellation.Token, progress))
             {
                 history?.Finish(LauncherHistoryResult.Waiting);
                 return;
             }
-            BeginOperation(LauncherUiOperation.Update);StartCancellableUiOperation(cancellation);
-            var result=await _uiBackend.ExecuteAsync(context,config,previous.Command=="repair",false,CreateUiProgress(history),_fileLogger,cancellation.Token);
+            BeginOperation(LauncherUiOperation.Update); Build();
+            var result=await _uiBackend.ExecuteAsync(context,config,previous.Command=="repair",false,progress,_fileLogger,cancellation.Token);
             if (history is not null) ValidateUiResult(context, result);
             _resumeOperation=null;
             if (_presentation.Committing) ShowInstallationNotice(result);

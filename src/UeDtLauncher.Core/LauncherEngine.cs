@@ -464,27 +464,42 @@ public sealed class LauncherEngine : IDisposable
 
     private int _retainedPartialDownload;
     internal bool RetainedPartialDownload => Volatile.Read(ref _retainedPartialDownload) != 0;
+    private sealed class CacheScratchIOException(Exception inner) : IOException("Resume cache scratch I/O failed.", inner);
 
     private async Task DownloadWithRetryAsync(Uri uri, string targetPath, ManifestFile file, Action<long, bool>? onBytes, CancellationToken cancellationToken)
     {
         // A private randomized scratch file cannot alias another manifest entry such as app.download.
         // The same scratch path is retained across retries so Range resume still works.
-        using var cacheReservation=_resume?.ReservePartial(file);
-        var tempPath = cacheReservation?.Path ?? targetPath + ".download-" + Guid.NewGuid().ToString("N");
         try
         {
-            await TransferWithRetryAsync(uri, targetPath, file, tempPath,
-                onBytes is null ? null : bytes => onBytes(bytes, cacheReservation is not null && bytes > 0 && bytes < file.Size), cancellationToken);
+            using var cacheReservation = ScratchIo(() => _resume?.ReservePartial(file), cached: true);
+            if (cacheReservation is not null)
+            {
+                try
+                {
+                    await TransferWithRetryAsync(uri, targetPath, file, cacheReservation.Path,
+                        onBytes is null ? null : bytes => onBytes(bytes, bytes > 0 && bytes < file.Size), cancellationToken, cached: true);
+                    return;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (HasPartialDownload(cacheReservation.Path, file.Size))
+                        Interlocked.Exchange(ref _retainedPartialDownload, 1);
+                    throw;
+                }
+            }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (CacheScratchIOException)
         {
-            if (cacheReservation is not null && HasPartialDownload(cacheReservation.Path, file.Size))
-                Interlocked.Exchange(ref _retainedPartialDownload, 1);
-            throw;
+            Log("Cache", "이어받기 캐시에 쓸 수 없어 준비 폴더에 파일을 다시 다운로드합니다.");
         }
+        var scratch = targetPath + ".download-" + Guid.NewGuid().ToString("N");
+        await TransferWithRetryAsync(uri, targetPath, file, scratch,
+            onBytes is null ? null : bytes => onBytes(bytes, false), cancellationToken);
     }
 
-    private async Task TransferWithRetryAsync(Uri uri, string targetPath, ManifestFile file, string tempPath, Action<long>? onBytes, CancellationToken cancellationToken)
+    private async Task TransferWithRetryAsync(Uri uri, string targetPath, ManifestFile file, string tempPath,
+        Action<long>? onBytes, CancellationToken cancellationToken, bool cached = false)
     {
         Exception? lastError = null;
         var maxAttempts = Math.Max(1, _config.MaxRetryCount);
@@ -492,7 +507,7 @@ public sealed class LauncherEngine : IDisposable
         {
             try
             {
-                await DownloadFileAsync(uri, targetPath, tempPath, file.Size, onBytes, cancellationToken);
+                await DownloadFileAsync(uri, targetPath, tempPath, file.Size, onBytes, cancellationToken, cached);
                 if (!await HashMatchesAsync(targetPath, file.Sha256, cancellationToken))
                     throw new IOException($"SHA-256 mismatch after download: {file.Path}");
                 return;
@@ -502,6 +517,10 @@ public sealed class LauncherEngine : IDisposable
                 throw;
             }
             catch (HttpStatusFailureException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                throw;
+            }
+            catch (CacheScratchIOException)
             {
                 throw;
             }
@@ -544,9 +563,24 @@ public sealed class LauncherEngine : IDisposable
         return ex is IOException or System.Net.Sockets.SocketException or TaskCanceledException;
     }
 
-    private async Task DownloadFileAsync(Uri uri, string targetPath, string tempPath, long expectedSize, Action<long>? onBytes, CancellationToken cancellationToken)
+    private static T ScratchIo<T>(Func<T> action, bool cached)
     {
-        var existingLength = File.Exists(tempPath) ? new FileInfo(tempPath).Length : 0;
+        try { return action(); }
+        catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+        { throw new CacheScratchIOException(ex); }
+    }
+
+    private static async Task ScratchIoAsync(Func<Task> action, bool cached)
+    {
+        try { await action(); }
+        catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+        { throw new CacheScratchIOException(ex); }
+    }
+
+    private async Task DownloadFileAsync(Uri uri, string targetPath, string tempPath, long expectedSize,
+        Action<long>? onBytes, CancellationToken cancellationToken, bool cached)
+    {
+        var existingLength = ScratchIo(() => File.Exists(tempPath) ? new FileInfo(tempPath).Length : 0, cached);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (existingLength > 0 && existingLength < expectedSize) request.Headers.Range = new RangeHeaderValue(existingLength, null);
@@ -556,20 +590,22 @@ public sealed class LauncherEngine : IDisposable
         if (existingLength > 0 && response.StatusCode != HttpStatusCode.PartialContent)
         {
             existingLength = 0;
-            await DeleteFileWithRetryAsync(tempPath, cancellationToken);
+            await ScratchIoAsync(() => DeleteFileWithRetryAsync(tempPath, cancellationToken), cached);
         }
         if (existingLength > 0)
         {
             var rangeError = ValidateResumeResponse(response, existingLength, expectedSize);
             if (rangeError is not null)
             {
-                await DeleteFileWithRetryAsync(tempPath, cancellationToken);
+                await ScratchIoAsync(() => DeleteFileWithRetryAsync(tempPath, cancellationToken), cached);
                 throw new IOException(rangeError);
             }
         }
 
         await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
-        await using (var target = new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None))
+        // Unbuffer cached writes so a local write error is reported at the scratch boundary, including on cancellation.
+        await using (var target = ScratchIo(() => new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create,
+            FileAccess.Write, FileShare.None, bufferSize: cached ? 1 : 4096), cached))
         {
             var buffer = new byte[81920];
             var written = existingLength;
@@ -578,18 +614,20 @@ public sealed class LauncherEngine : IDisposable
             {
                 _performance.AddNetworkBytes(read);
                 if (written + read > expectedSize) throw new IOException("File body exceeds the manifest size.");
-                await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                try { await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken); }
+                catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+                { throw new CacheScratchIOException(ex); }
                 written += read;
                 onBytes?.Invoke(written);
             }
 
-            await target.FlushAsync(cancellationToken);
+            await ScratchIoAsync(() => target.FlushAsync(cancellationToken), cached);
             onBytes?.Invoke(written);
         }
 
-        var actualSize = new FileInfo(tempPath).Length;
+        var actualSize = ScratchIo(() => new FileInfo(tempPath).Length, cached);
         if (actualSize != expectedSize) throw new IOException($"Size mismatch. Expected {expectedSize}, actual {actualSize}.");
-        await MoveFileWithRetryAsync(tempPath, targetPath, cancellationToken);
+        await ScratchIoAsync(() => MoveFileWithRetryAsync(tempPath, targetPath, cancellationToken), cached);
     }
 
     internal static string? ValidateResumeResponse(HttpResponseMessage response, long existingLength, long expectedSize)
@@ -823,6 +861,7 @@ public sealed class LauncherEngine : IDisposable
                     manifestPaths,
                     packagePaths));
                 prepared.AppliedPackageHashes[package.Id] = package.Sha256;
+                _readRetry.FileCompleted();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

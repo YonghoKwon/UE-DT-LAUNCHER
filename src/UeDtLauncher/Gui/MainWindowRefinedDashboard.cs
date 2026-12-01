@@ -47,7 +47,7 @@ public sealed partial class MainWindow : Window
     private readonly Func<string, CancellationToken, Task<LauncherConfig>> _readOnlyRuntimeConfigLoader;
     private readonly Func<LauncherConfig, RollbackPreview, Task<LauncherRestoreResult>> _restorePreview;
     private readonly Func<LauncherConfig, Task<RollbackPreview?>> _managedRollbackPreview;
-    private readonly Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>> _catalogLoader;
+    private readonly Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>>? _catalogLoader;
     private readonly Func<string, bool, DoctorTarget?, CancellationToken, Task<DoctorReport>> _doctor;
     private readonly Func<Task<ManagedAgentResponse>> _agentStatusProbe;
     private bool _windowMetricsInitialized;
@@ -114,7 +114,7 @@ public sealed partial class MainWindow : Window
         _restorePreview = restorePreview ?? ((config, preview) => config.IsManagedDeployment
             ? RestoreManagedPreviewAsync(config, preview)
             : Task.Run(async () => { await BackupManager.RestoreSelectionAsync(config, preview.BackupId, expectedFingerprint: preview.MetadataFingerprint); return new LauncherRestoreResult(LauncherRestoreDisposition.Applied); }));
-        _catalogLoader = catalogLoader ?? CatalogSnapshotService.LoadAsync;
+        _catalogLoader = catalogLoader;
         _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunAsync(path, online, token, target: target));
         _agentStatusProbe = agentStatusProbe ?? (() => new ManagedAgentClient().SendAsync("status", timeout: TimeSpan.FromSeconds(2)));
         _startupOptions = startupOptions;

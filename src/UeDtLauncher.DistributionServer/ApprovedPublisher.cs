@@ -56,11 +56,12 @@ public sealed class ApprovedPublisher(IntakeStore store)
             baseUrl: store.Settings.PublicUrl.TrimEnd('/') + "/releases/" + metadata.ReleaseId + "/files",
             entryPoint: metadata.EntryPoint, version: metadata.Version, channel: metadata.Channel,
             platform: metadata.Platform, appId: metadata.ProjectId, cancellationToken: token);
-        var manifest = await JsonFiles.ReadAsync<LauncherManifest>(manifestPath, token);
+        var manifest = JsonSerializer.Deserialize<LauncherManifest>(await ReadPublishedManifestAsync(manifestPath, token), JsonFiles.Options)
+            ?? throw new InvalidDataException("Generated publication manifest missing.");
         foreach (var file in manifest.Files)
             file.Executable = metadata.Platform == "linux-x64" && metadata.ExecutablePaths.Append(metadata.EntryPoint).Contains(file.Path, StringComparer.Ordinal);
         await JsonFiles.WriteAsync(manifestPath, manifest, token);
-        await File.WriteAllTextAsync(manifestPath + ".sig", Sign(await File.ReadAllTextAsync(manifestPath, token)), token);
+        await File.WriteAllTextAsync(manifestPath + ".sig", Sign(await ReadPublishedManifestAsync(manifestPath, token)), token);
         await JsonFiles.WriteAsync(Path.Combine(staged, "publication.json"), new { JobId = id, metadata.PackageSha256 }, token);
         // Validate interrupted activation outside the short global writer lock. Releases are immutable.
         var recovered = false;
@@ -71,7 +72,7 @@ public sealed class ApprovedPublisher(IntakeStore store)
             if (receipt.RootElement.GetProperty("jobId").GetString() != id) throw PublicationConflict(id);
             if (!string.Equals(receipt.RootElement.GetProperty("packageSha256").GetString(), metadata.PackageSha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Interrupted publication package receipt differs; operator inspection required.");
-            var previousDocument = await File.ReadAllTextAsync(SafePath.ResolveInsideChecked(final, "manifest.json"), token);
+            var previousDocument = await ReadPublishedManifestAsync(SafePath.ResolveInsideChecked(final, "manifest.json"), token);
             var previous = JsonSerializer.Deserialize<LauncherManifest>(previousDocument, JsonFiles.Options)
                 ?? throw new InvalidDataException("Interrupted publication manifest missing.");
             var previousSignature = await JsonFiles.ReadAsync<DetachedSignatureEnvelope>(SafePath.ResolveInsideChecked(final, "manifest.json.sig"), token);
@@ -134,6 +135,9 @@ public sealed class ApprovedPublisher(IntakeStore store)
     }
 
     internal const string PublicationConflictMessage = "Release version already belongs to another publication; use a new version.";
+
+    internal static async Task<string> ReadPublishedManifestAsync(string path, CancellationToken token = default) =>
+        Encoding.UTF8.GetString(await DistributionBackup.ReadBoundedAsync(path, LauncherSecurityConfig.MaximumManifestBytes, token));
 
     private IOException PublicationConflict(string id)
     {

@@ -11,6 +11,7 @@ namespace UeDtLauncher;
 
 public sealed class LauncherSecurityConfig
 {
+    public const int MaximumManifestBytes = 128 * 1024 * 1024;
     public string AuthenticationMode { get; set; } = "bearer";
     public bool RequireHttps { get; set; } = true;
     public string? CredentialName { get; set; }
@@ -94,7 +95,7 @@ public static class LauncherConfigValidator
             throw new InvalidOperationException("schemaVersion 2 production config requires security.credentialName.");
         if (config.Security.MaxCatalogBytes is < 1024 or > 64 * 1024 * 1024)
             throw new InvalidOperationException("security.maxCatalogBytes is outside the supported range.");
-        if (config.Security.MaxManifestBytes is < 1024 or > 128 * 1024 * 1024)
+        if (config.Security.MaxManifestBytes is < 1024 or > LauncherSecurityConfig.MaximumManifestBytes)
             throw new InvalidOperationException("security.maxManifestBytes is outside the supported range.");
         if (config.Security.MaxManifestFiles is < 1 or > 1_000_000)
             throw new InvalidOperationException("security.maxManifestFiles is outside the supported range.");

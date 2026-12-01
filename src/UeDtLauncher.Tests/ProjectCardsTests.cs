@@ -458,6 +458,28 @@ public sealed class ProjectCardsTests
         Assert.Contains("이전 설치 버전", fixture.Find<TextBlock>("project-state-guidance").Text);
     }
 
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecommendationWaitsForCatalogAndUsesTheSameInstallAction(bool cancelled)
+    {
+        using var fixture = new Fixture { Allowed = ["a"] };
+        fixture.Backend.PreviousVersion = "2.0.0";
+        await fixture.Refresh();
+        fixture.Backend.PreviousCatalog = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dialog = Assert.Single(fixture.Window.OwnedWindows);
+        Click(dialog.GetLogicalDescendants().OfType<Button>().Single(control => Id(control) == "recommendation-change"));
+        await WaitFor(() => fixture.Backend.RuntimeReads.Count == 2);
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal("서버 요청 한도로 60초 대기 중", fixture.Find<TextBlock>("operation-status").Text);
+        Assert.True(fixture.Find<Button>("cancel-operation").IsEnabled);
+        if (cancelled) Click(fixture.Find<Button>("cancel-operation"));
+        else fixture.Backend.PreviousCatalog.SetResult();
+        await WaitFor(() => !fixture.Model.Running);
+        Assert.Equal(cancelled ? 0 : 1, fixture.Backend.Executions);
+        Assert.Equal(cancelled ? null : "1.0.0", fixture.Backend.ExecutedSelection?.Version);
+    }
+
     [AvaloniaFact]
     public async Task RunningRecommendationUsesItsOwnObservation()
     {
@@ -603,6 +625,7 @@ public sealed class ProjectCardsTests
         public TaskCompletionSource? FirstCheck { get; set; }
         public Dictionary<int, TaskCompletionSource> CheckBarriers { get; } = new();
         public TaskCompletionSource? CompleteExecution { get; set; }
+        public TaskCompletionSource? PreviousCatalog { get; set; }
         public RuntimeObservation? Runtime { get; set; } = new(RuntimeState.Quiescent, "fixture", "fixture");
         public RuntimeObservation? PreviousRuntime { get; set; } = new(RuntimeState.Quiescent, "fixture", "fixture");
         public string? PreviousVersion { get; set; }
@@ -646,14 +669,19 @@ public sealed class ProjectCardsTests
             finally { _concurrentChecks--; }
         }
 
-        public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config,
-            CancellationToken token = default)
+        public async Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config,
+            CancellationToken token = default, Action<LauncherProgress>? progress = null)
         {
             Assert.Equal("exact", context.VersionPolicy);
             Assert.Equal(LastActiveVersion ?? PreviousVersion, context.RequestedVersion);
             Assert.Equal(LastActiveVersion ?? PreviousVersion, context.Selection?.Version);
             RuntimeReads.Add(context.Selection!);
-            return Task.FromResult(PreviousRuntime);
+            if (PreviousCatalog is { } wait)
+            {
+                progress?.Invoke(new("RateLimitWait", DistributionReadRetry.WaitMessage(60)));
+                await wait.Task.WaitAsync(token);
+            }
+            return PreviousRuntime;
         }
 
         public async Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context, LauncherConfig config,

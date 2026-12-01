@@ -70,9 +70,9 @@ public sealed partial class MainWindow
 
     private async Task<RuntimeObservation?> ObservePreviousRecommendationRuntimeAsync(ProjectUiConfig project,
         LauncherUiOperationContext context, RecommendationChange change,
-        CancellationToken token = default)
+        CancellationToken token = default, Action<LauncherProgress>? progress = null)
     {
-        var (target, config, observation) = await ReadPreviousRecommendationRuntimeAsync(project, context, change, token);
+        var (target, config, observation) = await ReadPreviousRecommendationRuntimeAsync(project, context, change, token, progress: progress);
         token.ThrowIfCancellationRequested();
         TrackPreviousRuntime(target, config ?? _config, observation, context, appliesRecommendation: true);
         return observation;
@@ -80,7 +80,7 @@ public sealed partial class MainWindow
 
     private async Task<(LauncherUiOperationContext Target, LauncherConfig? Config, RuntimeObservation Observation)>
         ReadPreviousRecommendationRuntimeAsync(ProjectUiConfig project, LauncherUiOperationContext context,
-            RecommendationChange change, CancellationToken token, bool readOnly = false)
+            RecommendationChange change, CancellationToken token, bool readOnly = false, Action<LauncherProgress>? progress = null)
     {
         // A separate authorized read checks the previous installation. The operation context stays on the recommendation.
         var previous = change.Previous;
@@ -89,7 +89,7 @@ public sealed partial class MainWindow
         try
         {
             config = await RunProjectConfig(project, read, readOnly: readOnly, token: token);
-            var observation = await _uiBackend.ReadAuthorizedRuntimeAsync(read, config, token);
+            var observation = await _uiBackend.ReadAuthorizedRuntimeAsync(read, config, token, progress);
             return (read, config, LauncherDashboardViewModel.RequireRuntimeObservation(observation));
         }
         catch (Exception error) when (!token.IsCancellationRequested)
@@ -105,12 +105,12 @@ public sealed partial class MainWindow
             : null;
 
     private async Task<bool> CanMutateRecommendationAsync(LauncherUiOperationContext context, RecommendationChange? interrupted,
-        CancellationToken token)
+        CancellationToken token, Action<LauncherProgress> progress)
     {
         var current = CheckedRecommendationFor(context);
         foreach (var change in new[] { current, interrupted }.OfType<RecommendationChange>().Distinct())
         {
-            var priorRuntime = await ObservePreviousRecommendationRuntimeAsync(_selectedProject, context, change, token);
+            var priorRuntime = await ObservePreviousRecommendationRuntimeAsync(_selectedProject, context, change, token, progress);
             if (context != CaptureUiOperation())
                 throw new InvalidDataException("선택한 배포가 변경되었습니다. 다시 확인해 주세요.");
             if (ApplyPreviousRuntimeBlock(priorRuntime)) return false;
