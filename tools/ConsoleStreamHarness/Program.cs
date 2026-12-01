@@ -149,6 +149,8 @@ internal static class Native
         }
         $stderr = (& $launcher --powershell run --config $missing 2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }) -join [char]10
         if ($LASTEXITCODE -ne 1 -or $stderr -notmatch '다음 조치.*지원 ID') { throw 'Korean stderr did not survive' }
+        $argumentError = (& $launcher --powershell doctor --format 2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }) -join [char]10
+        if ($LASTEXITCODE -ne 2 -or $argumentError -notmatch '다음 조치.*지원 ID') { throw 'Argument error lost its standard format' }
         $json = ((& $launcher --powershell doctor --config $missing --format json | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
         if ($LASTEXITCODE -ne 1 -or -not $json.supportId) { throw 'Piped JSON did not parse' }
         & $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ } | Out-File -Encoding utf8 -LiteralPath $file

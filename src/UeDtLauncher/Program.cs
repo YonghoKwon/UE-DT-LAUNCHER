@@ -43,7 +43,9 @@ public static partial class Program
             if (OperatingSystem.IsWindows() && powershell)
             {
                 var cli = CliArgs(args, Has(args, "--cli"));
-                var format = Get(cli, "--format");
+                var formatIndex = Array.FindIndex(cli, arg => arg.Equals("--format", StringComparison.OrdinalIgnoreCase));
+                // MainAsync owns argument validation and the associated support ID.
+                var format = formatIndex >= 0 && formatIndex + 1 < cli.Length ? cli[formatIndex + 1] : null;
                 var json = format == "json" || format is null && cli.FirstOrDefault() is "doctor" or "--build-info";
                 CliErrors.ConfigurePowerShellRedirectedConsole(quoteOutput: !json);
             }
