@@ -51,7 +51,9 @@ public static partial class LauncherPaths
         string? installPathOverride = null)
     {
         var fullConfigPath = Path.GetFullPath(configPath);
-        config.InstallDir = ResolveConfigRelative(fullConfigPath, installPathOverride ?? config.InstallDir);
+        config.ConfiguredInstallRoot ??= ResolveConfigRelative(fullConfigPath, config.InstallDir);
+        config.InstallDir = installPathOverride is null
+            ? config.ConfiguredInstallRoot : ResolveConfigRelative(fullConfigPath, installPathOverride);
         if (!string.IsNullOrWhiteSpace(config.DistributionServerUrl))
         {
             config.CatalogUrl = config.DistributionServerUrl.TrimEnd('/') + "/api/v1/catalog";

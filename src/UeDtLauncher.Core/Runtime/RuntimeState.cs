@@ -213,6 +213,7 @@ public static class RuntimeStore
         ValidateRecoveryOwner(config, actor);
         if (!confirm) return Observe(config);
         using var lane = RuntimeServiceState.Lock(config);
+        using var generation = config.PortableConfigGeneration?.OpenCurrent();
         using var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
         return RecoverUnderLock(config, actor);
     }

@@ -15,6 +15,7 @@ public sealed class LauncherConfig
     public string? CatalogUrl { get; set; }
     public string? DistributionServerUrl { get; set; }
     [JsonIgnore] public string? VersionedInstallRoot { get; set; }
+    [JsonIgnore] internal string? ConfiguredInstallRoot { get; set; }
     [JsonIgnore] internal PortableConfigGeneration? PortableConfigGeneration { get; set; }
     [JsonIgnore] public ReleaseSelection? SelectedRelease { get; set; }
     [JsonIgnore] public ManagedClientPresentation? ManagedPresentation { get; set; }
@@ -42,6 +43,8 @@ public sealed class LauncherConfig
     public string InstallDir { get; set; } = "app";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, PortableInstallLocationOverride>? PortableInstallLocations { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? PortableServiceStateGenerations { get; set; }
     // Runtime state is isolated per project/platform below this directory.
     // The legacy path fields remain part of the config schema so a single-project
     // installation can be migrated safely on first use.

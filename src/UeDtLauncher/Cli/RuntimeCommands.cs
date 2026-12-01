@@ -10,8 +10,8 @@ public static partial class Program
         if (action is not ("inspect" or "recover")) throw new ArgumentException("runtime supports inspect or recover.");
         var configPath = Required(args, "--config");
         var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
-        var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : display;
-        if (!config.IsManagedDeployment) { LauncherPaths.ResolveInPlace(config, configPath); LauncherConfigValidator.Validate(config); }
+        var config = display.IsManagedDeployment ? ManagedClientContext.Create(display)
+            : await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
         if (config.IsManagedDeployment || !string.IsNullOrWhiteSpace(config.DistributionServerUrl))
         {
             var version = Get(args, "--version") ?? (config.VersionPolicy == "exact" ? config.RequestedVersion : null)

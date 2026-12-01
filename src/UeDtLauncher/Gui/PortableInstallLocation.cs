@@ -260,6 +260,7 @@ internal sealed partial class PortableInstallLocation
         if (new DriveInfo(stageVolume).DriveType != DriveType.Fixed)
             throw new IOException("설치 준비 경로에 로컬 고정 드라이브가 필요합니다.");
         SafePath.EnsureNoReparsePoints(stageVolume, plan.StagingDirectory);
+        if (bytes == 0) return;
         if (SafePath.FileSystemComparer.Equals(VolumeIdentity(volume), VolumeIdentity(stageVolume)))
             EnsureSpace(plan.Root, checked(bytes * 2), available);
         else

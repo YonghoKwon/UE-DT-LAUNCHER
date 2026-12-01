@@ -27,6 +27,7 @@ internal sealed partial class PortableInstallLocation
             string.IsNullOrWhiteSpace(source.CatalogUrl) && string.IsNullOrWhiteSpace(source.Security.CredentialName))
             throw new InvalidOperationException("서명된 파일 배포만 새 위치에 다시 설치할 수 있습니다.");
         await RequireReinstallSourceAsync(source, manifest, token);
+        RuntimeServiceState.RequireRelocationSource(source, manifest.Manifest.Version);
 
         if (!Path.IsPathFullyQualified(root)) throw new IOException("로컬 설치 폴더를 선택해 주세요.");
         var choice = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
@@ -62,17 +63,19 @@ internal sealed partial class PortableInstallLocation
         var destination = new Destination(choice, directory, source.StateRootDir, target.StagingDir,
             manifest.Manifest.Files.Sum(file => file.Size), manifest.Manifest.Files.Select(file => file.Path).ToArray(),
             protectedPaths, source);
-        ValidateDestination(destination, DiskSpace.AvailableBytes, resuming: prior is not null);
+        destination = await CheckReinstallSpaceAsync(destination, manifest.Manifest, prior, token);
         return new(destination, target, manifest, key, journal, prior ?? intent, prior is not null);
     }
 
     internal async Task ReinstallAsync(ReinstallPlan plan, Action<LauncherProgress> progress, CancellationToken token)
     {
         var source = plan.Destination.ExistingConfiguration;
+        using var service = RuntimeServiceState.Lock(source);
         using var sourceLease = InstallationMutationLease.AcquireMaintenance(source);
         EnsureUnchanged();
         await RequireReinstallSourceAsync(source, plan.Manifest, token);
-        ValidateDestination(plan.Destination, DiskSpace.AvailableBytes, plan.Resuming);
+        var serviceSnapshot = RuntimeServiceState.RequireRelocationSource(source, plan.Manifest.Manifest.Version);
+        await CheckReinstallSpaceAsync(plan.Destination, plan.Manifest.Manifest, plan.Resuming ? plan.Intent : null, token);
         ProbeInstallDirectory(plan.Destination.Root, plan.Destination.InstallDirectory);
         var intent = plan.Intent;
         if (plan.Resuming)
@@ -125,16 +128,15 @@ internal sealed partial class PortableInstallLocation
         // A fresh authenticated read is required even when resuming a previously verified destination.
         await VerifyReinstallAuthorityAsync(plan, token);
 
+        var serviceKey = serviceSnapshot is null ? null : RuntimeServiceState.StageRelocation(plan.Target, serviceSnapshot, intent.Generation);
         ReinstallBoundary.Value?.Invoke("before-activation");
         WithConfigurationSaveLock(() =>
         {
             var updated = (JsonObject)_document.DeepClone();
-            var name = PropertyName(updated, "portableInstallLocations");
-            var locations = updated[name] as JsonObject ?? new JsonObject();
-            var entry = PropertyName(locations, plan.Key);
-            locations[entry] = JsonSerializer.SerializeToNode(
-                new PortableInstallLocationOverride(plan.Target.InstallDir, intent.Generation), JsonFiles.Options);
-            if (locations.Parent is null) updated[name] = locations;
+            UpdateMap(updated, "portableInstallLocations", plan.Key, JsonSerializer.SerializeToNode(
+                new PortableInstallLocationOverride(plan.Target.InstallDir, intent.Generation), JsonFiles.Options)!);
+            if (serviceKey is not null)
+                UpdateMap(updated, "portableServiceStateGenerations", serviceKey, JsonValue.Create(intent.Generation)!);
             SaveConfiguration(updated, () =>
             {
                 token.ThrowIfCancellationRequested();
@@ -145,6 +147,40 @@ internal sealed partial class PortableInstallLocation
                 ValidateTargetInventory(plan, allowOwner: false);
             });
         });
+    }
+
+    private static async Task<Destination> CheckReinstallSpaceAsync(Destination plan, LauncherManifest manifest,
+        ReinstallIntent? intent, CancellationToken token)
+    {
+        if (intent is null)
+        {
+            ValidateDestination(plan, DiskSpace.AvailableBytes);
+            return plan;
+        }
+        var withoutPayload = plan with { PayloadBytes = 0 };
+        ValidateDestination(withoutPayload, DiskSpace.AvailableBytes, resuming: true);
+        if (intent.Verified) return withoutPayload;
+
+        long remaining = 0;
+        foreach (var file in manifest.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = SafePath.ResolveInsideChecked(plan.InstallDirectory, file.Path);
+            if (!File.Exists(path) || new FileInfo(path).Length != file.Size ||
+                !await Hashing.Sha256MatchesAsync(path, file.Sha256, token))
+                remaining = checked(remaining + file.Size);
+        }
+        var outstanding = plan with { PayloadBytes = remaining };
+        ValidateDestination(outstanding, DiskSpace.AvailableBytes, resuming: true);
+        return outstanding;
+    }
+
+    private static void UpdateMap(JsonObject document, string property, string key, JsonNode value)
+    {
+        var name = PropertyName(document, property);
+        if (document[name] is null) document[name] = new JsonObject();
+        var map = document[name] as JsonObject ?? throw new InvalidDataException("설치 위치 설정을 확인할 수 없습니다.");
+        map[PropertyName(map, key)] = value;
     }
 
     private async Task VerifyReinstallAuthorityAsync(ReinstallPlan plan, CancellationToken token)

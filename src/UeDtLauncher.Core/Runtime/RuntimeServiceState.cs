@@ -10,21 +10,42 @@ public sealed record ServiceRuntimeSnapshot(int SchemaVersion, string Installati
 public static class RuntimeServiceState
 {
     private sealed record LegacySelection(string InstallationId, string Version);
-    private static string Root(LauncherConfig config)
+    private static string TrackKey(LauncherConfig config)
     {
         var parts = new[] { config.ProjectId ?? "default", config.Environment, config.Channel, config.TargetPlatform };
         foreach (var part in parts) ReleaseSidecar.Segment(part);
-        return SafePath.ResolveInside(Path.GetFullPath(config.StateRootDir), "service/" + string.Join('/', parts));
+        return string.Join('/', parts);
     }
-    internal static string SnapshotPath(LauncherConfig config) => Path.Combine(Root(config), "service-state.json");
-    public static IDisposable Lock(LauncherConfig config) => SingleInstanceLock.Acquire(Path.Combine(Root(config), "service.lock"));
-    private static bool LegacyExists(LauncherConfig config) => File.Exists(Path.Combine(Root(config),"active.json")) || File.Exists(Path.Combine(Root(config),"failure.json"));
+    private static string LaneRoot(LauncherConfig config) =>
+        SafePath.ResolveInside(config.StateRootDir, "service/" + TrackKey(config));
+
+    internal static string SnapshotPath(LauncherConfig config)
+    {
+        var lane = LaneRoot(config);
+        if (!OperatingSystem.IsWindows() || config.IsManagedDeployment ||
+            config.PortableServiceStateGenerations is not { } generations) return Path.Combine(lane, "service-state.json");
+        var matches = generations.Where(pair => SafePath.FileSystemComparer.Equals(pair.Key, TrackKey(config))).ToArray();
+        if (matches.Length == 0) return Path.Combine(lane, "service-state.json");
+        if (matches.Length != 1 || !Guid.TryParseExact(matches[0].Value, "N", out _))
+            throw Blocked("service-state-invalid");
+        return SafePath.ResolveInsideChecked(lane, $"loc/{matches[0].Value}/service-state.json");
+    }
+
+    public static IDisposable Lock(LauncherConfig config) => SingleInstanceLock.Acquire(Path.Combine(LaneRoot(config), "service.lock"));
+    private static bool LegacyExists(LauncherConfig config) =>
+        File.Exists(Path.Combine(LaneRoot(config),"active.json")) || File.Exists(Path.Combine(LaneRoot(config),"failure.json"));
     internal static ServiceRuntimeSnapshot? Read(LauncherConfig config)
     {
         try
         {
-            using var json = RuntimeStatePersistence.ReadSnapshot(SnapshotPath(config));
-            if (json is null) return null;
+            var path = SnapshotPath(config);
+            using var json = RuntimeStatePersistence.ReadSnapshot(path);
+            if (json is null)
+            {
+                if (!SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), LaneRoot(config)))
+                    throw Blocked("service-state-missing");
+                return null;
+            }
             RuntimeStore.RequireFields(json.RootElement,"schemaVersion","installationId","version","phase","generation");
             var value=json.RootElement.Deserialize<ServiceRuntimeSnapshot>(JsonFiles.Options)!;
             if(value.SchemaVersion!=2 || !Enum.IsDefined(value.Phase) || !Guid.TryParseExact(value.Generation,"N",out _) ||
@@ -39,6 +60,35 @@ public static class RuntimeServiceState
     private static void Write(LauncherConfig config, ServiceRuntimeSnapshot value) => RuntimeStatePersistence.WriteSnapshot(SnapshotPath(config), value);
     private static ServiceRuntimeSnapshot New(LauncherConfig config,string version,ServiceRuntimePhase phase) =>
         new(2,RuntimeStore.InstallationId(config),version,config.SelectedRelease,phase,Guid.NewGuid().ToString("N"));
+
+    internal static ServiceRuntimeSnapshot? RequireRelocationSource(LauncherConfig source, string version)
+    {
+        var snapshot = Read(source);
+        if (snapshot is null)
+        {
+            if (LegacyExists(source)) throw Blocked("legacy-service-review");
+        }
+        else if (snapshot.InstallationId != RuntimeStore.InstallationId(source) || snapshot.Release != source.SelectedRelease ||
+                 snapshot.Version != version || snapshot.Phase != ServiceRuntimePhase.Ready)
+            throw Blocked("service-recovery-required");
+        return snapshot;
+    }
+
+    // The caller owns the stable track lock. Publish the returned key and generation with the new install location.
+    internal static string StageRelocation(LauncherConfig destination, ServiceRuntimeSnapshot source, string generation)
+    {
+        var key = TrackKey(destination);
+        var values = destination.PortableServiceStateGenerations is { } current
+            ? new Dictionary<string, string>(current, SafePath.FileSystemComparer)
+            : new Dictionary<string, string>(SafePath.FileSystemComparer);
+        values[key] = generation;
+        destination.PortableServiceStateGenerations = values;
+        Write(destination, New(destination, source.Version, ServiceRuntimePhase.Ready) with
+        {
+            AcknowledgedBy = source.AcknowledgedBy
+        });
+        return key;
+    }
     internal static void RequireLaunch(LauncherConfig config, bool serviceStart)
     {
         var snapshot=Read(config);
@@ -66,12 +116,23 @@ public static class RuntimeServiceState
         {
             var track=SafePath.ResolveInside(config.StateRootDir,string.Join('/',config.SelectedRelease.ProjectId,config.SelectedRelease.Environment,config.SelectedRelease.Channel));
             if(Directory.Exists(track) && Directory.EnumerateFiles(track,"installed-manifest.json",SearchOption.AllDirectories)
-                .Any(p=>!SafePath.FileSystemComparer.Equals(Path.GetFullPath(p),Path.GetFullPath(config.InstalledManifestPath))))
+                .Any(p=>!SafePath.FileSystemComparer.Equals(Path.GetFullPath(p),Path.GetFullPath(config.InstalledManifestPath)) &&
+                    IsActiveInstallationRecord(config, track, p)))
                 throw Blocked("service-selection-required");
         }
         if(File.Exists(config.InstalledManifestPath) && JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath).GetAwaiter().GetResult().Version!=version)
             throw Blocked("service-transition-required");
         Write(config,New(config,version,ServiceRuntimePhase.Ready));
+    }
+
+    private static bool IsActiveInstallationRecord(LauncherConfig config, string track, string path)
+    {
+        var rel = Path.GetRelativePath(track, path).Split(Path.DirectorySeparatorChar);
+        if (rel.Length < 3 || config.SelectedRelease is not { } selection) return true;
+        var release = selection with { Version = rel[0], Platform = rel[1] };
+        if (PortableInstallLocations.Find(config, release.ReleaseId, release.Platform) is null) return true;
+        return SafePath.FileSystemComparer.Equals(path,
+            Path.Combine(VersionedReleasePaths.StateDirectory(config, release), "installed-manifest.json"));
     }
     internal static void Starting(LauncherConfig config,string? backup)
     {
@@ -109,13 +170,14 @@ public static class RuntimeServiceState
         RuntimeRecoveryRequest.Validate(config,true,version);
         RuntimeStore.ValidateRecoveryOwner(config,actor);
         using var lane=Lock(config);
+        using var generation=config.PortableConfigGeneration?.OpenCurrent();
         var current=Read(config);
         string previousVersion=current?.Version ?? version;
         LauncherConfig? previous=null;
         if(current is not null) previous=PreviousConfig(config,current.Version,current.InstallationId,current.Release);
         else if(LegacyExists(config))
         {
-            var path=Path.Combine(Root(config),"active.json");
+            var path=Path.Combine(LaneRoot(config),"active.json");
             if(!File.Exists(path)) throw Blocked("legacy-service-unresolved");
             using var json=JsonDocument.Parse(File.ReadAllText(path));
             RuntimeStore.RequireFields(json.RootElement,"installationId","version");
