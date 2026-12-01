@@ -15,6 +15,8 @@ from pathlib import Path
 import os
 import re
 import shutil
+import shlex
+import signal
 import subprocess
 import sys
 import tarfile
@@ -23,6 +25,7 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 NAME = "UeDtLauncher"
+INSTALLER = str(REPO / "scripts/install-linux-portable.py")
 
 
 @contextmanager
@@ -67,15 +70,18 @@ def test(launcher, old_launcher, root, archive=None):
     config = pc / "launcher.config.json"
     installed = install / NAME
 
-    def invoke(bundle=archive, digest=approved_sha, destination=install, expected=0):
-        return run([sys.executable, str(REPO / "scripts/install-linux-portable.py"), "--archive", str(bundle),
-                    "--sha256", digest, "--install-dir", str(destination), "--config", str(config)],
-                   root, expected)
+    def invoke(bundle=archive, digest=approved_sha, destination=install, expected=0, settings=config, wrapper=None):
+        prefix = [sys.executable, INSTALLER] if wrapper is None else [sys.executable, "-c", wrapper, INSTALLER]
+        return run(prefix + ["--archive", str(bundle), "--sha256", digest,
+                             "--install-dir", str(destination), "--config", str(settings)], root, expected)
 
     assert "SHA-256" in invoke(digest="0" * 64, expected=1)
     assert not install.exists() and not config.exists()
     first = invoke()
-    assert "enroll prepare --profile" in first and "4294967296" in first
+    next_step = next(line.split(": ", 1)[1] for line in first.splitlines() if line.startswith("등록 전 PC: "))
+    assert "--profile" not in next_step and "4294967296" in first
+    run(shlex.split(next_step), root)
+    assert (root / "enrollment/lab-pc01.enroll.json").is_file()
     assert os.access(str(installed), os.X_OK)
     assert sha256(installed) == sha256(launcher)
     assert not config.exists() and not (install / (NAME + ".previous")).exists()
@@ -104,6 +110,24 @@ def test(launcher, old_launcher, root, archive=None):
     assert sha256(installed) == sha256(launcher)
     assert sha256(install / (NAME + ".previous")) == old_sha
     assert sha256(config) == config_sha and all(sha256(item) == value for item, value in state.items())
+    current_inode = installed.stat().st_ino
+    assert "이미 설치됨" in invoke()
+    assert installed.stat().st_ino == current_inode and sha256(install / (NAME + ".previous")) == old_sha
+
+    alias_parent = root / "config-parent-alias"
+    alias_parent.symlink_to(install, target_is_directory=True)
+    previous = install / (NAME + ".previous")
+    previous.write_bytes(b'{"performance":{"resumeCacheBytes":512}}')
+    previous_sha = sha256(previous)
+    assert "충돌" in invoke(settings=alias_parent / previous.name, expected=1)
+    linked_config = pc / "linked-config.json"
+    os.link(str(previous), str(linked_config))
+    assert "충돌" in invoke(settings=linked_config, expected=1)
+    linked_config.unlink()
+    assert sha256(previous) == previous_sha and sha256(installed) == sha256(launcher)
+    previous.unlink()
+    assert "충돌" in invoke(settings=alias_parent / previous.name, expected=1)
+    assert not previous.exists()
     for setting, message in (("0", "명시 0"), ("null", "기본")):
         config.write_text('{"performance":{"resumeCacheBytes":' + setting + '}}', encoding="utf-8")
         digest = sha256(config)
@@ -164,6 +188,53 @@ def test(launcher, old_launcher, root, archive=None):
     assert sha256(installed) == sha256(launcher)
     assert all(sha256(item) == value for item, value in state.items())
     assert not list(install.glob(".portable-install-*"))
+    test_interrupted(invoke, install, launcher)
+
+
+def test_interrupted(invoke, install, launcher):
+    import_module = """
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location("installer", sys.argv.pop(1))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+"""
+    for after_rename in (False, True):
+        installed = install / NAME
+        installed.write_bytes(b"isolated old version before interruption")
+        old_sha = sha256(installed)
+        interrupt = import_module + """
+replace = os.replace
+def stop_at_publication(src, dst):
+    if os.path.basename(dst) == "UeDtLauncher":
+        if AFTER:
+            replace(src, dst)
+        os.kill(os.getpid(), signal.SIGKILL)
+    return replace(src, dst)
+os.replace = stop_at_publication
+sys.exit(module.main())
+""".replace("AFTER", repr(after_rename))
+        invoke(wrapper=interrupt, expected=-signal.SIGKILL)
+        assert sha256(installed) == (sha256(launcher) if after_rename else old_sha)
+        work = install / ".portable-install-work"
+        assert (work / "install-owner.json").is_file()
+        stale = work / "native" / "discard-after-crash"
+        stale.parent.mkdir(exist_ok=True)
+        stale.write_bytes(b"staged fixture data")
+        retry = import_module + """
+from collections import namedtuple
+usage = namedtuple("usage", "total used free")
+module.shutil.disk_usage = lambda path: usage(100, 0, 0 if os.path.exists(STALE) else 100)
+sys.exit(module.main())
+""".replace("STALE", repr(str(stale)))
+        invoke(wrapper=retry)
+        assert sha256(installed) == sha256(launcher)
+        assert sha256(install / (NAME + ".previous")) == old_sha
+        assert not work.exists()
+
+    work.mkdir(mode=0o700)
+    (work / "unregistered").write_bytes(b"unrelated")
+    assert "소유를 확인" in invoke(expected=1)
+    assert (work / "unregistered").read_bytes() == b"unrelated"
 
 
 def main():
