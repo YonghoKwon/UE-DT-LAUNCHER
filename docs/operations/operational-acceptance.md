@@ -49,3 +49,5 @@ python tools/prepare-company-acceptance.py --platform windows --package C:\Deplo
 ```
 
 운영 승인은 생성된 계획과 별개로 대상 환경에서 실행한 결과에 근거합니다. 계획 생성이 실패하면 정확한 설치본 이름과 새 출력 경로를 확인하세요. 과거 수용 및 제한은 [검증 이력](../reference/archive/README.md)에서 확인합니다.
+
+현장 T16을 준비할 때는 [Windows GUI 수용 체크리스트](../reference/guide-03-launcher-usage.md#현재-gui-수용-체크리스트)의 고정 게시본 결과와 잔여 검증 조건을 함께 확인하세요.
