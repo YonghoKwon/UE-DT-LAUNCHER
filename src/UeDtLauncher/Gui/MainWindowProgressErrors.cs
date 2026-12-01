@@ -76,6 +76,9 @@ public sealed partial class MainWindow : Window
             var mutation = id is "primary-action" or "update" or "repair" or "rollback" or "resume-operation" or "cache-clear" or "backup-cleanup";
             button.IsEnabled = !busy && (!mutation || (HasProject && _viewModel.GeneralState != GeneralLauncherState.RuntimeBlocked && (!_readOnlyRecoveryFollowUp || id == "primary-action"))) &&
                 (!Equals(button.Tag, "general-primary-action") || (HasProject && (IsDeveloper || _viewModel.PrimaryAction != PrimaryActionKind.Disabled)));
+            if (IsDeveloper && UsesDistributionServer && (id is "primary-action" or "update") &&
+                !_readOnlyRecoveryFollowUp && SelectedCatalogRelease() is null)
+                button.IsEnabled = false;
             if (_config.IsManagedDeployment && id is "cache-clear" or "backup-cleanup")
             {
                 button.IsEnabled = false;

@@ -14,80 +14,137 @@ public sealed partial class MainWindow
 {
     private bool _developerNotesExpanded;
     private ContentControl? _developerServiceVersion;
+    private const string SelectDeveloperVersionGuidance = "특정 버전을 선택한 뒤 설치 상태를 확인하세요.";
+    private bool NeedsDeveloperVersion => IsDeveloper && UsesDistributionServer &&
+        _config.VersionPolicy == "exact" && SelectedCatalogRelease() is null;
+
+    private sealed record DeveloperFilterChoice(string Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed class DeveloperVersionPanel : VirtualizingStackPanel
+    {
+        protected override Control? ScrollIntoView(int index)
+        {
+            var row = base.ScrollIntoView(index);
+            if (row is null || IndexFromContainer(row) >= 0 || !Children.Contains(row)) return row;
+
+            // Avalonia 11.3.14 can leave a temporary row attached when layout cannot
+            // adopt it during ScrollIntoView. Only discard that unindexed container.
+            ItemContainerGenerator?.ClearItemContainer(row);
+            RemoveInternalChild(row);
+            return ContainerFromIndex(index);
+        }
+    }
 
     private Control EnterpriseFilters()
     {
         var track = HasProject ? MatchingReleases().ToArray() : [];
         var release = HasProject ? SelectedCatalogRelease() : null;
-        var environment = DeveloperFilter("환경", _config.Environment, ["prod", "dev"], value => _config.Environment = value);
-        var channel = DeveloperFilter("채널", _config.Channel, ["stable", "beta", "dev"], value => _config.Channel = value);
-        var policy = DeveloperFilter("버전 정책", _config.VersionPolicy, ["latest", "exact"], value => _config.VersionPolicy = value);
+        var allowed = HasProject
+            ? _catalog.Releases.Where(item => item.ProjectId.Equals(_selectedProject.ProjectId, StringComparison.OrdinalIgnoreCase) &&
+                item.Platform.Equals(CurrentPlatform, StringComparison.OrdinalIgnoreCase)).ToArray()
+            : [];
+        var channelsByEnvironment = allowed.GroupBy(item => item.Environment, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Select(item => item.Channel)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+                StringComparer.OrdinalIgnoreCase);
+        var currentEnvironment = _config.Environment ?? string.Empty;
+        var environment = DeveloperFilter("환경", currentEnvironment,
+            channelsByEnvironment.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray(), value =>
+            {
+                var allowedChannels = channelsByEnvironment[value];
+                var nextChannel = allowedChannels.Contains(_config.Channel, StringComparer.OrdinalIgnoreCase)
+                    ? _config.Channel : allowedChannels[0];
+                SetDeveloperTrack(value, nextChannel);
+            });
+        var channel = DeveloperFilter("채널", _config.Channel,
+            channelsByEnvironment.GetValueOrDefault(currentEnvironment) ?? [],
+            value => SetDeveloperTrack(currentEnvironment, value));
+        var policy = DeveloperFilter("버전 정책", _config.VersionPolicy, ["latest", "exact"], SetDeveloperVersionPolicy,
+            value => value == "latest" ? "권장 버전" : "특정 버전");
         var exact = _config.VersionPolicy == "exact";
-        var versionLabel = exact ? "요청 버전" : "선택 버전";
+        var versionLabel = exact ? "선택한 버전" : release is { IsLatest: false } ? "최신 배포 버전" : "권장 버전";
         Control version = exact && track.Length != 0
-            ? DeveloperFilter(versionLabel, release?.Version, track.Select(item => item.Version).ToArray(),
-                value => _config.RequestedVersion = value)
+            ? DeveloperFilter("요청 버전", release?.Version, track.Select(item => item.Version).ToArray(),
+                value => _config.RequestedVersion = value, label: versionLabel)
             : new StackPanel
             {
                 Spacing = LauncherVisualTokens.SpaceXs,
                 Children = { Muted(versionLabel, LauncherVisualTokens.FontCaption), Txt(release?.Version ?? "선택 없음", LauncherVisualTokens.FontBody, true) }
             };
 
-        var columns = CurrentLayoutWidth() >= 1100 && _preferences.TextScale <= 1.5 ? 4 : 2;
         var filters = new Grid
         {
-            ColumnDefinitions = new(columns == 4 ? "*,*,*,2*" : "*,*"),
-            RowDefinitions = new(columns == 4 ? "Auto" : "Auto,Auto"),
+            ColumnDefinitions = new("*,*"),
+            RowDefinitions = new("Auto,Auto"),
             ColumnSpacing = LauncherVisualTokens.SpaceMd,
             RowSpacing = LauncherVisualTokens.SpaceSm
         };
-        if (release is not null)
-        {
-            var withBadge = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = LauncherVisualTokens.SpaceSm };
-            withBadge.Children.Add(version);
-            var badge = DeveloperRecommendationBadge(release);
-            badge.VerticalAlignment = VerticalAlignment.Bottom;
-            withBadge.Children.Add(At(badge, 1));
-            version = withBadge;
-        }
         var fields = new[] { environment, channel, policy, version };
         for (var index = 0; index < fields.Length; index++)
         {
-            Grid.SetRow(fields[index], index / columns);
-            filters.Children.Add(At(fields[index], index % columns));
+            Grid.SetRow(fields[index], index / 2);
+            filters.Children.Add(At(fields[index], index % 2));
         }
-        return Identify(Card(filters, LauncherVisualTokens.SpaceMd), "developer-release-filters", "배포 선택");
+        var panel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm, Children = { filters } };
+        if (exact)
+        {
+            var selection = release is not null ? $"{release.Version} 버전으로 고정됨" :
+                _config.RequestedVersion is not null ? "선택한 버전이 현재 환경·채널에서 확인되지 않습니다." :
+                SelectDeveloperVersionGuidance;
+            panel.Children.Add(Txt(selection, LauncherVisualTokens.FontCaption, true));
+            panel.Children.Add(EnterpriseButton("권장 버전으로 전환", "developer-use-recommended", (_, _) =>
+            {
+                if (_building || _running) return;
+                SetDeveloperVersionPolicy("latest");
+                _workspaceFocus = "filter-버전 정책";
+                SelectionChanged();
+                Build();
+            }));
+        }
+        return Identify(Card(panel, LauncherVisualTokens.SpaceMd), "developer-release-filters", "배포 선택");
     }
 
-    private Control DeveloperFilter(string name, string? current, IReadOnlyList<string> values, Action<string> apply)
+    private void SetDeveloperVersionPolicy(string policy)
     {
-        var label = Muted(name, LauncherVisualTokens.FontCaption);
+        _config.VersionPolicy = policy;
+        _config.RequestedVersion = null;
+    }
+
+    private void SetDeveloperTrack(string environment, string channel)
+    {
+        _config.Environment = environment;
+        _config.Channel = channel;
+        _config.RequestedVersion = null;
+    }
+
+    private Control DeveloperFilter(string name, string? current, IReadOnlyList<string> values, Action<string> apply,
+        Func<string, string>? display = null, string? label = null)
+    {
+        var caption = Muted(label ?? name, LauncherVisualTokens.FontCaption);
+        var choices = values.Select(value => new DeveloperFilterChoice(value, display?.Invoke(value) ?? value)).ToArray();
         var combo = Identify(new ComboBox
         {
-            ItemsSource = values,
-            SelectedItem = values.FirstOrDefault(value => string.Equals(value, current, StringComparison.OrdinalIgnoreCase)),
+            ItemsSource = choices,
+            SelectedItem = choices.FirstOrDefault(choice => string.Equals(choice.Value, current, StringComparison.OrdinalIgnoreCase)),
             PlaceholderText = "선택",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             FontSize = LauncherVisualTokens.FontBody * _preferences.TextScale,
             MinHeight = 36
-        }, "filter-" + name, name);
-        AutomationProperties.SetLabeledBy(combo, label);
+        }, "filter-" + name, label ?? name);
+        AutomationProperties.SetLabeledBy(combo, caption);
         _selectionControls.Add(combo);
         combo.SelectionChanged += (_, _) =>
         {
-            if (_building || _running || combo.SelectedItem is not string value ||
-                string.Equals(value, current, StringComparison.OrdinalIgnoreCase)) return;
-            apply(value);
+            if (_building || _running || combo.SelectedItem is not DeveloperFilterChoice choice ||
+                string.Equals(choice.Value, current, StringComparison.OrdinalIgnoreCase)) return;
+            apply(choice.Value);
             SelectionChanged();
             Build();
         };
-        return new StackPanel { Spacing = LauncherVisualTokens.SpaceXs, Children = { label, combo } };
-    }
-
-    private Border DeveloperRecommendationBadge(CatalogReleaseOption release)
-    {
-        return DeveloperReleaseBadge(DeveloperRecommendationLabel(release),
-            release.IsLatest ? StatusBrush(LauncherStatusTone.Normal) : MutedBrush());
+        return new StackPanel { Spacing = LauncherVisualTokens.SpaceXs, Children = { caption, combo } };
     }
 
     private Border DeveloperReleaseBadge(string text, IBrush foreground)
@@ -104,32 +161,38 @@ public sealed partial class MainWindow
         };
     }
 
-    private WrapPanel DeveloperVersionBadges(CatalogReleaseOption release, double fontSize)
+    private WrapPanel DeveloperVersionBadges(CatalogReleaseOption release, double fontSize, bool recommended, bool pinned)
     {
         var line = new WrapPanel
         {
             ItemSpacing = LauncherVisualTokens.SpaceSm,
-            Children = { Txt(release.Version, fontSize, true), DeveloperRecommendationBadge(release) }
+            Children = { Txt(release.Version, fontSize, true) }
         };
-        if (release.Build is UnrealPackageBuild.Shipping or UnrealPackageBuild.Development)
-            line.Children.Add(DeveloperReleaseBadge(release.Build == UnrealPackageBuild.Shipping ? "Shipping" : "Development", MutedBrush()));
+        if (recommended) line.Children.Add(DeveloperReleaseBadge("권장 버전", StatusBrush(LauncherStatusTone.Normal)));
+        if (pinned) line.Children.Add(DeveloperReleaseBadge("선택한 버전", StatusBrush(LauncherStatusTone.Progress)));
+        if (DeveloperBuildLabel(release) is { } build) line.Children.Add(DeveloperReleaseBadge(build, MutedBrush()));
         return line;
     }
 
-    private static string DeveloperRecommendationLabel(CatalogReleaseOption release) =>
-        release.IsLatest ? "현재 추천" : "추천 아님";
+    private static string? DeveloperBuildLabel(CatalogReleaseOption release) => release.Build switch
+    {
+        UnrealPackageBuild.Shipping => "Shipping",
+        UnrealPackageBuild.Development => "Development",
+        _ => null
+    };
 
     private Control DeveloperSelectionPanels()
     {
         var release = SelectedCatalogRelease();
-        var recommendation = MatchingReleases().FirstOrDefault(item => item.IsLatest);
+        var recommendation = MatchingReleases().FirstOrDefault(release => release.IsLatest);
         var deployment = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
         deployment.Children.Add(Txt("선택한 배포", LauncherVisualTokens.FontSection, true));
         if (release is null)
-            deployment.Children.Add(Muted("선택한 배포 없음", LauncherVisualTokens.FontBody));
+            deployment.Children.Add(Muted("선택한 배포가 없습니다. 환경·채널과 버전 선택을 확인하세요.", LauncherVisualTokens.FontBody));
         else
         {
-            deployment.Children.Add(DeveloperVersionBadges(release, LauncherVisualTokens.FontStatus));
+            deployment.Children.Add(DeveloperVersionBadges(release, LauncherVisualTokens.FontStatus,
+                ReferenceEquals(release, recommendation), _config.VersionPolicy == "exact"));
             var notes = Identify(ScaleHeader(new Expander
             {
                 Header = "바뀐 점",
@@ -140,7 +203,8 @@ public sealed partial class MainWindow
             {
                 if (args.Property == Expander.IsExpandedProperty) _developerNotesExpanded = notes.IsExpanded;
             };
-            deployment.Children.Add(KeyValue("현재 추천 버전", recommendation?.Version ?? "지정된 버전 없음"));
+            if (!ReferenceEquals(release, recommendation))
+                deployment.Children.Add(KeyValue("권장 버전", recommendation?.Version ?? "지정된 버전 없음"));
             deployment.Children.Add(notes);
         }
 
@@ -156,7 +220,7 @@ public sealed partial class MainWindow
         if (status is not null)
         {
             if (status.IsInstalled && status.InstalledVersion is { } version)
-                installation.Children.Add(KeyValue("설치 버전", version));
+                installation.Children.Add(KeyValue("설치된 버전", version));
             installation.Children.Add(KeyValue("백업", status.HasBackup ? "있음" : "없음"));
             if (status.PreviousInstallation is { } previous)
                 installation.Children.Add(KeyValue("마지막으로 쓴 버전", $"{previous.Release.Version} (기록)"));
@@ -182,11 +246,13 @@ public sealed partial class MainWindow
     {
         var allowed = MatchingReleases().ToArray();
         var selected = SelectedCatalogRelease();
+        var recommended = allowed.FirstOrDefault(release => release.IsLatest);
+        var pinned = _config.VersionPolicy == "exact" ? selected : null;
         var body = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
         body.Children.Add(Txt("버전 목록", LauncherVisualTokens.FontSection, true));
         if (allowed.Length == 0)
         {
-            body.Children.Add(Muted("이 배포 트랙에 허용된 버전이 없습니다.", LauncherVisualTokens.FontBody));
+            body.Children.Add(Muted("이 환경·채널에 허용된 버전이 없습니다. 환경·채널을 확인하세요.", LauncherVisualTokens.FontBody));
         }
         else
         {
@@ -195,8 +261,9 @@ public sealed partial class MainWindow
                 // Initial selection must not scroll the containing workspace down to this list.
                 AutoScrollToSelectedItem = false,
                 ItemsSource = allowed,
+                ItemsPanel = new FuncTemplate<Panel?>(() => new DeveloperVersionPanel()),
                 ItemTemplate = new FuncDataTemplate<CatalogReleaseOption>((release, _) =>
-                    release is null ? null : DeveloperVersionRow(release)),
+                    release is null ? null : DeveloperVersionRow(release, ReferenceEquals(release, recommended), ReferenceEquals(release, pinned))),
                 SelectedIndex = Array.IndexOf(allowed, selected),
                 MaxHeight = 230,
                 Background = SurfaceBrush
@@ -207,7 +274,11 @@ public sealed partial class MainWindow
                 var release = allowed[args.Index];
                 if (args.Container is ListBoxItem row)
                     row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                Identify(args.Container, DeveloperVersionId(release), $"{release.Version}, {DeveloperRecommendationLabel(release)}");
+                var name = new List<string> { release.Version };
+                if (ReferenceEquals(release, recommended)) name.Add("권장 버전");
+                if (ReferenceEquals(release, pinned)) name.Add("선택한 버전");
+                if (DeveloperBuildLabel(release) is { } build) name.Add(build);
+                Identify(args.Container, DeveloperVersionId(release), string.Join(", ", name));
             };
             _selectionControls.Add(list);
             list.SelectionChanged += (_, _) =>
@@ -256,11 +327,11 @@ public sealed partial class MainWindow
         return DeveloperVersionId(release);
     }
 
-    private Control DeveloperVersionRow(CatalogReleaseOption release)
+    private Control DeveloperVersionRow(CatalogReleaseOption release, bool recommended, bool pinned)
     {
         var firstLine = release.Notes?.Split(['\r', '\n'], 2)[0].Trim();
         var details = new StackPanel { Spacing = LauncherVisualTokens.SpaceXs };
-        details.Children.Add(DeveloperVersionBadges(release, LauncherVisualTokens.FontBody));
+        details.Children.Add(DeveloperVersionBadges(release, LauncherVisualTokens.FontBody, recommended, pinned));
         if (!string.IsNullOrEmpty(firstLine))
         {
             var preview = Muted(firstLine, LauncherVisualTokens.FontCaption);

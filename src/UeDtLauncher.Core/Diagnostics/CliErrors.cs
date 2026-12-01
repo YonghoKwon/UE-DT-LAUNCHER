@@ -128,14 +128,18 @@ public static class CliErrors
     [DllImport("kernel32.dll", EntryPoint = "WriteConsoleW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern bool WriteConsole(IntPtr handle, string text, uint length, out uint written, IntPtr reserved);
 
-    public static string Write(TextWriter output, Exception error, bool details = false, bool server = false)
+    public static string Write(TextWriter output, Exception error, bool details = false, bool server = false, bool multiline = false)
     {
         var code = LauncherFailure.Code(error);
         var guidance = LauncherGuidance.For(error);
         var supportId = Guid.NewGuid().ToString("N");
         var cause = guidance.Message;
         var next = guidance.NextAction;
-        if (error is CliArgumentException) cause = error.Message;
+        if (error is CliArgumentException)
+        {
+            cause = error.Message;
+            if (multiline) next = "--help에서 명령 사용법과 필수 옵션을 확인한 뒤 다시 실행하세요.";
+        }
         if (server)
         {
             (cause, next) = error switch
@@ -149,7 +153,13 @@ public static class CliErrors
             };
         }
         var type = server ? error.GetType().Name + ": " : string.Empty;
-        output.WriteLine($"ERROR [{code}] {type}{cause} 다음 조치: {next} 지원 ID: {supportId}");
+        if (multiline)
+        {
+            output.WriteLine($"ERROR [{code}] {type}{cause}");
+            output.WriteLine($"다음 조치: {next}");
+            output.WriteLine($"지원 ID: {supportId}");
+        }
+        else output.WriteLine($"ERROR [{code}] {type}{cause} 다음 조치: {next} 지원 ID: {supportId}");
         if (details)
         {
             var types = new List<string>();

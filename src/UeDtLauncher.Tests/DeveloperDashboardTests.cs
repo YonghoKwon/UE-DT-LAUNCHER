@@ -34,11 +34,11 @@ public class DeveloperDashboardTests
         Dispatcher.UIThread.RunJobs();
         var rows = versions.Select(item => Assert.IsType<ListBoxItem>(list.ContainerFromItem(item))).ToArray();
         Assert.Equal("developer-version-1.0.0", Id(rows[^1]));
-        Assert.Contains("현재 추천", RowLabels(rows[^1]));
-        Assert.Contains("현재 추천", Labels(Find<Border>(window, "release-info")));
+        Assert.Contains("권장 버전", RowLabels(rows[^1]));
+        Assert.Contains("권장 버전", Labels(Find<Border>(window, "release-info")));
         if (exactGrant)
         {
-            Assert.Contains("추천 아님", RowLabels(rows[0]));
+            Assert.DoesNotContain("권장 버전", RowLabels(rows[0]));
             Assert.Contains("이 버전의 첫 줄", RowLabels(rows[0]));
             Assert.DoesNotContain("두 번째 줄", RowLabels(rows[0]));
             Find<ListBox>(window, "developer-version-list").SelectedIndex = 0;
@@ -48,7 +48,7 @@ public class DeveloperDashboardTests
             Assert.Null(fixture.Model.ProjectStatus);
             var panel = Labels(Find<Border>(window, "release-info"));
             Assert.Contains("2.0.0", panel);
-            Assert.Contains("추천 아님", panel);
+            Assert.Contains("선택한 버전", panel);
             Assert.Contains("1.0.0", panel);
         }
         var labels = string.Join("\n", Labels(window));
@@ -56,6 +56,179 @@ public class DeveloperDashboardTests
                      "설치 목록", "저장소 사용량", "서버 주소", "서비스 버전", "버전 정리",
                      "6.6.6", "7.7.7", "8.8.8", "9.9.9" })
             Assert.DoesNotContain(hidden, labels, StringComparison.Ordinal);
+    }
+
+    [AvaloniaFact]
+    public async Task VersionBadgesNameSupportedBuildsAndTheActionUsesItsDisplayedChoice()
+    {
+        var backend = new Backend();
+        using var fixture = new Fixture([
+            Release("1.0.0", true, build: UnrealPackageBuild.Shipping),
+            Release("2.0.0", false, build: UnrealPackageBuild.Development),
+            Release("3.0.0", false)
+        ], backend: backend);
+        var window = fixture.Window;
+        var list = Find<ListBox>(window, "developer-version-list");
+        list.BringIntoView();
+        Dispatcher.UIThread.RunJobs();
+        var shipping = Assert.IsType<ListBoxItem>(list.ContainerFromIndex(0));
+        var development = Assert.IsType<ListBoxItem>(list.ContainerFromIndex(1));
+        var unspecified = Assert.IsType<ListBoxItem>(list.ContainerFromIndex(2));
+        Assert.Equal("1.0.0, 권장 버전, Shipping", AutomationProperties.GetName(shipping));
+        Assert.Equal("2.0.0, Development", AutomationProperties.GetName(development));
+        Assert.Equal("3.0.0", AutomationProperties.GetName(unspecified));
+        Assert.Contains("Shipping", RowLabels(shipping));
+        Assert.Contains("Development", RowLabels(development));
+        Assert.DoesNotContain(RowLabels(unspecified), label => label is "권장 버전" or "Shipping" or "Development" or "추천 아님");
+        var stale = Find<Button>(window, "update");
+        Assert.Equal("1.0.0 업데이트", AutomationProperties.GetName(stale));
+
+        list.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        var rows = Find<ListBox>(window, "developer-version-list");
+        Assert.Equal("2.0.0, 선택한 버전, Development",
+            AutomationProperties.GetName(Assert.IsType<ListBoxItem>(rows.ContainerFromIndex(1))));
+        Assert.Contains("2.0.0 버전으로 고정됨", Labels(Find<Border>(window, "developer-release-filters")));
+        Assert.Equal("2.0.0 실행", AutomationProperties.GetName(Find<Button>(window, "primary-action")));
+        stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(0, backend.Executions);
+        var exactUpdate = Find<Button>(window, "update");
+        Assert.Equal("2.0.0 업데이트", AutomationProperties.GetName(exactUpdate));
+        exactUpdate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (fixture.Model.Running) await Task.Delay(10, timeout.Token);
+        Assert.Equal(1, backend.Executions);
+        Assert.Equal("2.0.0", backend.ExecutedSelection?.Version);
+
+        window.Activate();
+        Dispatcher.UIThread.RunJobs();
+        var recommended = Find<Button>(window, "developer-use-recommended");
+        recommended.BringIntoView();
+        window.UpdateLayout();
+        Assert.True(recommended.IsEffectivelyEnabled);
+        recommended.Focus(NavigationMethod.Tab);
+        Assert.Same(recommended, window.FocusManager!.GetFocusedElement());
+        window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal("latest", fixture.Model.Config.VersionPolicy);
+        Assert.Null(fixture.Model.Config.RequestedVersion);
+        Assert.Equal("권장 버전", Find<ComboBox>(window, "filter-버전 정책").SelectedItem?.ToString());
+        Assert.True(Find<ComboBox>(window, "filter-버전 정책").IsFocused);
+        Assert.Equal("1.0.0 업데이트", AutomationProperties.GetName(Find<Button>(window, "update")));
+        Assert.Equal(1, backend.Executions);
+    }
+
+    [AvaloniaFact]
+    public void EmptyTrackShowsGuidanceAndCannotExecuteWithoutASelection()
+    {
+        var backend = new Backend();
+        using var fixture = new Fixture([], backend: backend);
+        var window = fixture.Window;
+        Assert.Contains(Labels(window), label => label == "이 환경·채널에 허용된 버전이 없습니다. 환경·채널을 확인하세요.");
+        foreach (var id in new[] { "primary-action", "update" })
+        {
+            var button = Find<Button>(window, id);
+            Assert.False(button.IsEnabled);
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        Assert.Equal(0, backend.Executions);
+    }
+
+    [AvaloniaFact]
+    public void LegacyCatalogFallbackCanBeSelectedWithoutARecommendationBadge()
+    {
+        using var fixture = new Fixture([Release("1.0.0", false)], selectionPolicy: null);
+        var window = fixture.Window;
+        var list = Find<ListBox>(window, "developer-version-list");
+        list.BringIntoView();
+        Dispatcher.UIThread.RunJobs();
+        var row = Assert.IsType<ListBoxItem>(list.ContainerFromIndex(0));
+        Assert.Equal("1.0.0", AutomationProperties.GetName(row));
+        Assert.DoesNotContain("권장 버전", RowLabels(row));
+        Assert.Contains("최신 배포 버전", Labels(Find<Border>(window, "developer-release-filters")));
+        Assert.Equal("1.0.0 업데이트", AutomationProperties.GetName(Find<Button>(window, "update")));
+    }
+
+    [AvaloniaFact]
+    public void TrackSelectorsOnlyOfferChannelsFromTheAuthorizedEnvironmentAndPlatform()
+    {
+        using var fixture = new Fixture([Release("1.0.0", true)]);
+        var window = fixture.Window;
+        string?[] Choices(string id) => Find<ComboBox>(window, id).Items.Select(item => item?.ToString()).ToArray();
+        Assert.Equal(new[] { "dev", "prod" }, Choices("filter-환경"));
+        Assert.Equal(new[] { "beta", "stable" }, Choices("filter-채널"));
+
+        SelectChoice(window, "filter-채널", "beta");
+        SelectChoice(window, "filter-환경", "dev");
+
+        Assert.Equal("dev", fixture.Model.Config.Environment);
+        Assert.Equal("stable", fixture.Model.Config.Channel);
+        Assert.Equal(new[] { "stable" }, Choices("filter-채널"));
+        Assert.Equal("stable", Find<ComboBox>(window, "filter-채널").SelectedItem?.ToString());
+        var release = Assert.Single(Find<ListBox>(window, "developer-version-list").Items.Cast<CatalogReleaseOption>());
+        Assert.Equal(("dev", "stable", Platform, "8.8.8"), (release.Environment, release.Channel, release.Platform, release.Version));
+    }
+
+    [AvaloniaFact]
+    public async Task ChoosingSpecificPolicyWaitsForAnAuthorizedVersionBeforeChecking()
+    {
+        var backend = new Backend();
+        using var fixture = new Fixture([Release("1.0.0", true), Release("2.0.0", false)], backend: backend);
+        var window = fixture.Window;
+        SetField(window, "_allowAutomaticChecks", true);
+
+        SelectChoice(window, "filter-버전 정책", "특정 버전");
+
+        Assert.Equal("exact", fixture.Model.Config.VersionPolicy);
+        Assert.Null(fixture.Model.Config.RequestedVersion);
+        Assert.Equal(0, backend.Checks);
+        Assert.Null(Presentation(window).ErrorCode);
+        Assert.Contains("특정 버전을 선택한 뒤 설치 상태를 확인하세요.", Labels(Find<Border>(window, "developer-release-filters")));
+        Assert.False(Find<Button>(window, "primary-action").IsEnabled);
+        await (Task)Invoke(window, "RefreshInstallStatusAsync", true)!;
+        Assert.Equal(0, backend.Checks);
+        Assert.Null(Presentation(window).ErrorCode);
+
+        SelectChoice(window, "filter-요청 버전", "2.0.0");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (backend.Checks == 0 || fixture.Model.Running) await Task.Delay(10, deadline.Token);
+        Assert.Equal(1, backend.Checks);
+        Assert.Equal("2.0.0", backend.CheckedSelection?.Version);
+        Assert.Equal(0, backend.Executions);
+    }
+
+    [AvaloniaFact]
+    public async Task AcceptingTheDeveloperLaunchConfirmationUsesTheDisplayedExactSelection()
+    {
+        var backend = new Backend();
+        using var fixture = new Fixture([Release("1.0.0", true), Release("2.0.0", false)], backend: backend);
+        var window = fixture.Window;
+        Find<ListBox>(window, "developer-version-list").SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        var launch = Find<Button>(window, "primary-action");
+        Assert.Equal("2.0.0 실행", AutomationProperties.GetName(launch));
+        launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+
+        var confirmation = Assert.Single(window.OwnedWindows);
+        Assert.Equal("개발자 배포 실행 확인", confirmation.Title);
+        Assert.Contains("2.0.0", Labels(confirmation));
+        Assert.DoesNotContain("1.0.0", Labels(confirmation));
+        Assert.Equal(0, backend.Executions);
+        Find<Button>(confirmation, "dialog-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (fixture.Model.Running) await Task.Delay(10, deadline.Token);
+        Assert.Equal(1, backend.Executions);
+        Assert.True(backend.ExecutedLaunch);
+        Assert.Equal(new ReleaseSelection("demo", "prod", "stable", Platform, "2.0.0"), backend.ExecutedSelection);
+    }
+
+    private static void SelectChoice(Window window, string id, string label)
+    {
+        var combo = Find<ComboBox>(window, id);
+        combo.SelectedItem = combo.Items.Single(item => item?.ToString() == label);
+        Dispatcher.UIThread.RunJobs();
     }
 
     [AvaloniaTheory]
@@ -249,6 +422,43 @@ public class DeveloperDashboardTests
 
     private static string Platform => OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
 
+    [AvaloniaFact]
+    public async Task TwentyVersionKeyboardChecksLeaveOneVisibleContainerForTheFocusedRow()
+    {
+        var order = new[] { 1 }.Concat(Enumerable.Range(2, 19).Reverse()).ToArray();
+        var releases = order.Select(number => Release($"1.0.{number}", number == 1, $"버전 목록 시험 {number}\n두 번째 줄",
+            build: (number % 3) switch { 1 => UnrealPackageBuild.Shipping, 2 => UnrealPackageBuild.Development, _ => null })).ToArray();
+        var backend = new Backend();
+        using var fixture = new Fixture(releases, backend: backend, width: 1280, height: 740);
+        var window = fixture.Window;
+        SetField(window, "_allowAutomaticChecks", true);
+        var list = Find<ListBox>(window, "developer-version-list");
+        list.BringIntoView();
+        Dispatcher.UIThread.RunJobs();
+        var first = Assert.IsType<ListBoxItem>(list.ContainerFromItem(releases[0]));
+        Assert.True(first.Focus(NavigationMethod.Tab));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        foreach (var release in releases.Skip(1))
+        {
+            window.KeyPressQwerty(PhysicalKey.ArrowDown, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            while (fixture.Model.Running) await Task.Delay(10, deadline.Token);
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal(release.Version, backend.CheckedSelection?.Version);
+            list = Find<ListBox>(window, "developer-version-list");
+            var focusedRows = list.GetVisualDescendants().OfType<ListBoxItem>()
+                .Where(row => row.IsEffectivelyVisible && Id(row) == "developer-version-" + release.Version);
+            var selectedRow = Assert.Single(focusedRows);
+            Assert.Same(selectedRow, window.FocusManager!.GetFocusedElement());
+            Assert.Same(selectedRow, list.ContainerFromItem(release));
+        }
+        Assert.Equal(19, backend.Checks);
+        Assert.Equal(0, backend.Executions);
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -270,6 +480,7 @@ public class DeveloperDashboardTests
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(1, backend.Checks);
             Assert.Equal("2.0.0", fixture.Model.Config.RequestedVersion);
+            Assert.Equal("2.0.0", backend.CheckedSelection?.Version);
             Assert.False(Find<ListBox>(window, "developer-version-list").IsEnabled);
             if (moveFocusDuringCheck)
                 Assert.True(Find<Button>(window, "settings").Focus(NavigationMethod.Tab));
@@ -286,9 +497,9 @@ public class DeveloperDashboardTests
     }
 
     private static CatalogReleaseOption Release(string version, bool latest, string? notes = null,
-        string project = "demo", string channel = "stable", string environment = "prod", string? platform = null) =>
+        string project = "demo", string channel = "stable", string environment = "prod", string? platform = null, string? build = null) =>
         new() { ProjectId = project, Environment = environment, Channel = channel, Platform = platform ?? Platform,
-            Version = version, IsLatest = latest, Notes = notes };
+            Version = version, IsLatest = latest, Notes = notes, Build = build };
 
     private static IEnumerable<string?> Labels(Control root) => root.GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text);
     private static IEnumerable<string?> RowLabels(ListBoxItem row) => row.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text);
@@ -322,11 +533,15 @@ public class DeveloperDashboardTests
         public LauncherUiCompletion Completion { get; init; } = LauncherUiCompletion.Completed;
         public int Checks { get; private set; }
         public int Executions { get; private set; }
+        public ReleaseSelection? CheckedSelection { get; private set; }
+        public ReleaseSelection? ExecutedSelection { get; private set; }
+        public bool ExecutedLaunch { get; private set; }
 
         public async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context, LauncherConfig config,
             Action<LauncherProgress> progress, CancellationToken token = default)
         {
             Checks++;
+            CheckedSelection = context.Selection;
             if (WaitForCheck is { } wait) await wait.WaitAsync(token);
             if (CheckError is { } error) throw error;
             return Result(context, config, LauncherUiCompletion.Checked);
@@ -336,6 +551,8 @@ public class DeveloperDashboardTests
             bool repair, bool launch, Action<LauncherProgress> progress, FileLogger? logger, CancellationToken token = default)
         {
             Executions++;
+            ExecutedSelection = context.Selection;
+            ExecutedLaunch = launch;
             if (DownloadMessage is { } message) progress(new("Download", message, 10));
             return Task.FromResult(Result(context, config, Completion));
         }
@@ -358,7 +575,8 @@ public class DeveloperDashboardTests
         public LauncherDashboardViewModel Model { get; }
 
         public Fixture(CatalogReleaseOption[] allowed, bool managed = true, double width = 1280, double height = 720,
-            ILauncherUiBackend? backend = null, Func<LauncherConfig, RollbackPreview, Task<LauncherRestoreResult>>? restore = null)
+            ILauncherUiBackend? backend = null, Func<LauncherConfig, RollbackPreview, Task<LauncherRestoreResult>>? restore = null,
+            string? selectionPolicy = CatalogRecommendation.ExplicitPolicy)
         {
             var config = new LauncherConfig
             {
@@ -374,7 +592,7 @@ public class DeveloperDashboardTests
                 Config = config,
                 Catalog = new()
                 {
-                    SelectionPolicy = CatalogRecommendation.ExplicitPolicy,
+                    SelectionPolicy = selectionPolicy,
                     Releases = [.. allowed,
                         Release("6.6.6", false, project: "another"), Release("7.7.7", false, channel: "beta"),
                         Release("8.8.8", false, environment: "dev"), Release("9.9.9", false, platform: "other-platform")]

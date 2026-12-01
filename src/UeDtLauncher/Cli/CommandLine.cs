@@ -68,17 +68,22 @@ public static partial class Program
         "--zip",
     ];
 
-    private static int UnknownCommand(string command)
+    private static int UnknownCommand()
     {
         Console.Error.WriteLine("Unknown command. Use --help to list supported commands.");
-        PrintHelp();
+        if (!OperatingSystem.IsLinux()) PrintHelp();
         return 1;
     }
 
     private static string Required(string[] args, string name)
     {
         var value = Get(args, name);
-        if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException($"Missing required argument: {name}");
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            if (OperatingSystem.IsLinux())
+                throw new CliArgumentException($"필수 옵션 {name}을 지정하세요.") { ExitCode = 1 };
+            throw new ArgumentException($"Missing required argument: {name}");
+        }
         return value;
     }
 
@@ -87,13 +92,59 @@ public static partial class Program
 
     private static bool Has(string[] args, string name) => args.Any(arg => string.Equals(arg, name, StringComparison.OrdinalIgnoreCase));
 
+    private const string RunUsage = "run [--config launcher.config.json] [--repair] [--no-launch] [--operation-id <32-hex-id>]";
+    private const string DoctorUsage = "doctor [--config launcher.config.json] [--online] [--format json|text]";
+
+    private static bool PrintCommandHelp(string command, TextWriter output)
+    {
+        switch (command)
+        {
+            case "run":
+                output.WriteLine("사용법: UeDtLauncher " + RunUsage);
+                output.WriteLine("선택한 프로그램을 설치하거나 업데이트하고 실행합니다.");
+                output.WriteLine("--no-launch를 붙이면 설치·업데이트까지만 진행합니다. --repair는 설치 파일을 검증·복구합니다.");
+                output.WriteLine("Portable 다운로드 이어받기 캐시는 기본 4 GiB입니다. 설정을 0으로 지정하면 끕니다.");
+                output.WriteLine("예: UeDtLauncher run --config ./launcher.config.json --no-launch");
+                return true;
+            case "doctor":
+                output.WriteLine("사용법: UeDtLauncher " + DoctorUsage);
+                output.WriteLine("설정과 준비 상태를 점검합니다. --online을 붙이면 서버 연결도 점검합니다.");
+                output.WriteLine("기본 출력은 JSON입니다. 터미널에서 읽으려면 --format text를 지정하세요.");
+                output.WriteLine("예: UeDtLauncher doctor --config ./launcher.config.json --format text");
+                return true;
+            default:
+                return false;
+        }
+    }
+
     internal static void PrintHelp(TextWriter? output = null)
     {
         output ??= Console.Out;
-        output.WriteLine("--error-details: show sanitized exception type chain without messages or stacks.");
         output.WriteLine("UE-DT-LAUNCHER");
+        if (OperatingSystem.IsLinux()) output.WriteLine("명령별 안내: run --help · doctor --help");
         output.WriteLine();
         output.WriteLine("Current commands (distribution server mode):");
+        output.WriteLine("설치·실행");
+        output.WriteLine("  " + RunUsage);
+        output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
+        output.WriteLine("  shortcuts create --config <display-config.json> (Windows)");
+        output.WriteLine("  --cli는 명령이 없으면 run을 사용합니다.");
+        output.WriteLine();
+        output.WriteLine("점검·복구");
+        output.WriteLine("  " + DoctorUsage);
+        output.WriteLine("  diagnostics export --config launcher.config.json [--output <diagnostics.zip>]");
+        output.WriteLine("  scheduled-check --config <config.json> (one query/status cycle; default disabled, explicit interval required; never installs/starts apps)");
+        output.WriteLine("  runtime inspect --config <file> [--version <exact version>]");
+        output.WriteLine("  runtime recover --config <file> --dry-run|--confirm-stopped [--version <exact version>] [--service-selection]");
+        output.WriteLine("  rollback --config launcher.config.json [--list] [--backup <timestamp>]");
+        output.WriteLine("  operation status|cancel|resume|discard --id <operation-id> [--config portable.json] [--endpoint pipe-or-socket]");
+        output.WriteLine("  agent [status] [--endpoint <pipe-or-socket>] [--project <id>]");
+        output.WriteLine("  agent <check|update|repair> [--endpoint <pipe-or-socket>] [--project <id>]");
+        output.WriteLine("    For an exact release, specify --project <id> --version <version> [--environment prod] [--channel stable] [--platform windows-x64|linux-x64].");
+        output.WriteLine("  import-install --config <legacy-config.json> --destination-root <app-root> [--apply]");
+        output.WriteLine("    Preview by default. --apply copies the installation without deleting the source.");
+        output.WriteLine();
+        output.WriteLine("패키지·배포");
         output.WriteLine("  upload init --output upload.profile.json [--force]");
         output.WriteLine("  upload project-init --output ma0t10.project.json [--force]");
         output.WriteLine("  upload check [--profile upload.profile.json] [--server user@host --remote-incoming /dt/store/incoming] [--port 22] [--identity-file path] [--format text|json]");
@@ -113,18 +164,16 @@ public static partial class Program
         output.WriteLine("    --notes 또는 --notes-file <UTF-8 파일, 최대 64 KiB> 중 하나를 사용합니다.");
         output.WriteLine("    기본 출력: 한국어 요약. --format json으로 기존 JSON 출력. 진행 안내는 stderr에 표시합니다.");
         output.WriteLine("    성공 시 이번 실행의 작업 사본을 정리합니다. --keep-work로 보존할 수 있으며 실패 시에는 항상 보존합니다.");
-        output.WriteLine("  runtime inspect --config <file> [--version <exact version>]");
-        output.WriteLine("  runtime recover --config <file> --dry-run|--confirm-stopped [--version <exact version>] [--service-selection]");
         output.WriteLine("  release-metadata --zip <zip> --project-id <id> --version <version> --platform <platform> --entry-point <path> [--payload-root <path>] [--output <release.json>]");
         output.WriteLine("  release-metadata --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 [--notes-file notes.md] [--output release.json]");
         output.WriteLine("  release-metadata --project-profile project.json --zip package.zip --version version [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm --output-dir <new-folder>");
         output.WriteLine("    Optional metadata: --display-name --environment --channel --executable-paths --hero-path --thumbnail-path");
         output.WriteLine("    Use either --notes <text> or --notes-file <UTF-8 file, up to 64 KiB>.");
-        output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
-        output.WriteLine("  shortcuts create --config <display-config.json> (Windows)");
+        output.WriteLine();
+        output.WriteLine("고급 명령");
         output.WriteLine("    Windows PowerShell 텍스트: --powershell <명령> | ForEach-Object { ConvertFrom-Json $_ }");
         output.WriteLine("    Windows PowerShell JSON 문서는 출력 전체를 ConvertFrom-Json으로 읽습니다.");
-        output.WriteLine("    --cli forces CLI and defaults to 'run'.");
+        output.WriteLine("    --error-details: 메시지와 스택을 제외한 예외 유형을 표시합니다.");
         output.WriteLine("  sample-config --output launcher.config.json [--mode distribution|managed-client|legacy-catalog] [--force]");
         output.WriteLine("    managed-client: --project-id id [--platform windows-x64|linux-x64] [--environment prod|dev] [--channel stable|beta|dev] [--version-policy latest|exact] [--version exact-version]");
         output.WriteLine("    [--server-url http://updates.example.com] [--project-id id] [--platform windows-x64|linux-x64] [--profile general|developer]");
@@ -135,21 +184,10 @@ public static partial class Program
         output.WriteLine("  enroll prepare --profile company-enrollment.json --name pc-id --output folder");
         output.WriteLine("  enroll finish --profile company-enrollment.json --session folder/enrollment-session.json --output config.json");
         output.WriteLine("    Managed: protected release-public.pem in Agent config. Finish saves <output>.doctor.json.");
-        output.WriteLine("  operation status|cancel|resume|discard --id <operation-id> [--config portable.json] [--endpoint pipe-or-socket]");
-        output.WriteLine("  scheduled-check --config <config.json> (one query/status cycle; default disabled, explicit interval required; never installs/starts apps)");
-        output.WriteLine("  run --config config.json [--operation-id <32-hex-id>] [--no-launch]; portable resume defaults to 4 GiB (0 disables it)");
         output.WriteLine("  credential repair-permissions --name name --dry-run|--apply [--storage managed|portable]");
-        output.WriteLine("  run --config launcher.config.json [--repair] [--no-launch]");
-        output.WriteLine("  rollback --config launcher.config.json [--list] [--backup <timestamp>]");
-        output.WriteLine("  import-install --config <legacy-config.json> --destination-root <app-root> [--apply]");
-        output.WriteLine("    Preview by default. --apply copies the installation without deleting the source.");
-        output.WriteLine("  agent [status] [--endpoint <pipe-or-socket>] [--project <id>]");
-        output.WriteLine("  agent <check|update|repair> [--endpoint <pipe-or-socket>] [--project <id>]");
-        output.WriteLine("    For an exact release, specify --project <id> --version <version> [--environment prod] [--channel stable] [--platform windows-x64|linux-x64].");
         output.WriteLine("  credential <set|status|delete> --name <credential-name>");
         output.WriteLine("  generate-signing-key --private-key <private.pem> --public-key <public.pem>");
-        output.WriteLine("  doctor --config launcher.config.json [--online] [--format json|text]");
-        output.WriteLine("  diagnostics export --config launcher.config.json [--output <diagnostics.zip>]");
+        output.WriteLine();
         output.WriteLine("Compatibility commands (static Manifest/Catalog mode):");
         output.WriteLine("  generate-manifest --package-dir <dir> --base-url <url> --entry-point <relative path> --version <version> [--app-id <id>] --output <manifest.json>");
         output.WriteLine("  update-catalog --catalog <catalog.json> --project-id <id> --version <version> --environment <prod|dev> --channel <stable|beta|dev> --platform <windows-x64|linux-x64> --manifest-url <url> [--display-name <name>] [--allowed-profiles general,developer] [--notes <text>] [--set-latest] [--remove] [--remove-project-if-empty]");
