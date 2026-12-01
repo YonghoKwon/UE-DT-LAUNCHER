@@ -2,7 +2,7 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private async Task LaunchInstalledAsync(ReleaseSelection? expectedSelection = null)
+    private async Task LaunchInstalledAsync(ReleaseSelection? expectedSelection = null, Action? onStateChanged = null)
     {
         if (_running || _trayExitPending || _readOnlyRecoveryFollowUp || !HasProject) return;
         var displayedVersion = _viewModel.ProjectStatus?.InstalledVersion;
@@ -26,6 +26,7 @@ public sealed partial class MainWindow
                 if (DisplaySelectionContext() != context)
                 {
                     refreshSelection = true;
+                    onStateChanged?.Invoke();
                     return;
                 }
             }
@@ -33,17 +34,26 @@ public sealed partial class MainWindow
             var config = await RunProjectConfig(_selectedProject, context, readOnly: true, token: token);
             var progress = CreateUiProgress();
             var installation = await _uiBackend.CheckAsync(context, config, progress, token);
-            if (!ApplyUiResult(context, installation)) return;
+            if (!ApplyUiResult(context, installation))
+            {
+                onStateChanged?.Invoke();
+                return;
+            }
             if (!installation.Status.IsInstalled || installation.Status.UpdateRequired || (context.Selection is null &&
                 (string.IsNullOrWhiteSpace(displayedVersion) ||
                  !string.Equals(displayedVersion, installation.Status.InstalledVersion, StringComparison.OrdinalIgnoreCase))))
             {
+                onStateChanged?.Invoke();
                 _presentation.Complete(_installState, showCompletion: false);
                 return;
             }
 
             var recommendation = RecommendationChange.Find(context.VersionPolicy, SelectedCatalogRelease(), installation.Status);
-            if (!await CanMutateRecommendationAsync(context, recommendation, token, progress)) return;
+            if (!await CanMutateRecommendationAsync(context, recommendation, token, progress))
+            {
+                onStateChanged?.Invoke();
+                return;
+            }
             token.ThrowIfCancellationRequested();
             EndCancellableUiPhase();
             var started = await _uiBackend.LaunchInstalledAsync(context, installation, token);

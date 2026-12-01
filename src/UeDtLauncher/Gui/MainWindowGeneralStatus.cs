@@ -1,5 +1,6 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Layout;
+using Avalonia.Input.Platform;
 using System.IO.Compression;
 using System.Text.Json;
 
@@ -60,6 +61,34 @@ public sealed partial class MainWindow
     internal static string SupportInfo(string? supportId, DateTimeOffset time) =>
         $"런처 버전: {LauncherDisplayVersion}\nPC 이름: {Environment.MachineName}\n지원 ID: {(LauncherUiError.IsSupportTag(supportId) ? supportId : "없음")}\n시각: {time:yyyy-MM-dd HH:mm:ss zzz}";
 
+    private TextBlock CopyFeedback(string id)
+    {
+        var feedback = Identify(Txt("", LauncherVisualTokens.FontBody, false), id, "");
+        feedback.IsVisible = false;
+        AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
+        feedback.PropertyChanged += (_, args) =>
+        {
+            if (args.Property != TextBlock.TextProperty) return;
+            feedback.IsVisible = !string.IsNullOrEmpty(feedback.Text);
+            AutomationProperties.SetName(feedback, feedback.Text);
+        };
+        return feedback;
+    }
+
+    internal static async Task CopySupportTextAsync(IClipboard? clipboard, TextBlock feedback, string text, string objectLabel)
+    {
+        try
+        {
+            if (clipboard is null) throw new InvalidOperationException();
+            await clipboard.SetTextAsync(text);
+            feedback.Text = $"{objectLabel} 복사했습니다.";
+        }
+        catch
+        {
+            feedback.Text = $"{objectLabel} 복사할 수 없습니다. 다시 시도해 주세요.";
+        }
+    }
+
     private GeneralSupportDiagnostic CurrentSupportDiagnostic()
     {
         if (_presentation.ErrorCode is { } code)
@@ -79,9 +108,10 @@ public sealed partial class MainWindow
     {
         var diagnostic = CurrentSupportDiagnostic();
         var capturedInfo = SupportInfo(diagnostic.SupportId, diagnostic.OccurredAt);
+        var feedback = CopyFeedback("error-copy-feedback");
         var copy = EnterpriseButton("지원 정보 복사", "copy-support-info", async (_, _) =>
         {
-            if (PresentationWindow.Clipboard is { } clipboard) await clipboard.SetTextAsync(capturedInfo);
+            await CopySupportTextAsync(PresentationWindow.Clipboard, feedback, capturedInfo, "지원 정보를");
         });
         var details = new StackPanel { Spacing = 8 };
         details.Children.Add(Identify(Muted($"오류 코드 {diagnostic.Code} · 단계 {diagnostic.Stage}", 14), "safe-error-details", "오류 코드와 발생 단계"));
@@ -106,7 +136,7 @@ public sealed partial class MainWindow
         }, icon: LauncherIconKind.Log));
         var expander = Identify(ScaleHeader(new Expander { Header = "자세히", Content = details, IsExpanded = _errorDetailsExpanded }),
             "error-details", "오류 자세히 보기");
-        var content = new StackPanel { Spacing = 8, Children = { copy, expander } };
+        var content = new StackPanel { Spacing = 8, Children = { copy, feedback, expander } };
         var command = _configurationError is null ? null : ConfigurationExample();
         if (command is not null)
         {

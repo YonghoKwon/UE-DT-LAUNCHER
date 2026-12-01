@@ -25,6 +25,7 @@ public sealed partial class MainWindow
     {
         var steps = new StackPanel { Spacing = LauncherVisualTokens.SpaceLg };
         steps.Children.Add(GuideStep("설치", "프로그램을 고르고 [설치]를 누르세요."));
+        steps.Children.Add(GuideStep("실행", "설치를 마치면 [실행]을 눌러 프로그램을 시작하세요."));
         steps.Children.Add(GuideStep("업데이트", "새 버전이 나오면 [업데이트] 버튼이 나타납니다."));
         steps.Children.Add(GuideStep("지원 정보 복사", "문제가 생기면 [설정 → 정보 → 지원 정보 복사]로 정보를 복사해 담당자에게 보내세요."));
         if (SelectedInstallDirectory() is { } installDirectory)

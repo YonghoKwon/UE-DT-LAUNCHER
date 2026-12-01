@@ -442,7 +442,7 @@ public sealed partial class MainWindow
             ItemsSource = LauncherUiPreferences.TrayCheckIntervals.Select(minutes => $"{minutes}분").ToArray(),
             SelectedIndex = Array.IndexOf(LauncherUiPreferences.TrayCheckIntervals, _preferences.TrayCheckMinutes),
             MinHeight = 40, FontSize = LauncherVisualTokens.FontBody * _preferences.TextScale
-        }, "tray-check-interval", "확인 주기");
+        }, "tray-check-interval", "새 버전 자동 확인 주기");
         return (keep, interval);
     }
 }

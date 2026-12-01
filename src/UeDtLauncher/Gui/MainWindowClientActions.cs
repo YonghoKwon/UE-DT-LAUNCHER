@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
         var requested = DisplaySelectionContext();
         var visualsChanged = false;
         var obsoleteImages = false;
+        var recoveringCatalog = !IsDeveloper && CatalogFailed;
         var ownsBusy = !_running;
         var history = BeginDeveloperHistory("배포 목록");
         using var linked = cancellationToken.CanBeCanceled
@@ -114,7 +115,7 @@ public sealed partial class MainWindow : Window
                 PresentationWindow.Content = null;
                 DisposeProjectBitmaps();
             }
-            if (visualsChanged || rebuild || !HasProject || ShowsProjectCards != (_projectCardsView is not null)) Build();
+            if (visualsChanged || rebuild || recoveringCatalog || !HasProject || ShowsProjectCards != (_projectCardsView is not null)) Build();
         }
     }
 
@@ -162,9 +163,8 @@ public sealed partial class MainWindow : Window
             _viewModel.GeneralState = GeneralLauncherState.RecoverableError;
             _presentation.Title = "이 PC에 허용된 배포가 없습니다"; _presentation.Percent = null;
             _installState = "허용된 배포 없음";
-            _installDetail = "아직 공개된 버전이 없습니다. 담당자가 공개하면 표시됩니다.";
+            _installDetail = "배포가 필요한 경우 관리자에게 문의해 주세요.";
             if (IsDeveloper) _presentation.Complete("이 PC에 허용된 배포가 없습니다. 관리자에게 문의해 주세요.", showCompletion: false);
-            else SetErrorDetails(LauncherUiError.From(new AgentOperationException("no-authorized-release", Guid.NewGuid().ToString("N"), _installDetail)));
         }
         if (!IsDeveloper && UsesDistributionServer)
             UpdateProjectCardCatalog(previous, previousSelection);

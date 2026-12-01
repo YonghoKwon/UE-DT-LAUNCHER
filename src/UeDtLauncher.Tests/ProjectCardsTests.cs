@@ -96,7 +96,7 @@ public sealed class ProjectCardsTests
         await fixture.Refresh();
 
         Assert.Equal(count < 2 ? 0 : count, fixture.Cards().Length);
-        Assert.Equal(count == 0, fixture.Texts().Contains("받을 수 있는 프로그램이 없습니다."));
+        Assert.Equal(count == 0, fixture.Texts().Contains("이 PC에서 받을 수 있는 프로그램이 없습니다"));
         Assert.Equal(count == 1, fixture.Controls().Any(control => Id(control) == "project-install-status"));
         Assert.Equal(fixture.Allowed, fixture.Backend.Checks);
         Assert.Equal(0, fixture.Backend.Executions);
@@ -117,7 +117,7 @@ public sealed class ProjectCardsTests
         Assert.Equal(new[] { "프로그램 A — 설치 필요", "프로그램 B — 최신 상태", "프로그램 C — 오류" },
             fixture.Cards().Select(AutomationProperties.GetName));
         Assert.Equal(1, fixture.Backend.PeakChecks);
-        Assert.Equal(new[] { "설치", "실행", "다시 확인" },
+        Assert.Equal(new[] { "설치", "실행", "설치 상태 다시 확인" },
             new[] { "a", "b", "c" }.Select(id => AutomationProperties.GetName(fixture.Find<Button>("card-action-" + id))));
         Assert.Contains(fixture.Texts(), value => value.Contains("권한"));
         Assert.DoesNotContain(fixture.Texts(), value => new[] { "공개일", "패키지 크기", "업데이트 크기", "미승격",
@@ -125,6 +125,61 @@ public sealed class ProjectCardsTests
         Click(fixture.Find<Button>("card-action-c"));
         await WaitFor(() => fixture.Backend.Checks.Count == 6 && !fixture.Model.Running);
         Assert.Equal(0, fixture.Backend.Executions);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CatalogFailureOffersReadOnlyRecoveryAndOnlyRetainsPreviouslyAuthorizedResults(bool cached)
+    {
+        using var fixture = new Fixture();
+        if (cached) await fixture.Refresh();
+        fixture.BeforeCatalogLoad = _ => throw new HttpRequestException("offline");
+        await fixture.Refresh();
+        var errorId = cached ? "card-catalog-error" : "deployment-catalog-error";
+        Assert.True(fixture.Find<Border>(errorId).IsVisible);
+        Assert.Equal(cached ? 3 : 0, fixture.Cards().Length);
+        Assert.Equal(cached, fixture.Texts().Any(text => text.StartsWith("이전 확인 결과", StringComparison.Ordinal)));
+        Assert.DoesNotContain(fixture.Controls(), control => Id(control) == "deployment-empty" && control.IsEffectivelyVisible);
+        if (cached)
+        {
+            var search = fixture.Find<TextBox>("card-search");
+            search.Text = "검색 불일치";
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(fixture.Find<Border>("card-search-empty").IsVisible);
+            Assert.Empty(fixture.Cards());
+            search.Text = "";
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(fixture.Find<Button>("card-action-a").IsEnabled);
+            Click(fixture.Find<Button>("card-action-a"));
+        }
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
+        Assert.True(fixture.Find<Button>("catalog-diagnosis").IsEnabled);
+        fixture.BeforeCatalogLoad = null;
+        Click(fixture.Find<Button>("catalog-retry"));
+        await WaitFor(() => fixture.Backend.Checks.Count == (cached ? 6 : 3) && !fixture.Model.Running);
+        Assert.Equal(3, fixture.Cards().Length);
+        Assert.False(fixture.Find<Border>("card-catalog-error").IsVisible);
+        Assert.True(fixture.Find<Button>("card-action-a").IsEnabled);
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
+    }
+
+    [AvaloniaFact]
+    public async Task InstallClickAfterInstallationAppearsReturnsFocusWithoutExecuting()
+    {
+        using var fixture = new Fixture();
+        await fixture.Refresh();
+        Assert.Equal("설치", AutomationProperties.GetName(fixture.Find<Button>("card-action-a")));
+        fixture.Backend.RecommendationInstalled = true;
+        Click(fixture.Find<Button>("card-action-a"));
+        await WaitFor(() => !fixture.Model.Running);
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("card-action-a")));
+        Assert.True(fixture.Find<TextBlock>("card-change-a").IsEffectivelyVisible);
+        Assert.True(fixture.Find<Button>("card-open-a").IsFocused);
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
     }
 
     [AvaloniaTheory]
@@ -169,6 +224,8 @@ public sealed class ProjectCardsTests
         Assert.Equal(0, fixture.Backend.Executions);
         Assert.Equal(0, fixture.Backend.Launches);
         Assert.Contains(fixture.Model.Catalog.Releases, release => release.Version == "2.0.0");
+        Assert.True(fixture.Find<TextBlock>("card-change-b").IsEffectivelyVisible);
+        Assert.True(fixture.Find<Button>("card-open-b").IsFocused);
     }
 
     [AvaloniaTheory]
@@ -273,9 +330,10 @@ public sealed class ProjectCardsTests
         Assert.Equal("b", fixture.Model.SelectedProject.ProjectId);
         search.Text = "없음";
         Dispatcher.UIThread.RunJobs();
-        Assert.True(fixture.Find<TextBlock>("card-search-empty").IsVisible);
+        Assert.True(fixture.Find<Border>("card-search-empty").IsVisible);
         Assert.Empty(fixture.Cards());
-        search.Text = "";
+        Click(fixture.Find<Button>("card-clear-search"));
+        Assert.Equal("", search.Text);
         Dispatcher.UIThread.RunJobs();
         Click(fixture.Find<Button>("card-open-b"));
         await WaitFor(() => !fixture.Model.Running);
@@ -297,7 +355,7 @@ public sealed class ProjectCardsTests
         Assert.True(fixture.Find<Button>("card-open-a").Focus());
         Press(fixture.Window, PhysicalKey.ArrowRight);
         Assert.True(fixture.Find<Button>("card-open-b").IsFocused);
-        Assert.Equal("프로그램 B — 최신 상태", AutomationProperties.GetName(fixture.Find<Button>("card-open-b")));
+        Assert.Equal("프로그램 B — 최신 상태 · 상세 보기", AutomationProperties.GetName(fixture.Find<Button>("card-open-b")));
         Press(fixture.Window, PhysicalKey.Tab);
         Assert.True(fixture.Find<Button>("card-action-b").IsFocused);
         Assert.True(fixture.Find<Button>("card-open-b").Focus());
@@ -393,6 +451,30 @@ public sealed class ProjectCardsTests
     }
 
     [AvaloniaFact]
+    public async Task NarrowCardsUseOneColumnAndSearchAndRefreshHaveKeyboardShortcuts()
+    {
+        using var fixture = new Fixture();
+        fixture.Window.Width = 680;
+        Dispatcher.UIThread.RunJobs();
+        await fixture.Refresh();
+        fixture.Window.Activate();
+        var cards = fixture.Cards();
+        Assert.Single(cards.Select(card => card.Bounds.X).Distinct());
+        Assert.True(cards[0].Bounds.Top < cards[1].Bounds.Top);
+        Assert.True(cards[1].Bounds.Top < cards[2].Bounds.Top);
+        Assert.True(fixture.Find<Button>("card-open-a").Focus());
+        Press(fixture.Window, PhysicalKey.ArrowDown);
+        Assert.True(fixture.Find<Button>("card-open-b").IsFocused);
+        fixture.Window.KeyPressQwerty(PhysicalKey.F, RawInputModifiers.Control);
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(fixture.Find<TextBox>("card-search").IsFocused);
+        Press(fixture.Window, PhysicalKey.F6);
+        await WaitFor(() => fixture.Backend.Checks.Count == 6 && !fixture.Model.Running);
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
+    }
+
+    [AvaloniaFact]
     public async Task CancelledCardShowsTheOperationOutcomeAndOffersAReadOnlyCheck()
     {
         using var fixture = new Fixture();
@@ -403,9 +485,9 @@ public sealed class ProjectCardsTests
         Click(fixture.Find<Button>("cancel-operation"));
         await WaitFor(() => !fixture.Model.Running);
 
-        Assert.Equal("프로그램 A — 작업 취소 완료", AutomationProperties.GetName(fixture.Find<Button>("card-open-a")));
+        Assert.Equal("프로그램 A — 작업 취소 완료 · 상세 보기", AutomationProperties.GetName(fixture.Find<Button>("card-open-a")));
         Assert.Contains("작업 취소 완료 · 다시 확인해 주세요.", fixture.Texts());
-        Assert.Equal("다시 확인", AutomationProperties.GetName(fixture.Find<Button>("card-action-a")));
+        Assert.Equal("설치 상태 다시 확인", AutomationProperties.GetName(fixture.Find<Button>("card-action-a")));
 
         var beforeRefresh = fixture.Backend.Checks.Count;
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -489,7 +571,7 @@ public sealed class ProjectCardsTests
         Click(fixture.Find<Button>("project-cards-back"));
         await WaitFor(() => !fixture.Model.Running);
         Assert.True(fixture.Find<TextBlock>("card-recommendation-a").IsEffectivelyVisible);
-        Assert.EndsWith(" · 권장 버전 변경", AutomationProperties.GetName(fixture.Find<Button>("card-open-a")));
+        Assert.EndsWith(" · 권장 버전 변경 · 상세 보기", AutomationProperties.GetName(fixture.Find<Button>("card-open-a")));
         Assert.EndsWith(" · 권장 버전 변경", AutomationProperties.GetName(fixture.Find<Border>("program-card-a")));
         Click(fixture.Find<Button>("card-open-a"));
         await WaitFor(() => !fixture.Model.Running);
