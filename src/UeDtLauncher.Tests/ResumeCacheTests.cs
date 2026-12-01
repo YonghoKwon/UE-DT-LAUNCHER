@@ -57,15 +57,22 @@ public sealed class ResumeCacheTests
         var other = ResumeCache.Open(config, new(fixture.Manifest, "another", true))!;
         await other.StoreAsync(file, staging, default);
         var cacheRoot = Path.GetDirectoryName(reopened.Partial(file))!;
-        var unrelated = Path.Combine(cacheRoot, "unrelated-review.new");
+        var unrelated = Path.Combine(cacheRoot, ResumeCache.Digest("outside-this-manifest") + ".verified");
         File.WriteAllText(unrelated, "preserve me");
         var interruptedWrite = Path.ChangeExtension(reopened.Partial(file), ".verified.new");
         File.WriteAllText(interruptedWrite, "owned temporary");
         Assert.NotNull(ResumeCache.Open(config, manifest));
         Assert.True(File.Exists(unrelated));
         Assert.False(File.Exists(interruptedWrite));
+
+        File.WriteAllText(reopened.Partial(file), "owned partial");
+        File.WriteAllText(interruptedWrite, "owned temporary");
         Assert.False(reopened.ClearCompleted(config.StateRootDir, fixture.Manifest.Files));
         Assert.True(File.Exists(unrelated));
+        Assert.True(File.Exists(Path.Combine(cacheRoot, "resume.json")));
+        Assert.False(File.Exists(reopened.Partial(file)));
+        Assert.False(File.Exists(interruptedWrite));
+        Assert.False(File.Exists(Path.ChangeExtension(reopened.Partial(file), ".verified")));
         File.Delete(unrelated);
         Assert.True(reopened.ClearCompleted(config.StateRootDir, fixture.Manifest.Files));
 
