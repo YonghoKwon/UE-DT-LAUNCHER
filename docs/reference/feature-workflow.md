@@ -249,12 +249,10 @@ flowchart TD
     setup["최초 준비: SSH 프로필 또는 검증한 번들의 접수 스크립트"] -->|SSH| preflight["개발자: upload check 조회"]
     setup -->|회사 FTP| ftpZip["B1~B2 개발자: prepare-package에서 빌드·갈래 확인 후 생성"]
     ftpZip --> ftpSend["B3 개발자: FTP로 /dt/store/ftp-inbox의 새 폴더에 전송"]
-    ftpSend --> ftpIntake["B3 dt2prod: uedt-intake.sh로 해시 확인·폴더 이동"]
+    ftpSend --> ftpIntake["B3 dt2prod: uedt-intake.sh --accept 또는 콘솔 12"]
     ftpIntake --> validate
     setup -->|선택형 서명 HTTP| signedUpload["개발자: publish-package 또는 --resume"]
     signedUpload --> validate
-    ftpIntake --> ftpStatus["B4 dt2prod: 출력 경로로 list·inspect"]
-    validate -.-> ftpStatus
     preflight --> checked{"ssh/scp·키 인증·incoming 확인?"}
     checked -->|"실패: 원인 해결 후 조회 재시도"| preflight
     checked -->|"통과"| package["B1 개발자: ZIP 준비"]
@@ -269,11 +267,17 @@ flowchart TD
     validate --> valid{"검사 통과?"}
     valid -->|"아니오"| fix["원인 확인 후 수정·재접수, 필요 시 D 정리"]
     valid -->|"예"| pending["B5 승인 대기"]
-    pending --> approved{"관리자 console 2·3: 번호 선택·버전 확인?"}
+    pending -->|"SSH·HTTP"| approved{"관리자 console 2·3: 번호 선택·버전 확인?"}
+    pending -->|"FTP"| ftpApproval{"B4~B5 dt2prod: 같은 접수 세션에서 대상 요약·게시 확인?"}
+    ftpApproval -->|"취소"| private
+    ftpApproval -->|"승인"| publish
     approved -->|"보류·거절"| private["다운로드 비공개 유지"]
     approved -->|"승인"| publish["서명·배포 폴더 생성·등록"]
     publish --> developer["권한 있는 개발자: exact 검증"]
-    developer --> promote["B6 console 6: 트랙별 추천·번호 선택·revision·버전 확인"]
+    developer -->|"SSH·HTTP"| promote["B6 console 6: 트랙별 추천·번호 선택·revision·버전 확인"]
+    developer -->|"FTP"| ftpPromote["B6 dt2prod: 같은 폴더 또는 ID로 재진입·승격 확인"]
+    publish -->|"같은 FTP 세션에서 승격 판단 가능"| ftpPromote
+    ftpPromote --> revision
     promote --> revision{"표시 revision 유효?"}
     revision -->|"예"| visible["PC별 허용 승격판 추천"]
     revision -->|"아니오: 재조회·새 확인"| promote
@@ -283,9 +287,9 @@ flowchart TD
 |---|---|---|---|
 | 최초 준비 | `dt2prod` / Linux Bash | 번들 해시 확인 후 `dt-setup.sh install` 또는 `update` | `/dt/tools/uedt-intake.sh` 준비 |
 | B1~B2 매 버전 | 개발자 / PowerShell·Linux 터미널 | `prepare-package --project-profile … --source … --version …` → 미리보기 확인 후 `y` | ZIP과 외부 `release.json`, FTP 경로와 접수 명령 |
-| B3 매 버전 | 개발자·`dt2prod` / FTP·Linux Bash | `/dt/store/ftp-inbox/upload-1.2.0/`에 전송 → `/dt/tools/uedt-intake.sh /dt/store/ftp-inbox/upload-1.2.0` | pending 후 원본 정리 또는 실패 원본 보존 |
-| B4~B5 검사 후 | `dt2prod` / Linux Bash | 출력의 정확한 폴더로 `list` 조회 → `inspect` → pending snapshot 확인 후 `approve` | `published` |
-| B6 검증 후 | 개발자·`dt2prod` / PC·Linux Bash | exact 검증 → `promotion inspect` → `promote --expected-revision …` | 확인한 트랙의 추천판 갱신 |
+| B3 매 버전 | 개발자·`dt2prod` / FTP·Linux 터미널 | 새 반입 폴더에 전송 → `uedt-intake.sh <완료 폴더> --accept --no-promote` 또는 콘솔 12 | 검사 통과 후 원본 정리 또는 실패 원본 보존 |
+| B4~B5 검사 후 | `dt2prod` / Linux 터미널 | 같은 세션에서 대상과 파일 요약 확인 → `승인 <릴리스 ID>` 입력 | `published` |
+| B6 검증 후 | 개발자·`dt2prod` / PC·Linux 터미널 | exact 검증 → 같은 폴더 또는 FTP 업로드 ID로 재진입 → 대상과 권장판 확인 → `승격 <릴리스 ID>` 입력 | 확인한 트랙의 추천판 갱신 |
 
 선택형 HTTP는 관리자 upload grant 부여 → 개발자 publish-package → 운영자 release accept 또는 콘솔 12 순입니다. [선택형 서명 HTTP](distribution-workflow.md#선택형-서명-http-업로드)
 
@@ -627,7 +631,7 @@ flowchart LR
 | 증상 | 먼저 할 일 | 명령·조치 | 정상 복귀 기준 |
 |---|---|---|---|
 | 서버 작업 waiting | ZIP/JSON 둘 다 있는지, .uploading이 남았는지 확인 | `list`, `inspect JOB_ID` | 자동 검사 후 pending |
-| FTP 접수 스크립트 오류·연결 끊김 | Linux `dt2prod`가 출력의 `Intake path:`로 기존 접수 여부를 먼저 조회 | 미접수 확인 후 ZIP·JSON·SHA-256 또는 유지보수 상태를 확인하고 `uedt-intake.sh` 재실행 | 기존 작업·실패 원본 보존 위치 확인 |
+| FTP 접수 스크립트 오류·연결 끊김 | Linux `dt2prod`가 같은 FTP 폴더와 `--accept` 또는 출력된 FTP 업로드 ID로 재진입 | 현재 상태와 다음 할 일을 확인. 접수 전용 호출은 `Intake path:`로 먼저 조회 | 같은 작업 상태·실패 원본 보존 위치 확인 |
 | FTP 검사 `Duplicate ZIP path.` | ZIP 루트와 대소문자를 무시한 중복 경로 검사 | PowerShell에서 `Compress-Archive`로 다시 묶고 `release-metadata`로 JSON 재생성. 파일 경로가 충돌하면 패키지부터 수정 | 새 FTP 폴더로 반입 후 새 작업 `pending` |
 | FTP 실패·거절 자료 정리 | Linux `dt2prod`가 `inspect JOB_ID`로 오류·ID 확인 | `retention inspect` → `retention plan --jobs JOB_ID --output 계획.json` → 계획 확인·serve/watch 중지 → `retention apply --plan 계획.json --confirm` | 승인된 자료만 정리, 서비스 재시작 뒤 verify |
 | failed | inspect의 크기·해시·경로 등 오류 확인, 원본 쌍 수정 | `retry JOB_ID` 후 감지 대기 또는 ingest | pending. 버전 충돌이면 새 버전/업로드 ID 사용 |
