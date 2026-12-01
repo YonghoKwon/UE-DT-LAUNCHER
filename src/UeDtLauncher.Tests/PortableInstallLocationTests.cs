@@ -176,6 +176,75 @@ public sealed class PortableInstallLocationTests
         Assert.False(Directory.Exists(fixture.OldRoot));
     }
 
+    [Fact]
+    public async Task TwoProjectsCannotSaveLocationChangesToTheSameConfigConcurrently()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var displayed = new LauncherConfig
+        {
+            Projects = [new() { ProjectId = "first", InstallPath = "old-first" },
+                new() { ProjectId = "second", InstallPath = "old-second" }]
+        };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, displayed);
+        var before = await File.ReadAllBytesAsync(fixture.ConfigPath);
+        var first = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, displayed, Context("first"), CancellationToken.None);
+        var second = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, displayed, Context("second"), CancellationToken.None);
+        var firstPlan = Plan("first");
+        var secondPlan = Plan("second");
+        Assert.NotEqual(LauncherPaths.UpdateLockPath(firstPlan.ExistingConfiguration),
+            LauncherPaths.UpdateLockPath(secondPlan.ExistingConfiguration));
+
+        using var entered = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var holding = Task.Run(() =>
+        {
+            using var settingLock = PortableInstallLocation.OpenConfigurationSaveMutex(fixture.ConfigPath);
+            Assert.True(settingLock.WaitOne(TimeSpan.FromSeconds(5)));
+            try
+            {
+                entered.Set();
+                Assert.True(finish.Wait(TimeSpan.FromSeconds(5)));
+                first.Apply(firstPlan, CancellationToken.None);
+            }
+            finally { settingLock.ReleaseMutex(); }
+        });
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            var error = Assert.Throws<IOException>(() => second.Apply(secondPlan, CancellationToken.None));
+            Assert.Contains("변경 중", error.Message);
+            Assert.Equal(before, await File.ReadAllBytesAsync(fixture.ConfigPath));
+        }
+        finally
+        {
+            finish.Set();
+            await holding;
+        }
+
+        Assert.Throws<InvalidOperationException>(() => second.Apply(secondPlan, CancellationToken.None));
+        var saved = await JsonFiles.ReadAsync<LauncherConfig>(fixture.ConfigPath);
+        Assert.Equal(firstPlan.Root, saved.Projects.Single(project => project.ProjectId == "first").InstallPath);
+        Assert.Equal("old-second", saved.Projects.Single(project => project.ProjectId == "second").InstallPath);
+
+        static LauncherUiOperationContext Context(string project) =>
+            new(false, project, "prod", "stable", "windows-x64", "latest", null, null);
+        PortableInstallLocation.Destination Plan(string project)
+        {
+            var root = Directory.CreateDirectory(Path.Combine(fixture.TargetRoot, project)).FullName;
+            var existing = new LauncherConfig
+            {
+                ProjectId = project, StateRootDir = fixture.StateRoot,
+                InstallDir = LauncherPaths.ResolveConfigRelative(fixture.ConfigPath, "old-" + project)
+            };
+            LauncherPaths.ResolveInPlace(existing, fixture.ConfigPath);
+            return fixture.Destination() with
+            {
+                Root = root, InstallDirectory = root, StagingDirectory = existing.StagingDir,
+                ExistingConfiguration = existing
+            };
+        }
+    }
     [AvaloniaTheory]
     [InlineData(false, GeneralLauncherState.NotInstalled)]
     [InlineData(false, GeneralLauncherState.Ready)]

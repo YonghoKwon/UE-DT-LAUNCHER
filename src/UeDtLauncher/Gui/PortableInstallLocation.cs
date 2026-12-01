@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -97,6 +98,24 @@ internal sealed class PortableInstallLocation
     }
 
     internal void Apply(Destination plan, CancellationToken token)
+    {
+        using var configuration = OpenConfigurationSaveMutex(_configPath);
+        bool acquired;
+        try { acquired = configuration.WaitOne(0); }
+        catch (AbandonedMutexException) { acquired = true; }
+        if (!acquired) throw new IOException("같은 설정 파일의 설치 위치를 변경 중입니다. 잠시 뒤 다시 시도해 주세요.");
+        try { ApplyWithConfigurationLock(plan, token); }
+        finally { configuration.ReleaseMutex(); }
+    }
+
+    internal static Mutex OpenConfigurationSaveMutex(string configPath)
+    {
+        var key = Path.GetFullPath(configPath).ToUpperInvariant();
+        var lockId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+        return new Mutex(false, "UeDtLauncher.InstallLocation." + lockId);
+    }
+
+    private void ApplyWithConfigurationLock(Destination plan, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         EnsureUnchanged();
