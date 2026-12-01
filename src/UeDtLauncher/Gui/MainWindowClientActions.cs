@@ -261,7 +261,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             _presentation.Complete(result.Completion == LauncherUiCompletion.CommittedLaunchSkipped
-                ? (launch ? "설치 완료 · 프로그램 실행은 생략했습니다." : installationTitle)
+                ? (!IsDeveloper && !repair && !launch ? installationTitle : "설치 완료 · 프로그램 실행은 생략했습니다.")
                 : launch ? "실행 준비 완료" : repair ? "파일 복구 완료" : IsDeveloper ? "업데이트 확인 완료" : installationTitle);
             var ready = ApplyUiResult(context, result);
             if (launch && result.Completion == LauncherUiCompletion.CommittedLaunchSkipped)

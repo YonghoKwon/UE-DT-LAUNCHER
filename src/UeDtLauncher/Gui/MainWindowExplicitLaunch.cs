@@ -4,7 +4,7 @@ public sealed partial class MainWindow
 {
     private async Task LaunchInstalledAsync(ReleaseSelection? expectedSelection = null)
     {
-        if (_running || _readOnlyRecoveryFollowUp || !HasProject) return;
+        if (_running || _trayExitPending || _readOnlyRecoveryFollowUp || !HasProject) return;
         var displayedVersion = _viewModel.ProjectStatus?.InstalledVersion;
         var refreshSelection = false;
         _running = true;
@@ -15,6 +15,7 @@ public sealed partial class MainWindow
         {
             var context = CaptureUiOperation(expectedSelection);
             BeginOperation(LauncherUiOperation.Launch);
+            BeginTrayWork(showInstall: false);
             StartCancellableUiOperation(cancellation);
             if (context.Managed) await WaitForManagedTrayQueryAsync(token);
 
@@ -44,6 +45,7 @@ public sealed partial class MainWindow
             var recommendation = RecommendationChange.Find(context.VersionPolicy, SelectedCatalogRelease(), installation.Status);
             if (!await CanMutateRecommendationAsync(context, recommendation, token, progress)) return;
             token.ThrowIfCancellationRequested();
+            EndCancellableUiPhase();
             var started = await _uiBackend.LaunchInstalledAsync(context, installation, token);
             _presentation.Complete("프로그램 실행을 요청했습니다.");
             ApplyUiResult(context, started);
@@ -61,7 +63,7 @@ public sealed partial class MainWindow
         finally
         {
             FinishUiOperation();
-            if (refreshSelection) await RefreshAuthorizedSelectionAsync(suppressDialog: true);
+            if (refreshSelection && !_trayExitPending) await RefreshAuthorizedSelectionAsync(suppressDialog: true);
         }
     }
 }
