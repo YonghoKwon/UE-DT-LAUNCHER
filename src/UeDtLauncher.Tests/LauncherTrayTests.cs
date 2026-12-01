@@ -12,6 +12,20 @@ namespace UeDtLauncher.Tests;
 
 public sealed class LauncherTrayTests
 {
+    [Fact]
+    public void LastCheckUsesTheRecordedOutcomeIndependentlyOfAgentConnection()
+    {
+        var noCheck = new LauncherTrayStatus([], ConnectionFailed: true);
+        Assert.Equal("최근 확인", noCheck.LastCheckLabel);
+
+        var success = new LauncherTrayStatus([]) { LastCheckedAt = DateTimeOffset.UnixEpoch };
+        Assert.Equal("최근 확인", (success with { ConnectionFailed = true }).LastCheckLabel);
+
+        var failure = success with { CheckFailed = true };
+        Assert.Equal("최근 확인 시도", failure.LastCheckLabel);
+        Assert.Equal("최근 확인 시도", (failure with { Checking = true }).LastCheckLabel);
+    }
+
     [AvaloniaFact]
     public void PreparedUpdateWindowUsesTheRealPresentationWithItsServicesDeferred()
     {

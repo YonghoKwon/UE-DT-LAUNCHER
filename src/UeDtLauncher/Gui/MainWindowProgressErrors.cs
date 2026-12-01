@@ -30,10 +30,9 @@ public sealed partial class MainWindow : Window
         var canPause = p.Stage == "DownloadProgress" && p.PauseAvailable == true && !_presentation.Committing;
         var rebuild = !IsDeveloper && _pauseAvailable != canPause;
         _pauseAvailable = canPause;
-        if (p is { Stage: "DownloadProgress", TotalBytes: > 0, BytesDownloaded: >= 0 } && !_presentation.Committing)
+        if (p.Stage == "Retry") _downloadRate.Reset();
+        if (p.Stage == "DownloadProgress" && !_presentation.Committing && DownloadDisplay.TryGetCounts(p, out var received, out var total))
         {
-            var received = p.BytesDownloaded.Value;
-            var total = p.TotalBytes.Value;
             var percent = DownloadDisplay.Percent(received, total);
             _downloadRate.Sample(p.Performance?.NetworkBytes, Environment.TickCount64);
             var speed = _downloadRate.BytesPerSecond;

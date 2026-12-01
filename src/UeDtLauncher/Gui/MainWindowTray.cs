@@ -14,6 +14,7 @@ internal sealed record LauncherTrayStatus(IReadOnlyList<TrayProjectStatus> Proje
     internal bool HasUpdate => Projects.Any(project => project.HasUpdate);
     internal DateTimeOffset? LastCheckedAt { get; init; }
     internal bool Checking { get; init; }
+    internal string LastCheckLabel => LastCheckedAt is not null && CheckFailed ? "최근 확인 시도" : "최근 확인";
     internal string UpdateLabel => HasUpdate ? "새 버전 있음"
         : Checking ? "확인 중"
         : CheckFailed || ConnectionFailed ? "확인 필요"
@@ -324,7 +325,8 @@ public sealed partial class MainWindow
         void Publish()
         {
             if (!token.IsCancellationRequested && MatchesTrayContext())
-                SetTrayStatus(new(projects.ToArray()) { Checking = true, LastCheckedAt = priorStatus.LastCheckedAt });
+                SetTrayStatus(new(projects.ToArray(), CheckFailed: priorStatus.CheckFailed)
+                { Checking = true, LastCheckedAt = priorStatus.LastCheckedAt });
         }
     }
 

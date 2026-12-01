@@ -71,10 +71,9 @@ internal sealed class LauncherTray : IDisposable
     private void Render()
     {
         var status = _window.TrayStatus;
-        var lastCheck = status.CheckFailed || status.ConnectionFailed ? "최근 확인 시도" : "최근 확인";
         _lastCheck.Header = status.LastCheckedAt is { } checkedAt
-            ? $"{lastCheck} · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
-            : $"{lastCheck} · 기록 없음";
+            ? $"{status.LastCheckLabel} · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
+            : $"{status.LastCheckLabel} · 기록 없음";
         _updates.Header = $"3D 프로그램 · {status.UpdateLabel}";
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")

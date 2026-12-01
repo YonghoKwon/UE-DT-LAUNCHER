@@ -161,6 +161,10 @@ public class LauncherOperationControlTests
             Assert.Equal("synthetic · 다운로드 중", row.Header);
             progress(new("DownloadProgress", "verification") { BytesDownloaded = 100, TotalBytes = 100 });
             Assert.Equal("synthetic · 파일 검증 중", row.Header);
+            progress(new("Retry", "failed verification"));
+            Assert.Equal("synthetic · 다운로드 재시도 중", row.Header);
+            progress(new("DownloadProgress", "retransmitting") { BytesDownloaded = 100, TotalBytes = 100, CurrentBytesDownloaded = 31 });
+            Assert.Equal("synthetic · 다운로드 31%", row.Header);
             progress(new("Apply", "applying"));
             Assert.Equal("synthetic · 설치 마무리 중", row.Header);
 

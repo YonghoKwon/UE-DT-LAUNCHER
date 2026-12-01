@@ -41,6 +41,15 @@ internal static class DownloadDisplay
 {
     private static readonly string[] Units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
 
+    internal static bool TryGetCounts(LauncherProgress progress, out long received, out long total)
+    {
+        total = progress.TotalBytes ?? 0;
+        received = progress.CurrentBytesDownloaded ?? progress.BytesDownloaded ?? -1;
+        if (received < 0 || total <= 0) return false;
+        received = Math.Min(received, total);
+        return true;
+    }
+
     internal static int Percent(long received, long total) => received >= total ? 100 :
         Math.Clamp((int)(received / (double)total * 100), 0, 99);
 

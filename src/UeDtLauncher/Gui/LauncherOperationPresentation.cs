@@ -60,7 +60,7 @@ public sealed class LauncherOperationPresentation
         // Metadata is read before download AND written after apply. Never infer completion by enum order.
         if (stage is "Apply" or "Backup" or "Rollback") CurrentStage = "적용";
         else if (stage == "Launch") CurrentStage = "실행";
-        else if (stage is "Download" or "DownloadProgress" && !Committing) CurrentStage = "파일 준비";
+        else if (stage is "Download" or "DownloadProgress" or "Retry" && !Committing) CurrentStage = "파일 준비";
         else if (stage == "Package" && !Committing) CurrentStage = "검증";
         else if (stage is "Recovery" or "Repair") CurrentStage = "복구";
         if (stage is "Apply" or "Backup") Committing = true;

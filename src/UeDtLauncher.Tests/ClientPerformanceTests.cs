@@ -361,8 +361,16 @@ public class ClientPerformanceTests
         var progress = new List<LauncherProgress>();
         using var engine = new LauncherEngine(fixture.Config, progress.Add, null, false, http);
         using var prepared = await engine.PrepareAsync();
-        Assert.Equal(fixture.Payloads.Values.Single().Length * 2, engine.PerformanceMetrics.NetworkBytes);
-        Assert.Equal(fixture.Payloads.Values.Single().Length, progress.Last(p => p.BytesDownloaded.HasValue).BytesDownloaded);
+        var bytes = fixture.Payloads.Values.Single().Length;
+        Assert.Equal(bytes * 2, engine.PerformanceMetrics.NetworkBytes);
+        Assert.Equal(bytes, progress.Last(p => p.BytesDownloaded.HasValue).BytesDownloaded);
+        var retry = progress.FindIndex(p => p.Stage == "Retry");
+        Assert.True(retry > 0);
+        Assert.Contains(progress.Take(retry), p => p.BytesDownloaded == bytes && p.FileIndex == 0);
+        var restarted = Assert.Single(progress.Skip(retry), p => p.CurrentBytesDownloaded == 0);
+        Assert.Equal(bytes, restarted.BytesDownloaded);
+        Assert.Equal(bytes, restarted.Performance!.NetworkBytes);
+        Assert.Equal(bytes, progress.Last(p => p.BytesDownloaded.HasValue).TotalBytes);
     }
 
     [Fact]

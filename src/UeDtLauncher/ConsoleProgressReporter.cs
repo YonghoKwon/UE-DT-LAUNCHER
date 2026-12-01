@@ -5,11 +5,20 @@ namespace UeDtLauncher;
 /// <summary>Renders the portable CLI run as an in-place TTY line or plain redirected lines.</summary>
 public sealed class ConsoleProgressReporter
 {
-    private readonly bool _interactive = !Console.IsOutputRedirected;
+    private readonly TextWriter _output;
+    private readonly Func<int>? _columns;
     private readonly DownloadTransferRate _rate = new();
     private long _lastRedrawMs;
     private int _previousWidth;
     private bool _downloadReceived;
+
+    public ConsoleProgressReporter() : this(Console.Out, Console.IsOutputRedirected ? null : () => Console.WindowWidth) { }
+
+    internal ConsoleProgressReporter(TextWriter output, Func<int>? columns)
+    {
+        _output = output;
+        _columns = columns;
+    }
 
     public void Report(LauncherProgress progress)
     {
@@ -20,14 +29,14 @@ public sealed class ConsoleProgressReporter
         }
 
         Finish();
-        if (progress.Stage is "Download" or "RateLimitWait") _rate.Reset();
-        if (!_interactive)
+        if (progress.Stage is "Download" or "RateLimitWait" or "Retry") _rate.Reset();
+        if (_columns is null)
         {
-            Console.Out.WriteLine(FormatPlainLine(progress));
+            _output.WriteLine(FormatPlainLine(progress));
             return;
         }
 
-        Console.Out.WriteLine(progress.Stage switch
+        _output.WriteLine(progress.Stage switch
         {
             "Download" => $"[Download] 다운로드 준비 중 · {progress.Message}",
             "Apply" => $"[Apply] 설치 적용 중 · {progress.Message}",
@@ -39,44 +48,45 @@ public sealed class ConsoleProgressReporter
     public void Finish()
     {
         if (_previousWidth == 0) return;
-        Console.Out.WriteLine();
+        _output.WriteLine();
         _previousWidth = 0;
     }
 
     private void HandleDownloadProgress(LauncherProgress progress)
     {
-        if (progress is not { BytesDownloaded: >= 0, TotalBytes: > 0 }) return;
-        var received = progress.BytesDownloaded.Value;
-        var total = progress.TotalBytes.Value;
+        if (!DownloadDisplay.TryGetCounts(progress, out var received, out var total)) return;
         var now = Environment.TickCount64;
         _rate.Sample(progress.Performance?.NetworkBytes, now);
         if (received >= total)
         {
             if (_downloadReceived) return;
             _downloadReceived = true;
-            if (_interactive)
+            if (_columns is not null)
             {
-                WriteInPlace(FormatProgressLine(received, total, 0, 0, Console.WindowWidth));
+                var finalColumns = _columns();
+                WriteInPlace(FormatProgressLine(received, total, 0, 0, finalColumns), finalColumns);
                 Finish();
                 if (progress.FileIndex < progress.FileCount)
-                    Console.Out.WriteLine("[Verify] 다운로드한 파일 검증 중");
+                    _output.WriteLine("[Verify] 다운로드한 파일 검증 중");
             }
-            else Console.Out.WriteLine($"[Download] 다운로드 100% · {DownloadDisplay.Bytes(total)}. 파일 검증 후 적용합니다.");
+            else _output.WriteLine($"[Download] 다운로드 100% · {DownloadDisplay.Bytes(total)}. 파일 검증 후 적용합니다.");
             return;
         }
 
-        if (!_interactive || (_previousWidth > 0 && now - _lastRedrawMs < 100)) return;
+        _downloadReceived = false;
+        if (_columns is null || (_previousWidth > 0 && now - _lastRedrawMs < 100)) return;
         _lastRedrawMs = now;
-        WriteInPlace(FormatProgressLine(received, total, _rate.BytesPerSecond, _rate.SampleMilliseconds, Console.WindowWidth));
+        var columns = _columns();
+        WriteInPlace(FormatProgressLine(received, total, _rate.BytesPerSecond, _rate.SampleMilliseconds, columns), columns);
     }
 
-    private void WriteInPlace(string line)
+    private void WriteInPlace(string line, int columns)
     {
         var width = DisplayWidth(line);
-        Console.Out.Write('\r');
-        Console.Out.Write(line);
-        var padding = Math.Min(_previousWidth, AvailableWidth(Console.WindowWidth)) - width;
-        if (padding > 0) Console.Out.Write(new string(' ', padding));
+        _output.Write('\r');
+        _output.Write(line);
+        var padding = Math.Min(_previousWidth, AvailableWidth(columns)) - width;
+        if (padding > 0) _output.Write(new string(' ', padding));
         _previousWidth = width;
     }
 

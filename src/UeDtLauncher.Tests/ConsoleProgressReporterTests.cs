@@ -59,4 +59,24 @@ public class ConsoleProgressReporterTests
         Assert.StartsWith("다운로드 100%", finished);
         Assert.DoesNotContain("계산 중", finished);
     }
+
+    [Fact]
+    public void ReporterShowsRetransferAfterVerificationFailed()
+    {
+        using var output = new StringWriter();
+        var reporter = new ConsoleProgressReporter(output, () => 80);
+        var downloaded = new LauncherProgress("DownloadProgress", "payload", BytesDownloaded: 100, TotalBytes: 100,
+            FileIndex: 0, FileCount: 1);
+        reporter.Report(downloaded);
+        reporter.Report(new("Retry", "hash mismatch"));
+        reporter.Report(downloaded with { CurrentBytesDownloaded = 42 });
+        reporter.Report(downloaded);
+        reporter.Finish();
+
+        var drawing = output.ToString();
+        var firstCheck = drawing.IndexOf("[Verify]", StringComparison.Ordinal);
+        var retry = drawing.IndexOf("다운로드 42% · 42 B / 100 B", StringComparison.Ordinal);
+        var secondCheck = drawing.LastIndexOf("[Verify]", StringComparison.Ordinal);
+        Assert.True(firstCheck >= 0 && firstCheck < retry && retry < secondCheck, drawing);
+    }
 }

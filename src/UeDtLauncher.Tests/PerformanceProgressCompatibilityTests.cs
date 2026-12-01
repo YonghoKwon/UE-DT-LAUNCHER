@@ -13,6 +13,7 @@ public class PerformanceProgressCompatibilityTests
         Assert.Equal(new ManagedAgentProgress("Download", "Downloading", 35), progress);
         Assert.Null(progress.Performance);
         Assert.Null(progress.BytesDownloaded);
+        Assert.Null(progress.CurrentBytesDownloaded);
         using var document = JsonDocument.Parse(JsonSerializer.Serialize(progress, JsonFiles.Options));
         Assert.Equal(3, document.RootElement.EnumerateObject().Count());
     }
@@ -21,13 +22,15 @@ public class PerformanceProgressCompatibilityTests
     public void AdditiveMetricsRoundTripThroughIpcAndGuiAdapterWithoutChangingMessage()
     {
         var metrics = new LauncherPerformanceMetrics(10, 20, 5, 0, NetworkBytes: 100, ReusedBytes: 900);
-        var managed = new ManagedAgentProgress("DownloadProgress", "app.bin", 65, 1000, 1000, 2, 2, metrics);
+        var managed = new ManagedAgentProgress("DownloadProgress", "app.bin", 65, 1000, 1000, 1, 2, metrics,
+            CurrentBytesDownloaded: 975);
         var json = JsonSerializer.Serialize(managed, JsonFiles.Options);
         var restored = JsonSerializer.Deserialize<ManagedAgentProgress>(json, JsonFiles.Options)!;
         Assert.Equal(managed, restored);
         var adapted = restored.ToLauncherProgress();
         Assert.Equal("app.bin", adapted.Message);
         Assert.Equal(1000, adapted.BytesDownloaded); // Logical completion, not network traffic.
+        Assert.Equal(975, adapted.CurrentBytesDownloaded);
         Assert.Equal(100, adapted.Performance!.NetworkBytes);
         Assert.Equal(900, adapted.Performance.ReusedBytes);
         Assert.Equal(metrics, JsonSerializer.Deserialize<LauncherProgress>(

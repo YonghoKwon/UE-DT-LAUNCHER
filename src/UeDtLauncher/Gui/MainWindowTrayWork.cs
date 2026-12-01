@@ -62,9 +62,9 @@ public sealed partial class MainWindow
         {
             "RateLimitWait" => "서버 요청 한도 대기 중",
             "Download" => "다운로드 중",
-            "DownloadProgress" when progress is { TotalBytes: > 0, BytesDownloaded: >= 0 } =>
-                progress.BytesDownloaded >= progress.TotalBytes ? "파일 검증 중" :
-                    $"다운로드 {DownloadDisplay.Percent(progress.BytesDownloaded.Value, progress.TotalBytes.Value)}%",
+            "Retry" => "다운로드 재시도 중",
+            "DownloadProgress" when DownloadDisplay.TryGetCounts(progress, out var received, out var total) =>
+                received == total ? "파일 검증 중" : $"다운로드 {DownloadDisplay.Percent(received, total)}%",
             "DownloadProgress" => "다운로드 중",
             "Package" => "추가 패키지 준비 및 검증 중",
             _ => null
