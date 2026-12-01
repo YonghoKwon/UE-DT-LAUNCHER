@@ -79,7 +79,9 @@ internal static class PreviousInstallationStatus
     private static async Task<Candidate?> ReadCandidateAsync(LauncherConfig config, ReleaseSelection selection,
         DistributionRelease release, CancellationToken token)
     {
-        var statePath = SafePath.ResolveInsideChecked(config.StateRootDir, selection.ReleaseId + "/install-state.json");
+        var directory = VersionedReleasePaths.StateDirectory(config, selection);
+        SafePath.EnsureNoReparsePoints(config.StateRootDir, directory);
+        var statePath = SafePath.ResolveInsideChecked(directory, "install-state.json");
         if (!File.Exists(statePath)) return null;
         var state = await ReadAsync<InstallEvidence>(statePath, 64 * 1024, token);
         if (state.Version != selection.Version || state.Environment != selection.Environment ||
@@ -88,12 +90,12 @@ internal static class PreviousInstallationStatus
             !DateTimeOffset.TryParse(installedAt, out var date))
             return null;
 
-        var journal = SafePath.ResolveInsideChecked(config.StateRootDir, selection.ReleaseId + "/transaction.json");
+        var journal = SafePath.ResolveInsideChecked(directory, "transaction.json");
         if (File.Exists(journal) &&
             (await ReadAsync<UpdateTransactionJournal>(journal, 1024 * 1024, token)).Status != UpdateTransactionStatus.Committed)
             return null;
 
-        var manifestPath = SafePath.ResolveInsideChecked(config.StateRootDir, selection.ReleaseId + "/installed-manifest.json");
+        var manifestPath = SafePath.ResolveInsideChecked(directory, "installed-manifest.json");
         if (!File.Exists(manifestPath)) return null;
         var manifest = await ReadAsync<LauncherManifest>(manifestPath, config.Security.MaxManifestBytes, token);
         LauncherEngine.ValidateManifest(manifest);
@@ -101,7 +103,8 @@ internal static class PreviousInstallationStatus
             manifest.Platform != selection.Platform || manifest.Channel != selection.Channel)
             return null;
 
-        var app = SafePath.ResolveInsideChecked(config.VersionedInstallRoot!, selection.ReleaseId);
+        var app = VersionedReleasePaths.InstallDirectory(config, selection);
+        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(app)!, app);
         if (!File.Exists(SafePath.ResolveInsideChecked(app, manifest.EntryPoint))) return null;
         return new(new(selection, installedAt), date,
             release.AllowedClientProfiles.Contains("general", StringComparer.OrdinalIgnoreCase));
@@ -113,9 +116,12 @@ internal static class PreviousInstallationStatus
         var selection = candidate.Installation.Release;
         try
         {
-            var bound = new LauncherConfig { StateRootDir = config.StateRootDir, VersionedInstallRoot = config.VersionedInstallRoot };
+            var bound = new LauncherConfig { StateRootDir = config.StateRootDir, VersionedInstallRoot = config.VersionedInstallRoot,
+                DeploymentMode = config.DeploymentMode, PortableInstallLocations = config.PortableInstallLocations };
             VersionedReleasePaths.Bind(bound, selection);
-            var path = SafePath.ResolveInsideChecked(config.StateRootDir, selection.ReleaseId + "/runtime-state.json");
+            var directory = VersionedReleasePaths.StateDirectory(config, selection);
+            SafePath.EnsureNoReparsePoints(config.StateRootDir, directory);
+            var path = SafePath.ResolveInsideChecked(directory, "runtime-state.json");
             var written = File.GetLastWriteTimeUtc(path);
             var runtime = RuntimeStore.Read(bound);
             if (runtime is { State: RuntimeState.Quiescent, Origin: "launch-aborted" })

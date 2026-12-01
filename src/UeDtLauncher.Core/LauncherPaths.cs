@@ -39,7 +39,10 @@ public static partial class LauncherPaths
         var legacy = LegacyStatePaths.From(config, configPath);
         ResolveInPlace(config, configPath);
         LauncherConfigValidator.Validate(config);
-        if (!readOnly && string.IsNullOrWhiteSpace(config.DistributionServerUrl)) MigrateLegacySingleProjectState(config, legacy);
+        if (!readOnly && string.IsNullOrWhiteSpace(config.DistributionServerUrl) &&
+            PortableInstallLocations.Find(config, PortableInstallLocations.LegacyKey(config.ProjectId ?? "default", config.TargetPlatform),
+                config.TargetPlatform) is null)
+            MigrateLegacySingleProjectState(config, legacy);
     }
 
     public static void ResolveInPlace(
@@ -48,7 +51,9 @@ public static partial class LauncherPaths
         string? installPathOverride = null)
     {
         var fullConfigPath = Path.GetFullPath(configPath);
-        config.InstallDir = ResolveConfigRelative(fullConfigPath, installPathOverride ?? config.InstallDir);
+        config.ConfiguredInstallRoot ??= ResolveConfigRelative(fullConfigPath, config.InstallDir);
+        config.InstallDir = installPathOverride is null
+            ? config.ConfiguredInstallRoot : ResolveConfigRelative(fullConfigPath, installPathOverride);
         if (!string.IsNullOrWhiteSpace(config.DistributionServerUrl))
         {
             config.CatalogUrl = config.DistributionServerUrl.TrimEnd('/') + "/api/v1/catalog";
@@ -80,6 +85,10 @@ public static partial class LauncherPaths
         }
 
         var state = For(config, fullConfigPath);
+        if (string.IsNullOrWhiteSpace(config.DistributionServerUrl) &&
+            PortableInstallLocations.Find(config, PortableInstallLocations.LegacyKey(config.ProjectId ?? "default", config.TargetPlatform),
+                config.TargetPlatform) is { } location)
+            config.InstallDir = location.InstallDirectory;
         config.StagingDir = state.StagingDir;
         config.BackupDir = state.BackupDir;
         config.InstalledManifestPath = state.InstalledManifestPath;
@@ -96,7 +105,11 @@ public static partial class LauncherPaths
         var stateKey = ValidateStateSegment(projectId ?? config.ProjectId ?? "default", "projectId");
         var platformKey = ValidateStateSegment(targetPlatform ?? config.TargetPlatform, "targetPlatform");
         var stateRoot = ResolveConfigRelative(configPath, config.StateRootDir);
-        var root = Path.Combine(stateRoot, stateKey, platformKey);
+        var configuredRoot = Path.Combine(stateRoot, stateKey, platformKey);
+        var location = string.IsNullOrWhiteSpace(config.DistributionServerUrl)
+            ? PortableInstallLocations.Find(config, PortableInstallLocations.LegacyKey(stateKey, platformKey), platformKey)
+            : null;
+        var root = location is null ? configuredRoot : SafePath.ResolveInside(configuredRoot, "loc/" + location.Generation);
 
         return new ProjectStatePaths(
             root,

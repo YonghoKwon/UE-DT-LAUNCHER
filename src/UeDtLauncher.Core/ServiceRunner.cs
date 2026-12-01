@@ -36,6 +36,7 @@ public static class ServiceRunner
         await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
         var remote = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
         using var serviceGate = RuntimeServiceState.Lock(config);
+        using var generation = config.PortableConfigGeneration?.OpenCurrent();
         RuntimeStore.RequireQuiescent(config);
         RuntimeServiceState.RequireSelection(config, remote.Manifest.Version);
         config.LaunchAfterUpdate = false; config.RepairMode = false;

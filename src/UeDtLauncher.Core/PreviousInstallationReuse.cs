@@ -48,6 +48,8 @@ internal sealed class PreviousInstallationReuse
                     if (Same(version, selected.Version)) continue;
                     var selection = selected with { Version = version };
                     selection.Validate();
+                    if (PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform) is not null)
+                        continue; // Other-volume installations remain usable through their own exact selection.
                     var statePath = SafePath.ResolveInsideChecked(stateRoot, selection.ReleaseId + "/install-state.json");
                     if (!File.Exists(statePath)) continue;
                     var state = await ReadBoundedAsync<InstallState>(statePath, 64 * 1024, token);
