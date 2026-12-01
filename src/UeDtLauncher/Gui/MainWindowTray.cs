@@ -333,8 +333,9 @@ public sealed partial class MainWindow
         sessionToken.ThrowIfCancellationRequested();
         // A disconnected client cannot cancel a v1 server command. Let the current managed read drain
         // on foreground handoff, and prevent the remainder of the scan from entering the Agent gate.
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(managed ? _trayLifetime.Token : sessionToken);
-        limit.CancelAfter(_trayQueryTimeout);
+        using var deadline = new CancellationTokenSource(_trayQueryTimeout, _trayClock);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(
+            managed ? _trayLifetime.Token : sessionToken, deadline.Token);
         var request = ReadAsync();
         if (managed) _managedTrayQuery = request;
         try
@@ -360,7 +361,7 @@ public sealed partial class MainWindow
                 {
                     // An earlier request or another client can still be draining the shared Agent gate.
                     using var retry = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, sessionToken);
-                    await Task.Delay(TimeSpan.FromMilliseconds(250), retry.Token);
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), _trayClock, retry.Token);
                 }
             }
         }

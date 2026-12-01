@@ -1,5 +1,6 @@
 using System.Reflection;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
 using UeDtLauncher.Gui;
 using Xunit;
 
@@ -208,6 +209,8 @@ public sealed class LauncherRuntimeRefreshTests
         };
         var window = new MainWindow(new(Path.Combine(fixture.Path, "launcher.json"), LauncherConfigSource.Explicit, true),
             model, new() { KeepInTray = false }, false, backend, runtimeConfigLoader: _ => Task.FromResult(Config()));
+        var clock = new ControlledTimerClock();
+        window.RuntimeReadClock = clock;
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
         var cardStatuses = (System.Collections.IDictionary)typeof(MainWindow).GetField("_projectCardStatuses", fields)!.GetValue(window)!;
         string? ReadInstallState()
@@ -242,9 +245,8 @@ public sealed class LauncherRuntimeRefreshTests
             }
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var expected = finalPrior == RuntimeState.Quiescent ? "최신 상태" : LauncherDashboardViewModel.RuntimeLabel(finalPrior);
-            while ((!backend.RuntimeSelections.Contains(previous) || ReadInstallState() != expected) &&
-                !timeout.IsCancellationRequested)
-                await Task.Delay(20);
+            while (!backend.RuntimeSelections.Contains(previous) || ReadInstallState() != expected)
+                await TickAsync();
             Assert.Contains(previous, backend.RuntimeSelections);
             if (trayChecksFirst)
                 Assert.Contains((previous, previous), backend.TrackedBindings);
@@ -258,9 +260,15 @@ public sealed class LauncherRuntimeRefreshTests
             {
                 Assert.Contains(recommended, backend.RuntimeSelections);
                 backend.Observation = new(RuntimeState.Quiescent, "stopped", "");
-                while (ReadInstallState() != "최신 상태" && !timeout.IsCancellationRequested)
-                    await Task.Delay(20);
+                while (ReadInstallState() != "최신 상태")
+                    await TickAsync();
                 Assert.Equal("최신 상태", ReadInstallState());
+            }
+
+            async Task TickAsync()
+            {
+                await clock.FireNextAsync(TimeSpan.FromSeconds(1), timeout.Token);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, timeout.Token);
             }
         }
         finally { window.Close(); }

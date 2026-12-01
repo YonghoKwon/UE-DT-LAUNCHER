@@ -3,6 +3,7 @@ namespace UeDtLauncher.Gui;
 public sealed partial class MainWindow
 {
     private static readonly TimeSpan RuntimeReadInterval = TimeSpan.FromSeconds(1);
+    internal TimeProvider RuntimeReadClock { get; set; } = TimeProvider.System;
     private readonly Dictionary<LauncherUiOperationContext, RuntimeWatch> _runtimeWatches = new();
     private bool _runtimeReadInProgress;
 
@@ -127,7 +128,7 @@ public sealed partial class MainWindow
         {
             // A completed task also catches an exit that occurred before the first Running snapshot reached the UI.
             await Task.Yield();
-            await Task.WhenAny(watch.SupervisorExited ?? Task.Delay(RuntimeReadInterval, token),
+            await Task.WhenAny(watch.SupervisorExited ?? Task.Delay(RuntimeReadInterval, RuntimeReadClock, token),
                 watch.Reconcile.Task).WaitAsync(token);
 
             while (IsCurrent() && !token.IsCancellationRequested)
@@ -162,7 +163,7 @@ public sealed partial class MainWindow
                         }
                     }
                 }
-                await Task.Delay(RuntimeReadInterval, token);
+                await Task.Delay(RuntimeReadInterval, RuntimeReadClock, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

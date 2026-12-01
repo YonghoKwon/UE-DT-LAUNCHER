@@ -27,6 +27,7 @@ import uuid
 from gui_fixture_evidence import snapshot_preferences, sha256, wait_agent_ready, wait_server_ready, hold_fixture, verify_cohort, FixtureHarnessLock, copy_server_support
 from promotion_fixture_support import promote
 from fixture_contract import claim, seal
+from service_fixture_support import PAYLOAD, PAYLOAD_NAME, PAYLOAD_ARGUMENTS, SERVICE_ENTRY, Payload, read_runtime, wait_runtime, use_fixture_python
 
 GUI_LONG_DISPLAY_NAME = "포스코DX 디지털 트윈 통합 운영 시뮬레이터 — 제철 공정·설비 상태·안전 점검 및 원격 협업 시험 프로젝트"
 GUI_SECONDARY_DISPLAY_NAME = "포스코DX 보조 검증 프로젝트 — 다중 프로젝트 선택 및 작은 화면 키보드 탐색을 위한 합성 시험"
@@ -211,7 +212,10 @@ def main():
             elif os.name == "nt":
                 package.write(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe", entry)
             else:
-                package.writestr(entry, '#!/bin/sh\nsleep "${1:-0}"\nprintf "UE_DT_FAKE_GAME_OK\\n" > runtime-marker.txt\n')
+                service_entry = SERVICE_ENTRY if args.service_proof else ''
+                package.writestr(entry, '#!/bin/sh\n'+service_entry+'sleep "${1:-0}"\nprintf "UE_DT_FAKE_GAME_OK\\n" > runtime-marker.txt\n')
+            if args.service_proof:
+                package.write(PAYLOAD, PAYLOAD_NAME)
             package.writestr("version.txt", version)
             package.writestr("hero.png", png)
             if args.operation_proof and version == "2.0.0":
@@ -340,37 +344,51 @@ http {{
                    "versions_installed_and_launched": 2, "repair": True, "nginx": bool(args.nginx), "company_or_unreal_validation": False}
         if args.readiness_proof: summary['readiness_proofs']=readiness_proofs
         if args.service_proof:
-            headless_phase('service-selection')
-            def wait_runtime(version):
-                path = client / "state" / "demo" / "prod" / "stable" / version / platform / "runtime-state.json"
-                deadline = time.monotonic() + 25
-                while time.monotonic() < deadline:
-                    if json.loads(path.read_text(encoding='utf-8'))["state"] == 0: return
-                    time.sleep(.05)
-                raise RuntimeError("Service fixture did not finish naturally")
+            def release_path(area, version):
+                return client / area / "demo" / "prod" / "stable" / version / platform
+
+            def runtime_path(version):
+                return release_path("state", version) / "runtime-state.json"
+
             def service_cycle():
                 with (root / ("service-" + config["requestedVersion"] + ".log")).open("w", encoding="utf-8") as output:
                     result = subprocess.run([launcher, "service", "--once", "--config", str(client / "config.json")], env=env, stdout=output, stderr=output, timeout=30, creationflags=flags)
                     if result.returncode != 0: raise RuntimeError("Service fixture cycle failed")
-            wait_runtime("2.0.0")
+
+            headless_phase('service-selection-prepare')
+            wait_runtime(runtime_path("2.0.0"), 25)
+            use_fixture_python(env)
             original_args = config.get("launchArguments")
-            config["launchArguments"] = ["/c", "ping -n 11 127.0.0.1 > nul"] if os.name == "nt" else ["10"]
+            config["launchArguments"] = PAYLOAD_ARGUMENTS
             config["serviceMode"] = dict(autoRestartApp=True, startupGraceSeconds=0)
-            config["requestedVersion"] = "1.0.0"; write(client / "config.json", config)
-            run(launcher, "runtime", "recover", "--config", client / "config.json", "--version", "1.0.0", "--confirm-stopped", "--service-selection")
-            service_cycle()
-            old_runtime = client / "state" / "demo" / "prod" / "stable" / "1.0.0" / platform / "runtime-state.json"
-            assert json.loads(old_runtime.read_text(encoding='utf-8'))["state"] == 2
-            service_state = client / "state" / "service" / "demo" / "prod" / "stable" / platform / "service-state.json"
-            before = service_state.read_bytes()
-            config["requestedVersion"] = "2.0.0"; write(client / "config.json", config)
-            run(launcher, "runtime", "recover", "--config", client / "config.json", "--version", "2.0.0", "--confirm-stopped", "--service-selection", expected=1)
-            run(launcher, "service", "--once", "--config", client / "config.json", expected=1)
-            assert before == service_state.read_bytes()
-            wait_runtime("1.0.0")
-            run(launcher, "runtime", "recover", "--config", client / "config.json", "--version", "2.0.0", "--confirm-stopped", "--service-selection")
-            service_cycle(); wait_runtime("2.0.0")
-            assert json.loads(service_state.read_text(encoding='utf-8'))["version"] == "2.0.0"
+            previous = Payload(release_path("apps", "1.0.0"))
+            selected = Payload(release_path("apps", "2.0.0"))
+            previous.reset()
+            selected.reset()
+            try:
+                config["requestedVersion"] = "1.0.0"; write(client / "config.json", config)
+                run(launcher, "runtime", "recover", "--config", client / "config.json", "--version", "1.0.0", "--confirm-stopped", "--service-selection")
+                headless_phase('service-selection-start-previous')
+                service_cycle()
+                assert read_runtime(runtime_path("1.0.0"))["state"] == 2
+                service_state = client / "state" / "service" / "demo" / "prod" / "stable" / platform / "service-state.json"
+                before = service_state.read_bytes()
+                headless_phase('service-selection-reject-change')
+                config["requestedVersion"] = "2.0.0"; write(client / "config.json", config)
+                run(launcher, "runtime", "recover", "--config", client / "config.json", "--version", "2.0.0", "--confirm-stopped", "--service-selection", expected=1)
+                run(launcher, "service", "--once", "--config", client / "config.json", expected=1)
+                assert before == service_state.read_bytes()
+                headless_phase('service-selection-stop-previous')
+                previous.finish(runtime_path("1.0.0"), 25)
+                headless_phase('service-selection-recover')
+                run(launcher, "runtime", "recover", "--config", client / "config.json", "--version", "2.0.0", "--confirm-stopped", "--service-selection")
+                headless_phase('service-selection-start-selected')
+                service_cycle()
+                selected.finish(runtime_path("2.0.0"), 25)
+                assert json.loads(service_state.read_text(encoding='utf-8'))["version"] == "2.0.0"
+            finally:
+                previous.release_if_installed()
+                selected.release_if_installed()
             config["launchArguments"] = original_args; config.pop("serviceMode"); write(client / "config.json", config)
             summary["explicit_service_selection_proof"] = True
         if args.prepare_gui:

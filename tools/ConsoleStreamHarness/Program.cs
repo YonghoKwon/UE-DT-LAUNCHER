@@ -33,14 +33,25 @@ if (args[0] == "guard")
 }
 else if (args[0] == "console")
 {
-    var result = Native.Capture(Path.GetFullPath(args[1]), args[2], args.Skip(4).ToArray());
-    File.WriteAllText(args[3], JsonSerializer.Serialize(result), new UTF8Encoding(false));
+    var phase = "allocate-console";
+    try
+    {
+        var result = Native.Capture(Path.GetFullPath(args[1]), args[2], args.Skip(4).ToArray(), ref phase);
+        File.WriteAllText(args[3], JsonSerializer.Serialize(result), new UTF8Encoding(false));
+    }
+    catch (Exception error) when (error is Win32Exception or TimeoutException or IOException)
+    {
+        var diagnostic = new { phase, error = error.GetType().Name, nativeCode = (error as Win32Exception)?.NativeErrorCode };
+        File.WriteAllText(args[3] + ".failure", JsonSerializer.Serialize(diagnostic), new UTF8Encoding(false));
+        return 1;
+    }
 }
 else throw new ArgumentException("Use guard or console.");
+return 0;
 
 internal static class Native
 {
-    internal static object Capture(string target, string shell, string[] arguments)
+    internal static object Capture(string target, string shell, string[] arguments, ref string phase)
     {
         // This child owns a private console. Its screen buffer is read directly, not redirected from the target.
         FreeConsole();
@@ -49,18 +60,25 @@ internal static class Native
         if (window != IntPtr.Zero) ShowWindow(window, 0);
         var buffer = CreateFile("CONOUT$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (buffer == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        var input = CreateFile("CONIN$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-        SetStdHandle(-10, input); SetStdHandle(-11, buffer); SetStdHandle(-12, buffer);
-        var job = CreateJobObject(IntPtr.Zero, null);
-        var launcherExitName = shell == "powershell" ? $"Local\\uedt-console-{Guid.NewGuid():N}" : null;
-        using var launcherExit = launcherExitName is null ? null :
-            new EventWaitHandle(false, EventResetMode.ManualReset, launcherExitName);
+        var input = new IntPtr(-1);
+        var job = IntPtr.Zero;
         ProcessInformation process = default;
         try
         {
+            phase = "configure-console";
+            input = CreateFile("CONIN$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (input == new IntPtr(-1) || !SetStdHandle(-10, input) || !SetStdHandle(-11, buffer) || !SetStdHandle(-12, buffer))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
             if (!SetConsoleScreenBufferSize(buffer, new(220, 4000))) throw new Win32Exception(Marshal.GetLastWin32Error());
+            phase = "configure-job";
+            job = CreateJobObject(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             var limits = new ExtendedLimits(); limits.Basic.LimitFlags = 0x2000; // Kill only the children assigned to this owned test job on failure/close.
             if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>())) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var launcherExitName = shell is "powershell" or "powershell-korean" or "pwsh-korean"
+                ? $"Local\\uedt-console-{Guid.NewGuid():N}" : null;
+            using var launcherExit = launcherExitName is null ? null :
+                new EventWaitHandle(false, EventResetMode.ManualReset, launcherExitName);
             string executable, command;
             if (shell == "control")
             {
@@ -78,10 +96,9 @@ internal static class Native
                 if (shell == "powershell-file")
                     script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script + " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'";
                 else if (shell is "powershell-korean" or "pwsh-korean")
-                    script = KoreanProofScript(target, arguments[0], arguments[1]);
-                script += launcherExitName is null ? "; Start-Sleep -Seconds 2"
-                    : $"; $fixtureExit = [Threading.EventWaitHandle]::OpenExisting('{launcherExitName}'); " +
-                      "if (!$fixtureExit.WaitOne(15000)) { throw 'The console launcher child did not exit' }; $fixtureExit.Dispose()";
+                    script = KoreanProofScript(target, arguments[0], arguments[1], WaitForLauncher(launcherExitName!));
+                else
+                    script += "; " + WaitForLauncher(launcherExitName!);
                 command = Quote(executable) + " -NoLogo -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             }
             else if (shell is "cmd" or "cmd-file")
@@ -98,20 +115,31 @@ internal static class Native
             }
             // No STARTF_USESTDHANDLES and no handle inheritance: GUI-subsystem children must attach themselves.
             var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Flags = 1, ShowWindow = 0 };
+            phase = "create-process";
             if (!CreateProcess(executable, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero, false, 4, IntPtr.Zero, Path.GetDirectoryName(target), ref startup, out process))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
+            phase = "assign-job";
             if (!AssignProcessToJobObject(job, process.Process)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            ResumeThread(process.Thread);
+            phase = "resume-process";
+            if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            phase = "wait-for-launcher";
             var started = Environment.TickCount64;
             while (true)
             {
                 if (!QueryInformationJobObject(job, 1, out Accounting state, Marshal.SizeOf<Accounting>(), IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
-                if (state.TotalProcesses > 1 && state.ActiveProcesses == 1) launcherExit?.Set();
+                if (phase == "wait-for-launcher" && launcherExit is not null &&
+                    state.TotalProcesses > 1 && state.ActiveProcesses == 1)
+                {
+                    launcherExit.Set();
+                    phase = "wait-for-shell";
+                }
                 if (state.ActiveProcesses == 0) break;
                 if (Environment.TickCount64 - started > 30000) throw new TimeoutException("Owned console test process did not finish.");
                 Thread.Sleep(20);
             }
-            GetExitCodeProcess(process.Process, out var exit);
+            phase = "read-exit";
+            if (!GetExitCodeProcess(process.Process, out var exit)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            phase = "read-screen";
             if (!GetConsoleScreenBufferInfo(buffer, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
             var characters = new char[info.Size.X * (info.Cursor.Y + 1)];
             if (!ReadConsoleOutputCharacter(buffer, characters, characters.Length, new(0, 0), out var read)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -135,20 +163,25 @@ internal static class Native
             if (process.Thread != IntPtr.Zero) CloseHandle(process.Thread);
             if (process.Process != IntPtr.Zero) CloseHandle(process.Process);
             if (job != IntPtr.Zero) CloseHandle(job);
-            CloseHandle(input); CloseHandle(buffer); FreeConsole();
+            if (input != new IntPtr(-1)) CloseHandle(input);
+            CloseHandle(buffer); FreeConsole();
         }
     }
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
     private static string PowerShellQuote(string value) => "'" + value.Replace("'", "''") + "'";
 
-    private static string KoreanProofScript(string target, string output, string missing) => $$"""
+    private static string WaitForLauncher(string name) =>
+        $"$fixtureExit = [Threading.EventWaitHandle]::OpenExisting('{name}'); " +
+        "try { if (!$fixtureExit.WaitOne(15000)) { throw 'The console launcher child did not exit' } } finally { $fixtureExit.Dispose() }";
+
+    private static string KoreanProofScript(string target, string output, string missing, string waitForLauncher) => $$"""
         [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)
         $launcher = {{PowerShellQuote(target)}}
         $missing = {{PowerShellQuote(missing)}}
         $file = {{PowerShellQuote(output)}}
         & $launcher doctor --config $missing --format text
-        Start-Sleep -Milliseconds 700
+        {{waitForLauncher}}
         $text = (& $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ }) -join [char]10
         if ($LASTEXITCODE -ne 1 -or $text -notmatch '지원 ID') {
             throw "Text or exit code changed (exit=$LASTEXITCODE; characters=$($text.Length)): $text"
@@ -186,7 +219,7 @@ internal static class Native
     [StructLayout(LayoutKind.Sequential)] private struct ExtendedLimits { public BasicLimits Basic; public IoCounters Io; public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory; }
     [StructLayout(LayoutKind.Sequential)] private struct Accounting { public long User, Kernel, PeriodUser, PeriodKernel; public uint PageFaults, TotalProcesses, ActiveProcesses, Terminated; }
     [DllImport("kernel32.dll")] internal static extern IntPtr GetStdHandle(int id);
-    [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool SetStdHandle(int id, IntPtr value);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool SetStdHandle(int id, IntPtr value);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "CreateFileW", SetLastError = true)] internal static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AllocConsole();
@@ -197,8 +230,8 @@ internal static class Native
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetConsoleScreenBufferInfo(IntPtr buffer, out BufferInfo info);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "ReadConsoleOutputCharacterW", SetLastError = true)] private static extern bool ReadConsoleOutputCharacter(IntPtr buffer, [Out, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.U2, SizeParamIndex = 2)] char[] text, int length, Coord start, out int read);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "CreateProcessW", SetLastError = true)] private static extern bool CreateProcess(string application, StringBuilder command, IntPtr processSecurity, IntPtr threadSecurity, bool inheritHandles, uint flags, IntPtr environment, string? directory, ref StartupInfo startup, out ProcessInformation process);
-    [DllImport("kernel32.dll")] private static extern uint ResumeThread(IntPtr thread);
-    [DllImport("kernel32.dll")] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
     [DllImport("kernel32.dll")] private static extern bool TerminateProcess(IntPtr process, uint code);
     [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(IntPtr process, uint milliseconds);
     [DllImport("kernel32.dll")] private static extern bool TerminateJobObject(IntPtr job, uint code);
