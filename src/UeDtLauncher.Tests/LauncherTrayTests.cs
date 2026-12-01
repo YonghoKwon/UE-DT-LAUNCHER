@@ -335,14 +335,20 @@ public sealed class LauncherTrayTests
             secondStarted.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
         };
-        var window = fixture.CreateWindow(new(), startServices: false, queryTimeout: TimeSpan.FromSeconds(1), promoteWaiting: true);
+        var clock = new ControlledTimerClock();
+        var window = fixture.CreateWindow(new(), startServices: false, queryTimeout: TimeSpan.FromSeconds(1),
+            promoteWaiting: true, clock: clock);
         try
         {
             var scanning = window.CheckTrayUpdatesAsync();
             await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(window.TrayStatus.HasUpdate);
             Assert.True(window.TrayCheckAvailable);
-            await scanning.WaitAsync(TimeSpan.FromSeconds(5));
+            using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await clock.FireNextAsync(TimeSpan.FromSeconds(1), watchdog.Token);
+            if (managed)
+                await clock.FireNextAsync(TimeSpan.FromMilliseconds(250), watchdog.Token);
+            await scanning.WaitAsync(watchdog.Token);
             string[] expected = managed ? ["demo", "second", "waiting", "waiting"] : ["demo", "second", "waiting"];
             Assert.Equal(expected, fixture.Backend.Checks.Select(check => check.ProjectId));
             Assert.Equal(["업데이트 있음", "확인 필요", "최신 상태"], window.TrayStatus.Projects.Select(row => row.Status));
@@ -464,7 +470,8 @@ public sealed class LauncherTrayTests
 
         internal MainWindow CreateWindow(LauncherUiPreferences preferences, bool startServices,
             TimeSpan? queryTimeout = null, bool promoteWaiting = false,
-            Func<Task<ManagedAgentResponse>>? statusProbe = null, LauncherEdition edition = LauncherEdition.Developer)
+            Func<Task<ManagedAgentResponse>>? statusProbe = null, LauncherEdition edition = LauncherEdition.Developer,
+            TimeProvider? clock = null)
         {
             var catalog = new CatalogSnapshot
             {
@@ -478,7 +485,7 @@ public sealed class LauncherTrayTests
                 startServices, Backend, catalogLoader: (_, _, _) => Task.FromResult(new CatalogSnapshot()),
                 runtimeConfigLoader: _ => Task.FromResult(new LauncherConfig { LogDir = Path.Combine(_directory.Path, "logs") }),
                 preferencesPath: PreferencesPath, agentStatusProbe: statusProbe);
-            window.EnableTray((_, _, _) => Task.FromResult(catalog), Clock, queryTimeout);
+            window.EnableTray((_, _, _) => Task.FromResult(catalog), clock ?? Clock, queryTimeout);
             return window;
         }
 

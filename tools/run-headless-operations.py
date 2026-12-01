@@ -14,18 +14,30 @@ from fixture_contract import claim
 
 AUTH_PHASES = frozenset((
     'provisioning', 'installation-and-repair', 'service-selection', 'agent-setup',
+    'service-selection-prepare', 'service-selection-start-previous', 'service-selection-reject-change',
+    'service-selection-stop-previous', 'service-selection-recover', 'service-selection-start-selected',
     'operation-cancellation', 'credential-lifecycle', 'scheduled-check', 'revocation',
     'fixture-shutdown',
 ))
+MAINTENANCE_PHASES = frozenset((
+    'backup', 'restore-stage', 'staged-serve-fence', 'revoke-source-credential',
+    'live-backup-fence', 'restore-activate', 'register-restored-client',
+    'restored-install', 'temporary-retention',
+    'verify-restored-token-list', 'verify-restored-token-command', 'verify-restored-token-json',
+    'verify-restored-token-missing', 'verify-restored-token-revocation',
+    'verify-source-head', 'verify-source-storage-format',
+    'verify-restored-head', 'verify-restored-storage-format',
+    'verify-backup-head', 'verify-backup-storage-format',
+))
 
 
-def auth_phase(fixture):
+def read_phase(fixture, allowed):
     try:
         with (fixture/'headless-phase').open(encoding='ascii') as marker:
             phase = marker.read(64)
     except (OSError, UnicodeError):
         return 'unavailable'
-    return phase if phase in AUTH_PHASES else 'unavailable'
+    return phase if phase in allowed else 'unavailable'
 
 
 def main():
@@ -37,7 +49,7 @@ def main():
     binaries={name:str(Path(getattr(args,name)).resolve()) for name in ('launcher','agent','server')}
     evidence_report=Evidence(args.output,binaries,['auth-operations-schedule','offline-maintenance','catalog-restart'])
     try:
-        def run(name,command,required_evidence=()):
+        def run(name,command,required_evidence=(),phase_source=None):
             evidence_report.start(name)
             code = None
             try:
@@ -55,15 +67,18 @@ def main():
                 failure = 'invalid-evidence' if code == 0 else 'process-failed'
             evidence_report.finish(name,failure is None,code,failure)
             if failure:
-                phase = f' phase={auth_phase(fixture)}' if required_evidence else ''
+                phase = f' phase={read_phase(*phase_source)}' if phase_source else ''
                 print(f'Headless check failed: check={name}{phase} reason={failure} exitCode={code}', flush=True)
                 raise RuntimeError('Functional proof failed')
         run('auth-operations-schedule',[sys.executable,str(tools/'test-intranet-auth.py'),'--root',str(fixture),
             *[part for name,path in binaries.items() for part in ('--'+name,path)],'--operation-proof','--credential-proof','--schedule-proof','--service-proof'],
+            phase_source=(fixture, AUTH_PHASES),
             required_evidence=('owned_operation_cancellation','credential_lifecycle','read_only_scheduled_check',
                                'explicit_service_selection_proof','revoked_key_rejected'))
+        maintenance=private/'maintenance'
         run('offline-maintenance',[sys.executable,str(tools/'test-distribution-maintenance.py'),'--server',binaries['server'],
-            '--config',str(fixture/'server.json'),'--output',str(private/'maintenance'),'--launcher',binaries['launcher']])
+            '--config',str(fixture/'server.json'),'--output',str(maintenance),'--launcher',binaries['launcher']],
+            phase_source=(maintenance, MAINTENANCE_PHASES))
         run('catalog-restart',[sys.executable,str(tools/'test-catalog-sequence-restart.py'),'--server',binaries['server'],
             '--config',str(fixture/'server.json'),'--output',str(private/'sequence-restart'),'--client-id','pc-test'])
         success=True

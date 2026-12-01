@@ -6,6 +6,7 @@ using Xunit;
 
 namespace UeDtLauncher.Tests;
 
+[Collection(ProcessAndStorageCollection.Name)]
 public sealed class ConsoleStreamsTests : IDisposable
 {
     private readonly string temporary = Path.Combine(Path.GetTempPath(), "console-stream-tests-" + Guid.NewGuid().ToString("N"));
@@ -32,8 +33,31 @@ public sealed class ConsoleStreamsTests : IDisposable
         if (input is not null) await process.StandardInput.WriteAsync(input);
         process.StandardInput.Close();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        await process.WaitForExitAsync(timeout.Token);
-        return (process.ExitCode, await stdout, await stderr);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+            return (process.ExitCode, await stdout.WaitAsync(timeout.Token), await stderr.WaitAsync(timeout.Token));
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            throw new TimeoutException("The owned console harness did not exit and close its redirected streams.");
+        }
+    }
+
+    private static async Task AssertConsoleCaptureSucceeded(int code, string report)
+    {
+        var failure = report + ".failure";
+        var diagnostic = File.Exists(failure) ? await File.ReadAllTextAsync(failure) : "No fixture diagnostic was written.";
+        Assert.True(code == 0, $"Console capture exited with code {code}. {diagnostic}");
+    }
+
+    private static void AssertConsoleChildExited(JsonElement capture, int expectedExitCode, bool expectLauncherSignal = false)
+    {
+        Assert.Equal(expectedExitCode, capture.GetProperty("exitCode").GetInt32());
+        if (expectLauncherSignal)
+            Assert.True(capture.GetProperty("launcherExitSignaled").GetBoolean(), "PowerShell did not observe the launcher exit signal.");
     }
 
     [Theory]
@@ -78,13 +102,14 @@ public sealed class ConsoleStreamsTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         Directory.CreateDirectory(temporary); var report = Path.Combine(temporary, "screen.json");
         var process = await RunAsync("dotnet", [Harness, "console", Launcher, shell, report, command]);
-        Assert.Equal(0, process.Code);
+        await AssertConsoleCaptureSucceeded(process.Code, report);
         Assert.Empty(process.Output); Assert.Empty(process.Error); // Target output was never captured by redirected pipes.
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report));
         var expectedText = expected == "<version>" ? typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion : expected;
         Assert.Contains(expectedText, json.RootElement.GetProperty("text").GetString());
         Assert.False(json.RootElement.GetProperty("standardHandlesInherited").GetBoolean());
-        if (shell is "native" or "cmd") Assert.Equal(command == "unknown-review-command" ? 1 : 0, json.RootElement.GetProperty("exitCode").GetInt32());
+        var expectedExitCode = (shell is "native" or "cmd") && command == "unknown-review-command" ? 1 : 0;
+        AssertConsoleChildExited(json.RootElement, expectedExitCode, expectLauncherSignal: shell == "powershell");
     }
 
     [Theory]
@@ -95,7 +120,9 @@ public sealed class ConsoleStreamsTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         Directory.CreateDirectory(temporary); var prefix = Path.Combine(temporary, "native"); var report = prefix + ".json";
         var result = await RunAsync("dotnet", [Harness, "console", Launcher, shell, report, prefix, "run", "--config", Path.Combine(temporary, "missing.json")]);
-        Assert.Equal(0, result.Code);
+        await AssertConsoleCaptureSucceeded(result.Code, report);
+        using var console = JsonDocument.Parse(await File.ReadAllTextAsync(report));
+        AssertConsoleChildExited(console.RootElement, 1);
         var error = new UTF8Encoding(false, true).GetString(await File.ReadAllBytesAsync(shell == "cmd-file" ? prefix + ".err" : prefix));
         Assert.Contains("지원 ID:", error);
         var runtime = await RunAsync(Launcher, ["runtime-host"], "{}\n");
@@ -111,10 +138,10 @@ public sealed class ConsoleStreamsTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         Directory.CreateDirectory(temporary); var report = Path.Combine(temporary, "runtime-screen.json");
         var result = await RunAsync("dotnet", [Harness, "console", Launcher, "native", report, "runtime-host"]);
-        Assert.Equal(0, result.Code);
+        await AssertConsoleCaptureSucceeded(result.Code, report);
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report));
         Assert.Empty(json.RootElement.GetProperty("text").GetString()!);
-        Assert.Equal(1, json.RootElement.GetProperty("exitCode").GetInt32());
+        AssertConsoleChildExited(json.RootElement, 1);
     }
 
     [Theory]
@@ -129,8 +156,9 @@ public sealed class ConsoleStreamsTests : IDisposable
         var missing = Path.Combine(temporary, "한글 설정.json");
         var launcher = Environment.GetEnvironmentVariable("UE_DT_TEST_PUBLISHED_LAUNCHER") ?? Launcher;
         var process = await RunAsync("dotnet", [Harness, "console", launcher, shell, report, file, missing]);
-        Assert.Equal(0, process.Code);
+        await AssertConsoleCaptureSucceeded(process.Code, report);
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report));
+        AssertConsoleChildExited(json.RootElement, 0, expectLauncherSignal: true);
         var screen = json.RootElement.GetProperty("text").GetString();
         Assert.Contains("런처 설정을 읽거나 검증할 수 없습니다.", screen);
         Assert.True(screen!.Contains("KOREAN_PIPE_FILE_JSON_OK"),
