@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -635,22 +636,32 @@ public sealed class LauncherEngine : IDisposable
         await using (var target = ScratchIo(() => new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create,
             FileAccess.Write, FileShare.None, bufferSize: cached ? 1 : 4096), cached))
         {
-            var buffer = new byte[81920];
-            var written = existingLength;
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
+            const int transferBufferSize = 81920;
+            var buffer = ArrayPool<byte>.Shared.Rent(transferBufferSize);
+            try
             {
-                _performance.AddNetworkBytes(read);
-                if (written + read > expectedSize) throw new IOException("File body exceeds the manifest size.");
-                try { await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken); }
-                catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
-                { throw new CacheScratchIOException(ex); }
-                written += read;
+                // The pool can return a larger array. Preserve the transfer chunk size.
+                var chunk = buffer.AsMemory(0, transferBufferSize);
+                var written = existingLength;
+                int read;
+                while ((read = await source.ReadAsync(chunk, cancellationToken)) > 0)
+                {
+                    _performance.AddNetworkBytes(read);
+                    if (written + read > expectedSize) throw new IOException("File body exceeds the manifest size.");
+                    try { await target.WriteAsync(chunk[..read], cancellationToken); }
+                    catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+                    { throw new CacheScratchIOException(ex); }
+                    written += read;
+                    onBytes?.Invoke(written);
+                }
+
+                await ScratchIoAsync(() => target.FlushAsync(cancellationToken), cached);
                 onBytes?.Invoke(written);
             }
-
-            await ScratchIoAsync(() => target.FlushAsync(cancellationToken), cached);
-            onBytes?.Invoke(written);
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            }
         }
 
         var actualSize = ScratchIo(() => new FileInfo(tempPath).Length, cached);
