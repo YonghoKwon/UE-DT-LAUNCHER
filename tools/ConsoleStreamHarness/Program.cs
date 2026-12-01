@@ -41,7 +41,8 @@ else if (args[0] == "console")
     }
     catch (Exception error) when (error is Win32Exception or TimeoutException or IOException)
     {
-        var diagnostic = new { phase, error = error.GetType().Name, nativeCode = (error as Win32Exception)?.NativeErrorCode };
+        var diagnostic = new { phase, error = error.GetType().Name, nativeCode = (error as Win32Exception)?.NativeErrorCode,
+            watchdog = error is TimeoutException ? error.Message : null };
         File.WriteAllText(args[3] + ".failure", JsonSerializer.Serialize(diagnostic), new UTF8Encoding(false));
         return 1;
     }
@@ -79,6 +80,9 @@ internal static class Native
                 ? $"Local\\uedt-console-{Guid.NewGuid():N}" : null;
             using var launcherExit = launcherExitName is null ? null :
                 new EventWaitHandle(false, EventResetMode.ManualReset, launcherExitName);
+            var shellInvokingName = launcherExitName is null ? null : launcherExitName + "-invoking";
+            using var shellInvoking = shellInvokingName is null ? null :
+                new EventWaitHandle(false, EventResetMode.ManualReset, shellInvokingName);
             string executable, command;
             if (shell == "control")
             {
@@ -96,9 +100,9 @@ internal static class Native
                 if (shell == "powershell-file")
                     script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script + " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'";
                 else if (shell is "powershell-korean" or "pwsh-korean")
-                    script = KoreanProofScript(target, arguments[0], arguments[1], WaitForLauncher(launcherExitName!));
+                    script = KoreanProofScript(target, arguments[0], arguments[1], SignalInvocation(shellInvokingName!), WaitForLauncher(launcherExitName!));
                 else
-                    script += "; " + WaitForLauncher(launcherExitName!);
+                    script = SignalInvocation(shellInvokingName!) + "; " + script + "; " + WaitForLauncher(launcherExitName!);
                 command = Quote(executable) + " -NoLogo -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             }
             else if (shell is "cmd" or "cmd-file")
@@ -122,11 +126,13 @@ internal static class Native
             if (!AssignProcessToJobObject(job, process.Process)) throw new Win32Exception(Marshal.GetLastWin32Error());
             phase = "resume-process";
             if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
-            phase = "wait-for-launcher";
+            phase = shellInvoking is null ? "wait-for-process" : "wait-for-shell-invocation";
             var started = Environment.TickCount64;
             while (true)
             {
                 if (!QueryInformationJobObject(job, 1, out Accounting state, Marshal.SizeOf<Accounting>(), IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (phase == "wait-for-shell-invocation" && shellInvoking!.WaitOne(0))
+                    phase = "wait-for-launcher";
                 if (phase == "wait-for-launcher" && launcherExit is not null &&
                     state.TotalProcesses > 1 && state.ActiveProcesses == 1)
                 {
@@ -134,7 +140,8 @@ internal static class Native
                     phase = "wait-for-shell";
                 }
                 if (state.ActiveProcesses == 0) break;
-                if (Environment.TickCount64 - started > 30000) throw new TimeoutException("Owned console test process did not finish.");
+                if (Environment.TickCount64 - started > 30000)
+                    throw new TimeoutException($"Owned job processes: total={state.TotalProcesses}, active={state.ActiveProcesses}.");
                 Thread.Sleep(20);
             }
             phase = "read-exit";
@@ -175,11 +182,16 @@ internal static class Native
         $"$fixtureExit = [Threading.EventWaitHandle]::OpenExisting('{name}'); " +
         "try { if (!$fixtureExit.WaitOne(15000)) { throw 'The console launcher child did not exit' } } finally { $fixtureExit.Dispose() }";
 
-    private static string KoreanProofScript(string target, string output, string missing, string waitForLauncher) => $$"""
+    private static string SignalInvocation(string name) =>
+        $"$fixtureInvoking = [Threading.EventWaitHandle]::OpenExisting('{name}'); " +
+        "try { [void]$fixtureInvoking.Set() } finally { $fixtureInvoking.Dispose() }";
+
+    private static string KoreanProofScript(string target, string output, string missing, string signalInvocation, string waitForLauncher) => $$"""
         [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)
         $launcher = {{PowerShellQuote(target)}}
         $missing = {{PowerShellQuote(missing)}}
         $file = {{PowerShellQuote(output)}}
+        {{signalInvocation}}
         & $launcher doctor --config $missing --format text
         {{waitForLauncher}}
         $text = (& $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ }) -join [char]10

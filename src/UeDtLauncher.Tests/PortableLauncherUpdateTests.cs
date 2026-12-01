@@ -11,6 +11,7 @@ using Xunit;
 
 namespace UeDtLauncher.Tests;
 
+[Collection(ProcessAndStorageCollection.Name)]
 public sealed class PortableLauncherUpdateTests
 {
     private const string Origin = "https://localhost";

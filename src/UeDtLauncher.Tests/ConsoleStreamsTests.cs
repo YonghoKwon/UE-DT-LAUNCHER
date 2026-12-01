@@ -6,6 +6,7 @@ using Xunit;
 
 namespace UeDtLauncher.Tests;
 
+[Collection(ProcessAndStorageCollection.Name)]
 public sealed class ConsoleStreamsTests : IDisposable
 {
     private readonly string temporary = Path.Combine(Path.GetTempPath(), "console-stream-tests-" + Guid.NewGuid().ToString("N"));
