@@ -422,6 +422,43 @@ public class DeveloperDashboardTests
 
     private static string Platform => OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
 
+    [AvaloniaFact]
+    public async Task TwentyVersionKeyboardChecksLeaveOneVisibleContainerForTheFocusedRow()
+    {
+        var order = new[] { 1 }.Concat(Enumerable.Range(2, 19).Reverse()).ToArray();
+        var releases = order.Select(number => Release($"1.0.{number}", number == 1, $"버전 목록 시험 {number}\n두 번째 줄",
+            build: (number % 3) switch { 1 => UnrealPackageBuild.Shipping, 2 => UnrealPackageBuild.Development, _ => null })).ToArray();
+        var backend = new Backend();
+        using var fixture = new Fixture(releases, backend: backend, width: 1280, height: 740);
+        var window = fixture.Window;
+        SetField(window, "_allowAutomaticChecks", true);
+        var list = Find<ListBox>(window, "developer-version-list");
+        list.BringIntoView();
+        Dispatcher.UIThread.RunJobs();
+        var first = Assert.IsType<ListBoxItem>(list.ContainerFromItem(releases[0]));
+        Assert.True(first.Focus(NavigationMethod.Tab));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        foreach (var release in releases.Skip(1))
+        {
+            window.KeyPressQwerty(PhysicalKey.ArrowDown, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            while (fixture.Model.Running) await Task.Delay(10, deadline.Token);
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal(release.Version, backend.CheckedSelection?.Version);
+            list = Find<ListBox>(window, "developer-version-list");
+            var focusedRows = list.GetVisualDescendants().OfType<ListBoxItem>()
+                .Where(row => row.IsEffectivelyVisible && Id(row) == "developer-version-" + release.Version);
+            var selectedRow = Assert.Single(focusedRows);
+            Assert.Same(selectedRow, window.FocusManager!.GetFocusedElement());
+            Assert.Same(selectedRow, list.ContainerFromItem(release));
+        }
+        Assert.Equal(19, backend.Checks);
+        Assert.Equal(0, backend.Executions);
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]

@@ -23,6 +23,21 @@ public sealed partial class MainWindow
         public override string ToString() => Label;
     }
 
+    private sealed class DeveloperVersionPanel : VirtualizingStackPanel
+    {
+        protected override Control? ScrollIntoView(int index)
+        {
+            var row = base.ScrollIntoView(index);
+            if (row is null || IndexFromContainer(row) >= 0 || !Children.Contains(row)) return row;
+
+            // Avalonia 11.3.14 can leave a temporary row attached when layout cannot
+            // adopt it during ScrollIntoView. Only discard that unindexed container.
+            ItemContainerGenerator?.ClearItemContainer(row);
+            RemoveInternalChild(row);
+            return ContainerFromIndex(index);
+        }
+    }
+
     private Control EnterpriseFilters()
     {
         var track = HasProject ? MatchingReleases().ToArray() : [];
@@ -246,6 +261,7 @@ public sealed partial class MainWindow
                 // Initial selection must not scroll the containing workspace down to this list.
                 AutoScrollToSelectedItem = false,
                 ItemsSource = allowed,
+                ItemsPanel = new FuncTemplate<Panel?>(() => new DeveloperVersionPanel()),
                 ItemTemplate = new FuncDataTemplate<CatalogReleaseOption>((release, _) =>
                     release is null ? null : DeveloperVersionRow(release, ReferenceEquals(release, recommended), ReferenceEquals(release, pinned))),
                 SelectedIndex = Array.IndexOf(allowed, selected),
