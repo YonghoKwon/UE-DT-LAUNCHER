@@ -180,7 +180,7 @@ def digest(path):
     return sha.hexdigest()
 
 
-def payload_files(directory):
+def payload_files(directory, allow_legacy_crash_logs=False):
     need(directory.is_dir() and not directory.is_symlink(), "Missing publish directory: {}".format(directory))
     for parent, directories, files in os.walk(str(directory), followlinks=False):
         for name in directories + files:
@@ -188,6 +188,19 @@ def payload_files(directory):
             mode = entry.lstat().st_mode
             need(not entry.is_symlink() and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)),
                  "Unexpected publish entry: {}".format(entry))
+            if (allow_legacy_crash_logs and stat.S_ISDIR(mode) and
+                    entry == directory / "server-linux-x64/logs"):
+                # Older server CLIs wrote crash reports beside the executable.
+                # Inspect this exact directory without treating its reports as payload.
+                owned_directory(entry)
+                for log in entry.iterdir():
+                    info = log.lstat()
+                    need(re.fullmatch(r"crash-[0-9]{8}-[0-9]{6}-[0-9]+\.json", log.name) and
+                         stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                         info.st_nlink == 1 and not info.st_mode & 0o022,
+                         "Unexpected legacy crash log entry: {}".format(log))
+                directories.remove(name)
+                continue
             if stat.S_ISREG(mode):
                 yield entry
 
@@ -1000,16 +1013,16 @@ def stage_publish(tx, bundle):
                     os.fsync(stream.fileno())
             sync_dir(Path(parent))
         tx.move(stage, target)
-    check_version(str(target))
+    check_version(str(target), allow_legacy_crash_logs=False)
     need(read_json(target / "payload.json") == expected, "Saved publish belongs to a different bundle.")
     return str(target)
 
 
-def check_version(target):
+def check_version(target, allow_legacy_crash_logs=True):
     path = Path(target)
     need(path.parent == VERSIONS and re.fullmatch(r"release-[a-f0-9]{64}", path.name), "Invalid publish reference.")
     owned_directory(path, private=True)
-    found = {str(p.relative_to(path)): digest(p) for p in payload_files(path)
+    found = {str(p.relative_to(path)): digest(p) for p in payload_files(path, allow_legacy_crash_logs)
              if p != path / "payload.json"}
     need(found == read_json(path / "payload.json") and (path / SERVER).is_file() and
          os.access(str(path / SERVER), os.X_OK) and os.access(str(path / LAUNCHER), os.X_OK),

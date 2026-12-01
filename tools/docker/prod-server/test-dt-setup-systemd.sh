@@ -285,10 +285,33 @@ echo "PASS administrator request, actual nginx reload and coexistence ($home_mod
 if [[ $# == 4 ]]; then as_user python3 -B "$4" "$first/dt-setup.sh" systemd; fi
 
 active=$(readlink /dt/publish/dt-current)
+legacy_logs=$active/server-linux-x64/logs
+legacy_report=$legacy_logs/crash-20260101-010203-123.json
+as_user mkdir -p "$legacy_logs"
+as_user sh -c 'printf "{}\n" > "$1"' fixture "$legacy_report"
+as_user touch "$legacy_logs/unexpected.json"
+if as_user "$next/dt-setup.sh" update > "$fixture/tampered" 2>&1; then
+    echo 'Expected an unexpected file beside the legacy crash report to be refused' >&2
+    exit 1
+fi
+grep -qF 'Unexpected legacy crash log entry:' "$fixture/tampered"
+[[ $(readlink /dt/publish/dt-current) == "$active" ]]
+as_user rm -- "$legacy_logs/unexpected.json"
+legacy_hash=$(sha256sum "$legacy_report")
 as_user "$next/dt-setup.sh" update
 [[ $(readlink /dt/publish/dt-current) != "$active" ]]
+server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+if as_user "$server" rollout-fixture-unknown-command --config /dt/config/server.json; then
+    echo 'Expected invalid command to fail and record a diagnostic' >&2
+    exit 1
+fi
+[[ ! -e /dt/publish/dt-current/server-linux-x64/logs ]]
+compgen -G '/dt/config/distribution-logs/crash-*.json' >/dev/null
 as_user "$next/dt-setup.sh" verify
 as_user "$next/dt-setup.sh" rollback
 [[ $(readlink /dt/publish/dt-current) == "$active" ]]
-as_user "$first/dt-setup.sh" verify
-echo "PASS systemd update and rollback ($home_mode home)"
+as_user "$next/dt-setup.sh" verify
+as_user "$next/dt-setup.sh" update
+as_user "$next/dt-setup.sh" verify
+[[ $(sha256sum "$legacy_report") == "$legacy_hash" ]]
+echo "PASS systemd update, rollback and reupdate with preserved legacy crash reports ($home_mode home)"
