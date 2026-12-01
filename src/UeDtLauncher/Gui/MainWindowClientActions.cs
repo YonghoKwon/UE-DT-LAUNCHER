@@ -57,24 +57,29 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task<bool> RefreshCatalog(bool rebuild, bool suppressDialog = false, bool readOnly = false)
+    private async Task<bool> RefreshCatalog(bool rebuild, bool suppressDialog = false, bool readOnly = false,
+        CancellationToken cancellationToken = default)
     {
         var requested = DisplaySelectionContext();
         var visualsChanged = false;
         var obsoleteImages = false;
         var ownsBusy = !_running;
         var history = BeginDeveloperHistory("배포 목록");
+        using var linked = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _projectCardLifetime.Token) : null;
+        var token = linked?.Token ?? _projectCardLifetime.Token;
         if (ownsBusy) { BeginOperation(LauncherUiOperation.Catalog); _running = true; SetBusy(true); }
         try
         {
             _catalogState = "카탈로그 확인 중...";
             if (rebuild) Build();
-            var catalogConfig = await RunProjectConfig(_selectedProject, requested, readOnly: readOnly);
+            var catalogConfig = await RunProjectConfig(_selectedProject, requested, readOnly: readOnly, token: token);
             var catalog = _catalogLoader is null
-                ? await CatalogSnapshotService.LoadAsync(catalogConfig, CurrentPlatform, _projectCardLifetime.Token,
+                ? await CatalogSnapshotService.LoadAsync(catalogConfig, CurrentPlatform, token,
                     includeImages: !_releasePresentation || _presentationWindow is not null, progress: CreateUiProgress(history),
                     cacheProfile: ConfigPath + "|" + catalogConfig.ClientProfile)
-                : await _catalogLoader(catalogConfig, CurrentPlatform, _projectCardLifetime.Token);
+                : await _catalogLoader(catalogConfig, CurrentPlatform, token);
+            token.ThrowIfCancellationRequested();
             if (_windowClosed) return false;
             if (requested != DisplaySelectionContext()) throw new InvalidDataException("배포 선택이 변경되었습니다. 상태를 다시 확인해 주세요.");
             _catalog = catalog;
@@ -89,6 +94,10 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) when (_projectCardLifetime.IsCancellationRequested)
         {
             return false;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

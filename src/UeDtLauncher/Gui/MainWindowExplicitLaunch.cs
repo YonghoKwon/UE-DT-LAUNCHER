@@ -21,7 +21,7 @@ public sealed partial class MainWindow
 
             if (UsesDistributionServer)
             {
-                if (!await RefreshCatalog(false, suppressDialog: true, readOnly: true) || !HasProject) return;
+                if (!await RefreshCatalog(false, suppressDialog: true, readOnly: true, cancellationToken: token) || !HasProject) return;
                 token.ThrowIfCancellationRequested();
                 if (DisplaySelectionContext() != context)
                 {

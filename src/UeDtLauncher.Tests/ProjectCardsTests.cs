@@ -211,6 +211,32 @@ public sealed class ProjectCardsTests
     }
 
     [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellingExplicitLaunchCancelsTheCatalogReadWithoutAnyMutation(bool managed)
+    {
+        using var fixture = new Fixture(managed) { Allowed = ["a"] };
+        fixture.Backend.RecommendationInstalled = true;
+        await fixture.Refresh();
+        var loading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken catalogToken = default;
+        fixture.BeforeCatalogLoad = token =>
+        {
+            catalogToken = token;
+            loading.TrySetResult();
+            return Task.Delay(Timeout.Infinite, token);
+        };
+
+        Click(fixture.Find<Button>("primary-action"));
+        await loading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Click(fixture.Find<Button>("cancel-operation"));
+        await WaitFor(() => !fixture.Model.Running);
+        Assert.True(catalogToken.IsCancellationRequested);
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
+    }
+
+    [AvaloniaTheory]
     [InlineData(RuntimeState.Running, "실행 중")]
     [InlineData(RuntimeState.LaunchPending, "실행 상태 확인 필요")]
     [InlineData(RuntimeState.Unknown, "실행 상태 확인 필요")]
@@ -615,6 +641,7 @@ public sealed class ProjectCardsTests
         private readonly string _root = Path.Combine(Path.GetTempPath(), "uedt-project-cards-" + Guid.NewGuid().ToString("N"));
         public string[] Allowed { get; set; } = ["a", "b", "c"];
         public string RecommendedVersion { get; set; } = "1.0.0";
+        public Func<CancellationToken, Task>? BeforeCatalogLoad { get; set; }
         private string? _thumbnail;
         public LauncherDashboardViewModel Model { get; }
         public MainWindow Window { get; }
@@ -633,15 +660,19 @@ public sealed class ProjectCardsTests
             };
             Model = new(LauncherEdition.General) { Config = Config() };
             Window = new(new(path, LauncherConfigSource.Explicit, false), Model, new(), false, Backend,
-                (_, platform, _) => Task.FromResult(new CatalogSnapshot
+                async (_, platform, token) =>
                 {
-                    Projects = Allowed.Select(id => new CatalogProjectOption { ProjectId = id,
-                        DisplayName = "프로그램 " + id.ToUpperInvariant(), ThumbnailPath = id == "a" ? _thumbnail : null }).ToList(),
-                    Releases = Allowed.Select(id => new CatalogReleaseOption
+                    if (BeforeCatalogLoad is { } before) await before(token);
+                    return new CatalogSnapshot
                     {
-                        ProjectId = id, Version = RecommendedVersion, Environment = "prod", Channel = "stable", Platform = platform, IsLatest = true
-                    }).ToList()
-                }), runtimeConfigLoader: _ => Task.FromResult(Config()));
+                        Projects = Allowed.Select(id => new CatalogProjectOption { ProjectId = id,
+                            DisplayName = "프로그램 " + id.ToUpperInvariant(), ThumbnailPath = id == "a" ? _thumbnail : null }).ToList(),
+                        Releases = Allowed.Select(id => new CatalogReleaseOption
+                        {
+                            ProjectId = id, Version = RecommendedVersion, Environment = "prod", Channel = "stable", Platform = platform, IsLatest = true
+                        }).ToList()
+                    };
+                }, runtimeConfigLoader: _ => Task.FromResult(Config()));
             Window.Show();
         }
 
