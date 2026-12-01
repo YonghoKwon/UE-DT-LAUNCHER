@@ -59,6 +59,7 @@ public sealed partial class MainWindow : Window
     {
         var requested = DisplaySelectionContext();
         var visualsChanged = false;
+        var obsoleteImages = false;
         var ownsBusy = !_running;
         var history = BeginDeveloperHistory("배포 목록");
         if (ownsBusy) { BeginOperation(LauncherUiOperation.Catalog); _running = true; SetBusy(true); }
@@ -77,7 +78,7 @@ public sealed partial class MainWindow : Window
             _catalog = catalog;
             _presentation.ErrorCode = null; _presentation.SupportId = null;
             _catalogState = _catalog.Status;
-            visualsChanged = MergeCatalogProjects();
+            visualsChanged = MergeCatalogProjects(out obsoleteImages);
             if (HasProject && requested != DisplaySelectionContext()) InvalidateDisplayedInstallation();
             UpdateReleaseNotes();
             history?.Finish(HasProject ? LauncherHistoryResult.Completed : LauncherHistoryResult.Waiting);
@@ -97,7 +98,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             if (ownsBusy) { _running = false; SetBusy(false); }
-            if (visualsChanged && (!_releasePresentation || _presentationWindow is not null))
+            if (obsoleteImages && (!_releasePresentation || _presentationWindow is not null))
             {
                 PresentationWindow.Content = null;
                 DisposeProjectBitmaps();
@@ -106,14 +107,20 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool MergeCatalogProjects()
+    private bool MergeCatalogProjects(out bool obsoleteImages)
     {
         var changed = false;
+        obsoleteImages = false;
         var previous = _viewModel.ProjectsForProfile().Select(project => project.ProjectId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var previousSelection = _selectedProject.ProjectId;
         if (UsesDistributionServer)
-            changed = _config.Projects.RemoveAll(p => !_catalog.Projects.Any(c => c.ProjectId.Equals(p.ProjectId, StringComparison.OrdinalIgnoreCase))) != 0;
+        {
+            var authorized = _catalog.Projects.Select(project => project.ProjectId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            obsoleteImages = _config.Projects.Any(project => !authorized.Contains(project.ProjectId) &&
+                (project.HeroPath is not null || project.ThumbnailPath is not null));
+            changed = _config.Projects.RemoveAll(project => !authorized.Contains(project.ProjectId)) != 0;
+        }
         foreach (var cp in _catalog.Projects)
         {
             _localProjectVisuals.TryGetValue(cp.ProjectId, out var local);
@@ -126,6 +133,8 @@ public sealed partial class MainWindow : Window
             {
                 if (UsesDistributionServer && (configured.DisplayName != name || configured.HeroPath != hero || configured.ThumbnailPath != thumbnail))
                 {
+                    obsoleteImages |= (configured.HeroPath is not null && configured.HeroPath != hero) ||
+                        (configured.ThumbnailPath is not null && configured.ThumbnailPath != thumbnail);
                     (configured.DisplayName, configured.HeroPath, configured.ThumbnailPath) = (name, hero, thumbnail);
                     changed = true;
                 }
