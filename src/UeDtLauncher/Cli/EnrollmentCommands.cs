@@ -10,6 +10,8 @@ public static partial class Program
 {
     private static async Task<int> RunEnrollmentAsync(string[] args)
     {
+        if (args.Contains("--profile", StringComparer.OrdinalIgnoreCase) || args.Contains("--session", StringComparer.OrdinalIgnoreCase))
+            return await RunEnrollmentWizardAsync(args);
         var action = args.FirstOrDefault();
         var options = args.Skip(1).ToArray();
         var values = action switch
@@ -45,13 +47,6 @@ public static partial class Program
         var overwrite = Has(args, "--force");
         RefuseExistingEnrollmentOutput(output, overwrite);
 
-        var addresses = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
-            .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
-            .Select(entry => entry.Address)
-            .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
-            .Where(address => !(address.GetAddressBytes() is [169, 254, _, _]))
-            .Select(address => address.ToString()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         string publicPem;
         try { publicPem = EnrollmentPublicKey(name, keyId, layout); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or CryptographicException or JsonException or InvalidDataException)
@@ -61,16 +56,24 @@ public static partial class Program
             return 1;
         }
 
-        await JsonFiles.WriteAsync(output, new DeviceEnrollmentBundle(1, client, keyId, publicPem,
-            Dns.GetHostName(), addresses, DateTimeOffset.UtcNow), overwrite);
+        await JsonFiles.WriteAsync(output, CreateEnrollmentBundle(client, keyId, publicPem), overwrite);
         Console.WriteLine("Public enrollment bundle written. Transfer it to the distribution server administrator.");
         return 0;
     }
 
-    private static string EnrollmentPublicKey(string name, string keyId, ManagedLauncherPathLayout? layout)
+    internal static DeviceEnrollmentBundle CreateEnrollmentBundle(string client, string keyId, string publicPem) => new(1, client, keyId, publicPem,
+        Dns.GetHostName(), NetworkInterface.GetAllNetworkInterfaces()
+            .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
+            .Select(entry => entry.Address)
+            .Where(address => address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
+            .Where(address => !(address.GetAddressBytes() is [169, 254, _, _]))
+            .Select(address => address.ToString()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow);
+
+    internal static string EnrollmentPublicKey(string name, string keyId, ManagedLauncherPathLayout? layout, bool create = true)
     {
         var path = DeviceCredentials.PathFor(name, layout);
-        if (!File.Exists(path))
+        if (create && !File.Exists(path))
         {
             try { return DeviceCredentials.Generate(name, keyId, layout).PublicKeyPem; }
             catch (IOException) when (File.Exists(path)) { /* Another prepare published the credential. */ }
@@ -81,6 +84,37 @@ public static partial class Program
         using var key = ECDsa.Create();
         key.ImportFromPem(existing.PrivateKeyPem);
         return key.ExportSubjectPublicKeyInfoPem();
+    }
+
+    private static async Task<int> RunEnrollmentWizardAsync(string[] args)
+    {
+        var names = args[0] switch
+        {
+            "prepare" => new[] { "--profile", "--name", "--output" },
+            "finish" => new[] { "--session", "--output" },
+            _ => throw new CliArgumentException("Use enroll prepare --profile or enroll finish --session.")
+        };
+        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 1; index < args.Length; index += 2)
+        {
+            if (index + 1 >= args.Length || !names.Contains(args[index], StringComparer.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("--", StringComparison.Ordinal) ||
+                !options.TryAdd(args[index], args[index + 1])) throw new CliArgumentException("Invalid or duplicate enrollment option.");
+        }
+        if (options.Count != names.Length) throw new CliArgumentException("Supply all enrollment wizard options. See --help.");
+        if (args[0] == "prepare")
+        {
+            var prepared = await EnrollmentWizard.PrepareAsync(options["--profile"], options["--name"], options["--output"]);
+            Console.WriteLine($"Transfer only: {prepared.RequestPath}");
+            Console.WriteLine($"Keep on this PC for enroll finish: {prepared.SessionPath}");
+            if (!prepared.HasObservation) Console.WriteLine("Server address could not be observed. Ask the operator to verify and enter the address.");
+            return 0;
+        }
+        var result = await EnrollmentWizard.FinishAsync(options["--session"], options["--output"]);
+        Console.WriteLine($"Diagnostics: {result.ReportPath}");
+        Console.WriteLine(result.Confirmed ? "Registration verified. Configuration ready." : "Registration could not be verified. Check the report and retry enroll finish.");
+        if (result.ShortcutNotice is not null) Console.WriteLine(result.ShortcutNotice);
+        return result.Confirmed ? 0 : 1;
     }
 
     private static async Task<int> FinishEnrollmentAsync(string[] args, string storage)

@@ -1,0 +1,242 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace UeDtLauncher;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record EnrollmentProfile(
+    [property: JsonRequired] int SchemaVersion,
+    [property: JsonRequired] string ServerUrl,
+    [property: JsonRequired] string ProjectId,
+    [property: JsonRequired] string Environment,
+    [property: JsonRequired] string Channel,
+    [property: JsonRequired] string Role,
+    [property: JsonRequired] string SigningKeyId,
+    [property: JsonRequired] string PublicKeyPem,
+    [property: JsonRequired] string PublicKeySha256)
+{
+    internal string Validate()
+    {
+        if (SchemaVersion != 1 || Role is not ("general" or "developer") ||
+            Role == "general" && (Environment != "prod" || Channel != "stable") ||
+            !Uri.TryCreate(ServerUrl, UriKind.Absolute, out var origin) || origin.Scheme is not ("http" or "https") ||
+            origin.AbsolutePath != "/" || origin.UserInfo.Length != 0 || origin.Query.Length != 0 || origin.Fragment.Length != 0 ||
+            ProjectId is null || SigningKeyId is null || PublicKeyPem is null)
+            throw new InvalidDataException("Invalid company enrollment profile.");
+        KnownValues.ValidateReleaseTuple(LauncherBuildInfo.Platform, Environment, Channel);
+        ReleaseSidecar.Segment(ProjectId);
+        DeviceCredentials.ValidateIdentifier(SigningKeyId);
+        var pem = PublicKeyPem.Trim();
+        if (!PemEncoding.TryFind(pem, out var fields) || fields.Location.GetOffsetAndLength(pem.Length) != (0, pem.Length) ||
+            !pem.AsSpan()[fields.Label].SequenceEqual("PUBLIC KEY"))
+            throw new InvalidDataException("The profile must contain exactly one public key PEM.");
+        using var key = ECDsa.Create();
+        key.ImportFromPem(pem);
+        if (key.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7" ||
+            !string.Equals(EnrollmentWizard.Digest(key.ExportSubjectPublicKeyInfo()), PublicKeySha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The profile signing key or fingerprint is invalid.");
+        return RequestSignatures.Origin(origin);
+    }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record EnrollmentSession(
+    [property: JsonRequired] int SchemaVersion,
+    [property: JsonRequired] string Platform,
+    [property: JsonRequired] EnrollmentProfile Profile,
+    [property: JsonRequired] DeviceEnrollmentBundle Bundle);
+
+internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, bool HasObservation);
+internal sealed record EnrollmentCompletion(bool Confirmed, string ReportPath, DoctorReport Doctor, string? ShortcutNotice);
+
+internal static partial class EnrollmentWizard
+{
+    internal const string ProfileFileName = "company-enrollment.json";
+    internal const string SessionFileName = "enrollment-session.json";
+    private const int MaxInputBytes = 32 * 1024;
+
+    internal static async Task<EnrollmentProfile> ReadProfileAsync(string path)
+    {
+        var profile = await ReadAsync<EnrollmentProfile>(path);
+        _ = profile.Validate();
+        return profile;
+    }
+
+    internal static async Task<EnrollmentPreparation> PrepareAsync(string profilePath, string name, string directory, EnrollmentProfile? displayedProfile = null)
+    {
+        var profile = await ReadProfileAsync(profilePath);
+        if (displayedProfile is not null && profile != displayedProfile) throw new InvalidDataException("The displayed enrollment profile changed.");
+        var keyId = KeyId(name);
+        var sessionPath = Path.Combine(Path.GetFullPath(directory), SessionFileName);
+        if (!File.Exists(sessionPath))
+        {
+            var pem = Program.EnrollmentPublicKey(name, keyId, DeviceCredentials.StorageLayout("portable"));
+            var bundle = Program.CreateEnrollmentBundle(name, keyId, pem);
+            var observation = await ObserveAsync(profile.Validate(), bundle.ObservationDigest());
+            var sessionCandidate = new EnrollmentSession(1, LauncherBuildInfo.Platform, profile, bundle with { Observation = observation });
+            try { await JsonFiles.WriteAsync(sessionPath, sessionCandidate, overwrite: false); }
+            catch (IOException) when (File.Exists(sessionPath)) { }
+        }
+
+        var session = await ReadSessionAsync(sessionPath);
+        if (session.Profile != profile || session.Bundle.ClientId != name)
+            throw new InvalidDataException("This folder contains a different enrollment. Choose a new folder.");
+        var requestPath = RequestPath(sessionPath, session.Bundle);
+        await PublishUnchangedAsync(requestPath, JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options));
+        return new(requestPath, sessionPath, session.Bundle.Observation is not null);
+    }
+
+    internal static string RequestPath(string sessionPath, DeviceEnrollmentBundle bundle)
+    {
+        var address = bundle.Observation?.Address;
+        var label = address is not null && EnrollmentAddressLabel.IsIpv4(address) ? "@" + address : "";
+        return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(sessionPath))!, bundle.ClientId + label + ".enroll.json");
+    }
+
+    internal static async Task<EnrollmentSession> ReadSessionAsync(string path)
+    {
+        var session = await ReadAsync<EnrollmentSession>(path);
+        if (session.SchemaVersion != 1 || session.Platform != LauncherBuildInfo.Platform || session.Profile is null || session.Bundle is null ||
+            session.Bundle.ClientId is null || session.Bundle.KeyId != KeyId(session.Bundle.ClientId))
+            throw new InvalidDataException("Invalid enrollment session.");
+        _ = session.Profile.Validate();
+        var pem = Program.EnrollmentPublicKey(session.Bundle.ClientId, session.Bundle.KeyId, DeviceCredentials.StorageLayout("portable"), create: false);
+        if (session.Bundle.PublicKeyPem != pem) throw new InvalidDataException("The session does not match the device key on this PC.");
+        return session;
+    }
+
+    internal static async Task<EnrollmentCompletion> FinishAsync(string sessionPath, string output, EnrollmentProfile? displayedProfile = null)
+    {
+        var session = await ReadSessionAsync(sessionPath);
+        var profile = session.Profile;
+        if (displayedProfile is not null && profile != displayedProfile)
+            throw new InvalidDataException("The enrollment profile differs from the one displayed.");
+        var configurationPath = Path.GetFullPath(output);
+        ReleaseSidecar.Relative(Path.GetFileName(configurationPath));
+        if (!Path.GetExtension(configurationPath).Equals(".json", StringComparison.OrdinalIgnoreCase) ||
+            configurationPath.EndsWith(".enroll.json", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(configurationPath).Equals(SessionFileName, StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(configurationPath).Equals(ProfileFileName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Choose a separate .json file for the launcher configuration.");
+        var directory = Path.GetDirectoryName(configurationPath)!;
+        var trustName = "release-public-" + profile.PublicKeySha256.ToLowerInvariant() + ".pem";
+        var trustPath = Path.Combine(directory, trustName);
+        var config = LauncherConfigurationTemplates.Distribution(new(ServerUrl: profile.Validate(), ProjectId: profile.ProjectId,
+            Profile: profile.Role, Platform: session.Platform, DeploymentMode: "portable", CredentialName: session.Bundle.ClientId,
+            SigningKeyId: profile.SigningKeyId, PublicKeyPath: trustName));
+        config.Environment = profile.Environment;
+        config.Channel = profile.Channel;
+        LauncherConfigValidator.Validate(config);
+        var configBytes = JsonSerializer.SerializeToUtf8Bytes(config, JsonFiles.Options);
+        var reportPath = configurationPath + ".doctor.json";
+        var owner = Digest(configBytes);
+        if (File.Exists(configurationPath)) await RequireSameBytesAsync(configurationPath, configBytes);
+        if (File.Exists(reportPath))
+        {
+            using var prior = JsonDocument.Parse(await ReadBytesAsync(reportPath, MaxInputBytes));
+            if (prior.RootElement.ValueKind != JsonValueKind.Object ||
+                !prior.RootElement.TryGetProperty("configurationSha256", out var hash) || hash.ValueKind != JsonValueKind.String ||
+                hash.GetString() != owner) throw new IOException("The existing diagnosis belongs to another configuration.");
+        }
+        var reportExists = File.Exists(reportPath);
+        await PublishUnchangedAsync(trustPath, Encoding.UTF8.GetBytes(profile.PublicKeyPem.Trim() + "\n"));
+
+        var candidate = Path.Combine(directory, ".enroll-" + Guid.NewGuid().ToString("N") + ".json");
+        await JsonFiles.WriteBytesAsync(candidate, configBytes, overwrite: false);
+        DoctorReport doctor;
+        try { doctor = await LauncherDoctor.RunAsync(candidate, online: true); }
+        finally { File.Delete(candidate); }
+        var confirmed = doctor.Checks.Any(check => check.Name == "catalog-online" && check.Success);
+        var sanitized = JsonSerializer.Deserialize<JsonElement>(DiagnosticRedactor.Redact(JsonSerializer.Serialize(doctor, JsonFiles.Options)));
+        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, Confirmed = confirmed, Doctor = sanitized }, overwrite: reportExists);
+        string? shortcutNotice = null;
+        if (confirmed)
+        {
+            await PublishUnchangedAsync(configurationPath, configBytes);
+            if (OperatingSystem.IsWindows()) CreateWindowsShortcuts(configurationPath, ref shortcutNotice);
+        }
+        return new(confirmed, reportPath, doctor, shortcutNotice);
+    }
+
+    // Implemented by the Windows shortcut lane once its Core API is available.
+    static partial void CreateWindowsShortcuts(string configurationPath, ref string? notice);
+
+    private static string KeyId(string name)
+    {
+        DeviceCredentials.ValidateIdentifier(name);
+        ReleaseSidecar.Relative(name);
+        if (name.Length > 60 || name.EndsWith('.')) throw new ArgumentException("Choose a PC name of at most 60 characters ending without a dot.");
+        return name + "-key";
+    }
+
+    private static async Task<EnrollmentObservation?> ObserveAsync(string origin, string digest)
+    {
+        using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            using var response = await http.GetAsync(origin + "/api/v1/auth/challenge?enrollmentDigest=" + digest,
+                HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            if (!response.IsSuccessStatusCode) return null;
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            var bytes = new byte[2048];
+            var read = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, timeout.Token);
+            if (read == bytes.Length) return null;
+            var value = JsonSerializer.Deserialize<EnrollmentObservation>(bytes.AsSpan(0, read), JsonFiles.Options);
+            return value is not null && value.Proof is { Length: 64 } && IPAddress.TryParse(value.Address, out var address) &&
+                address.ToString() == value.Address && !IPAddress.IsLoopback(address) ? value : null;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or JsonException) { return null; }
+    }
+
+    private static async Task<T> ReadAsync<T>(string path)
+    {
+        using var json = JsonDocument.Parse(await ReadBytesAsync(path, MaxInputBytes));
+        RequireUniqueProperties(json.RootElement);
+        return json.Deserialize<T>(JsonFiles.Options) ?? throw new InvalidDataException("Missing enrollment data.");
+    }
+
+    private static void RequireUniqueProperties(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in value.EnumerateObject())
+        {
+            if (!names.Add(property.Name)) throw new InvalidDataException("Duplicate enrollment field.");
+            RequireUniqueProperties(property.Value);
+        }
+    }
+
+    private static async Task<byte[]> ReadBytesAsync(string path, int maxBytes)
+    {
+        var file = new FileInfo(path);
+        if (file.LinkTarget is not null || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new InvalidDataException("Enrollment input must be a regular file.");
+        await using var stream = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
+        var buffer = new byte[maxBytes + 1];
+        var count = await stream.ReadAtLeastAsync(buffer, buffer.Length, false);
+        if (count > maxBytes) throw new InvalidDataException("Enrollment file exceeds the size limit.");
+        return buffer[..count];
+    }
+
+    private static async Task PublishUnchangedAsync(string path, byte[] bytes)
+    {
+        if (!File.Exists(path))
+        {
+            try { await JsonFiles.WriteBytesAsync(path, bytes, overwrite: false); return; }
+            catch (IOException) when (File.Exists(path)) { }
+        }
+        await RequireSameBytesAsync(path, bytes);
+    }
+
+    private static async Task RequireSameBytesAsync(string path, byte[] expected)
+    {
+        if (!(await ReadBytesAsync(path, MaxInputBytes)).SequenceEqual(expected))
+            throw new IOException("An existing file belongs to a different enrollment. Choose a new path.");
+    }
+
+    internal static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+}

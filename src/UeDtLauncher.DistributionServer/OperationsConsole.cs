@@ -43,7 +43,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                 return snapshot is null ? [] : IntakeJobs.Read(snapshot).Jobs.Select(job => job.State).ToArray();
             });
             OperationsConsoleTables.Summary(output, states);
-            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 12 접수 승인·승격 | 13 등록 PC | 0 종료");
+            output.WriteLine("1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절 | 5 실패 재시도 | 6 승격 | 7 저장 공간·정리 | 8 자격 현황 | 9 버전 정리 | 10 디스크 사용량 | 11 버전 보관 정책 | 12 접수 승인·승격 | 13 등록 PC | 14 신규 PC 등록 | 0 종료");
             var action = await input.ReadLineAsync(token);
             if (action is null or "0") return;
             try
@@ -61,13 +61,35 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
                     case "11": await ReleasePolicyAsync(token); break;
                     case "12": await AcceptUploadAsync(token); break;
                     case "13": ClientEnrollment.WriteClientTable(output, await ClientEnrollment.ListClientsAsync(settings)); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~13에서 다시 선택하세요. 변경 없음."); break;
+                    case "14": await EnrollClientAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~14에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (ReleaseMaintenanceException error) { output.WriteLine(error.Message); }
+            catch (EnrollmentInputException error) { foreach (var issue in error.Issues) output.WriteLine(issue); }
             catch (Exception error) { CliErrors.Write(output, error, server: true); }
         }
+    }
+
+    private async Task EnrollClientAsync(CancellationToken token)
+    {
+        var path = await PromptAsync("등록 요청 파일 경로 (.enroll.json, 빈 줄은 취소)", token);
+        if (string.IsNullOrWhiteSpace(path)) return;
+        var request = await EnrollmentInputs.ReadRequestAsync(settings, path.Trim(), null);
+        output.WriteLine($"PC {request.Bundle.ClientId} | PC가 보고한 IP {string.Join(", ", request.Bundle.Ipv4Addresses)} | 서버가 본 IP {request.ServerObservedAddress ?? "확인 불가"}");
+        var address = await PromptAsync(request.ServerObservedAddress is null ? "확인한 IP/CIDR 입력 (빈 줄은 취소)" :
+            $"허용 IP/CIDR (빈 줄은 {request.ServerObservedAddress})", token);
+        if (address is null || string.IsNullOrWhiteSpace(address) && request.ServerObservedAddress is null) return;
+        var grants = await PromptAsync("허용 트랙 project:environment:channel (여러 개는 쉼표 구분, 빈 줄은 취소)", token);
+        if (string.IsNullOrWhiteSpace(grants)) return;
+        var upload = await PromptAsync("승인된 개발자 PC에 위 트랙 업로드 허용 (허용은 YES, 빈 줄은 다운로드만)", token);
+        if (upload is null || upload is not ("" or "YES")) { output.WriteLine("등록을 취소했습니다."); return; }
+        var options = new EnrollmentOptions(configPath, "", "", grants.Split(',', StringSplitOptions.TrimEntries).ToList(),
+            true, upload == "YES", path.Trim(), string.IsNullOrWhiteSpace(address) ? null : address.Trim());
+        var fingerprint = await ClientEnrollment.RunSingleAsync(settings, options, output);
+        if (await ConfirmAsync("REGISTER " + request.Bundle.ClientId, token))
+            await ClientEnrollment.RunSingleAsync(settings, options with { DryRun = false, Confirmation = fingerprint }, output);
     }
 
     private async Task<T> SharedAsync<T>(Func<IntakeStore, Task<T>> action)

@@ -64,6 +64,8 @@ public static class DistributionHttp
         try { _ = app.Services.GetRequiredService<DistributionMaintenanceLease>(); _ = app.Services.GetRequiredService<AuthenticationProcessLease>(); }
         catch { app.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
         var authentication = app.Services.GetRequiredService<DeviceAuthenticationState>();
+        var observationLimiter = new DeviceAuthenticationState(RequestSignatures.Origin(publicUri));
+        app.Lifetime.ApplicationStopped.Register(observationLimiter.Dispose);
         var publisher = new ApprovedPublisher(store);
         var tokens = new DistributionTokens(store,hooks?.Clock);
         var deviceKeys = new DistributionDeviceKeys(store,hooks?.Clock);
@@ -117,9 +119,26 @@ public static class DistributionHttp
             if (signedRequests && context.Request.Path == "/api/v1/auth/challenge")
             {
                 context.Response.Headers.CacheControl = "no-store";
-                if (context.Request.Method != "GET" || context.Request.Query.Count != 1 || context.Request.Query["keyId"].Count != 1 ||
+                if (context.Request.Method != "GET" || context.Request.Query.Count != 1 ||
                     context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
                 { context.Response.StatusCode = 400; return; }
+                if (context.Request.Query.TryGetValue("enrollmentDigest", out var digests))
+                {
+                    if (digests.Count != 1 || !EnrollmentObservations.IsDigest(digests[0])) { context.Response.StatusCode = 400; return; }
+                    if (address is null || IPAddress.IsLoopback(address) || address.ToString().Contains('%')) { context.Response.StatusCode = 400; return; }
+                    if (!observationLimiter.AllowChallenge(address.ToString()))
+                    { context.Response.StatusCode = 429; context.Response.Headers.RetryAfter = "1"; return; }
+                    try
+                    {
+                        var observation = await EnrollmentObservations.IssueAsync(store.Settings, digests[0]!, address,
+                            DateTimeOffset.UtcNow, context.RequestAborted);
+                        await Results.Bytes(JsonSerializer.SerializeToUtf8Bytes(observation, JsonFiles.Options), "application/json").ExecuteAsync(context);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    { context.Response.StatusCode = 503; }
+                    return;
+                }
+                if (context.Request.Query["keyId"].Count != 1) { context.Response.StatusCode = 400; return; }
                 if (address is null || !authentication.AllowChallenge(address.ToString()))
                 { context.Response.StatusCode = 429; context.Response.Headers.RetryAfter = "1"; return; }
                 try

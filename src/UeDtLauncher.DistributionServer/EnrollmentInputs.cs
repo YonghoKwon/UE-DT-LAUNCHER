@@ -11,7 +11,8 @@ internal sealed class EnrollmentInputException(IReadOnlyList<string> issues) : E
     internal IReadOnlyList<string> Issues { get; } = issues;
 }
 
-internal sealed record EnrollmentOptions(string Config, string Folder, string AddressSource, List<string> Grants, bool DryRun, bool AllowUpload = false)
+internal sealed record EnrollmentOptions(string Config, string Folder, string AddressSource, List<string> Grants, bool DryRun, bool AllowUpload = false,
+    string? Request = null, string? Address = null, string? Confirmation = null)
 {
     internal static EnrollmentOptions Parse(string[] args)
     {
@@ -23,7 +24,7 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
             if (option == "--error-details") continue;
             if (option == "--dry-run" && options.TryAdd(option, "")) continue;
             if (option == "--allow-upload" && options.TryAdd(option, "")) continue;
-            if (option is not ("--config" or "--from" or "--grant" or "--address-source"))
+            if (option is not ("--config" or "--from" or "--grant" or "--address-source" or "--request" or "--address" or "--confirm"))
                 throw new EnrollmentInputException(["Unknown or duplicate option. See client-enroll --help."]);
             if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("--", StringComparison.Ordinal))
                 throw new EnrollmentInputException([$"Value required after {option}."]);
@@ -31,21 +32,57 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
             if (option == "--grant") grants.Add(value);
             else if (!options.TryAdd(option, value)) throw new EnrollmentInputException([$"Duplicate option {option}."]);
         }
-        if (!options.TryGetValue("--config", out var config) || !options.TryGetValue("--from", out var folder) || grants.Count == 0)
+        var dry = options.ContainsKey("--dry-run");
+        var upload = options.ContainsKey("--allow-upload");
+        var request = options.GetValueOrDefault("--request");
+        var address = options.GetValueOrDefault("--address");
+        var confirmation = options.GetValueOrDefault("--confirm");
+        if (!options.TryGetValue("--config", out var config) || grants.Count == 0)
+            throw new EnrollmentInputException(["Provide --config and at least one --grant."]);
+        if (request is not null)
+        {
+            if (options.ContainsKey("--from") || options.ContainsKey("--address-source") || dry == (confirmation is not null))
+                throw new EnrollmentInputException(["Use --request with --dry-run or --confirm, optionally with --address."]);
+            return new(config, "", "", grants, dry, upload, request, address, confirmation);
+        }
+        if (!options.TryGetValue("--from", out var folder) || address is not null || confirmation is not null)
             throw new EnrollmentInputException(["Provide --config, --from and at least one --grant."]);
         var source = options.GetValueOrDefault("--address-source", "observed");
         if (source != "observed" && !(source.StartsWith("file:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(source[5..])))
             throw new EnrollmentInputException(["--address-source must be observed or file:<csv>."]);
-        return new(config, folder, source, grants, options.ContainsKey("--dry-run"), options.ContainsKey("--allow-upload"));
+        return new(config, folder, source, grants, dry, upload);
     }
 }
 
 internal sealed record EnrollmentCandidate(int Number, DeviceEnrollmentBundle Bundle, List<string> Addresses,
-    IReadOnlyList<string>? AddressLabels = null);
+    IReadOnlyList<string>? AddressLabels = null, string? ServerObservedAddress = null);
 
 internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, List<ReleaseGrant> Grants, List<string> Errors, bool AllowUpload = false)
 {
     private const int MaxBundles = 1000;
+
+    internal static async Task<EnrollmentCandidate> ReadRequestAsync(DistributionSettings settings, string path, string? address)
+    {
+        var (bundle, label) = await ReadBundleAsync(path);
+        var observed = await EnrollmentObservations.VerifyAsync(settings, bundle);
+        address ??= observed;
+        if (address is not null)
+        {
+            try { ValidateAddress(address); }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException or ArgumentException)
+            { throw new EnrollmentInputException(["Enter a canonical IP address or CIDR."]); }
+        }
+        return new(1, bundle, address is null ? [] : [address], label is null ? [] : [label], observed);
+    }
+
+    internal static async Task<EnrollmentInputs> ReadSingleAsync(DistributionSettings settings, EnrollmentOptions options)
+    {
+        var errors = new List<string>();
+        var grants = ParseGrants(options.Grants, errors);
+        var request = await ReadRequestAsync(settings, options.Request!, options.Address);
+        if (request.Addresses.Count == 0) errors.Add("Server observation unavailable. Confirm the address and supply --address, or generate a fresh request.");
+        return new([request], grants, errors, options.AllowUpload);
+    }
 
     internal static async Task<EnrollmentInputs> ReadAsync(EnrollmentOptions options)
     {
@@ -89,13 +126,21 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
     private static async Task<(DeviceEnrollmentBundle Bundle, string? AddressLabel)> ReadBundleAsync(string path)
     {
         var file = new FileInfo(path);
-        if (file.LinkTarget is not null || file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        if (!file.Name.EndsWith(".enroll.json", StringComparison.Ordinal) || file.LinkTarget is not null ||
+            (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
             throw new InvalidDataException("Linked bundle.");
-        using var json = JsonDocument.Parse(await ReadBoundedAsync(path, 16 * 1024));
+        await using var stream = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
+        using var json = JsonDocument.Parse(await ReadBoundedAsync(stream, 16 * 1024));
         if (json.RootElement.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Invalid bundle schema.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (json.RootElement.EnumerateObject().Any(property => !names.Add(property.Name))) throw new InvalidDataException("Duplicate bundle field.");
+        var observation = json.RootElement.EnumerateObject().FirstOrDefault(p => p.Name.Equals("observation", StringComparison.OrdinalIgnoreCase));
+        if (observation.Value.ValueKind == JsonValueKind.Object)
+        {
+            names.Clear();
+            if (observation.Value.EnumerateObject().Any(property => !names.Add(property.Name))) throw new InvalidDataException("Duplicate observation field.");
+        }
         var bundle = json.Deserialize<DeviceEnrollmentBundle>(JsonFiles.Options) ?? throw new InvalidDataException("Missing bundle.");
         if (bundle.ClientId is null || bundle.KeyId is null || bundle.PublicKeyPem is null || bundle.Ipv4Addresses is null ||
             string.IsNullOrWhiteSpace(bundle.HostName) || bundle.HostName.Length > 255 || bundle.HostName.Any(char.IsControl) ||
@@ -175,12 +220,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
                 var client = fields[0];
                 ReleaseSidecar.Segment(client);
                 var address = fields[1];
-                var separator = address.IndexOf('/');
-                var literal = separator < 0 ? address : address[..separator];
-                if (!IPAddress.TryParse(literal, out var ip) || ip.ToString() != literal || literal.Contains('%'))
-                    throw new FormatException();
-                var network = AccessPolicyEvaluator.ParseNetwork(address);
-                if (separator >= 0 && network.ToString() != address) throw new FormatException();
+                ValidateAddress(address);
                 if (!addresses.TryGetValue(client, out var list)) addresses.Add(client, list = []);
                 list.Add(address);
             }
@@ -190,6 +230,15 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
             }
         }
         return addresses;
+    }
+
+    private static void ValidateAddress(string address)
+    {
+        var separator = address.IndexOf('/');
+        var literal = separator < 0 ? address : address[..separator];
+        if (!IPAddress.TryParse(literal, out var ip) || ip.ToString() != literal || literal.Contains('%')) throw new FormatException();
+        var network = AccessPolicyEvaluator.ParseNetwork(address);
+        if (separator >= 0 && network.ToString() != address) throw new FormatException();
     }
 
     internal static async Task<byte[]> ReadBoundedAsync(string path, int limit)

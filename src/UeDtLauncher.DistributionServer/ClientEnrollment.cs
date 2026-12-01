@@ -1,4 +1,5 @@
 using System.Text.Encodings.Web;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Unicode;
 
@@ -18,6 +19,11 @@ internal static partial class ClientEnrollment
         {
             var options = EnrollmentOptions.Parse(args);
             var settings = await JsonFiles.ReadAsync<DistributionSettings>(options.Config);
+            if (options.Request is not null)
+            {
+                await RunSingleAsync(settings, options, output, beforeWriterLease, beforePolicyReplace);
+                return 0;
+            }
             var inputs = await EnrollmentInputs.ReadAsync(options);
             var store = IntakeStore.OpenForEnrollmentValidation(settings);
             RequireNoClientPolicyChange(store.Root);
@@ -60,7 +66,54 @@ internal static partial class ClientEnrollment
         }
     }
 
-    private static async Task<EnrollmentPlan> BuildPlanAsync(string policyPath, DistributionDeviceKeys keys, EnrollmentInputs inputs)
+    internal static async Task<string> RunSingleAsync(DistributionSettings settings, EnrollmentOptions options, TextWriter output,
+        Action? beforeWriterLease = null, Action? beforePolicyReplace = null)
+    {
+        var store = IntakeStore.OpenForEnrollmentValidation(settings);
+        var keys = new DistributionDeviceKeys(store);
+        var policyPath = Path.GetFullPath(settings.PolicyPath);
+        async Task<(EnrollmentPlan Plan, EnrollmentInputs Inputs, string Fingerprint)> PreviewAsync()
+        {
+            RequireNoClientPolicyChange(store.Root);
+            var inputs = await EnrollmentInputs.ReadSingleAsync(settings, options);
+            var plan = await BuildPlanAsync(policyPath, keys, inputs, strictNewClient: true);
+            var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                PolicyPath = policyPath, Policy = Convert.ToHexString(SHA256.HashData(plan.OriginalPolicy)),
+                inputs.Candidates, inputs.Grants, inputs.AllowUpload,
+                plan.Rows[0].AddKey, plan.Rows[0].KeepPolicy
+            }, PlanJson))).ToLowerInvariant();
+            return (plan, inputs, fingerprint);
+        }
+
+        (EnrollmentPlan Plan, EnrollmentInputs Inputs, string Fingerprint) preview;
+        if (options.DryRun) preview = await PreviewAsync();
+        else
+        {
+            beforeWriterLease?.Invoke();
+            using var writer = store.LockWriter();
+            preview = await PreviewAsync();
+            if (options.Confirmation != preview.Fingerprint)
+                throw new EnrollmentInputException(["Registration preview changed. Preview the request again before applying."]);
+            if (preview.Plan.HasChanges) await ApplyAsync(preview.Plan, policyPath, store.Credentials, writer, beforePolicyReplace);
+        }
+
+        var row = preview.Plan.Rows[0];
+        using var publicKey = ECDsa.Create();
+        publicKey.ImportFromPem(row.Candidate.Bundle.PublicKeyPem);
+        await output.WriteLineAsync(JsonSerializer.Serialize(new
+        {
+            options.DryRun, preview.Fingerprint, Changed = preview.Plan.HasChanges,
+            row.Candidate.Bundle.ClientId, row.Candidate.Bundle.KeyId,
+            KeySha256 = Convert.ToHexString(SHA256.HashData(publicKey.ExportSubjectPublicKeyInfo())).ToLowerInvariant(),
+            ReportedAddresses = row.Candidate.Bundle.Ipv4Addresses, row.Candidate.ServerObservedAddress,
+            GrantedAddresses = row.Candidate.Addresses, preview.Inputs.Grants, UploadGrants = row.UploadGrants ?? []
+        }, PlanJson));
+        return preview.Fingerprint;
+    }
+
+    private static async Task<EnrollmentPlan> BuildPlanAsync(string policyPath, DistributionDeviceKeys keys, EnrollmentInputs inputs,
+        bool strictNewClient = false)
     {
         var errors = new List<string>(inputs.Errors);
         var original = await ReadPolicyAsync(policyPath);
@@ -81,7 +134,7 @@ internal static partial class ClientEnrollment
         foreach (var candidate in inputs.Candidates)
         {
             var bundle = candidate.Bundle;
-            if (revoked.Contains(bundle.ClientId))
+            if (revoked.Contains(bundle.ClientId) || strictNewClient && revoked.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
             {
                 errors.Add($"Bundle {candidate.Number}: the client is permanently revoked.");
                 continue;
@@ -93,13 +146,27 @@ internal static partial class ClientEnrollment
                 continue;
             }
             var keepPolicy = clientIds.Contains(bundle.ClientId);
+            var current = existingPolicy.Clients.SingleOrDefault(client => client.Id == bundle.ClientId);
+            if (strictNewClient)
+            {
+                if (old is not null && !DistributionDeviceKeys.IsActive(old, DateTimeOffset.UtcNow))
+                { errors.Add("The key is revoked or expired. Review it with client list."); continue; }
+                if (current is not null && (old is null ||
+                    !current.Addresses.ToHashSet(StringComparer.Ordinal).SetEquals(candidate.Addresses) ||
+                    current.Grants.Any(grant => grant.Versions.Count > 0) ||
+                    !UploadScopes(current.Grants).SequenceEqual(UploadScopes(inputs.Grants), StringComparer.Ordinal) ||
+                    !(current.UploadGrants ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(inputs.AllowUpload ? UploadScopes(inputs.Grants) : [])))
+                { errors.Add("This PC already has a different registration. Review it with client list and the existing client management commands."); continue; }
+                if (old is null && registered.Values.Any(key => key.ClientId.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)) ||
+                    !keepPolicy && clientIds.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
+                { errors.Add("This PC name is already in use. Review it with client list."); continue; }
+            }
             if (!keepPolicy)
                 clientsToAdd.Add(new ClientAccess
                 {
                     Id = bundle.ClientId, Addresses = candidate.Addresses, Grants = inputs.Grants,
                     UploadGrants = inputs.AllowUpload ? UploadScopes(inputs.Grants) : null
                 });
-            var current = existingPolicy.Clients.SingleOrDefault(client => client.Id == bundle.ClientId);
             var scopes = current is null ? inputs.AllowUpload ? UploadScopes(inputs.Grants) : null : current.UploadGrants;
             if (current is not null && inputs.AllowUpload)
             {

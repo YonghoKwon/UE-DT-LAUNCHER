@@ -16,6 +16,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("promote --project-id id --environment prod --channel stable --platform windows-x64 --version version --expected-revision N --reason text; promotion inspect uses the same track flags without version/revision/reason.");
     Console.WriteLine("client-key add --client id --public-key device-public.json | client-key list | client-key revoke --key-id id; append --config server.json");
     Console.WriteLine("client-enroll --from folder --grant project:environment:channel [--grant project:environment:channel] [--allow-upload] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
+    Console.WriteLine("client-enroll --request pc.enroll.json [--address IP/CIDR] --grant project:environment:channel [--allow-upload] (--dry-run | --confirm fingerprint) --config server.json");
     Console.WriteLine("client-upload list | grant/revoke --client id [--client id] --dry-run or --confirm fingerprint; append --config server.json.");
     Console.WriteLine("client list [--json] | set-address --client id --address IP/CIDR [--dry-run] | revoke --client id --dry-run or --confirm; append --config server.json.");
     Console.WriteLine("token-issue client [--expires-at UTC/offset-ISO] | token-list | token-revoke-id --id management-id; client-key add also accepts --expires-at. No expiry is invented for existing credentials.");

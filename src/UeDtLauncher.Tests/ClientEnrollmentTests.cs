@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -9,6 +11,66 @@ namespace UeDtLauncher.Tests;
 
 public sealed class ClientEnrollmentTests
 {
+    [Fact]
+    public async Task SingleRequestPreviewUsesBoundServerObservationAndRejectsStaleConfirmation()
+    {
+        using var fixture = new Fixture();
+        fixture.Settings.AuthenticationMode = "request-signature-v1";
+        fixture.Settings.ListenUrl = "http://127.0.0.1:0";
+        fixture.Settings.SigningKeyPath = Path.Combine(fixture.Root, "release-key.pem");
+        await fixture.InitializeAsync();
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await File.WriteAllTextAsync(fixture.Settings.SigningKeyPath, signer.ExportPkcs8PrivateKeyPem());
+        var bundle = await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        var path = Path.Combine(fixture.Root, "bundles", "pc-a.enroll.json");
+        EnrollmentObservation? receipt;
+        await using (var app = DistributionHttp.CreateApplication(new IntakeStore(fixture.Settings)))
+        {
+            await app.StartAsync();
+            using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            var target = "/api/v1/auth/challenge?enrollmentDigest=" + bundle.ObservationDigest();
+            using (var noProxy = await http.GetAsync(target)) Assert.Equal(HttpStatusCode.BadRequest, noProxy.StatusCode);
+            http.DefaultRequestHeaders.Add("X-Distribution-Client-IP", "192.0.2.33");
+            using var response = await http.GetAsync(target);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            receipt = await response.Content.ReadFromJsonAsync<EnrollmentObservation>(JsonFiles.Options);
+            using var mixed = await http.GetAsync(target + "&keyId=pc-a-key");
+            Assert.Equal(HttpStatusCode.BadRequest, mixed.StatusCode);
+            await app.StopAsync();
+        }
+        Assert.NotNull(receipt);
+        Assert.Equal("192.0.2.33", receipt.Address);
+        await JsonFiles.WriteAsync(path, bundle with { Observation = receipt });
+
+        var options = new EnrollmentOptions("", "", "", ["demo:dev:beta"], true, true, path);
+        using var output = new StringWriter();
+        var before = fixture.Snapshot();
+        var fingerprint = await ClientEnrollment.RunSingleAsync(fixture.Settings, options, output);
+        Assert.Equal(before, fixture.Snapshot());
+        using var preview = JsonDocument.Parse(output.ToString());
+        Assert.Equal("10.1.2.3", preview.RootElement.GetProperty("reportedAddresses")[0].GetString());
+        Assert.Equal("192.0.2.33", preview.RootElement.GetProperty("serverObservedAddress").GetString());
+        Assert.DoesNotContain(receipt.Proof, output.ToString());
+
+        await JsonFiles.WriteAsync(path, bundle with { HostName = "changed", Observation = receipt });
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { DryRun = false, Confirmation = fingerprint }, TextWriter.Null));
+        await JsonFiles.WriteAsync(path, bundle with { Observation = receipt });
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { Address = "192.0.2.34", DryRun = false, Confirmation = fingerprint }, TextWriter.Null));
+        Assert.Equal(before, fixture.Snapshot());
+
+        await ClientEnrollment.RunSingleAsync(fixture.Settings, options with { DryRun = false, Confirmation = fingerprint }, TextWriter.Null);
+        var current = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients);
+        Assert.Equal("192.0.2.33", Assert.Single(current.Addresses));
+        Assert.Equal("upload:demo:dev:beta", Assert.Single(current.UploadGrants!));
+        var registered = fixture.Snapshot();
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings,
+            options with { Address = "192.0.2.34" }, TextWriter.Null));
+        Assert.Equal(registered, fixture.Snapshot());
+    }
+
     [Fact]
     public async Task AddressLabelIsOnlyDisplayMetadata()
     {

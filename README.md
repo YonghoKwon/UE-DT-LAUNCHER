@@ -68,6 +68,8 @@ flowchart TD
 3. `./dt-setup.sh verify` 후 PC 공개키와 허용 정책을 등록합니다. [서버 설치와 관리자 인계](docs/reference/distribution-workflow.md#dt2prod-설치와-nginx-전환) · [PC 등록](docs/reference/intranet-auth.md)
 
 운영 콘솔 13번과 `client list`로 등록 PC를 조회하고 `client set-address`, `client revoke`로 관리합니다. [등록 PC 조회·주소 변경·폐기](docs/reference/intranet-auth.md#등록-pc-조회주소-변경폐기)
+
+Portable PC 한 대를 추가할 때는 런처와 사내 등록 프로필을 함께 전달합니다. PC에서 만든 공개 요청 파일 한 개를 운영 콘솔 14번으로 등록하면 PC에서 설정과 온라인 진단을 마칠 수 있습니다. [PC 등록 마법사](docs/reference/intranet-auth.md#portable-pc-등록-마법사)
 4. 트랙별 공개 버전 수는 `usage`로 확인합니다. 운영자가 `release prune`을 미리 보고 확인한 뒤 보관합니다. 첫 보관 전에는 오프라인 백업을 만들고 검증합니다. [공개 릴리스 버전 정리](docs/reference/distribution-workflow.md#공개-릴리스-버전-정리)
 
 트랙 상한과 보관 기간은 콘솔 11번 또는 `retention-policy`에서 기본값과 프로젝트별 값으로 설정합니다. [프로젝트별 버전 보관 정책](docs/reference/distribution-workflow.md#프로젝트별-버전-보관-정책)
