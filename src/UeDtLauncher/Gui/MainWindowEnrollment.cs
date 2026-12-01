@@ -114,8 +114,8 @@ public sealed partial class MainWindow
                     name.Text = session.Bundle.ClientId;
                     name.IsReadOnly = true;
                     var prepared = await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile);
-                    var previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, ConfigPath);
                     ShowRequest(prepared);
+                    var previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, ConfigPath);
                     if (previousReport is not null)
                     {
                         ShowStep(3);
@@ -164,6 +164,7 @@ public sealed partial class MainWindow
         };
         finish.Click += async (_, _) =>
         {
+            if (busy) return;
             if (confirmed) { dialog.Close(); return; }
             finish.IsEnabled = false;
             busy = true;
