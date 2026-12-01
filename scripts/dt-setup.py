@@ -1165,7 +1165,7 @@ def update(state, bundle):
     check_version(state["active"])
     need(service_active(state["boot"]) and curl_code(LOOPBACK + CATALOG) == "401",
          "Verify the current service before updating.")
-    with mutation("update") as tx:
+    with catalog_selection_guard(), mutation("update") as tx:
         print("Staging verified server and CLI.", flush=True)
         candidate = stage_publish(tx, bundle)
         recognized_store(state["store_id"],
@@ -1194,7 +1194,8 @@ def rollback(state):
     previous = history[-1] if history else None
     if previous:
         check_version(previous)
-    with rollback_authority_guard(state["active"], previous), mutation("rollback") as tx:
+    with catalog_selection_guard(), mutation("rollback") as tx:
+        check_rollback_compatibility(state["active"], previous)
         tx.service(mode, service_active(mode))
         stop(mode)
         tx.link(CURRENT, previous)
@@ -1211,29 +1212,38 @@ def rollback(state):
 
 
 @contextlib.contextmanager
-def rollback_authority_guard(active, previous):
+def catalog_selection_guard():
+    # This exclusive lock excludes project-info mutations without stopping the shared-lease server.
+    lock = BASE / "store/.catalog-format.lock"
+    with os.fdopen(os.open(str(lock), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "rb") as format_lease:
+        info = os.fstat(format_lease.fileno())
+        need(info.st_uid == os.getuid() and stat.S_ISREG(info.st_mode), "Invalid catalog format lock.")
+        try:
+            fcntl.flock(format_lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupError("Project info or a publish selection is active. Retry after it completes.")
+        # Archive format changes still require an exclusive maintenance lease.
+        with os.fdopen(os.open(str(BASE / "store/.maintenance.lock"), os.O_RDONLY | os.O_NOFOLLOW), "rb") as maintenance:
+            try:
+                fcntl.flock(maintenance, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SetupError("Release maintenance owns the store. Complete it before changing the publish selection.")
+            yield
+
+
+def check_rollback_compatibility(active, previous):
     if previous is None:
-        yield
         return
     check_version(active)
     current = Path(active) / SERVER
-    candidate = Path(previous) / SERVER
     supported = catalog_schemas(output(current, "--help"))
     if supported == (1,):
-        yield
         return
-    # Hold the same shared flock as serve across the compatibility check and the rollback transaction.
-    with os.fdopen(os.open(str(BASE / "store/.maintenance.lock"), os.O_RDONLY | os.O_NOFOLLOW), "rb") as lease:
-        try:
-            fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SetupError("Release maintenance owns the store. Complete it before rollback.")
-        schema = output(current, "release", "format", "--config", BASE / "config/server.json")
-        need(schema in tuple(map(str, supported)), "Cannot determine rollback compatibility for the current Catalog format.")
-        need(int(schema) in catalog_schemas(output(candidate, "--help")),
-             "Rollback refused before stopping the service. The Catalog format requires a compatible server. "
-             "An earlier server requires recovery from a verified pre-upgrade backup.")
-        yield
+    schema = output(current, "release", "format", "--config", BASE / "config/server.json")
+    need(schema in tuple(map(str, supported)), "Cannot determine rollback compatibility for the current Catalog format.")
+    need(int(schema) in catalog_schemas(output(Path(previous) / SERVER, "--help")),
+         "Rollback refused before stopping the service. The Catalog format requires a compatible server. "
+         "An earlier server requires recovery from a verified pre-upgrade backup.")
 
 
 def verify(config, state):

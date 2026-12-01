@@ -62,7 +62,9 @@ internal static class ProjectInfoCommand
             output.WriteLine("Confirmation did not match. Project info was unchanged.");
             return 1;
         }
+        using var format = CatalogFormatLease.Acquire(root);
         using var lease = DistributionMaintenanceLease.Acquire(root, false, create: false);
+        CatalogFormatLease.RequireActivePublish(root);
         var authority = AuthorityStore.InspectExisting(root, validateHistory: false).Store;
         var result = new CatalogAuthority(authority, root).ChangeProject(project, prior.Revision, action, candidate,
             new[] { hero, thumbnail }.OfType<ProjectImageInput>().ToArray());
