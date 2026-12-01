@@ -142,8 +142,8 @@ public sealed class Prod08CUserExperienceTests
             var tree = string.Join("\n", allText);
             foreach (var unavailable in new[] { "공개일", "패키지 크기", "업데이트 크기", "미승격", "회수 원인", "설치 목록", "사용량", "서비스 버전", "fixture-secret", "managed.example" })
                 Assert.DoesNotContain(unavailable, tree);
-            if (managed) Assert.DoesNotContain("서버 주소", tree);
-            else Assert.Contains("https://portable.example:8443", tree);
+            Assert.DoesNotContain("서버 주소", tree);
+            Assert.DoesNotContain("portable.example", tree);
         }
         finally { dialog.Close(); window.Close(); }
     }
@@ -235,11 +235,13 @@ public sealed class Prod08CUserExperienceTests
         finally { dialog.Close(); window.Close(); }
     }
 
-    [AvaloniaFact]
-    public async Task SupportCopyContainsOnlyTheFourFields()
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SupportCopyContainsOnlyTheFourFields(bool managed)
     {
         using var fixture = new Fixture();
-        var window = fixture.Show(new(), managed: true);
+        var window = fixture.Show(new(), managed: managed);
         var dialog = window.ShowEnterpriseSettings(false);
         try
         {
@@ -253,7 +255,7 @@ public sealed class Prod08CUserExperienceTests
                 Assert.Contains(label + ":", copied);
             Assert.Contains(Environment.MachineName, copied);
             var malicious = MainWindow.SupportInfo(fixture.Root + "\nAuthorization: Bearer fixture-secret", DateTimeOffset.Now);
-            foreach (var blocked in new[] { fixture.Root, "fixture-secret", "Authorization", "managed.example" })
+            foreach (var blocked in new[] { fixture.Root, "fixture-secret", "Authorization", "managed.example", "portable.example" })
             {
                 Assert.DoesNotContain(blocked, copied);
                 Assert.DoesNotContain(blocked, malicious);

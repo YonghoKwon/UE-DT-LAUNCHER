@@ -1,6 +1,5 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Layout;
 
 namespace UeDtLauncher.Gui;
 
@@ -10,7 +9,14 @@ public sealed partial class MainWindow
     internal Window ShowReadinessDialog(bool onlineOnOpen = false)
     {
         var path = ConfigPath;
-        var target = _configurationError is null ? DoctorTarget.From(_config) with { ProjectId = _selectedProject.ProjectId } : null;
+        var config = _config;
+        DoctorTarget? CurrentTarget() => _configurationError is null
+            ? DoctorTarget.From(_config) with { ProjectId = _selectedProject.ProjectId }
+            : null;
+        var target = CurrentTarget();
+        var address = PortableServerAddress();
+        bool IsCurrent() => path == ConfigPath && ReferenceEquals(config, _config) &&
+            target == CurrentTarget() && address == PortableServerAddress();
         var developer = IsDeveloper;
         var cancellation = new CancellationTokenSource();
         var resultBody = Identify(new StackPanel { Spacing = 12 }, "readiness-results", "준비 상태 점검 결과");
@@ -21,8 +27,52 @@ public sealed partial class MainWindow
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
         Button? onlineButton = null;
         var generation = 0;
+        var body = new StackPanel { Spacing = 14, Children = { summary, resultBody, support } };
+        Expander? connectionDetails = null;
+        void ShowSelectionChanged()
+        {
+            summary.Text = "선택이 변경됐습니다. 창을 닫고 다시 점검해 주세요.";
+            resultBody.Children.Clear();
+            support.Text = "";
+            if (connectionDetails is not null)
+            {
+                connectionDetails.Content = null;
+                connectionDetails.IsVisible = false;
+            }
+        }
+        if (address is not null)
+        {
+            const string detailsLabel = "연결 상세 보기";
+            const string copyLabel = "서버 주소 복사";
+            var details = Identify(ScaleHeader(new Expander { Header = detailsLabel }), "readiness-connection-details", detailsLabel);
+            connectionDetails = details;
+            var copyFeedback = Txt("", 13, false);
+            AutomationProperties.SetLiveSetting(copyFeedback, AutomationLiveSetting.Polite);
+            var copyAddress = Identify(SecondaryButton(copyLabel, async (_, _) =>
+            {
+                if (!details.IsExpanded || cancellation.IsCancellationRequested) return;
+                if (!IsCurrent()) { ShowSelectionChanged(); return; }
+                try
+                {
+                    if (dialog!.Clipboard is not { } clipboard) throw new InvalidOperationException();
+                    await clipboard.SetTextAsync(address);
+                    copyFeedback.Text = "서버 주소를 복사했습니다.";
+                }
+                catch { copyFeedback.Text = "서버 주소를 복사할 수 없습니다."; }
+            }, 40), "readiness-copy-server-address", copyLabel);
+            var addressBody = new StackPanel { Spacing = 8, Children = { KeyValue("서버 주소", address), copyAddress, copyFeedback } };
+            details.PropertyChanged += (_, args) =>
+            {
+                if (args.Property != Expander.IsExpandedProperty) return;
+                if (!IsCurrent()) { ShowSelectionChanged(); return; }
+                copyFeedback.Text = "";
+                details.Content = details.IsExpanded ? addressBody : null;
+            };
+            body.Children.Insert(1, details);
+        }
         async Task CheckAsync(bool online)
         {
+            if (!IsCurrent()) { ShowSelectionChanged(); return; }
             var currentGeneration = ++generation;
             onlineButton!.IsEnabled = false;
             summary.Text = online ? "온라인 연결 점검 중" : "설정 점검 중";
@@ -31,9 +81,8 @@ public sealed partial class MainWindow
             {
                 var report = DoctorResponse.Validate(await _doctor(path, online, target, cancellation.Token), target);
                 if (cancellation.IsCancellationRequested || currentGeneration != generation) return;
-                var currentTarget = _configurationError is null ? DoctorTarget.From(_config) with { ProjectId = _selectedProject.ProjectId } : null;
-                if (path != ConfigPath || target != currentTarget || (report.Target is not null && target != report.Target))
-                { summary.Text = "선택이 변경됐습니다. 창을 닫고 다시 점검해 주세요."; return; }
+                if (!IsCurrent() || (report.Target is not null && target != report.Target))
+                { ShowSelectionChanged(); return; }
                 summary.Text = DoctorPresentation.Summary(report);
                 _lastDoctorReport = report;
                 support.Text = report.SupportId ?? "상세 진단 미지원";
@@ -55,6 +104,7 @@ public sealed partial class MainWindow
             catch (Exception error)
             {
                 if (cancellation.IsCancellationRequested) return;
+                if (!IsCurrent()) { ShowSelectionChanged(); return; }
                 var safe = LauncherUiError.From(error);
                 summary.Text = "점검을 완료하지 못했습니다"; support.Text = safe.SupportId;
                 resultBody.Children.Add(Txt(safe.Message, 14, false));
@@ -63,10 +113,19 @@ public sealed partial class MainWindow
         }
         onlineButton = Identify(SecondaryButton("온라인 연결 점검", async (_, _) => await CheckAsync(true), 40), "readiness-online", "온라인 연결 점검");
         var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) => { if (PresentationWindow.Clipboard is { } clipboard) await clipboard.SetTextAsync(support.Text ?? ""); }, 40), "readiness-copy", "점검 지원 ID 복사");
-        dialog = AccessibleDialog("연결·준비 상태 점검", new StackPanel { Spacing = 14, Children = { summary, resultBody, support } }, close, copy, onlineButton);
+        dialog = AccessibleDialog("연결·준비 상태 점검", body, close, copy, onlineButton);
         dialog.Closed += (_, _) => cancellation.Cancel();
         dialog.Opened += async (_, _) => await CheckAsync(onlineOnOpen);
         dialog.Show(PresentationWindow);
         return dialog;
+    }
+
+    private string? PortableServerAddress()
+    {
+        if (_config.IsManagedDeployment || _configurationError is not null) return null;
+        var url = _config.DistributionServerUrl ?? _config.CatalogUrl ?? _config.ManifestUrl;
+        return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+            ? uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.StrongPort, UriFormat.UriEscaped)
+            : null;
     }
 }

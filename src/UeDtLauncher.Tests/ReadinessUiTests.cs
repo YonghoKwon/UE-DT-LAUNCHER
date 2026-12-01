@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
 using Avalonia.Interactivity;
+using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using UeDtLauncher.Gui;
 using Xunit;
@@ -42,6 +43,8 @@ public sealed class ReadinessUiTests
             diagnosis.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(1, calls);
+            var dialog = Assert.Single(window.OwnedWindows, owned => Find<TextBlock>(owned, "readiness-summary") is not null);
+            Assert.Null(Find<Expander>(dialog, "readiness-connection-details"));
         }
         finally
         {
@@ -49,6 +52,64 @@ public sealed class ReadinessUiTests
             folder.Delete(recursive: true);
         }
     }
+
+    [AvaloniaTheory]
+    [InlineData(LauncherEdition.General, "portable", "https://user:fixture-secret@example.test:8443/path?token=fixture-secret#fragment", "https://example.test:8443")]
+    [InlineData(LauncherEdition.Developer, "portable", "http://[::1]/catalog", "http://[::1]:80")]
+    [InlineData(LauncherEdition.General, "portable", "https://example.test/catalog", "https://example.test:443")]
+    [InlineData(LauncherEdition.General, "portable", "https://", null)]
+    [InlineData(LauncherEdition.General, "portable", "ftp://example.test/catalog", null)]
+    [InlineData(LauncherEdition.General, "portable", null, null)]
+    [InlineData(LauncherEdition.Developer, "managed-agent", "https://example.test:8443/path", null)]
+    public async Task ConnectionDetailsOnlyShowAndCopyPortableOriginWhenExpanded(LauncherEdition edition, string mode,
+        string? url, string? expected)
+    {
+        var model = new LauncherDashboardViewModel(edition)
+        {
+            Config = new() { ProjectId = "demo", DeploymentMode = mode, ManifestUrl = url ?? "" }
+        };
+        var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
+            doctor: (_, _, _, _) => Task.FromException<DoctorReport>(new HttpRequestException("Bearer fixture-secret")));
+        window.Show();
+        var settings = window.ShowEnterpriseSettings(edition == LauncherEdition.Developer);
+        if (edition == LauncherEdition.General)
+            Find<TabControl>(settings, "settings-tabs")!.SelectedIndex = 3;
+        Find<Button>(settings, "settings-readiness")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var dialog = Assert.Single(window.OwnedWindows, owned => Find<TextBlock>(owned, "readiness-summary") is not null);
+        try
+        {
+            var details = Find<Expander>(dialog, "readiness-connection-details");
+            Assert.Null(Find<Button>(dialog, "readiness-copy-server-address"));
+            Assert.DoesNotContain("example.test", DialogText(dialog));
+            if (expected is null)
+            {
+                Assert.Null(details);
+                return;
+            }
+
+            Assert.NotNull(details);
+            Assert.False(details.IsExpanded);
+            details.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(expected, DialogText(dialog));
+            Assert.DoesNotContain("fixture-secret", DialogText(dialog));
+            Assert.DoesNotContain("/catalog", DialogText(dialog));
+            var copy = Find<Button>(dialog, "readiness-copy-server-address");
+            Assert.NotNull(copy);
+            copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(expected, await dialog.Clipboard!.TryGetTextAsync());
+            details.IsExpanded = false;
+            Assert.Null(Find<Button>(dialog, "readiness-copy-server-address"));
+            Assert.DoesNotContain(expected, DialogText(dialog));
+        }
+        finally { dialog.Close(); settings.Close(); window.Close(); }
+    }
+
+    private static T? Find<T>(Window dialog, string id) where T : Control =>
+        dialog.GetLogicalDescendants().OfType<T>().Distinct().SingleOrDefault(x => AutomationProperties.GetAutomationId(x) == id);
+
+    private static string DialogText(Window dialog) =>
+        string.Join('\n', dialog.GetLogicalDescendants().OfType<TextBlock>().Select(x => x.Text));
 
     [Theory]
     [InlineData(System.Net.HttpStatusCode.Unauthorized)]
@@ -104,18 +165,22 @@ public sealed class ReadinessUiTests
     public async Task LateDiagnosticResultIsDiscardedAfterSelectionChange()
     {
         var pending = new TaskCompletionSource<DoctorReport>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var model = new LauncherDashboardViewModel { Config = new() { ProjectId = "demo" } };
+        var model = new LauncherDashboardViewModel { Config = new() { ProjectId = "demo", ManifestUrl = "https://example.test" } };
         var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
             doctor: (_, _, _, _) => pending.Task);
         window.Show(); var dialog = window.ShowReadinessDialog();
         try
         {
+            var details = Find<Expander>(dialog, "readiness-connection-details")!;
+            details.IsExpanded = true;
             model.Config.Channel = "beta";
             pending.SetResult(DoctorPresentation.Complete(new("now", true, "1", "test", []) { SupportId = "old-selection" }));
             await pending.Task; await Task.Yield(); Dispatcher.UIThread.RunJobs();
             var summary = dialog.GetLogicalDescendants().OfType<TextBlock>().Single(x => AutomationProperties.GetAutomationId(x) == "readiness-summary");
             Assert.Contains("선택", summary.Text);
             Assert.DoesNotContain(dialog.GetLogicalDescendants().OfType<TextBox>(), x => x.Text == "old-selection");
+            Assert.False(details.IsVisible);
+            Assert.DoesNotContain("example.test", DialogText(dialog));
         }
         finally { dialog.Close(); window.Close(); }
     }
