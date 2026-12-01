@@ -417,7 +417,7 @@ public sealed class ManagedAgentClient(string? endpoint = null)
         return response;
     }
 
-    public async Task<ManagedAgentResponse> SendStreamingAsync(
+    public Task<ManagedAgentResponse> SendStreamingAsync(
         string command,
         string? projectId,
         Action<ManagedAgentProgress> onProgress,
@@ -428,9 +428,27 @@ public sealed class ManagedAgentClient(string? endpoint = null)
         string? operationId = null,
         string? resumeOperationId = null,
         string? rollbackBackupId = null,
-        BackupTarget? rollbackTarget = null)
+        BackupTarget? rollbackTarget = null) =>
+        SendStreamingCoreAsync(command, projectId, onProgress, timeout, cancellationToken, selection, expectedBackup,
+            operationId, resumeOperationId, rollbackBackupId, rollbackTarget);
+
+    private async Task<ManagedAgentResponse> SendStreamingCoreAsync(
+        string command,
+        string? projectId,
+        Action<ManagedAgentProgress> onProgress,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default,
+        ReleaseSelection? selection = null,
+        RollbackPreview? expectedBackup = null,
+        string? operationId = null,
+        string? resumeOperationId = null,
+        string? rollbackBackupId = null,
+        BackupTarget? rollbackTarget = null,
+        CancellationToken beforeSend = default,
+        Action? onRequestSending = null)
     {
-        if (ManagedAgentProtocol.RequiresRuntimeCapability(command)) await RequireCapabilitiesAsync(cancellationToken);
+        if (ManagedAgentProtocol.RequiresRuntimeCapability(command))
+            await RequireCapabilitiesAsync(beforeSend.CanBeCanceled ? beforeSend : cancellationToken);
         ArgumentNullException.ThrowIfNull(onProgress);
         var request = new ManagedAgentRequest
         {
@@ -451,7 +469,11 @@ public sealed class ManagedAgentClient(string? endpoint = null)
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout ?? TimeSpan.FromMinutes(30));
-        await using var stream = await ConnectAsync(timeoutCts.Token);
+        using var connection = beforeSend.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, beforeSend) : null;
+        await using var stream = await ConnectAsync(connection?.Token ?? timeoutCts.Token);
+        beforeSend.ThrowIfCancellationRequested();
+        // After the mutation frame starts writing, a disconnect can leave its outcome unknown.
+        onRequestSending?.Invoke();
         await ManagedAgentFrameCodec.WriteAsync(stream, request, timeoutCts.Token);
         return await ReadStreamingResponsesAsync(stream, request, onProgress, timeoutCts.Token);
     }
@@ -469,8 +491,17 @@ public sealed class ManagedAgentClient(string? endpoint = null)
         await ManagedAgentFrameCodec.WriteAsync(stream, request, timeout.Token);
         return await ReadStreamingResponsesAsync(stream, request, _ => { }, timeout.Token);
     }
-    public async Task<ManagedAgentResponse> SendCancellableAsync(string command,string? projectId,Action<ManagedAgentProgress> progress,
-        ReleaseSelection? selection=null,CancellationToken token=default,string? operationId=null,string? resumeOperationId=null)
+    public Task<ManagedAgentResponse> SendCancellableAsync(string command,string? projectId,Action<ManagedAgentProgress> progress,
+        ReleaseSelection? selection=null,CancellationToken token=default,string? operationId=null,string? resumeOperationId=null) =>
+        SendCancellableCoreAsync(command, projectId, progress, selection, token, operationId, resumeOperationId);
+
+    internal Task<ManagedAgentResponse> SendCancellableAsync(string command, string? projectId,
+        Action<ManagedAgentProgress> progress, Action onRequestSending, ReleaseSelection? selection, CancellationToken token,
+        string? resumeOperationId) =>
+        SendCancellableCoreAsync(command, projectId, progress, selection, token, null, resumeOperationId, onRequestSending);
+
+    private async Task<ManagedAgentResponse> SendCancellableCoreAsync(string command,string? projectId,Action<ManagedAgentProgress> progress,
+        ReleaseSelection? selection,CancellationToken token,string? operationId,string? resumeOperationId,Action? onRequestSending=null)
     {
         token.ThrowIfCancellationRequested();
         var status=await SendAsync("status",cancellationToken:token);
@@ -479,7 +510,8 @@ public sealed class ManagedAgentClient(string? endpoint = null)
         token.ThrowIfCancellationRequested();
         var id=operationId??Guid.NewGuid().ToString("N");
         return await ManagedOperationCoordinator.RunAsync(id,
-            callback=>SendStreamingAsync(command,projectId,callback,selection:selection,operationId:id,resumeOperationId:resumeOperationId),
+            callback=>SendStreamingCoreAsync(command,projectId,callback,selection:selection,operationId:id,
+                resumeOperationId:resumeOperationId,beforeSend:token,onRequestSending:onRequestSending),
             ()=>SendOperationAsync("cancel",id),progress,token);
     }
 

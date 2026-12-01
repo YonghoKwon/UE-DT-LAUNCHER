@@ -214,7 +214,7 @@ public sealed partial class MainWindow : Window
 
     private async Task RunAsync(bool repair, bool launch, ReleaseSelection? expectedSelection = null)
     {
-        if (_running) return;
+        if (_running || _trayExitPending) return;
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
         _running = true; SetBusy(true);
         var operation = launch ? LauncherUiOperation.Launch : repair ? LauncherUiOperation.Repair : LauncherUiOperation.Update;
@@ -231,6 +231,7 @@ public sealed partial class MainWindow : Window
             }
             recommendation = CheckedRecommendationFor(context);
             BeginOperation(operation);
+            BeginTrayWork(showInstall: !launch || _viewModel.GeneralState != GeneralLauncherState.Ready);
             Progress(0); ResetSpeedTracking(); StartCancellableUiOperation(operationCancellation);
             var config = await RunProjectConfig(_selectedProject, DisplaySelectionContext(), repair, launch,
                 token: operationCancellation.Token);
@@ -241,7 +242,8 @@ public sealed partial class MainWindow : Window
                 return;
             }
             var result = await _uiBackend.ExecuteAsync(context, config, repair, launch, progress, _fileLogger, operationCancellation.Token);
-            if (history is not null) ValidateUiResult(context, result);
+            ValidateUiResult(context, result);
+            if (result.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);
             _resumeOperation = null;
             if (_presentation.Committing || result.Completion == LauncherUiCompletion.CommittedLaunchSkipped) ShowInstallationNotice(result);
             if (result.Completion == LauncherUiCompletion.CommittedRefreshRequired)
@@ -263,9 +265,21 @@ public sealed partial class MainWindow : Window
             else FinishHistoryForObservation(history, result.Runtime, launch ? "실행" : null);
             if (ready) Build();
         }
-        catch (LauncherUiCancelledException cancelled) { history?.Finish(LauncherHistoryResult.Cancelled); RecordCancelledOperation(cancelled.Operation,cancelled.RetainedPartialDownload,recommendation); }
-        catch (OperationCanceledException) { history?.Finish(LauncherHistoryResult.Cancelled); RecordCancelledOperation(null); }
-        catch (Exception ex) { history?.Finish(ex is NoPromotedReleaseException ? LauncherHistoryResult.Waiting : LauncherHistoryResult.Failed); MarkError(ex); }
+        catch (LauncherUiCancelledException cancelled) { RecordTrayWorkResult(TrayWorkResult.Cancelled); history?.Finish(LauncherHistoryResult.Cancelled); RecordCancelledOperation(cancelled.Operation,cancelled.RetainedPartialDownload,recommendation); }
+        catch (OperationCanceledException error)
+        {
+            if (ReportUnconfirmedTrayWork(error)) { history?.Finish(LauncherHistoryResult.Unknown); return; }
+            RecordTrayWorkResult(TrayWorkResult.Cancelled);
+            history?.Finish(LauncherHistoryResult.Cancelled);
+            RecordCancelledOperation(null);
+        }
+        catch (Exception ex)
+        {
+            if (ReportUnconfirmedTrayWork(ex)) { history?.Finish(LauncherHistoryResult.Unknown); return; }
+            RecordTrayWorkResult(TrayWorkResult.Failed);
+            history?.Finish(ex is NoPromotedReleaseException ? LauncherHistoryResult.Waiting : LauncherHistoryResult.Failed);
+            MarkError(ex);
+        }
         finally { FinishUiOperation(); }
     }
 
@@ -317,7 +331,7 @@ public sealed partial class MainWindow : Window
 
     private async Task TroubleshootAsync()
     {
-        if (_running) return;
+        if (_running || _trayExitPending) return;
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
         _running = true; SetBusy(true);
         var history = BeginDeveloperHistory("문제 해결");
@@ -340,15 +354,19 @@ public sealed partial class MainWindow : Window
                 }
             }
             context = CaptureUiOperation(); _presentation.Retry = CurrentContext(LauncherUiOperation.Troubleshoot); config = await RunConfig(false, false);
-            BeginOperation(LauncherUiOperation.Troubleshoot); Progress(0); StartCancellableUiOperation(cancellation);
+            BeginOperation(LauncherUiOperation.Troubleshoot);
+            BeginTrayWork(showInstall: false);
+            Progress(0); StartCancellableUiOperation(cancellation);
             checkedResult = await _uiBackend.CheckAsync(context, config, CreateUiProgress(history), cancellation.Token);
             ValidateUiResult(context, checkedResult); _viewModel.RequireRuntimeQuiescent(checkedResult.Runtime);
             var action = LauncherUiOperations.TroubleshootAction(checkedResult.Status);
             if (action == LauncherTroubleshootAction.Repair)
             {
                 repairAttempted = true;
+                ShowTrayInstallWork();
                 var repaired = await _uiBackend.ExecuteAsync(context, config, true, false, CreateUiProgress(history), _fileLogger, cancellation.Token);
                 ValidateUiResult(context, repaired);
+                if (repaired.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);
                 repairCommitted = true; ClearResumeAfterMutation(context);
                 history?.Finish(LauncherHistoryResult.Completed, "복구");
                 if (repaired.Completion == LauncherUiCompletion.CommittedRefreshRequired || cancellation.IsCancellationRequested) { CommittedUiRefreshRequired("파일 복구 완료", repaired.FollowUpFailure); return; }
@@ -375,10 +393,12 @@ public sealed partial class MainWindow : Window
                 MarkError(ex, "파일 복구 완료 · 상태 재확인 필요", showDialog: false);
                 return;
             }
+            if (ex is not LauncherUiCancelledException && ReportUnconfirmedTrayWork(ex))
+            { history?.Finish(LauncherHistoryResult.Unknown); return; }
             history?.Finish(ex is OperationCanceledException ? LauncherHistoryResult.Cancelled : LauncherHistoryResult.Failed);
             var offer = LauncherDashboardViewModel.CanOfferRecoveryRollback(repairAttempted, checkedResult?.Status.HasBackup == true, ex);
-            if (ex is LauncherUiCancelledException cancelled) { RecordCancelledOperation(cancelled.Operation,cancelled.RetainedPartialDownload); return; }
-            if (ex is OperationCanceledException) { RecordCancelledOperation(null); return; }
+            if (ex is LauncherUiCancelledException cancelled) { RecordTrayWorkResult(TrayWorkResult.Cancelled); RecordCancelledOperation(cancelled.Operation,cancelled.RetainedPartialDownload); return; }
+            if (ex is OperationCanceledException) { RecordTrayWorkResult(TrayWorkResult.Cancelled); RecordCancelledOperation(null); return; }
             if (offer && context is not null && config is not null)
             {
                 EndCancellableUiPhase();
@@ -386,19 +406,18 @@ public sealed partial class MainWindow : Window
                 {
                     var preview = context.Managed ? await _managedRollbackPreview(config) : await Task.Run(() => BackupManager.ReadSelectionPreviewAsync(config));
                     if (preview is { CanRestore: true } && await ConfirmPreviewAsync(preview)) await RestoreUiPreviewAsync(context, config, preview);
-                    else MarkError(ex, "문제 해결 실패");
+                    else { RecordTrayWorkResult(TrayWorkResult.Failed); MarkError(ex, "문제 해결 실패"); }
                 }
-                catch (Exception rollbackError) { MarkError(rollbackError, "문제 해결 실패"); }
+                catch (Exception rollbackError) { RecordTrayWorkResult(TrayWorkResult.Failed); MarkError(rollbackError, "문제 해결 실패"); }
             }
-            else if (ex is OperationCanceledException) _presentation.Complete("작업 취소 완료 · 설치 상태를 다시 확인해 주세요.");
-            else MarkError(ex, "문제 해결 실패");
+            else { RecordTrayWorkResult(TrayWorkResult.Failed); MarkError(ex, "문제 해결 실패"); }
         }
         finally { FinishUiOperation(); }
     }
 
     private async Task RollbackLatestAsync()
     {
-        if (_running) return;
+        if (_running || _trayExitPending) return;
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
         var previousPresentation = _presentation.Capture();
         var previousState = _viewModel.GeneralState;
@@ -428,6 +447,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             if (!applying) RecordDeveloperHistory("백업 복원", "준비", LauncherHistoryResult.Failed);
+            RecordTrayWorkResult(TrayWorkResult.Failed);
             MarkError(ex, "백업 복원 실패");
         }
         finally { FinishUiOperation(); }

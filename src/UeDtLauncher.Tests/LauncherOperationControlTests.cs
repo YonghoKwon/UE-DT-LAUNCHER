@@ -115,6 +115,190 @@ public class LauncherOperationControlTests
         finally { await window.ExitFromTrayAsync(); }
     }
 
+    [AvaloniaTheory]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public async Task TrayShowsMeasuredBytesAndOneTerminalResultAfterHiding(bool managed, bool completed, bool shellFailure)
+    {
+        using var fixture = new Fixture(managed, false, tray: true);
+        var window = fixture.Window;
+        using var icon = new TrayIcon();
+        var notifications = new List<(string Project, bool Completed)>();
+        var failures = new List<string>();
+        using var tray = new LauncherTray(Avalonia.Application.Current!, window, icon,
+            notify: (project, succeeded) => WindowsTrayNotification.RunGuarded(() =>
+            {
+                notifications.Add((project, succeeded));
+                if (shellFailure) throw new UnauthorizedAccessException("shell-fixture-private-reason");
+            }, failures.Add));
+        window.Show();
+        var updates = new List<string?>();
+        window.TrayWorkChanged += () => updates.Add(window.TrayWorkLabel);
+        var operation = Invoke(window, "RunAsync", false, false, null);
+        try
+        {
+            await fixture.Backend.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("synthetic · 설치 중", window.TrayWorkLabel);
+            window.Close();
+            var progress = fixture.Backend.Progress!;
+            progress(new("DownloadProgress", "received", 90) { BytesDownloaded = 42, TotalBytes = 100 });
+            var row = Assert.Single(icon.Menu!.Items.OfType<NativeMenuItem>(), item => item.Header == "synthetic · 42%");
+            Assert.True(row.IsVisible);
+            Assert.False(row.IsEnabled);
+            progress(new("DownloadProgress", "same percentage") { BytesDownloaded = 42, TotalBytes = 100 });
+            Assert.Equal(1, updates.Count(label => label == "synthetic · 42%"));
+            Assert.True(window.OpenFromTray());
+            Assert.Equal("synthetic · 42%", row.Header);
+            window.Close();
+            progress(new("RateLimitWait", "backoff"));
+            Assert.Equal("synthetic · 설치 중", row.Header);
+            progress(new("DownloadProgress", "denominator unavailable", 72) { BytesDownloaded = 73 });
+            Assert.Equal("synthetic · 설치 중", row.Header);
+            progress(new("DownloadProgress", "verification") { BytesDownloaded = 100, TotalBytes = 100 });
+            Assert.Equal("synthetic · 설치 중", row.Header);
+            progress(new("Apply", "applying"));
+
+            if (completed) fixture.Backend.Terminal.SetResult(fixture.Result(LauncherUiCompletion.CommittedRefreshRequired));
+            else fixture.Backend.Terminal.SetException(new AgentOperationException("authentication-failed", "fixture", "fixture rejection"));
+            await operation;
+            var terminal = completed ? "synthetic · 설치 완료" : "synthetic · 설치 실패";
+            Assert.Equal(terminal, row.Header);
+            await Task.Run(() => progress(new("DownloadProgress", "late") { BytesDownloaded = 9, TotalBytes = 100 }));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(terminal, row.Header);
+            Assert.Equal(1, updates.Count(label => label == terminal));
+            Assert.Equal(("synthetic", completed), Assert.Single(notifications));
+            if (shellFailure)
+            {
+                var error = Assert.Single(failures);
+                Assert.Contains(nameof(UnauthorizedAccessException), error);
+                Assert.DoesNotContain("shell-fixture-private-reason", error);
+            }
+            else Assert.Empty(failures);
+        }
+        finally
+        {
+            fixture.Backend.Terminal.TrySetResult(fixture.Result());
+            await operation;
+            await window.ExitFromTrayAsync();
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, "cancel")]
+    [InlineData(true, "cancel")]
+    [InlineData(false, "apply")]
+    [InlineData(true, "apply-race")]
+    [InlineData(false, "commit-after-cancel")]
+    [InlineData(true, "before-send")]
+    [InlineData(true, "unknown")]
+    public async Task CompleteExitUsesDefaultAndWaitsForTheCapturedOperation(bool managed, string outcome)
+    {
+        using var fixture = new Fixture(managed, false, tray: true);
+        var window = fixture.Window;
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        window.Show();
+        var operation = Invoke(window, "RunAsync", false, false, null);
+        try
+        {
+            await fixture.Backend.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.Close();
+            var stay = window.ExitFromTrayAsync();
+            Dispatcher.UIThread.RunJobs();
+            var confirmation = FindDialog(window, "완전 종료 확인");
+            var keep = Assert.IsType<Button>(Button(confirmation, "dialog-cancel"));
+            Assert.Equal("계속 설치", AutomationProperties.GetName(keep));
+            Assert.Same(keep, confirmation.FocusManager!.GetFocusedElement());
+            await window.ExitFromTrayAsync();
+            confirmation.KeyPressQwerty(Avalonia.Input.PhysicalKey.Escape, Avalonia.Input.RawInputModifiers.None);
+            await stay.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(fixture.Backend.Token.IsCancellationRequested);
+            Assert.False(closed);
+            Assert.False(window.IsVisible);
+
+            if (outcome == "apply") fixture.Backend.Progress!(new("Apply", "fixture apply"));
+            var exit = window.ExitFromTrayAsync();
+            Dispatcher.UIThread.RunJobs();
+            confirmation = FindDialog(window, "완전 종료 확인");
+            var confirm = Assert.IsType<Button>(Button(confirmation, "dialog-confirm"));
+            Assert.Equal(outcome == "apply" ? "작업이 끝나면 종료" : "설치 중단 후 종료", AutomationProperties.GetName(confirm));
+            if (outcome == "apply-race")
+                await Task.Run(() => fixture.Backend.Progress!(new("Apply", "fixture apply while confirming")));
+            confirm.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(outcome is "cancel" or "before-send" or "unknown" or "commit-after-cancel", fixture.Backend.Token.IsCancellationRequested);
+            Assert.False(exit.IsCompleted);
+            Assert.False(closed);
+
+            if (outcome == "cancel") fixture.Backend.Terminal.SetException(new LauncherUiCancelledException(fixture.Record(true)));
+            else if (outcome == "before-send") fixture.Backend.Terminal.SetException(new OperationCanceledException(fixture.Backend.Token));
+            else if (outcome == "unknown") fixture.Backend.Terminal.SetException(new LauncherUiManagedResultUnknownException(new AgentConnectionException(new IOException())));
+            else fixture.Backend.Terminal.SetResult(fixture.Result(outcome == "commit-after-cancel"
+                ? LauncherUiCompletion.CommittedLaunchSkipped : LauncherUiCompletion.CommittedRefreshRequired));
+            await operation.WaitAsync(TimeSpan.FromSeconds(5));
+            Dispatcher.UIThread.RunJobs();
+            if (outcome == "unknown")
+            {
+                Assert.False(closed);
+                Assert.False(exit.IsCompleted);
+                var warning = FindDialog(window, "설치 결과 확인 필요");
+                Assert.Equal(LauncherUiOperation.Check, Presentation(window).Retry?.Operation);
+                Button(warning, "dialog-cancel")!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            }
+            await exit.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(outcome != "unknown", closed);
+        }
+        finally
+        {
+            fixture.Backend.Terminal.TrySetResult(fixture.Result());
+            await operation;
+            foreach (var dialog in Dialogs(window).ToArray()) dialog.Close();
+            await window.ExitFromTrayAsync();
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingWithoutTrayContinuationConfirmsBeforeCancelling(bool trayAvailable)
+    {
+        using var fixture = new Fixture(false, false, tray: trayAvailable, keepInTray: false);
+        var window = fixture.Window;
+        window.Show();
+        var operation = Invoke(window, "RunAsync", false, false, null);
+        try
+        {
+            await fixture.Backend.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(window.IsVisible);
+            var confirmation = FindDialog(window, "완전 종료 확인");
+            Button(confirmation, "dialog-confirm")!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(fixture.Backend.Token.IsCancellationRequested);
+            Assert.True(window.IsVisible);
+            fixture.Backend.Terminal.SetException(new LauncherUiCancelledException(fixture.Record(true)));
+            await operation.WaitAsync(TimeSpan.FromSeconds(5));
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(window.IsVisible);
+        }
+        finally
+        {
+            fixture.Backend.Terminal.TrySetResult(fixture.Result());
+            await operation;
+            foreach (var dialog in Dialogs(window).ToArray()) dialog.Close();
+            await window.ExitFromTrayAsync();
+        }
+    }
+
+    private static List<Window> Dialogs(MainWindow window) =>
+        (List<Window>)typeof(MainWindow).GetField("_openDialogs", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+    private static Window FindDialog(MainWindow window, string title) => Assert.Single(Dialogs(window), dialog => dialog.Title == title);
+
     [AvaloniaTheory][InlineData(false)][InlineData(true)]
     public async Task ForegroundLaunchDoesNotWaitForTheRestOfATrayScan(bool managed)
     {
@@ -192,7 +376,7 @@ public class LauncherOperationControlTests
         var original=Presentation(fixture.Window).Title;var state=fixture.Model.GeneralState;
         var task=Invoke(fixture.Window,"RunAsync",false,true,null);
         Dispatcher.UIThread.RunJobs();
-        var dialogs=(List<Window>)typeof(MainWindow).GetField("_openDialogs",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(fixture.Window)!;
+        var dialogs=Dialogs(fixture.Window);
         var dialog=Assert.Single(dialogs);
         Assert.Null(Button(fixture.Window,"cancel-operation"));
         if(dismissal=="cancel")dialog.GetVisualDescendants().OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="dialog-cancel").RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
@@ -224,13 +408,13 @@ public class LauncherOperationControlTests
         public ReleaseSelection Selection=new("demo","prod","stable",OperatingSystem.IsWindows()?"windows-x64":"linux-x64","1.0.0");
         public LauncherConfig Config;public LauncherDashboardViewModel Model;public Backend Backend=new();public MainWindow Window;
         public CatalogSnapshot? TrayCatalog;
-        public Fixture(bool managed,bool developer,bool tray=false)
+        public Fixture(bool managed,bool developer,bool tray=false,bool keepInTray=true)
         {
             Directory.CreateDirectory(Root);
             Config=new(){DeploymentMode=managed?"managed-agent":"portable",ProjectId="demo",DistributionServerUrl="https://fixture.invalid",Environment="prod",Channel="stable",TargetPlatform=Selection.Platform,VersionPolicy="exact",RequestedVersion="1.0.0",InstallDir=Path.Combine(Root,"apps"),StateRootDir=Path.Combine(Root,"state"),LogDir=Path.Combine(Root,"logs"),Projects=[new(){ProjectId="demo",DisplayName="synthetic"}]};
             var path=Path.Combine(Root,"config.json");File.WriteAllText(path,JsonSerializer.Serialize(Config,JsonFiles.Options));
             Model=new(developer?LauncherEdition.Developer:LauncherEdition.General){Config=Config,GeneralState=GeneralLauncherState.Ready,Catalog=new(){Projects=[new(){ProjectId="demo",DisplayName="synthetic"}],Releases=[new(){ProjectId="demo",Environment="prod",Channel="stable",Platform=Selection.Platform,Version="1.0.0",IsLatest=true}]}};
-            Window=new(new(path,LauncherConfigSource.Explicit,false),Model,new(){HasSeenTrayNotice=tray},false,Backend,runtimeConfigLoader:_=>LauncherPaths.LoadResolvedAsync(path));
+            Window=new(new(path,LauncherConfigSource.Explicit,false),Model,new(){HasSeenTrayNotice=tray,KeepInTray=keepInTray},false,Backend,runtimeConfigLoader:_=>LauncherPaths.LoadResolvedAsync(path));
             if(tray)Window.EnableTray((_,_,_)=>Task.FromResult(TrayCatalog ?? throw new InvalidOperationException("Unexpected tray check")));
         }
         public OperationStatus Record(bool digest)=>new(1,Guid.NewGuid().ToString("N"),"owner","session",Selection,"Cancelled",true,DateTimeOffset.UtcNow.ToString("O"),digest?new string('a',64):null);

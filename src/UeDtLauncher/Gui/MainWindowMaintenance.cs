@@ -57,9 +57,10 @@ public sealed partial class MainWindow : Window
 
     private async Task RunMaintenanceAsync(bool backups)
     {
-        if (_running) return;
+        if (_running || _trayExitPending) return;
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
         _running = true; SetBusy(true);
+        BeginTrayWork(showInstall: false);
         var history = BeginDeveloperHistory(backups ? "백업 정리" : "임시 파일 정리");
         try
         {
