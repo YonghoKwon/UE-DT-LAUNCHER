@@ -79,7 +79,7 @@ class DistributionApiBenchmarkTests(unittest.TestCase):
             report["api"] = [{}]
             benchmark.write_json(root / "results.json", report)
             policy = benchmark.read_json(root / "policy.json")
-            policy["clients"][0]["id"] = "company-pc"
+            policy["clients"][0]["id"] = "fixture-pc"
             benchmark.write_json(root / "policy.json", policy)
             with self.assertRaises(ValueError):
                 benchmark.validate_fixture(config, config_server())

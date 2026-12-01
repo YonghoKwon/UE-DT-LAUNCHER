@@ -127,7 +127,7 @@ public static partial class Program
         output.WriteLine("    --cli forces CLI and defaults to 'run'.");
         output.WriteLine("  sample-config --output launcher.config.json [--mode distribution|managed-client|legacy-catalog] [--force]");
         output.WriteLine("    managed-client: --project-id id [--platform windows-x64|linux-x64] [--environment prod|dev] [--channel stable|beta|dev] [--version-policy latest|exact] [--version exact-version]");
-        output.WriteLine("    [--server-url http://10.20.30.40] [--project-id id] [--platform windows-x64|linux-x64] [--profile general|developer]");
+        output.WriteLine("    [--server-url http://updates.example.com] [--project-id id] [--platform windows-x64|linux-x64] [--profile general|developer]");
         output.WriteLine("    [--deployment-mode managed-agent|portable] [--auth request-signature-v1|bearer] [--credential-name name] [--signing-key-id id] [--public-key path]");
         output.WriteLine("  credential keygen --name name --key-id pc-key --public-out device-public.json [--storage managed|portable]");
         output.WriteLine("  enroll prepare --name name --key-id id --client pc-id --output folder [--address IPv4] [--storage managed|portable] [--force]");

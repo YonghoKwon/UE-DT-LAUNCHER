@@ -27,10 +27,10 @@ PROJECT = "prod-01d-demo"
 VERSION = "1.0.0"
 
 
-def run(*args, sensitive=False, input_text=None, timeout=300):
+def run(*args, sensitive=False, input_text=None, timeout=300, env=None):
     result = subprocess.run(
         [str(arg) for arg in args], input=input_text.encode("utf-8") if input_text is not None else None,
-        capture_output=True, timeout=timeout,
+        capture_output=True, timeout=timeout, env=env,
     )
     output = result.stdout.decode("utf-8", errors="replace")
     if result.returncode:
@@ -74,12 +74,29 @@ class Fixture:
         os.environ["UEDT_RUN_ID"] = self.run_id
         os.environ["UEDT_BUILD_CONTEXT"] = str(self.context)
 
+    @property
+    def lan_address(self):
+        recorded = self.ownership.get("lanAddress") if self.ownership else None
+        address = ipaddress.IPv4Address(recorded or socket.gethostbyname("host.docker.internal"))
+        if not address.is_private or address.is_loopback or address.is_unspecified:
+            raise ValueError("host.docker.internal must identify the intended private LAN interface")
+        return str(address)
+
     def compose(self, *args, **kwargs):
         volumes = self.guard_docker()
         if args[0] in {"up", "run", "exec", "cp", "start", "restart"}:
             if any(f"{self.project}_{role}" not in volumes for role in ("store", "config", "keys")):
                 raise RuntimeError("Refusing Compose operation with a missing owned volume")
-        return run("docker", "compose", "-p", self.project, "-f", TEMPLATES / "compose.yaml", *args, **kwargs)
+        return self.run_compose((TEMPLATES / "compose.yaml",), *args, **kwargs)
+
+    def run_compose(self, files, *args, **kwargs):
+        recorded = self.ownership and "lanAddress" in self.ownership
+        publishes_ports = args[0] == "up" or "--service-ports" in args or "-P" in args
+        env = os.environ.copy()
+        # Legacy records lack the address. Reads and cleanup can parse the model without host discovery.
+        env["UEDT_PROD_LAN_IPV4"] = self.lan_address if recorded or publishes_ports else "127.0.0.1"
+        options = [option for file in files for option in ("-f", file)]
+        return run("docker", "compose", "-p", self.project, *options, *args, env=env, **kwargs)
 
     @property
     def owner_labels(self):
@@ -177,9 +194,8 @@ class Fixture:
         return run("docker", "exec", "-i", self.linux, *args, **kwargs)
 
     def stage(self, linux_cohort, ssh_public_key):
-        if socket.gethostbyname("host.docker.internal") != "192.168.0.2":
-            raise ValueError("host.docker.internal must resolve to 192.168.0.2 on Windows")
-        for endpoint in [("192.168.0.2", 18080), ("127.0.0.1", 12222)]:
+        lan_address = self.lan_address
+        for endpoint in [(lan_address, 18080), ("127.0.0.1", 12222)]:
             with socket.socket() as probe:
                 if os.name == "nt":
                     probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -191,7 +207,7 @@ class Fixture:
         )) or run("docker", "image", "ls", "-q", self.image):
             raise ValueError("Run image already exists")
         self.work.mkdir(parents=True, exist_ok=False)
-        self.ownership = {"runId": self.run_id, "owner": uuid.uuid4().hex, "volumes": {}}
+        self.ownership = {"runId": self.run_id, "owner": uuid.uuid4().hex, "volumes": {}, "lanAddress": lan_address}
         os.environ["UEDT_OWNER_TOKEN"] = self.ownership["owner"]
         self.save_ownership()
         self.context.mkdir()
@@ -731,10 +747,11 @@ printf '%s\n' "$before"
         except RuntimeError as first_error:
             # Desktop can resolve its host alias to a different interface from the
             # approved LAN-only port binding. Verify the LAN path under the same origin.
-            code = self.client(*probe, "--resolve", "host.docker.internal:18080:192.168.0.2", url)
+            lan_address = self.lan_address
+            code = self.client(*probe, "--resolve", f"host.docker.internal:18080:{lan_address}", url)
             if code != "401":
                 raise first_error
-            alias = "192.168.0.2"
+            alias = lan_address
             start(alias)
             lookup = self.client("getent", "ahostsv4", "host.docker.internal")
             code = self.client(*probe, url)

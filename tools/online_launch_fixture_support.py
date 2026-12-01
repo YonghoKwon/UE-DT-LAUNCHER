@@ -18,7 +18,7 @@ def prove_online_launch(run,launcher,server,root,client,config):
     checks=[]
     try:
         current=json.loads(policy_bytes)
-        for pc in current['clients']:pc['addresses']=['10.255.255.255/32']
+        for pc in current['clients']:pc['addresses']=['203.0.113.255/32']
         policy.write_text(json.dumps(current),encoding='utf-8');deny('current-ip-policy')
         policy.write_bytes(policy_bytes)
         for path,data in originals.items():

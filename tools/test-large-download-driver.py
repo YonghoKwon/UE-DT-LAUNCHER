@@ -107,7 +107,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(row["bytes"], 3)
 
     def test_origin_uses_literal_server_authority(self):
-        for value in ("http://fixture.internal:9876", "http://[::1]:9876"):
+        for value in ("http://fixture.example.com:9876", "http://[::1]:9876"):
             self.assertEqual(driver.validate_origin(value).geturl(), value)
         for value in ("http://host:9876/", "http://host:9876?", "http://host:9876#",
                       "https://host:9876", "http://user@host:9876"):
@@ -115,7 +115,7 @@ class DriverTests(unittest.TestCase):
                 driver.validate_origin(value)
 
     def test_request_target_uses_canonical_http_authority(self):
-        for origin, authority in (("http://FIXTURE.internal:80", "http://fixture.internal"),
+        for origin, authority in (("http://FIXTURE.example.com:80", "http://fixture.example.com"),
                                   ("http://127.001.0.1:90", "http://127.1.0.1:90"),
                                   ("http://[0:0:0:0:0:0:0:1]:9000", "http://[::1]:9000"),
                                   ("http://[0:0:0:0:0:ffff:c000:201]:90", "http://[::ffff:192.0.2.1]:90"),

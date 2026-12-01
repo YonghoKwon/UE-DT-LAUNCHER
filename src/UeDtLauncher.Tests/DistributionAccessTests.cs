@@ -9,15 +9,16 @@ public class DistributionAccessTests
     [Fact]
     public void PolicyRequiresIpProjectTrackAndOptionalVersion()
     {
-        var client = new ClientAccess { Id = "pc", Addresses = { "10.2.3.0/24" }, Grants =
+        var client = new ClientAccess { Id = "pc", Addresses = { "192.168.56.0/24" }, Grants =
         { new ReleaseGrant { ProjectId = "demo", Environment = "prod", Channel = "stable", Versions = { "1.0.0" } } } };
         var release = new ReleaseSidecar { ProjectId = "demo", Version = "1.0.0" };
-        Assert.True(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("10.2.3.4"), release));
-        Assert.False(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("10.2.4.4"), release));
+        Assert.True(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("192.168.56.4"), release));
+        // The neighboring /24 still belongs to the same /16.
+        Assert.False(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("192.168.57.4"), release));
         release.Environment = "dev";
-        Assert.False(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("10.2.3.4"), release));
+        Assert.False(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("192.168.56.4"), release));
         release.Environment = "prod"; release.Version = "2.0.0";
-        Assert.False(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("10.2.3.4"), release));
+        Assert.False(AccessPolicyEvaluator.Allows(client, IPAddress.Parse("192.168.56.4"), release));
         Assert.False(AccessPolicyEvaluator.Allows(new ClientAccess(), IPAddress.Loopback, release));
     }
     [Fact]

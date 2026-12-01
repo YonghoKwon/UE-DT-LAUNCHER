@@ -24,7 +24,7 @@ class AnchorTests(unittest.TestCase):
                 self.assertIn(fragment, anchors((reference / filename).read_text(encoding="utf-8")))
 
     def test_gui_acceptance_anchor_keeps_candidate_checklist(self):
-        path = Path(__file__).resolve().parents[1] / "docs/reference/guide-03-launcher-usage.md"
+        path = Path(__file__).resolve().parents[1] / "docs/archive/validation/gui-acceptance-checklist.md"
         checklist = path.read_text(encoding="utf-8").partition("### 현재 GUI 수용 체크리스트")[2]
         self.assertIn("| 조합 | PASS | FAIL | NOT_RUN |", checklist)
         self.assertIn("| 사례 | 확인 기준 |", checklist)

@@ -20,7 +20,7 @@ from prepare_prod_server import (
 )
 
 ABORT = 3_000_000_000
-SUBNET = ipaddress.ip_network("172.30.229.0/24")
+SUBNET = ipaddress.ip_network("198.51.100.0/24")
 PROJECTS = ("prod-02d-20gb", "prod-02d-1gb", "m7at10-dt")
 
 
@@ -79,8 +79,7 @@ class Matrix(Fixture):
         files = (TEMPLATES / "compose.yaml", BENCH / "compose.bench.yaml")
         if self.m0:
             files += (BENCH / "compose.m0.yaml",)
-        options = [item for path in files for item in ("-f", path)]
-        return run("docker", "compose", "-p", self.project, *options, *args, **kwargs)
+        return self.run_compose(files, *args, **kwargs)
 
     def one_shot(self, *args, mounts=(), image=None, entrypoint=None, **kwargs):
         entry = ("--entrypoint", entrypoint) if entrypoint else ()

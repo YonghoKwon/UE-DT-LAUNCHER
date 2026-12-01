@@ -65,8 +65,7 @@ class Run:
 
     def compose(self, *args, **kwargs):
         self.fx.guard_docker()
-        return prod.run("docker", "compose", "-p", self.fx.project, "-f", prod.TEMPLATES / "compose.yaml",
-                        "-f", self.overlay, *args, **kwargs)
+        return self.fx.run_compose((prod.TEMPLATES / "compose.yaml", self.overlay), *args, **kwargs)
 
     def inventory(self, when):
         listed = {key: sorted(prod.run("docker", *args).splitlines()) for key, args in INV.items()}
