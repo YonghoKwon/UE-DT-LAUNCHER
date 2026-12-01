@@ -67,18 +67,22 @@ Windows PC에서 등록을 완료한 사용자 계정으로 실행합니다. 관
 & .\UeDtLauncher.exe shortcuts create --config 'C:\DT Tools\설정\launcher.config.json'
 ```
 
-바로가기는 설정 경로를 저장하며 같은 설정에 대해 다시 만들면 이동한 실행 파일의 대상 경로를 갱신합니다. 충돌하거나 쓰기 권한이 없는 위치는 다음 행동과 지원 ID를 표시합니다. 개발자 바로가기를 만들 때는 개발자 EXE에서 같은 명령을 실행합니다. 실행 중인 런처와 설정을 바꾸려면 알림 영역에서 **완전 종료**를 선택한 뒤 원하는 바로가기를 엽니다.
+바로가기는 설정 경로를 저장하며 같은 설정에 대해 다시 만들면 이동한 실행 파일의 대상 경로를 갱신합니다. 이전에 만든 해당 바로가기는 설정을 확인하는 새 시작 인수로 갱신됩니다. Portable 버전 슬롯에서 실행한 경우에도 바로가기 대상은 고정 경로의 런처입니다. `shortcut-launcher-upgrade-required`가 표시되면 운영자가 지정한 최신 설치본 또는 portable 배포본으로 고정 실행 파일을 갱신하고 생성 명령을 다시 실행합니다. 고정 실행 파일이 지원하면 바로가기는 같은 설정을 확인할 수 있는 슬롯 또는 고정 실행 파일을 사용합니다.
+
+충돌하거나 쓰기 권한이 없는 위치는 다음 행동과 지원 ID를 표시합니다. 관리자에게 전달할 진단 기록은 해당 사용자 계정의 `%LOCALAPPDATA%\UE-DT Launcher\diagnostics`에서 같은 지원 ID로 찾을 수 있습니다. 개발자 바로가기를 만들 때는 개발자 EXE에서 같은 명령을 실행합니다. 실행 중인 런처와 설정을 바꾸려면 알림 영역에서 **완전 종료**를 선택한 뒤 원하는 바로가기를 엽니다.
 
 시작 확인이 실패하면 **진단 실행**으로 해당 설정의 준비 상태를 점검하고 **지원 ID 복사**로 오류를 전달할 수 있습니다. 시작 확인에 성공하면 그대로 프로그램 화면을 이용합니다.
 
 ### Windows PowerShell 파이프와 파일 출력
 
-명령을 화면에서 바로 실행하면 한글을 유니코드로 표시합니다. Windows PowerShell 5.1이나 PowerShell 7에서 텍스트를 파이프로 보낼 때는 명령 앞에 **--powershell**을 지정하고 각 줄을 **ConvertFrom-Json**으로 읽습니다. 이 방식은 셸의 코드 페이지와 관계없이 원래 문자를 복원합니다. JSON 형식의 stdout은 그대로 파싱할 수 있습니다. 기계 연동은 기본 UTF-8 출력을 사용합니다.
+명령을 화면에서 바로 실행하면 한글을 유니코드로 표시합니다. Windows PowerShell 5.1이나 PowerShell 7에서 텍스트를 파이프로 보낼 때는 명령 앞에 **--powershell**을 지정하고 각 줄을 **ConvertFrom-Json**으로 읽습니다. 도움말과 stderr의 안내도 줄별 텍스트입니다. `doctor`의 기본 출력, `credential status`, `--build-info`, `--format json`을 지원하는 명령의 JSON 결과는 stdout 전체를 하나의 문서로 읽습니다. `prepare-package`와 `publish-package`의 JSON 문서에 딸린 진행 안내는 `--powershell` 사용 시 stderr에서 확인할 수 있습니다. 기계 연동은 기본 UTF-8 출력을 사용합니다.
 
 ```powershell
 & .\UeDtLauncher.exe --powershell doctor --config '.\launcher.config.json' --format text |
   ForEach-Object { ConvertFrom-Json $_ } | Out-File -Encoding utf8 -LiteralPath '.\doctor.txt'
 (& .\UeDtLauncher.exe --powershell doctor --config '.\launcher.config.json' --format json | ForEach-Object { $_ }) -join [char]10 | ConvertFrom-Json
+(& .\UeDtLauncher.exe --powershell credential status --name 'registered-pc' | ForEach-Object { $_ }) -join [char]10 | ConvertFrom-Json
+& .\UeDtLauncher.exe --powershell doctor --help | ForEach-Object { ConvertFrom-Json $_ }
 ```
 
 stderr까지 확인하려면 호출 뒤에 `2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }`을 붙입니다. 종료 코드는 PowerShell의 `$LASTEXITCODE`에서 확인합니다.

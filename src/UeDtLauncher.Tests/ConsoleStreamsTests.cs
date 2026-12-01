@@ -20,7 +20,7 @@ public sealed class ConsoleStreamsTests : IDisposable
     }
     private static string Configuration => typeof(ConsoleStreamsTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
     private static string Harness => Path.Combine(Root, "tools/ConsoleStreamHarness/bin", Configuration, "net8.0/ConsoleStreamHarness.dll");
-    private static string Launcher => Path.Combine(Root, "src/UeDtLauncher/bin", typeof(Program).Assembly.GetName().Name!.EndsWith(".Developer") ? "Developer" : "General", Configuration, "net8.0", typeof(Program).Assembly.GetName().Name + ".exe");
+    internal static string Launcher => Path.Combine(Root, "src/UeDtLauncher/bin", typeof(Program).Assembly.GetName().Name!.EndsWith(".Developer") ? "Developer" : "General", Configuration, "net8.0", typeof(Program).Assembly.GetName().Name + ".exe");
 
     private async Task<(int Code, string Output, string Error)> RunAsync(string executable, IEnumerable<string> arguments, string? input = null)
     {

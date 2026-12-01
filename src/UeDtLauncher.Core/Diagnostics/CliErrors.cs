@@ -15,10 +15,10 @@ public static class CliErrors
     }
 
     [SupportedOSPlatform("windows")]
-    internal static void ConfigurePowerShellRedirectedConsole(bool quoteOutput)
+    internal static TextWriter? ConfigurePowerShellRedirectedConsole()
     {
         ConfigureStream(error: true, quoteLines: true);
-        ConfigureStream(error: false, quoteLines: quoteOutput);
+        return ConfigureStream(error: false, quoteLines: true);
     }
 
     [SupportedOSPlatform("windows")]
@@ -91,25 +91,27 @@ public static class CliErrors
         }
     }
 
-    private static void ConfigureStream(bool error, bool quoteLines = false)
+    private static TextWriter? ConfigureStream(bool error, bool quoteLines = false)
     {
         if (OperatingSystem.IsWindows())
         {
             // Do not initialize Console's cached redirection state while a WinExe has no console/standard handles yet.
-            if (RedirectedStandardHandle(error ? -12 : -11) == IntPtr.Zero) return;
+            if (RedirectedStandardHandle(error ? -12 : -11) == IntPtr.Zero) return null;
         }
-        else if (!(error ? Console.IsErrorRedirected : Console.IsOutputRedirected)) return;
+        else if (!(error ? Console.IsErrorRedirected : Console.IsOutputRedirected)) return null;
 
         try
         {
             var stream = error ? Console.OpenStandardError() : Console.OpenStandardOutput();
-            if (ReferenceEquals(stream, Stream.Null) || !stream.CanWrite) return;
-            TextWriter writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
-            if (quoteLines) writer = new PowerShellWriter(writer);
+            if (ReferenceEquals(stream, Stream.Null) || !stream.CanWrite) return null;
+            var raw = TextWriter.Synchronized(new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true });
+            var writer = quoteLines ? new PowerShellWriter(raw) : raw;
             if (error) Console.SetError(writer);
             else Console.SetOut(writer);
+            return raw;
         }
         catch (IOException) { /* Preserve Console's existing behavior for unavailable handles. */ }
+        return null;
     }
 
     internal static IntPtr RedirectedStandardHandle(int id)

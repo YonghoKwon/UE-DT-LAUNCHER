@@ -26,12 +26,13 @@ public static partial class Program
                     foreach (var field in Document.EnumerateObject())
                     {
                         writer.WritePropertyName(field.Name);
-                        writer.WriteRawValue(field.Value.GetRawText());
+                        if (_powerShellRawStdout is null) writer.WriteRawValue(field.Value.GetRawText());
+                        else field.Value.WriteTo(writer);
                     }
                     writer.WriteString("queriedAtUtc", QueriedAtUtc);
                     writer.WriteEndObject();
                 }
-                output.WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
+                MachineStdout(output).WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
                 return;
             }
             var detail = Status.Reason ?? Status.State switch

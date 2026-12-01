@@ -12,6 +12,22 @@ public sealed record LauncherShortcutsResult(IReadOnlyList<string> Paths, IReadO
 
 public static class WindowsIntegration
 {
+    internal const string ShortcutGuiCommand = "shortcut-gui";
+    private const string ConfigBoundShortcutDescription = "UE-DT Launcher config-bound-shortcuts-v1";
+
+    internal static bool SupportsConfigBoundShortcuts(string executable)
+    {
+        try
+        {
+            return string.Equals(FileVersionInfo.GetVersionInfo(executable).Comments,
+                ConfigBoundShortcutDescription, StringComparison.Ordinal);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     public static LauncherShortcutsResult CreateLauncherShortcuts(string configPath)
     {
         if (!OperatingSystem.IsWindows()) return new([], [new("windows", "unsupported-platform")]);
@@ -41,10 +57,13 @@ public static class WindowsIntegration
         if (launcherDirectory.Parent is { Name: PortableLauncherUpdate.VersionsDirectory, Parent: { } fixedRoot })
             executable = Path.Combine(fixedRoot.FullName, fileName!);
         if (!File.Exists(executable)) return new([], [new("launcher", "launcher-unavailable")]);
+        if (!SupportsConfigBoundShortcuts(executable!))
+            return new([], [new("launcher", "shortcut-launcher-upgrade-required")]);
 
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configPath.ToUpperInvariant())));
         var linkName = $"{label} - {digest[..12]}.lnk";
-        var arguments = "gui --config " + NativeProcessFamily.QuoteWindows(configPath);
+        var configArgument = NativeProcessFamily.QuoteWindows(configPath);
+        var arguments = ShortcutGuiCommand + " --config " + configArgument;
         var paths = new List<string>(2);
         var failures = new List<LauncherShortcutFailure>(2);
         Save(desktop, "desktop");
@@ -62,7 +81,8 @@ public static class WindowsIntegration
             try
             {
                 Directory.CreateDirectory(folder);
-                SaveRegisteredLauncherLink(path, executable!, arguments, Path.GetDirectoryName(configPath)!);
+                SaveRegisteredLauncherLink(path, executable!, arguments, "gui --config " + configArgument,
+                    Path.GetDirectoryName(configPath)!);
                 paths.Add(path);
             }
             catch (UnauthorizedAccessException) { failures.Add(new(location, "file-access-denied")); }
@@ -74,7 +94,8 @@ public static class WindowsIntegration
     private sealed class ShortcutConflictException : IOException;
 
     [SupportedOSPlatform("windows")]
-    private static void SaveRegisteredLauncherLink(string path, string executable, string arguments, string workingDirectory)
+    private static void SaveRegisteredLauncherLink(string path, string executable, string arguments,
+        string previousArguments, string workingDirectory)
     {
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, $"{Guid.NewGuid():N}.lnk");
         try
@@ -95,11 +116,14 @@ public static class WindowsIntegration
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new ShortcutConflictException();
             using (var shortcut = new WindowsShellLink(path))
             {
-                if (!string.Equals(shortcut.Arguments, arguments, StringComparison.OrdinalIgnoreCase) ||
+                var hasCurrentArguments = string.Equals(shortcut.Arguments, arguments, StringComparison.OrdinalIgnoreCase);
+                if ((!hasCurrentArguments && !string.Equals(shortcut.Arguments, previousArguments, StringComparison.OrdinalIgnoreCase)) ||
                     !string.Equals(Path.GetFileName(shortcut.TargetPath), Path.GetFileName(executable), StringComparison.OrdinalIgnoreCase))
                     throw new ShortcutConflictException();
-                if (string.Equals(shortcut.TargetPath, executable, StringComparison.OrdinalIgnoreCase)) return;
-                shortcut.TargetPath = executable;
+                var hasCurrentTarget = string.Equals(shortcut.TargetPath, executable, StringComparison.OrdinalIgnoreCase);
+                if (hasCurrentArguments && hasCurrentTarget) return;
+                if (!hasCurrentTarget) shortcut.TargetPath = executable;
+                if (!hasCurrentArguments) shortcut.Arguments = arguments;
                 shortcut.Save(temporary);
             }
             File.Move(temporary, path, overwrite: true);

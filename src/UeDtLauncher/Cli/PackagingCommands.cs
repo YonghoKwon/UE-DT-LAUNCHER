@@ -35,13 +35,13 @@ public static partial class Program
         if (Has(args, "--dry-run"))
         {
             var plan = await PublishPackageArchive.PrepareAsync(zip, input.Metadata, null, input.Detection);
-            Console.WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
+            MachineStdout().WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
             return 0;
         }
         RequirePackageConfirmation(args, input);
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(args, "--output-dir")));
         var result = await WriteDetectedPackageAsync(zip, destination, input);
-        Console.WriteLine(JsonSerializer.Serialize(new { OutputDirectory = destination, input.Metadata.ReleaseId, plan = result }, JsonFiles.Options));
+        MachineStdout().WriteLine(JsonSerializer.Serialize(new { OutputDirectory = destination, input.Metadata.ReleaseId, plan = result }, JsonFiles.Options));
         return 0;
     }
 
@@ -63,7 +63,7 @@ public static partial class Program
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
         var ftpDirectory = "/dt/store/ftp-inbox/" + folderName;
         var intakeCommand = "/dt/tools/uedt-intake.sh " + ftpDirectory;
-        Console.WriteLine(JsonSerializer.Serialize(new
+        MachineStdout().WriteLine(JsonSerializer.Serialize(new
         {
             DryRun = Has(args, "--dry-run"), release.ReleaseId, OutputDirectory = destination, plan,
             FtpDirectory = ftpDirectory, IntakeCommand = intakeCommand
@@ -73,17 +73,18 @@ public static partial class Program
         {
             if (Console.IsInputRedirected)
                 throw new CliArgumentException("Use --confirm to prepare a package when input is redirected.");
-            Console.Write("Create the FTP package shown above? [y/N] ");
+            DocumentProgress.Write("Create the FTP package shown above? [y/N] ");
+            DocumentProgress.Flush();
             if (!string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine("Package preparation canceled.");
+                DocumentProgress.WriteLine("Package preparation canceled.");
                 return 0;
             }
         }
         await WriteDetectedPackageAsync(source, destination, input, plan);
-        Console.WriteLine("Package ready: " + destination);
-        Console.WriteLine("Upload package.zip and release.json to " + ftpDirectory);
-        Console.WriteLine("Operator command after FTP transfer: " + intakeCommand);
+        DocumentProgress.WriteLine("Package ready: " + destination);
+        DocumentProgress.WriteLine("Upload package.zip and release.json to " + ftpDirectory);
+        DocumentProgress.WriteLine("Operator command after FTP transfer: " + intakeCommand);
         return 0;
     }
 
@@ -141,7 +142,7 @@ public static partial class Program
             SigningKeyId = Get(args, "--key-id")
         };
         var report = await AtomicReleasePublisher.PublishAsync(options);
-        Console.WriteLine(JsonSerializer.Serialize(report, JsonFiles.Options));
+        MachineStdout().WriteLine(JsonSerializer.Serialize(report, JsonFiles.Options));
         return 0;
     }
 

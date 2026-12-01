@@ -46,7 +46,7 @@ public static partial class Program
         {
             var checkProfile = await ReadUploadConnectionAsync(serverProfilePath, serverOptions);
             var check = await new UploadPreflight(runner ?? new OpenSshProcessRunner()).CheckAsync(checkProfile);
-            if (format == "json") output.WriteLine(JsonSerializer.Serialize(check, JsonFiles.Options));
+            if (format == "json") MachineStdout(output).WriteLine(JsonSerializer.Serialize(check, JsonFiles.Options));
             else UploadPreflight.Write(output, check);
             return check.Success ? 0 : 1;
         }
@@ -93,7 +93,7 @@ public static partial class Program
             if (result.SidecarSha256 is not null) json["sidecarSha256"] = result.SidecarSha256;
             if (statusCommand is not null) json["statusCommand"] = statusCommand;
             if (planWithoutDestination) json["placeholderDestination"] = true;
-            output.WriteLine(json.ToJsonString(JsonFiles.Options));
+            MachineStdout(output).WriteLine(json.ToJsonString(JsonFiles.Options));
         }
         else
         {

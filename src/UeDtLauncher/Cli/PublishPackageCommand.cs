@@ -29,7 +29,7 @@ public static partial class Program
                 if (dryRun)
                 {
                     var plan = await PublishPackageArchive.PrepareAsync(source!, input.Metadata, null, input.Detection, token);
-                    Console.WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
+                    MachineStdout().WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
                     return 0;
                 }
                 RequirePackageConfirmation(args, input);
@@ -72,12 +72,12 @@ public static partial class Program
                 state = await JsonFiles.ReadAsync<PackageUploadWork>(journal, token);
                 if (state.Origin != origin) throw new CliArgumentException("Saved package belongs to a different distribution origin.");
             }
-            Console.WriteLine("Saved work: " + work);
+            DocumentProgress.WriteLine("Saved work: " + work);
             var sent = await PackageHttpPublisher.SendAsync(config, state.Id, zip, sidecar, (done, total) =>
             {
-                if (done == total || done % 128 == 0) Console.WriteLine($"Uploaded chunks: {done}/{total}");
+                if (done == total || done % 128 == 0) DocumentProgress.WriteLine($"Uploaded chunks: {done}/{total}");
             }, token);
-            Console.WriteLine(JsonSerializer.Serialize(sent, JsonFiles.Options));
+            MachineStdout().WriteLine(JsonSerializer.Serialize(sent, JsonFiles.Options));
             return sent.State == "submitted" && sent.IntakeState is "pending" or "published" ? 0 : 1;
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)

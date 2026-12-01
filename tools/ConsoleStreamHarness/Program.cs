@@ -159,6 +159,13 @@ internal static class Native
         if ($LASTEXITCODE -ne 2 -or $argumentError -notmatch '다음 조치.*지원 ID') { throw 'Argument error lost its standard format' }
         $json = ((& $launcher --powershell doctor --config $missing --format json | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
         if ($LASTEXITCODE -ne 1 -or -not $json.supportId) { throw 'Piped JSON did not parse' }
+        $name = 'fixture-' + [Guid]::NewGuid().ToString('N')
+        $credential = ((& $launcher --powershell --cli credential status --storage portable --name $name | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or $credential -is [string] -or $credential.ready -ne $false) { throw 'Credential status is not a JSON document' }
+        $helpText = (& $launcher --powershell doctor --help | ForEach-Object { ConvertFrom-Json $_ }) -join [char]10
+        if ($LASTEXITCODE -ne 0 -or $helpText -notmatch '접속 프로필') { throw 'Doctor help is not decodable text' }
+        $build = ((& $launcher --powershell --build-info | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $build.version) { throw 'Build info is not a JSON document' }
         & $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ } | Out-File -Encoding utf8 -LiteralPath $file
         $saved = Get-Content -LiteralPath $file -Raw
         if ($LASTEXITCODE -ne 1 -or -not ($saved -match '지원 ID')) { throw 'File text did not survive' }

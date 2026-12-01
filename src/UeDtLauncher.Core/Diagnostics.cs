@@ -202,12 +202,14 @@ public static class CrashReporter
         };
     }
 
-    public static string? Report(Exception exception, string source)
+    public static string? Report(Exception exception, string source) => Report(exception, source, logRoot: null);
+
+    internal static string? Report(Exception exception, string source, string? logRoot)
     {
         if (Interlocked.Exchange(ref _reporting, 1) != 0) return null;
         try
         {
-            var root = _logRoot ?? Path.Combine(AppContext.BaseDirectory, "logs");
+            var root = logRoot ?? _logRoot ?? Path.Combine(AppContext.BaseDirectory, "logs");
             Directory.CreateDirectory(root);
             var path = Path.Combine(root, $"crash-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}.json");
             var payload = new

@@ -8,6 +8,18 @@ namespace UeDtLauncher;
 
 public static partial class Program
 {
+    private static TextWriter? _powerShellRawStdout;
+
+    // The handler that emits the document knows its format. Help and error text
+    // stay on the normal writers even when the requested command usually emits JSON.
+    internal static TextWriter MachineStdout(TextWriter? writer = null)
+    {
+        var stdout = Console.Out;
+        return writer is null || ReferenceEquals(writer, stdout) ? _powerShellRawStdout ?? stdout : writer;
+    }
+
+    private static TextWriter DocumentProgress => _powerShellRawStdout is null ? Console.Out : Console.Error;
+
     private static readonly string[] KnownSubcommands =
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
@@ -27,7 +39,11 @@ public static partial class Program
             return ReadPortableInstallInfo(args);
 
         try { return RunEntry(ref args); }
-        finally { LauncherUpdateStartup.ReleaseSession(); }
+        finally
+        {
+            _powerShellRawStdout = null;
+            LauncherUpdateStartup.ReleaseSession();
+        }
     }
 
     private static int RunEntry(ref string[] args)
@@ -41,14 +57,7 @@ public static partial class Program
         {
             if (OperatingSystem.IsWindows()) AttachParentConsole();
             if (OperatingSystem.IsWindows() && powershell)
-            {
-                var cli = CliArgs(args, Has(args, "--cli"));
-                var formatIndex = Array.FindIndex(cli, arg => arg.Equals("--format", StringComparison.OrdinalIgnoreCase));
-                // MainAsync owns argument validation and the associated support ID.
-                var format = formatIndex >= 0 && formatIndex + 1 < cli.Length ? cli[formatIndex + 1] : null;
-                var json = format == "json" || format is null && cli.FirstOrDefault() is "doctor" or "--build-info";
-                CliErrors.ConfigurePowerShellRedirectedConsole(quoteOutput: !json);
-            }
+                _powerShellRawStdout = CliErrors.ConfigurePowerShellRedirectedConsole();
             else CliErrors.ConfigureRedirectedConsole();
             if (OperatingSystem.IsWindows()) CliErrors.ConfigureWindowsConsole();
         }
@@ -66,7 +75,7 @@ public static partial class Program
         CrashReporter.Install(Path.Combine(LauncherUpdateStartup.BaseDirectory, "logs"));
         if (args.SequenceEqual(new[] { "--build-info" }))
         {
-            Console.WriteLine(JsonSerializer.Serialize(new { version=LauncherBuildInfo.Version, edition=LauncherBuildInfo.Edition.ToString(), platform=LauncherBuildInfo.Platform },JsonFiles.Options));
+            MachineStdout().WriteLine(JsonSerializer.Serialize(new { version=LauncherBuildInfo.Version, edition=LauncherBuildInfo.Edition.ToString(), platform=LauncherBuildInfo.Platform },JsonFiles.Options));
             return 0;
         }
         if (args.Length == 1 && args[0].Equals("--version", StringComparison.OrdinalIgnoreCase))
@@ -160,13 +169,20 @@ public static partial class Program
 
     internal static bool StartsGui(string[] args)
         => !(Has(args, "--gui") && Has(args, "--cli")) &&
-           (Has(args, "--gui") || (!Has(args, "--cli") && (args.Length == 0 || args[0].Equals("gui", StringComparison.OrdinalIgnoreCase))));
+           (Has(args, "--gui") || (!Has(args, "--cli") && (args.Length == 0 ||
+               args[0].Equals("gui", StringComparison.OrdinalIgnoreCase) || StartsShortcutGui(args))));
+
+    internal static bool StartsShortcutGui(string[] args) =>
+        OperatingSystem.IsWindows() && args.Length == 3 &&
+        args[0].Equals(WindowsIntegration.ShortcutGuiCommand, StringComparison.OrdinalIgnoreCase) &&
+        args[1].Equals("--config", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(args[2]) && !args[2].StartsWith("--", StringComparison.Ordinal);
 
     // Strip a leading "gui" token and any "--gui" token before handing args to Avalonia.
     internal static string[] GuiArgs(string[] args)
     {
         IEnumerable<string> rest = args;
-        if (args.Length > 0 && string.Equals(args[0], "gui", StringComparison.OrdinalIgnoreCase))
+        if (StartsShortcutGui(args) || args.Length > 0 && string.Equals(args[0], "gui", StringComparison.OrdinalIgnoreCase))
         {
             rest = args.Skip(1);
         }

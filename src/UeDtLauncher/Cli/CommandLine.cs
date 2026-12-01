@@ -123,6 +123,7 @@ public static partial class Program
         output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
         output.WriteLine("  shortcuts create --config <display-config.json> (Windows)");
         output.WriteLine("    Windows PowerShell 텍스트: --powershell <명령> | ForEach-Object { ConvertFrom-Json $_ }");
+        output.WriteLine("    Windows PowerShell JSON 문서는 출력 전체를 ConvertFrom-Json으로 읽습니다.");
         output.WriteLine("    --cli forces CLI and defaults to 'run'.");
         output.WriteLine("  sample-config --output launcher.config.json [--mode distribution|managed-client|legacy-catalog] [--force]");
         output.WriteLine("    managed-client: --project-id id [--platform windows-x64|linux-x64] [--environment prod|dev] [--channel stable|beta|dev] [--version-policy latest|exact] [--version exact-version]");
