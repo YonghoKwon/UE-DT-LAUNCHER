@@ -5,12 +5,20 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 import re
+import subprocess
 from markdown_anchors import anchors
 
 root = Path(__file__).resolve().parents[1]
 docs = root / "docs"
 managed = {"README.md", "AGENTS.md", "IMPROVEMENTS.md", "PROJECT_GOALS.md"}
-assert {p.name for p in root.glob("*.md") if p.name != "CLAUDE.local.md"} == managed
+root_documents = {p.name for p in root.glob("*.md")}
+if "CLAUDE.local.md" in root_documents:
+    tracked_local = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--", "CLAUDE.local.md"], cwd=root
+    )
+    if not tracked_local:
+        root_documents.remove("CLAUDE.local.md")
+assert root_documents == managed, f"Unexpected root Markdown layout: {sorted(root_documents)}"
 reference = docs / "reference"
 expected = {"README.md", "feature-workflow.md", "distribution-workflow.md", "intranet-auth.md",
             "guide-03-launcher-usage.md", "launcher-user-guide.md", "launcher-ui-customization.md",

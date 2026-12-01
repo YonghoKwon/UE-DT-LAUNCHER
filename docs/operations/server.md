@@ -7,7 +7,7 @@
 | `dt-setup` 번들 | 서버 운영자 / Linux 서버, nginx 변경은 root 담당자 | Linux x86-64, RHEL 8.4 계열 대상 게시본, canonical `/dt`가 쓰기·실행 가능한 로컬 XFS. 기존 nginx 포트 80과 loopback `127.0.0.1:18500`을 사용 |
 | 별도 수동 배치 | Linux 시스템 관리자와 저장소 소유자 | 쓰기 가능한 전용 로컬 권위 저장소. 수동 설치 도구는 로컬 XFS 또는 ext4를 검사. 배치별 권한, OS 잠금·원자 변경 및 복구를 검증 |
 
-서버 운영자의 실제 로그인은 승인된 배포 절차에서 확인하세요. 현행 번들은 지원하는 운영 계정을 검사합니다. 아래 명령은 반입·권한 설정이 끝난 운영 계정의 세션에서 실행합니다. 파일 저장소의 OS별 검증 근거는 [AuthorityHarness](../../tools/AuthorityHarness/PLATFORM.md)에 있습니다.
+서버 운영자의 실제 로그인은 승인된 배포 절차에서 확인하세요. 현행 번들은 지원하는 운영 계정을 검사합니다. `dt-setup.sh`는 반입·권한 설정이 끝난 비root 운영 계정의 세션에서 실행합니다. 파일 저장소의 OS별 검증 근거는 [AuthorityHarness](../../tools/AuthorityHarness/PLATFORM.md)에 있습니다.
 
 ## 번들 설치와 nginx 전환
 
@@ -70,7 +70,7 @@ config=/dt/config-approved/dt-setup.conf
 **시스템 관리자 / Linux 서버의 저장소 루트**에서 검증된 self-contained 게시본, 서버 설정, 서명키 원본 및 검토한 nginx 설정을 준비합니다. 아래 인수는 승인된 사전 준비 디렉터리의 예입니다. 제품의 예시 HTTP 설정은 조회·다운로드용 본문 제한이 있으므로 서명 HTTP 업로드를 사용할 배치에는 [릴리스 설정](release.md#선택형-서명-http-업로드)을 먼저 확인하세요.
 
 ```bash
-sudo ./scripts/install-server.sh --apply /srv/uedt-input/server /srv/uedt-input/launcher \
+sudo bash ./scripts/install-server.sh --apply /srv/uedt-input/server /srv/uedt-input/launcher \
   /srv/uedt-input/config /srv/uedt-input/keys /srv/uedt-input/ue-dt.conf
 ```
 

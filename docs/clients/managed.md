@@ -78,7 +78,7 @@ systemctl status ue-dt-launcher-agent.service
 **Linux 빌드 터미널**
 
 ```bash
-./scripts/build-rpm.sh 1.2.0
+bash ./scripts/build-rpm.sh 1.2.0
 ```
 
 MSI는 `package-result.json`의 정확한 경로와 내장 파일 검증 결과를 확인합니다. RPM은 기본·개발자 패키지의 버전 및 파일 소유권과 서명 정보를 확인합니다. 서명·검증 실패의 경우 해당 실행의 결과와 입력 게시본을 대조합니다. 실제 OS 설치 수용은 [운영 인수](../operations/operational-acceptance.md)에서 기록합니다.

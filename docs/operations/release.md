@@ -8,10 +8,19 @@
 
 세 경로 모두 비공개 snapshot 검사 → 운영자 승인·게시 → 개발자 exact 검증 → 운영자 승격 순서입니다. 작업 ID와 릴리스 ID를 기록하세요.
 
-아래 서버 명령은 **운영자 / Linux 서버 Bash**에서 사용합니다. 서버 터미널을 새로 열 때 현재 게시본과 설정 경로를 먼저 지정하세요.
+아래 서버 명령은 **운영자 / Linux 서버 Bash**에서 사용합니다. 서버 터미널을 새로 열 때 [설치 방식](server.md#배치-방식과-파일시스템)에 맞는 게시본과 설정 경로를 먼저 지정하세요.
+
+**dt-setup 번들**의 비root 운영 계정
 
 ```bash
 server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+config=/dt/config/server.json
+```
+
+**수동 설치**의 저장소 운영 계정
+
+```bash
+server=/dt/publish/server-linux-x64/UeDtLauncher.DistributionServer
 config=/dt/config/server.json
 ```
 
@@ -42,17 +51,26 @@ Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 
 ## 기본 FTP 반입과 게시
 
 1. **개발자 / FTP 클라이언트**. 프로젝트·트랙·플랫폼·버전마다 새 폴더를 만들고 두 파일을 바이너리 모드로 전송합니다. 두 전송을 닫고 운영자에게 완료 폴더를 알립니다. 접수 중인 폴더에는 추가로 쓰지 않습니다.
-2. **운영자 / Linux 서버 Bash**. FTP inbox와 incoming은 같은 마운트여야 합니다. 전송이 끝난 정확한 폴더를 지정합니다.
+2. **운영자 / Linux 서버 Bash**. FTP inbox와 incoming은 같은 마운트여야 합니다. 완료 폴더는 `ftp-inbox`의 바로 아래에 두고, 폴더 소유자가 명령을 실행할 계정인지 확인합니다. OS 관리자가 접수할 때는 저장소 소유자의 폴더도 허용됩니다. 수동 설치에서는 FTP를 사용하기 전에 관리자가 운영 계정과 FTP 전달 권한에 맞게 `/dt/store/ftp-inbox`를 준비합니다.
+
+   **dt-setup 번들**
 
    ```bash
    folder=/dt/store/ftp-inbox/demo-prod-stable-windows-x64-1.2.0
    /dt/tools/uedt-intake.sh "$folder" --accept --no-promote
    ```
 
+   **수동 설치**
+
+   ```bash
+   folder=/dt/store/ftp-inbox/demo-prod-stable-windows-x64-1.2.0
+   "$server" release accept --source "$folder" --no-promote --config "$config"
+   ```
+
    검사 통과 후 `pending`과 파일 요약을 비교해 `승인 <릴리스 ID>`를 입력합니다. 결과는 `published`이며 추천은 별도입니다. 서버는 pending 확정 뒤 신원이 확인된 원본만 정리합니다. 콘솔은 `"$server" console --config "$config"`를 실행하고 **12 접수 승인·승격** → `ftp <완료 폴더>`를 선택합니다. 게시만 진행할 때 승격 사유란은 비워 둡니다.
 3. **운영자 / 같은 서버**. 중단되면 동일 폴더 또는 표시된 FTP ID(`ftp-id <ID>`)로 돌아갑니다. **2 작업 상세**에서 실패 원인·보존 위치를 확인합니다. 일시적 장애를 해결한 뒤 **5 실패 재시도**로 같은 작업을 열 수 있습니다. 원본 신원이나 복원된 실패 기록을 확인할 수 없으면 새 폴더로 재접수합니다. 실패 자료는 [정비 계획](maintenance.md#실패-접수-정리)에 따라 처리합니다.
 
-접수만 하려면 스크립트에 완료 폴더만 지정합니다. 받은 FTP ID로 승인에 이어서 들어갈 수 있습니다.
+접수만 하려면 번들은 `/dt/tools/uedt-intake.sh "$folder"`, 수동 설치는 `"$server" release intake-ftp --source "$folder" --config "$config"`를 사용합니다. 받은 FTP ID로 승인에 이어서 들어갈 수 있습니다.
 
 ## SSH 전송
 

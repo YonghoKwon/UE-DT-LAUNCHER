@@ -90,23 +90,41 @@ plan="$HOME/retention-$job.json"
 "$server" release prune --dry-run --config "$config"
 ```
 
-현재·직전 권장판 및 pending/processing 참조를 보호합니다. 정비 창에서 진행 중 작업이 끝났는지 확인하고 첫 archive 전에 [오프라인 백업](#오프라인-백업과-복원)을 검증하세요. 두 블록은 별도의 승인 작업입니다.
+현재·직전 권장판 및 pending/processing 참조를 보호합니다. 정비 창에서 진행 중 작업이 끝났는지 확인하고 첫 archive 전에 [오프라인 백업](#오프라인-백업과-복원)을 검증하세요. 보관과 영구 삭제는 각각 계획을 만들고 별도로 확인합니다.
+
+### 공개판 보관
 
 ```bash
 prune="$HOME/prune-$(date -u +%Y%m%dT%H%M%SZ).json"
 "$server" release prune --plan "$prune" --config "$config"
-# 운영자가 대상·보호 사유를 확인한 뒤 적용
-"$server" release prune --apply --plan "$prune" --confirm --config "$config"
 ```
+
+미리보기의 `plan.planId`, 대상 버전, 보호 사유와 파일 목록을 확인합니다. 적용을 승인한 경우 같은 셸에서 다음 블록을 실행하고 검토한 ID를 직접 입력하세요. 저장된 계획의 ID가 입력과 일치하면 서버가 `--plan`의 지문과 현재 저장소를 다시 검증합니다.
+
+```bash
+read -r -p '검토한 보관 계획 ID: ' plan_id &&
+  python3 -c 'import json, sys; from pathlib import Path; sys.exit(0 if json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["planId"] == sys.argv[2] else "Plan ID mismatch")' "$prune" "$plan_id" &&
+  "$server" release prune --apply --plan "$prune" --confirm --config "$config"
+```
+
+### 기간 만료 영구 삭제
+
+보관 기간이 지난 자료의 영구 삭제는 새 계획으로 준비합니다.
 
 ```bash
 purge="$HOME/purge-$(date -u +%Y%m%dT%H%M%SZ).json"
 "$server" release purge --plan "$purge" --config "$config"
-# 운영자가 날짜·대상·보존 조건을 확인한 뒤 적용
-"$server" release purge --apply --plan "$purge" --confirm --config "$config"
 ```
 
-콘솔 **9 버전 정리**에서도 계획을 확인할 수 있습니다. 특정 판의 보관은 `release delete`에 프로젝트·환경·채널·플랫폼·버전과 계획 파일을 지정합니다. 정상 보관은 payload를 archive로 이동하며 ID·승격·감사 이력을 보존합니다. 오래된 계획은 현재 HEAD를 다시 조회해 검토합니다. 중단 journal이 있으면 지원하는 서버로 같은 계획을 복구합니다.
+미리보기의 `plan.planId`, 대상과 보존 기한을 확인합니다. 영구 삭제를 승인한 경우 같은 셸에서 검토한 삭제 계획 ID를 직접 입력하세요. ID가 일치하고 서버의 지문·저장소 검증이 통과해야 적용됩니다.
+
+```bash
+read -r -p '검토한 영구 삭제 계획 ID: ' plan_id &&
+  python3 -c 'import json, sys; from pathlib import Path; sys.exit(0 if json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["planId"] == sys.argv[2] else "Plan ID mismatch")' "$purge" "$plan_id" &&
+  "$server" release purge --apply --plan "$purge" --confirm --config "$config"
+```
+
+콘솔 **9 버전 정리**에서도 계획을 확인하고 표시된 계획 ID를 입력해 적용합니다. 특정 판의 보관은 `release delete`에 프로젝트·환경·채널·플랫폼·버전과 계획 파일을 지정합니다. 정상 보관은 payload를 archive로 이동하며 ID·승격·감사 이력을 보존합니다. ID가 일치하지 않으면 검토한 계획 파일을 확인합니다. 오래된 계획은 현재 HEAD를 다시 조회해 검토합니다. 중단 journal이 있으면 지원하는 서버로 같은 계획을 복구합니다.
 
 첫 archive는 권위 형식 1을 2로 올리며 이미 형식 3인 저장소는 3을 유지합니다. 구 서버 원복 전에 형식 지원을 확인합니다. 활성화할 백업은 현재 archive 상태를 포함해야 합니다. [프로젝트 정보의 형식 호환](project-appearance.md#업데이트와-원복-호환)
 
