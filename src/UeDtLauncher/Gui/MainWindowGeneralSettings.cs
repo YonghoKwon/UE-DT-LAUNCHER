@@ -27,20 +27,14 @@ public sealed partial class MainWindow
         }
         ShowConnection();
 
-        var installDirectory = SelectedInstallDirectory();
         var general = SettingsPanel(DialogCard(connection));
         var (keepInTray, trayInterval) = TrayPreferenceControls();
         general.Children.Add(DialogCard(SettingsPanel(keepInTray,
             Txt("확인 주기", LauncherVisualTokens.FontBody, true), trayInterval)));
-        if (installDirectory is not null)
-        {
-            var openInstall = EnterpriseButton("설치 폴더", "open-folder", (_, _) => OpenInstallFolder(), tracked: false);
-            general.Children.Add(DialogCard(SettingsPanel(KeyValue("설치 위치", installDirectory), openInstall)));
-        }
-
         Window? dialog = null;
         var feedback = Txt("", LauncherVisualTokens.FontBody, false);
         AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
+        if (InstallLocationSettings(() => dialog!, feedback) is { } location) general.Children.Add(DialogCard(location));
         var supportId = _presentation.SupportId;
         var supportTime = supportId is null ? (DateTimeOffset?)null : _errorTime;
         var info = SettingsPanel(DialogCard(SettingsPanel(
