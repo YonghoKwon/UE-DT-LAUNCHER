@@ -4,53 +4,59 @@ namespace UeDtLauncher.Tests;
 
 public class ConsoleProgressReporterTests
 {
-    [Fact]
-    public void RenderBar_Empty_Half_Full()
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(50, 50)]
+    [InlineData(100, 100)]
+    [InlineData(-10, 0)]
+    [InlineData(150, 100)]
+    public void ProgressLine_UsesAndClampsBytePercentage(long bytes, int expected)
     {
-        Assert.Equal(new string('-', 20), ConsoleProgressReporter.RenderBar(0, 20));
-        Assert.Equal(new string('#', 20), ConsoleProgressReporter.RenderBar(100, 20));
-
-        var half = ConsoleProgressReporter.RenderBar(50, 20);
-        Assert.Equal(20, half.Length);
-        Assert.Equal(10, half.Count(c => c == '#'));
-        Assert.Equal(10, half.Count(c => c == '-'));
+        Assert.StartsWith($"다운로드 {expected}%", ConsoleProgressReporter.FormatProgressLine(bytes, 100, 0, 0, 80));
     }
 
     [Theory]
-    [InlineData(-10)]
-    [InlineData(150)]
-    public void RenderBar_ClampsOutOfRange(double percent)
+    [InlineData(60)]
+    [InlineData(80)]
+    public void ProgressLine_FitsTerminalAndReportsBytesAndNetworkSpeed(int columns)
     {
-        var bar = ConsoleProgressReporter.RenderBar(percent, 20);
-        Assert.Equal(20, bar.Length);
-        Assert.All(bar, c => Assert.True(c == '#' || c == '-'));
+        const long mib = 1024 * 1024;
+        var line = ConsoleProgressReporter.FormatProgressLine(34 * mib, 74 * mib, 12 * mib, 10_000, columns);
+        Assert.StartsWith("다운로드 45%", line);
+        Assert.Contains("34 MiB / 74 MiB", line);
+        Assert.Contains("12 MiB/s", line);
+        Assert.InRange(line.Sum(c => c >= '가' && c <= '힣' ? 2 : 1), 1, columns - 1);
+        if (columns == 80) Assert.Contains("약 4초 남음", line);
     }
 
     [Fact]
-    public void RenderBar_ZeroWidth_ReturnsEmpty()
+    public void Rate_UsesOnlyNetworkBytesAndRestartsAfterWaitOrMissingMetrics()
     {
-        Assert.Equal(string.Empty, ConsoleProgressReporter.RenderBar(50, 0));
+        var rate = new DownloadTransferRate();
+        rate.Sample(0, 0);
+        rate.Sample(0, 12_000); // Local reuse may advance bytes without network I/O.
+        Assert.Equal(0, rate.BytesPerSecond);
+        rate.Sample(2000, 13_000);
+        Assert.Equal(2000, rate.BytesPerSecond);
+        Assert.Equal(1000, rate.SampleMilliseconds);
+        rate.Reset();
+        rate.Sample(4000, 60_000);
+        Assert.Equal(0, rate.BytesPerSecond);
+        rate.Sample(7000, 61_000);
+        Assert.Equal(3000, rate.BytesPerSecond);
+        rate.Sample(null, 62_000);
+        Assert.Equal(0, rate.BytesPerSecond);
     }
 
     [Fact]
-    public void FormatProgressLine_ContainsPercentFilesSpeedAndSizes()
+    public void ProgressLine_DistinguishesUnknownEtaAndCompletedDownload()
     {
-        // 34 MB of 74 MB at ~12 MB/s, file 2 of 3.
-        long mb = 1024 * 1024;
-        var line = ConsoleProgressReporter.FormatProgressLine(46, 2, 3, 12 * mb, 34 * mb, 74 * mb);
-
-        Assert.Contains("46%", line);
-        Assert.Contains("2/3", line);
-        Assert.Contains("/s", line);          // speed token
-        Assert.Contains("MB", line);          // size scale via DiskSpace.FormatBytes
-        Assert.Contains("/", line);           // "done / total" pair
-        Assert.Contains("[", line);           // bar wrapper
-    }
-
-    [Fact]
-    public void FormatProgressLine_ClampsPercentInBar()
-    {
-        var line = ConsoleProgressReporter.FormatProgressLine(150, 1, 1, 0, 0, 0);
-        Assert.Contains("100%", line);        // clamped
+        const long mib = 1024 * 1024;
+        var active = ConsoleProgressReporter.FormatProgressLine(999 * mib, 1000 * mib, 0, 0, 80);
+        Assert.StartsWith("다운로드 99%", active);
+        Assert.Contains("계산 중", active);
+        var finished = ConsoleProgressReporter.FormatProgressLine(1000 * mib, 1000 * mib, 0, 0, 80);
+        Assert.StartsWith("다운로드 100%", finished);
+        Assert.DoesNotContain("계산 중", finished);
     }
 }

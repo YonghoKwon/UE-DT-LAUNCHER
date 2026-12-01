@@ -16,12 +16,15 @@ public sealed class LauncherOperationPresentation
     internal bool Committing { get; private set; }
     internal bool ShowCompletion { get; private set; }
     internal string? InstallationNotice { get; set; }
-    public string Announcement => ErrorCode is not null || Percent == 100 || Kind == LauncherUiOperation.None
+    internal string? DownloadDetails { get; set; }
+    internal bool WaitingForServer { get; set; }
+    public string Announcement => WaitingForServer || ErrorCode is not null || Percent == 100 || Kind == LauncherUiOperation.None
         ? Title : CurrentStage switch
         {
             "재확인" => Title,
-            "파일 준비" => "필요한 파일을 준비하고 있습니다.",
-            "적용" => "프로그램 파일을 적용하고 있습니다.",
+            "파일 준비" => "다운로드 중",
+            "검증" => "다운로드한 파일 검증 중",
+            "적용" => "설치 마무리 중",
             "복구" => "파일을 복구하고 있습니다.",
             "실행" => "프로그램을 실행하고 있습니다.",
             _ => "배포와 설치 상태를 확인하고 있습니다."
@@ -34,7 +37,8 @@ public sealed class LauncherOperationPresentation
     {
         Kind = operation; Percent = null; CurrentStage = "확인"; ErrorCode = SupportId = null;
         ShowCompletion = Committing = false;
-        InstallationNotice = null;
+        InstallationNotice = DownloadDetails = null;
+        WaitingForServer = false;
         Title = operation == LauncherUiOperation.Rollback ? "백업 복원 중" : "작업을 확인하고 있습니다";
     }
     internal LauncherPresentationSnapshot Capture() => new(Title,Percent,Kind,ErrorCode,SupportId,CurrentStage,Retry);
@@ -45,20 +49,26 @@ public sealed class LauncherOperationPresentation
     }
     internal void BeginFollowUp(string title)
     {
+        DownloadDetails=null;WaitingForServer=false;
         Kind=LauncherUiOperation.Check;Percent=null;CurrentStage="재확인";ShowCompletion=Committing=false;
         ErrorCode=SupportId=null;Title=title;
     }
     public void Stage(string stage)
     {
+        DownloadDetails = null;
+        WaitingForServer = false;
         // Metadata is read before download AND written after apply. Never infer completion by enum order.
         if (stage is "Apply" or "Backup" or "Rollback") CurrentStage = "적용";
         else if (stage == "Launch") CurrentStage = "실행";
-        else if (stage is "Download" or "DownloadProgress" or "Package" && CurrentStage == "확인") CurrentStage = "파일 준비";
+        else if (stage is "Download" or "DownloadProgress" && !Committing) CurrentStage = "파일 준비";
+        else if (stage == "Package" && !Committing) CurrentStage = "검증";
         else if (stage is "Recovery" or "Repair") CurrentStage = "복구";
         if (stage is "Apply" or "Backup") Committing = true;
     }
     public void Complete(string title, bool showCompletion = true)
     {
+        DownloadDetails = null;
+        WaitingForServer = false;
         Title = title; Percent = 100; CurrentStage = "완료"; ErrorCode = SupportId = null;
         Committing = false;
         ShowCompletion = showCompletion && Kind is not (LauncherUiOperation.None or LauncherUiOperation.Check or LauncherUiOperation.Catalog);
@@ -84,8 +94,9 @@ public sealed class LauncherOperationPresentation
     {
         "Catalog" => "허용된 배포를 확인하고 있습니다.",
         "Manifest" or "Plan" => "파일 정보를 확인하고 있습니다.",
-        "Download" or "DownloadProgress" or "Package" => "필요한 파일을 다운로드하고 검증하고 있습니다.",
-        "Apply" or "Backup" => "프로그램 파일을 적용하고 있습니다.",
+        "Download" or "DownloadProgress" => "다운로드 중",
+        "Package" => "추가 패키지 준비 및 검증 중",
+        "Apply" or "Backup" => "설치 마무리 중",
         "Recovery" or "Repair" => "파일을 복구하고 있습니다.",
         "Rollback" => "선택한 설치의 백업을 복원하고 있습니다.",
         "Retry" => "같은 작업을 다시 시도하고 있습니다.",

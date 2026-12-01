@@ -20,63 +20,51 @@ public sealed partial class MainWindow : Window
     {
         if (p.Stage == "RateLimitWait")
         {
+            _downloadRate.Reset();
+            _presentation.DownloadDetails = null;
+            _presentation.WaitingForServer = true;
             SetStatus(p.Message);
             AppendLog(p.Message);
             return;
         }
         var canPause = p.Stage == "DownloadProgress" && p.PauseAvailable == true && !_presentation.Committing;
-        if (!IsDeveloper && _pauseAvailable != canPause)
+        var rebuild = !IsDeveloper && _pauseAvailable != canPause;
+        _pauseAvailable = canPause;
+        if (p is { Stage: "DownloadProgress", TotalBytes: > 0, BytesDownloaded: >= 0 } && !_presentation.Committing)
         {
-            _pauseAvailable = canPause;
-            Build();
-        }
-        if (p.Stage == "DownloadProgress" && p.TotalBytes is > 0 && p.BytesDownloaded is not null)
-        {
-            // Logical file progress includes reused/resumed bytes; network speed does not.
-            if (p.Performance is { } metrics) UpdateSpeed(metrics.NetworkBytes);
-            var overall = Math.Clamp(p.BytesDownloaded.Value / (double)p.TotalBytes.Value * 100, 0, 100);
-            var speedText = _speedBytesPerSecond > 0 ? $"{FormatBytes((long)_speedBytesPerSecond)}/s" : "측정 중";
+            var received = p.BytesDownloaded.Value;
+            var total = p.TotalBytes.Value;
+            var percent = DownloadDisplay.Percent(received, total);
+            _downloadRate.Sample(p.Performance?.NetworkBytes, Environment.TickCount64);
+            var speed = _downloadRate.BytesPerSecond;
             _presentation.Stage(p.Stage);
-            if (!IsDeveloper && p.BytesDownloaded == p.TotalBytes)
+            if (!IsDeveloper && percent == 100)
+            {
                 _presentation.VerifyingDownloads();
-            SetStatus(IsDeveloper ? $"다운로드 중 · 파일 {p.FileIndex}/{p.FileCount} · {speedText} · 전체 {overall:0}%"
-                : $"{FormatBytes(p.BytesDownloaded.Value)} / {FormatBytes(p.TotalBytes.Value)} · {speedText} · 남은 시간 {RemainingDownloadTime(p.BytesDownloaded, p.TotalBytes, _speedBytesPerSecond, Environment.TickCount64 - _speedSampleStartMs)}");
-            Progress(overall, measured: true);
-            return; // byte-level ticks update the status line only, not the log
-        }
-
-        UiProgress(p.Stage, p.Message, p.Percent);
-    }
-
-    private long _speedSampleStartMs;
-
-    private void ResetSpeedTracking() { _speedLastBytes = 0; _speedLastTickMs = 0; _speedBytesPerSecond = 0; _speedSampleStartMs = 0; }
-
-    private void UpdateSpeed(long bytesDownloaded)
-    {
-        var now = Environment.TickCount64;
-        if (_speedLastTickMs == 0 || bytesDownloaded < _speedLastBytes)
-        {
-            _speedSampleStartMs = now;
-            _speedBytesPerSecond = 0;
-            _speedLastTickMs = now; _speedLastBytes = bytesDownloaded;
+                SetStatus("다운로드한 파일 검증 중");
+            }
+            else if (IsDeveloper)
+                SetStatus($"다운로드 중 · 파일 {p.FileIndex}/{p.FileCount} · {DownloadDisplay.Speed(speed)} · 전체 {percent}%");
+            else
+            {
+                var remaining = RemainingDownloadTime(received, total, speed, _downloadRate.SampleMilliseconds);
+                var eta = remaining == "계산 중" ? "남은 시간 계산 중" : $"{remaining} 남음";
+                _presentation.DownloadDetails = $"{DownloadDisplay.Bytes(received)} / {DownloadDisplay.Bytes(total)} · {DownloadDisplay.Speed(speed)} · {eta}";
+                SetStatus("다운로드 중");
+            }
+            Progress(percent, measured: true);
+            if (rebuild) Build();
             return;
         }
 
-        var elapsedMs = now - _speedLastTickMs;
-        if (elapsedMs < 400) return; // smooth the reading
-        var instant = (bytesDownloaded - _speedLastBytes) * 1000.0 / elapsedMs;
-        _speedBytesPerSecond = _speedBytesPerSecond <= 0 ? instant : _speedBytesPerSecond * 0.6 + instant * 0.4;
-        _speedLastTickMs = now; _speedLastBytes = bytesDownloaded;
+        UiProgress(p.Stage, p.Message, p.Percent);
+        if (rebuild && !_presentation.Committing) Build();
     }
 
-    internal static string RemainingDownloadTime(long? received, long? total, double speed, long sampleMilliseconds)
-    {
-        if (sampleMilliseconds < 10_000 || speed <= 0 || total is null or <= 0 || received is null)
-            return "계산 중";
-        var seconds = Math.Ceiling(Math.Max(0, total.Value - received.Value) / speed);
-        return seconds < 60 ? $"약 {seconds:0}초" : $"약 {Math.Ceiling(seconds / 60):0}분";
-    }
+    private readonly DownloadTransferRate _downloadRate = new();
+
+    internal static string RemainingDownloadTime(long? received, long? total, double speed, long sampleMilliseconds) =>
+        DownloadDisplay.Remaining(received, total, speed, sampleMilliseconds);
 
     private Button Track(Button button) { _actionButtons.Add(button); return button; }
 
@@ -106,7 +94,8 @@ public sealed partial class MainWindow : Window
         var wasCommitting = _presentation.Committing;
         _viewModel.ApplyProgressStage(stage); _presentation.Stage(stage);
         if (!IsDeveloper && !wasCommitting && _presentation.Committing) Build();
-        SetStatus(FriendlyProgress(stage, message));
+        SetStatus(!IsDeveloper && _presentation.Committing && _presentation.CurrentStage == "적용" && stage != "Complete"
+            ? "설치 마무리 중" : FriendlyProgress(stage, message));
         if (percent.HasValue) Progress(percent.Value); else Progress(stage switch { "Catalog" => 10, "Manifest" => 20, "Plan" => 35, "Download" => Math.Max(_progress?.Value ?? 0, 45), "Apply" => 85, "Package" => 88, "Launch" => 95, _ => Math.Max(_progress?.Value ?? 0, 5) });
         AppendLog(IsDeveloper ? $"[{stage}] {message}" : FriendlyProgress(stage, message));
     }

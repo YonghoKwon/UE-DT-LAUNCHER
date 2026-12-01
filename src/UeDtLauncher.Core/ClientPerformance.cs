@@ -61,6 +61,7 @@ internal sealed class DownloadProgressAggregator
         lock (_gate)
         {
             var value = Math.Clamp(bytes, 0, Math.Max(0, _files[index].Size));
+            var before = _logicalBytes;
             // A retried request or a restarted Range transfer never counts logical bytes twice.
             if (value > _highWater[index]) { _logicalBytes += value - _highWater[index]; _highWater[index] = value; }
             if (completed && !_completed[index]) { _completed[index] = true; _completedCount++; }
@@ -73,7 +74,10 @@ internal sealed class DownloadProgressAggregator
             var now = _timestamp();
             // Small files may enter and leave the pauseable state on consecutive reads.
             // Publish that signal with the same throttle as the rest of download progress.
-            if (_completedCount != _files.Count && Stopwatch.GetElapsedTime(_lastReport, now).TotalMilliseconds < 200) return;
+            // Receiving the last byte starts a separate verification step, even if hashing
+            // takes longer than the display interval. Report that boundary immediately.
+            var receivedAll = before < _total && _logicalBytes == _total;
+            if (!receivedAll && _completedCount != _files.Count && Stopwatch.GetElapsedTime(_lastReport, now).TotalMilliseconds < 200) return;
             _lastReport = now;
             var percent = _total <= 0 ? 65 : 35 + Math.Clamp(_logicalBytes / (double)_total, 0, 1) * 30;
             _report(new LauncherProgress("DownloadProgress", _files[index].Path, percent,

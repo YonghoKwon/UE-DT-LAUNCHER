@@ -25,23 +25,23 @@ internal sealed class LauncherTray : IDisposable
     private readonly NativeMenuItem _work = new() { IsEnabled = false, IsVisible = false };
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
-    private readonly Action<string, bool>? _notify;
+    private readonly Action<string, bool, bool>? _notify;
 
-    internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true, Action<string, bool>? notify = null)
+    internal LauncherTray(Application app, MainWindow window, TrayIcon icon, bool activate = true, Action<string, bool, bool>? notify = null)
     {
         (_app, _window, _icon) = (app, window, icon);
-        _notify = notify ?? (icon.NativeMenuExporter is null ? null : (project, completed) =>
-            WindowsTrayNotification.TryShow(project, completed, window.TrayNotificationFailureLogger()));
-        var open = new NativeMenuItem("열기");
+        _notify = notify ?? (icon.NativeMenuExporter is null ? null : (project, completed, canLaunch) =>
+            WindowsTrayNotification.TryShow(project, completed, canLaunch, window.TrayNotificationFailureLogger()));
+        var open = new NativeMenuItem("런처 열기");
         var exit = new NativeMenuItem("완전 종료");
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
         _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
         exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
         _menu.Items.Add(open);
+        _menu.Items.Add(_work);
         _menu.Items.Add(_check);
         _menu.Items.Add(_lastCheck);
         _menu.Items.Add(_updates);
-        _menu.Items.Add(_work);
         _menu.Items.Add(new NativeMenuItemSeparator());
         _menu.Items.Add(exit);
         _menu.Opening += (_, _) =>
@@ -71,9 +71,10 @@ internal sealed class LauncherTray : IDisposable
     private void Render()
     {
         var status = _window.TrayStatus;
+        var lastCheck = status.CheckFailed || status.ConnectionFailed ? "최근 확인 시도" : "최근 확인";
         _lastCheck.Header = status.LastCheckedAt is { } checkedAt
-            ? $"최근 확인 · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
-            : "최근 확인 · 기록 없음";
+            ? $"{lastCheck} · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
+            : $"{lastCheck} · 기록 없음";
         _updates.Header = $"3D 프로그램 · {status.UpdateLabel}";
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")
@@ -89,10 +90,10 @@ internal sealed class LauncherTray : IDisposable
         if (status.Projects.Count > 5)
             _rows.Add(new NativeMenuItem($"외 {status.Projects.Count - 5}개") { IsEnabled = false });
         if (_rows.Count == 0) return;
-        var afterWork = _menu.Items.IndexOf(_work) + 1;
-        _menu.Items.Insert(afterWork, _separator);
+        var afterSummary = _menu.Items.IndexOf(_updates) + 1;
+        _menu.Items.Insert(afterSummary, _separator);
         for (var index = 0; index < _rows.Count; index++)
-            _menu.Items.Insert(afterWork + 1 + index, _rows[index]);
+            _menu.Items.Insert(afterSummary + 1 + index, _rows[index]);
     }
 
     private void RenderWork()
@@ -101,9 +102,9 @@ internal sealed class LauncherTray : IDisposable
         _work.IsVisible = _work.Header is not null;
     }
 
-    private void NotifyWork(string project, bool completed)
+    private void NotifyWork(string project, bool completed, bool canLaunch)
     {
-        if (_active) _notify?.Invoke(project, completed);
+        if (_active) _notify?.Invoke(project, completed, canLaunch);
     }
 
     private void QueueRender() => Dispatcher.UIThread.Post(() =>

@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     private bool _trayExitPending;
     internal string? TrayWorkLabel { get; private set; }
     internal event Action? TrayWorkChanged;
-    internal event Action<string, bool>? TrayWorkEnded;
+    internal event Action<string, bool, bool>? TrayWorkEnded;
 
     internal Action<string> TrayNotificationFailureLogger()
     {
@@ -58,13 +58,18 @@ public sealed partial class MainWindow
         if (work is null || work.Restoring || work.Result != TrayWorkResult.None) return;
         work.ShowInstall |= progress.Stage is "Download" or "DownloadProgress" or "Apply" or "Backup" or "Package";
         if (!work.ShowInstall) return;
-        var status = "설치 중";
-        if (!work.Applying && progress is { Stage: "DownloadProgress", TotalBytes: > 0, BytesDownloaded: >= 0 } &&
-            progress.BytesDownloaded < progress.TotalBytes)
+        var status = work.Applying ? "설치 마무리 중" : progress.Stage switch
         {
-            var percent = (int)(progress.BytesDownloaded.Value * 100.0 / progress.TotalBytes.Value);
-            status = $"{Math.Min(99, percent)}%";
-        }
+            "RateLimitWait" => "서버 요청 한도 대기 중",
+            "Download" => "다운로드 중",
+            "DownloadProgress" when progress is { TotalBytes: > 0, BytesDownloaded: >= 0 } =>
+                progress.BytesDownloaded >= progress.TotalBytes ? "파일 검증 중" :
+                    $"다운로드 {DownloadDisplay.Percent(progress.BytesDownloaded.Value, progress.TotalBytes.Value)}%",
+            "DownloadProgress" => "다운로드 중",
+            "Package" => "추가 패키지 준비 및 검증 중",
+            _ => null
+        };
+        if (status is null) return;
         SetTrayWorkLabel($"{work.ProjectName} · {status}");
     }
 
@@ -104,7 +109,8 @@ public sealed partial class MainWindow
             ? $"{work.ProjectName} · {status}" : null);
         work.Finished.TrySetResult(result);
         if (isBackgroundInstall && result is TrayWorkResult.Completed or TrayWorkResult.Failed)
-            TrayWorkEnded?.Invoke(work.ProjectName, result == TrayWorkResult.Completed);
+            TrayWorkEnded?.Invoke(work.ProjectName, result == TrayWorkResult.Completed,
+                result == TrayWorkResult.Completed && !_readOnlyRecoveryFollowUp && _viewModel.PrimaryAction == PrimaryActionKind.Launch);
     }
 
     private bool CanCancelTrayWork(TrayWork work) =>

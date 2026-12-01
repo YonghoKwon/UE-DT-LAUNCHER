@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     {
         _operationCancellation=cancellation;
         _pauseAvailable=false;
-        ResetSpeedTracking();
+        _downloadRate.Reset();
         _viewModel.GeneralState=GeneralLauncherState.Working;
         Build();
     }
@@ -35,22 +35,22 @@ public sealed partial class MainWindow
         _retainedPartialDownload=retainedPartial;
         _viewModel.GeneralState=GeneralLauncherState.RecoverableError;
         _presentation.Complete(CanResumeSelected()
-            ? retainedPartial == true && !IsDeveloper
-                ? "다운로드를 멈췄습니다. 계속을 누르면 받은 곳부터 이어 받습니다."
-                : retainedPartial == false && !IsDeveloper
-                    ? "작업을 취소했습니다. 다시 시도하면 받던 파일을 처음부터 받습니다."
-                    : "작업 취소 완료 · 다시 확인하거나 같은 작업을 다시 시도해 주세요."
-            : retainedPartial == false && !IsDeveloper
-                ? "작업을 취소했습니다. 다시 시도하면 받던 파일을 처음부터 받습니다."
-                : "작업 취소 완료 · 다시 확인해 주세요.", showCompletion: false);
+            ? retainedPartial == true
+                ? "다운로드를 일시 정지했습니다. 받은 부분부터 이어받을 수 있습니다."
+                : "작업을 중단했습니다. 다시 다운로드하면 받던 파일을 처음부터 받을 수 있습니다."
+            : "작업을 중단했습니다. 설치 상태를 다시 확인해 주세요.", showCompletion: false);
         if (HasProjectCards)
         {
-            _installState = "작업 취소 완료";
+            _installState = "작업 중단";
             _installDetail = _presentation.Title;
         }
     }
     private bool CanResumeSelected()
     {try{return !_readOnlyRecoveryFollowUp && _viewModel.GeneralState!=GeneralLauncherState.RuntimeBlocked && LauncherUiOperations.CanResume(_resumeOperation,CurrentReleaseSelection());}catch{return false;}}
+
+    private bool ResumeDuplicatesRetry() => _presentation.Retry is { } retry &&
+        retry.Operation == (_resumeOperation?.Command == "repair" ? LauncherUiOperation.Repair : LauncherUiOperation.Update) &&
+        retry.Selection == _resumeOperation?.Selection && retry == CurrentContext(retry.Operation);
     private async Task ResumeUiOperationAsync()
     {
         if(_running || _trayExitPending || !CanResumeSelected())return;
@@ -150,8 +150,10 @@ public sealed partial class MainWindow
     }
     private void RequestOperationCancellation()
     {
-        if (_operationCancellation is null || _operationCancellation.IsCancellationRequested || (!IsDeveloper && _presentation.Committing)) return;
-        SetStatus("취소 요청 중 · 파일 작업과 안전한 복구가 끝날 때까지 기다려 주세요.");
+        if (_operationCancellation is null || _operationCancellation.IsCancellationRequested ||
+            (!IsDeveloper && (_presentation.Committing || _trayWork?.Applying == true))) return;
+        _presentation.DownloadDetails = null;
+        SetStatus("중단 요청 중 · 파일 작업과 안전한 복구가 끝날 때까지 기다려 주세요.");
         _operationCancellation.Cancel(); Build();
     }
     private LauncherUiOperationContext CaptureUiOperation(ReleaseSelection? expected=null)

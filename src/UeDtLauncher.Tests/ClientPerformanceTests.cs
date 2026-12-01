@@ -61,6 +61,21 @@ public class ClientPerformanceTests
     }
 
     [Fact]
+    public void LastReceivedBytePublishesBeforeVerificationCompletes()
+    {
+        var reports = new List<LauncherProgress>();
+        var files = new[] { new ManifestFile { Path = "app", Size = 100 } };
+        var progress = new DownloadProgressAggregator(files, reports.Add, () => 0);
+        progress.Report(0, 100);
+        var verifying = Assert.Single(reports);
+        Assert.Equal(100, verifying.BytesDownloaded);
+        Assert.Equal(0, verifying.FileIndex);
+        progress.Report(0, 100, completed: true);
+        Assert.Equal(2, reports.Count);
+        Assert.Equal(1, reports[^1].FileIndex);
+    }
+
+    [Fact]
     public void PartialFileTransitionsShareTheGlobalProgressThrottle()
     {
         long clock = 0;

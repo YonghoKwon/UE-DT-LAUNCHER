@@ -35,7 +35,7 @@ public class LauncherOperationControlTests
                 Assert.True(fixture.Backend.Token.IsCancellationRequested);
                 Assert.False(operation.IsCompleted);
                 Assert.False(Button(window,"cancel-operation")!.IsEnabled);
-                Assert.Contains("취소 요청 중",Presentation(window).Title);
+                Assert.Contains("중단 요청 중",Presentation(window).Title);
                 fixture.Backend.Terminal.SetException(new LauncherUiCancelledException(fixture.Record(outcome=="cancel")));
             }
             else if(outcome=="failure")fixture.Backend.Terminal.SetException(new IOException("synthetic failure"));
@@ -106,7 +106,7 @@ public class LauncherOperationControlTests
             Assert.False(operation.IsCompleted);
             window.OpenFromTray();
             Assert.False(Button(presentation!, "cancel-operation")!.IsEnabled);
-            Assert.Contains("취소 요청 중", Presentation(window).Title);
+            Assert.Contains("중단 요청 중", Presentation(window).Title);
             fixture.Backend.Terminal.SetException(new LauncherUiCancelledException(fixture.Record(true)));
             await operation;
             Assert.False(fixture.Model.Running);
@@ -129,7 +129,7 @@ public class LauncherOperationControlTests
         var notifications = new List<(string Project, bool Completed)>();
         var failures = new List<string>();
         using var tray = new LauncherTray(Avalonia.Application.Current!, window, icon,
-            notify: (project, succeeded) => WindowsTrayNotification.RunGuarded(() =>
+            notify: (project, succeeded, _) => WindowsTrayNotification.RunGuarded(() =>
             {
                 notifications.Add((project, succeeded));
                 if (shellFailure) throw new UnauthorizedAccessException("shell-fixture-private-reason");
@@ -145,21 +145,24 @@ public class LauncherOperationControlTests
             window.Close();
             var progress = fixture.Backend.Progress!;
             progress(new("DownloadProgress", "received", 90) { BytesDownloaded = 42, TotalBytes = 100 });
-            var row = Assert.Single(icon.Menu!.Items.OfType<NativeMenuItem>(), item => item.Header == "synthetic · 42%");
+            var row = Assert.Single(icon.Menu!.Items.OfType<NativeMenuItem>(), item => item.Header == "synthetic · 다운로드 42%");
+            Assert.Equal("런처 열기", Assert.IsType<NativeMenuItem>(icon.Menu.Items[0]).Header);
+            Assert.Same(row, icon.Menu.Items[1]);
             Assert.True(row.IsVisible);
             Assert.False(row.IsEnabled);
             progress(new("DownloadProgress", "same percentage") { BytesDownloaded = 42, TotalBytes = 100 });
-            Assert.Equal(1, updates.Count(label => label == "synthetic · 42%"));
+            Assert.Equal(1, updates.Count(label => label == "synthetic · 다운로드 42%"));
             Assert.True(window.OpenFromTray());
-            Assert.Equal("synthetic · 42%", row.Header);
+            Assert.Equal("synthetic · 다운로드 42%", row.Header);
             window.Close();
             progress(new("RateLimitWait", "backoff"));
-            Assert.Equal("synthetic · 설치 중", row.Header);
+            Assert.Equal("synthetic · 서버 요청 한도 대기 중", row.Header);
             progress(new("DownloadProgress", "denominator unavailable", 72) { BytesDownloaded = 73 });
-            Assert.Equal("synthetic · 설치 중", row.Header);
+            Assert.Equal("synthetic · 다운로드 중", row.Header);
             progress(new("DownloadProgress", "verification") { BytesDownloaded = 100, TotalBytes = 100 });
-            Assert.Equal("synthetic · 설치 중", row.Header);
+            Assert.Equal("synthetic · 파일 검증 중", row.Header);
             progress(new("Apply", "applying"));
+            Assert.Equal("synthetic · 설치 마무리 중", row.Header);
 
             if (completed) fixture.Backend.Terminal.SetResult(fixture.Result(LauncherUiCompletion.CommittedRefreshRequired));
             else fixture.Backend.Terminal.SetException(new AgentOperationException("authentication-failed", "fixture", "fixture rejection"));
