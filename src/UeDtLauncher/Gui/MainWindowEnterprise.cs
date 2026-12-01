@@ -492,7 +492,7 @@ public sealed partial class MainWindow
         {
             if (IsDeveloper && _configurationError is null)
             {
-                if (!UsesDistributionServer || displayedRelease is not null)
+                if (_readOnlyRecoveryFollowUp || !UsesDistributionServer || displayedRelease is not null)
                     await RunAsync(false, true, displayedRelease);
             }
             else await ExecutePrimaryActionAsync();

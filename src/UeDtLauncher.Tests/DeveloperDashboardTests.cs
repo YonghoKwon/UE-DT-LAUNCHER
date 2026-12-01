@@ -128,6 +128,21 @@ public class DeveloperDashboardTests
         Assert.Equal(0, backend.Executions);
     }
 
+    [AvaloniaFact]
+    public void LegacyCatalogFallbackCanBeSelectedWithoutARecommendationBadge()
+    {
+        using var fixture = new Fixture([Release("1.0.0", false)], selectionPolicy: null);
+        var window = fixture.Window;
+        var list = Find<ListBox>(window, "developer-version-list");
+        list.BringIntoView();
+        Dispatcher.UIThread.RunJobs();
+        var row = Assert.IsType<ListBoxItem>(list.ContainerFromIndex(0));
+        Assert.Equal("1.0.0", AutomationProperties.GetName(row));
+        Assert.DoesNotContain("권장 버전", RowLabels(row));
+        Assert.Contains("최신 배포 버전", Labels(Find<Border>(window, "developer-release-filters")));
+        Assert.Equal("1.0.0 업데이트", AutomationProperties.GetName(Find<Button>(window, "update")));
+    }
+
     [AvaloniaTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -433,7 +448,8 @@ public class DeveloperDashboardTests
         public LauncherDashboardViewModel Model { get; }
 
         public Fixture(CatalogReleaseOption[] allowed, bool managed = true, double width = 1280, double height = 720,
-            ILauncherUiBackend? backend = null, Func<LauncherConfig, RollbackPreview, Task<LauncherRestoreResult>>? restore = null)
+            ILauncherUiBackend? backend = null, Func<LauncherConfig, RollbackPreview, Task<LauncherRestoreResult>>? restore = null,
+            string? selectionPolicy = CatalogRecommendation.ExplicitPolicy)
         {
             var config = new LauncherConfig
             {
@@ -449,7 +465,7 @@ public class DeveloperDashboardTests
                 Config = config,
                 Catalog = new()
                 {
-                    SelectionPolicy = CatalogRecommendation.ExplicitPolicy,
+                    SelectionPolicy = selectionPolicy,
                     Releases = [.. allowed,
                         Release("6.6.6", false, project: "another"), Release("7.7.7", false, channel: "beta"),
                         Release("8.8.8", false, environment: "dev"), Release("9.9.9", false, platform: "other-platform")]

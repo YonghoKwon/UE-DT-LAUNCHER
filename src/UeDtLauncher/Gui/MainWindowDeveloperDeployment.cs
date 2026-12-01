@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         var policy = DeveloperFilter("버전 정책", _config.VersionPolicy, ["latest", "exact"], SetDeveloperVersionPolicy,
             value => value == "latest" ? "권장 버전" : "특정 버전");
         var exact = _config.VersionPolicy == "exact";
-        var versionLabel = exact ? "선택한 버전" : "권장 버전";
+        var versionLabel = exact ? "선택한 버전" : release is { IsLatest: false } ? "최신 배포 버전" : "권장 버전";
         Control version = exact && track.Length != 0
             ? DeveloperFilter("요청 버전", release?.Version, track.Select(item => item.Version).ToArray(),
                 value => _config.RequestedVersion = value, label: versionLabel)
@@ -137,13 +137,10 @@ public sealed partial class MainWindow
         _ => null
     };
 
-    private CatalogReleaseOption? DeveloperRecommendation(IEnumerable<CatalogReleaseOption> track) =>
-        CatalogRecommendation.Find(_catalog.SelectionPolicy, track, release => release.IsLatest);
-
     private Control DeveloperSelectionPanels()
     {
         var release = SelectedCatalogRelease();
-        var recommendation = DeveloperRecommendation(MatchingReleases());
+        var recommendation = MatchingReleases().FirstOrDefault(release => release.IsLatest);
         var deployment = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
         deployment.Children.Add(Txt("선택한 배포", LauncherVisualTokens.FontSection, true));
         if (release is null)
@@ -205,7 +202,7 @@ public sealed partial class MainWindow
     {
         var allowed = MatchingReleases().ToArray();
         var selected = SelectedCatalogRelease();
-        var recommended = DeveloperRecommendation(allowed);
+        var recommended = allowed.FirstOrDefault(release => release.IsLatest);
         var pinned = _config.VersionPolicy == "exact" ? selected : null;
         var body = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm };
         body.Children.Add(Txt("버전 목록", LauncherVisualTokens.FontSection, true));
