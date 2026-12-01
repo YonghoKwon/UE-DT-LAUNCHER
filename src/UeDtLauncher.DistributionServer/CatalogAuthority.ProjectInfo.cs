@@ -61,7 +61,7 @@ internal sealed partial class CatalogAuthority
     }
 
     internal void PruneProjectAssets(DistributionMaintenanceLease maintenance) =>
-        maintenance.UseExclusive(store.Root, () =>
+        maintenance.UseExclusive(Path.GetDirectoryName(store.DirectoryPath)!, () =>
         {
             var snapshot = store.ReadSnapshot();
             var directory = store.DataPath(ProjectImage.Directory);
