@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Unicode;
+using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
@@ -67,7 +68,7 @@ internal static partial class ClientEnrollment
     }
 
     internal static async Task<string> RunSingleAsync(DistributionSettings settings, EnrollmentOptions options, TextWriter output,
-        Action? beforeWriterLease = null, Action? beforePolicyReplace = null)
+        Action? beforeWriterLease = null, Action? beforePolicyReplace = null, Action? beforePolicyStage = null)
     {
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         var keys = new DistributionDeviceKeys(store);
@@ -96,10 +97,19 @@ internal static partial class ClientEnrollment
             preview = await PreviewAsync();
             if (options.Confirmation != preview.Fingerprint)
                 throw new EnrollmentInputException(["등록 미리보기가 바뀌었습니다. 요청을 다시 미리 본 뒤 적용하세요."]);
-            if (preview.Plan.HasChanges) await ApplyAsync(preview.Plan, policyPath, store.Credentials, writer, beforePolicyReplace);
+            var binding = options.ArchiveInboxRequest
+                ? PrepareInboxBinding(store, preview.Inputs.Candidates[0]) : null;
+            var addsKey = preview.Plan.Rows[0].AddKey;
+            if (preview.Plan.HasChanges)
+                await ApplyAsync(preview.Plan, policyPath, store.Credentials, writer, beforePolicyReplace,
+                    addsKey ? binding : null, beforePolicyStage);
+            if (!addsKey && binding is not null)
+                store.Authority.CommitUnderHeldLock(writer, _ => CommitPlan.Audit(binding));
         }
 
         var row = preview.Plan.Rows[0];
+        if (options.ArchiveInboxRequest && !options.DryRun && !preview.Plan.HasChanges)
+            await output.WriteLineAsync("이미 등록됨 · 요청 파일 보관을 진행합니다.");
         using var publicKey = ECDsa.Create();
         publicKey.ImportFromPem(row.Candidate.Bundle.PublicKeyPem);
         await output.WriteLineAsync(JsonSerializer.Serialize(new
@@ -111,6 +121,23 @@ internal static partial class ClientEnrollment
             GrantedAddresses = row.Candidate.Addresses, preview.Inputs.Grants, UploadGrants = row.UploadGrants ?? []
         }, PlanJson));
         return preview.Fingerprint;
+    }
+
+    private static AuthorityEvent? PrepareInboxBinding(IntakeStore store, EnrollmentCandidate candidate)
+    {
+        var prefix = $"{candidate.Bundle.ClientId}/{candidate.Bundle.KeyId}/";
+        var digest = candidate.RequestSha256 ?? throw new InvalidDataException("Missing enrollment request digest.");
+        var reference = prefix + digest;
+        const string action = "client-enrollment-inbox-bound";
+        var previous = store.Authority.ReadAudit(store.Authority.ReadSnapshot()).LastOrDefault(row =>
+            row.Action == action && row.Job.StartsWith(prefix, StringComparison.Ordinal));
+        if (previous is not null)
+        {
+            if (previous.Job != reference)
+                throw new EnrollmentInputException(["이미 확인한 등록 요청의 내용과 다릅니다. 기존 등록과 요청 파일을 확인하세요."]);
+            return null;
+        }
+        return new AuthorityEvent(DateTimeOffset.UtcNow, action, reference);
     }
 
     private static async Task<EnrollmentPlan> BuildPlanAsync(string policyPath, DistributionDeviceKeys keys, EnrollmentInputs inputs,
@@ -254,7 +281,8 @@ internal static partial class ClientEnrollment
     }
 
     private static async Task ApplyAsync(EnrollmentPlan plan, string policyPath, CredentialAuthority credentials,
-        Authority.AuthorityStore.WriterLease writer, Action? beforePolicyReplace)
+        AuthorityStore.WriterLease writer, Action? beforePolicyReplace, AuthorityEvent? inboxBinding = null,
+        Action? beforePolicyStage = null)
     {
         string? temporary = null;
         LinuxFileAccess.Metadata? originalAccess = null;
@@ -262,6 +290,7 @@ internal static partial class ClientEnrollment
         {
             if (plan.MergedPolicy is not null)
             {
+                beforePolicyStage?.Invoke();
                 if (OperatingSystem.IsLinux()) originalAccess = ReadLinuxPolicyAccess(policyPath);
                 temporary = Path.Combine(Path.GetDirectoryName(policyPath)!, $".client-enrollment-{Guid.NewGuid():N}.tmp");
                 var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.WriteThrough };
@@ -281,7 +310,7 @@ internal static partial class ClientEnrollment
                 var bundle = row.Candidate.Bundle;
                 return (bundle.ClientId, new DevicePublicKey(bundle.SchemaVersion, bundle.KeyId, bundle.PublicKeyPem), (DateTimeOffset?)null);
             });
-            credentials.AddDeviceKeys(registrations, writer);
+            credentials.AddDeviceKeys(registrations, writer, inboxBinding);
             if (temporary is null) return;
             beforePolicyReplace?.Invoke();
             await VerifyPolicyReplacementAsync(plan, policyPath, temporary, originalAccess);

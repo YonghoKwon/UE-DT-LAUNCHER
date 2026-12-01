@@ -25,6 +25,7 @@ public sealed class DistributionSettings
     public HttpUploadSettings HttpUploads { get; set; } = new();
     public ReleaseRetentionSettings ReleaseRetention { get; set; } = new();
     public DiskWarningSettings DiskWarning { get; set; } = new();
+    public string? ConsoleEnrollmentInbox { get; set; }
 }
 
 public sealed partial class IntakeStore

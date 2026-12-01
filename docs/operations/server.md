@@ -35,7 +35,7 @@
    nginx -t && systemctl reload nginx
    ```
 
-4. **운영자 / 설치 번들 폴더**. 공개 origin 및 loopback Catalog 미인증 401, 서명 challenge, 정적 경로가 모드에 맞는지 확인합니다. 이후 [PC 등록](../enrollment.md)을 진행합니다.
+4. **운영자 / 설치 번들 폴더**. 공개 origin 및 loopback Catalog 미인증 401, 서명 challenge, 정적 경로가 모드에 맞는지 확인합니다. 이후 [PC 등록](../enrollment.md)을 진행합니다. 콘솔의 등록 요청 받은 편지함은 운영 계정의 `~/uedt-enroll`이며, 서버 JSON의 `consoleEnrollmentInbox`에서 지정할 수 있습니다.
 
    ```bash
    ./dt-setup.sh verify

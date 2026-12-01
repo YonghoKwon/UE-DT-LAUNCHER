@@ -103,7 +103,7 @@ internal sealed class CredentialAuthority(AuthorityStore store)
     });
 
     internal void AddDeviceKeys(IEnumerable<(string Client, DevicePublicKey Key, DateTimeOffset? Expiry)> registrations,
-        AuthorityStore.WriterLease? writer = null)
+        AuthorityStore.WriterLease? writer = null, AuthorityEvent? inboxBinding = null)
     {
         ArgumentNullException.ThrowIfNull(registrations);
         var candidates = new List<DeviceEntry>();
@@ -134,6 +134,8 @@ internal sealed class CredentialAuthority(AuthorityStore store)
                 document.DeviceKeys.Add(candidate);
                 events.Add(Event("device-key-added", candidate.KeyId));
             }
+            // The request digest survives only if this transaction adds the key.
+            if (inboxBinding is not null && events.Count > 0) events.Add(inboxBinding);
             return events;
         }, writer);
     }

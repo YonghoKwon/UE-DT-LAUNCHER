@@ -75,22 +75,27 @@ public sealed partial class OperationsConsole(DistributionSettings settings, str
 
     private async Task EnrollClientAsync(CancellationToken token)
     {
-        var path = await PromptAsync("등록 요청 파일 경로 (.enroll.json, 빈 줄은 취소)", token);
-        if (string.IsNullOrWhiteSpace(path)) return;
-        var request = await EnrollmentInputs.ReadRequestAsync(settings, path.Trim(), null);
+        var selected = await SelectEnrollmentRequestAsync(token);
+        if (selected is null) return;
+        var request = await EnrollmentInputs.ReadRequestAsync(settings, selected.Path, null, selected.Identity);
+        if (request.RequestSha256 != selected.Digest)
+            throw new EnrollmentInputException(["화면에 표시한 등록 요청 파일의 내용이 바뀌었습니다. 요청을 다시 선택하세요."]);
         output.WriteLine($"PC {request.Bundle.ClientId} | PC가 보고한 IP {string.Join(", ", request.Bundle.Ipv4Addresses)} | 등록 요청이 서버에 도달한 주소 {request.ServerObservedAddress ?? "확인 불가"}");
         output.WriteLine("관측 주소는 중계 또는 NAT 주소일 수 있습니다. PC의 허용 주소를 별도로 확인하세요.");
         var address = await PromptAsync("확인한 허용 IP/CIDR 입력 (빈 줄은 취소)", token);
         if (string.IsNullOrWhiteSpace(address)) return;
-        var grants = await PromptAsync("허용 트랙 project:environment:channel (여러 개는 쉼표 구분, 빈 줄은 취소)", token);
-        if (string.IsNullOrWhiteSpace(grants)) return;
+        var grants = await PromptEnrollmentGrantsAsync(token);
+        if (grants is null) return;
+        output.WriteLine("개발자 PC에서 FTP 없이 publish-package로 올릴 때 사용합니다. 빈 줄은 다운로드만 허용합니다.");
         var upload = await PromptAsync("승인된 개발자 PC에 위 트랙 업로드 허용 (허용은 YES, 빈 줄은 다운로드만)", token);
         if (upload is null || upload is not ("" or "YES")) { output.WriteLine("등록을 취소했습니다."); return; }
-        var options = new EnrollmentOptions(configPath, "", "", grants.Split(',', StringSplitOptions.TrimEntries).ToList(),
-            true, upload == "YES", path.Trim(), address.Trim(), DisplayedRequestSha256: request.RequestSha256);
+        var options = new EnrollmentOptions(configPath, "", "", grants, true, upload == "YES", selected.Path, address.Trim(),
+            DisplayedRequestSha256: selected.Digest, DisplayedRequestIdentity: selected.Identity,
+            ArchiveInboxRequest: selected.InboxIdentity is not null);
         var fingerprint = await ClientEnrollment.RunSingleAsync(settings, options, output);
-        if (await ConfirmAsync("REGISTER " + request.Bundle.ClientId, token))
-            await ClientEnrollment.RunSingleAsync(settings, options with { DryRun = false, Confirmation = fingerprint }, output);
+        if (!await ConfirmAsync("REGISTER " + request.Bundle.ClientId, token)) return;
+        await ClientEnrollment.RunSingleAsync(settings, options with { DryRun = false, Confirmation = fingerprint }, output);
+        await ArchiveEnrollmentRequestAsync(selected);
     }
 
     private async Task<T> SharedAsync<T>(Func<IntakeStore, Task<T>> action)

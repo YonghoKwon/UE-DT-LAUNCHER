@@ -18,9 +18,11 @@ internal static class AuthorityDisk
     internal static readonly AsyncLocal<int?> WindowsRenameError = new();
     private const int AtCurrentDirectory = -100;
     private const int RenameNoReplace = 1;
+    private const int FileRenameInfo = 3;
     private const int FileRenameInfoEx = 22;
     private const int ReplaceIfExistsAndPosixSemantics = 3;
     private const uint DeleteAccess = 0x00010000;
+    private const uint GenericRead = 0x80000000;
     private const uint OpenExisting = 3;
 
     internal static FileStream OpenReader(string path) =>
@@ -113,7 +115,22 @@ internal static class AuthorityDisk
         using var handle = CreateFile(ExtendedPath(source), DeleteAccess, FileShare.ReadWrite | FileShare.Delete,
             IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
         if (handle.IsInvalid) throw NativeError("Open authority rename source", Marshal.GetLastPInvokeError());
+        RenameWindowsHandle(handle, destination, replace: true);
+    }
 
+    internal static FileStream OpenWindowsEnrollmentFile(string path, bool forRename)
+    {
+        var handle = CreateFile(ExtendedPath(path), GenericRead | (forRename ? DeleteAccess : 0),
+            forRename ? FileShare.Read : FileShare.Read | FileShare.Delete, IntPtr.Zero, OpenExisting,
+            0x00200000, IntPtr.Zero); // OPEN_REPARSE_POINT
+        if (!handle.IsInvalid) return new FileStream(handle, FileAccess.Read);
+        var error = Marshal.GetLastPInvokeError();
+        handle.Dispose();
+        throw NativeError("Open enrollment file", error);
+    }
+
+    internal static void RenameWindowsHandle(SafeFileHandle handle, string destination, bool replace = false)
+    {
         var name = Encoding.Unicode.GetBytes(ExtendedPath(destination) + "\0");
         // FILE_RENAME_INFO stores a DWORD, an aligned HANDLE, a DWORD, then a WCHAR array.
         var lengthOffset = 2 * IntPtr.Size;
@@ -122,17 +139,18 @@ internal static class AuthorityDisk
         var buffer = Marshal.AllocHGlobal(size);
         try
         {
-            Marshal.WriteInt32(buffer, ReplaceIfExistsAndPosixSemantics);
+            Marshal.WriteInt32(buffer, replace ? ReplaceIfExistsAndPosixSemantics : 0);
             if (IntPtr.Size == 8) Marshal.WriteInt32(buffer, sizeof(int), 0);
             Marshal.WriteIntPtr(buffer, IntPtr.Size, IntPtr.Zero);
             Marshal.WriteInt32(buffer, lengthOffset, name.Length - sizeof(char));
             Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
 
-            var error = WindowsRenameError.Value ?? (SetFileInformationByHandle(handle, FileRenameInfoEx, buffer, (uint)size)
+            var error = (replace ? WindowsRenameError.Value : null) ??
+                (SetFileInformationByHandle(handle, replace ? FileRenameInfoEx : FileRenameInfo, buffer, (uint)size)
                 ? 0 : Marshal.GetLastPInvokeError());
-            if (error is 1 or 50 or 87 or 120)
+            if (replace && error is 1 or 50 or 87 or 120)
                 throw NativeError("Atomic authority replacement requires FileRenameInfoEx with POSIX semantics on local NTFS", error);
-            if (error != 0) throw NativeError("Atomic authority replacement (FileRenameInfoEx)", error);
+            if (error != 0) throw NativeError("Atomic file rename", error);
         }
         finally { Marshal.FreeHGlobal(buffer); }
     }
