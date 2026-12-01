@@ -702,8 +702,13 @@ public sealed class PublishPackageTests : IDisposable
         Assert.Equal("failed", failed.State);
         Assert.True(Directory.Exists(failed.PreservedAt));
         FtpIntake.RequireNoPending(store.Root);
-        var evidence = Assert.Single(IntakeJobs.Read(store.Authority.ReadSnapshot()).Jobs).FtpRetry;
-        Assert.Equal(failed.UploadId, evidence?.Id);
+        var evidence = Path.Combine(store.Root, ".ftp-intake", failed.UploadId + ".retry");
+        Assert.True(File.Exists(evidence));
+        Assert.False(File.Exists(Path.ChangeExtension(evidence, ".json")));
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy());
+        var backup = await DistributionBackup.CreateAsync(settings, Path.Combine(root, "retry-backup"));
+        Assert.Contains(backup.Files, file => file.Path == $"incoming/ftp-{failed.UploadId}/package.zip");
+        Assert.DoesNotContain(backup.Files, file => file.Path.EndsWith(".retry", StringComparison.Ordinal));
         var reopened = new IntakeStore(settings);
         reopened.Retry(failed.JobId);
         const string release = "demo/prod/stable/1.0.0/windows-x64";
@@ -712,7 +717,7 @@ public sealed class PublishPackageTests : IDisposable
         Assert.False(Directory.Exists(failed.PreservedAt));
         Assert.Equal("published", reopened.Get(failed.JobId).State);
         Assert.Equal(release, Assert.Single(new ReleasePromotions(reopened).Snapshot().Events).ReleaseId);
-        Assert.Null(Assert.Single(IntakeJobs.Read(reopened.Authority.ReadSnapshot()).Jobs).FtpRetry);
+        Assert.False(File.Exists(evidence));
     }
 
     [Theory]

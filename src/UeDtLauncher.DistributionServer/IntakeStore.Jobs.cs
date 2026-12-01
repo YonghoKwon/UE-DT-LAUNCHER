@@ -77,7 +77,7 @@ public sealed partial class IntakeStore
                     job.EstimatedAdditionalDiskBytes, job.ProgressUpdatedAt);
             var next = new StoredIntakeJob(job.Id, previous?.Source ?? IntakeJobs.Relative(Root, job.Source),
                 job.State, job.Snapshot is null ? null : IntakeJobs.Relative(Root, job.Snapshot), job.Message,
-                claim, job.State == "published" ? previous?.PublishedAt : null, previous?.FtpRetry);
+                claim, job.State == "published" ? previous?.PublishedAt : null);
             if (index < 0) jobs.Jobs.Add(next);
             else jobs.Jobs[index] = next;
             return jobs.Plan(new AuthorityEvent(DateTimeOffset.UtcNow, job.State, job.Id));
