@@ -135,9 +135,11 @@ public sealed partial class MainWindow
     {
         var asset = await Task.Run(() => ProjectVisualResolver.Resolve(project, configPath, ProjectVisualKind.Thumbnail));
         if (asset.ResolvedPath is not { } path || !isCurrent()) return null;
-        var key = (path, ThumbnailDecodePixels(320), ThumbnailDecodePixels(180));
+        var width = ThumbnailDecodePixels(320);
+        var height = ThumbnailDecodePixels(180);
+        var key = ThumbnailCacheKey(path, width, height);
         if (_projectVisualCache.TryGetValue(key, out var cached)) return cached;
-        var bitmap = await Task.Run(() => DecodeProjectBitmap(path, key.Item2, key.Item3));
+        var bitmap = await Task.Run(() => DecodeProjectBitmap(path, width, height));
         if (bitmap is null) return null;
         if (!isCurrent()) { bitmap.Dispose(); return null; }
         if (_projectVisualCache.TryGetValue(key, out cached)) { bitmap.Dispose(); return cached; }

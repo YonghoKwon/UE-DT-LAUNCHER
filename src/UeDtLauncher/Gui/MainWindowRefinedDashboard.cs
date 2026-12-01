@@ -57,7 +57,7 @@ public sealed partial class MainWindow : Window
     private int _layoutBucket = -1;
     private int _nextTabIndex;
     private readonly DispatcherTimer _agentStatusTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-    private readonly Dictionary<(string Path, int MaxWidth, int MaxHeight), Bitmap> _projectVisualCache = [];
+    private readonly Dictionary<string, Bitmap> _projectVisualCache = new(StringComparer.OrdinalIgnoreCase);
 
     private TextBox? _configPathBox;
     private TextBox? _logBox;

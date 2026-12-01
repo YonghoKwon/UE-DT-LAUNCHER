@@ -108,7 +108,7 @@ public sealed partial class MainWindow : Window
     {
         if (!asset.HasImage || asset.ResolvedPath is null) return null;
         var size = ThumbnailDecodePixels(54);
-        var key = (asset.ResolvedPath, size, size);
+        var key = ThumbnailCacheKey(asset.ResolvedPath, size, size);
         if (_projectVisualCache.TryGetValue(key, out var cached)) return cached;
         var bitmap = DecodeProjectBitmap(asset.ResolvedPath, size, size);
         if (bitmap is not null) _projectVisualCache.Add(key, bitmap);
@@ -116,6 +116,8 @@ public sealed partial class MainWindow : Window
     }
 
     private int ThumbnailDecodePixels(int dip) => (int)Math.Ceiling(dip * Math.Clamp(PresentationWindow.RenderScaling, 1, 2));
+
+    private static string ThumbnailCacheKey(string path, int width, int height) => $"{path}\0{width}\0{height}";
 
     private Bitmap? CachedHeroBitmap(ProjectVisualAsset asset)
     {
