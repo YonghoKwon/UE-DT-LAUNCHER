@@ -313,6 +313,8 @@ Windows 트레이·설정의 **런처 새 버전 있음 — 다음 시작 때 �
 
 ## 업로드와 플랫폼별 안내
 
+Linux 개발 PC에서는 `./UeDtLauncher prepare-package --project-profile ./project.json --source './Demo Linux.zip' --version 1.2.0`으로 FTP용 폴더를 준비합니다. 미리보기에서 Shipping `prod/stable` 또는 Development `dev/beta`와 `Demo.sh`·`Demo/Binaries/Linux/` 아래 실제 실행 파일을 확인합니다. 두 파일은 설치할 때 실행 권한이 적용됩니다. Development 심볼은 기본 제외이며 기호 파일이 필요한 시험에는 `--include-debug-symbols`를 사용합니다. 개발자 Windows 런처에서는 허용된 버전의 선택 화면과 목록에 빌드 배지를 표시합니다. [두 빌드 패키지 준비](distribution-workflow.md#ftp용-ue-패키지-준비)
+
 개발자 업로드는 공통 CLI `upload`이며 일반/개발자 빌드 모두 사용할 수 있습니다. 서버 권한을 늘리는 옵션은 없습니다. 프로필 최초 준비와 버전마다 전송·서버 console 확인 순서는 [기능 지도 B2~B6](feature-workflow.md#b2-releasejson-만들기--개발-pc-powershell)를 따릅니다.
 
 무인 실행은 [서비스 모드](service-mode.md), 이전은 [통합 운영](distribution-workflow.md), 패키징은 [상용 배포 준비](commercial-deployment.md)를 참고하세요. [2026-09-12 검증](archive/validation/distribution-validation.md)은 Windows GUI/Agent·Linux CLI 테스트 패키지 결과이며 실제 회사 RHEL·실제 UE 검증 완료를 뜻하지 않습니다.
