@@ -54,7 +54,10 @@ public sealed partial class MainWindow
     private Window AccessibleDialog(string title,Control body,Button cancel,params Button[] actions) =>
         AccessibleDialog(PresentationWindow,title,body,cancel,actions);
 
-    private Window AccessibleDialog(Window? owner,string title,Control body,Button cancel,params Button[] actions)
+    private Window AccessibleDialog(Window? owner,string title,Control body,Button cancel,params Button[] actions) =>
+        AccessibleDialog(owner, title, body, null, cancel, actions);
+
+    private Window AccessibleDialog(Window? owner,string title,Control body,TextBlock? feedback,Button cancel,params Button[] actions)
     {
         var origin=owner?.FocusManager?.GetFocusedElement() as Control;
         var originId=origin is null?null:AutomationProperties.GetAutomationId(origin);
@@ -73,14 +76,15 @@ public sealed partial class MainWindow
         if(HighContrast)dialog.Classes.Add("high-contrast");
         _openDialogs.Add(dialog);
         cancel.IsCancel=true; cancel.IsDefault=false; foreach(var button in actions)button.IsDefault=false;
-        var root=new Grid {RowDefinitions=new("Auto,*,Auto"),RowSpacing=16,Margin=new Thickness(20)};
+        var root=new Grid {RowDefinitions=new(feedback is null ? "Auto,*,Auto" : "Auto,*,Auto,Auto"),RowSpacing=16,Margin=new Thickness(20)};
         KeyboardNavigation.SetTabNavigation(root,KeyboardNavigationMode.Cycle);
         root.Children.Add(Txt(title,20,true));
         var scroll=Identify(new ScrollViewer {Content=body,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},"dialog-body","대화상자 내용");
         root.Children.Add(AtRow(scroll,1));
         var footer=new WrapPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         foreach(var button in new[]{cancel}.Concat(actions)){button.Margin=new Thickness(8,4,0,0);footer.Children.Add(button);}
-        root.Children.Add(AtRow(footer,2));dialog.Content=root;
+        if (feedback is not null) root.Children.Add(AtRow(feedback, 2));
+        root.Children.Add(AtRow(footer, feedback is null ? 2 : 3));dialog.Content=root;
         dialog.Opened+=(_,_)=>Dispatcher.UIThread.Post(()=>cancel.Focus(NavigationMethod.Tab));
         dialog.Closed+=(_,_)=>
         {
@@ -159,11 +163,17 @@ public sealed partial class MainWindow
     {
         if (_releasePresentation && !IsPresentationVisible) return;
         var retry=_presentation.Retry;
+        var supportId = _presentation.SupportId;
+        var feedback = CopyFeedback("dialog-copy-feedback");
         Window? dialog=null;
         var close=Identify(SecondaryButton("닫기",(_,_)=>dialog!.Close(),40),"dialog-cancel","닫기");
         var again=Identify(SecondaryButton("다시 시도",async (_,_)=>{dialog!.Close();if(retry is not null&&ReferenceEquals(retry,_presentation.Retry))await RetryCurrentAsync();else await RefreshInstallStatusAsync();},40),"dialog-retry","같은 작업 다시 시도");
-        var copy=Identify(SecondaryButton("지원 ID 복사",async (_,_)=>{if(PresentationWindow.Clipboard is { } clipboard)await clipboard.SetTextAsync(_presentation.SupportId??"");},40),"copy-support-id","지원 ID 복사");
-        dialog=AccessibleDialog(title,new StackPanel {Spacing=14,Children={Txt(message,14,false),copy}},close,again);dialog.Show(PresentationWindow);
+        var copy = Identify(SecondaryButton("지원 ID 복사",
+            async (_, _) => await CopySupportTextAsync(dialog!.Clipboard, feedback, supportId!, "지원 ID를"), 40),
+            "copy-support-id", "지원 ID 복사");
+        copy.IsVisible = LauncherUiError.IsSupportTag(supportId);
+        dialog = AccessibleDialog(PresentationWindow, title, Txt(message, 14, false), feedback, close, copy, again);
+        dialog.Show(PresentationWindow);
     }
     private static int SemanticTabIndex(string id) => id switch
     {

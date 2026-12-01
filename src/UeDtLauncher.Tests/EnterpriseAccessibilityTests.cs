@@ -193,6 +193,20 @@ public class EnterpriseAccessibilityTests
         var dialog=window.ShowEnterpriseSettings(developer);dialog.Width=640;dialog.Height=360;Dispatcher.UIThread.RunJobs();
         try
         {
+            if (!developer)
+            {
+                var tabs = Find<TabControl>(dialog, "settings-tabs");
+                Assert.Equal(0, tabs.SelectedIndex);
+                Assert.False(Find<Button>(dialog, "dialog-confirm").IsVisible);
+                Assert.True(Find<TabItem>(dialog, "settings-tab-general").Focus());
+                dialog.KeyPressQwerty(PhysicalKey.ArrowRight, Avalonia.Input.RawInputModifiers.None);
+                dialog.KeyPressQwerty(PhysicalKey.ArrowRight, Avalonia.Input.RawInputModifiers.None);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(2, tabs.SelectedIndex);
+                Find<CheckBox>(dialog, "high-contrast").IsChecked = true;
+                Assert.True(Find<Button>(dialog, "dialog-confirm").IsVisible);
+                dialog.UpdateLayout();
+            }
             WithinWindow(dialog,Find<Button>(dialog,"dialog-cancel"));WithinWindow(dialog,Find<Button>(dialog,"dialog-confirm"));
             var reached=new HashSet<string>();
             for(var i=0;i<30;i++)

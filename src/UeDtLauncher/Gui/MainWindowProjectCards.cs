@@ -13,13 +13,13 @@ public sealed partial class MainWindow
     private sealed record ProjectCardStatus(LauncherUiOperationContext Context, GeneralLauncherState State,
         string Label, string Action, string? Guidance = null, bool RecommendationChanged = false);
 
-    private sealed record ProjectCardsView(WrapPanel Cards, TextBlock Empty, TextBlock Notice, TextBlock Error, TextBlock Busy)
+    private sealed record ProjectCardsView(Panel Cards, Control Empty, TextBlock Notice, Control Error, TextBlock Busy)
     {
         internal Dictionary<string, ProjectCardView> Items { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     private sealed record ProjectCardView(Border Card, Button Open, Button Action, StackPanel Face,
-        TextBlock Title, TextBlock Label, TextBlock Guidance, Border Recommendation, Border Skeleton, TextBlock ActionText)
+        TextBlock Title, TextBlock Label, TextBlock Guidance, TextBlock ChangeNotice, Border Recommendation, Border Skeleton, TextBlock ActionText)
     {
         internal Bitmap? Bitmap { get; set; }
         internal ProjectCardStatus? Status { get; set; }
@@ -35,6 +35,9 @@ public sealed partial class MainWindow
     private bool _showProjectDetails;
     private bool _cardOperation;
     private string? _projectListNotice;
+    private string? _changedCardId;
+    private const string CardChangedNotice = "상태가 바뀌었습니다. 현재 버튼을 확인해 주세요.";
+    private const string CheckCardInstallation = "설치 상태 다시 확인";
     private string? _workspaceFocus;
 
     private bool HasProjectCards => !IsDeveloper && _hasAuthorizedCatalog &&
@@ -47,6 +50,7 @@ public sealed partial class MainWindow
         _projectCardStatuses.Clear();
         _projectCardImages.Clear();
         _projectListNotice = null;
+        _changedCardId = null;
     }
 
     private void UpdateProjectCardCatalog(HashSet<string> previous, string previousSelection)
@@ -57,6 +61,7 @@ public sealed partial class MainWindow
             ? "받을 수 있는 프로그램 목록이 변경되었습니다."
             : null;
         if (!allowed.ContainsKey(previousSelection)) _showProjectDetails = false;
+        if (_changedCardId is { } changedId && !allowed.ContainsKey(changedId)) _changedCardId = null;
         _hasAuthorizedCatalog = true;
         foreach (var (id, status) in _projectCardStatuses)
             if (!allowed.TryGetValue(id, out var project) || status.Context != DisplaySelectionContext(project))
@@ -156,7 +161,7 @@ public sealed partial class MainWindow
             if (context.Selection is null)
             {
                 if (_catalog.SelectionPolicy == CatalogRecommendation.ExplicitPolicy && context.VersionPolicy != "exact")
-                    return new(context, GeneralLauncherState.AwaitingPromotion, "실행 버전 지정 대기", "다시 확인");
+                    return new(context, GeneralLauncherState.AwaitingPromotion, "실행 버전 지정 대기", CheckCardInstallation);
                 throw new InvalidOperationException("허용된 배포 버전을 먼저 선택해 주세요.");
             }
 
@@ -168,14 +173,14 @@ public sealed partial class MainWindow
             TrackRuntime(context, result);
             if (runtime.State != RuntimeState.Quiescent)
                 return new(context, GeneralLauncherState.RuntimeBlocked,
-                    LauncherDashboardViewModel.RuntimeLabel(runtime.State), "다시 확인", RecommendationChanged: change is not null);
+                    LauncherDashboardViewModel.RuntimeLabel(runtime.State), CheckCardInstallation, RecommendationChanged: change is not null);
             if (change is not null)
             {
                 var previous = LauncherDashboardViewModel.RequireRuntimeObservation(
                     await ObservePreviousRecommendationRuntimeAsync(project, context, change, token));
                 if (previous.State != RuntimeState.Quiescent)
                     return new(context, GeneralLauncherState.RuntimeBlocked,
-                        LauncherDashboardViewModel.RuntimeLabel(previous.State), "다시 확인",
+                        LauncherDashboardViewModel.RuntimeLabel(previous.State), CheckCardInstallation,
                         PreviousRuntimeCardGuidance(previous),
                         RecommendationChanged: true);
             }
@@ -189,8 +194,8 @@ public sealed partial class MainWindow
         {
             if (error.GetBaseException() is RuntimeBlockedException blocked)
                 return new(context, GeneralLauncherState.RuntimeBlocked,
-                    LauncherDashboardViewModel.RuntimeLabel(blocked.Observation.State), "다시 확인");
-            return new(context, GeneralLauncherState.RecoverableError, "오류", "다시 확인", LauncherUiError.From(error).Message);
+                    LauncherDashboardViewModel.RuntimeLabel(blocked.Observation.State), CheckCardInstallation);
+            return new(context, GeneralLauncherState.RecoverableError, "오류", CheckCardInstallation, LauncherUiError.From(error).Message);
         }
     }
 
@@ -205,7 +210,7 @@ public sealed partial class MainWindow
             GeneralLauncherState.Ready or GeneralLauncherState.UpdateAvailable when lowerRecommendation => "권장 버전 변경 안내",
             GeneralLauncherState.Ready => "실행",
             GeneralLauncherState.UpdateAvailable => "업데이트",
-            _ => "다시 확인"
+            _ => CheckCardInstallation
         };
 
     private void RecordSelectedCardStatus()
@@ -213,7 +218,7 @@ public sealed partial class MainWindow
         if (!HasProjectCards || !HasProject) return;
         var state = _viewModel.GeneralState;
         _projectCardStatuses[_selectedProject.ProjectId] = new(DisplaySelectionContext(), state, _installState,
-            _readOnlyRecoveryFollowUp ? "다시 확인" : CardAction(state, _viewModel.ProjectStatus,
+            _readOnlyRecoveryFollowUp ? CheckCardInstallation : CardAction(state, _viewModel.ProjectStatus,
                 LowerRecommendation() is { } change && !RecommendationExplained(change)),
             state == GeneralLauncherState.RecoverableError ? _installDetail : null, ShowRecommendationBadge);
     }
@@ -230,7 +235,8 @@ public sealed partial class MainWindow
 
     private async Task OpenProjectCardAsync(ProjectUiConfig project)
     {
-        if (_running || !ShowsProjectCards) return;
+        if (_running || !ShowsProjectCards || CatalogFailed) return;
+        _changedCardId = null;
         SelectCardProject(project);
         _showProjectDetails = true;
         await RefreshInstallStatusAsync(suppressDialog: true);
@@ -240,13 +246,21 @@ public sealed partial class MainWindow
 
     private async Task ExecuteProjectCardAsync(ProjectUiConfig project, ProjectCardStatus status)
     {
-        if (_running || !ShowsProjectCards || status.Context != DisplaySelectionContext(project)) return;
-        if (status.Action == "다시 확인")
+        if (_running || !ShowsProjectCards || CatalogFailed) return;
+        _changedCardId = null;
+        if (status.Context != DisplaySelectionContext(project) ||
+            !_projectCardStatuses.TryGetValue(project.ProjectId, out var current) || current != status)
+        {
+            _changedCardId = project.ProjectId;
+            _workspaceFocus = "card-open-" + project.ProjectId;
+            Build();
+            return;
+        }
+        if (status.Action == CheckCardInstallation)
         {
             await RefreshSelectionStatusAsync();
             return;
         }
-        if (!_projectCardStatuses.TryGetValue(project.ProjectId, out var current) || current != status) return;
         if (status.Action == "권장 버전 변경 안내")
         {
             await OpenProjectCardAsync(project);
@@ -259,14 +273,17 @@ public sealed partial class MainWindow
         {
             if (status.State == GeneralLauncherState.Ready && status.Context.Selection is { } selection)
             {
-                await LaunchInstalledAsync(selection);
+                await LaunchInstalledAsync(selection, () => _changedCardId = project.ProjectId);
                 return;
             }
             // Recheck the exact selection before turning a previously displayed action into work.
             await RefreshInstallStatusAsync(suppressDialog: true);
             if (!_projectCardStatuses.TryGetValue(project.ProjectId, out current) ||
                 current.Context != status.Context || current.State != status.State || current.Action != status.Action)
+            {
+                _changedCardId = project.ProjectId;
                 return;
+            }
             await ExecutePrimaryActionAsync();
         }
         finally
@@ -279,26 +296,40 @@ public sealed partial class MainWindow
 
     private Control ProjectCards()
     {
-        var heading = new Grid { ColumnDefinitions = new("*,Auto,Auto"), ColumnSpacing = LauncherVisualTokens.SpaceMd };
-        heading.Children.Add(Txt("내 프로그램", LauncherVisualTokens.FontProject, true));
+        var narrow = CompactGeneralContent;
         var search = Identify(new TextBox
         {
-            Text = _search, Watermark = "프로젝트 검색", MinWidth = 160,
+            Text = _search, Watermark = "프로그램 검색", MinWidth = 160,
             FontSize = LauncherVisualTokens.FontBody * _preferences.TextScale
-        }, "card-search", "프로젝트 검색");
-        heading.Children.Add(At(search, 1));
-        var refresh = EnterpriseButton("새로고침", "card-refresh", async (_, _) => await RefreshSelectionStatusAsync(), icon: LauncherIconKind.Refresh);
-        refresh.HotKey = new KeyGesture(Key.F6);
-        heading.Children.Add(At(refresh, 2));
+        }, "card-search", "프로그램 검색");
+        DescribeShortcut(search, "프로그램 검색", "Ctrl+F");
+        var refresh = EnterpriseButton("상태 확인", "card-refresh", async (_, _) => await RefreshSelectionStatusAsync(), icon: LauncherIconKind.Refresh);
+        refresh.IsVisible = !CatalogFailed;
+        SetShortcut(refresh, Key.F6, "프로그램 목록과 설치 상태 확인");
+        var heading = new Grid { ColumnDefinitions = new(narrow ? "*,Auto" : "*,Auto,Auto"),
+            RowDefinitions = new(narrow ? "Auto,Auto" : "Auto"),
+            ColumnSpacing = LauncherVisualTokens.SpaceMd, RowSpacing = LauncherVisualTokens.SpaceSm };
+        var title = Txt("내 프로그램", LauncherVisualTokens.FontProject, true);
+        if (narrow) Grid.SetColumnSpan(title, 2);
+        Grid.SetRow(search, narrow ? 1 : 0);
+        Grid.SetRow(refresh, narrow ? 1 : 0);
+        heading.Children.AddRange([title, At(search, narrow ? 0 : 1), At(refresh, narrow ? 1 : 2)]);
 
+        var clear = EnterpriseButton("검색어 지우기", "card-clear-search", (_, _) =>
+        {
+            search.Text = "";
+            search.Focus();
+        }, tracked: false, icon: LauncherIconKind.Clear);
+        Panel cards = narrow
+            ? new StackPanel()
+            : new WrapPanel { ItemWidth = Math.Floor((Math.Max(800, CurrentLayoutWidth()) - 90) / 3) + LauncherVisualTokens.SpaceMd };
         var panel = new StackPanel { Spacing = LauncherVisualTokens.SpaceMd, Children = { heading } };
-        var columns = CurrentLayoutWidth() < 800 || _preferences.TextScale > 1.5 ? 2 : 3;
-        var cardWidth = Math.Max(216, Math.Floor((CurrentLayoutWidth() - 90) / columns));
         var view = new ProjectCardsView(
-            Identify(new WrapPanel { ItemWidth = cardWidth + LauncherVisualTokens.SpaceMd }, "project-cards", "프로그램 카드 목록"),
-            Identify(Muted("검색 결과가 없습니다.", LauncherVisualTokens.FontBody), "card-search-empty", "검색 결과가 없습니다."),
+            Identify(cards, "project-cards", "프로그램 카드 목록"),
+            EmptyState("card-search-empty", LauncherIconKind.Search, "검색 결과가 없습니다.",
+                "프로그램 이름을 다시 입력하거나 검색어를 지워 전체 목록을 확인하세요.", clear),
             ProjectCardNotice(_projectListNotice ?? string.Empty),
-            ProjectCardNotice("프로그램 목록을 확인할 수 없습니다. 다시 확인해 주세요.", "card-catalog-error"),
+            CatalogFailure("card-catalog-error"),
             ProjectCardNotice(string.Empty, "card-busy-guidance"));
         _projectCardsView = view;
         panel.Children.AddRange([view.Notice, view.Error, view.Busy, view.Cards, view.Empty]);
@@ -336,11 +367,12 @@ public sealed partial class MainWindow
             view.Cards.Children.Clear();
             view.Cards.Children.AddRange(cards);
         }
-        view.Empty.IsVisible = cards.Count == 0;
-        view.Notice.IsVisible = _projectListNotice is not null;
+        var catalogError = CatalogFailed;
+        view.Empty.IsVisible = !catalogError && cards.Count == 0;
+        view.Notice.IsVisible = !catalogError && _projectListNotice is not null;
         view.Notice.Text = _projectListNotice;
         AutomationProperties.SetName(view.Notice, _projectListNotice);
-        view.Error.IsVisible = _catalogState == "카탈로그 오류";
+        view.Error.IsVisible = catalogError;
         if (ReferenceEquals(view, _projectCardsView)) _ = LoadVisibleProjectCardImagesAsync();
     }
 
@@ -358,27 +390,28 @@ public sealed partial class MainWindow
 
     private ProjectCardStatus? DisplayedCardStatus(ProjectUiConfig project)
     {
-        if (_catalogState == "카탈로그 오류")
-            return new(DisplaySelectionContext(project), GeneralLauncherState.RecoverableError, "확인 필요", "다시 확인");
         return _projectCardStatuses.GetValueOrDefault(project.ProjectId);
     }
 
     private void SetProjectCardAvailability(ProjectCardView card, ProjectCardStatus? status)
     {
-        var catalogError = _catalogState == "카탈로그 오류";
-        card.Open.IsEnabled = !_running && !catalogError;
-        card.Action.IsEnabled = !_running && (catalogError || status is not null && status.State != GeneralLauncherState.RuntimeBlocked);
+        card.Open.IsEnabled = !_running && !CatalogFailed;
+        card.Action.IsEnabled = !_running && !CatalogFailed && status is not null && status.State != GeneralLauncherState.RuntimeBlocked;
     }
 
     private void UpdateProjectCard(ProjectUiConfig project, ProjectCardView card)
     {
         var status = DisplayedCardStatus(project);
         var active = _cardOperation && _running && _selectedProject.ProjectId == project.ProjectId;
-        var label = active ? "작업 중" : status?.Label ?? "상태 확인 중";
+        var label = active ? "작업 중" : CatalogFailed
+            ? status is null ? "확인 필요" : $"이전 확인 결과 · {status.Label}"
+            : status?.Label ?? "상태 확인 중";
         var name = $"{project.DisplayName} — {label}";
         if (status?.RecommendationChanged == true) name += $" · {RecommendationBadgeText}";
         var bitmap = HighContrast ? null : _projectCardImages.GetValueOrDefault(project.ProjectId).Bitmap;
         var selected = _selectedProject.ProjectId == project.ProjectId;
+        card.ChangeNotice.IsVisible = !CatalogFailed && _changedCardId == project.ProjectId;
+        AutomationProperties.SetHelpText(card.Open, card.ChangeNotice.IsVisible ? CardChangedNotice : null);
         if (card.Status == status && card.Title.Text == project.DisplayName && card.Label.Text == label &&
             card.Bitmap == bitmap && card.Selected == selected) return;
         if (card.Title.Text != project.DisplayName || card.Bitmap != bitmap)
@@ -408,17 +441,17 @@ public sealed partial class MainWindow
         card.Skeleton.IsVisible = status is null;
         card.ActionText.Text = status?.Action ?? "상태 확인 중";
         AutomationProperties.SetName(card.Card, name);
-        AutomationProperties.SetName(card.Open, name);
+        AutomationProperties.SetName(card.Open, $"{name} · 상세 보기");
         AutomationProperties.SetName(card.Action, card.ActionText.Text);
         ToolTip.SetTip(card.Action, status?.State == GeneralLauncherState.RuntimeBlocked
-            ? "프로그램을 종료하거나 실행 상태를 확인한 뒤 새로고침하세요." : null);
+            ? "실행 중인 프로그램이 있다면 종료한 뒤 상태 확인을 눌러 주세요." : null);
         card.Card.BorderBrush = LauncherVisualTokens.Brush(selected
             ? LauncherVisualTokens.ProjectSelectionColor(false, HighContrast)
             : LauncherVisualTokens.BorderColor(false, HighContrast));
         SetProjectCardAvailability(card, status);
     }
 
-    private ProjectCardView CreateProjectCard(ProjectUiConfig project, WrapPanel panel)
+    private ProjectCardView CreateProjectCard(ProjectUiConfig project, Panel panel)
     {
         var visual = BrandedFallback(ProjectVisualResolver.Fallback(project), hero: false);
         visual.Height = 92;
@@ -439,14 +472,16 @@ public sealed partial class MainWindow
         {
             if (DisplayedCardStatus(project) is { } status) await ExecuteProjectCardAsync(project, status);
         }, primary: true, tracked: false);
-        var card = Card(new StackPanel { Spacing = LauncherVisualTokens.SpaceMd, Children = { open, action } });
+        var changeNotice = ProjectCardNotice(CardChangedNotice, "card-change-" + project.ProjectId);
+        changeNotice.IsVisible = false;
+        var card = Card(new StackPanel { Spacing = LauncherVisualTokens.SpaceMd, Children = { open, changeNotice, action } });
         card.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceMd, LauncherVisualTokens.SpaceMd);
         open.KeyDown += (_, args) => MoveProjectCardFocus(panel, card, args);
         Identify(card, "program-card-" + project.ProjectId, project.DisplayName);
-        return new(card, open, action, face, title, label, guidance, recommendation, skeleton, (TextBlock)action.Content!);
+        return new(card, open, action, face, title, label, guidance, changeNotice, recommendation, skeleton, (TextBlock)action.Content!);
     }
 
-    private static void MoveProjectCardFocus(WrapPanel panel, Border card, KeyEventArgs args)
+    private static void MoveProjectCardFocus(Panel panel, Border card, KeyEventArgs args)
     {
         Control? target;
         if (args.Key is Key.Left or Key.Right)

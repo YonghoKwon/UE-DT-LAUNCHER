@@ -40,6 +40,8 @@ public sealed partial class MainWindow
     private IBrush PageBrush => HighContrast ? Brushes.Black : LauncherVisualTokens.Brush(LauncherVisualTokens.PageColor(IsDeveloper, false));
     private IBrush SurfaceBrush => HighContrast ? Brushes.Black : LauncherVisualTokens.Brush(LauncherVisualTokens.SurfaceColor(IsDeveloper, false));
     private bool HasProject => _viewModel.ProjectsForProfile().Any(p => p.ProjectId == _selectedProject.ProjectId);
+    private bool CompactGeneralContent => CurrentLayoutWidth() < 800 || _preferences.TextScale > 1.5;
+    private bool CatalogFailed => _catalogState == "카탈로그 오류";
 
     private T Identify<T>(T control, string id, string name) where T : Control
     {
@@ -123,26 +125,41 @@ public sealed partial class MainWindow
                 replacementLogo = Bitmap.DecodeToHeight(stream, logoPixelHeight);
             }
             var root=new Grid { RowDefinitions=new("Auto,*,Auto"), RowSpacing=LauncherVisualTokens.SpaceMd, Background=PageBrush, Margin=new Thickness(width<800?LauncherVisualTokens.SpaceMd:LauncherVisualTokens.SpaceXl) };
+            root.AddHandler(KeyDownEvent, (_, args) =>
+            {
+                if (args.Key == Key.F && args.KeyModifiers == KeyModifiers.Control &&
+                    FindFocusTarget(ShowsProjectCards ? "card-search" : "project-search", fallback: false) is TextBox search)
+                {
+                    search.Focus(NavigationMethod.Tab);
+                    search.SelectAll();
+                    args.Handled = true;
+                }
+            }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
             root.Children.Add(EnterpriseHeader((replacementLogo ?? _brandLogo)!));
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };
             if (CanOpenEnrollment)
                 content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment", async (_, _) => await OpenEnrollmentAsync(), primary: true));
-            if (StartupFailureVisible) content.Children.Add(StartupFailureCard());
+            if (StartupFailureVisible && (IsDeveloper || !CatalogFailed)) content.Children.Add(StartupFailureCard());
             if(_viewModel.GeneralState==GeneralLauncherState.ConfigurationRequired && (IsDeveloper || _configurationError is null))
             {
                 content.Children.Add(Identify(Card(new StackPanel{Spacing=12,Children={Txt("화면 설정 준비",18,true),Muted("관리자에게 프로젝트 ID와 업데이트 서비스 준비 상태를 확인해 주세요. 실행 파일 옆에 화면 설정을 생성한 뒤 다시 확인하세요. 아래 명령의 프로젝트ID를 실제 등록값으로 바꿉니다.",14),ConfigurationExample()}}),"configuration-help","화면 설정 생성 안내"));
             }
             if(!sidebar && projects.Count>1 && !_hasAuthorizedCatalog) content.Children.Add(CompactProjectSelector());
             if(IsDeveloper) content.Children.Add(EnterpriseFilters());
-            if (!ShowsProjectCards && _projectListNotice is { } notice && _hasAuthorizedCatalog)
+            if (!ShowsProjectCards && !CatalogFailed && _projectListNotice is { } notice && _hasAuthorizedCatalog)
                 content.Children.Add(ProjectCardNotice(notice));
             if (HasProjectCards && _showProjectDetails)
                 content.Children.Add(ProjectCardsBack());
             if (ShowsProjectCards)
             {
                 content.Children.Add(ProjectCards());
+            }
+            else if (!IsDeveloper && CatalogFailed)
+            {
+                content.Children.Add(CatalogFailure("deployment-catalog-error"));
+                if (_hasAuthorizedCatalog && HasProject) content.Children.Add(EnterpriseOverview());
             }
             else if (_showStartupSkeleton || (!IsDeveloper && _running && _viewModel.GeneralState == GeneralLauncherState.Checking))
             {
@@ -155,15 +172,16 @@ public sealed partial class MainWindow
             else if(!HasProject)
             {
                 var unavailable = projects.Count != 0 || _configurationError is not null || _presentation.ErrorCode is not null;
-                if (!IsDeveloper && _hasAuthorizedCatalog && projects.Count == 0)
-                    content.Children.Add(Txt("받을 수 있는 프로그램이 없습니다.", LauncherVisualTokens.FontProject, true));
+                var refresh = EnterpriseButton(IsDeveloper ? "배포 다시 확인" : "프로그램 목록 다시 확인", "empty-refresh",
+                    async (_, _) => await RefreshSelectionStatusAsync(), primary: !IsDeveloper, icon: LauncherIconKind.Refresh);
+                if (!IsDeveloper && _hasAuthorizedCatalog) SetShortcut(refresh, Key.F6, "프로그램 목록과 설치 상태 확인");
                 content.Children.Add(EmptyState(
                     "deployment-empty", LauncherIconKind.Package,
-                    "사용 가능한 프로젝트가 없습니다",
-                    !IsDeveloper && _presentation.ErrorCode is not null ? _installDetail : unavailable
+                    IsDeveloper ? "사용 가능한 프로젝트가 없습니다" : "이 PC에서 받을 수 있는 프로그램이 없습니다",
+                    !IsDeveloper ? "배포가 필요한 경우 관리자에게 문의해 주세요." : unavailable
                         ? "이 PC에 허용된 배포를 확인하거나 관리자에게 문의해 주세요."
                         : "아직 공개된 버전이 없습니다. 담당자가 공개하면 표시됩니다.",
-                    EnterpriseButton("배포 다시 확인","empty-refresh",async (_,_)=>await RefreshSelectionStatusAsync(),primary:!IsDeveloper,icon:LauncherIconKind.Refresh)));
+                    refresh));
             }
             else
             {
@@ -213,7 +231,8 @@ public sealed partial class MainWindow
                 content.Children.Add(GeneralErrorDetails());
             _enterpriseScroll=Identify(new ScrollViewer {Content=content,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},"workspace-scroll","프로젝트 작업 공간");
             work.Children.Add(At(_enterpriseScroll,sidebar?1:0)); root.Children.Add(AtRow(work,1));
-            if (!ShowsProjectCards || _cardOperation)
+            if ((!ShowsProjectCards || _cardOperation) &&
+                (IsDeveloper || _running || !CatalogFailed && (!_hasAuthorizedCatalog || HasProject)))
                 root.Children.Add(AtRow(EnterpriseActionBar(projectCards: ShowsProjectCards),2));
             else
             {
@@ -327,9 +346,14 @@ public sealed partial class MainWindow
         finally {_building=previous;}
     }
 
-    private Control EmptyState(string id, LauncherIconKind icon, string title, string detail, Button action)
+    private Control EmptyState(string id, LauncherIconKind icon, string title, string detail, params Button[] buttons)
     {
-        var actions = Identify(new WrapPanel { Children = { action } }, id + "-actions", "다음 행동");
+        var actions = Identify(new WrapPanel { }, id + "-actions", "다음 행동");
+        foreach (var button in buttons)
+        {
+            button.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, LauncherVisualTokens.SpaceSm);
+            actions.Children.Add(button);
+        }
         var content = new StackPanel
         {
             Spacing = LauncherVisualTokens.SpaceMd,
@@ -341,6 +365,19 @@ public sealed partial class MainWindow
             }
         };
         return Identify(Card(content), id, title);
+    }
+
+    private Control CatalogFailure(string id)
+    {
+        var refresh = EnterpriseButton("프로그램 목록 다시 확인", "catalog-retry",
+            async (_, _) => await RefreshSelectionStatusAsync(), primary: true, icon: LauncherIconKind.Refresh);
+        SetShortcut(refresh, Key.F6, "프로그램 목록과 설치 상태 확인");
+        return EmptyState(id, LauncherIconKind.Warning, "프로그램 목록을 확인할 수 없습니다.",
+            _hasAuthorizedCatalog && HasProject
+                ? "이전 확인 결과입니다. 연결을 확인한 뒤 프로그램 목록을 다시 확인해 주세요."
+                : "연결을 확인한 뒤 프로그램 목록을 다시 확인해 주세요.",
+            refresh, EnterpriseButton("연결 진단", "catalog-diagnosis", (_, _) => ShowReadinessDialog(onlineOnOpen: true),
+                tracked: false, icon: LauncherIconKind.Wrench));
     }
 
     private Control StartupSkeleton()
@@ -359,12 +396,15 @@ public sealed partial class MainWindow
                 Background = brush
             });
         }
-        return Identify(Card(blocks), "startup-skeleton", "프로그램 상태 확인 중");
+        return Identify(Card(new StackPanel { Spacing = LauncherVisualTokens.SpaceMd,
+            Children = { Txt("프로그램 상태 확인 중", LauncherVisualTokens.FontSection, true), blocks } }),
+            "startup-skeleton", "프로그램 상태 확인 중");
     }
     private Control EnterpriseOverview()
     {
-        var narrow=CurrentLayoutWidth()<800||_preferences.TextScale>1.5;
-        var grid=new Grid {ColumnDefinitions=new(narrow?"*,88":"*,164"),ColumnSpacing=LauncherVisualTokens.SpaceLg};
+        var narrow = CompactGeneralContent;
+        var grid=new Grid {ColumnDefinitions=new(narrow && !IsDeveloper ? "*" : narrow ? "*,88" : "*,164"),
+            ColumnSpacing=LauncherVisualTokens.SpaceLg};
         var stack=new StackPanel {Spacing=LauncherVisualTokens.SpaceMd};
         stack.Children.Add(Txt(_selectedProject.DisplayName,LauncherVisualTokens.FontProject,true));
         var (tone, icon) = _viewModel.GeneralState switch
@@ -377,10 +417,11 @@ public sealed partial class MainWindow
             GeneralLauncherState.NotInstalled => (LauncherStatusTone.Progress, LauncherIconKind.Package),
             _ => (LauncherStatusTone.Progress, LauncherIconKind.Refresh)
         };
-        var status = Identify(Txt(_installState, LauncherVisualTokens.FontBody, true), "project-install-status", _installState);
+        var label = !IsDeveloper && CatalogFailed ? "이전 확인 결과" : _installState;
+        var status = Identify(Txt(label, LauncherVisualTokens.FontBody, true), "project-install-status", label);
         status.Foreground = StatusBrush(tone);
         stack.Children.Add(IconLabel(icon, status, LauncherVisualTokens.FontSection));
-        if (IsDeveloper || _viewModel.GeneralState != GeneralLauncherState.Ready)
+        if (IsDeveloper || !CatalogFailed && _viewModel.GeneralState != GeneralLauncherState.Ready)
             stack.Children.Add(Identify(Muted(IsDeveloper && _presentation.ErrorCode is not null
                     ? "작업 기록에서 결과를 확인한 뒤 상태를 다시 확인해 주세요."
                     : IsDeveloper ? _installDetail : GeneralStateDetail(),LauncherVisualTokens.FontBody),
@@ -391,21 +432,38 @@ public sealed partial class MainWindow
             stack.Children.Add(Muted("현재 권장 버전을 설치할 수 있습니다. 이전 설치는 보존됩니다.", LauncherVisualTokens.FontBody));
         if (!IsDeveloper)
         {
-            var versions=new WrapPanel {Orientation=Orientation.Horizontal};
-            versions.Children.Add(new StackPanel {Margin=new Thickness(0,0,LauncherVisualTokens.Space2Xl,0),Children={Muted(_viewModel.ProjectStatus is {IsInstalled:false,PreviousInstallation:not null}?"기존 설치 버전":"설치 버전",LauncherVisualTokens.FontCaption),Txt(ReadInstalledVersion()??"미설치",LauncherVisualTokens.FontBody,true)}});
-            versions.Children.Add(new StackPanel {Children={Muted("최신 배포 버전",LauncherVisualTokens.FontCaption),Txt(LatestCatalogVersion()??"확인 필요",LauncherVisualTokens.FontBody,true)}});
+            Panel versions = narrow ? new StackPanel { Spacing = LauncherVisualTokens.SpaceMd } : new WrapPanel();
+            var installed = _viewModel.ProjectStatus is { IsInstalled: false } ? "미설치" : ReadInstalledVersion() ?? "확인 필요";
+            versions.Children.Add(OverviewVersion("설치된 버전", installed));
+            if (_viewModel.ProjectStatus is { IsInstalled: false, PreviousInstallation: { } previous })
+                versions.Children.Add(OverviewVersion("이전 설치 버전", previous.Release.Version));
+            var exact = _config.VersionPolicy == "exact";
+            var release = exact ? null : SelectedCatalogRelease();
+            var recommended = release is { IsLatest: true } || _catalog.SelectionPolicy == CatalogRecommendation.ExplicitPolicy;
+            var versionLabel = exact ? "선택한 버전" : recommended ? "권장 버전" : "최신 배포 버전";
+            var version = exact ? _config.RequestedVersion : release?.Version;
+            versions.Children.Add(OverviewVersion(versionLabel, version ?? "확인 필요"));
             stack.Children.Add(versions);
         }
         grid.Children.Add(stack);
-        var visual = narrow || HighContrast
-            ? BrandedFallback(ProjectVisualResolver.Fallback(_selectedProject), hero: !narrow)
-            : ProjectHeroVisual(ProjectVisualResolver.Resolve(_selectedProject, ConfigPath, ProjectVisualKind.Hero));
-        visual.Height = narrow ? 72 : 108;
-        visual.VerticalAlignment = VerticalAlignment.Top;
-        AutomationProperties.SetAccessibilityView(visual, AccessibilityView.Raw);
-        grid.Children.Add(At(visual, 1));
+        if (!narrow || IsDeveloper)
+        {
+            var visual = narrow || HighContrast
+                ? BrandedFallback(ProjectVisualResolver.Fallback(_selectedProject), hero: !narrow)
+                : ProjectHeroVisual(ProjectVisualResolver.Resolve(_selectedProject, ConfigPath, ProjectVisualKind.Hero));
+            visual.Height = narrow ? 72 : 108;
+            visual.VerticalAlignment = VerticalAlignment.Top;
+            AutomationProperties.SetAccessibilityView(visual, AccessibilityView.Raw);
+            grid.Children.Add(At(visual, 1));
+        }
         return Card(grid,LauncherVisualTokens.SpaceLg);
     }
+
+    private Control OverviewVersion(string label, string version) => new StackPanel
+    {
+        Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceLg, 0),
+        Children = { Muted(label, LauncherVisualTokens.FontCaption), Txt(version, LauncherVisualTokens.FontBody, true) }
+    };
     private Control EnterpriseMaintenance()
     {
         var wrap=new WrapPanel {Orientation=Orientation.Horizontal};
@@ -429,12 +487,12 @@ public sealed partial class MainWindow
         var primary=EnterpriseButton(_configurationError is not null?"설정 다시 확인":_readOnlyRecoveryFollowUp?"상태 다시 확인":IsDeveloper?"실행":GeneralActionText(),"primary-action",async (_,_)=>{if(IsDeveloper && _configurationError is null)await RunAsync(false,true);else await ExecutePrimaryActionAsync();},true,icon:primaryIcon);
         primary.Tag="general-primary-action"; primary.IsEnabled=HasProject&&_viewModel.PrimaryAction!=PrimaryActionKind.Disabled&&!_running;
         if(IsDeveloper)primary.IsEnabled=HasProject&&!_running;
-        primary.HotKey=new KeyGesture(Key.F5);
+        SetShortcut(primary, Key.F5, $"{AutomationProperties.GetName(primary)} 버튼 실행");
         primary.IsVisible = IsDeveloper || HasProject || _configurationError is not null || _showStartupSkeleton;
         if (!projectCards) actions.Children.Add(primary);
         if(IsDeveloper)actions.Children.Add(EnterpriseButton("업데이트","update",async (_,_)=>await RunAsync(false,false),icon:LauncherIconKind.Download));
         var check=EnterpriseButton(_readOnlyRecoveryFollowUp?"상태 다시 확인":_viewModel.GeneralState==GeneralLauncherState.RuntimeBlocked?"다시 확인":_viewModel.GeneralState==GeneralLauncherState.RecoverableError&&IsDeveloper?"문제 해결":"상태 확인","status-check",async (_,_)=>await ExecuteStatusActionAsync(),icon:LauncherIconKind.Check);
-        if (!projectCards) { check.HotKey=new KeyGesture(Key.F6); actions.Children.Add(check); }
+        if (!projectCards) { SetShortcut(check, Key.F6, "상태 확인"); actions.Children.Add(check); }
         if(_running && _operationCancellation is not null)
         {
             var cancel=EnterpriseButton(_operationCancellation.IsCancellationRequested?"취소 요청 중":"작업 취소","cancel-operation",(_,_)=>RequestOperationCancellation(),tracked:false,icon:LauncherIconKind.Stop);
@@ -481,11 +539,24 @@ public sealed partial class MainWindow
     {
         if(_actionDetails is not null)_actionDetails.MaxHeight=Math.Max(48,Math.Min(140,PresentationWindow.ClientSize.Height*0.18));
     }
-    private Control? FindFocusTarget(string? id)
+    private static void DescribeShortcut(Control control, string description, string shortcut)
+    {
+        var help = $"{description} ({shortcut})";
+        ToolTip.SetTip(control, help);
+        AutomationProperties.SetHelpText(control, help);
+    }
+
+    private static void SetShortcut(Button button, Key key, string description)
+    {
+        button.HotKey = new KeyGesture(key);
+        DescribeShortcut(button, description, key.ToString());
+    }
+
+    private Control? FindFocusTarget(string? id, bool fallback = true)
     {
         if (FindDeveloperVersionListForFocus(id) is { } versions) return FindDeveloperVersionFocusTarget(versions);
         var controls=PresentationWindow.GetVisualDescendants().OfType<Control>().Where(c=>c.IsEffectivelyVisible&&c.IsEnabled&&c.Focusable).ToList();
-        foreach(var candidate in new[]{id,"project-list","compact-project","status-check","card-refresh","settings"})
+        foreach(var candidate in fallback ? new[]{id,"project-list","compact-project","catalog-retry","empty-refresh","status-check","card-refresh","settings"} : [id])
         {
             if(candidate is null)continue;
             var found=controls.FirstOrDefault(c=>AutomationProperties.GetAutomationId(c)==candidate);

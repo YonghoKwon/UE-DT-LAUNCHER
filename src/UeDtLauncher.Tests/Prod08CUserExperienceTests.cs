@@ -82,6 +82,10 @@ public sealed class Prod08CUserExperienceTests
         var dialog = Assert.Single(window.OwnedWindows);
         try
         {
+            FocusWithTab(dialog, "settings-tab-general");
+            Press(dialog, PhysicalKey.ArrowRight);
+            FocusWithTab(dialog, "settings-tab-info");
+            Press(dialog, PhysicalKey.ArrowRight);
             Activate(dialog, "settings-first-run-guide");
             var guide = Assert.Single(dialog.OwnedWindows);
             Assert.True(guide.IsVisible);
@@ -108,7 +112,8 @@ public sealed class Prod08CUserExperienceTests
             var tabs = Find<TabControl>(dialog, "settings-tabs");
             Assert.Equal(new[] { "일반", "정보", "화면", "문제 해결" }, tabs.Items.Cast<TabItem>().Select(t => t.Header));
             var allText = new List<string> { Text(window) };
-            foreach (var tab in new[] { 2, 1, 0, 1, 2, 3 })
+            Assert.Equal(0, tabs.SelectedIndex);
+            foreach (var tab in new[] { 0, 1, 2, 1, 0, 1, 2, 3 })
             {
                 if (tabs.SelectedIndex != tab)
                 {
@@ -207,6 +212,10 @@ public sealed class Prod08CUserExperienceTests
             var newDirectory = Path.Combine(fixture.Root, "new-logs");
             await fixture.WriteConfigAsync(newDirectory);
             var dialog = window.ShowEnterpriseSettings(false);
+            FocusWithTab(dialog, "settings-tab-general");
+            Press(dialog, PhysicalKey.ArrowRight);
+            FocusWithTab(dialog, "settings-tab-info");
+            Press(dialog, PhysicalKey.ArrowRight);
             FocusWithTab(dialog, "settings-tab-display");
             Press(dialog, PhysicalKey.ArrowRight);
             Activate(dialog, "settings-reload");
@@ -215,6 +224,54 @@ public sealed class Prod08CUserExperienceTests
             Assert.Equal(oldContent, await File.ReadAllTextAsync(oldLog));
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GeneralSettingsSavePersistsAcrossRestartAndEscapeDiscardsChanges(bool managed)
+    {
+        using var fixture = new Fixture();
+        var window = fixture.Show(new(), managed);
+        try
+        {
+            var dialog = window.ShowEnterpriseSettings(false);
+            var tabs = Find<TabControl>(dialog, "settings-tabs");
+            Assert.Equal(0, tabs.SelectedIndex);
+            var save = Find<Button>(dialog, "dialog-confirm");
+            Assert.False(save.IsVisible);
+            Find<ComboBox>(dialog, "tray-check-interval").SelectedIndex = 2;
+            Find<CheckBox>(dialog, "keep-in-tray").IsChecked = false;
+            Assert.True(save.IsVisible);
+            if (!managed) tabs.SelectedIndex = 2;
+            Assert.True(save.IsVisible);
+            AssertName<Button>(dialog, "dialog-confirm", "변경사항 저장");
+            Activate(dialog, "dialog-confirm");
+            await WaitFor(() => !dialog.IsVisible);
+        }
+        finally { window.Close(); }
+
+        var saved = LauncherUiPreferences.Load(fixture.PreferencesPath);
+        Assert.Equal(60, saved.TrayCheckMinutes);
+        Assert.False(saved.KeepInTray);
+        var restarted = fixture.Show(saved, managed);
+        var reopened = restarted.ShowEnterpriseSettings(false);
+        try
+        {
+            var interval = Find<ComboBox>(reopened, "tray-check-interval");
+            Assert.Equal(2, interval.SelectedIndex);
+            var save = Find<Button>(reopened, "dialog-confirm");
+            Assert.False(save.IsVisible);
+            interval.SelectedIndex = 0;
+            Assert.True(save.IsVisible);
+            interval.SelectedIndex = 2;
+            Assert.False(save.IsVisible);
+            interval.SelectedIndex = 1;
+            Press(reopened, PhysicalKey.Escape);
+            Assert.False(reopened.IsVisible);
+            Assert.Equal(saved, LauncherUiPreferences.Load(fixture.PreferencesPath));
+        }
+        finally { reopened.Close(); restarted.Close(); }
     }
 
     [AvaloniaFact]

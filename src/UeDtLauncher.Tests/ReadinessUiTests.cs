@@ -107,11 +107,47 @@ public sealed class ReadinessUiTests
             Assert.NotNull(copy);
             copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.Equal(expected, await dialog.Clipboard!.TryGetTextAsync());
+            Assert.Equal("서버 주소를 복사했습니다.", Find<TextBlock>(dialog, "readiness-copy-feedback")!.Text);
             details.IsExpanded = false;
             Assert.Null(Find<Button>(dialog, "readiness-copy-server-address"));
             Assert.DoesNotContain(expected, DialogText(dialog));
         }
         finally { dialog.Close(); settings.Close(); window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(null)]
+    [InlineData("invalid support id")]
+    [InlineData("DT-FIXTURE")]
+    public async Task SupportIdCopyRequiresAValidIdAndReportsSuccess(string? id)
+    {
+        var model = new LauncherDashboardViewModel { Config = new() { ProjectId = "demo" } };
+        var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
+            doctor: (_, _, _, _) => Task.FromResult((new DoctorReport("now", true, "1", "test", []) { SupportId = id }, (string?)null)));
+        window.Show();
+        var dialog = window.ShowReadinessDialog();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            var copy = Find<Button>(dialog, "readiness-copy")!;
+            var support = Find<TextBox>(dialog, "readiness-support")!;
+            var valid = id == "DT-FIXTURE";
+            Assert.Equal(valid, copy.IsVisible);
+            Assert.Equal(valid, support.IsVisible);
+            await dialog.Clipboard!.SetTextAsync("previous");
+            copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(valid ? id : "previous", await dialog.Clipboard.TryGetTextAsync());
+            Assert.Equal(valid ? "지원 ID를 복사했습니다." : "", Find<TextBlock>(dialog, "readiness-copy-feedback")!.Text);
+        }
+        finally { dialog.Close(); window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task UnavailableClipboardShowsTheSharedFailureGuidance()
+    {
+        var feedback = new TextBlock();
+        await MainWindow.CopySupportTextAsync(null, feedback, "DT-FIXTURE", "지원 ID를");
+        Assert.Equal("지원 ID를 복사할 수 없습니다. 다시 시도해 주세요.", feedback.Text);
     }
 
     [AvaloniaFact]

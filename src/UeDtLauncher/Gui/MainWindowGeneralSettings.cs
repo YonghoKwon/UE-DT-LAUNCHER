@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using Avalonia;
-using Avalonia.Automation;
 using Avalonia.Controls;
 
 namespace UeDtLauncher.Gui;
@@ -30,10 +29,9 @@ public sealed partial class MainWindow
         var general = SettingsPanel(DialogCard(connection));
         var (keepInTray, trayInterval) = TrayPreferenceControls();
         general.Children.Add(DialogCard(SettingsPanel(keepInTray,
-            Txt("확인 주기", LauncherVisualTokens.FontBody, true), trayInterval)));
+            Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval)));
         Window? dialog = null;
-        var feedback = Txt("", LauncherVisualTokens.FontBody, false);
-        AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
+        var feedback = CopyFeedback("settings-feedback");
         if (InstallLocationSettings(() => dialog!, feedback) is { } location) general.Children.Add(DialogCard(location));
         var supportId = _presentation.SupportId;
         var supportTime = supportId is null ? (DateTimeOffset?)null : _errorTime;
@@ -45,24 +43,12 @@ public sealed partial class MainWindow
             info.Children.Add(Muted(launcherNotice, LauncherVisualTokens.FontCaption));
         info.Children.Add(EnterpriseButton("지원 정보 복사", "settings-copy-support-info", async (_, _) =>
         {
-            try
-            {
-                if (dialog!.Clipboard is not { } clipboard) throw new InvalidOperationException();
-                await clipboard.SetTextAsync(SupportInfo(supportId, supportTime ?? DateTimeOffset.Now));
-                feedback.Text = "지원 정보를 복사했습니다.";
-            }
-            catch { feedback.Text = "지원 정보를 복사할 수 없습니다."; }
+            await CopySupportTextAsync(dialog!.Clipboard, feedback, SupportInfo(supportId, supportTime ?? DateTimeOffset.Now), "지원 정보를");
         }, tracked: false));
         if (LauncherUiError.IsSupportTag(supportId))
             info.Children.Add(EnterpriseButton("지원 ID 복사", "copy-support-id", async (_, _) =>
             {
-                try
-                {
-                    if (dialog!.Clipboard is not { } clipboard) throw new InvalidOperationException();
-                    await clipboard.SetTextAsync(supportId!);
-                    feedback.Text = "지원 ID를 복사했습니다.";
-                }
-                catch { feedback.Text = "지원 ID를 복사할 수 없습니다."; }
+                await CopySupportTextAsync(dialog!.Clipboard, feedback, supportId!, "지원 ID를");
             }, tracked: false));
 
         var scale = Identify(new ComboBox
@@ -150,8 +136,7 @@ public sealed partial class MainWindow
                 SettingsTab("화면", "display", display),
                 SettingsTab("문제 해결", "troubleshooting", troubleshooting)
             },
-            // Keep the existing accessibility settings reachable with Tab on entry.
-            SelectedIndex = 2
+            SelectedIndex = 0
         }, "settings-tabs", "설정 탭");
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
         var export = EnterpriseButton("지원 로그 ZIP 저장", "settings-export", async (sender, _) =>
@@ -166,33 +151,48 @@ public sealed partial class MainWindow
             }
             finally { button.IsEnabled = true; }
         }, tracked: false);
-        var apply = Identify(PrimaryButton("적용", async (sender, _) =>
+        var saving = false;
+        var apply = Identify(PrimaryButton("변경사항 저장", async (sender, _) =>
         {
             var button = (Button)sender!;
-            button.IsEnabled = false;
+            saving = true;
+            button.IsEnabled = tabs.IsEnabled = close.IsEnabled = export.IsEnabled = false;
             try
             {
                 await SaveDisplayPreferencesAsync(openedWith, Math.Max(0, scale.SelectedIndex), contrast.IsChecked == true,
                     keepInTray.IsChecked == true, LauncherUiPreferences.TrayCheckIntervals[Math.Max(0, trayInterval.SelectedIndex)]);
+                saving = false;
                 dialog!.Close();
                 Build();
                 RefreshOpenDialogs();
                 RecordDisplayDiagnostic();
             }
-            catch { feedback.Text = "화면 설정을 저장할 수 없습니다."; }
-            finally { button.IsEnabled = true; }
-        }, 40), "dialog-confirm", "화면 설정 적용");
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException)
+            { feedback.Text = "설정을 저장할 수 없습니다. 저장 공간과 접근 권한을 확인해 주세요."; }
+            finally { saving = false; button.IsEnabled = tabs.IsEnabled = close.IsEnabled = export.IsEnabled = true; }
+        }, 40), "dialog-confirm", "변경사항 저장");
+        void UpdateSaveButton()
+        {
+            apply.IsVisible = scale.SelectedIndex != Array.IndexOf(LauncherUiPreferences.SupportedScales, openedWith.TextScale) ||
+                contrast.IsChecked != openedWith.HighContrast || keepInTray.IsChecked != openedWith.KeepInTray ||
+                trayInterval.SelectedIndex != Array.IndexOf(LauncherUiPreferences.TrayCheckIntervals, openedWith.TrayCheckMinutes);
+        }
+        scale.SelectionChanged += (_, _) => UpdateSaveButton();
+        trayInterval.SelectionChanged += (_, _) => UpdateSaveButton();
+        contrast.IsCheckedChanged += (_, _) => UpdateSaveButton();
+        keepInTray.IsCheckedChanged += (_, _) => UpdateSaveButton();
+        UpdateSaveButton();
         tabs.SelectionChanged += (_, args) =>
         {
             if (args.Source == tabs)
             {
-                apply.IsVisible = tabs.SelectedIndex == 2;
                 feedback.Text = "";
                 RefreshOpenDialogs();
             }
         };
 
-        dialog = AccessibleDialog("설정", SettingsPanel(tabs, Identify(feedback, "settings-feedback", "설정 작업 결과")), close, export, apply);
+        dialog = AccessibleDialog(PresentationWindow, "설정", tabs, feedback, close, export, apply);
+        dialog.Closing += (_, args) => args.Cancel = saving;
         _settingsConnectionChanged += ShowConnection;
         dialog.Closed += (_, _) => _settingsConnectionChanged -= ShowConnection;
         _ = dialog.ShowDialog(PresentationWindow);
