@@ -139,12 +139,14 @@ public class Prod17LayoutMatrixTests
                     var settings = (Window)Call(window, "ShowGeneralSettings")!;
                     Dispatcher.UIThread.RunJobs();
                     var tabs = Find<TabControl>(settings, "settings-tabs");
+                    Assert.False(Find<Button>(settings, "dialog-confirm").IsVisible);
+                    Find<ComboBox>(settings, "tray-check-interval").SelectedIndex = 0;
                     string[][] tabActions = [[], ["settings-copy-support-info"], ["text-scale", "high-contrast",
                         "settings-first-run-guide"], ["settings-readiness", "settings-log-folder", "settings-reload"]];
                     for (var tab = 0; tab < tabActions.Length; tab++)
                     {
                         tabs.SelectedIndex = tab;
-                        Check(settings, ["dialog-cancel", "settings-export", .. (tab == 2 ? new[] { "dialog-confirm" } : []), .. tabActions[tab]],
+                        Check(settings, ["dialog-cancel", "settings-export", "dialog-confirm", .. tabActions[tab]],
                             ["dialog-body"]);
                     }
                     break;

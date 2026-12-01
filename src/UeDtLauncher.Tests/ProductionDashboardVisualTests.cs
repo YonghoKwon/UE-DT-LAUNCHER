@@ -73,8 +73,10 @@ public class ProductionDashboardVisualTests
             await Initialize(window);
             var panel = Find<Border>(window, "deployment-empty");
             Assert.True(panel.IsEffectivelyVisible);
+            var guidance = developer ? "아직 공개된 버전이 없습니다. 담당자가 공개하면 표시됩니다."
+                : "배포가 필요한 경우 관리자에게 문의해 주세요.";
             Assert.Contains(panel.GetLogicalDescendants().OfType<TextBlock>(),
-                label => label.Text == "아직 공개된 버전이 없습니다. 담당자가 공개하면 표시됩니다.");
+                label => label.Text == guidance);
             var actions = Find<WrapPanel>(panel, "deployment-empty-actions");
             Assert.True(Find<Button>(actions, "empty-refresh").IsEnabled);
             Assert.False(backend.Started.Task.IsCompleted);
@@ -177,7 +179,8 @@ public class ProductionDashboardVisualTests
             var startup = Initialize(window);
             var skeleton = Find<Border>(window, "startup-skeleton");
             Assert.True(skeleton.IsEffectivelyVisible);
-            Assert.Equal(3, Assert.IsType<StackPanel>(skeleton.Child).Children.Count);
+            Assert.Equal(3, skeleton.GetLogicalDescendants().OfType<Border>().Count());
+            Assert.Contains("프로그램 상태 확인 중", skeleton.GetLogicalDescendants().OfType<TextBlock>().Select(label => label.Text));
             Assert.Equal(GeneralLauncherState.Checking, model.GeneralState);
             Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(), c => Id(c) == "project-install-status");
 
@@ -219,7 +222,11 @@ public class ProductionDashboardVisualTests
             Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(), c => Id(c) == "startup-skeleton");
             Assert.Equal(GeneralLauncherState.RecoverableError, model.GeneralState);
             Assert.Equal(PrimaryActionKind.RetryCheck, model.PrimaryAction);
-            Assert.Equal("오류", Find<TextBlock>(window, "project-install-status").Text);
+            var failure = Find<Border>(window, "deployment-catalog-error");
+            Assert.True(failure.IsEffectivelyVisible);
+            Assert.True(Find<Button>(failure, "catalog-retry").IsEnabled);
+            Assert.True(Find<Button>(failure, "catalog-diagnosis").IsEnabled);
+            Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(), c => Id(c) == "project-install-status");
         }
         finally { window.Close(); }
     }
