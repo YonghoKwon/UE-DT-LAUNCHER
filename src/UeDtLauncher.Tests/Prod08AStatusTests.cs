@@ -23,7 +23,7 @@ public sealed class Prod08AStatusTests
     [AvaloniaTheory]
     [InlineData(GeneralLauncherState.Checking, "상태 확인 중", false, "상태를 확인", "")]
     [InlineData(GeneralLauncherState.NotInstalled, "설치", true, "처음 설치", "")]
-    [InlineData(GeneralLauncherState.UpdateAvailable, "업데이트", true, "업데이트할 수", "")]
+    [InlineData(GeneralLauncherState.UpdateAvailable, "업데이트", true, "실행 버튼", "")]
     [InlineData(GeneralLauncherState.Ready, "실행", true, "파일이 확인", "")]
     [InlineData(GeneralLauncherState.RuntimeBlocked, "프로그램 종료 후 다시 확인", false, "실행 중", "")]
     [InlineData(GeneralLauncherState.UpdateAvailable, "문제 해결", true, "일부 파일이 손상", "damage")]
@@ -235,6 +235,8 @@ public sealed class Prod08AStatusTests
             Find<Button>(window, "primary-action").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var request = await backend.Installed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal("1.0.0", request.Selection?.Version);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("실행", AutomationProperties.GetName(Find<Button>(window, "primary-action")));
         }
         finally { window.Close(); }
     }
@@ -339,7 +341,7 @@ public sealed class Prod08AStatusTests
         public Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context, LauncherConfig config, bool repair,
             bool launch, Action<LauncherProgress> progress, FileLogger? logger, CancellationToken token = default)
         {
-            Assert.True(launch);
+            Assert.False(launch);
             Assert.False(repair);
             ManagedClientContext.Bind(config, context.Selection!);
             Installed.SetResult(context);
