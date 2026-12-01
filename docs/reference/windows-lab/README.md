@@ -15,7 +15,8 @@
 $Lab = '.\tools\windows-lab\WindowsLab.cmd'
 $CaddyZip = Join-Path (Get-Location).Path 'caddy_2.11.9_windows_amd64.zip'
 Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_windows_amd64.zip' -OutFile $CaddyZip -ErrorAction Stop
-& $Lab Start -Address 192.168.50.10 -ServerExe .\publish\server-win-x64\UeDtLauncher.DistributionServer.exe -LauncherExe .\publish\client-win-x64\UeDtLauncher.exe -CaddyZip $CaddyZip
+$LabIp = Read-Host '시험 서버의 실제 LAN IPv4'
+& $Lab Start -Address $LabIp -ServerExe .\publish\server-win-x64\UeDtLauncher.DistributionServer.exe -LauncherExe .\publish\client-win-x64\UeDtLauncher.exe -CaddyZip $CaddyZip
 ```
 
 예시 IP를 개발 PC의 테스트 LAN IPv4로 바꾸세요. 폴더 기본값은 `%LOCALAPPDATA%\UeDtWindowsLab`입니다. 다른 위치를 쓰면 매번 같은 `-Root`를 사용합니다. `Start` 재실행은 저장된 주소·키·프로세스를 재사용합니다. 주소를 바꾸려면 새 시험 폴더를 만드세요.
@@ -30,7 +31,8 @@ Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/caddyserver/caddy/re
 $ClientId = 'pc01'
 .\UeDtLauncher.exe enroll prepare --name $ClientId --key-id "$ClientId-key" --client $ClientId --output .\enroll --storage portable | Out-Host
 # 개발 PC에서 동일한 $ClientId를 지정하고 전달받은 등록 요청을 사용합니다.
-& $Lab Add-Client -Enrollment ".\enroll\$ClientId.enroll.json" -ClientAddress 192.168.50.21 -Project lab-demo -ClientKind WindowsClient -CredentialName $ClientId
+$ClientIp = Read-Host '시험 클라이언트의 실제 IPv4'
+& $Lab Add-Client -Enrollment ".\enroll\$ClientId.enroll.json" -ClientAddress $ClientIp -Project lab-demo -ClientKind WindowsClient -CredentialName $ClientId
 ```
 
 세 곳에 같은 고유 이름을 씁니다. 대상 PC의 `enroll prepare --name`과 `--client`를 같은 값으로 지정하고, 개발 PC의 `-Enrollment`에는 그 이름으로 생성된 JSON을, `-CredentialName`에는 같은 이름을 지정합니다. 기존 등록 이름을 재사용하지 마세요. 이름이 어긋났다면 새 이름과 새 키로 준비부터 다시 등록합니다.

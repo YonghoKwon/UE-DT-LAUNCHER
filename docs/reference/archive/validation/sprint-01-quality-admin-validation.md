@@ -56,7 +56,7 @@
 
 ## 최초 스프린트 기록 — 아래 원문 보존
 
-2026-11-12 KST / Windows / SDK9.0.308 / 실행 계정 ho2708. 회사 RHEL·실제 UE·서비스 설치·운영 계정 인수가 아니다. 원시 fixture/로그/키/DB는 커밋하지 않고 [정제 프로세스 요약](sprint-01-process-evidence.json)과 [현재 자동화 입력](sprint-01-runtime.json)만 보존한다.
+2026-11-12 KST / Windows / SDK9.0.308 / 로컬 시험 계정. 회사 RHEL·실제 UE·서비스 설치·운영 계정 인수가 아니다. 원시 fixture/로그/키/DB는 커밋하지 않고 [정제 프로세스 요약](sprint-01-process-evidence.json)과 [현재 자동화 입력](sprint-01-runtime.json)만 보존한다.
 
 ## 소스와 검증 범위
 
