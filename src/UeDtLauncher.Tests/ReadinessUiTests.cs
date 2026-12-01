@@ -27,7 +27,7 @@ public sealed class ReadinessUiTests
                 Assert.False(online);
                 Assert.Null(target);
                 calls++;
-                return Task.FromResult(DoctorPresentation.Complete(new("now", false, "1", "test", [])));
+                return Task.FromResult((DoctorPresentation.Complete(new("now", false, "1", "test", [])), (string?)null));
             });
         try
         {
@@ -64,12 +64,20 @@ public sealed class ReadinessUiTests
     public async Task ConnectionDetailsOnlyShowAndCopyPortableOriginWhenExpanded(LauncherEdition edition, string mode,
         string? url, string? expected)
     {
+        using var folder = new TestDirectory();
+        var configPath = Path.Combine(folder.Path, "launcher.json");
         var model = new LauncherDashboardViewModel(edition)
         {
-            Config = new() { ProjectId = "demo", DeploymentMode = mode, ManifestUrl = url ?? "" }
+            Config = new()
+            {
+                ProjectId = "demo", DeploymentMode = mode, ManifestUrl = url ?? "",
+                Projects = [new() { ProjectId = "demo", DisplayName = "demo" }]
+            }
         };
-        var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
-            doctor: (_, _, _, _) => Task.FromException<DoctorReport>(new HttpRequestException("Bearer fixture-secret")));
+        await JsonFiles.WriteAsync(configPath, model.Config);
+        var window = new MainWindow(new(configPath, LauncherConfigSource.Explicit, false), model, new(), false,
+            doctor: mode == "managed-agent" ? (_, _, target, _) => Task.FromResult((
+                DoctorPresentation.Complete(new("now", true, "1", "test", []) { Target = target }), (string?)null)) : null);
         window.Show();
         var settings = window.ShowEnterpriseSettings(edition == LauncherEdition.Developer);
         if (edition == LauncherEdition.General)
@@ -78,6 +86,7 @@ public sealed class ReadinessUiTests
         var dialog = Assert.Single(window.OwnedWindows, owned => Find<TextBlock>(owned, "readiness-summary") is not null);
         try
         {
+            await WaitForDiagnosisAsync(dialog);
             var details = Find<Expander>(dialog, "readiness-connection-details");
             Assert.Null(Find<Button>(dialog, "readiness-copy-server-address"));
             Assert.DoesNotContain("example.test", DialogText(dialog));
@@ -105,6 +114,59 @@ public sealed class ReadinessUiTests
         finally { dialog.Close(); settings.Close(); window.Close(); }
     }
 
+    [AvaloniaFact]
+    public async Task ReplacedConfigAtSamePathUsesTheOriginFromTheDiagnosticSnapshot()
+    {
+        using var folder = new TestDirectory();
+        var path = Path.Combine(folder.Path, "launcher.json");
+        var config = new LauncherConfig
+        {
+            ProjectId = "demo",
+            CatalogUrl = "https://original.example.test:8443/catalog",
+            Projects = [new() { ProjectId = "demo", DisplayName = "demo" }]
+        };
+        await JsonFiles.WriteAsync(path, config);
+        var window = new MainWindow(new(path, LauncherConfigSource.Explicit, false), null, new(), false);
+        window.Show();
+        try
+        {
+            config.CatalogUrl = "https://replacement.example.test:9443/catalog?fixture=secret";
+            await JsonFiles.WriteAsync(path, config);
+            var dialog = window.ShowReadinessDialog();
+            try
+            {
+                await WaitForDiagnosisAsync(dialog);
+                var details = Find<Expander>(dialog, "readiness-connection-details");
+                Assert.NotNull(details);
+                details.IsExpanded = true;
+                var copy = Find<Button>(dialog, "readiness-copy-server-address");
+                Assert.NotNull(copy);
+                copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                const string expected = "https://replacement.example.test:9443";
+                Assert.Equal(expected, await dialog.Clipboard!.TryGetTextAsync());
+                Assert.Contains(expected, DialogText(dialog));
+                Assert.DoesNotContain("original.example.test", DialogText(dialog));
+                Assert.DoesNotContain("secret", DialogText(dialog));
+            }
+            finally { dialog.Close(); }
+        }
+        finally { window.Close(); }
+    }
+
+    private static async Task WaitForDiagnosisAsync(Window dialog)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (string.IsNullOrEmpty(Find<TextBox>(dialog, "readiness-support")?.Text))
+            await Task.Delay(10, timeout.Token);
+    }
+
+    private sealed class TestDirectory : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("uedt-readiness-ui-");
+        public string Path => _directory.FullName;
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
+
     private static T? Find<T>(Window dialog, string id) where T : Control =>
         dialog.GetLogicalDescendants().OfType<T>().Distinct().SingleOrDefault(x => AutomationProperties.GetAutomationId(x) == id);
 
@@ -130,7 +192,7 @@ public sealed class ReadinessUiTests
         var report = DoctorPresentation.Complete(new("now", false, "1", "test", [DoctorPresentation.Failure("catalog", new HttpRequestException("sentinel-secret", null, System.Net.HttpStatusCode.Unauthorized), "agent")]) { SupportId = "support-proof" });
         var calls = 0;
         var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
-            doctor: (_, online, _, _) => { Assert.False(online); calls++; return Task.FromResult(report); });
+            doctor: (_, online, _, _) => { Assert.False(online); calls++; return Task.FromResult((report, (string?)null)); });
         window.Show(); var dialog = window.ShowReadinessDialog();
         try
         {
@@ -148,7 +210,7 @@ public sealed class ReadinessUiTests
     {
         var model = new LauncherDashboardViewModel { Config = new() { ProjectId = "demo" } };
         var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
-            doctor: (_, _, _, _) => Task.FromException<DoctorReport>(new HttpRequestException("Bearer sentinel", null, System.Net.HttpStatusCode.Forbidden)));
+            doctor: (_, _, _, _) => Task.FromException<(DoctorReport, string?)>(new HttpRequestException("Bearer sentinel", null, System.Net.HttpStatusCode.Forbidden)));
         window.Show(); var dialog = window.ShowReadinessDialog();
         try
         {
@@ -164,22 +226,20 @@ public sealed class ReadinessUiTests
     [AvaloniaFact]
     public async Task LateDiagnosticResultIsDiscardedAfterSelectionChange()
     {
-        var pending = new TaskCompletionSource<DoctorReport>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<(DoctorReport, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var model = new LauncherDashboardViewModel { Config = new() { ProjectId = "demo", ManifestUrl = "https://example.test" } };
         var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
             doctor: (_, _, _, _) => pending.Task);
         window.Show(); var dialog = window.ShowReadinessDialog();
         try
         {
-            var details = Find<Expander>(dialog, "readiness-connection-details")!;
-            details.IsExpanded = true;
             model.Config.Channel = "beta";
-            pending.SetResult(DoctorPresentation.Complete(new("now", true, "1", "test", []) { SupportId = "old-selection" }));
+            pending.SetResult((DoctorPresentation.Complete(new("now", true, "1", "test", []) { SupportId = "old-selection" }), "https://example.test:443"));
             await pending.Task; await Task.Yield(); Dispatcher.UIThread.RunJobs();
             var summary = dialog.GetLogicalDescendants().OfType<TextBlock>().Single(x => AutomationProperties.GetAutomationId(x) == "readiness-summary");
             Assert.Contains("선택", summary.Text);
             Assert.DoesNotContain(dialog.GetLogicalDescendants().OfType<TextBox>(), x => x.Text == "old-selection");
-            Assert.False(details.IsVisible);
+            Assert.Null(Find<Expander>(dialog, "readiness-connection-details"));
             Assert.DoesNotContain("example.test", DialogText(dialog));
         }
         finally { dialog.Close(); window.Close(); }
@@ -191,7 +251,7 @@ public sealed class ReadinessUiTests
         CancellationToken captured = default;
         var model = new LauncherDashboardViewModel { Config = new() { ProjectId = "demo" } };
         var window = new MainWindow(new("missing.json", LauncherConfigSource.Explicit, false), model, new(), false,
-            doctor: (_, _, _, token) => { captured = token; return Task.Delay(Timeout.Infinite, token).ContinueWith<DoctorReport>(_ => throw new OperationCanceledException(token), token); });
+            doctor: (_, _, _, token) => { captured = token; return Task.Delay(Timeout.Infinite, token).ContinueWith<(DoctorReport, string?)>(_ => throw new OperationCanceledException(token), token); });
         window.Show(); var dialog = window.ShowReadinessDialog();
         dialog.Close(); Dispatcher.UIThread.RunJobs();
         Assert.True(captured.IsCancellationRequested); Assert.False(model.Running);

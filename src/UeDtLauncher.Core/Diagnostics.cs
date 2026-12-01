@@ -32,15 +32,29 @@ public static class LauncherDoctor
         bool online,
         CancellationToken cancellationToken = default,
         bool agentContext = false,
-        DoctorTarget? target = null)
+        DoctorTarget? target = null) =>
+        (await RunWithConnectionAsync(configPath, online, target, cancellationToken, agentContext)).Report;
+
+    internal static async Task<(DoctorReport Report, string? PortableOrigin)> RunWithConnectionAsync(
+        string configPath,
+        bool online,
+        DoctorTarget? target,
+        CancellationToken cancellationToken,
+        bool agentContext = false)
     {
         var checks = new List<DoctorCheck>();
         LauncherConfig? config = null;
         ReleaseSelection? selected=null;
         try
         {
-            var display=await JsonFiles.ReadAsync<LauncherConfig>(configPath,cancellationToken);
-            config=display.IsManagedDeployment&&!agentContext?ManagedClientContext.Create(display):await LauncherPaths.LoadResolvedAsync(configPath,cancellationToken,readOnly:true);
+            var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath, cancellationToken);
+            if (display.IsManagedDeployment && !agentContext)
+                config = ManagedClientContext.Create(display);
+            else
+            {
+                LauncherPaths.ResolveValidatedInPlace(display, configPath, readOnly: true);
+                config = display;
+            }
             if (!string.IsNullOrWhiteSpace(config.Security.CredentialName)) DeviceCredentials.ValidateIdentifier(config.Security.CredentialName);
             target?.Apply(config);
             if(!config.IsManagedClientContext)LauncherConfigValidator.Validate(config);
@@ -60,14 +74,14 @@ public static class LauncherDoctor
                     target = DoctorTarget.From(config);
                     var report = await new ManagedAgentClient().DoctorAsync(online, cancellationToken, target);
                     checks[0] = DoctorPresentation.Normalize(checks[0], "client");
-                    return DoctorResponse.Merge(report, target, checks);
+                    return (DoctorResponse.Merge(report, target, checks), null);
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is IOException or OperationCanceledException or InvalidOperationException)
                 {
                     checks.Add(DoctorPresentation.Failure("agent", ex, "client"));
-                    return DoctorPresentation.Complete(new(DateTimeOffset.UtcNow.ToString("O"), false,
+                    return (DoctorPresentation.Complete(new(DateTimeOffset.UtcNow.ToString("O"), false,
                         typeof(LauncherDoctor).Assembly.GetName().Version?.ToString() ?? "0", Environment.OSVersion.ToString(),
-                        checks.Select(c => DoctorPresentation.Normalize(c, "client")).ToArray()) { Target = target });
+                        checks.Select(c => DoctorPresentation.Normalize(c, "client")).ToArray()) { Target = target }), null);
                 }
             }
             if (config.RuntimeData?.Enabled == true)
@@ -128,12 +142,23 @@ public static class LauncherDoctor
         if (config?.IsManagedDeployment == false) checks.Add(new("agent", true, "로컬 모드에서는 업데이트 서비스가 필요하지 않습니다.") { State = "not-applicable", Code = "local-mode", Subject = "client" });
         if (!online) checks.Add(new("catalog-online", false, "온라인 연결은 검사하지 않았습니다.") { State = "deferred", Code = "online-not-checked", Subject = agentContext ? "agent" : "client", ActionOwner = "user", NextAction = "온라인 점검을 실행해 주세요." });
         checks = checks.Select(check => DoctorPresentation.Normalize(check, agentContext ? "agent" : "client")).ToList();
-        return DoctorPresentation.Complete(new DoctorReport(
+        var result = DoctorPresentation.Complete(new DoctorReport(
             DateTimeOffset.UtcNow.ToString("O"),
             checks.All(check => check.State != "failed"),
             typeof(LauncherDoctor).Assembly.GetName().Version?.ToString() ?? "0.0.0.0",
             Environment.OSVersion.ToString(),
             checks) { Target = config is null ? null : DoctorTarget.From(config),SelectedRelease=selected });
+        return (result, PortableOrigin(config));
+    }
+
+    private static string? PortableOrigin(LauncherConfig? config)
+    {
+        if (config is null || config.IsManagedDeployment) return null;
+        var url = !string.IsNullOrWhiteSpace(config.DistributionServerUrl) ? config.DistributionServerUrl :
+            !string.IsNullOrWhiteSpace(config.CatalogUrl) ? config.CatalogUrl : config.ManifestUrl;
+        return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+            ? uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.StrongPort, UriFormat.UriEscaped)
+            : null;
     }
 }
 

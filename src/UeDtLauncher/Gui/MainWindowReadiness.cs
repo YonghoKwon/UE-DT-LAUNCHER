@@ -14,9 +14,8 @@ public sealed partial class MainWindow
             ? DoctorTarget.From(_config) with { ProjectId = _selectedProject.ProjectId }
             : null;
         var target = CurrentTarget();
-        var address = PortableServerAddress();
         bool IsCurrent() => path == ConfigPath && ReferenceEquals(config, _config) &&
-            target == CurrentTarget() && address == PortableServerAddress();
+            target == CurrentTarget();
         var developer = IsDeveloper;
         var cancellation = new CancellationTokenSource();
         var resultBody = Identify(new StackPanel { Spacing = 12 }, "readiness-results", "준비 상태 점검 결과");
@@ -29,18 +28,23 @@ public sealed partial class MainWindow
         var generation = 0;
         var body = new StackPanel { Spacing = 14, Children = { summary, resultBody, support } };
         Expander? connectionDetails = null;
+        void ClearConnectionDetails()
+        {
+            if (connectionDetails is not null)
+            {
+                connectionDetails.Content = null;
+                body.Children.Remove(connectionDetails);
+                connectionDetails = null;
+            }
+        }
         void ShowSelectionChanged()
         {
             summary.Text = "선택이 변경됐습니다. 창을 닫고 다시 점검해 주세요.";
             resultBody.Children.Clear();
             support.Text = "";
-            if (connectionDetails is not null)
-            {
-                connectionDetails.Content = null;
-                connectionDetails.IsVisible = false;
-            }
+            ClearConnectionDetails();
         }
-        if (address is not null)
+        void ShowConnectionDetails(string address)
         {
             const string detailsLabel = "연결 상세 보기";
             const string copyLabel = "서버 주소 복사";
@@ -50,7 +54,7 @@ public sealed partial class MainWindow
             AutomationProperties.SetLiveSetting(copyFeedback, AutomationLiveSetting.Polite);
             var copyAddress = Identify(SecondaryButton(copyLabel, async (_, _) =>
             {
-                if (!details.IsExpanded || cancellation.IsCancellationRequested) return;
+                if (!ReferenceEquals(details, connectionDetails) || !details.IsExpanded || cancellation.IsCancellationRequested) return;
                 if (!IsCurrent()) { ShowSelectionChanged(); return; }
                 try
                 {
@@ -63,7 +67,7 @@ public sealed partial class MainWindow
             var addressBody = new StackPanel { Spacing = 8, Children = { KeyValue("서버 주소", address), copyAddress, copyFeedback } };
             details.PropertyChanged += (_, args) =>
             {
-                if (args.Property != Expander.IsExpandedProperty) return;
+                if (args.Property != Expander.IsExpandedProperty || !ReferenceEquals(details, connectionDetails)) return;
                 if (!IsCurrent()) { ShowSelectionChanged(); return; }
                 copyFeedback.Text = "";
                 details.Content = details.IsExpanded ? addressBody : null;
@@ -77,12 +81,16 @@ public sealed partial class MainWindow
             onlineButton!.IsEnabled = false;
             summary.Text = online ? "온라인 연결 점검 중" : "설정 점검 중";
             resultBody.Children.Clear(); support.Text = "";
+            ClearConnectionDetails();
             try
             {
-                var report = DoctorResponse.Validate(await _doctor(path, online, target, cancellation.Token), target);
+                var (result, address) = await _doctor(path, online, target, cancellation.Token);
                 if (cancellation.IsCancellationRequested || currentGeneration != generation) return;
-                if (!IsCurrent() || (report.Target is not null && target != report.Target))
+                if (!IsCurrent()) { ShowSelectionChanged(); return; }
+                var report = DoctorResponse.Validate(result, target);
+                if (report.Target is not null && target != report.Target)
                 { ShowSelectionChanged(); return; }
+                if (target?.DeploymentMode == "portable" && address is not null) ShowConnectionDetails(address);
                 summary.Text = DoctorPresentation.Summary(report);
                 _lastDoctorReport = report;
                 support.Text = report.SupportId ?? "상세 진단 미지원";
@@ -103,7 +111,7 @@ public sealed partial class MainWindow
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception error)
             {
-                if (cancellation.IsCancellationRequested) return;
+                if (cancellation.IsCancellationRequested || currentGeneration != generation) return;
                 if (!IsCurrent()) { ShowSelectionChanged(); return; }
                 var safe = LauncherUiError.From(error);
                 summary.Text = "점검을 완료하지 못했습니다"; support.Text = safe.SupportId;
@@ -118,14 +126,5 @@ public sealed partial class MainWindow
         dialog.Opened += async (_, _) => await CheckAsync(onlineOnOpen);
         dialog.Show(PresentationWindow);
         return dialog;
-    }
-
-    private string? PortableServerAddress()
-    {
-        if (_config.IsManagedDeployment || _configurationError is not null) return null;
-        var url = _config.DistributionServerUrl ?? _config.CatalogUrl ?? _config.ManifestUrl;
-        return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
-            ? uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.StrongPort, UriFormat.UriEscaped)
-            : null;
     }
 }
