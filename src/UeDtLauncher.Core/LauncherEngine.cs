@@ -73,6 +73,10 @@ public sealed class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            InstallationCommitted = false;
+            ManifestSha256 = null;
+            _resume = null;
+            _retainedPartialDownload = 0;
             ManifestDocument? resumedDocument = null;
             if (_config.ExpectedResumeManifestSha256 is not null)
             {

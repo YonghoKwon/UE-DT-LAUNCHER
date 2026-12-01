@@ -77,10 +77,10 @@ WO-NEXT-07에 Windows portable GUI와 Linux portable CLI의 런처 교체 및 �
 | OPS-04 | durable intent·directory identity·private quarantine·schema6 ledger | 재생성/부분 삭제·중단 회귀 | 양 OS 게시 정리/stale 거부·복원 연결 확인 | 열린 writer/모든 경합·실제 업로드 계정 인수 | 50% |
 | OPS-05 | exclusive stage/fence·latest graph·policy·독립 Manifest 서명 | 누락/추가/동일 손상 서명·보호 회귀 | 양 OS 게시 backup/restore→인증된 설치 | 장애 전수·과거 키/회사 RPO/RTO·완전 유실 별도 | 50% |
 | SEC-01 | 개별 만료/폐기·durable latch/audit | audit 실패·동시 만료·시계 역행 회귀 | 양 OS 게시 만료/폐기·HTTPS 토큰 | 실제 운영 교체·서명키 수명/회사 정책 수용 | 50% |
-| SEC-02 | canonical IP·opt-in 한도·bounded memory | actual HTTP429/슬롯 반환/시간 창 회귀 | 양 OS 게시 권한/위조 헤더 회귀 | 모든 HEAD/image/Range 경계·회사 proxy 인수 | 50% |
+| SEC-02 | canonical IP·opt-in 한도·bounded memory·읽기 429 자동 대기 | actual HTTP429/슬롯 반환/시간 창과 auth-capacity 대기 헤더 회귀 | 양 OS 게시 권한/위조 헤더 회귀 | 모든 HEAD/image/Range 경계·회사 proxy 인수 | 50% |
 | DEV-01 | 기존 Core/Backend 경계 + CLI handler/parser·오류 정제·View partial 분리 | SPRINT-01 Windows890건·기본 build·신규/이동 파일 서식 검사 | 같은 게시본 HTTP readiness8/headless3·CLI dry-run 확인 | 새 게시본 실제 GUI 수용·동기 I/O 경계 후속 | 50% |
 | UI-04 | 창 리소스 해제·로고 DPI별 로드·트레이 메뉴·단일 인스턴스·추천 조회 주기 설정 | Windows PROD-19 자동 회귀, 격리 prefs·조회 전용 호출·작업 수명 검사 | Windows 알림 영역 직접 관측은 후보별 수용 기록에 따름 | 최종 동일 게시본 네 조합 확인 | 50% |
-| USER-03 | 등록 ACK/commit 결과·owner cache 예약·discard archive | 양 OS753개와 취소·재개/저장 경계 회귀 | final-win2 네 조합 실제 수신 취소·즉시 재개·Range·해시·v1 보존·자동 실행0건 | 회사 계정·적용/부분 파일 전체 장애 인수 별도 | 75% |
+| USER-03 | 등록 ACK/commit 결과·owner cache 예약·discard archive·portable 기본 캐시 | 양 OS753개와 취소·재개/저장 경계 회귀 | final-win2 네 조합 실제 수신 취소·즉시 재개·Range·해시·v1 보존·자동 실행0건 | 회사 계정·적용/부분 파일 전체 장애 인수 별도 | 75% |
 | USER-04 | 새 launch 온라인 권한 재확인·기존 앱 미종료 정책 | Windows 회귀/HTTP 게시 실행 | 합성 온라인 실행 통과 | 폐기/단절 실행 전수·회사 인수 대기 | 50% |
 | PERF-01 | 병렬 다운로드·해시·상태 검사 확인 | 상한·취소·재시도 회귀 확인 | publish 실행·반복 측정 확인 | 재현 범위 충족 | 100% |
 | PERF-02 | 검증 후 독립 복사 확인 | 원본 독립·손상 fallback 회귀 확인 | 실제 설치·전송량 측정 확인 | 90% 절감 재현 조건 충족 | 100% |
@@ -152,7 +152,7 @@ PROD-02D [로컬] 대용량 측정에서 환경 적합 M2 동시 10의 최종 �
 |---|---:|---|---|---|
 | USER-01/P1 | 50% | 부분 · GUI 협업 대기 | `cf99ba1`: 릴리스/설치 결속·명시적 root·user host credential 보호·Linux 권한·UserDir/log write 보강. Windows/WSL 각552개·게시 합성 host 통과. [후속 증거](docs/reference/archive/validation/runtime-data-acceptance-completion.md) | 실제 UE GUI 설치/업데이트/복원·SaveGame 보존 사용자 직접 조작 대기. CustomLogs·데이터 이전·회사 계정 미완료. 실제 수용 전75%로 올리지 않음 |
 | USER-02/P1 | 75% | 부분 · 최종 GUI 수용 진행 중 | 읽기 전용 진단/준비도·화면 설정 생성·에디션별 재조회, 최종 양 OS 회귀/게시 인증 및 네 조합 초기 설정·재연결. [현재 증거](docs/reference/archive/validation/client-acceptance-closure-validation.md) | 최신 게시본의 네 조합 잔여 오류별 조치/재시도. 실제 회사 새 PC 인수는 별도 |
-| USER-03/P2 | 75% | 부분 진행 · 로컬 GUI 취소/재개 확인 | 네 조합 실제 수신 중 취소·즉시 재개·Range·hash·v1 보존·자동 실행0건과 양 OS753개/게시 회귀. [이번 근거](docs/reference/archive/validation/client-usability-validation.md) | 회사 계정·적용/복구/부분 파일 전체 장애 인수는 별도 |
+| USER-03/P2 | 75% | 부분 진행 · 로컬 GUI 취소/재개 확인 | 네 조합 실제 수신 중 취소·즉시 재개·Range·hash·v1 보존·자동 실행0건과 양 OS753개/게시 회귀. WO-NEXT-12에서 portable 기본 캐시·새 셸 재사용·성공 후 캐시 정리 적용. [기존 근거](docs/reference/archive/validation/client-usability-validation.md) · [현재 사용법](docs/reference/guide-03-launcher-usage.md) | 회사 계정·적용/복구/부분 파일 전체 장애 인수는 별도 |
 | USER-04/P2 | 50% | 부분 진행 · headless | 새 실행 온라인 인증/권한 필수, 기존 실행 앱 미종료 | 폐기/네트워크 단절/정확한 선택의 전수 실행과 회사 정책 인수 |
 | USER-05/P1 | 100% | 완료 · 설정 보완 범위 | schema 3 생성기·doctor·MSI 예제/RPM 설정, Windows/Linux publish 생성 설정 E2E와 실제 artifact 내용 확인 | `24cc451` 및 최종 검증. MSI/RPM 실제 설치 수명주기는 OPS-02로 유지. [기록](docs/reference/archive/validation/intranet-auth-validation.md) |
 
@@ -170,7 +170,7 @@ PROD-02D [로컬] 대용량 측정에서 환경 적합 M2 동시 10의 최종 �
 | ID/우선 | 진행률 | 상태 | 현재 근거·영향 | 보완 방향·완료 조건 |
 |---|---:|---|---|---|
 | SEC-01/P1 | 50% | 부분 진행 · headless | 관리 ID·개별 폐기·명시 만료·durable latch/audit, 양 OS 게시 만료/폐기와 실패/동시 회귀 | 운영 교체·서명키 수명·회사 정책/계정 인수 |
-| SEC-02/P1 | 50% | 부분 진행 · headless | canonical IP·opt-in 제한, actual HTTP429·슬롯 반환·clock window 회복 및 양 OS 권한 회귀 | 모든 endpoint/부하 장애와 회사 프록시 인수 |
+| SEC-02/P1 | 50% | 부분 진행 · headless | canonical IP·opt-in 제한, actual HTTP429·슬롯 반환·clock window 회복 및 양 OS 권한 회귀. WO-NEXT-12에서 다운로드 429 자동 대기·재서명 및 auth-capacity의 Retry-After 적용. [운영 안내](docs/reference/intranet-auth.md#d-문제-해결키-교체) | 모든 endpoint/부하 장애와 회사 프록시 인수 |
 | SEC-03/P0 | 75% | 부분 · Windows 서비스 실행 대기 | `e22a908` 이후 생성 시 ACL/mode/owner 검증. Linux uedt 실제 읽기·nobody 거부 통과 | Windows LocalService 실제 설치 계정 읽기와 기존 credential 이전 현장 확인 남음. [기록](docs/reference/archive/validation/intranet-auth-validation.md) |
 | SEC-04/P0 | 75% | 부분 · 환경 제약 남음 | `babb88e`, `10d4063`: 요청 서명·challenge/nonce·Catalog 결속·Agent 이미지, Windows/Linux E2E·1/10/30 연결 실패 0 | WSL proxy의 간헐 handshake/startup timeout과 메모리 지표 미수집을 보존. 실제 RHEL 대용량·회사 HTTP 위험 수용 별도. [기록](docs/reference/archive/validation/intranet-auth-validation.md) |
 | EXT-01/P2 | 0% | 대기 · 추가 보완 | IAccessPolicyProvider 파일 구현만 존재 | 회사 API 합의 후 timeout/cache TTL/기본 거부. 장애·취소·오래된 응답에서 권한 확대 없음 |
