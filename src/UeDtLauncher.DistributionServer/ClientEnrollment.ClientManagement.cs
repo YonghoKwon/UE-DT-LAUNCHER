@@ -13,7 +13,17 @@ internal static partial class ClientEnrollment
     private const string ClientPolicyJournal = ".client-policy-change.json";
 
     private sealed record ClientPolicyChange(Guid Id, string ClientId, string Action, string? Address,
-        string PolicyPathHash, string Before, string After);
+        string PolicyPathHash, string Before, string After, string? Track = null)
+    {
+        internal ClientPolicyEdit Edit => new(ClientId, Action, Address, Track);
+    }
+
+    internal sealed record ClientPolicyEdit(string ClientId, string Action, string? Address = null, string? Track = null);
+    internal sealed record ClientPolicyState(IReadOnlyList<string> Addresses, IReadOnlyList<ReleaseGrant> Grants,
+        IReadOnlyList<string> UploadGrants);
+    internal sealed record ClientPolicyPreview(ClientPolicyState? Before, ClientPolicyState After,
+        bool Changed, string Confirmation, bool Resumed = false);
+    private sealed record ClientPolicyPlan(byte[] Original, byte[] Updated, ClientPolicyPreview Preview);
 
     internal sealed record ClientRow(string ClientId, string? KeyId, IReadOnlyList<string> Addresses,
         IReadOnlyList<ReleaseGrant> Grants, IReadOnlyList<string> UploadGrants, bool HasUploadPermission,
@@ -32,14 +42,31 @@ internal static partial class ClientEnrollment
         try
         {
             _ = SafePath.ResolveInsideChecked(root, ClientPolicyJournal);
-            var pending = JsonSerializer.Deserialize<ClientPolicyChange>(await ReadPolicyAsync(path), JsonFiles.Options);
-            if (pending is null || pending.Id == Guid.Empty || string.IsNullOrWhiteSpace(pending.ClientId) ||
-                pending.Action is not ("set-address" or "revoke") || !Digest(pending.Before) || !Digest(pending.After)) return 503;
+            var pending = await ReadClientPolicyChangeAsync(path);
             return pending.ClientId != client ? null : pending.Action == "revoke" ? 401 : 503;
         }
         catch (IOException) when (!Path.Exists(path)) { return null; } // A completed operation retired the journal.
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or
+            UnauthorizedAccessException or JsonException or InvalidOperationException)
         { return 503; }
+    }
+
+    internal static async Task<ClientPolicyEdit?> PendingClientEditAsync(DistributionSettings settings)
+    {
+        var journal = SafePath.ResolveInsideChecked(Path.GetFullPath(settings.Root), ClientPolicyJournal);
+        if (!Path.Exists(journal)) return null;
+        try { return (await ReadClientPolicyChangeAsync(journal)).Edit; }
+        catch (IOException) when (!Path.Exists(journal)) { return null; }
+    }
+
+    private static async Task<ClientPolicyChange> ReadClientPolicyChangeAsync(string path)
+    {
+        var pending = JsonSerializer.Deserialize<ClientPolicyChange>(await ReadPolicyAsync(path), JsonFiles.Options);
+        if (pending is null || pending.Id == Guid.Empty || string.IsNullOrWhiteSpace(pending.ClientId) ||
+            !Digest(pending.PolicyPathHash) || !Digest(pending.Before) || !Digest(pending.After) ||
+            NormalizePolicyEdit(pending.Edit) != pending.Edit)
+            throw new InvalidDataException("Invalid client policy journal.");
+        return pending;
     }
 
     internal static async Task<ClientRow[]> ListClientsAsync(DistributionSettings settings)
@@ -89,91 +116,232 @@ internal static partial class ClientEnrollment
     internal static async Task<object> ChangeClientAsync(DistributionSettings settings, string action, string client, string? address,
         bool dryRun, Action? beforePolicyReplace = null, Action? afterPolicyReplace = null)
     {
-        ReleaseSidecar.Segment(client);
-        if (action == "set-address") address = CanonicalAddress(address ?? "");
-        else if (action != "revoke" || address is not null) throw new ArgumentException("Invalid client operation.");
+        var preview = await RunClientPolicyEditAsync(settings, new(client, action, address), dryRun,
+            legacy: true, beforePolicyReplace: beforePolicyReplace, afterPolicyReplace: afterPolicyReplace);
+        if (dryRun)
+            return new { DryRun = true, ClientId = client, Action = action, Before = preview.Before!.Addresses,
+                After = preview.After.Addresses, preview.Changed };
+        if (preview.Resumed) return new { DryRun = false, ClientId = client, Action = action, Changed = true, Resumed = true };
+        return new { DryRun = false, ClientId = client, Action = action, preview.Changed };
+    }
+
+    internal static Task<ClientPolicyPreview> PreviewClientEditAsync(DistributionSettings settings, ClientPolicyEdit edit) =>
+        RunClientPolicyEditAsync(settings, edit, true);
+
+    internal static Task<ClientPolicyPreview> ApplyClientEditAsync(DistributionSettings settings, ClientPolicyEdit edit,
+        string confirmation, Action? beforePolicyReplace = null, Action? afterPolicyReplace = null) =>
+        RunClientPolicyEditAsync(settings, edit, false, confirmation,
+            beforePolicyReplace: beforePolicyReplace, afterPolicyReplace: afterPolicyReplace);
+
+    private static async Task<ClientPolicyPreview> RunClientPolicyEditAsync(DistributionSettings settings, ClientPolicyEdit input,
+        bool dryRun, string? confirmation = null, bool legacy = false, Action? beforePolicyReplace = null,
+        Action? afterPolicyReplace = null)
+    {
+        var edit = NormalizePolicyEdit(input);
+        var client = edit.ClientId;
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         var path = Path.GetFullPath(settings.PolicyPath);
         var journal = SafePath.ResolveInsideChecked(store.Root, ClientPolicyJournal);
         if (dryRun)
         {
-            RequireNoClientPolicyChange(store.Root);
-            var preview = await Prepare();
-            return new { DryRun = true, ClientId = client, Action = action, preview.Before, preview.After, preview.Changed };
+            if (legacy) RequireNoClientPolicyChange(store.Root);
+            if (Path.Exists(journal))
+                return await PreviewPending(await ReadClientPolicyChangeAsync(journal));
+            return (await Prepare()).Preview;
         }
 
         using var writer = store.LockWriter();
         if (Path.Exists(journal))
         {
-            var pending = JsonSerializer.Deserialize<ClientPolicyChange>(await ReadPolicyAsync(journal), JsonFiles.Options);
-            if (pending is null || pending.Id == Guid.Empty || pending.ClientId != client || pending.Action != action ||
-                pending.Address != address || pending.PolicyPathHash != HashPath(path) || !Digest(pending.Before) || !Digest(pending.After))
-                throw new InvalidOperationException("A different or invalid client change is pending. Review the journal and repeat the original command.");
+            var pending = await ReadClientPolicyChangeAsync(journal);
+            var preview = await PreviewPending(pending);
+            RequireConfirmation(preview);
             await Complete(pending);
-            return new { DryRun = false, ClientId = client, Action = action, Changed = true, Resumed = true };
+            return preview;
         }
 
-        var state = await Prepare();
-        if (!state.Changed) return new { DryRun = false, ClientId = client, Action = action, Changed = false };
-        var change = new ClientPolicyChange(Guid.NewGuid(), client, action, address, HashPath(path),
-            AuthorityDocuments.Hash(state.Original), AuthorityDocuments.Hash(state.Updated));
+        var plan = await Prepare();
+        RequireConfirmation(plan.Preview);
+        if (!plan.Preview.Changed) return plan.Preview;
+        var change = new ClientPolicyChange(Guid.NewGuid(), client, edit.Action, edit.Address, HashPath(path),
+            AuthorityDocuments.Hash(plan.Original), AuthorityDocuments.Hash(plan.Updated), edit.Track);
         AuthorityDisk.Write(journal, JsonSerializer.SerializeToUtf8Bytes(change, JsonFiles.Options));
         await Complete(change);
-        return new { DryRun = false, ClientId = client, Action = action, Changed = true };
+        return plan.Preview;
 
-        async Task<(byte[] Original, byte[] Updated, IReadOnlyList<string> Before, IReadOnlyList<string> After, bool Changed)> Prepare()
+        void RequireConfirmation(ClientPolicyPreview preview)
+        {
+            if (!legacy && preview.Confirmation != confirmation)
+                throw new EnrollmentInputException(["등록 PC 변경 미리보기가 바뀌었습니다. 다시 미리 본 뒤 확인하세요."]);
+        }
+
+        async Task<ClientPolicyPlan> Prepare()
         {
             var original = await ReadPolicyAsync(path);
             var policy = ParsePolicy(original);
             var row = policy.Clients.SingleOrDefault(item => item.Id == client);
-            var inventory = CredentialAuthority.ClientInventory(store.Authority.ReadSnapshot());
+            var snapshot = store.Authority.ReadSnapshot();
+            var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
+            var inventory = CredentialAuthority.ClientInventory(snapshot, audit);
+            var keys = inventory.Keys.Where(key => key.ClientId == client).ToArray();
+            var tokens = inventory.Tokens.Where(token => token.Client == client).ToArray();
             var revoked = inventory.Revoked.Contains(client);
-            if (row is null && !revoked && !inventory.Keys.Any(key => key.ClientId == client) && !inventory.Tokens.Any(token => token.Client == client))
+            if (row is null && !revoked && keys.Length == 0 && tokens.Length == 0)
                 throw new InvalidDataException("Unknown client ID.");
-            if (action == "set-address" && (revoked || row is null))
+            if (legacy && edit.Action == "set-address" && (revoked || row is null))
                 throw new InvalidDataException("Address changes require a policy entry for a client that has not been permanently revoked.");
-            var before = row?.Addresses ?? [];
-            var after = action == "revoke" ? [] : new[] { address! };
-            var rewrite = !before.SequenceEqual(after, StringComparer.Ordinal) ||
-                action == "revoke" && ((row?.Grants.Count ?? 0) > 0 || (row?.UploadGrants?.Count ?? 0) > 0);
+            if (edit.Action != "revoke" && (revoked || row is null))
+                throw new EnrollmentInputException(["변경하려면 폐기되지 않은 PC의 권한 정책이 필요합니다."]);
+            var before = PolicyState(row);
+            var (after, rewrite) = EditPolicyState(before, edit);
             if (revoked && rewrite) throw new InvalidOperationException("The client is permanently revoked. Review the stale policy entry.");
-            return (original, rewrite ? Rewrite(original, client, after, action == "revoke") : original, before, after,
-                rewrite || action == "revoke" && !revoked);
+            var updated = rewrite ? Rewrite(original, edit, after) : original;
+            var lastPolicyEdit = audit.LastOrDefault(row =>
+                row.Job.StartsWith(client + "/", StringComparison.Ordinal) &&
+                row.Action is "client-address-changed" or "client-track-added" or "client-track-removed" or "client-revoked")?.Job;
+            var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                store.Root, Path = path, Edit = edit, Keys = keys, Tokens = tokens, LastPolicyEdit = lastPolicyEdit,
+                Before = AuthorityDocuments.Hash(original), After = AuthorityDocuments.Hash(updated)
+            }, JsonFiles.Options));
+            return new(original, updated, new(before, after, rewrite || edit.Action == "revoke" && !revoked, fingerprint));
+        }
+
+        async Task<ClientPolicyPreview> PreviewPending(ClientPolicyChange pending)
+        {
+            if (pending.Edit != edit || pending.PolicyPathHash != HashPath(path))
+            {
+                if (legacy) throw new ClientPolicyPendingException();
+                throw new EnrollmentInputException(["다른 등록 PC 변경이 진행 중입니다. 원래 작업을 먼저 완료하세요."]);
+            }
+            var current = await ReadPolicyAsync(path);
+            var hash = RequirePendingPolicy(pending, current);
+            var state = PolicyState(ParsePolicy(current).Clients.SingleOrDefault(item => item.Id == client));
+            var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(pending, JsonFiles.Options));
+            if (hash == pending.After) return new(null, state, true, fingerprint, Resumed: true);
+            var after = EditPolicyState(state, edit).State;
+            if (AuthorityDocuments.Hash(Rewrite(current, edit, after)) != pending.After)
+                throw new IOException("Pending client policy fingerprint differs.");
+            return new(state, after, true, fingerprint, Resumed: true);
         }
 
         async Task Complete(ClientPolicyChange change)
         {
             var original = await ReadPolicyAsync(path);
-            var hash = AuthorityDocuments.Hash(original);
-            if (hash != change.Before && hash != change.After)
-                throw new IOException("The access policy changed outside the pending client operation. Review it before resuming.");
-            if (change.Action == "revoke") store.Credentials.CompleteClientChange(client, action, change.Id, writer);
+            var hash = RequirePendingPolicy(change, original);
+            if (change.Action == "revoke") store.Credentials.CompleteClientChange(client, edit.Action, change.Id, writer);
             if (hash != change.After)
             {
-                var updated = Rewrite(original, client, action == "revoke" ? [] : [address!], action == "revoke");
+                var row = ParsePolicy(original).Clients.SingleOrDefault(item => item.Id == client);
+                var updated = Rewrite(original, edit, EditPolicyState(PolicyState(row), edit).State);
                 if (AuthorityDocuments.Hash(updated) != change.After) throw new IOException("Pending client policy fingerprint differs.");
                 await ApplyAsync(new([], original, updated), path, store.Credentials, writer, beforePolicyReplace);
             }
             afterPolicyReplace?.Invoke();
             AuthorityDisk.FlushDirectory(Path.GetDirectoryName(path)!);
-            if (change.Action == "set-address") store.Credentials.CompleteClientChange(client, action, change.Id, writer);
+            if (change.Action != "revoke") store.Credentials.CompleteClientChange(client, edit.Action, change.Id, writer, edit.Track);
             File.Delete(journal);
             AuthorityDisk.FlushDirectory(store.Root);
         }
     }
 
-    private static byte[] Rewrite(byte[] original, string client, IReadOnlyList<string> addresses, bool revoke)
+    private static ClientPolicyEdit NormalizePolicyEdit(ClientPolicyEdit edit)
+    {
+        ReleaseSidecar.Segment(edit.ClientId);
+        switch (edit.Action)
+        {
+            case "set-address" when edit.Track is null:
+                return edit with { Address = CanonicalAddress(edit.Address ?? "") };
+            case "add-track" or "remove-track" when edit.Address is null && edit.Track is not null:
+                _ = EnrollmentInputs.ParseGrant(edit.Track);
+                return edit;
+            case "revoke" when edit.Address is null && edit.Track is null:
+                return edit;
+            default:
+                throw new ArgumentException("Invalid client operation.");
+        }
+    }
+
+    private static string RequirePendingPolicy(ClientPolicyChange change, byte[] current)
+    {
+        var hash = AuthorityDocuments.Hash(current);
+        if (hash != change.Before && hash != change.After)
+            throw new EnrollmentInputException(["진행 중인 작업 바깥에서 접근 정책이 변경되었습니다. 복구 전에 정책을 확인하세요."]);
+        return hash;
+    }
+
+    private static ClientPolicyState PolicyState(ClientAccess? row) =>
+        new(row?.Addresses ?? [], row?.Grants ?? [], row?.UploadGrants ?? []);
+
+    private static (ClientPolicyState State, bool Changed) EditPolicyState(ClientPolicyState before, ClientPolicyEdit edit)
+    {
+        if (edit.Action == "set-address")
+        {
+            var addresses = new[] { edit.Address! };
+            return (before with { Addresses = addresses }, !before.Addresses.SequenceEqual(addresses, StringComparer.Ordinal));
+        }
+        if (edit.Action == "revoke")
+            return (PolicyState(null), before.Addresses.Count > 0 || before.Grants.Count > 0 || before.UploadGrants.Count > 0);
+
+        var track = edit.Track!;
+        var exists = before.Grants.Any(grant => ClientGrantTrack(grant) == track);
+        var scope = "upload:" + track;
+        if (edit.Action == "add-track")
+        {
+            if (exists) return (before, false);
+            if (before.UploadGrants.Contains(scope, StringComparer.Ordinal))
+                throw new EnrollmentInputException(["이 트랙의 업로드 권한이 정책에 남아 있습니다. 다운로드 추가 전에 별도 업로드 정책을 정리하세요."]);
+            return (before with { Grants = [.. before.Grants, EnrollmentInputs.ParseGrant(track)] }, true);
+        }
+        if (!exists) return (before, false);
+        return (before with
+        {
+            Grants = before.Grants.Where(grant => ClientGrantTrack(grant) != track).ToArray(),
+            UploadGrants = before.UploadGrants.Where(value => value != scope).ToArray()
+        }, true);
+    }
+
+    internal static string ClientGrantTrack(ReleaseGrant grant) =>
+        $"{grant.ProjectId}:{grant.Environment}:{grant.Channel}";
+
+    private static byte[] Rewrite(byte[] original, ClientPolicyEdit edit, ClientPolicyState after)
     {
         var document = JsonNode.Parse(original)!.AsObject();
         foreach (var node in document.Single(property => property.Key.Equals("clients", StringComparison.OrdinalIgnoreCase)).Value!.AsArray())
         {
             var row = node!.AsObject();
-            if (row.Single(property => property.Key.Equals("id", StringComparison.OrdinalIgnoreCase)).Value!.GetValue<string>() != client) continue;
-            Replace("addresses", JsonSerializer.SerializeToNode(addresses));
-            if (revoke)
+            if (row.Single(property => property.Key.Equals("id", StringComparison.OrdinalIgnoreCase)).Value!.GetValue<string>() != edit.ClientId) continue;
+            if (edit.Action is "set-address" or "revoke")
+                Replace("addresses", JsonSerializer.SerializeToNode(after.Addresses));
+            if (edit.Action == "revoke")
             {
                 Replace("grants", new JsonArray());
                 Replace("uploadGrants", new JsonArray());
+            }
+            if (edit.Action is "add-track" or "remove-track")
+            {
+                var grants = row.SingleOrDefault(property => property.Key.Equals("grants", StringComparison.OrdinalIgnoreCase)).Value as JsonArray;
+                if (edit.Action == "add-track")
+                {
+                    if (grants is null)
+                    {
+                        grants = new JsonArray();
+                        Replace("grants", grants);
+                    }
+                    grants.Add(JsonSerializer.SerializeToNode(after.Grants[^1], JsonFiles.Options));
+                }
+                else
+                {
+                    if (grants is null) throw new InvalidDataException("Missing grants for track removal.");
+                    for (var index = grants.Count - 1; index >= 0; index--)
+                    {
+                        var grant = grants[index].Deserialize<ReleaseGrant>(JsonFiles.Options)!;
+                        if (ClientGrantTrack(grant) == edit.Track) grants.RemoveAt(index);
+                    }
+                    var uploads = row.SingleOrDefault(property => property.Key.Equals("uploadGrants", StringComparison.OrdinalIgnoreCase)).Value as JsonArray;
+                    var removed = uploads?.SingleOrDefault(scope => scope!.GetValue<string>() == "upload:" + edit.Track);
+                    if (removed is not null) uploads!.Remove(removed);
+                }
             }
             void Replace(string field, JsonNode? value)
             {

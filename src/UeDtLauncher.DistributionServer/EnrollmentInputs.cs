@@ -209,17 +209,23 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 0; index < values.Count; index++)
         {
-            var fields = values[index].Split(':');
             try
             {
-                if (fields.Length != 3 || !KnownValues.Environments.Contains(fields[1]) || !KnownValues.Channels.Contains(fields[2]))
-                    throw new InvalidDataException("Invalid grant.");
-                ReleaseSidecar.Segment(fields[0]);
-                if (seen.Add(values[index])) grants.Add(new ReleaseGrant { ProjectId = fields[0], Environment = fields[1], Channel = fields[2] });
+                var grant = ParseGrant(values[index]);
+                if (seen.Add(values[index])) grants.Add(grant);
             }
             catch (InvalidDataException) { errors.Add($"Grant {index + 1}: expected project:environment:channel with a known environment and channel."); }
         }
         return grants;
+    }
+
+    internal static ReleaseGrant ParseGrant(string value)
+    {
+        var fields = value.Split(':');
+        if (fields.Length != 3 || !KnownValues.Environments.Contains(fields[1]) || !KnownValues.Channels.Contains(fields[2]))
+            throw new InvalidDataException("Expected project:environment:channel.");
+        ReleaseSidecar.Segment(fields[0]);
+        return new ReleaseGrant { ProjectId = fields[0], Environment = fields[1], Channel = fields[2] };
     }
 
     private static async Task<Dictionary<string, List<string>>> ReadAddressesAsync(string path, List<string> errors)

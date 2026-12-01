@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -26,8 +27,8 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         new DistributionDeviceKeys(fixture.Store).Add("pc-b", new(1, "pc-b-key", secondKey.ExportSubjectPublicKeyInfoPem()));
         var policy = new AccessPolicy { Clients = [Policy("pc"), Policy("pc-b")] };
         await JsonFiles.WriteAsync(fixture.Store.Settings.PolicyPath, policy);
-        using var oldSource = WithSource("127.0.0.1");
-        using var newSource = WithSource("127.0.0.2");
+        using var oldSource = WithSource(fixture.Http.BaseAddress!, "127.0.0.1");
+        using var newSource = WithSource(fixture.Http.BaseAddress!, "127.0.0.2");
 
         Assert.Equal(HttpStatusCode.OK, await Catalog(oldSource, "pc-key"));
         Assert.Equal(HttpStatusCode.Forbidden, await Catalog(newSource, "pc-key"));
@@ -55,22 +56,6 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         static ClientAccess Policy(string id) => new() { Id = id, Addresses = ["127.0.0.1"],
             Grants = [new ReleaseGrant { ProjectId = "demo", Environment = "prod", Channel = "stable" }],
             UploadGrants = ["upload:demo:prod:stable"] };
-
-        HttpClient WithSource(string ip) => new(new SocketsHttpHandler
-        {
-            UseProxy = false,
-            ConnectCallback = async (context, token) =>
-            {
-                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                try
-                {
-                    socket.Bind(new IPEndPoint(IPAddress.Parse(ip), 0));
-                    await socket.ConnectAsync(context.DnsEndPoint, token);
-                    return new NetworkStream(socket, ownsSocket: true);
-                }
-                catch { socket.Dispose(); throw; }
-            }
-        }) { BaseAddress = fixture.Http.BaseAddress };
 
         async Task<HttpStatusCode> Catalog(HttpClient http, string keyId, string? privatePem = null)
         {
@@ -102,6 +87,140 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
             return response.StatusCode;
         }
     }
+
+    [Fact]
+    public async Task RegisteredPcConsoleChangesOnlyTargetSignedCatalogManifestAndRange()
+    {
+        if (!OperatingSystem.IsLinux()) return; // The isolated Linux runner provides both loopback source addresses.
+        await using var fixture = await Fixture.CreateAsync(settings => settings.HttpUploads = new(Enabled: true));
+        using var secondKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var secondPrivate = secondKey.ExportPkcs8PrivateKeyPem();
+        new DistributionDeviceKeys(fixture.Store).Add("pc-b", new(1, "pc-b-key", secondKey.ExportSubjectPublicKeyInfoPem()));
+        var stable = await Publish("prod", "stable", "2.0.0");
+        var beta = await Publish("dev", "beta", "2.1.0");
+        var publicGrants = new[] { Grant("prod", "stable"), Grant("dev", "beta") };
+        await JsonFiles.WriteAsync(fixture.Store.Settings.PolicyPath, new AccessPolicy { Clients =
+        [
+            new() { Id = "pc", Addresses = ["127.0.0.1"], Grants = [publicGrants[0]] },
+            new() { Id = "pc-b", Addresses = ["127.0.0.1"], Grants = [.. publicGrants] }
+        ]});
+        using var oldSource = WithSource(fixture.Http.BaseAddress!, "127.0.0.1");
+        using var newSource = WithSource(fixture.Http.BaseAddress!, "127.0.0.2");
+        // Like the product client, use one live challenge per key and a fresh nonce
+        // on each request. Challenge issuance has its own rate limit.
+        var targetChallenge = await fixture.Challenge();
+        var otherChallenge = await fixture.Challenge("pc-b-key");
+
+        await Check("before-target", oldSource, "pc-key", fixture.Private, true, false);
+        await Check("before-new-address", newSource, "pc-key", fixture.Private, false, false, HttpStatusCode.Forbidden);
+        await Check("before-other", oldSource, "pc-b-key", secondPrivate, true, true);
+        await EditConsole("1", "127.0.0.2/32");
+        await Check("old-address", oldSource, "pc-key", fixture.Private, false, false, HttpStatusCode.Forbidden);
+        await Check("new-address", newSource, "pc-key", fixture.Private, true, false);
+        await Check("address-other", oldSource, "pc-b-key", secondPrivate, true, true);
+
+        await EditConsole("2", "demo:dev:beta");
+        await Check("track-added", newSource, "pc-key", fixture.Private, true, true);
+        await Check("add-other", oldSource, "pc-b-key", secondPrivate, true, true);
+        await Check("unlisted-address-after-add", oldSource, "pc-key", fixture.Private, false, false, HttpStatusCode.Forbidden);
+        Assert.Equal(HttpStatusCode.Forbidden, await UploadBeta());
+
+        await EditConsole("3", "demo:dev:beta");
+        await Check("track-removed", newSource, "pc-key", fixture.Private, true, false);
+        await Check("remove-other", oldSource, "pc-b-key", secondPrivate, true, true);
+
+        static ReleaseGrant Grant(string environment, string channel) => new()
+            { ProjectId = "demo", Environment = environment, Channel = channel, Versions = environment == "prod" ? ["2.0.0"] : [] };
+
+        async Task<PublishedRelease> Publish(string environment, string channel, string version)
+        {
+            var source = Directory.CreateDirectory(Path.Combine(fixture.Store.Root, "incoming", environment)).FullName;
+            var zip = Path.Combine(source, "payload.zip");
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            using (var writer = new StreamWriter(archive.CreateEntry("game.bin").Open())) writer.Write("abcdefghij");
+            await SidecarPackageValidator.GenerateAsync(zip, Path.Combine(source, "release.json"), new()
+                { ProjectId = "demo", Environment = environment, Channel = channel, Version = version, EntryPoint = "game.bin" });
+            return await new ApprovedPublisher(fixture.Store).ApproveAsync((await fixture.Store.IngestAsync(source)).Id);
+        }
+
+        async Task EditConsole(string action, string value)
+        {
+            using var input = new StringReader($"13\nid:pc\n{action}\n{value}\nUPDATE pc\n0\n");
+            using var transcript = new StringWriter();
+            await new OperationsConsole(fixture.Store.Settings, Path.Combine(fixture.Root, "server.json"), input, transcript, true).RunAsync();
+            Assert.Contains("등록 PC 정책 변경 완료 · pc", transcript.ToString());
+        }
+
+        async Task Check(string stage, HttpClient client, string keyId, string privatePem, bool canStable, bool canBeta,
+            HttpStatusCode catalogStatus = HttpStatusCode.OK)
+        {
+            var challenge = keyId == "pc-key" ? targetChallenge : otherChallenge;
+            var catalog = fixture.Proof("/api/v1/catalog?selectionPolicy=" + PromotionCatalog.SelectionPolicy) with { KeyId = keyId };
+            using var catalogRequest = fixture.Message(catalog, challenge, privatePem: privatePem);
+            using var catalogResponse = await client.SendAsync(catalogRequest);
+            Assert.Equal(catalogStatus, catalogResponse.StatusCode);
+            if (catalogStatus == HttpStatusCode.OK)
+            {
+                var signed = (await catalogResponse.Content.ReadFromJsonAsync<DistributionEnvelope>(JsonFiles.Options))!;
+                RequestSignatures.VerifyBinding(signed, fixture.Config, catalog);
+                var releases = JsonSerializer.Deserialize<DistributionCatalog>(Convert.FromBase64String(signed.Payload), JsonFiles.Options)!
+                    .Projects.SelectMany(project => project.Releases).Select(release => release.Version).Order(StringComparer.Ordinal).ToArray();
+                Assert.Equal(new[] { (canStable, stable.Metadata.Version), (canBeta, beta.Metadata.Version) }
+                    .Where(item => item.Item1).Select(item => item.Version), releases);
+            }
+
+            foreach (var (release, allowed) in new[] { (stable, canStable), (beta, canBeta) })
+            {
+                var path = "/releases/" + release.ReleaseId;
+                var manifest = fixture.Proof(path + "/manifest.json") with { KeyId = keyId };
+                using var manifestRequest = fixture.Message(manifest, challenge, privatePem: privatePem);
+                using var manifestResponse = await client.SendAsync(manifestRequest);
+                Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden, manifestResponse.StatusCode);
+                if (allowed) Assert.Equal(release.Metadata.Version,
+                    (await manifestResponse.Content.ReadFromJsonAsync<LauncherManifest>(JsonFiles.Options))!.Version);
+
+                var range = fixture.Proof(path + "/files/game.bin") with { KeyId = keyId };
+                using var rangeRequest = fixture.Message(range, challenge, "bytes=3-", privatePem: privatePem);
+                using var rangeResponse = await client.SendAsync(rangeRequest);
+                Assert.Equal(allowed ? HttpStatusCode.PartialContent : HttpStatusCode.Forbidden, rangeResponse.StatusCode);
+                if (allowed) Assert.Equal("defghij", await rangeResponse.Content.ReadAsStringAsync());
+                output.WriteLine($"{stage}: {release.ReleaseId}: Catalog {(int)catalogResponse.StatusCode}, Manifest {(int)manifestResponse.StatusCode}, Range {(int)rangeResponse.StatusCode}");
+            }
+        }
+
+        async Task<HttpStatusCode> UploadBeta()
+        {
+            var path = $"/releases/_uploads/{Guid.NewGuid():N}/start";
+            var data = SidecarPackageValidator.SerializeForGeneration(beta.Metadata);
+            var digest = UploadProtocol.Digest(data);
+            var proof = fixture.Proof(path) with { Method = "PUT" };
+            var signed = RequestSignatures.SignUpload(proof, targetChallenge, data.Length, digest, fixture.Private);
+            using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent(data) };
+            request.Content.Headers.TryAddWithoutValidation("Content-Digest", digest);
+            request.Headers.Add(RequestSignatures.ChallengeHeader, targetChallenge);
+            request.Headers.Add("Signature-Input", signed.Input);
+            request.Headers.Add("Signature", signed.Signature);
+            using var response = await newSource.SendAsync(request);
+            output.WriteLine($"track-added: Upload {(int)response.StatusCode}");
+            return response.StatusCode;
+        }
+    }
+
+    private static HttpClient WithSource(Uri origin, string ip) => new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        ConnectCallback = async (context, token) =>
+        {
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                socket.Bind(new IPEndPoint(IPAddress.Parse(ip), 0));
+                await socket.ConnectAsync(context.DnsEndPoint, token);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch { socket.Dispose(); throw; }
+        }
+    }) { BaseAddress = origin };
 
     [Fact]
     public async Task ClientRevocationAlsoDisablesExistingBearerCredentials()

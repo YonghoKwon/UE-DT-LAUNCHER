@@ -21,11 +21,12 @@ internal sealed class CredentialAuthority(AuthorityStore store)
 
     internal HashSet<string> RevokedClients() => RevokedClients(store.ReadSnapshot());
 
-    internal static (RegisteredDeviceKey[] Keys, CredentialMetadata[] Tokens, HashSet<string> Revoked) ClientInventory(AuthoritySnapshot snapshot)
+    internal static (RegisteredDeviceKey[] Keys, CredentialMetadata[] Tokens, HashSet<string> Revoked) ClientInventory(
+        AuthoritySnapshot snapshot, IReadOnlyList<StoredAuthorityEvent>? audit = null)
     {
         var document = Read(snapshot);
         return (document.DeviceKeys.Select(key => key.Registration).ToArray(),
-            document.Tokens.Select(token => token.Metadata).ToArray(), RevokedClients(snapshot));
+            document.Tokens.Select(token => token.Metadata).ToArray(), audit is null ? RevokedClients(snapshot) : RevokedClients(audit));
     }
 
     private static HashSet<string> RevokedClients(AuthoritySnapshot snapshot) => RevokedClients(snapshot.Store.ReadAudit(snapshot));
@@ -33,14 +34,21 @@ internal sealed class CredentialAuthority(AuthorityStore store)
     private static HashSet<string> RevokedClients(IEnumerable<StoredAuthorityEvent> events) => events.Where(row => row.Action == "client-revoked")
         .Select(row => row.Job.Split('/', 2)[0]).ToHashSet(StringComparer.Ordinal);
 
-    internal void CompleteClientChange(string client, string action, Guid operationId, AuthorityStore.WriterLease writer)
+    internal void CompleteClientChange(string client, string action, Guid operationId, AuthorityStore.WriterLease writer, string? track = null)
     {
         store.CommitUnderHeldLock(writer, snapshot =>
         {
             var document = Read(snapshot);
             var revoked = action == "revoke";
-            var eventAction = revoked ? "client-revoked" : "client-address-changed";
-            var eventId = $"{client}/{operationId:N}";
+            var eventAction = action switch
+            {
+                "revoke" => "client-revoked",
+                "set-address" => "client-address-changed",
+                "add-track" => "client-track-added",
+                "remove-track" => "client-track-removed",
+                _ => throw new ArgumentException("Invalid client policy audit action.")
+            };
+            var eventId = $"{client}/{operationId:N}" + (track is null ? "" : "/" + track);
             var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
             if (audit.Any(row => row.Action == eventAction && row.Job == eventId)) return CommitPlan.Audit();
             RejectRevoked(RevokedClients(audit), client);
