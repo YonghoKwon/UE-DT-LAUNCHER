@@ -44,6 +44,63 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task IncompatibleShortcutUpdateIsRejectedOnceAndANewerCompatibleReleaseCanBePrepared()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var legacyClient = fixture.Client(null, deadline);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, legacyClient);
+        var candidate = Assert.IsType<LauncherUpdateSlot>(fixture.Update.ReadState().Pending);
+        Assert.Contains("다음 시작 때 적용", fixture.Update.Notice);
+        var shortcut = new[] { "shortcut-gui", "--config", Path.Combine(fixture.Root, "selection.json") };
+        var configBoundShortcut = Program.StartsShortcutGui(shortcut);
+        Assert.True(configBoundShortcut);
+        var statePath = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+        byte[]? recorded = null;
+
+        // Repeat the signed candidate preflight and background staging used on
+        // Windows startup without creating a GUI or starting either payload.
+        for (var restart = 0; restart < 3; restart++)
+        {
+            var update = new PortableLauncherUpdate(fixture.Root, Platform, "general");
+            Assert.True(update.TryLock(out var lease));
+            using (lease)
+            {
+                var state = update.RecoverStartupState();
+                if (state.Pending is { } pending)
+                    Assert.Null(LauncherUpdateStartup.VerifyPendingCandidate(update, fixture.Config,
+                        state, pending, configBoundShortcut, deadline.Token));
+            }
+            await update.StageAsync(fixture.Config, "1.0.0", deadline.Token, legacyClient);
+            var rejected = update.ReadState();
+            Assert.Null(rejected.Pending);
+            Assert.Null(rejected.Trial);
+            Assert.Equal(new LauncherUpdateFailure(candidate, PortableLauncherUpdate.ShortcutIncompatibleReason),
+                Assert.Single(rejected.Failures!));
+            Assert.Contains("호환되는 새 버전 게시", update.Notice);
+            Assert.DoesNotContain("다음 시작 때 적용", update.Notice);
+            var currentBytes = File.ReadAllBytes(statePath);
+            recorded ??= currentBytes;
+            Assert.Equal(recorded, currentBytes);
+        }
+
+        using var compatibleClient = fixture.Client(null, deadline, version: "3.0.0",
+            generalPayload: File.ReadAllBytes(ConsoleStreamsTests.Launcher));
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, compatibleClient);
+        Assert.True(fixture.Update.TryLock(out var compatibleLease));
+        using (compatibleLease)
+        {
+            var updated = fixture.Update.RecoverStartupState();
+            var compatible = Assert.IsType<LauncherUpdateSlot>(updated.Pending);
+            Assert.Equal("3.0.0", compatible.Version);
+            Assert.NotNull(LauncherUpdateStartup.VerifyPendingCandidate(fixture.Update, fixture.Config,
+                updated, compatible, configBoundShortcut, deadline.Token));
+            Assert.Contains("다음 시작 때 적용", fixture.Update.Notice);
+        }
+    }
+
+    [Fact]
     public async Task InterruptedCommitPreservesPreviousAndRejectsCandidateExactlyOnce()
     {
         using var fixture = new Fixture();
@@ -774,7 +831,8 @@ public sealed class PortableLauncherUpdateTests
             Update.Commit(candidate, attempt);
         }
 
-        public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version)
+        public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version,
+            byte[]? generalPayload = null)
         {
             var releasePath = $"/releases/ue-dt-launcher/prod/stable/{version}/{PlatformId}/";
             var entry = Update.ExecutableName;
@@ -784,7 +842,7 @@ public sealed class PortableLauncherUpdateTests
             var info = version + "+" + commit;
             var files = new Dictionary<string, byte[]>
             {
-                [entry] = [1], [developer] = [2],
+                [entry] = generalPayload ?? [1], [developer] = [2],
                 [descriptor] = JsonSerializer.SerializeToUtf8Bytes(new LauncherPayloadBuild(version, commit, info, info), JsonFiles.Options)
             };
             var manifest = Json(new LauncherManifest

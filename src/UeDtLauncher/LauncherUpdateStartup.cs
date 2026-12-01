@@ -349,6 +349,10 @@ internal static class LauncherUpdateStartup
         }
         catch (Exception error) when (Expected(error)) { return null; }
 
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var build = VerifyPendingCandidate(update, config, state, pending, configBoundShortcut, timeout.Token);
+        if (build is null) return null;
+        var executable = update.Executable(pending);
         Process? candidate = null;
         NamedPipeServerStream? channel = null;
         LauncherGuiInstance? productionReceiver = null;
@@ -356,10 +360,6 @@ internal static class LauncherUpdateStartup
         var published = 0;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var build = update.VerifySlotAsync(config, pending, timeout.Token).GetAwaiter().GetResult();
-            var executable = update.Executable(pending);
-            if (!CanDelegateLauncherStart(executable, configBoundShortcut)) return null;
             update.Save(state with { Trial = pending });
             ProbeAsync(executable, build, timeout.Token).GetAwaiter().GetResult();
             var name = Guid.NewGuid().ToString("N");
@@ -427,6 +427,23 @@ internal static class LauncherUpdateStartup
                 candidate?.Dispose();
             }
         }
+    }
+
+    // The caller holds the startup lock. Verify signed bytes before making a
+    // capability rejection durable, so corrupt files cannot set that reason.
+    internal static LauncherPayloadBuild? VerifyPendingCandidate(PortableLauncherUpdate update, LauncherConfig config,
+        LauncherUpdateState state, LauncherUpdateSlot pending, bool configBoundShortcut, CancellationToken token)
+    {
+        LauncherPayloadBuild build;
+        try { build = update.VerifySlotAsync(config, pending, token).GetAwaiter().GetResult(); }
+        catch (Exception error) when (Expected(error))
+        {
+            update.Reject(state, pending, error is OperationCanceledException ? "startup-timeout" : "startup-verification-failed");
+            return null;
+        }
+        if (CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut)) return build;
+        update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason);
+        return null;
     }
 
     internal static async Task ReadPhaseAsync(Stream pipe, byte expected, CancellationToken token)

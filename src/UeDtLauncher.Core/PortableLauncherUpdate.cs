@@ -22,6 +22,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 {
     internal const string Project = "ue-dt-launcher";
     internal const string VersionsDirectory = "launcher-versions";
+    internal const string ShortcutIncompatibleReason = "shortcut-activation-incompatible";
     private const string BuildFile = "launcher-build.json";
     private const long MaxBinaryBytes = 512 * 1024 * 1024;
     internal const long MaxUpdateStoreBytes = 4L * 1024 * 1024 * 1024;
@@ -47,6 +48,9 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal static string FailureNotice(LauncherUpdateFailure failure)
     {
+        if (failure.Reason == ShortcutIncompatibleReason)
+            return $"런처 {failure.Slot.Version} 업데이트가 바로가기 시작과 호환되지 않습니다. 관리자에게 호환되는 새 버전 게시를 요청하세요.";
+
         var reason = failure.Reason switch
         {
             "candidate-exited" => "새 버전이 시작 중 종료됨",
