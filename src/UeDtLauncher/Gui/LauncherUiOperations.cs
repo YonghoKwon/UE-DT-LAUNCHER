@@ -28,7 +28,8 @@ internal sealed record LauncherUiOperationContext(bool Managed, string ProjectId
 
 internal sealed record LauncherUiOperationResult(LauncherConfig Config, ReleaseSelection? Selection,
     ManagedProjectStatus Status, RuntimeObservation? Runtime,LauncherUiCompletion Completion=LauncherUiCompletion.Checked,
-    LauncherUiPostCommitFailure? FollowUpFailure=null, Task? SupervisorExited = null);
+    LauncherUiPostCommitFailure? FollowUpFailure=null, Task? SupervisorExited = null,
+    DirectManifestLaunchIdentity? DirectManifest = null);
 internal sealed record LauncherUiPostCommitFailure(string Stage,Exception Error);
 internal enum LauncherUiCompletion{Checked,Completed,CommittedLaunchSkipped,CommittedRefreshRequired}
 internal enum LauncherTroubleshootAction { OfferInstall, Complete, Repair }
@@ -110,13 +111,19 @@ internal static class LauncherUiOperations
         if (runtime.State != RuntimeState.Quiescent) throw new RuntimeBlockedException(runtime);
 
         var config = installation.Config;
-        if (context.Selection is null && !string.IsNullOrWhiteSpace(config.CatalogUrl))
+        if (context.Selection is null)
         {
             config.RequestedVersion = installation.Status.InstalledVersion
                 ?? throw new InvalidDataException("설치 버전을 확인할 수 없습니다. 상태를 다시 확인해 주세요.");
             config.VersionPolicy = "exact";
         }
-        var supervisor = await RuntimeLauncher.LaunchAsync(config, token);
+        var directManifest = !context.Managed && string.IsNullOrWhiteSpace(config.CatalogUrl)
+            ? installation.DirectManifest ?? throw new InvalidDataException("서명된 배포 상태를 다시 확인해 주세요.")
+            : null;
+        if (directManifest is not null &&
+            !string.Equals(directManifest.Version, installation.Status.InstalledVersion, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("점검한 배포와 설치 버전이 다릅니다. 상태를 다시 확인해 주세요.");
+        var supervisor = await RuntimeLauncher.LaunchAsync(config, token, directManifest);
         var supervisorExited = ObserveSupervisorExitAsync(supervisor);
         var tracked = context with { Selection = config.SelectedRelease };
         try
@@ -151,7 +158,10 @@ internal static class LauncherUiOperations
             await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
             var document=await ManifestDownloader.DownloadAsync(config,http,cancellationToken:token);
             var status=await ManagedProjectStatusInspector.InspectAsync(config,document.Manifest,token);
-            var result=new LauncherUiOperationResult(config,config.SelectedRelease,status,RuntimeStore.Observe(config));
+            var directManifest = string.IsNullOrWhiteSpace(config.CatalogUrl) && document.SignatureVerified
+                ? new DirectManifestLaunchIdentity(document.Manifest.Version, ResumeCache.Digest(document.Json)) : null;
+            var result = new LauncherUiOperationResult(config, config.SelectedRelease, status, RuntimeStore.Observe(config),
+                DirectManifest: directManifest);
             context.Validate(result);return result;
         },token);
     }

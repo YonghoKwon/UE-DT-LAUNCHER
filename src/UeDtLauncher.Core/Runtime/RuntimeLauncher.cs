@@ -26,12 +26,17 @@ public static class RuntimeLauncher
         return File.Exists(entry) ? entry : host;
     }
 
-    public static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default)
+    public static Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default) =>
+        LaunchAsync(config, cancellationToken, null);
+
+    internal static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken,
+        DirectManifestLaunchIdentity? expectedDirectManifest)
     {
         cancellationToken.ThrowIfCancellationRequested();
         RuntimeLaunchTicket ticket;
         if (config.IsManagedDeployment)
         {
+            if (expectedDirectManifest is not null) throw new InvalidDataException("Direct manifest launch mode changed.");
             // Once sent, retain the ticket acknowledgement so cancellation can abort that exact unstarted attempt.
             var response = await new ManagedAgentClient().SendRuntimeAsync("launch-begin", config, cancellationToken: CancellationToken.None);
             if (!response.Success || response.RuntimeTicket is null) throw new RuntimeBlockedException(response.Runtime ?? new(RuntimeState.Unknown, response.Status, response.Message));
@@ -44,7 +49,7 @@ public static class RuntimeLauncher
         }
         else
         {
-            await LaunchPolicy.VerifyOnlineAsync(config, cancellationToken);
+            await LaunchPolicy.VerifyOnlineAsync(config, cancellationToken, expectedDirectManifest);
             Boundary.Value?.Invoke("authorized");cancellationToken.ThrowIfCancellationRequested();
             ticket = RuntimeStore.Begin(config, RuntimeIdentities.Current(), HostExecutable());
         }
