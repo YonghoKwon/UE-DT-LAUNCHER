@@ -15,7 +15,7 @@ services:
     cap_drop: [ALL]
     read_only: true
     ports:
-      - "${UEDT_PROD_LAN_IPV4:-127.0.0.1}:18080:80"
+      - "${UEDT_PROD_LAN_IPV4:?stage and use the fixture runner}:18080:80"
   dist:
     <<: *image
     build:

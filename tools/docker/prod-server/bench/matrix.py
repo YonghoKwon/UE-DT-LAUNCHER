@@ -79,8 +79,7 @@ class Matrix(Fixture):
         files = (TEMPLATES / "compose.yaml", BENCH / "compose.bench.yaml")
         if self.m0:
             files += (BENCH / "compose.m0.yaml",)
-        options = [item for path in files for item in ("-f", path)]
-        return run("docker", "compose", "-p", self.project, *options, *args, **kwargs)
+        return self.run_compose(files, *args, **kwargs)
 
     def one_shot(self, *args, mounts=(), image=None, entrypoint=None, **kwargs):
         entry = ("--entrypoint", entrypoint) if entrypoint else ()

@@ -27,10 +27,10 @@ PROJECT = "prod-01d-demo"
 VERSION = "1.0.0"
 
 
-def run(*args, sensitive=False, input_text=None, timeout=300):
+def run(*args, sensitive=False, input_text=None, timeout=300, env=None):
     result = subprocess.run(
         [str(arg) for arg in args], input=input_text.encode("utf-8") if input_text is not None else None,
-        capture_output=True, timeout=timeout,
+        capture_output=True, timeout=timeout, env=env,
     )
     output = result.stdout.decode("utf-8", errors="replace")
     if result.returncode:
@@ -87,7 +87,16 @@ class Fixture:
         if args[0] in {"up", "run", "exec", "cp", "start", "restart"}:
             if any(f"{self.project}_{role}" not in volumes for role in ("store", "config", "keys")):
                 raise RuntimeError("Refusing Compose operation with a missing owned volume")
-        return run("docker", "compose", "-p", self.project, "-f", TEMPLATES / "compose.yaml", *args, **kwargs)
+        return self.run_compose((TEMPLATES / "compose.yaml",), *args, **kwargs)
+
+    def run_compose(self, files, *args, **kwargs):
+        recorded = self.ownership and "lanAddress" in self.ownership
+        publishes_ports = args[0] == "up" or "--service-ports" in args or "-P" in args
+        env = os.environ.copy()
+        # Legacy records lack the address. Reads and cleanup can parse the model without host discovery.
+        env["UEDT_PROD_LAN_IPV4"] = self.lan_address if recorded or publishes_ports else "127.0.0.1"
+        options = [option for file in files for option in ("-f", file)]
+        return run("docker", "compose", "-p", self.project, *options, *args, env=env, **kwargs)
 
     @property
     def owner_labels(self):
@@ -233,7 +242,6 @@ class Fixture:
 
     def up(self, server_multi):
         volumes = self.guard_docker()
-        os.environ["UEDT_PROD_LAN_IPV4"] = self.lan_address
         for role in ("store", "config", "keys"):
             if f"{self.project}_{role}" not in volumes:
                 self.create_volume(role)

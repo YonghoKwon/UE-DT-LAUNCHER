@@ -68,7 +68,7 @@ public sealed class CredentialLifecycleTests : IDisposable
     [Fact]
     public void CanonicalAddressRejectsDuplicateMalformedProxyValuesAndNeverTrustsRemoteHeaders()
     {
-        Assert.Null(DistributionClientAddress.Resolve(IPAddress.Loopback, ["203.0.113.4", "1.2.3.5"]));
+        Assert.Null(DistributionClientAddress.Resolve(IPAddress.Loopback, ["203.0.113.4", "203.0.113.5"]));
         Assert.Null(DistributionClientAddress.Resolve(IPAddress.Loopback, ["bad"]));
         Assert.Equal(IPAddress.Parse("192.0.2.1"), DistributionClientAddress.Resolve(IPAddress.Parse("192.0.2.1"), ["203.0.113.4"]));
         Assert.Equal(IPAddress.Parse("192.0.2.1"), DistributionClientAddress.Resolve(IPAddress.Parse("::ffff:192.0.2.1"), ["203.0.113.4"]));

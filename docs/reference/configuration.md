@@ -20,7 +20,7 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 |---|---|
 | `distributionServerUrl` | 승인된 배포 origin. 문서용 기본 예시는 `http://updates.example.com`. 등록·서명·허용 호스트와 동일한 origin을 사용합니다. |
 | `projectId/environment/channel/targetPlatform` | 해당 PC가 허용받은 선택. 기본 `prod/stable`과 현재 OS에 맞는 플랫폼. |
-| `versionPolicy/version` | `latest` 또는 `exact`. exact에 버전 필수. 권한은 서버가 판정합니다. |
+| `versionPolicy/requestedVersion` | `versionPolicy`는 `latest` 또는 `exact`. exact에는 `requestedVersion`이 필요합니다. 권한은 서버가 판정합니다. |
 | `installDir/stateRootDir` | 관리형은 Agent, portable은 사용자 소유 루트. 정확한 선택별 설치와 상태를 관리합니다. |
 | `security.credentialName`, `allowedDownloadHosts`, `trustedSigningKeys` | 키 저장 이름, 허용 호스트, 서명 ID와 공개키 경로. 요청 인증키와 배포 서명키는 역할이 다릅니다. |
 | `security.maxManifestBytes` | 클라이언트 기본 32 MiB. 명시된 기존 값은 유지합니다. |
