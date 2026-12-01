@@ -60,9 +60,12 @@ flowchart LR
 flowchart TD
     prepare["개발자: ZIP·외부 release.json 준비<br/>Shipping 기본 prod/stable · Development 기본 dev/beta"]
     prepare -->|"기본"| ftp["FTP 완료 폴더"]
-    prepare -->|"별도 인수"| other["SSH 또는 선택형 서명 HTTP"]
-    ftp --> inspect["서버: 비공개 접수·자동 검사"]
-    other --> inspect
+    prepare -->|"별도 인수"| ssh["SSH: incoming에 ZIP·JSON 반입"]
+    prepare -->|"선택형"| http["서명 HTTP: 업로드 접수"]
+    ftp --> ftpAccept["운영자: 완료 폴더 명시 접수<br/>콘솔 12 또는 접수 명령"]
+    ftpAccept --> inspect["서버: 비공개 snapshot 자동 검사"]
+    ssh --> inspect
+    http --> inspect
     inspect -->|"승인 대기"| approve["운영자: 명시 승인·게시"]
     approve --> verify["개발자: 게시된 exact 버전 설치·실행 검증"]
     verify --> promote["운영자: 권장판 별도 승격"]
