@@ -206,7 +206,9 @@ internal static class LauncherUiOperations
         }
         return await Task.Run(async ()=>
         {
-            using var http=SecureHttpClientFactory.Create(config);
+            var readRetry = new DistributionReadRetry(seconds =>
+                progress(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+            using var http=SecureHttpClientFactory.Create(config, readRetry);
             await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
             var registry=new OperationRegistry(Path.Combine(config.StateRootDir,"operations"));
             using var operation=registry.Begin(Guid.NewGuid().ToString("N"),RuntimeIdentities.Current(),config.SelectedRelease,token,repair?"repair":"update");
@@ -218,7 +220,7 @@ internal static class LauncherUiOperations
                 if(running?.ManifestSha256 is { } digest)operation.Bind(config.SelectedRelease,digest);
                 if(value.Stage=="Download")operation.Phase("Downloading");else if(value.Stage=="Apply")operation.Phase("Applying");
                 progress(value);
-            },logger,echoToConsole:false);
+            },logger,echoToConsole:false,httpClient:null,readRetry);
             Task? supervisorExited = null;
             engine.SupervisorStarted = process => supervisorExited = ObserveSupervisorExitAsync(process);
             running=engine;

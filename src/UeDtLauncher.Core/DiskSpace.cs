@@ -2,6 +2,22 @@ namespace UeDtLauncher;
 
 internal static class DiskSpace
 {
+    internal static long? AvailableBytes(string directory)
+    {
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+            var drive = DriveInfo.GetDrives()
+                .Where(item => !Path.IsPathRooted(Path.GetRelativePath(item.RootDirectory.FullName, full)) &&
+                    Path.GetRelativePath(item.RootDirectory.FullName, full).Split(Path.DirectorySeparatorChar, 2)[0] != "..")
+                .OrderByDescending(item => item.RootDirectory.FullName.Length)
+                .FirstOrDefault();
+            return drive?.AvailableFreeSpace;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        { return null; }
+    }
+
     /// <summary>
     /// Throws when the drive hosting <paramref name="directory"/> has less free space than
     /// <paramref name="requiredBytes"/> plus a 10% safety margin. Skips the check with a warning

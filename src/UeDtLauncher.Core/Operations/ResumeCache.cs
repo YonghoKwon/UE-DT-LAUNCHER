@@ -9,20 +9,29 @@ public sealed record ResumeRecord(int SchemaVersion,string ReleaseId,string Mani
 /// <summary>Trusted requester partition and installation-wide content quota. Not a trust source.</summary>
 internal sealed class ResumeCache
 {
+    internal const long DefaultPortableBudget = 4L * 1024 * 1024 * 1024;
     private readonly string root;
-    private readonly long budget;
+    private long budget;
     private readonly object gate=new();
+    private long storedBytes;
+    private long reservedBytes;
     private readonly Dictionary<string,long> sizes=new(SafePath.FileSystemComparer);
     private readonly Dictionary<string,long> reservations=new(SafePath.FileSystemComparer);
-    private ResumeCache(string root,long budget,Dictionary<string,long> stored){this.root=root;this.budget=budget;foreach(var item in stored)sizes.Add(item.Key,item.Value);}
+    private ResumeCache(string root,long budget,Dictionary<string,long> stored)
+    {
+        this.root = root;
+        this.budget = budget;
+        foreach (var item in stored) sizes.Add(item.Key, item.Value);
+        storedBytes = sizes.Values.Sum();
+    }
     internal static string Digest(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     internal static ResumeCache? Open(LauncherConfig config,ManifestDocument document)
     {
-        var budget=config.Performance.ResumeCacheBytes;
+        var budget=config.Performance.ResumeCacheBytes ?? (config.IsManagedDeployment ? (long?)null : DefaultPortableBudget);
         if(budget is null or <=0 || !document.SignatureVerified || config.SelectedRelease is null)return null;
         if(document.Manifest.Files.Count>0 && document.Manifest.Files.All(file=>file.Size>budget))return null;
-        var owner=config.TrustedOperationOwner;
-        if(owner is null){if(config.IsManagedDeployment)return null;owner=RuntimeIdentities.Current();}
+        var owner=config.IsManagedDeployment ? config.TrustedOperationOwner : RuntimeIdentities.Current();
+        if (owner is null) return null;
         var parent=Path.Combine(Path.GetDirectoryName(config.StagingDir)!,"resume-cache");
         SafePath.EnsureNoReparsePoints(Path.GetFullPath(config.StateRootDir),parent);
         var stored=new Dictionary<string,long>(SafePath.FileSystemComparer);
@@ -41,9 +50,14 @@ internal sealed class ResumeCache
             }
         }
         var digest=Digest(document.Json);
-        var root=SafePath.ResolveInsideChecked(parent,"v2/"+Digest(owner.Owner+"\0"+owner.Session)+"/"+digest);
+        var selection = config.SelectedRelease.ReleaseId;
+        var root = SafePath.ResolveInsideChecked(parent, config.IsManagedDeployment
+            ? "v2/" + Digest(owner.Owner + "\0" + owner.Session) + "/" + digest
+            : "v3/" + Digest(owner.Owner + "\0" + selection) + "/" + digest);
         var record=SafePath.ResolveInsideChecked(root,"resume.json");
-        var expected=new ResumeRecord(2,config.SelectedRelease.ReleaseId,digest,owner.Owner,owner.Session,budget.Value);
+        var expected = config.IsManagedDeployment
+            ? new ResumeRecord(2, selection, digest, owner.Owner, owner.Session, budget.Value)
+            : new ResumeRecord(3, selection, digest, owner.Owner, "", budget.Value);
         if(File.Exists(record))
         {
             if(new FileInfo(record).Length>65536)return null;
@@ -67,17 +81,40 @@ internal sealed class ResumeCache
         {
             Refresh(path);
             if(reservations.ContainsKey(path))throw new InvalidOperationException("Duplicate cache writer.");
-            var used=sizes.Values.Sum()+reservations.Sum(item=>Math.Max(0,item.Value-sizes.GetValueOrDefault(item.Key)));
-            if(checked(used+Math.Max(0,maximum-sizes.GetValueOrDefault(path)))>budget)return null;
-            reservations.Add(path,maximum);return new(this,path);
+            var added = Math.Max(0, maximum - sizes.GetValueOrDefault(path));
+            if (checked(storedBytes + reservedBytes + added) > budget) return null;
+            reservations.Add(path, maximum);
+            reservedBytes += added;
+            return new(this,path);
         }
     }
-    private void Refresh(string path){if(File.Exists(path))sizes[path]=new FileInfo(path).Length;else sizes.Remove(path);}
-    internal long AccountedBytes{get{lock(gate)return sizes.Values.Sum()+reservations.Sum(item=>Math.Max(0,item.Value-sizes.GetValueOrDefault(item.Key)));}}
+    private void Refresh(string path)
+    {
+        var former = sizes.GetValueOrDefault(path);
+        var current = 0L;
+        if (File.Exists(path)) sizes[path] = current = new FileInfo(path).Length;
+        else sizes.Remove(path);
+        storedBytes += current - former;
+        if (reservations.TryGetValue(path, out var maximum))
+            reservedBytes += Math.Max(0, maximum - current) - Math.Max(0, maximum - former);
+    }
+    internal long AccountedBytes { get { lock (gate) return storedBytes + reservedBytes; } }
+    internal void LimitAdditionalBytes(long additional)
+    {
+        lock (gate) budget = Math.Min(budget, storedBytes + Math.Max(0, additional));
+    }
     internal sealed class Reservation(ResumeCache cache,string path):IDisposable
     {
         internal string Path=>path;
-        public void Dispose(){lock(cache.gate){cache.Refresh(path);cache.reservations.Remove(path);}}
+        public void Dispose()
+        {
+            lock (cache.gate)
+            {
+                cache.Refresh(path);
+                if (cache.reservations.Remove(path, out var maximum))
+                    cache.reservedBytes -= Math.Max(0, maximum - cache.sizes.GetValueOrDefault(path));
+            }
+        }
     }
     internal async Task<bool> TryCopyAsync(ManifestFile file,string staging,CancellationToken token)
     {
@@ -107,5 +144,38 @@ internal sealed class ResumeCache
         }
         catch(Exception error)when(error is IOException or UnauthorizedAccessException){}
         finally{if(File.Exists(temporary))try{File.Delete(temporary);}catch(IOException){}catch(UnauthorizedAccessException){}}
+    }
+
+    internal bool ClearCompleted(string stateRoot, IReadOnlyList<ManifestFile> files)
+    {
+        try { SafePath.EnsureNoReparsePoints(Path.GetFullPath(stateRoot), root); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        { return false; }
+
+        var removed = true;
+        foreach (var file in files)
+        {
+            try
+            {
+                File.Delete(Partial(file));
+                File.Delete(Complete(file));
+                File.Delete(SafePath.ResolveInsideChecked(root, Digest(file.Path) + ".verified.new"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            { removed = false; }
+        }
+
+        if (!removed) return false;
+        try
+        {
+            var record = SafePath.ResolveInsideChecked(root, "resume.json");
+            if (Directory.EnumerateFileSystemEntries(root).Any(path => !SafePath.FileSystemComparer.Equals(path, record)))
+                return false;
+            File.Delete(record);
+            Directory.Delete(root);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        { return false; }
     }
 }

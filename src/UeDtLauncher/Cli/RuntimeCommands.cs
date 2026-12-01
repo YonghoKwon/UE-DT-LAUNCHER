@@ -75,7 +75,10 @@ public static partial class Program
             ReleaseSelection? selection = null;
             if (string.IsNullOrWhiteSpace(display.ManifestUrl) || !string.IsNullOrWhiteSpace(display.DistributionServerUrl) || !string.IsNullOrWhiteSpace(display.CatalogUrl) || display.VersionPolicy == "exact")
             {
-                var catalogResponse = await new ManagedAgentClient().SendStreamingAsync("catalog", config.ProjectId, _ => { });
+                var catalogResponse = await new ManagedAgentClient().SendStreamingAsync("catalog", config.ProjectId, progress =>
+                {
+                    if (progress.Stage == "RateLimitWait") Console.WriteLine(progress.Message);
+                }, cancellationToken: cancel.Token);
                 catalogResponse.ThrowIfFailed();
                 if (catalogResponse.Catalog is null) throw new InvalidOperationException("업데이트 서비스에서 배포 목록을 가져오지 못했습니다.");
                 var release = CatalogResolver.SelectRelease(catalogResponse.Catalog, config);
@@ -99,7 +102,10 @@ public static partial class Program
         // in-place progress bar (interactive) or plain lines (redirected/service); engine console echo off.
         try
         {
-            await ResolveCatalogForCliAsync(config, (stage, message, percent) => reporter.Report(new LauncherProgress(stage, message, percent)));
+            var readRetry = new DistributionReadRetry(seconds =>
+                reporter.Report(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+            await ResolveCatalogForCliAsync(config, (stage, message, percent) => reporter.Report(new LauncherProgress(stage, message, percent)),
+                readRetry, cancel.Token);
             var id = Get(args, "--operation-id") ?? Guid.NewGuid().ToString("N");
             Console.WriteLine("Operation ID: " + id);
             using var operation = portableOperations.Begin(id, RuntimeIdentities.Current(), config.SelectedRelease, cancel.Token, config.RepairMode ? "repair" : "update");
@@ -110,7 +116,7 @@ public static partial class Program
                 if (progress.Stage == "Download") operation.Phase("Downloading");
                 else if (progress.Stage == "Apply") operation.Phase("Applying");
                 reporter.Report(progress);
-            }, fileLogger, echoToConsole: false);
+            }, fileLogger, echoToConsole: false, httpClient: null, readRetry);
             running = engine;
             try { await engine.RunAsync(operation.Token); operation.Finish(true); }
             catch (OperationCanceledException) { operation.Finish(engine.InstallationCommitted); throw; }
@@ -276,12 +282,14 @@ public static partial class Program
         return 1;
     }
 
-    private static async Task ResolveCatalogForCliAsync(LauncherConfig config, Action<string, string, double?>? log = null)
+    private static async Task ResolveCatalogForCliAsync(LauncherConfig config, Action<string, string, double?>? log = null,
+        DistributionReadRetry? readRetry = null, CancellationToken token = default)
     {
         log ??= (stage, message, percent) =>
             Console.WriteLine(percent.HasValue ? $"[{stage}] {message} ({percent:0}%)" : $"[{stage}] {message}");
-        using var httpClient = SecureHttpClientFactory.Create(config);
-        await CatalogResolver.ResolveAsync(config, httpClient, log);
+        using var httpClient = SecureHttpClientFactory.Create(config, readRetry ??
+            new DistributionReadRetry(seconds => log("RateLimitWait", DistributionReadRetry.WaitMessage(seconds), null)));
+        await CatalogResolver.ResolveAsync(config, httpClient, log, token);
     }
 
 }

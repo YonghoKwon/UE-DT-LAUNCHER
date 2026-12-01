@@ -417,7 +417,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     RuntimeStore.Report(config, launchTicket, peer!, request.Command == "launch-complete", request.PayloadPid);
                     return new() { CorrelationId = request.CorrelationId, Success = true, Runtime = RuntimeStore.Observe(config) };
                 case "catalog":
-                    using (var http = SecureHttpClientFactory.Create(config))
+                    using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
+                        AddProgress(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))))))
                     {
                         var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: cancellationToken);
                         return new ManagedAgentResponse { CorrelationId = request.CorrelationId, Success = true, Catalog = catalog, AgentVersion = AgentVersion() };
@@ -446,7 +447,9 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     LauncherEngine? runningEngine = null;
                     try
                     {
-                    using (var http = SecureHttpClientFactory.Create(config))
+                    var readRetry = new DistributionReadRetry(seconds =>
+                        AddProgress(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+                    using (var http = SecureHttpClientFactory.Create(config, readRetry))
                     {
                         await CatalogResolver.ResolveAsync(config, http, (stage, message, percent) =>
                             AddProgress(new LauncherProgress(stage, message, percent)), operation.Token);
@@ -457,7 +460,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                             if (value.Stage == "Apply") operation.Phase("Applying");
                             else if (value.Stage == "Download") operation.Phase("Downloading");
                             AddProgress(value);
-                        }, new FileLogger(layout.LogRoot), echoToConsole: false);
+                        }, new FileLogger(layout.LogRoot), echoToConsole: false, httpClient: null, readRetry);
                         runningEngine = engine;
                         await engine.RunAsync(operation.Token);
                         }

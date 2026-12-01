@@ -127,7 +127,7 @@ public static partial class Program
         output.WriteLine("    Managed: protected release-public.pem in Agent config. Finish saves <output>.doctor.json.");
         output.WriteLine("  operation status|cancel|resume|discard --id <operation-id> [--config portable.json] [--endpoint pipe-or-socket]");
         output.WriteLine("  scheduled-check --config <config.json> (one query/status cycle; default disabled, explicit interval required; never installs/starts apps)");
-        output.WriteLine("  run --config config.json [--operation-id <32-hex-id>] [--no-launch]; persistent resume requires performance.resumeCacheBytes");
+        output.WriteLine("  run --config config.json [--operation-id <32-hex-id>] [--no-launch]; portable resume defaults to 4 GiB (0 disables it)");
         output.WriteLine("  credential repair-permissions --name name --dry-run|--apply [--storage managed|portable]");
         output.WriteLine("  run --config launcher.config.json [--repair] [--no-launch]");
         output.WriteLine("  rollback --config launcher.config.json [--list] [--backup <timestamp>]");

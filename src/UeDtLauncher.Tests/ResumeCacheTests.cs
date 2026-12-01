@@ -27,14 +27,43 @@ public sealed class ResumeCacheTests
         Assert.False(await cache.TryCopyAsync(file, staging, default));
     }
     [Theory]
-    [InlineData(null, true)] [InlineData(0L, true)] [InlineData(1L, true)] [InlineData(131072L, false)]
-    public void MissingBudgetUnsignedOrTooSmallNeverEnablesPersistentCache(long? budget, bool signed)
+    [InlineData(null, false)] [InlineData(0L, true)] [InlineData(1L, true)] [InlineData(131072L, false)]
+    public void UnsignedDisabledOrTooSmallNeverEnablesPersistentCache(long? budget, bool signed)
     {
         using var fixture = new ClientPerformanceTests.Fixture(1);
         fixture.Config.SelectedRelease = new("demo", "prod", "stable", "windows-x64", "1.0.0");
         fixture.Config.Performance.ResumeCacheBytes = budget;
         Assert.Null(ResumeCache.Open(fixture.Config, new(fixture.Manifest, "{}", signed)));
         Assert.False(Directory.Exists(Path.Combine(Path.GetDirectoryName(fixture.Config.StagingDir)!, "resume-cache")));
+    }
+    [Fact]
+    public async Task DefaultPortableCacheIsReopenedAndSuccessClearsOnlyItsManifest()
+    {
+        using var fixture = new ClientPerformanceTests.Fixture(1);
+        var config = fixture.Config;
+        config.SelectedRelease = new("demo", "prod", "stable", "windows-x64", "1.0.0");
+        var manifest = new ManifestDocument(fixture.Manifest, "original", true);
+        var file = fixture.Manifest.Files[0];
+        var staging = Path.Combine(config.StagingDir, file.Path);
+        Directory.CreateDirectory(config.StagingDir);
+        await File.WriteAllBytesAsync(staging, fixture.Payloads[file.Path]);
+        var first = ResumeCache.Open(config, manifest)!;
+        Assert.Contains(Path.DirectorySeparatorChar + "v3" + Path.DirectorySeparatorChar, first.Partial(file));
+        await first.StoreAsync(file, staging, default);
+        File.Delete(staging);
+
+        var reopened = ResumeCache.Open(config, manifest)!;
+        Assert.True(await reopened.TryCopyAsync(file, staging, default));
+        var other = ResumeCache.Open(config, new(fixture.Manifest, "another", true))!;
+        await other.StoreAsync(file, staging, default);
+        Assert.True(reopened.ClearCompleted(config.StateRootDir, fixture.Manifest.Files));
+
+        File.Delete(staging);
+        Assert.False(await ResumeCache.Open(config, manifest)!.TryCopyAsync(file, staging, default));
+        Assert.True(await other.TryCopyAsync(file, staging, default));
+        config.DeploymentMode = "managed-agent";
+        config.TrustedOperationOwner = RuntimeIdentities.Current();
+        Assert.Null(ResumeCache.Open(config, manifest));
     }
     [Fact]
     public void DifferentManifestIsNotSilentlyReusedOrEvicted()

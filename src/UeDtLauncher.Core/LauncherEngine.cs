@@ -9,6 +9,7 @@ public sealed class LauncherEngine : IDisposable
 {
     private readonly LauncherConfig _config;
     private readonly HttpClient _httpClient;
+    private readonly DistributionReadRetry _readRetry;
     private readonly Action<LauncherProgress>? _progress;
     private readonly FileLogger? _fileLogger;
     private readonly bool _echoToConsole;
@@ -32,7 +33,8 @@ public sealed class LauncherEngine : IDisposable
         Action<LauncherProgress>? progress,
         FileLogger? fileLogger,
         bool echoToConsole,
-        HttpClient? httpClient)
+        HttpClient? httpClient,
+        DistributionReadRetry? readRetry = null)
     {
         LauncherConfigValidator.Validate(config);
         _config = config;
@@ -41,8 +43,10 @@ public sealed class LauncherEngine : IDisposable
         _fileLogger = fileLogger;
         _echoToConsole = echoToConsole;
         _ownsHttpClient = httpClient is null;
-        _httpClient = httpClient ?? SecureHttpClientFactory.Create(config);
-        _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+        _readRetry = readRetry ?? new();
+        _readRetry.ReportWait = seconds => Log("RateLimitWait", DistributionReadRetry.WaitMessage(seconds));
+        _httpClient = httpClient ?? SecureHttpClientFactory.Create(config, _readRetry);
+        if (httpClient is not null) _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
     }
 
     public void Dispose()
@@ -92,9 +96,16 @@ public sealed class LauncherEngine : IDisposable
                 (stage, message, percent) => Log(stage, message, percent),
                 cancellationToken);
             var remoteManifest = manifestDocument.Manifest;
+            _readRetry.SetFileCount(remoteManifest.Files.Count);
             var manifestJson = manifestDocument.Json;
             ManifestSha256 = ResumeCache.Digest(manifestJson);
-            _resume = ResumeCache.Open(_config, manifestDocument);
+            try { _resume = ResumeCache.Open(_config, manifestDocument); }
+            catch (Exception ex) when (!_config.IsManagedDeployment &&
+                ex is (IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException))
+            {
+                _resume = null;
+                Log("Download", "이어받기 캐시를 열 수 없어 준비 폴더로 다운로드합니다.");
+            }
             var previousInstallations = await PreviousInstallationReuse.DiscoverAsync(
                 _config, manifestDocument, targetExisted, cancellationToken);
 
@@ -116,6 +127,9 @@ public sealed class LauncherEngine : IDisposable
                                     + packagesToPrepare.Sum(package => Math.Max(0, package.Size));
                 DiskSpace.EnsureAvailable(_config.StagingDir, requiredBytes, (stage, message) => Log(stage, message));
                 DiskSpace.EnsureAvailable(_config.InstallDir, requiredBytes, (stage, message) => Log(stage, message));
+                if (!_config.IsManagedDeployment && _resume is not null &&
+                    DiskSpace.AvailableBytes(_config.StagingDir) is { } available)
+                    _resume.LimitAdditionalBytes(available - requiredBytes - requiredBytes / 10);
 
                 Log("Download", "Downloading changed files to staging...", 35);
                 await PrepareStagingAsync(plan, remoteManifest, previousInstallations, cancellationToken);
@@ -147,7 +161,14 @@ public sealed class LauncherEngine : IDisposable
     {
         var started = Stopwatch.GetTimestamp();
         try { return await CommitPreparedCoreAsync(prepared, cancellationToken); }
-        finally { _performance.AddApply(started); ReportPerformance(); }
+        finally
+        {
+            if (InstallationCommitted && !_config.IsManagedDeployment && _resume is not null &&
+                !_resume.ClearCompleted(_config.StateRootDir, prepared.RemoteManifest.Files))
+                Log("Cache", "설치는 완료됐지만 이어받기 캐시 일부를 정리하지 못했습니다.");
+            _performance.AddApply(started);
+            ReportPerformance();
+        }
     }
 
     private async Task<string?> CommitPreparedCoreAsync(
@@ -404,7 +425,12 @@ public sealed class LauncherEngine : IDisposable
                 var stagingPath = SafePath.ResolveInsideChecked(_config.StagingDir, file.Path);
                 Directory.CreateDirectory(Path.GetDirectoryName(stagingPath)!);
                 if (_resume is not null && await _resume.TryCopyAsync(file, stagingPath, token))
-                { _performance.AddReusedBytes(file.Size); progress.Report(index, file.Size, completed: true); return; }
+                {
+                    _performance.AddReusedBytes(file.Size);
+                    _readRetry.FileCompleted();
+                    progress.Report(index, file.Size, completed: true);
+                    return;
+                }
                 if (previousInstallations is null || !await previousInstallations.TryCopyAsync(file, stagingPath, HashMatchesAsync, _performance, token))
                 {
                     var downloadUri = ResolveDownloadUri(_config, remote, file);
@@ -412,6 +438,7 @@ public sealed class LauncherEngine : IDisposable
                         (bytes, retainedPartial) => progress.Report(index, bytes, retainedPartial: retainedPartial), token);
                 }
                 if (_resume is not null) await _resume.StoreAsync(file, stagingPath, token);
+                _readRetry.FileCompleted();
                 progress.Report(index, file.Size, completed: true);
             }, cancellationToken);
         }
@@ -470,6 +497,10 @@ public sealed class LauncherEngine : IDisposable
             {
                 throw;
             }
+            catch (HttpStatusFailureException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 lastError = ex;
@@ -517,12 +548,12 @@ public sealed class LauncherEngine : IDisposable
         if (existingLength > 0 && existingLength < expectedSize) request.Headers.Range = new RangeHeaderValue(existingLength, null);
 
         using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        HttpFailures.EnsureSuccess(response);
         if (existingLength > 0 && response.StatusCode != HttpStatusCode.PartialContent)
         {
             existingLength = 0;
             await DeleteFileWithRetryAsync(tempPath, cancellationToken);
         }
-        HttpFailures.EnsureSuccess(response);
         if (existingLength > 0)
         {
             var rangeError = ValidateResumeResponse(response, existingLength, expectedSize);

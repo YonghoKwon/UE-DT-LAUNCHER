@@ -8,7 +8,9 @@
 
 ## 설정 파일의 역할
 
-취소/재개 CLI의 owner/session은 실제 OS 신원이며 임의 주장으로 바꾸지 않습니다. 재개는 새 권한/Manifest 검증이 필요합니다. `performance.resumeCacheBytes`는 명시 예산으로만 활성화되며 partial/verified/new를 합산합니다. 비활성 `operation discard`는 기록 archive와 live 슬롯 회복이며 다른 사용자 캐시/데이터를 일괄 삭제하지 않습니다.
+취소·명시적 재개 CLI는 실제 OS 사용자와 세션을 사용합니다. 재개는 새 권한과 서명된 Manifest를 확인합니다. Portable은 `performance.resumeCacheBytes` 누락 또는 null이면 최대 4 GiB를 사용하고, 0이면 끕니다. 관리형은 Agent 설정에서 양수 예산을 지정합니다. 캐시 예산에는 부분 파일, 검증본, 쓰기 중인 임시 파일과 예약 공간이 포함됩니다.
+
+Portable 캐시는 `stateRootDir/<project>/<environment>/<channel>/<version>/<platform>/resume-cache/v3/` 아래에 둡니다. 설치가 실패하거나 중단되면 같은 OS 사용자가 새 셸에서 같은 릴리스를 실행할 때 이전 파일을 검증해 사용합니다. 설치가 성공하면 해당 사용자의 정확한 릴리스와 Manifest 캐시를 정리합니다. 기존 v2와 다른 사용자·Manifest의 캐시는 보존합니다. 비활성 `operation discard`는 작업 기록을 archive하고 live 슬롯을 회복합니다.
 
 | 설정 | 역할 |
 | --- | --- |
@@ -170,7 +172,7 @@ GUI 설정에서 **연결·준비 상태 점검**을 열면 오프라인 설정 
 | client-upgrade-required | 읽기 전용 상세 진단 미지원 | 런처/업데이트 서비스 동시 갱신. 구형 doctor 자동 호출 없음 |
 | authentication-failed / 401 | PC 인증 등록/폐기 등 확인 필요 | 관리자 PC 키 등록·폐기·읽기 권한 점검 |
 | access-denied / 403 | 현재 PC 주소/배포 권한 거부 | 관리자 IP와 선택 트랙 권한 점검 |
-| rate-limited / 429 | 요청 한도 도달 | Retry-After 숫자가 있으면 안내 시간 뒤 다시 확인. 반복되면 관리자에게 요청 한도 확인 요청 |
+| rate-limited / 429 | 서버 요청 한도로 대기 | 자동 대기 중에는 화면이나 CLI에 대기 시간이 표시됩니다. 자동 대기 한도 후 오류가 표시되면 잠시 뒤 다시 시도하세요. 반복되면 관리자에게 지원 ID를 전달하세요. |
 | stale-challenge | 자동 재발급1회 뒤에도 인증 challenge 거부 | 관리자에게 PC 시계·서버 재시작·프록시 확인 요청. 자동 재시도 횟수는 증가하지 않음 |
 | no-authorized-release | 정상 연결됐으나 해당 PC·선택 조건의 배포 없음 | 관리자 승인 목록·grant 확인. 설치/실행 우회 없음 |
 | no-promoted-release | 허용 승인판은 있으나 일반 추천 미지정 | 관리자 명시적 promote. 개발자 exact는 현재 권한 안에서 선택 |

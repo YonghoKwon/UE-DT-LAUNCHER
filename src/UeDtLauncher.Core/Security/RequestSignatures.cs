@@ -95,6 +95,7 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
     private readonly SemaphoreSlim challengeGate = new(1, 1);
     private string? cachedChallenge;
     private long acquired;
+    private long challengeGeneration;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
@@ -114,13 +115,17 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
             body = await request.Content.ReadAsByteArrayAsync(token);
             if (body.LongLength != length) throw new InvalidDataException("Upload body length changed.");
         }
+        var readRetry = request.Options.TryGetValue(DistributionReadRetry.WaitGeneration, out var generation);
         for (var attempt = 0; ; attempt++)
         {
-            using var outgoing = new HttpRequestMessage(request.Method, uri);
+            using var outgoing = new HttpRequestMessage(request.Method, uri)
+            {
+                Version = request.Version, VersionPolicy = request.VersionPolicy
+            };
             foreach (var header in request.Headers)
                 if (header.Key is not ("Signature" or "Signature-Input" or "Authorization") && !header.Key.Equals(RequestSignatures.ChallengeHeader, StringComparison.OrdinalIgnoreCase))
                     outgoing.Headers.TryAddWithoutValidation(header.Key, header.Value);
-            var challenge = await ChallengeAsync(token);
+            var challenge = await ChallengeAsync(readRetry, generation, token);
             var context = new RequestSignatureContext(credential.KeyId, RequestSignatures.NewNonce(), request.Method.Method, RequestSignatures.Target(uri));
             string? digest = null;
             if (body is not null)
@@ -156,21 +161,28 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
         }
     }
 
-    private async Task<string> ChallengeAsync(CancellationToken token)
+    private async Task<string> ChallengeAsync(bool readRetry, long generation, CancellationToken token)
     {
         await challengeGate.WaitAsync(token);
         try
         {
-            if (cachedChallenge is not null && System.Diagnostics.Stopwatch.GetElapsedTime(acquired) < TimeSpan.FromSeconds(45)) return cachedChallenge;
+            if (cachedChallenge is not null && challengeGeneration >= generation &&
+                System.Diagnostics.Stopwatch.GetElapsedTime(acquired) < TimeSpan.FromSeconds(45)) return cachedChallenge;
+            using var attempt = readRetry ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+            attempt?.CancelAfter(TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds)));
+            var attemptToken = attempt?.Token ?? token;
             using var request = new HttpRequestMessage(HttpMethod.Get, config.DistributionServerUrl!.TrimEnd('/') + "/api/v1/auth/challenge?keyId=" + Uri.EscapeDataString(credential.KeyId));
-            using var response = await base.SendAsync(request, token);
+            using var response = await base.SendAsync(request, attemptToken);
+            if (readRetry && response.StatusCode == HttpStatusCode.TooManyRequests)
+                throw new ChallengeRateLimitedException(DistributionReadRetry.ReadDelay(response, DateTimeOffset.UtcNow));
             if (response.StatusCode == HttpStatusCode.Unauthorized && !HttpFailures.IsStaleChallenge(response))
                 ThrowUnauthorized();
             HttpFailures.EnsureSuccess(response);
-            var json = await SecureHttpClientFactory.ReadBoundedStringAsync(response, 4096, token);
+            var json = await SecureHttpClientFactory.ReadBoundedStringAsync(response, 4096, attemptToken);
             var value = JsonSerializer.Deserialize<AuthChallenge>(json, JsonFiles.Options) ?? throw new InvalidDataException("Invalid challenge response.");
             if (value.Challenge.Length is < 1 or > 2048 || value.ExpiresInSeconds != 60) throw new InvalidDataException("Unsupported authentication challenge.");
-            cachedChallenge = value.Challenge; acquired = System.Diagnostics.Stopwatch.GetTimestamp(); return cachedChallenge;
+            cachedChallenge = value.Challenge; challengeGeneration = generation;
+            acquired = System.Diagnostics.Stopwatch.GetTimestamp(); return cachedChallenge;
         }
         finally { challengeGate.Release(); }
     }

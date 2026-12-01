@@ -148,6 +148,8 @@ publish/bin/obj, 테스트 로그·권위 저장소·인증서·토큰, 패키�
 - 작업 control은 실제 OS owner/session 또는 관리자만 허용한다. IPC 단절은 취소가 아니다. OS 작업 잠금과 원자적 기록을 유지하며 active 작업을 discard하지 않는다. commit 이후 취소는 완료 상태이며 시작 전 launch만 생략한다. cache는 명시 예산·서명된 Manifest digest·정확한 release/owner에 결속하며 완료 파일도 재검증한다. 새 launch는 온라인 권한 확인 없이 runtime ticket을 만들지 않는다.
 - operation의 bounded record 읽기는 atomic replace를 허용하고 기록 잠금 순서를 유지한다. Manifest digest 재결속을 금지한다. IPC correlation은 기존 arbitrary string 계약이며 internal operation ID를 분리해 구 클라이언트를 거부하지 않는다. cancel 이후 CLI는 아직 시작하지 않은 앱 실행을 생략한다. TLS/runtime fixture를 무인증으로 낮춰 제품 정책을 우회하지 않는다.
 - resume cache는 신뢰된 실제 requester context를 사용한다. service identity로 보충하거나 클라이언트 owner 주장을 신뢰하지 않는다. content quota는 partial/verified/new 예약을 포함하고 owned temporary만 정리한다. discard는 비활성 archive/ID 재사용 거부이며 active lock inode를 삭제하지 않는다.
+- Portable 캐시는 기본 4 GiB이고 명시 0은 비활성이다. 현재 OS 사용자·정확한 릴리스·서명 Manifest digest에 결속해 새 셸에서 재사용한다. 설치 성공 후 해당 캐시만 정리하며 실패·중단에는 보존한다. 작업 제어와 관리형 캐시는 실제 requester owner/session에 결속한다.
+- 다운로드 GET/HEAD의 429 자동 대기는 작업 내에서 공유하며 요청당 재시도·대기 및 작업 진행 정체 한도를 적용한다. 대기 뒤 새 challenge와 요청별 nonce를 사용하고 429 응답의 Range 부분 파일을 보존한다.
 - 재개 표시와 적용은 같은 선택·Manifest digest·재개 가능한 phase·runtime 상태 판정을 사용한다. operation-resume의 선택은 기존 서버의 exact 검증과 일치시키며 다른 operation 제어 명령에 임의 선택을 허용하지 않는다. 정상 Running은 안내 상태이고 변경은 차단하되 새 오류 지원 ID를 만들지 않는다.
 - 재시도 context는 설정 준비 전에 결속한다. Catalog 갱신으로 effective selection이 달라지면 이전 설치/runtime 표시를 무효화하고 새 Check 결과만 적용한다. commit 뒤 비취소 실행/Integration 오류는 설치 Completed를 보존하며 원래 지원 ID의 Check-only 안내로 연결한다.
 

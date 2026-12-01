@@ -14,7 +14,7 @@
 |---|---|---|
 | 사용자 CLI | `run --config config.json --no-launch` → 출력된ID로 `operation status --id ID` | 정확한 릴리스 상태 확인. 새 실행은 온라인 인증/권한 필수 |
 | 사용자 CLI | `operation cancel --id ID` → status로종료확인 → `operation resume --id ID` | 요청≠취소 완료. workers/복구 종료 대기, fresh 권한/Manifest 재확인 |
-| portable 사용자 | 위 control 명령에 `--config portable.json` 추가 | Agent 없이 자기 owner/session 기록만 사용. 지속 캐시는 명시 resumeCacheBytes 예산 |
+| portable 사용자 | 위 control 명령에 `--config portable.json` 추가 | 작업 제어는 자기 사용자·세션 기록을 사용. 중단 후 같은 OS 사용자는 새 셸에서 기본 4 GiB 캐시를 재사용하며 설치 성공 시 해당 캐시를 정리 |
 | 서버 관리자 | 새 자격 등록·연결 확인 → `token-list`/`token-revoke-id --id ...` 또는 `client-key revoke --key-id ...` | 비밀 출력 없이 개별 폐기. `--expires-at` 지정 없으면 기존 무기한 유지 |
 | 서버 관리자 | 서버/watch 중지 → `backup plan` → `backup create --output 새폴더` → `backup verify --backup 폴더` | 일관된 권위 세대, 이벤트·감사·파일 hash, private key 별도 보관 |
 | 서버 관리자 | `restore stage --backup ... --target 빈폴더` → `restore activate --target ... --confirm` | 최신 생존 원본의 보안/승격/순번/파일 대조. 불명·누락은 공개 차단 |
