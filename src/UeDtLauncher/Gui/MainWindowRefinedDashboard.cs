@@ -48,7 +48,7 @@ public sealed partial class MainWindow : Window
     private readonly Func<LauncherConfig, RollbackPreview, Task<LauncherRestoreResult>> _restorePreview;
     private readonly Func<LauncherConfig, Task<RollbackPreview?>> _managedRollbackPreview;
     private readonly Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>>? _catalogLoader;
-    private readonly Func<string, bool, DoctorTarget?, CancellationToken, Task<DoctorReport>> _doctor;
+    private readonly Func<string, bool, DoctorTarget?, CancellationToken, Task<(DoctorReport Report, string? PortableOrigin)>> _doctor;
     private readonly Func<Task<ManagedAgentResponse>> _agentStatusProbe;
     private bool _windowMetricsInitialized;
     private bool _allowAutomaticChecks;
@@ -95,7 +95,7 @@ public sealed partial class MainWindow : Window
 
     internal MainWindow(LauncherStartupOptions startupOptions, LauncherDashboardViewModel? model, LauncherUiPreferences? preferences, bool startServices, ILauncherUiBackend? backend = null,
         Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>>? catalogLoader = null,
-        Func<string, bool, DoctorTarget?, CancellationToken, Task<DoctorReport>>? doctor = null,
+        Func<string, bool, DoctorTarget?, CancellationToken, Task<(DoctorReport Report, string? PortableOrigin)>>? doctor = null,
         Func<string, Task<LauncherConfig>>? runtimeConfigLoader = null,
         Func<LauncherConfig, RollbackPreview, Task<LauncherRestoreResult>>? restorePreview = null,
         Func<LauncherConfig, Task<RollbackPreview?>>? managedRollbackPreview = null,
@@ -115,7 +115,7 @@ public sealed partial class MainWindow : Window
             ? RestoreManagedPreviewAsync(config, preview)
             : Task.Run(async () => { await BackupManager.RestoreSelectionAsync(config, preview.BackupId, expectedFingerprint: preview.MetadataFingerprint); return new LauncherRestoreResult(LauncherRestoreDisposition.Applied); }));
         _catalogLoader = catalogLoader;
-        _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunAsync(path, online, token, target: target));
+        _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunWithConnectionAsync(path, online, target, token));
         _agentStatusProbe = agentStatusProbe ?? (() => new ManagedAgentClient().SendAsync("status", timeout: TimeSpan.FromSeconds(2)));
         _startupOptions = startupOptions;
         _allowAutomaticChecks = startServices && !deferServices;

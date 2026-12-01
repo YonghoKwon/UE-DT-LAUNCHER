@@ -32,8 +32,6 @@ public sealed partial class MainWindow
         var (keepInTray, trayInterval) = TrayPreferenceControls();
         general.Children.Add(DialogCard(SettingsPanel(keepInTray,
             Txt("확인 주기", LauncherVisualTokens.FontBody, true), trayInterval)));
-        if (PortableServerAddress() is { } address)
-            general.Children.Add(DialogCard(KeyValue("서버 주소", address)));
         if (installDirectory is not null)
         {
             var openInstall = EnterpriseButton("설치 폴더", "open-folder", (_, _) => OpenInstallFolder(), tracked: false);
@@ -210,15 +208,6 @@ public sealed partial class MainWindow
     private bool CanCleanFromSettings => !_config.IsManagedDeployment && _configurationError is null &&
         !_running && HasProject && !_readOnlyRecoveryFollowUp &&
         _viewModel.GeneralState != GeneralLauncherState.RuntimeBlocked;
-
-    private string? PortableServerAddress()
-    {
-        if (_config.IsManagedDeployment || _configurationError is not null) return null;
-        var url = _config.DistributionServerUrl ?? _config.CatalogUrl ?? _config.ManifestUrl;
-        return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
-            ? uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped)
-            : null;
-    }
 
     private TabItem SettingsTab(string label, string id, Control content) =>
         Identify(ScaleHeader(new TabItem { Header = label, Content = content }), "settings-tab-" + id, label);

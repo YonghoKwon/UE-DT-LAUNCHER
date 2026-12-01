@@ -20,12 +20,16 @@ public static partial class LauncherPaths
     {
         var fullConfigPath = Path.GetFullPath(configPath);
         var config = await JsonFiles.ReadAsync<LauncherConfig>(fullConfigPath, cancellationToken);
-        var legacy = LegacyStatePaths.From(config, fullConfigPath);
+        ResolveValidatedInPlace(config, fullConfigPath, readOnly);
+        return config;
+    }
 
-        ResolveInPlace(config, fullConfigPath);
+    internal static void ResolveValidatedInPlace(LauncherConfig config, string configPath, bool readOnly)
+    {
+        var legacy = LegacyStatePaths.From(config, configPath);
+        ResolveInPlace(config, configPath);
         LauncherConfigValidator.Validate(config);
         if (!readOnly && string.IsNullOrWhiteSpace(config.DistributionServerUrl)) MigrateLegacySingleProjectState(config, legacy);
-        return config;
     }
 
     public static void ResolveInPlace(
