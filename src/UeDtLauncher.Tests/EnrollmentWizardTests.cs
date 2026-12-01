@@ -48,6 +48,23 @@ public sealed class EnrollmentWizardTests : IDisposable
     }
 
     [Fact]
+    public async Task DifferentSigningKeyIdGivesNextActionWithoutReplacingKey()
+    {
+        var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
+        await JsonFiles.WriteAsync(profile, MakeProfile());
+        DeviceCredentials.Generate("existing", "operator-assigned");
+        var path = DeviceCredentials.PathFor("existing");
+        var original = File.ReadAllBytes(path);
+        var output = Path.Combine(root, "request");
+
+        var failure = await Assert.ThrowsAsync<CliArgumentException>(() => EnrollmentWizard.PrepareAsync(profile, "existing", output));
+
+        Assert.Contains("다른 PC 이름", failure.Message);
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.False(Directory.Exists(output));
+    }
+
+    [Fact]
     public async Task DifferentSessionsCannotReplaceEachOthersReport()
     {
         var first = await WriteSessionAsync("pc-a");

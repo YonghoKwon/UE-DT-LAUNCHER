@@ -30,8 +30,7 @@ LOCK_NAME = ".portable-install.lock"
 WORK_PREFIX = ".portable-install-work-"
 OWNER_NAME = ".portable-install-work.json"
 WORK_ENTRIES = {"verified.tar.gz", "verified.tar", LAUNCHER, "requested-config.json", "native", "previous"}
-ENROLL_ARGS = ("enroll", "prepare", "--storage", "portable", "--name", "lab-pc01",
-               "--key-id", "lab-pc01", "--client", "lab-pc01", "--output", "./enrollment")
+ENROLLMENT_PROFILE = "company-enrollment.json"
 PROTECTED_ROOTS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
                    "/opt/ue-dt-launcher", "/var/lib/ue-dt-launcher")
 
@@ -251,7 +250,7 @@ def protect_inputs(directory, inputs):
                           for part in (real,) + tuple(real.parents))
         if (real == directory or inside_work
                 or any(conflicts(target) for target in targets)):
-            raise InstallError("설정 또는 아카이브가 설치 대상과 충돌합니다. 파일을 별도 경로에 두고 다시 실행하세요: " + str(path))
+            raise InstallError("설정, 아카이브 또는 등록 프로필이 설치 대상과 충돌합니다. 파일을 별도 경로에 두고 다시 실행하세요: " + str(path))
 
 
 def workspace_identity(directory, work):
@@ -439,12 +438,34 @@ def publish_launcher(directory, pinned, payload, inputs, permission):
     return "교체 완료" if old is not None else "설치 완료", required, free
 
 
+def print_next_steps(executable, config, configured, info, profile):
+    if configured:
+        message("등록을 마친 PC: {} run --config {}".format(shlex.quote(str(executable)), shlex.quote(str(config))))
+        return
+    if info.get("enrollmentWizardVersion") != 1:
+        message("등록 전 PC: 관리자에게 등록 마법사를 지원하는 승인 게시본을 요청한 뒤 다시 설치하세요.")
+        return
+    if profile is None:
+        message("승인된 사내 등록 프로필을 받으세요. 아래 두 명령의 --profile에 동일한 원본 파일 경로를 지정하세요.")
+    message("lab-pc01을 운영자와 확인한 PC 이름으로 바꾸고 준비 명령을 실행하세요.")
+    profile = str(profile) if profile is not None else "./" + ENROLLMENT_PROFILE
+    work = config.with_name(config.name + ".enrollment")
+    prepare = (str(executable), "enroll", "prepare", "--profile", profile,
+               "--name", "lab-pc01", "--output", str(work))
+    finish = (str(executable), "enroll", "finish", "--profile", profile,
+              "--session", str(work / "enrollment-session.json"), "--output", str(config))
+    message("등록 전 PC: " + " ".join(shlex.quote(arg) for arg in prepare))
+    message("출력된 공개 요청 파일만 운영자에게 전달하고 승인 뒤 완료 명령을 실행하세요.")
+    message("등록 승인 뒤: " + " ".join(shlex.quote(arg) for arg in finish))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True, help="approved Linux launcher tar.gz")
     parser.add_argument("--sha256", required=True, help="expected SHA-256 from an independently trusted source")
     parser.add_argument("--install-dir", default=DEFAULT_DIR, help="user-owned launcher directory")
     parser.add_argument("--config", help="existing or planned portable configuration path")
+    parser.add_argument("--enrollment-profile", help="approved company enrollment profile for the next-step commands")
     permissions = parser.add_mutually_exclusive_group()
     permissions.add_argument("--fix-permissions", dest="permission", action="store_const", const="fix",
                              help="set the user-owned launcher directory to 0755 if others can write to it")
@@ -461,8 +482,16 @@ def main():
             raise InstallError("glibc 2.28 이상의 Linux 환경이 필요합니다.")
         directory = Path(os.path.abspath(os.path.expanduser(args.install_dir)))
         config = Path(os.path.abspath(os.path.expanduser(args.config))) if args.config else directory / "launcher.config.json"
+        profile = Path(os.path.abspath(os.path.expanduser(args.enrollment_profile))) if args.enrollment_profile else None
         archive = args.archive.absolute()
         inputs = {config: input_binding(config), archive: input_binding(archive)}
+        if profile is not None:
+            profile_binding = input_binding(profile)
+            config_binding = inputs[config]
+            if (profile_binding[0] == config_binding[0] or
+                    profile_binding[1] is not None and profile_binding[1] == config_binding[1]):
+                raise InstallError("등록 프로필과 런처 설정 경로가 충돌합니다. 별도 파일을 지정하세요.")
+            inputs[profile] = profile_binding
         check_destination(directory)
         if directory.exists() and args.permission != "fix":
             require_private_mode(directory.lstat().st_mode, args.permission)
@@ -474,7 +503,6 @@ def main():
             payload = verified_launcher(archive, args.sha256, work)
             info, configured = probe_launcher(payload, config, work, version_tuple(match[1]), held_fds)
             outcome, required, free = publish_launcher(directory, pinned, payload, inputs, args.permission)
-        executable = shlex.quote(str(directory / LAUNCHER))
         message("{}: {} ({}, glibc {}, 사용자 UID {})".format(
             outcome, directory / LAUNCHER, info["version"], match[1], os.geteuid()))
         message("검증: SHA-256 일치, Linux x86-64 ELF, glibc 및 게시본 시작 확인")
@@ -486,10 +514,7 @@ def main():
         message("기본 4 GiB는 portable 설정의 resumeCacheBytes가 누락되거나 null일 때 적용됩니다. 서명 검증된 정확한 릴리스에서 재사용합니다.")
         if (directory / PREVIOUS).is_file():
             message("이전 베이스 실행 파일: {}".format(directory / PREVIOUS))
-        if configured:
-            message("등록을 마친 PC: {} run --config {}".format(executable, shlex.quote(str(config))))
-        message("등록 전 PC: {} {}".format(executable, " ".join(shlex.quote(arg) for arg in ENROLL_ARGS)))
-        message("운영자 등록 승인 뒤 enroll finish로 설정 경로에 구성하고 진단하세요.")
+        print_next_steps(directory / LAUNCHER, config, configured, info, profile)
         return 0
     except (InstallError, OSError, ValueError, EOFError, tarfile.TarError, subprocess.SubprocessError) as error:
         message("portable 설치 실패: {}".format(error), sys.stderr)

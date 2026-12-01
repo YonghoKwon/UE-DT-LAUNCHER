@@ -48,7 +48,7 @@ public static partial class Program
         RefuseExistingEnrollmentOutput(output, overwrite);
 
         string publicPem;
-        try { publicPem = EnrollmentPublicKey(name, keyId, layout); }
+        try { publicPem = EnrollmentPublicKey(name, keyId, layout).PublicKeyPem; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or CryptographicException or JsonException or InvalidDataException)
         {
             // OS and JSON errors can contain the credential path. Keep this diagnostic local and fixed.
@@ -70,20 +70,26 @@ public static partial class Program
             .Where(address => !(address.GetAddressBytes() is [169, 254, _, _]))
             .Select(address => address.ToString()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), DateTimeOffset.UtcNow);
 
-    internal static string EnrollmentPublicKey(string name, string keyId, ManagedLauncherPathLayout? layout, bool create = true)
+    internal static DevicePublicKey EnrollmentPublicKey(string name, string keyId, ManagedLauncherPathLayout? layout, bool create = true,
+        bool allowLegacyName = false)
     {
         var path = DeviceCredentials.PathFor(name, layout);
         if (create && !File.Exists(path))
         {
-            try { return DeviceCredentials.Generate(name, keyId, layout).PublicKeyPem; }
+            try { return DeviceCredentials.Generate(name, keyId, layout); }
             catch (IOException) when (File.Exists(path)) { /* Another prepare published the credential. */ }
         }
         var existing = DeviceCredentials.Read(name, layout);
         if (!string.Equals(existing.KeyId, keyId, StringComparison.Ordinal))
-            throw new InvalidDataException("Existing device credential has a different key ID.");
+        {
+            if (!allowLegacyName)
+                throw new InvalidDataException("Existing device credential has a different key ID.");
+            if (!string.Equals(existing.KeyId, name, StringComparison.Ordinal))
+                throw new CliArgumentException("이 이름에는 다른 ID의 서명키가 있습니다. 기존 키를 보관하고 운영자와 확인한 다른 PC 이름을 입력하세요.");
+        }
         using var key = ECDsa.Create();
         key.ImportFromPem(existing.PrivateKeyPem);
-        return key.ExportSubjectPublicKeyInfoPem();
+        return new(existing.SchemaVersion, existing.KeyId, key.ExportSubjectPublicKeyInfoPem());
     }
 
     private static async Task<int> RunEnrollmentWizardAsync(string[] args)

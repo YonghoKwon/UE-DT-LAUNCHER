@@ -77,10 +77,6 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive
 
-      - name: Published Linux portable installer proof
-        if: runner.os == 'Linux'
-        run: python3 tools/test-linux-portable-install.py --launcher publish/linux-x64/UeDtLauncher --archive publish/linux-x64.tar.gz
-
       - name: Publish Linux Agent
         if: runner.os == 'Linux'
         run: dotnet publish src/UeDtLauncher.Agent/UeDtLauncher.Agent.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o publish/agent-linux-x64
@@ -88,6 +84,10 @@ jobs:
       - name: Publish Distribution Server
         if: runner.os == 'Linux'
         run: dotnet publish src/UeDtLauncher.DistributionServer -c Release -r linux-x64 --self-contained true -o publish/distribution-server
+
+      - name: Published Linux portable installer and enrollment proof
+        if: runner.os == 'Linux'
+        run: python3 tools/test-linux-portable-install.py --launcher publish/linux-x64/UeDtLauncher --archive publish/linux-x64.tar.gz --distribution-server publish/distribution-server/UeDtLauncher.DistributionServer
 
       - name: Publish Windows distribution server for promotion proof
         if: runner.os == 'Windows'

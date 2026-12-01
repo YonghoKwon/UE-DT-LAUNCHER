@@ -35,6 +35,8 @@ nginx를 통해 허용된 PC가 Catalog·파일을 받습니다. 관리형에서
 
 Windows portable GUI와 Linux portable CLI는 권한이 있는 런처 권장판을 받아 다음 시작에 적용합니다. Linux는 승인된 tar.gz를 사용자 소유 경로에 한 명령으로 설치 또는 교체할 수 있습니다. 관리형 런처 업데이트는 관리자가 진행합니다. [Linux portable 설치](docs/reference/service-mode.md#linux-사용자-소유-portable-설치) · [portable 런처 업데이트](docs/reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)
 
+신규 Linux PC는 설치 완료 안내에서 공개 등록 요청을 만들고 운영자 승인 뒤 같은 사내 프로필과 세션으로 등록을 마칩니다. 이미 받은 승인 프로필은 설치기에 `--enrollment-profile`로 지정합니다. [신규 PC 등록](docs/reference/intranet-auth.md#portable-pc-등록-마법사)
+
 ## 배포 흐름
 
 ```mermaid

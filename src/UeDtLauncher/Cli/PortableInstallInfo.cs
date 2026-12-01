@@ -35,6 +35,7 @@ public static partial class Program
                 version = LauncherBuildInfo.Version,
                 platform = LauncherBuildInfo.Platform,
                 edition = LauncherBuildInfo.Edition.ToString(),
+                enrollmentWizardVersion = 1,
                 defaultResumeCacheBytes = ResumeCache.DefaultPortableBudget,
                 resumeCacheBytes = ResumeCache.EffectiveBudget(config),
                 resumeCacheSource = config.Performance.ResumeCacheBytes is null ? "default" : "configured"

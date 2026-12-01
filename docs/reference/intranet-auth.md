@@ -27,6 +27,8 @@ Windows PowerShell에서 다음 명령을 사용합니다. Linux에서는 `./UeD
 .\UeDtLauncher.exe enroll finish --profile .\company-enrollment.json --session .\enrollment\enrollment-session.json --output .\launcher.config.json | Out-Host
 ```
 
+Linux 설치기가 출력하는 두 명령도 같은 등록 마법사를 사용합니다. 예전 설치 안내에 따라 PC 이름과 같은 ID의 서명키가 이미 있으면 같은 이름으로 준비를 다시 실행해 그 키를 사용합니다. 구형 공개 요청이 있는 출력 폴더와 충돌하면 기존 요청을 보관하고 새 `--output` 폴더를 지정합니다. 그 폴더의 세션 파일을 완료 명령에 지정하세요. 다른 ID의 이름 충돌은 기존 키를 보존하고 운영자와 새 PC 이름을 확인해 진행합니다. [Linux portable 설치](service-mode.md#linux-사용자-소유-portable-설치)
+
 서버 터미널에서 직접 실행할 경우 아래처럼 미리보기의 `fingerprint`를 사용합니다. 파일 경로는 PC가 전달한 실제 이름을 쓰고 승인된 개발자 PC의 업로드 권한을 함께 등록할 때는 두 명령에 `--allow-upload`를 추가합니다. 트랙은 `--grant`를 반복해 지정합니다.
 
 ```bash

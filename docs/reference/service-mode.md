@@ -89,13 +89,17 @@ Linux 클라이언트에서 평소 실행하는 계정으로 승인된 [설치 �
 python3 ./install-linux-portable.py --archive ./linux-x64.tar.gz --sha256 "$APPROVED_SHA256" --config "$HOME/uedt/pc/launcher.config.json"
 ```
 
+신규 PC가 승인된 등록 프로필을 이미 받았다면 같은 명령에 `--enrollment-profile "$HOME/uedt/pc/company-enrollment.json"`을 추가합니다. 준비·완료 명령에 그 경로가 채워집니다. 프로필이 아직 없다면 승인된 경로에서 받은 뒤 출력된 두 명령에 동일한 원본 경로를 지정합니다.
+
 설치기는 SHA-256, Linux x86-64 ELF, glibc 및 게시본 시작을 확인한 뒤 실행 파일을 교체합니다. 이전 실행 파일은 같은 디렉터리의 `UeDtLauncher.previous`로 보관합니다. 같은 실행 파일로 재실행하면 해당 백업을 계속 사용합니다. 기존 파일과 디렉터리 소유자는 UID로 확인하고 기본 설치는 기존 디렉터리 권한을 유지합니다.
 
 기본 설치는 부모의 공유 쓰기 권한을 허용하며, 설치 대상 디렉터리는 현재 사용자 소유이고 그룹·기타 계정의 쓰기가 닫혀 있어야 합니다. 대상에 공유 쓰기가 열려 있으면 기본적으로 중단합니다. 사용자 소유 대상은 같은 명령에 `--fix-permissions`를 추가해 그 디렉터리만 `0755`로 바꿀 수 있습니다. 다른 UID 소유이면 `--install-dir`에 현재 사용자 전용 경로를 지정하세요. `--allow-shared-dir`는 공유 대상에 대한 명시적 선택이며 다른 계정이 실행 파일을 바꿀 수 있다는 경고가 표시됩니다. 두 옵션 모두 부모와 기존 설정 파일의 모드를 보존합니다.
 
 설치기의 새 작업 디렉터리와 소유 표식은 각각 0700과 0600입니다. 중단 후에는 작업 디렉터리 밖의 소유 표식과 일치하는 사본을 잠금 안에서 회수합니다. 표식이 공개되기 전에 중단되면 보관 데이터가 들어가기 전의 비공개 디렉터리나 미게시 표식이 남을 수 있습니다. 설치기는 이런 미등록 경로를 건드리지 않고 다음 설치를 진행합니다. 기존 config, 키, 설치 앱, 캐시 및 런처 업데이트 슬롯은 보존됩니다. 자체 업데이트는 해당 설치의 서명된 권장판을 기존 규칙에 따라 선택합니다.
 
-등록을 마치고 기존 설정을 쓰는 PC는 출력된 `run --config`로 실행합니다. 등록 전 PC는 출력된 `enroll prepare`로 공개 등록 요청을 만들고 운영자 승인 뒤 `enroll finish`로 설정을 완료합니다. 이어받기 예산은 portable의 `performance.resumeCacheBytes`가 빠지거나 null이면 4 GiB, 양수면 그 값, 0이면 비활성입니다. 파일 재사용은 서명 검증된 정확한 릴리스에서 이뤄집니다.
+등록을 마치고 기존 설정을 쓰는 PC는 출력된 `run --config`로 실행합니다. 등록 전 PC는 출력된 `enroll prepare --profile`에서 예시 PC 이름을 바꿔 실행합니다. 공개 요청 파일 한 개를 운영자에게 전달한 뒤 `enroll finish --profile … --session …`으로 지정한 설정 경로에 구성을 저장하고 진단합니다. 마법사를 지원하지 않는 게시본에는 승인된 새 게시본을 요청하는 안내가 표시됩니다. [Portable PC 등록 마법사](intranet-auth.md#portable-pc-등록-마법사)
+
+이어받기 예산은 portable의 `performance.resumeCacheBytes`가 빠지거나 null이면 4 GiB, 양수면 그 값, 0이면 비활성입니다. 파일 재사용은 서명 검증된 정확한 릴리스에서 이뤄집니다.
 
 배포 담당자는 소스 체크아웃에서 `bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive`로 기존 게시 디렉터리와 별도 `publish/linux-x64.tar.gz` 및 SHA-256 파일을 만듭니다. 설치기 및 승인한 체크섬은 신뢰된 경로로 전달합니다.
 

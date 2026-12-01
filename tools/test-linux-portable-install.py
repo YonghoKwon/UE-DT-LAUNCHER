@@ -5,6 +5,7 @@ from ci_text import configure_console
 configure_console()
 
 import argparse
+import base64
 from contextlib import contextmanager
 import fcntl
 import gzip
@@ -17,10 +18,12 @@ import re
 import shutil
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -46,8 +49,9 @@ def sha256(path):
 def run(command, directory, expected=0):
     home = directory / "home"
     home.mkdir(exist_ok=True)
+    (home / "data").mkdir(exist_ok=True)
     env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
-               PYTHONIOENCODING="ascii:strict")
+               XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict")
     proc = subprocess.run(command, cwd=str(directory), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
     stdout = proc.stdout.decode("utf-8")
     stderr = proc.stderr.decode("utf-8")
@@ -55,7 +59,101 @@ def run(command, directory, expected=0):
     return stdout + stderr
 
 
-def test(launcher, old_launcher, root, archive=None):
+def next_command(output, prefix):
+    return shlex.split(next(line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)))
+
+
+@contextmanager
+def enrollment_server(server, root, signing):
+    if server is None:
+        yield "http://127.0.0.1:1", None
+        return
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    origin = "http://127.0.0.1:{}".format(port)
+    store, policy, settings = (root / name for name in ("store", "policy.json", "server.json"))
+    store.mkdir()
+    policy.write_text('{"clients":[]}', encoding="utf-8")
+    settings.write_text(json.dumps({"root": str(store), "listenUrl": origin, "publicUrl": origin,
+        "signingKeyPath": str(signing), "signingKeyId": "installer-proof", "policyPath": str(policy),
+        "authenticationMode": "request-signature-v1"}), encoding="utf-8")
+    with (root / "enrollment-server.log").open("wb") as log:
+        owner = subprocess.Popen([str(server), "serve", "--config", str(settings)], stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 20
+            while owner.poll() is None and time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        break
+                except OSError:
+                    time.sleep(.2)
+            else:
+                raise AssertionError("The isolated enrollment server did not start.")
+            yield origin, settings
+        finally:
+            if owner.poll() is None:
+                owner.terminate()
+                try:
+                    owner.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    owner.kill()
+                    owner.wait()
+
+
+def verify_enrollment(installed, config, invoke, root, server):
+    signing, public = root / "proof-signing.pem", root / "proof-public.pem"
+    run([str(installed), "generate-signing-key", "--private-key", str(signing), "--public-key", str(public)], root)
+    profile = root / "trusted profile.json"
+    pem = public.read_text(encoding="utf-8")
+    spki = base64.b64decode("".join(pem.strip().splitlines()[1:-1]))
+    with enrollment_server(server, root, signing) as (origin, settings):
+        profile.write_text(json.dumps({"schemaVersion": 1, "serverUrl": origin, "projectId": "demo",
+            "environment": "prod", "channel": "stable", "role": "general", "signingKeyId": "installer-proof",
+            "publicKeyPem": pem, "publicKeySha256": hashlib.sha256(spki).hexdigest()}), encoding="utf-8")
+        profile_hash = sha256(profile)
+        assert "충돌" in invoke(settings=profile, expected=1, enrollment_profile=profile)
+        output = invoke(enrollment_profile=profile)
+        prepare = next_command(output, "등록 전 PC: ")
+        finish = next_command(output, "등록 승인 뒤: ")
+        for command in (prepare, finish):
+            assert command[0] == str(installed) and command[command.index("--profile") + 1] == str(profile)
+        assert not config.exists() and sha256(profile) == profile_hash
+
+        legacy = root / "old-enrollment"
+        run([str(installed), "enroll", "prepare", "--storage", "portable", "--name", "lab-pc01",
+             "--key-id", "lab-pc01", "--client", "lab-pc01", "--output", str(legacy)], root)
+        old_request = legacy / "lab-pc01.enroll.json"
+        old_hash = sha256(old_request)
+        key, = (root / "home").rglob("lab-pc01.keycred")
+        original_key = sha256(key)
+        same_directory = prepare[:-1] + [str(legacy)]
+        assert "새 폴더를 --output" in run(same_directory, root, expected=2)
+        assert sha256(old_request) == old_hash and sha256(key) == original_key
+        run(prepare, root)
+        session = Path(finish[finish.index("--session") + 1])
+        request, = session.parent.glob("*.enroll.json")
+        bundle = json.loads(request.read_text(encoding="utf-8"))
+        old_bundle = json.loads(old_request.read_text(encoding="utf-8"))
+        assert bundle["keyId"] == "lab-pc01" and bundle["publicKeyPem"] == old_bundle["publicKeyPem"]
+        assert json.loads(session.read_text(encoding="utf-8"))["bundle"] == bundle
+        original_session = sha256(session)
+        run(prepare, root)
+        assert sha256(key) == original_key and sha256(old_request) == old_hash and sha256(session) == original_session
+        assert not config.exists()
+        if settings is not None:
+            args = [str(server), "client-enroll", "--request", str(request), "--address", "127.0.0.1",
+                    "--grant", "demo:prod:stable", "--config", str(settings)]
+            preview = json.loads(run(args + ["--dry-run"], root))
+            run(args + ["--confirm", preview["fingerprint"]], root)
+            assert "런처 구성을 저장했습니다" in run(finish, root)
+            assert json.loads(config.read_text(encoding="utf-8"))["security"]["credentialName"] == "lab-pc01"
+            report = json.loads(config.with_name(config.name + ".doctor.json").read_text(encoding="utf-8"))
+            assert report["confirmed"] and report["configurationSha256"] == sha256(config)
+            assert sha256(key) == original_key and sha256(profile) == profile_hash
+
+
+def test(launcher, old_launcher, root, archive=None, server=None):
     if archive is None:
         archive = root / "approved.tar.gz"
         with write_tar(archive) as bundle:
@@ -70,20 +168,22 @@ def test(launcher, old_launcher, root, archive=None):
     config = pc / "launcher.config.json"
     installed = install / NAME
 
-    def invoke(bundle=archive, digest=approved_sha, destination=install, expected=0, settings=config, wrapper=None, permission=None):
+    def invoke(bundle=archive, digest=approved_sha, destination=install, expected=0, settings=config, wrapper=None,
+               permission=None, enrollment_profile=None):
         prefix = [sys.executable, INSTALLER] if wrapper is None else [sys.executable, "-c", wrapper, INSTALLER]
         args = ["--archive", str(bundle), "--sha256", digest, "--install-dir", str(destination), "--config", str(settings)]
         if permission is not None:
             args.append(permission)
+        if enrollment_profile is not None:
+            args += ["--enrollment-profile", str(enrollment_profile)]
         return run(prefix + args, root, expected)
 
     assert "SHA-256" in invoke(digest="0" * 64, expected=1)
     assert not install.exists() and not config.exists()
     first = invoke()
-    next_step = next(line.split(": ", 1)[1] for line in first.splitlines() if line.startswith("등록 전 PC: "))
-    assert "--profile" not in next_step and "4294967296" in first
-    run(shlex.split(next_step), root)
-    assert (root / "enrollment/lab-pc01.enroll.json").is_file()
+    next_step = next_command(first, "등록 전 PC: ")
+    assert next_step[next_step.index("--profile") + 1] == "./company-enrollment.json"
+    assert "승인된 사내 등록 프로필을 받으세요" in first and "4294967296" in first
     assert os.access(str(installed), os.X_OK)
     assert sha256(installed) == sha256(launcher)
     assert not config.exists() and not (install / (NAME + ".previous")).exists()
@@ -91,6 +191,7 @@ def test(launcher, old_launcher, root, archive=None):
     build_info = json.loads(run([str(installed), "--build-info"], root))
     assert set(build_info) == {"version", "edition", "platform"}
     assert build_info["platform"] == "linux-x64"
+    verify_enrollment(installed, config, invoke, root, server)
 
     if old_launcher:
         shutil.copyfile(str(old_launcher), str(installed))
@@ -109,6 +210,7 @@ def test(launcher, old_launcher, root, archive=None):
     config_sha = sha256(config)
     updated = invoke()
     assert "2147483648" in updated and "기존 설정" in updated and "run --config" in updated
+    assert "enroll prepare" not in updated and "enroll finish" not in updated
     assert sha256(installed) == sha256(launcher)
     assert sha256(install / (NAME + ".previous")) == old_sha
     assert sha256(config) == config_sha and all(sha256(item) == value for item, value in state.items())
@@ -328,11 +430,13 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True)
     parser.add_argument("--legacy-launcher", type=Path)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--distribution-server", type=Path)
     args = parser.parse_args()
     assert os.geteuid() != 0, "Run the proof as a normal Linux account"
     with tempfile.TemporaryDirectory(prefix="uedt-portable-proof-") as root:
         test(args.launcher.resolve(strict=True), args.legacy_launcher.resolve(strict=True) if args.legacy_launcher else None,
-             Path(root), args.archive.resolve(strict=True) if args.archive else None)
+             Path(root), args.archive.resolve(strict=True) if args.archive else None,
+             args.distribution_server.resolve(strict=True) if args.distribution_server else None)
     print("PASS: published Linux bootstrap, atomic replacement, config/cache preservation, archive and lock refusals")
 
 

@@ -76,8 +76,8 @@ internal static partial class EnrollmentWizard
         var sessionPath = Path.Combine(Path.GetFullPath(directory), SessionFileName);
         if (!File.Exists(sessionPath))
         {
-            var pem = Program.EnrollmentPublicKey(name, keyId, layout);
-            var bundle = Program.CreateEnrollmentBundle(name, keyId, pem);
+            var key = Program.EnrollmentPublicKey(name, keyId, layout, allowLegacyName: true);
+            var bundle = Program.CreateEnrollmentBundle(name, key.KeyId, key.PublicKeyPem);
             var observation = await ObserveAsync(profile.Validate(), bundle.ObservationDigest());
             var sessionCandidate = new EnrollmentSession(1, LauncherBuildInfo.Platform, profile, bundle with { Observation = observation });
             try { await JsonFiles.WriteAsync(sessionPath, sessionCandidate, overwrite: false); }
@@ -88,7 +88,11 @@ internal static partial class EnrollmentWizard
         if (session.Profile != profile || session.Bundle.ClientId != name)
             throw new InvalidDataException("This folder contains a different enrollment. Choose a new folder.");
         var requestPath = RequestPath(sessionPath, session.Bundle);
-        await PublishUnchangedAsync(requestPath, JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options));
+        try { await PublishUnchangedAsync(requestPath, JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options)); }
+        catch (IOException) when (File.Exists(requestPath))
+        {
+            throw new CliArgumentException("출력 폴더의 기존 공개 요청을 확인하세요. 구형 요청이 있는 경우 해당 파일을 보관하고 새 폴더를 --output에 지정해 같은 PC 이름으로 다시 시작하세요.");
+        }
         return new(requestPath, sessionPath, session.Bundle.Observation is not null);
     }
 
@@ -103,11 +107,12 @@ internal static partial class EnrollmentWizard
     {
         var session = await ReadAsync<EnrollmentSession>(path);
         if (session.SchemaVersion != 1 || session.Platform != LauncherBuildInfo.Platform || session.Profile is null || session.Bundle is null ||
-            session.Bundle.ClientId is null || session.Bundle.KeyId != KeyId(session.Bundle.ClientId))
+            session.Bundle.ClientId is null ||
+            (session.Bundle.KeyId != KeyId(session.Bundle.ClientId) && session.Bundle.KeyId != session.Bundle.ClientId))
             throw new InvalidDataException("Invalid enrollment session.");
         _ = session.Profile.Validate();
         var pem = Program.EnrollmentPublicKey(session.Bundle.ClientId, session.Bundle.KeyId, DeviceCredentials.StorageLayout("portable"), create: false);
-        if (session.Bundle.PublicKeyPem != pem) throw new InvalidDataException("The session does not match the device key on this PC.");
+        if (session.Bundle.PublicKeyPem != pem.PublicKeyPem) throw new InvalidDataException("The session does not match the device key on this PC.");
         return session;
     }
 
