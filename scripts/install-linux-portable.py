@@ -200,9 +200,15 @@ def check_destination(directory, create=False):
         if not stat.S_ISDIR(info.st_mode):
             raise InstallError("연결되지 않은 사용자 소유 설치 경로를 선택하세요: " + str(path))
         if path == directory and (info.st_uid != os.geteuid() or not os.access(str(path), os.W_OK | os.X_OK)):
-            raise InstallError("현재 사용자가 설치 디렉터리를 소유하고 쓸 수 있어야 합니다: " + str(path))
+            raise InstallError("현재 사용자가 소유하고 쓸 수 있는 전용 경로를 --install-dir로 지정하세요: " + str(path))
     if (directory / "UeDtLauncher.Agent").exists() or (directory / "UeDtLauncher.Agent").is_symlink():
         raise InstallError("Agent가 있는 관리형 경로입니다. 별도의 portable 디렉터리를 선택하세요.")
+
+
+def require_private_mode(mode, permission):
+    if mode & 0o022 and permission != "shared":
+        raise InstallError("이 폴더는 다른 계정이 쓸 수 있어 안전하지 않습니다. 이 폴더 권한을 0755로 줄일까요? "
+                           "--fix-permissions로 적용하거나 --install-dir로 다른 경로를 지정하세요.")
 
 
 def owned_file(path):
@@ -322,22 +328,33 @@ def reclaim_workspace(directory):
 
 
 @contextmanager
-def installation_workspace(directory, inputs):
+def installation_workspace(directory, inputs, permission):
     protect_inputs(directory, inputs)
     check_destination(directory, create=True)
     fd = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     pinned = Path("/proc/self/fd") / str(fd)
     try:
-        verify_destination_binding(directory, pinned, inputs)
+        if permission == "fix":
+            info = os.fstat(fd)
+            if directory.resolve() != directory or identity(info) != identity(directory.lstat()) or info.st_uid != os.geteuid():
+                raise InstallError("설치 디렉터리의 실경로나 소유권이 바뀌었습니다.")
+            protect_inputs(directory, inputs)
+            if info.st_mode & 0o022:
+                os.fchmod(fd, 0o755)
+                os.fsync(fd)
+                message("설치 디렉터리 권한을 0755로 바꿨습니다: " + str(directory))
+        verify_destination_binding(directory, pinned, inputs, permission)
         with locked_workspace(pinned) as (work, lock_fd):
             yield pinned, work, (lock_fd, fd)
     finally:
         os.close(fd)
 
 
-def verify_destination_binding(directory, pinned, inputs):
-    if directory.resolve() != directory or identity(directory.lstat()) != identity(pinned.stat()) or pinned.stat().st_uid != os.geteuid():
+def verify_destination_binding(directory, pinned, inputs, permission):
+    info = pinned.stat()
+    if directory.resolve() != directory or identity(directory.lstat()) != identity(info) or info.st_uid != os.geteuid():
         raise InstallError("설치 디렉터리의 실경로나 소유권이 바뀌었습니다.")
+    require_private_mode(info.st_mode, permission)
     protect_inputs(directory, inputs)
 
 
@@ -391,8 +408,8 @@ def sync_directory(path):
         os.close(fd)
 
 
-def publish_launcher(directory, pinned, payload, inputs):
-    verify_destination_binding(directory, pinned, inputs)
+def publish_launcher(directory, pinned, payload, inputs, permission):
+    verify_destination_binding(directory, pinned, inputs, permission)
     current, previous = pinned / LAUNCHER, pinned / PREVIOUS
     old = owned_file(current)
     owned_file(previous)
@@ -413,10 +430,10 @@ def publish_launcher(directory, pinned, payload, inputs):
             os.fchmod(copy.fileno(), stat.S_IMODE(old.st_mode) & 0o777)
             copy.flush()
             os.fsync(copy.fileno())
-        verify_destination_binding(directory, pinned, inputs)
+        verify_destination_binding(directory, pinned, inputs, permission)
         os.replace(str(prior), str(previous))
         sync_directory(pinned)
-    verify_destination_binding(directory, pinned, inputs)
+    verify_destination_binding(directory, pinned, inputs, permission)
     os.replace(str(payload), str(current))
     sync_directory(pinned)
     return "교체 완료" if old is not None else "설치 완료", required, free
@@ -428,6 +445,11 @@ def main():
     parser.add_argument("--sha256", required=True, help="expected SHA-256 from an independently trusted source")
     parser.add_argument("--install-dir", default=DEFAULT_DIR, help="user-owned launcher directory")
     parser.add_argument("--config", help="existing or planned portable configuration path")
+    permissions = parser.add_mutually_exclusive_group()
+    permissions.add_argument("--fix-permissions", dest="permission", action="store_const", const="fix",
+                             help="set the user-owned launcher directory to 0755 if others can write to it")
+    permissions.add_argument("--allow-shared-dir", dest="permission", action="store_const", const="shared",
+                             help="accept a user-owned shared-writable launcher directory with a warning")
     args = parser.parse_args()
     try:
         if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64") or os.geteuid() == 0:
@@ -442,12 +464,16 @@ def main():
         archive = args.archive.absolute()
         inputs = {config: input_binding(config), archive: input_binding(archive)}
         check_destination(directory)
+        if directory.exists() and args.permission != "fix":
+            require_private_mode(directory.lstat().st_mode, args.permission)
         protect_inputs(directory, inputs)
         require_digest(archive, args.sha256)
-        with installation_workspace(directory, inputs) as (pinned, work, held_fds):
+        if args.permission == "shared":
+            message("경고: 공유 쓰기 경로를 명시적으로 허용했습니다. 다른 계정이 실행 파일을 바꿀 수 있습니다.", sys.stderr)
+        with installation_workspace(directory, inputs, args.permission) as (pinned, work, held_fds):
             payload = verified_launcher(archive, args.sha256, work)
             info, configured = probe_launcher(payload, config, work, version_tuple(match[1]), held_fds)
-            outcome, required, free = publish_launcher(directory, pinned, payload, inputs)
+            outcome, required, free = publish_launcher(directory, pinned, payload, inputs, args.permission)
         executable = shlex.quote(str(directory / LAUNCHER))
         message("{}: {} ({}, glibc {}, 사용자 UID {})".format(
             outcome, directory / LAUNCHER, info["version"], match[1], os.geteuid()))

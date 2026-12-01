@@ -70,10 +70,12 @@ def test(launcher, old_launcher, root, archive=None):
     config = pc / "launcher.config.json"
     installed = install / NAME
 
-    def invoke(bundle=archive, digest=approved_sha, destination=install, expected=0, settings=config, wrapper=None):
+    def invoke(bundle=archive, digest=approved_sha, destination=install, expected=0, settings=config, wrapper=None, permission=None):
         prefix = [sys.executable, INSTALLER] if wrapper is None else [sys.executable, "-c", wrapper, INSTALLER]
-        return run(prefix + ["--archive", str(bundle), "--sha256", digest,
-                             "--install-dir", str(destination), "--config", str(settings)], root, expected)
+        args = ["--archive", str(bundle), "--sha256", digest, "--install-dir", str(destination), "--config", str(settings)]
+        if permission is not None:
+            args.append(permission)
+        return run(prefix + args, root, expected)
 
     assert "SHA-256" in invoke(digest="0" * 64, expected=1)
     assert not install.exists() and not config.exists()
@@ -182,7 +184,7 @@ def test(launcher, old_launcher, root, archive=None):
     closed = root / "read-only"
     closed.mkdir(mode=0o500)
     try:
-        assert "쓸 수 있어야" in invoke(destination=closed, expected=1)
+        assert "전용 경로" in invoke(destination=closed, expected=1)
     finally:
         closed.chmod(0o700)
     assert sha256(installed) == sha256(launcher)
@@ -264,7 +266,8 @@ def test_umasks(invoke, root, launcher):
         preamble = IMPORT_INSTALLER + "\nos.umask({})\n".format(mask)
         normal = preamble + "sys.exit(module.main())"
         def call(wrapper=normal, expected=0):
-            return invoke(destination=install, settings=settings, wrapper=wrapper, expected=expected)
+            return invoke(destination=install, settings=settings, wrapper=wrapper, expected=expected,
+                          permission="--allow-shared-dir")
         assert "교체 완료" in call()
         assert "이미 설치됨" in call()
         assert sha256(previous) == initial and not receipt.exists()
@@ -306,6 +309,18 @@ sys.exit(module.main())
         assert sha256(settings) == config_sha
         assert settings.stat().st_mode & 0o777 == 0o666
         assert install.stat().st_mode & 0o777 == 0o777
+
+    private = root / "sticky-launcher"
+    private.mkdir()
+    private.chmod(0o1777)
+    assert "--fix-permissions" in invoke(destination=private, expected=1)
+    assert private.stat().st_mode & 0o7777 == 0o1777
+    assert not list(private.iterdir())
+    invoke(destination=private, permission="--fix-permissions", digest="0" * 64, expected=1)
+    assert private.stat().st_mode & 0o7777 == 0o1777
+    assert "권한을 0755로" in invoke(destination=private, permission="--fix-permissions")
+    assert private.stat().st_mode & 0o7777 == 0o755
+    assert sha256(private / NAME) == sha256(launcher)
 
 
 def main():
