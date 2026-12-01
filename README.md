@@ -35,6 +35,8 @@ nginx를 통해 허용된 PC가 Catalog·파일을 받습니다. 관리형에서
 
 Windows portable GUI와 Linux portable CLI는 권한이 있는 런처 권장판을 받아 다음 시작에 적용합니다. Linux는 승인된 tar.gz를 사용자 소유 경로에 한 명령으로 설치 또는 교체할 수 있습니다. 관리형 런처 업데이트는 관리자가 진행합니다. [Linux portable 설치](docs/reference/service-mode.md#linux-사용자-소유-portable-설치) · [portable 런처 업데이트](docs/reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)
 
+신규 Linux PC는 설치 완료 안내에서 공개 등록 요청을 만들고 운영자 승인 뒤 같은 사내 프로필과 세션으로 등록을 마칩니다. 이미 받은 승인 프로필은 설치기에 `--enrollment-profile`로 지정합니다. [신규 PC 등록](docs/reference/intranet-auth.md#portable-pc-등록-마법사)
+
 ## 배포 흐름
 
 ```mermaid
@@ -68,6 +70,8 @@ flowchart TD
 3. `./dt-setup.sh verify` 후 PC 공개키와 허용 정책을 등록합니다. [서버 설치와 관리자 인계](docs/reference/distribution-workflow.md#dt2prod-설치와-nginx-전환) · [PC 등록](docs/reference/intranet-auth.md)
 
 운영 콘솔 13번과 `client list`로 등록 PC를 조회하고 `client set-address`, `client revoke`로 관리합니다. [등록 PC 조회·주소 변경·폐기](docs/reference/intranet-auth.md#등록-pc-조회주소-변경폐기)
+
+Portable PC 한 대를 추가할 때는 런처와 사내 등록 프로필을 함께 전달합니다. PC에서 만든 공개 요청 파일 한 개를 운영 콘솔 14번으로 등록하면 PC에서 설정과 온라인 진단을 마칠 수 있습니다. [PC 등록 마법사](docs/reference/intranet-auth.md#portable-pc-등록-마법사)
 4. 트랙별 공개 버전 수는 `usage`로 확인합니다. 운영자가 `release prune`을 미리 보고 확인한 뒤 보관합니다. 첫 보관 전에는 오프라인 백업을 만들고 검증합니다. [공개 릴리스 버전 정리](docs/reference/distribution-workflow.md#공개-릴리스-버전-정리)
 
 트랙 상한과 보관 기간은 콘솔 11번 또는 `retention-policy`에서 기본값과 프로젝트별 값으로 설정합니다. [프로젝트별 버전 보관 정책](docs/reference/distribution-workflow.md#프로젝트별-버전-보관-정책)

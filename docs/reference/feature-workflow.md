@@ -64,8 +64,8 @@ flowchart LR
 |---|---:|---|---|---|
 | 처음 한 번 | A1 | 개발 담당 / 소스 저장소 | 런처·Agent·배포 서버 `dotnet publish` | OS별 실행 폴더 준비 |
 | 처음 한 번 | A2 | `dt2prod`·root / RHEL Bash | 번들 검사 → `check`·`install`·`admin-request` → root의 nginx 적용 → `verify`. 사용자 unit 전제인 linger는 필요 시 설치 전에 준비 | 로컬 `/dt` XFS, 사용자 서비스와 loopback·공개 Catalog 401 |
-| PC 추가 시 | A3 | 관리자 / 서버와 PC | 사내 HTTP `enroll prepare` → 서버 `client-enroll`; 기존 HTTPS는 토큰 | 공개키, PC IP와 허용 트랙 등록 |
-| PC 추가 시 | A4 | 관리자 / 클라이언트 PC | `enroll finish`로 운영 설정, 관리형은 별도 GUI 표시 설정과 서비스 반영 | Portable 온라인 진단, 관리형은 반영 후 진단 |
+| PC 추가 시 | A3 | PC 사용자·서버 운영자 | Portable **이 PC 등록** 또는 `enroll prepare --profile` → 공개 요청 전달 → 서버 콘솔 14에서 확인한 허용 주소 입력, 미리보기·확인 | 공개키, 명시한 허용 IP/CIDR과 승인 트랙 등록 |
+| PC 추가 시 | A4 | 사용자 / Portable PC | **등록 확인 및 진단** 또는 승인된 원본 프로필을 지정해 `enroll finish --profile … --session …` | 확인된 운영 설정 및 온라인 진단 저장 |
 | 버전마다 | B1 | 개발자 / Unreal·작업 PC | Windows/Linux 각각 패키징·ZIP | 완성된 ZIP |
 | 버전마다 | B2 | 개발자 / Windows PowerShell·Linux 터미널 | 회사 FTP는 `prepare-package`로 UE 구조를 판별하고 확인 후 패키지를 생성. 승인된 SSH는 `upload --zip …` | 새 작업 폴더의 ZIP과 release.json |
 | 버전마다 | B3 | 개발자·`dt2prod` / 작업 PC·Linux | SSH는 `upload` 후 `upload status --upload-id ID --wait`. 회사 FTP는 `/dt/store/ftp-inbox/upload-<버전>/`로 전송 후 `/dt/tools/uedt-intake.sh`를 실행 | 최종 ZIP + JSON, 동일 작업의 상태 확인 |
@@ -92,9 +92,10 @@ flowchart LR
 ```mermaid
 flowchart LR
     publishA["A1 개발 담당: OS별 게시"] --> installA["A2 dt2prod 설치 · root nginx 적용 · dt2prod 검증"]
-    installA --> prepareA["A3 PC 관리자: enroll prepare"]
-    prepareA --> enrollA["A3 서버 관리자: client-enroll dry-run과 적용"]
-    enrollA --> finishA["A4 PC 관리자: enroll finish, 서비스 반영과 doctor"]
+    installA --> prepareA["A3 Portable PC: 등록 요청 생성"]
+    prepareA -->|"공개 요청 파일 전달"| enrollA["A3 서버 운영자: IP·권한 미리보기와 수동 확인"]
+    enrollA --> finishA["A4 Portable PC: 등록 확인 및 온라인 진단"]
+    installA --> batchA["A3·A4 관리형: 기존 등록, Agent 반영과 진단"]
 ```
 
 ### A1. 실행 프로그램 만들기 — 개발 PC, 저장소 루트
@@ -157,6 +158,10 @@ Server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 별도 관리자 관리 설치를 검토할 때는 전용 계정과 배치 경로를 해당 운영 설정에 맞춥니다. [서버 권한·구조·용량](distribution-workflow.md#1-서버-준비)
 
 ### A3. PC 권한·토큰 등록 — 관리자
+
+Portable PC 한 대는 사내 프로필과 함께 받은 Windows 일반/개발자 런처의 **이 PC 등록** 또는 Windows/Linux의 `enroll prepare --profile`을 사용합니다. 공개 요청 파일 한 개를 전달한 뒤 서버 운영자는 콘솔 14번에서 별도로 확인한 허용 IP/CIDR과 승인할 권한을 입력합니다. PC에서 등록 확인과 진단을 함께 마칩니다. [Portable PC 등록 마법사](intranet-auth.md#portable-pc-등록-마법사)
+
+관리형이나 여러 대를 등록하는 경우 다음 명령을 사용합니다.
 
 | 담당 / 위치 | 입력과 명령 | 정상 결과 |
 |---|---|---|

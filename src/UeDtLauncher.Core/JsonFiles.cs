@@ -22,7 +22,14 @@ public static class JsonFiles
     public static async Task WriteAsync<T>(string path, T value, CancellationToken cancellationToken = default)
         =>await WriteAsync(path,value,true,cancellationToken);
 
-    public static async Task WriteAsync<T>(string path,T value,bool overwrite,CancellationToken cancellationToken=default)
+    public static Task WriteAsync<T>(string path,T value,bool overwrite,CancellationToken cancellationToken=default) =>
+        PublishAsync(path, (stream, token) => JsonSerializer.SerializeAsync(stream, value, Options, token), overwrite, cancellationToken);
+
+    internal static Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool overwrite, CancellationToken cancellationToken = default) =>
+        PublishAsync(path, (stream, token) => stream.WriteAsync(value, token).AsTask(), overwrite, cancellationToken);
+
+    private static async Task PublishAsync(string path, Func<FileStream, CancellationToken, Task> write, bool overwrite,
+        CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath);
@@ -43,7 +50,7 @@ public static class JsonFiles
                              bufferSize: 4096,
                              FileOptions.Asynchronous | FileOptions.WriteThrough))
             {
-                await JsonSerializer.SerializeAsync(stream, value, Options, cancellationToken);
+                await write(stream, cancellationToken);
                 await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }

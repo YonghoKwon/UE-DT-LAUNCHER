@@ -4,12 +4,14 @@ namespace UeDtLauncher.Distribution;
 
 public static class DistributionClientAddress
 {
+    internal const string ProxyHeader = "X-Distribution-Client-IP";
+
     public static IPAddress? Resolve(IPAddress? peer, IReadOnlyList<string?> canonical)
     {
         if (peer is null) return null;
-        if (canonical.Count != 0 && IPAddress.IsLoopback(peer))
-            return canonical.Count == 1 && IPAddress.TryParse(canonical[0], out var value) ? value : null;
-        return peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer;
+        if (peer.IsIPv4MappedToIPv6) peer = peer.MapToIPv4();
+        if (!IPAddress.IsLoopback(peer) || canonical.Count == 0) return peer;
+        return canonical.Count == 1 && IPAddress.TryParse(canonical[0], out var value) ? value : null;
     }
 }
 
