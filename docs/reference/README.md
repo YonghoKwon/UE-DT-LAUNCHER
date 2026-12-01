@@ -1,5 +1,7 @@
 # 참고 자료 색인
 
+<a id="현재-운영-문서-색인"></a>
+
 현재 작업 절차는 [역할별 문서](../README.md)에서 시작하세요. 이 폴더의 이전 운영 문서 경로는 새 절차로 연결합니다. [스프린트 검증](archive/validation/local-completion-validation.md), [생성 당시 진행표](archive/validation/local-completion-progress.md), [현황 이력](archive/history/status-log.md)은 각 기록의 환경과 시점에 해당합니다.
 
 | 루트 정본 | 역할 |
