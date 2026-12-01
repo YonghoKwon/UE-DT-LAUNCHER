@@ -106,6 +106,10 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         ]});
         using var oldSource = WithSource(fixture.Http.BaseAddress!, "127.0.0.1");
         using var newSource = WithSource(fixture.Http.BaseAddress!, "127.0.0.2");
+        // Like the product client, use one live challenge per key and a fresh nonce
+        // on each request. Challenge issuance has its own rate limit.
+        var targetChallenge = await fixture.Challenge();
+        var otherChallenge = await fixture.Challenge("pc-b-key");
 
         await Check("before-target", oldSource, "pc-key", fixture.Private, true, false);
         await Check("before-new-address", newSource, "pc-key", fixture.Private, false, false, HttpStatusCode.Forbidden);
@@ -150,8 +154,9 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         async Task Check(string stage, HttpClient client, string keyId, string privatePem, bool canStable, bool canBeta,
             HttpStatusCode catalogStatus = HttpStatusCode.OK)
         {
+            var challenge = keyId == "pc-key" ? targetChallenge : otherChallenge;
             var catalog = fixture.Proof("/api/v1/catalog?selectionPolicy=" + PromotionCatalog.SelectionPolicy) with { KeyId = keyId };
-            using var catalogRequest = fixture.Message(catalog, await fixture.Challenge(keyId), privatePem: privatePem);
+            using var catalogRequest = fixture.Message(catalog, challenge, privatePem: privatePem);
             using var catalogResponse = await client.SendAsync(catalogRequest);
             Assert.Equal(catalogStatus, catalogResponse.StatusCode);
             if (catalogStatus == HttpStatusCode.OK)
@@ -168,14 +173,14 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
             {
                 var path = "/releases/" + release.ReleaseId;
                 var manifest = fixture.Proof(path + "/manifest.json") with { KeyId = keyId };
-                using var manifestRequest = fixture.Message(manifest, await fixture.Challenge(keyId), privatePem: privatePem);
+                using var manifestRequest = fixture.Message(manifest, challenge, privatePem: privatePem);
                 using var manifestResponse = await client.SendAsync(manifestRequest);
                 Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden, manifestResponse.StatusCode);
                 if (allowed) Assert.Equal(release.Metadata.Version,
                     (await manifestResponse.Content.ReadFromJsonAsync<LauncherManifest>(JsonFiles.Options))!.Version);
 
                 var range = fixture.Proof(path + "/files/game.bin") with { KeyId = keyId };
-                using var rangeRequest = fixture.Message(range, await fixture.Challenge(keyId), "bytes=3-", privatePem: privatePem);
+                using var rangeRequest = fixture.Message(range, challenge, "bytes=3-", privatePem: privatePem);
                 using var rangeResponse = await client.SendAsync(rangeRequest);
                 Assert.Equal(allowed ? HttpStatusCode.PartialContent : HttpStatusCode.Forbidden, rangeResponse.StatusCode);
                 if (allowed) Assert.Equal("defghij", await rangeResponse.Content.ReadAsStringAsync());
@@ -189,11 +194,10 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
             var data = SidecarPackageValidator.SerializeForGeneration(beta.Metadata);
             var digest = UploadProtocol.Digest(data);
             var proof = fixture.Proof(path) with { Method = "PUT" };
-            var challenge = await fixture.Challenge();
-            var signed = RequestSignatures.SignUpload(proof, challenge, data.Length, digest, fixture.Private);
+            var signed = RequestSignatures.SignUpload(proof, targetChallenge, data.Length, digest, fixture.Private);
             using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent(data) };
             request.Content.Headers.TryAddWithoutValidation("Content-Digest", digest);
-            request.Headers.Add(RequestSignatures.ChallengeHeader, challenge);
+            request.Headers.Add(RequestSignatures.ChallengeHeader, targetChallenge);
             request.Headers.Add("Signature-Input", signed.Input);
             request.Headers.Add("Signature", signed.Signature);
             using var response = await newSource.SendAsync(request);
