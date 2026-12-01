@@ -1,10 +1,17 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using UeDtLauncher;
 using UeDtLauncher.Distribution;
 using UeDtLauncher.Distribution.Authority;
 
 CliErrors.ConfigureRedirectedConsole();
 var reportingUsage = false;
+var publishDirectory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+var crashLogRoot = OperatingSystem.IsLinux() &&
+    (publishDirectory == "/dt/publish/dt-current/server-linux-x64" ||
+     Regex.IsMatch(publishDirectory, @"\A/dt/publish/dt-versions/release-[a-f0-9]{64}/server-linux-x64\z"))
+    ? "/dt/config/distribution-logs"
+    : null;
 try
 {
 var arguments = args.ToList();
@@ -324,7 +331,8 @@ catch (IntakeOperationException error)
 catch(Exception error)
 {
     var supportId = CliErrors.Write(Console.Error, error, args.Contains("--error-details", StringComparer.OrdinalIgnoreCase), server: true);
-    if (!reportingUsage) CrashReporter.Report(error, "distribution-command:" + supportId);
+    if (!reportingUsage)
+        CrashReporter.Report(error, "distribution-command:" + supportId, crashLogRoot);
     Environment.ExitCode=1;
 }
 

@@ -229,7 +229,7 @@ public static class CrashReporter
 
     public static string? Report(Exception exception, string source) => Report(exception, source, logRoot: null);
 
-    internal static string? Report(Exception exception, string source, string? logRoot)
+    public static string? Report(Exception exception, string source, string? logRoot)
     {
         if (Interlocked.Exchange(ref _reporting, 1) != 0) return null;
         try

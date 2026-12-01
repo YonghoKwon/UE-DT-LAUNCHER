@@ -41,11 +41,13 @@
    ./dt-setup.sh verify
    ```
 
-   사용자 unit은 `journalctl --user -u ue-dt-distribution.service`, crond는 `/dt/.dt-setup/cron.log`로 확인합니다. 재부팅·실제 PC 인증·Range는 [운영 인수](operational-acceptance.md)에서 기록합니다.
+   사용자 unit은 `journalctl --user -u ue-dt-distribution.service`, crond는 `/dt/.dt-setup/cron.log`로 확인합니다. 설치 도구로 배치한 서버 CLI의 crash 보고서는 `/dt/config/distribution-logs/`에 저장됩니다. 재부팅·실제 PC 인증·Range는 [운영 인수](operational-acceptance.md)에서 기록합니다.
 
 ## 업데이트와 원복
 
 **운영자 / Linux 서버 Bash**에서 승인된 변경 시간에 실행합니다. 새 번들의 해시를 검증하고 기존 설치 설정 파일을 지정하세요. 갱신 전 [오프라인 백업](maintenance.md#오프라인-백업과-복원)과 키 백업을 확인합니다. [권위 형식 호환](project-appearance.md#업데이트와-원복-호환)과 이전 서버의 지원 형식도 확인합니다.
+
+이전 서버가 게시 폴더의 `server-linux-x64/logs/`에 남긴 정상 형식의 crash 보고서는 제자리에 보관합니다. 갱신 후와 원복 후 검증에는 새 번들의 `dt-setup.sh verify`를 사용하세요. 게시 파일의 변경이나 다른 추가 파일을 발견하면 검증이 중단됩니다.
 
 ```bash
 config=/dt/config-approved/dt-setup.conf

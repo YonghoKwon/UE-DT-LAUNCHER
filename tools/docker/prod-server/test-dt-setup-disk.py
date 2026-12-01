@@ -45,7 +45,7 @@ def publish(project, version, environment):
         assert receipt["state"] == "pending", receipt["state"]
         run(SERVER, "approve", receipt["id"], "--config", CONFIG)
     except AssertionError:
-        for report in sorted((SERVER.parent / "logs").glob("crash-*.json"))[-1:]:
+        for report in sorted((CONFIG.parent / "distribution-logs").glob("crash-*.json"))[-1:]:
             print("Fixture publication failure {} {}: {}".format(project, version, json.loads(report.read_text())["message"]))
         raise
     released = STORE / "releases" / project / environment / "stable" / version / "linux-x64"
