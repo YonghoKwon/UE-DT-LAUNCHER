@@ -11,11 +11,25 @@ public static class DistributionHttp
 {
     public static async Task RunAsync(IntakeStore store)
     {
+        PruneOfflineProjectAssets(store);
         await using var app = CreateApplication(store);
         var scanner = Task.Run(() => UploadStatusScanner.RunAsync(store,
             error => app.Logger.LogWarning("업로드 상태 파일을 갱신할 수 없습니다. 서버 상태 폴더를 확인하세요. ({ErrorType})",
                 error.GetType().Name), app.Lifetime.ApplicationStopping));
         await app.RunAsync(); await scanner;
+    }
+
+    private static void PruneOfflineProjectAssets(IntakeStore store)
+    {
+        if (!Directory.Exists(store.Authority.DataPath(ProjectImage.Directory))) return;
+        DistributionMaintenanceLease lease;
+        try { lease = DistributionMaintenanceLease.Acquire(store.Root, exclusive: true, create: false); }
+        catch (IOException) { return; } // Active workers keep their snapshot until the next offline startup.
+        using (lease)
+        {
+            ReleaseRetention.RejectPending(store.Root);
+            store.Catalog.PruneProjectAssets(lease);
+        }
     }
 
     public static WebApplication CreateApplication(IntakeStore store)

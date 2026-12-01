@@ -60,6 +60,27 @@ internal sealed partial class CatalogAuthority
             image.Verify(snapshot.Store.DataPath(image.StoragePath));
     }
 
+    internal void PruneProjectAssets(DistributionMaintenanceLease maintenance) =>
+        maintenance.UseExclusive(store.Root, () =>
+        {
+            var snapshot = store.ReadSnapshot();
+            var directory = store.DataPath(ProjectImage.Directory);
+            var protectedNames = ReferencedProjectAssets(snapshot).Select(image => image.FileName).ToHashSet(StringComparer.Ordinal);
+            AuthorityDisk.FlushDirectory(store.DirectoryPath);
+            foreach (var file in new DirectoryInfo(directory).EnumerateFiles())
+            {
+                if (protectedNames.Contains(file.Name) || !ProjectImage.IsFileName(file.Name) ||
+                    (file.Attributes & FileAttributes.ReparsePoint) != 0 || file.Length is <= 0 or > ProjectImage.MaxBytes)
+                    continue;
+                using (var stream = AuthorityDisk.OpenReader(store.DataPath(ProjectImage.Directory + "/" + file.Name)))
+                    if (!string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)), file.Name[..64],
+                        StringComparison.OrdinalIgnoreCase)) continue;
+                file.Delete();
+            }
+            AuthorityDisk.FlushDirectory(directory);
+            return true;
+        });
+
     private void WriteProjectImage(ProjectImageInput input)
     {
         if (input.Bytes.Length != input.Image.Size || AuthorityDocuments.Hash(input.Bytes) != input.Image.Sha256)

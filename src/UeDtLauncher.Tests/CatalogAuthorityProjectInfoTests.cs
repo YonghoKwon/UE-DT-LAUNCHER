@@ -148,6 +148,10 @@ public sealed partial class CatalogAuthorityTests
         catalog.ChangeProject("demo", 2, "unset", new(), []);
         await Assert.ThrowsAsync<InvalidDataException>(() => DistributionBackup.ActivateAsync(stale, settings, true));
         Assert.True(File.Exists(Path.Combine(stale, "restore-staged.json")));
+        using var offline = DistributionMaintenanceLease.Acquire(settings.Root, exclusive: true, create: false);
+        catalog.PruneProjectAssets(offline);
+        Assert.False(File.Exists(fixture.Authority.DataPath(one.Image.StoragePath)));
+        Assert.True(File.Exists(fixture.Authority.DataPath(two.Image.StoragePath)));
     }
 
     [Fact]

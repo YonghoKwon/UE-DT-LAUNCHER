@@ -83,6 +83,10 @@ public sealed partial class MainWindow : Window
             history?.Finish(HasProject ? LauncherHistoryResult.Completed : LauncherHistoryResult.Waiting);
             return true;
         }
+        catch (OperationCanceledException) when (_projectCardLifetime.IsCancellationRequested)
+        {
+            return false;
+        }
         catch (Exception ex)
         {
             history?.Finish(LauncherHistoryResult.Failed);
