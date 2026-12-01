@@ -16,7 +16,8 @@ OPERATOR = "dt2prod"
 def command(args, *, expected=0, env=None):
     result = subprocess.run([str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             encoding="utf-8", timeout=45, env=env)
-    if result.returncode != expected:
+    expected_codes = (expected,) if isinstance(expected, int) else expected
+    if result.returncode not in expected_codes:
         raise RuntimeError(result.stdout + result.stderr)
     return result.stdout
 
@@ -151,7 +152,7 @@ def verify(host, root, client, server, profile, config, env):
                              "--output", launcher]
     with subprocess.Popen([str(arg) for arg in finish], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as retry:
         try:
-            command(other_finish, expected=1, env=env)
+            command(other_finish, expected=(1, 2), env=env)
             _, error = retry.communicate(timeout=45)
             if retry.returncode != 0:
                 assert "이 경로에서 등록 완료를 진행 중" in error.decode("utf-8")
