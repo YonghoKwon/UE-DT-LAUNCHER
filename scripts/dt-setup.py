@@ -1194,8 +1194,9 @@ def rollback(state):
     previous = history[-1] if history else None
     if previous:
         check_version(previous)
-    with catalog_selection_guard(), mutation("rollback") as tx:
+    with catalog_selection_guard(), contextlib.ExitStack() as stack:
         check_rollback_compatibility(state["active"], previous)
+        tx = stack.enter_context(mutation("rollback"))
         tx.service(mode, service_active(mode))
         stop(mode)
         tx.link(CURRENT, previous)

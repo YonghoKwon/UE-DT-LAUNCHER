@@ -623,7 +623,7 @@ def before_service(self, mode, restart):
         ["script", "-q", "-e", "-c", server + " project-info set --project project-info-proof "
          "--display-name Raced --config " + config, "/dev/null"],
         input=b"project-info-proof\n", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
-    if claim.returncode == 0 or b"Type the project ID" not in claim.stdout or b"IOException:" not in claim.stdout:
+    if claim.returncode == 0 or b"Type the project ID" not in claim.stdout or b"ERROR [catalog-format-lock]" not in claim.stdout:
         raise AssertionError("Confirmed project info could cross the publish selection guard")
     raise setup.SetupError("fixture stopped before service mutation")
 
@@ -651,7 +651,7 @@ PYTHON
         expect_failure bash -c 'printf "project-info-proof\n" | runuser -u dt2prod -- script -q -e -c "$1" /dev/null' \
             _ "$prior_publish/server-linux-x64/UeDtLauncher.DistributionServer project-info set --project project-info-proof --display-name Stale --config $config" > "$root/project-info-stale" 2>&1
         grep -qF 'Type the project ID' "$root/project-info-stale"
-        grep -qF 'InvalidOperationException:' "$root/project-info-stale"
+        grep -qF 'ERROR [catalog-format-inactive-publish]' "$root/project-info-stale"
         as_user "$prior_publish/server-linux-x64/UeDtLauncher.DistributionServer" release format --config "$config" |
             grep -xE '1|2'
         setup "$two" update
