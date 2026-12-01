@@ -60,16 +60,27 @@ def run(*command, expected, phase):
     with log.open('w', encoding='utf-8') as output:
         result=subprocess.run([launcher,*command,'--config',str(config)],env=environment,stdout=output,stderr=output,timeout=30)
     assert result.returncode==expected, f'{phase}: exit={result.returncode}, expected={expected}'
+    service_errors = {
+        '[Service] An error occurred while sending the request.': 'send-request',
+        '[Service] The SSL connection could not be established, see inner exception.': 'ssl-connect',
+        '[Service] Application did not remain running.': 'payload-exited',
+        '[Service] Health check failed; manual recovery is required.': 'health-status',
+    }
+    for line in reversed(log.read_text(encoding='utf-8',errors='replace').splitlines()):
+        if line.startswith('[Service]'):
+            return service_errors.get(line, 'other-service-error')
+    return 'no-service-error'
 
 def recover(phase):
     run('runtime','recover','--confirm-stopped','--service-selection','--version','1',expected=0,phase=phase)
 
 child=None
 try:
-    run('service','--once',expected=1,phase='health-failure')
+    failure=run('service','--once',expected=1,phase='health-failure')
     assert health_entered.is_set(), (
-        f'health-failure: health endpoint not reached, tlsConnected={tls_server.tls_connected.is_set()}, '
-        f'manifestRequested={tls_server.manifest_requested.is_set()}'
+        f'health-failure: health endpoint not reached, serviceError={failure}, tlsConnected={tls_server.tls_connected.is_set()}, '
+        f'manifestRequested={tls_server.manifest_requested.is_set()}, manifestSent={tls_server.manifest_sent.is_set()}, '
+        f'signatureSent={tls_server.signature_sent.is_set()}, payloadSent={tls_server.payload_sent.is_set()}'
     )
     assert json.loads(snapshot.read_text(encoding='utf-8'))['phase']==2
     deadline=time.monotonic()+2
