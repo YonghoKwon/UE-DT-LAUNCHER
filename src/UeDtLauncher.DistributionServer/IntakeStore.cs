@@ -123,7 +123,8 @@ public sealed partial class IntakeStore
                 }
                 if (copied != metadata.PackageSize) throw new InvalidDataException("ZIP truncated while capturing upload.");
             }
-            await SidecarPackageValidator.ValidateAndExtractAsync(capturedZip, metadata, Path.Combine(snapshot, "payload"), Settings.Limits, token, progress, availableBytes);
+            await SidecarPackageValidator.ValidateAndExtractAsync(capturedZip, metadata, Path.Combine(snapshot, "payload"),
+                Settings.Limits, token, progress, availableBytes, enforceUnrealTrack: true);
             progress.Report(new("awaiting-approval", metadata.PackageSize, metadata.PackageSize, 0));
             job = Get(id) with { State = "pending", Snapshot = snapshot, Message = BuildTrackWarning(metadata) };
         }

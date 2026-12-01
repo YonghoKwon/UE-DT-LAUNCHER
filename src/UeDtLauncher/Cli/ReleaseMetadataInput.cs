@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace UeDtLauncher;
 
 internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDictionary<string, string> Sources,
-    PublishPackageArchive.Detection? Detection)
+    PublishPackageArchive.Detection? Detection, bool AutoPrepare)
 {
     private const int MaxNotesBytes = 64 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -84,9 +84,9 @@ internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDi
         }
 
         metadata.Notes = notesFile is null ? notes : await ReadNotesAsync(notesFile);
-        return new(metadata, sources, auto ? new(build, platform,
+        return new(metadata, sources, detectPackage ? new(build, platform,
             CliArguments.Get(args, "--environment"), CliArguments.Get(args, "--channel"), includeSymbols,
-            profile.BuildTracks, profile.Environment, profile.Channel) : null);
+            profile.BuildTracks, Required: auto) : null, auto);
     }
 
     public static string RequireZip(string? zip)

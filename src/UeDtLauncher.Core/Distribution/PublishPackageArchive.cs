@@ -20,7 +20,7 @@ public static class PublishPackageArchive
 {
     private sealed record Item(string Name, bool Directory, long Bytes, Func<Stream>? Open);
     internal sealed record Detection(string? Build, string? Platform, string? Environment, string? Channel, bool IncludeDebugSymbols,
-        IReadOnlyDictionary<string, UploadBuildTrack>? BuildTracks = null, string? ProfileEnvironment = null, string? ProfileChannel = null);
+        IReadOnlyDictionary<string, UploadBuildTrack>? BuildTracks = null, bool Required = true);
 
     public static Task<PublishPackagePlan> PrepareAsync(string source, ReleaseSidecar release, string? destination,
         CancellationToken token = default) => PrepareAsync(source, release, destination, null, token);
@@ -44,16 +44,11 @@ public static class PublishPackageArchive
         }).ToList();
 
         var layout = detection is null ? null : UnrealPackageBuild.Detect(items.Where(item => !item.Directory).Select(item => item.Name),
-            detection.Build, detection.Platform);
+            detection.Build, detection.Platform, detection.Required);
         if (layout is not null)
         {
-            var track = UnrealPackageBuild.DefaultTrack(layout.Build);
-            var configured = detection!.BuildTracks?.GetValueOrDefault(layout.Build);
-            release.Build = layout.Build;
-            release.Platform = layout.Platform;
+            ApplyBuild(release, layout, detection!);
             release.EntryPoint = layout.EntryPoint;
-            release.Environment = detection.Environment ?? configured?.Environment ?? detection.ProfileEnvironment ?? track.Environment;
-            release.Channel = detection.Channel ?? configured?.Channel ?? detection.ProfileChannel ?? track.Channel;
         }
         var comparer = release.Platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var wrapper = release.Platform == "windows-x64" ? "Windows" : "Linux";
@@ -146,6 +141,35 @@ public static class PublishPackageArchive
     {
         var relative = Path.GetRelativePath(source, output);
         return !Path.IsPathRooted(relative) && relative.Split(Path.DirectorySeparatorChar)[0] != "..";
+    }
+
+    internal static void ClassifyExistingZip(string source, ReleaseSidecar release, Detection detection)
+    {
+        using var zip = ZipFile.OpenRead(source);
+        if (zip.Entries.Count > new ZipIntakeLimits().MaxFiles) throw new InvalidDataException("ZIP entry limit exceeded.");
+        var layout = UnrealPackageBuild.Detect(zip.Entries.Select(PackagePathTree.Inspect)
+            .Where(item => !item.Directory).Select(item => item.Path), detection.Build, detection.Platform, detection.Required);
+        if (layout is null) return;
+        ApplyBuild(release, layout, detection);
+        if (layout.Platform != "linux-x64") return;
+        var prefix = release.PayloadRoot == "." ? "" : ReleaseSidecar.Relative(release.PayloadRoot) + "/";
+        var rootedBinary = (layout.Root is null ? "" : layout.Root + "/") + layout.Binary;
+        if (!rootedBinary.StartsWith(prefix, StringComparison.Ordinal))
+            throw new CliArgumentException("The detected binary is outside --payload-root.");
+        release.ExecutablePaths = release.ExecutablePaths.Concat([release.EntryPoint, rootedBinary[prefix.Length..]])
+            .Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    private static void ApplyBuild(ReleaseSidecar release, UnrealPackageBuild.Layout layout, Detection detection)
+    {
+        var track = UnrealPackageBuild.DefaultTrack(layout.Build);
+        var configured = detection.BuildTracks?.GetValueOrDefault(layout.Build);
+        release.Build = layout.Build;
+        release.Platform = layout.Platform;
+        release.Environment = detection.Environment ?? configured?.Environment ?? track.Environment;
+        release.Channel = detection.Channel ?? configured?.Channel ?? track.Channel;
+        if (UnrealPackageBuild.UsesGeneralTrack(release.Build, release.Environment, release.Channel))
+            throw new CliArgumentException("Development packages cannot use prod/stable. Choose dev/beta or another restricted track.");
     }
 
     private static IEnumerable<Item> ReadFolder(string root, int limit)

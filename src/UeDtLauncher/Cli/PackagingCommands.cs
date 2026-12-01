@@ -8,18 +8,22 @@ public static partial class Program
     {
         var input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true);
         var zip = ReleaseMetadataInput.RequireZip(Get(args, "--zip"));
-        if (input.Detection is not null)
+        if (input.AutoPrepare)
             return await GenerateDetectedPackageAsync(args, zip, input);
         if (Has(args, "--dry-run") || Get(args, "--output-dir") is not null)
             throw new CliArgumentException("Omit --entry-point or supply --build to prepare an Unreal package.");
         var output = Get(args, "--output") ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(zip))!, "release.json");
+        PublishPackageArchive.ClassifyExistingZip(zip, input.Metadata, input.Detection!);
         try { await SidecarPackageValidator.GenerateAsync(zip, output, input.Metadata); }
         catch (ReleaseDocumentSizeException)
         {
             throw new CliArgumentException("release.json exceeds 1 MiB.");
         }
         Console.WriteLine("외부 release.json 생성 완료");
-        input.WriteSummary(Console.Out);
+        if (input.Metadata.Build is { } build)
+            Console.WriteLine($"Detected {build}: {input.Metadata.ReleaseId}");
+        else
+            input.WriteSummary(Console.Out);
         return 0;
     }
 

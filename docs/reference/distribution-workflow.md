@@ -240,11 +240,11 @@ flowchart LR
 
 미리보기에서 빌드, 플랫폼, 갈래, 진입점, 실제 바이너리, 파일 수와 압축 해제 용량을 확인하고 `y`를 입력합니다. 생성된 `package.zip`과 `release.json`을 출력된 `FtpDirectory`에 함께 올린 뒤 전송을 닫고 운영자에게 `IntakeCommand`를 전달합니다. 이 명령은 로컬 패키지를 준비합니다. 기본 출력은 원본 옆 새 폴더입니다. 다른 위치는 `--output-dir`로 지정합니다. `--dry-run`은 미리보기만 표시합니다. 자동화에서는 `--confirm`으로 생성을 승인합니다.
 
-Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로젝트별 매핑은 프로필의 `buildTracks`에 빌드별 `environment`와 `channel`을 설정합니다. 예를 들어 `"buildTracks": {"development": {"environment": "dev", "channel": "dev"}}`를 사용합니다. 명령줄 `--environment`와 `--channel`이 우선합니다. 서버는 기본 매핑과 다른 접수를 `pending`으로 유지하고 운영자에게 경고합니다. PC의 접근 범위는 서버의 트랙 grant로 정해지므로 일반 PC용 갈래에 Development를 배치하기 전에 권한을 확인합니다.
+Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로젝트별 매핑은 프로필의 `buildTracks`에 설정합니다. 예를 들어 `"buildTracks": {"development": {"environment": "dev", "channel": "dev"}}`를 사용합니다. 명령줄 `--environment`와 `--channel`이 우선합니다. UE 빌드 판별 시 기존 프로필의 공통 `environment`·`channel` 대신 빌드별 규칙을 적용합니다. `prod/stable`은 일반 PC용 Shipping 갈래입니다. 도구와 서버는 그 갈래의 Development 패키지를 거부합니다. 서버는 접수와 승인 시 ZIP의 실행 파일을 확인하고, 허용된 사용자 지정 갈래는 `pending`으로 접수하면서 운영자에게 경고합니다.
 
-ZIP 최상위 폴더가 없으면 `Windows/` 또는 `Linux/`로 감쌉니다. 자동 판별은 이름이 일치하는 UE 바이너리와 루트 진입점을 확인합니다. 두 빌드가 섞인 경우 `--build shipping` 또는 `--build development`로 대상 바이너리 종류를 지정합니다. 해당 종류의 후보가 여러 개면 패키지를 분리합니다. Development의 `.debug`와 `.sym`은 기본 제외하며 `--include-debug-symbols`로 포함할 수 있습니다. 미리보기에는 심볼 파일 수와 전체 압축 해제 용량 차이가 표시됩니다.
+ZIP 최상위 폴더가 없으면 `Windows/` 또는 `Linux/`로 감쌉니다. 자동 판별은 이름이 일치하는 UE 바이너리와 루트 진입점을 확인합니다. `--build shipping` 또는 `--build development`로 기대한 빌드 종류를 지정할 수 있습니다. Shipping과 Development가 섞여 있으면 후보 경로가 표시되며, 빌드별 별도 패키지를 준비해야 합니다. 같은 빌드 후보가 여러 개면 플랫폼이 다른 경우 `--platform`을 지정하거나 프로젝트별로 패키지를 분리합니다. Development의 `.debug`와 `.sym`은 기본 제외하며 `--include-debug-symbols`로 포함할 수 있습니다. 미리보기에는 심볼 파일 수와 전체 압축 해제 용량 차이가 표시됩니다.
 
-기존 외부 JSON 생성 방식은 `release-metadata --entry-point …`로 사용할 수 있습니다. UE 구조를 자동 처리하려면 진입점을 생략하고 `--dry-run`으로 확인한 뒤 `--confirm --output-dir <새 폴더>`로 ZIP과 JSON을 생성합니다.
+기존 ZIP에 외부 JSON만 붙일 때는 `release-metadata --entry-point …`를 사용합니다. 이 경로에서도 확인할 수 있는 UE 빌드와 갈래를 기록합니다. ZIP 정리와 심볼 제외가 필요하면 진입점을 생략하고 `--dry-run`으로 확인한 뒤 `--confirm --output-dir <새 폴더>`로 ZIP과 JSON을 생성합니다.
 
 #### 수동 Windows ZIP 생성과 이전 검증
 

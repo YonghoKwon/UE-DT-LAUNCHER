@@ -46,7 +46,7 @@ public sealed class ApprovedPublisher(IntakeStore store)
         var progress = store.Progress(id, work.ClaimId, observer);
         Directory.CreateDirectory(build);
         var payload = await SidecarPackageValidator.ValidateAndExtractAsync(Path.Combine(snapshot, metadata.PackageFile), metadata,
-            Path.Combine(build, "unpacked"), store.Settings.Limits, token, progress, store.AvailableBytes);
+            Path.Combine(build, "unpacked"), store.Settings.Limits, token, progress, store.AvailableBytes, enforceUnrealTrack: true);
         var staged = Path.Combine(build, "release"); Directory.CreateDirectory(staged);
         Directory.Move(payload, Path.Combine(staged, "files"));
         var final = SafePath.ResolveInsideChecked(store.Root, "releases/" + metadata.ReleaseId);

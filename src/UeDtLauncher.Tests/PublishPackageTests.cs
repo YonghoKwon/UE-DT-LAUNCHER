@@ -29,6 +29,82 @@ public sealed class PublishPackageTests : IDisposable
     public void Dispose() => Directory.Delete(root, recursive: true);
 
     [Fact]
+    public async Task DevelopmentCannotEnterTheGeneralTrackOrBeDownloadedWithTheGeneralGrant()
+    {
+        async Task<IntakeJob> Ingest(ReleaseSidecar release, params string[] binaries)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(store.Root, "incoming", release.Version)).FullName;
+            var zip = Path.Combine(folder, "package.zip");
+            using (var archive = System.IO.Compression.ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                ZipFile(archive, "Windows/Demo.exe", "entry");
+                foreach (var binary in binaries) ZipFile(archive, "Windows/Demo/Binaries/Win64/" + binary, "fixture");
+            }
+            release.ProjectId = "demo";
+            release.EntryPoint = "Demo.exe";
+            release.PayloadRoot = "Windows";
+            await SidecarPackageValidator.GenerateAsync(zip, Path.Combine(folder, "release.json"), release);
+            return await store.IngestAsync(folder);
+        }
+
+        var legacy = await Ingest(new() { Version = "legacy" }, "Demo.exe");
+        Assert.Equal("failed", legacy.State);
+        Assert.Contains("cannot use prod/stable", legacy.Message);
+        var mixed = await Ingest(new() { Version = "mixed", Build = "shipping" }, "Demo-Win64-Shipping.exe", "Demo.exe");
+        Assert.Equal("failed", mixed.State);
+        Assert.Contains("both Shipping and Development", mixed.Message);
+        var mislabelled = await Ingest(new() { Version = "mislabelled", Build = "shipping" }, "Demo.exe");
+        Assert.Equal("failed", mislabelled.State);
+        Assert.Contains("Declared build differs", mislabelled.Message);
+
+        var shipping = new ReleaseSidecar { Version = "1.0.0", Build = "shipping" };
+        var development = new ReleaseSidecar { Version = "2.0.0", Build = "development", Environment = "dev", Channel = "beta" };
+        foreach (var release in new[] { shipping, development })
+        {
+            var job = await Ingest(release, release.Build == "shipping" ? "Demo-Win64-Shipping.exe" : "Demo.exe");
+            Assert.Equal("pending", job.State);
+            await new ApprovedPublisher(store).ApproveAsync(job.Id);
+            new ReleasePromotions(store).Promote(new(release.ProjectId, release.Environment, release.Channel, release.Platform,
+                release.Version), 0, "isolated validation");
+        }
+
+        using var generalKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var developerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var keys = new DistributionDeviceKeys(store);
+        keys.Add("regular", new(1, "regular-key", generalKey.ExportSubjectPublicKeyInfoPem()));
+        keys.Add("developer", new(1, "developer-key", developerKey.ExportSubjectPublicKeyInfoPem()));
+        var developer = Client("developer", false);
+        developer.Grants.Add(new() { ProjectId = "demo", Environment = "dev", Channel = "beta" });
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy { Clients = [Client("regular", false), developer] });
+
+        await using var application = DistributionHttp.CreateApplication(store);
+        await application.StartAsync();
+        using var client = ClientFor(application);
+
+        async Task<string[]> Catalog(ECDsa key, string id)
+        {
+            using var response = await Send(client, key, id, HttpMethod.Get,
+                "/api/v1/catalog?selectionPolicy=explicit-promotion-v1");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var envelope = JsonSerializer.Deserialize<DistributionEnvelope>(await response.Content.ReadAsStringAsync(), JsonFiles.Options)!;
+            return JsonSerializer.Deserialize<DistributionCatalog>(Convert.FromBase64String(envelope.Payload), JsonFiles.Options)!
+                .Projects.SelectMany(project => project.Releases).Select(release => release.Build ?? "").Order().ToArray();
+        }
+
+        Assert.Equal(["shipping"], await Catalog(generalKey, "regular-key"));
+        Assert.Equal(["development", "shipping"], await Catalog(developerKey, "developer-key"));
+        foreach (var file in new[] { "manifest.json", "files/Demo/Binaries/Win64/Demo.exe" })
+        {
+            var url = "/releases/" + development.ReleaseId + "/" + file;
+            using var denied = await Send(client, generalKey, "regular-key", HttpMethod.Get, url);
+            using var allowed = await Send(client, developerKey, "developer-key", HttpMethod.Get, url);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        }
+        await application.StopAsync();
+    }
+
+    [Fact]
     public async Task SignedHttpIngressRejectsInvalidRequestsAndResumesAfterServerRestart()
     {
         using var primary = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -521,7 +597,10 @@ public sealed class PublishPackageTests : IDisposable
             request.Content.Headers.ContentLength = data.Length;
             request.Content.Headers.TryAddWithoutValidation("Content-Digest", digest);
         }
-        var signed = RequestSignatures.SignUpload(proof, challenge, data?.Length, digest, key.ExportPkcs8PrivateKeyPem());
+        var signingKey = key.ExportPkcs8PrivateKeyPem();
+        var signed = path.StartsWith(UploadProtocol.Prefix, StringComparison.Ordinal)
+            ? RequestSignatures.SignUpload(proof, challenge, data?.Length, digest, signingKey)
+            : RequestSignatures.Sign(proof, challenge, null, signingKey);
         request.Headers.Add(RequestSignatures.ChallengeHeader, challenge);
         request.Headers.Add("Signature-Input", signed.Input);
         request.Headers.Add("Signature", signed.Signature);
