@@ -87,8 +87,6 @@ class Fixture:
         if args[0] in {"up", "run", "exec", "cp", "start", "restart"}:
             if any(f"{self.project}_{role}" not in volumes for role in ("store", "config", "keys")):
                 raise RuntimeError("Refusing Compose operation with a missing owned volume")
-        if args[0] == "up":
-            os.environ["UEDT_PROD_LAN_IPV4"] = self.lan_address
         return run("docker", "compose", "-p", self.project, "-f", TEMPLATES / "compose.yaml", *args, **kwargs)
 
     @property
@@ -235,6 +233,7 @@ class Fixture:
 
     def up(self, server_multi):
         volumes = self.guard_docker()
+        os.environ["UEDT_PROD_LAN_IPV4"] = self.lan_address
         for role in ("store", "config", "keys"):
             if f"{self.project}_{role}" not in volumes:
                 self.create_volume(role)
