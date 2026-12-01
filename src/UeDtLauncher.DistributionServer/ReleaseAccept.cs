@@ -1,3 +1,4 @@
+using System.Text.Json;
 using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
@@ -36,22 +37,116 @@ internal static class ReleaseAccept
             if (timer.Elapsed > TimeSpan.FromMinutes(30)) throw new IntakeOperationException("Intake still processing. Check list/inspect before retrying.");
             await Task.Delay(TimeSpan.FromSeconds(1), token);
         }
+        return await ConfirmAsync(store, job, reason, noPromote, input, output, ftpId: null, token);
+    }
+
+    internal static async Task<int> RunFtpAsync(DistributionSettings settings, string? source, string? uploadId,
+        string? reason, bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default)
+    {
+        if (!interactive || (source is null) == (uploadId is null) ||
+            !noPromote && (string.IsNullOrWhiteSpace(reason) || reason.Length > 2048 || reason.Any(char.IsControl)))
+        {
+            if (!interactive) output.WriteLine("FTP 승인·승격에는 대화형 터미널이 필요합니다.");
+            else output.WriteLine("FTP 폴더 또는 업로드 ID 하나와 승격 사유를 선택하세요.");
+            Next(output, "서버 터미널에서 --reason 또는 --no-promote를 지정해 다시 실행하세요.");
+            return 1;
+        }
+        string? selected = uploadId;
+        try
+        {
+            var store = new IntakeStore(settings);
+            output.WriteLine("FTP 접수 상태를 확인합니다.");
+            Next(output, "접수 결과가 표시될 때까지 기다리세요.");
+            var submission = source is not null
+                ? await FtpIntake.SubmitOrResumeAsync(store, source, id =>
+                {
+                    selected = id;
+                    output.WriteLine($"FTP 업로드 ID: {id}");
+                    Next(output, "연결이 끊기면 같은 폴더 또는 이 업로드 ID로 다시 실행하세요.");
+                    output.Flush();
+                }, token)
+                : await FtpIntake.ResumeAsync(store, uploadId!, token);
+            var job = store.Get(submission.JobId);
+            if (!IntakeJobs.PathComparer.Equals(job.Source, SafePath.ResolveInsideChecked(store.Root, "incoming/ftp-" + submission.UploadId)))
+                throw new InvalidDataException("FTP intake job refers to another source.");
+            output.WriteLine($"FTP 업로드 ID: {submission.UploadId} | 작업 ID: {job.Id} | {FtpState(job.State)}");
+            if (submission.PreservedAt is { } preserved)
+                output.WriteLine("원본 보존 위치: " + HumanText.Safe(preserved));
+            if (job.State == "pending" && !submission.OriginalRemoved)
+            {
+                Next(output, "원본 정리 상태를 확인한 뒤 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
+                return 1;
+            }
+            return await ConfirmAsync(store, job, reason, noPromote, input, output, submission.UploadId, token);
+        }
+        catch (FtpSelectionException error)
+        {
+            output.WriteLine(error.Message);
+            Next(output, "기존 작업은 표시된 FTP 업로드 ID로 열고, 새 반입에는 고유한 폴더 이름을 사용하세요.");
+            return 1;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
+            UnauthorizedAccessException or ArgumentException or JsonException)
+        {
+            CliErrors.Write(output, error, server: true);
+            Next(output, selected is null
+                ? "서버의 FTP 반입 폴더와 ZIP·release.json을 확인한 뒤 다시 실행하세요."
+                : "같은 폴더 또는 업로드 ID로 다시 실행해 현재 상태를 확인하세요.");
+            return 1;
+        }
+    }
+
+    private static async Task<int> ConfirmAsync(IntakeStore store, IntakeJob job, string? reason, bool noPromote,
+        TextReader input, TextWriter output, string? ftpId, CancellationToken token)
+    {
+        var ftp = ftpId is not null;
         if (job.State is "failed" or "rejected")
         {
-            await output.WriteLineAsync($"Job {job.Id}: {job.State}. Preserved at {job.Source}. Use console 7 or retention plan --jobs {job.Id}.");
+            if (ftp) Next(output, "콘솔 2번에서 작업을 확인하고 원본이 필요 없으면 콘솔 7번에서 정리 계획을 검토하세요.");
+            else output.WriteLine($"Job {job.Id}: {job.State}. Preserved at {job.Source}. Use console 7 or retention plan --jobs {job.Id}.");
             return 1;
         }
         var publisher = new ApprovedPublisher(store);
         PublishedRelease published;
-        if (job.State == "pending")
+        string? build = null;
+        if (job.State == "pending" || ftp && job.State == "publishing")
         {
+            var directory = job.Snapshot ?? throw new InvalidDataException("Missing private snapshot.");
             var bytes = await SidecarPackageValidator.ReadDocumentAsync(
-                SafePath.ResolveInsideChecked(job.Snapshot ?? throw new InvalidDataException("Missing private snapshot."), "release.json"), token);
+                SafePath.ResolveInsideChecked(directory, "release.json"), token);
             var metadata = SidecarPackageValidator.Parse(bytes);
-            await output.WriteLineAsync($"Pending {metadata.ReleaseId} | entry {HumanText.Safe(metadata.EntryPoint)} | ZIP {metadata.PackageSize} B | job {job.Id}");
-            var confirmation = "approve " + metadata.ReleaseId;
-            await output.WriteLineAsync("Type " + confirmation);
-            if (await input.ReadLineAsync(token) != confirmation) return 1;
+            var confirmation = (ftp ? "승인 " : "approve ") + metadata.ReleaseId;
+            if (ftp)
+            {
+                build = ReadBuild(bytes);
+                var payload = SafePath.ResolveInsideChecked(directory,
+                    metadata.PayloadRoot == "." ? "payload" : "payload/" + ReleaseSidecar.Relative(metadata.PayloadRoot));
+                var count = 0;
+                long size = 0;
+                foreach (var file in DistributionBackup.Files(payload))
+                {
+                    token.ThrowIfCancellationRequested();
+                    count++;
+                    size = checked(size + new FileInfo(file).Length);
+                }
+                output.WriteLine("게시 대상");
+                Summary(output, metadata, count, size, build);
+                Next(output, $"게시하려면 '{confirmation}'을 입력하세요. 빈 줄은 취소합니다.");
+            }
+            else
+            {
+                output.WriteLine($"Pending {metadata.ReleaseId} | entry {HumanText.Safe(metadata.EntryPoint)} | ZIP {metadata.PackageSize} B | job {job.Id}");
+                output.WriteLine("Type " + confirmation);
+            }
+            if (await input.ReadLineAsync(token) != confirmation)
+            {
+                if (ftp)
+                {
+                    output.WriteLine("게시 확인이 취소되었습니다.");
+                    Next(output, "같은 폴더 또는 업로드 ID로 다시 실행해 게시 여부를 확인할 수 있습니다.");
+                }
+                return 1;
+            }
             published = await publisher.ApproveConfirmedAsync(job.Id, AuthorityDocuments.Hash(bytes), token);
         }
         else if (job.State == "published")
@@ -60,22 +155,88 @@ internal static class ReleaseAccept
         }
         else throw new IntakeOperationException("Job is not awaiting approval.");
 
-        await output.WriteLineAsync("Published " + published.ReleaseId);
-        if (noPromote) return 0;
+        output.WriteLine((ftp ? "게시 완료: " : "Published ") + published.ReleaseId);
+        if (noPromote)
+        {
+            if (ftp) Next(output, $"정확한 버전을 검증한 뒤 --ftp-upload-id {ftpId}로 다시 실행해 승격하세요.");
+            return 0;
+        }
         var release = published.Metadata;
         var selection = new ReleaseSelection(release.ProjectId, release.Environment, release.Channel, release.Platform, release.Version);
         var promotions = new ReleasePromotions(store);
         var snapshot = promotions.Inspect(selection);
-        await output.WriteLineAsync($"Current recommendation {snapshot.RecommendedRelease ?? "(none)"} | revision {snapshot.Revision} | reason {HumanText.Safe(reason)}");
-        var promote = $"promote {published.ReleaseId} {snapshot.Revision}";
-        await output.WriteLineAsync("Type " + promote);
+        var promote = ftp ? $"승격 {published.ReleaseId}" : $"promote {published.ReleaseId} {snapshot.Revision}";
+        if (ftp)
+        {
+            output.WriteLine($"현재 권장판: {snapshot.RecommendedRelease ?? "없음"} | 리비전: {snapshot.Revision}");
+            if (snapshot.History.Any(item => item.ReleaseId == published.ReleaseId))
+            {
+                output.WriteLine(snapshot.RecommendedRelease == published.ReleaseId ? "이미 현재 권장판입니다." : "이 배포의 승격 이력이 있습니다.");
+                Next(output, "현재 권장판을 확인하세요. 이전 버전으로 돌아갈 때는 콘솔 6번에서 별도로 확인하세요.");
+                return 0;
+            }
+            var manifest = await JsonFiles.ReadAsync<LauncherManifest>(
+                SafePath.ResolveInsideChecked(published.Directory, "manifest.json"), token);
+            build ??= ReadBuild(await SidecarPackageValidator.ReadDocumentAsync(
+                SafePath.ResolveInsideChecked(store.Authority.ReleaseMetadataPath, published.ReleaseId + ".json"), token));
+            output.WriteLine("승격 대상");
+            Summary(output, release, manifest.Files.Count, manifest.Files.Sum(file => file.Size), build);
+            output.WriteLine("승격 사유: " + HumanText.Safe(reason));
+            Next(output, $"권장판으로 지정하려면 '{promote}'을 입력하세요. 빈 줄은 취소합니다.");
+        }
+        else
+        {
+            output.WriteLine($"Current recommendation {snapshot.RecommendedRelease ?? "(none)"} | revision {snapshot.Revision} | reason {HumanText.Safe(reason)}");
+            output.WriteLine("Type " + promote);
+        }
         if (await input.ReadLineAsync(token) != promote)
         {
-            await output.WriteLineAsync("Published. Promotion confirmation was not received.");
+            if (ftp) Next(output, "게시되었습니다. 승격하려면 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
+            else output.WriteLine("Published. Promotion confirmation was not received.");
             return 1;
         }
+        token.ThrowIfCancellationRequested();
         var promoted = promotions.Promote(selection, snapshot.Revision, reason!);
-        await output.WriteLineAsync($"Recommended {promoted.RecommendedRelease} | revision {promoted.Revision}");
+        if (ftp)
+        {
+            output.WriteLine($"승격 완료: {promoted.RecommendedRelease} | 리비전: {promoted.Revision}");
+            Next(output, "대상 트랙에서 권장판을 확인하세요.");
+        }
+        else output.WriteLine($"Recommended {promoted.RecommendedRelease} | revision {promoted.Revision}");
         return 0;
     }
+
+    private static string? ReadBuild(byte[] bytes)
+    {
+        // WO-NEXT-13 writes an optional sidecar field. Display only the two supported values.
+        using var document = JsonDocument.Parse(bytes);
+        return document.RootElement.EnumerateObject()
+            .Where(property => property.Name.Equals("build", StringComparison.OrdinalIgnoreCase))
+            .Select(property => property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null)
+            .LastOrDefault() switch
+        {
+            "shipping" => "Shipping",
+            "development" => "Development",
+            _ => null
+        };
+    }
+
+    private static void Summary(TextWriter output, ReleaseSidecar release, int count, long size, string? build)
+    {
+        output.WriteLine($"프로젝트: {release.ProjectId} | 버전: {release.Version} | 환경: {release.Environment} | 채널: {release.Channel} | 플랫폼: {release.Platform}");
+        output.WriteLine($"파일: {count}개 | 펼친 크기: {size} B | ZIP: {release.PackageSize} B" +
+            (build is null ? "" : $" | 빌드: {build}"));
+    }
+
+    private static void Next(TextWriter output, string text) => output.WriteLine("다음 할 일: " + text);
+
+    private static string FtpState(string state) => state switch
+    {
+        "pending" => "검증 통과·승인 대기",
+        "publishing" => "게시 진행 중·재개 가능",
+        "published" => "게시 완료",
+        "failed" => "검증 실패",
+        "rejected" => "접수 거부",
+        _ => "상태 확인 필요"
+    };
 }

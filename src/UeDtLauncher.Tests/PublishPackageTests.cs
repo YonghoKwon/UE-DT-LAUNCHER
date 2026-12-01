@@ -520,6 +520,131 @@ public sealed class PublishPackageTests : IDisposable
     }
 
     [Fact]
+    public async Task GuidedFtpResumesByFolderAndIdWithoutDuplicatingPublicationOrPromotion()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "guided", valid: true, build: "shipping");
+        var output = new StringWriter();
+        const string release = "demo/prod/stable/1.0.0/windows-x64";
+        var selection = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "1.0.0");
+        var promotions = new ReleasePromotions(store);
+
+        Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, source, null, "검증 완료", false,
+            new StringReader(""), output, interactive: false));
+        Assert.True(Directory.Exists(source));
+        Assert.Empty(store.List());
+
+        Assert.Equal(1, await Run());
+        var job = Assert.Single(store.List());
+        Assert.Equal("pending", job.State);
+        Assert.False(Directory.Exists(source));
+        Assert.Equal(1, await Run($"승인 {release}\n"));
+        Assert.Equal("published", store.Get(job.Id).State);
+        Assert.Equal(0, promotions.Inspect(selection).Revision);
+        var id = Path.GetFileName(job.Source)[4..];
+        Assert.Equal(0, await Run($"승격 {release}\n", id));
+        var completedHead = store.Authority.ReadSnapshot().Head.HeadSha256;
+        Assert.Equal(0, await Run());
+        Assert.Equal(0, await Run(id: id));
+        Assert.Equal(completedHead, store.Authority.ReadSnapshot().Head.HeadSha256);
+        Assert.Single(promotions.Inspect(selection).History);
+        Assert.Single(store.List());
+        Assert.Contains("프로젝트: demo | 버전: 1.0.0 | 환경: prod | 채널: stable | 플랫폼: windows-x64", output.ToString());
+        Assert.Contains("파일: 1개 | 펼친 크기: 7 B | ZIP:", output.ToString());
+        Assert.Contains("빌드: Shipping", output.ToString());
+        Assert.Contains("승격 대상", output.ToString());
+        Assert.Contains($"'승격 {release}'", output.ToString());
+
+        await MakeDrop(inbox, "guided", valid: true, version: "2.0.0");
+        Assert.Equal(1, await Run());
+        Assert.True(Directory.Exists(source));
+        Assert.Single(store.List());
+
+        Task<int> Run(string confirmations = "", string? id = null) => ReleaseAccept.RunFtpAsync(
+            settings, id is null ? source : null, id, "검증 완료", false,
+            new StringReader(confirmations), output, interactive: true);
+    }
+
+    [Fact]
+    public async Task GuidedFtpPreparedReservationKeepsExactTargetAcrossConcurrentDrops()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var interrupted = await MakeDrop(inbox, "interrupted", valid: true);
+        var other = await MakeDrop(inbox, "other", valid: false, version: "2.0.0");
+        string? id = null;
+        await Assert.ThrowsAsync<OperationCanceledException>(() => FtpIntake.SubmitOrResumeAsync(store, interrupted, reserved =>
+        {
+            id = reserved;
+            throw new OperationCanceledException();
+        }, default));
+        Assert.True(Directory.Exists(interrupted));
+        Assert.NotNull(id);
+        var results = await Task.WhenAll(
+            FtpIntake.ResumeAsync(store, id, default),
+            FtpIntake.SubmitOrResumeAsync(store, other, _ => { }, default));
+        Assert.Equal("pending", results[0].State);
+        Assert.Equal(id, results[0].UploadId);
+        Assert.Equal("failed", results[1].State);
+        Assert.NotEqual(results[0].JobId, results[1].JobId);
+        Assert.True(Directory.Exists(results[1].PreservedAt));
+        Assert.Equal(2, store.List().Count);
+        Assert.Equal(results[0].JobId, (await FtpIntake.SubmitOrResumeAsync(store, interrupted, _ => { }, default)).JobId);
+    }
+
+    [Fact]
+    public async Task GuidedFtpStaleConfirmationPreservesTheCompetingRecommendation()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "guided", valid: true);
+        var other = await MakeDrop(Path.Combine(settings.Root, "incoming"), "other", valid: true, version: "2.0.0");
+        var otherPublished = await new ApprovedPublisher(store).ApproveAsync((await store.IngestAsync(other)).Id);
+        var promotions = new ReleasePromotions(store);
+        using var input = new PromotionRaceReader(() =>
+            promotions.Promote(new("demo", "prod", "stable", "windows-x64", "2.0.0"), 0, "other operator"));
+        Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, source, null, "검증 완료", false,
+            input, new StringWriter(), interactive: true));
+        var view = promotions.Inspect(new("demo", "prod", "stable", "windows-x64", "1.0.0"));
+        Assert.Equal(otherPublished.ReleaseId, view.RecommendedRelease);
+        Assert.Single(view.History);
+        Assert.All(store.List(), job => Assert.Equal("published", job.State));
+    }
+
+    [Fact]
+    public async Task GuidedFtpResumesAnInterruptedPublicationWithNewConfirmation()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "guided", valid: true);
+        var signingKey = await File.ReadAllTextAsync(settings.SigningKeyPath);
+        File.Delete(settings.SigningKeyPath);
+        const string release = "demo/prod/stable/1.0.0/windows-x64";
+        Assert.Equal(1, await Run($"승인 {release}\n"));
+        var job = Assert.Single(store.List());
+        Assert.Equal("publishing", job.State);
+        Assert.False(Directory.Exists(source));
+        await File.WriteAllTextAsync(settings.SigningKeyPath, signingKey);
+        Assert.Equal(1, await Run(""));
+        Assert.Equal("publishing", store.Get(job.Id).State);
+        Assert.Equal(0, await Run($"승인 {release}\n"));
+        Assert.Equal("published", Assert.Single(store.List()).State);
+        Assert.Equal(release, Assert.Single(new ApprovedPublisher(store).List()).ReleaseId);
+
+        Task<int> Run(string confirmations) => ReleaseAccept.RunFtpAsync(settings, source, null, null,
+            noPromote: true, new StringReader(confirmations), new StringWriter(), interactive: true);
+    }
+
+    private sealed class PromotionRaceReader(Action beforePromotion) : StringReader(
+        "승인 demo/prod/stable/1.0.0/windows-x64\n승격 demo/prod/stable/1.0.0/windows-x64\n")
+    {
+        private int reads;
+
+        public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            if (++reads == 2) beforePromotion();
+            return base.ReadLineAsync(cancellationToken);
+        }
+    }
+
+    [Fact]
     public async Task BulkUploadPolicyRequiresMatchingPreviewAndPreservesReadGrants()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -613,13 +738,17 @@ public sealed class PublishPackageTests : IDisposable
         PackageSize = bytes.Length, PackageSha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()
     };
 
-    private static async Task<string> MakeDrop(string inbox, string name, bool valid)
+    private static async Task<string> MakeDrop(string inbox, string name, bool valid, string version = "1.0.0", string? build = null)
     {
         var path = Directory.CreateDirectory(Path.Combine(inbox, name)).FullName;
         var zip = Path.Combine(path, "package.zip");
         using (var archive = System.IO.Compression.ZipFile.Open(zip, ZipArchiveMode.Create))
             ZipFile(archive, valid ? "game.exe" : "missing.exe", "fixture");
-        await JsonFiles.WriteAsync(Path.Combine(path, "release.json"), Metadata(await File.ReadAllBytesAsync(zip)));
+        var metadata = Metadata(await File.ReadAllBytesAsync(zip));
+        metadata.Version = version;
+        var document = JsonSerializer.SerializeToNode(metadata, JsonFiles.Options)!.AsObject();
+        if (build is not null) document["build"] = build;
+        await JsonFiles.WriteAsync(Path.Combine(path, "release.json"), document);
         return path;
     }
 

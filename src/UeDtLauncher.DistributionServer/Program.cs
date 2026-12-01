@@ -25,6 +25,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("release format reports the current catalog schema and support for catalog schema 2.");
     Console.WriteLine("retention-policy show | set [--project ID] [--max-releases-per-track N] [--archive-days D] | unset --project ID. Repeat set/unset with --confirm <preview confirmation> to save settings only.");
     Console.WriteLine("release intake-ftp --source <completed-ftp-folder>; release accept --upload-id id --reason text or --no-promote; append --config server.json.");
+    Console.WriteLine("release accept (--source <완료-FTP-폴더> | --ftp-upload-id ID) (--reason <승격-사유> | --no-promote) --config server.json");
     Console.WriteLine("console --config server.json: terminal-only Korean guided operations; approvals and promotions remain separate. --error-details shows exception types only.");
     return;
 }
@@ -165,6 +166,11 @@ if (action == "release")
     var command = arguments.ElementAtOrDefault(1) ?? "";
     if (command == "accept")
     {
+        if (arguments.Contains("--source") || arguments.Contains("--ftp-upload-id"))
+        {
+            Environment.ExitCode = await RunFtpAcceptanceAsync(settings, arguments.Skip(2).ToArray());
+            return;
+        }
         var reason = arguments.Contains("--reason") ? RequiredOption("--reason") : null;
         Environment.ExitCode = await ReleaseAccept.RunAsync(settings, RequiredOption("--upload-id"), reason,
             arguments.Contains("--no-promote"), Console.In, Console.Out, !Console.IsInputRedirected);
@@ -303,4 +309,55 @@ catch(Exception error)
     var supportId = CliErrors.Write(Console.Error, error, args.Contains("--error-details", StringComparer.OrdinalIgnoreCase), server: true);
     if (!reportingUsage) CrashReporter.Report(error, "distribution-command:" + supportId);
     Environment.ExitCode=1;
+}
+
+static async Task<int> RunFtpAcceptanceAsync(DistributionSettings settings, string[] options)
+{
+    var parsed = new Dictionary<string, string?>(StringComparer.Ordinal);
+    for (var index = 0; index < options.Length; index++)
+    {
+        var flag = options[index];
+        string? value = null;
+        if (flag is "--source" or "--ftp-upload-id" or "--reason")
+        {
+            if (index + 1 == options.Length || options[index + 1].StartsWith("--", StringComparison.Ordinal))
+                return Usage();
+            value = options[++index];
+        }
+        else if (flag != "--no-promote") return Usage();
+        if (!parsed.TryAdd(flag, value)) return Usage();
+    }
+    var source = parsed.GetValueOrDefault("--source");
+    var uploadId = parsed.GetValueOrDefault("--ftp-upload-id");
+    var reason = parsed.GetValueOrDefault("--reason");
+    var noPromote = parsed.ContainsKey("--no-promote");
+    if ((source is null) == (uploadId is null) || (reason is null) == !noPromote)
+        return Usage();
+
+    using var cancel = new CancellationTokenSource();
+    void Cancel(object? sender, ConsoleCancelEventArgs args)
+    {
+        args.Cancel = true;
+        cancel.Cancel();
+    }
+    Console.CancelKeyPress += Cancel;
+    try
+    {
+        return await ReleaseAccept.RunFtpAsync(settings, source, uploadId, reason, noPromote,
+            Console.In, Console.Out, !Console.IsInputRedirected, cancel.Token);
+    }
+    catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+    {
+        Console.WriteLine("작업을 중단했습니다.");
+        Console.WriteLine("다음 할 일: 같은 FTP 폴더 또는 업로드 ID로 다시 실행해 마지막 완료 상태를 확인하세요.");
+        return 1;
+    }
+    finally { Console.CancelKeyPress -= Cancel; }
+
+    static int Usage()
+    {
+        Console.Error.WriteLine("FTP 폴더와 업로드 ID 중 하나, 승격 사유와 게시 전용 옵션 중 하나를 지정하세요.");
+        Console.Error.WriteLine("다음 할 일: release accept --help에서 옵션을 확인하세요.");
+        return 2;
+    }
 }
