@@ -22,6 +22,7 @@ internal sealed class LauncherTray : IDisposable
     private readonly NativeMenuItem _check = CreateCheckItem();
     private readonly NativeMenuItem _lastCheck = new() { IsEnabled = false };
     private readonly NativeMenuItem _updates = new() { IsEnabled = false };
+    private readonly NativeMenuItem _work = new() { IsEnabled = false, IsVisible = false };
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
 
@@ -37,6 +38,7 @@ internal sealed class LauncherTray : IDisposable
         _menu.Items.Add(_check);
         _menu.Items.Add(_lastCheck);
         _menu.Items.Add(_updates);
+        _menu.Items.Add(_work);
         _menu.Items.Add(new NativeMenuItemSeparator());
         _menu.Items.Add(exit);
         _menu.Opening += (_, _) =>
@@ -47,8 +49,10 @@ internal sealed class LauncherTray : IDisposable
         _icon.Menu = _menu;
         _icon.Clicked += (_, _) => { if (_active) window.OpenFromTray(); };
         _window.TrayStatusChanged += Render;
+        _window.TrayWorkChanged += RenderWork;
         LauncherUpdateStartup.StatusChanged += QueueRender;
         Render();
+        RenderWork();
         TrayIcon.SetIcons(app, new TrayIcons { icon });
         _icon.IsVisible = true;
         window.EnableTray((config, platform, token) => CatalogSnapshotService.LoadAsync(config, platform, token, includeImages: false));
@@ -81,9 +85,16 @@ internal sealed class LauncherTray : IDisposable
         if (status.Projects.Count > 5)
             _rows.Add(new NativeMenuItem($"외 {status.Projects.Count - 5}개") { IsEnabled = false });
         if (_rows.Count == 0) return;
-        _menu.Items.Insert(4, _separator);
+        var afterWork = _menu.Items.IndexOf(_work) + 1;
+        _menu.Items.Insert(afterWork, _separator);
         for (var index = 0; index < _rows.Count; index++)
-            _menu.Items.Insert(5 + index, _rows[index]);
+            _menu.Items.Insert(afterWork + 1 + index, _rows[index]);
+    }
+
+    private void RenderWork()
+    {
+        _work.Header = _window.TrayWorkLabel;
+        _work.IsVisible = _work.Header is not null;
     }
 
     private void QueueRender() => Dispatcher.UIThread.Post(() =>
@@ -117,6 +128,7 @@ internal sealed class LauncherTray : IDisposable
         _disposed = true;
         LauncherUpdateStartup.StatusChanged -= QueueRender;
         _window.TrayStatusChanged -= Render;
+        _window.TrayWorkChanged -= RenderWork;
         // Avalonia removes and disposes the former icon when its collection is detached.
         TrayIcon.SetIcons(_app, null);
     }

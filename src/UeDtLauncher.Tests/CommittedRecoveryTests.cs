@@ -77,6 +77,45 @@ public class CommittedRecoveryTests
     }
 
     [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompleteExitWaitsForRestoreAndItsInspection(bool managed)
+    {
+        using var f = new Fixture(managed);
+        f.Window.Show();
+        var preview = new RollbackPreview("20261005000000", new string('b', 64),
+            "2026-10-05T00:00:00Z", "1.0.0", "1.0.0", false, true);
+        var restoration = Invoke(f.Window, "RestoreUiPreviewAsync", f.Context, f.Config, preview);
+        try
+        {
+            await f.RestoreStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var exit = f.Window.ExitFromTrayAsync();
+            Dispatcher.UIThread.RunJobs();
+            var dialog = Assert.Single(f.Dialogs);
+            var confirm = Assert.IsType<Button>(Button(dialog, "dialog-confirm"));
+            Assert.Equal("작업이 끝나면 종료", AutomationProperties.GetName(confirm));
+            Assert.Equal("계속 복원", AutomationProperties.GetName(Button(dialog, "dialog-cancel")!));
+            confirm.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(exit.IsCompleted);
+            Assert.True(f.Window.IsVisible);
+            f.RestoreFinish.SetResult();
+            await restoration.WaitAsync(TimeSpan.FromSeconds(5));
+            await Invoke(f.Window, "FinishUiOperation");
+            await exit.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(f.Window.IsVisible);
+            Assert.Equal("good", File.ReadAllText(f.Payload));
+        }
+        finally
+        {
+            f.RestoreFinish.TrySetResult();
+            await restoration;
+            await Invoke(f.Window, "FinishUiOperation");
+            foreach (var dialog in f.Dialogs.ToArray()) dialog.Close();
+        }
+    }
+
+    [AvaloniaTheory]
     [InlineData(false,"success")][InlineData(true,"success")]
     [InlineData(false,"network")][InlineData(true,"network")]
     [InlineData(false,"damaged")][InlineData(true,"damaged")]
@@ -150,7 +189,7 @@ public class CommittedRecoveryTests
         Assert.NotNull(Button(f.Window,"resume-operation"));
     }
 
-    private static Button? Button(MainWindow w,string id)=>w.GetVisualDescendants().OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
+    private static Button? Button(Window w,string id)=>w.GetVisualDescendants().OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
     private static Task Invoke(MainWindow w,string name,params object?[] args)
     {
         var method=typeof(MainWindow).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!;

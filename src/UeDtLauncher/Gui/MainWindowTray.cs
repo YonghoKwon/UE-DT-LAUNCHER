@@ -80,9 +80,14 @@ public sealed partial class MainWindow
 
     private void HideToTrayOnClose(object? sender, WindowClosingEventArgs args)
     {
-        if (_trayCatalogLoader is null || _exitingFromTray || !_preferences.KeepInTray ||
-            args.CloseReason != WindowCloseReason.WindowClosing)
+        if (_exitingFromTray || args.CloseReason != WindowCloseReason.WindowClosing) return;
+        if (_trayCatalogLoader is null || !_preferences.KeepInTray)
+        {
+            if (_trayWork is null && !_trayExitPending) return;
+            args.Cancel = true;
+            if (!_trayExitPending) Dispatcher.UIThread.Post(async () => await ExitFromTrayAsync());
             return;
+        }
 
         // Closing dialogs completes pending confirmations with their default result.
         foreach (var dialog in _openDialogs.ToArray().Reverse())
@@ -157,12 +162,18 @@ public sealed partial class MainWindow
 
     internal async Task ExitFromTrayAsync()
     {
-        if (_windowClosed || _exitingFromTray) return;
-        _exitingFromTray = true;
-        await _trayNoticeSave;
-        if (_windowClosed) return;
-        if (_releasePresentation && _presentationWindow is null) EndSession();
-        else PresentationWindow.Close();
+        if (_windowClosed || _exitingFromTray || _trayExitPending) return;
+        _trayExitPending = true;
+        try
+        {
+            if (_trayWork is { } work && !await ConfirmExitDuringTrayWorkAsync(work)) return;
+            _exitingFromTray = true;
+            await _trayNoticeSave;
+            if (_windowClosed) return;
+            if (_releasePresentation && _presentationWindow is null) EndSession();
+            else PresentationWindow.Close();
+        }
+        finally { _trayExitPending = false; }
     }
 
     private void StartStatusPolling()

@@ -93,14 +93,30 @@ public sealed partial class MainWindow
         };
         return dialog;
     }
-    private async Task<bool> ShowConfirmationAsync(string title,Control body,string actionLabel)
+    private async Task<bool> ShowConfirmationAsync(string title, Control body, string actionLabel,
+        string cancelLabel = "취소", bool allowHidden = false)
     {
-        if (_releasePresentation && !IsPresentationVisible) return false;
-        Window? dialog=null;
-        var cancel=Identify(SecondaryButton("취소",(_,_)=>dialog!.Close(false),40),"dialog-cancel","취소");
-        var accept=Identify(PrimaryButton(actionLabel,(_,_)=>dialog!.Close(true),40),"dialog-confirm",actionLabel);
-        dialog=AccessibleDialog(title,body,cancel,accept);
-        return await dialog.ShowDialog<bool>(PresentationWindow);
+        if (_releasePresentation && !IsPresentationVisible && !allowHidden) return false;
+        var owner = allowHidden && !IsPresentationVisible ? null : PresentationWindow;
+        Window? dialog = null;
+        var confirmed = false;
+        var cancel = Identify(SecondaryButton(cancelLabel, (_, _) => dialog!.Close(), 40), "dialog-cancel", cancelLabel);
+        var accept = Identify(PrimaryButton(actionLabel, (_, _) =>
+        {
+            confirmed = true;
+            dialog!.Close();
+        }, 40), "dialog-confirm", actionLabel);
+        dialog = AccessibleDialog(owner, title, body, cancel, accept);
+        if (owner is not null)
+        {
+            await dialog.ShowDialog(owner);
+            return confirmed;
+        }
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Closed += (_, _) => closed.TrySetResult();
+        dialog.Show();
+        await closed.Task;
+        return confirmed;
     }
     internal Window ShowEnterpriseSettings(bool developer) => developer ? ShowDeveloperSettings() : ShowGeneralSettings();
 
