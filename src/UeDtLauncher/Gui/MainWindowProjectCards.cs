@@ -444,7 +444,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(card.Open, $"{name} · 상세 보기");
         AutomationProperties.SetName(card.Action, card.ActionText.Text);
         ToolTip.SetTip(card.Action, status?.State == GeneralLauncherState.RuntimeBlocked
-            ? "프로그램을 종료하거나 실행 상태를 확인한 뒤 새로고침하세요." : null);
+            ? "실행 중인 프로그램이 있다면 종료한 뒤 상태 확인을 눌러 주세요." : null);
         card.Card.BorderBrush = LauncherVisualTokens.Brush(selected
             ? LauncherVisualTokens.ProjectSelectionColor(false, HighContrast)
             : LauncherVisualTokens.BorderColor(false, HighContrast));

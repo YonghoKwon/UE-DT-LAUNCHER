@@ -438,7 +438,11 @@ public sealed partial class MainWindow
             if (_viewModel.ProjectStatus is { IsInstalled: false, PreviousInstallation: { } previous })
                 versions.Children.Add(OverviewVersion("이전 설치 버전", previous.Release.Version));
             var exact = _config.VersionPolicy == "exact";
-            versions.Children.Add(OverviewVersion(exact ? "선택한 버전" : "권장 버전", LatestCatalogVersion() ?? "확인 필요"));
+            var release = exact ? null : SelectedCatalogRelease();
+            var recommended = release is { IsLatest: true } || _catalog.SelectionPolicy == CatalogRecommendation.ExplicitPolicy;
+            var versionLabel = exact ? "선택한 버전" : recommended ? "권장 버전" : "최신 배포 버전";
+            var version = exact ? _config.RequestedVersion : release?.Version;
+            versions.Children.Add(OverviewVersion(versionLabel, version ?? "확인 필요"));
             stack.Children.Add(versions);
         }
         grid.Children.Add(stack);

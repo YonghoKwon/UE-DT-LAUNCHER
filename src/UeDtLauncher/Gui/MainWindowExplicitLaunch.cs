@@ -54,6 +54,13 @@ public sealed partial class MainWindow
                 onStateChanged?.Invoke();
                 return;
             }
+            if (_cardOperation && CardAction(_viewModel.GeneralState, installation.Status,
+                recommendation is not null && !RecommendationExplained(recommendation)) != "실행")
+            {
+                onStateChanged?.Invoke();
+                _presentation.Complete(_installState, showCompletion: false);
+                return;
+            }
             token.ThrowIfCancellationRequested();
             EndCancellableUiPhase();
             var started = await _uiBackend.LaunchInstalledAsync(context, installation, token);

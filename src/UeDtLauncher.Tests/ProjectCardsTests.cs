@@ -231,6 +231,40 @@ public sealed class ProjectCardsTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task LaunchClickStopsWhenTheSameSelectionNowNeedsARecommendationNotice(bool managed)
+    {
+        using var fixture = new Fixture(managed);
+        await fixture.Refresh();
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("card-action-b")));
+
+        fixture.Backend.LastActiveVersion = "2.0.0";
+        Click(fixture.Find<Button>("card-action-b"));
+        await WaitFor(() => !fixture.Model.Running);
+
+        Assert.Equal("1.0.0", fixture.Model.ProjectStatus?.InstalledVersion);
+        Assert.Equal("2.0.0", Assert.Single(fixture.Backend.RuntimeReads).Version);
+        Assert.Equal("권장 버전 변경 안내", AutomationProperties.GetName(fixture.Find<Button>("card-action-b")));
+        Assert.True(fixture.Find<TextBlock>("card-change-b").IsEffectivelyVisible);
+        Assert.True(fixture.Find<Button>("card-open-b").IsFocused);
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, "최신 배포 버전", "권장 버전")]
+    [InlineData(true, "권장 버전", "최신 배포 버전")]
+    public async Task DetailOnlyLabelsMarkedVersionsAsRecommended(bool marked, string expected, string excluded)
+    {
+        using var fixture = new Fixture { Allowed = ["a"], MarksRecommendedVersion = marked };
+        await fixture.Refresh();
+        Assert.Contains(expected, fixture.Texts());
+        Assert.DoesNotContain(excluded, fixture.Texts());
+        Assert.Contains("1.0.0", fixture.Texts());
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task DetailUpdateGivesTheUserASeparateLaunchButton(bool managed)
     {
         using var fixture = new Fixture(managed) { Allowed = ["a"] };
@@ -723,6 +757,7 @@ public sealed class ProjectCardsTests
         private readonly string _root = Path.Combine(Path.GetTempPath(), "uedt-project-cards-" + Guid.NewGuid().ToString("N"));
         public string[] Allowed { get; set; } = ["a", "b", "c"];
         public string RecommendedVersion { get; set; } = "1.0.0";
+        public bool MarksRecommendedVersion { get; set; } = true;
         public Func<CancellationToken, Task>? BeforeCatalogLoad { get; set; }
         private string? _thumbnail;
         public LauncherDashboardViewModel Model { get; }
@@ -751,7 +786,8 @@ public sealed class ProjectCardsTests
                             DisplayName = "프로그램 " + id.ToUpperInvariant(), ThumbnailPath = id == "a" ? _thumbnail : null }).ToList(),
                         Releases = Allowed.Select(id => new CatalogReleaseOption
                         {
-                            ProjectId = id, Version = RecommendedVersion, Environment = "prod", Channel = "stable", Platform = platform, IsLatest = true
+                            ProjectId = id, Version = RecommendedVersion, Environment = "prod", Channel = "stable", Platform = platform,
+                            IsLatest = MarksRecommendedVersion
                         }).ToList()
                     };
                 }, runtimeConfigLoader: _ => Task.FromResult(Config()));
