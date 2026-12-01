@@ -413,6 +413,8 @@ Linux ZIP 내부가 `Linux/Demo.sh`, `Linux/Demo/Binaries/Linux/Demo`라면 별�
 
 `payloadRoot`는 ZIP 내부 루트, `entryPoint`와 `executablePaths`는 그 기준 경로입니다. 이미지가 필요하면 ZIP의 프로그램 루트 아래 이미지 파일을 넣고 `--hero-path assets/hero.png --thumbnail-path assets/thumbnail.png`를 지정합니다. 없으면 기본 브랜드 그래픽이 표시됩니다.
 
+별도로 반입한 이름·이미지를 현재 배포에 적용할 때는 서버에서 `dt2prod`가 `project-info set` 미리보기를 확인하고 프로젝트 ID를 입력합니다. 일반·개발자 런처는 다음 목록 확인에서 해당 값을 표시합니다. [프로젝트 정보 변경 절차](distribution-workflow.md#버전과-별도로-프로젝트-이름이미지-바꾸기)
+
 ### B3. 서버로 두 파일 올리기 — 개발 PC
 
 **쉬운 방법:** B2의 `upload` 한 명령이 B3까지 완료합니다. 같은 업로드를 아래 절차로 다시 보내지 않습니다.

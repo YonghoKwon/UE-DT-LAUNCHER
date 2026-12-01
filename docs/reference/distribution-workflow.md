@@ -402,6 +402,26 @@ PROD-01S3에서는 파일 저장소를 명시적으로 주입한 경로에서 �
 
 API v1의 `?selectionPolicy=explicit-promotion-v1` 요청은 전체 허용 승인 목록·추천을 받습니다. query 없는 구형 요청은 승격된 허용 목록만 받습니다. 서명/권한/Range·Catalog freshness 형식은 유지합니다. [검증·호환 범위](archive/validation/release-promotion-validation.md)
 
+### 버전과 별도로 프로젝트 이름·이미지 바꾸기
+
+서버 소유자 `dt2prod`가 변경합니다. FTP로 PNG 또는 JPEG를 반입한 뒤 서버 터미널에서 다음 예시를 실행합니다. `demo`와 파일 경로는 운영 대상에 맞게 바꾸세요. 관리 콘솔의 **프로젝트 정보**에서도 같은 확인 절차를 사용할 수 있습니다.
+
+```bash
+server=./UeDtLauncher.DistributionServer
+config=/dt/config/server.json
+"$server" project-info show --project demo --config "$config"
+"$server" project-info set --project demo --display-name '시뮬레이션' \
+  --hero /dt/store/ftp-inbox/demo-hero.png --thumbnail /dt/store/ftp-inbox/demo-thumb.jpg --config "$config"
+"$server" project-info unset --project demo --field hero --config "$config"
+"$server" project-info rollback --project demo --config "$config"
+```
+
+`set`에서 생략한 값은 유지됩니다. `unset`에서 `--field`를 생략하면 세 값을 모두 해제합니다. 이미지 크기는 각각 5 MiB, 각 축은 4096px까지입니다. 미리보기에서 현재·변경 후 이름과 이미지 해시·크기를 확인하고 프로젝트 ID를 입력합니다. 미리보기 이후 다른 운영자가 변경했다면 다시 확인합니다. `rollback`은 해당 프로젝트의 직전 설정을 적용합니다. FTP 원본 이미지는 운영자가 관리합니다.
+
+일반·개발자 Windows 런처가 다음 목록 확인에서 새 값을 표시합니다. 표시별 우선순위와 실패 시 대체 표시는 [런처 화면 사용자 설정](launcher-ui-customization.md)을 참고하세요. 이미지는 기존 `/releases/` 프록시 경로에서 현재 공개 릴리스에 대한 기존 권한이 있는 PC에 제공됩니다. 서버 설정에 사용하던 IP·서명/Bearer 인증과 nginx 설정을 그대로 사용합니다.
+
+첫 실제 변경은 서버 내부 HEAD와 Catalog 권위 형식을 3으로 올립니다. 신규 서버는 권위 형식 1, 2, 3을 읽습니다. 형식 3 사용 뒤의 서버 바이너리 교체에는 형식 3 지원이 필요합니다. 최초 archive가 먼저 실행된 저장소는 형식 2에서 3으로 올라가며, 형식 3에서 archive해도 3을 유지합니다. 클라이언트로 전송되는 서명 Catalog는 형식 2입니다. 오프라인 백업과 복원에는 현재·직전 프로젝트 이미지와 해시 검증이 포함됩니다. 반입한 원본과 정확한 작업 안내는 조직의 FTP 절차를 따르세요.
+
 ## 4. 클라이언트
 
 Agent 관리 설정에 `distributionServerUrl`, `installDir`(버전 설치 루트), `stateRootDir`, 공개키, credential 이름을 지정합니다. Windows 기본 위치는 ProgramData/UE-DT Launcher/config/launcher.config.json, Linux는 /etc/ue-dt-launcher/launcher.config.json입니다.

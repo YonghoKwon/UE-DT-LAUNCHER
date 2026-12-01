@@ -211,7 +211,11 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
             var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: timeout.Token);
             var project = catalog.Projects.SingleOrDefault(p => p.ProjectId == request.ProjectId);
             var asset = request.AssetKind == "hero" ? project?.Hero : project?.Thumbnail;
-            var path = await ProjectAssetCache.GetAsync(asset, config, Path.Combine(layout.StateRoot, "project-images"), timeout.Token);
+            var cache = Path.Combine(layout.StateRoot, "project-images");
+            var scoped = asset is not null && ProjectAssetCache.IsProjectInfoAsset(asset);
+            if (scoped)
+                cache = ProjectAssetCache.ScopedDirectory(cache, asset!, "agent", request.ProjectId!, request.AssetKind!);
+            var path = await ProjectAssetCache.GetAsync(asset, config, cache, timeout.Token);
             if (asset is null || path is null) return Error(request, "no-asset", "Project image is unavailable.", identity);
             await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous);
             var buffer = new byte[64 * 1024]; long offset = 0; int read;
@@ -226,6 +230,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                 offset += read;
             }
             if (offset != asset.Size) throw new InvalidDataException("Incomplete cached image.");
+            if (scoped) ProjectAssetCache.PruneScopedDirectory(path);
             return new ManagedAgentResponse { CorrelationId = request.CorrelationId, Success = true, Status = "completed", AgentVersion = AgentVersion() };
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or System.Security.Cryptography.CryptographicException or HttpRequestException or OperationCanceledException or UnauthorizedAccessException)

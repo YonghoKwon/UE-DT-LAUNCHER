@@ -107,18 +107,15 @@ public sealed partial class MainWindow : Window
     private Bitmap? CachedProjectBitmap(ProjectVisualAsset asset)
     {
         if (!asset.HasImage || asset.ResolvedPath is null) return null;
-        if (_projectVisualCache.TryGetValue(asset.ResolvedPath, out var cached)) return cached;
-        try
-        {
-            var bitmap = new Bitmap(asset.ResolvedPath);
-            _projectVisualCache[asset.ResolvedPath] = bitmap;
-            return bitmap;
-        }
-        catch
-        {
-            return null;
-        }
+        var size = ThumbnailDecodePixels(54);
+        var key = (asset.ResolvedPath, size, size);
+        if (_projectVisualCache.TryGetValue(key, out var cached)) return cached;
+        var bitmap = DecodeProjectBitmap(asset.ResolvedPath, size, size);
+        if (bitmap is not null) _projectVisualCache.Add(key, bitmap);
+        return bitmap;
     }
+
+    private int ThumbnailDecodePixels(int dip) => (int)Math.Ceiling(dip * Math.Clamp(PresentationWindow.RenderScaling, 1, 2));
 
     private Bitmap? CachedHeroBitmap(ProjectVisualAsset asset)
     {
@@ -136,7 +133,13 @@ public sealed partial class MainWindow : Window
             _heroBitmapsByWidth.Add(maxWidth, cache);
         }
         if (cache.TryGetValue(path, out var cached)) return cached;
+        var bitmap = DecodeProjectBitmap(path, maxWidth, maxWidth * 9 / 16);
+        if (bitmap is not null) cache.Add(path, bitmap);
+        return bitmap;
+    }
 
+    private static Bitmap? DecodeProjectBitmap(string path, int maxWidth, int maxHeight)
+    {
         try
         {
             using var stream = File.OpenRead(path);
@@ -152,17 +155,14 @@ public sealed partial class MainWindow : Window
                 return null;
 
             stream.Position = 0;
-            var maxHeight = maxWidth * 9 / 16;
             var widthScale = (double)maxWidth / dimensions.Width;
             var heightScale = (double)maxHeight / dimensions.Height;
             // Avalonia floors the opposite axis when preserving the aspect ratio.
             if (Math.Min(widthScale, heightScale) * Math.Min(dimensions.Width, dimensions.Height) < 1)
                 return null;
-            var bitmap = widthScale >= 1 && heightScale >= 1 ? new Bitmap(stream)
+            return widthScale >= 1 && heightScale >= 1 ? new Bitmap(stream)
                 : widthScale <= heightScale ? Bitmap.DecodeToWidth(stream, maxWidth)
                 : Bitmap.DecodeToHeight(stream, maxHeight);
-            cache.Add(path, bitmap);
-            return bitmap;
         }
         catch
         {

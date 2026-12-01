@@ -10,6 +10,7 @@ public sealed class CatalogSnapshot
 
 public sealed class CatalogProjectOption
 {
+    internal bool UsesProjectIdAsName { get; init; }
     public string? HeroPath { get; init; }
     public string? ThumbnailPath { get; init; }
     public string ProjectId { get; init; } = string.Empty;
@@ -35,7 +36,7 @@ public static class CatalogSnapshotService
         LoadAsync(config, currentPlatform, cancellationToken, includeImages: true);
 
     internal static async Task<CatalogSnapshot> LoadAsync(LauncherConfig config, string currentPlatform,
-        CancellationToken cancellationToken, bool includeImages, Action<LauncherProgress>? progress = null)
+        CancellationToken cancellationToken, bool includeImages, Action<LauncherProgress>? progress = null, string? cacheProfile = null)
     {
         if (!config.IsManagedDeployment && string.IsNullOrWhiteSpace(config.CatalogUrl))
         {
@@ -74,10 +75,11 @@ public static class CatalogSnapshotService
 
             allowedProjects.Add(new CatalogProjectOption
             {
-                HeroPath = includeImages ? await LoadImageAsync(project.ProjectId, "hero", project.Hero, config, cancellationToken) : null,
-                ThumbnailPath = includeImages ? await LoadImageAsync(project.ProjectId, "thumbnail", project.Thumbnail, config, cancellationToken) : null,
+                HeroPath = includeImages ? await LoadImageAsync(project.ProjectId, "hero", project.Hero, config, cacheProfile, cancellationToken) : null,
+                ThumbnailPath = includeImages ? await LoadImageAsync(project.ProjectId, "thumbnail", project.Thumbnail, config, cacheProfile, cancellationToken) : null,
                 ProjectId = project.ProjectId,
                 DisplayName = string.IsNullOrWhiteSpace(project.DisplayName) ? project.ProjectId : project.DisplayName,
+                UsesProjectIdAsName = string.IsNullOrWhiteSpace(project.DisplayName),
                 ReleaseCount = releases.Count
             });
 
@@ -108,14 +110,26 @@ public static class CatalogSnapshotService
         };
     }
 
-    private static async Task<string?> LoadImageAsync(string projectId, string kind, RemoteProjectAsset? asset, LauncherConfig config, CancellationToken token)
+    private static async Task<string?> LoadImageAsync(string projectId, string kind, RemoteProjectAsset? asset,
+        LauncherConfig config, string? profile, CancellationToken token)
     {
         if (asset is null) return null;
         var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "images");
-        if (!config.IsManagedDeployment) return await ProjectAssetCache.GetAsync(asset, config, cache, token);
-        try { return await new ManagedAgentClient().GetProjectAssetAsync(projectId, kind, cache, token); }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException)
-        { return null; } // Never fall back to reading the machine credential in the GUI.
+        var scoped = ProjectAssetCache.IsProjectInfoAsset(asset);
+        try
+        {
+            if (scoped)
+                cache = ProjectAssetCache.ScopedDirectory(cache, asset, profile ?? config.ClientProfile, projectId, kind);
+            var path = config.IsManagedDeployment
+                ? await ProjectAssetCache.FindAsync(asset, cache, token)
+                    ?? await new ManagedAgentClient().GetProjectAssetAsync(projectId, kind, cache, token, expected: asset)
+                : await ProjectAssetCache.GetAsync(asset, config, cache, token);
+            if (scoped && path is not null) ProjectAssetCache.PruneScopedDirectory(path);
+            return path;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or UriFormatException)
+        { return null; }
     }
 
     internal readonly record struct VersionSortKey(int Major, int Minor, int Patch, string Raw) : IComparable<VersionSortKey>

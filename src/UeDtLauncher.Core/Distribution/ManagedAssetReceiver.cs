@@ -4,7 +4,8 @@ namespace UeDtLauncher;
 
 internal static class ManagedAssetReceiver
 {
-    internal static async Task<string?> ReceiveAsync(Stream stream, string correlationId, string cacheRoot, CancellationToken token)
+    internal static async Task<string?> ReceiveAsync(Stream stream, string correlationId, string cacheRoot, CancellationToken token,
+        RemoteProjectAsset? expected = null)
     {
         Directory.CreateDirectory(cacheRoot);
         var scratch = Path.Combine(cacheRoot, Guid.NewGuid().ToString("N") + ".part");
@@ -31,6 +32,10 @@ internal static class ManagedAssetReceiver
                         throw new InvalidDataException("Invalid image chunk.");
                     if (hash is null) { hash = chunk.Sha256; extension = chunk.Extension; total = chunk.TotalBytes; }
                     if (hash != chunk.Sha256 || extension != chunk.Extension || total != chunk.TotalBytes) throw new InvalidDataException("Image changed mid-transfer.");
+                    if (expected is not null && (!string.Equals(chunk.Sha256, expected.Sha256, StringComparison.OrdinalIgnoreCase) ||
+                        chunk.TotalBytes != expected.Size ||
+                        !string.Equals(chunk.Extension, Path.GetExtension(new Uri(expected.Url).AbsolutePath), StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Image stream does not match the authorized Catalog.");
                     await output.WriteAsync(chunk.Data, token); received += chunk.Data.Length;
                 }
             }

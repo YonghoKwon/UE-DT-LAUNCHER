@@ -65,6 +65,8 @@ flowchart TD
 
 ### 서버 관리자
 
+프로젝트의 표시 이름과 이미지는 기존 배포 버전과 별도로 변경할 수 있습니다. [프로젝트 정보 변경 절차](docs/reference/distribution-workflow.md#버전과-별도로-프로젝트-이름이미지-바꾸기)
+
 1. 승인된 RHEL 번들을 준비합니다. systemd 사용자 서비스를 선택하면 설치 전에 linger와 사용자 bus를 준비합니다.
 2. `dt2prod`로 `./dt-setup.sh check`, `./dt-setup.sh install`을 실행합니다. `./dt-setup.sh admin-request`를 전달하면 root 담당자가 기존 nginx 설정을 적용합니다.
 3. `./dt-setup.sh verify` 후 PC 공개키와 허용 정책을 등록합니다. [서버 설치와 관리자 인계](docs/reference/distribution-workflow.md#dt2prod-설치와-nginx-전환) · [PC 등록](docs/reference/intranet-auth.md)
