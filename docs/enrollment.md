@@ -1,0 +1,138 @@
+# PC 등록
+
+서버가 준비된 뒤 PC 사용자는 자신이 쓰는 실행 환경에서 요청 인증키를 만들고, 서버 운영자는 공개 요청의 출처·접근 주소·트랙을 확인합니다. 이 절차는 schema 3 요청 서명용입니다. 기존 HTTPS/Bearer 배치는 기존 설정과 인증을 사용합니다. 요청 서명 HTTP의 본문은 평문입니다.
+
+| 상황 | 등록 방법 |
+|---|---|
+| Windows 또는 Linux portable 1대 | [승인 프로필과 마법사](#portable-등록) |
+| 여러 PC 또는 관리형 | [일괄 등록](#일괄-등록) |
+| 개별 보호 설정의 수동 구성·키 교체 | [직접 등록과 키 교체](#직접-등록과-키-교체) |
+
+**서버 운영자 / Linux 서버 Bash**는 아래 서버 명령을 실행할 터미널에서 현재 게시본과 설정 경로를 지정합니다.
+
+```bash
+server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+config=/dt/config/server.json
+```
+
+## Portable 등록
+
+**배포 관리자**는 승인된 배포 채널에서 런처와 `company-enrollment.json`을 제공합니다. 프로필의 `schemaVersion`은 1이며 `serverUrl`, `projectId`, `environment`, `channel`, `role`, `signingKeyId`, `publicKeyPem`과 `publicKeySha256`을 채웁니다. 일반 에디션은 `general`과 `prod/stable`을 사용합니다. 개발자 에디션은 `developer`와 승인된 초기 트랙을 지정합니다. 승인된 P-256 공개키의 SPKI DER 지문을 계산합니다.
+
+```bash
+openssl pkey -pubin -in release-public.pem -outform DER | openssl dgst -sha256
+```
+
+**Windows 사용자 / 런처**. 같은 에디션의 프로필을 EXE 옆에 둡니다. **이 PC 등록**에서 출처, 서버, 프로젝트, 지문을 확인한 뒤 PC 이름을 입력해 **등록 요청 만들기**를 누릅니다. PC 이름은 운영자가 배정한 값을 사용합니다. 또는 아래 준비 명령을 실행합니다.
+
+```powershell
+.\UeDtLauncher.exe enroll prepare --profile .\company-enrollment.json --name demo-pc --output .\enrollment | Out-Host
+```
+
+**Linux 사용자 / CLI가 있는 사용자 터미널**
+
+```bash
+./UeDtLauncher enroll prepare --profile ./company-enrollment.json --name demo-pc --output ./enrollment
+```
+
+표시된 `.enroll.json` 한 개만 운영자에게 전달합니다. 개인키와 `enrollment-session.json`은 등록한 PC에 보관합니다. 출력 경로 충돌 시 이전 요청을 보존하고 새 폴더를 지정하세요. CLI 완료 시 같은 폴더의 세션 파일을 사용합니다.
+
+**운영자 / Linux 서버 Bash**. [현재 서버 게시본](operations/server.md)을 사용하는 터미널에서 요청과 실제 PC의 허용 주소를 확인합니다. 관측 주소는 NAT·중계 주소일 수 있습니다.
+
+```bash
+"$server" console --config "$config"
+```
+
+**14 신규 PC 등록**에서 요청 파일, 검증한 주소, 정확한 트랙, 필요 시 승인된 개발자 upload grant를 선택합니다. 미리보기를 대조하고 `REGISTER <PC 이름>`을 입력합니다. 직접 CLI를 쓸 때는 출력된 fingerprint를 같은 인수의 확인 명령에 전달합니다. 아래 주소는 문서용입니다.
+
+```bash
+args=(--request /dt/keys/enroll/demo-pc@192.0.2.44.enroll.json --address 192.0.2.44 --grant demo:prod:stable --config "$config")
+"$server" client-enroll "${args[@]}" --dry-run
+read -r -p '미리보기 fingerprint: ' fingerprint
+"$server" client-enroll "${args[@]}" --confirm "$fingerprint"
+```
+
+**PC 사용자 / 처음 요청한 같은 PC**. 등록 완료 통보를 받고 GUI의 **등록 확인 및 진단**을 선택하거나 같은 프로필과 세션으로 실행합니다.
+
+```powershell
+.\UeDtLauncher.exe enroll finish --profile .\company-enrollment.json --session .\enrollment\enrollment-session.json --output .\launcher.config.json | Out-Host
+```
+
+```bash
+./UeDtLauncher enroll finish --profile ./company-enrollment.json --session ./enrollment/enrollment-session.json --output ./launcher.config.json
+```
+
+서명된 Catalog 확인이 통과하면 설정과 진단 결과가 저장됩니다. Windows 바로가기 생성만 실패하면 등록 완료와 지원 ID가 함께 표시됩니다. 등록 대기나 인증 오류는 운영자가 **13 등록 PC**에서 키·주소·정확한 트랙을 확인한 뒤 동일 완료 단계로 재시도하세요.
+
+## 일괄 등록
+
+**PC 관리자 / Windows 관리자 PowerShell**. 관리형 설치 및 보호된 설정 경로를 먼저 준비하고 PC마다 다른 ID와 키 ID를 사용합니다. Linux 관리형에서는 설치된 CLI와 `/etc/ue-dt-launcher/`의 보호된 경로를 사용합니다.
+
+```powershell
+.\UeDtLauncher.exe enroll prepare --name ue-dt-device --key-id demo-pc-v1 --client demo-pc --output .\enroll | Out-Host
+```
+
+**서버 운영자 / Linux 서버 Bash**. 출처를 확인한 공개 요청만 준비 폴더에 모읍니다. 관리자 확인 주소를 명시하려면 UTF-8 CSV에 `clientId,address` 헤더와 각 PC의 정확한 주소를 기록합니다. 예시 데이터는 `demo-pc,192.0.2.44/32`입니다.
+
+```bash
+args=(--from /dt/keys/enroll --grant demo:prod:stable --address-source file:/dt/config/enroll-addresses.csv --config "$config")
+"$server" client-enroll "${args[@]}" --dry-run
+"$server" client-enroll "${args[@]}"
+```
+
+모든 요청이 검사되고 새 키·권한이 기록됩니다. 정책 교체가 중간 실패하면 기존 인수로 다시 실행하여 같은 공개키를 재사용합니다. 충돌한 이름에 다른 키가 있으면 보존하고 등록 대상을 확인합니다.
+
+**PC 관리자 / 처음 요청한 PC**. 승인된 배포 서명 공개키를 관리 설정 폴더에 배치한 뒤 등록을 완료합니다. 아래 origin은 문서용입니다.
+
+```powershell
+$cfg = Join-Path $env:ProgramData 'UE-DT Launcher\config'
+.\UeDtLauncher.exe enroll finish --server-url http://updates.example.com --project-id demo --platform windows-x64 --credential-name ue-dt-device --signing-key-id release-1 --public-key "$cfg\release-public.pem" --output "$cfg\launcher.config.json" | Out-Host
+```
+
+```bash
+sudo /opt/ue-dt-launcher/UeDtLauncher enroll finish --server-url http://updates.example.com --project-id demo --platform linux-x64 --credential-name ue-dt-device --signing-key-id release-1 --public-key /etc/ue-dt-launcher/release-public.pem --output /etc/ue-dt-launcher/launcher.config.json
+```
+
+관리형의 초기 진단은 Agent 반영까지 `deferred`일 수 있습니다. 반영 후 [관리형 점검](clients/managed.md)에 따라 서비스 계정의 인증 조회를 확인하세요. 사용자 portable CLI의 직접 등록은 `prepare`·`finish`에 `--storage portable`을 지정하고 사용자 소유의 공개키와 설정 경로를 사용합니다.
+
+## 직접 등록과 키 교체
+
+**PC 관리자 / Windows 관리자 PowerShell**에서 승인된 새 PC 이름과 키 ID로 공개 파일을 만듭니다. Linux 관리형은 `sudo /opt/ue-dt-launcher/UeDtLauncher credential keygen`과 Linux 경로를 사용합니다. Portable 키는 실행 사용자가 `--storage portable`로 생성합니다.
+
+```powershell
+.\UeDtLauncher.exe credential keygen --name ue-dt-device-next --key-id demo-pc-v2 --public-out .\demo-pc-v2-public.json | Out-Host
+```
+
+**서버 운영자 / Linux 서버 Bash**에서 출처와 지문을 확인한 공개 파일을 등록하고 실제 PC IP·릴리스 grant를 대조합니다.
+
+```bash
+"$server" client-key add --client demo-pc --public-key /dt/keys/enroll/demo-pc-v2-public.json --config "$config"
+"$server" client-key list --config "$config"
+```
+
+PC는 위 `enroll finish`에서 새 저장 이름을 지정해 보호 설정을 준비합니다. 기존 파일을 교체할 때는 백업 후 명시적으로 `--force`를 사용합니다. 새 키 인증에 성공한 뒤 운영자가 이전 키만 폐기합니다.
+
+```bash
+"$server" client-key revoke --key-id demo-pc-v1 --config "$config"
+```
+
+키의 로컬 저장 이름과 서버 key ID는 다를 수 있습니다. 직접 등록·키 교체에 실패하면 [인증 오류](troubleshooting.md#연결과-권한)에서 Agent의 읽기 권한과 등록 상태부터 확인하세요.
+
+## 주소 변경과 PC 폐기
+
+**운영자 / Linux 서버 Bash**에서 `client list` 또는 콘솔 **13 등록 PC**로 확인합니다. 아래는 서로 다른 작업이며 승인된 조치만 진행합니다.
+
+```bash
+"$server" client list --config "$config"
+"$server" client set-address --client demo-pc --address 192.0.2.45/32 --dry-run --config "$config"
+"$server" client set-address --client demo-pc --address 192.0.2.45/32 --config "$config"
+```
+
+허용 주소 목록이 교체됩니다. 새 주소에서 온라인 진단을 확인합니다. PC를 폐기할 때는 아래 미리보기와 확인을 적용합니다.
+
+```bash
+"$server" client revoke --client demo-pc --dry-run --config "$config"
+"$server" client revoke --client demo-pc --confirm --config "$config"
+```
+
+폐기는 해당 PC의 키·토큰을 영구 폐기하고 권한을 비활성화하며 감사 기록을 남깁니다. 중단되면 현재 게시본에서 동일한 관리 명령으로 완료한 뒤 서버 원복을 검토하세요.

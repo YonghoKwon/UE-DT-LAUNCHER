@@ -1,11 +1,13 @@
 # Reproduce PROD-06B locally
 
+For product procedures, see [PC enrollment](../../../../docs/enrollment.md).
+
 ## Cutover address observation and portable enrollment
 
 Run from the repository root with Docker Desktop in Linux mode. Use a fresh
 private publish directory outside the repository. The test mounts the current
 cutover vhost and include, runs the published server and CLI as the fixture's
-`dt2prod` user, and opens no host port.
+synthetic operator account, and opens no host port.
 
 ```powershell
 $publish = Join-Path $env:TEMP ('uedt-cutover-' + [guid]::NewGuid().ToString('N'))

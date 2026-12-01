@@ -1,0 +1,168 @@
+# 릴리스 준비·반입·승격
+
+| 반입 방식 | 사용할 환경 | 운영자에게 전달할 정보 |
+|---|---|---|
+| **기본 FTP** | 개발자에게 FTP 반입 경로가 부여된 환경 | 전송을 닫은 새 완료 폴더 |
+| SSH | 전용 SSH 키·호스트 키·incoming 읽기/쓰기 권한을 별도로 인수한 환경 | 업로드 ID와 이전 상태 |
+| 서명 HTTP | 서버가 명시적으로 활성화하고 developer portable PC에 별도 upload grant를 준 환경 | pending 접수의 ID 또는 정확한 incoming 이름 |
+
+세 경로 모두 비공개 snapshot 검사 → 운영자 승인·게시 → 개발자 exact 검증 → 운영자 승격 순서입니다. 작업 ID와 릴리스 ID를 기록하세요.
+
+아래 서버 명령은 **운영자 / Linux 서버 Bash**에서 사용합니다. 서버 터미널을 새로 열 때 [설치 방식](server.md#배치-방식과-파일시스템)에 맞는 게시본과 설정 경로를 먼저 지정하세요.
+
+**dt-setup 번들**의 비root 운영 계정
+
+```bash
+server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+config=/dt/config/server.json
+```
+
+**수동 설치**의 저장소 운영 계정
+
+```bash
+server=/dt/publish/server-linux-x64/UeDtLauncher.DistributionServer
+config=/dt/config/server.json
+```
+
+## 패키지 준비
+
+**배포 개발자 / UE 빌드 PC**에서 완성 패키지 폴더 또는 ZIP, 버전 번호와 프로젝트 프로필을 준비합니다. `project.json` 최소 예시는 다음과 같습니다. 실제 등록 프로젝트와 같은 ID를 사용하세요.
+
+```json
+{"schemaVersion":1,"projectId":"demo","displayName":"DT Simulator"}
+```
+
+**Windows PowerShell**
+
+```powershell
+.\UeDtLauncher.exe prepare-package --project-profile .\project.json --source 'D:\builds\Demo Windows.zip' --version 1.2.0
+```
+
+**Linux 개발 PC 터미널**
+
+```bash
+./UeDtLauncher prepare-package --project-profile ./project.json --source './Demo Linux.zip' --version 1.2.0
+```
+
+플랫폼·빌드·갈래·진입점·실제 바이너리·전체 파일 요약을 확인하고 `y`를 입력합니다. 성공하면 원본 옆의 새 폴더에 `package.zip`과 외부 `release.json`이 생성되고 FTP 반입 위치와 접수 명령이 표시됩니다. 위치는 `--output-dir`로 지정할 수 있습니다. `--dry-run`은 조회이며, 확인이 필요한 자동화는 검토 후 `--confirm`을 사용합니다.
+
+Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로필의 `buildTracks` 또는 명령줄 `--environment`·`--channel`이 허용된 사용자 지정 갈래를 선택합니다. prod/stable은 Shipping용입니다. 탐지가 모호하면 후보 경로를 확인하고 빌드별로 분리하거나 `--build shipping`, `--build development`, `--platform`을 사용합니다. Development의 `.debug`와 `.sym`은 기본 제외이며 `--include-debug-symbols`로 포함할 수 있습니다. ZIP 경로 중복·대소문자 충돌이 나오면 원본의 실제 파일 구조를 확인합니다.
+
+## 기본 FTP 반입과 게시
+
+1. **개발자 / FTP 클라이언트**. 프로젝트·트랙·플랫폼·버전마다 새 폴더를 만들고 두 파일을 바이너리 모드로 전송합니다. 두 전송을 닫고 운영자에게 완료 폴더를 알립니다. 접수 중인 폴더에는 추가로 쓰지 않습니다.
+2. **운영자 / Linux 서버 Bash**. FTP inbox와 incoming은 같은 마운트여야 합니다. 완료 폴더는 `ftp-inbox`의 바로 아래에 두고, 폴더 소유자가 명령을 실행할 계정인지 확인합니다. OS 관리자가 접수할 때는 저장소 소유자의 폴더도 허용됩니다. 수동 설치에서는 FTP를 사용하기 전에 관리자가 운영 계정과 FTP 전달 권한에 맞게 `/dt/store/ftp-inbox`를 준비합니다.
+
+   **dt-setup 번들**
+
+   ```bash
+   folder=/dt/store/ftp-inbox/demo-prod-stable-windows-x64-1.2.0
+   /dt/tools/uedt-intake.sh "$folder" --accept --no-promote
+   ```
+
+   **수동 설치**
+
+   ```bash
+   folder=/dt/store/ftp-inbox/demo-prod-stable-windows-x64-1.2.0
+   "$server" release accept --source "$folder" --no-promote --config "$config"
+   ```
+
+   검사 통과 후 `pending`과 파일 요약을 비교해 `승인 <릴리스 ID>`를 입력합니다. 결과는 `published`이며 추천은 별도입니다. 서버는 pending 확정 뒤 신원이 확인된 원본만 정리합니다. 콘솔은 `"$server" console --config "$config"`를 실행하고 **12 접수 승인·승격** → `ftp <완료 폴더>`를 선택합니다. 게시만 진행할 때 승격 사유란은 비워 둡니다.
+3. **운영자 / 같은 서버**. 중단되면 동일 폴더 또는 표시된 FTP ID(`ftp-id <ID>`)로 돌아갑니다. **2 작업 상세**에서 실패 원인·보존 위치를 확인합니다. 일시적 장애를 해결한 뒤 **5 실패 재시도**로 같은 작업을 열 수 있습니다. 원본 신원이나 복원된 실패 기록을 확인할 수 없으면 새 폴더로 재접수합니다. 실패 자료는 [정비 계획](maintenance.md#실패-접수-정리)에 따라 처리합니다.
+
+접수만 하려면 번들은 `/dt/tools/uedt-intake.sh "$folder"`, 수동 설치는 `"$server" release intake-ftp --source "$folder" --config "$config"`를 사용합니다. 받은 FTP ID로 승인에 이어서 들어갈 수 있습니다.
+
+## SSH 전송
+
+**개발자 / Windows PowerShell**. 운영자가 승인한 키·`known_hosts`·incoming 및 상태 조회 경로를 담은 `upload.profile.json`과 프로젝트 프로필을 준비합니다. `upload check`는 키 인증과 권한 조회입니다. 실제 전송과 서버 접수를 검증하려면 이어지는 업로드와 ID 조회를 확인하세요.
+
+```powershell
+.\UeDtLauncher.exe upload check --profile .\upload.profile.json | Out-Host
+.\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.0 --dry-run | Out-Host
+.\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.0 | Out-Host
+$uploadId = Read-Host '출력된 업로드 ID'
+.\UeDtLauncher.exe upload status --profile .\upload.profile.json --upload-id $uploadId --wait | Out-Host
+```
+
+**Linux 개발 PC 터미널**
+
+```bash
+./UeDtLauncher upload check --profile ./upload.profile.json
+args=(--profile ./upload.profile.json --project-profile ./project.json --zip ./Demo.zip --version 1.2.0)
+./UeDtLauncher upload "${args[@]}" --dry-run
+./UeDtLauncher upload "${args[@]}"
+read -r -p '출력된 업로드 ID: ' upload_id
+./UeDtLauncher upload status --profile ./upload.profile.json --upload-id "$upload_id" --wait
+```
+
+두 전송이 완료되면 임시 이름이 최종 이름으로 바뀌고 상태 조회에서 pending을 확인할 수 있습니다. 키 인증, 확인한 서버 호스트 키, 쓰기 권한 또는 출력의 단계별 원인을 점검하세요. 작업 사본은 실패하거나 `--keep-work`를 사용하면 보존됩니다. 파일이 고쳐졌으면 새 ID로 제출하세요.
+
+**운영자 / Linux 서버 콘솔**의 **1 접수 현황**·**2 작업 상세**에서 작업을 확인하고 **3 승인**에서 버전을 확인합니다. **12**에서 정확한 이름으로 접근할 때는 `incoming <폴더명>`을 사용합니다. 승인 성공은 게시 상태이며 첫 버전도 명시 승격이 필요합니다.
+
+## 선택형 서명 HTTP 업로드
+
+**운영자 / Linux 서버 Bash**. 승인된 `dt-setup` 프록시와 schema 3 요청 서명 배치에서 운영 설정에 `"httpUploads": {"enabled": true}`를 지정하고 정상 재시작합니다. 조회 전용 nginx 예제는 별도 본문 한도가 있습니다. PC의 정확한 릴리스 grant에 별도 upload grant를 추가합니다.
+
+```bash
+"$server" client-upload grant --client dev-pc --dry-run --config "$config"
+read -r -p '미리보기 fingerprint: ' fingerprint
+"$server" client-upload grant --client dev-pc --confirm "$fingerprint" --config "$config"
+"$server" client-upload list --config "$config"
+```
+
+IP/CIDR, 등록 요청키, 본문 해시와 두 grant가 모두 유효해야 합니다. 권한이 표시되지 않으면 [PC 등록](../enrollment.md)과 운영 정책을 대조합니다.
+
+**등록된 개발자 / Windows PowerShell**에서 portable 설정 및 원본을 지정하고 미리보기를 검토한 뒤 전송합니다.
+
+```powershell
+$params = @('--project-profile', '.\project.json', '--version', '1.2.0', '--source', 'D:\builds\Demo Windows.zip', '--config', '.\launcher.config.json')
+.\UeDtLauncher.exe publish-package @params --dry-run | Out-Host
+.\UeDtLauncher.exe publish-package @params --confirm | Out-Host
+```
+
+성공하면 서버 검사 이후 pending과 ID가 표시됩니다. 실패 시 출력된 `Saved work`를 지정해 이어받습니다.
+
+```powershell
+$savedWork = Read-Host 'Saved work 경로'
+.\UeDtLauncher.exe publish-package --resume $savedWork --config .\launcher.config.json | Out-Host
+```
+
+**운영자 / Linux 서버 Bash**. ID 충돌을 피하려면 출력에서 정확한 incoming 폴더를 확인한 뒤 아래처럼 게시합니다.
+
+```bash
+read -r -p '정확한 incoming 폴더명: ' incoming
+"$server" release accept --incoming-name "$incoming" --no-promote --config "$config"
+```
+
+게시 완료를 확인한 뒤 개발자에게 exact 대상을 전달합니다. 서버의 HTTP 업로드 기능은 접수까지 담당합니다.
+
+## 검증 후 승격
+
+**개발자 / 등록 PC**가 [exact 설치·실행](../clients/developer.md#정확한-버전-검증) 결과와 트랙을 확인합니다. **운영자 / Linux 서버 Bash**는 결과를 받은 뒤 같은 대상을 승격합니다. FTP는 같은 폴더 또는 FTP ID로 다시 열 수 있습니다.
+
+```bash
+read -r -p 'FTP 업로드 ID: ' ftp_id
+"$server" release accept --ftp-upload-id "$ftp_id" --reason '개발자 exact 실행 확인' --config "$config"
+```
+
+대상·현재 권장판·파일 요약을 읽고 `승격 <릴리스 ID>`를 입력합니다. SSH/HTTP 또는 재승격은 콘솔 **6 승격** 또는 아래 명령을 사용합니다.
+
+```bash
+track=(--project-id demo --environment prod --channel stable --platform windows-x64)
+"$server" promotion inspect "${track[@]}" --config "$config"
+read -r -p '현재 revision: ' revision
+"$server" promote "${track[@]}" --version 1.2.0 --expected-revision "$revision" \
+  --reason '개발자 exact 실행 확인' --config "$config"
+```
+
+새 트랙의 revision은 0입니다. 경합이 보고되면 현재 권장판과 revision을 다시 확인합니다. 작업 성공 후 권한 있는 PC가 새 목록에서 추천을 확인합니다. 이전 버전 실행 중이면 사용자가 정상 종료한 뒤 변경할 수 있습니다.
+
+## 런처 업데이트 발행
+
+**배포 도구 담당 / 게시한 대상 OS**에서 동일 커밋의 일반·개발자 portable 단일 파일을 검증하고 증가하는 제품 버전의 업데이트 ZIP을 만듭니다. 다음은 Windows PowerShell 예시입니다.
+
+```powershell
+python tools/package-launcher-update.py --general .\publish\UeDtLauncher.exe --developer .\publish\UeDtLauncher.Developer.exe --output .\publish\launcher-update
+```
+
+FTP로 제출하거나 별도 승인된 서명 HTTP에 `--http-config`와 developer portable 설정을 사용합니다. `ue-dt-launcher:prod:stable`의 OS별 게시와 승격을 각각 확인하고, 업데이트 대상 PC에 해당 트랙 접근이 있는지 조회합니다. Windows와 Linux PC에서 [업데이트 상태](../clients/windows.md#런처-업데이트) 또는 [Linux 다음 실행](../clients/linux.md#런처-업데이트)을 확인하세요.

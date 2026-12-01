@@ -140,14 +140,14 @@ Linux Nginx 서버가 `/updates/` URL로 `/srv/ue-dt-updates`를 제공한다면
 
 ```powershell
 -ServerRoot "\\internal-file-share\ue-dt-updates"
--BaseUrlRoot "http://10.10.10.20/updates"
+-BaseUrlRoot "http://updates.example.com/updates"
 ```
 
 또는 Linux 서버에 파일을 먼저 복사한 뒤 서버에서 PowerShell 7을 사용할 수 있다면:
 
 ```powershell
 -ServerRoot "/srv/ue-dt-updates"
--BaseUrlRoot "http://10.10.10.20/updates"
+-BaseUrlRoot "http://updates.example.com/updates"
 ```
 
 인터넷이 차단된 Linux 서버라면 PowerShell 7 설치가 어려울 수 있으므로, 보통은 Windows 관리자 PC에서 결과물을 만든 뒤 보안 반입 절차로 `/srv/ue-dt-updates`에 복사하는 방식이 편합니다.

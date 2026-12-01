@@ -1,29 +1,29 @@
-# 현재 운영 문서 색인
+# 참고 자료 색인
 
-상시 관리 정본은 루트 4개이며, 이 폴더에는 **현재 사용하는 상세 가이드 9개와 이 색인**만 둡니다. 최신 후보의 검증은 [자동 생성 진행표](archive/validation/local-completion-progress.md)와 [스프린트 검증](archive/validation/local-completion-validation.md), 날짜·후보별 이전 현황은 [현황 이력](archive/history/status-log.md)에서 확인합니다.
+<a id="현재-운영-문서-색인"></a>
+
+현재 작업 절차는 [역할별 문서](../README.md)에서 시작하세요. 이 폴더의 이전 운영 문서 경로는 새 절차로 연결합니다. [스프린트 검증](archive/validation/local-completion-validation.md), [생성 당시 진행표](archive/validation/local-completion-progress.md), [현황 이력](archive/history/status-log.md)은 각 기록의 환경과 시점에 해당합니다.
 
 | 루트 정본 | 역할 |
 |---|---|
 | [README](../../README.md) | 구현된 기능·현재 상태·시작 방법 |
 | [AGENTS](../../AGENTS.md) | 개발·검증·문서 관리 규칙 |
-| [IMPROVEMENTS](../../IMPROVEMENTS.md) | 28개 보완 항목의 진행률·증거·남은 조건 |
+| [IMPROVEMENTS](../../IMPROVEMENTS.md) | 29개 보완 항목의 진행률·증거·남은 조건 |
 | [PROJECT_GOALS](../../PROJECT_GOALS.md) | 회사용 DT 배포 시스템 목표·운영 인수 조건 |
 
 ## 무엇을 읽으면 되나요?
 
 | 필요한 작업 | 현재 문서 |
 |---|---|
-| 처음부터 업로드·승인·설치·실행 순서 확인 | [기능 지도·실행 명령](feature-workflow.md) |
-| Linux 서버·IP/배포 권한·접수/승인·보관 운영 | [배포 서버 운영](distribution-workflow.md) |
-| 사내 HTTP 요청 서명·PC 공개키 등록·초기 설정 | [인증·초기 준비](intranet-auth.md) |
-| GUI/Agent 설정 역할·CLI·성능 옵션 | [설정·CLI 레퍼런스](guide-03-launcher-usage.md) |
-| 일반/개발자 버튼·복구·rollback 사용 | [GUI 사용자 안내](launcher-user-guide.md) |
-| 이름·이미지·표시 설정 | [UI 커스터마이징](launcher-ui-customization.md) |
-| 실행 중 변경 차단·Unknown·수동 정지 확인·이전 제한 | [실행 안전성](runtime-safety.md) |
-| 무인 service 한 회차·health 실패·수동 전환 | [서비스 모드](service-mode.md) |
-| MSI/RPM 제작·서명 gate·설치 전 체크 | [설치본·상용 배포](commercial-deployment.md) |
+| 처음 준비부터 설치·실행까지 | [A~D 작업 순서](../getting-started.md) |
+| 서버 설치·반입·보관 | [서버 설치](../operations/server.md) · [릴리스](../operations/release.md) · [유지보수](../operations/maintenance.md) |
+| 요청 서명·공개키 등록·키 교체 | [PC 등록](../enrollment.md) |
+| 클라이언트와 보호 설정 | [Windows](../clients/windows.md) · [Linux](../clients/linux.md) · [관리형](../clients/managed.md) |
+| exact 검증·복구·실행 상태 | [개발자](../clients/developer.md) · [문제 해결](../troubleshooting.md) |
+| 이름·이미지·표시 설정 | [프로젝트 표시](../operations/project-appearance.md) |
+| 운영 체크리스트와 시험 가이드 | [운영 인수](../operations/operational-acceptance.md) · [Windows Lab](windows-lab/README.md) |
 
-처음에는 **기능 지도 → 인증·초기 준비 → 서버 운영 → 설정/GUI 안내** 순서로 읽으세요. HTTPS/Bearer 예제의 URL만 HTTP로 바꾸지 않습니다. HTTP는 요청 서명을 사용해도 암호화되지 않습니다.
+처음 한 번 하는 서버 설치·PC 등록과 버전마다 수행하는 반입·게시·검증은 [작업 순서](../getting-started.md)에 연결돼 있습니다.
 
 ## 검증 증거와 과거 자료
 

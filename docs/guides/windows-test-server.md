@@ -6,6 +6,8 @@ Windows 개발 PC에서 서버를 띄우고, 다른 PC에서 Unreal 패키지의
 
 회사 개발 PC 시험에는 Windows x64 **.NET 8 SDK**와 GitHub 소스 ZIP을 사용했습니다. SDK가 없으면 조직에서 승인한 공식 Windows x64 SDK 설치본을 실행합니다. Windows PowerShell을 다시 열고 `dotnet --list-sdks`에서 SDK가 보이는지 확인합니다. [Microsoft .NET 8 SDK 다운로드](https://dotnet.microsoft.com/download/dotnet/8.0)
 
+저장소의 빌드 타깃은 .NET 8이며 Microsoft 지원은 2026년 11월 10일에 종료됐습니다. [Microsoft 지원 정책](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+
 GitHub 저장소의 **Code → Download ZIP**에서 받은 파일을 풀어 `UeDtLauncher.sln`이 있는 폴더를 엽니다. 아래 예시에서는 다운로드한 파일명에 맞춰 `$SourceZip`과 압축 해제된 폴더명을 지정합니다. 준비와 서버 운영은 같은 PowerShell 창에서 진행합니다.
 
 ```powershell
@@ -43,17 +45,17 @@ Caddy의 공개 주소는 `http://127.0.0.1:18080`이고 서버의 18500은 루�
 
 ## 3. Wi-Fi/LAN에 새 시험 서버 만들기
 
-개발 PC에서 `Get-NetIPConfiguration`으로 연결된 시험 Wi-Fi 또는 유선 어댑터의 IPv4를 확인합니다. 아래 `192.168.50.10`을 그 주소로 바꾸세요. 루프백 서버를 멈춘 뒤 새 root로 시작합니다. root에는 origin과 서명키가 저장되므로 주소를 바꿀 때마다 새로운 시험 root를 사용합니다.
+개발 PC에서 `Get-NetIPConfiguration`으로 연결된 시험 Wi-Fi 또는 유선 어댑터의 IPv4를 확인합니다. 아래 `192.0.2.10`을 그 주소로 바꾸세요. 루프백 서버를 멈춘 뒤 새 root로 시작합니다. root에는 origin과 서명키가 저장되므로 주소를 바꿀 때마다 새로운 시험 root를 사용합니다.
 
 ```powershell
 & $Lab Stop -Root $Root
-$LabIp = '192.168.50.10'
+$LabIp = '192.0.2.10'
 $Root = Join-Path $Assets 'lan'
 & $Lab Start -Root $Root -Address $LabIp -ServerExe $Server -LauncherExe $Win -CaddyZip $CaddyZip
 & $Lab Status -Root $Root
 ```
 
-다른 PC에서 `Test-NetConnection 192.168.50.10 -Port 18080`을 실행해 `TcpTestSucceeded : True`를 확인합니다. 개발 PC가 연결을 받아야 하면 관리자에게 `Start`가 출력한 Private 프로필 방화벽 명령을 전달합니다. 허용 주소는 시험 대상 PC로 제한하고, 사용한 규칙 이름을 기록합니다. 백엔드 18500은 루프백에 둡니다.
+다른 PC에서 `Test-NetConnection 192.0.2.10 -Port 18080`을 실행해 `TcpTestSucceeded : True`를 확인합니다. 개발 PC가 연결을 받아야 하면 관리자에게 `Start`가 출력한 Private 프로필 방화벽 명령을 전달합니다. 허용 주소는 시험 대상 PC로 제한하고, 사용한 규칙 이름을 기록합니다. 백엔드 18500은 루프백에 둡니다.
 
 ## 4. 일반 런처 ZIP을 보내고 대상 PC 등록
 
@@ -76,12 +78,12 @@ $ClientId = 'lab-pc01'
 if ($LASTEXITCODE -ne 0) { throw '등록 요청 준비 실패' }
 ```
 
-`lab-pc01.enroll.json`만 개발 PC로 보내세요. 개인키는 생성한 PC에 둡니다. 개발 PC에서는 전달받은 파일을 예시의 `$Assets\enroll` 아래에 두고, 대상 PC가 실제 사용하는 IPv4로 `192.168.50.21`을 바꿉니다.
+`lab-pc01.enroll.json`만 개발 PC로 보내세요. 개인키는 생성한 PC에 둡니다. 개발 PC에서는 전달받은 파일을 예시의 `$Assets\enroll` 아래에 두고, 대상 PC가 실제 사용하는 IPv4로 `192.0.2.21`을 바꿉니다.
 
 ```powershell
 $Project = 'lab-demo'
 $ClientId = 'lab-pc01'
-& $Lab Add-Client -Root $Root -Enrollment "$Assets\enroll\$ClientId.enroll.json" -CredentialName $ClientId -ClientAddress 192.168.50.21 -Project $Project -ClientKind WindowsClient
+& $Lab Add-Client -Root $Root -Enrollment "$Assets\enroll\$ClientId.enroll.json" -CredentialName $ClientId -ClientAddress 192.0.2.21 -Project $Project -ClientKind WindowsClient
 ```
 
 준비 단계의 `--name`·`--client`, `-Enrollment`가 가리키는 파일명, `-CredentialName`의 등록 이름을 맞춥니다. 기존 등록 이름은 재사용하지 않습니다. 이름이 어긋나 `authentication-failed`가 표시되면 새 이름과 새 키로 준비부터 다시 등록합니다.
@@ -132,6 +134,8 @@ v1을 승격한 뒤 6절의 첫 설치·실행을 끝냅니다. 그 다음 이 �
 1. v1 추천에서 **설치**를 누릅니다. 설치가 끝나면 앱이 실행되고, 앱을 종료하면 실행 버튼과 화면이 자동으로 돌아옵니다.
 2. v2가 승인·승격되면 **상태 확인**으로 새 추천을 읽고 **업데이트**를 누릅니다. 첫 설치에서는 압축을 푼 파일을 받고, 업데이트에서는 경로·크기·해시가 같은 파일을 복사·검증합니다. 나머지 파일을 내려받습니다.
 3. v1을 다시 승격한 뒤 **상태 확인**을 누릅니다. 권장 버전 변경 안내와 v1을 확인합니다. 재승격은 관리자의 추천 변경입니다.
+
+아래는 합성 시험 화면이며 캡처 파일 도입 커밋은 `f55f31c`입니다.
 
 ![합성 프로그램의 권장 버전 변경 안내와 실행 버튼](../images/windows-test-server/recommendation-change.png)
 

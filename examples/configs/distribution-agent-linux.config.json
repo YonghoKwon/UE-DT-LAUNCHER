@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "deploymentMode": "managed-agent",
-  "distributionServerUrl": "http://10.20.30.40",
+  "distributionServerUrl": "http://updates.example.com",
   "projectId": "ue-dt-simulator",
   "clientProfile": "developer",
   "environment": "prod",
@@ -16,7 +16,7 @@
     "authenticationMode": "request-signature-v1",
     "requireHttps": false,
     "credentialName": "ue-dt-device",
-    "allowedDownloadHosts": ["10.20.30.40"],
+    "allowedDownloadHosts": ["updates.example.com"],
     "trustedSigningKeys": [{"keyId": "release-1", "publicKeyPath": "release-public.pem"}]
   }
 }

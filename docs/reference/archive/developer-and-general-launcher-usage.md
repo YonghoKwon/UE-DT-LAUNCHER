@@ -365,7 +365,7 @@ publish\win-x64\launcher.config.json
 ### 8.1 공통 준비
 
 ```powershell
-cd C:\Users\ho270\RiderProjects\UE-DT-LAUNCHER
+cd C:\Work\UE-DT-LAUNCHER
 git checkout feature/launcher-production-hardening
 git pull origin feature/launcher-production-hardening
 
@@ -385,7 +385,7 @@ python -m http.server 8080
 `publish\win-x64\launcher.config.json`을 개발자용으로 설정한 뒤:
 
 ```powershell
-cd C:\Users\ho270\RiderProjects\UE-DT-LAUNCHER\publish\win-x64
+cd C:\Work\UE-DT-LAUNCHER\publish\win-x64
 .\UeDtLauncher.exe
 ```
 
@@ -415,7 +415,7 @@ OS: windows-x64
 `publish\win-x64\launcher.config.json`을 일반 사용자용으로 설정한 뒤:
 
 ```powershell
-cd C:\Users\ho270\RiderProjects\UE-DT-LAUNCHER\publish\win-x64
+cd C:\Work\UE-DT-LAUNCHER\publish\win-x64
 .\UeDtLauncher.exe
 ```
 
@@ -444,7 +444,7 @@ OS: windows-x64
 개발자/일반 사용자 모드를 번갈아 테스트할 때는 기존 설치 상태가 섞일 수 있습니다. 필요하면 아래를 실행합니다.
 
 ```powershell
-cd C:\Users\ho270\RiderProjects\UE-DT-LAUNCHER\publish\win-x64
+cd C:\Work\UE-DT-LAUNCHER\publish\win-x64
 
 Remove-Item .\.staging -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item .\.backup -Recurse -Force -ErrorAction SilentlyContinue
