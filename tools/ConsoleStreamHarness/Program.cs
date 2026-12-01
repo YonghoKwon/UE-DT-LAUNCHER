@@ -98,7 +98,8 @@ internal static class Native
                 var values = shell == "powershell-file" ? arguments.Skip(1) : arguments;
                 var script = "& " + PowerShellQuote(target) + " " + string.Join(" ", values.Select(PowerShellQuote));
                 if (shell == "powershell-file")
-                    script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script + " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'";
+                    script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script +
+                        " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'; exit $LASTEXITCODE";
                 else if (shell is "powershell-korean" or "pwsh-korean")
                     script = KoreanProofScript(target, arguments[0], arguments[1], SignalInvocation(shellInvokingName!), WaitForLauncher(launcherExitName!));
                 else
@@ -153,7 +154,12 @@ internal static class Native
             var raw = new string(characters, 0, read); var lines = new List<string>();
             for (var offset = 0; offset < raw.Length; offset += info.Size.X)
                 lines.Add(raw.Substring(offset, Math.Min(info.Size.X, raw.Length - offset)).TrimEnd(' ', '\0'));
-            return new { shell, exitCode = exit, text = string.Join("\n", lines).Trim(), standardHandlesInherited = false, screenBufferCapture = true };
+            return new
+            {
+                shell, exitCode = exit, text = string.Join("\n", lines).Trim(),
+                standardHandlesInherited = false, screenBufferCapture = true,
+                launcherExitSignaled = launcherExit?.WaitOne(0) == true
+            };
         }
         finally
         {

@@ -348,7 +348,7 @@ public sealed class LauncherTrayTests
             await clock.FireNextAsync(TimeSpan.FromSeconds(1), watchdog.Token);
             if (managed)
                 await clock.FireNextAsync(TimeSpan.FromMilliseconds(250), watchdog.Token);
-            await scanning.WaitAsync(TimeSpan.FromSeconds(5));
+            await scanning.WaitAsync(watchdog.Token);
             string[] expected = managed ? ["demo", "second", "waiting", "waiting"] : ["demo", "second", "waiting"];
             Assert.Equal(expected, fixture.Backend.Checks.Select(check => check.ProjectId));
             Assert.Equal(["업데이트 있음", "확인 필요", "최신 상태"], window.TrayStatus.Projects.Select(row => row.Status));
