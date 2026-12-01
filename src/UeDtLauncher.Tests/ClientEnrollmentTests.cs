@@ -130,8 +130,8 @@ public sealed class ClientEnrollmentTests
         using var input = new StringReader(string.Join("\n",
             "13", "1", "1", "192.0.2.40", "NO",
             "13", "1", "1", "192.0.2.41/32", "UPDATE pc-a",
-            "13", "pc-a", "2", "demo:dev:beta", "UPDATE pc-a",
-            "13", "pc-a", "3", "demo:prod:stable", "UPDATE pc-a", "0"));
+            "13", "id:pc-a", "2", "demo:dev:beta", "UPDATE pc-a",
+            "13", "id:pc-a", "3", "demo:prod:stable", "UPDATE pc-a", "0"));
         using var output = new StringWriter();
         await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
 
@@ -155,6 +155,25 @@ public sealed class ClientEnrollmentTests
         Assert.All(changes, row => Assert.StartsWith("pc-a/", row.Job));
         Assert.EndsWith("/demo:dev:beta", changes[1].Job);
         Assert.EndsWith("/demo:prod:stable", changes[2].Job);
+    }
+
+    [Fact]
+    public async Task RegisteredPcConsoleDistinguishesNumericIdsFromRowNumbers()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("2", "numeric-key");
+        await fixture.AddBundleAsync("pc-b", "pc-b-key");
+        Assert.Equal(0, (await fixture.RunAsync()).Code);
+        using var input = new StringReader(string.Join("\n", "13", "2", "1", "192.0.2.45", "UPDATE pc-b",
+            "13", "id:2", "1", "192.0.2.46", "UPDATE 2", "0"));
+        using var output = new StringWriter();
+        await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
+
+        Assert.Contains("목록 번호 또는 id:<등록 ID>", output.ToString());
+        var clients = (await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients;
+        Assert.Equal("192.0.2.45", Assert.Single(clients.Single(row => row.Id == "pc-b").Addresses));
+        Assert.Equal("192.0.2.46", Assert.Single(clients.Single(row => row.Id == "2").Addresses));
     }
 
     [Fact]

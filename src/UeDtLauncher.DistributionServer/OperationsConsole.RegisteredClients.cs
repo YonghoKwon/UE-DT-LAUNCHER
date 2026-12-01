@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace UeDtLauncher.Distribution;
 
 public sealed partial class OperationsConsole
@@ -17,9 +19,15 @@ public sealed partial class OperationsConsole
             output.WriteLine($"{index + 1} | {rows.Key}" + (rows.First().ClientRevoked ? " | 폐기됨" : ""));
             ClientEnrollment.WriteClientTable(output, rows);
         }
-        var answer = await PromptAsync("PC 번호 또는 등록 ID (빈 줄은 취소)", token);
+        var answer = await PromptAsync("목록 번호 또는 id:<등록 ID> (빈 줄은 취소)", token);
         if (string.IsNullOrWhiteSpace(answer)) return;
-        var selected = Select(answer.Trim(), clients, row => row.Key);
+        var choice = answer.Trim();
+        IGrouping<string, ClientEnrollment.ClientRow>? selected = null;
+        if (choice.StartsWith("id:", StringComparison.Ordinal))
+            selected = clients.SingleOrDefault(row => row.Key == choice[3..]);
+        else if (int.TryParse(choice, NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
+                 number >= 1 && number <= clients.Length)
+            selected = clients[number - 1];
         if (selected is null || selected.First().ClientRevoked)
         {
             output.WriteLine("폐기되지 않은 등록 PC를 선택하세요.");
