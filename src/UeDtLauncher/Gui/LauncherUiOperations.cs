@@ -124,8 +124,9 @@ internal static class LauncherUiOperations
             runtime = LauncherDashboardViewModel.RequireRuntimeObservation(
                 await ReadTrackedRuntimeAsync(tracked, config, CancellationToken.None));
         }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
+            // Starting the supervisor succeeded. A later read can only change our observation.
             runtime = new(RuntimeState.Unknown, "runtime-observation-unavailable", "프로그램 실행 상태를 다시 확인해 주세요.");
         }
         return installation with { Selection = config.SelectedRelease, Runtime = runtime,
