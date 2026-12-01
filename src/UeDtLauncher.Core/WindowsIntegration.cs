@@ -66,7 +66,7 @@ public static class WindowsIntegration
                 paths.Add(path);
             }
             catch (UnauthorizedAccessException) { failures.Add(new(location, "file-access-denied")); }
-            catch (Exception error) when (error is IOException or COMException or PlatformNotSupportedException)
+            catch (Exception error) when (error is IOException or COMException or ArgumentException or PlatformNotSupportedException)
             { failures.Add(new(location, error is ShortcutConflictException ? "shortcut-conflict" : "storage-failed")); }
         }
     }
@@ -81,33 +81,27 @@ public static class WindowsIntegration
         {
             if (!File.Exists(path))
             {
-                WithShellLink(temporary, shortcut =>
+                using (var shortcut = new WindowsShellLink())
                 {
                     shortcut.TargetPath = executable;
                     shortcut.Arguments = arguments;
                     shortcut.WorkingDirectory = workingDirectory;
-                    shortcut.Save();
-                });
+                    shortcut.Save(temporary);
+                }
                 try { File.Move(temporary, path); return; }
                 catch (IOException) when (File.Exists(path)) { }
             }
 
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new ShortcutConflictException();
-            var update = false;
-            WithShellLink(path, shortcut =>
+            using (var shortcut = new WindowsShellLink(path))
             {
-                if (!string.Equals((string)shortcut.Arguments, arguments, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(Path.GetFileName((string)shortcut.TargetPath), Path.GetFileName(executable), StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(shortcut.Arguments, arguments, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(Path.GetFileName(shortcut.TargetPath), Path.GetFileName(executable), StringComparison.OrdinalIgnoreCase))
                     throw new ShortcutConflictException();
-                update = !string.Equals((string)shortcut.TargetPath, executable, StringComparison.OrdinalIgnoreCase);
-            });
-            if (!update) return;
-            File.Copy(path, temporary, overwrite: true);
-            WithShellLink(temporary, shortcut =>
-            {
+                if (string.Equals(shortcut.TargetPath, executable, StringComparison.OrdinalIgnoreCase)) return;
                 shortcut.TargetPath = executable;
-                shortcut.Save();
-            });
+                shortcut.Save(temporary);
+            }
             File.Move(temporary, path, overwrite: true);
         }
         finally { File.Delete(temporary); }
@@ -209,26 +203,17 @@ public static class WindowsIntegration
         // Never overwrite or delete an existing user/legacy shortcut.
         if (File.Exists(shortcutPath)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(shortcutPath)!);
-        WithShellLink(shortcutPath, shortcut =>
-        {
-            shortcut.TargetPath = Path.GetFullPath(targetPath);
-            shortcut.Arguments = arguments;
-            shortcut.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(targetPath));
-            if (!string.IsNullOrWhiteSpace(iconPath)) shortcut.IconLocation = Path.GetFullPath(iconPath);
-            shortcut.Save();
-        });
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static void WithShellLink(string shortcutPath, Action<dynamic> action)
-    {
         var shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new PlatformNotSupportedException("Windows shortcut support is unavailable.");
         dynamic shell = Activator.CreateInstance(shellType)!;
         dynamic? shortcut = null;
         try
         {
             shortcut = shell.CreateShortcut(Path.GetFullPath(shortcutPath));
-            action(shortcut);
+            shortcut.TargetPath = Path.GetFullPath(targetPath);
+            shortcut.Arguments = arguments;
+            shortcut.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(targetPath));
+            if (!string.IsNullOrWhiteSpace(iconPath)) shortcut.IconLocation = Path.GetFullPath(iconPath);
+            shortcut.Save();
         }
         finally
         {

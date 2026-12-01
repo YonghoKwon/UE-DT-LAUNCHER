@@ -52,6 +52,9 @@ internal static class Native
         var input = CreateFile("CONIN$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         SetStdHandle(-10, input); SetStdHandle(-11, buffer); SetStdHandle(-12, buffer);
         var job = CreateJobObject(IntPtr.Zero, null);
+        var launcherExitName = shell == "powershell" ? $"Local\\uedt-console-{Guid.NewGuid():N}" : null;
+        using var launcherExit = launcherExitName is null ? null :
+            new EventWaitHandle(false, EventResetMode.ManualReset, launcherExitName);
         ProcessInformation process = default;
         try
         {
@@ -76,7 +79,9 @@ internal static class Native
                     script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script + " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'";
                 else if (shell is "powershell-korean" or "pwsh-korean")
                     script = KoreanProofScript(target, arguments[0], arguments[1]);
-                script += "; Start-Sleep -Seconds 2";
+                script += launcherExitName is null ? "; Start-Sleep -Seconds 2"
+                    : $"; $fixtureExit = [Threading.EventWaitHandle]::OpenExisting('{launcherExitName}'); " +
+                      "if (!$fixtureExit.WaitOne(15000)) { throw 'The console launcher child did not exit' }; $fixtureExit.Dispose()";
                 command = Quote(executable) + " -NoLogo -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             }
             else if (shell is "cmd" or "cmd-file")
@@ -101,6 +106,7 @@ internal static class Native
             while (true)
             {
                 if (!QueryInformationJobObject(job, 1, out Accounting state, Marshal.SizeOf<Accounting>(), IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (state.TotalProcesses > 1 && state.ActiveProcesses == 1) launcherExit?.Set();
                 if (state.ActiveProcesses == 0) break;
                 if (Environment.TickCount64 - started > 30000) throw new TimeoutException("Owned console test process did not finish.");
                 Thread.Sleep(20);

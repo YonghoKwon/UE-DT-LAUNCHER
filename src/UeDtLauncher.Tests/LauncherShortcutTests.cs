@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -39,7 +38,8 @@ public sealed class LauncherShortcutTests
 
         var collision = File.ReadAllBytes(registered.Paths[0]);
         File.Delete(registered.Paths[0]);
-        WindowsIntegration.CreateLauncherShortcut(registered.Paths[0], second, "run", null);
+        using (var other = new WindowsShellLink { TargetPath = second, Arguments = "run" })
+            other.Save(registered.Paths[0]);
         var differentLink = File.ReadAllBytes(registered.Paths[0]);
         Assert.NotEqual(collision, differentLink);
         var partial = WindowsIntegration.CreateLauncherShortcuts(config, second, desktop, programs);
@@ -51,7 +51,8 @@ public sealed class LauncherShortcutTests
         {
             var directory = Directory.CreateDirectory(Path.Combine(root.Path, folder));
             var file = Path.Combine(directory.FullName, name);
-            File.WriteAllText(file, "{}");
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) File.Copy(Environment.ProcessPath!, file);
+            else File.WriteAllText(file, "{}");
             return file;
         }
     }
@@ -59,19 +60,8 @@ public sealed class LauncherShortcutTests
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static (string, string, string?) ReadShortcut(string path)
     {
-        var shellType = Type.GetTypeFromProgID("WScript.Shell")!;
-        dynamic shell = Activator.CreateInstance(shellType)!;
-        dynamic? shortcut = null;
-        try
-        {
-            shortcut = shell.CreateShortcut(path);
-            return ((string)shortcut.TargetPath, (string)shortcut.Arguments, (string?)shortcut.WorkingDirectory);
-        }
-        finally
-        {
-            if (shortcut is not null) Marshal.FinalReleaseComObject(shortcut);
-            Marshal.FinalReleaseComObject(shell);
-        }
+        using var shortcut = new WindowsShellLink(path);
+        return (shortcut.TargetPath, shortcut.Arguments, shortcut.WorkingDirectory);
     }
 
     private sealed class TempDirectory : IDisposable
