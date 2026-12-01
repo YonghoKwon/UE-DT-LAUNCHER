@@ -33,7 +33,13 @@ public class CliArgumentsTests
         var current = text.IndexOf("Current commands (distribution server mode)", StringComparison.Ordinal);
         var legacy = text.IndexOf("Compatibility commands (static Manifest/Catalog mode)", StringComparison.Ordinal);
         Assert.True(current >= 0 && legacy > current);
-        Assert.True(text.IndexOf("  doctor --config", StringComparison.Ordinal) < legacy);
+        var groups = new[] { "설치·실행", "점검·복구", "패키지·배포", "고급 명령" }
+            .Select(title => text.IndexOf(title, StringComparison.Ordinal)).ToArray();
+        Assert.All(groups, index => Assert.InRange(index, current + 1, legacy - 1));
+        Assert.Equal(groups.OrderBy(index => index), groups);
+        Assert.InRange(text.IndexOf("  run [--config", StringComparison.Ordinal), groups[0] + 1, groups[1] - 1);
+        Assert.InRange(text.IndexOf("  doctor [--config", StringComparison.Ordinal), groups[1] + 1, groups[2] - 1);
+        Assert.Equal(2, text.Split("  run [--config", StringSplitOptions.None).Length);
         foreach (var command in new[] { "generate-manifest", "update-catalog", "list-releases", "generate-nginx-acl", "sign-manifest", "publish-release", "service" })
             Assert.True(text.IndexOf("  " + command + " ", StringComparison.Ordinal) > legacy);
     }

@@ -7,7 +7,12 @@ public static partial class Program
     private static async Task<int> RunDoctorAsync(string[] args)
     {
         var format = Get(args, "--format") ?? "json";
-        if (format is not ("json" or "text")) throw new ArgumentException("doctor --format must be json or text.");
+        if (format is not ("json" or "text"))
+        {
+            if (OperatingSystem.IsLinux())
+                throw new CliArgumentException("doctor의 --format에 json 또는 text를 지정하세요.") { ExitCode = 1 };
+            throw new ArgumentException("doctor --format must be json or text.");
+        }
         var configPath = Get(args, "--config") ?? "launcher.config.json";
         var report = await LauncherDoctor.RunAsync(configPath, Has(args, "--online"));
         if (format == "text") Console.WriteLine(DoctorPresentation.FormatText(report));

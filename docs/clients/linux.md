@@ -17,7 +17,24 @@ python3 ./install-linux-portable.py --archive ./linux-x64.tar.gz --sha256 "$sha"
 "$HOME/uedt/launcher/UeDtLauncher" run --config "$HOME/uedt/pc/launcher.config.json"
 ```
 
-서명된 Catalog와 권장판을 조회한 뒤 설치를 준비하고 앱을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. 계속된 429, 권장판 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
+서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
+
+## 명령 도움말과 오류 확인
+
+**Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.
+
+```bash
+launcher="$HOME/uedt/launcher/UeDtLauncher"
+config="$HOME/uedt/pc/launcher.config.json"
+"$launcher" --help
+"$launcher" run --help
+"$launcher" doctor --help
+"$launcher" doctor --config "$config" --format text
+```
+
+`--help`는 설치·실행, 점검·복구, 패키지·배포, 고급 명령 순으로 표시합니다. `run --help`와 `doctor --help`에서는 해당 명령의 사용법과 예시를 먼저 확인합니다.
+
+미등록 명령의 안내는 표준 오류에 한 줄로 표시되고 종료 코드는 1입니다. 작업 오류의 원인, 다음 조치, 지원 ID도 표준 오류에서 확인합니다. 명령에서 요구하는 옵션을 빠뜨렸거나 옵션의 값이 없으면 `--help`에서 해당 입력을 확인하세요. 진단 결과를 스크립트에서 읽을 때는 `doctor --config "$config" --format json`으로 표준 출력의 JSON을 읽습니다. 진단 결과가 조치를 요구하면 JSON을 출력하고 종료 코드 1을 반환합니다.
 
 Portable을 터미널에서 실행하면 다운로드 백분율은 해당 파일의 합계 바이트를 기준으로 표시됩니다. 캐시에서 이어받거나 이전 설치에서 재사용한 바이트도 진행률에 포함됩니다. 속도는 실제 네트워크 전송량으로 계산하고, 남은 시간은 전송 표본이 쌓인 뒤 표시합니다. 다운로드가 100%에 도달한 뒤에도 검증과 설치 적용이 이어질 수 있습니다. 검증 실패로 파일을 다시 받으면 진행률은 다시 받은 양을 표시합니다. 파일로 출력을 보낼 때에는 줄 단위로 기록하며, 관리형 `run`은 업데이트 서비스의 단계 메시지를 출력합니다.
 

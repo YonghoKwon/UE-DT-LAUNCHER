@@ -197,7 +197,9 @@ public static partial class Program
         if (!wantsCli) return args;
 
         var rest = args.Where(arg => !string.Equals(arg, "--cli", StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (rest.Length > 0 && KnownSubcommands.Contains(rest[0], StringComparer.OrdinalIgnoreCase))
+        if (rest.Length > 0 && (KnownSubcommands.Contains(rest[0], StringComparer.OrdinalIgnoreCase) ||
+            OperatingSystem.IsLinux() && (rest[0].Equals("--help", StringComparison.OrdinalIgnoreCase) ||
+                rest[0].Equals("-h", StringComparison.OrdinalIgnoreCase))))
         {
             return rest;
         }
@@ -239,13 +241,13 @@ public static partial class Program
         try
         {
             CliArguments.Validate(args, ValueOptions);
+            var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
             if (Has(args, "--help") || Has(args, "-h"))
             {
-                PrintHelp();
+                if (!OperatingSystem.IsLinux() || !PrintCommandHelp(command, Console.Out)) PrintHelp();
                 return 0;
             }
 
-            var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
             return command switch
             {
                 "upload" => await UploadAsync(args.Skip(1).ToArray()),
@@ -273,18 +275,18 @@ public static partial class Program
                 "generate-signing-key" => await GenerateSigningKeyAsync(args.Skip(1).ToArray()),
                 "doctor" => await RunDoctorAsync(args.Skip(1).ToArray()),
                 "diagnostics" => await RunDiagnosticsAsync(args.Skip(1).ToArray()),
-                _ => UnknownCommand(command)
+                _ => UnknownCommand()
             };
         }
         catch (CliArgumentException ex)
         {
-            var supportId = CliErrors.Write(Console.Error, ex, Has(args, "--error-details"));
+            var supportId = CliErrors.Write(Console.Error, ex, Has(args, "--error-details"), multiline: OperatingSystem.IsLinux());
             CrashReporter.Report(ex, "cli-arguments:" + supportId);
-            return 2;
+            return ex.ExitCode;
         }
         catch (Exception ex)
         {
-            var supportId = CliErrors.Write(Console.Error, ex, Has(args, "--error-details"));
+            var supportId = CliErrors.Write(Console.Error, ex, Has(args, "--error-details"), multiline: OperatingSystem.IsLinux());
             CrashReporter.Report(ex, "cli-command:" + supportId);
             return 1;
         }

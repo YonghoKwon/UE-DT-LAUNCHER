@@ -1,6 +1,9 @@
 namespace UeDtLauncher;
 
-public sealed class CliArgumentException(string safeMessage) : ArgumentException(safeMessage);
+public sealed class CliArgumentException(string safeMessage) : ArgumentException(safeMessage)
+{
+    public int ExitCode { get; init; } = 2;
+}
 
 /// <summary>Validates supplied options before any command performs I/O. Unknown options retain legacy ignore behavior.</summary>
 public static class CliArguments

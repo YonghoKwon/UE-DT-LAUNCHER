@@ -484,13 +484,29 @@ public sealed partial class MainWindow
                 PrimaryActionKind.Install or PrimaryActionKind.Update => LauncherIconKind.Download,
                 _ => LauncherIconKind.Refresh
             };
-        var primary=EnterpriseButton(_configurationError is not null?"설정 다시 확인":_readOnlyRecoveryFollowUp?"상태 다시 확인":IsDeveloper?"실행":GeneralActionText(),"primary-action",async (_,_)=>{if(IsDeveloper && _configurationError is null)await RunAsync(false,true);else await ExecutePrimaryActionAsync();},true,icon:primaryIcon);
+        var displayedRelease = IsDeveloper && HasProject && SelectedCatalogRelease() is not null
+            ? CurrentReleaseSelection() : null;
+        string VersionedAction(string action) => displayedRelease is { } release ? $"{release.Version} {action}" : action;
+        var primary=EnterpriseButton(_configurationError is not null?"설정 다시 확인":_readOnlyRecoveryFollowUp?"상태 다시 확인":
+            IsDeveloper?VersionedAction("실행"):GeneralActionText(),"primary-action",async (_,_) =>
+        {
+            if (IsDeveloper && _configurationError is null)
+            {
+                if (!UsesDistributionServer || displayedRelease is not null)
+                    await RunAsync(false, true, displayedRelease);
+            }
+            else await ExecutePrimaryActionAsync();
+        },true,icon:primaryIcon);
         primary.Tag="general-primary-action"; primary.IsEnabled=HasProject&&_viewModel.PrimaryAction!=PrimaryActionKind.Disabled&&!_running;
         if(IsDeveloper)primary.IsEnabled=HasProject&&!_running;
         SetShortcut(primary, Key.F5, $"{AutomationProperties.GetName(primary)} 버튼 실행");
         primary.IsVisible = IsDeveloper || HasProject || _configurationError is not null || _showStartupSkeleton;
         if (!projectCards) actions.Children.Add(primary);
-        if(IsDeveloper)actions.Children.Add(EnterpriseButton("업데이트","update",async (_,_)=>await RunAsync(false,false),icon:LauncherIconKind.Download));
+        if(IsDeveloper)actions.Children.Add(EnterpriseButton(VersionedAction("업데이트"),"update",async (_,_) =>
+        {
+            if (!UsesDistributionServer || displayedRelease is not null)
+                await RunAsync(false, false, displayedRelease);
+        },icon:LauncherIconKind.Download));
         var check=EnterpriseButton(_readOnlyRecoveryFollowUp?"설치 상태 다시 확인":_viewModel.GeneralState==GeneralLauncherState.RuntimeBlocked?"다시 확인":_viewModel.GeneralState==GeneralLauncherState.RecoverableError&&IsDeveloper?"문제 해결":"상태 확인","status-check",async (_,_)=>await ExecuteStatusActionAsync(),icon:LauncherIconKind.Check);
         if (!projectCards) { SetShortcut(check, Key.F6, "상태 확인"); actions.Children.Add(check); }
         if(_running && _operationCancellation is not null)
