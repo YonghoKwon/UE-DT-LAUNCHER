@@ -127,10 +127,12 @@ public sealed class ProjectCardsTests
         Assert.Equal(0, fixture.Backend.Executions);
     }
 
-    [AvaloniaFact]
-    public async Task ActiveCardBlocksOtherActionsUntilItFinishes()
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InstallationBlocksOtherCardsAndStopsBeforeExplicitLaunch(bool managed)
     {
-        using var fixture = new Fixture();
+        using var fixture = new Fixture(managed);
         fixture.Backend.CompleteExecution = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await fixture.Refresh();
         Click(fixture.Find<Button>("card-action-a"));
@@ -143,8 +145,69 @@ public sealed class ProjectCardsTests
         fixture.Backend.CompleteExecution.SetResult();
         await WaitFor(() => !fixture.Model.Running);
         Assert.True(fixture.Find<Button>("card-action-b").IsEnabled);
-        Assert.False(fixture.Find<Button>("card-action-a").IsEnabled);
+        Assert.True(fixture.Find<Button>("card-action-a").IsEnabled);
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("card-action-a")));
+        Assert.Equal(0, fixture.Backend.Launches);
+        Click(fixture.Find<Button>("card-action-a"));
+        await WaitFor(() => fixture.Backend.Launches == 1 && !fixture.Model.Running);
+        Assert.Equal(1, fixture.Backend.Executions);
+        Assert.Equal(fixture.Backend.ExecutedSelection, fixture.Backend.LaunchedSelection);
         Assert.Equal("프로그램 A — 실행 중", AutomationProperties.GetName(fixture.Find<Border>("program-card-a")));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LaunchClickRechecksRecommendationBeforeStartingAnyProcess(bool managed)
+    {
+        using var fixture = new Fixture(managed);
+        await fixture.Refresh();
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("card-action-b")));
+        fixture.RecommendedVersion = "2.0.0";
+        Click(fixture.Find<Button>("card-action-b"));
+        await WaitFor(() => !fixture.Model.Running);
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
+        Assert.Contains(fixture.Model.Catalog.Releases, release => release.Version == "2.0.0");
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DetailUpdateGivesTheUserASeparateLaunchButton(bool managed)
+    {
+        using var fixture = new Fixture(managed) { Allowed = ["a"] };
+        fixture.Backend.PreviousVersion = "0.9.0";
+        await fixture.Refresh();
+        Assert.Equal("업데이트", AutomationProperties.GetName(fixture.Find<Button>("primary-action")));
+
+        Click(fixture.Find<Button>("primary-action"));
+        await WaitFor(() => fixture.Backend.Executions == 1 && !fixture.Model.Running);
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("primary-action")));
+        Assert.Equal(0, fixture.Backend.Launches);
+
+        Click(fixture.Find<Button>("primary-action"));
+        await WaitFor(() => fixture.Backend.Launches == 1 && !fixture.Model.Running);
+        Assert.Equal(1, fixture.Backend.Executions);
+        Assert.Equal(fixture.Backend.ExecutedSelection, fixture.Backend.LaunchedSelection);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LaunchClickAfterLocalInstallationDisappearsOnlyRefreshesButtons(bool managed)
+    {
+        using var fixture = new Fixture(managed) { Allowed = ["a"] };
+        fixture.Backend.RecommendationInstalled = true;
+        await fixture.Refresh();
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("primary-action")));
+        fixture.Backend.RecommendationInstalled = false;
+
+        Click(fixture.Find<Button>("primary-action"));
+        await WaitFor(() => !fixture.Model.Running);
+        Assert.Equal("설치", AutomationProperties.GetName(fixture.Find<Button>("primary-action")));
+        Assert.Equal(0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
     }
 
     [AvaloniaTheory]
@@ -343,7 +406,7 @@ public sealed class ProjectCardsTests
 
     [AvaloniaTheory]
     [InlineData(false, RuntimeState.Quiescent, true, "다운로드와 설치")]
-    [InlineData(true, RuntimeState.Quiescent, true, "바로 실행")]
+    [InlineData(true, RuntimeState.Quiescent, true, "실행 버튼")]
     [InlineData(false, RuntimeState.Running, false, "프로그램이 실행 중")]
     [InlineData(false, RuntimeState.LaunchPending, false, "실행 상태를 확인")]
     [InlineData(false, RuntimeState.Unknown, false, "실행 상태를 확인")]
@@ -373,8 +436,9 @@ public sealed class ProjectCardsTests
         Assert.Equal("2.0.0", Assert.Single(fixture.Backend.RuntimeReads).Version);
         Click(accept);
         await WaitFor(() => !fixture.Model.Running);
-        Assert.Equal(enabled ? 1 : 0, fixture.Backend.Executions);
-        if (enabled)
+        Assert.Equal(enabled && !installed ? 1 : 0, fixture.Backend.Executions);
+        Assert.Equal(0, fixture.Backend.Launches);
+        if (enabled && !installed)
         {
             Assert.Equal("1.0.0", fixture.Backend.ExecutedSelection?.Version);
             Assert.Equal("latest", fixture.Model.Config.VersionPolicy);
@@ -525,6 +589,8 @@ public sealed class ProjectCardsTests
         Assert.Equal("1.0.0", fixture.Backend.ExecutedSelection?.Version);
         Assert.NotNull(fixture.Backend.ResumedOperation);
         Assert.Equal(5, fixture.Backend.RuntimeReads.Count);
+        Assert.Equal(0, fixture.Backend.Launches);
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("primary-action")));
     }
 
     private static string? Id(Control control) => AutomationProperties.GetAutomationId(control);
@@ -554,14 +620,14 @@ public sealed class ProjectCardsTests
         public MainWindow Window { get; }
         public Backend Backend { get; } = new();
 
-        public Fixture()
+        public Fixture(bool managed = false)
         {
             var path = Path.Combine(_root, "general.json");
             Directory.CreateDirectory(_root);
             File.WriteAllText(path, "{}");
             LauncherConfig Config() => new()
             {
-                DeploymentMode = "portable", DistributionServerUrl = "https://fixture.invalid", ProjectId = "a",
+                DeploymentMode = managed ? "managed-agent" : "portable", DistributionServerUrl = "https://fixture.invalid", ProjectId = "a",
                 InstallDir = Path.Combine(_root, "apps"), LogDir = Path.Combine(_root, "logs"),
                 StateRootDir = Path.Combine(_root, "state"), Projects = [new() { ProjectId = "a", DisplayName = "프로그램 A" }]
             };
@@ -636,8 +702,11 @@ public sealed class ProjectCardsTests
         private int _concurrentChecks;
         public int PeakChecks { get; private set; }
         public int Executions { get; private set; }
+        public int Launches { get; private set; }
         public string? ExecutedProject { get; private set; }
         public ReleaseSelection? ExecutedSelection { get; private set; }
+        public ReleaseSelection? LaunchedSelection { get; private set; }
+        private readonly HashSet<ReleaseSelection> _installed = [];
 
         public async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context, LauncherConfig config,
             Action<LauncherProgress> progress, CancellationToken token = default)
@@ -650,12 +719,12 @@ public sealed class ProjectCardsTests
                 if (Checks.Count == 1 && FirstCheck is { } barrier) await barrier.Task.WaitAsync(token);
                 if (CheckBarriers.TryGetValue(Checks.Count, out var checkpoint)) await checkpoint.Task.WaitAsync(token);
                 if (context.ProjectId == "c") throw new HttpRequestException("secret-marker", null, HttpStatusCode.Forbidden);
-                VersionedReleasePaths.Bind(config, context.Selection!);
                 var selected = context.Selection!;
+                Bind(config, selected);
                 var hint = context.ProjectId == "a" && PreviousVersion is { } version
                     ? new PreviousInstallation(selected with { Version = version }, "2026-11-26T00:00:00Z")
                     : null;
-                var installed = context.ProjectId == "b" || RecommendationInstalled;
+                var installed = context.ProjectId == "b" || RecommendationInstalled || _installed.Contains(selected);
                 var runtime = context.ProjectId == "b" ? new(RuntimeState.Quiescent, "fixture", "fixture") : Runtime;
                 var status = new ManagedProjectStatus(installed, installed ? selected.Version : null, selected.Version,
                     !installed, 0, 0, false, hint)
@@ -691,7 +760,7 @@ public sealed class ProjectCardsTests
             ExecutedProject = context.ProjectId;
             ExecutedSelection = context.Selection;
             ResumedOperation = config.UiResumeOperation;
-            Assert.Equal(ResumedOperation is null, launch);
+            Assert.False(launch);
             Assert.False(repair);
             try
             {
@@ -702,9 +771,32 @@ public sealed class ProjectCardsTests
                 throw new LauncherUiCancelledException(new(2, Guid.NewGuid().ToString("N"), "owner", "session",
                     context.Selection, "Cancelled", true, DateTimeOffset.UtcNow.ToString("O"), new string('a', 64)), true);
             }
-            VersionedReleasePaths.Bind(config, context.Selection!);
-            return new(config, context.Selection, new(true, "1.0.0", "1.0.0", false, 0, 0, false),
-                new(RuntimeState.Running, "fixture", "fixture"), LauncherUiCompletion.Completed);
+            var selected = context.Selection!;
+            Bind(config, selected);
+            _installed.Add(selected);
+            return new(config, selected, new(true, selected.Version, selected.Version, false, 0, 0, false),
+                new(RuntimeState.Quiescent, "fixture", "fixture"), LauncherUiCompletion.Completed);
+        }
+
+        public Task<LauncherUiOperationResult> LaunchInstalledAsync(LauncherUiOperationContext context,
+            LauncherUiOperationResult installation, CancellationToken token = default)
+        {
+            context.Validate(installation);
+            Assert.True(installation.Status.IsInstalled);
+            Assert.False(installation.Status.UpdateRequired);
+            Launches++;
+            LaunchedSelection = context.Selection;
+            return Task.FromResult(installation with
+            {
+                Runtime = new(RuntimeState.Running, "fixture", "fixture"),
+                Completion = LauncherUiCompletion.Completed
+            });
+        }
+
+        private static void Bind(LauncherConfig config, ReleaseSelection selection)
+        {
+            if (config.IsManagedDeployment) ManagedClientContext.Bind(config, selection);
+            else VersionedReleasePaths.Bind(config, selection);
         }
     }
 }

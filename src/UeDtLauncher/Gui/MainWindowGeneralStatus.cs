@@ -34,10 +34,10 @@ public sealed partial class MainWindow
     private string GeneralStateDetail() => _viewModel.GeneralState switch
     {
         GeneralLauncherState.Checking => "배포와 설치 상태를 확인하고 있습니다.",
-        GeneralLauncherState.NotInstalled => "처음 설치합니다. 설치 중에는 진행률이 표시되며, 완료되면 프로그램을 실행합니다.",
+        GeneralLauncherState.NotInstalled => "처음 설치합니다. 설치를 마치면 실행 버튼을 눌러 프로그램을 시작할 수 있습니다.",
         GeneralLauncherState.UpdateAvailable when SelectedInstallationDamaged => "일부 파일이 손상됐습니다. 문제 해결은 손상된 파일만 다시 받습니다.",
         GeneralLauncherState.UpdateAvailable when LowerRecommendation() is not null => "현재 권장 버전이 이전 설치 기록보다 낮습니다.",
-        GeneralLauncherState.UpdateAvailable => "업데이트할 수 있습니다. 완료되면 프로그램을 실행합니다.",
+        GeneralLauncherState.UpdateAvailable => "업데이트를 마치면 실행 버튼을 눌러 프로그램을 시작할 수 있습니다.",
         GeneralLauncherState.Working => "요청한 작업을 진행하고 있습니다.",
         _ => _installDetail
     };

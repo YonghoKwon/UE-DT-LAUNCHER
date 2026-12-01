@@ -21,7 +21,10 @@ public sealed partial class MainWindow
             case LauncherUiOperation.Check: await RefreshInstallStatusAsync();break;
             case LauncherUiOperation.Update: await RunAsync(false,false,context.Selection);break;
             case LauncherUiOperation.Repair: await RunAsync(true,false,context.Selection);break;
-            case LauncherUiOperation.Launch: await RunAsync(false,true,context.Selection);break;
+            case LauncherUiOperation.Launch:
+                if (IsDeveloper) await RunAsync(false, true, context.Selection);
+                else await LaunchInstalledAsync(context.Selection);
+                break;
             case LauncherUiOperation.Troubleshoot: await TroubleshootAsync();break;
             case LauncherUiOperation.Rollback: await RollbackLatestAsync();break; // New preview and confirmation every time.
             case LauncherUiOperation.ClearStaging: await RunMaintenanceAsync(false);break;

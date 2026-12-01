@@ -257,6 +257,11 @@ public sealed partial class MainWindow
         _cardOperation = true;
         try
         {
+            if (status.State == GeneralLauncherState.Ready && status.Context.Selection is { } selection)
+            {
+                await LaunchInstalledAsync(selection);
+                return;
+            }
             // Recheck the exact selection before turning a previously displayed action into work.
             await RefreshInstallStatusAsync(suppressDialog: true);
             if (!_projectCardStatuses.TryGetValue(project.ProjectId, out current) ||

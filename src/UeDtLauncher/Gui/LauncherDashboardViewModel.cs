@@ -20,8 +20,8 @@ public enum GeneralLauncherState
 public enum PrimaryActionKind
 {
     Disabled,
-    InstallAndLaunch,
-    UpdateAndLaunch,
+    Install,
+    Update,
     Launch,
     RetryCheck
 }
@@ -118,8 +118,8 @@ public sealed class LauncherDashboardViewModel : INotifyPropertyChanged
     public LauncherUiCapabilities Capabilities => LauncherUiCapabilities.ForProfile(EffectiveProfile);
     public PrimaryActionKind PrimaryAction => GeneralState switch
     {
-        GeneralLauncherState.NotInstalled => PrimaryActionKind.InstallAndLaunch,
-        GeneralLauncherState.UpdateAvailable => PrimaryActionKind.UpdateAndLaunch,
+        GeneralLauncherState.NotInstalled => PrimaryActionKind.Install,
+        GeneralLauncherState.UpdateAvailable => PrimaryActionKind.Update,
         GeneralLauncherState.Ready => PrimaryActionKind.Launch,
         GeneralLauncherState.RecoverableError or GeneralLauncherState.ConfigurationRequired => PrimaryActionKind.RetryCheck,
         _ => PrimaryActionKind.Disabled
@@ -127,8 +127,8 @@ public sealed class LauncherDashboardViewModel : INotifyPropertyChanged
 
     public string PrimaryActionText => PrimaryAction switch
     {
-        PrimaryActionKind.InstallAndLaunch => "설치 후 실행",
-        PrimaryActionKind.UpdateAndLaunch => "업데이트 후 실행",
+        PrimaryActionKind.Install => "설치",
+        PrimaryActionKind.Update => "업데이트",
         PrimaryActionKind.Launch => "실행",
         PrimaryActionKind.RetryCheck => "다시 확인",
         _ => GeneralState == GeneralLauncherState.AwaitingPromotion ? "실행 버전 지정 대기" : GeneralState == GeneralLauncherState.RuntimeBlocked ? "프로그램 종료 후 다시 확인" : "상태 확인 중..."
