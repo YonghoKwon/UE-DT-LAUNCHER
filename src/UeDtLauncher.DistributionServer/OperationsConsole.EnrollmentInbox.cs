@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
-using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
@@ -77,59 +76,23 @@ public sealed partial class OperationsConsole
 
     private static async Task<EnrollmentRequest> ReadEnrollmentRequestAsync(string path, string? inboxIdentity)
     {
-        var modified = File.GetLastWriteTimeUtc(path);
-        var (bundle, _, digest, identity) = await EnrollmentInputs.ReadBundleAsync(path, captureIdentity: true);
+        var (bundle, _, digest, identity, modified) = await EnrollmentInputs.ReadBundleAsync(path, captureIdentity: true);
         return new(path, bundle, identity!, digest, modified, inboxIdentity);
     }
 
     private async Task ArchiveEnrollmentRequestAsync(EnrollmentRequest selected)
     {
         if (selected.InboxIdentity is null) return;
-        var inbox = Path.GetDirectoryName(selected.Path)!;
-        var fileName = Path.GetFileName(selected.Path);
-        var id = Guid.NewGuid().ToString("N");
-        string? pending = null;
+        string recoveryPath = selected.Path;
         try
         {
-            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(inbox)!, inbox);
-            if (MaintenanceStorage.DirectoryIdentity(inbox) != selected.InboxIdentity ||
-                !await EnrollmentInputs.MatchesBundleFileAsync(selected.Path, selected.Identity, selected.Digest))
-                throw new IOException("Inbox or enrollment request changed.");
-            var done = SafePath.ResolveInsideChecked(inbox, "done");
-            if (new DirectoryInfo(done).LinkTarget is not null) throw new IOException("Linked archive.");
-            AuthorityDisk.ReserveInitializationDirectory(done);
-            var archiveIdentity = MaintenanceStorage.DirectoryIdentity(done);
-            if (MaintenanceStorage.DirectoryIdentity(inbox) != selected.InboxIdentity)
-                throw new IOException("Inbox changed.");
-
-            // Recheck the actual renamed file before publishing the completed archive entry.
-            // If an incoming copy replaced the source at the rename boundary, put it back without overwriting.
-            var staging = Path.Combine(done, ".pending-" + id + "-" + fileName);
-            AuthorityDisk.Rename(selected.Path, staging);
-            pending = staging;
-            if (MaintenanceStorage.DirectoryIdentity(done) != archiveIdentity ||
-                !await EnrollmentInputs.MatchesBundleFileAsync(staging, selected.Identity, selected.Digest))
-                throw new IOException("Enrollment request changed during archival.");
-            var destination = Path.Combine(done, id + "-" + fileName);
-            AuthorityDisk.Rename(staging, destination);
-            pending = null;
+            var destination = await EnrollmentArchive.MoveAsync(selected.Path, selected.InboxIdentity, selected.Identity,
+                selected.Digest, path => recoveryPath = path);
             output.WriteLine($"등록 완료 · 요청 파일 보관 {destination}");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
         {
-            if (pending is not null)
-            {
-                try
-                {
-                    if (MaintenanceStorage.DirectoryIdentity(inbox) == selected.InboxIdentity)
-                    {
-                        AuthorityDisk.Rename(pending, selected.Path);
-                        pending = null;
-                    }
-                }
-                catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException) { }
-            }
-            output.WriteLine($"등록 완료 · 파일 보관 필요. 요청 파일을 확인하세요. {pending ?? selected.Path}");
+            output.WriteLine($"등록 완료 · 파일 보관 필요. 요청 파일을 확인하세요. {recoveryPath}");
         }
     }
 }

@@ -135,6 +135,7 @@ public sealed class OperationsConsoleTests : IDisposable
     {
         settings.ConsoleEnrollmentInbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
         var request = await WriteRequestAsync(settings.ConsoleEnrollmentInbox, "pc-a");
+        var original = await File.ReadAllBytesAsync(request);
         var done = Path.Combine(settings.ConsoleEnrollmentInbox, "done");
         await File.WriteAllTextAsync(done, "blocks archival");
         const string lines = "14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n";
@@ -146,11 +147,104 @@ public sealed class OperationsConsoleTests : IDisposable
         var generation = store.Authority.ReadSnapshot().Generation;
 
         File.Move(done, done + ".blocked");
+        var changed = (await JsonFiles.ReadAsync<DeviceEnrollmentBundle>(request)) with { HostName = "changed-host" };
+        await JsonFiles.WriteAsync(request, changed);
+        using var replaced = new StringReader(lines);
+        Assert.Contains("이미 확인한 등록 요청의 내용과 다릅니다", await RunAsync(replaced));
+        Assert.Equal(generation, store.Authority.ReadSnapshot().Generation);
+        Assert.True(File.Exists(request));
+        Assert.False(Directory.Exists(done));
+
+        await File.WriteAllBytesAsync(request, original);
         using var retry = new StringReader(lines);
         Assert.Contains("등록 완료 · 요청 파일 보관", await RunAsync(retry));
         Assert.Equal(generation, store.Authority.ReadSnapshot().Generation);
         Assert.False(File.Exists(request));
         Assert.Single(Directory.GetFiles(done));
+    }
+
+    [Fact]
+    public async Task EnrollmentInboxDirectPathRefusesLinkedAncestors()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var actual = Directory.CreateDirectory(Path.Combine(root, "actual")).FullName;
+        var request = await WriteRequestAsync(actual, "pc-a");
+        var linked = Path.Combine(root, "linked");
+        Directory.CreateSymbolicLink(linked, actual);
+        settings.ConsoleEnrollmentInbox = linked;
+        using var input = new StringReader($"14\n{Path.Combine(linked, Path.GetFileName(request))}\n0\n");
+        var transcript = await RunAsync(input);
+        Assert.Contains("받은 편지함을 확인할 수 없습니다", transcript);
+        Assert.DoesNotContain("확인한 허용 IP/CIDR 입력", transcript);
+        Assert.Empty(new DistributionDeviceKeys(store).List());
+        Assert.True(File.Exists(request));
+    }
+
+    [Fact]
+    public async Task EnrollmentInboxArchiveCollisionPreservesTheRegisteredRequestAndExistingFile()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
+        settings.ConsoleEnrollmentInbox = inbox;
+        var request = await WriteRequestAsync(inbox, "pc-a");
+        var bytes = await File.ReadAllBytesAsync(request);
+        var done = Directory.CreateDirectory(Path.Combine(inbox, "done")).FullName;
+        var existing = Path.Combine(done, Convert.ToHexString(SHA256.HashData(bytes)) + ".enroll.json");
+        await File.WriteAllTextAsync(existing, "existing file");
+
+        using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n");
+        Assert.Contains("등록 완료 · 파일 보관 필요", await RunAsync(input));
+        Assert.Equal("pc-a", Assert.Single(new DistributionDeviceKeys(store).List()).ClientId);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(request));
+        Assert.Equal("existing file", await File.ReadAllTextAsync(existing));
+        Assert.Single(Directory.GetFileSystemEntries(done));
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("entry")]
+    public async Task EnrollmentInboxSubstitutionsCannotPublishOrRestoreAnUnverifiedFile(string changed)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        settings.ConsoleEnrollmentInbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
+        var request = await WriteRequestAsync(settings.ConsoleEnrollmentInbox, "pc-a");
+        var original = await File.ReadAllBytesAsync(request);
+        string? replacement = null;
+        try
+        {
+            EnrollmentArchive.BeforePublish.Value = (done, staged) =>
+            {
+                if (changed == "directory")
+                {
+                    Directory.Move(done, done + "-original");
+                    Directory.CreateDirectory(done);
+                    replacement = Path.Combine(done, "other.enroll.json");
+                }
+                else
+                {
+                    File.Move(staged, staged + ".original");
+                    replacement = staged;
+                }
+                File.WriteAllText(replacement, "replacement");
+            };
+            using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n");
+            Assert.Contains("등록 완료 · 파일 보관 필요", await RunAsync(input));
+        }
+        finally { EnrollmentArchive.BeforePublish.Value = null; }
+
+        Assert.Equal("pc-a", Assert.Single(new DistributionDeviceKeys(store).List()).ClientId);
+        Assert.NotNull(replacement);
+        Assert.Equal("replacement", await File.ReadAllTextAsync(replacement));
+        if (changed == "directory")
+        {
+            Assert.Equal(original, await File.ReadAllBytesAsync(request));
+            Assert.Empty(Directory.GetFiles(Path.Combine(settings.ConsoleEnrollmentInbox, "done-original")));
+        }
+        else
+        {
+            Assert.False(File.Exists(request));
+            Assert.Equal(original, await File.ReadAllBytesAsync(replacement + ".original"));
+            Assert.Empty(Directory.GetFiles(Path.Combine(settings.ConsoleEnrollmentInbox, "done")));
+        }
     }
 
     private static async Task<string> WriteRequestAsync(string folder, string client)

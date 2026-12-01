@@ -13,7 +13,7 @@ internal sealed class EnrollmentInputException(IReadOnlyList<string> issues) : E
 
 internal sealed record EnrollmentOptions(string Config, string Folder, string AddressSource, List<string> Grants, bool DryRun, bool AllowUpload = false,
     string? Request = null, string? Address = null, string? Confirmation = null, string? DisplayedRequestSha256 = null,
-    string? DisplayedRequestIdentity = null)
+    string? DisplayedRequestIdentity = null, bool ArchiveInboxRequest = false)
 {
     internal static EnrollmentOptions Parse(string[] args)
     {
@@ -67,7 +67,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
     internal static async Task<EnrollmentCandidate> ReadRequestAsync(DistributionSettings settings, string path, string? address,
         string? expectedIdentity = null)
     {
-        var (bundle, label, requestSha256, identity) = await ReadBundleAsync(path, expectedIdentity is not null);
+        var (bundle, label, requestSha256, identity, _) = await ReadBundleAsync(path, expectedIdentity is not null);
         if (expectedIdentity is not null && identity != expectedIdentity)
             throw new EnrollmentInputException(["처음 표시한 등록 요청 파일이 교체되었습니다. 요청을 다시 선택하세요."]);
         var observed = await EnrollmentObservations.VerifyAsync(settings, bundle);
@@ -108,7 +108,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
             var number = index + 1;
             try
             {
-                var (bundle, fileLabel, _, _) = await ReadBundleAsync(entries[index]);
+                var (bundle, fileLabel, _, _, _) = await ReadBundleAsync(entries[index]);
                 if (!keyIds.Add(bundle.KeyId)) errors.Add($"Bundle {number}: duplicate key ID.");
                 if (!clientIds.Add(bundle.ClientId)) errors.Add($"Bundle {number}: duplicate client ID.");
                 var addresses = csv is null ? bundle.Ipv4Addresses.ToList() : csv.GetValueOrDefault(bundle.ClientId, []);
@@ -130,13 +130,13 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         return new(candidates, grants, errors, options.AllowUpload);
     }
 
-    internal static async Task<(DeviceEnrollmentBundle Bundle, string? AddressLabel, string RequestSha256, string? Identity)>
+    internal static async Task<(DeviceEnrollmentBundle Bundle, string? AddressLabel, string RequestSha256, string? Identity, DateTime ReceivedEstimate)>
         ReadBundleAsync(string path, bool captureIdentity = false)
     {
         var file = new FileInfo(path);
         if (!file.Name.EndsWith(".enroll.json", StringComparison.Ordinal))
             throw new InvalidDataException("Expected an .enroll.json bundle.");
-        var (bytes, identity) = await ReadBundleFileAsync(path, captureIdentity);
+        var (bytes, identity, modified) = await ReadBundleFileAsync(path, captureIdentity);
         using var json = JsonDocument.Parse(bytes);
         if (json.RootElement.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Invalid bundle schema.");
@@ -169,23 +169,30 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         if (bundle.Ipv4Addresses.Any(value => !IPAddress.TryParse(value, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
             ip.ToString() != value || IPAddress.IsLoopback(ip) || ip.GetAddressBytes() is [169, 254, _, _]))
             throw new EnrollmentInputException(["Invalid observed IPv4 address."]);
-        return (bundle, label, Convert.ToHexString(SHA256.HashData(bytes)), identity);
+        return (bundle, label, Convert.ToHexString(SHA256.HashData(bytes)), identity, modified);
     }
 
-    internal static async Task<bool> MatchesBundleFileAsync(string path, string identity, string digest)
+    internal static async Task<bool> MatchesBundleFileAsync(FileStream stream, string identity, string digest)
     {
-        var (bytes, currentIdentity) = await ReadBundleFileAsync(path, captureIdentity: true);
-        return currentIdentity == identity && Convert.ToHexString(SHA256.HashData(bytes)) == digest;
+        if (MaintenanceStorage.RegularFileIdentity(stream) != identity) return false;
+        stream.Position = 0;
+        return Convert.ToHexString(SHA256.HashData(await ReadBoundedAsync(stream, MaxBundleBytes))) == digest;
     }
 
-    private static async Task<(byte[] Bytes, string? Identity)> ReadBundleFileAsync(string path, bool captureIdentity)
+    private static async Task<(byte[] Bytes, string? Identity, DateTime Modified)> ReadBundleFileAsync(string path, bool captureIdentity)
     {
+        if (captureIdentity)
+        {
+            using var directory = EnrollmentDirectory.Open(Path.GetDirectoryName(path)!);
+            await using var source = directory.OpenFile(Path.GetFileName(path));
+            var identity = MaintenanceStorage.RegularFileIdentity(source);
+            return (await ReadBoundedAsync(source, MaxBundleBytes), identity, File.GetLastWriteTimeUtc(source.SafeFileHandle));
+        }
         var file = new FileInfo(path);
         if (file.LinkTarget is not null || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
             throw new InvalidDataException("Linked or unavailable bundle.");
         await using var stream = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
-        var identity = captureIdentity ? MaintenanceStorage.RegularFileIdentity(stream) : null;
-        return (await ReadBoundedAsync(stream, MaxBundleBytes), identity);
+        return (await ReadBoundedAsync(stream, MaxBundleBytes), null, default);
     }
 
     private static string? AddressLabel(string name, string clientId)

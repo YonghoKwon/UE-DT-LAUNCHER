@@ -90,7 +90,8 @@ public sealed partial class OperationsConsole(DistributionSettings settings, str
         var upload = await PromptAsync("승인된 개발자 PC에 위 트랙 업로드 허용 (허용은 YES, 빈 줄은 다운로드만)", token);
         if (upload is null || upload is not ("" or "YES")) { output.WriteLine("등록을 취소했습니다."); return; }
         var options = new EnrollmentOptions(configPath, "", "", grants, true, upload == "YES", selected.Path, address.Trim(),
-            DisplayedRequestSha256: selected.Digest, DisplayedRequestIdentity: selected.Identity);
+            DisplayedRequestSha256: selected.Digest, DisplayedRequestIdentity: selected.Identity,
+            ArchiveInboxRequest: selected.InboxIdentity is not null);
         var fingerprint = await ClientEnrollment.RunSingleAsync(settings, options, output);
         if (!await ConfirmAsync("REGISTER " + request.Bundle.ClientId, token)) return;
         await ClientEnrollment.RunSingleAsync(settings, options with { DryRun = false, Confirmation = fingerprint }, output);

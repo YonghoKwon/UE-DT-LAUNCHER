@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Unicode;
+using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
@@ -96,6 +97,7 @@ internal static partial class ClientEnrollment
             preview = await PreviewAsync();
             if (options.Confirmation != preview.Fingerprint)
                 throw new EnrollmentInputException(["등록 미리보기가 바뀌었습니다. 요청을 다시 미리 본 뒤 적용하세요."]);
+            if (options.ArchiveInboxRequest) BindInboxDigest(store, writer, preview.Inputs.Candidates[0], preview.Plan.HasChanges);
             if (preview.Plan.HasChanges) await ApplyAsync(preview.Plan, policyPath, store.Credentials, writer, beforePolicyReplace);
         }
 
@@ -111,6 +113,28 @@ internal static partial class ClientEnrollment
             GrantedAddresses = row.Candidate.Addresses, preview.Inputs.Grants, UploadGrants = row.UploadGrants ?? []
         }, PlanJson));
         return preview.Fingerprint;
+    }
+
+    private static void BindInboxDigest(IntakeStore store, AuthorityStore.WriterLease writer, EnrollmentCandidate candidate, bool hasChanges)
+    {
+        var prefix = $"{candidate.Bundle.ClientId}/{candidate.Bundle.KeyId}/";
+        var digest = candidate.RequestSha256 ?? throw new InvalidDataException("Missing enrollment request digest.");
+        var reference = prefix + digest;
+        const string action = "client-enrollment-inbox-bound";
+        var previous = store.Authority.ReadAudit(store.Authority.ReadSnapshot()).LastOrDefault(row =>
+            row.Action == action && row.Job.StartsWith(prefix, StringComparison.Ordinal));
+        if (previous is not null)
+        {
+            if (previous.Job != reference)
+                throw new EnrollmentInputException(["이미 확인한 등록 요청의 내용과 다릅니다. 기존 등록과 요청 파일을 확인하세요."]);
+            return;
+        }
+        if (!hasChanges)
+            throw new EnrollmentInputException(["기존 등록과 연결된 요청 파일의 해시를 확인할 수 없습니다. 등록 상태와 파일을 확인하세요."]);
+
+        // Keep the confirmed bytes across a key/policy interruption. A later attempt still
+        // has to converge on the exact active key and policy before it can archive the file.
+        store.Authority.CommitUnderHeldLock(writer, _ => CommitPlan.Audit(new AuthorityEvent(DateTimeOffset.UtcNow, action, reference)));
     }
 
     private static async Task<EnrollmentPlan> BuildPlanAsync(string policyPath, DistributionDeviceKeys keys, EnrollmentInputs inputs,
