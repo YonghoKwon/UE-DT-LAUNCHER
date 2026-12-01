@@ -40,6 +40,8 @@ public sealed class LauncherConfig
     public string TargetPlatform { get; set; } = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
 
     public string InstallDir { get; set; } = "app";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, PortableInstallLocationOverride>? PortableInstallLocations { get; set; }
     // Runtime state is isolated per project/platform below this directory.
     // The legacy path fields remain part of the config schema so a single-project
     // installation can be migrated safely on first use.
@@ -72,6 +74,8 @@ public sealed class LauncherConfig
     [JsonIgnore] public string? ResolvedReleaseVersion { get; set; }
     [JsonIgnore] public bool IsManagedDeployment => string.Equals(DeploymentMode, "managed-agent", StringComparison.OrdinalIgnoreCase);
 }
+
+public sealed record PortableInstallLocationOverride(string InstallDirectory, string Generation);
 
 public sealed class LauncherPerformanceConfig
 {

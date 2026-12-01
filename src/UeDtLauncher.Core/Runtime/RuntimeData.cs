@@ -73,6 +73,13 @@ public static class RuntimeDataPolicy
         ValidatePlan(plan);
         if (plan.InstallationId != RuntimeStore.InstallationId(config) ||
             (config.SelectedRelease is not null && config.SelectedRelease.ReleaseId != plan.ReleaseId)) throw new RuntimeDataException();
+        if (config.SelectedRelease is { } selection &&
+            PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform) is { } relocated)
+        {
+            if (!SafePath.FileSystemComparer.Equals(Path.GetFullPath(config.InstallDir), relocated.InstallDirectory))
+                throw new RuntimeDataException();
+            return;
+        }
         var root = config.VersionedInstallRoot;
         if (root is null)
         {

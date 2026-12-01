@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 
 namespace UeDtLauncher.Gui;
 
-internal sealed class PortableInstallLocation
+internal sealed partial class PortableInstallLocation
 {
     private const int MaxWindowsPath = 259;
     private const int MaxWindowsDirectory = 247;
@@ -99,12 +99,17 @@ internal sealed class PortableInstallLocation
 
     internal void Apply(Destination plan, CancellationToken token)
     {
+        WithConfigurationSaveLock(() => ApplyWithConfigurationLock(plan, token));
+    }
+
+    private void WithConfigurationSaveLock(Action save)
+    {
         using var configuration = OpenConfigurationSaveMutex(_configPath);
         bool acquired;
         try { acquired = configuration.WaitOne(0); }
         catch (AbandonedMutexException) { acquired = true; }
         if (!acquired) throw new IOException("같은 설정 파일의 설치 위치를 변경 중입니다. 잠시 뒤 다시 시도해 주세요.");
-        try { ApplyWithConfigurationLock(plan, token); }
+        try { save(); }
         finally { configuration.ReleaseMutex(); }
     }
 
@@ -128,6 +133,18 @@ internal sealed class PortableInstallLocation
 
         var updated = (JsonObject)_document.DeepClone();
         UpdateJson(updated, _context.ProjectId, plan.Root, _legacyOverride);
+        SaveConfiguration(updated, () =>
+        {
+            token.ThrowIfCancellationRequested();
+            EnsureUnchanged();
+            installation.Validate(plan.ExistingConfiguration);
+            EnsurePreinstall(_oldRoot, plan.StateRoot);
+            ValidateDestination(plan, DiskSpace.AvailableBytes);
+        });
+    }
+
+    private void SaveConfiguration(JsonObject updated, Action validate)
+    {
         var temporary = Path.Combine(Path.GetDirectoryName(_configPath)!, $".uedt-location-{Guid.NewGuid():N}.tmp");
         var created = false;
         try
@@ -139,11 +156,7 @@ internal sealed class PortableInstallLocation
                 JsonSerializer.Serialize(output, updated, JsonFiles.Options);
                 output.Flush(flushToDisk: true);
             }
-            token.ThrowIfCancellationRequested();
-            EnsureUnchanged();
-            installation.Validate(plan.ExistingConfiguration);
-            EnsurePreinstall(_oldRoot, plan.StateRoot);
-            ValidateDestination(plan, DiskSpace.AvailableBytes);
+            validate();
             File.Replace(temporary, _configPath, destinationBackupFileName: null);
         }
         finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
@@ -217,7 +230,7 @@ internal sealed class PortableInstallLocation
         return false;
     }
 
-    internal static void ValidateDestination(Destination plan, Func<string, long?> available)
+    internal static void ValidateDestination(Destination plan, Func<string, long?> available, bool resuming = false)
     {
         var volume = Path.GetPathRoot(plan.Root)!;
         if (!Directory.Exists(plan.Root) || new DriveInfo(volume).DriveType != DriveType.Fixed)
@@ -225,7 +238,7 @@ internal sealed class PortableInstallLocation
         SafePath.EnsureNoReparsePoints(volume, plan.InstallDirectory);
         var target = ExistingAttributes(plan.InstallDirectory);
         if (target is not null && ((target & FileAttributes.Directory) == 0 ||
-            Directory.EnumerateFileSystemEntries(plan.InstallDirectory).Any()))
+            (!resuming && Directory.EnumerateFileSystemEntries(plan.InstallDirectory).Any())))
             throw new IOException("선택한 설치 경로에 기존 파일이 있습니다. 다른 폴더를 선택해 주세요.");
         foreach (var protectedPath in plan.ProtectedPaths)
             if (SafePath.IsInside(plan.InstallDirectory, protectedPath, SafePath.FileSystemComparison) ||

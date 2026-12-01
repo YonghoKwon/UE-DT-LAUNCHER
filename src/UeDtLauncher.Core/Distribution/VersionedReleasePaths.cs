@@ -6,10 +6,17 @@ public static class VersionedReleasePaths
         selection.Validate();
         if (config.VersionedInstallRoot is null) throw new InvalidOperationException("Versioned install root must be resolved first.");
         config.SelectedRelease = selection;
-        config.InstallDir = SafePath.ResolveInside(config.VersionedInstallRoot, selection.ReleaseId);
-        var state = SafePath.ResolveInside(Path.GetFullPath(config.StateRootDir), selection.ReleaseId);
+        config.InstallDir = InstallDirectory(config, selection);
+        var state = StateDirectory(config, selection);
         config.StagingDir = Path.Combine(state, "staging"); config.BackupDir = Path.Combine(state, "backups");
         config.InstalledManifestPath = Path.Combine(state, "installed-manifest.json");
         config.InstallStatePath = Path.Combine(state, "install-state.json"); config.AppPidPath = Path.Combine(state, "app.pid");
     }
+
+    internal static string InstallDirectory(LauncherConfig config, ReleaseSelection selection) =>
+        PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform)?.InstallDirectory ??
+        SafePath.ResolveInside(config.VersionedInstallRoot!, selection.ReleaseId);
+
+    internal static string StateDirectory(LauncherConfig config, ReleaseSelection selection) =>
+        PortableInstallLocations.StateDirectory(config, selection.ReleaseId, selection.Platform);
 }

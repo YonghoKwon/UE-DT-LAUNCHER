@@ -70,6 +70,22 @@ public sealed class OperationRegistry(string root)
         catch (IOException) { return true; }
     }
     internal int RecordLimit {get;init;}=4096;
+
+    internal void RequireRelocationIdle(ReleaseSelection? selection)
+    {
+        if (!Directory.Exists(root)) return;
+        var paths = Directory.EnumerateFiles(root, "*.json").Take(RecordLimit + 1).ToArray();
+        if (paths.Length > RecordLimit) throw new IOException("설치 작업 기록을 먼저 확인해 주세요.");
+        foreach (var path in paths)
+        {
+            var record = ReadRecord(SafePath.ResolveInsideChecked(root, Path.GetFileName(path)));
+            var active = IsOwned(path + ".active.lock");
+            var matches = record.Selection == selection || (record.Selection is null && active);
+            if (matches && (active || record.Phase is not ("Completed" or "Discarded")))
+                throw new InvalidOperationException("진행 중이거나 완료되지 않은 설치 작업을 먼저 정리해 주세요.");
+        }
+    }
+
     private string Archived(string id)=>SafePath.ResolveInsideChecked(root,"archive/"+id+".json");
     public OperationHandle Begin(string id, RuntimeIdentity peer, ReleaseSelection? selection, CancellationToken shutdown = default, string command = "update")
     {
