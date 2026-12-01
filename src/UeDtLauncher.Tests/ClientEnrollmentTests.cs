@@ -211,6 +211,30 @@ public sealed class ClientEnrollmentTests
         Assert.Equal(before, fixture.Snapshot());
     }
 
+    [Fact]
+    public async Task RegisteredPcCanAddFirstTrackWhenLegacyPolicyOmittedGrants()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        Assert.Equal(0, (await fixture.RunAsync()).Code);
+        var path = fixture.Settings.PolicyPath;
+        await File.WriteAllTextAsync(path, """
+            {"clients":[{"id":"pc-a","addresses":["192.0.2.44"],"operatorNote":"preserve"}]}
+            """);
+
+        var edit = new ClientEnrollment.ClientPolicyEdit("pc-a", "add-track", Track: "demo:prod:stable");
+        var preview = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, edit);
+        Assert.Empty(preview.Before!.Grants);
+        await ClientEnrollment.ApplyClientEditAsync(fixture.Settings, edit, preview.Confirmation);
+
+        using var applied = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+        var pc = applied.RootElement.GetProperty("clients")[0];
+        Assert.Equal("preserve", pc.GetProperty("operatorNote").GetString());
+        Assert.Equal("demo", pc.GetProperty("grants")[0].GetProperty("projectId").GetString());
+        Assert.False(pc.TryGetProperty("uploadGrants", out _));
+    }
+
     [Theory]
     [InlineData("before-policy")]
     [InlineData("after-policy")]

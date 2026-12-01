@@ -320,10 +320,19 @@ internal static partial class ClientEnrollment
             }
             if (edit.Action is "add-track" or "remove-track")
             {
-                var grants = row.Single(property => property.Key.Equals("grants", StringComparison.OrdinalIgnoreCase)).Value!.AsArray();
-                if (edit.Action == "add-track") grants.Add(JsonSerializer.SerializeToNode(after.Grants[^1], JsonFiles.Options));
+                var grants = row.SingleOrDefault(property => property.Key.Equals("grants", StringComparison.OrdinalIgnoreCase)).Value as JsonArray;
+                if (edit.Action == "add-track")
+                {
+                    if (grants is null)
+                    {
+                        grants = new JsonArray();
+                        Replace("grants", grants);
+                    }
+                    grants.Add(JsonSerializer.SerializeToNode(after.Grants[^1], JsonFiles.Options));
+                }
                 else
                 {
+                    if (grants is null) throw new InvalidDataException("Missing grants for track removal.");
                     for (var index = grants.Count - 1; index >= 0; index--)
                     {
                         var grant = grants[index].Deserialize<ReleaseGrant>(JsonFiles.Options)!;
