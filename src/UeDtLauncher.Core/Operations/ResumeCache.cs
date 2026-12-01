@@ -9,6 +9,10 @@ public sealed record ResumeRecord(int SchemaVersion,string ReleaseId,string Mani
 /// <summary>Trusted requester partition and installation-wide content quota. Not a trust source.</summary>
 internal sealed class ResumeCache
 {
+    private const int DigestLength = 64;
+    private const string PartialSuffix = ".partial";
+    private const string VerifiedSuffix = ".verified";
+    private const string TemporarySuffix = ".verified.new";
     internal const long DefaultPortableBudget = 4L * 1024 * 1024 * 1024;
     internal static long? EffectiveBudget(LauncherConfig config) =>
         config.Performance.ResumeCacheBytes ?? (config.IsManagedDeployment ? (long?)null : DefaultPortableBudget);
@@ -70,7 +74,7 @@ internal sealed class ResumeCache
         }
         else RuntimeStatePersistence.Write(record,expected);
         var cache=new ResumeCache(root,budget.Value,stored);
-        if (stored.Keys.Any(path => path.EndsWith(".verified.new", SafePath.FileSystemComparison)))
+        if (stored.Keys.Any(path => path.EndsWith(TemporarySuffix, SafePath.FileSystemComparison)))
         {
             foreach (var file in document.Manifest.Files)
             {
@@ -83,9 +87,9 @@ internal sealed class ResumeCache
         if(cache.AccountedBytes>budget)return null;
         return cache;
     }
-    internal string Partial(ManifestFile file)=>SafePath.ResolveInsideChecked(root,Digest(file.Path)+".partial");
-    private string Complete(ManifestFile file)=>SafePath.ResolveInsideChecked(root,Digest(file.Path)+".verified");
-    private string Temporary(ManifestFile file) => SafePath.ResolveInsideChecked(root, Digest(file.Path) + ".verified.new");
+    internal string Partial(ManifestFile file)=>SafePath.ResolveInsideChecked(root,Digest(file.Path)+PartialSuffix);
+    private string Complete(ManifestFile file)=>SafePath.ResolveInsideChecked(root,Digest(file.Path)+VerifiedSuffix);
+    private string Temporary(ManifestFile file) => SafePath.ResolveInsideChecked(root, Digest(file.Path) + TemporarySuffix);
     internal Reservation? ReservePartial(ManifestFile file)=>Reserve(Partial(file),file.Size);
     private Reservation? Reserve(string path,long maximum)
     {
@@ -174,26 +178,25 @@ internal sealed class ResumeCache
 
     internal bool ClearCompleted(string stateRoot, IReadOnlyList<ManifestFile> files)
     {
-        try { SafePath.EnsureNoReparsePoints(Path.GetFullPath(stateRoot), root); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        { return false; }
-
-        var removed = true;
-        foreach (var file in files)
-        {
-            try
-            {
-                File.Delete(Partial(file));
-                File.Delete(Complete(file));
-                File.Delete(Temporary(file));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-            { removed = false; }
-        }
-
-        if (!removed) return false;
         try
         {
+            SafePath.EnsureNoReparsePoints(Path.GetFullPath(stateRoot), root);
+            var digests = files.Select(file => Digest(file.Path)).ToHashSet(SafePath.FileSystemComparer);
+            var removed = true;
+            // Resolve the names present in the cache. The manifest still defines which names may be deleted.
+            foreach (var path in Directory.EnumerateFileSystemEntries(root))
+            {
+                var name = Path.GetFileName(path);
+                if (name.Length <= DigestLength ||
+                    !digests.TryGetValue(name[..DigestLength], out var digest) ||
+                    CacheSuffix(name.AsSpan(DigestLength)) is not { } suffix)
+                    continue;
+                try { File.Delete(SafePath.ResolveInsideChecked(root, digest + suffix)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                { removed = false; }
+            }
+            if (!removed) return false;
+
             var record = SafePath.ResolveInsideChecked(root, "resume.json");
             if (Directory.EnumerateFileSystemEntries(root).Any(path => !SafePath.FileSystemComparer.Equals(path, record)))
                 return false;
@@ -203,5 +206,14 @@ internal sealed class ResumeCache
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         { return false; }
+    }
+
+    private static string? CacheSuffix(ReadOnlySpan<char> suffix)
+    {
+        var comparison = SafePath.FileSystemComparison;
+        if (suffix.Equals(PartialSuffix, comparison)) return PartialSuffix;
+        if (suffix.Equals(VerifiedSuffix, comparison)) return VerifiedSuffix;
+        if (suffix.Equals(TemporarySuffix, comparison)) return TemporarySuffix;
+        return null;
     }
 }
