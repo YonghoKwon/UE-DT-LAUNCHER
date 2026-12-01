@@ -12,6 +12,29 @@ namespace UeDtLauncher.Tests;
 public sealed class ClientEnrollmentTests
 {
     [Fact]
+    public async Task FtpIntakeAndNewPcEnrollmentUseSeparateConsoleMenus()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        var request = Path.Combine(fixture.Root, "bundles", "pc-a.enroll.json");
+        using var input = new StringReader(string.Join("\n", "12", "", "14", request, "192.0.2.44",
+            "demo:prod:stable", "", "REGISTER pc-a", "0"));
+        using var output = new StringWriter();
+        await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
+
+        var transcript = output.ToString();
+        Assert.Contains("FTP 접수 선택", transcript);
+        Assert.Contains("등록 요청 파일 경로", transcript);
+        Assert.Contains("REGISTER pc-a", transcript);
+        Assert.Empty(new IntakeStore(fixture.Settings).List());
+        var client = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients);
+        Assert.Equal("pc-a", client.Id);
+        Assert.Equal("192.0.2.44", Assert.Single(client.Addresses));
+        Assert.Equal("pc-a-key", Assert.Single(fixture.Keys.List()).KeyId);
+    }
+
+    [Fact]
     public void ObservationDigestUsesPlatformIndependentJson()
     {
         var request = new DeviceEnrollmentBundle(1, "pc-a", "pc-a-key", "test\nkey", "fixture", ["192.0.2.44"],
