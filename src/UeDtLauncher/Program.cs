@@ -40,7 +40,14 @@ public static partial class Program
         if (!LauncherUpdateStartup.WantsGui(args))
         {
             if (OperatingSystem.IsWindows()) AttachParentConsole();
-            CliErrors.ConfigureRedirectedConsole(byteOrderMark: powershell);
+            if (OperatingSystem.IsWindows() && powershell)
+            {
+                var cli = CliArgs(args, Has(args, "--cli"));
+                var format = Get(cli, "--format");
+                var json = format == "json" || format is null && cli.FirstOrDefault() is "doctor" or "--build-info";
+                CliErrors.ConfigurePowerShellRedirectedConsole(quoteOutput: !json);
+            }
+            else CliErrors.ConfigureRedirectedConsole();
             if (OperatingSystem.IsWindows()) CliErrors.ConfigureWindowsConsole();
         }
         try
@@ -125,6 +132,11 @@ public static partial class Program
         }
 
         var result = MainAsync(CliArgs(args, wantsCli)).GetAwaiter().GetResult();
+        if (powershell)
+        {
+            Console.Out.Flush();
+            Console.Error.Flush();
+        }
         if (result == 0 && OperatingSystem.IsLinux() && StartsClientRun(args))
             LauncherUpdateStartup.StageAsync(CancellationToken.None).GetAwaiter().GetResult();
         return result;

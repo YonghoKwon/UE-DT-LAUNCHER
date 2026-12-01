@@ -143,14 +143,17 @@ internal static class Native
         $file = {{PowerShellQuote(output)}}
         & $launcher --help
         Start-Sleep -Milliseconds 700
-        $text = (& $launcher --powershell doctor --config $missing --format text | ForEach-Object { $_ }) -join [char]10
-        if ($LASTEXITCODE -ne 1 -or $text -notmatch '지원 ID') { throw 'Text or exit code changed' }
-        $stderr = (& $launcher --powershell run --config $missing 2>&1 | ForEach-Object { $_.ToString() }) -join [char]10
+        $text = (& $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ }) -join [char]10
+        if ($LASTEXITCODE -ne 1 -or $text -notmatch '지원 ID') {
+            throw "Text or exit code changed (exit=$LASTEXITCODE; characters=$($text.Length)): $text"
+        }
+        $stderr = (& $launcher --powershell run --config $missing 2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }) -join [char]10
         if ($LASTEXITCODE -ne 1 -or $stderr -notmatch '다음 조치.*지원 ID') { throw 'Korean stderr did not survive' }
         $json = ((& $launcher --powershell doctor --config $missing --format json | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
         if ($LASTEXITCODE -ne 1 -or -not $json.supportId) { throw 'Piped JSON did not parse' }
-        & $launcher --powershell doctor --config $missing --format text > $file
-        if ($LASTEXITCODE -ne 1 -or (Get-Content -LiteralPath $file -Raw) -notmatch '지원 ID') { throw 'File text did not survive' }
+        & $launcher --powershell doctor --config $missing --format text | ForEach-Object { ConvertFrom-Json $_ } | Out-File -Encoding utf8 -LiteralPath $file
+        $saved = Get-Content -LiteralPath $file -Raw
+        if ($LASTEXITCODE -ne 1 -or -not ($saved -match '지원 ID')) { throw 'File text did not survive' }
         if ([Console]::OutputEncoding.CodePage -ne 437) { throw 'Launcher changed parent encoding' }
         'KOREAN_PIPE_FILE_JSON_OK'
         """;

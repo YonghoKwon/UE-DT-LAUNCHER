@@ -10,13 +10,15 @@ public static class CliErrors
     /// <summary>Use UTF-8 on redirected streams without changing the OS console code page.</summary>
     public static void ConfigureRedirectedConsole()
     {
-        ConfigureRedirectedConsole(byteOrderMark: false);
+        ConfigureStream(error: true);
+        ConfigureStream(error: false);
     }
 
-    internal static void ConfigureRedirectedConsole(bool byteOrderMark)
+    [SupportedOSPlatform("windows")]
+    internal static void ConfigurePowerShellRedirectedConsole(bool quoteOutput)
     {
-        ConfigureStream(error: true, byteOrderMark);
-        ConfigureStream(error: false, byteOrderMark);
+        ConfigureStream(error: true, quoteLines: true);
+        ConfigureStream(error: false, quoteLines: quoteOutput);
     }
 
     [SupportedOSPlatform("windows")]
@@ -50,18 +52,46 @@ public static class CliErrors
         }
     }
 
-    private sealed class PowerShellWriter(Stream stream) : TextWriter
+    // PowerShell 7 can decode native pipes with a legacy code page that cannot
+    // represent Korean at all. JSON string escapes survive that decoding.
+    private sealed class PowerShellWriter(TextWriter output) : TextWriter
     {
-        private StreamWriter? _writer;
-        private StreamWriter Writer => _writer ??= new StreamWriter(stream, new UTF8Encoding(true)) { AutoFlush = true };
-        public override Encoding Encoding => Encoding.UTF8;
-        public override void Write(char value) => Writer.Write(value);
-        public override void Write(string? value) { if (!string.IsNullOrEmpty(value)) Writer.Write(value); }
-        public override void WriteLine(string? value) => Writer.WriteLine(value);
-        public override void Flush() => _writer?.Flush();
+        private readonly StringBuilder _line = new();
+        public override Encoding Encoding => output.Encoding;
+
+        public override void Write(char value)
+        {
+            if (value == '\n') Publish();
+            else _line.Append(value);
+        }
+
+        public override void Write(string? value)
+        {
+            if (value is null) return;
+            foreach (var character in value) Write(character);
+        }
+
+        public override void WriteLine(string? value)
+        {
+            Write(value);
+            Publish();
+        }
+
+        public override void Flush()
+        {
+            if (_line.Length > 0) Publish();
+            output.Flush();
+        }
+
+        private void Publish()
+        {
+            if (_line.Length > 0 && _line[^1] == '\r') _line.Length--;
+            output.WriteLine(System.Text.Json.JsonSerializer.Serialize(_line.ToString()));
+            _line.Clear();
+        }
     }
 
-    private static void ConfigureStream(bool error, bool byteOrderMark)
+    private static void ConfigureStream(bool error, bool quoteLines = false)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -74,8 +104,8 @@ public static class CliErrors
         {
             var stream = error ? Console.OpenStandardError() : Console.OpenStandardOutput();
             if (ReferenceEquals(stream, Stream.Null) || !stream.CanWrite) return;
-            TextWriter writer = byteOrderMark ? new PowerShellWriter(stream)
-                : new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            TextWriter writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            if (quoteLines) writer = new PowerShellWriter(writer);
             if (error) Console.SetError(writer);
             else Console.SetOut(writer);
         }

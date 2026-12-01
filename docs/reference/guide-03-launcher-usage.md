@@ -73,12 +73,15 @@ Windows PC에서 등록을 완료한 사용자 계정으로 실행합니다. 관
 
 ### Windows PowerShell 파이프와 파일 출력
 
-명령을 화면에서 바로 실행하면 한글을 유니코드로 표시합니다. Windows PowerShell 5.1이나 PowerShell 7에서 파이프·리디렉션을 사용할 때는 명령 앞에 **--powershell**을 지정합니다. 이 옵션은 셸이 UTF-8을 판별하도록 리디렉션된 출력에 표식을 추가합니다. 기계 연동은 기본 UTF-8 출력을 사용합니다.
+명령을 화면에서 바로 실행하면 한글을 유니코드로 표시합니다. Windows PowerShell 5.1이나 PowerShell 7에서 텍스트를 파이프로 보낼 때는 명령 앞에 **--powershell**을 지정하고 각 줄을 **ConvertFrom-Json**으로 읽습니다. 이 방식은 셸의 코드 페이지와 관계없이 원래 문자를 복원합니다. JSON 형식의 stdout은 그대로 파싱할 수 있습니다. 기계 연동은 기본 UTF-8 출력을 사용합니다.
 
 ```powershell
-& .\UeDtLauncher.exe --powershell doctor --config '.\launcher.config.json' --format text > '.\doctor.txt'
+& .\UeDtLauncher.exe --powershell doctor --config '.\launcher.config.json' --format text |
+  ForEach-Object { ConvertFrom-Json $_ } | Out-File -Encoding utf8 -LiteralPath '.\doctor.txt'
 (& .\UeDtLauncher.exe --powershell doctor --config '.\launcher.config.json' --format json | ForEach-Object { $_ }) -join [char]10 | ConvertFrom-Json
 ```
+
+stderr까지 확인하려면 호출 뒤에 `2>&1 | ForEach-Object { ConvertFrom-Json $_.ToString() }`을 붙입니다. 종료 코드는 PowerShell의 `$LASTEXITCODE`에서 확인합니다.
 
 ## 기존 HTTPS/Bearer 관리 설정 예시
 
