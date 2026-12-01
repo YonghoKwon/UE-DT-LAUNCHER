@@ -75,7 +75,11 @@ jobs:
 
       - name: Publish Linux
         if: runner.os == 'Linux'
-        run: dotnet publish src/UeDtLauncher/UeDtLauncher.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o publish/linux-x64
+        run: bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive
+
+      - name: Published Linux portable installer proof
+        if: runner.os == 'Linux'
+        run: python3 tools/test-linux-portable-install.py --launcher publish/linux-x64/UeDtLauncher --archive publish/linux-x64.tar.gz
 
       - name: Publish Linux Agent
         if: runner.os == 'Linux'

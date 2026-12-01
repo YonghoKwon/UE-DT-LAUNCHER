@@ -23,6 +23,9 @@ public static partial class Program
         if (args.SequenceEqual(new[] { "runtime-host" }))
         { CliErrors.ConfigureRedirectedConsole(); return RuntimeHost.RunSessionAsync().GetAwaiter().GetResult(); }
 
+        if (args.Length > 0 && args[0] == "--portable-install-info")
+            return ReadPortableInstallInfo(args);
+
         try { return RunEntry(ref args); }
         finally { LauncherUpdateStartup.ReleaseSession(); }
     }
