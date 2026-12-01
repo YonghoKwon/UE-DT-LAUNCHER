@@ -86,9 +86,15 @@ public sealed partial class MainWindow
 
     private Border DeveloperRecommendationBadge(CatalogReleaseOption release)
     {
-        var label = Txt(DeveloperRecommendationLabel(release), LauncherVisualTokens.FontCaption, true);
-        label.Foreground = release.IsLatest ? StatusBrush(LauncherStatusTone.Normal) : MutedBrush();
-        return new Border
+        return DeveloperReleaseBadge(DeveloperRecommendationLabel(release),
+            release.IsLatest ? StatusBrush(LauncherStatusTone.Normal) : MutedBrush());
+    }
+
+    private Border DeveloperReleaseBadge(string text, IBrush foreground)
+    {
+        var label = Txt(text, LauncherVisualTokens.FontCaption, true);
+        label.Foreground = foreground;
+        return new()
         {
             BorderBrush = LauncherVisualTokens.Brush(LauncherVisualTokens.BorderColor(IsDeveloper, HighContrast)),
             BorderThickness = new Thickness(1),
@@ -96,6 +102,18 @@ public sealed partial class MainWindow
             Padding = new Thickness(LauncherVisualTokens.SpaceSm, LauncherVisualTokens.SpaceXs),
             Child = label
         };
+    }
+
+    private WrapPanel DeveloperVersionBadges(CatalogReleaseOption release, double fontSize)
+    {
+        var line = new WrapPanel
+        {
+            ItemSpacing = LauncherVisualTokens.SpaceSm,
+            Children = { Txt(release.Version, fontSize, true), DeveloperRecommendationBadge(release) }
+        };
+        if (release.Build is UnrealPackageBuild.Shipping or UnrealPackageBuild.Development)
+            line.Children.Add(DeveloperReleaseBadge(release.Build == UnrealPackageBuild.Shipping ? "Shipping" : "Development", MutedBrush()));
+        return line;
     }
 
     private static string DeveloperRecommendationLabel(CatalogReleaseOption release) =>
@@ -111,11 +129,7 @@ public sealed partial class MainWindow
             deployment.Children.Add(Muted("선택한 배포 없음", LauncherVisualTokens.FontBody));
         else
         {
-            deployment.Children.Add(new WrapPanel
-            {
-                ItemSpacing = LauncherVisualTokens.SpaceSm,
-                Children = { Txt(release.Version, LauncherVisualTokens.FontStatus, true), DeveloperRecommendationBadge(release) }
-            });
+            deployment.Children.Add(DeveloperVersionBadges(release, LauncherVisualTokens.FontStatus));
             var notes = Identify(ScaleHeader(new Expander
             {
                 Header = "바뀐 점",
@@ -246,11 +260,7 @@ public sealed partial class MainWindow
     {
         var firstLine = release.Notes?.Split(['\r', '\n'], 2)[0].Trim();
         var details = new StackPanel { Spacing = LauncherVisualTokens.SpaceXs };
-        details.Children.Add(new WrapPanel
-        {
-            ItemSpacing = LauncherVisualTokens.SpaceSm,
-            Children = { Txt(release.Version, LauncherVisualTokens.FontBody, true), DeveloperRecommendationBadge(release) }
-        });
+        details.Children.Add(DeveloperVersionBadges(release, LauncherVisualTokens.FontBody));
         if (!string.IsNullOrEmpty(firstLine))
         {
             var preview = Muted(firstLine, LauncherVisualTokens.FontCaption);

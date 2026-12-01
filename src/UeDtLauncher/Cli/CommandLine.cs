@@ -12,6 +12,7 @@ public static partial class Program
         "--app-id",
         "--auth",
         "--backup",
+        "--build",
         "--base-url",
         "--base-url-root",
         "--cache",
@@ -43,6 +44,7 @@ public static partial class Program
         "--notes-file",
         "--operation-id",
         "--output",
+        "--output-dir",
         "--package-dir",
         "--payload-root",
         "--platform",
@@ -102,7 +104,9 @@ public static partial class Program
         output.WriteLine("  upload --zip package.zip --project-id id --version version --platform windows-x64|linux-x64 --entry-point app [--profile upload.profile.json] [--server user@host --remote-incoming /dt/store/incoming] [--port 22] [--identity-file path] [--upload-id id] [--dry-run]");
         output.WriteLine("  upload --profile upload.profile.json --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 --notes-file notes.md --dry-run");
         output.WriteLine("  publish-package --project-id id --entry-point app --version version --source folder-or-zip [--platform windows-x64|linux-x64] [--config launcher.config.json] [--dry-run]");
+        output.WriteLine("  publish-package --project-profile project.json --version version --source folder-or-zip [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm");
         output.WriteLine("  publish-package --resume <saved-work-folder> [--config launcher.config.json]");
+        output.WriteLine("  prepare-package --project-profile project.json --version version --source folder-or-zip [--output-dir <new-folder>] [--build shipping|development] [--include-debug-symbols] [--dry-run|--confirm]");
         output.WriteLine("    실제 접속 정보를 준비한 뒤 --dry-run을 빼면 전송합니다.");
         output.WriteLine("    명령줄 > 프로젝트 프로필 > 기본값. --project-profile만 주는 dry-run은 예시 접속 정보를 사용합니다.");
         output.WriteLine("    공통 메타데이터: --payload-root --display-name --environment --channel --executable-paths --hero-path --thumbnail-path");
@@ -113,6 +117,7 @@ public static partial class Program
         output.WriteLine("  runtime recover --config <file> --dry-run|--confirm-stopped [--version <exact version>] [--service-selection]");
         output.WriteLine("  release-metadata --zip <zip> --project-id <id> --version <version> --platform <platform> --entry-point <path> [--payload-root <path>] [--output <release.json>]");
         output.WriteLine("  release-metadata --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 [--notes-file notes.md] [--output release.json]");
+        output.WriteLine("  release-metadata --project-profile project.json --zip package.zip --version version [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm --output-dir <new-folder>");
         output.WriteLine("    Optional metadata: --display-name --environment --channel --executable-paths --hero-path --thumbnail-path");
         output.WriteLine("    Use either --notes <text> or --notes-file <UTF-8 file, up to 64 KiB>.");
         output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");

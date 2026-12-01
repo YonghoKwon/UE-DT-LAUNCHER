@@ -17,6 +17,8 @@ internal sealed class UploadProjectProfile
     public string? Channel { get; init; }
     public string? HeroPath { get; init; }
     public string? ThumbnailPath { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, UploadBuildTrack>? BuildTracks { get; init; }
 
     public static Task InitializeAsync(string output, bool force) =>
         JsonFiles.WriteAsync(output, new UploadProjectProfile(), force);
@@ -34,6 +36,25 @@ internal sealed class UploadProjectProfile
         var profile = document.RootElement.Deserialize<UploadProjectProfile>(JsonFiles.Options)!;
         if (profile.SchemaVersion != 1 || profile.ExecutablePaths?.Any(path => path is null) == true)
             throw new JsonException();
+        if (document.RootElement.EnumerateObject().FirstOrDefault(property =>
+                property.Name.Equals("buildTracks", StringComparison.OrdinalIgnoreCase)).Value is { ValueKind: JsonValueKind.Object } tracks)
+        {
+            var builds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in tracks.EnumerateObject())
+            {
+                if (row.Name is not (UnrealPackageBuild.Shipping or UnrealPackageBuild.Development) ||
+                    !builds.Add(row.Name) || row.Value.ValueKind != JsonValueKind.Object ||
+                    row.Value.EnumerateObject().Select(property => property.Name)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).Count() != row.Value.EnumerateObject().Count())
+                    throw new JsonException();
+                var track = profile.BuildTracks![row.Name];
+                if (!KnownValues.Environments.Contains(track.Environment) || !KnownValues.Channels.Contains(track.Channel))
+                    throw new JsonException();
+            }
+        }
         return profile;
     }
 }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record UploadBuildTrack(string Environment, string Channel);

@@ -6,17 +6,112 @@ public static partial class Program
 {
     private static async Task<int> GenerateSidecarAsync(string[] args)
     {
-        var input = await ReleaseMetadataInput.ReadAsync(args);
+        var input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true);
         var zip = ReleaseMetadataInput.RequireZip(Get(args, "--zip"));
+        if (input.AutoPrepare)
+            return await GenerateDetectedPackageAsync(args, zip, input);
+        if (Has(args, "--dry-run") || Get(args, "--output-dir") is not null)
+            throw new CliArgumentException("Omit --entry-point or supply --build to prepare an Unreal package.");
         var output = Get(args, "--output") ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(zip))!, "release.json");
+        var entryWarning = PublishPackageArchive.ClassifyExistingZip(zip, input.Metadata, input.Detection!);
         try { await SidecarPackageValidator.GenerateAsync(zip, output, input.Metadata); }
         catch (ReleaseDocumentSizeException)
         {
             throw new CliArgumentException("release.json exceeds 1 MiB.");
         }
         Console.WriteLine("외부 release.json 생성 완료");
-        input.WriteSummary(Console.Out);
+        if (entryWarning is not null) Console.Error.WriteLine(entryWarning);
+        if (input.Metadata.Build is { } build)
+            Console.WriteLine($"Detected {build}: {input.Metadata.ReleaseId}");
+        else
+            input.WriteSummary(Console.Out);
         return 0;
+    }
+
+    private static async Task<int> GenerateDetectedPackageAsync(string[] args, string zip, ReleaseMetadataInput input)
+    {
+        if (Get(args, "--output") is not null || Get(args, "--payload-root") is not null)
+            throw new CliArgumentException("Detected packages determine the payload root and use --output-dir.");
+        if (Has(args, "--dry-run"))
+        {
+            var plan = await PublishPackageArchive.PrepareAsync(zip, input.Metadata, null, input.Detection);
+            Console.WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
+            return 0;
+        }
+        RequirePackageConfirmation(args, input);
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(args, "--output-dir")));
+        var result = await WriteDetectedPackageAsync(zip, destination, input);
+        Console.WriteLine(JsonSerializer.Serialize(new { OutputDirectory = destination, input.Metadata.ReleaseId, plan = result }, JsonFiles.Options));
+        return 0;
+    }
+
+    private static async Task<int> PreparePackageAsync(string[] args)
+    {
+        if (Get(args, "--output") is not null || Get(args, "--payload-root") is not null || Get(args, "--entry-point") is not null)
+            throw new CliArgumentException("prepare-package detects the entry and payload root and writes to --output-dir.");
+        var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Required(args, "--source")));
+        var input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true, requireDetection: true);
+        var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, null, input.Detection);
+        var release = input.Metadata;
+        var folderName = $"upload-{release.ProjectId}-{release.Version}-{release.Environment}-{release.Channel}-{release.Platform}";
+        if (folderName.Length > 128)
+        {
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(folderName)));
+            folderName = folderName[..95] + "-" + hash[..32].ToLowerInvariant();
+        }
+        var output = Get(args, "--output-dir") ?? Path.Combine(Path.GetDirectoryName(source)!, folderName);
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
+        var ftpDirectory = "/dt/store/ftp-inbox/" + folderName;
+        var intakeCommand = "/dt/tools/uedt-intake.sh " + ftpDirectory;
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            DryRun = Has(args, "--dry-run"), release.ReleaseId, OutputDirectory = destination, plan,
+            FtpDirectory = ftpDirectory, IntakeCommand = intakeCommand
+        }, JsonFiles.Options));
+        if (Has(args, "--dry-run")) return 0;
+        if (!Has(args, "--confirm"))
+        {
+            if (Console.IsInputRedirected)
+                throw new CliArgumentException("Use --confirm to prepare a package when input is redirected.");
+            Console.Write("Create the FTP package shown above? [y/N] ");
+            if (!string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("Package preparation canceled.");
+                return 0;
+            }
+        }
+        await WriteDetectedPackageAsync(source, destination, input, plan);
+        Console.WriteLine("Package ready: " + destination);
+        Console.WriteLine("Upload package.zip and release.json to " + ftpDirectory);
+        Console.WriteLine("Operator command after FTP transfer: " + intakeCommand);
+        return 0;
+    }
+
+    private static async Task<PublishPackagePlan> WriteDetectedPackageAsync(string source, string destination,
+        ReleaseMetadataInput input, PublishPackagePlan? confirmedPlan = null)
+    {
+        var parent = Path.GetDirectoryName(destination);
+        if (parent is null || !Directory.Exists(parent) || File.Exists(destination) || Directory.Exists(destination))
+            throw new CliArgumentException("--output-dir must name a new folder under an existing directory.");
+        if (Directory.Exists(source) && PublishPackageArchive.IsWithinSource(source, destination))
+            throw new CliArgumentException("The output folder must be outside the source package.");
+
+        var work = Directory.CreateDirectory(Path.Combine(parent, ".uedt-package-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var package = Path.Combine(work, "package.zip");
+            var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, package, input.Detection);
+            if (confirmedPlan is not null && (confirmedPlan != plan with { ExecutablePaths = confirmedPlan.ExecutablePaths } ||
+                    !confirmedPlan.ExecutablePaths.SequenceEqual(plan.ExecutablePaths)))
+                throw new CliArgumentException("Package details changed after preview. Review the new preview before continuing.");
+            await SidecarPackageValidator.GenerateAsync(package, Path.Combine(work, "release.json"), input.Metadata);
+            Directory.Move(work, destination);
+            return plan;
+        }
+        finally
+        {
+            if (Directory.Exists(work)) Directory.Delete(work, recursive: true);
+        }
     }
 
     private static async Task<int> PublishReleaseAsync(string[] args)

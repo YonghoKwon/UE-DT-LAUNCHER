@@ -67,7 +67,7 @@ flowchart LR
 | PC 추가 시 | A3 | 관리자 / 서버와 PC | 사내 HTTP `enroll prepare` → 서버 `client-enroll`; 기존 HTTPS는 토큰 | 공개키, PC IP와 허용 트랙 등록 |
 | PC 추가 시 | A4 | 관리자 / 클라이언트 PC | `enroll finish`로 운영 설정, 관리형은 별도 GUI 표시 설정과 서비스 반영 | Portable 온라인 진단, 관리형은 반영 후 진단 |
 | 버전마다 | B1 | 개발자 / Unreal·작업 PC | Windows/Linux 각각 패키징·ZIP | 완성된 ZIP |
-| 버전마다 | B2 | 개발자 / Windows PowerShell·Linux 터미널 | 승인된 SSH는 `upload --zip …`가 검사·외부 JSON 생성. 회사 Windows FTP는 `Compress-Archive`로 `Windows/`를 묶고 `release-metadata` 실행 | 새 작업 폴더의 payload.zip + release.json |
+| 버전마다 | B2 | 개발자 / Windows PowerShell·Linux 터미널 | 회사 FTP는 `prepare-package`로 UE 구조를 판별하고 확인 후 패키지를 생성. 승인된 SSH는 `upload --zip …` | 새 작업 폴더의 ZIP과 release.json |
 | 버전마다 | B3 | 개발자·`dt2prod` / 작업 PC·Linux | SSH는 `upload` 후 `upload status --upload-id ID --wait`. 회사 FTP는 `/dt/store/ftp-inbox/upload-<버전>/`로 전송 후 `/dt/tools/uedt-intake.sh`를 실행 | 최종 ZIP + JSON, 동일 작업의 상태 확인 |
 | 자동 | B4 | 배포 서버 | 폴더 감지·크기/해시/경로/압축 검사 | `pending` 승인 대기 |
 | 버전마다 | B5 | 관리자 / Linux 터미널 | 쉬운 방법 `console` 1현황 → 2snapshot 상세 → 3승인·버전 재입력. 직접 실행 list/inspect/approve | `published`, 배포 폴더 자동 생성; 추천은 그대로 |
@@ -247,7 +247,7 @@ Agent 운영 설정은 보통 `C:\ProgramData\UE-DT Launcher\config\launcher.con
 ```mermaid
 flowchart TD
     setup["최초 준비: SSH 프로필 또는 검증한 번들의 접수 스크립트"] -->|SSH| preflight["개발자: upload check 조회"]
-    setup -->|회사 FTP| ftpZip["B1~B2 개발자: Windows/ 재압축·release-metadata"]
+    setup -->|회사 FTP| ftpZip["B1~B2 개발자: prepare-package에서 빌드·갈래 확인 후 생성"]
     ftpZip --> ftpSend["B3 개발자: FTP로 /dt/store/ftp-inbox의 새 폴더에 전송"]
     ftpSend --> ftpIntake["B3 dt2prod: uedt-intake.sh로 해시 확인·폴더 이동"]
     ftpIntake --> validate
@@ -282,7 +282,7 @@ flowchart TD
 | 시점 | 회사 FTP 담당 / 위치 | 명령·동작 | 정상 결과 |
 |---|---|---|---|
 | 최초 준비 | `dt2prod` / Linux Bash | 번들 해시 확인 후 `dt-setup.sh install` 또는 `update` | `/dt/tools/uedt-intake.sh` 준비 |
-| B1~B2 매 버전 | 개발자 / PowerShell | `Compress-Archive -LiteralPath $Windows -DestinationPath $Zip` → `release-metadata --payload-root Windows` | `Windows/` ZIP과 외부 `release.json` |
+| B1~B2 매 버전 | 개발자 / PowerShell·Linux 터미널 | `prepare-package --project-profile … --source … --version …` → 미리보기 확인 후 `y` | ZIP과 외부 `release.json`, FTP 경로와 접수 명령 |
 | B3 매 버전 | 개발자·`dt2prod` / FTP·Linux Bash | `/dt/store/ftp-inbox/upload-1.2.0/`에 전송 → `/dt/tools/uedt-intake.sh /dt/store/ftp-inbox/upload-1.2.0` | pending 후 원본 정리 또는 실패 원본 보존 |
 | B4~B5 검사 후 | `dt2prod` / Linux Bash | 출력의 정확한 폴더로 `list` 조회 → `inspect` → pending snapshot 확인 후 `approve` | `published` |
 | B6 검증 후 | 개발자·`dt2prod` / PC·Linux Bash | exact 검증 → `promotion inspect` → `promote --expected-revision …` | 확인한 트랙의 추천판 갱신 |

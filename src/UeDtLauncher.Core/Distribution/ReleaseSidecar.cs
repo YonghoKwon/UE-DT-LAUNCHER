@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
@@ -20,6 +21,8 @@ public sealed class ReleaseSidecar
     public string PayloadRoot { get; set; } = ".";
     public string EntryPoint { get; set; } = "";
     public List<string> ExecutablePaths { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Build { get; set; }
     public string? Notes { get; set; }
     public string? HeroPath { get; set; }
     public string? ThumbnailPath { get; set; }
@@ -41,6 +44,7 @@ public sealed class ReleaseSidecar
     {
         Segment(ProjectId); Segment(Version);
         KnownValues.ValidateReleaseTuple(Platform, Environment, Channel);
+        UnrealPackageBuild.Validate(Build);
         if (PayloadRoot != ".") Relative(PayloadRoot);
         Relative(EntryPoint);
         foreach (var path in ExecutablePaths) Relative(path);
@@ -132,7 +136,7 @@ public static class SidecarPackageValidator
 
     private static async Task<(PackagePathTree Entries, long Expanded, ZipArchive Archive)> InspectArchiveAsync(
         string zipPath, ReleaseSidecar metadata, ZipIntakeLimits? limits, CancellationToken token,
-        IProgress<PackageWorkProgress>? progress)
+        IProgress<PackageWorkProgress>? progress, bool enforceUnrealTrack = false)
     {
         metadata.Validate();
         limits ??= new();
@@ -163,17 +167,24 @@ public static class SidecarPackageValidator
             .Concat(new[] { metadata.HeroPath, metadata.ThumbnailPath }.OfType<string>())
             .Select(path => prefix + ReleaseSidecar.Relative(path)).ToArray();
         foreach (var path in required) entries.Prefer(path);
+        var buildCandidates = enforceUnrealTrack ? new List<UnrealPackageBuild.Layout>() : null;
+        var pathComparison = metadata.Platform.Equals("windows-x64", StringComparison.OrdinalIgnoreCase)
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         long expanded = 0;
         foreach (var entry in archive.Entries)
         {
             var item = PackagePathTree.Inspect(entry);
             entries.Add(item.Path, item.Directory);
+            if (buildCandidates is not null && !item.Directory && item.Path.StartsWith(prefix, pathComparison) &&
+                UnrealPackageBuild.Candidate(item.Path[prefix.Length..]) is { } candidate)
+                buildCandidates.Add(candidate);
             expanded = checked(expanded + entry.Length);
             if (expanded > limits.MaxExpandedBytes) throw new InvalidDataException("Expanded ZIP size limit exceeded.");
         }
         foreach (var path in required)
             if (entries.Find(path) is not { Directory: false })
                 throw new InvalidDataException("Required file is absent from ZIP: " + path);
+        if (buildCandidates is not null) UnrealPackageBuild.ValidateDistribution(metadata, buildCandidates);
 
         return (entries, expanded, archive);
         }
@@ -182,10 +193,10 @@ public static class SidecarPackageValidator
 
     public static async Task<string> ValidateAndExtractAsync(string zipPath, ReleaseSidecar metadata,
         string destination, ZipIntakeLimits? limits = null, CancellationToken token = default,
-        IProgress<PackageWorkProgress>? progress = null, Func<string, long>? availableBytes = null)
+        IProgress<PackageWorkProgress>? progress = null, Func<string, long>? availableBytes = null, bool enforceUnrealTrack = false)
     {
         limits ??= new();
-        var (entries, expanded, openedArchive) = await InspectArchiveAsync(zipPath, metadata, limits, token, progress);
+        var (entries, expanded, openedArchive) = await InspectArchiveAsync(zipPath, metadata, limits, token, progress, enforceUnrealTrack);
         using var archive = openedArchive;
         if (Directory.Exists(destination)) throw new IOException("Extraction destination must be new.");
         var estimate = IntakeDiskSpace.Estimate(expanded);

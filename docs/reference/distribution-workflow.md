@@ -193,7 +193,7 @@ upload는 셸 없이 ArgumentList로 ssh/scp를 호출합니다. 원격 경로·
 
 ```mermaid
 flowchart LR
-    zip["개발자 PowerShell: Windows/ 재압축"] --> sidecar["release-metadata로 외부 JSON 생성"]
+    zip["개발자 터미널: UE ZIP 빌드 미리보기"] --> sidecar["확인 후 정리된 ZIP과 외부 JSON 생성"]
     sidecar --> ftp["FTP: /dt/store/ftp-inbox의 새 폴더"]
     ftp --> submit["dt2prod: uedt-intake.sh로 해시 확인·같은 마운트에서 이동"]
     submit --> check["서버: 비공개 사본 검사"]
@@ -210,13 +210,43 @@ flowchart LR
 | 시점 | 담당 / 위치 | 입력·명령 | 정상 결과 |
 |---|---|---|---|
 | 최초 준비 | `dt2prod` / Linux Bash | 승인된 번들 검증 → `dt-setup.sh install` 또는 `update` | `/dt/tools/uedt-intake.sh`와 `/dt/store/ftp-inbox` 준비 |
-| 매 버전 | 개발자 / PowerShell | `Compress-Archive -LiteralPath $Windows -DestinationPath $Zip` → `release-metadata --payload-root Windows` | 맨 위가 `Windows/`인 ZIP과 짝이 맞는 외부 `release.json` |
-| 매 버전 | 개발자 / FTP | ZIP과 JSON을 `/dt/store/ftp-inbox/upload-<버전>/`에 올리고 전송을 닫음 | 이름 그대로 두 파일 수신 완료 |
-| 매 버전 | `dt2prod` / Linux Bash | `/dt/tools/uedt-intake.sh /dt/store/ftp-inbox/upload-1.2.0` | `pending`이면 원본 정리, 실패하면 보존 경로와 작업 ID 출력 |
+| 매 버전 | 개발자 / PowerShell 또는 Linux 터미널 | `prepare-package --project-profile … --source … --version …` → 빌드와 갈래 확인 → `y` | FTP로 함께 전송할 `package.zip`과 `release.json`, FTP 경로와 접수 명령 출력 |
+| 매 버전 | 개발자 / FTP | ZIP과 JSON을 출력된 `FtpDirectory`에 올리고 전송을 닫음 | 이름 그대로 두 파일 수신 완료 |
+| 매 버전 | `dt2prod` / Linux Bash | 출력된 `IntakeCommand` 실행 | `pending`이면 원본 정리, 실패하면 보존 경로와 작업 ID 출력 |
 | 검사 통과 후 | `dt2prod`·개발자 / Linux Bash·PC | `approve` → 개발자 exact 검증 → `promotion inspect` · `promote --expected-revision …` | 게시 확인과 별도 추천판 갱신 |
 | 검사 실패·거절 시 | `dt2prod` / Linux Bash | `inspect`로 원인 확인 → 새 FTP 폴더에 수정본 접수 → 필요 시 예전 작업 `retention inspect → plan → apply --confirm` | 재접수는 새 작업 ID, 정리는 승인된 실패·거절 자료만 처리 |
 
-#### Windows ZIP과 release.json 만들기
+### FTP용 UE 패키지 준비
+
+개발 PC에서 프로젝트마다 `project.json`을 한 번 만듭니다. 예시 프로젝트 ID `demo`는 서버에서 등록한 값으로 바꿉니다.
+
+```json
+{
+  "schemaVersion": 1,
+  "projectId": "demo",
+  "displayName": "DT Simulator"
+}
+```
+
+개발자는 빌드마다 원본 ZIP 또는 완성된 패키지 폴더와 버전을 넣습니다.
+
+```powershell
+.\UeDtLauncher.exe prepare-package --project-profile .\project.json --source 'D:\builds\Demo Windows.zip' --version 1.2.0
+```
+
+```bash
+./UeDtLauncher prepare-package --project-profile ./project.json --source './Demo Linux.zip' --version 1.2.0
+```
+
+미리보기에서 빌드, 플랫폼, 갈래, 진입점, 실제 바이너리, 파일 수와 압축 해제 용량을 확인하고 `y`를 입력합니다. 생성된 `package.zip`과 `release.json`을 출력된 `FtpDirectory`에 함께 올린 뒤 전송을 닫고 운영자에게 `IntakeCommand`를 전달합니다. 이 명령은 로컬 패키지를 준비합니다. 기본 출력은 원본 옆 새 폴더입니다. 다른 위치는 `--output-dir`로 지정합니다. `--dry-run`은 미리보기만 표시합니다. 자동화에서는 `--confirm`으로 생성을 승인합니다.
+
+Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로젝트별 매핑은 프로필의 `buildTracks`에 설정합니다. 예를 들어 `"buildTracks": {"development": {"environment": "dev", "channel": "dev"}}`를 사용합니다. 명령줄 `--environment`와 `--channel`이 우선합니다. UE 빌드 판별 시 기존 프로필의 공통 `environment`·`channel` 대신 빌드별 규칙을 적용합니다. `prod/stable`은 일반 PC용 Shipping 갈래입니다. 도구와 서버는 그 갈래의 Development 패키지를 거부합니다. 서버는 접수와 승인 시 ZIP의 실행 파일을 확인하고, 허용된 사용자 지정 갈래는 `pending`으로 접수하면서 운영자에게 경고합니다.
+
+ZIP 최상위 폴더가 없으면 `Windows/` 또는 `Linux/`로 감쌉니다. 자동 판별은 이름이 일치하는 UE 바이너리와 루트 진입점을 확인합니다. `--build shipping` 또는 `--build development`로 기대한 빌드 종류를 지정할 수 있습니다. Shipping과 Development가 섞여 있으면 후보 경로가 표시되며, 빌드별 별도 패키지를 준비해야 합니다. 같은 빌드 후보가 여러 개면 플랫폼이 다른 경우 `--platform`을 지정하거나 프로젝트별로 패키지를 분리합니다. Development의 `.debug`와 `.sym`은 기본 제외하며 `--include-debug-symbols`로 포함할 수 있습니다. 미리보기에는 심볼 파일 수와 전체 압축 해제 용량 차이가 표시됩니다.
+
+기존 ZIP에 외부 JSON만 붙일 때는 `release-metadata --entry-point …`를 사용합니다. 이 경로에서도 확인할 수 있는 UE 빌드와 갈래를 기록합니다. ZIP 정리와 심볼 제외가 필요하면 진입점을 생략하고 `--dry-run`으로 확인한 뒤 `--confirm --output-dir <새 폴더>`로 ZIP과 JSON을 생성합니다.
+
+#### 수동 Windows ZIP 생성과 이전 검증
 
 아래 값은 예시입니다. 승인된 프로젝트·트랙·실행 파일과 실제 런처 경로로 바꿉니다. 원본 ZIP에 `Engine/`, `Demo/`, `Demo.exe`가 바로 보이는 경우에만 이 예제처럼 풀어서 `Windows/`로 감쌉니다. 이미 Windows 폴더로 패키징했다면 그 폴더를 통째로 압축합니다. 압축 해제본과 새 ZIP을 함께 둘 공간을 확보합니다. 숨김 파일이나 단일 2GB 초과 파일이 포함된 패키지는 운영자와 해당 파일을 보존하는 ZIP 도구를 확인합니다. [Microsoft Compress-Archive 제약](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.archive/compress-archive?view=powershell-5.1)
 
@@ -280,7 +310,7 @@ if ($LASTEXITCODE -ne 0) { throw 'release.json 생성 실패' }
 Get-ChildItem -LiteralPath $Out
 ```
 
-회사 FTP 경로에서는 위 `Compress-Archive` 방식을 사용합니다. 합성 시험에서 `tar.exe -a -cf`는 대소문자만 다른 비어 있지 않은 폴더를 각각 디렉터리 엔트리로 기록했고, Windows용 서버 검사에서 같은 경로로 간주돼 `Duplicate ZIP path.`로 거부됐습니다. 같은 입력을 `Compress-Archive`로 묶으면 두 하위 파일이 유지돼 검사를 통과했습니다. 빈 폴더의 대소문자 충돌은 원본 폴더를 직접 묶었을 때 두 도구에서 모두 거부됐습니다. 예제는 원본 ZIP을 풀 때 디렉터리 엔트리만 겹치는 경우를 허용하고, 제출용 ZIP에는 중복 검사를 그대로 적용합니다. 파일 경로가 충돌하면 원본 패키지를 수정합니다. 회사에서 거부된 ZIP의 정확한 엔트리 쌍은 확인이 필요합니다.
+이전 합성 시험에서 `tar.exe -a -cf`는 대소문자만 다른 비어 있지 않은 폴더를 각각 디렉터리 엔트리로 기록했고, Windows용 서버 검사에서 같은 경로로 간주돼 `Duplicate ZIP path.`로 거부됐습니다. 같은 입력을 `Compress-Archive`로 묶으면 두 하위 파일이 유지돼 검사를 통과했습니다. 빈 폴더의 대소문자 충돌은 원본 폴더를 직접 묶었을 때 두 도구에서 모두 거부됐습니다. 파일 경로가 충돌하면 원본 패키지를 수정합니다. 회사에서 거부된 ZIP의 정확한 엔트리 쌍은 확인이 필요합니다.
 
 #### Linux 접수·결과 확인
 
@@ -320,8 +350,10 @@ systemctl --user stop ue-dt-distribution.service &&
 | 서버 관리자 / Linux Bash | 기존 `client-enroll … --grant demo:prod:stable --allow-upload` | 신규 또는 기존 정책의 승인된 트랙에서 upload grant가 표시됩니다. |
 | 서버 관리자 / Linux Bash | `client-upload list --config /dt/config/server.json` | 등록 PC별 upload grant와 기존 release grant가 표시됩니다. |
 | 서버 관리자 / Linux Bash | `client-upload grant --client DEV1 --client DEV2 --dry-run --config /dt/config/server.json` → 동일 인수로 `--dry-run`을 `--confirm <fingerprint>`로 교체합니다. `revoke`도 같은 절차를 따릅니다. | 선택한 개발자 PC의 기존 트랙과 upload grant의 교집합만 적용됩니다. |
-| 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --project-id demo --entry-point game.exe --version 1.2.0 --source C:\UE\Windows --config .\launcher.config.json` | 원본을 보존하며 별도 작업 폴더에 ZIP·JSON을 쓰고 전송합니다. 서버 검사 후 pending과 upload ID를 표시합니다. |
+| 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --project-profile project.json --version 1.2.0 --source C:\UE\Windows --config .\launcher.config.json --dry-run` → 확인 뒤 `--confirm` | 원본을 보존하며 별도 작업 폴더에 ZIP·JSON을 쓰고 전송합니다. 서버 검사 후 pending과 upload ID를 표시합니다. |
 | 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --resume "<Saved work>" --config .\launcher.config.json` | 같은 ID와 받은 조각 기준으로 전송을 재개합니다. |
+
+`publish-package`는 명령줄 또는 프로필에 지정한 진입점을 사용합니다. UE 기본 진입점과 다르면 미리보기와 업로드 출력에서 두 경로를 알려 줍니다.
 | 운영자 / Linux Bash | `release accept --upload-id <id> --reason "<사유>" --config /dt/config/server.json` 또는 콘솔 12 | 릴리스와 승인 확인 입력 후 게시합니다. 현재 revision과 대상 확인을 별도로 받은 뒤 승격합니다. `--no-promote`는 승인만 합니다. |
 
 PC에는 등록된 사용자 portable 키와 schema 3 설정이 필요합니다. 보호된 관리형 업데이트 서비스 키는 별도 운영 자격입니다. `--dry-run`은 입력 재구성 계획을 조회합니다. 조각은 최대 768 KiB입니다. 세션 크기 상한은 새 시작에 적용합니다. 이미 받은 자료는 기존 바이트 수로 계산하고 상태 조회와 비활성 만료를 계속 지원합니다. 전송 완료 ID를 다시 제출할 수 없습니다. 백업·복원 전에 활성 업로드와 FTP 원본을 처리합니다.

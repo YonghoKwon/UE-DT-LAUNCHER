@@ -24,16 +24,18 @@ public static partial class Program
             {
                 if (Get(args, "--payload-root") is not null)
                     throw new CliArgumentException("publish-package determines the payload root.");
-                var options = Get(args, "--platform") is null
-                    ? args.Concat(new[] { "--platform", OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64" }).ToArray() : args;
-                input = await ReleaseMetadataInput.ReadAsync(options);
+                input = await ReleaseMetadataInput.ReadAsync(args, detectPackage: true,
+                    legacyPlatform: OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64");
                 if (dryRun)
                 {
-                    var plan = await PublishPackageArchive.PrepareAsync(source!, input.Metadata, null, token);
+                    var plan = await PublishPackageArchive.PrepareAsync(source!, input.Metadata, null, input.Detection, token);
                     Console.WriteLine(JsonSerializer.Serialize(new { DryRun = true, input.Metadata.ReleaseId, plan }, JsonFiles.Options));
                     return 0;
                 }
+                RequirePackageConfirmation(args, input);
             }
+            else if (Get(args, "--build") is not null || Has(args, "--include-debug-symbols"))
+                throw new CliArgumentException("Resume uses the saved release fields.");
             var configPath = Path.GetFullPath(Get(args, "--config") ?? Path.Combine(AppContext.BaseDirectory, "launcher.config.json"));
             var config = await LauncherPaths.LoadResolvedAsync(configPath, token, readOnly: true);
             if (config.IsManagedDeployment || config.SchemaVersion != 3 || config.Security.AuthenticationMode != "request-signature-v1")
@@ -47,9 +49,20 @@ public static partial class Program
             if (resume is null)
             {
                 state = new(Guid.NewGuid().ToString("N"), origin);
-                await PublishPackageArchive.PrepareAsync(source!, input!.Metadata, zip, token);
-                await SidecarPackageValidator.GenerateAsync(zip, sidecar, input.Metadata, token);
-                await JsonFiles.WriteAsync(journal, state, overwrite: false, cancellationToken: token);
+                try
+                {
+                    var plan = await PublishPackageArchive.PrepareAsync(source!, input!.Metadata, zip, input.Detection, token);
+                    if (plan.Build is not null && !Has(args, "--confirm"))
+                        throw new CliArgumentException("Preview the detected package with --dry-run, then use --confirm to upload.");
+                    if (plan.EntryPointWarning is { } warning) Console.Error.WriteLine(warning);
+                    await SidecarPackageValidator.GenerateAsync(zip, sidecar, input.Metadata, token);
+                    await JsonFiles.WriteAsync(journal, state, overwrite: false, cancellationToken: token);
+                }
+                catch
+                {
+                    Directory.Delete(work, recursive: true);
+                    throw;
+                }
             }
             else
             {
@@ -73,5 +86,11 @@ public static partial class Program
             return 1;
         }
         finally { Console.CancelKeyPress -= stop; }
+    }
+
+    private static void RequirePackageConfirmation(string[] args, ReleaseMetadataInput input)
+    {
+        if (input.AutoPrepare && !Has(args, "--confirm"))
+            throw new CliArgumentException("Preview the detected package with --dry-run, then use --confirm to proceed.");
     }
 }

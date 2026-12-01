@@ -10,7 +10,7 @@ public static partial class Program
 {
     private static readonly string[] KnownSubcommands =
     {
-        "run", "service", "rollback", "runtime", "upload", "publish-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
+        "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
         "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "operation", "scheduled-check"
     };
 
@@ -199,6 +199,7 @@ public static partial class Program
             {
                 "upload" => await UploadAsync(args.Skip(1).ToArray()),
                 "publish-package" => await PublishPackageAsync(args.Skip(1).ToArray()),
+                "prepare-package" => await PreparePackageAsync(args.Skip(1).ToArray()),
                 "release-metadata" => await GenerateSidecarAsync(args.Skip(1).ToArray()),
                 "import-install" => await ImportInstallAsync(args.Skip(1).ToArray()),
                 "run" => await RunLauncherAsync(args.Skip(1).ToArray()),

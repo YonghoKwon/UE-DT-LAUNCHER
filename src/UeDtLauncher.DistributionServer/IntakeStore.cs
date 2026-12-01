@@ -123,9 +123,10 @@ public sealed partial class IntakeStore
                 }
                 if (copied != metadata.PackageSize) throw new InvalidDataException("ZIP truncated while capturing upload.");
             }
-            await SidecarPackageValidator.ValidateAndExtractAsync(capturedZip, metadata, Path.Combine(snapshot, "payload"), Settings.Limits, token, progress, availableBytes);
+            await SidecarPackageValidator.ValidateAndExtractAsync(capturedZip, metadata, Path.Combine(snapshot, "payload"),
+                Settings.Limits, token, progress, availableBytes, enforceUnrealTrack: true);
             progress.Report(new("awaiting-approval", metadata.PackageSize, metadata.PackageSize, 0));
-            job = Get(id) with { State = "pending", Snapshot = snapshot };
+            job = Get(id) with { State = "pending", Snapshot = snapshot, Message = BuildTrackWarning(metadata) };
         }
         catch (OperationCanceledException) { job = Find(id) ?? job; throw; }
         catch (Exception ex) { job = (Find(id) ?? job) with { State = "failed", Message = ex.Message }; }
@@ -140,6 +141,14 @@ public sealed partial class IntakeStore
 
     internal static string JobId(string source) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant()[..24];
+
+    private static string? BuildTrackWarning(ReleaseSidecar metadata)
+    {
+        if (metadata.Build is not { } build) return null;
+        var (environment, channel) = UnrealPackageBuild.DefaultTrack(build);
+        return (metadata.Environment, metadata.Channel) == (environment, channel) ? null :
+            $"Warning: {build} usually uses {environment}/{channel}. Verify the configured track before approval.";
+    }
 
     public void Reject(string id)
     {

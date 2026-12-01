@@ -3,14 +3,16 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
-internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDictionary<string, string> Sources)
+internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDictionary<string, string> Sources,
+    PublishPackageArchive.Detection? Detection, bool AutoPrepare)
 {
     private const int MaxNotesBytes = 64 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     public int NotesBytes => Encoding.UTF8.GetByteCount(Metadata.Notes ?? "");
 
-    public static async Task<ReleaseMetadataInput> ReadAsync(string[] args)
+    public static async Task<ReleaseMetadataInput> ReadAsync(string[] args, bool detectPackage = false,
+        string? legacyPlatform = null, bool requireDetection = false)
     {
         var notes = CliArguments.Get(args, "--notes");
         var notesFile = CliArguments.Get(args, "--notes-file");
@@ -38,17 +40,30 @@ internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDi
 
         var projectId = Require("projectId", "--project-id", profile.ProjectId);
         var executablePaths = CliArguments.Get(args, "--executable-paths");
+        var build = CliArguments.Get(args, "--build");
+        var includeSymbols = args.Contains("--include-debug-symbols", StringComparer.OrdinalIgnoreCase);
+        var entry = Pick("entryPoint", "--entry-point", profile.EntryPoint);
+        var platform = Pick("platform", "--platform", profile.Platform);
+        var environment = Pick("environment", "--environment", profile.Environment);
+        var channel = Pick("channel", "--channel", profile.Channel);
+        var auto = requireDetection || detectPackage && (entry is null || build is not null || includeSymbols);
+        if (!detectPackage && (build is not null || includeSymbols))
+            throw new CliArgumentException("Build detection is supported by prepare-package, publish-package and release-metadata.");
+        if (build is not (null or UnrealPackageBuild.Shipping or UnrealPackageBuild.Development))
+            throw new CliArgumentException("--build must be shipping or development.");
+        if (auto && platform is not null && !KnownValues.Platforms.Contains(platform, StringComparer.OrdinalIgnoreCase))
+            throw new CliArgumentException("--platform must be windows-x64 or linux-x64.");
         var metadata = new ReleaseSidecar
         {
             ProjectId = projectId,
             DisplayName = Pick("displayName", "--display-name", profile.DisplayName, projectId)!,
             Version = Require("version", "--version"),
-            Platform = Require("platform", "--platform", profile.Platform),
+            Platform = platform ?? legacyPlatform ?? (auto ? "" : Require("platform", "--platform")),
             PayloadRoot = Pick("payloadRoot", "--payload-root", profile.PayloadRoot, ".")!,
-            EntryPoint = Require("entryPoint", "--entry-point", profile.EntryPoint),
+            EntryPoint = requireDetection ? "" : auto ? entry ?? "" : Require("entryPoint", "--entry-point", profile.EntryPoint),
             ExecutablePaths = executablePaths?.Split(',', StringSplitOptions.RemoveEmptyEntries).ToList() ?? profile.ExecutablePaths ?? [],
-            Environment = Pick("environment", "--environment", profile.Environment, "prod")!,
-            Channel = Pick("channel", "--channel", profile.Channel, "stable")!,
+            Environment = environment ?? "prod",
+            Channel = channel ?? "stable",
             HeroPath = Pick("heroPath", "--hero-path", profile.HeroPath),
             ThumbnailPath = Pick("thumbnailPath", "--thumbnail-path", profile.ThumbnailPath)
         };
@@ -56,7 +71,12 @@ internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDi
         sources["notes"] = notesFile is null ? Source(notes, null) : "notes-file";
         try
         {
-            metadata.ValidateReleaseFields();
+            if (!auto) metadata.ValidateReleaseFields();
+            else
+            {
+                ReleaseSidecar.Segment(metadata.ProjectId);
+                ReleaseSidecar.Segment(metadata.Version);
+            }
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException)
         {
@@ -64,7 +84,9 @@ internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDi
         }
 
         metadata.Notes = notesFile is null ? notes : await ReadNotesAsync(notesFile);
-        return new(metadata, sources);
+        return new(metadata, sources, detectPackage ? new(build, platform,
+            CliArguments.Get(args, "--environment"), CliArguments.Get(args, "--channel"), includeSymbols,
+            profile.BuildTracks, Required: auto) : null, auto);
     }
 
     public static string RequireZip(string? zip)
