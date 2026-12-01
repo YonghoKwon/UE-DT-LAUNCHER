@@ -127,10 +127,11 @@ public static class RuntimeServiceState
 
     private static bool IsActiveInstallationRecord(LauncherConfig config, string track, string path)
     {
+        if (!OperatingSystem.IsWindows() || config.IsManagedDeployment || config.SelectedRelease is not { } selection)
+            return true;
         var rel = Path.GetRelativePath(track, path).Split(Path.DirectorySeparatorChar);
-        if (rel.Length < 3 || config.SelectedRelease is not { } selection) return true;
+        if (rel.Length < 3) return true;
         var release = selection with { Version = rel[0], Platform = rel[1] };
-        if (PortableInstallLocations.Find(config, release.ReleaseId, release.Platform) is null) return true;
         return SafePath.FileSystemComparer.Equals(path,
             Path.Combine(VersionedReleasePaths.StateDirectory(config, release), "installed-manifest.json"));
     }
