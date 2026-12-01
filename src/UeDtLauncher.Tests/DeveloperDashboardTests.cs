@@ -149,6 +149,88 @@ public class DeveloperDashboardTests
         Assert.Equal("1.0.0 업데이트", AutomationProperties.GetName(Find<Button>(window, "update")));
     }
 
+    [AvaloniaFact]
+    public void TrackSelectorsOnlyOfferChannelsFromTheAuthorizedEnvironmentAndPlatform()
+    {
+        using var fixture = new Fixture([Release("1.0.0", true)]);
+        var window = fixture.Window;
+        string?[] Choices(string id) => Find<ComboBox>(window, id).Items.Select(item => item?.ToString()).ToArray();
+        Assert.Equal(new[] { "dev", "prod" }, Choices("filter-환경"));
+        Assert.Equal(new[] { "beta", "stable" }, Choices("filter-채널"));
+
+        SelectChoice(window, "filter-채널", "beta");
+        SelectChoice(window, "filter-환경", "dev");
+
+        Assert.Equal("dev", fixture.Model.Config.Environment);
+        Assert.Equal("stable", fixture.Model.Config.Channel);
+        Assert.Equal(new[] { "stable" }, Choices("filter-채널"));
+        Assert.Equal("stable", Find<ComboBox>(window, "filter-채널").SelectedItem?.ToString());
+        var release = Assert.Single(Find<ListBox>(window, "developer-version-list").Items.Cast<CatalogReleaseOption>());
+        Assert.Equal(("dev", "stable", Platform, "8.8.8"), (release.Environment, release.Channel, release.Platform, release.Version));
+    }
+
+    [AvaloniaFact]
+    public async Task ChoosingSpecificPolicyWaitsForAnAuthorizedVersionBeforeChecking()
+    {
+        var backend = new Backend();
+        using var fixture = new Fixture([Release("1.0.0", true), Release("2.0.0", false)], backend: backend);
+        var window = fixture.Window;
+        SetField(window, "_allowAutomaticChecks", true);
+
+        SelectChoice(window, "filter-버전 정책", "특정 버전");
+
+        Assert.Equal("exact", fixture.Model.Config.VersionPolicy);
+        Assert.Null(fixture.Model.Config.RequestedVersion);
+        Assert.Equal(0, backend.Checks);
+        Assert.Null(Presentation(window).ErrorCode);
+        Assert.Contains("특정 버전을 선택한 뒤 설치 상태를 확인하세요.", Labels(Find<Border>(window, "developer-release-filters")));
+        Assert.False(Find<Button>(window, "primary-action").IsEnabled);
+        await (Task)Invoke(window, "RefreshInstallStatusAsync", true)!;
+        Assert.Equal(0, backend.Checks);
+        Assert.Null(Presentation(window).ErrorCode);
+
+        SelectChoice(window, "filter-요청 버전", "2.0.0");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (backend.Checks == 0 || fixture.Model.Running) await Task.Delay(10, deadline.Token);
+        Assert.Equal(1, backend.Checks);
+        Assert.Equal("2.0.0", backend.CheckedSelection?.Version);
+        Assert.Equal(0, backend.Executions);
+    }
+
+    [AvaloniaFact]
+    public async Task AcceptingTheDeveloperLaunchConfirmationUsesTheDisplayedExactSelection()
+    {
+        var backend = new Backend();
+        using var fixture = new Fixture([Release("1.0.0", true), Release("2.0.0", false)], backend: backend);
+        var window = fixture.Window;
+        Find<ListBox>(window, "developer-version-list").SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        var launch = Find<Button>(window, "primary-action");
+        Assert.Equal("2.0.0 실행", AutomationProperties.GetName(launch));
+        launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+
+        var confirmation = Assert.Single(window.OwnedWindows);
+        Assert.Equal("개발자 배포 실행 확인", confirmation.Title);
+        Assert.Contains("2.0.0", Labels(confirmation));
+        Assert.DoesNotContain("1.0.0", Labels(confirmation));
+        Assert.Equal(0, backend.Executions);
+        Find<Button>(confirmation, "dialog-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (fixture.Model.Running) await Task.Delay(10, deadline.Token);
+        Assert.Equal(1, backend.Executions);
+        Assert.True(backend.ExecutedLaunch);
+        Assert.Equal(new ReleaseSelection("demo", "prod", "stable", Platform, "2.0.0"), backend.ExecutedSelection);
+    }
+
+    private static void SelectChoice(Window window, string id, string label)
+    {
+        var combo = Find<ComboBox>(window, id);
+        combo.SelectedItem = combo.Items.Single(item => item?.ToString() == label);
+        Dispatcher.UIThread.RunJobs();
+    }
+
     [AvaloniaTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -416,6 +498,7 @@ public class DeveloperDashboardTests
         public int Executions { get; private set; }
         public ReleaseSelection? CheckedSelection { get; private set; }
         public ReleaseSelection? ExecutedSelection { get; private set; }
+        public bool ExecutedLaunch { get; private set; }
 
         public async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context, LauncherConfig config,
             Action<LauncherProgress> progress, CancellationToken token = default)
@@ -432,6 +515,7 @@ public class DeveloperDashboardTests
         {
             Executions++;
             ExecutedSelection = context.Selection;
+            ExecutedLaunch = launch;
             if (DownloadMessage is { } message) progress(new("Download", message, 10));
             return Task.FromResult(Result(context, config, Completion));
         }

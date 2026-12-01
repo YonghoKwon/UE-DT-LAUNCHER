@@ -306,6 +306,12 @@ public sealed partial class MainWindow : Window
     {
         if (_running) return;
         if (!HasProject) { await RefreshCatalog(true, suppressDialog: true); return; }
+        if (NeedsDeveloperVersion)
+        {
+            _installDetail = SelectDeveloperVersionGuidance;
+            Build();
+            return;
+        }
         var history = BeginDeveloperHistory("상태 확인");
         if (_catalog.SelectionPolicy == CatalogRecommendation.ExplicitPolicy && _config.VersionPolicy != "exact" && SelectedCatalogRelease() is null)
         { history?.Finish(LauncherHistoryResult.Waiting); AwaitPromotion(); return; }

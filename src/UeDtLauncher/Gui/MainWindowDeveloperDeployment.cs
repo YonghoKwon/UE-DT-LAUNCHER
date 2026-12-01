@@ -14,6 +14,10 @@ public sealed partial class MainWindow
 {
     private bool _developerNotesExpanded;
     private ContentControl? _developerServiceVersion;
+    private const string SelectDeveloperVersionGuidance = "특정 버전을 선택한 뒤 설치 상태를 확인하세요.";
+    private bool NeedsDeveloperVersion => IsDeveloper && UsesDistributionServer &&
+        _config.VersionPolicy == "exact" && SelectedCatalogRelease() is null;
+
     private sealed record DeveloperFilterChoice(string Value, string Label)
     {
         public override string ToString() => Label;
@@ -23,8 +27,25 @@ public sealed partial class MainWindow
     {
         var track = HasProject ? MatchingReleases().ToArray() : [];
         var release = HasProject ? SelectedCatalogRelease() : null;
-        var environment = DeveloperFilter("환경", _config.Environment, ["prod", "dev"], value => _config.Environment = value);
-        var channel = DeveloperFilter("채널", _config.Channel, ["stable", "beta", "dev"], value => _config.Channel = value);
+        var allowed = HasProject
+            ? _catalog.Releases.Where(item => item.ProjectId.Equals(_selectedProject.ProjectId, StringComparison.OrdinalIgnoreCase) &&
+                item.Platform.Equals(CurrentPlatform, StringComparison.OrdinalIgnoreCase)).ToArray()
+            : [];
+        var channelsByEnvironment = allowed.GroupBy(item => item.Environment, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Select(item => item.Channel)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+                StringComparer.OrdinalIgnoreCase);
+        var environment = DeveloperFilter("환경", _config.Environment,
+            channelsByEnvironment.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray(), value =>
+            {
+                var allowedChannels = channelsByEnvironment[value];
+                var nextChannel = allowedChannels.Contains(_config.Channel, StringComparer.OrdinalIgnoreCase)
+                    ? _config.Channel : allowedChannels[0];
+                SetDeveloperTrack(value, nextChannel);
+            });
+        var channel = DeveloperFilter("채널", _config.Channel,
+            channelsByEnvironment.GetValueOrDefault(_config.Environment ?? "") ?? [],
+            value => SetDeveloperTrack(_config.Environment, value));
         var policy = DeveloperFilter("버전 정책", _config.VersionPolicy, ["latest", "exact"], SetDeveloperVersionPolicy,
             value => value == "latest" ? "권장 버전" : "특정 버전");
         var exact = _config.VersionPolicy == "exact";
@@ -54,10 +75,10 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm, Children = { filters } };
         if (exact)
         {
-            if (_config.RequestedVersion is not null)
-                panel.Children.Add(Txt(release is null
-                    ? "선택한 버전이 현재 환경·채널에서 확인되지 않습니다."
-                    : $"{release.Version} 버전으로 고정됨", LauncherVisualTokens.FontCaption, true));
+            var selection = release is not null ? $"{release.Version} 버전으로 고정됨" :
+                _config.RequestedVersion is not null ? "선택한 버전이 현재 환경·채널에서 확인되지 않습니다." :
+                SelectDeveloperVersionGuidance;
+            panel.Children.Add(Txt(selection, LauncherVisualTokens.FontCaption, true));
             panel.Children.Add(EnterpriseButton("권장 버전으로 전환", "developer-use-recommended", (_, _) =>
             {
                 if (_building || _running) return;
@@ -73,7 +94,14 @@ public sealed partial class MainWindow
     private void SetDeveloperVersionPolicy(string policy)
     {
         _config.VersionPolicy = policy;
-        if (policy == "latest") _config.RequestedVersion = null;
+        _config.RequestedVersion = null;
+    }
+
+    private void SetDeveloperTrack(string environment, string channel)
+    {
+        _config.Environment = environment;
+        _config.Channel = channel;
+        _config.RequestedVersion = null;
     }
 
     private Control DeveloperFilter(string name, string? current, IReadOnlyList<string> values, Action<string> apply,

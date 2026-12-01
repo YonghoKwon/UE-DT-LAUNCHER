@@ -197,9 +197,10 @@ public sealed partial class MainWindow : Window
         _viewModel.GeneralState = GeneralLauncherState.Checking;
         _config.TargetPlatform = CurrentPlatform;
         _installState = "확인 필요";
-        _installDetail = "배포 선택이 변경되었습니다. 상태 확인을 다시 실행하세요.";
+        var chooseVersion = NeedsDeveloperVersion;
+        _installDetail = chooseVersion ? SelectDeveloperVersionGuidance : "배포 선택이 변경되었습니다. 상태 확인을 다시 실행하세요.";
         UpdateReleaseNotes();
-        if (UsesDistributionServer && _allowAutomaticChecks)
+        if (UsesDistributionServer && _allowAutomaticChecks && !chooseVersion)
             Dispatcher.UIThread.Post(async () => await RefreshInstallStatusCoreAsync(
                 suppressDialog: true, focusVersionAfterCheck));
     }
