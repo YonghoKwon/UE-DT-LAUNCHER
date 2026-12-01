@@ -1,12 +1,118 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace UeDtLauncher;
 
+public sealed record LauncherShortcutFailure(string Location, string Code);
+public sealed record LauncherShortcutsResult(IReadOnlyList<string> Paths, IReadOnlyList<LauncherShortcutFailure> Failures);
+
 public static class WindowsIntegration
 {
+    public static LauncherShortcutsResult CreateLauncherShortcuts(string configPath)
+    {
+        if (!OperatingSystem.IsWindows()) return new([], [new("windows", "unsupported-platform")]);
+        return CreateLauncherShortcuts(configPath, Environment.ProcessPath,
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static LauncherShortcutsResult CreateLauncherShortcuts(string configPath, string? executable, string desktop, string programs)
+    {
+        if (string.IsNullOrWhiteSpace(configPath)) return new([], [new("configuration", "not-configured")]);
+        try { configPath = Path.GetFullPath(configPath); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        { return new([], [new("configuration", "configuration-invalid")]); }
+        if (!File.Exists(configPath)) return new([], [new("configuration", "not-configured")]);
+
+        var fileName = Path.GetFileName(executable);
+        var label = fileName switch
+        {
+            "UeDtLauncher.exe" => "DT Launcher",
+            "UeDtLauncher.Developer.exe" => "DT Launcher 개발자",
+            _ => null
+        };
+        if (label is null) return new([], [new("launcher", "launcher-unavailable")]);
+        var launcherDirectory = Directory.GetParent(executable!)!;
+        if (launcherDirectory.Parent is { Name: PortableLauncherUpdate.VersionsDirectory, Parent: { } fixedRoot })
+            executable = Path.Combine(fixedRoot.FullName, fileName!);
+        if (!File.Exists(executable)) return new([], [new("launcher", "launcher-unavailable")]);
+
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configPath.ToUpperInvariant())));
+        var linkName = $"{label} - {digest[..12]}.lnk";
+        var arguments = "gui --config " + NativeProcessFamily.QuoteWindows(configPath);
+        var paths = new List<string>(2);
+        var failures = new List<LauncherShortcutFailure>(2);
+        Save(desktop, "desktop");
+        Save(programs, "start-menu");
+        return new(paths.AsReadOnly(), failures.AsReadOnly());
+
+        void Save(string folder, string location)
+        {
+            if (string.IsNullOrWhiteSpace(folder))
+            {
+                failures.Add(new(location, "folder-unavailable"));
+                return;
+            }
+            var path = Path.Combine(folder, linkName);
+            try
+            {
+                Directory.CreateDirectory(folder);
+                SaveRegisteredLauncherLink(path, executable!, arguments, Path.GetDirectoryName(configPath)!);
+                paths.Add(path);
+            }
+            catch (UnauthorizedAccessException) { failures.Add(new(location, "file-access-denied")); }
+            catch (Exception error) when (error is IOException or COMException or PlatformNotSupportedException)
+            { failures.Add(new(location, error is ShortcutConflictException ? "shortcut-conflict" : "storage-failed")); }
+        }
+    }
+
+    private sealed class ShortcutConflictException : IOException;
+
+    [SupportedOSPlatform("windows")]
+    private static void SaveRegisteredLauncherLink(string path, string executable, string arguments, string workingDirectory)
+    {
+        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $"{Guid.NewGuid():N}.lnk");
+        try
+        {
+            if (!File.Exists(path))
+            {
+                WithShellLink(temporary, shortcut =>
+                {
+                    shortcut.TargetPath = executable;
+                    shortcut.Arguments = arguments;
+                    shortcut.WorkingDirectory = workingDirectory;
+                    shortcut.Save();
+                });
+                try { File.Move(temporary, path); return; }
+                catch (IOException) when (File.Exists(path)) { }
+            }
+
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new ShortcutConflictException();
+            var update = false;
+            WithShellLink(path, shortcut =>
+            {
+                if (!string.Equals((string)shortcut.Arguments, arguments, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(Path.GetFileName((string)shortcut.TargetPath), Path.GetFileName(executable), StringComparison.OrdinalIgnoreCase))
+                    throw new ShortcutConflictException();
+                update = !string.Equals((string)shortcut.TargetPath, executable, StringComparison.OrdinalIgnoreCase);
+            });
+            if (!update) return;
+            File.Copy(path, temporary, overwrite: true);
+            WithShellLink(temporary, shortcut =>
+            {
+                shortcut.TargetPath = executable;
+                shortcut.Save();
+            });
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
     public static void ApplyManaged(ManagedClientPresentation presentation,string launcherTargetPath)
     {
         presentation.Validate();
@@ -103,17 +209,26 @@ public static class WindowsIntegration
         // Never overwrite or delete an existing user/legacy shortcut.
         if (File.Exists(shortcutPath)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(shortcutPath)!);
+        WithShellLink(shortcutPath, shortcut =>
+        {
+            shortcut.TargetPath = Path.GetFullPath(targetPath);
+            shortcut.Arguments = arguments;
+            shortcut.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(targetPath));
+            if (!string.IsNullOrWhiteSpace(iconPath)) shortcut.IconLocation = Path.GetFullPath(iconPath);
+            shortcut.Save();
+        });
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void WithShellLink(string shortcutPath, Action<dynamic> action)
+    {
         var shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new PlatformNotSupportedException("Windows shortcut support is unavailable.");
         dynamic shell = Activator.CreateInstance(shellType)!;
         dynamic? shortcut = null;
         try
         {
             shortcut = shell.CreateShortcut(Path.GetFullPath(shortcutPath));
-            shortcut.TargetPath = Path.GetFullPath(targetPath);
-            shortcut.Arguments = arguments;
-            shortcut.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(targetPath));
-            if (!string.IsNullOrWhiteSpace(iconPath)) shortcut.IconLocation = Path.GetFullPath(iconPath);
-            shortcut.Save();
+            action(shortcut);
         }
         finally
         {

@@ -121,6 +121,8 @@ public static partial class Program
         output.WriteLine("    Optional metadata: --display-name --environment --channel --executable-paths --hero-path --thumbnail-path");
         output.WriteLine("    Use either --notes <text> or --notes-file <UTF-8 file, up to 64 KiB>.");
         output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
+        output.WriteLine("  shortcuts create --config <display-config.json> (Windows)");
+        output.WriteLine("    Windows PowerShell 파이프 및 파일 출력: 명령 앞에 --powershell을 지정하세요.");
         output.WriteLine("    --cli forces CLI and defaults to 'run'.");
         output.WriteLine("  sample-config --output launcher.config.json [--mode distribution|managed-client|legacy-catalog] [--force]");
         output.WriteLine("    managed-client: --project-id id [--platform windows-x64|linux-x64] [--environment prod|dev] [--channel stable|beta|dev] [--version-policy latest|exact] [--version exact-version]");

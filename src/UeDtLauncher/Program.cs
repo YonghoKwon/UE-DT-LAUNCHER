@@ -11,7 +11,7 @@ public static partial class Program
     private static readonly string[] KnownSubcommands =
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
-        "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "operation", "scheduled-check"
+        "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check"
     };
 
     [STAThread]
@@ -32,13 +32,25 @@ public static partial class Program
 
     private static int RunEntry(ref string[] args)
     {
+        var powershell = OperatingSystem.IsWindows() && args.Length > 1 &&
+            args[0].Equals("--powershell", StringComparison.OrdinalIgnoreCase) &&
+            !LauncherUpdateStartup.WantsGui(args[1..]) && args[1] != "runtime-host";
+        if (powershell) args = args[1..];
         // Attach before delegation so the fixed entry point preserves the caller's redirected streams.
         if (!LauncherUpdateStartup.WantsGui(args))
         {
             if (OperatingSystem.IsWindows()) AttachParentConsole();
-            CliErrors.ConfigureRedirectedConsole();
+            CliErrors.ConfigureRedirectedConsole(byteOrderMark: powershell);
+            if (OperatingSystem.IsWindows()) CliErrors.ConfigureWindowsConsole();
         }
-        if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit)) return updateExit;
+        try
+        {
+            if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit)) return updateExit;
+        }
+        catch (LauncherConfigActivationException ex) when (OperatingSystem.IsWindows())
+        {
+            return ShowWindowsStartupFailure(ex, null);
+        }
         var wantsGui = Has(args, "--gui");
         var wantsCli = Has(args, "--cli");
         var isGui = StartsGui(args);
@@ -81,8 +93,10 @@ public static partial class Program
             try
             {
                 var isTrial = LauncherUpdateStartup.IsTrial;
+                var startup = OperatingSystem.IsWindows() ? DiscoverStartup(args) : null;
                 using var instance = isTrial ? null :
-                    LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
+                    LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
+                        startup?.ConfigPath, startup?.ConfigSource == LauncherConfigSource.Explicit);
                 if (!isTrial && instance is null) return 0;
                 return BuildAvaloniaApp()
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)
@@ -92,6 +106,10 @@ public static partial class Program
             {
                 CrashReporter.Report(ex, "launcher-update-trial");
                 return 1;
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows())
+            {
+                return ShowWindowsStartupFailure(ex, args);
             }
             catch (Exception ex) when (OperatingSystem.IsLinux())
             {
@@ -217,6 +235,7 @@ public static partial class Program
                 "generate-nginx-acl" => await GenerateNginxAclAsync(args.Skip(1).ToArray()),
                 "sample-config" => await WriteSampleConfigAsync(args.Skip(1).ToArray()),
                 "enroll" => await RunEnrollmentAsync(args.Skip(1).ToArray()),
+                "shortcuts" => CreateShortcuts(args.Skip(1).ToArray()),
                 "sign-manifest" => await SignManifestAsync(args.Skip(1).ToArray()),
                 "agent" => await RunAgentClientAsync(args.Skip(1).ToArray()),
                 "credential" => RunCredentialCommand(args.Skip(1).ToArray()),

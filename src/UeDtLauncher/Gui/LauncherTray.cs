@@ -20,6 +20,8 @@ internal sealed class LauncherTray : IDisposable
     private readonly WindowIcon _disconnected = LoadIcon("disconnected");
     private readonly NativeMenu _menu = new();
     private readonly NativeMenuItem _check = CreateCheckItem();
+    private readonly NativeMenuItem _lastCheck = new() { IsEnabled = false };
+    private readonly NativeMenuItem _updates = new() { IsEnabled = false };
     private readonly List<NativeMenuItem> _rows = [];
     private readonly NativeMenuItemSeparator _separator = new();
 
@@ -27,12 +29,14 @@ internal sealed class LauncherTray : IDisposable
     {
         (_app, _window, _icon) = (app, window, icon);
         var open = new NativeMenuItem("열기");
-        var exit = new NativeMenuItem("종료");
+        var exit = new NativeMenuItem("완전 종료");
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
         _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
         exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
         _menu.Items.Add(open);
         _menu.Items.Add(_check);
+        _menu.Items.Add(_lastCheck);
+        _menu.Items.Add(_updates);
         _menu.Items.Add(new NativeMenuItemSeparator());
         _menu.Items.Add(exit);
         _menu.Opening += (_, _) =>
@@ -59,6 +63,10 @@ internal sealed class LauncherTray : IDisposable
     private void Render()
     {
         var status = _window.TrayStatus;
+        _lastCheck.Header = status.LastCheckedAt is { } checkedAt
+            ? $"최근 확인 · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
+            : "최근 확인 · 기록 없음";
+        _updates.Header = $"3D 프로그램 · {status.UpdateLabel}";
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")
             : status.HasUpdate ? (_update, $"{edition} · 업데이트 있음")
@@ -73,9 +81,9 @@ internal sealed class LauncherTray : IDisposable
         if (status.Projects.Count > 5)
             _rows.Add(new NativeMenuItem($"외 {status.Projects.Count - 5}개") { IsEnabled = false });
         if (_rows.Count == 0) return;
-        _menu.Items.Insert(2, _separator);
+        _menu.Items.Insert(4, _separator);
         for (var index = 0; index < _rows.Count; index++)
-            _menu.Items.Insert(3 + index, _rows[index]);
+            _menu.Items.Insert(5 + index, _rows[index]);
     }
 
     private void QueueRender() => Dispatcher.UIThread.Post(() =>

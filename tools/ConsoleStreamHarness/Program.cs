@@ -64,14 +64,18 @@ internal static class Native
                 executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
                 command = Quote(executable) + " /d /c echo CONSOLE_POSITIVE_CONTROL";
             }
-            else if (shell is "powershell" or "powershell-file")
+            else if (shell is "powershell" or "powershell-file" or "powershell-korean" or "pwsh-korean")
             {
-                executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell/v1.0/powershell.exe");
+                executable = shell == "pwsh-korean"
+                    ? Environment.GetEnvironmentVariable("UE_DT_TEST_POWERSHELL7") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell/7/pwsh.exe")
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell/v1.0/powershell.exe");
                 // A real interactive shell stays alive after launching WinExe; do not end -Command before its child can attach.
                 var values = shell == "powershell-file" ? arguments.Skip(1) : arguments;
-                var script = "& '" + target.Replace("'", "''") + "' " + string.Join(" ", values.Select(a => "'" + a.Replace("'", "''") + "'"));
+                var script = "& " + PowerShellQuote(target) + " " + string.Join(" ", values.Select(PowerShellQuote));
                 if (shell == "powershell-file")
                     script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + script + " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'";
+                else if (shell is "powershell-korean" or "pwsh-korean")
+                    script = KoreanProofScript(target, arguments[0], arguments[1]);
                 script += "; Start-Sleep -Seconds 2";
                 command = Quote(executable) + " -NoLogo -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             }
@@ -130,6 +134,26 @@ internal static class Native
     }
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
+    private static string PowerShellQuote(string value) => "'" + value.Replace("'", "''") + "'";
+
+    private static string KoreanProofScript(string target, string output, string missing) => $$"""
+        [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)
+        $launcher = {{PowerShellQuote(target)}}
+        $missing = {{PowerShellQuote(missing)}}
+        $file = {{PowerShellQuote(output)}}
+        & $launcher --help
+        Start-Sleep -Milliseconds 700
+        $text = (& $launcher --powershell doctor --config $missing --format text | ForEach-Object { $_ }) -join [char]10
+        if ($LASTEXITCODE -ne 1 -or $text -notmatch '지원 ID') { throw 'Text or exit code changed' }
+        $stderr = (& $launcher --powershell run --config $missing 2>&1 | ForEach-Object { $_.ToString() }) -join [char]10
+        if ($LASTEXITCODE -ne 1 -or $stderr -notmatch '다음 조치.*지원 ID') { throw 'Korean stderr did not survive' }
+        $json = ((& $launcher --powershell doctor --config $missing --format json | ForEach-Object { $_ }) -join [char]10) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 1 -or -not $json.supportId) { throw 'Piped JSON did not parse' }
+        & $launcher --powershell doctor --config $missing --format text > $file
+        if ($LASTEXITCODE -ne 1 -or (Get-Content -LiteralPath $file -Raw) -notmatch '지원 ID') { throw 'File text did not survive' }
+        if ([Console]::OutputEncoding.CodePage -ne 437) { throw 'Launcher changed parent encoding' }
+        'KOREAN_PIPE_FILE_JSON_OK'
+        """;
     [StructLayout(LayoutKind.Sequential)] internal struct Coord(short x, short y) { public short X = x; public short Y = y; }
     [StructLayout(LayoutKind.Sequential)] private struct Rectangle { public short Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct BufferInfo { public Coord Size, Cursor; public short Attributes; public Rectangle Window; public Coord Maximum; }

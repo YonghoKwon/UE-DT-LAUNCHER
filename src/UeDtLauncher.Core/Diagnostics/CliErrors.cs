@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
 
 namespace UeDtLauncher;
 
@@ -8,11 +10,58 @@ public static class CliErrors
     /// <summary>Use UTF-8 on redirected streams without changing the OS console code page.</summary>
     public static void ConfigureRedirectedConsole()
     {
-        ConfigureStream(error: true);
-        ConfigureStream(error: false);
+        ConfigureRedirectedConsole(byteOrderMark: false);
     }
 
-    private static void ConfigureStream(bool error)
+    internal static void ConfigureRedirectedConsole(bool byteOrderMark)
+    {
+        ConfigureStream(error: true, byteOrderMark);
+        ConfigureStream(error: false, byteOrderMark);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void ConfigureWindowsConsole()
+    {
+        var output = GetStdHandle(-11);
+        var error = GetStdHandle(-12);
+        if (GetConsoleMode(output, out _)) Console.SetOut(new UnicodeConsoleWriter(output));
+        if (GetConsoleMode(error, out _)) Console.SetError(new UnicodeConsoleWriter(error));
+    }
+
+    private sealed class UnicodeConsoleWriter(IntPtr handle) : TextWriter
+    {
+        public override Encoding Encoding => Encoding.Unicode;
+        public override void Write(char value) => Write(value.ToString());
+        public override void WriteLine(string? value) => Write(value + NewLine);
+
+        public override void Write(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return;
+            var offset = 0;
+            while (offset < value.Length)
+            {
+                var length = Math.Min(8192, value.Length - offset);
+                if (offset + length < value.Length && char.IsHighSurrogate(value[offset + length - 1])) length--;
+                var chunk = offset == 0 && length == value.Length ? value : value.Substring(offset, length);
+                if (!WriteConsole(handle, chunk, (uint)length, out var written, IntPtr.Zero) || written == 0)
+                    throw new IOException("Windows console output is unavailable.", Marshal.GetLastWin32Error());
+                offset += (int)written;
+            }
+        }
+    }
+
+    private sealed class PowerShellWriter(Stream stream) : TextWriter
+    {
+        private StreamWriter? _writer;
+        private StreamWriter Writer => _writer ??= new StreamWriter(stream, new UTF8Encoding(true)) { AutoFlush = true };
+        public override Encoding Encoding => Encoding.UTF8;
+        public override void Write(char value) => Writer.Write(value);
+        public override void Write(string? value) { if (!string.IsNullOrEmpty(value)) Writer.Write(value); }
+        public override void WriteLine(string? value) => Writer.WriteLine(value);
+        public override void Flush() => _writer?.Flush();
+    }
+
+    private static void ConfigureStream(bool error, bool byteOrderMark)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -25,7 +74,8 @@ public static class CliErrors
         {
             var stream = error ? Console.OpenStandardError() : Console.OpenStandardOutput();
             if (ReferenceEquals(stream, Stream.Null) || !stream.CanWrite) return;
-            var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+            TextWriter writer = byteOrderMark ? new PowerShellWriter(stream)
+                : new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
             if (error) Console.SetError(writer);
             else Console.SetOut(writer);
         }
@@ -42,6 +92,9 @@ public static class CliErrors
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GetStdHandle(int id);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetFileType(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+    [DllImport("kernel32.dll", EntryPoint = "WriteConsoleW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool WriteConsole(IntPtr handle, string text, uint length, out uint written, IntPtr reserved);
 
     public static string Write(TextWriter output, Exception error, bool details = false, bool server = false)
     {

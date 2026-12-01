@@ -118,6 +118,26 @@ public sealed class ConsoleStreamsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("powershell-korean")]
+    [InlineData("pwsh-korean")]
+    public async Task PowerShellDecodesKoreanWithAnUnrelatedConsoleCodePage(string shell)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(temporary);
+        var report = Path.Combine(temporary, "report.json");
+        var file = Path.Combine(temporary, "captured.txt");
+        var missing = Path.Combine(temporary, "한글 설정.json");
+        var launcher = Environment.GetEnvironmentVariable("UE_DT_TEST_PUBLISHED_LAUNCHER") ?? Launcher;
+        var process = await RunAsync("dotnet", [Harness, "console", launcher, shell, report, file, missing]);
+        Assert.Equal(0, process.Code);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report));
+        var screen = json.RootElement.GetProperty("text").GetString();
+        Assert.Contains("접속 프로필", screen);
+        Assert.Contains("KOREAN_PIPE_FILE_JSON_OK", screen);
+        Assert.Contains("지원 ID", await File.ReadAllTextAsync(file));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(true, "--gui")]
     [InlineData(true, "gui")]
