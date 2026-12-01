@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -29,7 +28,9 @@ internal sealed class PortableInstallLocation
     }
 
     internal sealed record Destination(string Root, string InstallDirectory, string StateRoot, string StagingDirectory,
-        long PayloadBytes, IReadOnlyList<string> Files, IReadOnlyList<string> ProtectedPaths);
+        long PayloadBytes, IReadOnlyList<string> Files, IReadOnlyList<string> ProtectedPaths, LauncherConfig ExistingConfiguration);
+
+    internal bool ChangesProjectOverride => _legacyOverride;
 
     private static string? LegacyOverride(LauncherConfig config, string projectId) =>
         string.IsNullOrWhiteSpace(config.DistributionServerUrl)
@@ -85,56 +86,48 @@ internal sealed class PortableInstallLocation
         var payloadBytes = checked(manifest.Manifest.Files.Sum(file => file.Size) +
             config.Packages.Sum(package => Math.Max(0, package.Size)));
         var credentialRoot = (DeviceCredentials.StorageLayout(config) ?? ManagedLauncherPathLayout.Current()).CredentialRoot;
+        if (config.SelectedRelease is null) config.InstallDir = _oldRoot;
         var plan = new Destination(destinationRoot, target, config.StateRootDir, config.StagingDir, payloadBytes,
             manifest.Manifest.Files.Select(file => file.Path).ToArray(),
             [_configPath, config.StateRootDir, config.LogDir, credentialRoot,
                 Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory),
-                config.SelfUpdate?.InstallDir ?? _configPath]);
+                config.SelfUpdate?.InstallDir ?? _configPath], config);
         ValidateDestination(plan, DiskSpace.AvailableBytes);
         return plan;
     }
 
     internal void Apply(Destination plan, CancellationToken token)
     {
-        var lockId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_configPath.ToUpperInvariant())));
-        using var gate = new Mutex(false, "UeDtLauncher.InstallLocation." + lockId);
-        var acquired = false;
+        token.ThrowIfCancellationRequested();
+        EnsureUnchanged();
+        EnsurePreinstall(_oldRoot, plan.StateRoot);
+        using var installation = InstallationMutationLease.AcquireMaintenance(plan.ExistingConfiguration);
+        EnsureUnchanged();
+        EnsurePreinstall(_oldRoot, plan.StateRoot);
+        ValidateDestination(plan, DiskSpace.AvailableBytes);
+        ProbeInstallDirectory(plan.Root, plan.InstallDirectory);
+
+        var updated = (JsonObject)_document.DeepClone();
+        UpdateJson(updated, _context.ProjectId, plan.Root, _legacyOverride);
+        var temporary = Path.Combine(Path.GetDirectoryName(_configPath)!, $".uedt-location-{Guid.NewGuid():N}.tmp");
+        var created = false;
         try
         {
-            try { acquired = gate.WaitOne(0); }
-            catch (AbandonedMutexException) { acquired = true; }
-            if (!acquired) throw new IOException("다른 런처에서 설치 위치를 변경 중입니다.");
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                bufferSize: 4096, FileOptions.WriteThrough))
+            {
+                created = true;
+                JsonSerializer.Serialize(output, updated, JsonFiles.Options);
+                output.Flush(flushToDisk: true);
+            }
             token.ThrowIfCancellationRequested();
             EnsureUnchanged();
+            installation.Validate(plan.ExistingConfiguration);
             EnsurePreinstall(_oldRoot, plan.StateRoot);
             ValidateDestination(plan, DiskSpace.AvailableBytes);
-            ProbeWrite(plan.Root);
-
-            var updated = (JsonObject)_document.DeepClone();
-            UpdateJson(updated, _context.ProjectId, plan.Root, _legacyOverride);
-            var temporary = Path.Combine(Path.GetDirectoryName(_configPath)!, $".uedt-location-{Guid.NewGuid():N}.tmp");
-            var created = false;
-            try
-            {
-                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                    bufferSize: 4096, FileOptions.WriteThrough))
-                {
-                    created = true;
-                    JsonSerializer.Serialize(output, updated, JsonFiles.Options);
-                    output.Flush(flushToDisk: true);
-                }
-                token.ThrowIfCancellationRequested();
-                EnsureUnchanged();
-                EnsurePreinstall(_oldRoot, plan.StateRoot);
-                ValidateDestination(plan, DiskSpace.AvailableBytes);
-                File.Replace(temporary, _configPath, destinationBackupFileName: null);
-            }
-            finally
-            {
-                if (created && File.Exists(temporary)) File.Delete(temporary);
-            }
+            File.Replace(temporary, _configPath, destinationBackupFileName: null);
         }
-        finally { if (acquired) gate.ReleaseMutex(); }
+        finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
     }
 
     private void EnsureUnchanged()
@@ -272,6 +265,41 @@ internal sealed class PortableInstallLocation
         stream.WriteByte(0);
         stream.Flush(flushToDisk: true);
     }
+
+    internal static void ProbeInstallDirectory(string root, string installDirectory)
+    {
+        if (!Directory.Exists(root) || !SafePath.IsInside(root, installDirectory, SafePath.FileSystemComparison))
+            throw new IOException("선택한 폴더 안의 설치 경로를 확인할 수 없습니다.");
+        var missing = new Stack<string>();
+        for (var parent = installDirectory; !SafePath.FileSystemComparer.Equals(root, parent) &&
+            ExistingAttributes(parent) is null; parent = Path.GetDirectoryName(parent)!)
+            missing.Push(parent);
+        var created = new Stack<string>();
+        try
+        {
+            while (missing.TryPop(out var directory))
+            {
+                if (CreateDirectory(directory, IntPtr.Zero)) { created.Push(directory); continue; }
+                var error = Marshal.GetLastPInvokeError();
+                if (error == 5) throw new UnauthorizedAccessException("설치 하위 폴더를 만들 권한이 없습니다.");
+                if (error != 183) throw new IOException("설치 하위 폴더를 만들 수 없습니다.",
+                    new System.ComponentModel.Win32Exception(error));
+                SafePath.EnsureNoReparsePoints(root, directory);
+            }
+            ProbeWrite(installDirectory);
+        }
+        finally
+        {
+            while (created.TryPop(out var directory))
+                if (ExistingAttributes(directory) is { } attributes && (attributes & FileAttributes.Directory) != 0 &&
+                    (attributes & FileAttributes.ReparsePoint) == 0 && !Directory.EnumerateFileSystemEntries(directory).Any())
+                    Directory.Delete(directory);
+        }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectory(string path, IntPtr securityAttributes);
 
     private static FileAttributes? ExistingAttributes(string path)
     {

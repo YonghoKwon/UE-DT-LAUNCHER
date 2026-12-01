@@ -9,6 +9,9 @@ public sealed partial class MainWindow
         _configurationError is null && HasProject && !_running && !_trayExitPending && !_readOnlyRecoveryFollowUp &&
         _viewModel.GeneralState == GeneralLauncherState.NotInstalled;
 
+    private bool IsSameInstallLocationSelection(LauncherConfig displayed, string path, LauncherUiOperationContext context) =>
+        ReferenceEquals(displayed, _config) && ConfigPath == path && context == CaptureUiOperation();
+
     private Control? InstallLocationSettings(Func<Window> dialog, TextBlock feedback)
     {
         var installedDirectory = SelectedInstallDirectory();
@@ -68,11 +71,12 @@ public sealed partial class MainWindow
         try
         {
             var context = CaptureUiOperation();
-            bool SelectionMatches() => dialog.IsVisible && ReferenceEquals(displayed, _config) &&
-                ConfigPath == path && context == DisplaySelectionContext();
+            bool SelectionMatches() => dialog.IsVisible && IsSameInstallLocationSelection(displayed, path, context);
             var change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);
             token.ThrowIfCancellationRequested();
-            if (!CanChangeInstallLocation || !SelectionMatches()) return;
+            if (!dialog.IsVisible) return;
+            if (!CanChangeInstallLocation || !SelectionMatches())
+                throw new InvalidOperationException("설치 대상이 바뀌었습니다. 상태를 다시 확인해 주세요.");
             var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
                 Title = "프로젝트 설치 폴더 선택",
@@ -97,6 +101,18 @@ public sealed partial class MainWindow
             SetBusy(true);
             feedback.Text = "설치 위치와 여유 공간을 확인하고 있습니다.";
             var plan = await Task.Run(() => change.PrepareAsync(folder, token), token);
+            token.ThrowIfCancellationRequested();
+            if (!SelectionMatches()) throw new InvalidOperationException("설치 대상이 바뀌었습니다. 상태를 다시 확인해 주세요.");
+            var label = change.ChangesProjectOverride ? "이 프로젝트의 새 설치 위치" : "모든 프로젝트의 새 설치 위치";
+            var confirmation = SettingsPanel(KeyValue(label, plan.Root));
+            if (!SafePath.FileSystemComparer.Equals(plan.Root, plan.InstallDirectory))
+                confirmation.Children.Add(KeyValue("선택한 배포의 실제 경로", plan.InstallDirectory));
+            confirmation.Children.Add(Muted("이미 설치된 앱은 그대로 유지됩니다.", LauncherVisualTokens.FontBody));
+            if (!await ShowConfirmationAsync("프로젝트 설치 위치 변경 확인", confirmation, "변경 저장", ownerOverride: dialog))
+            {
+                feedback.Text = "";
+                return;
+            }
             token.ThrowIfCancellationRequested();
             if (!SelectionMatches()) throw new InvalidOperationException("설치 대상이 바뀌었습니다. 상태를 다시 확인해 주세요.");
             await Task.Run(() => change.Apply(plan, token), token);

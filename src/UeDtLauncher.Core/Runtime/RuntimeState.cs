@@ -246,18 +246,30 @@ public static class RuntimeStore
 public sealed class InstallationMutationLease : IDisposable
 {
     private readonly SingleInstanceLock gate;
+    private readonly FileStream? configuration;
     private readonly string installationId;
     private bool disposed;
-    private InstallationMutationLease(SingleInstanceLock gate, string installationId) { this.gate = gate; this.installationId = installationId; }
+    private InstallationMutationLease(SingleInstanceLock gate, string installationId, FileStream? configuration)
+    { this.gate = gate; this.installationId = installationId; this.configuration = configuration; }
     public static InstallationMutationLease Acquire(LauncherConfig config)=>AcquireCore(config,true);
     internal static InstallationMutationLease AcquireMaintenance(LauncherConfig config)=>AcquireCore(config,false);
     private static InstallationMutationLease AcquireCore(LauncherConfig config,bool initialize)
     {
         // Fail before creating the lock or runtime record when mutable data overlaps an install.
         RuntimeDataPolicy.ValidateConfiguration(config);
-        var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
-        try { RuntimeStore.RequireQuiescent(config); if(initialize)RuntimeStore.Initialize(config); return new(gate, RuntimeStore.InstallationId(config)); }
-        catch { gate.Dispose(); throw; }
+        var configuration = config.PortableConfigGeneration?.OpenCurrent();
+        try
+        {
+            var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
+            try
+            {
+                RuntimeStore.RequireQuiescent(config);
+                if (initialize) RuntimeStore.Initialize(config);
+                return new(gate, RuntimeStore.InstallationId(config), configuration);
+            }
+            catch { gate.Dispose(); throw; }
+        }
+        catch { configuration?.Dispose(); throw; }
     }
     internal void Validate(LauncherConfig config)
     {
@@ -265,5 +277,11 @@ public sealed class InstallationMutationLease : IDisposable
         if (installationId != RuntimeStore.InstallationId(config)) throw new InvalidOperationException("Mutation lease belongs to another installation.");
         RuntimeStore.RequireQuiescent(config);
     }
-    public void Dispose() { if (!disposed) { disposed=true; gate.Dispose(); } }
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        try { gate.Dispose(); }
+        finally { configuration?.Dispose(); }
+    }
 }

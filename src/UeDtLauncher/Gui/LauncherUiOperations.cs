@@ -223,6 +223,7 @@ internal static class LauncherUiOperations
         }
         return await Task.Run(async ()=>
         {
+            using var configuration = config.PortableConfigGeneration?.OpenCurrent();
             var readRetry = new DistributionReadRetry(seconds =>
                 progress(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
             using var http=SecureHttpClientFactory.Create(config, readRetry);
