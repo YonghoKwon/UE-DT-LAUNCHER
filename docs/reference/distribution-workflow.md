@@ -195,13 +195,15 @@ upload는 셸 없이 ArgumentList로 ssh/scp를 호출합니다. 원격 경로·
 flowchart LR
     zip["개발자 터미널: UE ZIP 빌드 미리보기"] --> sidecar["확인 후 정리된 ZIP과 외부 JSON 생성"]
     sidecar --> ftp["FTP: /dt/store/ftp-inbox의 새 폴더"]
-    ftp --> submit["dt2prod: uedt-intake.sh로 해시 확인·같은 마운트에서 이동"]
+    ftp --> submit["dt2prod: uedt-intake.sh --accept 또는 콘솔 12에서 완료 폴더 선택"]
     submit --> check["서버: 비공개 사본 검사"]
     check -->|"pending"| removeOriginal["서버: 승인된 FTP 원본 정리"]
-    check -->|"pending"| decision{"dt2prod: 비공개 사본 확인"}
+    check -->|"pending"| decision{"dt2prod: 대상·파일 요약 확인"}
     decision -->|"승인"| approve["dt2prod: 명시 승인"]
     approve --> exact["개발자: exact 검증"]
-    exact --> promote["dt2prod: 최신 revision 확인 후 승격"]
+    exact --> resume["dt2prod: 같은 폴더 또는 FTP 업로드 ID로 재진입"]
+    resume --> promote["dt2prod: 대상·파일·현재 권장판을 보고 명시 승격"]
+    approve -->|"같은 세션에서 승격 판단 가능"| promote
     check -->|"자동 검사 failed"| cleanup["dt2prod: 원인 확인·retention 계획 및 확인 적용"]
     decision -->|"명시 거절"| rejected["rejected"]
     rejected --> cleanup
@@ -212,8 +214,8 @@ flowchart LR
 | 최초 준비 | `dt2prod` / Linux Bash | 승인된 번들 검증 → `dt-setup.sh install` 또는 `update` | `/dt/tools/uedt-intake.sh`와 `/dt/store/ftp-inbox` 준비 |
 | 매 버전 | 개발자 / PowerShell 또는 Linux 터미널 | `prepare-package --project-profile … --source … --version …` → 빌드와 갈래 확인 → `y` | FTP로 함께 전송할 `package.zip`과 `release.json`, FTP 경로와 접수 명령 출력 |
 | 매 버전 | 개발자 / FTP | ZIP과 JSON을 출력된 `FtpDirectory`에 올리고 전송을 닫음 | 이름 그대로 두 파일 수신 완료 |
-| 매 버전 | `dt2prod` / Linux Bash | 출력된 `IntakeCommand` 실행 | `pending`이면 원본 정리, 실패하면 보존 경로와 작업 ID 출력 |
-| 검사 통과 후 | `dt2prod`·개발자 / Linux Bash·PC | `approve` → 개발자 exact 검증 → `promotion inspect` · `promote --expected-revision …` | 게시 확인과 별도 추천판 갱신 |
+| 매 버전 | `dt2prod` / Linux 터미널 | `uedt-intake.sh <완료 폴더> --accept --no-promote` 또는 콘솔 12 → `ftp <완료 폴더>` → 승인 확인 | 검사·작업 ID·파일 요약 표시, 원본 정리 후 게시 |
+| 검증 후 | `dt2prod`·개발자 / Linux 터미널·PC | exact 검증 → 같은 폴더 또는 FTP 업로드 ID로 재진입 → 권장판 확인 후 승격 확인 | 확인한 트랙의 추천판 갱신 |
 | 검사 실패·거절 시 | `dt2prod` / Linux Bash | `inspect`로 원인 확인 → 새 FTP 폴더에 수정본 접수 → 필요 시 예전 작업 `retention inspect → plan → apply --confirm` | 재접수는 새 작업 ID, 정리는 승인된 실패·거절 자료만 처리 |
 
 ### FTP용 UE 패키지 준비
@@ -238,7 +240,7 @@ flowchart LR
 ./UeDtLauncher prepare-package --project-profile ./project.json --source './Demo Linux.zip' --version 1.2.0
 ```
 
-미리보기에서 빌드, 플랫폼, 갈래, 진입점, 실제 바이너리, 파일 수와 압축 해제 용량을 확인하고 `y`를 입력합니다. 생성된 `package.zip`과 `release.json`을 출력된 `FtpDirectory`에 함께 올린 뒤 전송을 닫고 운영자에게 `IntakeCommand`를 전달합니다. 이 명령은 로컬 패키지를 준비합니다. 기본 출력은 원본 옆 새 폴더입니다. 다른 위치는 `--output-dir`로 지정합니다. `--dry-run`은 미리보기만 표시합니다. 자동화에서는 `--confirm`으로 생성을 승인합니다.
+미리보기에서 빌드, 플랫폼, 갈래, 진입점, 실제 바이너리, 파일 수와 압축 해제 용량을 확인하고 `y`를 입력합니다. 생성된 `package.zip`과 `release.json`을 출력된 `FtpDirectory`에 함께 올린 뒤 전송을 닫고 운영자에게 폴더 경로를 전달합니다. 운영자는 아래의 안내형 승인 경로를 사용하거나 접수만 할 때 출력된 `IntakeCommand`를 실행합니다. 기본 출력은 원본 옆 새 폴더입니다. 다른 위치는 `--output-dir`로 지정합니다. `--dry-run`은 미리보기만 표시합니다. 자동화에서는 `--confirm`으로 생성을 승인합니다.
 
 Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로젝트별 매핑은 프로필의 `buildTracks`에 설정합니다. 예를 들어 `"buildTracks": {"development": {"environment": "dev", "channel": "dev"}}`를 사용합니다. 명령줄 `--environment`와 `--channel`이 우선합니다. UE 빌드 판별 시 기존 프로필의 공통 `environment`·`channel` 대신 빌드별 규칙을 적용합니다. `prod/stable`은 일반 PC용 Shipping 갈래입니다. 도구와 서버는 그 갈래의 Development 패키지를 거부합니다. 서버는 접수와 승인 시 ZIP의 실행 파일을 확인하고, 허용된 사용자 지정 갈래는 `pending`으로 접수하면서 운영자에게 경고합니다.
 
@@ -317,14 +319,31 @@ Get-ChildItem -LiteralPath $Out
 FTP 전송을 완료한 뒤 `dt2prod`가 완료 폴더를 선택합니다. 두 파일의 해시와 신원을 확인한 뒤 폴더를 같은 마운트의 `/dt/store/incoming/ftp-…`으로 이동합니다. 검사용 비공개 snapshot이 `pending`으로 확정되면 원본 ZIP·JSON·빈 폴더를 정리합니다. 전환 전 FTP 계정과 서비스 계정의 실제 폴더 접근을 확인합니다.
 
 ```bash
-/dt/tools/uedt-intake.sh /dt/store/ftp-inbox/upload-1.2.0
 Server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 ServerConfig=/dt/config/server.json
-"$Server" inspect JOB_ID --config "$ServerConfig"
-"$Server" release accept --upload-id UPLOAD_ID --no-promote --config "$ServerConfig"
+Folder=/dt/store/ftp-inbox/upload-1.2.0
+/dt/tools/uedt-intake.sh "$Folder" --accept --no-promote
+# 개발자 PC에서 게시된 exact 버전 검증 후
+/dt/tools/uedt-intake.sh "$Folder" --accept --reason '개발자 exact 실행 확인'
 ```
 
-예시의 `JOB_ID`와 `UPLOAD_ID`는 출력된 값을 사용합니다. 연결이 끊기면 먼저 `Intake path:`와 `list`로 기존 접수를 확인합니다. 검사 실패 시 원본은 `PreservedAt`의 `/dt/store/incoming/ftp-…`에 보존됩니다. 실패 메시지의 job ID로 콘솔 7 또는 다음 절의 retention을 사용합니다. 승인 후 exact 검증과 명시 승격을 진행합니다.
+한 세션에서 두 판단을 할 수 있다면 처음부터 `--reason <승격 사유>`를 사용합니다. 운영자는 표시된 프로젝트·버전·환경·채널·플랫폼·파일 수·크기와 빌드 정보가 있는 경우 그 값을 보고 각각 `승인 <릴리스 ID>`, `승격 <릴리스 ID>`를 입력합니다. 승격 확인 화면과 실제 요청에는 같은 리비전이 적용됩니다. 경합으로 권장판이 바뀌면 같은 실행 경로에서 다시 확인합니다.
+
+`dt2prod` 터미널의 콘솔 12에서는 `ftp <완료 폴더>` 또는 `ftp-id <FTP 업로드 ID>`를 입력합니다. 게시만 하려면 사유를 빈 줄로 둡니다. 스크립트를 사용하다 접속이 끊기면 같은 폴더 인수로 다시 실행하거나, 표시된 FTP 업로드 ID로 아래 명령을 실행합니다. 작업 ID나 리비전을 따로 입력할 필요가 없습니다.
+
+```bash
+"$Server" release accept --ftp-upload-id FTP_UPLOAD_ID --reason '개발자 exact 실행 확인' --config "$ServerConfig"
+```
+
+두 FTP 접수 방식은 한 폴더 이름을 같은 작업에 예약합니다. 새 반입에는 프로젝트·트랙·플랫폼·버전별로 고유한 폴더 이름을 사용하세요. 이전 서버에서 반입한 작업을 열 때는 접수 당시 표시된 FTP 업로드 ID를 사용합니다. 기존 `--upload-id` 조회에서 FTP·HTTP·수동 접수가 겹치면 후보와 정확한 선택자가 표시됩니다. FTP는 `--ftp-upload-id` 또는 콘솔 `ftp-id <ID>`, HTTP·수동은 `--incoming-name <정확한 폴더명>` 또는 콘솔 `incoming <정확한 폴더명>`으로 선택합니다.
+
+검사 실패·거부 자료는 보존 위치와 작업 ID가 표시됩니다. 저장 공간 부족처럼 일시적인 실패는 콘솔 2에서 원인을 확인하고 해결한 뒤 콘솔 5에서 **같은 작업**을 재시도합니다. 같은 FTP 업로드 ID로 다시 열면 서버는 원본 신원과 새 검증 사본이 확인될 때 원본을 정리하고 승인 화면을 엽니다. 정리 검증에 실패하면 콘솔 2에서 작업 상태·검증 사본을 대조하고 표시된 보존 위치를 점검하세요. 자료가 더 이상 필요 없으면 콘솔 7에서 정리 계획을 검토합니다.
+
+재시도에 필요한 파일 신원 기록은 해당 서버 저장소의 원본에 결속됩니다. 기존 기록이 없는 작업이나 백업에서 복원한 실패 자료는 콘솔 2에서 확인한 뒤 새 FTP 폴더로 반입하세요.
+
+승격 화면은 게시된 매니페스트의 서명과 대상이 일치할 때 파일 요약을 표시하며 확인을 받은 뒤 같은 매니페스트인지 다시 확인합니다. 이미 승격한 작업은 현재 권장판을 출력합니다. 의도적으로 이전 권장판을 다시 지정할 때는 콘솔 6번을 사용합니다.
+
+접수만 필요한 경우 기존 `uedt-intake.sh "$Folder"` 또는 `release intake-ftp`로 JSON 결과를 받습니다. 접수 전용 명령에서 시작한 작업은 출력된 FTP 업로드 ID로 이어서 확인합니다.
 
 #### 실패 접수 정리
 

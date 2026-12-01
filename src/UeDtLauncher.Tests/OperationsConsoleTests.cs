@@ -43,6 +43,26 @@ public sealed class OperationsConsoleTests : IDisposable
     }
 
     [Fact]
+    public async Task FtpMenuPublishesAndResumesUsingTheSameFolder()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(store.Root, "ftp-inbox", "release-1")).FullName;
+        var zip = Path.Combine(source, "release.zip");
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(archive.CreateEntry("app.exe").Open())) writer.Write("synthetic");
+        await SidecarPackageValidator.GenerateAsync(zip, Path.Combine(source, "release.json"), new()
+        { ProjectId = "demo", Version = "1.0", EntryPoint = "app.exe" });
+        const string release = "demo/prod/stable/1.0/windows-x64";
+        var posted = await RunAsync(new StringReader($"12\nftp {source}\n\n승인 {release}\n0\n"));
+        Assert.Contains("게시 완료", posted);
+        Assert.DoesNotContain("승격 대상", posted);
+        Assert.Equal("published", Assert.Single(store.List()).State);
+        var resumed = await RunAsync(new StringReader($"12\nftp {source}\n검증 완료\n승격 {release}\n0\n"));
+        Assert.DoesNotContain("게시 대상", resumed);
+        Assert.Contains("승격 완료", resumed);
+        Assert.Single(store.List());
+    }
+
+    [Fact]
     public async Task RetentionPolicyMenuPreviewsCancelsSavesAndUnsetsOnlyConfiguration()
     {
         var publisher = new ApprovedPublisher(store);

@@ -38,25 +38,7 @@ public static class DistributionBackup
     }
     private static async Task VerifyPublishedReleaseAsync(string directory, string releaseId, ReleaseSidecar metadata, DistributionSettings settings)
     {
-        metadata.Validate();
-        if (metadata.ReleaseId != releaseId) throw new InvalidDataException("Release identity differs from its metadata.");
-        // Matching two corrupted copies is not a cryptographic verification.
-        var document = await ApprovedPublisher.ReadPublishedManifestAsync(Path.Combine(directory, "manifest.json"));
-        var signature = JsonSerializer.Deserialize<DetachedSignatureEnvelope>(await ReadBoundedAsync(Path.Combine(directory, "manifest.json.sig"), 64 * 1024), JsonFiles.Options)
-            ?? throw new InvalidDataException("Missing release signature.");
-        if (signature.SchemaVersion != 2 || signature.Algorithm != "ECDSA-P256-SHA256" || signature.KeyId != settings.SigningKeyId)
-            throw new InvalidDataException("Release signing identity is unavailable; keep restore staged for operator review.");
-        using var signer = ECDsa.Create(); signer.ImportFromPem(await File.ReadAllTextAsync(settings.SigningKeyPath));
-        ManifestSignatureVerifier.Verify(document, signature.Signature, signer.ExportSubjectPublicKeyInfoPem());
-        if (signature.PayloadSha256 is not null && !string.Equals(signature.PayloadSha256, Digest(System.Text.Encoding.UTF8.GetBytes(document)), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Release signature payload digest differs.");
-        var manifest = JsonSerializer.Deserialize<LauncherManifest>(document, JsonFiles.Options)
-            ?? throw new InvalidDataException("Missing release manifest.");
-        if (manifest.AppId != metadata.ProjectId || manifest.Version != metadata.Version || manifest.Channel != metadata.Channel ||
-            manifest.Platform != metadata.Platform || manifest.EntryPoint != metadata.EntryPoint ||
-            manifest.BaseUrl != settings.PublicUrl.TrimEnd('/') + "/releases/" + releaseId + "/files" ||
-            manifest.Files is null || manifest.Files.Count is < 1 or > 250000)
-            throw new InvalidDataException("Release manifest no longer matches the approved identity.");
+        var (manifest, _) = await ReadVerifiedManifestAsync(directory, releaseId, metadata, settings);
         var filesRoot = Path.Combine(directory, "files");
         var expected = new HashSet<string>(metadata.Platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var file in manifest.Files)
@@ -71,6 +53,34 @@ public static class DistributionBackup
         }
         if (!expected.Contains(manifest.EntryPoint) || !expected.SetEquals(Files(filesRoot).Select(path => Path.GetRelativePath(filesRoot, path).Replace('\\', '/'))))
             throw new InvalidDataException("Release payload inventory differs from its signed manifest.");
+    }
+
+    internal static async Task<(LauncherManifest Manifest, string Digest)> ReadVerifiedManifestAsync(
+        string directory, string releaseId, ReleaseSidecar metadata, DistributionSettings settings, CancellationToken token = default)
+    {
+        metadata.Validate();
+        if (metadata.ReleaseId != releaseId) throw new InvalidDataException("Release identity differs from its metadata.");
+        // Matching two corrupted copies is not a cryptographic verification.
+        var document = await ApprovedPublisher.ReadPublishedManifestAsync(SafePath.ResolveInsideChecked(directory, "manifest.json"), token);
+        var signature = JsonSerializer.Deserialize<DetachedSignatureEnvelope>(await ReadBoundedAsync(
+            SafePath.ResolveInsideChecked(directory, "manifest.json.sig"), 64 * 1024, token), JsonFiles.Options)
+            ?? throw new InvalidDataException("Missing release signature.");
+        if (signature.SchemaVersion != 2 || signature.Algorithm != "ECDSA-P256-SHA256" || signature.KeyId != settings.SigningKeyId)
+            throw new InvalidDataException("Release signing identity is unavailable.");
+        using var signer = ECDsa.Create(); signer.ImportFromPem(await File.ReadAllTextAsync(settings.SigningKeyPath, token));
+        ManifestSignatureVerifier.Verify(document, signature.Signature, signer.ExportSubjectPublicKeyInfoPem());
+        var digest = Digest(System.Text.Encoding.UTF8.GetBytes(document));
+        if (signature.PayloadSha256 is not null && !string.Equals(signature.PayloadSha256, digest, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Release signature payload digest differs.");
+        var manifest = JsonSerializer.Deserialize<LauncherManifest>(document, JsonFiles.Options)
+            ?? throw new InvalidDataException("Missing release manifest.");
+        if (manifest.AppId != metadata.ProjectId || manifest.Version != metadata.Version || manifest.Channel != metadata.Channel ||
+            manifest.Platform != metadata.Platform || manifest.EntryPoint != ReleaseSidecar.Relative(metadata.EntryPoint) ||
+            manifest.BaseUrl != settings.PublicUrl.TrimEnd('/') + "/releases/" + releaseId + "/files" ||
+            manifest.Files is null || manifest.Files.Count is < 1 or > 250000 ||
+            manifest.Files.Any(file => file is null || file.Size < 0))
+            throw new InvalidDataException("Release manifest no longer matches the approved identity.");
+        return (manifest, digest);
     }
     internal static async Task<byte[]> ReadBoundedAsync(string path, int limit, CancellationToken token = default)
     {

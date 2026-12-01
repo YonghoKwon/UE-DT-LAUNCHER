@@ -135,6 +135,8 @@ WO-NEXT-06에서 회사 기본 FTP 접수·원본 정리와 선택형 서명 HTT
 
 WO-NEXT-13에서 FTP용 로컬 패키지 준비와 Shipping/Development 판별·갈래 연결을 추가했습니다. 회사 ZIP 및 실제 UE 수용은 OPS-01과 OPS-10의 현장 검증 범위입니다. [패키지 준비 절차](docs/reference/distribution-workflow.md#ftp용-ue-패키지-준비)
 
+WO-NEXT-14의 대화형 FTP 경로는 완료 폴더에서 검사·게시·승격을 연결합니다. 동일 폴더 또는 FTP 업로드 ID로 이어서 확인할 수 있습니다. 회사 운영 터미널 인수는 OPS-10/P1의 남은 조건입니다. [FTP 운영 절차](docs/reference/distribution-workflow.md#linux-접수결과-확인)
+
 ## 성능·저장 공간
 
 PROD-02D [로컬] 대용량 측정에서 환경 적합 M2 동시 10의 최종 실패는 0/30이었고 M0 대비 총 처리량은 9.53~10.04%로 T13-2 발동선 50% 미만이었습니다. 기존 PERF-03 체크포인트는 유지하며 PROD-13 착수 결정과 회사망 인수를 남깁니다. PROD-01D-r2 및 PROD-02D의 용량 측정과 보관 환산은 [운영 가이드](docs/reference/distribution-workflow.md#서버-용량과-보관)에 기록했습니다. [PROD-01D-r2](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/35) · [PROD-02D](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/38)

@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+if [[ $# -ge 2 && $2 == --accept ]]; then
+    if [[ ( $# -eq 3 && $3 == --no-promote ) || ( $# -eq 4 && $3 == --reason ) ]]; then
+        if [[ ! -x $server ]]; then
+            printf '%s\n' '활성 배포 서버가 필요합니다.' '다음 할 일: 활성 게시본을 확인하고 같은 FTP 폴더로 다시 실행하세요.' >&2
+            exit 1
+        fi
+        source=$1
+        shift 2
+        exec "$server" release accept --source "$source" "$@" --config /dt/config/server.json
+    fi
+fi
 if [[ $# -ne 1 ]]; then
-    printf 'Usage: %s <directory containing ZIP and release.json>\n' "$0" >&2
+    printf '%s <완료 FTP 폴더> [--accept (--reason <사유> | --no-promote)]\n' "$0" >&2
+    printf '%s\n' '다음 할 일: 완료 폴더와 승인·승격 옵션을 확인하세요.' >&2
     exit 2
 fi
 
-server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 if [[ -x $server ]]; then
     exec "$server" release intake-ftp --source "$1" --config /dt/config/server.json
 fi
