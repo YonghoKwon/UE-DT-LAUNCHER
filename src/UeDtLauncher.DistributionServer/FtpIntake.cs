@@ -214,7 +214,8 @@ internal static class FtpIntake
             try { await ReconcileAsync(store, id, token); break; }
             catch (IOException) when (attempt < 4 && File.Exists(Journal(store.Root, id)))
             { await Task.Delay(TimeSpan.FromMilliseconds(250), token); }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException ||
+                                          resume && error is InvalidOperationException)
             {
                 var locations = new[] { target, Path.Combine(store.Root, WorkArea, id + ".delete"),
                     Path.Combine(store.Root, WorkArea, id + ".metadata.deleting"),
