@@ -119,6 +119,8 @@ public sealed class DistributionProject
 
 public sealed class DistributionRelease
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Build { get; set; }
     public string Version { get; set; } = string.Empty;
     public string Channel { get; set; } = "stable";
     public string Environment { get; set; } = "prod";

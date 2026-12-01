@@ -350,7 +350,7 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
             PackageSha256 = metadata.PackageSha256, ProjectId = metadata.ProjectId, DisplayName = metadata.DisplayName,
             Version = metadata.Version, Environment = metadata.Environment, Channel = metadata.Channel, Platform = metadata.Platform,
             PayloadRoot = metadata.PayloadRoot, EntryPoint = metadata.EntryPoint, ExecutablePaths = [.. metadata.ExecutablePaths],
-            Notes = metadata.Notes, HeroPath = metadata.HeroPath, ThumbnailPath = metadata.ThumbnailPath
+            Notes = metadata.Notes, HeroPath = metadata.HeroPath, ThumbnailPath = metadata.ThumbnailPath, Build = metadata.Build
         });
     }
 
@@ -405,18 +405,19 @@ internal sealed class CatalogAuthority(AuthorityStore store, string payloadRoot)
     private sealed record HttpCatalogSet((string Path, string Digest) Key, long HeadGeneration, PromotionSnapshot View);
 
     private sealed record CatalogFields(string ProjectId, string? DisplayName, string Environment, string Channel,
-        string Version, string Platform, string? Notes, string? HeroPath, string? ThumbnailPath)
+        string Version, string Platform, string? Notes, string? HeroPath, string? ThumbnailPath,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Build = null)
     {
         [JsonIgnore]
         internal string Track => string.Join('/', ProjectId, Environment, Channel, Platform);
 
         internal static CatalogFields From(ReleaseSidecar metadata) => new(metadata.ProjectId, metadata.DisplayName,
-            metadata.Environment, metadata.Channel, metadata.Version, metadata.Platform, metadata.Notes, metadata.HeroPath, metadata.ThumbnailPath);
+            metadata.Environment, metadata.Channel, metadata.Version, metadata.Platform, metadata.Notes, metadata.HeroPath, metadata.ThumbnailPath, metadata.Build);
 
         internal ReleaseSidecar ToRequestMetadata() => new()
         {
             ProjectId = ProjectId, DisplayName = DisplayName!, Environment = Environment, Channel = Channel,
-            Version = Version, Platform = Platform, Notes = Notes, HeroPath = HeroPath, ThumbnailPath = ThumbnailPath
+            Version = Version, Platform = Platform, Notes = Notes, HeroPath = HeroPath, ThumbnailPath = ThumbnailPath, Build = Build
         };
     }
 }

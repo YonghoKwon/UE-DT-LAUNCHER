@@ -26,7 +26,7 @@ public static class PromotionCatalog
                 Hero = Asset(images?.Hero), Thumbnail = Asset(images?.Thumbnail), Releases = values.Select(r => new DistributionRelease
                 {
                     Version = r.Metadata.Version, Environment = r.Metadata.Environment, Channel = r.Metadata.Channel, Platform = r.Metadata.Platform,
-                    Notes = r.Metadata.Notes, ManifestUrl = origin.TrimEnd('/')+"/releases/"+r.ReleaseId+"/manifest.json",
+                    Notes = r.Metadata.Notes, Build = r.Metadata.Build, ManifestUrl = origin.TrimEnd('/')+"/releases/"+r.ReleaseId+"/manifest.json",
                     ManifestSignatureUrl = origin.TrimEnd('/')+"/releases/"+r.ReleaseId+"/manifest.json.sig",
                     AllowedClientProfiles = ["general", "developer"], IsLatest = recommendations.Contains(r.ReleaseId)
                 }).ToList() });

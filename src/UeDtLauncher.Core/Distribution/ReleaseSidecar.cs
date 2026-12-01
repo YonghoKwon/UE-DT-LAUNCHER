@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
@@ -20,6 +21,8 @@ public sealed class ReleaseSidecar
     public string PayloadRoot { get; set; } = ".";
     public string EntryPoint { get; set; } = "";
     public List<string> ExecutablePaths { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Build { get; set; }
     public string? Notes { get; set; }
     public string? HeroPath { get; set; }
     public string? ThumbnailPath { get; set; }
@@ -41,6 +44,7 @@ public sealed class ReleaseSidecar
     {
         Segment(ProjectId); Segment(Version);
         KnownValues.ValidateReleaseTuple(Platform, Environment, Channel);
+        UnrealPackageBuild.Validate(Build);
         if (PayloadRoot != ".") Relative(PayloadRoot);
         Relative(EntryPoint);
         foreach (var path in ExecutablePaths) Relative(path);

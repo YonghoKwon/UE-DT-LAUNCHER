@@ -26,6 +26,7 @@ public sealed class CatalogReleaseOption
     public string Platform { get; init; } = string.Empty;
     public bool IsLatest { get; init; }
     public string? Notes { get; init; }
+    public string? Build { get; init; }
 }
 
 public static class CatalogSnapshotService
@@ -88,7 +89,8 @@ public static class CatalogSnapshotService
                 Channel = release.Channel,
                 Platform = release.Platform,
                 IsLatest = release.IsLatest,
-                Notes = release.Notes
+                Notes = release.Notes,
+                Build = release.Build
             }));
         }
 
