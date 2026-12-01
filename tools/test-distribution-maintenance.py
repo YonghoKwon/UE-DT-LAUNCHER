@@ -47,8 +47,13 @@ def main():
     for file in (backup/'content').rglob('*'):
         if file.is_file() and file.stat().st_size==len(private_key) and file.read_bytes()==private_key:raise RuntimeError('Private signing key entered backup')
     phase('revoke-source-credential')
+    previous_ids={row['id'] for row in json.loads(run('token-list'))}
     run('token-issue','pc-test')
-    metadata=json.loads(run('token-list'))[-1];run('token-revoke-id','--id',metadata['id'])
+    issued=[row for row in json.loads(run('token-list')) if row['id'] not in previous_ids]
+    if len(issued)!=1 or issued[0]['client']!='pc-test' or issued[0]['revoked']:
+        raise RuntimeError('Expected one newly issued fixture credential')
+    revoked_id=issued[0]['id']
+    run('token-revoke-id','--id',revoked_id)
     phase('live-backup-fence')
     with (args.output/'server-private.log').open('w', encoding='utf-8') as log:
         owned=subprocess.Popen([executable,'serve','--config',str(config)],stdout=log,stderr=log,creationflags=flags)
@@ -95,12 +100,27 @@ def main():
     run('retention','plan','--temporary',temporary_name,'--output',plan)
     run('retention','apply','--plan',plan,'--confirm')
     if temporary.exists():raise RuntimeError('Confirmed cleanup failed')
-    phase('verify-restore')
-    inspection=subprocess.run([executable,'token-list','--config',str(target_config)],capture_output=True,check=True,timeout=30,creationflags=flags)
-    if not any(row['id']==metadata['id'] and row['revoked'] for row in json.loads(inspection.stdout)):
+    phase('verify-restored-token-list')
+    inspection=subprocess.run([executable,'token-list','--config',str(target_config),'--error-details'],
+                              capture_output=True,timeout=30,creationflags=flags)
+    (args.output/'private-restore-inspection.log').write_bytes(inspection.stderr)
+    phase('verify-restored-token-command')
+    inspection.check_returncode()
+    phase('verify-restored-token-json')
+    rows=json.loads(inspection.stdout)
+    phase('verify-restored-token-missing')
+    restored_token=next((row for row in rows if row['id']==revoked_id),None)
+    if restored_token is None:
+        raise RuntimeError('Restored authority omitted the fixture credential')
+    phase('verify-restored-token-revocation')
+    if not restored_token['revoked']:
         raise RuntimeError('Restore resurrected credential')
-    for authority_root in (Path(settings['root']),target,backup/'content'):
-        if not (authority_root/'authority'/'HEAD').is_file() or any(authority_root.rglob('*.db*')):
+    for name,authority_root in (('source',Path(settings['root'])),('restored',target),('backup',backup/'content')):
+        phase(f'verify-{name}-head')
+        if not (authority_root/'authority'/'HEAD').is_file():
+            raise RuntimeError('Maintenance authority HEAD was missing')
+        phase(f'verify-{name}-storage-format')
+        if any(authority_root.rglob('*.db*')):
             raise RuntimeError('Maintenance used an unexpected storage format')
     summary={'schemaVersion':1,'backup_verified':True,'live_exclusion':True,'staged_fence':True,'latest_revocation_preserved':True,
              'private_key_included':False,'source_loss_recovery_tested':False,'stale_retention_plan_rejected':True,'confirmed_temp_cleanup':True,'restored_authenticated_install':restored_authenticated}

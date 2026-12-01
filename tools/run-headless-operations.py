@@ -22,7 +22,12 @@ AUTH_PHASES = frozenset((
 MAINTENANCE_PHASES = frozenset((
     'backup', 'restore-stage', 'staged-serve-fence', 'revoke-source-credential',
     'live-backup-fence', 'restore-activate', 'register-restored-client',
-    'restored-install', 'temporary-retention', 'verify-restore',
+    'restored-install', 'temporary-retention',
+    'verify-restored-token-list', 'verify-restored-token-command', 'verify-restored-token-json',
+    'verify-restored-token-missing', 'verify-restored-token-revocation',
+    'verify-source-head', 'verify-source-storage-format',
+    'verify-restored-head', 'verify-restored-storage-format',
+    'verify-backup-head', 'verify-backup-storage-format',
 ))
 
 
