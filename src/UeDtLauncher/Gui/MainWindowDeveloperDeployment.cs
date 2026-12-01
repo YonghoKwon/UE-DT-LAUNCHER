@@ -35,7 +35,8 @@ public sealed partial class MainWindow
             .ToDictionary(group => group.Key, group => group.Select(item => item.Channel)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                 StringComparer.OrdinalIgnoreCase);
-        var environment = DeveloperFilter("환경", _config.Environment,
+        var currentEnvironment = _config.Environment ?? string.Empty;
+        var environment = DeveloperFilter("환경", currentEnvironment,
             channelsByEnvironment.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray(), value =>
             {
                 var allowedChannels = channelsByEnvironment[value];
@@ -44,8 +45,8 @@ public sealed partial class MainWindow
                 SetDeveloperTrack(value, nextChannel);
             });
         var channel = DeveloperFilter("채널", _config.Channel,
-            channelsByEnvironment.GetValueOrDefault(_config.Environment ?? "") ?? [],
-            value => SetDeveloperTrack(_config.Environment, value));
+            channelsByEnvironment.GetValueOrDefault(currentEnvironment) ?? [],
+            value => SetDeveloperTrack(currentEnvironment, value));
         var policy = DeveloperFilter("버전 정책", _config.VersionPolicy, ["latest", "exact"], SetDeveloperVersionPolicy,
             value => value == "latest" ? "권장 버전" : "특정 버전");
         var exact = _config.VersionPolicy == "exact";
