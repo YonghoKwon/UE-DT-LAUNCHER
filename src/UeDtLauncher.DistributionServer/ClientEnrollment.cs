@@ -98,18 +98,18 @@ internal static partial class ClientEnrollment
             if (options.Confirmation != preview.Fingerprint)
                 throw new EnrollmentInputException(["등록 미리보기가 바뀌었습니다. 요청을 다시 미리 본 뒤 적용하세요."]);
             var binding = options.ArchiveInboxRequest
-                ? PrepareInboxBinding(store, preview.Inputs.Candidates[0], preview.Plan.HasChanges) : null;
+                ? PrepareInboxBinding(store, preview.Inputs.Candidates[0]) : null;
+            var addsKey = preview.Plan.Rows[0].AddKey;
             if (preview.Plan.HasChanges)
-            {
-                var addsKey = preview.Plan.Rows[0].AddKey;
                 await ApplyAsync(preview.Plan, policyPath, store.Credentials, writer, beforePolicyReplace,
                     addsKey ? binding : null, beforePolicyStage);
-                if (!addsKey && binding is not null)
-                    store.Authority.CommitUnderHeldLock(writer, _ => CommitPlan.Audit(binding));
-            }
+            if (!addsKey && binding is not null)
+                store.Authority.CommitUnderHeldLock(writer, _ => CommitPlan.Audit(binding));
         }
 
         var row = preview.Plan.Rows[0];
+        if (options.ArchiveInboxRequest && !options.DryRun && !preview.Plan.HasChanges)
+            await output.WriteLineAsync("이미 등록됨 · 요청 파일 보관을 진행합니다.");
         using var publicKey = ECDsa.Create();
         publicKey.ImportFromPem(row.Candidate.Bundle.PublicKeyPem);
         await output.WriteLineAsync(JsonSerializer.Serialize(new
@@ -123,7 +123,7 @@ internal static partial class ClientEnrollment
         return preview.Fingerprint;
     }
 
-    private static AuthorityEvent? PrepareInboxBinding(IntakeStore store, EnrollmentCandidate candidate, bool hasChanges)
+    private static AuthorityEvent? PrepareInboxBinding(IntakeStore store, EnrollmentCandidate candidate)
     {
         var prefix = $"{candidate.Bundle.ClientId}/{candidate.Bundle.KeyId}/";
         var digest = candidate.RequestSha256 ?? throw new InvalidDataException("Missing enrollment request digest.");
@@ -137,9 +137,6 @@ internal static partial class ClientEnrollment
                 throw new EnrollmentInputException(["이미 확인한 등록 요청의 내용과 다릅니다. 기존 등록과 요청 파일을 확인하세요."]);
             return null;
         }
-        if (!hasChanges)
-            throw new EnrollmentInputException(["기존 등록과 연결된 요청 파일의 해시를 확인할 수 없습니다. 등록 상태와 파일을 확인하세요."]);
-
         return new AuthorityEvent(DateTimeOffset.UtcNow, action, reference);
     }
 
