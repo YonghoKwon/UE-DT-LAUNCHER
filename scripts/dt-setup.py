@@ -60,7 +60,7 @@ def command(*args, **kwargs):
 
 def output(*args):
     return command(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                   universal_newlines=True).stdout.strip()
+                   encoding="utf-8").stdout.strip()
 
 
 def succeeds(*args):

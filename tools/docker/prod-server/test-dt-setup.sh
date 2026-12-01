@@ -603,13 +603,13 @@ if [[ $old_help != *"$project_capability"* && $new_help == *"$project_capability
 
     as_user python3 -B /dt/tools/dt-setup-cron.py stop
     [[ -z $(ss -H -ltn 'sport = :18500') ]]
-    setup "$two" update
+    as_user env LC_ALL=C "$two/dt-setup.sh" update
     wait_http /api/v1/catalog 401
     setup "$two" verify
     sha256sum -c "$root/project-info-head"
 
     second=$(readlink /dt/publish/dt-current)
-    setup "$three" update
+    as_user env LC_ALL=C "$three/dt-setup.sh" update
     [[ $(readlink /dt/publish/dt-current) != "$second" ]]
     wait_http /api/v1/catalog 401
     setup "$three" verify

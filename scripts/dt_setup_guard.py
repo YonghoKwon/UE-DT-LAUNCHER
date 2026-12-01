@@ -171,7 +171,7 @@ def allow_start():
     need(Path(target).resolve() == Path(target), "Installed publish path contains a link.")
     need(selection.get("store_id") is not None, "Installed authority identity is missing.")
     supported = subprocess.check_output([str(Path(target) / SERVER), "--help"],
-                                        universal_newlines=True, timeout=15)
+                                        encoding="utf-8", timeout=15)
     schemas = catalog_schemas(supported)
     if 2 in schemas:
         # The capable server acquires its own exclusive lease if journal recovery is needed.
