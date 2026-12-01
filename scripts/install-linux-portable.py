@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import secrets
 import shlex
 import shutil
 import stat
@@ -26,9 +27,9 @@ MIN_GLIBC = (2, 28)
 DEFAULT_DIR = "/dt/uedt/launcher"
 PREVIOUS = LAUNCHER + ".previous"
 LOCK_NAME = ".portable-install.lock"
-WORK_NAME = ".portable-install-work"
-OWNER_NAME = "install-owner.json"
-WORK_ENTRIES = {OWNER_NAME, "verified.tar.gz", "verified.tar", LAUNCHER, "requested-config.json", "native", "previous"}
+WORK_PREFIX = ".portable-install-work-"
+OWNER_NAME = ".portable-install-work.json"
+WORK_ENTRIES = {"verified.tar.gz", "verified.tar", LAUNCHER, "requested-config.json", "native", "previous"}
 ENROLL_ARGS = ("enroll", "prepare", "--storage", "portable", "--name", "lab-pc01",
                "--key-id", "lab-pc01", "--client", "lab-pc01", "--output", "./enrollment")
 PROTECTED_ROOTS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
@@ -122,7 +123,7 @@ def version_tuple(text):
     return tuple(int(piece) for piece in text.split("."))
 
 
-def check_elf(path, host, env, lock_fd):
+def check_elf(path, host, env, held_fds):
     with path.open("rb") as source:
         header = source.read(20)
     if (len(header) != 20 or header[:6] != b"\x7fELF\x02\x01"
@@ -130,7 +131,7 @@ def check_elf(path, host, env, lock_fd):
         raise InstallError("Linux x86-64 ELF64 실행 파일이 필요합니다.")
     try:
         scan = subprocess.run(["readelf", "--wide", "--version-info", str(path)],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=30, pass_fds=(lock_fd,))
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=30, pass_fds=held_fds)
     except FileNotFoundError:
         raise InstallError("glibc 검사에 readelf(binutils)가 필요합니다. 환경 담당자에게 확인하세요.")
     if scan.returncode != 0:
@@ -143,11 +144,11 @@ def check_elf(path, host, env, lock_fd):
         raise InstallError("glibc {} 이상이 필요합니다.".format(".".join(map(str, required))))
 
 
-def probe_launcher(payload, config, work, host, lock_fd):
+def probe_launcher(payload, config, work, host, held_fds):
     extracted = work / "native"
     env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C",
            "HOME": str(work), "DOTNET_BUNDLE_EXTRACT_BASE_DIR": str(extracted)}
-    check_elf(payload, host, env, lock_fd)
+    check_elf(payload, host, env, held_fds)
     args = [str(payload), "--portable-install-info"]
     if config.exists() or config.is_symlink():
         # The probe reads an isolated snapshot. Never place the user's config beside the staged executable.
@@ -156,7 +157,7 @@ def probe_launcher(payload, config, work, host, lock_fd):
             copy_bounded(original, copy, BLOCK)
         args += ["--config", str(snapshot)]
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(work),
-                            env=env, timeout=30, pass_fds=(lock_fd,))
+                            env=env, timeout=30, pass_fds=held_fds)
     if result.returncode != 0:
         raise InstallError("게시본 시작 또는 portable 설정 검사에 실패했습니다. 호스트 런타임과 설정을 확인하세요.")
     try:
@@ -177,7 +178,7 @@ def probe_launcher(payload, config, work, host, lock_fd):
                 with item.open("rb") as native:
                     is_elf = native.read(4) == b"\x7fELF"
                 if is_elf:
-                    check_elf(item, host, env, lock_fd)
+                    check_elf(item, host, env, held_fds)
     return info, len(args) > 2
 
 
@@ -196,10 +197,8 @@ def check_destination(directory, create=False):
                 continue
             path.mkdir(mode=0o700)
             info = path.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()):
+        if not stat.S_ISDIR(info.st_mode):
             raise InstallError("연결되지 않은 사용자 소유 설치 경로를 선택하세요: " + str(path))
-        if info.st_mode & 0o022 and not (path != directory and info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
-            raise InstallError("다른 사용자가 변경할 수 있는 설치 경로입니다: " + str(path))
         if path == directory and (info.st_uid != os.geteuid() or not os.access(str(path), os.W_OK | os.X_OK)):
             raise InstallError("현재 사용자가 설치 디렉터리를 소유하고 쓸 수 있어야 합니다: " + str(path))
     if (directory / "UeDtLauncher.Agent").exists() or (directory / "UeDtLauncher.Agent").is_symlink():
@@ -211,8 +210,8 @@ def owned_file(path):
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o022:
-        raise InstallError("현재 사용자만 쓰는 링크 없는 일반 파일이 필요합니다: " + str(path))
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+        raise InstallError("현재 사용자가 소유한 링크 없는 일반 파일이 필요합니다: " + str(path))
     return info
 
 
@@ -231,9 +230,8 @@ def input_binding(path):
 
 
 def protect_inputs(directory, inputs):
-    writes = [directory / name for name in (LAUNCHER, PREVIOUS, LOCK_NAME, WORK_NAME)]
+    writes = [directory / name for name in (LAUNCHER, PREVIOUS, LOCK_NAME, OWNER_NAME)]
     targets = [input_binding(path) for path in writes]
-    work = directory / WORK_NAME
     for path, expected in inputs.items():
         actual = input_binding(path)
         if actual[:2] != expected[:2] or (expected[2] is not None and actual[2] != expected[2]):
@@ -243,104 +241,163 @@ def protect_inputs(directory, inputs):
             target_path, target_id, target_parent_id = target
             return (real == target_path or file_id is not None and file_id == target_id
                     or parent_id is not None and parent_id == target_parent_id and real.name == target_path.name)
-        if (real == directory or real == work or work in real.parents
+        inside_work = any(part.name.startswith(WORK_PREFIX) and part.parent == directory
+                          for part in (real,) + tuple(real.parents))
+        if (real == directory or inside_work
                 or any(conflicts(target) for target in targets)):
             raise InstallError("설정 또는 아카이브가 설치 대상과 충돌합니다. 파일을 별도 경로에 두고 다시 실행하세요: " + str(path))
 
 
 def workspace_identity(directory, work):
-    return {"version": 1, "directory": list(identity(directory.lstat())), "work": list(identity(work.lstat()))}
+    return {"version": 2, "directory": list(identity(directory.stat())),
+            "work": list(identity(work.lstat())), "name": work.name}
 
 
-def reclaim_workspace(directory, work):
+def reclaim_workspace(directory):
+    marker = directory / OWNER_NAME
+    marker_info = owned_file(marker)
+    if marker_info is None:
+        return
+    error = InstallError("설치 작업 사본의 소유를 확인할 수 없습니다. 표식을 확인하세요: " + str(marker))
+    try:
+        with open_regular(marker, require_owner=True) as raw:
+            if identity(os.fstat(raw.fileno())) != identity(marker_info) or stat.S_IMODE(marker_info.st_mode) != 0o600:
+                raise error
+            data = raw.read(4097)
+        if len(data) > 4096:
+            raise error
+        recorded = json.loads(data.decode("utf-8"))
+        name = recorded["name"]
+        if (recorded["version"] != 2 or recorded["directory"] != list(identity(directory.stat()))
+                or not re.fullmatch(re.escape(WORK_PREFIX) + r"[0-9a-f]{32}", name)):
+            raise error
+    except (OSError, ValueError, TypeError, KeyError):
+        raise error
+    work = directory / name
     try:
         info = work.lstat()
     except FileNotFoundError:
+        # Work was already removed. Keeping the receipt outside it makes this retry unambiguous.
+        if identity(marker.lstat()) != identity(marker_info):
+            raise error
+        marker.unlink()
+        sync_directory(directory)
         return
-    error = InstallError("설치 작업 사본의 소유를 확인할 수 없습니다. 이 경로를 확인하세요: " + str(work))
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700 or recorded != workspace_identity(directory, work)):
         raise error
-    try:
-        marker = work / OWNER_NAME
-        owned_file(marker)
-        with open_regular(marker, require_owner=True) as raw:
-            recorded = json.loads(raw.read(4097).decode("utf-8"))
-        if recorded != workspace_identity(directory, work):
-            raise error
-    except (OSError, ValueError):
-        raise error
-    for entry in work.iterdir():
-        if entry.name not in WORK_ENTRIES:
-            raise error
-        if entry.name != "native":
-            owned_file(entry)
-    def verify_tree(path):
+    def verify_tree(path, top=False):
         for entry in path.iterdir():
-            info = entry.lstat()
-            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            child = entry.lstat()
+            if child.st_uid != os.geteuid() or child.st_dev != info.st_dev or (top and entry.name not in WORK_ENTRIES):
                 raise error
-            if stat.S_ISDIR(info.st_mode):
+            if stat.S_ISDIR(child.st_mode):
+                if top and entry.name != "native":
+                    raise error
                 verify_tree(entry)
             else:
                 owned_file(entry)
-    native = work / "native"
-    if native.exists() or native.is_symlink():
-        info = native.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+    fd = os.open(str(work), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if identity(os.fstat(fd)) != identity(info):
             raise error
-        verify_tree(native)
-    shutil.rmtree(str(work))
+        # Pin the verified directory while removing its contents, including when its parent is group writable.
+        pinned = Path("/proc/self/fd") / str(fd)
+        verify_tree(pinned, top=True)
+        for entry in pinned.iterdir():
+            if entry.is_dir():
+                shutil.rmtree(str(entry))
+            else:
+                entry.unlink()
+        if identity(work.lstat()) != identity(info):
+            raise error
+        work.rmdir()
+    finally:
+        os.close(fd)
+    sync_directory(directory)
+    if identity(marker.lstat()) != identity(marker_info):
+        raise error
+    marker.unlink()
+    sync_directory(directory)
 
 
 @contextmanager
 def installation_workspace(directory, inputs):
-    import fcntl
-
     protect_inputs(directory, inputs)
     check_destination(directory, create=True)
+    fd = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    pinned = Path("/proc/self/fd") / str(fd)
+    try:
+        verify_destination_binding(directory, pinned, inputs)
+        with locked_workspace(pinned) as (work, lock_fd):
+            yield pinned, work, (lock_fd, fd)
+    finally:
+        os.close(fd)
+
+
+def verify_destination_binding(directory, pinned, inputs):
+    if directory.resolve() != directory or identity(directory.lstat()) != identity(pinned.stat()) or pinned.stat().st_uid != os.geteuid():
+        raise InstallError("설치 디렉터리의 실경로나 소유권이 바뀌었습니다.")
     protect_inputs(directory, inputs)
+
+
+@contextmanager
+def locked_workspace(directory):
+    import fcntl
+
     lock_path = directory / LOCK_NAME
-    lock = os.open(str(lock_path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        lock = os.open(str(lock_path), flags | os.O_CREAT | os.O_EXCL, 0o600)
+        os.fchmod(lock, 0o600)
+    except FileExistsError:
+        lock = os.open(str(lock_path), flags)
     with os.fdopen(lock, "rb+") as guard:
         lock_info = owned_file(lock_path)
-        if lock_info is None or identity(os.fstat(lock)) != identity(lock_info):
+        if lock_info is None or identity(os.fstat(lock)) != identity(lock_info) or stat.S_IMODE(lock_info.st_mode) != 0o600:
             raise InstallError("설치 잠금 파일의 신원이 바뀌었습니다.")
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise InstallError("다른 설치가 진행 중입니다. 완료된 뒤 같은 명령을 실행하세요.")
-        protect_inputs(directory, inputs)
-        work = directory / WORK_NAME
-        reclaim_workspace(directory, work)
+        reclaim_workspace(directory)
+        # Nothing sensitive is written until the work identity is published. An interrupted preparation can leave
+        # an unregistered private empty directory or a small partial receipt, neither of which blocks another run.
+        work = directory / (WORK_PREFIX + secrets.token_hex(16))
         work.mkdir(mode=0o700)
-        with (work / OWNER_NAME).open("x", encoding="utf-8") as marker:
+        work.chmod(0o700)
+        staged_marker = work / "owner.tmp"
+        fd = os.open(str(staged_marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as marker:
+            os.fchmod(marker.fileno(), 0o600)
             json.dump(workspace_identity(directory, work), marker)
             marker.flush()
             os.fsync(marker.fileno())
         sync_directory(work)
         sync_directory(directory)
+        os.replace(str(staged_marker), str(directory / OWNER_NAME))
+        sync_directory(directory)
         try:
             yield work, guard.fileno()
         finally:
-            reclaim_workspace(directory, work)
-            sync_directory(directory)
+            reclaim_workspace(directory)
 
 
 def sync_directory(path):
-    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
-def publish_launcher(directory, payload, inputs):
-    protect_inputs(directory, inputs)
-    current, previous = directory / LAUNCHER, directory / PREVIOUS
+def publish_launcher(directory, pinned, payload, inputs):
+    verify_destination_binding(directory, pinned, inputs)
+    current, previous = pinned / LAUNCHER, pinned / PREVIOUS
     old = owned_file(current)
     owned_file(previous)
     same = old is not None and old.st_size == payload.stat().st_size and file_digest(current) == file_digest(payload)
-    free = shutil.disk_usage(str(directory)).free
+    free = shutil.disk_usage(str(pinned)).free
     if same and stat.S_IMODE(old.st_mode) == 0o700:
         return "이미 설치됨", 0, free
     backup = old is not None and not same
@@ -356,12 +413,12 @@ def publish_launcher(directory, payload, inputs):
             os.fchmod(copy.fileno(), stat.S_IMODE(old.st_mode) & 0o777)
             copy.flush()
             os.fsync(copy.fileno())
-        protect_inputs(directory, inputs)
+        verify_destination_binding(directory, pinned, inputs)
         os.replace(str(prior), str(previous))
-        sync_directory(directory)
-    protect_inputs(directory, inputs)
+        sync_directory(pinned)
+    verify_destination_binding(directory, pinned, inputs)
     os.replace(str(payload), str(current))
-    sync_directory(directory)
+    sync_directory(pinned)
     return "교체 완료" if old is not None else "설치 완료", required, free
 
 
@@ -375,6 +432,7 @@ def main():
     try:
         if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64") or os.geteuid() == 0:
             raise InstallError("Linux x86-64에서 평소 실행 사용자로 설치하세요. sudo는 필요하지 않습니다.")
+        os.umask(0o077)
         libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
         match = re.fullmatch(r"glibc (\d+(?:\.\d+)+)", libc)
         if not match or version_tuple(match[1]) < MIN_GLIBC:
@@ -386,10 +444,10 @@ def main():
         check_destination(directory)
         protect_inputs(directory, inputs)
         require_digest(archive, args.sha256)
-        with installation_workspace(directory, inputs) as (work, lock_fd):
+        with installation_workspace(directory, inputs) as (pinned, work, held_fds):
             payload = verified_launcher(archive, args.sha256, work)
-            info, configured = probe_launcher(payload, config, work, version_tuple(match[1]), lock_fd)
-            outcome, required, free = publish_launcher(directory, payload, inputs)
+            info, configured = probe_launcher(payload, config, work, version_tuple(match[1]), held_fds)
+            outcome, required, free = publish_launcher(directory, pinned, payload, inputs)
         executable = shlex.quote(str(directory / LAUNCHER))
         message("{}: {} ({}, glibc {}, 사용자 UID {})".format(
             outcome, directory / LAUNCHER, info["version"], match[1], os.geteuid()))

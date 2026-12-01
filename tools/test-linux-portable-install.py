@@ -189,20 +189,23 @@ def test(launcher, old_launcher, root, archive=None):
     assert all(sha256(item) == value for item, value in state.items())
     assert not list(install.glob(".portable-install-*"))
     test_interrupted(invoke, install, launcher)
+    test_umasks(invoke, root, launcher)
 
 
-def test_interrupted(invoke, install, launcher):
-    import_module = """
+IMPORT_INSTALLER = """
 import importlib.util, os, signal, sys
 spec = importlib.util.spec_from_file_location("installer", sys.argv.pop(1))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 """
+
+
+def test_interrupted(invoke, install, launcher):
     for after_rename in (False, True):
         installed = install / NAME
         installed.write_bytes(b"isolated old version before interruption")
         old_sha = sha256(installed)
-        interrupt = import_module + """
+        interrupt = IMPORT_INSTALLER + """
 replace = os.replace
 def stop_at_publication(src, dst):
     if os.path.basename(dst) == "UeDtLauncher":
@@ -215,12 +218,14 @@ sys.exit(module.main())
 """.replace("AFTER", repr(after_rename))
         invoke(wrapper=interrupt, expected=-signal.SIGKILL)
         assert sha256(installed) == (sha256(launcher) if after_rename else old_sha)
-        work = install / ".portable-install-work"
-        assert (work / "install-owner.json").is_file()
+        receipt = install / ".portable-install-work.json"
+        work = install / json.loads(receipt.read_text(encoding="utf-8"))["name"]
+        assert receipt.stat().st_mode & 0o777 == 0o600
+        assert work.stat().st_mode & 0o777 == 0o700
         stale = work / "native" / "discard-after-crash"
         stale.parent.mkdir(exist_ok=True)
         stale.write_bytes(b"staged fixture data")
-        retry = import_module + """
+        retry = IMPORT_INSTALLER + """
 from collections import namedtuple
 usage = namedtuple("usage", "total used free")
 module.shutil.disk_usage = lambda path: usage(100, 0, 0 if os.path.exists(STALE) else 100)
@@ -229,12 +234,78 @@ sys.exit(module.main())
         invoke(wrapper=retry)
         assert sha256(installed) == sha256(launcher)
         assert sha256(install / (NAME + ".previous")) == old_sha
-        assert not work.exists()
+        assert not work.exists() and not receipt.exists()
 
-    work.mkdir(mode=0o700)
-    (work / "unregistered").write_bytes(b"unrelated")
-    assert "소유를 확인" in invoke(expected=1)
-    assert (work / "unregistered").read_bytes() == b"unrelated"
+    unrelated = install / (".portable-install-work-" + "a" * 32)
+    unrelated.mkdir(mode=0o700)
+    (unrelated / "unregistered").write_bytes(b"unrelated")
+    invoke()
+    assert (unrelated / "unregistered").read_bytes() == b"unrelated"
+
+
+def test_umasks(invoke, root, launcher):
+    for mask in (0o022, 0o002, 0o077):
+        parent = root / ("shared-{:o}".format(mask))
+        parent.mkdir()
+        parent.chmod(0o777)
+        install = parent / "launcher"
+        install.mkdir()
+        install.chmod(0o777)
+        installed = install / NAME
+        previous = install / (NAME + ".previous")
+        receipt = install / ".portable-install-work.json"
+        settings = parent / "launcher.config.json"
+        settings.write_bytes(b'{"performance":{"resumeCacheBytes":2147483648}}')
+        settings.chmod(0o666)
+        config_sha = sha256(settings)
+        installed.write_bytes(b"original executable in group-writable directory")
+        installed.chmod(0o777)
+        initial = sha256(installed)
+        preamble = IMPORT_INSTALLER + "\nos.umask({})\n".format(mask)
+        normal = preamble + "sys.exit(module.main())"
+        def call(wrapper=normal, expected=0):
+            return invoke(destination=install, settings=settings, wrapper=wrapper, expected=expected)
+        assert "교체 완료" in call()
+        assert "이미 설치됨" in call()
+        assert sha256(previous) == initial and not receipt.exists()
+        assert not list(install.glob(".portable-install-work-*"))
+
+        stop_before_receipt = preamble + """
+replace = os.replace
+def stop(src, dst):
+    if os.path.basename(dst) == module.OWNER_NAME:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return replace(src, dst)
+os.replace = stop
+sys.exit(module.main())
+"""
+        call(stop_before_receipt, -signal.SIGKILL)
+        orphan, = install.glob(".portable-install-work-*")
+        assert orphan.stat().st_mode & 0o777 == 0o700
+        assert (orphan / "owner.tmp").stat().st_mode & 0o777 == 0o600
+        assert not receipt.exists()
+        assert "이미 설치됨" in call()
+        assert (orphan / "owner.tmp").is_file()
+
+        stop_before_receipt_removal = preamble + """
+from pathlib import Path
+unlink = Path.unlink
+def stop(self, *args, **kwargs):
+    if self.name == module.OWNER_NAME:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return unlink(self, *args, **kwargs)
+Path.unlink = stop
+sys.exit(module.main())
+"""
+        call(stop_before_receipt_removal, -signal.SIGKILL)
+        work = install / json.loads(receipt.read_text(encoding="utf-8"))["name"]
+        assert receipt.stat().st_mode & 0o777 == 0o600 and not work.exists()
+        assert "이미 설치됨" in call()
+        assert not receipt.exists()
+        assert sha256(installed) == sha256(launcher) and sha256(previous) == initial
+        assert sha256(settings) == config_sha
+        assert settings.stat().st_mode & 0o777 == 0o666
+        assert install.stat().st_mode & 0o777 == 0o777
 
 
 def main():
