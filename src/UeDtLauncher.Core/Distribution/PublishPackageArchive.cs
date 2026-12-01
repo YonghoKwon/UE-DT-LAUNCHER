@@ -9,6 +9,7 @@ public sealed record PublishPackagePlan(string PayloadRoot, int Files, long Expa
     public string? Environment { get; init; }
     public string? Channel { get; init; }
     public string? EntryPoint { get; init; }
+    public string? EntryPointWarning { get; init; }
     public string? Binary { get; init; }
     public IReadOnlyList<string> ExecutablePaths { get; init; } = [];
     public int DebugSymbolFiles { get; init; }
@@ -48,7 +49,7 @@ public static class PublishPackageArchive
         if (layout is not null)
         {
             ApplyBuild(release, layout, detection!);
-            release.EntryPoint = layout.EntryPoint;
+            if (release.EntryPoint.Length == 0) release.EntryPoint = layout.EntryPoint;
         }
         var comparer = release.Platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var wrapper = release.Platform == "windows-x64" ? "Windows" : "Linux";
@@ -102,6 +103,7 @@ public static class PublishPackageArchive
         {
             Build = release.Build, Platform = release.Platform, Environment = release.Environment, Channel = release.Channel,
             EntryPoint = release.EntryPoint, Binary = binary, ExecutablePaths = release.ExecutablePaths.AsReadOnly(),
+            EntryPointWarning = layout is null ? null : EntryPointWarning(release.EntryPoint, layout.EntryPoint, comparer),
             DebugSymbolFiles = symbolFiles, DebugSymbolBytes = symbolBytes,
             IncludesDebugSymbols = symbolFiles != 0 && detection!.IncludeDebugSymbols
         };
@@ -143,22 +145,32 @@ public static class PublishPackageArchive
         return !Path.IsPathRooted(relative) && relative.Split(Path.DirectorySeparatorChar)[0] != "..";
     }
 
-    internal static void ClassifyExistingZip(string source, ReleaseSidecar release, Detection detection)
+    internal static string? ClassifyExistingZip(string source, ReleaseSidecar release, Detection detection)
     {
         using var zip = ZipFile.OpenRead(source);
         if (zip.Entries.Count > new ZipIntakeLimits().MaxFiles) throw new InvalidDataException("ZIP entry limit exceeded.");
         var layout = UnrealPackageBuild.Detect(zip.Entries.Select(PackagePathTree.Inspect)
             .Where(item => !item.Directory).Select(item => item.Path), detection.Build, detection.Platform, detection.Required);
-        if (layout is null) return;
+        if (layout is null) return null;
         ApplyBuild(release, layout, detection);
-        if (layout.Platform != "linux-x64") return;
+        var windows = layout.Platform == "windows-x64";
+        var comparer = windows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var comparison = windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var prefix = release.PayloadRoot == "." ? "" : ReleaseSidecar.Relative(release.PayloadRoot) + "/";
-        var rootedBinary = (layout.Root is null ? "" : layout.Root + "/") + layout.Binary;
-        if (!rootedBinary.StartsWith(prefix, StringComparison.Ordinal))
-            throw new CliArgumentException("The detected binary is outside --payload-root.");
-        release.ExecutablePaths = release.ExecutablePaths.Concat([release.EntryPoint, rootedBinary[prefix.Length..]])
-            .Distinct(StringComparer.Ordinal).ToList();
+        var root = layout.Root is null ? "" : layout.Root + "/";
+        if (!windows)
+        {
+            var rootedBinary = root + layout.Binary;
+            if (!rootedBinary.StartsWith(prefix, comparison))
+                throw new CliArgumentException("The detected binary is outside --payload-root.");
+            release.ExecutablePaths = release.ExecutablePaths.Concat([release.EntryPoint, rootedBinary[prefix.Length..]])
+                .Distinct(comparer).ToList();
+        }
+        return EntryPointWarning(prefix + ReleaseSidecar.Relative(release.EntryPoint), root + layout.EntryPoint, comparer);
     }
+
+    private static string? EntryPointWarning(string chosen, string inferred, StringComparer comparer) =>
+        comparer.Equals(chosen, inferred) ? null : $"Using the specified entry point '{chosen}'. The detected default is '{inferred}'.";
 
     private static void ApplyBuild(ReleaseSidecar release, UnrealPackageBuild.Layout layout, Detection detection)
     {

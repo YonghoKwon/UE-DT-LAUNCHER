@@ -13,13 +13,14 @@ public static partial class Program
         if (Has(args, "--dry-run") || Get(args, "--output-dir") is not null)
             throw new CliArgumentException("Omit --entry-point or supply --build to prepare an Unreal package.");
         var output = Get(args, "--output") ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(zip))!, "release.json");
-        PublishPackageArchive.ClassifyExistingZip(zip, input.Metadata, input.Detection!);
+        var entryWarning = PublishPackageArchive.ClassifyExistingZip(zip, input.Metadata, input.Detection!);
         try { await SidecarPackageValidator.GenerateAsync(zip, output, input.Metadata); }
         catch (ReleaseDocumentSizeException)
         {
             throw new CliArgumentException("release.json exceeds 1 MiB.");
         }
         Console.WriteLine("외부 release.json 생성 완료");
+        if (entryWarning is not null) Console.Error.WriteLine(entryWarning);
         if (input.Metadata.Build is { } build)
             Console.WriteLine($"Detected {build}: {input.Metadata.ReleaseId}");
         else

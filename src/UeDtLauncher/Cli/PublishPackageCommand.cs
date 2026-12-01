@@ -54,6 +54,7 @@ public static partial class Program
                     var plan = await PublishPackageArchive.PrepareAsync(source!, input!.Metadata, zip, input.Detection, token);
                     if (plan.Build is not null && !Has(args, "--confirm"))
                         throw new CliArgumentException("Preview the detected package with --dry-run, then use --confirm to upload.");
+                    if (plan.EntryPointWarning is { } warning) Console.Error.WriteLine(warning);
                     await SidecarPackageValidator.GenerateAsync(zip, sidecar, input.Metadata, token);
                     await JsonFiles.WriteAsync(journal, state, overwrite: false, cancellationToken: token);
                 }

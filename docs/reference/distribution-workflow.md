@@ -352,6 +352,8 @@ systemctl --user stop ue-dt-distribution.service &&
 | 서버 관리자 / Linux Bash | `client-upload grant --client DEV1 --client DEV2 --dry-run --config /dt/config/server.json` → 동일 인수로 `--dry-run`을 `--confirm <fingerprint>`로 교체합니다. `revoke`도 같은 절차를 따릅니다. | 선택한 개발자 PC의 기존 트랙과 upload grant의 교집합만 적용됩니다. |
 | 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --project-profile project.json --version 1.2.0 --source C:\UE\Windows --config .\launcher.config.json --dry-run` → 확인 뒤 `--confirm` | 원본을 보존하며 별도 작업 폴더에 ZIP·JSON을 쓰고 전송합니다. 서버 검사 후 pending과 upload ID를 표시합니다. |
 | 개발자 / Windows PowerShell | `UeDtLauncher.exe publish-package --resume "<Saved work>" --config .\launcher.config.json` | 같은 ID와 받은 조각 기준으로 전송을 재개합니다. |
+
+`publish-package`는 명령줄 또는 프로필에 지정한 진입점을 사용합니다. UE 기본 진입점과 다르면 미리보기와 업로드 출력에서 두 경로를 알려 줍니다.
 | 운영자 / Linux Bash | `release accept --upload-id <id> --reason "<사유>" --config /dt/config/server.json` 또는 콘솔 12 | 릴리스와 승인 확인 입력 후 게시합니다. 현재 revision과 대상 확인을 별도로 받은 뒤 승격합니다. `--no-promote`는 승인만 합니다. |
 
 PC에는 등록된 사용자 portable 키와 schema 3 설정이 필요합니다. 보호된 관리형 업데이트 서비스 키는 별도 운영 자격입니다. `--dry-run`은 입력 재구성 계획을 조회합니다. 조각은 최대 768 KiB입니다. 세션 크기 상한은 새 시작에 적용합니다. 이미 받은 자료는 기존 바이트 수로 계산하고 상태 조회와 비활성 만료를 계속 지원합니다. 전송 완료 ID를 다시 제출할 수 없습니다. 백업·복원 전에 활성 업로드와 FTP 원본을 처리합니다.

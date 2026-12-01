@@ -94,6 +94,32 @@ public sealed class UnrealPackageBuildTests : IDisposable
         Assert.Equal(("development", "dev", "beta"), (metadata.Build, metadata.Environment, metadata.Channel));
     }
 
+    [Theory]
+    [InlineData(false, "ProfileStart.exe")]
+    [InlineData(true, "CommandStart.exe")]
+    public async Task PackagePreservesExplicitEntryAndReportsDetectedDefault(bool commandOverride, string expected)
+    {
+        var source = Zip("ProfileStart.exe", "CommandStart.exe", "Demo/Binaries/Win64/Demo-Win64-Shipping.exe");
+        var profile = Path.Combine(root, "project.json");
+        await File.WriteAllTextAsync(profile, """
+            {"schemaVersion":1,"projectId":"demo","platform":"windows-x64","entryPoint":"ProfileStart.exe"}
+            """);
+        string[] options = ["--project-profile", profile, "--version", "1.0.0"];
+        if (commandOverride) options = [..options, "--entry-point", expected];
+        var input = await ReleaseMetadataInput.ReadAsync(options, detectPackage: true);
+        var package = Path.Combine(root, "package.zip");
+        var plan = await PublishPackageArchive.PrepareAsync(source, input.Metadata, package, input.Detection);
+        Assert.Equal(expected, plan.EntryPoint);
+        Assert.Contains(expected, plan.EntryPointWarning);
+        Assert.Contains("Demo.exe", plan.EntryPointWarning);
+
+        var sidecar = Path.Combine(root, "release.json");
+        await SidecarPackageValidator.GenerateAsync(package, sidecar, input.Metadata);
+        var metadata = await SidecarPackageValidator.ReadAsync(sidecar);
+        Assert.Equal(expected, metadata.EntryPoint);
+        Assert.Equal(("shipping", "prod", "stable"), (metadata.Build, metadata.Environment, metadata.Channel));
+    }
+
     [Fact]
     public async Task SymbolPreviewMatchesBothOutputs()
     {

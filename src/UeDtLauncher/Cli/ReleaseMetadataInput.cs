@@ -60,7 +60,7 @@ internal sealed record ReleaseMetadataInput(ReleaseSidecar Metadata, IReadOnlyDi
             Version = Require("version", "--version"),
             Platform = platform ?? legacyPlatform ?? (auto ? "" : Require("platform", "--platform")),
             PayloadRoot = Pick("payloadRoot", "--payload-root", profile.PayloadRoot, ".")!,
-            EntryPoint = auto ? "" : Require("entryPoint", "--entry-point", profile.EntryPoint),
+            EntryPoint = requireDetection ? "" : auto ? entry ?? "" : Require("entryPoint", "--entry-point", profile.EntryPoint),
             ExecutablePaths = executablePaths?.Split(',', StringSplitOptions.RemoveEmptyEntries).ToList() ?? profile.ExecutablePaths ?? [],
             Environment = environment ?? "prod",
             Channel = channel ?? "stable",
