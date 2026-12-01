@@ -6,7 +6,11 @@ using UeDtLauncher.Distribution.Authority;
 namespace UeDtLauncher.Distribution;
 
 internal sealed record FtpSubmission(string UploadId, string JobId, string State, bool OriginalRemoved, string? PreservedAt);
-internal sealed class IntakeOperationException(string message) : InvalidOperationException(message);
+internal sealed record FtpCleanupFailure(string UploadId, string JobId, IReadOnlyList<string> Locations);
+internal sealed class IntakeOperationException(string message, FtpCleanupFailure? cleanup = null) : InvalidOperationException(message)
+{
+    internal FtpCleanupFailure? Cleanup { get; } = cleanup;
+}
 internal sealed class FtpSelectionException(string message) : InvalidOperationException(message);
 
 internal static class FtpIntake
@@ -15,6 +19,8 @@ internal static class FtpIntake
     private const string WorkArea = ".ftp-intake";
     private sealed record Transfer(string Id, string SourceName, string PackageFile, string ZipHash,
         string MetadataHash, string DirectoryIdentity, string ZipIdentity, string MetadataIdentity, long ZipBytes, string Phase);
+    internal sealed record RetryEvidence(string Id, string SourceName, string PackageFile, string ZipHash,
+        string MetadataHash, string DirectoryIdentity, string ZipIdentity, string MetadataIdentity, long ZipBytes);
     internal static readonly AsyncLocal<Action<string, IntakeJob>?> Boundary = new();
 
     internal static void RequireNoPending(string root)
@@ -33,13 +39,12 @@ internal static class FtpIntake
         using var maintenance = DistributionMaintenanceLease.Acquire(store.Root, false, create: false);
         var source = SourcePath(store, directory);
         MaintenanceStorage.PrivateDirectory(SafePath.ResolveInsideChecked(store.Root, WorkArea));
-        var id = Guid.NewGuid().ToString("N");
-        var sourceId = FolderId(Path.GetFileName(source));
-        using (Lock(store.Root, sourceId))
+        var id = FolderId(Path.GetFileName(source));
         using (Lock(store.Root, id))
         {
-            if (File.Exists(Journal(store.Root, sourceId)) && ReadTransfer(store.Root, sourceId).Phase == "prepared")
-                throw new IntakeOperationException("이 폴더의 FTP 접수 예약이 있습니다. 같은 폴더로 승인·승격 흐름을 다시 실행하세요.");
+            var target = Incoming(store.Root, id);
+            if (File.Exists(Journal(store.Root, id)) || FindExact(store, target) is not null || Path.Exists(target))
+                throw new IntakeOperationException($"이 FTP 폴더 이름은 이미 사용되었습니다. 기존 접수는 FTP 업로드 ID {id}로 확인하고 새 반입에는 다른 폴더 이름을 사용하세요.");
             var record = await PrepareAsync(store, source, id, token);
             Write(store.Root, record);
             reserved?.Invoke(Incoming(store.Root, id));
@@ -74,6 +79,8 @@ internal static class FtpIntake
             {
                 if (Path.Exists(source))
                     throw new FtpSelectionException("이미 사용된 FTP 폴더 이름입니다.");
+                if (!HasFtpEvidence(store, id, job))
+                    throw new FtpSelectionException("이 폴더에 연결된 FTP 작업을 확인할 수 없습니다.");
                 selected(id);
             }
             else
@@ -104,7 +111,7 @@ internal static class FtpIntake
                 if (record.Phase == "prepared") await ResumeMoveAsync(store.Root, record, token);
             }
         }
-        else if (FindExact(store, target) is null)
+        else if (FindExact(store, target) is not { } job || !HasFtpEvidence(store, id, job))
             throw new FtpSelectionException("이 업로드 ID의 FTP 접수를 찾을 수 없습니다.");
         return await CompleteAsync(store, id, token, resume: true);
     }
@@ -122,7 +129,7 @@ internal static class FtpIntake
 
     private static string FolderId(string name)
     {
-        // One inbox folder name identifies one guided drop, including after original cleanup and restore.
+        // Both FTP entry points reserve the same inbox name, including after original cleanup and restore.
         var canonical = OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name;
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes("ftp-accept:" + canonical));
         return Convert.ToHexString(hash.AsSpan(0, 16)).ToLowerInvariant();
@@ -173,6 +180,15 @@ internal static class FtpIntake
         return jobs.SingleOrDefault();
     }
 
+    private static bool HasFtpEvidence(IntakeStore store, string id, IntakeJob job)
+    {
+        var jobs = IntakeJobs.Read(store.Authority.ReadSnapshot());
+        var path = IntakeJobs.Relative(store.Root, job.Source);
+        return File.Exists(Journal(store.Root, id)) ||
+            jobs.Jobs.Any(row => row.Id == job.Id && row.FtpRetry?.Id == id) ||
+            jobs.MaintenanceDeletions.Any(row => row.Id == "ftp-" + id && row.Job == job.Id && row.Path == path);
+    }
+
     private static async Task<FtpSubmission> CompleteAsync(IntakeStore store, string id, CancellationToken token, bool resume = false)
     {
         var target = Incoming(store.Root, id);
@@ -197,12 +213,18 @@ internal static class FtpIntake
         Boundary.Value?.Invoke("intake-completed", job);
         for (var attempt = 0; ; attempt++)
         {
-            if (!File.Exists(Journal(store.Root, id))) break;
             try { await ReconcileAsync(store, id, token); break; }
             catch (IOException) when (attempt < 4 && File.Exists(Journal(store.Root, id)))
             { await Task.Delay(TimeSpan.FromMilliseconds(250), token); }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
-            { throw new IntakeOperationException($"FTP job {jobId}: inspect {target} and {Quarantine(store.Root, id)} before retrying."); }
+            {
+                var locations = new[] { target, Path.Combine(store.Root, WorkArea, id + ".delete"),
+                    Path.Combine(store.Root, WorkArea, id + ".metadata.deleting"),
+                    Path.Combine(store.Root, WorkArea, id + ".zip.deleting") };
+                var existing = locations.Where(Path.Exists).ToArray();
+                throw new IntakeOperationException($"FTP job {jobId}: inspect {string.Join(", ", existing.Length > 0 ? existing : locations)} before retrying.",
+                    new(id, jobId, existing.Length > 0 ? existing : locations));
+            }
         }
         return new(id, jobId, job.State, !Directory.Exists(target), Directory.Exists(target) ? target : null);
     }
@@ -236,27 +258,42 @@ internal static class FtpIntake
     private static async Task ReconcileAsync(IntakeStore store, string id, CancellationToken token)
     {
         using var maintenance = DistributionMaintenanceLease.Acquire(store.Root, false, create: false);
-        using var lease = Lock(store.Root, id);
         var journal = Journal(store.Root, id);
-        if (!File.Exists(journal)) return;
-        var record = ReadTransfer(store.Root, id);
         var target = Incoming(store.Root, id);
-        if (record.Phase == "prepared") record = Move(store.Root, record);
-        var jobId = IntakeStore.JobId(target);
-        var job = store.Find(jobId);
+        if (!File.Exists(journal))
+        {
+            if (FindExact(store, target) is not { State: "pending" or "published" } retryJob ||
+                ReadRetryEvidence(store, retryJob.Id) is null) return;
+            MaintenanceStorage.PrivateDirectory(SafePath.ResolveInsideChecked(store.Root, WorkArea));
+        }
+        using var lease = Lock(store.Root, id);
+        var record = File.Exists(journal) ? ReadTransfer(store.Root, id) : null;
+        if (record?.Phase == "prepared") record = Move(store.Root, record);
+        var job = FindExact(store, target);
         if (job is null || job.State is "waiting" or "validating" or "publishing") return;
+        var jobId = job.Id;
         using var jobLease = store.LockJob(jobId);
         job = store.Get(jobId);
         if (!IntakeJobs.PathComparer.Equals(job.Source, target))
             throw new InvalidDataException("FTP intake job refers to another source.");
         if (job.State is "failed" or "rejected")
         {
+            if (record is null) return;
             if (record.Phase is "delete-intent" or "custody") throw new InvalidDataException("FTP cleanup state changed after deletion intent.");
+            SaveRetryEvidence(store, job, record);
             RemoveJournal(journal);
             return;
         }
         if (job.State is not ("pending" or "published") || job.Snapshot is null)
             return;
+        if (record is null)
+        {
+            var retry = ReadRetryEvidence(store, jobId);
+            if (retry is null) return;
+            if (retry.Id != id) throw new InvalidDataException("FTP retry evidence refers to another upload.");
+            record = new(retry.Id, retry.SourceName, retry.PackageFile, retry.ZipHash, retry.MetadataHash,
+                retry.DirectoryIdentity, retry.ZipIdentity, retry.MetadataIdentity, retry.ZipBytes, "moved");
+        }
         await VerifyDurableSnapshotAsync(job.Snapshot, record, token);
         var quarantine = Quarantine(store.Root, id);
         if (record.Phase == "moved")
@@ -304,6 +341,8 @@ internal static class FtpIntake
         store.Authority.Commit(snapshot =>
         {
             var jobs = IntakeJobs.Read(snapshot);
+            var jobIndex = jobs.Jobs.FindIndex(row => row.Id == jobId);
+            if (jobIndex < 0) throw new InvalidDataException("FTP cleanup job disappeared.");
             var key = "ftp-" + id;
             var relative = IntakeJobs.Relative(store.Root, target);
             var existing = jobs.MaintenanceDeletions.SingleOrDefault(entry => entry.Id == key);
@@ -315,9 +354,29 @@ internal static class FtpIntake
             }
             var now = DateTimeOffset.UtcNow;
             jobs.MaintenanceDeletions.Add(new(key, relative, jobId, record.ZipHash, now));
+            jobs.Jobs[jobIndex] = jobs.Jobs[jobIndex] with { FtpRetry = null };
             return jobs.Plan(new AuthorityEvent(now, "ftp-source-deleted", jobId));
         });
         RemoveJournal(journal);
+    }
+
+    private static RetryEvidence? ReadRetryEvidence(IntakeStore store, string jobId) =>
+        IntakeJobs.Read(store.Authority.ReadSnapshot()).Jobs.Single(row => row.Id == jobId).FtpRetry;
+
+    private static void SaveRetryEvidence(IntakeStore store, IntakeJob job, Transfer record)
+    {
+        var retry = new RetryEvidence(record.Id, record.SourceName, record.PackageFile, record.ZipHash,
+            record.MetadataHash, record.DirectoryIdentity, record.ZipIdentity, record.MetadataIdentity, record.ZipBytes);
+        store.Authority.Commit(snapshot =>
+        {
+            var jobs = IntakeJobs.Read(snapshot);
+            var index = jobs.Jobs.FindIndex(row => row.Id == job.Id);
+            if (index < 0) throw new InvalidDataException("FTP retry job disappeared.");
+            if (jobs.Jobs[index].FtpRetry == retry) return CommitPlan.Audit();
+            if (jobs.Jobs[index].FtpRetry is not null) throw new InvalidDataException("FTP retry evidence changed.");
+            jobs.Jobs[index] = jobs.Jobs[index] with { FtpRetry = retry };
+            return jobs.Plan();
+        });
     }
 
     private static Transfer Move(string root, Transfer record)

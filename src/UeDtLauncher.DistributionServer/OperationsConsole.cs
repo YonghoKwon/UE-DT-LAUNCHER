@@ -79,7 +79,7 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
 
     private async Task AcceptUploadAsync(CancellationToken token)
     {
-        output.WriteLine("다음 할 일: 새 FTP 접수에는 'ftp <완료 폴더>', 재진입에는 'ftp-id <업로드 ID>'를 입력하세요.");
+        output.WriteLine("다음 할 일: FTP는 'ftp <완료 폴더>' 또는 'ftp-id <업로드 ID>', 정확한 incoming 선택은 'incoming <폴더명>'을 입력하세요.");
         var id = await PromptAsync("FTP 접수 선택 또는 기존 업로드 ID·incoming 폴더명 (빈 줄은 취소)", token);
         if (string.IsNullOrEmpty(id)) return;
         var reason = await PromptAsync("승격 사유 또는 승인만 하려면 빈 줄", token);
@@ -91,7 +91,9 @@ public sealed class OperationsConsole(DistributionSettings settings, string conf
             await ReleaseAccept.RunFtpAsync(settings, source, uploadId, reason, reason.Length == 0, input, output, interactive, token);
             return;
         }
-        await ReleaseAccept.RunAsync(settings, id, reason, reason.Length == 0, input, output, interactive, token);
+        var exactIncoming = id.StartsWith("incoming ", StringComparison.Ordinal);
+        await ReleaseAccept.RunAsync(settings, exactIncoming ? id[9..].Trim() : id, reason, reason.Length == 0,
+            input, output, interactive, token, exactIncoming);
     }
 
     private async Task<string?> PromptAsync(string prompt, CancellationToken token)

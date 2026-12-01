@@ -632,6 +632,163 @@ public sealed class PublishPackageTests : IDisposable
             noPromote: true, new StringReader(confirmations), new StringWriter(), interactive: true);
     }
 
+    [Fact]
+    public async Task FtpNameReservationIsSharedByBothIntakeModes()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "shared", valid: true);
+        const string first = "demo/prod/stable/1.0.0/windows-x64";
+        Assert.Equal(0, await ReleaseAccept.RunFtpAsync(settings, source, null, null, true,
+            new StringReader($"승인 {first}\n"), new StringWriter(), true));
+        var original = Assert.Single(store.List());
+        await MakeDrop(inbox, "shared", valid: true, version: "2.0.0");
+        await Assert.ThrowsAsync<IntakeOperationException>(() => FtpIntake.SubmitAsync(store, source, default));
+        var output = new StringWriter();
+        Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, source, null, "fixture", false,
+            new StringReader($"승격 {first}\n"), output, true));
+        Assert.DoesNotContain("승격 대상", output.ToString());
+        Assert.True(Directory.Exists(source));
+        Assert.Equal(original.Id, Assert.Single(store.List()).Id);
+        Assert.Empty(new ReleasePromotions(store).Snapshot().Events);
+
+        var other = await MakeDrop(inbox, "legacy-first", valid: true, version: "3.0.0");
+        var intake = await FtpIntake.SubmitAsync(store, other, default);
+        Assert.Equal(0, await ReleaseAccept.RunFtpAsync(settings, other, null, null, true,
+            new StringReader("승인 demo/prod/stable/3.0.0/windows-x64\n"), new StringWriter(), true));
+        Assert.Equal("published", store.Get(intake.JobId).State);
+    }
+
+    [Fact]
+    public async Task AmbiguousUploadIdDisplaysAllSourcesAndRequiresAnExactSelection()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var ftp = await FtpIntake.SubmitAsync(store, await MakeDrop(inbox, "drop", valid: true), default);
+        var incoming = Path.Combine(store.Root, "incoming");
+        var manual = await store.IngestAsync(await MakeDrop(incoming, ftp.UploadId, valid: true, version: "2.0.0"));
+        var http = await store.IngestAsync(await MakeDrop(incoming, "http-" + ftp.UploadId, valid: true, version: "3.0.0"));
+        var output = new StringWriter();
+        var head = store.Authority.ReadSnapshot().Head.HeadSha256;
+        Assert.Equal(1, await ReleaseAccept.RunAsync(settings, ftp.UploadId, null, true, new StringReader(""), output, true));
+        Assert.Contains($"FTP | ftp-{ftp.UploadId} | {ftp.JobId} | --ftp-upload-id", output.ToString());
+        Assert.Contains($"HTTP | http-{ftp.UploadId} | {http.Id} | --incoming-name", output.ToString());
+        Assert.Contains($"수동 | {ftp.UploadId} | {manual.Id} | --incoming-name", output.ToString());
+        Assert.Equal(head, store.Authority.ReadSnapshot().Head.HeadSha256);
+        Assert.Equal(0, await ReleaseAccept.RunAsync(settings, ftp.UploadId, null, true,
+            new StringReader("approve demo/prod/stable/2.0.0/windows-x64\n"), new StringWriter(), true, exactIncoming: true));
+        Assert.Equal("published", store.Get(manual.Id).State);
+        Assert.Equal("pending", store.Get(http.Id).State);
+        Assert.Equal("pending", store.Get(ftp.JobId).State);
+    }
+
+    [Fact]
+    public async Task FtpRetryUsesDurableOriginalEvidenceBeforeApprovalAndPromotion()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "space-retry", valid: true);
+        var failed = await FtpIntake.SubmitAsync(new IntakeStore(settings, _ => 0), source, default);
+        Assert.Equal("failed", failed.State);
+        Assert.True(Directory.Exists(failed.PreservedAt));
+        FtpIntake.RequireNoPending(store.Root);
+        var evidence = Assert.Single(IntakeJobs.Read(store.Authority.ReadSnapshot()).Jobs).FtpRetry;
+        Assert.Equal(failed.UploadId, evidence?.Id);
+        var reopened = new IntakeStore(settings);
+        reopened.Retry(failed.JobId);
+        const string release = "demo/prod/stable/1.0.0/windows-x64";
+        Assert.Equal(0, await ReleaseAccept.RunFtpAsync(settings, null, failed.UploadId, "fixture", false,
+            new StringReader($"승인 {release}\n승격 {release}\n"), new StringWriter(), true));
+        Assert.False(Directory.Exists(failed.PreservedAt));
+        Assert.Equal("published", reopened.Get(failed.JobId).State);
+        Assert.Equal(release, Assert.Single(new ReleasePromotions(reopened).Snapshot().Events).ReleaseId);
+        Assert.Null(Assert.Single(IntakeJobs.Read(reopened.Authority.ReadSnapshot()).Jobs).FtpRetry);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidPublishedManifestBlocksPromotionPreview(bool copyOtherSignature)
+    {
+        var (ftpId, first, second) = await PublishManifestFixturesAsync();
+        File.Copy(Path.Combine(second.Directory, "manifest.json"), Path.Combine(first.Directory, "manifest.json"), true);
+        if (copyOtherSignature)
+            File.Copy(Path.Combine(second.Directory, "manifest.json.sig"), Path.Combine(first.Directory, "manifest.json.sig"), true);
+        var output = new StringWriter();
+        Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, null, ftpId, "fixture", false,
+            new StringReader($"승격 {first.ReleaseId}\n"), output, true));
+        Assert.DoesNotContain("승격 대상", output.ToString());
+        Assert.Empty(new ReleasePromotions(store).Snapshot().Events);
+    }
+
+    [Fact]
+    public async Task PromotionRejectsASignedManifestChangedWhileConfirmationIsOpen()
+    {
+        var (ftpId, first, _) = await PublishManifestFixturesAsync();
+        var path = Path.Combine(first.Directory, "manifest.json");
+        var manifest = await JsonFiles.ReadAsync<LauncherManifest>(path);
+        manifest.Files[0].Size++;
+        using var input = new CallbackReader($"승격 {first.ReleaseId}\n", () =>
+        {
+            var changed = JsonSerializer.Serialize(manifest, JsonFiles.Options);
+            File.WriteAllText(path, changed);
+            File.WriteAllText(path + ".sig", new ApprovedPublisher(store).Sign(changed));
+        });
+        var output = new StringWriter();
+        Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, null, ftpId, "fixture", false, input, output, true));
+        Assert.Contains("승격 대상", output.ToString());
+        Assert.DoesNotContain("승격 완료", output.ToString());
+        Assert.Empty(new ReleasePromotions(store).Snapshot().Events);
+    }
+
+    private async Task<(string FtpId, PublishedRelease First, PublishedRelease Second)> PublishManifestFixturesAsync()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var ftp = await FtpIntake.SubmitAsync(store, await MakeDrop(inbox, "drop", valid: true), default);
+        var other = await store.IngestAsync(await MakeDrop(Path.Combine(store.Root, "incoming"), "other", valid: true, version: "2.0.0"));
+        var publisher = new ApprovedPublisher(store);
+        return (ftp.UploadId, await publisher.ApproveAsync(ftp.JobId), await publisher.ApproveAsync(other.Id));
+    }
+
+    private sealed class CallbackReader(string input, Action beforeRead) : StringReader(input)
+    {
+        public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            beforeRead();
+            return base.ReadLineAsync(cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task FtpCleanupFailureShowsExactJobAndCustodyLocationWithoutOfferingApproval()
+    {
+        var inbox = Directory.CreateDirectory(Path.Combine(settings.Root, FtpIntake.Inbox)).FullName;
+        var source = await MakeDrop(inbox, "cleanup", valid: true);
+        var output = new StringWriter();
+        IntakeJob? observed = null;
+        string? quarantine = null;
+        var displaced = Path.Combine(root, "displaced.zip");
+        FtpIntake.Boundary.Value = (phase, job) =>
+        {
+            if (phase != "quarantined") return;
+            observed = job;
+            quarantine = Path.Combine(settings.Root, ".ftp-intake", Path.GetFileName(job.Source)[4..] + ".delete");
+            File.Move(Path.Combine(quarantine, "package.zip"), displaced);
+        };
+        try
+        {
+            Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, source, null, null, true,
+                new StringReader(""), output, true));
+        }
+        finally { FtpIntake.Boundary.Value = null; }
+        Assert.NotNull(observed);
+        Assert.NotNull(quarantine);
+        Assert.Contains($"작업 ID: {observed.Id}", output.ToString());
+        Assert.Contains(quarantine, output.ToString());
+        Assert.Contains("콘솔 2번", output.ToString());
+        Assert.DoesNotContain("게시 대상", output.ToString());
+        Assert.True(File.Exists(displaced));
+        Assert.True(File.Exists(Path.Combine(quarantine, "release.json")));
+        Assert.Equal("pending", store.Get(observed.Id).State);
+    }
+
     private sealed class PromotionRaceReader(Action beforePromotion) : StringReader(
         "승인 demo/prod/stable/1.0.0/windows-x64\n승격 demo/prod/stable/1.0.0/windows-x64\n")
     {

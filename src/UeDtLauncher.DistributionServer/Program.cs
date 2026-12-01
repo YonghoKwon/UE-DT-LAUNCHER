@@ -26,6 +26,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("retention-policy show | set [--project ID] [--max-releases-per-track N] [--archive-days D] | unset --project ID. Repeat set/unset with --confirm <preview confirmation> to save settings only.");
     Console.WriteLine("release intake-ftp --source <completed-ftp-folder>; release accept --upload-id id --reason text or --no-promote; append --config server.json.");
     Console.WriteLine("release accept (--source <완료-FTP-폴더> | --ftp-upload-id ID) (--reason <승격-사유> | --no-promote) --config server.json");
+    Console.WriteLine("release accept --incoming-name <정확한 incoming 폴더명> (--reason <승격-사유> | --no-promote) --config server.json");
     Console.WriteLine("console --config server.json: terminal-only Korean guided operations; approvals and promotions remain separate. --error-details shows exception types only.");
     return;
 }
@@ -172,8 +173,12 @@ if (action == "release")
             return;
         }
         var reason = arguments.Contains("--reason") ? RequiredOption("--reason") : null;
-        Environment.ExitCode = await ReleaseAccept.RunAsync(settings, RequiredOption("--upload-id"), reason,
-            arguments.Contains("--no-promote"), Console.In, Console.Out, !Console.IsInputRedirected);
+        var exactIncoming = arguments.Contains("--incoming-name");
+        if (exactIncoming && arguments.Contains("--upload-id"))
+            throw new ArgumentException("Choose one intake selector.");
+        Environment.ExitCode = await ReleaseAccept.RunAsync(settings,
+            RequiredOption(exactIncoming ? "--incoming-name" : "--upload-id"), reason,
+            arguments.Contains("--no-promote"), Console.In, Console.Out, !Console.IsInputRedirected, exactIncoming: exactIncoming);
         return;
     }
     if (command == "intake-ftp")

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using UeDtLauncher.Distribution.Authority;
 
@@ -6,7 +7,8 @@ namespace UeDtLauncher.Distribution;
 internal static class ReleaseAccept
 {
     internal static async Task<int> RunAsync(DistributionSettings settings, string uploadId, string? reason,
-        bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default)
+        bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default,
+        bool exactIncoming = false)
     {
         ReleaseSidecar.Segment(uploadId);
         if (!noPromote && (string.IsNullOrWhiteSpace(reason) || reason.Length > 2048 || reason.Any(char.IsControl)))
@@ -18,7 +20,7 @@ internal static class ReleaseAccept
         }
         var store = new IntakeStore(settings);
         var names = new List<string> { uploadId };
-        if (Guid.TryParseExact(uploadId, "N", out var guid) && guid.ToString("N") == uploadId)
+        if (!exactIncoming && Guid.TryParseExact(uploadId, "N", out var guid) && guid.ToString("N") == uploadId)
             names.AddRange(["http-" + uploadId, "ftp-" + uploadId]);
         var paths = names.Select(name => SafePath.ResolveInsideChecked(store.Root, "incoming/" + name)).ToArray();
         var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -26,7 +28,24 @@ internal static class ReleaseAccept
         while (true)
         {
             var jobs = store.FindBySources(paths);
-            if (jobs.Count > 1) throw new IntakeOperationException("Upload ID refers to more than one job. Specify the exact incoming folder name.");
+            var choices = paths.Where(path => Directory.Exists(path) ||
+                jobs.Any(job => IntakeJobs.PathComparer.Equals(job.Source, path))).ToArray();
+            if (choices.Length > 1)
+            {
+                output.WriteLine("동일한 ID에 여러 접수가 있습니다. 작업을 명시적으로 선택하세요.");
+                foreach (var path in choices)
+                {
+                    var name = Path.GetFileName(path);
+                    var match = jobs.SingleOrDefault(job => IntakeJobs.PathComparer.Equals(job.Source, path));
+                    var kind = name == "ftp-" + uploadId ? "FTP" : name == "http-" + uploadId ? "HTTP" : "수동";
+                    var selector = kind == "FTP" ? $"--ftp-upload-id {uploadId} / ftp-id {uploadId}"
+                        : $"--incoming-name {name} / incoming {name}";
+                    output.WriteLine($"{kind} | {name} | {match?.Id ?? "작업 ID 대기"} | {selector}");
+                }
+                Next(output, "원하는 접수 종류의 선택자로 다시 여세요.");
+                return 1;
+            }
+            if (jobs.Count > 1) throw new IntakeOperationException("The same incoming source is recorded by multiple jobs.");
             if (jobs is [var current] && current.State is not ("waiting" or "validating" or "publishing"))
             {
                 job = current;
@@ -85,8 +104,15 @@ internal static class ReleaseAccept
             Next(output, "기존 작업은 표시된 FTP 업로드 ID로 열고, 새 반입에는 고유한 폴더 이름을 사용하세요.");
             return 1;
         }
+        catch (IntakeOperationException error) when (error.Cleanup is { } cleanup)
+        {
+            output.WriteLine($"FTP 원본 정리 실패 | 업로드 ID: {cleanup.UploadId} | 작업 ID: {cleanup.JobId}");
+            foreach (var path in cleanup.Locations) output.WriteLine("원본 및 정리 자료 확인 위치: " + HumanText.Safe(path));
+            Next(output, "콘솔 2번에서 작업 상태와 비공개 검증 사본을 확인하고, 표시된 위치와 보존된 정리 기록을 점검하세요.");
+            return 1;
+        }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or
-            UnauthorizedAccessException or ArgumentException or JsonException)
+            UnauthorizedAccessException or ArgumentException or JsonException or CryptographicException or FormatException)
         {
             CliErrors.Write(output, error, server: true);
             Next(output, selected is null
@@ -166,6 +192,7 @@ internal static class ReleaseAccept
         var promotions = new ReleasePromotions(store);
         var snapshot = promotions.Inspect(selection);
         var promote = ftp ? $"승격 {published.ReleaseId}" : $"promote {published.ReleaseId} {snapshot.Revision}";
+        string? displayedManifestDigest = null;
         if (ftp)
         {
             output.WriteLine($"현재 권장판: {snapshot.RecommendedRelease ?? "없음"} | 리비전: {snapshot.Revision}");
@@ -175,8 +202,9 @@ internal static class ReleaseAccept
                 Next(output, "현재 권장판을 확인하세요. 이전 버전으로 돌아갈 때는 콘솔 6번에서 별도로 확인하세요.");
                 return 0;
             }
-            var manifest = await JsonFiles.ReadAsync<LauncherManifest>(
-                SafePath.ResolveInsideChecked(published.Directory, "manifest.json"), token);
+            var (manifest, digest) = await DistributionBackup.ReadVerifiedManifestAsync(
+                published.Directory, published.ReleaseId, release, store.Settings, token);
+            displayedManifestDigest = digest;
             build ??= ReadBuild(await SidecarPackageValidator.ReadDocumentAsync(
                 SafePath.ResolveInsideChecked(store.Authority.ReleaseMetadataPath, published.ReleaseId + ".json"), token));
             output.WriteLine("승격 대상");
@@ -194,6 +222,18 @@ internal static class ReleaseAccept
             if (ftp) Next(output, "게시되었습니다. 승격하려면 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
             else output.WriteLine("Published. Promotion confirmation was not received.");
             return 1;
+        }
+        token.ThrowIfCancellationRequested();
+        using var maintenance = ftp ? DistributionMaintenanceLease.Acquire(store.Root, false, create: false) : null;
+        if (displayedManifestDigest is not null)
+        {
+            var current = publisher.FindByJob(job.Id);
+            if (current is null || current.ReleaseId != published.ReleaseId)
+                throw new InvalidDataException("The published release changed after confirmation.");
+            var (_, currentDigest) = await DistributionBackup.ReadVerifiedManifestAsync(
+                current.Directory, current.ReleaseId, current.Metadata, store.Settings, token);
+            if (currentDigest != displayedManifestDigest)
+                throw new InvalidDataException("The signed publication manifest changed after confirmation.");
         }
         token.ThrowIfCancellationRequested();
         var promoted = promotions.Promote(selection, snapshot.Revision, reason!);
