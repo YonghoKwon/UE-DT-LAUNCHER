@@ -196,13 +196,18 @@ public sealed class Prod08AStatusTests
             Invoke(window, "StartCancellableUiOperation", cancellation);
             Invoke(window, "EngineProgress", new LauncherProgress("DownloadProgress", "", BytesDownloaded: 32768,
                 TotalBytes: 65536, PauseAvailable: available));
-            Assert.Equal(available == true, window.GetVisualDescendants().Any(control => Id(control) == "pause-operation"));
-            Assert.True(Find<Button>(window, "cancel-operation").IsEnabled);
-            Assert.Contains("32 KB / 64 KB", Find<TextBlock>(window, "operation-status").Text);
+            Assert.DoesNotContain(window.GetVisualDescendants(), control => Id(control) == "pause-operation");
+            var cancel = Find<Button>(window, "cancel-operation");
+            Assert.True(cancel.IsEnabled);
+            Assert.Equal(available == true ? "다운로드 일시 정지" : "작업 중단", AutomationProperties.GetName(cancel));
+            Assert.Equal("다운로드 중", Find<TextBlock>(window, "operation-status").Text);
+            Assert.Contains("32 KiB / 64 KiB", Find<TextBlock>(window, "download-details").Text);
 
             Invoke(window, "EngineProgress", new LauncherProgress("Apply", ""));
             Assert.False(Find<Button>(window, "cancel-operation").IsEnabled);
             Assert.True(Find<TextBlock>(window, "commit-guidance").IsVisible);
+            Assert.Equal("설치 마무리 중", Find<TextBlock>(window, "operation-status").Text);
+            Assert.False(Find<TextBlock>(window, "download-details").IsVisible);
             Invoke(window, "RequestOperationCancellation");
             Assert.False(cancellation.IsCancellationRequested);
         }

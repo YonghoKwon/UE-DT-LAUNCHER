@@ -71,9 +71,7 @@ public sealed partial class MainWindow : Window
     private FileLogger? _fileLogger;
 
     // Download speed tracking for the status line.
-    private long _speedLastBytes;
-    private long _speedLastTickMs;
-    private double _speedBytesPerSecond;
+    private TextBlock? _downloadDetails;
 
     private string BaseDir => LauncherUpdateStartup.BaseDirectory;
     private string ConfigPath => ResolvePath(_configPathBox?.Text ?? _configDraft ?? _startupOptions.ConfigPath);

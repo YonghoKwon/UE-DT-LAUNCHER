@@ -7,7 +7,7 @@ internal static class WindowsTrayNotification
 {
     private static readonly Guid UserNotificationClass = new("0010890e-8789-413c-adbc-48f5b511b3af");
 
-    internal static void TryShow(string project, bool completed, Action<string> recordFailure)
+    internal static void TryShow(string project, bool completed, bool canLaunch, Action<string> recordFailure)
     {
         RunGuarded(() =>
         {
@@ -15,7 +15,7 @@ internal static class WindowsTrayNotification
             // Shell Show can wait until dismissal. Keep it off both the UI thread and the thread pool.
             var worker = new Thread(() => RunGuarded(() =>
             {
-                if (OperatingSystem.IsWindows()) Show(project, completed);
+                if (OperatingSystem.IsWindows()) Show(project, completed, canLaunch);
             }, recordFailure)) { IsBackground = true };
             worker.SetApartmentState(ApartmentState.STA);
             worker.Start();
@@ -38,8 +38,12 @@ internal static class WindowsTrayNotification
     private static bool IsNonFatal(Exception error) =>
         error is not (OutOfMemoryException or StackOverflowException or AccessViolationException);
 
+    internal static string Message(string project, bool completed, bool canLaunch) => !completed
+        ? $"{project} · 설치 실패. 런처에서 상태 확인"
+        : canLaunch ? $"{project} · 설치 완료. 런처에서 실행" : $"{project} · 설치 완료";
+
     [SupportedOSPlatform("windows")]
-    private static void Show(string project, bool completed)
+    private static void Show(string project, bool completed, bool canLaunch)
     {
         const uint noSound = 0x10;
         const uint respectQuietTime = 0x80;
@@ -51,7 +55,7 @@ internal static class WindowsTrayNotification
             instance = Activator.CreateInstance(type);
             if (instance is not IUserNotification2 notification) return;
             const string title = "DT Launcher";
-            var message = completed ? $"{project} · 설치 완료" : $"{project} · 설치 실패. 런처에서 확인해 주세요.";
+            var message = Message(project, completed, canLaunch);
             notification.SetIconInfo(IntPtr.Zero, title);
             notification.SetBalloonInfo(title, message, (completed ? 1u : 2u) | noSound | respectQuietTime);
             notification.SetBalloonRetry(5000, 0, 0);

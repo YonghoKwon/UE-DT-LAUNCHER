@@ -519,8 +519,8 @@ public sealed class ProjectCardsTests
         Click(fixture.Find<Button>("cancel-operation"));
         await WaitFor(() => !fixture.Model.Running);
 
-        Assert.Equal("프로그램 A — 작업 취소 완료 · 상세 보기", AutomationProperties.GetName(fixture.Find<Button>("card-open-a")));
-        Assert.Contains("작업 취소 완료 · 다시 확인해 주세요.", fixture.Texts());
+        Assert.Equal("프로그램 A — 작업 중단 · 상세 보기", AutomationProperties.GetName(fixture.Find<Button>("card-open-a")));
+        Assert.Contains("작업을 중단했습니다. 설치 상태를 다시 확인해 주세요.", fixture.Texts());
         Assert.Equal("설치 상태 다시 확인", AutomationProperties.GetName(fixture.Find<Button>("card-action-a")));
 
         var beforeRefresh = fixture.Backend.Checks.Count;
@@ -677,7 +677,8 @@ public sealed class ProjectCardsTests
         Click(dialog.GetLogicalDescendants().OfType<Button>().Single(control => Id(control) == "recommendation-change"));
         await WaitFor(() => fixture.Backend.RuntimeReads.Count == 2);
         Assert.Equal(0, fixture.Backend.Executions);
-        Assert.Equal("서버 요청 한도로 60초 대기 중", fixture.Find<TextBlock>("operation-status").Text);
+        Assert.Equal("서버 요청 한도에 도달했습니다. 약 60초 뒤 자동으로 다시 확인합니다.", fixture.Find<TextBlock>("operation-status").Text);
+        Assert.False(fixture.Find<TextBlock>("download-details").IsVisible);
         Assert.True(fixture.Find<Button>("cancel-operation").IsEnabled);
         if (cancelled) Click(fixture.Find<Button>("cancel-operation"));
         else fixture.Backend.PreviousCatalog.SetResult();
@@ -712,7 +713,7 @@ public sealed class ProjectCardsTests
         await WaitFor(() => fixture.Backend.Executions == 1);
         Click(fixture.Find<Button>("cancel-operation"));
         await WaitFor(() => !fixture.Model.Running);
-        Assert.Equal("계속", AutomationProperties.GetName(fixture.Find<Button>("resume-operation")));
+        Assert.Equal("다운로드 이어받기", AutomationProperties.GetName(fixture.Find<Button>("resume-operation")));
 
         fixture.Backend.PreviousRuntime = new(RuntimeState.Running, "fixture", "이전 설치 실행 중");
         Click(fixture.Find<Button>("resume-operation"));

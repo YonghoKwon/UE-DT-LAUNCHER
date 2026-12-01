@@ -636,6 +636,7 @@ public sealed class LauncherEngine : IDisposable
         await using (var target = ScratchIo(() => new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create,
             FileAccess.Write, FileShare.None, bufferSize: cached ? 1 : 4096), cached))
         {
+            onBytes?.Invoke(existingLength);
             const int transferBufferSize = 81920;
             var buffer = ArrayPool<byte>.Shared.Rent(transferBufferSize);
             try

@@ -245,7 +245,7 @@ public sealed partial class MainWindow : Window
             recommendation = CheckedRecommendationFor(context);
             BeginOperation(operation);
             BeginTrayWork(showInstall: !launch || _viewModel.GeneralState != GeneralLauncherState.Ready);
-            Progress(0); ResetSpeedTracking(); StartCancellableUiOperation(operationCancellation);
+            Progress(0); StartCancellableUiOperation(operationCancellation);
             var config = await RunProjectConfig(_selectedProject, DisplaySelectionContext(), repair, launch,
                 token: operationCancellation.Token);
             var progress = CreateUiProgress(history);

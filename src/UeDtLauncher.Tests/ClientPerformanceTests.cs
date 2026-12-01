@@ -61,6 +61,21 @@ public class ClientPerformanceTests
     }
 
     [Fact]
+    public void LastReceivedBytePublishesBeforeVerificationCompletes()
+    {
+        var reports = new List<LauncherProgress>();
+        var files = new[] { new ManifestFile { Path = "app", Size = 100 } };
+        var progress = new DownloadProgressAggregator(files, reports.Add, () => 0);
+        progress.Report(0, 100);
+        var verifying = Assert.Single(reports);
+        Assert.Equal(100, verifying.BytesDownloaded);
+        Assert.Equal(0, verifying.FileIndex);
+        progress.Report(0, 100, completed: true);
+        Assert.Equal(2, reports.Count);
+        Assert.Equal(1, reports[^1].FileIndex);
+    }
+
+    [Fact]
     public void PartialFileTransitionsShareTheGlobalProgressThrottle()
     {
         long clock = 0;
@@ -346,8 +361,16 @@ public class ClientPerformanceTests
         var progress = new List<LauncherProgress>();
         using var engine = new LauncherEngine(fixture.Config, progress.Add, null, false, http);
         using var prepared = await engine.PrepareAsync();
-        Assert.Equal(fixture.Payloads.Values.Single().Length * 2, engine.PerformanceMetrics.NetworkBytes);
-        Assert.Equal(fixture.Payloads.Values.Single().Length, progress.Last(p => p.BytesDownloaded.HasValue).BytesDownloaded);
+        var bytes = fixture.Payloads.Values.Single().Length;
+        Assert.Equal(bytes * 2, engine.PerformanceMetrics.NetworkBytes);
+        Assert.Equal(bytes, progress.Last(p => p.BytesDownloaded.HasValue).BytesDownloaded);
+        var retry = progress.FindIndex(p => p.Stage == "Retry");
+        Assert.True(retry > 0);
+        Assert.Contains(progress.Take(retry), p => p.BytesDownloaded == bytes && p.FileIndex == 0);
+        var restarted = Assert.Single(progress.Skip(retry), p => p.CurrentBytesDownloaded == 0);
+        Assert.Equal(bytes, restarted.BytesDownloaded);
+        Assert.Equal(bytes, restarted.Performance!.NetworkBytes);
+        Assert.Equal(bytes, progress.Last(p => p.BytesDownloaded.HasValue).TotalBytes);
     }
 
     [Fact]

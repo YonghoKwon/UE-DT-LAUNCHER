@@ -373,7 +373,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
             {
                 if (progress.Count >= 256) progress.RemoveAt(0);
                 var item = new ManagedAgentProgress(value.Stage, DiagnosticRedactor.Redact(value.Message), value.Percent,
-                    value.BytesDownloaded, value.TotalBytes, value.FileIndex, value.FileCount, value.Performance, value.PauseAvailable);
+                    value.BytesDownloaded, value.TotalBytes, value.FileIndex, value.FileCount, value.Performance,
+                    value.PauseAvailable, value.CurrentBytesDownloaded);
                 progress.Add(item);
                 progressSink?.Invoke(item);
             }

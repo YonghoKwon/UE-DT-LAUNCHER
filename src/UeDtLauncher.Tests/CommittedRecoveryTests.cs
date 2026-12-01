@@ -51,7 +51,7 @@ public class CommittedRecoveryTests
     {
         using var f=new Fixture(managed,developer);f.Backend.AfterRepair="network";f.Window.Show();f.SetResume();
         await Invoke(f.Window,"TroubleshootAsync");Dispatcher.UIThread.RunJobs();
-        Assert.Equal(1,f.Backend.Executions);Assert.Contains(Button(f.Window,"status-check")!.GetVisualDescendants().OfType<TextBlock>(),t=>t.Text=="상태 다시 확인");
+        Assert.Equal(1,f.Backend.Executions);Assert.Contains(Button(f.Window,"status-check")!.GetVisualDescendants().OfType<TextBlock>(),t=>t.Text=="설치 상태 다시 확인");
         f.Backend.AfterRepair="damaged";var checks=f.Backend.Checks;f.Backend.NextCheck=new(TaskCreationOptions.RunContinuationsAsynchronously);
         if(action=="f6")
         {f.Window.Activate();Button(f.Window,"status-check")!.Focus();f.Window.KeyPressQwerty(Avalonia.Input.PhysicalKey.F6,Avalonia.Input.RawInputModifiers.None);}

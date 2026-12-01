@@ -112,7 +112,7 @@ public sealed partial class MainWindow
         window.Content = null;
         _configPathBox = _logBox = _developerHistoryText = null;
         _statusText = _percentText = _installStateText = _installDetailText = null;
-        _serviceLabel = _stageLabel = _announcer = _downloadCancellationGuidance = null;
+        _serviceLabel = _stageLabel = _announcer = _downloadCancellationGuidance = _downloadDetails = null;
         _progress = null;
         _projectList = null;
         _developerServiceVersion = null;

@@ -138,10 +138,11 @@ public sealed record ManagedAgentProgress(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FileIndex = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FileCount = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LauncherPerformanceMetrics? Performance = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PauseAvailable = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PauseAvailable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CurrentBytesDownloaded = null)
 {
     internal LauncherProgress ToLauncherProgress() => new(Stage, Message, Percent,
-        BytesDownloaded, TotalBytes, FileIndex, FileCount, Performance, PauseAvailable);
+        BytesDownloaded, TotalBytes, FileIndex, FileCount, Performance, PauseAvailable, CurrentBytesDownloaded);
 }
 
 public sealed record ManagedProjectStatus(
