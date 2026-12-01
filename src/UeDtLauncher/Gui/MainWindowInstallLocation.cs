@@ -71,6 +71,8 @@ public sealed partial class MainWindow
             bool SelectionMatches() => dialog.IsVisible && ReferenceEquals(displayed, _config) &&
                 ConfigPath == path && context == DisplaySelectionContext();
             var change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);
+            token.ThrowIfCancellationRequested();
+            if (!CanChangeInstallLocation || !SelectionMatches()) return;
             var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
                 Title = "프로젝트 설치 폴더 선택",
