@@ -238,4 +238,56 @@ public sealed class DistributionBackupTests : IDisposable
             Assert.False(File.Exists(Path.Combine(target,"restore-staged.json")));
         }
     }
+
+    [Fact]
+    public async Task RestoreActivatesPublishedManifestsOnBothSidesOfEightMiB()
+    {
+        const int formerLimit = 8 * 1024 * 1024;
+        var small = await PublishFixtureAsync("1.0.0");
+        Assert.True(new FileInfo(Path.Combine(small.Directory, "manifest.json")).Length < formerLimit);
+        var large = await PublishFixtureAsync("2.0.0");
+        var manifestPath = Path.Combine(large.Directory, "manifest.json");
+        // Trailing JSON whitespace keeps the actual signed inventory small while exercising the byte boundary.
+        var document = (await File.ReadAllTextAsync(manifestPath)).PadRight(formerLimit + 1, ' ');
+        await File.WriteAllTextAsync(manifestPath, document);
+        await File.WriteAllTextAsync(manifestPath + ".sig", new ApprovedPublisher(store).Sign(document));
+        Assert.True(new FileInfo(manifestPath).Length > formerLimit);
+        var backup = Path.Combine(root, "large-manifest-backup");
+        var target = Path.Combine(root, "large-manifest-restore");
+        await DistributionBackup.CreateAsync(settings, backup);
+        await DistributionBackup.StageAsync(backup, target, settings);
+        await DistributionBackup.ActivateAsync(target, settings, true);
+        Assert.False(File.Exists(Path.Combine(target, "restore-staged.json")));
+    }
+
+    [Fact]
+    public async Task PublicationAndRestoreRejectManifestAboveSupportedMaximum()
+    {
+        var published = await PublishFixtureAsync("1.0.0");
+        var manifest = Path.Combine(published.Directory, "manifest.json");
+        using (var file = File.OpenWrite(manifest))
+            file.SetLength(LauncherSecurityConfig.MaximumManifestBytes + 1L);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ApprovedPublisher.ReadPublishedManifestAsync(manifest));
+
+        var backup = Path.Combine(root, "oversize-backup");
+        var target = Path.Combine(root, "oversize-restore");
+        await DistributionBackup.CreateAsync(settings, backup);
+        await DistributionBackup.StageAsync(backup, target, settings);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => DistributionBackup.ActivateAsync(target, settings, true));
+        Assert.Contains("exceeds its limit", error.Message);
+        Assert.True(File.Exists(Path.Combine(target, "restore-staged.json")));
+    }
+
+    private async Task<PublishedRelease> PublishFixtureAsync(string version)
+    {
+        var upload = Path.Combine(settings.Root, "incoming", version);
+        Directory.CreateDirectory(upload);
+        var zip = Path.Combine(upload, "game.zip");
+        using (var archive = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create))
+            archive.CreateEntry("game.exe");
+        await SidecarPackageValidator.GenerateAsync(zip, Path.Combine(upload, "release.json"), new()
+        { ProjectId = "demo", Version = version, Platform = "windows-x64", EntryPoint = "game.exe" });
+        var job = await store.IngestAsync(upload);
+        return await new ApprovedPublisher(store).ApproveAsync(job.Id);
+    }
 }

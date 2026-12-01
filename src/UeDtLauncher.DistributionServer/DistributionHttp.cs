@@ -26,6 +26,7 @@ public static class DistributionHttp
         internal TimeProvider? Clock;
         internal Action<long>? AfterCatalogSnapshotRead;
         internal Action<string>? UploadBoundary;
+        internal Func<string, DeviceAuthenticationState>? CreateAuthentication;
     }
     internal static WebApplication CreateApplicationCore(IntakeStore store,TestHooks? hooks)
     {
@@ -51,7 +52,11 @@ public static class DistributionHttp
             builder.Services.AddHostedService<SignedUploadRecovery>();
         }
         builder.Services.AddSingleton<AuthenticationProcessLease>(_ => new(store.Root));
-        builder.Services.AddSingleton<DeviceAuthenticationState>(_ => new(RequestSignatures.Origin(publicUri)));
+        builder.Services.AddSingleton<DeviceAuthenticationState>(_ =>
+        {
+            var origin = RequestSignatures.Origin(publicUri);
+            return hooks?.CreateAuthentication?.Invoke(origin) ?? new(origin);
+        });
         // Never log request targets: the authentication challenge query and headers are not diagnostics.
         builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
         builder.WebHost.UseUrls(store.Settings.ListenUrl);
@@ -115,7 +120,8 @@ public static class DistributionHttp
                 if (context.Request.Method != "GET" || context.Request.Query.Count != 1 || context.Request.Query["keyId"].Count != 1 ||
                     context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
                 { context.Response.StatusCode = 400; return; }
-                if (address is null || !authentication.AllowChallenge(address.ToString())) { context.Response.StatusCode = 429; return; }
+                if (address is null || !authentication.AllowChallenge(address.ToString()))
+                { context.Response.StatusCode = 429; context.Response.Headers.RetryAfter = "1"; return; }
                 try
                 {
                     // This bounded document has a known length; do not introduce a chunked stream
@@ -198,6 +204,7 @@ public static class DistributionHttp
                 var error = authentication.Consume(proof.KeyId, proof.Nonce, challengeDeadline);
                 if (error is null) return true;
                 context.Response.StatusCode = error == "auth-capacity" ? 429 : 401;
+                if (error == "auth-capacity") context.Response.Headers.RetryAfter = "60";
                 context.Response.Headers["X-UE-DT-Auth-Error"] = error; return false;
             }
             CompiledAccessPolicy policy;

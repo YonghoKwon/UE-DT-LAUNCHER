@@ -11,6 +11,7 @@ namespace UeDtLauncher;
 
 public sealed class LauncherSecurityConfig
 {
+    public const int MaximumManifestBytes = 128 * 1024 * 1024;
     public string AuthenticationMode { get; set; } = "bearer";
     public bool RequireHttps { get; set; } = true;
     public string? CredentialName { get; set; }
@@ -20,7 +21,7 @@ public sealed class LauncherSecurityConfig
     public bool EnforceCatalogFreshness { get; set; } = true;
     public int MaxCatalogAgeHours { get; set; } = 168;
     public int MaxCatalogBytes { get; set; } = 2 * 1024 * 1024;
-    public int MaxManifestBytes { get; set; } = 8 * 1024 * 1024;
+    public int MaxManifestBytes { get; set; } = 32 * 1024 * 1024;
     public int MaxSignatureBytes { get; set; } = 64 * 1024;
     public int MaxManifestFiles { get; set; } = 200_000;
     public long MaxSingleFileBytes { get; set; } = 64L * 1024 * 1024 * 1024;
@@ -94,7 +95,7 @@ public static class LauncherConfigValidator
             throw new InvalidOperationException("schemaVersion 2 production config requires security.credentialName.");
         if (config.Security.MaxCatalogBytes is < 1024 or > 64 * 1024 * 1024)
             throw new InvalidOperationException("security.maxCatalogBytes is outside the supported range.");
-        if (config.Security.MaxManifestBytes is < 1024 or > 128 * 1024 * 1024)
+        if (config.Security.MaxManifestBytes is < 1024 or > LauncherSecurityConfig.MaximumManifestBytes)
             throw new InvalidOperationException("security.maxManifestBytes is outside the supported range.");
         if (config.Security.MaxManifestFiles is < 1 or > 1_000_000)
             throw new InvalidOperationException("security.maxManifestFiles is outside the supported range.");
@@ -195,11 +196,14 @@ public static partial class CredentialStore
 
 public static class SecureHttpClientFactory
 {
-    public static HttpClient Create(LauncherConfig config) => Create(config, allowUploads: false);
+    public static HttpClient Create(LauncherConfig config) => Create(config, allowUploads: false, null);
 
-    public static HttpClient CreateForUpload(LauncherConfig config) => Create(config, allowUploads: true);
+    internal static HttpClient Create(LauncherConfig config, DistributionReadRetry readRetry) =>
+        Create(config, allowUploads: false, readRetry);
 
-    private static HttpClient Create(LauncherConfig config, bool allowUploads)
+    public static HttpClient CreateForUpload(LauncherConfig config) => Create(config, allowUploads: true, null);
+
+    private static HttpClient Create(LauncherConfig config, bool allowUploads, DistributionReadRetry? readRetry)
     {
         LauncherConfigValidator.Validate(config);
         if (allowUploads && (config.SchemaVersion != 3 || config.Security.AuthenticationMode != "request-signature-v1"))
@@ -227,10 +231,14 @@ public static class SecureHttpClientFactory
         var bearer = config.Security.AuthenticationMode == "bearer" ? CredentialStore.Read(config.Security.CredentialName) : null;
         if (config.Security.AuthenticationMode == "bearer" && !string.IsNullOrWhiteSpace(config.Security.CredentialName) && string.IsNullOrWhiteSpace(bearer))
         { handler.Dispose(); throw new InvalidOperationException("Configured Bearer credential is missing; no unauthenticated fallback is allowed."); }
+        var timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+        HttpMessageHandler transport = allowUploads ? handler : new DistributionRequestTimeout(timeout, handler);
         HttpMessageHandler authentication = device is not null
-            ? new DeviceSignatureHandler(config, handler, device, allowUploads)
-            : new BearerCredentialHandler(config, bearer, handler);
-        var client = new HttpClient(authentication) { Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds)) };
+            ? new DeviceSignatureHandler(config, transport, device, allowUploads)
+            : new BearerCredentialHandler(config, bearer, transport);
+        var client = new HttpClient(allowUploads ? authentication
+            : new DistributionReadRetryHandler(readRetry ?? new(), authentication))
+        { Timeout = allowUploads ? timeout : Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("UE-DT-Launcher/1.0");
         return client;
     }

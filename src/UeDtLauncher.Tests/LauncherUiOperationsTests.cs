@@ -92,9 +92,10 @@ public class LauncherUiOperationsTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task PreviousRuntimeUsesOnlyAuthorizedCatalogAndExactRuntimeRequest(bool allowed)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task PreviousRuntimeUsesOnlyAuthorizedCatalogAndExactRuntimeRequest(bool allowed, bool rateLimited)
     {
         var windows = OperatingSystem.IsWindows();
         var endpoint = windows ? "uedt-previous-" + Guid.NewGuid().ToString("N") :
@@ -123,6 +124,16 @@ public class LauncherUiOperationsTests
                 if (stream is NamedPipeServerStream pipe) await pipe.WaitForConnectionAsync(deadline.Token);
                 var request = await ManagedAgentFrameCodec.ReadAsync<ManagedAgentRequest>(stream, deadline.Token);
                 commands.Add(request.Command);
+                if (i == 0 && rateLimited)
+                {
+                    if (request.StreamProgress)
+                        await ManagedAgentFrameCodec.WriteAsync(stream, new ManagedAgentResponse
+                        {
+                            CorrelationId = request.CorrelationId, IsFinal = false,
+                            Progress = [new("RateLimitWait", "waiting", null)]
+                        }, deadline.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(4), deadline.Token);
+                }
                 if (i == 1) Assert.Equal(selection, request.Selection);
                 await ManagedAgentFrameCodec.WriteAsync(stream, new ManagedAgentResponse
                 {
@@ -136,11 +147,13 @@ public class LauncherUiOperationsTests
         var server = ServeAsync();
         try
         {
-            var read = LauncherUiOperations.ReadAuthorizedRuntimeAsync(context, config, deadline.Token, new ManagedAgentClient(endpoint));
+            var progress = new List<LauncherProgress>();
+            var read = LauncherUiOperations.ReadAuthorizedRuntimeAsync(context, config, deadline.Token, new ManagedAgentClient(endpoint), progress.Add);
             if (allowed) Assert.Equal(RuntimeState.Running, (await read)?.State);
             else await Assert.ThrowsAsync<InvalidOperationException>(() => read);
             await server;
             Assert.Equal(allowed ? new[] { "catalog", "runtime-inspect" } : new[] { "catalog" }, commands);
+            if (rateLimited) Assert.Equal("RateLimitWait", Assert.Single(progress).Stage);
         }
         finally
         {

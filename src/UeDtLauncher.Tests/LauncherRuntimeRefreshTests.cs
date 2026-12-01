@@ -285,7 +285,7 @@ public sealed class LauncherRuntimeRefreshTests
         internal readonly List<(ReleaseSelection? Target, ReleaseSelection? Bound)> TrackedBindings = [];
 
         public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context,
-            LauncherConfig config, CancellationToken token = default)
+            LauncherConfig config, CancellationToken token = default, Action<LauncherProgress>? progress = null)
         {
             RuntimeReads++;
             RuntimeSelections.Add(context.Selection);

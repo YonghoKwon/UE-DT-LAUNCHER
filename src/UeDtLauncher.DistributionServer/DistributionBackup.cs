@@ -41,7 +41,7 @@ public static class DistributionBackup
         metadata.Validate();
         if (metadata.ReleaseId != releaseId) throw new InvalidDataException("Release identity differs from its metadata.");
         // Matching two corrupted copies is not a cryptographic verification.
-        var document = System.Text.Encoding.UTF8.GetString(await ReadBoundedAsync(Path.Combine(directory, "manifest.json"), 8 * 1024 * 1024));
+        var document = await ApprovedPublisher.ReadPublishedManifestAsync(Path.Combine(directory, "manifest.json"));
         var signature = JsonSerializer.Deserialize<DetachedSignatureEnvelope>(await ReadBoundedAsync(Path.Combine(directory, "manifest.json.sig"), 64 * 1024), JsonFiles.Options)
             ?? throw new InvalidDataException("Missing release signature.");
         if (signature.SchemaVersion != 2 || signature.Algorithm != "ECDSA-P256-SHA256" || signature.KeyId != settings.SigningKeyId)
@@ -72,11 +72,11 @@ public static class DistributionBackup
         if (!expected.Contains(manifest.EntryPoint) || !expected.SetEquals(Files(filesRoot).Select(path => Path.GetRelativePath(filesRoot, path).Replace('\\', '/'))))
             throw new InvalidDataException("Release payload inventory differs from its signed manifest.");
     }
-    private static async Task<byte[]> ReadBoundedAsync(string path, int limit)
+    internal static async Task<byte[]> ReadBoundedAsync(string path, int limit, CancellationToken token = default)
     {
         await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length > limit) throw new InvalidDataException("Release metadata exceeds its limit.");
-        var bytes = new byte[checked((int)input.Length)]; await input.ReadExactlyAsync(bytes);
+        var bytes = new byte[checked((int)input.Length)]; await input.ReadExactlyAsync(bytes, token);
         return bytes;
     }
     public static object Plan(DistributionSettings settings) => new

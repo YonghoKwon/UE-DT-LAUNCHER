@@ -18,6 +18,12 @@ public sealed partial class MainWindow : Window
 {
     private void EngineProgress(LauncherProgress p)
     {
+        if (p.Stage == "RateLimitWait")
+        {
+            SetStatus(p.Message);
+            AppendLog(p.Message);
+            return;
+        }
         var canPause = p.Stage == "DownloadProgress" && p.PauseAvailable == true && !_presentation.Committing;
         if (!IsDeveloper && _pauseAvailable != canPause)
         {

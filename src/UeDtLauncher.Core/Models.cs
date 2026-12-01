@@ -74,7 +74,7 @@ public sealed class LauncherConfig
 
 public sealed class LauncherPerformanceConfig
 {
-    public long? ResumeCacheBytes { get; set; } // Explicit opt-in budget; null preserves per-request retries only.
+    public long? ResumeCacheBytes { get; set; } // null uses the portable default or keeps the managed cache disabled.
     public int DownloadConcurrency { get; set; } = 2;
     public int HashConcurrency { get; set; } = 2;
     public bool ReusePreviousInstallations { get; set; } = true;

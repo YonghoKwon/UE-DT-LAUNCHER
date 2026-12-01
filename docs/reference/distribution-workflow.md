@@ -461,7 +461,7 @@ UeDtLauncher agent update --project demo --environment dev --channel dev --versi
 첫 archive는 HEAD와 Catalog를 형식 2로 전환합니다. 구 서버 바이너리는 해당 형식을 읽을 수 없습니다. 설치/update와 미리보기·usage만 실행한 상태에서는 형식 1이 유지됩니다. 설치된 시작 도구는 형식 1에서도 공유 잠금으로 archive 적용과 구 서버 시작을 직렬화하며, 확인된 정리 journal이 남아 있으면 해당 작업의 복구를 지원하는 서버만 시작합니다. 상향 이후 현재 번들의 `dt-setup.sh rollback`은 이전 바이너리가 호환되지 않을 경우 서비스 중지 전에 거부하고 상향 전 백업을 안내합니다. 구 번들의 명령도 HEAD 형식 검사에서 서비스 중지 전에 거부됩니다. 이전 형식으로의 복구에는 별도 승인된 상향 전 백업 복구 절차가 필요합니다. 상향된 원본에서 일반 복원 활성화를 할 때는 **현재 원본의 새 백업**을 만들고 다시 stage해야 합니다. 상향 전 백업을 그대로 activate하면 현재 archive 상태와 달라 거부됩니다. 과거 자격이나 순번을 재활성화하는 우회는 금지합니다.
 접수·승인 상태 변경과 다운로드 거부는 권위 이벤트에 기록합니다. `authority/audit.jsonl`은 이벤트에서 복원할 수 있는 조회용 파생 파일입니다. nginx 접근 로그는 토큰을 포함하지 않아야 하며, 서비스 로그와 함께 접근 거부를 확인합니다.
 
-백업/복원은 앞의 전용 CLI로 수행합니다. 미완료 retention을 먼저 정리하고, `backup create/verify`로 HEAD·참조 세대·전체 이벤트·release-meta·audit.jsonl·릴리스 파일의 inventory/hash와 정책을 확인합니다. private signing key는 별도 보호 백업이 필요합니다.
+백업/복원은 앞의 전용 CLI로 수행합니다. 미완료 retention을 먼저 정리하고, `backup create/verify`로 HEAD·참조 세대·전체 이벤트·release-meta·audit.jsonl·릴리스 파일의 inventory/hash와 정책을 확인합니다. 게시와 복원 활성화의 릴리스별 Manifest 상한은 128 MiB입니다. 활성화는 Manifest의 서명과 전체 파일 목록·해시를 검증합니다. private signing key는 별도 보호 백업이 필요합니다.
 
 HTTP 서버는 요청마다 HEAD 원문을 읽고 권한과 서명을 확인합니다. 새 catalog 경로·해시의 메타데이터를 모두 검증한 뒤 Catalog와 개별 다운로드에 공유합니다. 집합 하나를 릴리스·승격 각각 최대 1,024개, 추정 4 MiB까지 재사용합니다. Catalog 응답은 색인 원문을 확인합니다. 자격 영역과 개별 다운로드의 색인은 HEAD 참조가 같으면 검증된 결과를 재사용하며 해당 세대 파일의 존재와 링크를 확인합니다. 다운로드는 선택한 릴리스 및 파일 경로를 확인합니다. 운영 검사·백업·복구는 권위 원문과 관련 메타데이터를 직접 검사합니다.
 

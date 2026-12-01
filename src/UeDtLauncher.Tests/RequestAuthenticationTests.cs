@@ -381,6 +381,38 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         public void Advance(int seconds) => timestamp += seconds * 1000;
     }
     [Fact]
+    public async Task AuthenticationLimitsProvideRetryAfterWithoutExpiringLiveProofs()
+    {
+        var clock = new MonotonicClock();
+        await using var fixture = await Fixture.CreateAsync(_ => { }, new DistributionHttp.TestHooks
+        {
+            CreateAuthentication = origin => new(origin, clock, maxPerKey: 1)
+        });
+        const string path = "/releases/demo/prod/stable/1.0.0/windows-x64/files/game.bin";
+        var challenge = await fixture.Challenge();
+        var proof = fixture.Proof(path);
+        using var initial = await fixture.Send(proof, challenge);
+        Assert.Equal(HttpStatusCode.OK, initial.StatusCode);
+
+        var fresh = await fixture.Challenge();
+        using var capacity = await fixture.Send(fixture.Proof(path), fresh);
+        Assert.Equal(HttpStatusCode.TooManyRequests, capacity.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(60), capacity.Headers.RetryAfter?.Delta);
+        Assert.Equal("auth-capacity", capacity.Headers.GetValues("X-UE-DT-Auth-Error").Single());
+        using var replay = await fixture.Send(proof, challenge);
+        Assert.Equal(HttpStatusCode.Unauthorized, replay.StatusCode);
+
+        for (var count = 2; count < 30; count++) _ = await fixture.Challenge();
+        using var rate = await fixture.Http.GetAsync("/api/v1/auth/challenge?keyId=pc-key");
+        Assert.Equal(HttpStatusCode.TooManyRequests, rate.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(1), rate.Headers.RetryAfter?.Delta);
+
+        clock.Advance(60);
+        var afterExpiry = await fixture.Challenge();
+        using var accepted = await fixture.Send(fixture.Proof(path), afterExpiry, "bytes=3-");
+        Assert.Equal(HttpStatusCode.PartialContent, accepted.StatusCode);
+    }
+    [Fact]
     public async Task HeldDownloadReturns429ThenReleasesSlotWithoutAuthorizationCaching()
     {
         var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

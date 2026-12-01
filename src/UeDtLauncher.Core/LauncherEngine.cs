@@ -9,6 +9,7 @@ public sealed class LauncherEngine : IDisposable
 {
     private readonly LauncherConfig _config;
     private readonly HttpClient _httpClient;
+    private readonly DistributionReadRetry _readRetry;
     private readonly Action<LauncherProgress>? _progress;
     private readonly FileLogger? _fileLogger;
     private readonly bool _echoToConsole;
@@ -32,7 +33,8 @@ public sealed class LauncherEngine : IDisposable
         Action<LauncherProgress>? progress,
         FileLogger? fileLogger,
         bool echoToConsole,
-        HttpClient? httpClient)
+        HttpClient? httpClient,
+        DistributionReadRetry? readRetry = null)
     {
         LauncherConfigValidator.Validate(config);
         _config = config;
@@ -41,8 +43,10 @@ public sealed class LauncherEngine : IDisposable
         _fileLogger = fileLogger;
         _echoToConsole = echoToConsole;
         _ownsHttpClient = httpClient is null;
-        _httpClient = httpClient ?? SecureHttpClientFactory.Create(config);
-        _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+        _readRetry = readRetry ?? new();
+        _readRetry.ReportWait = seconds => Log("RateLimitWait", DistributionReadRetry.WaitMessage(seconds));
+        _httpClient = httpClient ?? SecureHttpClientFactory.Create(config, _readRetry);
+        if (httpClient is not null) _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
     }
 
     public void Dispose()
@@ -69,6 +73,10 @@ public sealed class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            InstallationCommitted = false;
+            ManifestSha256 = null;
+            _resume = null;
+            _retainedPartialDownload = 0;
             ManifestDocument? resumedDocument = null;
             if (_config.ExpectedResumeManifestSha256 is not null)
             {
@@ -92,9 +100,16 @@ public sealed class LauncherEngine : IDisposable
                 (stage, message, percent) => Log(stage, message, percent),
                 cancellationToken);
             var remoteManifest = manifestDocument.Manifest;
+            _readRetry.SetFileCount(remoteManifest.Files.Count);
             var manifestJson = manifestDocument.Json;
             ManifestSha256 = ResumeCache.Digest(manifestJson);
-            _resume = ResumeCache.Open(_config, manifestDocument);
+            try { _resume = ResumeCache.Open(_config, manifestDocument); }
+            catch (Exception ex) when (!_config.IsManagedDeployment &&
+                ex is (IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException))
+            {
+                _resume = null;
+                Log("Download", "이어받기 캐시를 열 수 없어 준비 폴더로 다운로드합니다.");
+            }
             var previousInstallations = await PreviousInstallationReuse.DiscoverAsync(
                 _config, manifestDocument, targetExisted, cancellationToken);
 
@@ -116,6 +131,9 @@ public sealed class LauncherEngine : IDisposable
                                     + packagesToPrepare.Sum(package => Math.Max(0, package.Size));
                 DiskSpace.EnsureAvailable(_config.StagingDir, requiredBytes, (stage, message) => Log(stage, message));
                 DiskSpace.EnsureAvailable(_config.InstallDir, requiredBytes, (stage, message) => Log(stage, message));
+                if (!_config.IsManagedDeployment && _resume is not null &&
+                    DiskSpace.AvailableBytes(_config.StagingDir) is { } available)
+                    _resume.LimitAdditionalBytes(available - requiredBytes - requiredBytes / 10);
 
                 Log("Download", "Downloading changed files to staging...", 35);
                 await PrepareStagingAsync(plan, remoteManifest, previousInstallations, cancellationToken);
@@ -147,7 +165,14 @@ public sealed class LauncherEngine : IDisposable
     {
         var started = Stopwatch.GetTimestamp();
         try { return await CommitPreparedCoreAsync(prepared, cancellationToken); }
-        finally { _performance.AddApply(started); ReportPerformance(); }
+        finally
+        {
+            if (InstallationCommitted && !_config.IsManagedDeployment && _resume is not null &&
+                !_resume.ClearCompleted(_config.StateRootDir, prepared.RemoteManifest.Files))
+                Log("Cache", "설치는 완료됐지만 이어받기 캐시 일부를 정리하지 못했습니다.");
+            _performance.AddApply(started);
+            ReportPerformance();
+        }
     }
 
     private async Task<string?> CommitPreparedCoreAsync(
@@ -404,7 +429,12 @@ public sealed class LauncherEngine : IDisposable
                 var stagingPath = SafePath.ResolveInsideChecked(_config.StagingDir, file.Path);
                 Directory.CreateDirectory(Path.GetDirectoryName(stagingPath)!);
                 if (_resume is not null && await _resume.TryCopyAsync(file, stagingPath, token))
-                { _performance.AddReusedBytes(file.Size); progress.Report(index, file.Size, completed: true); return; }
+                {
+                    _performance.AddReusedBytes(file.Size);
+                    _readRetry.FileCompleted();
+                    progress.Report(index, file.Size, completed: true);
+                    return;
+                }
                 if (previousInstallations is null || !await previousInstallations.TryCopyAsync(file, stagingPath, HashMatchesAsync, _performance, token))
                 {
                     var downloadUri = ResolveDownloadUri(_config, remote, file);
@@ -412,6 +442,7 @@ public sealed class LauncherEngine : IDisposable
                         (bytes, retainedPartial) => progress.Report(index, bytes, retainedPartial: retainedPartial), token);
                 }
                 if (_resume is not null) await _resume.StoreAsync(file, stagingPath, token);
+                _readRetry.FileCompleted();
                 progress.Report(index, file.Size, completed: true);
             }, cancellationToken);
         }
@@ -433,27 +464,63 @@ public sealed class LauncherEngine : IDisposable
 
     private int _retainedPartialDownload;
     internal bool RetainedPartialDownload => Volatile.Read(ref _retainedPartialDownload) != 0;
+    internal Action<string>? BeforeStagingVerification { get; set; }
+    private sealed class CacheScratchIOException(Exception inner) : IOException("Resume cache scratch I/O failed.", inner);
 
     private async Task DownloadWithRetryAsync(Uri uri, string targetPath, ManifestFile file, Action<long, bool>? onBytes, CancellationToken cancellationToken)
     {
         // A private randomized scratch file cannot alias another manifest entry such as app.download.
         // The same scratch path is retained across retries so Range resume still works.
-        using var cacheReservation=_resume?.ReservePartial(file);
-        var tempPath = cacheReservation?.Path ?? targetPath + ".download-" + Guid.NewGuid().ToString("N");
         try
         {
-            await TransferWithRetryAsync(uri, targetPath, file, tempPath,
-                onBytes is null ? null : bytes => onBytes(bytes, cacheReservation is not null && bytes > 0 && bytes < file.Size), cancellationToken);
+            using var cacheReservation = ScratchIo(() => _resume?.ReservePartial(file), cached: true);
+            if (cacheReservation is not null)
+            {
+                try
+                {
+                    var cachedPath = cacheReservation.Path;
+                    var complete = ScratchIo(() => File.Exists(cachedPath) && new FileInfo(cachedPath).Length == file.Size, cached: true);
+                    if (complete && await VerifyScratchAsync(cachedPath, file, cancellationToken, cached: true))
+                    {
+                        _performance.AddReusedBytes(file.Size);
+                        onBytes?.Invoke(file.Size, false);
+                    }
+                    else
+                    {
+                        await TransferWithRetryAsync(uri, file, cachedPath,
+                            onBytes is null ? null : bytes => onBytes(bytes, bytes > 0 && bytes < file.Size), cancellationToken, cached: true);
+                    }
+                    // A placement failure retries the move with the same verified bytes. It cannot restart the transfer.
+                    await PlaceStagedFileAsync(cachedPath, targetPath, file, cancellationToken);
+                    return;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (HasPartialDownload(cacheReservation.Path, file.Size))
+                        Interlocked.Exchange(ref _retainedPartialDownload, 1);
+                    throw;
+                }
+            }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (CacheScratchIOException)
         {
-            if (cacheReservation is not null && HasPartialDownload(cacheReservation.Path, file.Size))
-                Interlocked.Exchange(ref _retainedPartialDownload, 1);
-            throw;
+            Log("Cache", "이어받기 캐시에 쓸 수 없어 준비 폴더에 파일을 다시 다운로드합니다.");
+        }
+        var scratch = targetPath + ".download-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await TransferWithRetryAsync(uri, file, scratch,
+                onBytes is null ? null : bytes => onBytes(bytes, false), cancellationToken);
+            await PlaceStagedFileAsync(scratch, targetPath, file, cancellationToken);
+        }
+        finally
+        {
+            DeletePlacementScratch(scratch);
         }
     }
 
-    private async Task TransferWithRetryAsync(Uri uri, string targetPath, ManifestFile file, string tempPath, Action<long>? onBytes, CancellationToken cancellationToken)
+    private async Task TransferWithRetryAsync(Uri uri, ManifestFile file, string tempPath,
+        Action<long>? onBytes, CancellationToken cancellationToken, bool cached = false)
     {
         Exception? lastError = null;
         var maxAttempts = Math.Max(1, _config.MaxRetryCount);
@@ -461,12 +528,20 @@ public sealed class LauncherEngine : IDisposable
         {
             try
             {
-                await DownloadFileAsync(uri, targetPath, tempPath, file.Size, onBytes, cancellationToken);
-                if (!await HashMatchesAsync(targetPath, file.Sha256, cancellationToken))
+                await DownloadFileAsync(uri, tempPath, file.Size, onBytes, cancellationToken, cached);
+                if (!await VerifyScratchAsync(tempPath, file, cancellationToken, cached))
                     throw new IOException($"SHA-256 mismatch after download: {file.Path}");
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (HttpStatusFailureException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                throw;
+            }
+            catch (CacheScratchIOException)
             {
                 throw;
             }
@@ -509,32 +584,56 @@ public sealed class LauncherEngine : IDisposable
         return ex is IOException or System.Net.Sockets.SocketException or TaskCanceledException;
     }
 
-    private async Task DownloadFileAsync(Uri uri, string targetPath, string tempPath, long expectedSize, Action<long>? onBytes, CancellationToken cancellationToken)
+    private static T ScratchIo<T>(Func<T> action, bool cached)
     {
-        var existingLength = File.Exists(tempPath) ? new FileInfo(tempPath).Length : 0;
+        try { return action(); }
+        catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+        { throw new CacheScratchIOException(ex); }
+    }
+
+    private static async Task ScratchIoAsync(Func<Task> action, bool cached)
+    {
+        try { await action(); }
+        catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+        { throw new CacheScratchIOException(ex); }
+    }
+
+    private async Task<bool> VerifyScratchAsync(string path, ManifestFile file, CancellationToken cancellationToken, bool cached)
+    {
+        try { return await HashMatchesAsync(path, file.Sha256, cancellationToken); }
+        catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+        { throw new CacheScratchIOException(ex); }
+    }
+
+    private async Task DownloadFileAsync(Uri uri, string tempPath, long expectedSize,
+        Action<long>? onBytes, CancellationToken cancellationToken, bool cached)
+    {
+        var existingLength = ScratchIo(() => File.Exists(tempPath) ? new FileInfo(tempPath).Length : 0, cached);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (existingLength > 0 && existingLength < expectedSize) request.Headers.Range = new RangeHeaderValue(existingLength, null);
 
         using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        HttpFailures.EnsureSuccess(response);
         if (existingLength > 0 && response.StatusCode != HttpStatusCode.PartialContent)
         {
             existingLength = 0;
-            await DeleteFileWithRetryAsync(tempPath, cancellationToken);
+            await ScratchIoAsync(() => DeleteFileWithRetryAsync(tempPath, cancellationToken), cached);
         }
-        HttpFailures.EnsureSuccess(response);
         if (existingLength > 0)
         {
             var rangeError = ValidateResumeResponse(response, existingLength, expectedSize);
             if (rangeError is not null)
             {
-                await DeleteFileWithRetryAsync(tempPath, cancellationToken);
+                await ScratchIoAsync(() => DeleteFileWithRetryAsync(tempPath, cancellationToken), cached);
                 throw new IOException(rangeError);
             }
         }
 
         await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
-        await using (var target = new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None))
+        // Unbuffer cached writes so a local write error is reported at the scratch boundary, including on cancellation.
+        await using (var target = ScratchIo(() => new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create,
+            FileAccess.Write, FileShare.None, bufferSize: cached ? 1 : 4096), cached))
         {
             var buffer = new byte[81920];
             var written = existingLength;
@@ -543,18 +642,19 @@ public sealed class LauncherEngine : IDisposable
             {
                 _performance.AddNetworkBytes(read);
                 if (written + read > expectedSize) throw new IOException("File body exceeds the manifest size.");
-                await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                try { await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken); }
+                catch (Exception ex) when (cached && ex is (IOException or UnauthorizedAccessException))
+                { throw new CacheScratchIOException(ex); }
                 written += read;
                 onBytes?.Invoke(written);
             }
 
-            await target.FlushAsync(cancellationToken);
+            await ScratchIoAsync(() => target.FlushAsync(cancellationToken), cached);
             onBytes?.Invoke(written);
         }
 
-        var actualSize = new FileInfo(tempPath).Length;
+        var actualSize = ScratchIo(() => new FileInfo(tempPath).Length, cached);
         if (actualSize != expectedSize) throw new IOException($"Size mismatch. Expected {expectedSize}, actual {actualSize}.");
-        await MoveFileWithRetryAsync(tempPath, targetPath, cancellationToken);
     }
 
     internal static string? ValidateResumeResponse(HttpResponseMessage response, long existingLength, long expectedSize)
@@ -565,6 +665,45 @@ public sealed class LauncherEngine : IDisposable
         if (range?.From != existingLength) return "HTTP Content-Range start did not match the requested resume offset.";
         if (expectedSize > 0 && range.Length != expectedSize) return "HTTP Content-Range total did not match the manifest size.";
         return null;
+    }
+
+    private async Task PlaceStagedFileAsync(string sourcePath, string targetPath, ManifestFile file, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+        try
+        {
+            File.Move(sourcePath, targetPath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A read-shared file may be readable but cannot be renamed on Windows.
+            var copyPath = targetPath + ".download-" + Guid.NewGuid().ToString("N");
+            var ownsCopy = false;
+            try
+            {
+                await using (var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                await using (var copy = new FileStream(copyPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    ownsCopy = true;
+                    await source.CopyToAsync(copy, token);
+                }
+                await MoveFileWithRetryAsync(copyPath, targetPath, token);
+            }
+            finally
+            {
+                if (ownsCopy) DeletePlacementScratch(copyPath);
+            }
+        }
+        BeforeStagingVerification?.Invoke(targetPath);
+        if (new FileInfo(targetPath).Length != file.Size || !await HashMatchesAsync(targetPath, file.Sha256, token))
+            throw new IOException($"SHA-256 or size mismatch after staging: {file.Path}");
+    }
+
+    private static void DeletePlacementScratch(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private static async Task MoveFileWithRetryAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
@@ -788,6 +927,7 @@ public sealed class LauncherEngine : IDisposable
                     manifestPaths,
                     packagePaths));
                 prepared.AppliedPackageHashes[package.Id] = package.Sha256;
+                _readRetry.FileCompleted();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

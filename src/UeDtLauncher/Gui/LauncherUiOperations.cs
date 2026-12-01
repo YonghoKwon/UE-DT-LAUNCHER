@@ -57,7 +57,8 @@ internal interface ILauncherUiBackend
 {
     Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context,LauncherConfig config,Action<LauncherProgress> progress,CancellationToken token=default);
     Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context,LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default);
-    Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
+    Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config,
+        CancellationToken token = default, Action<LauncherProgress>? progress = null) =>
         Task.FromResult<RuntimeObservation?>(null);
     Task<RuntimeObservation?> ReadTrackedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
         ReadAuthorizedRuntimeAsync(context, config, token);
@@ -66,8 +67,9 @@ internal sealed class LauncherUiBackend : ILauncherUiBackend
 {
     public Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context,LauncherConfig config,Action<LauncherProgress> progress,CancellationToken token=default)=>LauncherUiOperations.CheckAsync(context,config,progress,token);
     public Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext context,LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default)=>LauncherUiOperations.ExecuteAsync(context,config,repair,launch,progress,logger,token);
-    public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
-        LauncherUiOperations.ReadAuthorizedRuntimeAsync(context, config, token);
+    public Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config,
+        CancellationToken token = default, Action<LauncherProgress>? progress = null) =>
+        LauncherUiOperations.ReadAuthorizedRuntimeAsync(context, config, token, progress: progress);
     public Task<RuntimeObservation?> ReadTrackedRuntimeAsync(LauncherUiOperationContext context, LauncherConfig config, CancellationToken token = default) =>
         LauncherUiOperations.ReadTrackedRuntimeAsync(context, config, token);
 }
@@ -114,14 +116,15 @@ internal static class LauncherUiOperations
     }
 
     internal static async Task<RuntimeObservation?> ReadAuthorizedRuntimeAsync(LauncherUiOperationContext context,
-        LauncherConfig config, CancellationToken token, ManagedAgentClient? agent = null)
+        LauncherConfig config, CancellationToken token, ManagedAgentClient? agent = null, Action<LauncherProgress>? progress = null)
     {
         var selection = context.Selection ?? throw new InvalidDataException("Runtime inspection requires an exact release.");
         context.Pin(config);
         if (context.Managed)
         {
             var client = agent ?? new ManagedAgentClient();
-            var authorization = await client.SendAsync("catalog", cancellationToken: token);
+            var authorization = await client.SendStreamingAsync("catalog", null,
+                value => progress?.Invoke(value.ToLauncherProgress()), timeout: TimeSpan.FromMinutes(5), cancellationToken: token);
             authorization.ThrowIfFailed();
             var catalog = authorization.Catalog ?? throw new InvalidDataException("The Agent did not return an authorized catalog.");
             var release = CatalogResolver.SelectRelease(catalog, config);
@@ -135,7 +138,8 @@ internal static class LauncherUiOperations
 
         return await Task.Run(async () =>
         {
-            using var http = SecureHttpClientFactory.Create(config);
+            using var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
+                progress?.Invoke(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds)))));
             await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
             if (!config.CatalogAuthenticated || config.SelectedRelease != selection)
                 throw new InvalidDataException("The runtime release is not authorized by the signed catalog.");
@@ -206,7 +210,9 @@ internal static class LauncherUiOperations
         }
         return await Task.Run(async ()=>
         {
-            using var http=SecureHttpClientFactory.Create(config);
+            var readRetry = new DistributionReadRetry(seconds =>
+                progress(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+            using var http=SecureHttpClientFactory.Create(config, readRetry);
             await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
             var registry=new OperationRegistry(Path.Combine(config.StateRootDir,"operations"));
             using var operation=registry.Begin(Guid.NewGuid().ToString("N"),RuntimeIdentities.Current(),config.SelectedRelease,token,repair?"repair":"update");
@@ -218,7 +224,7 @@ internal static class LauncherUiOperations
                 if(running?.ManifestSha256 is { } digest)operation.Bind(config.SelectedRelease,digest);
                 if(value.Stage=="Download")operation.Phase("Downloading");else if(value.Stage=="Apply")operation.Phase("Applying");
                 progress(value);
-            },logger,echoToConsole:false);
+            },logger,echoToConsole:false,httpClient:null,readRetry);
             Task? supervisorExited = null;
             engine.SupervisorStarted = process => supervisorExited = ObserveSupervisorExitAsync(process);
             running=engine;

@@ -31,6 +31,8 @@ flowchart LR
 
 nginx를 통해 허용된 PC가 Catalog·파일을 받습니다. 관리형에서는 업데이트 서비스가 설치하고, 런처는 사용자 세션에서 앱을 실행합니다.
 
+서버 요청 한도에 도달하면 런처가 대기 시간을 표시하고 자동으로 다시 시도합니다. Portable 설치는 기본 4 GiB 범위에서 중단된 다운로드를 이어받고, 설치가 성공하면 해당 캐시를 정리합니다. [런처 사용 가이드](docs/reference/guide-03-launcher-usage.md)
+
 Windows portable GUI와 Linux portable CLI는 권한이 있는 런처 권장판을 받아 다음 시작에 적용합니다. 기존에 설정된 PC는 최초 한 번 신뢰한 ZIP으로 실행 파일을 같은 경로에 덮어씁니다. 관리형 런처 업데이트는 관리자가 진행합니다. [portable 런처 업데이트](docs/reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)
 
 ## 배포 흐름

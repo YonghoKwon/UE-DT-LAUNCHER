@@ -31,7 +31,8 @@ public static class ServiceRunner
     {
         var service = config.ServiceMode ?? new ServiceModeConfig();
         ValidateServiceConfig(service);
-        using var http = SecureHttpClientFactory.Create(config);
+        var readRetry = new DistributionReadRetry(seconds => logger.Log("RateLimitWait", DistributionReadRetry.WaitMessage(seconds)));
+        using var http = SecureHttpClientFactory.Create(config, readRetry);
         await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
         var remote = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
         using var serviceGate = RuntimeServiceState.Lock(config);
@@ -39,7 +40,7 @@ public static class ServiceRunner
         RuntimeServiceState.RequireSelection(config, remote.Manifest.Version);
         config.LaunchAfterUpdate = false; config.RepairMode = false;
         string? backup;
-        using (var engine = new LauncherEngine(config, null, logger))
+        using (var engine = new LauncherEngine(config, null, logger, echoToConsole: true, httpClient: null, readRetry))
         using (var prepared = await engine.PrepareAsync(token))
         {
             if (prepared.RemoteManifest.Version != remote.Manifest.Version) throw new InvalidDataException("Service release changed during preparation.");
