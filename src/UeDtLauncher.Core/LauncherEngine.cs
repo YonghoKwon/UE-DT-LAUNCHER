@@ -464,6 +464,7 @@ public sealed class LauncherEngine : IDisposable
 
     private int _retainedPartialDownload;
     internal bool RetainedPartialDownload => Volatile.Read(ref _retainedPartialDownload) != 0;
+    internal Action<string>? BeforeStagingVerification { get; set; }
     private sealed class CacheScratchIOException(Exception inner) : IOException("Resume cache scratch I/O failed.", inner);
 
     private async Task DownloadWithRetryAsync(Uri uri, string targetPath, ManifestFile file, Action<long, bool>? onBytes, CancellationToken cancellationToken)
@@ -490,7 +491,7 @@ public sealed class LauncherEngine : IDisposable
                             onBytes is null ? null : bytes => onBytes(bytes, bytes > 0 && bytes < file.Size), cancellationToken, cached: true);
                     }
                     // A placement failure retries the move with the same verified bytes. It cannot restart the transfer.
-                    await MoveFileWithRetryAsync(cachedPath, targetPath, cancellationToken);
+                    await PlaceStagedFileAsync(cachedPath, targetPath, file, cancellationToken);
                     return;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -510,12 +511,11 @@ public sealed class LauncherEngine : IDisposable
         {
             await TransferWithRetryAsync(uri, file, scratch,
                 onBytes is null ? null : bytes => onBytes(bytes, false), cancellationToken);
-            await MoveFileWithRetryAsync(scratch, targetPath, cancellationToken);
+            await PlaceStagedFileAsync(scratch, targetPath, file, cancellationToken);
         }
         finally
         {
-            try { File.Delete(scratch); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            DeletePlacementScratch(scratch);
         }
     }
 
@@ -665,6 +665,45 @@ public sealed class LauncherEngine : IDisposable
         if (range?.From != existingLength) return "HTTP Content-Range start did not match the requested resume offset.";
         if (expectedSize > 0 && range.Length != expectedSize) return "HTTP Content-Range total did not match the manifest size.";
         return null;
+    }
+
+    private async Task PlaceStagedFileAsync(string sourcePath, string targetPath, ManifestFile file, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+        try
+        {
+            File.Move(sourcePath, targetPath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A read-shared file may be readable but cannot be renamed on Windows.
+            var copyPath = targetPath + ".download-" + Guid.NewGuid().ToString("N");
+            var ownsCopy = false;
+            try
+            {
+                await using (var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                await using (var copy = new FileStream(copyPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    ownsCopy = true;
+                    await source.CopyToAsync(copy, token);
+                }
+                await MoveFileWithRetryAsync(copyPath, targetPath, token);
+            }
+            finally
+            {
+                if (ownsCopy) DeletePlacementScratch(copyPath);
+            }
+        }
+        BeforeStagingVerification?.Invoke(targetPath);
+        if (new FileInfo(targetPath).Length != file.Size || !await HashMatchesAsync(targetPath, file.Sha256, token))
+            throw new IOException($"SHA-256 or size mismatch after staging: {file.Path}");
+    }
+
+    private static void DeletePlacementScratch(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private static async Task MoveFileWithRetryAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)

@@ -195,9 +195,10 @@ public class ClientPerformanceTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task LockedStagingDestinationDoesNotRedownloadOrLeaveOwnedScratch(bool useCache)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task LockedStagingDestinationDoesNotRedownloadOrLeaveOwnedScratch(bool useCache, bool releaseDuringPlacement)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture(1);
@@ -214,6 +215,8 @@ public class ClientPerformanceTests
         var destination = Path.Combine(config.StagingDir, file.Path);
         config.MaxRetryCount = 1;
         FileStream? locked = null;
+        FileSystemWatcher? watcher = null;
+        var copying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
             using var handler = new PayloadHandler(fixture.Manifest, fixture.Payloads)
@@ -224,10 +227,27 @@ public class ClientPerformanceTests
                     if (locked is not null) return;
                     File.WriteAllText(destination, "protected staging file");
                     locked = File.Open(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (releaseDuringPlacement)
+                    {
+                        watcher = new FileSystemWatcher(config.StagingDir, "*.download-*");
+                        watcher.Created += (_, _) => copying.TrySetResult();
+                        watcher.EnableRaisingEvents = true;
+                    }
                 }
             };
             using var http = new HttpClient(handler);
             using var engine = new LauncherEngine(config, null, null, false, http);
+            if (releaseDuringPlacement)
+            {
+                var preparing = engine.PrepareAsync();
+                await copying.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                locked!.Dispose();
+                using var prepared = await preparing;
+                Assert.Equal(1, handler.Requests);
+                Assert.Equal(fixture.Payloads[file.Path], File.ReadAllBytes(destination));
+                Assert.Empty(Directory.EnumerateFiles(config.StagingDir, "*.download-*", SearchOption.AllDirectories));
+                return;
+            }
             await Assert.ThrowsAnyAsync<Exception>(() => engine.PrepareAsync());
             Assert.Equal(1, handler.Requests);
             Assert.Equal("protected staging file", File.ReadAllText(destination));
@@ -242,7 +262,78 @@ public class ClientPerformanceTests
                 Assert.Empty(Directory.EnumerateFiles(config.StagingDir, "*.download-*", SearchOption.AllDirectories));
             }
         }
-        finally { locked?.Dispose(); }
+        finally { watcher?.Dispose(); locked?.Dispose(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadSharedCompletePartialStagesByCopyWithoutNetwork(bool corruptStaging)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture(1);
+        var config = fixture.Config;
+        config.SelectedRelease = new("demo", "prod", "stable", "windows-x64", "2.0.0");
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        config.ManifestSignatureUrl = config.ManifestUrl + ".sig";
+        config.ManifestPublicKeyPath = Path.Combine(fixture.Root, "pub.pem");
+        File.WriteAllText(config.ManifestPublicKeyPath, key.ExportSubjectPublicKeyInfoPem());
+        var document = JsonSerializer.Serialize(fixture.Manifest, JsonFiles.Options);
+        var file = Assert.Single(fixture.Manifest.Files);
+        var bytes = fixture.Payloads[file.Path];
+        var partial = ResumeCache.Open(config, new(fixture.Manifest, document, true))!.Partial(file);
+        File.WriteAllBytes(partial, bytes);
+        using var reader = File.Open(partial, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var handler = new PayloadHandler(fixture.Manifest, fixture.Payloads)
+        { Signature = ManifestSignatureVerifier.Sign(document, key.ExportPkcs8PrivateKeyPem()) };
+        using var http = new HttpClient(handler);
+        using var engine = new LauncherEngine(config, null, null, false, http);
+        if (corruptStaging)
+        {
+            engine.BeforeStagingVerification = path => File.WriteAllBytes(path, Enumerable.Repeat((byte)5, bytes.Length).ToArray());
+            var error = await Assert.ThrowsAsync<IOException>(() => engine.PrepareAsync());
+            Assert.Contains("mismatch after staging", error.Message);
+            Assert.False(File.Exists(config.InstallStatePath));
+        }
+        else
+        {
+            using var prepared = await engine.PrepareAsync();
+            Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(config.StagingDir, file.Path)));
+        }
+        Assert.Equal(0, handler.Requests);
+        Assert.Equal(bytes, File.ReadAllBytes(partial));
+        Assert.Empty(Directory.EnumerateFiles(config.StagingDir, "*.download-*", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DirectStagingMoveChecksFinalBytesWithoutAnotherDownload(bool useCache)
+    {
+        using var fixture = new Fixture(1);
+        var config = fixture.Config;
+        config.SelectedRelease = new("demo", "prod", "stable", "windows-x64", "2.0.0");
+        if (!useCache) config.Performance.ResumeCacheBytes = 0;
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        config.ManifestSignatureUrl = config.ManifestUrl + ".sig";
+        config.ManifestPublicKeyPath = Path.Combine(fixture.Root, "pub.pem");
+        File.WriteAllText(config.ManifestPublicKeyPath, key.ExportSubjectPublicKeyInfoPem());
+        var document = JsonSerializer.Serialize(fixture.Manifest, JsonFiles.Options);
+        using var handler = new PayloadHandler(fixture.Manifest, fixture.Payloads)
+        { Signature = ManifestSignatureVerifier.Sign(document, key.ExportPkcs8PrivateKeyPem()) };
+        using var http = new HttpClient(handler);
+        using var engine = new LauncherEngine(config, null, null, false, http);
+        engine.BeforeStagingVerification = path =>
+        {
+            var bytes = File.ReadAllBytes(path);
+            bytes[0] ^= 1;
+            File.WriteAllBytes(path, bytes);
+        };
+        var error = await Assert.ThrowsAsync<IOException>(() => engine.PrepareAsync());
+        Assert.Contains("mismatch after staging", error.Message);
+        Assert.Equal(1, handler.Requests);
+        Assert.False(File.Exists(config.InstallStatePath));
+        Assert.Empty(Directory.EnumerateFiles(config.StagingDir, "*.download-*", SearchOption.AllDirectories));
     }
 
     [Fact]
