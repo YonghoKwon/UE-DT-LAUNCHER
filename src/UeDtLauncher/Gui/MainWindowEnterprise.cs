@@ -484,7 +484,7 @@ public sealed partial class MainWindow
                 PrimaryActionKind.Install or PrimaryActionKind.Update => LauncherIconKind.Download,
                 _ => LauncherIconKind.Refresh
             };
-        var primary=EnterpriseButton(_configurationError is not null?"설정 다시 확인":_readOnlyRecoveryFollowUp?"설치 상태 다시 확인":IsDeveloper?"실행":GeneralActionText(),"primary-action",async (_,_)=>{if(IsDeveloper && _configurationError is null)await RunAsync(false,true);else await ExecutePrimaryActionAsync();},true,icon:primaryIcon);
+        var primary=EnterpriseButton(_configurationError is not null?"설정 다시 확인":_readOnlyRecoveryFollowUp?"상태 다시 확인":IsDeveloper?"실행":GeneralActionText(),"primary-action",async (_,_)=>{if(IsDeveloper && _configurationError is null)await RunAsync(false,true);else await ExecutePrimaryActionAsync();},true,icon:primaryIcon);
         primary.Tag="general-primary-action"; primary.IsEnabled=HasProject&&_viewModel.PrimaryAction!=PrimaryActionKind.Disabled&&!_running;
         if(IsDeveloper)primary.IsEnabled=HasProject&&!_running;
         SetShortcut(primary, Key.F5, $"{AutomationProperties.GetName(primary)} 버튼 실행");
@@ -502,8 +502,8 @@ public sealed partial class MainWindow
         if (canResume)
             actions.Children.Add(EnterpriseButton(_retainedPartialDownload == true ? "다운로드 이어받기" : "다시 다운로드", "resume-operation", async (_, _) => await ResumeUiOperationAsync(), icon: LauncherIconKind.Download));
         if (_viewModel.GeneralState != GeneralLauncherState.RuntimeBlocked && _presentation.ErrorCode is not null &&
-            _presentation.Retry is { } retry && !(canResume && ResumeDuplicatesRetry()))
-            actions.Children.Add(EnterpriseButton(retry.Operation == LauncherUiOperation.Check ? "설치 상태 다시 확인" : "다시 시도", "retry-operation", async (_, _) => await RetryCurrentAsync(), icon: LauncherIconKind.Refresh));
+            _presentation.Retry is not null && !(canResume && ResumeDuplicatesRetry()))
+            actions.Children.Add(EnterpriseButton("다시 시도", "retry-operation", async (_, _) => await RetryCurrentAsync(), icon:LauncherIconKind.Refresh));
         foreach(var item in actions.Children)item.Margin=new Thickness(0,0,LauncherVisualTokens.SpaceSm,0);
         panel.Children.Add(actions);
         _statusText=Identify(Txt(_presentation.Title,LauncherVisualTokens.FontBody,true),"operation-status","작업 상태");
