@@ -96,6 +96,7 @@ public static partial class Program
             return 0;
         }
 
+        using var configuration = config.PortableConfigGeneration?.OpenCurrent();
         var fileLogger = new FileLogger(config.LogDir);
         var reporter = new ConsoleProgressReporter();
         // Route both catalog resolution and the engine through the reporter so the CLI shows a single

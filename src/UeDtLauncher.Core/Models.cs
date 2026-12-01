@@ -15,6 +15,7 @@ public sealed class LauncherConfig
     public string? CatalogUrl { get; set; }
     public string? DistributionServerUrl { get; set; }
     [JsonIgnore] public string? VersionedInstallRoot { get; set; }
+    [JsonIgnore] internal PortableConfigGeneration? PortableConfigGeneration { get; set; }
     [JsonIgnore] public ReleaseSelection? SelectedRelease { get; set; }
     [JsonIgnore] public ManagedClientPresentation? ManagedPresentation { get; set; }
     [JsonIgnore] public string? ManagedIntegrationWarning { get; set; }

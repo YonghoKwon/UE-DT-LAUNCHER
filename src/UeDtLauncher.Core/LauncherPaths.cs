@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
@@ -19,7 +20,16 @@ public static partial class LauncherPaths
         bool readOnly = false)
     {
         var fullConfigPath = Path.GetFullPath(configPath);
-        var config = await JsonFiles.ReadAsync<LauncherConfig>(fullConfigPath, cancellationToken);
+        LauncherConfig config;
+        if (OperatingSystem.IsWindows())
+        {
+            var original = await File.ReadAllBytesAsync(fullConfigPath, cancellationToken);
+            await using var stream = new MemoryStream(original, writable: false);
+            config = await JsonSerializer.DeserializeAsync<LauncherConfig>(stream, JsonFiles.Options, cancellationToken)
+                ?? throw new InvalidDataException("런처 설정을 읽을 수 없습니다.");
+            if (!config.IsManagedDeployment) config.PortableConfigGeneration = new(fullConfigPath, original);
+        }
+        else config = await JsonFiles.ReadAsync<LauncherConfig>(fullConfigPath, cancellationToken);
         ResolveValidatedInPlace(config, fullConfigPath, readOnly);
         return config;
     }

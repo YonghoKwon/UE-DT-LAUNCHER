@@ -94,10 +94,10 @@ public sealed partial class MainWindow
         return dialog;
     }
     private async Task<bool> ShowConfirmationAsync(string title, Control body, string actionLabel,
-        string cancelLabel = "취소", bool allowHidden = false)
+        string cancelLabel = "취소", bool allowHidden = false, Window? ownerOverride = null)
     {
         if (_releasePresentation && !IsPresentationVisible && !allowHidden) return false;
-        var owner = allowHidden && !IsPresentationVisible ? null : PresentationWindow;
+        var owner = ownerOverride ?? (allowHidden && !IsPresentationVisible ? null : PresentationWindow);
         Window? dialog = null;
         var confirmed = false;
         var cancel = Identify(SecondaryButton(cancelLabel, (_, _) => dialog!.Close(), 40), "dialog-cancel", cancelLabel);

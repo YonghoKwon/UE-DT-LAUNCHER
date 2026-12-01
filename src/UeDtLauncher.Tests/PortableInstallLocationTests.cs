@@ -1,0 +1,340 @@
+using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json.Nodes;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.LogicalTree;
+using UeDtLauncher.Gui;
+using Xunit;
+
+namespace UeDtLauncher.Tests;
+
+public sealed class PortableInstallLocationTests
+{
+    [Fact]
+    public void UpdatingExistingJsonKeepsUnknownFieldsAndTheLegacyOverride()
+    {
+        var document = JsonNode.Parse("""
+            {
+              "InstallDir": "old-global",
+              "unknown": {"keep":true},
+              "Projects": [
+                {"ProjectId":"demo","InstallPath":"old-project","extra":42},
+                {"projectId":"other","installPath":"untouched"}
+              ]
+            }
+            """)!.AsObject();
+        PortableInstallLocation.UpdateJson(document, "demo", "new-project", legacyOverride: true);
+        Assert.Equal("old-global", (string?)document["InstallDir"]);
+        Assert.Equal("new-project", (string?)document["Projects"]![0]!["InstallPath"]);
+        Assert.Equal("untouched", (string?)document["Projects"]![1]!["installPath"]);
+        Assert.Equal(42, (int?)document["Projects"]![0]!["extra"]);
+        PortableInstallLocation.UpdateJson(document, "demo", "new-global", legacyOverride: false);
+        Assert.Equal("new-global", (string?)document["InstallDir"]);
+        Assert.True((bool?)document["unknown"]!["keep"]);
+        Assert.Null(document["installDir"]);
+    }
+
+    [Theory]
+    [InlineData("installed-manifest.json")]
+    [InlineData("install-state.json")]
+    [InlineData("runtime-state.json")]
+    [InlineData("transaction.json")]
+    [InlineData("staging/file.partial")]
+    [InlineData("operations/operation.json")]
+    public void ExistingInstallationOrWorkBlocksChangingTheFirstRoot(string relative)
+    {
+        using var fixture = new Fixture();
+        PortableInstallLocation.EnsurePreinstall(fixture.OldRoot, fixture.StateRoot);
+        Assert.False(Directory.Exists(fixture.OldRoot));
+        Assert.False(Directory.Exists(fixture.StateRoot));
+        var record = Path.Combine(fixture.StateRoot, "demo", "prod", "stable", "1.0.0", "windows-x64", relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        File.WriteAllText(record, "existing");
+        Assert.Throws<InvalidOperationException>(() => PortableInstallLocation.EnsurePreinstall(fixture.OldRoot, fixture.StateRoot));
+        Assert.Equal("existing", File.ReadAllText(record));
+    }
+
+    [Fact]
+    public void DestinationChecksCombinedSpaceAndTheLongestProjectedFile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var plan = fixture.Destination(bytes: 1000);
+        Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(plan, _ => 2199));
+        Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(plan, _ => null));
+        PortableInstallLocation.ValidateDestination(plan, _ => 2200);
+        Assert.Throws<PathTooLongException>(() => PortableInstallLocation.ValidateDestination(
+            plan with { Files = [new string('a', 235) + ".bin"] }, _ => long.MaxValue));
+        Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(
+            plan with { ProtectedPaths = [Path.Combine(plan.InstallDirectory, "logs")] }, _ => long.MaxValue));
+        var existing = Path.Combine(plan.InstallDirectory, "payload.bin");
+        File.WriteAllText(existing, "untouched");
+        Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(plan, _ => long.MaxValue));
+        Assert.Equal("untouched", File.ReadAllText(existing));
+    }
+
+    [Fact]
+    public void WriteProbeRespectsTheDirectoryAclAndRemovesItsOwnFile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var target = new DirectoryInfo(fixture.TargetRoot);
+        PortableInstallLocation.ProbeWrite(target.FullName);
+        Assert.Empty(target.EnumerateFileSystemInfos());
+        using var identity = WindowsIdentity.GetCurrent();
+        var original = target.GetAccessControl();
+        var restricted = target.GetAccessControl();
+        restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles, AccessControlType.Deny));
+        try
+        {
+            target.SetAccessControl(restricted);
+            Assert.Throws<UnauthorizedAccessException>(() => PortableInstallLocation.ProbeWrite(target.FullName));
+            Assert.Empty(target.EnumerateFileSystemInfos());
+        }
+        finally { target.SetAccessControl(original); }
+    }
+
+    [Fact]
+    public void EffectiveInstallDirectoryProbeDetectsInheritedWriteDenial()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var root = new DirectoryInfo(fixture.TargetRoot);
+        var effective = Path.Combine(root.FullName, "demo", "prod", "stable", "1.0.0", "windows-x64");
+        PortableInstallLocation.ProbeInstallDirectory(root.FullName, effective);
+        Assert.Empty(root.EnumerateFileSystemInfos());
+
+        using var identity = WindowsIdentity.GetCurrent();
+        var original = root.GetAccessControl();
+        var restricted = root.GetAccessControl();
+        restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles,
+            InheritanceFlags.ContainerInherit, PropagationFlags.InheritOnly, AccessControlType.Deny));
+        try
+        {
+            root.SetAccessControl(restricted);
+            PortableInstallLocation.ProbeWrite(root.FullName);
+            Assert.Throws<UnauthorizedAccessException>(() => PortableInstallLocation.ProbeInstallDirectory(root.FullName, effective));
+            Assert.Empty(root.EnumerateFileSystemInfos());
+        }
+        finally { root.SetAccessControl(original); }
+    }
+
+    [Fact]
+    public async Task ApplyRechecksTheOriginalSettingsAndAtomicallyChangesOnlyTheInstallRoot()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var config = new LauncherConfig { ProjectId = "demo" };
+        var context = new LauncherUiOperationContext(false, "demo", "prod", "stable", "windows-x64", "latest", null, null);
+        var original = "{\"projectId\":\"demo\",\"installDir\":\"app\",\"custom\":42}";
+        await File.WriteAllTextAsync(fixture.ConfigPath, original);
+        var stale = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, config, context, CancellationToken.None);
+        var externallyChanged = original.Replace("42", "43", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(fixture.ConfigPath, externallyChanged);
+        Assert.Throws<InvalidOperationException>(() => stale.Apply(fixture.Destination(), CancellationToken.None));
+        Assert.Equal(externallyChanged, await File.ReadAllTextAsync(fixture.ConfigPath));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.TargetRoot));
+
+        var fresh = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, config, context, CancellationToken.None);
+        fresh.Apply(fixture.Destination(), CancellationToken.None);
+        var updated = JsonNode.Parse(await File.ReadAllTextAsync(fixture.ConfigPath))!;
+        Assert.Equal(fixture.TargetRoot, (string?)updated["installDir"]);
+        Assert.Equal(43, (int?)updated["custom"]);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.TargetRoot));
+    }
+
+    [Fact]
+    public async Task LocationChangeAndSeparateInstallationsCannotUseDifferentGenerationsOfOneConfig()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var displayed = new LauncherConfig { ProjectId = "demo" };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, displayed);
+        var before = await File.ReadAllBytesAsync(fixture.ConfigPath);
+        var stale = await LauncherPaths.LoadResolvedAsync(fixture.ConfigPath, readOnly: true);
+        var other = await LauncherPaths.LoadResolvedAsync(fixture.ConfigPath, readOnly: true);
+        other.ProjectId = "other";
+        LauncherPaths.ResolveInPlace(other, fixture.ConfigPath);
+        var context = new LauncherUiOperationContext(false, "demo", "prod", "stable", "windows-x64", "latest", null, null);
+        var change = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, displayed, context, CancellationToken.None);
+        var plan = fixture.Destination();
+
+        using (var held = InstallationMutationLease.AcquireMaintenance(plan.ExistingConfiguration))
+            Assert.Throws<InvalidOperationException>(() => change.Apply(plan, CancellationToken.None));
+        using (var held = InstallationMutationLease.AcquireMaintenance(other))
+            Assert.Throws<IOException>(() => change.Apply(plan, CancellationToken.None));
+        Assert.Equal(before, await File.ReadAllBytesAsync(fixture.ConfigPath));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.TargetRoot));
+
+        change.Apply(plan, CancellationToken.None);
+        Assert.Equal(fixture.TargetRoot, (await JsonFiles.ReadAsync<LauncherConfig>(fixture.ConfigPath)).InstallDir);
+        Assert.Throws<InvalidOperationException>(() => InstallationMutationLease.Acquire(stale));
+        Assert.False(File.Exists(RuntimeStore.RecordPath(stale)));
+        Assert.False(Directory.Exists(fixture.OldRoot));
+    }
+
+    [Fact]
+    public async Task TwoProjectsCannotSaveLocationChangesToTheSameConfigConcurrently()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var displayed = new LauncherConfig
+        {
+            Projects = [new() { ProjectId = "first", InstallPath = "old-first" },
+                new() { ProjectId = "second", InstallPath = "old-second" }]
+        };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, displayed);
+        var before = await File.ReadAllBytesAsync(fixture.ConfigPath);
+        var first = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, displayed, Context("first"), CancellationToken.None);
+        var second = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, displayed, Context("second"), CancellationToken.None);
+        var firstPlan = Plan("first");
+        var secondPlan = Plan("second");
+        Assert.NotEqual(LauncherPaths.UpdateLockPath(firstPlan.ExistingConfiguration),
+            LauncherPaths.UpdateLockPath(secondPlan.ExistingConfiguration));
+
+        using var entered = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var holding = Task.Run(() =>
+        {
+            using var settingLock = PortableInstallLocation.OpenConfigurationSaveMutex(fixture.ConfigPath);
+            Assert.True(settingLock.WaitOne(TimeSpan.FromSeconds(5)));
+            try
+            {
+                entered.Set();
+                Assert.True(finish.Wait(TimeSpan.FromSeconds(5)));
+                first.Apply(firstPlan, CancellationToken.None);
+            }
+            finally { settingLock.ReleaseMutex(); }
+        });
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            var error = Assert.Throws<IOException>(() => second.Apply(secondPlan, CancellationToken.None));
+            Assert.Contains("변경 중", error.Message);
+            Assert.Equal(before, await File.ReadAllBytesAsync(fixture.ConfigPath));
+        }
+        finally
+        {
+            finish.Set();
+            await holding;
+        }
+
+        Assert.Throws<InvalidOperationException>(() => second.Apply(secondPlan, CancellationToken.None));
+        var saved = await JsonFiles.ReadAsync<LauncherConfig>(fixture.ConfigPath);
+        Assert.Equal(firstPlan.Root, saved.Projects.Single(project => project.ProjectId == "first").InstallPath);
+        Assert.Equal("old-second", saved.Projects.Single(project => project.ProjectId == "second").InstallPath);
+
+        static LauncherUiOperationContext Context(string project) =>
+            new(false, project, "prod", "stable", "windows-x64", "latest", null, null);
+        PortableInstallLocation.Destination Plan(string project)
+        {
+            var root = Directory.CreateDirectory(Path.Combine(fixture.TargetRoot, project)).FullName;
+            var existing = new LauncherConfig
+            {
+                ProjectId = project, StateRootDir = fixture.StateRoot,
+                InstallDir = LauncherPaths.ResolveConfigRelative(fixture.ConfigPath, "old-" + project)
+            };
+            LauncherPaths.ResolveInPlace(existing, fixture.ConfigPath);
+            return fixture.Destination() with
+            {
+                Root = root, InstallDirectory = root, StagingDirectory = existing.StagingDir,
+                ExistingConfiguration = existing
+            };
+        }
+    }
+    [AvaloniaTheory]
+    [InlineData(false, GeneralLauncherState.NotInstalled)]
+    [InlineData(false, GeneralLauncherState.Ready)]
+    [InlineData(true, GeneralLauncherState.NotInstalled)]
+    public void SettingsOfferChangeOnlyForPortableBeforeInstallation(bool managed, GeneralLauncherState state)
+    {
+        using var fixture = new Fixture();
+        var model = new LauncherDashboardViewModel(LauncherEdition.General)
+        {
+            Config = new()
+            {
+                DeploymentMode = managed ? "managed-agent" : "portable",
+                ProjectId = "demo", Projects = [new() { ProjectId = "demo" }]
+            },
+            GeneralState = state
+        };
+        var window = new MainWindow(new(fixture.ConfigPath, LauncherConfigSource.Explicit, false), model, new(), false);
+        window.Show();
+        var settings = window.ShowEnterpriseSettings(false);
+        try
+        {
+            var tabs = settings.GetLogicalDescendants().OfType<TabControl>().Single();
+            tabs.SelectedIndex = 0;
+            var change = settings.GetLogicalDescendants().OfType<Button>().Distinct().SingleOrDefault(
+                button => AutomationProperties.GetAutomationId(button) == "settings-install-location-change");
+            if (managed || !OperatingSystem.IsWindows()) Assert.Null(change);
+            else Assert.Equal(state == GeneralLauncherState.NotInstalled, Assert.IsType<Button>(change).IsEnabled);
+            if (managed) Assert.Contains(settings.GetLogicalDescendants().OfType<TextBlock>(),
+                text => text.Text == "업데이트 서비스에서 관리");
+        }
+        finally { settings.Close(); window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void StandaloneCatalogLocationUsesTheInstallationContextRatherThanTheDisplayedRelease()
+    {
+        using var fixture = new Fixture();
+        var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        var model = new LauncherDashboardViewModel(LauncherEdition.General)
+        {
+            Config = new()
+            {
+                ProjectId = "demo", CatalogUrl = "https://fixture.invalid/catalog",
+                Projects = [new() { ProjectId = "demo" }]
+            },
+            Catalog = new()
+            {
+                Releases = [new()
+                {
+                    ProjectId = "demo", Environment = "prod", Channel = "stable", Version = "1.0.0",
+                    Platform = platform, IsLatest = true
+                }]
+            }
+        };
+        var window = new MainWindow(new(fixture.ConfigPath, LauncherConfigSource.Explicit, false), model, new(), false);
+        try
+        {
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var context = Assert.IsType<LauncherUiOperationContext>(
+                typeof(MainWindow).GetMethod("CaptureUiOperation", flags)!.Invoke(window, [null]));
+            var display = Assert.IsType<LauncherUiOperationContext>(
+                typeof(MainWindow).GetMethod("DisplaySelectionContext", flags, null, Type.EmptyTypes, null)!.Invoke(window, null));
+            Assert.Null(context.Selection);
+            Assert.Equal("1.0.0", display.Selection?.Version);
+            var matches = typeof(MainWindow).GetMethod("IsSameInstallLocationSelection", flags)!;
+            Assert.Equal(true, matches.Invoke(window, [model.Config, fixture.ConfigPath, context]));
+            model.Config.Channel = "beta";
+            Assert.Equal(false, matches.Invoke(window, [model.Config, fixture.ConfigPath, context]));
+        }
+        finally { window.Close(); }
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("uedt-location-");
+        public string ConfigPath => Path.Combine(_directory.FullName, "launcher.json");
+        public string OldRoot => Path.Combine(_directory.FullName, "app");
+        public string StateRoot => Path.Combine(_directory.FullName, ".state");
+        public string TargetRoot => Path.Combine(_directory.FullName, "new");
+
+        public Fixture() => Directory.CreateDirectory(TargetRoot);
+
+        public PortableInstallLocation.Destination Destination(long bytes = 16)
+        {
+            var existing = new LauncherConfig { ProjectId = "demo", InstallDir = OldRoot, StateRootDir = StateRoot };
+            LauncherPaths.ResolveInPlace(existing, ConfigPath);
+            return new(TargetRoot, TargetRoot, StateRoot, existing.StagingDir, bytes,
+                ["bin/game.exe"], [ConfigPath, StateRoot], existing);
+        }
+
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
+}
