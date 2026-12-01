@@ -118,6 +118,148 @@ public sealed class ClientEnrollmentTests
     }
 
     [Fact]
+    public async Task RegisteredPcConsoleConfirmsAddressAndTrackChangesAndPreservesTheOtherClient()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        await fixture.AddBundleAsync("pc-b", "pc-b-key");
+        Assert.Equal(0, (await fixture.RunAsync(extra: ["--allow-upload"])).Code);
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        var other = JsonSerializer.Serialize(policy.Clients.Single(row => row.Id == "pc-b"), JsonFiles.Options);
+        using var input = new StringReader(string.Join("\n",
+            "13", "1", "1", "192.0.2.40", "NO",
+            "13", "1", "1", "192.0.2.41/32", "UPDATE pc-a",
+            "13", "pc-a", "2", "demo:dev:beta", "UPDATE pc-a",
+            "13", "pc-a", "3", "demo:prod:stable", "UPDATE pc-a", "0"));
+        using var output = new StringWriter();
+        await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
+
+        var transcript = output.ToString();
+        Assert.Contains("확인 불일치 또는 EOF", transcript);
+        Assert.Contains("변경 후 | IP/CIDR 192.0.2.41/32", transcript);
+        Assert.Contains("트랙 추가 demo:dev:beta", transcript);
+        Assert.Contains("업로드 권한은 별도 승인입니다", transcript);
+        Assert.Contains("트랙 제거 demo:prod:stable", transcript);
+        Assert.Contains("등록 PC 정책 변경 완료 · pc-a", transcript);
+        policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        var updated = policy.Clients.Single(row => row.Id == "pc-a");
+        Assert.Equal("192.0.2.41/32", Assert.Single(updated.Addresses));
+        Assert.Equal("demo:dev:beta", ClientEnrollment.ClientGrantTrack(Assert.Single(updated.Grants)));
+        Assert.Empty(updated.UploadGrants ?? []);
+        Assert.Equal(other, JsonSerializer.Serialize(policy.Clients.Single(row => row.Id == "pc-b"), JsonFiles.Options));
+        var authority = AuthorityStore.InspectExisting(fixture.Settings.Root);
+        var changes = authority.Store.ReadAudit(authority)
+            .Where(row => row.Action is "client-address-changed" or "client-track-added" or "client-track-removed").ToArray();
+        Assert.Equal(["client-address-changed", "client-track-added", "client-track-removed"], changes.Select(row => row.Action));
+        Assert.All(changes, row => Assert.StartsWith("pc-a/", row.Job));
+        Assert.EndsWith("/demo:dev:beta", changes[1].Job);
+        Assert.EndsWith("/demo:prod:stable", changes[2].Job);
+    }
+
+    [Fact]
+    public async Task RegisteredPcPreviewRejectsStaleAndDuplicateApprovalsAndPreservesVersionRestrictions()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        Assert.Equal(0, (await fixture.RunAsync()).Code);
+        var path = fixture.Settings.PolicyPath;
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(path);
+        var existing = Assert.Single(Assert.Single(policy.Clients).Grants);
+        existing.Versions.Add("1.0");
+        await JsonFiles.WriteAsync(path, policy);
+
+        var duplicate = new ClientEnrollment.ClientPolicyEdit("pc-a", "add-track", Track: "demo:prod:stable");
+        Assert.False((await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, duplicate)).Changed);
+        var track = new ClientEnrollment.ClientPolicyEdit("pc-a", "add-track", Track: "demo:dev:beta");
+        var address = new ClientEnrollment.ClientPolicyEdit("pc-a", "set-address", Address: "192.0.2.60");
+        var before = fixture.Snapshot();
+        var stale = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, track);
+        Assert.Equal(before, fixture.Snapshot());
+        var addressPreview = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, address);
+        await ClientEnrollment.ApplyClientEditAsync(fixture.Settings, address, addressPreview.Confirmation);
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, stale.Confirmation));
+
+        var preview = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, track);
+        await ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, preview.Confirmation);
+        var applied = fixture.Snapshot();
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, preview.Confirmation));
+        Assert.Equal(applied, fixture.Snapshot());
+        var actual = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(path)).Clients);
+        Assert.Equal("1.0", Assert.Single(actual.Grants.Single(grant => grant.Environment == "prod").Versions));
+        Assert.Empty(actual.UploadGrants ?? []);
+
+        await ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-a", null, false);
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.PreviewClientEditAsync(fixture.Settings, track));
+    }
+
+    [Fact]
+    public async Task RegisteredPcTrackAdditionRejectsAnOrphanedUploadGrant()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        Assert.Equal(0, (await fixture.RunAsync()).Code);
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        Assert.Single(policy.Clients).UploadGrants = ["upload:demo:dev:beta"];
+        await JsonFiles.WriteAsync(fixture.Settings.PolicyPath, policy);
+        var before = fixture.Snapshot();
+
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.PreviewClientEditAsync(fixture.Settings,
+            new("pc-a", "add-track", Track: "demo:dev:beta")));
+        Assert.Equal(before, fixture.Snapshot());
+    }
+
+    [Theory]
+    [InlineData("before-policy")]
+    [InlineData("after-policy")]
+    [InlineData("after-audit-head")]
+    public async Task RegisteredPcTrackRecoveryResumesOnlyTheApprovedEditAndAuditsOnce(string boundary)
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "pc-a-key");
+        Assert.Equal(0, (await fixture.RunAsync()).Code);
+        var track = new ClientEnrollment.ClientPolicyEdit("pc-a", "add-track", Track: "demo:dev:beta");
+        var preview = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, track);
+        Action fail = () => throw new IOException("injected client policy interruption");
+        try
+        {
+            if (boundary == "after-audit-head")
+                AuthorityDisk.Boundary.Value = point => { if (point == AuthorityBoundary.HeadDirectoryFlush) fail(); };
+            await Assert.ThrowsAnyAsync<IOException>(() => ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, preview.Confirmation,
+                boundary == "before-policy" ? fail : null, boundary == "after-policy" ? fail : null));
+        }
+        finally { AuthorityDisk.Boundary.Value = null; }
+
+        Assert.Equal(track, await ClientEnrollment.PendingClientEditAsync(fixture.Settings));
+        Assert.Equal(503, await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-a"));
+        Assert.Null(await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-b"));
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.PreviewClientEditAsync(fixture.Settings,
+            track with { Track = "wrong:prod:stable" }));
+        var recovery = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, track);
+        Assert.True(recovery.Resumed);
+        Assert.NotEqual(preview.Confirmation, recovery.Confirmation);
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, preview.Confirmation));
+        if (boundary == "after-policy")
+        {
+            using var input = new StringReader("13\n1\nNO\n13\n1\nRESUME pc-a\n0\n");
+            using var transcript = new StringWriter();
+            await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, transcript, true).RunAsync();
+            Assert.Contains("확인 불일치 또는 EOF", transcript.ToString());
+            Assert.Contains("등록 PC 정책 변경 완료 · pc-a", transcript.ToString());
+        }
+        else await ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, recovery.Confirmation);
+        Assert.Null(await ClientEnrollment.PendingClientEditAsync(fixture.Settings));
+        var applied = fixture.Snapshot();
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, recovery.Confirmation));
+        Assert.Equal(applied, fixture.Snapshot());
+        var authority = AuthorityStore.InspectExisting(fixture.Settings.Root);
+        Assert.Single(authority.Store.ReadAudit(authority), row => row.Action == "client-track-added");
+    }
+
+    [Fact]
     public void ObservationDigestUsesPlatformIndependentJson()
     {
         var request = new DeviceEnrollmentBundle(1, "pc-a", "pc-a-key", "test\nkey", "fixture", ["192.0.2.44"],

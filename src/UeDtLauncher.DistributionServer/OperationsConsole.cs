@@ -60,7 +60,7 @@ public sealed partial class OperationsConsole(DistributionSettings settings, str
                     case "10": OperationsConsoleTables.Usage(output, StorageMaintenance.Usage(settings)); break;
                     case "11": await ReleasePolicyAsync(token); break;
                     case "12": await AcceptUploadAsync(token); break;
-                    case "13": ClientEnrollment.WriteClientTable(output, await ClientEnrollment.ListClientsAsync(settings)); break;
+                    case "13": await ManageRegisteredClientAsync(token); break;
                     case "14": await EnrollClientAsync(token); break;
                     case "15": await ProjectInformationAsync(token); break;
                     default: output.WriteLine("잘못된 메뉴 번호입니다. 0~15에서 다시 선택하세요. 변경 없음."); break;
