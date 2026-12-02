@@ -48,6 +48,26 @@ jobs:
         if: runner.os == 'Windows'
         run: dotnet publish src/UeDtLauncher.DistributionServer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/distribution-server
 
+      - name: Identify workspace and fixture filesystems
+        shell: pwsh
+        run: |
+          $workspace = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE))
+          $fixtureBase = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+          $fixture = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($fixtureBase))
+          $runnerTemp = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          Write-Output "workspace_fs=$($workspace.DriveFormat) workspace_type=$($workspace.DriveType) fixture_fs=$($fixture.DriveFormat) fixture_type=$($fixture.DriveType) runner_temp_fs=$($runnerTemp.DriveFormat)"
+          if ($fixture.DriveType -ne 'Fixed' -or $fixture.DriveFormat -ne 'NTFS') {
+            throw 'The Windows authority fixture requires local NTFS.'
+          }
+          "UE_DT_CI_NTFS_ROOT=$(Join-Path $fixtureBase "uedt-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT")" >> $env:GITHUB_ENV
+
+      - name: Controlled promotion proof on local NTFS
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          root="$(cygpath -u "$UE_DT_CI_NTFS_ROOT")"
+          python tools/test-release-promotion.py --root "$root/promotion-proof" --server publish/distribution-server/UeDtLauncher.DistributionServer.exe --launcher publish/win-x64/UeDtLauncher.exe --server-form single-file --launcher-form single-file --catalog-proof
+
       - name: Controlled promotion published process proof
         timeout-minutes: 10
         shell: bash
