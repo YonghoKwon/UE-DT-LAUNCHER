@@ -64,12 +64,22 @@ ls -ld -- /dt /dt/publish/dt-current
 | 순서 | 담당자 확인 | 통과 조건과 실패 조치 |
 |---|---|---|
 | 1 | 배포 운영자가 기존 일반·개발자 Catalog와 파일의 실사용자, 전환 대상 PC, 확인용 기존 URL 및 점검 시간대를 기록 | 서명 경로로 이관할 PC와 실제 검증 대상이 확정됨. 기존 소비자가 남으면 종료 승인을 보류 |
-| 2 | nginx 담당자가 기존 설정 원본·복원 명령을 확인하고 운영 책임자가 병행 종료를 승인 | 기존 경로 종료, 승인된 네트워크 범위, 평문 관측·중계 위험의 결정과 담당자를 기록 |
-| 3 | nginx 담당자가 `cutover` 후보 적용 후 `nginx -t`, reload, `./dt-setup.sh verify --config "$config"`를 확인 | 기존 일반·개발자 정적 Catalog 및 다운로드 URL에서 **404**. vhost·프록시·응답이 다르면 승인한 원복 절차 실행 |
+| 2 | 운영자가 cutover 인계서를 준비하고 nginx 담당자가 기존 설정 원본·복원 명령을 확인합니다. 운영 책임자가 병행 종료를 승인합니다. | 기존 경로 종료, 승인된 네트워크 범위, 평문 관측·중계 위험의 결정과 담당자를 기록 |
+| 3 | nginx 담당자가 root 셸에서 cutover 인계서의 후보 적용·구문 검사·reload를 수행합니다. 운영자는 비root 운영 계정으로 번들 검증을 실행합니다. | 기존 일반·개발자 정적 Catalog 및 다운로드 URL에서 **404**. vhost·프록시·응답이 다르면 승인한 원복 절차 실행 |
 | 4 | PC 운영자가 허용된 계정·주소·트랙과 거부 대상의 Catalog·직접 파일·Range를 검증 | 허용 PC가 서명 검증 후 조회·다운로드하고 허용 Range는 206. 미등록·폐기 키, 권한 밖 트랙·주소에는 파일 본문이 전달되지 않음. 미인증 Catalog는 401 |
 | 5 | 운영 책임자가 [운영 인수](operational-acceptance.md)의 T2 및 T8 증거를 대조 | 적용 시간, 호스트별 모드, 승인 범위, 응답 코드, 증거 위치와 실패 시 복구 결과를 비공개 기록에 남김 |
 
-운영자는 `"nginxMode": "cutover"`를 지정한 번들 설정 사본의 경로를 `config`로 지정해 위 검증에 사용합니다. 전환 후 동일한 클라이언트 위치에서 이전 정적 URL마다 응답 코드를 기록합니다. 아래 명령은 본문과 자격을 출력하지 않습니다. 등록 PC의 서명 경로는 [Windows의 연결 진단](../clients/windows.md#연결-점검)이나 [Linux의 목록 조회](../clients/linux.md#허용-배포와-설치-상태-조회) 후 승인된 설치 입력으로 확인합니다.
+**운영자 / 검증한 번들 폴더의 Bash**에서 `"nginxMode": "cutover"`를 지정한 설정 사본으로 인계서를 생성합니다. 설정의 `legacyProbe`는 전환할 기존 정적 파일 중 하나를 지정합니다. 운영 책임자의 승인 후 nginx 담당자가 인계서에 따라 적용하면 운영자가 같은 설정으로 검증합니다.
+
+```bash
+# 이 PC에 맞게 바꿀 값
+config=/dt/config-approved/dt-setup-cutover.conf
+./dt-setup.sh admin-request --config "$config"
+# nginx 담당자가 적용 및 reload를 완료한 뒤 실행
+./dt-setup.sh verify --config "$config"
+```
+
+전환 후 동일한 클라이언트 위치에서 이전 정적 URL마다 응답 코드를 기록합니다. 아래 명령은 본문과 자격을 출력하지 않습니다. 등록 PC의 서명 경로는 [Windows의 연결 진단](../clients/windows.md#연결-점검)이나 [Linux의 목록 조회](../clients/linux.md#허용-배포와-설치-상태-조회) 후 승인된 설치 입력으로 확인합니다.
 
 ```bash
 read -r -p '검증할 이전 정적 URL: ' legacy_url
