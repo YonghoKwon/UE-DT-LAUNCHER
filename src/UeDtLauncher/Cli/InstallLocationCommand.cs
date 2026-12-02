@@ -38,6 +38,7 @@ public static partial class Program
         var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath, token);
         if (display.IsManagedDeployment)
             throw new CliArgumentException("관리형 설치 위치는 업데이트 서비스에서 관리합니다. 관리자에게 문의하세요.");
+        LauncherBuildInfo.RequireClientRegistration(display);
         if (display.TargetPlatform != LauncherBuildInfo.Platform)
             throw new CliArgumentException("현재 PC의 플랫폼과 같은 런처 설정을 사용하세요.");
         var project = display.ProjectId ?? "default";
@@ -62,7 +63,7 @@ public static partial class Program
         ReleaseSelection? exact = null;
         if (move && distribution)
         {
-            var selected = await LauncherPaths.LoadResolvedAsync(configPath, token, readOnly: true);
+            var selected = await LoadClientConfigAsync(configPath, token, readOnly: true);
             using var http = SecureHttpClientFactory.Create(selected);
             await CatalogResolver.ResolveAsync(selected, http, cancellationToken: token);
             if (!selected.CatalogAuthenticated || selected.SelectedRelease is null)
