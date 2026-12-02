@@ -235,7 +235,11 @@ public sealed class PortableInstallLocationTests
         File.CreateSymbolicLink(alias, fixture.ConfigPath);
         var fromAlias = await LauncherPaths.LoadResolvedAsync(alias, readOnly: true);
         using (fromAlias.PortableConfigGeneration!.OpenCurrent())
-            Assert.Throws<IOException>(() => PortableConfigGeneration.OpenLinux(fixture.ConfigPath, exclusive: true));
+            Assert.Throws<IOException>(() =>
+            {
+                if (OperatingSystem.IsLinux())
+                    using (PortableConfigGeneration.OpenLinux(fixture.ConfigPath, exclusive: true)) { }
+            });
 
         await File.WriteAllTextAsync(fixture.ConfigPath, bytes.Replace("before", "after", StringComparison.Ordinal));
         Assert.Throws<InvalidOperationException>(() => fromAlias.PortableConfigGeneration.OpenCurrent());
