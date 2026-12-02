@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,18 @@ def main():
     for name in ('launcher','agent','server','output'):parser.add_argument('--'+name,required=True)
     args=parser.parse_args();tools=Path(__file__).resolve().parent
     private=Path(tempfile.mkdtemp(prefix='uedt-headless-'));fixture=private/'fixture'
+    if os.name == 'nt' and os.environ.get('UE_DT_STORAGE_FORMAT_PROBE') == '1':
+        import ctypes
+        def format_category(path):
+            volume = ctypes.create_unicode_buffer(32768)
+            format_name = ctypes.create_unicode_buffer(32)
+            kernel = ctypes.windll.kernel32
+            if kernel.GetVolumePathNameW(str(path), volume, len(volume)) and kernel.GetVolumeInformationW(volume, None, 0, None, None, None, format_name, len(format_name)):
+                if format_name.value in ('NTFS', 'ReFS'):
+                    return format_name.value
+                return 'other'
+            return 'unavailable'
+        print(f'StorageVolumeProbe fixture={format_category(private)} workspace={format_category(Path.cwd())}', flush=True)
     claim(private)
     binaries={name:str(Path(getattr(args,name)).resolve()) for name in ('launcher','agent','server')}
     evidence_report=Evidence(args.output,binaries,['auth-operations-schedule','offline-maintenance','catalog-restart'])
@@ -67,6 +80,10 @@ def main():
                 failure = 'invalid-evidence' if code == 0 else 'process-failed'
             evidence_report.finish(name,failure is None,code,failure)
             if failure:
+                if name == 'offline-maintenance' and os.environ.get('UE_DT_STORAGE_FORMAT_PROBE') == '1':
+                    for line in (private/(name+'.log')).read_text(encoding='utf-8', errors='replace').splitlines():
+                        if re.fullmatch(r'StorageFormatProbe outcome=(?:match kind=(?:atomic-json-temp|other) scope=(?:root|authority|processing|archive|incoming|releases|other)|enumeration-error errno=[0-9]+ winerror=[0-9]+)', line):
+                            print(line, flush=True)
                 phase = f' phase={read_phase(*phase_source)}' if phase_source else ''
                 print(f'Headless check failed: check={name}{phase} reason={failure} exitCode={code}', flush=True)
                 raise RuntimeError('Functional proof failed')

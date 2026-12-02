@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from fixture_contract import claim, inside, verify
 
@@ -120,7 +121,16 @@ def main():
         if not (authority_root/'authority'/'HEAD').is_file():
             raise RuntimeError('Maintenance authority HEAD was missing')
         phase(f'verify-{name}-storage-format')
-        if any(authority_root.rglob('*.db*')):
+        try:
+            match = next(authority_root.rglob('*.db*'), None)
+        except OSError as error:
+            print(f'StorageFormatProbe outcome=enumeration-error errno={error.errno or 0} winerror={getattr(error, "winerror", 0) or 0}', flush=True)
+            raise
+        if match is not None:
+            kind = 'atomic-json-temp' if re.fullmatch(r'\..+\.json\.db[0-9a-f]{30}\.tmp', match.name, re.I) else 'other'
+            parent = match.parent.relative_to(authority_root).parts
+            scope = 'root' if not parent else parent[0] if parent[0] in ('authority', 'processing', 'archive', 'incoming', 'releases') else 'other'
+            print(f'StorageFormatProbe outcome=match kind={kind} scope={scope}', flush=True)
             raise RuntimeError('Maintenance used an unexpected storage format')
     summary={'schemaVersion':1,'backup_verified':True,'live_exclusion':True,'staged_fence':True,'latest_revocation_preserved':True,
              'private_key_included':False,'source_loss_recovery_tested':False,'stale_retention_plan_rejected':True,'confirmed_temp_cleanup':True,'restored_authenticated_install':restored_authenticated}

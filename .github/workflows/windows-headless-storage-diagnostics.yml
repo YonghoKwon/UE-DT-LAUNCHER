@@ -1,0 +1,63 @@
+name: Windows headless storage diagnostics
+on:
+  push:
+    branches: [fix/ntfs-ci-storage-fixtures]
+permissions:
+  contents: read
+jobs:
+  headless:
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: windows-latest
+    env:
+      UE_DT_STORAGE_FORMAT_PROBE: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+
+      - name: Install locked synthetic fixture dependencies
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            venv="$(cygpath -u "$RUNNER_TEMP")/ue-dt-ci-python"
+            bin="$venv/Scripts"
+          else
+            venv="$RUNNER_TEMP/ue-dt-ci-python"
+            bin="$venv/bin"
+          fi
+          python -m venv "$venv"
+          "$bin/python" -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt
+          "$bin/python" -m pip check
+          "$bin/python" -c 'from pathlib import Path; import sys; print(Path(sys.executable).parent)' >> "$GITHUB_PATH"
+
+      - name: Publish Windows
+        if: runner.os == 'Windows'
+        run: dotnet publish src/UeDtLauncher/UeDtLauncher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/win-x64
+
+      - name: Publish Windows Agent
+        if: runner.os == 'Windows'
+        run: dotnet publish src/UeDtLauncher.Agent/UeDtLauncher.Agent.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/agent-win-x64
+
+      - name: Publish Windows distribution server for promotion proof
+        if: runner.os == 'Windows'
+        run: dotnet publish src/UeDtLauncher.DistributionServer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/distribution-server
+
+      - name: Published headless operations
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            rid=win-x64; suffix=.exe; py=python
+          else
+            rid=linux-x64; suffix=; py=python3
+          fi
+          "$py" tools/run-headless-operations.py --launcher "publish/$rid/UeDtLauncher$suffix" --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --output publish/headless-summary/summary.json
