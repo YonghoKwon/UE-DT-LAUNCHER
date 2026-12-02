@@ -5,7 +5,7 @@
 | 방식 | 전제와 보호 | 운영 절차 |
 |---|---|---|
 | HTTPS/Bearer | TLS의 서버 인증과 전송 암호화, 관리되는 Bearer 토큰 및 IP/CIDR·릴리스 grant | 기존 승인된 설정을 유지합니다. [설정](configuration.md#설정-주체와-탐색) |
-| schema 3 요청 서명 | 별도 `.keycred`의 PC 개인키, 짧은 challenge와 요청별 nonce, 등록키·IP/CIDR·릴리스 grant. HTTP 사용 시 본문은 평문입니다. | [PC 등록](../enrollment.md) |
+| schema 3 요청 서명 | 별도 `.keycred`의 PC 개인키, 짧은 challenge와 요청별 nonce, 등록키·IP/CIDR·릴리스 grant. HTTP 본문은 평문이며 승인된 네트워크 범위와 [병행 종료 검증](../operations/server.md#병행-종료와-cutover-승인)을 따릅니다. | [PC 등록](../enrollment.md) |
 | 선택형 서명 HTTP 업로드 | 정확한 릴리스 grant와 별도 upload grant, 요청 본문 해시 결속. 운영자의 TTY 승인과 별도 승격이 뒤따릅니다. | [업로드](../operations/release.md#선택형-서명-http-업로드) |
 
 nginx는 백엔드 loopback 경로로 프록시합니다. 서버는 loopback peer에서 신뢰하는 단일 주소 헤더만 사용하며 nginx가 그 헤더를 덮어씁니다. 외부 18500 접근과 공개 정적 우회를 차단합니다. 등록의 서버 관측 주소는 참고값이며 허용 IP/CIDR은 별도 확인합니다. [설치와 인수](../operations/server.md#번들-설치와-nginx-전환)

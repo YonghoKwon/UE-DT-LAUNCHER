@@ -1204,8 +1204,6 @@ public sealed class LauncherEngine : IDisposable
         return Path.GetRelativePath(validationRoot, fullPath);
     }
 
-    private string GetEntryPointPath(LauncherManifest manifest) => SafePath.ResolveInside(_config.InstallDir, manifest.EntryPoint);
-
     private static void BackupFile(string source, string backupPath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);

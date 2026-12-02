@@ -2,6 +2,10 @@
 
 이 문서는 서버를 처음 준비하는 운영자, UE 패키지를 배포하는 개발자, DT 앱을 사용하는 사람의 업무 순서를 설명합니다. 기본 예시는 FTP 반입, 요청 서명 PC 등록, `prod/stable` Shipping 배포입니다. 현장에 적용할 계정·주소·권한·승인된 산출물은 운영 담당자에게 확인하세요.
 
+> **이 PC에 맞게 바꿀 값**
+>
+> 승인된 패키지·해시, 운영 origin·트랙, 서버 마운트, PC의 런처·설정·설치 경로를 준비합니다. Windows는 `Get-Location`과 `Get-PSDrive -PSProvider FileSystem`, Linux는 `pwd`와 `findmnt --target <경로>`로 확인합니다.
+
 ## A. 최초 준비
 
 | 담당·실행 위치 | 입력과 조치 | 정상 결과 또는 다음 확인 |

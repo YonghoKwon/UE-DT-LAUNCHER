@@ -53,4 +53,4 @@ python tools/prepare_versioned_real_ue_fixture.py --root publish/data-acceptance
 
 코드 보강/자동화/게시 프로세스 확인 완료, 실제 GUI·데이터 수용 대기. USER-01은50%, OPS-01은50%, UI 진행률은 기존 합의를 유지한다. 사용자 직접 조작 협업 완료 후 실제 범위에 맞춰 USER-01을75%로 갱신할 수 있으나 회사 운영/다른 UE 빌드/데이터 이전 완료는 아니다.
 
-[이전 데이터 경로 기록](real-ue-data-safety-validation.md) · [설정 안내](../../reference/guide-03-launcher-usage.md) · [개선 대장](../../../IMPROVEMENTS.md)
+[이전 데이터 경로 기록](real-ue-data-safety-validation.md) · [설정 안내](../../reference/guide-03-launcher-usage.md) · [개선 대장](../IMPROVEMENTS.md)

@@ -115,7 +115,6 @@ public sealed partial class MainWindow : Window
     private static Control At(Control c, int col) { Grid.SetColumn(c, col); return c; }
     private static Control AtRow(Control c, int row) { Grid.SetRow(c, row); return c; }
     private static void Add(Grid g, Control c, int col) { Grid.SetColumn(c, col); g.Children.Add(c); }
-    private const int MaxLogLines = 500;
 
     private void AppendLog(string msg, bool force = false)
     {

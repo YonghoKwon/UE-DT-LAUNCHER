@@ -1,5 +1,19 @@
 # Linux 배포 서버
 
+> **이 PC에 맞게 바꿀 값**
+>
+> 반입 폴더와 번들 이름, 승인된 해시, 운영 계정, 외부 origin, 메타데이터 키 ID, 기존 정적 조회 경로, nginx vhost, 갱신에 쓸 설정 파일을 준비합니다. 번들 설치 루트는 `/dt`이며 다른 디스크는 그 위치에 승인된 로컬 XFS로 마운트합니다.
+
+**운영자 / Linux Bash**에서 반입 폴더와 현재 계정·마운트·게시 위치를 찾습니다. 신규 서버에는 활성 링크가 아직 없을 수 있습니다. nginx 담당자는 root 셸에서 `nginx -T`로 현재 vhost와 포트를 확인하세요.
+
+```bash
+pwd
+id -un
+findmnt --target /dt -o TARGET,SOURCE,FSTYPE,OPTIONS
+df -h /dt
+ls -ld -- /dt /dt/publish/dt-current
+```
+
 ## 배치 방식과 파일시스템
 
 | 방식 | 담당·실행 위치 | 시작 전 확인 |
@@ -43,6 +57,25 @@
 
    사용자 unit은 `journalctl --user -u ue-dt-distribution.service`, crond는 `/dt/.dt-setup/cron.log`로 확인합니다. 설치 도구로 배치한 서버 CLI의 crash 보고서는 `/dt/config/distribution-logs/`에 저장됩니다. 재부팅·실제 PC 인증·Range는 [운영 인수](operational-acceptance.md)에서 기록합니다.
 
+## 병행 종료와 cutover 승인
+
+**네트워크·배포·nginx 담당자 / 승인된 클라이언트와 Linux 서버**가 같은 후보와 실제 origin에서 확인합니다. 병행 설정의 일반 정적 경로는 PC별 백엔드 정책 없이 제공되고, 기존 개발자 정적 경로의 Basic 자격은 HTTP에서 평문으로 전송됩니다. 요청 서명과 메타데이터 서명을 적용한 HTTP에서도 네트워크 관측자는 요청 메타데이터와 다운로드 본문을 볼 수 있습니다. 회사가 승인한 접속 범위를 방화벽·네트워크 배치에서 확인하고 관측·실시간 중계 잔여 위험의 승인자를 기록합니다. 기밀성이 필요한 트랙은 승인된 TLS 종단 또는 네트워크 격리 방안을 확정한 뒤 배치합니다.
+
+| 순서 | 담당자 확인 | 통과 조건과 실패 조치 |
+|---|---|---|
+| 1 | 배포 운영자가 기존 일반·개발자 Catalog와 파일의 실사용자, 전환 대상 PC, 확인용 기존 URL 및 점검 시간대를 기록 | 서명 경로로 이관할 PC와 실제 검증 대상이 확정됨. 기존 소비자가 남으면 종료 승인을 보류 |
+| 2 | nginx 담당자가 기존 설정 원본·복원 명령을 확인하고 운영 책임자가 병행 종료를 승인 | 기존 경로 종료, 승인된 네트워크 범위, 평문 관측·중계 위험의 결정과 담당자를 기록 |
+| 3 | nginx 담당자가 `cutover` 후보 적용 후 `nginx -t`, reload, `./dt-setup.sh verify --config "$config"`를 확인 | 기존 일반·개발자 정적 Catalog 및 다운로드 URL에서 **404**. vhost·프록시·응답이 다르면 승인한 원복 절차 실행 |
+| 4 | PC 운영자가 허용된 계정·주소·트랙과 거부 대상의 Catalog·직접 파일·Range를 검증 | 허용 PC가 서명 검증 후 조회·다운로드하고 허용 Range는 206. 미등록·폐기 키, 권한 밖 트랙·주소에는 파일 본문이 전달되지 않음. 미인증 Catalog는 401 |
+| 5 | 운영 책임자가 [운영 인수](operational-acceptance.md)의 T2 및 T8 증거를 대조 | 적용 시간, 호스트별 모드, 승인 범위, 응답 코드, 증거 위치와 실패 시 복구 결과를 비공개 기록에 남김 |
+
+운영자는 `"nginxMode": "cutover"`를 지정한 번들 설정 사본의 경로를 `config`로 지정해 위 검증에 사용합니다. 전환 후 동일한 클라이언트 위치에서 이전 정적 URL마다 응답 코드를 기록합니다. 아래 명령은 본문과 자격을 출력하지 않습니다. 등록 PC의 서명 경로는 [Windows의 연결 진단](../clients/windows.md#연결-점검)이나 [Linux의 목록 조회](../clients/linux.md#허용-배포와-설치-상태-조회) 후 승인된 설치 입력으로 확인합니다.
+
+```bash
+read -r -p '검증할 이전 정적 URL: ' legacy_url
+curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$legacy_url"
+```
+
 ## 업데이트와 원복
 
 **운영자 / Linux 서버 Bash**에서 승인된 변경 시간에 실행합니다. 새 번들의 해시를 검증하고 기존 설치 설정 파일을 지정하세요. 갱신 전 [오프라인 백업](maintenance.md#오프라인-백업과-복원)과 키 백업을 확인합니다. [권위 형식 호환](project-appearance.md#업데이트와-원복-호환)과 이전 서버의 지원 형식도 확인합니다.
@@ -79,6 +112,14 @@ sudo bash ./scripts/install-server.sh --apply /srv/uedt-input/server /srv/uedt-i
 ```
 
 생성된 배치와 unit을 확인하고 출력에 따라 관리자가 기동합니다. nginx 구문 및 서비스 상태, 공개 Catalog의 401과 승인 PC의 인증 조회를 확인합니다. 경로 충돌 또는 파일시스템 오류가 나오면 원본·기존 unit을 보존하고 설치 출력의 실패 경로를 검토합니다.
+
+## 서버 시작과 접수 오류
+
+| 출력 | 운영자 확인 |
+|---|---|
+| `ERROR [missing-store-root]` | JSON의 권위 저장소 경로와 마운트를 확인합니다. 최초 설치면 설정에 지정된 빈 루트를 만들고 실제 서비스 계정에 쓰기 권한을 부여합니다. 기존 설치는 올바른 볼륨·설정을 복구합니다. |
+| `ERROR [authority-mount-mismatch]` | 권위 저장소 루트, 초기화 staging과 권위 하위 경로가 같은 로컬 마운트여야 합니다. `findmnt --target <경로>`로 각각 확인하고 승인된 배치를 복구합니다. |
+| `IntakeStorageIo` | 표시된 작업 단계와 지원 ID를 확보합니다. 마운트·권한·여유 공간과 작업 잠금을 확인한 뒤 [접수와 보존 자료](release.md#기본-ftp-반입과-게시)를 점검합니다. |
 
 ## 번들 제작
 

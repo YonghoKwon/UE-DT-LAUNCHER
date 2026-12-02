@@ -77,18 +77,18 @@ public sealed partial class MainWindow : Window
             Background = LauncherVisualTokens.Brush(stateSoft),
             Child = LauncherIconFactory.Create(iconKind, 21, stateColor)
         };
-        _installStateText = Label(_installState, LauncherVisualTokens.FontStatus, stateColor, true);
-        _installDetailText = Label(_installDetail, LauncherVisualTokens.FontCaption, MutedBrush());
-        _installDetailText.MaxLines = 2;
-        _installDetailText.TextTrimming = TextTrimming.CharacterEllipsis;
+        var installStateText = Label(_installState, LauncherVisualTokens.FontStatus, stateColor, true);
+        var installDetailText = Label(_installDetail, LauncherVisualTokens.FontCaption, MutedBrush());
+        installDetailText.MaxLines = 2;
+        installDetailText.TextTrimming = TextTrimming.CharacterEllipsis;
         var text = new StackPanel
         {
             Spacing = 3,
             Children =
             {
                 Muted("프로젝트 상태", LauncherVisualTokens.FontCaption),
-                _installStateText,
-                _installDetailText
+                installStateText,
+                installDetailText
             }
         };
         var status = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 12 };
@@ -116,25 +116,6 @@ public sealed partial class MainWindow : Window
         if (_catalogState.Contains("오류", StringComparison.Ordinal)) return "확인 필요";
         if (_catalogState.Contains("확인 중", StringComparison.Ordinal)) return "확인 중";
         return "미확인";
-    }
-
-    private Control VersionTile()
-    {
-        var installed = ReadInstalledVersion();
-        var latest = LatestCatalogVersion();
-        var upToDate = installed is not null && latest is not null && string.Equals(installed, latest, StringComparison.OrdinalIgnoreCase);
-        var valueBrush = installed is null ? MutedBrush() : upToDate ? B("#16A34A") : latest is null ? Fg() : B("#F97316");
-        var caption = latest is null
-            ? "최신: 카탈로그 확인 필요"
-            : upToDate ? $"최신: {latest} · 최신 상태입니다"
-            : installed is null ? $"최신: {latest}"
-            : $"최신: {latest} · 업데이트가 있습니다";
-
-        var panel = new StackPanel { Spacing = 6, MinHeight = 92 };
-        panel.Children.Add(Muted("설치 버전", 13));
-        panel.Children.Add(Label(installed ?? "미설치", 17, valueBrush, true));
-        panel.Children.Add(Muted(caption, 12));
-        return Card(panel, 18);
     }
 
     private string? ReadInstalledVersion()
@@ -169,17 +150,6 @@ public sealed partial class MainWindow : Window
         if (string.Equals(_config.VersionPolicy, "exact", StringComparison.OrdinalIgnoreCase)) return _config.RequestedVersion;
         var releases = MatchingReleases().ToList();
         return CatalogRecommendation.Find(_catalog.SelectionPolicy, releases, r => r.IsLatest)?.Version;
-    }
-
-    private Control StatusTile()
-    {
-        var panel = new StackPanel { Spacing = 6, MinHeight = 92 };
-        panel.Children.Add(Muted("설치 상태", 13));
-        _installStateText = Label(_installState, 17, StatusBrush(_installState), true);
-        _installDetailText = Label(_installDetail, 12, MutedBrush());
-        panel.Children.Add(_installStateText);
-        panel.Children.Add(_installDetailText);
-        return Card(panel, 18);
     }
 
     private Control GeneralActions()

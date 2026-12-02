@@ -1,5 +1,11 @@
 # Windows 개발자 런처
 
+> **이 PC에 맞게 바꿀 값**
+>
+> 승인된 개발자 ZIP과 해시, 실행 폴더, 실제 실행 계정의 등록 설정, 검증할 프로젝트·트랙·정확한 버전을 확인합니다.
+
+Windows PowerShell에서 `Get-Location`으로 현재 위치를 확인하고 [바로가기 조회](windows.md#시작과-바로가기)에서 실제 EXE와 설정을 찾습니다.
+
 **배포 개발자 / Windows x64 PC**. 승인된 `launcher-win-x64-developer.zip` 또는 Developer MSI의 `UeDtLauncher.Developer.exe`를 사용합니다. Developer portable ZIP에는 개발자 실행 파일 한 개가 들어 있습니다. 기존 설치를 갱신할 때 ZIP의 SHA-256을 대조하고 기존 설정을 보존하세요. [등록](../enrollment.md#portable-등록)에 사용할 `role=developer` 프로필과 검증할 프로젝트·환경·채널의 권한을 받습니다. 관리형에서는 관리자가 배포한 개발자용 화면 설정을 사용합니다.
 
 ```powershell

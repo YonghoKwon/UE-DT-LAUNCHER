@@ -1,6 +1,6 @@
 # UE-DT Launcher
 
-UE-DT Launcher는 Unreal Engine 디지털 트윈 패키지를 서버에서 검사·게시하고, 권한을 받은 Windows와 Linux PC에 설치·실행하는 배포 시스템입니다.
+UE-DT Launcher는 Unreal Engine 디지털 트윈 패키지를 서버에서 검사·게시하고, 권한을 받은 회사 Windows·Linux PC에서 설치·업데이트·실행·복구할 수 있도록 지원하는 배포 시스템입니다. 현장 적용은 실제 UE 패키지와 운영 계정으로 검증합니다.
 
 | 실행 환경 | 런처 형태 | 받는 채널 | 안내 문서 |
 |---|---|---|---|
@@ -104,7 +104,7 @@ dotnet build UeDtLauncher.sln -c Release --no-restore
 dotnet test UeDtLauncher.sln -c Release --no-build
 ```
 
-- [목표와 운영 승인 조건](PROJECT_GOALS.md) · [개선 대장](IMPROVEMENTS.md)
+- [회사 로컬 빌드와 소스 이관](docs/development/company-release.md) · [도구 색인](tools/README.md)
 - [작업·검증 지침](AGENTS.md) · [검증 이력](docs/archive/README.md)
 - [빌드·게시·검증](docs/development/build-test-release.md) · [Windows 시험 서버 실습](docs/development/windows-lab.md) · [서버 번들 제작](docs/operations/server.md#번들-제작)
 

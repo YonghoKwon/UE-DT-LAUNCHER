@@ -1,4 +1,10 @@
-# 회사 로컬 릴리스 빌드와 저장소 이관 초안
+# 회사 로컬 릴리스 빌드와 저장소 이관
+
+> **이 PC에 맞게 바꿀 값**
+>
+> 승인된 원본 SHA와 소스 폴더, `1.1.x` 숫자 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
+
+회사 저장소의 C# 검증은 아래 개발자 PC 절차에서 수행합니다. 후보 SHA와 로그·산출물 SHA-256을 비공개 승인 기록에 남기세요.
 
 ## Windows 개발자 PC에서 릴리스 만들기
 
@@ -12,8 +18,12 @@ $version = '1.1.1'
 $output = 'D:\DT\release-1.1.1'
 $wslDistribution = 'Ubuntu'
 
+git rev-parse HEAD
+git status --short
 dotnet --version
 wsl.exe --list --quiet
+wsl.exe -d $wslDistribution --exec bash -lc 'uname -m; command -v python3 readelf tar sha256sum'
+Get-Item -LiteralPath (Split-Path -Parent $output)
 .\scripts\build-company-release.ps1 -Version $version -OutputDirectory $output -WslDistribution $wslDistribution
 ```
 
@@ -41,7 +51,18 @@ cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 
 모든 항목이 `OK`를 반환해야 합니다. 누락·불일치가 있으면 반입을 중단하고 승인된 원본에서 다시 복사합니다. 서버 갱신과 실제 MSI/RPM 수명주기 검증은 승인된 대상에서 진행합니다. [서버 갱신과 원복](../operations/server.md), [운영 인수](../operations/operational-acceptance.md)
 
+회사용 Linux ZIP은 검증한 전송본을 새 staging 폴더에 풀고 내부 tar.gz와 설치기, 내부 해시를 대조합니다. [서버 설치](../operations/server.md), [Windows 파일 배치](../clients/windows.md#시작과-바로가기), [Linux portable 설치](../clients/linux.md#설치와-실행), [PC 등록](../enrollment.md)을 순서대로 적용합니다.
+
 ## 이력 없는 단일 커밋으로 이관
+
+### 이관 입력 승인
+
+- [ ] 저장소 책임자가 공개 이력의 예제 설정·정책 위치만 회사 운영 인벤토리 담당자에게 비공개로 전달합니다. 담당자가 삭제된 설정과 접근 범위가 실제 배치와 일치하는지 판정합니다. 실제 운영 정보가 일치하면 저장소 책임자가 승인된 공개 이력 대응을 결정합니다. 실제 자격이 확인된 경우 해당 자격의 폐기·교체를 사고 대응 기록에 연결합니다.
+- [ ] 반입 승인자가 깨끗한 단일 커밋 기준점을 승인합니다. 이력 반입이 필요한 별도 업무에서는 검증된 이력만 승인하며, 이 절차는 승인한 트리 하나를 새 커밋으로 만듭니다.
+- [ ] 공개·반입 전에 파일·이력 검사 결과는 값 없이 경로와 판정으로 기록합니다. 운영 설정·호스트·경로·계정·접근 정책·비밀·키를 검사하고 스크린샷 등 이미지는 눈으로 검토합니다. 공개 GitHub 링크·배지, 태그·Release, LFS, submodule, 라이선스와 실행 비트는 승인 목록에 반영합니다.
+- [ ] 오래된 수동 재현·벤치마크 및 원시 기록을 [도구 색인](../../tools/README.md)에 따라 제외합니다. 보존할 설치·검증·빌드 의존성을 대조하고 제외 목록을 승인받습니다.
+
+### 승인 트리 준비와 확인
 
 이관 담당자는 승인된 원본 SHA의 추적 파일을 새 로컬 폴더로 내보냅니다. 관련 팀이 내보낼 파일 목록과 승인된 소스·바이너리·라이선스·LFS/서브모듈 인벤토리를 먼저 대조합니다. LFS 포인터나 서브모듈이 있으면 승인된 실제 콘텐츠와 출처를 별도 확인합니다. `git archive`는 추적 소스 기준이므로 원본의 미추적 설정·`artifacts`·`publish`·`bin`·`obj`와 저장소 이력은 포함되지 않습니다. 추적 파일에도 이러한 산출물, 운영 설정·주소·계정, 자격·인증서, Unreal 패키지, 감사 원본 및 회사 전용 검증 기록이 없는지 반입 전에 검토합니다.
 
@@ -51,6 +72,9 @@ $source = '<승인된-전체-SHA>'
 $archive = 'D:\DT\approved-company-source.tar'
 
 if (Test-Path -LiteralPath $archive) { throw '새 경로를 지정하세요.' }
+if ($source -notmatch '^[a-fA-F0-9]{40}$') { throw '승인된 전체 SHA를 입력하세요.' }
+git ls-tree -r --full-tree "$source"
+if ($LASTEXITCODE) { throw '승인 커밋의 파일 목록을 확인하지 못했습니다.' }
 git -c core.autocrlf=false archive --format=tar --output="$archive" "$source"
 if ($LASTEXITCODE) { throw '승인 커밋을 내보내지 못했습니다.' }
 ```
@@ -63,10 +87,13 @@ archive=/mnt/d/DT/approved-company-source.tar
 target="$HOME/approved-company-source"
 
 mkdir -- "$target" && tar -xf "$archive" -C "$target" &&
-  test -x "$target/scripts/dt-setup.sh"
+  test -x "$target/scripts/dt-setup.sh" &&
+  tar -tf "$archive"
 ```
 
-이관 관리자는 회사 저장소를 생성하거나 연결하기 전에 Actions를 비활성화합니다. 내보낸 폴더의 `.github/workflows`는 반입 정책에 따라 제외하거나 비활성 예제로 보관합니다. 공개 Release 태그 트리거, 환경 승인·비밀 참조, artifact 업로드, README 배지·링크와 공개 URL을 검토하고 회사의 저장 위치와 접근 정책으로 바꿉니다. 앱을 빌드하는 사내 CI가 없으면 승인된 Windows 개발자 PC에서 두 OS 기능 증거와 패키지 출처·해시를 수집하고, 승인된 서명 호스트에서 서명·시각·SBOM 근거를 남깁니다. 새 저장소의 NuGet 원본, 오프라인 복원, 신뢰 CA와 실제 설정은 담당자 승인 값으로 준비합니다.
+이관 관리자는 회사 저장소를 생성하거나 연결하기 전에 Actions를 비활성화합니다. 내보낸 폴더의 `.github/workflows`는 반입 정책에 따라 제외하거나 비활성 예제로 보관합니다. 공개 Release 태그 트리거, 환경 승인·비밀 참조, artifact 업로드, README 배지·링크와 공개 URL을 검토하고 회사의 저장 위치와 접근 정책으로 바꿉니다. 공개 workflow의 명령을 [빌드·검증](build-test-release.md#기본-검증)과 [도구 색인](../../tools/README.md)에서 확인합니다. 승인된 Windows 개발자 PC에서 최종 이관 커밋을 다시 checkout하여 기본 검증과 위 로컬 릴리스 빌드를 실행합니다. Linux 실행 시험은 지정된 Linux x64 환경에서 수행하고 필요 시 승인된 서명 호스트에서 서명·시각·SBOM 증거를 남깁니다. 새 저장소의 NuGet 원본, 오프라인 복원, 신뢰 CA와 실제 설정은 담당자 승인 값으로 준비합니다.
+
+### 새 로컬 저장소에서 커밋
 
 감사 담당자가 반입 목록을 승인한 뒤 새 폴더에서 다음을 실행합니다. `git ls-files`가 승인 목록과 일치하는지 확인한 후 커밋합니다.
 
@@ -82,4 +109,4 @@ git rev-list --count HEAD
 git status --short
 ```
 
-정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 원본 SHA, 이관 SHA, 승인 인벤토리와 제외 목록을 비공개 이관 기록에 남깁니다. 회사 저장소 전송은 별도 승인 뒤 수행합니다.
+정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 이관 커밋에서 도구·의존성 또는 기능 검증에 실패하면 반입 목록과 승인된 원본을 대조하고 새로 검증합니다. 원본 SHA, 이관 SHA, 승인 인벤토리와 제외 목록을 비공개 이관 기록에 남깁니다. 회사 저장소 전송은 별도 승인 뒤 수행합니다.

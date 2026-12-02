@@ -1,5 +1,11 @@
 # PC 등록
 
+> **이 PC에 맞게 바꿀 값**
+>
+> PC 이름과 승인 트랙·역할, 승인 채널에서 받은 같은 에디션의 런처와 `company-enrollment.json`, 사용자 작업·설정 폴더를 준비합니다. 운영자는 실제 요청 받은 편지함, 현재 서버 EXE·JSON, 승인된 PC 접속 주소 또는 CIDR을 확인합니다.
+
+**처음 등록하는 PC**는 [Windows 런처 배치](clients/windows.md#시작과-바로가기) 또는 [Linux 런처 설치](clients/linux.md#설치와-실행)부터 시작합니다. 실행할 계정에서 Windows의 `Get-Location`, `Get-PSDrive -PSProvider FileSystem` 또는 Linux의 `pwd`, `id -un`, `command -v UeDtLauncher`로 작업 위치를 확인합니다. Windows [바로가기 조회](clients/windows.md#시작과-바로가기) 또는 Linux `readlink -f`로 이미 배치된 실행 파일을 확인할 수 있습니다.
+
 서버가 준비된 뒤 PC 사용자는 자신이 쓰는 실행 환경에서 요청 인증키를 만들고, 서버 운영자는 공개 요청의 출처·접근 주소·트랙을 확인합니다. 이 절차는 schema 3 요청 서명용입니다. 기존 HTTPS/Bearer 배치는 기존 설정과 인증을 사용합니다. 요청 서명 HTTP의 본문은 평문입니다.
 
 | 상황 | 등록 방법 |
@@ -13,6 +19,8 @@
 ```bash
 server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 config=/dt/config/server.json
+readlink -f -- "$server"
+ls -l -- "$server" "$config"
 ```
 
 ## Portable 등록

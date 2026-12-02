@@ -63,8 +63,6 @@ public sealed partial class MainWindow : Window
     private TextBox? _logBox;
     private TextBlock? _statusText;
     private TextBlock? _percentText;
-    private TextBlock? _installStateText;
-    private TextBlock? _installDetailText;
     private ProgressBar? _progress;
     private StackPanel? _projectList;
     private readonly List<Button> _actionButtons = new();

@@ -1,6 +1,6 @@
 # 아카이브 색인
 
-2026-09-28에 시작된 아카이브입니다. 문서 PR 2에서 검증·가이드·현황 파일을 이 경로로 이동했습니다. 현재 절차는 [역할별 문서 색인](../README.md), 진행률은 [개선 대장](../../IMPROVEMENTS.md)에서 확인하세요.
+2026-09-28에 시작된 아카이브입니다. 문서 PR 2에서 검증·가이드·현황 파일을 이 경로로 이동했습니다. 현재 절차는 [역할별 문서 색인](../README.md), [제품 목표](PROJECT_GOALS.md)와 [개선 대장](IMPROVEMENTS.md)은 2026-12-02에 보관했습니다. 회사 적용 조건은 [운영 인수](../operations/operational-acceptance.md)를 따릅니다.
 
 ## 검증 이력 — 증거는 보존, 현재 절차와 구분
 
@@ -10,7 +10,7 @@
 | [PROD-04B Docker SSH 업로드 상태](validation/prod-04b-ssh-status.md) · [정제 증거](validation/prod-04b-ssh-status-evidence.json) | 같은 업로드 ID 상태 전이, SSH 복구 전후 해시, jail과 서버 원본 UID 권한, Docker 정리 검증 |
 | [PROD-03I 실제 SSH 업로드](validation/prod-03i-ssh-upload.md) | Windows에서 Rocky 8.4로 실제 전송 두 건, 승인 대기, 전송 중단·중복·키 불일치, Docker 정리 검증 |
 | [fix-01 추가 검증](validation/sprint-01-quality-admin-validation.md) · [fix-01 정제 프로세스](validation/sprint-01-fix-01-process-evidence.json) · [자동화 입력](validation/sprint-01-fix-01-runtime.json) | 1차 리뷰35dde8a/926건 보존 후 2e4b8f9 제품 입력966건·readiness8/headless3. 사람용 출력·사전 점검·소유 사본 정리·번호 콘솔·내용 해시 없는 목록. 실제 SSH 성공/운영 인수 별도 |
-| [SPRINT-01 품질·관리 편의](validation/sprint-01-quality-admin-validation.md) · [정제 프로세스](validation/sprint-01-process-evidence.json) · [현재 자동화 입력](validation/sprint-01-runtime.json) · [현재 생성 진행표](validation/local-completion-progress.md) | 2026-11-12, e24aa93 Windows890·readiness8/headless3, 이전 후보의 인코딩 실패 보존. 실제 SSH/GUI/회사 인수 미실행 |
+| [SPRINT-01 품질·관리 편의](validation/sprint-01-quality-admin-validation.md) · [정제 프로세스](validation/sprint-01-process-evidence.json) · [당시 자동화 입력](validation/sprint-01-runtime.json) · [보관한 생성 진행표](validation/local-completion-progress.md) | 2026-11-12, e24aa93 Windows890·readiness8/headless3, 이전 후보의 인코딩 실패 보존. 실제 SSH/GUI/회사 인수 미실행 |
 | [로컬 보완 스프린트](validation/local-completion-validation.md) · [당시 진행표](history/local-completion-progress-pre-sprint-01.json) · [정제 검증](validation/local-completion-runtime.json) · [성능 비교](validation/local-completion-performance.json) | 1a7740f·Windows849/WSL848+1 제외·양 OS 게시/HTTP/운영 CLI·새 GUI8/51. 43개 전수/WSL broker/회사 인수 미완료 |
 | [클라이언트 수용 closure](validation/client-acceptance-closure-validation.md) · [정제 JSON](validation/client-acceptance-closure-results.json) | 75ea591·Windows789/WSL788+1Windows-only 제외·양 OS publish HTTP/HTTPS·새 cohort 네 GUI 초기 설정/재연결/v1 수명·관리형 일반v2 취소/Range·14/51사례. 전체 수용/회사 인수 미완료 |
 | [클라이언트 에디션 분리](validation/client-editions-validation.md) | 일반/개발자 EXE·두 MSI·base/addon RPM·GUI 취소/재개·667개 양 OS·실제 마우스 환경 제약 |
@@ -63,7 +63,7 @@
 | [회사 RHEL 8.4 이전 기록](company-rhel84-dt-update-server.md) | [설치본·운영 인수](../reference/commercial-deployment.md); 회사 검증 완료의 근거 아님 |
 | [구 게시 스크립트](release-publish-scripts.md) | [현행 배포 명령](../reference/feature-workflow.md) |
 | [구 일반/개발자 사용법](developer-and-general-launcher-usage.md) | [GUI 안내](../reference/launcher-user-guide.md) |
-| [초기 개선 노트](launcher-refinement-notes.md) | [개선 대장](../../IMPROVEMENTS.md) |
+| [초기 개선 노트](launcher-refinement-notes.md) | [개선 대장](IMPROVEMENTS.md) |
 | [초기 외부 런처 분석](netmarble-launcher-analysis.md) | 설계 참고 전용 |
 
 원문은 역사 자료로 보존하고 링크와 보관 안내만 관리합니다. 완료 여부를 변경하려면 새로운 실행 증거와 정본 업데이트가 필요합니다.

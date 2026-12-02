@@ -1,5 +1,7 @@
 # 최종 프로젝트 목표 — 회사용 Unreal Engine DT 배포 시스템
 
+> 2026-12-02 보관. 본문의 상태·일정·검증 결과는 보관 당시의 기록입니다. 현재 절차는 [역할별 문서](../README.md), 현재 승인 조건은 [운영 인수](../operations/operational-acceptance.md)를 확인하세요.
+
 ## 확정한 최종 목표
 
 > Unreal Engine 프로젝트로 제작한 DT 프로그램을 Windows/Linux로 배포하고, 회사에서 안전하고 편리하게 설치·업데이트·실행·복구할 수 있는 운영 준비된 배포 시스템을 개발한다.
@@ -8,13 +10,13 @@
 
 제품은 Linux 배포 서버, Windows 일반/개발자 런처, Windows/Linux 업데이트 서비스와 CLI, 설치본·운영 도구·문서로 구성합니다. UE 빌드 자체를 대신하는 프로그램은 아니며 기본 입력은 **패키징된 ZIP + 외부 release.json**입니다.
 
-현재 사용 방법은 [기능 지도·명령 순서](docs/reference/feature-workflow.md), 현재 구현은 [README](README.md), 작업 목록은 [IMPROVEMENTS](IMPROVEMENTS.md)가 정본입니다.
+현재 사용 방법은 [기능 지도·명령 순서](../reference/feature-workflow.md), 현재 구현은 [README](../../README.md), 작업 목록은 [IMPROVEMENTS](IMPROVEMENTS.md)가 정본입니다.
 
 ## 현재 위치
 
 - 기본 배포 시스템과 실행 안전성은 구현·합성 검증 단계까지 진행했지만 **회사 인수 G1~G6는 아직 완료되지 않았습니다.** Gate별 남은 차단 요인은 아래 표에 있습니다.
-- 최신 후보의 테스트·GUI 수용 수치는 [자동 생성 진행표](docs/archive/validation/local-completion-progress.md), 항목별 진행률은 [개선 대장](IMPROVEMENTS.md), 남은 GUI 사례는 [한 곳의 체크리스트](docs/archive/validation/gui-acceptance-checklist.md#현재-gui-수용-체크리스트)를 따릅니다. 예전 게시본에서 이미 통과한 작업을 미구현으로 표현하지 않으며, 새 후보의 미실행을 구현 완료와 구분합니다.
-- 현행 가이드는 [운영 문서 색인](docs/reference/README.md), 실행 증거는 [검증 아카이브](docs/archive/README.md), 날짜·후보별 이전 현황은 [현황 이력](docs/archive/history/status-log.md)에 있습니다.
+- 최신 후보의 테스트·GUI 수용 수치는 [자동 생성 진행표](validation/local-completion-progress.md), 항목별 진행률은 [개선 대장](IMPROVEMENTS.md), 남은 GUI 사례는 [한 곳의 체크리스트](validation/gui-acceptance-checklist.md#현재-gui-수용-체크리스트)를 따릅니다. 예전 게시본에서 이미 통과한 작업을 미구현으로 표현하지 않으며, 새 후보의 미실행을 구현 완료와 구분합니다.
+- 현행 가이드는 [운영 문서 색인](../reference/README.md), 실행 증거는 [검증 아카이브](README.md), 날짜·후보별 이전 현황은 [현황 이력](history/status-log.md)에 있습니다.
 
 ## 회사 운영 승인 조건
 
@@ -49,7 +51,7 @@ G1~G6의 증거가 확보된 뒤 전사 확대를 승인합니다. 로컬 Window
 4. 보관·복원·업그레이드·무인 운영과 대응 문서를 확정합니다(G5).
 5. 제한된 시범 운영 후 담당자 수용 확인을 거쳐 확대합니다(G6).
 
-이는 회사 준비도를 높이는 순서입니다. 사용자가 새 버전마다 수행하는 업로드·승인·실행 순서는 별도의 [실행 안내 B~D](docs/reference/feature-workflow.md)를 따릅니다.
+이는 회사 준비도를 높이는 순서입니다. 사용자가 새 버전마다 수행하는 업로드·승인·실행 순서는 별도의 [실행 안내 B~D](../reference/feature-workflow.md)를 따릅니다.
 
 ## 결정이 필요한 항목
 
@@ -58,7 +60,7 @@ G1~G6의 증거가 확보된 뒤 전사 확대를 승인합니다. 로컬 Window
 | 결정 | 질문 | 상태 / 관련 항목 | 결정 담당 | 기한 |
 |---|---|---|---|---|
 | D-01 | 실제 지원 OS·RHEL minor·PC 수·동시 다운로드 규모는? | 서버 RHEL 8.4(Ootpa)·16 GB·약 250 GB 확정. 회사 PC 수·동시 규모와 일반 지원 범위는 미정 / OPS-01, PERF-03 | 미정 | 미정 |
-| D-02 | 승인이 곧 최신 공개인가, 별도 승격·예약 공개가 필요한가? | 2026-10-02 확정: 첫 버전부터 승인과 명시적 승격 분리, 현재 권한별 마지막 승격판 추천, 기존 추천은 offline legacy-baseline 이전으로 보존. 예약/자동 공개는 제외 / OPS-03 로컬 완료. 2026-11-26 D-NB3에서 이전 계약을 변경해 파일 저장소의 `promotion migrate`는 형식만 확인하고 구형·혼합·손상 루트를 무변경 거부한다. [승격 운영 계약](docs/reference/distribution-workflow.md) | — | — |
+| D-02 | 승인이 곧 최신 공개인가, 별도 승격·예약 공개가 필요한가? | 2026-10-02 확정: 첫 버전부터 승인과 명시적 승격 분리, 현재 권한별 마지막 승격판 추천, 기존 추천은 offline legacy-baseline 이전으로 보존. 예약/자동 공개는 제외 / OPS-03 로컬 완료. 2026-11-26 D-NB3에서 이전 계약을 변경해 파일 저장소의 `promotion migrate`는 형식만 확인하고 구형·혼합·손상 루트를 무변경 거부한다. [승격 운영 계약](../reference/distribution-workflow.md) | — | — |
 | D-03 | 버전·원본 ZIP 보관 기간/개수/용량·삭제 권한은? | 공개판 자동 삭제 금지, 70% 경고·85% 새 승인 중단 확정. 비공개 자료 보관 기간·개수와 용량 증설 담당은 미정 / OPS-04 | 미정 | 미정 |
 | D-04 | UE 세이브·설정 위치와 이전 책임은? | 2026-10-02 확정: 실행 사용자별·정확한 버전별 분리, 프로그램 복원은 사용자 데이터 유지. 자동 공유/이전 없음. 앱 CustomLogs 수정·데이터 이전/호환·보관 정책은 별도 / USER-01 | — (데이터 이전·보관 정책은 미정) | 미정 |
 | D-05 | 오프라인·권한 폐기 후 기설치 실행 규칙은? | 확정: 새 실행 온라인 인증/권한 필수. 실행 중 앱과 수동 EXE 원격 종료/차단 없음 / USER-04 | — | — |
@@ -71,19 +73,19 @@ G1~G6의 증거가 확보된 뒤 전사 확대를 승인합니다. 로컬 Window
 
 ## 확정 정책·범위 기록
 
-2026-11-30 확정한 NEXT D7에 따라 Windows portable GUI와 Linux portable CLI는 OS별로 승격된 런처 판을 자동 준비하고 다음 실행에서 적용합니다. 시작 확인에 실패하면 직전 정상판을 실행합니다. 관리형 런처의 업데이트는 관리자 설치본 절차를 사용합니다. [portable 런처 자체 업데이트](docs/reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)
+2026-11-30 확정한 NEXT D7에 따라 Windows portable GUI와 Linux portable CLI는 OS별로 승격된 런처 판을 자동 준비하고 다음 실행에서 적용합니다. 시작 확인에 실패하면 직전 정상판을 실행합니다. 관리형 런처의 업데이트는 관리자 설치본 절차를 사용합니다. [portable 런처 자체 업데이트](../reference/guide-03-launcher-usage.md#portable-런처-자체-업데이트)
 
 ### 날짜별 사용자 결정
 
-2026-11-26 PROD 확정 정책을 2026-11-27 PROD-10 [로컬] 문서 대조로 반영했습니다. 배포 서버는 `/dt`의 전용 파일 권위 저장소를 사용합니다. 구 배포 데이터는 사용자가 직접 폐기합니다. 표준은 SSH `upload`, 모든 업로드 수동 승인, `stable` 단일 채널에서 미승격판 개발자 exact 확인 후 명시 승격, 공지는 릴리스 노트입니다. FTP 보조 절차, 일괄 배포 도구, 파일럿 규모·동시 PC 수, 회사 서명·잔여 위험 승인 담당은 별도로 결정합니다. 회사 미검증이며 이관 필수 항목이 미실행인 동안 전사 배포를 보류합니다. [회사 이관 기준](docs/reference/commercial-deployment.md#실환경-이관-체크리스트)
+2026-11-26 PROD 확정 정책을 2026-11-27 PROD-10 [로컬] 문서 대조로 반영했습니다. 배포 서버는 `/dt`의 전용 파일 권위 저장소를 사용합니다. 구 배포 데이터는 사용자가 직접 폐기합니다. 표준은 SSH `upload`, 모든 업로드 수동 승인, `stable` 단일 채널에서 미승격판 개발자 exact 확인 후 명시 승격, 공지는 릴리스 노트입니다. FTP 보조 절차, 일괄 배포 도구, 파일럿 규모·동시 PC 수, 회사 서명·잔여 위험 승인 담당은 별도로 결정합니다. 회사 미검증이며 이관 필수 항목이 미실행인 동안 전사 배포를 보류합니다. [회사 이관 기준](../reference/commercial-deployment.md#실환경-이관-체크리스트)
 
-2026-11-30 D6 확정으로 회사 기본 반입 경로를 FTP로 정했습니다. 같은 마운트의 완료 원본은 비공개 접수 검증 후 정리합니다. 서명 HTTP는 관리자가 부여한 upload grant가 기존 release grant와 일치하는 개발자 PC에 제공하는 선택 기능입니다. 서버의 승인과 승격 확인은 각 단계에 남습니다. [선택형 서명 HTTP 업로드](docs/reference/distribution-workflow.md#선택형-서명-http-업로드)
+2026-11-30 D6 확정으로 회사 기본 반입 경로를 FTP로 정했습니다. 같은 마운트의 완료 원본은 비공개 접수 검증 후 정리합니다. 서명 HTTP는 관리자가 부여한 upload grant가 기존 release grant와 일치하는 개발자 PC에 제공하는 선택 기능입니다. 서버의 승인과 승격 확인은 각 단계에 남습니다. [선택형 서명 HTTP 업로드](../reference/distribution-workflow.md#선택형-서명-http-업로드)
 
 2026-11-12~13 fix-01: upload 기본은 한국어 안내이고 --format json은 도구용이다. upload check는 키 인증 전용 조회만 수행하며 원격 자료를 생성하지 않는다. 이번 실행의 소유 작업 사본은 성공 시 정리하고 실패/--keep-work는 보존한다. 콘솔은 번호 선택과 표시한 버전/짧은 ID 확인을 사용하되 재조회·revision·보호·동작별 lease를 유지한다. 실제 SSH 성공·운영 터미널·회사 인수는 별도이며 OPS-10은50%를 유지한다.
 
-2026-11-12 결정: 통신은 당분간 사내 HTTP 요청 서명 모드를 유지한다. 배포 관리 편의는 `upload` 한 명령과 서버 `console`로 구현하며 웹 관리자 화면·HTTP 쓰기 API는 제외한다(OPS-10). 승인과 검증 후 명시적 승격은 분리하고, 정리는 기존 보호·확인·offline 잠금을 유지한다. Windows 합성 자동화·게시 프로세스 결과는 [SPRINT-01 기록](docs/archive/validation/sprint-01-quality-admin-validation.md)에 있으며 실제 SSH 서버·회사 RHEL/UE·운영 콘솔 현장 수용은 별도이다. 원격 build는 기준 커밋 cef9f53의 과거 성공을 확인했고 이번 스프린트 커밋의 원격 실행은 하지 않았다.
+2026-11-12 결정: 통신은 당분간 사내 HTTP 요청 서명 모드를 유지한다. 배포 관리 편의는 `upload` 한 명령과 서버 `console`로 구현하며 웹 관리자 화면·HTTP 쓰기 API는 제외한다(OPS-10). 승인과 검증 후 명시적 승격은 분리하고, 정리는 기존 보호·확인·offline 잠금을 유지한다. Windows 합성 자동화·게시 프로세스 결과는 [SPRINT-01 기록](validation/sprint-01-quality-admin-validation.md)에 있으며 실제 SSH 서버·회사 RHEL/UE·운영 콘솔 현장 수용은 별도이다. 원격 build는 기준 커밋 cef9f53의 과거 성공을 확인했고 이번 스프린트 커밋의 원격 실행은 하지 않았다.
 
-2026-09-28 추가 합의: 사내 HTTP + PC별 요청 서명 모드를 구현한다(SEC-04). 기존 HTTPS/Bearer는 유지하되 HTTP Bearer로 후퇴하지 않는다. HTTP의 도청·실시간 중계 위험은 남으며 G2 운영 수용은 별도이다. 현재 구현/검증 단계는 [별도 기록](docs/archive/validation/intranet-auth-validation.md)을 따른다.
+2026-09-28 추가 합의: 사내 HTTP + PC별 요청 서명 모드를 구현한다(SEC-04). 기존 HTTPS/Bearer는 유지하되 HTTP Bearer로 후퇴하지 않는다. HTTP의 도청·실시간 중계 위험은 남으며 G2 운영 수용은 별도이다. 현재 구현/검증 단계는 [별도 기록](validation/intranet-auth-validation.md)을 따른다.
 
 2026-09-29 화면 수용 합의: 우선1920×1080의 검증된 환경만 UI-01 완료 기준으로 사용하고 다른 해상도는 추가 시험 주석으로 남긴다. UI 전체 기능·접근성·회사 운영 인수 범위를 면제하지 않는다.
 
@@ -93,7 +95,7 @@ G1~G6의 증거가 확보된 뒤 전사 확대를 승인합니다. 로컬 Window
 
 2026-10-03 결정: 일반/개발자 클라이언트는 별도 빌드·실행 파일로 고정한다. 일반 MSI와 개발자 MSI(일반 포함)는 Agent를 공유하고, Linux developer RPM은 동일 버전 base RPM을 요구한다. GUI 설정의 clientProfile로 화면을 전환하지 않으며 기존 운영 CLI는 공통으로 유지한다.
 
-2026-10-03 headless 실행 정책 확정: 새 실행 온라인 인증/권한 필수, 자동 점검 조회만(기본 비활성·주기 명시), 만료는 관리자 지정(기존 무기한 유지), 취소/재개 구현(지속 캐시는 예산 opt-in), 정리는 공개판/모든 승격/활성 자료 보호 및 관리자 확인, 백업은 오프라인·복원은 최신 원본 보안 기록 대조 후 활성화한다. 원본 완전 유실·보관 기간·회사 RPO/RTO·서비스 계정/인증서·실제 GUI는 별도 조건이다. [실행 근거](docs/archive/validation/headless-operations-validation.md)
+2026-10-03 headless 실행 정책 확정: 새 실행 온라인 인증/권한 필수, 자동 점검 조회만(기본 비활성·주기 명시), 만료는 관리자 지정(기존 무기한 유지), 취소/재개 구현(지속 캐시는 예산 opt-in), 정리는 공개판/모든 승격/활성 자료 보호 및 관리자 확인, 백업은 오프라인·복원은 최신 원본 보안 기록 대조 후 활성화한다. 원본 완전 유실·보관 기간·회사 RPO/RTO·서비스 계정/인증서·실제 GUI는 별도 조건이다. [실행 근거](validation/headless-operations-validation.md)
 
 ### 기능별 범위 경계
 
@@ -109,7 +111,7 @@ G1~G6의 증거가 확보된 뒤 전사 확대를 승인합니다. 로컬 Window
 
 취소 정책은 적용 전 안전 종료, commit 이후 설치 완료/미시작 실행 생략이다. 이미 시작된 앱을 취소 요청으로 종료하지 않는다. requester와 실행 시도를 확정할 수 없는 경우 runtime 보호를 유지한다.
 
-운영 후속은 확인된 코드 결함과 장애 조합을 마무리한다. fixture/결과 검증만으로 회사/GUI 인수를 종료하지 않는다. [closure 증거](docs/archive/validation/operations-closure-validation.md)
+운영 후속은 확인된 코드 결함과 장애 조합을 마무리한다. fixture/결과 검증만으로 회사/GUI 인수를 종료하지 않는다. [closure 증거](validation/operations-closure-validation.md)
 
 이번 회사 인수 준비 결과는 CLI 운영 도구·자동화·게시 프로세스에 한정한다. 실제 GUI 재개, 새 취소/모든 장애조합, 회사 RHEL/UE·서비스 계정·실제 인증서·MSI/RPM 설치 수명주기·remote CI·성능 수용을 완료 조건에서 빼지 않는다.
 
@@ -117,13 +119,13 @@ OPS-07은 외부 scheduler의 opt-in 조회 전용 한 회차 및 비활성 템�
 
 OPS-04 정리는 관리자 확인형 비공개 실패/거절·임시 자료만 구현한다. 공개판/모든 승격/진행 자료는 보존하며 기간·공개판 삭제 정책을 임의로 정하지 않는다.
 
-2026-11-30 D1·D2 확정으로 공개 릴리스에 별도 정리를 추가했다. 상한은 트랙별 기본 10개이며 0은 무제한이다. 현재 권장·직전 권장·pending/processing·다운로드를 보호한다. 운영자가 보관과 보관 기한(기본 7일) 이후 삭제를 각각 확인한다. 이력·감사 기록은 보존한다. [공개 릴리스 버전 정리](docs/reference/distribution-workflow.md#공개-릴리스-버전-정리)
+2026-11-30 D1·D2 확정으로 공개 릴리스에 별도 정리를 추가했다. 상한은 트랙별 기본 10개이며 0은 무제한이다. 현재 권장·직전 권장·pending/processing·다운로드를 보호한다. 운영자가 보관과 보관 기한(기본 7일) 이후 삭제를 각각 확인한다. 이력·감사 기록은 보존한다. [공개 릴리스 버전 정리](../reference/distribution-workflow.md#공개-릴리스-버전-정리)
 
 OPS-05의 오프라인 수동 백업·살아 있는 최신 원본과 대조하는 통제된 복원은 구현·로컬 검증했다. 최신 보안 기록/파일/서명을 확인하지 못하면 공개를 차단한다. 회사 RPO/RTO·원본 완전 유실·과거 signing key의 운영 인수는 별도다.
 
 Headless 자격 수명 구현: 기본 TTL 없이 관리자 만료 지정·개별 폐기·교체·audit을 지원한다. 요청 한도는 명시 opt-in이며 회사 보안 정책·망 경로 인수는 별도다.
 
-최초 연결 준비도 진단과 사용자 조치 안내를 보강했다. 오프라인 점검은 설치 상태를 생성/이전하지 않으며 온라인은 인증·서명·권한·승격·신뢰 기록을 유지한다. 기술 점검 통과는 실제 사용자 쓰기/설치/실행 보장이 아니고, 회사 계정·서비스·UE/RHEL 인수와 분리한다. [이번 증거와 게시본별 실제 GUI 수용](docs/archive/validation/readiness-validation.md)
+최초 연결 준비도 진단과 사용자 조치 안내를 보강했다. 오프라인 점검은 설치 상태를 생성/이전하지 않으며 온라인은 인증·서명·권한·승격·신뢰 기록을 유지한다. 기술 점검 통과는 실제 사용자 쓰기/설치/실행 보장이 아니고, 회사 계정·서비스·UE/RHEL 인수와 분리한다. [이번 증거와 게시본별 실제 GUI 수용](validation/readiness-validation.md)
 
 동일 설치를 공유하는 portable→관리형 migration apply는 안전한 소유권 이전 계약이 마련될 때까지 차단한다. 세이브 이전 기능을 완료한 것으로 간주하지 않는다. 자동화/CLI 통과와 GUI 직접 조작·회사 인수는 별도 증거로 관리한다.
 
@@ -141,7 +143,7 @@ Headless 자격 수명 구현: 기본 TTL 없이 관리자 만료 지정·개별
 | 다중 버전 | 정확한 버전 선택·동시 보관, 상태·실행 분리 | 버전별 경로 구현 |
 | 회사 연동 | 백엔드 API로 권한 제공자 교체 | 인터페이스만 구현 |
 
-현재 상태는 [README](README.md), 구체적 개선 목록은 [IMPROVEMENTS](IMPROVEMENTS.md)를 따릅니다.
+현재 상태는 [README](../../README.md), 구체적 개선 목록은 [IMPROVEMENTS](IMPROVEMENTS.md)를 따릅니다.
 
 ## 이번 성능 작업에서 합의한 시험 조건
 
@@ -149,7 +151,7 @@ Headless 자격 수명 구현: 기본 TTL 없이 관리자 만료 지정·개별
 - 서버 동시 연결 1/10/30, 같은 프로젝트·환경·채널·OS의 이전 설치에서 검증 후 복사. 공용 캐시·hard link는 도입하지 않음.
 - 90% 동일 콘텐츠의 네트워크 바이트 90% 이상 절감. 비교 중앙값 10% 이상 악화 시 해당 성능 기준 완료로 표시하지 않음.
 - 자동화뿐 아니라 publish된 Windows GUI/Agent·Linux CLI/Agent·HTTPS 검증 수행. 실제 RHEL/UE와 구분.
-- 현재 PERF-03의 10개 연결 지연 기준은 미달이므로 회사 운영 적용을 승인하지 않음. [결과와 한계](docs/archive/validation/performance-validation.md)
+- 현재 PERF-03의 10개 연결 지연 기준은 미달이므로 회사 운영 적용을 승인하지 않음. [결과와 한계](validation/performance-validation.md)
 
 ## 현재 범위 밖
 

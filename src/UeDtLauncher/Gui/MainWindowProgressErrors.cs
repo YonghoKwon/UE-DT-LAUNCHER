@@ -143,9 +143,6 @@ public sealed partial class MainWindow : Window
         if (IsDeveloper) AppendLog(uiError.Detail, true);
     }
     private string FriendlyError(Exception ex) => _viewModel.FriendlyError(ex);
-    private void UpdateInstallTile() { if (_installStateText is not null) { _installStateText.Text = _installState; _installStateText.Foreground = StatusBrush(_installState); } if (_installDetailText is not null) _installDetailText.Text = _installDetail; }
-
-    private void ErrorDialog(string title, string message) => ShowEnterpriseError(title, message);
     private void GeneralSettings() => SettingsDialog(false);
     private void DeveloperSettings() => SettingsDialog(true);
     private void SettingsDialog(bool dev) => ShowEnterpriseSettings(dev);
