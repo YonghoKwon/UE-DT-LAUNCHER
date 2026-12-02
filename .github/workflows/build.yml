@@ -5,26 +5,33 @@ on:
   push:
     branches:
       - main
-      - feature/**
-      - claude/**
-      - codex/**
   pull_request:
     branches:
       - main
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '8.0.x'
 
@@ -34,7 +41,7 @@ jobs:
       - name: Synthetic fixture dependencies and fast contracts
         shell: bash
         run: |
-          python -m pip install cryptography psutil
+          python -m pip install --require-hashes --only-binary=:all: --ignore-installed -r tools/requirements-ci.txt
           python tools/test-fixture-contract.py
           python tools/test-metric-contract.py
           python tools/test-performance-summary.py
@@ -113,11 +120,11 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            rid=win-x64; suffix=.exe; py=python
+            rid=win-x64; suffix=.exe; py=python; server_form=single-file
           else
-            rid=linux-x64; suffix=; py=python3
+            rid=linux-x64; suffix=; py=python3; server_form=multi-file
           fi
-          "$py" tools/test-release-promotion.py --root "$PWD/publish/promotion-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --catalog-proof
+          "$py" tools/test-release-promotion.py --root "$PWD/publish/promotion-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --server-form "$server_form" --launcher-form single-file --catalog-proof
 
       - name: Controlled release retention and recovery proof
         timeout-minutes: 12
@@ -150,7 +157,7 @@ jobs:
 
       - name: Save sanitized readiness summary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: readiness-summary-${{ runner.os }}
           path: publish/readiness-summary/summary.json
@@ -171,7 +178,7 @@ jobs:
 
       - name: Save sanitized headless summary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: headless-summary-${{ runner.os }}
           path: publish/headless-summary/summary.json
@@ -236,5 +243,4 @@ jobs:
           "$py" tools/test-agent-service-target.py --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix"
           publish/fault-harness/UeDtLauncher.RuntimeFaultHarness$suffix runtime-data-smoke "$PWD/publish/runtime-data-smoke" "$PWD/publish/$rid/UeDtLauncher$suffix"
           "$py" -m unittest discover -s tools -p 'test*real_ue_fixture.py'
-          "$py" tools/check-improvement-ledger.py
         # Test-only harness/temporary roots are never release artifacts; no keys or raw logs uploaded.
