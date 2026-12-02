@@ -3,7 +3,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
 {
     public static LauncherUiError From(Exception error)
     {
-        var code=LauncherFailure.Code(error);
+        var code=error is LauncherConfigActivationException ? "configuration-activation-failed" : LauncherFailure.Code(error);
         string? id=null;
         for(Exception? e=error;e is not null;e=e.InnerException)
         {
@@ -26,6 +26,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
             "storage-failed"=>"파일을 처리할 수 없습니다. 저장 공간과 파일 사용 여부를 확인해 주세요.",
             "timeout"=>"연결 또는 작업 대기 시간이 초과됐습니다. 연결 상태를 확인한 뒤 같은 작업을 다시 시도해 주세요.",
             "not-configured" or "configuration-invalid"=>"런처 설정이 필요합니다. 관리자에게 문의해 주세요.",
+            "configuration-activation-failed"=>"지정한 설정으로 창을 열지 못했습니다. 알림 영역에서 완전 종료한 뒤 원하는 바로가기를 다시 열어 주세요.",
             "runtime-blocked"=>(error.GetBaseException() as RuntimeBlockedException)?.Observation.State == RuntimeState.Running
                 ? "실행 중—프로그램을 종료한 뒤 다시 시도해 주세요."
                 : "실행 상태 확인이 필요합니다. 관리자 점검 후 다시 시도해 주세요.",

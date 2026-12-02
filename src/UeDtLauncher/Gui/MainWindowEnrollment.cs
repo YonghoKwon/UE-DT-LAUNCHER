@@ -8,6 +8,7 @@ namespace UeDtLauncher.Gui;
 public sealed partial class MainWindow
 {
     private static string EnrollmentProfilePath => Path.Combine(LauncherUpdateStartup.BaseDirectory, EnrollmentWizard.ProfileFileName);
+    internal Action<string>? BindActivationConfiguration { get; set; }
     private bool CanOpenEnrollment => OperatingSystem.IsWindows() && _configurationError is FileNotFoundException &&
         File.Exists(EnrollmentProfilePath);
 
@@ -258,6 +259,12 @@ public sealed partial class MainWindow
         await dialog.ShowDialog(PresentationWindow);
         if (confirmed && !_windowClosed)
         {
+            try { BindActivationConfiguration?.Invoke(output); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                MarkError(new LauncherConfigActivationException(), "등록된 설정으로 창을 전환하지 못했습니다", showDialog: false);
+                return;
+            }
             _configDraft = output;
             if (_configPathBox is not null) _configPathBox.Text = output;
             LoadConfig();

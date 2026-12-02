@@ -52,9 +52,17 @@ public sealed class EnrollmentWizardTests : IDisposable
         await using var server = application;
         var window = new MainWindow(new(output, LauncherConfigSource.Explicit, false), null,
             new() { HasSeenFirstRunGuide = true }, false, preferencesPath: Path.Combine(root, "ui.json"));
+        var preferences = Path.Combine(root, "ui.json");
+        var adjacent = Path.Combine(root, "adjacent", "launcher.config.json");
+        var selected = Path.Combine(root, "launcher.json");
+        using var instance = LauncherGuiInstance.TryReserve(preferences, LauncherEdition.General, configPath: adjacent);
+        Assert.NotNull(instance);
+        App.BindActivation(instance, window);
         try
         {
             window.Show();
+            Assert.True(await Activate(adjacent));
+            Assert.False(await Activate(selected));
             var completion = window.OpenEnrollmentAsync(profile, path => CompleteWithFixtureShortcuts(path, partialFailure: true));
             var dialog = Assert.Single(window.OwnedWindows);
             var finish = Assert.Single(dialog.GetLogicalDescendants().OfType<Button>(),
@@ -71,12 +79,17 @@ public sealed class EnrollmentWizardTests : IDisposable
             Assert.DoesNotContain(dialog, window.OwnedWindows);
             Assert.False(dialog.IsVisible);
             Assert.True(File.Exists(output));
+            Assert.True(await Activate(selected));
+            Assert.False(await Activate(adjacent));
         }
         finally
         {
             foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
             window.Close();
         }
+
+        Task<bool> Activate(string path) => Task.Run(() =>
+            LauncherGuiInstance.ActivateExisting(preferences, LauncherEdition.General, path, TimeSpan.FromSeconds(1)));
     }
 
     [AvaloniaFact]

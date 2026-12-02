@@ -26,7 +26,8 @@ public sealed class LauncherShortcutTests
         var legacyName = $"DT Launcher - {digest[..12]}.lnk";
         var desktopLegacy = Path.Combine(desktop, legacyName);
         var unrelatedLegacy = Path.Combine(programs, legacyName);
-        using (var legacy = new WindowsShellLink { TargetPath = first, Arguments = "gui --config \"" + config + "\"" })
+        using (var legacy = new WindowsShellLink { TargetPath = first, Arguments = "gui --config \"" + config + "\"",
+            WorkingDirectory = Path.GetDirectoryName(config)! })
             legacy.Save(desktopLegacy);
         using (var unrelated = new WindowsShellLink { TargetPath = first, Arguments = "run" })
             unrelated.Save(unrelatedLegacy);
@@ -93,6 +94,38 @@ public sealed class LauncherShortcutTests
             else File.WriteAllText(file, "{}");
             return file;
         }
+    }
+
+    [Fact]
+    public void LegacyLinkFromAnotherInstallationOrWithAUserEditedWorkingDirectoryIsKept()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        var desktop = Directory.CreateDirectory(Path.Combine(root.Path, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(root.Path, "programs")).FullName;
+        var first = Path.Combine(root.Path, "UeDtLauncher.exe");
+        var second = Path.Combine(Directory.CreateDirectory(Path.Combine(root.Path, "other")).FullName, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, first);
+        File.Copy(ConsoleStreamsTests.Launcher, second);
+        var config = Path.Combine(root.Path, "registered.json");
+        File.WriteAllText(config, "{}");
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(config.ToUpperInvariant())));
+        var legacyName = $"DT Launcher - {digest[..12]}.lnk";
+        var sameConfig = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(config);
+        var otherInstall = Path.Combine(desktop, legacyName);
+        var userEdited = Path.Combine(programs, legacyName);
+        using (var link = new WindowsShellLink { TargetPath = second, Arguments = sameConfig, WorkingDirectory = root.Path })
+            link.Save(otherInstall);
+        using (var link = new WindowsShellLink { TargetPath = first, Arguments = sameConfig, WorkingDirectory = desktop })
+            link.Save(userEdited);
+        var otherBefore = File.ReadAllBytes(otherInstall);
+        var editedBefore = File.ReadAllBytes(userEdited);
+
+        var result = WindowsIntegration.CreateLauncherShortcuts(config, first, desktop, programs);
+        Assert.Empty(result.Failures);
+        Assert.Equal(2, result.Paths.Count);
+        Assert.Equal(otherBefore, File.ReadAllBytes(otherInstall));
+        Assert.Equal(editedBefore, File.ReadAllBytes(userEdited));
     }
 
     [Fact]

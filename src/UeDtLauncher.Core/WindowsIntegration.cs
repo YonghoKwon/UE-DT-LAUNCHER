@@ -130,7 +130,8 @@ public static class WindowsIntegration
 
                 paths.Add(path);
                 var legacyPath = Path.Combine(folder, legacyLinkName);
-                var cleanupFailure = LinkFailure(() => RemoveLegacyLink(legacyPath, fileName!, arguments, legacyArguments));
+                var cleanupFailure = LinkFailure(() => RemoveLegacyLink(legacyPath, executable!, arguments, legacyArguments,
+                    Path.GetDirectoryName(configPath)!));
                 if (cleanupFailure is not null) failures.Add(new(location, "shortcut-cleanup-failed"));
             }
             return new(paths.AsReadOnly(), failures.AsReadOnly());
@@ -215,13 +216,14 @@ public static class WindowsIntegration
     }
 
     [SupportedOSPlatform("windows")]
-    private static void RemoveLegacyLink(string path, string fileName, string arguments, string legacyArguments)
+    private static void RemoveLegacyLink(string path, string executable, string arguments, string legacyArguments, string workingDirectory)
     {
         if (LinkAttributes(path) is not { } attributes ||
             (attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) return;
         using (var link = new WindowsShellLink(path))
         {
-            if (!string.Equals(Path.GetFileName(link.TargetPath), fileName, StringComparison.OrdinalIgnoreCase) ||
+            if (!string.Equals(link.TargetPath, executable, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(link.WorkingDirectory, workingDirectory, StringComparison.OrdinalIgnoreCase) ||
                 !(string.Equals(link.Arguments, arguments, StringComparison.OrdinalIgnoreCase) ||
                   string.Equals(link.Arguments, legacyArguments, StringComparison.OrdinalIgnoreCase))) return;
         }
