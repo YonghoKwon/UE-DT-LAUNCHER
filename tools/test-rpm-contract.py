@@ -46,7 +46,7 @@ class Archive(unittest.TestCase):
         linux = release.split('  linux-package:', 1)[1]
         steps = (
             'Sign and verify RPM', 'rm -- "$UE_DT_RPM_PACKAGE_DIR/SHA256SUMS.txt"',
-            'sbom-tool generate', 'sbom-tool validate', 'tools/write-release-checksums.py',
+            'sbom-tool generate', 'sbom-tool validate', '["Result"] == "Success"', 'tools/write-release-checksums.py',
             'sha256sum --strict --check SHA256SUMS.txt', 'actions/upload-artifact',
         )
         indexes = [linux.index(step) for step in steps]

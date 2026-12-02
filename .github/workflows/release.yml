@@ -136,6 +136,8 @@ jobs:
           dotnet tool install --tool-path .tools Microsoft.Sbom.DotNetTool --version "$SBOM_TOOL_VERSION"
           ./.tools/sbom-tool generate -b "$UE_DT_RPM_PACKAGE_DIR" -bc . -pn UeDtLauncher -pv "$VERSION" -ps UE-DT -nsb https://ue-dt.local/sbom -mi SPDX:2.2
           ./.tools/sbom-tool validate -b "$UE_DT_RPM_PACKAGE_DIR" -o "$RUNNER_TEMP/rpm-sbom-validation.json" -mi SPDX:2.2
+          # The pinned validator can exit zero for a report whose Result is Failure.
+          python3 -c 'import json, sys; from pathlib import Path; sys.exit(0 if json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["Result"] == "Success" else "RPM SBOM validation failed.")' "$RUNNER_TEMP/rpm-sbom-validation.json"
       - name: Generate and verify final checksums
         run: |
           python tools/write-release-checksums.py "$UE_DT_RPM_PACKAGE_DIR"
