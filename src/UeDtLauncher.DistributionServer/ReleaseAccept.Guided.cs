@@ -9,7 +9,7 @@ internal static partial class ReleaseAccept
     private static async Task<int> ConfirmGuidedAsync(IntakeStore store, IntakeJob job, string? reason, bool noPromote,
         TextWriter output, OperationsConsolePrompt prompt, CancellationToken token)
     {
-        var publisher = new ApprovedPublisher(store);
+        var publisher = new ApprovedPublisher(store, quiet: true);
         var promotions = new ReleasePromotions(store);
         var alreadyPublished = job.State == "published";
         PublishedRelease? published = null;

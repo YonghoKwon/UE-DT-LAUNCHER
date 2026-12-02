@@ -69,7 +69,7 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Contains("일반 예시 actual-project:prod:stable", transcript);
         Assert.Contains("개발자 예시 actual-project:prod:stable,actual-project:dev:beta", transcript);
         Assert.Contains(",ue-dt-launcher:prod:stable 추가", transcript);
-        Assert.Contains("개발자 PC에서 FTP 없이 publish-package", transcript);
+        Assert.Contains("2 승인된 개발자 PC 업로드 추가", transcript);
         Assert.Contains("화면에 표시된 요청 번호를 선택하세요", transcript);
         Assert.DoesNotContain("공개 릴리스가 현재 없습니다", transcript);
         Assert.False(File.Exists(newest));
@@ -82,7 +82,7 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Equal(3, client.Grants.Count);
         Assert.Empty(client.UploadGrants ?? []);
 
-        using var number = new StringReader("14\n1\n192.0.2.45\n1\nYES\ny\n0\n");
+        using var number = new StringReader("14\n1\n192.0.2.45\n1\n2\ny\n0\n");
         Assert.Contains("등록 완료 · 요청 파일 보관", await RunAsync(number));
         Assert.False(File.Exists(older));
         Assert.Equal(3, Directory.GetFiles(done).Length);

@@ -37,7 +37,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("release intake-ftp --source <completed-ftp-folder>; release accept --upload-id id --reason text or --no-promote; append --config server.json.");
     Console.WriteLine("release accept (--source <완료-FTP-폴더> | --ftp-upload-id ID) (--reason <승격-사유> | --no-promote) --config server.json");
     Console.WriteLine("release accept --incoming-name <정확한 incoming 폴더명> (--reason <승격-사유> | --no-promote) --config server.json");
-    Console.WriteLine("console --config server.json: terminal-only Korean guided operations; approvals and promotions remain separate. --error-details shows exception types only.");
+    Console.WriteLine("console --config server.json: Korean operations menu for an interactive terminal. --error-details shows exception types only.");
     return;
 }
 if (arguments.FirstOrDefault() == "client-enroll")
@@ -65,9 +65,7 @@ if (action == "project-info")
 if (action == "console")
 {
     var interactive = !Console.IsInputRedirected;
-    var color = interactive && !Console.IsOutputRedirected && Environment.GetEnvironmentVariable("NO_COLOR") is null &&
-        Environment.GetEnvironmentVariable("TERM") is { Length: > 0 } term && term != "dumb";
-    await new OperationsConsole(settings, configPath, Console.In, Console.Out, interactive, color).RunAsync();
+    await new OperationsConsole(settings, configPath, Console.In, Console.Out, interactive).RunAsync();
     return;
 }
 if (action == "client")

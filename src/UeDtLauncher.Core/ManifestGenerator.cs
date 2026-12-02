@@ -2,7 +2,8 @@ namespace UeDtLauncher;
 
 public static class ManifestGenerator
 {
-    public static async Task GenerateAsync(string packageDir, string outputPath, string baseUrl, string entryPoint, string version, string channel, string platform, string? appId = null, CancellationToken cancellationToken = default)
+    public static async Task GenerateAsync(string packageDir, string outputPath, string baseUrl, string entryPoint, string version, string channel, string platform, string? appId = null, CancellationToken cancellationToken = default,
+        bool report = true)
     {
         var root = Path.GetFullPath(packageDir);
         if (!Directory.Exists(root))
@@ -46,8 +47,11 @@ public static class ManifestGenerator
         }
 
         await JsonFiles.WriteAsync(outputPath, manifest, cancellationToken);
-        Console.WriteLine($"Manifest generated: {outputPath}");
-        Console.WriteLine($"Files: {manifest.Files.Count}");
+        if (report)
+        {
+            Console.WriteLine($"Manifest generated: {outputPath}");
+            Console.WriteLine($"Files: {manifest.Files.Count}");
+        }
     }
 
     private static string NormalizeManifestPath(string path) => path.Replace('\\', '/').TrimStart('/');

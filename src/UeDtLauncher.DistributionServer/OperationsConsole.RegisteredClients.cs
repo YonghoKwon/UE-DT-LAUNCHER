@@ -6,6 +6,7 @@ public sealed partial class OperationsConsole
 {
     private async Task ManageRegisteredClientAsync(CancellationToken token)
     {
+        output.WriteLine("13 등록 PC");
         var clients = (await ClientEnrollment.ListClientsAsync(settings)).GroupBy(row => row.ClientId, StringComparer.Ordinal).ToArray();
         if (clients.Length == 0)
         {
@@ -18,7 +19,7 @@ public sealed partial class OperationsConsole
             var rows = clients[index];
             output.WriteLine($"{index + 1} | {OperationsConsoleTables.Cell(rows.Key, 60)}" + (rows.First().ClientRevoked ? " | 폐기됨" : ""));
         }
-        var answer = await PromptAsync("목록 번호 또는 id:<등록 ID> (0 돌아가기, 빈 줄 취소)", token);
+        var answer = await PromptAsync("목록 번호 또는 id:<등록 ID> [Enter 또는 0 돌아가기]", token);
         if (string.IsNullOrWhiteSpace(answer)) return;
         var choice = answer.Trim();
         if (choice == "0") return;
@@ -65,15 +66,15 @@ public sealed partial class OperationsConsole
             switch (action)
             {
                 case "1":
-                    var address = await PromptAsync("현재 허용 주소 전체를 교체할 IP 또는 CIDR 하나 (빈 줄은 취소)", token);
-                    if (string.IsNullOrWhiteSpace(address)) return;
+                    var address = await PromptAsync("교체할 IP 또는 CIDR 하나 [Enter 또는 0 돌아가기]", token);
+                    if (string.IsNullOrWhiteSpace(address) || address == "0") return;
                     edit = new(selected.Key, "set-address", Address: address.Trim());
                     break;
                 case "2":
                 case "3":
                     var verb = action == "2" ? "추가" : "제거";
-                    var track = await PromptAsync($"{verb}할 트랙 project:environment:channel (빈 줄은 취소)", token);
-                    if (string.IsNullOrWhiteSpace(track)) return;
+                    var track = await PromptAsync($"{verb}할 트랙 project:environment:channel [Enter 또는 0 돌아가기]", token);
+                    if (string.IsNullOrWhiteSpace(track) || track == "0") return;
                     edit = new(selected.Key, action == "2" ? "add-track" : "remove-track", Track: track.Trim());
                     break;
                 default:
@@ -94,10 +95,14 @@ public sealed partial class OperationsConsole
             output.WriteLine("현재 정책과 같아 변경할 내용이 없습니다.");
             return;
         }
+        output.WriteLine("PC 정책 변경 미리보기");
         if (preview.Before is { } before) WritePolicyState("변경 전", before);
         WritePolicyState(preview.Before is null ? "현재 적용된 정책" : "변경 후", preview.After);
         if (edit.Action == "add-track")
-            output.WriteLine("새 트랙의 현재·미래 버전에 다운로드·실행 권한을 부여합니다. 업로드 권한은 별도 승인입니다.");
+        {
+            output.WriteLine("새 트랙의 현재·미래 버전에 다운로드·실행 권한을 부여합니다.");
+            output.WriteLine("업로드 권한은 별도 승인입니다.");
+        }
         if (preview.Resumed) output.WriteLine("확인하면 이전에 승인한 변경을 재개합니다.");
         var effect = preview.Resumed ? "이전에 승인한 정책 변경을 이어서 완료합니다."
             : "표시된 PC의 주소와 트랙 정책에 미리보기 결과를 적용합니다.";
