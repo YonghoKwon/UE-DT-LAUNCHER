@@ -1,8 +1,11 @@
 using System.IO.Compression;
+using System.Reflection;
+using System.Text.Json;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
 
+[Collection(ProcessAndStorageCollection.Name)]
 public class DiagnosticsTests
 {
     [Fact]
@@ -61,6 +64,33 @@ public class DiagnosticsTests
         var report = File.ReadAllText(path!);
         Assert.Contains("InvalidOperationException", report);
         Assert.DoesNotContain("crash-secret", report);
+        using var json = JsonDocument.Parse(report);
+        Assert.Equal(BuildVersion, json.RootElement.GetProperty("launcherVersion").GetString());
+    }
+
+    [Fact]
+    public async Task Doctor_RecordsBuildVersionWhenAgentIsUnavailable()
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "launcher.config.json");
+        await JsonFiles.WriteAsync(path, new LauncherConfig { DeploymentMode = "managed-agent", ProjectId = "demo" });
+        const string endpointVariable = "UE_DT_AGENT_ENDPOINT";
+        var previous = Environment.GetEnvironmentVariable(endpointVariable);
+        var endpointName = "ud-" + Guid.NewGuid().ToString("N");
+        var endpoint = OperatingSystem.IsWindows() ? endpointName : Path.Combine(Path.GetTempPath(), endpointName);
+        try
+        {
+            Environment.SetEnvironmentVariable(endpointVariable, endpoint);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var report = await LauncherDoctor.RunAsync(path, online: false, deadline.Token);
+            Assert.False(report.Healthy);
+            Assert.Contains(report.Checks, check => check.Name == "agent" && check.Code == "service-unavailable");
+            Assert.Equal(BuildVersion, report.LauncherVersion);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(endpointVariable, previous);
+        }
     }
 
     [Fact]
@@ -86,12 +116,18 @@ public class DiagnosticsTests
         using var archive = ZipFile.OpenRead(output);
         Assert.Contains(archive.Entries, entry => entry.FullName == "doctor.json");
         Assert.Contains(archive.Entries, entry => entry.FullName == "config.sanitized.json");
+        using (var doctorStream = archive.GetEntry("doctor.json")!.Open())
+        using (var doctor = JsonDocument.Parse(doctorStream))
+            Assert.Equal(BuildVersion, doctor.RootElement.GetProperty("launcherVersion").GetString());
         foreach (var entry in archive.Entries)
         {
             using var reader = new StreamReader(entry.Open());
             Assert.DoesNotContain("bundle-secret", await reader.ReadToEndAsync());
         }
     }
+
+    private static string BuildVersion => typeof(LauncherDoctor).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
 
     private sealed class TempDirectory : IDisposable
     {

@@ -22,6 +22,8 @@ nginx는 백엔드 loopback 경로로 프록시합니다. 서버는 loopback pee
 
 ## 보존과 진단
 
+Doctor와 크래시 JSON의 `launcherVersion`은 해당 구성 요소의 빌드 정보 버전입니다. Agent에 연결할 수 없으면 Doctor는 문의한 런처의 빌드 버전을 기록합니다.
+
 서명 개인키의 별도 보호 백업, 권위 세대와 payload의 오프라인 백업, live 작업을 중지한 승인 정비는 [유지보수](../operations/maintenance.md)를 따릅니다. 지원 ID·로그에서 인증 헤더·서명·challenge·키·토큰·개인 경로를 제거합니다. 배포 정책과 회사 승인·실측은 [운영 인수](../operations/operational-acceptance.md)에 기록합니다.
 
 [인증과 저장소의 구현 불변조건](../development/engineering-contracts.md#인증권한요청-한도)
