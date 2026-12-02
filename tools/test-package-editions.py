@@ -1,5 +1,8 @@
 """Exercise local package preparation and compiled enrollment boundaries on published clients."""
 
+from ci_text import configure_console
+configure_console()
+
 import hashlib
 import json
 import os
