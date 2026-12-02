@@ -43,7 +43,7 @@ public static class PackageExtractor
         using var archive = ZipFile.OpenRead(archivePath);
         if (archive.Entries.Count > limits.MaxFiles) throw new InvalidDataException("ZIP entry limit exceeded.");
 
-        var paths = new PackagePathTree("windows-x64", rejectDirectoryAliases: true);
+        var paths = new PackagePathTree(StringComparer.OrdinalIgnoreCase, rejectDirectoryAliases: true);
         var explicitPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var targets = new List<(ZipArchiveEntry Entry, string Target, bool Directory)>(archive.Entries.Count);
         long remaining = limits.MaxExpandedBytes;
@@ -101,7 +101,7 @@ public static class PackageExtractor
         ZipIntakeLimits limits, CancellationToken token)
     {
         var expectedFiles = new Dictionary<string, long>(StringComparer.Ordinal);
-        var expectedTree = new PackagePathTree("windows-x64", rejectDirectoryAliases: true);
+        var expectedTree = new PackagePathTree(StringComparer.OrdinalIgnoreCase, rejectDirectoryAliases: true);
         await Run7ZipAsync(tool, ["l", "-slt", "-ba", "-sccUTF-8", "-t7z", "--", archivePath],
             output => Read7ZipListingAsync(output, expectedTree, expectedFiles, limits, token), token);
 

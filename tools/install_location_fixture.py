@@ -20,9 +20,12 @@ def prove_install_location(run, general, developer, root, config, platform, env,
         destination = fixture / "destination"
         source = source_root if layout == "simple" else source_root / release
         installed = destination if layout == "simple" else destination / release
+        versioned_root = fixture / "versioned-source" if layout == "simple" else source_root
         display = dict(config, clientProfile=profile, requestedVersion="1.0.0",
-                       installDir=str(source_root), stateRootDir=str(state_root), launchAfterUpdate=False)
+                       installDir=str(versioned_root), stateRootDir=str(state_root), launchAfterUpdate=False)
         config_path.write_text(json.dumps(display), encoding="utf-8")
+        source_root.mkdir()
+        destination.mkdir()
 
         if layout == "simple":
             run(binary, "install-location", "set", source_root, "--layout", layout, "--config", config_path)
@@ -38,7 +41,7 @@ def prove_install_location(run, general, developer, root, config, platform, env,
         denied_bytes = denied.read_bytes()
         before_cut = ["install-location", "set", str(destination), "--layout", layout, "--move-installed"]
         run(binary, *before_cut, "--config", denied, expected=1)
-        assert denied.read_bytes() == denied_bytes and not destination.exists()
+        assert denied.read_bytes() == denied_bytes and not any(destination.iterdir())
 
         proxy = DownloadProxy(fixture, 0, port, bytes_per_second=None, forward_proxy=True)
         proxy.start()
@@ -64,23 +67,29 @@ def prove_install_location(run, general, developer, root, config, platform, env,
         intent = journal.read_bytes()
         generation = json.loads(intent)["generation"]
         unused = fixture / "wrong-target"
+        unused.mkdir()
         run(binary, "install-location", "set", unused, "--layout", layout, "--move-installed",
             "--config", config_path, expected=1)
-        assert config_path.read_bytes() == original and journal.read_bytes() == intent and not unused.exists()
+        assert config_path.read_bytes() == original and journal.read_bytes() == intent and not any(unused.iterdir())
 
         run(binary, *before_cut, "--config", config_path)
         result = json.loads(config_path.read_bytes())
         key = f"simple/{release.parts[0]}/{platform}" if layout == "simple" else release.as_posix()
         saved = result["portableInstallLocations"][key]
         assert saved == {"installDirectory": str(installed), "generation": generation}
-        with subprocess.Popen([binary, "install-location", "show", "--config", str(config_path)],
-                              cwd=fixture, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as fresh:
-            try:
-                stdout, _ = fresh.communicate(timeout=30)
-            finally:
-                if fresh.poll() is None:
-                    fresh.kill()
-                    fresh.communicate()
-        assert fresh.returncode == 0 and str(installed) in stdout.decode("utf-8-sig")
+        assert str(installed) in show_from_new_shell(binary, config_path, fixture, env)
         assert (installed / "version.txt").read_bytes() == payload and (source / "version.txt").read_bytes() == payload
         assert user_data.read_bytes() == b"Preserve source user data." and not (installed / user_data.name).exists()
+
+
+def show_from_new_shell(binary, config_path, directory, env):
+    if os.name == "nt":
+        env = dict(env, UE_DT_TEST_RELOCATE_EXE=binary, UE_DT_TEST_RELOCATE_CFG=str(config_path))
+        command = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                   "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                   "& $env:UE_DT_TEST_RELOCATE_EXE install-location show --config $env:UE_DT_TEST_RELOCATE_CFG; "
+                   "exit $LASTEXITCODE"]
+    else:
+        command = ["/bin/sh", "-c", 'exec "$@"', "sh", binary, "install-location", "show", "--config", str(config_path)]
+    result = subprocess.run(command, cwd=directory, env=env, capture_output=True, timeout=30, check=True)
+    return result.stdout.decode("utf-8-sig")

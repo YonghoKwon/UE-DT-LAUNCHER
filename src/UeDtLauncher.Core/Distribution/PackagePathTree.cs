@@ -12,9 +12,11 @@ internal sealed class PackagePathTree
     private int preferredCharacters;
     internal sealed record Entry(string Path, bool Directory);
 
-    internal PackagePathTree(string platform, bool rejectDirectoryAliases = false)
+    internal PackagePathTree(string platform)
+        : this(platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal, false) { }
+
+    internal PackagePathTree(StringComparer comparer, bool rejectDirectoryAliases)
     {
-        var comparer = platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         paths = new(comparer);
         preferred = new(comparer);
         this.rejectDirectoryAliases = rejectDirectoryAliases;
