@@ -33,10 +33,25 @@ LIST_FAILURE_PHASES = (
     ('AuthorityDisk.Rename(', 'authority-initialization-rename'),
     ('AuthorityStore.CheckInitializationMount(', 'authority-initialization-mount'),
     ('AuthorityDisk.FlushDirectory(', 'authority-initialization-flush'),
+    ('AuthorityDisk.LockInitialization(', 'authority-initialization-gate'),
+    ('AuthorityDisk.ReserveInitializationDirectory(', 'authority-initialization-reserve'),
+    ('AuthorityDisk.Write(', 'authority-initialization-write'),
+    ('AuthorityStore.IsPendingInitialization(', 'authority-initialization-validate-stage'),
+    ('AuthorityStore.InitializationOwner(', 'authority-initialization-owner'),
+    ('IntakeStore.PrepareStoreDirectories(', 'prepare-intake-directories'),
+    ('DistributionMaintenanceLease.Acquire(', 'authority-maintenance-open'),
+    ('AuthorityStore.OpenWriterFile(', 'authority-writer-open'),
+    ('AuthorityStore.RequireOpenSnapshot(', 'authority-open-snapshot'),
     ('AuthorityStore.Initialize(', 'authority-initialization'),
     ('AuthorityStore.Open(', 'authority-open'),
     ('IntakeStore.List(', 'store-list'),
     ('IntakeStore..ctor(', 'store-open'),
+)
+PUBLIC_WINDOWS_ERRORS = frozenset({2, 3, 5, 32, 33, 50, 80, 87, 112, 120, 183, 267})
+STARTUP_RETRY_LINE = re.compile(
+    r'^AuthorityWindowsRetry operation=(initialization-rename|authority-open|authority-maintenance-open)'
+    r' retries=([1-6]) wait_ms=(25|75|175|375|775|1575) first_error=(5|32) outcome=(completed|failed)$',
+    re.MULTILINE,
 )
 
 
@@ -55,11 +70,16 @@ def command_error_category(result):
     return 'unexpected-exit' if result.stdout or result.stderr else 'unexpected-exit-without-output'
 
 
-def initial_list_failure_phase(binary, stderr):
+def initial_list_failure_details(binary, store, stderr):
+    details = {'layout': initial_list_layout(store)}
+    retries = STARTUP_RETRY_LINE.findall(stderr)
+    if retries:
+        operation, count, wait, error, outcome = retries[-1]
+        details['sharing_retry'] = f'{operation}/{count}/{wait}/{error}/{outcome}'
     # The distribution CLI records the same support ID in its private crash report.
     match = re.search(r'지원 ID: ([a-f0-9]{32})$', stderr, re.MULTILINE)
     if not match:
-        return None
+        return details
     source = 'distribution-command:' + match[1]
     for path in (binary.parent / 'logs').glob('crash-*.json'):
         try:
@@ -67,21 +87,44 @@ def initial_list_failure_phase(binary, stderr):
         except (OSError, ValueError):
             continue
         if isinstance(report, dict) and report.get('source') == source:
-            stack = report.get('stackTrace')
-            if isinstance(stack, str):
-                # Only method names from this allowlist leave the private report.
-                initializing = 'AuthorityStore.Initialize(' in stack
-                for method, phase in LIST_FAILURE_PHASES:
-                    if method in stack and (not method.startswith('AuthorityDisk.') or initializing):
-                        return phase
-            return None
-    return None
+            trace = '\n'.join(report[field] for field in ('stackTrace', 'exception')
+                              if isinstance(report.get(field), str))
+            initializing = 'AuthorityStore.Initialize(' in trace
+            for method, phase in LIST_FAILURE_PHASES:
+                if method in trace and (not method.startswith('AuthorityDisk.') or initializing):
+                    details['phase'] = phase
+                    break
+            if os.name == 'nt':
+                native = report.get('nativeError')
+                hresult = report.get('baseHResult')
+                if type(native) is not int and type(hresult) is int and hresult & 0xffff0000 == 0x80070000:
+                    native = hresult & 0xffff
+                if type(native) is int and native in PUBLIC_WINDOWS_ERRORS:
+                    details['win32'] = native
+            break
+    return details
 
 
-def fail_command(stage, role, form, exit_code, category, phase=None):
+def initial_list_layout(store):
+    stage = store / '.authority-init.v1'
+    try:
+        if (store / 'authority' / 'HEAD').is_file():
+            return 'published'
+        if (stage / 'HEAD').is_file():
+            return 'prepared'
+        if any(stage.glob('.bootstrap-owner.tmp-*')):
+            return 'staging-owned'
+        if (store / '.writer.lock').is_file():
+            return 'writer-created'
+        return 'reserved' if stage.is_dir() else 'unreserved'
+    except OSError:
+        return 'unavailable'
+
+
+def fail_command(stage, role, form, exit_code, category, details=None):
     # Each interpolated field is a harness label, a fixed category, or a process status.
     # SystemExit keeps the public error free of argv, exception messages and traceback paths.
-    detail = f' phase={phase}' if phase else ''
+    detail = ''.join(f' {field}={value}' for field, value in (details or {}).items())
     raise SystemExit(f'Promotion proof failed: stage={stage} exit_code={exit_code} '
                      f'execution_form={role}/{form}/{os.name} category={category}{detail}')
 
@@ -152,8 +195,8 @@ def main():
         write_command_log(root / f'command-{counter:02d}.log', result, secret=values[:1] == ('token-issue',))
         if result.returncode != expected and not (expected == 1 and result.returncode != 0):
             category = command_error_category(result) if result.returncode else 'unexpected-success'
-            phase = initial_list_failure_phase(binary, result.stderr) if stage == 'initial-store-list' else None
-            fail_command(stage, role, form, result.returncode, category, phase)
+            details = initial_list_failure_details(binary, root / 'server', result.stderr) if stage == 'initial-store-list' else None
+            fail_command(stage, role, form, result.returncode, category, details)
         return result.stdout
     def write(path,value): path.write_text(json.dumps(value), encoding='utf-8')
     run('generate-signing-key','launcher','generate-signing-key','--private-key',root/'sign.pem','--public-key',root/'public.pem')

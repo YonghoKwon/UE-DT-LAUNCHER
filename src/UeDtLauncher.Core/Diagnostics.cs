@@ -257,6 +257,7 @@ public static class CrashReporter
         if (Interlocked.Exchange(ref _reporting, 1) != 0) return null;
         try
         {
+            var cause = exception.GetBaseException();
             var root = logRoot ?? _logRoot ?? Path.Combine(AppContext.BaseDirectory, "logs");
             Directory.CreateDirectory(root);
             var path = Path.Combine(root, $"crash-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}.json");
@@ -268,6 +269,8 @@ public static class CrashReporter
                 launcherVersion = LauncherAssemblyVersion.Read(typeof(CrashReporter).Assembly),
                 operatingSystem = Environment.OSVersion.ToString(),
                 errorType = exception.GetType().FullName,
+                baseHResult = cause.HResult,
+                nativeError = (cause as System.ComponentModel.Win32Exception)?.NativeErrorCode,
                 message = DiagnosticRedactor.Redact(exception.Message),
                 exception = DiagnosticRedactor.Redact(exception.ToString()),
                 stackTrace = DiagnosticRedactor.Redact(exception.StackTrace)
