@@ -12,12 +12,15 @@ internal sealed class PackagePathTree
     private int preferredCharacters;
     internal sealed record Entry(string Path, bool Directory);
 
-    internal PackagePathTree(string platform)
+    internal PackagePathTree(string platform, bool rejectDirectoryAliases = false)
     {
         var comparer = platform == "windows-x64" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         paths = new(comparer);
         preferred = new(comparer);
+        this.rejectDirectoryAliases = rejectDirectoryAliases;
     }
+
+    private readonly bool rejectDirectoryAliases;
 
     internal void Prefer(string relative)
     {
@@ -50,6 +53,8 @@ internal sealed class PackagePathTree
             var isDirectory = directory || index != parts.Length - 1;
             if (paths.TryGetValue(name, out var existing))
             {
+                if (rejectDirectoryAliases && name != existing.Path)
+                    throw new InvalidDataException("Package paths use conflicting casing.");
                 if (!existing.Directory || !isDirectory) throw new InvalidDataException(
                     existing.Directory == isDirectory ? "Duplicate ZIP path." : "ZIP file/directory collision.");
                 result = existing;
@@ -69,11 +74,14 @@ internal sealed class PackagePathTree
 
     internal Entry? Find(string path) => paths.GetValueOrDefault(ReleaseSidecar.Relative(path));
 
-    internal static (string Path, bool Directory) Inspect(ZipArchiveEntry entry)
+    internal static (string Path, bool Directory) Inspect(ZipArchiveEntry entry) => Inspect(entry, rejectReparsePoints: false);
+
+    internal static (string Path, bool Directory) Inspect(ZipArchiveEntry entry, bool rejectReparsePoints)
     {
         var directory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
         var type = (entry.ExternalAttributes >> 16) & 0xF000;
-        if (type != 0 && type != (directory ? 0x4000 : 0x8000) || directory && entry.Length != 0)
+        if (type != 0 && type != (directory ? 0x4000 : 0x8000) || directory && entry.Length != 0 ||
+            rejectReparsePoints && (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Links, special entries and nonempty directory records are not allowed.");
         return (ReleaseSidecar.Relative(entry.FullName.TrimEnd('/', '\\')), directory);
     }

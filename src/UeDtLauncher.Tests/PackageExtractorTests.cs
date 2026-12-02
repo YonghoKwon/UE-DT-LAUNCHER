@@ -60,4 +60,36 @@ public class PackageExtractorTests : IDisposable
         await File.WriteAllTextAsync(archivePath, "not an archive");
         await Assert.ThrowsAsync<NotSupportedException>(() => PackageExtractor.ExtractAsync(archivePath, Path.Combine(_workDir, "out"), null));
     }
+
+    [Theory]
+    [InlineData(1, 100)]
+    [InlineData(2, 8)]
+    public async Task ExtractAsync_Zip_ValidatesLimitsBeforeCreatingOutput(int maxEntries, long maxBytes)
+    {
+        var archivePath = Path.Combine(_workDir, "assets.zip");
+        using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+        {
+            foreach (var name in new[] { "first.txt", "second.txt" })
+            {
+                await using var stream = archive.CreateEntry(name).Open();
+                await stream.WriteAsync("data!"u8.ToArray());
+            }
+        }
+
+        var destination = Path.Combine(_workDir, "out");
+        await Assert.ThrowsAsync<InvalidDataException>(() => PackageExtractor.ExtractAsync(archivePath, destination,
+            "zip", null, new ZipIntakeLimits(MaxExpandedBytes: maxBytes, MaxFiles: maxEntries), null, default));
+        Assert.False(Directory.Exists(destination));
+    }
+
+    [Fact]
+    public async Task ExtractAsync_SevenZip_RequiresExplicitConfiguration()
+    {
+        var archivePath = Path.Combine(_workDir, "archive.7z");
+        await File.WriteAllBytesAsync(archivePath, []);
+        var destination = Path.Combine(_workDir, "out");
+        await Assert.ThrowsAsync<NotSupportedException>(() => PackageExtractor.ExtractAsync(archivePath, destination, null));
+        Assert.Throws<InvalidOperationException>(() => PackageExtractor.Find7ZipTool("7z"));
+        Assert.False(Directory.Exists(destination));
+    }
 }

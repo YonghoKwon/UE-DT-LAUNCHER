@@ -27,6 +27,7 @@ public sealed class LauncherSecurityConfig
     public int MaxManifestFiles { get; set; } = 200_000;
     public long MaxSingleFileBytes { get; set; } = 64L * 1024 * 1024 * 1024;
     public long MaxTotalDownloadBytes { get; set; } = 512L * 1024 * 1024 * 1024;
+    public string? SevenZipExecutablePath { get; set; }
 }
 
 public sealed class TrustedSigningKey

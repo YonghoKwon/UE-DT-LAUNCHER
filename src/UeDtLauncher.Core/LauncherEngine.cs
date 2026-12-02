@@ -1039,8 +1039,8 @@ public sealed class LauncherEngine : IDisposable
         var prepared = new PreparedPackages();
         if (packages.Count == 0) return prepared;
 
-        var packageRoot = Path.Combine(_config.StagingDir, "packages");
-        var expandedRoot = Path.Combine(_config.StagingDir, "package-expanded");
+        var packageRoot = SafePath.ResolveInsideChecked(_config.StagingDir, "packages");
+        var expandedRoot = SafePath.ResolveInsideChecked(_config.StagingDir, "package-expanded");
         Directory.CreateDirectory(packageRoot);
         Directory.CreateDirectory(expandedRoot);
 
@@ -1049,15 +1049,16 @@ public sealed class LauncherEngine : IDisposable
             .Select(file => CanonicalRelativePath(file.Path))
             .ToHashSet(pathComparer);
         var packagePaths = new HashSet<string>(pathComparer);
-        var packageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (var index = 0; index < packages.Count; index++)
         {
             var package = packages[index];
             try
             {
-                ValidatePackage(package, packageIds);
-                var archivePath = SafePath.ResolveInside(packageRoot, package.Id + ".pkg");
+                var uri = ValidatePackage(package, _config);
+                if (package.Format?.ToLowerInvariant() is "7z" or "7zip")
+                    _ = PackageExtractor.Find7ZipTool(_config.Security.SevenZipExecutablePath);
+                var archivePath = SafePath.ResolveInsideChecked(packageRoot, package.Id + ".pkg");
                 var file = new ManifestFile
                 {
                     Path = package.Id,
@@ -1066,14 +1067,15 @@ public sealed class LauncherEngine : IDisposable
                     Size = package.Size
                 };
                 Log("Package", $"Downloading package {package.Id}", 65 + index);
-                await DownloadWithRetryAsync(new Uri(package.Url), archivePath, file, onBytes: null, cancellationToken);
+                await DownloadWithRetryAsync(uri, archivePath, file, onBytes: null, cancellationToken);
 
-                var expandedDir = SafePath.ResolveInside(expandedRoot, package.Id);
-                Directory.CreateDirectory(expandedDir);
+                var expandedDir = SafePath.ResolveInsideChecked(expandedRoot, package.Id);
                 await PackageExtractor.ExtractAsync(
                     archivePath,
                     expandedDir,
                     package.Format,
+                    _config.Security.SevenZipExecutablePath,
+                    new ZipIntakeLimits(MaxZipBytes: _config.Security.MaxSingleFileBytes),
                     message => Log("Package", message),
                     cancellationToken);
 
@@ -1133,16 +1135,21 @@ public sealed class LauncherEngine : IDisposable
         return files;
     }
 
-    private static void ValidatePackage(LauncherPackage package, ISet<string> packageIds)
+    private static Uri ValidatePackage(LauncherPackage package, LauncherConfig config)
     {
-        _ = SafePath.ResolveInside("validation-root", package.Id + ".pkg");
+        ReleaseSidecar.Segment(package.Id);
+        _ = ReleaseSidecar.Relative(package.Id + ".pkg");
         _ = SafePath.ResolveInside("validation-root", package.ExtractTo);
-        if (!packageIds.Add(package.Id)) throw new InvalidOperationException($"Duplicate package id: {package.Id}");
         if (package.Size < 0) throw new InvalidOperationException($"Negative package size: {package.Id}");
-        if (package.Sha256.Length != 64 || !package.Sha256.All(Uri.IsHexDigit))
+        if (package.Size > config.Security.MaxSingleFileBytes)
+            throw new InvalidDataException($"Package exceeds the configured size limit: {package.Id}");
+        if (package.Sha256 is not { Length: 64 } || !package.Sha256.All(Uri.IsHexDigit))
             throw new InvalidOperationException($"Invalid package sha256: {package.Id}");
-        if (!Uri.TryCreate(package.Url, UriKind.Absolute, out _))
-            throw new InvalidOperationException($"Package URL must be absolute: {package.Id}");
+        if (!Uri.TryCreate(package.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+            uri.Host.Length == 0 || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
+            throw new InvalidOperationException($"Package URL must be an absolute HTTP(S) URL without credentials or a fragment: {package.Id}");
+        LauncherConfigValidator.ValidateUrl(config, uri, "package download");
+        return uri;
     }
 
     private static string CanonicalRelativePath(string relativePath)
@@ -1209,23 +1216,41 @@ public sealed class LauncherEngine : IDisposable
         if (string.IsNullOrWhiteSpace(config.CatalogUrl) && config.VersionPolicy == "exact" && !string.IsNullOrWhiteSpace(config.RequestedVersion) && manifest.Version != config.RequestedVersion)
             throw new InvalidDataException("The direct manifest no longer matches the explicitly selected version.");
         ValidateManifest(manifest);
-        if (config.SchemaVersion < 2) return;
-        if (!string.IsNullOrWhiteSpace(config.ProjectId) && !manifest.AppId.Equals(config.ProjectId, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest appId '{manifest.AppId}' does not match selected project '{config.ProjectId}'.");
-        if (!manifest.Platform.Equals(config.TargetPlatform, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest platform '{manifest.Platform}' does not match selected platform '{config.TargetPlatform}'.");
-        if (!string.IsNullOrWhiteSpace(config.ResolvedReleaseVersion) && !manifest.Version.Equals(config.ResolvedReleaseVersion, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest version '{manifest.Version}' does not match catalog release '{config.ResolvedReleaseVersion}'.");
-        if (!manifest.Channel.Equals(config.Channel, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest channel '{manifest.Channel}' does not match selected channel '{config.Channel}'.");
-        if (manifest.Files.Count > config.Security.MaxManifestFiles)
-            throw new InvalidDataException("Manifest file count exceeds the configured limit.");
+        if (config.SchemaVersion < 2 && config.Packages.Count == 0) return;
+        if (config.SchemaVersion >= 2)
+        {
+            if (!string.IsNullOrWhiteSpace(config.ProjectId) && !manifest.AppId.Equals(config.ProjectId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest appId '{manifest.AppId}' does not match selected project '{config.ProjectId}'.");
+            if (!manifest.Platform.Equals(config.TargetPlatform, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest platform '{manifest.Platform}' does not match selected platform '{config.TargetPlatform}'.");
+            if (!string.IsNullOrWhiteSpace(config.ResolvedReleaseVersion) && !manifest.Version.Equals(config.ResolvedReleaseVersion, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest version '{manifest.Version}' does not match catalog release '{config.ResolvedReleaseVersion}'.");
+            if (!manifest.Channel.Equals(config.Channel, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest channel '{manifest.Channel}' does not match selected channel '{config.Channel}'.");
+            if (manifest.Files.Count > config.Security.MaxManifestFiles)
+                throw new InvalidDataException("Manifest file count exceeds the configured limit.");
+        }
         long total = 0;
         foreach (var file in manifest.Files)
         {
-            if (file.Size > config.Security.MaxSingleFileBytes) throw new InvalidDataException($"Manifest file exceeds the configured size limit: {file.Path}");
-            total = checked(total + file.Size);
-            if (total > config.Security.MaxTotalDownloadBytes) throw new InvalidDataException("Manifest total download size exceeds the configured limit.");
+            if (config.SchemaVersion >= 2 && file.Size > config.Security.MaxSingleFileBytes)
+                throw new InvalidDataException($"Manifest file exceeds the configured size limit: {file.Path}");
+            AddDownloadSize(file.Size);
+        }
+
+        var packageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var package in config.Packages)
+        {
+            _ = ValidatePackage(package, config);
+            if (!packageIds.Add(package.Id)) throw new InvalidOperationException($"Duplicate package id: {package.Id}");
+            AddDownloadSize(package.Size);
+        }
+
+        void AddDownloadSize(long size)
+        {
+            if (size > config.Security.MaxTotalDownloadBytes - total)
+                throw new InvalidDataException("Manifest total download size exceeds the configured limit.");
+            total += size;
         }
     }
 }
