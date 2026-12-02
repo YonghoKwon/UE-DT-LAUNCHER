@@ -27,6 +27,8 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 | `portableServiceStateGenerations` | Windows portable 재설치에서 기존 무인 서비스 상태가 확인된 경우 런처가 새 트랙 상태 세대를 함께 저장합니다. |
 | `security.credentialName`, `allowedDownloadHosts`, `trustedSigningKeys` | 키 저장 이름, 허용 호스트, 서명 ID와 공개키 경로. 요청 인증키와 배포 서명키는 역할이 다릅니다. |
 | `security.maxManifestBytes` | 클라이언트 기본 32 MiB. 명시된 기존 값은 유지합니다. |
+| `security.maxSingleFileBytes/maxTotalDownloadBytes` | 기본 64 GiB/512 GiB. 추가 `packages` 항목마다 개별 상한을 적용하고, 패키지와 Manifest 파일을 합쳐 총 다운로드 상한을 확인합니다. 패키지 URL은 절대 HTTP(S) 주소이며 클라이언트의 전송 정책을 따릅니다. 선택 패키지가 검증에 실패하면 해당 패키지를 건너뜁니다. |
+| `security.sevenZipExecutablePath` | 기본 미설정. 7z 패키지가 필요한 경우 관리자가 설치한 실제 `7z`, `7zz`, `7za` 실행 파일의 절대 경로를 지정합니다. Windows에서는 `.exe` 파일을 지정합니다. |
 | `performance.downloadConcurrency/hashConcurrency` | 기본 2/2, 허용 1~8 및 1~4. |
 | `performance.reusePreviousInstallations` | 기본 true. 정상 과거 설치의 파일을 복사하고 Manifest 해시로 검증합니다. |
 | `performance.resumeCacheBytes` | portable 누락/null은 4 GiB, 0은 비활성. 관리형은 Agent 설정에서 양수 예산을 지정합니다. |

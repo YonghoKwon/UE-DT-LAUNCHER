@@ -29,7 +29,15 @@ public sealed partial class MainWindow : Window
         catch (ArgumentException) { return null; }
     }
 
-    private async void OpenInstallFolder()
+    private void OpenInstallFolder() => _ = RunMaintenanceActionAsync(OpenInstallFolderAsync);
+
+    private async Task RunMaintenanceActionAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception error) { MarkError(error, "유지 관리 작업을 완료하지 못했습니다", showDialog: false); }
+    }
+
+    private async Task OpenInstallFolderAsync()
     {
         var history = BeginDeveloperHistory("설치 폴더 열기");
         try
@@ -100,8 +108,8 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { history?.Finish(LauncherHistoryResult.Failed); MarkError(ex, "정리할 수 없습니다", showDialog: false); }
         finally { FinishUiOperation(); }
     }
-    private async void ClearCache() => await RunMaintenanceAsync(false);
-    private async void CleanupBackups() => await RunMaintenanceAsync(true);
+    private void ClearCache() => _ = RunMaintenanceActionAsync(() => RunMaintenanceAsync(false));
+    private void CleanupBackups() => _ = RunMaintenanceActionAsync(() => RunMaintenanceAsync(true));
     private void ClearLog()
     {
         _presentation.Logs.Clear();
@@ -131,7 +139,7 @@ public sealed partial class MainWindow : Window
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
     }
 
-    private async void ExportLogsZip() => await ExportLogsZipAsync();
+    private void ExportLogsZip() => _ = RunMaintenanceActionAsync(ExportLogsZipAsync);
 
     private async Task<bool> ExportLogsZipAsync()
     {

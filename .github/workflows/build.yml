@@ -212,8 +212,8 @@ jobs:
         run: python3 tools/test-intranet-auth.py --server publish/distribution-server/UeDtLauncher.DistributionServer --launcher publish/linux-x64/UeDtLauncher --agent publish/agent-linux-x64/UeDtLauncher.Agent --nginx /usr/sbin/nginx --service-proof --promotion-proof
         # Functional only; test keys and private roots must never become public CI artifacts.
 
-      - name: Published read-only Catalog and installation queries
-        timeout-minutes: 8
+      - name: Published Catalog queries and portable installation relocation
+        timeout-minutes: 12
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then rid=win-x64; suffix=.exe; py=python
@@ -221,7 +221,36 @@ jobs:
           "$py" tools/test-intranet-auth.py --root "$PWD/publish/client-query-proof" \
             --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" \
             --launcher "publish/$rid/UeDtLauncher$suffix" \
-            --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --client-query-proof
+            --developer-launcher "publish/developer-$rid/UeDtLauncher.Developer$suffix" \
+            --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --client-query-proof --install-location-proof
+
+      - name: Published portable launcher self-update
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            rid=win-x64; suffix=.exe; scratch="$(cygpath -u "$RUNNER_TEMP")/ue-dt-self-update"
+          else
+            rid=linux-x64; suffix=; scratch="$RUNNER_TEMP/ue-dt-self-update"
+          fi
+          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.0 -o "$scratch/baseline"
+          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.1 -o "$scratch/general"
+          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.1 -p:LauncherEdition=Developer -o "$scratch/developer"
+          dotnet publish tools/LauncherUpdateTrialFixture -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true "-p:Description=UE-DT Launcher config-bound-shortcuts-v1" -o "$scratch/actor"
+          python tools/package-launcher-update.py --general "$scratch/general/UeDtLauncher$suffix" \
+            --developer "$scratch/developer/UeDtLauncher.Developer$suffix" --output "$scratch/replacement"
+          python tools/test-launcher-self-update.py --root "$scratch/private" \
+            --bootstrap "$scratch/baseline/UeDtLauncher$suffix" --package-v2 "$scratch/replacement" \
+            --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" \
+            --ci-reject "$scratch/actor/LauncherUpdateTrialFixture$suffix" --ci-summary publish/self-update-summary/summary.json
+
+      - name: Save sanitized launcher self-update summary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: self-update-summary-${{ runner.os }}
+          path: publish/self-update-summary/summary.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Runtime descendant and managed broker proof
         timeout-minutes: 5

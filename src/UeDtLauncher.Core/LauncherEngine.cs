@@ -138,16 +138,17 @@ public sealed class LauncherEngine : IDisposable
 
             Log("Plan", "Building update plan...", 15);
             var plan = await BuildPlanAsync(remoteManifest, localManifest, cancellationToken);
-            var packagesToPrepare = _config.Packages
+            var packageCandidates = _config.Packages
                 .Where(package => ShouldPreparePackage(package, localState, _config.RepairMode))
                 .ToList();
+            var preparedPackages = new PreparedPackages();
+            var packagesToPrepare = SelectPackages(remoteManifest, packageCandidates, preparedPackages);
             Log("Plan", $"Download/repair: {plan.DownloadOrRepair.Count}, Remove: {plan.Remove.Count}, Packages: {packagesToPrepare.Count}", 20);
 
-            var preparedPackages = new PreparedPackages();
             if (plan.HasChanges || packagesToPrepare.Count > 0)
             {
                 var requiredBytes = plan.DownloadOrRepair.Sum(file => Math.Max(0, file.Size))
-                                    + packagesToPrepare.Sum(package => Math.Max(0, package.Size));
+                                    + packagesToPrepare.Sum(item => item.Package.Size);
                 DiskSpace.EnsureAvailable(_config.StagingDir, requiredBytes, (stage, message) => Log(stage, message));
                 DiskSpace.EnsureAvailable(_config.InstallDir, requiredBytes, (stage, message) => Log(stage, message));
                 if (!_config.IsManagedDeployment && _resume is not null &&
@@ -156,7 +157,7 @@ public sealed class LauncherEngine : IDisposable
 
                 Log("Download", "Downloading changed files to staging...", 35);
                 await PrepareStagingAsync(plan, remoteManifest, previousInstallations, cancellationToken);
-                preparedPackages = await PreparePackagesAsync(packagesToPrepare, remoteManifest, cancellationToken);
+                await PreparePackagesAsync(packagesToPrepare, remoteManifest, preparedPackages, cancellationToken);
             }
 
             return new PreparedLauncherUpdate(
@@ -167,7 +168,7 @@ public sealed class LauncherEngine : IDisposable
                 plan,
                 preparedPackages,
                 MergePackageHashes(localState, preparedPackages),
-                packagesToPrepare.Count > 0,
+                packageCandidates.Count > 0,
                 instanceLock);
         }
         catch
@@ -480,7 +481,7 @@ public sealed class LauncherEngine : IDisposable
         bool repairMode)
     {
         if (repairMode) return true;
-        return state is null
+        return package.Id is null || state is null
                || !state.AppliedPackageHashes.TryGetValue(package.Id, out var installedHash)
                || !string.Equals(installedHash, package.Sha256, StringComparison.OrdinalIgnoreCase);
     }
@@ -1018,7 +1019,8 @@ public sealed class LauncherEngine : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, file.RelativeInstallPath);
                 Directory.CreateDirectory(Path.GetDirectoryName(installedPath)!);
-                File.Move(file.SourcePath, installedPath, overwrite: true);
+                if (OperatingSystem.IsWindows()) PublishWindowsPackageFile(file.SourcePath, installedPath);
+                else File.Move(file.SourcePath, installedPath, overwrite: true);
             }
         }
         catch
@@ -1031,16 +1033,62 @@ public sealed class LauncherEngine : IDisposable
         return transaction;
     }
 
-    private async Task<PreparedPackages> PreparePackagesAsync(
-        IReadOnlyList<LauncherPackage> packages,
+    internal static void PublishWindowsPackageFile(string source, string target, Action<string, string>? copy = null)
+    {
+        // The applying transaction already tracks this path and can restore or remove a partial copy.
+        // Creating a new file inherits the install ACL and avoids writing through an existing hard link.
+        File.Delete(target);
+        (copy ?? File.Copy)(source, target);
+        File.Delete(source);
+    }
+
+    private List<(LauncherPackage Package, Uri Download)> SelectPackages(LauncherManifest manifest,
+        IReadOnlyList<LauncherPackage> candidates, PreparedPackages prepared)
+    {
+        var selected = new List<(LauncherPackage, Uri)>(candidates.Count);
+        if (candidates.Count == 0) return selected;
+        var (remaining, ids) = ValidateRequiredDownloadBudget(manifest, _config);
+        foreach (var package in candidates)
+        {
+            try
+            {
+                var uri = ValidatePackage(package, _config);
+                if (!package.Required)
+                {
+                    if (ids.Contains(package.Id)) throw new InvalidOperationException($"Duplicate package id: {package.Id}");
+                    TakeDownloadBudget(ref remaining, package.Size);
+                    ids.Add(package.Id);
+                }
+                selected.Add((package, uri));
+            }
+            catch (Exception error) when (!package.Required && error is InvalidDataException or InvalidOperationException or ArgumentException)
+            {
+                SkipOptionalPackage(prepared, package, error);
+            }
+        }
+        return selected;
+    }
+
+    private void SkipOptionalPackage(PreparedPackages prepared, LauncherPackage package, Exception error)
+    {
+        prepared.SkippedOptionalPackages.Add(package.Id);
+        Log("Package", $"Optional package {package.Id} was skipped: {error.GetBaseException().Message}");
+    }
+
+    private async Task PreparePackagesAsync(
+        IReadOnlyList<(LauncherPackage Package, Uri Download)> packages,
         LauncherManifest remoteManifest,
+        PreparedPackages prepared,
         CancellationToken cancellationToken)
     {
-        var prepared = new PreparedPackages();
-        if (packages.Count == 0) return prepared;
+        if (packages.Count == 0) return;
 
-        var packageRoot = Path.Combine(_config.StagingDir, "packages");
-        var expandedRoot = Path.Combine(_config.StagingDir, "package-expanded");
+        var workRoot = SafePath.ResolveInsideChecked(_config.StagingDir, "package-work-" + Guid.NewGuid().ToString("N"));
+        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(workRoot)!, workRoot);
+        if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(workRoot);
+        else Directory.CreateDirectory(workRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var packageRoot = Path.Combine(workRoot, "downloads");
+        var expandedRoot = Path.Combine(workRoot, "expanded");
         Directory.CreateDirectory(packageRoot);
         Directory.CreateDirectory(expandedRoot);
 
@@ -1049,15 +1097,15 @@ public sealed class LauncherEngine : IDisposable
             .Select(file => CanonicalRelativePath(file.Path))
             .ToHashSet(pathComparer);
         var packagePaths = new HashSet<string>(pathComparer);
-        var packageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (var index = 0; index < packages.Count; index++)
         {
-            var package = packages[index];
+            var (package, uri) = packages[index];
             try
             {
-                ValidatePackage(package, packageIds);
-                var archivePath = SafePath.ResolveInside(packageRoot, package.Id + ".pkg");
+                if (package.Format?.ToLowerInvariant() is "7z" or "7zip")
+                    _ = PackageExtractor.Find7ZipTool(_config.Security.SevenZipExecutablePath);
+                var archivePath = SafePath.ResolveInsideChecked(packageRoot, package.Id + ".pkg");
                 var file = new ManifestFile
                 {
                     Path = package.Id,
@@ -1066,14 +1114,15 @@ public sealed class LauncherEngine : IDisposable
                     Size = package.Size
                 };
                 Log("Package", $"Downloading package {package.Id}", 65 + index);
-                await DownloadWithRetryAsync(new Uri(package.Url), archivePath, file, onBytes: null, cancellationToken);
+                await DownloadWithRetryAsync(uri, archivePath, file, onBytes: null, cancellationToken);
 
-                var expandedDir = SafePath.ResolveInside(expandedRoot, package.Id);
-                Directory.CreateDirectory(expandedDir);
+                var expandedDir = SafePath.ResolveInsideChecked(expandedRoot, package.Id);
                 await PackageExtractor.ExtractAsync(
                     archivePath,
                     expandedDir,
                     package.Format,
+                    _config.Security.SevenZipExecutablePath,
+                    new ZipIntakeLimits(MaxZipBytes: _config.Security.MaxSingleFileBytes),
                     message => Log("Package", message),
                     cancellationToken);
 
@@ -1091,12 +1140,9 @@ public sealed class LauncherEngine : IDisposable
             }
             catch (Exception ex) when (!package.Required)
             {
-                prepared.SkippedOptionalPackages.Add(package.Id);
-                Log("Package", $"Optional package {package.Id} was skipped: {ex.GetBaseException().Message}");
+                SkipOptionalPackage(prepared, package, ex);
             }
         }
-
-        return prepared;
     }
 
     internal static IReadOnlyList<PreparedPackageFile> BuildPreparedPackageFiles(
@@ -1133,16 +1179,22 @@ public sealed class LauncherEngine : IDisposable
         return files;
     }
 
-    private static void ValidatePackage(LauncherPackage package, ISet<string> packageIds)
+    private static Uri ValidatePackage(LauncherPackage package, LauncherConfig config)
     {
-        _ = SafePath.ResolveInside("validation-root", package.Id + ".pkg");
+        if (string.IsNullOrWhiteSpace(package.Id)) throw new InvalidDataException("Package id is required.");
+        ReleaseSidecar.Segment(package.Id);
+        _ = ReleaseSidecar.Relative(package.Id + ".pkg");
         _ = SafePath.ResolveInside("validation-root", package.ExtractTo);
-        if (!packageIds.Add(package.Id)) throw new InvalidOperationException($"Duplicate package id: {package.Id}");
         if (package.Size < 0) throw new InvalidOperationException($"Negative package size: {package.Id}");
-        if (package.Sha256.Length != 64 || !package.Sha256.All(Uri.IsHexDigit))
+        if (package.Size > config.Security.MaxSingleFileBytes)
+            throw new InvalidDataException($"Package exceeds the configured size limit: {package.Id}");
+        if (package.Sha256 is not { Length: 64 } || !package.Sha256.All(Uri.IsHexDigit))
             throw new InvalidOperationException($"Invalid package sha256: {package.Id}");
-        if (!Uri.TryCreate(package.Url, UriKind.Absolute, out _))
-            throw new InvalidOperationException($"Package URL must be absolute: {package.Id}");
+        if (!Uri.TryCreate(package.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+            uri.Host.Length == 0 || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
+            throw new InvalidOperationException($"Package URL must be an absolute HTTP(S) URL without credentials or a fragment: {package.Id}");
+        LauncherConfigValidator.ValidateUrl(config, uri, "package download");
+        return uri;
     }
 
     private static string CanonicalRelativePath(string relativePath)
@@ -1209,23 +1261,47 @@ public sealed class LauncherEngine : IDisposable
         if (string.IsNullOrWhiteSpace(config.CatalogUrl) && config.VersionPolicy == "exact" && !string.IsNullOrWhiteSpace(config.RequestedVersion) && manifest.Version != config.RequestedVersion)
             throw new InvalidDataException("The direct manifest no longer matches the explicitly selected version.");
         ValidateManifest(manifest);
-        if (config.SchemaVersion < 2) return;
-        if (!string.IsNullOrWhiteSpace(config.ProjectId) && !manifest.AppId.Equals(config.ProjectId, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest appId '{manifest.AppId}' does not match selected project '{config.ProjectId}'.");
-        if (!manifest.Platform.Equals(config.TargetPlatform, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest platform '{manifest.Platform}' does not match selected platform '{config.TargetPlatform}'.");
-        if (!string.IsNullOrWhiteSpace(config.ResolvedReleaseVersion) && !manifest.Version.Equals(config.ResolvedReleaseVersion, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest version '{manifest.Version}' does not match catalog release '{config.ResolvedReleaseVersion}'.");
-        if (!manifest.Channel.Equals(config.Channel, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Manifest channel '{manifest.Channel}' does not match selected channel '{config.Channel}'.");
-        if (manifest.Files.Count > config.Security.MaxManifestFiles)
-            throw new InvalidDataException("Manifest file count exceeds the configured limit.");
-        long total = 0;
+        if (config.SchemaVersion < 2 && config.Packages.Count == 0) return;
+        if (config.SchemaVersion >= 2)
+        {
+            if (!string.IsNullOrWhiteSpace(config.ProjectId) && !manifest.AppId.Equals(config.ProjectId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest appId '{manifest.AppId}' does not match selected project '{config.ProjectId}'.");
+            if (!manifest.Platform.Equals(config.TargetPlatform, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest platform '{manifest.Platform}' does not match selected platform '{config.TargetPlatform}'.");
+            if (!string.IsNullOrWhiteSpace(config.ResolvedReleaseVersion) && !manifest.Version.Equals(config.ResolvedReleaseVersion, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest version '{manifest.Version}' does not match catalog release '{config.ResolvedReleaseVersion}'.");
+            if (!manifest.Channel.Equals(config.Channel, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Manifest channel '{manifest.Channel}' does not match selected channel '{config.Channel}'.");
+            if (manifest.Files.Count > config.Security.MaxManifestFiles)
+                throw new InvalidDataException("Manifest file count exceeds the configured limit.");
+        }
+        _ = ValidateRequiredDownloadBudget(manifest, config);
+    }
+
+    private static (long Remaining, HashSet<string> Ids) ValidateRequiredDownloadBudget(LauncherManifest manifest, LauncherConfig config)
+    {
+        var remaining = config.Security.MaxTotalDownloadBytes;
         foreach (var file in manifest.Files)
         {
-            if (file.Size > config.Security.MaxSingleFileBytes) throw new InvalidDataException($"Manifest file exceeds the configured size limit: {file.Path}");
-            total = checked(total + file.Size);
-            if (total > config.Security.MaxTotalDownloadBytes) throw new InvalidDataException("Manifest total download size exceeds the configured limit.");
+            if (config.SchemaVersion >= 2 && file.Size > config.Security.MaxSingleFileBytes)
+                throw new InvalidDataException($"Manifest file exceeds the configured size limit: {file.Path}");
+            TakeDownloadBudget(ref remaining, file.Size);
         }
+
+        var packageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var package in config.Packages.Where(package => package.Required))
+        {
+            _ = ValidatePackage(package, config);
+            if (!packageIds.Add(package.Id)) throw new InvalidOperationException($"Duplicate package id: {package.Id}");
+            TakeDownloadBudget(ref remaining, package.Size);
+        }
+        return (remaining, packageIds);
+    }
+
+    private static void TakeDownloadBudget(ref long remaining, long size)
+    {
+        if (size > remaining)
+            throw new InvalidDataException("Manifest total download size exceeds the configured limit.");
+        remaining -= size;
     }
 }

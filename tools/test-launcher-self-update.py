@@ -17,8 +17,10 @@ import threading
 import zipfile
 
 from ci_text import configure_console
-from fixture_contract import claim
+from evidence_contract import atomic
+from fixture_contract import claim, digest
 from promotion_fixture_support import promote
+from service_fixture_support import read_runtime
 
 configure_console()
 
@@ -120,13 +122,23 @@ def processes_for(executable):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("root", "old", "bootstrap", "package-v2", "package-v3", "server"):
+    for arg in ("root", "bootstrap", "package-v2", "server"):
         parser.add_argument("--" + arg, required=True, type=Path)
+    parser.add_argument("--old", type=Path)
+    parser.add_argument("--package-v3", type=Path)
+    parser.add_argument("--ci-reject", type=Path, help="Run only the representative gate with a private startup-exit actor.")
+    parser.add_argument("--ci-summary", type=Path, help="Write a fixed-field summary for public CI retention.")
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
     parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
     args = parser.parse_args()
+    if args.ci_reject:
+        if not args.ci_summary or any((args.old, args.package_v3, args.package_next, args.gui_stall,
+                                      args.restart_actor, args.legacy_gui_stall)):
+            parser.error("--ci-reject requires --ci-summary and cannot be combined with historical proof options")
+    elif args.ci_summary or not args.old or not args.package_v3:
+        parser.error("Historical proof requires --old and --package-v3")
     root = args.root.resolve()
     root.mkdir(mode=0o700)
     claim(root)
@@ -167,9 +179,9 @@ def main():
     def hash_files(paths):
         return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths if path.is_file()}
 
-    shutil.copy2(args.old.resolve(), launcher)
+    shutil.copy2((args.old or args.bootstrap).resolve(), launcher)
     old = build()
-    if not old.split("+", 1)[-1].startswith("ee3ec99"):
+    if not args.ci_reject and not old.split("+", 1)[-1].startswith("ee3ec99"):
         raise ValueError("Migration requires an ee3ec99 publish.")
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
@@ -263,7 +275,11 @@ def main():
             return False
 
     def state():
-        return json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+        # Poll without blocking Windows from atomically replacing the snapshot.
+        try:
+            return read_runtime(state_file)
+        except FileNotFoundError:
+            return {}
 
     def start():
         if windows:
@@ -297,6 +313,40 @@ def main():
             "--executable-paths", "UeDtLauncher.Developer", "--output", stall_dir / "release.json")
         return stall_dir, stall_pid
 
+    def gate_cycle(pending, expected, running):
+        start()
+        wait_for(lambda: (state().get("pending") or {}).get("version") == pending)
+        assert build() == expected
+        if windows:
+            close_window(running)
+            assert launches[-1].wait(15) == 0
+
+    def gate_activate(active_version, rejected=None):
+        def observed(snapshot):
+            return {
+                "activeMatches": (snapshot.get("active") or {}).get("version") == active_version,
+                "pendingCleared": snapshot.get("pending") is None,
+                "rejectionRecorded": rejected is None or any(
+                    failure["slot"]["version"] == rejected for failure in snapshot.get("failures") or ()),
+            }
+
+        start()
+        try:
+            wait_for(lambda: all(observed(state()).values()))
+        except TimeoutError as error:
+            snapshot = state()
+            witness = dict(observed(snapshot), trialRecorded=snapshot.get("trial") is not None,
+                           rejectionProcessStarted=(prefs / "ci-trial-started").is_file())
+            raise TimeoutError(f"Self-update activation gate did not settle: {json.dumps(witness)}") from error
+        active = slot(active_version)
+        if windows:
+            close_window(active)
+            assert launches[-1].wait(15) == 0
+        confirmed = state()
+        assert confirmed["acceptedAttempt"] and confirmed["trial"] is None
+        assert build().split("+", 1)[0] == active_version
+        return confirmed
+
     try:
         wait_for(server_ready)
         run(launcher, "run", "--no-launch")
@@ -304,6 +354,48 @@ def main():
         protected_before = hash_files(protected)
         assert any(path.suffix == ".keycred" for path in protected)
         assert any(path.name == entry for path in protected)
+        if args.ci_reject:
+            second_package = args.package_v2.resolve()
+            second = package_fields(second_package)["version"]
+            commit = old.split("+", 1)[1]
+            rejected = "1.0.2"
+            rejection = root / "reject"
+            rejection.mkdir()
+            dev_name = "UeDtLauncher.Developer" + suffix
+            rejected_build = rejected + "+" + commit
+            archive_path = rejection / "trial.zip"
+            with zipfile.ZipFile(archive_path, "x", zipfile.ZIP_DEFLATED) as archive:
+                archive.write(args.ci_reject.resolve(), launcher.name)
+                archive.write(args.ci_reject.resolve(), dev_name)
+                archive.writestr("launcher-build.json", json.dumps(dict(
+                    version=rejected, commit=commit, general=rejected_build, developer=rejected_build)))
+            run(launcher, "release-metadata", "--zip", archive_path, "--project-id", "ue-dt-launcher",
+                "--version", rejected, "--platform", platform, "--entry-point", launcher.name,
+                "--executable-paths", dev_name, "--output", rejection / "release.json")
+            env.update(UE_DT_TRIAL_FIXTURE_VERSION=rejected, UE_DT_TRIAL_FIXTURE_REJECT_ON_START="1")
+            baseline_hash = digest(launcher)
+            stop_server(service)
+            assert publish_ftp(second_package) == second
+            service = start_server()
+            wait_for(server_ready)
+            gate_cycle(second, old, launcher)
+            accepted = gate_activate(second)
+            assert build() == second + "+" + commit and hash_files(protected) == protected_before
+            stop_server(service)
+            assert publish_ftp(rejection) == rejected
+            service = start_server()
+            wait_for(server_ready)
+            gate_cycle(rejected, second + "+" + commit, slot(second))
+            retained = gate_activate(second, rejected)
+            assert (prefs / "ci-trial-started").is_file()
+            failure, = retained["failures"]
+            assert failure["slot"]["version"] == rejected and failure["reason"] == "candidate-exited"
+            assert retained["acceptedAttempt"] == accepted["acceptedAttempt"] and retained["active"] == accepted["active"]
+            assert hash_files(protected) == protected_before and digest(launcher) == baseline_hash
+            atomic(args.ci_summary, dict(schemaVersion=1, signedReplacement=True, startupConfirmed=True,
+                                         previousVersionRetained=True, protectedFilesUnchanged=True))
+            print("Published launcher self-update gate passed")
+            return
         baseline_executable = args.bootstrap.resolve()
         replacement = portable / (launcher.name + ".overlay")
         shutil.copy2(baseline_executable, replacement)
@@ -768,7 +860,7 @@ def main():
                             return False
                         try:
                             children = (Path("/proc") / str(restarted.pid) / "task" /
-                                        str(restarted.pid) / "children").read_text().split()
+                                        str(restarted.pid) / "children").read_text(encoding="ascii").split()
                             return any((Path("/proc") / pid / "exe").resolve(strict=True) == expected_path
                                        for pid in children)
                         except OSError:

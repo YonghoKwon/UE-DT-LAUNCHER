@@ -1,130 +1,259 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 
 namespace UeDtLauncher;
 
 public static class PackageExtractor
 {
-    public static async Task ExtractAsync(string archivePath, string destinationDir, string? format, Action<string>? log = null, CancellationToken cancellationToken = default)
-    {
-        Directory.CreateDirectory(destinationDir);
-        var normalizedFormat = (format ?? Path.GetExtension(archivePath).TrimStart('.')).ToLowerInvariant();
+    public static Task ExtractAsync(string archivePath, string destinationDir, string? format, Action<string>? log = null,
+        CancellationToken cancellationToken = default) =>
+        ExtractAsync(archivePath, destinationDir, format, null, new ZipIntakeLimits(), log, cancellationToken);
 
-        if (normalizedFormat is "zip")
+    internal static async Task ExtractAsync(string archivePath, string destinationDir, string? format, string? sevenZipPath,
+        ZipIntakeLimits limits, Action<string>? log, CancellationToken cancellationToken)
+    {
+        destinationDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDir));
+        archivePath = Path.GetFullPath(archivePath);
+        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(destinationDir)!, destinationDir);
+        if (new FileInfo(archivePath).Length > limits.MaxZipBytes)
+            throw new InvalidDataException("Package archive exceeds its size limit.");
+
+        var normalizedFormat = (format ?? Path.GetExtension(archivePath).TrimStart('.')).ToLowerInvariant();
+        if (normalizedFormat == "zip")
         {
             log?.Invoke($"Extracting ZIP: {archivePath}");
-            ExtractZip(archivePath, destinationDir);
-            return;
+            await ExtractZipAsync(archivePath, destinationDir, limits, cancellationToken);
         }
-
-        if (normalizedFormat is "7z" or "7zip")
+        else if (normalizedFormat is "7z" or "7zip")
         {
-            await ExtractWith7ZipAsync(archivePath, destinationDir, log, cancellationToken);
-            return;
+            var tool = Find7ZipTool(sevenZipPath);
+            log?.Invoke($"Extracting 7z: {archivePath}");
+            await ExtractWith7ZipAsync(tool, archivePath, destinationDir, limits, cancellationToken);
         }
-
-        throw new NotSupportedException($"Unsupported package format: {normalizedFormat}");
+        else
+        {
+            throw new NotSupportedException($"Unsupported package format: {normalizedFormat}");
+        }
     }
 
-    private static void ExtractZip(string archivePath, string destinationDir)
+    private static async Task ExtractZipAsync(string archivePath, string destinationDir, ZipIntakeLimits limits,
+        CancellationToken token)
     {
-        // Extract entry by entry so every target path is validated against the destination,
-        // instead of trusting archive-supplied paths.
         using var archive = ZipFile.OpenRead(archivePath);
+        if (archive.Entries.Count > limits.MaxFiles) throw new InvalidDataException("ZIP entry limit exceeded.");
+
+        var paths = new PackagePathTree(SafePath.FileSystemComparer, rejectDirectoryAliases: true);
+        var explicitPaths = new HashSet<string>(SafePath.FileSystemComparer);
+        var targets = new List<(ZipArchiveEntry Entry, string Target, bool Directory)>(archive.Entries.Count);
+        long remaining = limits.MaxExpandedBytes;
         foreach (var entry in archive.Entries)
         {
-            if (string.IsNullOrEmpty(entry.Name))
+            token.ThrowIfCancellationRequested();
+            _ = SafePath.ResolveInside(destinationDir, entry.FullName);
+            var item = PackagePathTree.Inspect(entry, rejectReparsePoints: true);
+            AddArchivePath(paths, explicitPaths, item.Path, item.Directory);
+            var target = SafePath.ResolveInsideChecked(destinationDir, item.Path);
+            targets.Add((entry, target, item.Directory));
+            ConsumeBudget(ref remaining, entry.Length);
+        }
+
+        Directory.CreateDirectory(destinationDir);
+        var buffer = new byte[128 * 1024];
+        foreach (var (entry, target, directory) in targets)
+        {
+            token.ThrowIfCancellationRequested();
+            SafePath.EnsureNoReparsePoints(destinationDir, target);
+            if (directory)
             {
-                if (!string.IsNullOrWhiteSpace(entry.FullName)) Directory.CreateDirectory(SafePath.ResolveInside(destinationDir, entry.FullName));
+                Directory.CreateDirectory(target);
                 continue;
             }
 
-            var targetPath = SafePath.ResolveInsideChecked(destinationDir, entry.FullName);
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            entry.ExtractToFile(targetPath, overwrite: true);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await using var input = entry.Open();
+            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, buffer.Length, FileOptions.Asynchronous);
+            var entryRemaining = entry.Length;
+            int count;
+            while ((count = await input.ReadAsync(buffer, token)) > 0)
+            {
+                ConsumeBudget(ref entryRemaining, count);
+                await output.WriteAsync(buffer.AsMemory(0, count), token);
+            }
+            if (entryRemaining != 0) throw new InvalidDataException("Truncated ZIP entry.");
         }
     }
 
-    private static void MoveExtractedTree(string tempDir, string destinationDir)
+    private static void AddArchivePath(PackagePathTree tree, HashSet<string> explicitPaths, string path, bool directory)
     {
-        foreach (var sourceFile in Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(tempDir, sourceFile);
-            var targetPath = SafePath.ResolveInsideChecked(destinationDir, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            File.Move(sourceFile, targetPath, overwrite: true);
-        }
+        tree.Add(path, directory);
+        if (!explicitPaths.Add(path)) throw new InvalidDataException("Duplicate package entry.");
     }
 
-    private static async Task ExtractWith7ZipAsync(string archivePath, string destinationDir, Action<string>? log, CancellationToken cancellationToken)
+    private static void ConsumeBudget(ref long remaining, long size)
     {
-        var tool = Find7ZipTool();
-        if (tool is null)
-        {
-            throw new FileNotFoundException("7z package extraction requires 7z, 7zz, or 7za in PATH.");
-        }
+        if (size < 0 || size > remaining) throw new InvalidDataException("Expanded archive size limit exceeded.");
+        remaining -= size;
+    }
 
-        log?.Invoke($"Extracting with {tool}: {archivePath}");
-        // 7z writes archive-supplied paths directly, so extract into a scratch directory first
-        // and only move entries that resolve inside the destination.
-        var tempDir = destinationDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + ".extract-" + Guid.NewGuid().ToString("N");
+    private static async Task ExtractWith7ZipAsync(string tool, string archivePath, string destinationDir,
+        ZipIntakeLimits limits, CancellationToken token)
+    {
+        var expectedFiles = new Dictionary<string, long>(StringComparer.Ordinal);
+        var expectedTree = new PackagePathTree(SafePath.FileSystemComparer, rejectDirectoryAliases: true);
+        await Run7ZipAsync(tool, ["l", "-slt", "-ba", "-sccUTF-8", "-t7z", "--", archivePath],
+            output => Read7ZipListingAsync(output, expectedTree, expectedFiles, limits, token), token);
+
+        var tempDir = destinationDir + ".extract-" + Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(tempDir);
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = tool,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            startInfo.ArgumentList.Add("x");
-            startInfo.ArgumentList.Add(archivePath);
-            startInfo.ArgumentList.Add("-y");
-            startInfo.ArgumentList.Add("-o" + tempDir);
-
-            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start 7z process.");
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            if (!string.IsNullOrWhiteSpace(stdout)) log?.Invoke(stdout.Trim());
-            if (!string.IsNullOrWhiteSpace(stderr)) log?.Invoke(stderr.Trim());
-
-            if (process.ExitCode != 0)
-            {
-                throw new InvalidOperationException($"7z extraction failed with exit code {process.ExitCode}.");
-            }
-
-            MoveExtractedTree(tempDir, destinationDir);
+            await Run7ZipAsync(tool, ["x", "-y", "-bso0", "-bsp0", "-t7z", "-o" + tempDir, "--", archivePath],
+                output => output.BaseStream.CopyToAsync(Stream.Null, token), token);
+            MoveExtractedTree(tempDir, destinationDir, expectedTree, expectedFiles, limits, token);
         }
         finally
         {
-            try
-            {
-                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-            }
-            catch (IOException)
-            {
-                // Leftover scratch directory is harmless; the next update run recreates a fresh one.
-            }
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
     }
 
-    private static string? Find7ZipTool()
+    internal static async Task Read7ZipListingAsync(TextReader output, PackagePathTree paths, Dictionary<string, long> files,
+        ZipIntakeLimits limits, CancellationToken token)
     {
-        foreach (var candidate in OperatingSystem.IsWindows() ? new[] { "7z.exe", "7za.exe", "7zz.exe" } : new[] { "7zz", "7z", "7za" })
+        var explicitPaths = new HashSet<string>(SafePath.FileSystemComparer);
+        var record = new Dictionary<string, string>(StringComparer.Ordinal);
+        long remaining = limits.MaxExpandedBytes;
+        long listingCharacters = 128 * 1024 * 1024;
+        while (await output.ReadLineAsync(token) is { } line)
         {
-            if (CommandExists(candidate)) return candidate;
+            ConsumeBudget(ref listingCharacters, line.Length + 1L);
+            if (line.Length == 0)
+            {
+                ReadRecord();
+                continue;
+            }
+
+            var separator = line.IndexOf(" = ", StringComparison.Ordinal);
+            if (separator <= 0 || !record.TryAdd(line[..separator], line[(separator + 3)..]) ||
+                record.Count > 32 || line.Length > 8192)
+                throw new InvalidDataException("Invalid 7z listing.");
         }
-        return null;
+        ReadRecord();
+
+        void ReadRecord()
+        {
+            if (record.Count == 0) return;
+            if (explicitPaths.Count >= limits.MaxFiles || record.ContainsKey("Symbolic Link") ||
+                record.ContainsKey("Hard Link") || record.ContainsKey("Alternate Stream") ||
+                !record.TryGetValue("Path", out var name) ||
+                !record.TryGetValue("Size", out var sizeText) ||
+                !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size))
+                throw new InvalidDataException("Unsupported 7z entry or entry limit exceeded.");
+
+            var attributes = record.GetValueOrDefault("Attributes", "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var windows = attributes.FirstOrDefault()?.Split('_')[0] ?? "";
+            var unix = attributes.FirstOrDefault(value => value.Length == 10);
+            var directory = record.GetValueOrDefault("Folder") == "+" || windows.Contains('D') || unix?.StartsWith('d') == true;
+            if (windows.Contains('L') || unix is not null && unix[0] != (directory ? 'd' : '-') || directory && size != 0)
+                throw new InvalidDataException("Links, special entries and nonempty directory records are not allowed.");
+
+            var path = ReleaseSidecar.Relative(name);
+            AddArchivePath(paths, explicitPaths, path, directory);
+            ConsumeBudget(ref remaining, size);
+            if (!directory) files.Add(path, size);
+            record.Clear();
+        }
     }
 
-    private static bool CommandExists(string command)
+    private static void MoveExtractedTree(string tempDir, string destinationDir, PackagePathTree expectedTree,
+        Dictionary<string, long> expectedFiles, ZipIntakeLimits limits, CancellationToken token)
     {
-        var paths = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
-        return paths.Any(path => File.Exists(Path.Combine(path, command)));
+        if (SafePath.IsReparsePoint(tempDir)) throw new InvalidDataException("The 7z output root is a link.");
+        var targets = new List<(FileSystemInfo Source, string Target)>();
+        var directories = new Queue<DirectoryInfo>();
+        directories.Enqueue(new DirectoryInfo(tempDir));
+        long remaining = limits.MaxExpandedBytes;
+        while (directories.TryDequeue(out var directory))
+        {
+            foreach (var item in directory.EnumerateFileSystemInfos())
+            {
+                token.ThrowIfCancellationRequested();
+                if (SafePath.IsReparsePoint(item.FullName))
+                    throw new InvalidDataException("The 7z output contains a link.");
+                var relative = ReleaseSidecar.Relative(Path.GetRelativePath(tempDir, item.FullName));
+                if (expectedTree.Find(relative) is not { } entry || entry.Path != relative || entry.Directory != (item is DirectoryInfo))
+                    throw new InvalidDataException("The 7z output contains an undeclared entry.");
+                var target = SafePath.ResolveInsideChecked(destinationDir, relative);
+                if (item is DirectoryInfo child)
+                {
+                    directories.Enqueue(child);
+                }
+                else
+                {
+                    var length = ((FileInfo)item).Length;
+                    ConsumeBudget(ref remaining, length);
+                    if (!expectedFiles.Remove(relative, out var declared) || length != declared)
+                        throw new InvalidDataException("The 7z output does not match the declared files.");
+                }
+                targets.Add((item, target));
+            }
+        }
+        if (expectedFiles.Count != 0) throw new InvalidDataException("The 7z output is incomplete.");
+
+        Directory.CreateDirectory(destinationDir);
+        foreach (var (item, target) in targets)
+        {
+            token.ThrowIfCancellationRequested();
+            SafePath.EnsureNoReparsePoints(destinationDir, target);
+            if (item is DirectoryInfo) Directory.CreateDirectory(target);
+            else File.Move(item.FullName, target);
+        }
+    }
+
+    private static async Task Run7ZipAsync(string tool, string[] arguments, Func<StreamReader, Task> readOutput,
+        CancellationToken token)
+    {
+        var startInfo = new ProcessStartInfo(tool)
+        {
+            WorkingDirectory = Path.GetDirectoryName(tool)!,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8
+        };
+        foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
+
+        token.ThrowIfCancellationRequested();
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start 7z.");
+        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
+        try
+        {
+            await readOutput(process.StandardOutput);
+            await process.WaitForExitAsync(token);
+            await errors;
+            if (process.ExitCode != 0) throw new InvalidDataException($"7z failed with exit code {process.ExitCode}.");
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            await process.WaitForExitAsync(CancellationToken.None);
+        }
+    }
+
+    internal static string Find7ZipTool(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new NotSupportedException("7z package extraction requires security.sevenZipExecutablePath.");
+        if (!Path.IsPathFullyQualified(path))
+            throw new InvalidOperationException("The configured 7z executable path must be absolute.");
+        var fullPath = Path.GetFullPath(path);
+        var names = OperatingSystem.IsWindows() ? new[] { "7z.exe", "7zz.exe", "7za.exe" } : new[] { "7z", "7zz", "7za" };
+        if (!names.Contains(Path.GetFileName(fullPath), SafePath.FileSystemComparer) || !File.Exists(fullPath))
+            throw new InvalidOperationException("The configured 7z executable is unavailable or unsupported.");
+        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(fullPath)!, fullPath);
+        return fullPath;
     }
 }

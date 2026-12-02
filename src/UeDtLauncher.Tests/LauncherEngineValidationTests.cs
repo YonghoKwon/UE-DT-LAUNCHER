@@ -27,6 +27,40 @@ public class LauncherEngineValidationTests
     }
 
     [Fact]
+    public void ValidateManifest_AppliesCombinedDownloadBudgetToConfiguredPackages()
+    {
+        var manifest = Manifest(FileEntry("game.exe", size: 3));
+        var config = new LauncherConfig
+        {
+            SchemaVersion = 2,
+            Security = new() { MaxSingleFileBytes = 5, MaxTotalDownloadBytes = 8 },
+            Packages = { new() { Id = "assets", Size = 5, Sha256 = new string('a', 64), Url = "https://updates.example.com/assets.zip" } }
+        };
+
+        LauncherEngine.ValidateManifest(manifest, config);
+        config.Security.MaxTotalDownloadBytes = 7;
+        Assert.Throws<InvalidDataException>(() => LauncherEngine.ValidateManifest(manifest, config));
+        config.Security.MaxTotalDownloadBytes = 8;
+        config.Security.MaxSingleFileBytes = 4;
+        Assert.Throws<InvalidDataException>(() => LauncherEngine.ValidateManifest(manifest, config));
+    }
+
+    [Theory]
+    [InlineData("http://updates.example.com/assets.zip")]
+    [InlineData("https://downloads.example.com/assets.zip")]
+    [InlineData("assets.zip")]
+    public void ValidateManifest_RejectsPackageUrlsOutsideClientPolicy(string url)
+    {
+        var config = new LauncherConfig
+        {
+            SchemaVersion = 2,
+            Security = new() { AllowedDownloadHosts = { "updates.example.com" } },
+            Packages = { new() { Id = "assets", Size = 1, Sha256 = new string('a', 64), Url = url } }
+        };
+        Assert.Throws<InvalidOperationException>(() => LauncherEngine.ValidateManifest(Manifest(FileEntry("game.exe")), config));
+    }
+
+    [Fact]
     public void ValidateManifest_RejectsDuplicatePaths()
     {
         var manifest = Manifest(FileEntry("game.exe"), FileEntry("game.exe"));

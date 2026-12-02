@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
 using System.Threading.Channels;
 using Xunit;
 
@@ -169,6 +170,42 @@ public sealed class DistributionReadRetryTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(send(request));
+    }
+
+    [Fact]
+    public async Task OptionalPackageValidationDoesNotBlockRequiredFilesAndUsesPrivateStaging()
+    {
+        using var fixture = new ClientPerformanceTests.Fixture(1);
+        using var buffer = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, true))
+            zip.CreateEntry("settings.txt");
+        var archive = buffer.ToArray();
+        var hash = Convert.ToHexString(SHA256.HashData(archive));
+        fixture.Config.Security.MaxTotalDownloadBytes = fixture.Manifest.Files[0].Size + archive.Length;
+        fixture.Config.Packages.AddRange([
+            new() { Id = "unavailable", Url = "unavailable.zip", Size = 1, Sha256 = hash, Required = false },
+            new() { Id = "over-budget", Url = "https://updates.example.com/over-budget.zip", Size = 1, Sha256 = hash, Required = false },
+            new() { Id = "required", Url = "https://updates.example.com/required.zip", Size = archive.Length, Sha256 = hash, Format = "zip" }
+        ]);
+        fixture.Payloads.Add("required.zip", archive);
+        using var handler = new ClientPerformanceTests.PayloadHandler(fixture.Manifest, fixture.Payloads);
+        using var http = new HttpClient(handler);
+        using var engine = new LauncherEngine(fixture.Config, null, null, false, http);
+        using var prepared = await engine.PrepareAsync();
+
+        Assert.Equal(new[] { "unavailable", "over-budget" }, prepared.Packages.SkippedOptionalPackages);
+        var file = Assert.Single(prepared.Packages.Files);
+        var work = Assert.Single(new DirectoryInfo(fixture.Config.StagingDir).GetDirectories("package-work-*"));
+        Assert.StartsWith(work.FullName + Path.DirectorySeparatorChar, file.SourcePath);
+        if (OperatingSystem.IsWindows())
+            Assert.True(work.GetAccessControl().AreAccessRulesProtected);
+        else if (OperatingSystem.IsLinux())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(work.FullName));
+
+        await engine.CommitPreparedAsync(prepared);
+        Assert.True(File.Exists(Path.Combine(fixture.Config.InstallDir, "settings.txt")));
+        Assert.True(File.Exists(Path.Combine(fixture.Config.InstallDir, "file0.bin")));
+        Assert.Equal(2, handler.Requests);
     }
 
     private sealed class SignedTransport : HttpMessageHandler

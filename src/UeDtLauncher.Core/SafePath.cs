@@ -54,17 +54,20 @@ public static class SafePath
                && !string.Equals(current, fullRoot, comparison)
                && current.Length > fullRoot.Length)
         {
-            if (File.Exists(current) || Directory.Exists(current))
-            {
-                var attributes = File.GetAttributes(current);
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
-                {
-                    throw new InvalidOperationException($"Refusing to write through a symlink inside the install directory: {current}");
-                }
-            }
+            if (IsReparsePoint(current))
+                throw new InvalidOperationException($"Refusing to write through a symlink inside the install directory: {current}");
 
             current = Path.GetDirectoryName(current);
         }
+    }
+
+    internal static bool IsReparsePoint(string path)
+    {
+        var item = new FileInfo(path);
+        var attributes = item.Attributes;
+        return attributes == (FileAttributes)(-1)
+            ? item.LinkTarget is not null
+            : attributes.HasFlag(FileAttributes.ReparsePoint);
     }
 
     internal static bool IsInside(string fullRoot, string fullPath, StringComparison comparison)
