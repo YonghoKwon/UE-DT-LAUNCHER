@@ -138,11 +138,15 @@ public sealed class PortableInstallReinstallationTests
                     new DistributionEnvelope(Convert.ToBase64String(catalogJson), catalogSignature), JsonFiles.Options);
             }
             var configPath = Path.Combine(root, "launcher.json");
+            var viaSeparateDirectory = OperatingSystem.IsLinux() && catalog;
+            var storedConfig = viaSeparateDirectory
+                ? Path.Combine(Directory.CreateDirectory(Path.Combine(root, "settings")).FullName, "launcher.json")
+                : configPath;
             var certificatePath = Path.Combine(root, "test.cer");
             var publicKeyPath = Path.Combine(root, "manifest.pem");
             await File.WriteAllBytesAsync(certificatePath, certificate.Export(X509ContentType.Cert));
             await File.WriteAllTextAsync(publicKeyPath, signer.ExportSubjectPublicKeyInfoPem());
-            await JsonFiles.WriteAsync(configPath, new LauncherConfig
+            await JsonFiles.WriteAsync(storedConfig, new LauncherConfig
             {
                 ProjectId = "demo", SchemaVersion = 3, ManifestUrl = origin + "/manifest.json",
                 ManifestSignatureUrl = origin + "/manifest.sig", ManifestPublicKeyPath = publicKeyPath, RequireSignedManifests = true,
@@ -151,11 +155,13 @@ public sealed class PortableInstallReinstallationTests
                     TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = publicKeyPath }] },
                 InstallDir = "original", LaunchAfterUpdate = false, ServiceMode = new() { AutoRestartApp = false }
             });
+            if (viaSeparateDirectory) File.CreateSymbolicLink(configPath, storedConfig);
 
             var initial = Directory.CreateDirectory(Path.Combine(root, "first location")).FullName;
             Assert.Equal(0, await Program.MainAsync(["install-location", "set", initial, "--config", configPath]));
             Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath]));
             var source = await LauncherPaths.LoadResolvedAsync(configPath);
+            if (viaSeparateDirectory) Assert.Equal(Path.Combine(root, ".state"), source.StateRootDir);
             using (var http = SecureHttpClientFactory.Create(source)) await CatalogResolver.ResolveAsync(source, http);
             using (var engine = new LauncherEngine(source, echoToConsole: false)) await engine.RunAsync();
             if (!catalog)
@@ -230,6 +236,12 @@ public sealed class PortableInstallReinstallationTests
             allow = true;
             Assert.Equal(0, await Program.MainAsync(["install-location", "set", choice, "--move-installed", "--config", configPath]));
             var active = await LauncherPaths.LoadResolvedAsync(configPath);
+            if (viaSeparateDirectory)
+            {
+                Assert.Equal(storedConfig, new FileInfo(configPath).LinkTarget);
+                Assert.Equal(Path.Combine(root, ".state"), active.StateRootDir);
+                Assert.True((await JsonFiles.ReadAsync<LauncherConfig>(storedConfig)).PortableInstallLocations?.Count > 0);
+            }
             if (source.SelectedRelease is { } relocatedRelease) VersionedReleasePaths.Bind(active, relocatedRelease);
             Assert.Equal(plan.Destination.InstallDirectory, active.InstallDir);
             Assert.NotEqual(source.InstallStatePath, active.InstallStatePath);

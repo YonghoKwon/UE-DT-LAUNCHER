@@ -54,7 +54,7 @@ internal sealed partial class PortableInstallLocation
         target.LaunchAfterUpdate = false;
         target.Performance.ReusePreviousInstallations = false;
         target.ExpectedResumeManifestSha256 = intent.ManifestHash;
-        var protectedPaths = new List<string> { source.InstallDir, _configPath, source.StateRootDir, source.LogDir,
+        var protectedPaths = new List<string> { source.InstallDir, _configPath, _physicalConfigPath, source.StateRootDir, source.LogDir,
             (DeviceCredentials.StorageLayout(source) ?? ManagedLauncherPathLayout.Current()).CredentialRoot,
             Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory) };
         if (source.SelfUpdate is { } selfUpdate) protectedPaths.Add(selfUpdate.InstallDir);

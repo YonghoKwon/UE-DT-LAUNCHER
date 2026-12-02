@@ -14,6 +14,7 @@ internal sealed partial class PortableInstallLocation
     private const int MaxLinuxComponent = 255;
     private static readonly string DownloadSuffix = ".download-" + new string('0', 32);
     private readonly string _configPath;
+    private readonly string _physicalConfigPath;
     private readonly byte[] _original;
     private readonly JsonObject _document;
     private readonly LauncherUiOperationContext _context;
@@ -21,10 +22,11 @@ internal sealed partial class PortableInstallLocation
     private readonly bool _legacyOverride;
     private readonly string _oldRoot;
 
-    private PortableInstallLocation(string configPath, byte[] original, JsonObject document, LauncherConfig config,
+    private PortableInstallLocation(string configPath, string physicalConfigPath, byte[] original, JsonObject document, LauncherConfig config,
         LauncherUiOperationContext context, string clientProfile)
     {
         (_configPath, _original, _document, _context) = (configPath, original, document, context);
+        _physicalConfigPath = physicalConfigPath;
         _clientProfile = clientProfile;
         _legacyOverride = LegacyOverride(config, context.ProjectId) is not null;
         _oldRoot = ConfiguredRoot(config, configPath, context.ProjectId);
@@ -48,8 +50,9 @@ internal sealed partial class PortableInstallLocation
         LauncherUiOperationContext context, CancellationToken token)
     {
         var path = Path.GetFullPath(configPath);
-        EnsureConfigFile(path);
-        var original = await File.ReadAllBytesAsync(path, token);
+        var physical = OperatingSystem.IsLinux() ? LinuxFileAccess.ResolveRealPath(path) : path;
+        EnsureConfigFile(physical);
+        var original = await File.ReadAllBytesAsync(physical, token);
         var offset = original.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
         var document = JsonNode.Parse(original.AsSpan(offset)) as JsonObject
             ?? throw new InvalidDataException("런처 설정을 확인해 주세요.");
@@ -61,7 +64,7 @@ internal sealed partial class PortableInstallLocation
             !SamePath(displayed.StateRootDir, config.StateRootDir, path) || !SamePath(displayed.LogDir, config.LogDir, path) ||
             !SafePath.FileSystemComparer.Equals(ConfiguredRoot(displayed, path, context.ProjectId), ConfiguredRoot(config, path, context.ProjectId)))
             throw new InvalidOperationException("설정이 바뀌었습니다. 설정을 다시 읽은 뒤 선택해 주세요.");
-        return new(path, original, document, config, context, displayed.ClientProfile);
+        return new(path, physical, original, document, config, context, displayed.ClientProfile);
     }
 
     private static bool SamePath(string first, string second, string configPath) =>
@@ -92,7 +95,7 @@ internal sealed partial class PortableInstallLocation
         if (config.SelectedRelease is null) config.InstallDir = _oldRoot;
         var plan = new Destination(destinationRoot, target, config.StateRootDir, config.StagingDir, payloadBytes,
             manifest.Manifest.Files.Select(file => file.Path).ToArray(),
-            [_configPath, config.StateRootDir, config.LogDir, credentialRoot,
+            [_configPath, _physicalConfigPath, config.StateRootDir, config.LogDir, credentialRoot,
                 Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory),
                 config.SelfUpdate?.InstallDir ?? _configPath], config);
         ValidateDestination(plan, DiskSpace.AvailableBytes);
@@ -106,7 +109,7 @@ internal sealed partial class PortableInstallLocation
 
     private void WithConfigurationSaveLock(Action save)
     {
-        using var configuration = OpenConfigurationSaveMutex(_configPath);
+        using var configuration = OpenConfigurationSaveMutex(_physicalConfigPath);
         bool acquired;
         try { acquired = configuration.WaitOne(0); }
         catch (AbandonedMutexException) { acquired = true; }
@@ -147,8 +150,8 @@ internal sealed partial class PortableInstallLocation
 
     private void SaveConfiguration(JsonObject updated, Action validate)
     {
-        using var original = OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(_configPath, exclusive: true) : null;
-        var directory = Path.GetDirectoryName(_configPath)!;
+        using var original = OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(_physicalConfigPath, exclusive: true) : null;
+        var directory = Path.GetDirectoryName(_physicalConfigPath)!;
         var temporary = Path.Combine(directory, $".uedt-location-{Guid.NewGuid():N}.tmp");
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write,
             Share = FileShare.None, BufferSize = 4096, Options = FileOptions.WriteThrough };
@@ -166,8 +169,9 @@ internal sealed partial class PortableInstallLocation
             }
             EnsureUnchanged(original);
             validate();
-            if (OperatingSystem.IsLinux()) PortableConfigGeneration.RequireCurrentLinuxFile(_configPath, original!);
-            File.Replace(temporary, _configPath, destinationBackupFileName: null);
+            if (OperatingSystem.IsLinux())
+                PortableConfigGeneration.RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(_configPath), original!);
+            File.Replace(temporary, _physicalConfigPath, destinationBackupFileName: null);
             if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(directory);
         }
         finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
@@ -175,11 +179,13 @@ internal sealed partial class PortableInstallLocation
 
     private void EnsureUnchanged(FileStream? locked = null)
     {
-        EnsureConfigFile(_configPath);
-        // Reuse the writable transaction's exclusive Linux handle. Another managed open would try to
-        // acquire a shared flock against the exclusive flock already held by this operation.
+        if (OperatingSystem.IsLinux() &&
+            !SafePath.FileSystemComparer.Equals(LinuxFileAccess.ResolveRealPath(_configPath), _physicalConfigPath))
+            throw new InvalidOperationException("설정 링크 대상이 바뀌었습니다. 다시 읽은 뒤 작업해 주세요.");
+        EnsureConfigFile(_physicalConfigPath);
+        // Another managed open would request a shared flock against our exclusive Linux handle.
         var matches = locked is null
-            ? File.ReadAllBytes(_configPath).AsSpan().SequenceEqual(_original)
+            ? File.ReadAllBytes(_physicalConfigPath).AsSpan().SequenceEqual(_original)
             : SHA256.HashData(locked).AsSpan().SequenceEqual(SHA256.HashData(_original));
         if (!matches)
             throw new InvalidOperationException("다른 곳에서 설정을 저장했습니다. 설정을 다시 읽은 뒤 선택해 주세요.");
