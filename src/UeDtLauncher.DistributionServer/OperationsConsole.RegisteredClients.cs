@@ -57,11 +57,9 @@ public sealed partial class OperationsConsole
         else
         {
             var current = selected.First();
-            output.WriteLine("현재 허용 주소 · " + HumanText.Safe(string.Join(", ", current.Addresses)));
-            foreach (var grant in current.Grants)
-                output.WriteLine("현재 다운로드·실행 트랙 · " + HumanText.Safe(ClientEnrollment.ClientGrantTrack(grant)) +
-                    (grant.Versions.Count == 0 ? " (전체 버전)" : " (" + HumanText.Safe(string.Join(", ", grant.Versions)) + ")"));
-            output.WriteLine(current.HasUploadPermission ? "업로드 권한 있음" : "업로드 권한 없음");
+            WritePolicyState("현재 정책", new(current.Addresses, current.Grants, current.UploadGrants));
+            output.WriteLine(selected.Any(row => row.HasUploadPermission)
+                ? "서명 HTTP 업로드 · 사용 가능" : "서명 HTTP 업로드 · 사용 불가");
             var action = await ChooseAsync("1 허용 IP/CIDR 교체 | 2 트랙 추가 | 3 트랙 제거", token);
             switch (action)
             {
