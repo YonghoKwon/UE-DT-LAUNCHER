@@ -47,7 +47,7 @@ public class PackagingContractTests
         Assert.DoesNotContain("Sign executables and MSI", workflow);
         Assert.Contains("rpmsign --define", workflow);
         Assert.Contains("--addsign \"$UE_DT_RPM_PATH\"", workflow);
-        Assert.Contains("needs: [verify-signing-gate, functional-gate]", workflow);
+        Assert.Contains("needs: [validate-version, verify-signing-gate, functional-gate]", workflow);
         Assert.DoesNotContain("find artifacts/linux-rpm", workflow);
     }
 
