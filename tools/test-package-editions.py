@@ -44,6 +44,10 @@ def check_client_roles(developer, root, platform):
         worker.start()
         try:
             config = root / "config.json"
+            config.write_text(json.dumps(dict(deploymentMode="managed-agent", projectId="demo",
+                                             targetPlatform=platform, clientProfile="general")), encoding="utf-8")
+            output = run(developer, "run", "--config", config, "--no-launch", succeeds=False)
+            assert "개발자용 등록 필요" in output
             settings = dict(deploymentMode="portable", projectId="demo", targetPlatform=platform,
                             catalogUrl=f"http://127.0.0.1:{catalog.server_port}/catalog",
                             scheduledCheck=dict(enabled=True, intervalSeconds=60))

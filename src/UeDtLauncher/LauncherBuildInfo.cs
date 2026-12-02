@@ -26,9 +26,11 @@ public static class LauncherBuildInfo
         if (config.HasExplicitClientProfile) RequireEnrollmentRole(config.ClientProfile);
     }
 
-    internal static void RequireClientRegistration(LauncherConfig config)
+    internal static void RequireClientRegistration(LauncherConfig config) => RequireClientRegistration(config, Edition);
+
+    internal static void RequireClientRegistration(LauncherConfig config, LauncherEdition edition)
     {
-        if (Profile == "developer" && config.HasExplicitClientProfile && config.ClientProfile != "developer")
+        if (edition == LauncherEdition.Developer && config.HasExplicitClientProfile && config.ClientProfile != "developer")
             throw new CliArgumentException(DeveloperRegistrationRequired);
     }
     public static string Version => typeof(LauncherBuildInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";

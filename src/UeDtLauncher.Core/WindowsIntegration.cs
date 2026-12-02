@@ -310,10 +310,12 @@ public static class WindowsIntegration
     internal static string CreateLaunchProfile(LauncherConfig config, string version, string root)
     {
         ReleaseSidecar.Segment(version);
-        var clone = JsonSerializer.Deserialize<LauncherConfig>(JsonSerializer.Serialize(config, JsonFiles.Options), JsonFiles.Options)!;
-        clone.InstallDir = config.VersionedInstallRoot ?? config.InstallDir;
-        clone.VersionPolicy = "exact"; clone.RequestedVersion = version;
-        clone.WindowsIntegration = new();
+        var clone = JsonSerializer.SerializeToNode(config, JsonFiles.Options)!.AsObject();
+        clone["installDir"] = config.VersionedInstallRoot ?? config.InstallDir;
+        clone["versionPolicy"] = "exact";
+        clone["requestedVersion"] = version;
+        clone["windowsIntegration"] = JsonSerializer.SerializeToNode(new WindowsIntegrationConfig(), JsonFiles.Options);
+        if (!config.HasExplicitClientProfile) clone.Remove("clientProfile");
         var path = Path.Combine(root, version + ".json");
         Directory.CreateDirectory(root);
         if (!File.Exists(path)) JsonFiles.WriteAsync(path, clone).GetAwaiter().GetResult();
