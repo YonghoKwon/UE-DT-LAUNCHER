@@ -7,7 +7,7 @@ namespace UeDtLauncher.Distribution;
 
 public sealed record PublishedRelease(string ReleaseId, string JobId, string Directory, ReleaseSidecar Metadata);
 
-public sealed class ApprovedPublisher(IntakeStore store)
+public sealed class ApprovedPublisher(IntakeStore store, bool quiet = false)
 {
     public List<PublishedRelease> List() => store.Catalog.Snapshot().Releases.ToList();
     public PublishedRelease? Find(string releaseId) => store.Catalog.Find(releaseId);
@@ -60,7 +60,7 @@ public sealed class ApprovedPublisher(IntakeStore store)
         await ManifestGenerator.GenerateAsync(packageDir: Path.Combine(staged, "files"), outputPath: manifestPath,
             baseUrl: store.Settings.PublicUrl.TrimEnd('/') + "/releases/" + metadata.ReleaseId + "/files",
             entryPoint: metadata.EntryPoint, version: metadata.Version, channel: metadata.Channel,
-            platform: metadata.Platform, appId: metadata.ProjectId, cancellationToken: token);
+            platform: metadata.Platform, appId: metadata.ProjectId, cancellationToken: token, report: !quiet);
         var manifest = JsonSerializer.Deserialize<LauncherManifest>(await ReadPublishedManifestAsync(manifestPath, token), JsonFiles.Options)
             ?? throw new InvalidDataException("Generated publication manifest missing.");
         foreach (var file in manifest.Files)

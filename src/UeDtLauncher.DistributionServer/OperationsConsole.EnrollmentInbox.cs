@@ -62,12 +62,11 @@ public sealed partial class OperationsConsole
 
         var choice = (await PromptAsync(rows.Count > 0
             ? "요청 번호 (Enter = 1번, 0 돌아가기) 또는 등록 요청 파일 경로 (숫자 이름은 ./이름)"
-            : "등록 요청 파일 경로 (빈 줄 취소, 숫자 이름은 ./이름)", token))?.Trim();
-        if (choice is null or "취소") return null;
+            : "등록 요청 파일 경로 [Enter 또는 0 돌아가기, 숫자 이름은 ./이름]", token))?.Trim();
+        if (choice is null or "0" or "취소") return null;
         if (choice.Length == 0) return rows.FirstOrDefault();
         if (int.TryParse(choice, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
         {
-            if (number == 0 && rows.Count > 0) return null;
             if (number >= 1 && number <= rows.Count) return rows[number - 1];
             output.WriteLine("화면에 표시된 요청 번호를 선택하세요.");
             return null;

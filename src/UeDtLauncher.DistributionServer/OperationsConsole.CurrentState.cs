@@ -20,7 +20,8 @@ public sealed partial class OperationsConsole
         }
         for (var i = 0; i < tracks.Length; i++)
             output.WriteLine($"{i + 1,3} | {HumanText.Safe(tracks[i].Track)}");
-        var selected = await SelectAsync("번호 또는 트랙 전체 선택", tracks, row => row.Track, "Select a displayed track.", token);
+        var selected = await SelectAsync("번호 또는 트랙 전체 선택", tracks, row => row.Track,
+            "Select a displayed track.", token, defaultSingle: true);
         if (selected is not null) WriteCurrentState(settings, output, selected.Track, null);
     }
 

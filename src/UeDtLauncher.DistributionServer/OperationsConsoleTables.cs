@@ -84,7 +84,7 @@ internal static class OperationsConsoleTables
         return cells;
     }
 
-    private static int GraphemeWidth(string element)
+    internal static int GraphemeWidth(string element)
     {
         var width = 0;
         foreach (var rune in element.EnumerateRunes())

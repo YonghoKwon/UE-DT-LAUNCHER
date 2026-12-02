@@ -68,7 +68,8 @@ internal static partial class ClientEnrollment
     }
 
     internal static async Task<string> RunSingleAsync(DistributionSettings settings, EnrollmentOptions options, TextWriter output,
-        Action? beforeWriterLease = null, Action? beforePolicyReplace = null, Action? beforePolicyStage = null)
+        Action? beforeWriterLease = null, Action? beforePolicyReplace = null, Action? beforePolicyStage = null,
+        Action<ClientPolicyState, string>? displayPreview = null, bool writeJson = true)
     {
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         var keys = new DistributionDeviceKeys(store);
@@ -112,11 +113,14 @@ internal static partial class ClientEnrollment
             await output.WriteLineAsync("이미 등록됨 · 요청 파일 보관을 진행합니다.");
         using var publicKey = ECDsa.Create();
         publicKey.ImportFromPem(row.Candidate.Bundle.PublicKeyPem);
+        var keyDigest = Convert.ToHexString(SHA256.HashData(publicKey.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+        displayPreview?.Invoke(new(row.Candidate.Addresses, preview.Inputs.Grants, row.UploadGrants ?? []), keyDigest);
+        if (!writeJson) return preview.Fingerprint;
         await output.WriteLineAsync(JsonSerializer.Serialize(new
         {
             options.DryRun, preview.Fingerprint, Changed = preview.Plan.HasChanges,
             row.Candidate.Bundle.ClientId, row.Candidate.Bundle.KeyId,
-            KeySha256 = Convert.ToHexString(SHA256.HashData(publicKey.ExportSubjectPublicKeyInfo())).ToLowerInvariant(),
+            KeySha256 = keyDigest,
             ReportedAddresses = row.Candidate.Bundle.Ipv4Addresses, row.Candidate.ServerObservedAddress,
             GrantedAddresses = row.Candidate.Addresses, preview.Inputs.Grants, UploadGrants = row.UploadGrants ?? []
         }, PlanJson));

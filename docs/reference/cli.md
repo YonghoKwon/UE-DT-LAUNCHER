@@ -43,7 +43,7 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 | `approve/reject/retry`, 콘솔 3·4·5 | 작업 ID를 사용합니다. 승인 성공은 게시입니다. |
 | `release intake-ftp/accept`, 콘솔 12 | 직접 명령은 `--source`, `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용합니다. 게시만 할 때 `--no-promote`, 승격에는 `--reason`과 별도 확인이 필요합니다. 콘솔 12는 요약 뒤 `y` 한 번으로 게시·승격 또는 게시만 진행합니다. [반입](../operations/release.md#기본-ftp-반입과-게시) |
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
-| 콘솔 16 현재 상태 | 트랙을 선택해 권장판·직전 권장판·게시 버전과 작업 상태를 조회합니다. |
+| 콘솔 16 현재 상태 | 메인 메뉴에서도 Enter로 선택합니다. 트랙을 선택해 권장판·직전 권장판·버전별 승격 상태와 최근 작업을 조회합니다. |
 | `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 별도 `--allow-upload`. [PC 등록](../enrollment.md) |
 | `client list/set-address/revoke`, 콘솔 13 | list의 `--json`, 변경의 `--client`와 `--address`, revoke의 `--dry-run\|--confirm`. |
 | `client-key`, `client-upload`, 토큰 명령 | 키 add/list/revoke, upload list/grant/revoke. grant·revoke는 `--client`와 `--dry-run\|--confirm <fingerprint>`. 키·토큰 발급의 `--expires-at`는 UTC/오프셋 형식. [인증 경계](security.md) |

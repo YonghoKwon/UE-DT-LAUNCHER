@@ -1,11 +1,12 @@
 namespace UeDtLauncher.Distribution;
 
-internal sealed class OperationsConsolePrompt(TextReader input, TextWriter output, bool color)
+internal sealed class OperationsConsolePrompt(TextReader input, TextWriter output)
 {
     internal bool InputEnded { get; private set; }
 
     internal async Task<string?> ReadAsync(CancellationToken token)
     {
+        output.Flush();
         var answer = await input.ReadLineAsync(token);
         if (answer is null) InputEnded = true;
         return answer;
@@ -30,6 +31,5 @@ internal sealed class OperationsConsolePrompt(TextReader input, TextWriter outpu
         return false;
     }
 
-    internal void Warning(string message) => output.WriteLine(color
-        ? "\u001b[33m[주의]\u001b[0m " + message : "[주의] " + message);
+    internal void Warning(string message) => output.WriteLine("[주의] " + message);
 }

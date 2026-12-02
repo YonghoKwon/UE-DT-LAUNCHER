@@ -41,7 +41,10 @@ public sealed partial class OperationsConsole
         if (developer is not null) output.WriteLine($"개발자 예시 {ordinary!.Key},{developer.Key}");
         if (launcher is not null) output.WriteLine($"런처 업데이트를 함께 허용할 때 뒤에 ,{launcher.Key} 추가");
 
-        var answer = await PromptAsync("허용 트랙 번호 또는 직접 입력 (여러 개는 쉼표 구분, 빈 줄은 취소)", token);
+        var label = "허용 트랙 번호 또는 직접 입력 (쉼표 구분)";
+        var answer = await PromptAsync(label + (tracks.Length == 1 ? " [1, Enter / 0 돌아가기]" : " [Enter 또는 0 돌아가기]"), token);
+        if (answer is null or "0") return null;
+        if (answer == "" && tracks.Length == 1) answer = "1";
         if (string.IsNullOrWhiteSpace(answer)) return null;
         var grants = new List<string>();
         foreach (var part in answer.Split(',', StringSplitOptions.TrimEntries))
