@@ -14,10 +14,14 @@ public sealed record ProjectStatePaths(
 
 public static partial class LauncherPaths
 {
-    public static async Task<LauncherConfig> LoadResolvedAsync(
+    public static Task<LauncherConfig> LoadResolvedAsync(
         string configPath,
         CancellationToken cancellationToken = default,
-        bool readOnly = false)
+        bool readOnly = false) =>
+        LoadResolvedAsync(configPath, cancellationToken, readOnly, validateDisplay: null);
+
+    internal static async Task<LauncherConfig> LoadResolvedAsync(
+        string configPath, CancellationToken cancellationToken, bool readOnly, Action<LauncherConfig>? validateDisplay)
     {
         var fullConfigPath = Path.GetFullPath(configPath);
         LauncherConfig config;
@@ -30,6 +34,7 @@ public static partial class LauncherPaths
             if (!config.IsManagedDeployment) config.PortableConfigGeneration = new(fullConfigPath, original);
         }
         else config = await JsonFiles.ReadAsync<LauncherConfig>(fullConfigPath, cancellationToken);
+        validateDisplay?.Invoke(config);
         ResolveValidatedInPlace(config, fullConfigPath, readOnly);
         return config;
     }

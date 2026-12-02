@@ -117,11 +117,6 @@ public sealed partial class MainWindow
                     if (stored is not FileNotFoundException) throw stored;
                 }
                 var profile = await EnrollmentWizard.ReadProfileAsync(profilePath);
-                if (profile.Role != LauncherBuildInfo.Profile)
-                {
-                    status.Text = "이 런처에 맞는 일반 또는 개발자 등록 프로필을 관리자에게 요청하세요.";
-                    return;
-                }
                 displayedProfile = profile;
                 profileSummary.Text = $"배포 대상 · {profile.ProjectId} · {profile.Environment}/{profile.Channel}\n{profile.ServerUrl}";
                 profileDetails.Content = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap,
@@ -147,6 +142,7 @@ public sealed partial class MainWindow
                 }
                 else prepare.IsEnabled = true;
             }
+            catch (CliArgumentException error) { status.Text = error.Message; }
             catch (Exception error) when (ExpectedError(error))
             { status.Text = "등록 프로필 또는 저장된 작업을 열 수 없습니다. 배포 파일과 쓰기 권한을 관리자에게 확인하세요."; }
         }

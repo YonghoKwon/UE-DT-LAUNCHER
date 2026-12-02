@@ -33,7 +33,13 @@ public sealed class LauncherConfig
     public bool RequireSignedManifests { get; set; }
     public LauncherSecurityConfig Security { get; set; } = new();
     public string? ProjectId { get; set; }
-    public string ClientProfile { get; set; } = "general"; // general, developer
+    private string _clientProfile = "general";
+    [JsonIgnore] internal bool HasExplicitClientProfile { get; private set; }
+    public string ClientProfile
+    {
+        get => _clientProfile;
+        set { _clientProfile = value; HasExplicitClientProfile = true; }
+    }
     public string Environment { get; set; } = "prod"; // prod, dev
     public string Channel { get; set; } = "stable"; // stable, beta, dev
     public string VersionPolicy { get; set; } = "latest"; // latest, exact

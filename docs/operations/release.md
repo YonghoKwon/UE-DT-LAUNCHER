@@ -37,16 +37,30 @@ readlink -e -- "$server" "$config"
 **Windows PowerShell**
 
 ```powershell
-.\UeDtLauncher.exe prepare-package --project-profile .\project.json --source 'D:\builds\Demo Windows.zip' --version 1.2.0
+# 이 PC에 맞게 바꿀 값
+$source = 'D:\builds\Demo Windows.zip'
+$version = '1.2.0'
+# 현재 폴더와 입력 위치 확인
+Get-Location
+Get-Item -LiteralPath $source, .\project.json
+.\UeDtLauncher.exe prepare-package --project-profile .\project.json --source $source --version $version --dry-run | Out-Host
+.\UeDtLauncher.exe prepare-package --project-profile .\project.json --source $source --version $version | Out-Host
 ```
 
 **Linux 개발 PC 터미널**
 
 ```bash
-./UeDtLauncher prepare-package --project-profile ./project.json --source './Demo Linux.zip' --version 1.2.0
+# 이 PC에 맞게 바꿀 값
+source='./Demo Linux.zip'
+version=1.2.0
+# 현재 폴더와 입력 위치 확인
+pwd
+ls -ld -- "$source" ./project.json
+./UeDtLauncher prepare-package --project-profile ./project.json --source "$source" --version "$version" --dry-run
+./UeDtLauncher prepare-package --project-profile ./project.json --source "$source" --version "$version"
 ```
 
-플랫폼·빌드·갈래·진입점·실제 바이너리·전체 파일 요약을 확인하고 `y`를 입력합니다. 성공하면 원본 옆의 새 폴더에 `package.zip`과 외부 `release.json`이 생성되고 FTP 반입 위치와 접수 명령이 표시됩니다. 위치는 `--output-dir`로 지정할 수 있습니다. `--dry-run`은 조회이며, 확인이 필요한 자동화는 검토 후 `--confirm`을 사용합니다.
+`--dry-run`은 플랫폼·빌드·갈래·진입점·전체 파일 요약만 출력합니다. 실제 준비 명령은 **이 PC 에 파일만 만듭니다(업로드하지 않음)**을 표시하고 확인 입력 없이 새 폴더에 `package.zip`과 외부 `release.json`을 만듭니다. 출력의 FTP 반입 위치와 접수 명령은 운영 환경에 맞게 확인하세요. 대상이 이미 있으면 기존 결과를 보존하며, `--output-dir`로 기존 상위 폴더 아래의 새 경로를 지정할 수 있습니다. 기존 자동화의 `--confirm`도 허용합니다.
 
 Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 프로필의 `buildTracks` 또는 명령줄 `--environment`·`--channel`이 허용된 사용자 지정 갈래를 선택합니다. prod/stable은 Shipping용입니다. 탐지가 모호하면 후보 경로를 확인하고 빌드별로 분리하거나 `--build shipping`, `--build development`, `--platform`을 사용합니다. Development의 `.debug`와 `.sym`은 기본 제외이며 `--include-debug-symbols`로 포함할 수 있습니다. ZIP 경로 중복·대소문자 충돌이 나오면 원본의 실제 파일 구조를 확인합니다.
 
@@ -168,6 +182,8 @@ read -r -p '현재 revision: ' revision
 ## 런처 업데이트 발행
 
 **배포 도구 담당 / 게시한 대상 OS**에서 동일 커밋의 일반·개발자 portable 단일 파일을 검증하고 증가하는 제품 버전의 업데이트 ZIP을 만듭니다. 다음은 Windows PowerShell 예시입니다.
+
+사용자에게 전달하는 에디션별 Windows ZIP과 달리, 자동 교체의 `package.zip`에는 같은 후보의 일반·개발자 파일과 업데이트 메타데이터가 들어갑니다. 이 패키지는 기존 업데이트 슬롯과 호환됩니다.
 
 ```powershell
 python tools/package-launcher-update.py --general .\publish\UeDtLauncher.exe --developer .\publish\UeDtLauncher.Developer.exe --output .\publish\launcher-update

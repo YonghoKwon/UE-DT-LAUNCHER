@@ -77,6 +77,21 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive
 
+      - name: Verify Windows portable archives
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Import-Module ./scripts/WindowsPackaging.psm1
+          New-Item -ItemType Directory publish/portable-windows | Out-Null
+          New-LauncherPortableArchive publish/win-x64/UeDtLauncher.exe publish/portable-windows General
+          New-LauncherPortableArchive publish/developer-win-x64/UeDtLauncher.Developer.exe publish/portable-windows Developer
+
+      - name: Local package preparation and edition boundaries
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then rid=win-x64; suffix=.exe; else rid=linux-x64; suffix=; fi
+          python tools/test-package-editions.py "publish/$rid/UeDtLauncher$suffix" "publish/developer-$rid/UeDtLauncher.Developer$suffix"
+
       - name: Publish Linux Agent
         if: runner.os == 'Linux'
         run: dotnet publish src/UeDtLauncher.Agent/UeDtLauncher.Agent.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o publish/agent-linux-x64

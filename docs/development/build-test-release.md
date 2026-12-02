@@ -22,7 +22,7 @@ Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요�
 | 산출물 | 게시 도구·선택값 | 검증 기준 |
 |---|---|---|
 | Windows 일반 런처 | `dotnet publish src/UeDtLauncher/UeDtLauncher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true` | 게시 EXE의 `--build-info`, 같은 후보의 기능 시험 |
-| Windows 개발자 런처 | 위와 같은 RID에 `-p:LauncherEdition=Developer`. 일반 및 개발자 출력을 서로 다른 `-o` 경로로 지정 | 컴파일 에디션, 실물 EXE와 함께 제공한 일반 runtime-host |
+| Windows 개발자 런처 | 위와 같은 RID에 `-p:LauncherEdition=Developer`. 일반 및 개발자 출력을 서로 다른 `-o` 경로로 지정 | 컴파일 에디션, 에디션별 portable ZIP과 관리형 MSI의 runtime-host 검증 |
 | Linux portable | `bash scripts/publish-linux-x64.sh Release publish/linux-x64 --portable-archive` | archive·해시, 게시본 설치기와 실제 CLI의 [설치 확인](../clients/linux.md) |
 | Windows/Linux Agent | `dotnet publish src/UeDtLauncher.Agent/UeDtLauncher.Agent.csproj -c Release -r <RID> --self-contained true` | IPC·서비스 계정 구분, 동일 후보의 관리형 시험 |
 | Linux DistributionServer와 번들 | [번들 제작](../operations/server.md#번들-제작)의 별도 다중 파일 게시본 | ELF와 glibc 기준·번들 SHA-256·소스 커밋 |
@@ -30,6 +30,21 @@ Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요�
 | MSI·RPM | [설치본 제작](../clients/managed.md#설치본-제작) | `package-result.json`의 해당 실행 파일, 내장 파일 해시와 서명. 실제 설치·제거 시험 별도 |
 
 Windows와 Linux의 제품 빌드 결과는 각 OS의 기능·게시·E2E 증거로 기록합니다. 로컬 합성 환경에서는 시험용 자료와 실제 제품 산출물을 격리합니다. [GitHub build workflow](../../.github/workflows/build.yml)
+
+Windows Release 게시본과 로컬 설치기 빌드는 에디션별 portable ZIP을 제공합니다. **빌드 담당 / 저장소 루트의 Windows PowerShell**에서 로컬 산출물을 만들 수 있습니다.
+
+```powershell
+# 이 PC에 맞게 바꿀 값
+$version = '1.2.0'
+$output = '.\artifacts\windows-installer'
+Get-Location
+Get-Item -LiteralPath .\scripts\build-windows-installer.ps1
+$general = .\scripts\build-windows-installer.ps1 -Version $version -ArtifactsRoot $output -Edition General
+$developer = .\scripts\build-windows-installer.ps1 -Version $version -ArtifactsRoot $output -Edition Developer
+$general.portableZip, $developer.portableZip | Get-FileHash -Algorithm SHA256
+```
+
+`launcher-win-x64.zip`에는 일반 EXE, `launcher-win-x64-developer.zip`에는 개발자 EXE가 루트에 하나씩 들어갑니다. SHA-256을 같은 폴더의 `.sha256`과 대조하세요. 실패 시 터미널에서 실패한 빌드·패키징 단계를 확인합니다. 로컬 산출물은 서명 없는 개발 빌드이며 공식 산출물은 서명과 타임스탬프를 검증한 EXE를 ZIP에 담습니다.
 
 ## E2E와 운영 증거
 

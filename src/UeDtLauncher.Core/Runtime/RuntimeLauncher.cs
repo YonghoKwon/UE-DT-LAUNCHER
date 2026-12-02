@@ -11,7 +11,9 @@ public static class RuntimeLauncher
     public static string HostExecutable()
     {
         var current = Environment.ProcessPath ?? throw new InvalidOperationException("Published launcher path is unavailable.");
-        var host = Path.Combine(Path.GetDirectoryName(current)!, OperatingSystem.IsWindows() ? "UeDtLauncher.exe" : "UeDtLauncher");
+        var hostName = OperatingSystem.IsWindows() ? "UeDtLauncher.exe" : "UeDtLauncher";
+        var developerName = OperatingSystem.IsWindows() ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.Developer";
+        var host = Path.GetFileName(current) == developerName ? current : Path.Combine(Path.GetDirectoryName(current)!, hostName);
         if (!File.Exists(host)) throw new InvalidOperationException("A published launcher/runtime-host is required alongside the Agent.");
         return host;
     }

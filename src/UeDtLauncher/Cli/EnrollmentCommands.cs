@@ -12,6 +12,7 @@ public static partial class Program
     {
         if (args.Contains("--profile", StringComparer.OrdinalIgnoreCase) || args.Contains("--session", StringComparer.OrdinalIgnoreCase))
             return await RunEnrollmentWizardAsync(args);
+        LauncherBuildInfo.RequireEnrollmentRole("general");
         var action = args.FirstOrDefault();
         var options = args.Skip(1).ToArray();
         var values = action switch

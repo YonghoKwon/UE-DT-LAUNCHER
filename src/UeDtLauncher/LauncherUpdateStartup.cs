@@ -96,6 +96,8 @@ internal static class LauncherUpdateStartup
             }
             // Managed GUI display configurations can contain only the selected project.
             var config = JsonFiles.ReadAsync<LauncherConfig>(configPath).GetAwaiter().GetResult();
+            if (gui) LauncherBuildInfo.RequireGuiRegistration(config);
+            else LauncherBuildInfo.RequireClientRegistration(config);
             _managed |= config.IsManagedDeployment;
             if (_managed)
             {

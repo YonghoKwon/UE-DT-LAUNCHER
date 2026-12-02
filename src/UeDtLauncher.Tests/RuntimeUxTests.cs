@@ -52,4 +52,37 @@ public class RuntimeUxTests
         }
         finally { if(Directory.Exists(root)) Directory.Delete(root,true); }
     }
+
+    [Fact]
+    public async Task DeveloperShortcutAcceptsTheGeneratedProfileOfALegacyRegistration()
+    {
+        var root = Directory.CreateTempSubdirectory("uedt-legacy-shortcut-").FullName;
+        try
+        {
+            var old = new LauncherConfig { ClientProfile = "general", LaunchArguments = ["previous-link-argument"] };
+            var oldPath = WindowsIntegration.CreateLaunchProfile(old, "1.2.0", root);
+            var legacy = JsonSerializer.Deserialize<LauncherConfig>("{}", JsonFiles.Options)!;
+            var path = WindowsIntegration.CreateLaunchProfile(legacy, "1.2.0", root);
+            Assert.Equal(oldPath, path);
+            if (OperatingSystem.IsWindows())
+            {
+                var linkPath = Path.Combine(root, "test.lnk");
+                WindowsIntegration.CreateLauncherShortcut(linkPath, Environment.ProcessPath!, "run --config \"" + path + "\"", null);
+                using var shortcut = new WindowsShellLink(linkPath);
+                Assert.Equal("run --config \"" + path + "\"", shortcut.Arguments);
+            }
+            var reopened = await JsonFiles.ReadAsync<LauncherConfig>(path);
+            Assert.False(reopened.HasExplicitClientProfile);
+            Assert.Equal("1.2.0", reopened.RequestedVersion);
+            Assert.Equal(new[] { "previous-link-argument" }, reopened.LaunchArguments);
+            LauncherBuildInfo.RequireClientRegistration(reopened, LauncherEdition.Developer);
+
+            var general = new LauncherConfig { ClientProfile = "general" };
+            var generalPath = WindowsIntegration.CreateLaunchProfile(general, "1.2.0", root);
+            Assert.Equal(path, generalPath);
+            var reopenedGeneral = await JsonFiles.ReadAsync<LauncherConfig>(generalPath);
+            Assert.Throws<CliArgumentException>(() => LauncherBuildInfo.RequireClientRegistration(reopenedGeneral, LauncherEdition.Developer));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
 }

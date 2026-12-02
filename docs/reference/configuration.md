@@ -7,7 +7,7 @@
 | 설정 | 주체·위치 | 키 범위 |
 |---|---|---|
 | 관리형 Agent 운영 설정 | PC 관리자. Windows `%ProgramData%\UE-DT Launcher\config\launcher.config.json`, Linux `/etc/ue-dt-launcher/launcher.config.json` | 서버 origin, 신뢰·credential·상태/설치 경로와 실행 정책 |
-| 관리형 선택 전용 화면 설정 | 사용자 세션. `gui --config` 또는 EXE 옆 `launcher.config.json` | `deploymentMode=managed-agent`, `schemaVersion`, `projectId`, 환경·채널·OS와 버전 선택; 운영 값은 Agent 담당 |
+| 관리형 선택 전용 화면 설정 | 사용자 세션. `gui --config` 또는 EXE 옆 `launcher.config.json` | `deploymentMode=managed-agent`, `schemaVersion`, `projectId`, 환경·채널·OS와 버전 선택. 새 개발자용 설정에는 `clientProfile=developer`를 명시합니다. 역할이 없는 기존 파일도 읽습니다. 운영 값과 권한 확인은 Agent 담당입니다. |
 | portable 전체 설정 | 등록한 사용자. Windows 기본 마법사는 LocalAppData의 에디션·EXE 경로별 사용자 설정, CLI는 명시한 사용자 소유 경로 | 같은 PC의 사용자 키·URL·신뢰와 로컬 설치/실행 |
 | 서버 `server.json` | 서버 운영자. 번들 기본 `/dt/config/server.json` | 파일 권위 루트, origin·listen, 정책·서명키와 요청·보존 옵션 |
 | 번들 `dt-setup.conf` | 서버 운영자. 승인 번들의 기본 설정 또는 `--config` | `publicUrl`, `signingKeyId`, `legacyProbe` 등을 운영 설정에 반영 |

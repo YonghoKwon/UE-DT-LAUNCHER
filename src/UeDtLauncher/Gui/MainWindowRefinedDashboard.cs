@@ -103,17 +103,19 @@ public sealed partial class MainWindow : Window
         bool deferServices = false)
     {
         _uiBackend = backend ?? new LauncherUiBackend();
-        _runtimeConfigLoader = runtimeConfigLoader ?? (path => LauncherPaths.LoadResolvedAsync(path));
+        _runtimeConfigLoader = runtimeConfigLoader ??
+            (path => LauncherPaths.LoadResolvedAsync(path, default, false, LauncherBuildInfo.RequireGuiRegistration));
         _runPortableMaintenance = runPortableMaintenance ?? RunPortableMaintenanceAsync;
         _readOnlyRuntimeConfigLoader = runtimeConfigLoader is null
-            ? (path, token) => LauncherPaths.LoadResolvedAsync(path, token, readOnly: true)
+            ? (path, token) => LauncherPaths.LoadResolvedAsync(path, token, true, LauncherBuildInfo.RequireGuiRegistration)
             : (path, _) => runtimeConfigLoader(path);
         _managedRollbackPreview = managedRollbackPreview ?? PreviewManagedRollbackAsync;
         _restorePreview = restorePreview ?? ((config, preview) => config.IsManagedDeployment
             ? RestoreManagedPreviewAsync(config, preview)
             : Task.Run(async () => { await BackupManager.RestoreSelectionAsync(config, preview.BackupId, expectedFingerprint: preview.MetadataFingerprint); return new LauncherRestoreResult(LauncherRestoreDisposition.Applied); }));
         _catalogLoader = catalogLoader;
-        _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunWithConnectionAsync(path, online, target, token));
+        _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunWithConnectionAsync(path, online, target, token,
+            validateDisplay: online ? LauncherBuildInfo.RequireGuiRegistration : null));
         _agentStatusProbe = agentStatusProbe ?? (() => new ManagedAgentClient().SendAsync("status", timeout: TimeSpan.FromSeconds(2)));
         _startupOptions = startupOptions;
         _allowAutomaticChecks = startServices && !deferServices;
@@ -225,6 +227,7 @@ public sealed partial class MainWindow : Window
         {
             var parsed = JsonSerializer.Deserialize<LauncherConfig>(ReadDisplayText(path), JsonFiles.Options)
                 ?? throw new ArgumentException("Launcher configuration is empty.");
+            LauncherBuildInfo.RequireGuiRegistration(parsed);
             if (parsed.Projects is null || parsed.Security is null || parsed.Performance is null ||
                 parsed.Projects.Any(p => p is null || string.IsNullOrWhiteSpace(p.ProjectId) || p.VisibleToProfiles is null || p.VisibleToProfiles.Any(v => v is null)))
                 throw new ArgumentException("Launcher display configuration is incomplete.");
@@ -259,9 +262,11 @@ public sealed partial class MainWindow : Window
 
     private readonly Dictionary<string, (string? DisplayName, string? HeroPath, string? ThumbnailPath)> _localProjectVisuals =
         new(StringComparer.OrdinalIgnoreCase);
+    private bool _legacyRegistrationRole;
 
     private void ApplyDisplayConfig((LauncherConfig Config, Exception? Error) display)
     {
+        _legacyRegistrationRole = IsDeveloper && display.Error is null && !display.Config.HasExplicitClientProfile;
         (_config, _configurationError) = display;
         _localProjectVisuals.Clear();
         foreach (var project in _config.Projects)
@@ -281,7 +286,7 @@ public sealed partial class MainWindow : Window
             SetErrorDetails(error);
             if (!_startupInitialized) _startupSupportId = error.SupportId;
             _installState = "설정 확인 필요";
-            _installDetail = error.Message;
+            _installDetail = failure is CliArgumentException ? failure.Message : error.Message;
             _viewModel.GeneralState = GeneralLauncherState.ConfigurationRequired;
         }
 

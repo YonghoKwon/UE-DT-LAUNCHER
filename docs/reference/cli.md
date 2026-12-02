@@ -27,7 +27,7 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 | `sample-config` | `--mode distribution\|managed-client\|legacy-catalog`, `--output`, 기존 파일 교체의 `--force`. managed-client는 `--project-id`와 선택 관련 필드만 생성합니다. [설정 키](configuration.md) |
 | `credential keygen/status/delete/repair-permissions` | `--name`, 생성의 `--key-id`·`--public-out`, 지원 명령의 `--storage managed\|portable`. 권한 복구는 `--dry-run\|--apply`가 필요합니다. |
 | `enroll prepare/finish` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [등록](../enrollment.md) |
-| `prepare-package` | `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run\|--confirm`. [패키지 준비](../operations/release.md#패키지-준비) |
+| `prepare-package` | `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run`. 기본 동작은 확인 입력 없는 로컬 생성입니다. 기존 `--confirm`도 허용합니다. [패키지 준비](../operations/release.md#패키지-준비) |
 | `release-metadata` | 기존 ZIP, `--entry-point`, `--platform`, `--version` 및 프로젝트 선택. `--payload-root`, `--executable-paths`, `--notes` 또는 `--notes-file` 등 메타데이터 옵션을 지원합니다. |
 | `upload init/project-init/check/status` | 프로필 파일은 `--output`. check/status는 SSH 조회입니다. status의 `--wait` 기본 제한 1,800초/간격 5초. 종료 0 성공, 1 조회 실패, 2 입력 오류, 3 검사 실패·거절, 4 제한시간 초과. |
 | `upload` | SSH 프로필 또는 `--server`·`--remote-incoming`, `--zip`과 프로젝트 메타데이터. `--dry-run`, `--keep-work`, `--format text\|json`. [SSH](../operations/release.md#ssh-전송) |

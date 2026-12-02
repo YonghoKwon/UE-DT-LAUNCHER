@@ -9,9 +9,9 @@ public static partial class Program
         var action = args.FirstOrDefault() ?? "inspect";
         if (action is not ("inspect" or "recover")) throw new ArgumentException("runtime supports inspect or recover.");
         var configPath = Required(args, "--config");
-        var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+        var display = await ReadClientDisplayAsync(configPath);
         var config = display.IsManagedDeployment ? ManagedClientContext.Create(display)
-            : await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
+            : await LoadClientConfigAsync(configPath, readOnly: true);
         if (config.IsManagedDeployment || !string.IsNullOrWhiteSpace(config.DistributionServerUrl))
         {
             var version = Get(args, "--version") ?? (config.VersionPolicy == "exact" ? config.RequestedVersion : null)
@@ -54,8 +54,8 @@ public static partial class Program
         var noLaunch = Has(args, "--no-launch");
         using var cancel = new ConsoleCancellation();
 
-        var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath, cancel.Token);
-        var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken: cancel.Token);
+        var display = await ReadClientDisplayAsync(configPath, cancel.Token);
+        var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : await LoadClientConfigAsync(configPath, cancel.Token);
         var portableOperations = new OperationRegistry(Path.Combine(config.StateRootDir, "operations"));
         if (Get(args, "--resume-id") is { } resumeId)
         {
@@ -136,8 +136,8 @@ public static partial class Program
         var id = Required(args, "--id");
         if (Get(args, "--config") is { } path)
         {
-            var display = await JsonFiles.ReadAsync<LauncherConfig>(path);
-            var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : await LauncherPaths.LoadResolvedAsync(path, readOnly: true);
+            var display = await ReadClientDisplayAsync(path);
+            var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : await LoadClientConfigAsync(path, readOnly: true);
             if (!config.IsManagedDeployment)
             {
                 var registry = new OperationRegistry(Path.Combine(config.StateRootDir, "operations"));
@@ -159,7 +159,8 @@ public static partial class Program
     private static async Task<int> RunScheduledCheckAsync(string[] args)
     {
         using var cancellation = new ConsoleCancellation();
-        var result = await ScheduledChecks.RunOnceAsync(Required(args, "--config"), cancellation.Token);
+        var result = await ScheduledChecks.RunOnceAsync(Required(args, "--config"), cancellation.Token,
+            LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
         MachineStdout().WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options)); return result.Status == "failed" ? 1 : 0;
     }
 
@@ -167,7 +168,7 @@ public static partial class Program
     {
         var configPath = Get(args, "--config") ?? "launcher.config.json";
         var once = Has(args, "--once");
-        var managedConfig = await LauncherPaths.LoadResolvedAsync(configPath);
+        var managedConfig = await LoadClientConfigAsync(configPath);
         if (managedConfig.IsManagedDeployment)
         {
             if (!once) throw new InvalidOperationException("Managed deployment service loop is owned by UeDtLauncher.Agent. Use service --once for a manual cycle.");
@@ -195,20 +196,20 @@ public static partial class Program
             try { cts.Cancel(); } catch (ObjectDisposedException) { }
         };
 
-        return await ServiceRunner.RunAsync(configPath, interval, once, cts.Token);
+        return await ServiceRunner.RunAsync(configPath, interval, once, cts.Token, LauncherBuildInfo.RequireClientRegistration);
     }
 
     private static async Task<int> RollbackAsync(string[] args)
     {
         var configPath = Get(args, "--config") ?? "launcher.config.json";
-        var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+        var display = await ReadClientDisplayAsync(configPath);
         var listOnly = Has(args, "--list");
         var requested = Get(args, "--backup");
         if (string.IsNullOrWhiteSpace(requested)) requested = null;
         if (display.IsManagedDeployment)
             return await RollbackManagedAsync(display, listOnly, requested);
 
-        var config = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: listOnly);
+        var config = await LoadClientConfigAsync(configPath, readOnly: listOnly);
         if (!string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             await ResolveCatalogForCliAsync(config);
 

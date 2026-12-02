@@ -95,6 +95,7 @@ internal static class EnrollmentWizard
     {
         var profile = await ReadAsync<EnrollmentProfile>(path);
         _ = profile.Validate();
+        LauncherBuildInfo.RequireEnrollmentRole(profile.Role);
         return profile;
     }
 
@@ -146,6 +147,7 @@ internal static class EnrollmentWizard
             (session.Bundle.KeyId != KeyId(session.Bundle.ClientId) && session.Bundle.KeyId != session.Bundle.ClientId))
             throw new InvalidDataException("Invalid enrollment session.");
         _ = session.Profile.Validate();
+        LauncherBuildInfo.RequireEnrollmentRole(session.Profile.Role);
         var pem = Program.EnrollmentPublicKey(session.Bundle.ClientId, session.Bundle.KeyId, DeviceCredentials.StorageLayout("portable"), create: false);
         if (session.Bundle.PublicKeyPem != pem.PublicKeyPem) throw new InvalidDataException("The session does not match the device key on this PC.");
         return session;
