@@ -244,6 +244,12 @@ public sealed class PortableInstallReinstallationTests
             if (update)
             {
                 retry = await Prepare();
+                Publish("3.0.0", 3);
+                await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    change.ReinstallAsync(retry, _ => { }, CancellationToken.None));
+                Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
+                Publish("2.0.0", 4);
+                retry = await Prepare();
                 await change.ReinstallAsync(retry, _ => { }, CancellationToken.None);
             }
             else
