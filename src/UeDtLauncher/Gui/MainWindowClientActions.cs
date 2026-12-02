@@ -439,7 +439,9 @@ public sealed partial class MainWindow : Window
         finally { FinishUiOperation(); }
     }
 
-    private async Task RollbackLatestAsync(Window? owner = null)
+    private Task RollbackLatestAsync() => RollbackLatestWithOwnerAsync(null);
+
+    private async Task RollbackLatestWithOwnerAsync(Window? owner)
     {
         if (_running || _trayExitPending) return;
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }

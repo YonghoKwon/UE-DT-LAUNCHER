@@ -111,7 +111,7 @@ public sealed partial class MainWindow
             {
                 if (InstallLocationBlockReason() is { } blocked) { feedback.Text = blocked; return; }
                 dialog!.Close();
-                await RollbackLatestAsync(owner);
+                await RollbackLatestWithOwnerAsync(owner);
             }, tracked: false));
         var previous = !simpleConfigured && _viewModel.ProjectStatus is { IsInstalled: false, PreviousInstallation: { } prior }
             ? prior.Release : null;
