@@ -5,6 +5,7 @@ internal static class PortableInstallLocations
     private const int MaximumLocations = 64;
 
     internal static string LegacyKey(string project, string platform) => $"legacy/{project}/{platform}";
+    internal static string SimpleKey(string project, string platform) => $"simple/{project}/{platform}";
 
     internal static PortableInstallLocationOverride? Find(LauncherConfig config, string key, string platform)
     {

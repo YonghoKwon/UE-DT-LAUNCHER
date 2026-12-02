@@ -114,7 +114,9 @@ public static partial class Program
             if (!context.Managed && !config.CatalogAuthenticated)
                 throw new System.Security.Cryptography.CryptographicException("A signed Catalog is required.");
             var status = checkedRelease.Status;
-            if (status.AvailableVersion != version || status.IsInstalled && status.InstalledVersion != version)
+            var updateAvailable = checkedRelease.Config.SimpleLayout is not null && status.IsInstalled &&
+                status.UpdateRequired && status.InstalledVersion != version;
+            if (status.AvailableVersion != version || status.IsInstalled && status.InstalledVersion != version && !updateAvailable)
                 throw new InvalidDataException("Installation status did not match the authorized release.");
             var previous = status.PreviousInstallation?.Release;
             var previousVersion = previous is not null && (previous with { Version = version }) == selection &&
@@ -122,7 +124,8 @@ public static partial class Program
             if (!status.IsInstalled && checkedRelease.Runtime is not { Code: "new-install" })
                 return new("unverified", version, PreviousInstalledVersion: previousVersion, ErrorCode:
                     checkedRelease.Runtime is null ? "installation-status-unavailable" : "installation-record-missing");
-            return new(!status.IsInstalled ? "not-installed" : status.UpdateRequired ? "needs-repair" : "installed",
+            return new(!status.IsInstalled ? "not-installed" : updateAvailable ? "update-available" :
+                status.UpdateRequired ? "needs-repair" : "installed",
                 version, status.InstalledVersion, previousVersion);
         }
         catch (Exception error) when (error is OperationCanceledException
@@ -159,6 +162,7 @@ public static partial class Program
         {
             "installed" => $"설치됨 · {installation.InstalledVersion}",
             "needs-repair" => $"파일 확인 필요 · {installation.InstalledVersion}",
+            "update-available" => $"업데이트 가능 · 현재 {installation.InstalledVersion}",
             "not-installed" => "미설치",
             _ => installation.ErrorCode == "installation-record-missing"
                 ? "설치 상태 확인 필요 (복구 권장)" : "확인하지 못했습니다"

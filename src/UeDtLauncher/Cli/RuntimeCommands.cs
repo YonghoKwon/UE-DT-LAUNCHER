@@ -97,6 +97,7 @@ public static partial class Program
         }
 
         using var configuration = config.PortableConfigGeneration?.OpenCurrent();
+        config.ConfirmSimpleFiles = ConfirmSimpleFilesInConsoleAsync;
         var fileLogger = new FileLogger(config.LogDir);
         var reporter = new ConsoleProgressReporter();
         // Route both catalog resolution and the engine through the reporter so the CLI shows a single
@@ -210,6 +211,7 @@ public static partial class Program
             return await RollbackManagedAsync(display, listOnly, requested);
 
         var config = await LoadClientConfigAsync(configPath, readOnly: listOnly);
+        config.ConfirmSimpleFiles = ConfirmSimpleFilesInConsoleAsync;
         if (!string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             await ResolveCatalogForCliAsync(config);
 
@@ -228,6 +230,25 @@ public static partial class Program
             return MissingRollbackBackup(requested);
         Console.WriteLine("Rollback completed.");
         return 0;
+    }
+
+    private static Task<bool> ConfirmSimpleFilesInConsoleAsync(IReadOnlyList<string> paths, CancellationToken token)
+    {
+        Console.WriteLine("별도 파일을 발견했습니다. 아래 파일은 직전 설치 폴더에 함께 보관됩니다.");
+        foreach (var path in paths) Console.WriteLine("  " + path);
+        if (Console.IsInputRedirected)
+        {
+            Console.Error.WriteLine("파일 목록을 확인한 뒤 대화형 PowerShell 또는 터미널에서 다시 실행하세요.");
+            return Task.FromResult(false);
+        }
+        Console.Write("계속 설치하려면 y를 입력하세요 [y/N] ");
+        return ReadApprovalAsync();
+
+        async Task<bool> ReadApprovalAsync()
+        {
+            var response = await Console.In.ReadLineAsync(token);
+            return string.Equals(response?.Trim(), "y", StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private static async Task<int> RollbackManagedAsync(LauncherConfig display, bool listOnly, string? requested)

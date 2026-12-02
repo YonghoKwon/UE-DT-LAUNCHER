@@ -65,6 +65,24 @@ mkdir -p -- "$destination"
 
 현재 사용 권한이 있는 서명 배포를 새 위치에 재설치해 검증한 뒤 전환합니다. 기존 설치 파일과 사용자 데이터는 보관합니다. 전환 전에 중단되면 기존 위치를 사용할 수 있습니다. 동일한 설정·배포·대상 폴더로 같은 명령을 다시 실행하면 확인된 준비 기록을 재사용합니다. 관리형 경로는 업데이트 서비스에서 관리합니다.
 
+### 단순 폴더 설치
+
+**등록한 Linux portable 사용자 / 실행하는 서버의 터미널**에서 위 절차의 실제 런처 경로와 설정을 확인하고 비어 있는 로컬 폴더를 지정합니다. Windows와 Linux의 설정은 플랫폼별로 저장합니다.
+
+```bash
+# 이 서버에 맞게 바꿀 값
+launcher="$HOME/uedt/launcher/UeDtLauncher"
+config="$HOME/uedt/pc/launcher.config.json"
+destination="$HOME/uedt/apps/Linux"
+ls -l -- "$launcher" "$config"
+mkdir -p -- "$destination"
+"$launcher" install-location set "$destination" --layout simple --config "$config"
+"$launcher" install-location show --config "$config"
+"$launcher" run --config "$config" --no-launch
+```
+
+파일을 옆 준비 폴더에서 검증한 뒤 선택 폴더로 전환합니다. 출력된 별도 파일 목록은 대화형 터미널에서 확인합니다. 실행 중에는 교체가 차단됩니다. 중단된 교체는 다음 설치에서 먼저 복구합니다. 승인된 이전 배포를 `rollback --list`로 확인하고 `rollback --backup previous --config "$config"`로 복원할 수 있습니다. 이후 `install-location show`와 실제 실행 대상 버전을 확인하세요.
+
 ## 명령 도움말과 오류 확인
 
 **Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.

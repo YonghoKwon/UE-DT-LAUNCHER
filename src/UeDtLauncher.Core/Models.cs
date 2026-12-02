@@ -17,6 +17,9 @@ public sealed class LauncherConfig
     [JsonIgnore] public string? VersionedInstallRoot { get; set; }
     [JsonIgnore] internal string? ConfiguredInstallRoot { get; set; }
     [JsonIgnore] internal PortableConfigGeneration? PortableConfigGeneration { get; set; }
+    [JsonIgnore] internal SimpleInstallLayout? SimpleLayout { get; set; }
+    [JsonIgnore] internal string? SimpleResumeCacheDirectory { get; set; }
+    [JsonIgnore] internal Func<IReadOnlyList<string>, CancellationToken, Task<bool>>? ConfirmSimpleFiles { get; set; }
     [JsonIgnore] public ReleaseSelection? SelectedRelease { get; set; }
     [JsonIgnore] public ManagedClientPresentation? ManagedPresentation { get; set; }
     [JsonIgnore] public string? ManagedIntegrationWarning { get; set; }
@@ -82,6 +85,8 @@ public sealed class LauncherConfig
 
     [JsonIgnore] public string? ResolvedReleaseVersion { get; set; }
     [JsonIgnore] public bool IsManagedDeployment => string.Equals(DeploymentMode, "managed-agent", StringComparison.OrdinalIgnoreCase);
+
+    internal LauncherConfig CopyForSimpleWork() => (LauncherConfig)MemberwiseClone();
 }
 
 public sealed record PortableInstallLocationOverride(string InstallDirectory, string Generation);

@@ -303,7 +303,9 @@ internal static class LauncherUiOperations
             {
                 var installed = await JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath);
                 result = new(config, config.SelectedRelease,
-                    new(true, installed.Version, installed.Version, false, 0, 0, BackupManager.List(config.BackupDir).Count > 0),
+                    new(true, installed.Version, installed.Version, false, 0, 0,
+                        config.SimpleLayout is { } simple ? simple.ReadInstallation(simple.Previous) is not null
+                            : BackupManager.List(config.BackupDir).Count > 0),
                     RuntimeStore.Observe(config),
                     token.IsCancellationRequested ? LauncherUiCompletion.CommittedLaunchSkipped : LauncherUiCompletion.Completed,
                     SupervisorExited: supervisorExited);

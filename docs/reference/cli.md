@@ -11,7 +11,7 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `gui`, `--gui`, `--cli` | GUI는 `--config`로 화면 설정을 지정합니다. `--cli` 뒤 기본 명령은 `run`입니다. `--build-info`는 실제 에디션·버전·커밋을 조회합니다. |
 | `list`, `status` | 등록된 portable 또는 관리형 설정의 조회 전용 명령. `--config`, `--format text\|json`. [출력 계약](#클라이언트-조회) |
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
-| `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정합니다. 이미 설치된 선택은 `--move-installed`, 버전형 등록 설정은 `--layout versioned`를 사용할 수 있습니다. [설치 위치 변경](../clients/linux.md#설치-위치-변경) |
+| `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정하고 `--layout simple` 또는 `--layout versioned`로 구조를 선택합니다. 이미 설치된 배포의 새 위치에는 `--move-installed`를 사용합니다. [설치 위치 변경](../clients/linux.md#설치-위치-변경) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
 | `doctor`, `diagnostics export` | `doctor --config`는 읽기 전용이며 `--online`, `--format json\|text`를 지원합니다. export는 `--output`을 받습니다. [증상별 확인](../troubleshooting.md) |
 | `shortcuts create` | Windows에서 현재 사용자·에디션의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정하고, 기존 링크를 다른 등록 설정으로 전환할 때만 `--switch-profile`을 추가합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
@@ -29,7 +29,7 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 - 기본 형식은 터미널에서 읽는 `text`입니다. `--format json`은 `schemaVersion: 1` 문서 한 개를 표준 출력으로 보냅니다.
 - `list`의 `projects[].tracks[]`는 환경·채널·플랫폼, `recommendedVersion` 및 `availableVersions`를 반환합니다. 명시 승격이 없는 트랙은 권장 버전이 `null`입니다.
 - `status`는 `track`, `requestedVersion`, `selectedVersion`, `installation`, `nextCommand`를 반환합니다. `installation.inspectedVersion`은 실제 확인한 버전입니다. `previousInstalledVersion`은 같은 트랙의 이전 설치 기록이며, 선택한 버전의 실행 상태를 뜻하지 않습니다.
-- `installation.state`는 `installed`, `not-installed`, `needs-repair`, `unverified` 중 하나입니다. 허용 배포가 없으면 목록은 비어 있고 상태는 `unverified`로 반환합니다. Catalog 조회 실패는 종료 1과 표준 오류를 반환합니다. Catalog 이후 설치 확인이 실패하거나 시간이 초과되면 `unverified` 결과와 종료 1을 반환합니다. 실행 기록이나 파일이 남아 있고 설치 Manifest가 없으면 복구 명령을 표시합니다. 인수 오류는 종료 2입니다.
+- `installation.state`는 `installed`, `not-installed`, `needs-repair`, `update-available`, `unverified` 중 하나입니다. 단순 폴더에 선택과 다른 버전이 설치되어 있으면 `update-available`과 실제 `installedVersion`을 반환합니다. 허용 배포가 없으면 목록은 비어 있고 상태는 `unverified`로 반환합니다. Catalog 조회 실패는 종료 1과 표준 오류를 반환합니다. Catalog 이후 설치 확인이 실패하거나 시간이 초과되면 `unverified` 결과와 종료 1을 반환합니다. 실행 기록이나 파일이 남아 있고 설치 Manifest가 없으면 복구 명령을 표시합니다. 인수 오류는 종료 2입니다.
 
 로컬 Catalog 파일 검사에는 기존 `list-releases --catalog <파일>`을 사용합니다.
 

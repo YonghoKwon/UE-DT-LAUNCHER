@@ -364,10 +364,14 @@ public static class CatalogTrustManager
             throw new InvalidOperationException($"Launcher {catalog.MinimumLauncherVersion} or newer is required.");
         }
 
-        var path = Path.Combine(
-            Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))
-            ?? throw new InvalidOperationException("Could not resolve catalog trust state directory."),
-            "catalog-trust.json");
+        // A directory rollback may restore payload metadata, but never an older catalog sequence.
+        var path = config.SimpleLayout is not null
+            ? SafePath.ResolveInsideChecked(config.StateRootDir,
+                $"{config.ProjectId ?? "default"}/{config.TargetPlatform}/catalog-trust.json")
+            : Path.Combine(
+                Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))
+                ?? throw new InvalidOperationException("Could not resolve catalog trust state directory."),
+                "catalog-trust.json");
         var state = File.Exists(path)
             ? await JsonFiles.ReadAsync<CatalogTrustState>(path, cancellationToken)
             : new CatalogTrustState();

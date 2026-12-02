@@ -88,6 +88,24 @@ Get-Item -LiteralPath $launcher, $config, $destination
 
 실행 중이거나 확인이 필요한 작업이 있으면 변경이 차단됩니다. 재설치 중단 후에는 동일한 입력으로 재시도하세요. 위치 변경은 앱을 실행하지 않습니다. [Linux 명령과 재시도](linux.md#설치-위치-변경)
 
+### 단순 폴더 설치
+
+**등록한 Windows portable 사용자 / 설정**에서 프로젝트를 고르고 **설정 → 일반 → 프로젝트 설치 위치 → 변경**으로 설치 위치 창을 엽니다. **단순 폴더 사용**을 누르고 비어 있는 쓰기 가능한 고정 드라이브의 폴더를 선택한 뒤 **변경 저장**을 누릅니다. 이후 설치를 실행하면 이 프로젝트와 Windows 플랫폼의 앱 파일이 선택한 폴더에 바로 설치됩니다. **버전별 설치 사용**으로 돌아가면 기존 기본 루트 아래의 프로젝트·트랙·버전·OS 구조를 다시 사용합니다.
+
+PowerShell에서 설정과 경로를 확인하고 단순 폴더를 지정할 수 있습니다. 기존 바로가기의 EXE·설정은 [현재 경로 확인](#시작과-바로가기)에서 확인하세요.
+
+```powershell
+# 이 PC에 맞게 바꿀 값
+$Launcher = 'D:\DT\Launcher\UeDtLauncher.exe'
+$Config = 'D:\DT\UserSetup\launcher.config.json'
+$Destination = 'D:\DT\Windows'
+Get-Item -LiteralPath $Launcher, $Config, $Destination
+& $Launcher install-location show --config $Config | Out-Host
+& $Launcher install-location set $Destination --layout simple --config $Config | Out-Host
+```
+
+업데이트는 옆 준비 폴더에 받아 검증한 뒤 교체하고 직전 내용을 `<폴더>.previous`에 보관합니다. 별도 파일을 발견하면 표시된 목록을 확인하고 보관을 승인하세요. 새 설치를 완료하면 직전보다 오래된 보관본을 정리하며, 별도 파일이나 다른 내용이 있는 보관본은 `<폴더>.preserved-…`에 남깁니다. 프로그램 종료 후 **설치 위치 → 백업 복원**에서 직전 버전을 확인하고 복원할 수 있습니다. 중단된 교체는 같은 설정의 다음 설치 시 먼저 복구합니다. 선택 배포와 실제 실행 버전을 **상태 확인**으로 확인하세요.
+
 ## 연결 점검
 
 **설정 → 문제 해결 → 연결·준비 상태 점검**에서 현재 설정과 연결을 확인합니다. 목록 조회 실패 화면에서도 **연결 진단**을 열 수 있습니다. Portable에서는 **연결 상세 보기**를 펼쳐 **서버 주소 복사**로 점검에 사용한 스킴·호스트·포트만 복사할 수 있습니다. 관리형 PC의 서버 주소는 업데이트 서비스를 관리하는 담당자에게 확인하세요. 유효한 ID가 있으면 **지원 ID 복사**가 표시됩니다. 창 아래에서 복사 결과를 확인하세요. [문제 해결](../troubleshooting.md)

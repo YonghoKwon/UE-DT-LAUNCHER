@@ -6,6 +6,12 @@ public static class VersionedReleasePaths
         selection.Validate();
         if (config.VersionedInstallRoot is null) throw new InvalidOperationException("Versioned install root must be resolved first.");
         config.SelectedRelease = selection;
+        config.SimpleLayout = SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform);
+        if (config.SimpleLayout is { } simple)
+        {
+            simple.Bind(config);
+            return;
+        }
         config.InstallDir = InstallDirectory(config, selection);
         var state = StateDirectory(config, selection);
         config.StagingDir = Path.Combine(state, "staging"); config.BackupDir = Path.Combine(state, "backups");

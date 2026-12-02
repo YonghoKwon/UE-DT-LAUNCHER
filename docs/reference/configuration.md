@@ -22,7 +22,8 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 | `projectId/environment/channel/targetPlatform` | 해당 PC가 허용받은 선택. 기본 `prod/stable`과 현재 OS에 맞는 플랫폼. |
 | `versionPolicy/requestedVersion` | `versionPolicy`는 `latest` 또는 `exact`. exact에는 `requestedVersion`이 필요합니다. 권한은 서버가 판정합니다. |
 | `installDir/stateRootDir` | 관리형은 Agent, portable은 사용자 소유 루트. 정확한 선택별 설치와 상태를 관리합니다. [Windows 설치 위치 선택](../clients/windows.md#프로젝트-설치-위치) 또는 [Linux 설치 위치 명령](../clients/linux.md#설치-위치-변경)으로 첫 설치 위치를 설정하거나 이미 설치한 배포를 새 위치에 다시 설치할 수 있습니다. |
-| `portableInstallLocations` | Windows portable의 전환 완료 기록. 런처가 선택한 배포별 경로와 상태 세대를 함께 저장합니다. 기존 파일에 이 값이 없으면 `installDir` 및 `stateRootDir`의 기존 경로 계산을 사용합니다. |
+| `portableInstallLocations` | Windows·Linux portable의 전환 완료 기록. 런처가 선택한 배포별 경로와 상태 세대를 함께 저장합니다. 기존 파일에 이 값이 없으면 `installDir` 및 `stateRootDir`의 기존 경로 계산을 사용합니다. |
+| `portableInstallLocations["simple/<프로젝트>/<플랫폼>"]` | 단순 폴더 선택 기록. `installDirectory`는 절대 폴더 경로, `generation`은 런처가 관리하는 세대입니다. 키가 없으면 버전별 구조를 사용합니다. Windows 설정과 `install-location set --layout simple`에서 변경합니다. |
 | `portableServiceStateGenerations` | Windows portable 재설치에서 기존 무인 서비스 상태가 확인된 경우 런처가 새 트랙 상태 세대를 함께 저장합니다. |
 | `security.credentialName`, `allowedDownloadHosts`, `trustedSigningKeys` | 키 저장 이름, 허용 호스트, 서명 ID와 공개키 경로. 요청 인증키와 배포 서명키는 역할이 다릅니다. |
 | `security.maxManifestBytes` | 클라이언트 기본 32 MiB. 명시된 기존 값은 유지합니다. |

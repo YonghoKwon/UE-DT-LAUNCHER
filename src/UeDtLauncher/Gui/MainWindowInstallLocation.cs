@@ -51,7 +51,11 @@ public sealed partial class MainWindow
             panel.Children.Add(KeyValue("프로젝트 설치 위치", "업데이트 서비스에서 관리"));
         else if (path is null && _configurationError is null && HasProject)
         {
-            try { path = PortableInstallLocation.ConfiguredRoot(_config, ConfigPath, _selectedProject.ProjectId); }
+            try
+            {
+                path = SimpleInstallLayout.Find(_config, _selectedProject.ProjectId, CurrentPlatform)?.Root ??
+                    PortableInstallLocation.ConfiguredRoot(_config, ConfigPath, _selectedProject.ProjectId);
+            }
             catch (Exception error) when (error is ArgumentException or IOException or InvalidOperationException)
             { panel.Children.Add(Muted("설치 경로를 읽을 수 없습니다. 설정과 폴더 접근 권한을 확인해 주세요.", 14)); }
         }
@@ -96,7 +100,21 @@ public sealed partial class MainWindow
         var panel = SettingsPanel(InstallLocationSummary());
         if (InstallLocationBlockReason() is { } reason)
             panel.Children.Add(Muted(reason, LauncherVisualTokens.FontBody));
-        var previous = _viewModel.ProjectStatus is { IsInstalled: false, PreviousInstallation: { } prior } ? prior.Release : null;
+        Window? dialog = null;
+        if (OperatingSystem.IsWindows() && HasProject && _configurationError is null &&
+            !_config.IsManagedDeployment && !string.IsNullOrWhiteSpace(_config.DistributionServerUrl))
+            panel.Children.Add(SimpleFolderSettings(() => dialog!, feedback));
+        var simpleConfigured = HasProject && !_config.IsManagedDeployment && _configurationError is null &&
+            SimpleInstallLayout.Find(_config, _selectedProject.ProjectId, CurrentPlatform) is not null;
+        if (simpleConfigured && _viewModel.ProjectStatus?.HasBackup == true)
+            panel.Children.Add(EnterpriseButton("백업 복원", "install-location-rollback", async (_, _) =>
+            {
+                if (InstallLocationBlockReason() is { } blocked) { feedback.Text = blocked; return; }
+                dialog!.Close();
+                await RollbackLatestWithOwnerAsync(owner);
+            }, tracked: false));
+        var previous = !simpleConfigured && _viewModel.ProjectStatus is { IsInstalled: false, PreviousInstallation: { } prior }
+            ? prior.Release : null;
         CheckBox? movePrevious = null;
         if (previous is not null)
         {
@@ -108,7 +126,6 @@ public sealed partial class MainWindow
                 LauncherVisualTokens.FontBody));
         }
 
-        Window? dialog = null;
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
         var change = EnterpriseButton("변경", "install-location-change", async (sender, _) =>
         {
@@ -163,15 +180,19 @@ public sealed partial class MainWindow
         try
         {
             var displayedContext = CaptureUiOperation();
+            var simple = SimpleInstallLayout.Find(displayed, displayedContext.ProjectId, displayedContext.Platform);
+            var activeSimple = simple?.ReadInstallation(simple.Root)?.Release;
             bool SelectionMatches() => IsPresentationVisible && IsSameInstallLocationSelection(displayed, path, displayedContext) &&
                 _viewModel.ProjectStatus == expectedStatus;
-            if (expectedStatus?.PreviousInstallation?.Release != previous && expectedStatus is { IsInstalled: false })
+            if (simple is null && expectedStatus?.PreviousInstallation?.Release != previous && expectedStatus is { IsInstalled: false })
                 throw new InvalidOperationException("이전 설치가 바뀌었습니다. 상태를 다시 확인해 주세요.");
-            var context = movePrevious && previous is not null
-                ? displayedContext with { Selection = previous, VersionPolicy = "exact", RequestedVersion = previous.Version }
+            var exact = activeSimple ?? (movePrevious ? previous : null);
+            var context = exact is not null
+                ? displayedContext with { Selection = exact, Environment = exact.Environment, Channel = exact.Channel,
+                    VersionPolicy = "exact", RequestedVersion = exact.Version }
                 : displayedContext;
-            var retained = movePrevious ? null : previous;
-            installing = expectedStatus?.IsInstalled == true || previous is not null;
+            var retained = movePrevious || simple is not null ? null : previous;
+            installing = simple is not null ? activeSimple is not null : expectedStatus?.IsInstalled == true || previous is not null;
             var change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);
             token.ThrowIfCancellationRequested();
             EnsureSelection(checkAvailability: true);
@@ -184,7 +205,7 @@ public sealed partial class MainWindow
                 return;
             }
 
-            var original = PortableInstallLocation.ConfiguredRoot(displayed, path, context.ProjectId);
+            var original = simple?.Root ?? PortableInstallLocation.ConfiguredRoot(displayed, path, context.ProjectId);
             if (!installing && SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(original),
                 Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))))
             {
@@ -199,14 +220,15 @@ public sealed partial class MainWindow
             var installPlan = installing
                 ? await Task.Run(() => change.PrepareReinstallAsync(folder, token, retained), token)
                 : null;
-            var plan = installPlan?.Destination ?? await Task.Run(() => change.PrepareAsync(folder, token), token);
+            var changeSimple = simple is not null && !installing;
+            var plan = installPlan?.Destination ?? (changeSimple ? null : await Task.Run(() => change.PrepareAsync(folder, token), token));
             EnsureSelection();
             var label = installing ? "이 배포의 새 설치 위치"
-                : change.ChangesProjectOverride ? "이 프로젝트의 새 설치 위치" : "모든 프로젝트의 새 설치 위치";
-            var confirmation = SettingsPanel(KeyValue(label, plan.Root));
-            if (!SafePath.FileSystemComparer.Equals(plan.Root, plan.InstallDirectory))
+                : changeSimple || change.ChangesProjectOverride ? "이 프로젝트의 새 설치 위치" : "모든 프로젝트의 새 설치 위치";
+            var confirmation = SettingsPanel(KeyValue(label, plan?.Root ?? folder));
+            if (plan is not null && !SafePath.FileSystemComparer.Equals(plan.Root, plan.InstallDirectory))
                 confirmation.Children.Add(KeyValue("선택한 배포의 실제 경로", plan.InstallDirectory));
-            if (installing)
+            if (installing && plan is not null)
             {
                 confirmation.Children.Add(KeyValue("기존 설치 위치", plan.ExistingConfiguration.InstallDir));
                 if (installPlan?.Target.SelectedRelease is { } selected)
@@ -229,7 +251,8 @@ public sealed partial class MainWindow
             }
 
             EnsureSelection();
-            if (installPlan is null) await Task.Run(() => change.Apply(plan, token), token);
+            if (changeSimple) await Task.Run(() => change.SetSimpleLayoutAsync(folder, simple: true, token), token);
+            else if (installPlan is null) await Task.Run(() => change.Apply(plan!, token), token);
             else
             {
                 dialog.Closed -= OnClosed;

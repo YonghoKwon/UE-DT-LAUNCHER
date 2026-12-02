@@ -68,11 +68,22 @@ public static class RuntimeDataPolicy
         return plan;
     }
 
-    internal static void ValidateBinding(LauncherConfig config, RuntimeDataPlan plan)
+    internal static void ValidateBinding(LauncherConfig config, RuntimeDataPlan plan, RuntimeState? recordedState = null)
     {
         ValidatePlan(plan);
-        if (plan.InstallationId != RuntimeStore.InstallationId(config) ||
-            (config.SelectedRelease is not null && config.SelectedRelease.ReleaseId != plan.ReleaseId)) throw new RuntimeDataException();
+        if (plan.InstallationId != RuntimeStore.InstallationId(config)) throw new RuntimeDataException();
+        if (config.SimpleLayout is { } simple)
+        {
+            var release = plan.ReleaseId.Split('/');
+            if (SimpleInstallLayout.Find(config, release[0], release[4]) != simple ||
+                !SafePath.FileSystemComparer.Equals(Path.GetFullPath(config.InstallDir), simple.Root) ||
+                (recordedState is null && config.SelectedRelease?.ReleaseId != plan.ReleaseId) ||
+                (recordedState != RuntimeState.Quiescent && simple.ReadInstallation(simple.Root)?.Release.ReleaseId != plan.ReleaseId))
+                throw new RuntimeDataException();
+            return;
+        }
+        if (config.SelectedRelease is not null && config.SelectedRelease.ReleaseId != plan.ReleaseId)
+            throw new RuntimeDataException();
         if (config.SelectedRelease is { } selection &&
             PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform) is { } relocated)
         {
