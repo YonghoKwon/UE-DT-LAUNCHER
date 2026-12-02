@@ -36,6 +36,7 @@ public sealed partial class MainWindow
         var supportId = _presentation.SupportId;
         var supportTime = supportId is null ? (DateTimeOffset?)null : _errorTime;
         var info = SettingsPanel(DialogCard(SettingsPanel(
+            Identify(Txt(LauncherSubtitle, LauncherVisualTokens.FontBody, true), "launcher-info-subtitle", LauncherSubtitle),
             KeyValue("런처 버전", LauncherDisplayVersion),
             KeyValue("PC 이름", Environment.MachineName),
             KeyValue("지원 ID", LauncherUiError.IsSupportTag(supportId) ? supportId! : "없음"))));

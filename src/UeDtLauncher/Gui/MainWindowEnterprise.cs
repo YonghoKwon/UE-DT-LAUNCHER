@@ -14,6 +14,7 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
+    private const string LauncherSubtitle = "디지털 트윈 런처";
     private readonly LauncherOperationPresentation _presentation = new();
     private LauncherUiPreferences _preferences = new();
     private readonly List<Control> _selectionControls = [];
@@ -263,11 +264,12 @@ public sealed partial class MainWindow
         var title = Identify(Txt("DT Launcher", LauncherVisualTokens.FontSection, true), "launcher-title", "DT Launcher");
         var version = Identify(Muted(LauncherDisplayVersion, LauncherVisualTokens.FontCaption),
             "launcher-version", $"런처 버전 {LauncherDisplayVersion}");
+        var subtitle = Identify(Muted(LauncherSubtitle, LauncherVisualTokens.FontCaption), "launcher-subtitle", LauncherSubtitle);
         title.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, 0);
         title.VerticalAlignment = version.VerticalAlignment = VerticalAlignment.Center;
         var name = new WrapPanel { Children = { title, version } };
         grid.Children.Add(At(new StackPanel { Spacing = LauncherVisualTokens.SpaceXs, VerticalAlignment = VerticalAlignment.Center,
-            Children = { name, Muted("디지털트윈 프로그램", LauncherVisualTokens.FontCaption) } }, 1));
+            Children = { name, subtitle } }, 1));
         _serviceLabel=Identify(Muted(_agentState,LauncherVisualTokens.FontCaption),"service-status","업데이트 서비스 상태");
         var right=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
         if (CurrentLayoutWidth() >= 800) right.Children.Add(_serviceLabel);

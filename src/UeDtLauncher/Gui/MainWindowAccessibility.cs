@@ -140,7 +140,9 @@ public sealed partial class MainWindow
         {
             Header = "정보",
             IsExpanded = true,
-            Content = KeyValue("런처 버전", LauncherDisplayVersion)
+            Content = SettingsPanel(
+                Identify(Txt(LauncherSubtitle, LauncherVisualTokens.FontBody, true), "launcher-info-subtitle", LauncherSubtitle),
+                KeyValue("런처 버전", LauncherDisplayVersion))
         }), "developer-settings-info", "정보"));
         body.Children.Add(EnterpriseButton("지원 로그 ZIP 저장","settings-export",(_,_)=>ExportLogsZip(),tracked:false));
         body.Children.Add(EnterpriseButton("연결·준비 상태 점검","settings-readiness",(_,_)=>ShowReadinessDialog(),tracked:false));

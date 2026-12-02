@@ -58,7 +58,9 @@ public class EnterpriseLayoutTests
                 Assert.NotNull(window.Icon);
                 Assert.Equal(developer ? "DT Launcher (개발자)" : "DT Launcher", window.Title);
                 var labels = window.GetLogicalDescendants().OfType<TextBlock>().ToArray();
-                Assert.Contains(labels, text => text.Text == "디지털트윈 프로그램");
+                var subtitle = Assert.Single(labels, text => AutomationProperties.GetAutomationId(text) == "launcher-subtitle");
+                Assert.Equal("디지털 트윈 런처", subtitle.Text);
+                Assert.Equal(subtitle.Text, AutomationProperties.GetName(subtitle));
                 Assert.Equal(MainWindow.LauncherDisplayVersion, labels
                     .Single(text => AutomationProperties.GetAutomationId(text) == "launcher-version").Text);
                 Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(),
@@ -75,6 +77,10 @@ public class EnterpriseLayoutTests
             Dispatcher.UIThread.RunJobs();
             Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(),
                 text => text.Text == MainWindow.LauncherDisplayVersion && text.IsEffectivelyVisible);
+            var product = Assert.Single(dialog.GetVisualDescendants().OfType<TextBlock>(),
+                text => AutomationProperties.GetAutomationId(text) == "launcher-info-subtitle");
+            Assert.Equal("디지털 트윈 런처", product.Text);
+            Assert.Equal(product.Text, AutomationProperties.GetName(product));
             dialog.Close();
         }
         finally { window.Close(); }
