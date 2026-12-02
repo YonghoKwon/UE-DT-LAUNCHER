@@ -139,7 +139,6 @@ internal sealed partial class PortableInstallLocation
         SaveConfiguration(updated, () =>
         {
             token.ThrowIfCancellationRequested();
-            EnsureUnchanged();
             installation.Validate(plan.ExistingConfiguration);
             EnsurePreinstall(_oldRoot, plan.StateRoot);
             ValidateDestination(plan, DiskSpace.AvailableBytes);
@@ -165,6 +164,7 @@ internal sealed partial class PortableInstallLocation
                     LinuxFileAccess.PreserveAccess(output.SafeFileHandle, LinuxFileAccess.ReadMetadata(original!.SafeFileHandle));
                 output.Flush(flushToDisk: true);
             }
+            EnsureUnchanged(original);
             validate();
             if (OperatingSystem.IsLinux()) PortableConfigGeneration.RequireCurrentLinuxFile(_configPath, original!);
             File.Replace(temporary, _configPath, destinationBackupFileName: null);
@@ -173,10 +173,15 @@ internal sealed partial class PortableInstallLocation
         finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    private void EnsureUnchanged()
+    private void EnsureUnchanged(FileStream? locked = null)
     {
         EnsureConfigFile(_configPath);
-        if (!File.ReadAllBytes(_configPath).AsSpan().SequenceEqual(_original))
+        // Reuse the writable transaction's exclusive Linux handle. Another managed open would try to
+        // acquire a shared flock against the exclusive flock already held by this operation.
+        var matches = locked is null
+            ? File.ReadAllBytes(_configPath).AsSpan().SequenceEqual(_original)
+            : SHA256.HashData(locked).AsSpan().SequenceEqual(SHA256.HashData(_original));
+        if (!matches)
             throw new InvalidOperationException("다른 곳에서 설정을 저장했습니다. 설정을 다시 읽은 뒤 선택해 주세요.");
     }
 

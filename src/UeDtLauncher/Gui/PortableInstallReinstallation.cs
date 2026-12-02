@@ -140,7 +140,6 @@ internal sealed partial class PortableInstallLocation
             SaveConfiguration(updated, () =>
             {
                 token.ThrowIfCancellationRequested();
-                EnsureUnchanged();
                 sourceLease.Validate(source);
                 targetLease.Validate(plan.Target);
                 RequireReinstallIdle(source);
