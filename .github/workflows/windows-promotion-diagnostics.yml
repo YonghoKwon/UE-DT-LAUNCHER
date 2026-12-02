@@ -1,0 +1,60 @@
+name: Windows promotion diagnostics
+
+on:
+  push:
+    branches: [fix/windows-authority-open]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-promotion:
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+
+      - name: Install locked synthetic fixture dependencies
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            venv="$(cygpath -u "$RUNNER_TEMP")/ue-dt-ci-python"
+            bin="$venv/Scripts"
+          else
+            venv="$RUNNER_TEMP/ue-dt-ci-python"
+            bin="$venv/bin"
+          fi
+          python -m venv "$venv"
+          "$bin/python" -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt
+          "$bin/python" -m pip check
+          "$bin/python" -c 'from pathlib import Path; import sys; print(Path(sys.executable).parent)' >> "$GITHUB_PATH"
+
+      - name: Publish Windows
+        if: runner.os == 'Windows'
+        run: dotnet publish src/UeDtLauncher/UeDtLauncher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish/win-x64
+
+      - name: Publish Windows distribution server for promotion proof
+        if: runner.os == 'Windows'
+        run: dotnet publish src/UeDtLauncher.DistributionServer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/distribution-server
+
+      - name: Controlled promotion published process proof
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            rid=win-x64; suffix=.exe; py=python; server_form=single-file
+          else
+            rid=linux-x64; suffix=; py=python3; server_form=multi-file
+          fi
+          "$py" tools/test-release-promotion.py --root "$PWD/publish/promotion-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --server-form "$server_form" --launcher-form single-file --catalog-proof
