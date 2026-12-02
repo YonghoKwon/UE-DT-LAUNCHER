@@ -61,6 +61,7 @@ jobs:
           python tools/test-performance-summary.py
           python tools/test-evidence-contract.py
           python tools/test-readiness-summary.py
+          python tools/test-distribution-maintenance-format.py
           python tools/test-rpm-contract.py
           python tools/test-ci-text.py
           python tools/check-headless-artifacts.py
@@ -76,7 +77,30 @@ jobs:
       - name: Build
         run: dotnet build UeDtLauncher.sln -c Release --no-restore
 
+      - name: Prepare Windows authority proof roots on local NTFS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The hosted runner workspace may be on a ReFS Dev Drive.
+          $fixtureBase = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($fixtureBase))
+          if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
+            throw 'Windows authority proofs require a local NTFS fixture volume.'
+          }
+          $root = Join-Path $fixtureBase "uedt-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "UE_DT_CI_NTFS_ROOT=$root" >> $env:GITHUB_ENV
+          Write-Output 'Windows authority proof fixture volume: local NTFS'
+
       - name: Test
+        if: runner.os == 'Linux'
+        run: dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build
+
+      - name: Test Windows on local NTFS
+        if: runner.os == 'Windows'
+        env:
+          TEMP: ${{ env.UE_DT_CI_NTFS_ROOT }}
+          TMP: ${{ env.UE_DT_CI_NTFS_ROOT }}
         run: dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build
 
       - name: Publish Windows
@@ -129,21 +153,6 @@ jobs:
         if: runner.os == 'Windows'
         run: dotnet publish src/UeDtLauncher.DistributionServer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/distribution-server
 
-      - name: Prepare Windows authority proof roots on local NTFS
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # The hosted runner workspace may be on a ReFS Dev Drive.
-          $fixtureBase = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
-          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($fixtureBase))
-          if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
-            throw 'Windows authority proofs require a local NTFS fixture volume.'
-          }
-          $root = Join-Path $fixtureBase "uedt-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          New-Item -ItemType Directory -Path $root | Out-Null
-          "UE_DT_CI_NTFS_ROOT=$root" >> $env:GITHUB_ENV
-          Write-Output 'Windows authority proof fixture volume: local NTFS'
-
       - name: Controlled promotion published process proof
         timeout-minutes: 10
         shell: bash
@@ -183,6 +192,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             rid=win-x64; suffix=.exe; py=python
+            export TMPDIR="${UE_DT_CI_NTFS_ROOT:?Windows authority proof root is required}"
           else
             rid=linux-x64; suffix=; py=python3
           fi
@@ -204,6 +214,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             rid=win-x64; suffix=.exe; py=python
+            export TMPDIR="${UE_DT_CI_NTFS_ROOT:?Windows authority proof root is required}"
           else
             rid=linux-x64; suffix=; py=python3
           fi
