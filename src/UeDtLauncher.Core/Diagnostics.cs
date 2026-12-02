@@ -40,7 +40,8 @@ public static class LauncherDoctor
         bool online,
         DoctorTarget? target,
         CancellationToken cancellationToken,
-        bool agentContext = false)
+        bool agentContext = false,
+        Action<LauncherConfig>? validateDisplay = null)
     {
         var checks = new List<DoctorCheck>();
         LauncherConfig? config = null;
@@ -48,6 +49,7 @@ public static class LauncherDoctor
         try
         {
             var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath, cancellationToken);
+            validateDisplay?.Invoke(display);
             if (display.IsManagedDeployment && !agentContext)
                 config = ManagedClientContext.Create(display);
             else
@@ -65,7 +67,8 @@ public static class LauncherDoctor
             config = null;
             checks.Add(DoctorPresentation.Failure("config", new ConfigurationAccessException(), "client"));
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            (validateDisplay is null || error is not CliArgumentException))
         {
             config = null;
             checks.Add(new DoctorCheck("config", false, "런처 설정을 읽거나 검증할 수 없습니다."));

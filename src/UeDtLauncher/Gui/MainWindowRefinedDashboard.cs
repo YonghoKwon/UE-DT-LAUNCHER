@@ -114,7 +114,8 @@ public sealed partial class MainWindow : Window
             ? RestoreManagedPreviewAsync(config, preview)
             : Task.Run(async () => { await BackupManager.RestoreSelectionAsync(config, preview.BackupId, expectedFingerprint: preview.MetadataFingerprint); return new LauncherRestoreResult(LauncherRestoreDisposition.Applied); }));
         _catalogLoader = catalogLoader;
-        _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunWithConnectionAsync(path, online, target, token));
+        _doctor = doctor ?? ((path, online, target, token) => LauncherDoctor.RunWithConnectionAsync(path, online, target, token,
+            validateDisplay: online ? LauncherBuildInfo.RequireGuiRegistration : null));
         _agentStatusProbe = agentStatusProbe ?? (() => new ManagedAgentClient().SendAsync("status", timeout: TimeSpan.FromSeconds(2)));
         _startupOptions = startupOptions;
         _allowAutomaticChecks = startServices && !deferServices;
@@ -261,9 +262,11 @@ public sealed partial class MainWindow : Window
 
     private readonly Dictionary<string, (string? DisplayName, string? HeroPath, string? ThumbnailPath)> _localProjectVisuals =
         new(StringComparer.OrdinalIgnoreCase);
+    private bool _legacyRegistrationRole;
 
     private void ApplyDisplayConfig((LauncherConfig Config, Exception? Error) display)
     {
+        _legacyRegistrationRole = IsDeveloper && display.Error is null && !display.Config.HasExplicitClientProfile;
         (_config, _configurationError) = display;
         _localProjectVisuals.Clear();
         foreach (var project in _config.Projects)

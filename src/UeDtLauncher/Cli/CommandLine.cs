@@ -157,14 +157,14 @@ public static partial class Program
         output.WriteLine("  publish-package --project-id id --entry-point app --version version --source folder-or-zip [--platform windows-x64|linux-x64] [--config launcher.config.json] [--dry-run]");
         output.WriteLine("  publish-package --project-profile project.json --version version --source folder-or-zip [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm");
         output.WriteLine("  publish-package --resume <saved-work-folder> [--config launcher.config.json]");
-        output.WriteLine("  prepare-package --project-profile project.json --version version --source folder-or-zip [--output-dir <new-folder>] [--build shipping|development] [--include-debug-symbols] [--dry-run]");
-        output.WriteLine("    이 PC 에 파일만 만듭니다(업로드하지 않음). --dry-run은 미리보기만 출력합니다. 기존 --confirm도 사용할 수 있습니다.");
         output.WriteLine("    실제 접속 정보를 준비한 뒤 --dry-run을 빼면 전송합니다.");
         output.WriteLine("    명령줄 > 프로젝트 프로필 > 기본값. --project-profile만 주는 dry-run은 예시 접속 정보를 사용합니다.");
         output.WriteLine("    공통 메타데이터: --payload-root --display-name --environment --channel --executable-paths --hero-path --thumbnail-path");
         output.WriteLine("    --notes 또는 --notes-file <UTF-8 파일, 최대 64 KiB> 중 하나를 사용합니다.");
         output.WriteLine("    기본 출력: 한국어 요약. --format json으로 기존 JSON 출력. 진행 안내는 stderr에 표시합니다.");
         output.WriteLine("    성공 시 이번 실행의 작업 사본을 정리합니다. --keep-work로 보존할 수 있으며 실패 시에는 항상 보존합니다.");
+        output.WriteLine("  prepare-package --project-profile project.json --version version --source folder-or-zip [--output-dir <new-folder>] [--build shipping|development] [--include-debug-symbols] [--dry-run]");
+        output.WriteLine("    이 PC 에 파일만 만듭니다(업로드하지 않음). --dry-run은 미리보기만 출력합니다. 기존 --confirm도 사용할 수 있습니다.");
         output.WriteLine("  release-metadata --zip <zip> --project-id <id> --version <version> --platform <platform> --entry-point <path> [--payload-root <path>] [--output <release.json>]");
         output.WriteLine("  release-metadata --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 [--notes-file notes.md] [--output release.json]");
         output.WriteLine("  release-metadata --project-profile project.json --zip package.zip --version version [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm --output-dir <new-folder>");

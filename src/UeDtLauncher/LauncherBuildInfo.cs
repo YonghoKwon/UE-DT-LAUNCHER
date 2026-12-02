@@ -23,18 +23,12 @@ public static class LauncherBuildInfo
 
     internal static void RequireGuiRegistration(LauncherConfig config)
     {
-        RequireEnrollmentRole(config.ClientProfile);
-        RequireClientRegistration(config);
+        if (config.HasExplicitClientProfile) RequireEnrollmentRole(config.ClientProfile);
     }
 
     internal static void RequireClientRegistration(LauncherConfig config)
     {
-        if (Profile == "developer" && (config.ClientProfile != "developer" ||
-            (!config.IsManagedDeployment &&
-                (config.DeploymentMode != "portable" || config.SchemaVersion < 2 ||
-                 !config.RequireSignedManifests || string.IsNullOrWhiteSpace(config.DistributionServerUrl) ||
-                 config.Security?.AuthenticationMode is not ("request-signature-v1" or "bearer") ||
-                 string.IsNullOrWhiteSpace(config.Security?.CredentialName)))))
+        if (Profile == "developer" && config.HasExplicitClientProfile && config.ClientProfile != "developer")
             throw new CliArgumentException(DeveloperRegistrationRequired);
     }
     public static string Version => typeof(LauncherBuildInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";

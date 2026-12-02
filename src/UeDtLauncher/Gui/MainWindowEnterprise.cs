@@ -150,6 +150,8 @@ public sealed partial class MainWindow
             {
                 content.Children.Add(Identify(Card(new StackPanel{Spacing=12,Children={Txt("화면 설정 준비",18,true),Muted("관리자에게 프로젝트 ID와 업데이트 서비스 준비 상태를 확인해 주세요. 실행 파일 옆에 화면 설정을 생성한 뒤 다시 확인하세요. 아래 명령의 프로젝트ID를 실제 등록값으로 바꿉니다.",14),ConfigurationExample()}}),"configuration-help","화면 설정 생성 안내"));
             }
+            if (_legacyRegistrationRole)
+                content.Children.Add(Muted("이 설정에 역할 정보가 없습니다.", LauncherVisualTokens.FontBody));
             if(!sidebar && projects.Count>1 && !_hasAuthorizedCatalog) content.Children.Add(CompactProjectSelector());
             if(IsDeveloper) content.Children.Add(EnterpriseFilters());
             if (!ShowsProjectCards && !CatalogFailed && _projectListNotice is { } notice && _hasAuthorizedCatalog)

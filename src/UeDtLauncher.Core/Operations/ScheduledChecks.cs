@@ -11,15 +11,20 @@ public static class ScheduledChecks
 {
     internal static string Outcome(DoctorReport doctor,bool inspected)=>doctor.PreparationState switch
     {"action-required"=>"action-required","checks-passed" when inspected=>"checked",_=>"verification-pending"};
-    public static async Task<ScheduledCheckResult> RunOnceAsync(string configPath,CancellationToken token=default)
-        =>await RunCoreAsync(configPath,(path,ct)=>LauncherDoctor.RunAsync(path,true,ct),InspectAsync,
-            ct=>Task.Delay(1000,ct),token);
+    public static Task<ScheduledCheckResult> RunOnceAsync(string configPath,CancellationToken token=default)
+        => RunOnceAsync(configPath, token, validateDisplay: null);
+
+    internal static Task<ScheduledCheckResult> RunOnceAsync(string configPath, CancellationToken token,
+        Action<LauncherConfig>? validateDisplay) =>
+        RunCoreAsync(configPath, async (path, ct) =>
+            (await LauncherDoctor.RunWithConnectionAsync(path, true, null, ct, validateDisplay: validateDisplay)).Report,
+            InspectAsync, ct => Task.Delay(1000, ct), token, validateDisplay);
     internal static async Task<ScheduledCheckResult> RunCoreAsync(string configPath,
         Func<string,CancellationToken,Task<DoctorReport>> doctorCheck,
         Func<LauncherConfig,ReleaseSelection,CancellationToken,Task<ManagedProjectStatus?>> inspection,
-        Func<CancellationToken,Task> retryDelay,CancellationToken token=default)
+        Func<CancellationToken,Task> retryDelay,CancellationToken token=default, Action<LauncherConfig>? validateDisplay=null)
     {
-        var config=await LauncherPaths.LoadResolvedAsync(configPath,token,readOnly:true);
+        var config=await LauncherPaths.LoadResolvedAsync(configPath,token,readOnly:true,validateDisplay);
         if(!config.ScheduledCheck.Enabled)return new("disabled",null,null,null);
         if(config.ScheduledCheck.IntervalSeconds is null or <=0)throw new InvalidOperationException("Enabled scheduled checks require an explicit positive interval.");
         var path=SafePath.ResolveInsideChecked(config.LogDir,"scheduled-check.lock");

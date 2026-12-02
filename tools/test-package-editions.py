@@ -4,12 +4,14 @@ from ci_text import configure_console
 configure_console()
 
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import zipfile
 
 from cryptography.hazmat.primitives import serialization
@@ -22,6 +24,48 @@ def run(executable, *args, succeeds=True, stdin=b""):
     output = (result.stdout + result.stderr).decode("utf-8")
     assert (result.returncode == 0) == succeeds, (args[0], result.returncode, output)
     return output
+
+
+def check_client_roles(developer, root, platform):
+    requests = []
+
+    class CatalogHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(200 if self.path == "/catalog" else 404)
+            self.end_headers()
+            self.wfile.write(b'{"projects":[]}')
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), CatalogHandler) as catalog:
+        worker = Thread(target=catalog.serve_forever, daemon=True)
+        worker.start()
+        try:
+            config = root / "config.json"
+            settings = dict(deploymentMode="portable", projectId="demo", targetPlatform=platform,
+                            catalogUrl=f"http://127.0.0.1:{catalog.server_port}/catalog",
+                            scheduledCheck=dict(enabled=True, intervalSeconds=60))
+            commands = (("run", "--no-launch"), ("doctor", "--online"), ("scheduled-check",))
+            config.write_text(json.dumps(dict(settings, clientProfile="general")), encoding="utf-8")
+            for command in commands:
+                output = run(developer, *command, "--config", config, succeeds=False)
+                assert "개발자용 등록 필요" in output
+            assert requests == [] and not (root / "logs").exists()
+            for role in ({}, {"clientProfile": "developer"}):
+                config.write_text(json.dumps(settings | role), encoding="utf-8")
+                before = len(requests)
+                output = run(developer, *commands[0], "--config", config, succeeds=False)
+                assert "개발자용 등록 필요" not in output
+                report = json.loads(run(developer, *commands[1], "--config", config))
+                scheduled = json.loads(run(developer, *commands[2], "--config", config))
+                for readiness in (report, scheduled["readiness"]):
+                    assert any(c["name"] == "catalog-online" and c["success"] for c in readiness["checks"])
+                assert requests[before:] == ["/catalog"] * 3
+        finally:
+            catalog.shutdown()
+            worker.join()
 
 
 def main(general, developer):
@@ -75,10 +119,7 @@ def main(general, developer):
                 assert notice in run(executable, "enroll", action, "--profile", registration,
                                      "--output", registration_output, *args, succeeds=False)
             assert not registration_output.exists()
-        config = root / "config.json"
-        config.write_text(json.dumps(dict(deploymentMode="managed-agent", projectId="demo",
-                                         targetPlatform=platform, clientProfile="general")), encoding="utf-8")
-        assert "개발자용 등록 필요" in run(developer, "run", "--config", config, "--no-launch", succeeds=False)
+        check_client_roles(developer, root, platform)
         assert "개발자용 등록 필요" in run(developer, "enroll", "prepare", succeeds=False)
     print("PASS: published local package preparation and edition boundaries")
 

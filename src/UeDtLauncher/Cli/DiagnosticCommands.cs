@@ -14,7 +14,9 @@ public static partial class Program
             throw new ArgumentException("doctor --format must be json or text.");
         }
         var configPath = Get(args, "--config") ?? "launcher.config.json";
-        var report = await LauncherDoctor.RunAsync(configPath, Has(args, "--online"));
+        var online = Has(args, "--online");
+        var (report, _) = await LauncherDoctor.RunWithConnectionAsync(configPath, online, null, default,
+            validateDisplay: online && LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
         if (format == "text") Console.WriteLine(DoctorPresentation.FormatText(report));
         else MachineStdout().WriteLine(DiagnosticRedactor.Redact(JsonSerializer.Serialize(report, JsonFiles.Options)));
         return report.Healthy ? 0 : 1;

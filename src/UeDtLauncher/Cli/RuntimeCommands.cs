@@ -159,7 +159,8 @@ public static partial class Program
     private static async Task<int> RunScheduledCheckAsync(string[] args)
     {
         using var cancellation = new ConsoleCancellation();
-        var result = await ScheduledChecks.RunOnceAsync(Required(args, "--config"), cancellation.Token);
+        var result = await ScheduledChecks.RunOnceAsync(Required(args, "--config"), cancellation.Token,
+            LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
         MachineStdout().WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options)); return result.Status == "failed" ? 1 : 0;
     }
 

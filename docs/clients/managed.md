@@ -53,7 +53,7 @@ systemctl status ue-dt-launcher-agent.service
 .\UeDtLauncher.exe doctor --config .\launcher.config.json --online
 ```
 
-개발자 PC에 배포할 선택 전용 파일에는 관리자가 `"clientProfile": "developer"`를 추가합니다. Agent의 보호 운영 설정에서 권한과 대상 트랙도 확인합니다.
+개발자 PC에 새로 배포할 선택 전용 파일에는 관리자가 `"clientProfile": "developer"`를 추가합니다. 기존 역할 정보가 없는 설정은 그대로 사용할 수 있습니다. Agent의 보호 운영 설정에서 권한과 대상 트랙도 확인합니다.
 
 서비스가 Running이고 온라인 진단의 실제 인증 Catalog를 확인합니다. 설정 경로 충돌이나 IPC 오류가 있으면 보호 설정을 사용자에게 복사하기 전에 서비스 로그와 선택 대상, 설정 파일 위치를 비교하세요. 기존 portable 설치를 연결할 때에는 관리자가 `import-install`의 사전 검사로 별도 경로를 확인합니다. 공유 InstallDir을 쓰는 Agent 이관 적용은 차단됩니다.
 
