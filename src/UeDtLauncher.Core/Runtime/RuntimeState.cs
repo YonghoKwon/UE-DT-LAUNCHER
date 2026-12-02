@@ -31,7 +31,8 @@ public sealed class RuntimeBlockedException(RuntimeObservation observation) : In
 
 public static class RuntimeStore
 {
-    public static string RecordPath(LauncherConfig config) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))!, "runtime-state.json");
+    public static string RecordPath(LauncherConfig config) => Path.Combine(
+        config.SimpleLayout?.StateDirectory ?? Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))!, "runtime-state.json");
     public static string InstallationId(LauncherConfig config)
     {
         var path = Path.GetFullPath(config.InstallDir).TrimEnd(Path.DirectorySeparatorChar);
@@ -139,6 +140,8 @@ public static class RuntimeStore
         using var lease = InstallationMutationLease.Acquire(config);
         if (File.Exists(UpdateTransactionManager.JournalPath(config)))
             throw new RuntimeBlockedException(new(RuntimeState.Unknown, "installation-recovery-required", "중단된 설치를 먼저 복구한 뒤 실행해 주세요."));
+        if (config.SimpleLayout is { } simple && simple.ReadInstallation(simple.Root)?.Release != config.SelectedRelease)
+            throw new InvalidDataException("선택한 배포가 현재 단순 폴더에 설치되어 있는지 확인해 주세요.");
         var manifest = JsonFiles.ReadAsync<LauncherManifest>(config.InstalledManifestPath).GetAwaiter().GetResult();
         LauncherEngine.ValidateManifest(manifest, config);
         var entry = SafePath.ResolveInsideChecked(config.InstallDir, manifest.EntryPoint);

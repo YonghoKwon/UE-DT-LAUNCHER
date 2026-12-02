@@ -48,7 +48,7 @@ internal sealed class UpdateTransactionContext
 internal static class UpdateTransactionManager
 {
     internal static string JournalPath(LauncherConfig config) =>
-        Path.Combine(
+        config.SimpleLayout?.JournalPath ?? Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))
             ?? throw new InvalidOperationException("Could not resolve the project state directory."),
             "transaction.json");

@@ -1,0 +1,149 @@
+using System.Text.Json.Serialization;
+
+namespace UeDtLauncher;
+
+internal static class SimpleFolderSwap
+{
+    internal static readonly AsyncLocal<Action<string>?> Fault = new();
+
+    private sealed record Journal(
+        [property: JsonRequired] string Attempt,
+        [property: JsonRequired] string Incoming,
+        [property: JsonRequired] bool HadLive,
+        string? Live,
+        [property: JsonRequired] bool HadPrevious,
+        string? Previous,
+        [property: JsonRequired] bool Rollback,
+        [property: JsonRequired] bool Committed);
+
+    internal static string Stage(SimpleInstallLayout layout, string attempt) => layout.Root + ".stage-" + attempt;
+    private static string Retired(SimpleInstallLayout layout, string attempt) => layout.Root + ".previous-" + attempt;
+
+    internal static void Apply(SimpleInstallLayout layout, string attempt, string incoming, bool rollback, CancellationToken token)
+    {
+        var live = layout.ReadInstallation(layout.Root);
+        var previous = layout.ReadInstallation(layout.Previous);
+        var journal = new Journal(attempt, incoming, Directory.Exists(layout.Root), live?.Stamp,
+            Directory.Exists(layout.Previous), previous?.Stamp, rollback, false);
+        Validate(journal);
+        if (journal.HadLive) RequireIdentity(layout, layout.Root, journal.Live);
+        if (journal.HadPrevious) RequireIdentity(layout, layout.Previous, journal.Previous);
+        var stage = Stage(layout, attempt);
+        var retired = Retired(layout, attempt);
+        RequireAbsent(retired);
+        if (rollback)
+        {
+            RequireAbsent(stage);
+            RequireIdentity(layout, layout.Previous, incoming);
+        }
+        else RequireIdentity(layout, stage, incoming);
+
+        token.ThrowIfCancellationRequested();
+        if (File.Exists(layout.JournalPath)) throw new IOException("이전 단순 폴더 교체를 먼저 복구해 주세요.");
+        RuntimeStatePersistence.WriteSnapshot(layout.JournalPath, journal);
+        try
+        {
+            if (rollback) Move(layout.Previous, stage);
+            else if (journal.HadPrevious) Move(layout.Previous, retired);
+            Fault.Value?.Invoke("previous-displaced");
+            if (journal.HadLive) Move(layout.Root, layout.Previous);
+            Fault.Value?.Invoke("live-preserved");
+            if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
+            Move(stage, layout.Root);
+            Fault.Value?.Invoke("incoming-active");
+            RuntimeStatePersistence.WriteSnapshot(layout.JournalPath, journal with { Committed = true });
+        }
+        catch
+        {
+            if (Recover(layout)) return;
+            throw;
+        }
+        _ = Recover(layout);
+    }
+
+    internal static bool Recover(SimpleInstallLayout layout)
+    {
+        if (!File.Exists(layout.JournalPath)) return false;
+        if (new FileInfo(layout.JournalPath).Length > 8192)
+            throw new InvalidDataException("단순 폴더 기록을 확인할 수 없습니다.");
+        var journal = JsonFiles.ReadAsync<Journal>(layout.JournalPath).GetAwaiter().GetResult();
+        Validate(journal);
+        var stage = Stage(layout, journal.Attempt);
+        var retired = Retired(layout, journal.Attempt);
+        if (journal.Committed)
+        {
+            RequireIdentity(layout, layout.Root, journal.Incoming);
+            if (journal.HadLive) RequireIdentity(layout, layout.Previous, journal.Live);
+            else RequireAbsent(layout.Previous);
+            // The durable record remains authoritative when an external reader delays its removal.
+            try { File.Delete(layout.JournalPath); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            return true;
+        }
+
+        if (layout.ReadInstallation(layout.Root)?.Stamp == journal.Incoming)
+        {
+            RequireAbsent(stage);
+            Move(layout.Root, stage);
+        }
+        if (journal.HadLive)
+        {
+            if (!Directory.Exists(layout.Root))
+            {
+                RequireAbsent(layout.Root);
+                RequireIdentity(layout, layout.Previous, journal.Live);
+                Move(layout.Previous, layout.Root);
+            }
+            RequireIdentity(layout, layout.Root, journal.Live);
+        }
+        else RequireAbsent(layout.Root);
+
+        if (journal.HadPrevious)
+        {
+            if (!Directory.Exists(layout.Previous))
+            {
+                RequireAbsent(layout.Previous);
+                var hold = journal.Rollback ? stage : retired;
+                RequireIdentity(layout, hold, journal.Previous);
+                Move(hold, layout.Previous);
+            }
+            RequireIdentity(layout, layout.Previous, journal.Previous);
+        }
+        else RequireAbsent(layout.Previous);
+        File.Delete(layout.JournalPath);
+        return false;
+    }
+
+    private static void Validate(Journal journal)
+    {
+        static bool Stamp(string? value) => Guid.TryParseExact(value, "N", out _);
+        if (!Stamp(journal.Attempt) || !Stamp(journal.Incoming) ||
+            (journal.Live is not null && (!journal.HadLive || !Stamp(journal.Live))) ||
+            (journal.Previous is not null && (!journal.HadPrevious || !Stamp(journal.Previous))) ||
+            journal.Live == journal.Incoming || journal.Live is not null && journal.Live == journal.Previous ||
+            (journal.Rollback ? (!journal.HadLive || journal.Previous != journal.Incoming)
+                : journal.Previous == journal.Incoming || journal.Attempt != journal.Incoming))
+            throw new InvalidDataException("단순 폴더의 교체 기록이 예상 설치와 일치하지 않습니다.");
+    }
+
+    private static void RequireIdentity(SimpleInstallLayout layout, string path, string? stamp)
+    {
+        if (!Directory.Exists(path) || layout.ReadInstallation(path)?.Stamp != stamp ||
+            stamp is null && Directory.EnumerateFileSystemEntries(path).Any())
+            throw new IOException("교체할 폴더에 예상한 설치 기록이 없습니다. 기존 파일을 확인해 주세요.");
+    }
+
+    internal static void RequireAbsent(string path)
+    {
+        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(path)!, path);
+        if (Directory.Exists(path) || File.Exists(path))
+            throw new IOException("단순 폴더 교체에 필요한 위치가 이미 사용 중입니다.");
+    }
+
+    private static void Move(string from, string to)
+    {
+        RequireAbsent(to);
+        Directory.Move(from, to);
+        if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(to)!);
+    }
+}

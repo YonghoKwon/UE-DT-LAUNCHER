@@ -169,7 +169,7 @@ public static class BackupManager
     }
 
     internal static IReadOnlyList<BackupListEntry> ListForRollback(LauncherConfig config) =>
-        RollbackDirectories(config).Select(directory =>
+        config.SimpleLayout is { } simple ? SimpleFolderRollback.List(config, simple) : RollbackDirectories(config).Select(directory =>
         {
             var info = ReadBackupInfo<BackupListEntry>(directory, bounded: true);
             return new BackupListEntry(Path.GetFileName(directory), BoundedDisplay(info?.PreviousVersion),
@@ -187,6 +187,7 @@ public static class BackupManager
 
     internal static async Task<RollbackPreview?> ReadSelectionPreviewAsync(LauncherConfig config, CancellationToken token = default)
     {
+        if (config.SimpleLayout is { } simple) return SimpleFolderRollback.Preview(config, simple);
         var preview = await RollbackPreviewService.ReadAsync(config, token);
         if (preview is not { CanRestore: false } || config.SelectedRelease is not { } release) return preview;
         var backup = SafePath.ResolveInsideChecked(config.BackupDir, preview.BackupId);
@@ -204,6 +205,8 @@ public static class BackupManager
     internal static async Task<bool> RestoreSelectionAsync(LauncherConfig config, string? backupId,
         Action<string>? log = null, CancellationToken cancellationToken = default, string? expectedFingerprint = null)
     {
+        if (config.SimpleLayout is { } simple)
+            return await SimpleFolderRollback.RestoreAsync(config, simple, backupId, expectedFingerprint, log, cancellationToken);
         if (expectedFingerprint is null && !Directory.Exists(config.BackupDir)) return false;
         using var lease = InstallationMutationLease.AcquireMaintenance(config);
         if (expectedFingerprint is not null)

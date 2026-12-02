@@ -7,6 +7,8 @@ namespace UeDtLauncher;
 internal sealed class PortableConfigGeneration(string path, byte[] source, string? linuxTarget = null)
 {
     private readonly byte[] _digest = SHA256.HashData(source);
+    internal string ConfigurationPath => path;
+    internal string StoragePath => linuxTarget ?? path;
 
     internal FileStream OpenCurrent()
     {

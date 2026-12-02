@@ -1,0 +1,257 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Xunit;
+
+namespace UeDtLauncher.Tests;
+
+[Collection("Device authentication settings")]
+public sealed class SimpleFolderTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RestartRecoversAProcessInterruptedAfterDisplacingTheActiveFolder(bool incomingMoved)
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("uedt-simple-restart-");
+        try
+        {
+            var layout = new SimpleInstallLayout(Path.Combine(directory.FullName, "root"), Guid.NewGuid().ToString("N"),
+                Path.Combine(directory.FullName, "state"));
+            var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+            var live = Guid.NewGuid().ToString("N");
+            var previous = Guid.NewGuid().ToString("N");
+            var attempt = Guid.NewGuid().ToString("N");
+            var stage = SimpleFolderSwap.Stage(layout, attempt);
+            void Payload(string folder, string stamp, string version)
+            {
+                var metadata = Directory.CreateDirectory(Path.Combine(folder, SimpleInstallLayout.Metadata)).FullName;
+                JsonFiles.WriteAsync(Path.Combine(metadata, "identity.json"), new SimpleInstallLayout.Installation(stamp,
+                    layout.Generation, new("demo", "prod", "stable", platform, version), DateTimeOffset.UtcNow.ToString("O")))
+                    .GetAwaiter().GetResult();
+                File.WriteAllText(SimpleInstallLayout.ManifestPath(folder), "{}");
+                File.WriteAllText(SimpleInstallLayout.StatePath(folder), "{}");
+                File.WriteAllText(Path.Combine(folder, "payload.txt"), version);
+            }
+            Payload(layout.Root, live, "1.0.0");
+            Payload(layout.Previous, previous, "0.9.0");
+            Payload(stage, attempt, "2.0.0");
+            RuntimeStatePersistence.WriteSnapshot(layout.JournalPath, new
+            {
+                Attempt = attempt, Incoming = attempt, HadLive = true, Live = live, HadPrevious = true,
+                Previous = previous, Rollback = false, Committed = false
+            });
+            Directory.Move(layout.Previous, layout.Root + ".previous-" + attempt);
+            Directory.Move(layout.Root, layout.Previous);
+            if (incomingMoved) Directory.Move(stage, layout.Root);
+
+            Assert.False(SimpleFolderSwap.Recover(layout));
+            Assert.Equal("1.0.0", File.ReadAllText(Path.Combine(layout.Root, "payload.txt")));
+            Assert.Equal("0.9.0", File.ReadAllText(Path.Combine(layout.Previous, "payload.txt")));
+            Assert.Equal("2.0.0", File.ReadAllText(Path.Combine(stage, "payload.txt")));
+            Assert.False(File.Exists(layout.JournalPath));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        using var certificate = Certificate();
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var root = Directory.CreateTempSubdirectory("uedt-simple-");
+        var oldDataRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
+        var oldFault = SimpleFolderSwap.Fault.Value;
+        const string credential = "simple-fixture";
+        const string secret = "fixture-only-token";
+        const string keyId = "simple-public";
+        var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        var configPath = Path.Combine(root.FullName, "launcher.json");
+        var destination = Directory.CreateDirectory(Path.Combine(root.FullName, "DT App")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(root.FullName, "Another simple folder")).FullName;
+        var certificatePath = Path.Combine(root.FullName, "tls.cer");
+        var signerPath = Path.Combine(root.FullName, "release.pem");
+        var pfx = Path.Combine(root.FullName, "tls.pfx");
+        await File.WriteAllBytesAsync(pfx, certificate.Export(X509ContentType.Pfx, "test-certificate"));
+        await File.WriteAllBytesAsync(certificatePath, certificate.Export(X509ContentType.Cert));
+        await File.WriteAllTextAsync(signerPath, signer.ExportSubjectPublicKeyInfoPem());
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0,
+            listen => listen.UseHttps(pfx, "test-certificate")));
+        await using var server = builder.Build();
+        var payloads = new Dictionary<string, byte[]> { ["1.0.0"] = "version-one"u8.ToArray(), ["2.0.0"] = "version-two"u8.ToArray() };
+        var manifests = new Dictionary<string, string>();
+        var response = "";
+        IResult Auth(HttpContext context, Func<IResult> reply) =>
+            context.Request.Headers.Authorization == $"Bearer {secret}" ? reply() : Results.Unauthorized();
+        server.MapGet("/api/v1/catalog", (HttpContext context) => Auth(context, () => Results.Text(response, "application/json")));
+        server.MapGet("/manifest/{version}", (HttpContext context, string version) =>
+            Auth(context, () => Results.Text(manifests[version], "application/json")));
+        server.MapGet("/signature/{version}", (HttpContext context, string version) =>
+            Auth(context, () => Results.Text(Sign(Encoding.UTF8.GetBytes(manifests[version])))));
+        server.MapGet("/files/{version}/game.exe", (HttpContext context, string version) =>
+            Auth(context, () => Results.Bytes(payloads[version])));
+        string Sign(byte[] data) => Convert.ToBase64String(signer.SignData(data, HashAlgorithmName.SHA256));
+
+        try
+        {
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", Path.Combine(root.FullName, "credentials"));
+            CredentialStore.Save(credential, secret);
+            await server.StartAsync();
+            var origin = Assert.Single(server.Urls);
+            foreach (var (version, payload) in payloads)
+                manifests[version] = JsonSerializer.Serialize(new LauncherManifest
+                {
+                    AppId = "demo", Platform = platform, Version = version, EntryPoint = "game.exe",
+                    Files = [new() { Path = "game.exe", Url = $"{origin}/files/{version}/game.exe", Size = payload.Length,
+                        Executable = true, Sha256 = Convert.ToHexString(SHA256.HashData(payload)) }]
+                }, JsonFiles.Options);
+            void Recommend(string version, int sequence)
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new DistributionCatalog
+                {
+                    SchemaVersion = 2, Sequence = sequence, IssuedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+                    ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O"),
+                    Projects = [new() { ProjectId = "demo", Releases = payloads.Keys.Select(item => new DistributionRelease
+                    {
+                        Version = item, Platform = platform, IsLatest = item == version,
+                        ManifestUrl = $"{origin}/manifest/{item}", ManifestSignatureUrl = $"{origin}/signature/{item}"
+                    }).ToList() }]
+                }, JsonFiles.Options);
+                var signature = JsonSerializer.Serialize(new DetachedSignatureEnvelope { KeyId = keyId, Signature = Sign(bytes) },
+                    JsonFiles.Options);
+                response = JsonSerializer.Serialize(new DistributionEnvelope(Convert.ToBase64String(bytes), signature), JsonFiles.Options);
+            }
+            Recommend("1.0.0", 1);
+            await JsonFiles.WriteAsync(configPath, new LauncherConfig
+            {
+                SchemaVersion = 3, ProjectId = "demo", TargetPlatform = platform, DistributionServerUrl = origin,
+                RequireSignedManifests = true, ManifestPublicKeyPath = signerPath, LaunchAfterUpdate = false, InstallDir = "versioned",
+                Security = new() { CredentialName = credential, CustomCaCertificatePath = certificatePath,
+                    TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = signerPath }] }
+            });
+            await ExpectCommand(["install-location", "set", destination, "--layout", "simple", "--config", configPath]);
+            Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath]));
+
+            async Task<LauncherConfig> Current()
+            {
+                var config = await LauncherPaths.LoadResolvedAsync(configPath);
+                using var http = SecureHttpClientFactory.Create(config);
+                await CatalogResolver.ResolveAsync(config, http);
+                return config;
+            }
+            async Task Install(LauncherConfig config)
+            {
+                using var engine = new LauncherEngine(config, echoToConsole: false);
+                await engine.RunAsync();
+            }
+            var first = await Current();
+            await Install(first);
+            var firstPath = Path.Combine(destination, "game.exe");
+            Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+            Assert.Equal(destination, first.InstallDir);
+            Assert.NotNull(first.SimpleLayout);
+            var notes = Path.Combine(destination, "operator-note.txt");
+            await File.WriteAllTextAsync(notes, "my notes");
+
+            Recommend("2.0.0", 2);
+            var second = await Current();
+            Assert.Equal(first.InstallDir, second.InstallDir);
+            Assert.Equal(RuntimeStore.RecordPath(first), RuntimeStore.RecordPath(second));
+            Assert.Equal(LauncherPaths.UpdateLockPath(first), LauncherPaths.UpdateLockPath(second));
+            var requester = RuntimeIdentities.Current();
+            var ticket = RuntimeStore.Begin(first, requester, Environment.ProcessPath!);
+            await Assert.ThrowsAsync<RuntimeBlockedException>(() => Install(second));
+            RuntimeStore.AbortBeforeStart(first, ticket, requester);
+
+            second.ConfirmSimpleFiles = (paths, _) =>
+            {
+                Assert.Equal(["operator-note.txt"], paths);
+                return Task.FromResult(false);
+            };
+            await Assert.ThrowsAsync<OperationCanceledException>(() => Install(second));
+            Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
+            second.ConfirmSimpleFiles = (paths, _) =>
+            {
+                Assert.Equal(["operator-note.txt"], paths);
+                return Task.FromResult(true);
+            };
+            foreach (var point in new[] { "previous-displaced", "live-preserved", "incoming-active" })
+            {
+                SimpleFolderSwap.Fault.Value = phase =>
+                {
+                    if (phase == point) throw new IOException("intentional interrupted swap");
+                };
+                await Assert.ThrowsAsync<IOException>(() => Install(second));
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+                Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
+                Assert.False(File.Exists(second.SimpleLayout!.JournalPath));
+            }
+            SimpleFolderSwap.Fault.Value = null;
+            await Install(second);
+            Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(firstPath));
+            Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
+            Assert.Equal("my notes", await File.ReadAllTextAsync(destination + ".previous/operator-note.txt"));
+            Assert.False(File.Exists(notes));
+            var preview = Assert.IsType<RollbackPreview>(await BackupManager.ReadSelectionPreviewAsync(second));
+            Assert.Equal("1.0.0", preview.RestoreVersion);
+            Assert.True(await BackupManager.RestoreSelectionAsync(second, preview.BackupId,
+                expectedFingerprint: preview.MetadataFingerprint));
+            Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+            Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
+            Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
+            Recommend("1.0.0", 1);
+            await Assert.ThrowsAsync<InvalidDataException>(Current);
+            Recommend("2.0.0", 3);
+            var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+            exact.VersionPolicy = "exact";
+            exact.RequestedVersion = "1.0.0";
+            await JsonFiles.WriteAsync(configPath, exact);
+            Assert.Equal(0, await Program.MainAsync(["install-location", "set", other, "--move-installed", "--config", configPath]));
+            Assert.Equal(other, (await Current()).InstallDir);
+            Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(Path.Combine(other, "game.exe")));
+            Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
+        }
+        finally
+        {
+            SimpleFolderSwap.Fault.Value = oldFault;
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", oldDataRoot);
+            await server.StopAsync();
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static async Task ExpectCommand(string[] arguments)
+    {
+        var previous = Console.Error;
+        using var errors = new StringWriter();
+        try
+        {
+            Console.SetError(errors);
+            Assert.True(await Program.MainAsync(arguments) == 0, errors.ToString());
+        }
+        finally { Console.SetError(previous); }
+    }
+
+    private static X509Certificate2 Certificate()
+    {
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Loopback);
+        request.CertificateExtensions.Add(names.Build());
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+    }
+}

@@ -58,6 +58,14 @@ public sealed class LauncherEngine : IDisposable
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
+        if (_config.SimpleLayout is { } simple)
+        {
+            LauncherManifest simpleManifest;
+            using (RuntimeServiceState.Lock(_config))
+                simpleManifest = await RunSimpleUnderServiceLockAsync(simple, cancellationToken);
+            if (!cancellationToken.IsCancellationRequested) await CompleteRunAsync(simpleManifest, cancellationToken);
+            return;
+        }
         LauncherManifest manifest;
         using (var prepared = await PrepareAsync(cancellationToken))
         {
@@ -69,6 +77,8 @@ public sealed class LauncherEngine : IDisposable
 
     internal async Task<PreparedLauncherUpdate> PrepareAsync(CancellationToken cancellationToken = default)
     {
+        if (_config.SimpleLayout is not null)
+            throw new InvalidOperationException("단순 폴더 설치는 런처 설치·업데이트 명령에서 진행해 주세요.");
         _performance = new ClientPerformanceCounters();
         _performanceReported = false;
         var instanceLock = InstallationMutationLease.Acquire(_config);
@@ -168,11 +178,106 @@ public sealed class LauncherEngine : IDisposable
         try { return await CommitPreparedCoreAsync(prepared, cancellationToken); }
         finally
         {
-            if (InstallationCommitted && !_config.IsManagedDeployment && _resume is not null &&
+            if (InstallationCommitted && !_config.IsManagedDeployment && !_config.KeepSimpleStageCache && _resume is not null &&
                 !_resume.ClearCompleted(_config.StateRootDir, prepared.RemoteManifest.Files))
                 Log("Cache", "설치는 완료됐지만 이어받기 캐시 일부를 정리하지 못했습니다.");
             _performance.AddApply(started);
             ReportPerformance();
+        }
+    }
+
+    internal async Task<LauncherManifest> RunSimpleUnderServiceLockAsync(SimpleInstallLayout layout, CancellationToken token)
+    {
+        if (_config.SelectedRelease is not { } selection || !_config.CatalogAuthenticated || _config.Packages.Count != 0)
+            throw new InvalidOperationException("단순 폴더에는 인증된 서명 파일 배포를 설치해 주세요.");
+        if (RuntimeServiceState.RequireRelocationSource(_config, selection.Version) is not null)
+            throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
+        using var lease = InstallationMutationLease.Acquire(_config);
+        _ = SimpleFolderSwap.Recover(layout);
+        var live = layout.ReadInstallation(layout.Root);
+        if (live is not null && (live.Release.ProjectId != selection.ProjectId || live.Release.Platform != selection.Platform))
+            throw new InvalidDataException("단순 폴더의 설치 기록과 선택한 프로젝트가 일치하지 않습니다.");
+        var manifest = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token);
+        if (!manifest.SignatureVerified) throw new InvalidDataException("단순 폴더의 배포 서명을 확인할 수 없습니다.");
+        SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
+        ManifestSha256 = ResumeCache.Digest(manifest.Json);
+        if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
+            throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
+        if (!_config.RepairMode && live?.Release == selection &&
+            (await TryLoadInstallStateAsync(token))?.ManifestSha256 == ManifestSha256 &&
+            await VerifySimplePayloadAsync(layout.Root, manifest.Manifest, token))
+        {
+            InstallationCommitted = true;
+            Log("Plan", "Already up to date.", 70);
+            return manifest.Manifest;
+        }
+
+        var approved = await layout.ReviewFilesAsync(_config, live, token);
+        var attempt = Guid.NewGuid().ToString("N");
+        var stagedConfig = layout.CreateDetachedStage(_config, attempt);
+        stagedConfig.ExpectedResumeManifestSha256 = ManifestSha256;
+        SimpleFolderSwap.RequireAbsent(stagedConfig.InstallDir);
+        using var staged = new LauncherEngine(stagedConfig, progress =>
+        {
+            Log(progress.Stage is "Apply" or "Backup" ? "Verify" : progress.Stage, progress.Message, progress.Percent);
+        }, echoToConsole: false);
+        try
+        {
+            using (var prepared = await staged.PrepareAsync(token))
+                await staged.CommitPreparedAsync(prepared, token);
+            if (!await VerifySimplePayloadAsync(stagedConfig.InstallDir, manifest.Manifest, token))
+                throw new InvalidDataException("새 단순 폴더의 파일 검증에 실패했습니다.");
+            layout.MarkStage(stagedConfig, attempt);
+            var authorized = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token);
+            if (!authorized.SignatureVerified || ResumeCache.Digest(authorized.Json) != ManifestSha256)
+                throw new InvalidDataException("전환 전에 서명 배포나 권한이 바뀌었습니다.");
+            lease.Validate(_config);
+            if (layout.ReadInstallation(layout.Root) != live ||
+                layout.Inventory(layout.Root, live, _config.Security.MaxManifestFiles).Fingerprint != approved.Fingerprint)
+                throw new IOException("파일 목록이 바뀌었습니다. 설치 폴더를 다시 확인해 주세요.");
+            Log("Apply", "검증한 단순 폴더를 적용하고 이전 내용은 .previous에 보관합니다.", 80);
+            SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token);
+            InstallationCommitted = true;
+            if (staged._resume is { } cache && !cache.ClearCompleted(_config.StateRootDir, manifest.Manifest.Files))
+                Log("Cache", "설치는 완료됐지만 이어받기 캐시 일부를 정리하지 못했습니다.");
+            return manifest.Manifest;
+        }
+        finally
+        {
+            if (staged.RetainedPartialDownload) _retainedPartialDownload = 1;
+            CleanupSimpleStage(layout, stagedConfig);
+        }
+    }
+
+    internal static async Task<bool> VerifySimplePayloadAsync(string root, LauncherManifest manifest, CancellationToken token)
+    {
+        foreach (var file in manifest.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = SafePath.ResolveInsideChecked(root, file.Path);
+            if (!File.Exists(path) || new FileInfo(path).Length != file.Size ||
+                !await Hashing.Sha256MatchesAsync(path, file.Sha256, token))
+                return false;
+        }
+        return true;
+    }
+
+    private void CleanupSimpleStage(SimpleInstallLayout layout, LauncherConfig staged)
+    {
+        if (File.Exists(layout.JournalPath)) return;
+        foreach (var directory in new[] { staged.InstallDir, Path.GetDirectoryName(staged.InstallStatePath)! })
+        {
+            try
+            {
+                if (!Directory.Exists(directory)) continue;
+                if (Directory.EnumerateFileSystemEntries(directory, "*", new EnumerationOptions
+                    { RecurseSubdirectories = true, AttributesToSkip = 0 })
+                    .Any(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0))
+                    continue;
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { Log("Recovery", "단순 폴더 준비 파일 일부를 정리하지 못했습니다."); }
         }
     }
 

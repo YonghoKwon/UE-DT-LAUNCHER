@@ -62,6 +62,8 @@ internal sealed partial class PortableInstallLocation
             displayed.DistributionServerUrl != config.DistributionServerUrl || displayed.CatalogUrl != config.CatalogUrl ||
             displayed.ManifestUrl != config.ManifestUrl ||
             !SamePath(displayed.StateRootDir, config.StateRootDir, path) || !SamePath(displayed.LogDir, config.LogDir, path) ||
+            PortableInstallLocations.Find(displayed, PortableInstallLocations.SimpleKey(context.ProjectId, context.Platform), context.Platform) !=
+                PortableInstallLocations.Find(config, PortableInstallLocations.SimpleKey(context.ProjectId, context.Platform), context.Platform) ||
             !SafePath.FileSystemComparer.Equals(ConfiguredRoot(displayed, path, context.ProjectId), ConfiguredRoot(config, path, context.ProjectId)))
             throw new InvalidOperationException("설정이 바뀌었습니다. 설정을 다시 읽은 뒤 선택해 주세요.");
         return new(path, physical, original, document, config, context, displayed.ClientProfile);

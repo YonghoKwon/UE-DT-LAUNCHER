@@ -147,7 +147,7 @@ public static partial class LauncherPaths
     }
 
     public static string UpdateLockPath(LauncherConfig config) =>
-        Path.Combine(
+        config.SimpleLayout?.LockPath ?? Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))
             ?? throw new InvalidOperationException("Could not resolve the project state directory."),
             "update.lock");

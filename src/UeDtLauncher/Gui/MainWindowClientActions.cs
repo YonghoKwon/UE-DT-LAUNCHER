@@ -194,6 +194,7 @@ public sealed partial class MainWindow : Window
             : readOnly ? await _readOnlyRuntimeConfigLoader(runtimePath, token) : await _runtimeConfigLoader(runtimePath);
         c.ProjectId = context.ProjectId; c.Environment = context.Environment; c.Channel = context.Channel; c.TargetPlatform = context.Platform; c.VersionPolicy = context.VersionPolicy; c.RequestedVersion = context.RequestedVersion; c.RepairMode = repair; c.LaunchAfterUpdate = launch;
         c.ClientProfile = _viewModel.EffectiveProfile;
+        c.ConfirmSimpleFiles = ConfirmSimpleFolderFilesAsync;
         c.SelfUpdate = null;
         if (!c.IsManagedDeployment) LauncherPaths.ResolveInPlace(c, runtimePath, installPath);
         else if (!readOnly) await WaitForManagedTrayQueryAsync(token);

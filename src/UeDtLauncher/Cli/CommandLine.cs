@@ -97,7 +97,7 @@ public static partial class Program
     private const string DoctorUsage = "doctor [--config launcher.config.json] [--online] [--format json|text]";
     private const string QueryOptions = " [--config launcher.config.json] [--format text|json]";
     private const string InstallLocationShowUsage = "install-location show [--config launcher.config.json]";
-    private const string InstallLocationSetUsage = "install-location set <폴더> [--config launcher.config.json] [--move-installed] [--layout versioned]";
+    private const string InstallLocationSetUsage = "install-location set <폴더> [--config launcher.config.json] [--move-installed] [--layout versioned|simple]";
 
     private static bool PrintCommandHelp(string command, TextWriter output)
     {

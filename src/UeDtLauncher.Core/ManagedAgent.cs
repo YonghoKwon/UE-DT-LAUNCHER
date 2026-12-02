@@ -205,7 +205,10 @@ public static class ManagedProjectStatusInspector
         var changed = outcomes.Count(outcome => outcome == 2);
 
         var installedVersion = installedManifest?.Version;
-        var updateRequired = installedManifest is null
+        var sameSimpleRelease = config.SimpleLayout is not { } layout ||
+            layout.ReadInstallation(config.InstallDir)?.Release == config.SelectedRelease;
+        var updateRequired = installedManifest is null || !sameSimpleRelease ||
+                             config.SimpleLayout is { } simpleState && File.Exists(simpleState.JournalPath)
                              || !string.Equals(installedVersion, availableManifest.Version, StringComparison.OrdinalIgnoreCase)
                              || missing > 0
                              || changed > 0;
@@ -218,7 +221,8 @@ public static class ManagedProjectStatusInspector
             updateRequired,
             missing,
             changed,
-            BackupManager.List(config.BackupDir).Count > 0,
+            config.SimpleLayout is { } simple ? simple.ReadInstallation(simple.Previous) is not null
+                : BackupManager.List(config.BackupDir).Count > 0,
             previous)
         {
             RecommendationHistory = recommendationHistory

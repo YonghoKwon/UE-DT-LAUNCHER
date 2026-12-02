@@ -34,15 +34,17 @@ internal sealed partial class PortableInstallLocation
         if (!Path.IsPathFullyQualified(root)) throw new IOException("로컬 설치 폴더를 선택해 주세요.");
         var choice = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var selection = original.SelectedRelease;
-        var key = selection?.ReleaseId ?? PortableInstallLocations.LegacyKey(_context.ProjectId, _context.Platform);
-        var journal = SafePath.ResolveInsideChecked(Path.GetDirectoryName(original.InstallStatePath)!, "reinstall.json");
+        var simple = source.SimpleLayout;
+        var key = simple is not null ? PortableInstallLocations.SimpleKey(_context.ProjectId, _context.Platform)
+            : selection?.ReleaseId ?? PortableInstallLocations.LegacyKey(_context.ProjectId, _context.Platform);
+        var journal = SafePath.ResolveInsideChecked(simple?.StateDirectory ?? Path.GetDirectoryName(original.InstallStatePath)!, "reinstall.json");
         var prior = File.Exists(journal) ? await ReadReinstallIntentAsync(journal, token) : null;
         var intent = new ReinstallIntent(prior?.Generation ?? Guid.NewGuid().ToString("N"), choice,
             RuntimeStore.InstallationId(source), ResumeCache.Digest(manifest.Json));
         if (prior is not null && (prior with { Verified = false }) != intent)
             throw new InvalidOperationException("이전 재설치의 폴더, 설정 또는 서명 배포가 다릅니다. 이전 설치 위치를 계속 사용할 수 있습니다.");
 
-        var directory = selection is not null ? SafePath.ResolveInside(choice, selection.ReleaseId) : choice;
+        var directory = simple is null && selection is not null ? SafePath.ResolveInside(choice, selection.ReleaseId) : choice;
         var target = ReadConfiguration();
         PortableInstallLocations.Set(target, key, new(directory, intent.Generation));
         // Use the already authenticated selection and the pinned Manifest URL for the detached engine run.
@@ -61,6 +63,7 @@ internal sealed partial class PortableInstallLocation
             Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory) };
         if (unmovedTarget is not null) protectedPaths.Add(unmovedTarget.InstallDir);
         if (source.SelfUpdate is { } selfUpdate) protectedPaths.Add(selfUpdate.InstallDir);
+        if (simple is not null) protectedPaths.Add(simple.Previous);
         if (source.PortableInstallLocations is { } oldLocations)
             protectedPaths.AddRange(oldLocations.Values.Select(value => value.InstallDirectory));
         var destination = new Destination(choice, directory, source.StateRootDir, target.StagingDir,
@@ -83,6 +86,8 @@ internal sealed partial class PortableInstallLocation
         using var secondLease = second is null ? null : InstallationMutationLease.AcquireMaintenance(second);
         EnsureUnchanged();
         var serviceSnapshot = await RequireRelocationSourceAsync(source, plan.Manifest, unmovedTarget, token);
+        if (plan.Target.SimpleLayout is not null && serviceSnapshot is not null)
+            throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
         await CheckReinstallSpaceAsync(plan.Destination, plan.Manifest.Manifest, plan.Resuming ? plan.Intent : null, token);
         ProbeInstallDirectory(plan.Destination.Root, plan.Destination.InstallDirectory);
         var intent = plan.Intent;
@@ -98,7 +103,13 @@ internal sealed partial class PortableInstallLocation
         ReinstallBoundary.Value?.Invoke("intent-written");
 
         var owner = SafePath.ResolveInsideChecked(plan.Target.InstallDir, TargetOwner);
-        if (!intent.Verified)
+        if (!intent.Verified && plan.Target.SimpleLayout is { } simple)
+        {
+            using var engine = new LauncherEngine(plan.Target, progress, echoToConsole: false);
+            await engine.RunSimpleUnderServiceLockAsync(simple, token);
+            ReinstallBoundary.Value?.Invoke("target-installed");
+        }
+        else if (!intent.Verified)
         {
             Directory.CreateDirectory(plan.Target.InstallDir);
             if (!File.Exists(owner))
@@ -253,7 +264,7 @@ internal sealed partial class PortableInstallLocation
         RuntimeStore.RequireQuiescent(source);
         RequireReinstallIdle(source);
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(source.InstallDir)!, source.InstallDir);
-        SafePath.EnsureNoReparsePoints(source.StateRootDir, source.InstallStatePath);
+        SafePath.EnsureNoReparsePoints(source.SimpleLayout?.Root ?? source.StateRootDir, source.InstallStatePath);
         var state = await JsonFiles.ReadAsync<InstallState>(source.InstallStatePath, token);
         var installed = await JsonFiles.ReadAsync<LauncherManifest>(source.InstalledManifestPath, token);
         LauncherEngine.ValidateManifest(installed, source);
@@ -284,7 +295,8 @@ internal sealed partial class PortableInstallLocation
 
     private static void RequireReinstallIdle(LauncherConfig config)
     {
-        if (File.Exists(UpdateTransactionManager.JournalPath(config)))
+        if (File.Exists(UpdateTransactionManager.JournalPath(config)) ||
+            config.SimpleLayout is { } simple && File.Exists(simple.JournalPath))
             throw new InvalidOperationException("완료되지 않은 설치 또는 복원을 먼저 복구해 주세요.");
         new OperationRegistry(Path.Combine(config.StateRootDir, "operations")).RequireRelocationIdle(config.SelectedRelease);
     }
@@ -308,6 +320,9 @@ internal sealed partial class PortableInstallLocation
     {
         var root = plan.Target.InstallDir;
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(root)!, root);
+        var simple = plan.Target.SimpleLayout;
+        if (simple is not null && simple.ReadInstallation(root)?.Release != plan.Target.SelectedRelease)
+            throw new InvalidDataException("새 단순 폴더의 설치 기록을 확인할 수 없습니다.");
         var files = plan.Manifest.Manifest.Files.Select(file => SafePath.ResolveInside(root, file.Path))
             .ToHashSet(SafePath.FileSystemComparer);
         var pending = new Stack<string>();
@@ -319,6 +334,8 @@ internal sealed partial class PortableInstallLocation
                 var kind = File.GetAttributes(path);
                 if ((kind & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("새 설치 폴더에는 링크를 사용할 수 없습니다.");
+                if (simple is not null && directory == root &&
+                    SafePath.FileSystemComparer.Equals(Path.GetFileName(path), SimpleInstallLayout.Metadata)) continue;
                 if ((kind & FileAttributes.Directory) != 0) pending.Push(path);
                 else if (!files.Contains(path) && !(allowOwner && directory == root && Path.GetFileName(path) == TargetOwner))
                     throw new IOException("새 설치 위치에서 배포에 없는 파일을 발견했습니다.");
