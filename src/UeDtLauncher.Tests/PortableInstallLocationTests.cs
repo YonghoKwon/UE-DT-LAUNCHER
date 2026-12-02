@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using UeDtLauncher.Gui;
 using Xunit;
@@ -337,7 +338,7 @@ public sealed class PortableInstallLocationTests
     [InlineData(false, GeneralLauncherState.NotInstalled)]
     [InlineData(false, GeneralLauncherState.Ready)]
     [InlineData(true, GeneralLauncherState.NotInstalled)]
-    public void SettingsOfferChangeOnlyForPortableBeforeInstallation(bool managed, GeneralLauncherState state)
+    public void WindowsSettingsAlwaysOfferTheSharedLocationDialog(bool managed, GeneralLauncherState state)
     {
         using var fixture = new Fixture();
         var model = new LauncherDashboardViewModel(LauncherEdition.General)
@@ -358,12 +359,65 @@ public sealed class PortableInstallLocationTests
             tabs.SelectedIndex = 0;
             var change = settings.GetLogicalDescendants().OfType<Button>().Distinct().SingleOrDefault(
                 button => AutomationProperties.GetAutomationId(button) == "settings-install-location-change");
-            if (managed || !OperatingSystem.IsWindows()) Assert.Null(change);
-            else Assert.Equal(state == GeneralLauncherState.NotInstalled, Assert.IsType<Button>(change).IsEnabled);
+            if (!OperatingSystem.IsWindows()) Assert.Null(change);
+            else Assert.True(Assert.IsType<Button>(change).IsEnabled);
             if (managed) Assert.Contains(settings.GetLogicalDescendants().OfType<TextBlock>(),
                 text => text.Text == "업데이트 서비스에서 관리");
         }
         finally { settings.Close(); window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, false, "선택된 폴더가 없습니다")]
+    [InlineData(false, true, "현재 설정과 같은 폴더")]
+    [InlineData(true, false, "업데이트 서비스에서 관리")]
+    public async Task LocationDialogExplainsWhyItDidNotChangeTheConfiguration(bool managed, bool currentFolder, string message)
+    {
+        using var fixture = new Fixture();
+        var config = new LauncherConfig
+        {
+            DeploymentMode = managed ? "managed-agent" : "portable",
+            ProjectId = "demo", Projects = [new() { ProjectId = "demo" }]
+        };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, config);
+        var before = await File.ReadAllBytesAsync(fixture.ConfigPath);
+        var model = new LauncherDashboardViewModel(LauncherEdition.General)
+        {
+            Config = config, GeneralState = GeneralLauncherState.NotInstalled
+        };
+        var window = new MainWindow(new(fixture.ConfigPath, LauncherConfigSource.Explicit, true), model, new(), false);
+        window.Show();
+        var picks = 0;
+        var opened = window.ShowInstallLocationAsync(window, _ =>
+        {
+            picks++;
+            return Task.FromResult<string?>(currentFolder ? fixture.OldRoot : null);
+        });
+        var dialog = Assert.Single(window.OwnedWindows);
+        try
+        {
+            await window.ShowInstallLocationAsync(window);
+            Assert.Same(dialog, Assert.Single(window.OwnedWindows));
+            var change = dialog.GetLogicalDescendants().OfType<Button>().Single(button =>
+                AutomationProperties.GetAutomationId(button) == "install-location-change");
+            Assert.True(change.IsEnabled);
+            change.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var feedback = dialog.GetLogicalDescendants().OfType<TextBlock>().Single(text =>
+                AutomationProperties.GetAutomationId(text) == "install-location-feedback");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            while (!change.IsEnabled || string.IsNullOrEmpty(feedback.Text))
+                await Task.Delay(20, timeout.Token);
+            Assert.Contains(message, feedback.Text, StringComparison.Ordinal);
+            Assert.Equal(managed ? 0 : 1, picks);
+            Assert.Equal(before, await File.ReadAllBytesAsync(fixture.ConfigPath));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.TargetRoot));
+        }
+        finally
+        {
+            dialog.Close();
+            await opened;
+            window.Close();
+        }
     }
 
     [AvaloniaFact]

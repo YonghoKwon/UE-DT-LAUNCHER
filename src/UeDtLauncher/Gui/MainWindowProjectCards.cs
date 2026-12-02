@@ -306,14 +306,21 @@ public sealed partial class MainWindow
         var refresh = EnterpriseButton("상태 확인", "card-refresh", async (_, _) => await RefreshSelectionStatusAsync(), icon: LauncherIconKind.Refresh);
         refresh.IsVisible = !CatalogFailed;
         SetShortcut(refresh, Key.F6, "프로그램 목록과 설치 상태 확인");
+        var actions = new WrapPanel { Children = { refresh } };
+        if (OperatingSystem.IsWindows())
+        {
+            var location = InstallLocationEntry("card-install-location");
+            location.Margin = new Thickness(LauncherVisualTokens.SpaceSm, 0, 0, 0);
+            actions.Children.Add(location);
+        }
         var heading = new Grid { ColumnDefinitions = new(narrow ? "*,Auto" : "*,Auto,Auto"),
             RowDefinitions = new(narrow ? "Auto,Auto" : "Auto"),
             ColumnSpacing = LauncherVisualTokens.SpaceMd, RowSpacing = LauncherVisualTokens.SpaceSm };
         var title = Txt("내 프로그램", LauncherVisualTokens.FontProject, true);
         if (narrow) Grid.SetColumnSpan(title, 2);
         Grid.SetRow(search, narrow ? 1 : 0);
-        Grid.SetRow(refresh, narrow ? 1 : 0);
-        heading.Children.AddRange([title, At(search, narrow ? 0 : 1), At(refresh, narrow ? 1 : 2)]);
+        Grid.SetRow(actions, narrow ? 1 : 0);
+        heading.Children.AddRange([title, At(search, narrow ? 0 : 1), At(actions, narrow ? 1 : 2)]);
 
         var clear = EnterpriseButton("검색어 지우기", "card-clear-search", (_, _) =>
         {
@@ -324,6 +331,8 @@ public sealed partial class MainWindow
             ? new StackPanel()
             : new WrapPanel { ItemWidth = Math.Floor((Math.Max(800, CurrentLayoutWidth()) - 90) / 3) + LauncherVisualTokens.SpaceMd };
         var panel = new StackPanel { Spacing = LauncherVisualTokens.SpaceMd, Children = { heading } };
+        if (_installLocationNotice is { } locationNotice)
+            panel.Children.Add(ProjectCardNotice(locationNotice, "install-location-result"));
         var view = new ProjectCardsView(
             Identify(cards, "project-cards", "프로그램 카드 목록"),
             EmptyState("card-search-empty", LauncherIconKind.Search, "검색 결과가 없습니다.",

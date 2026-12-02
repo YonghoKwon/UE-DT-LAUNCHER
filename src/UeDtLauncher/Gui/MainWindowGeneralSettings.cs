@@ -32,7 +32,7 @@ public sealed partial class MainWindow
             Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval)));
         Window? dialog = null;
         var feedback = CopyFeedback("settings-feedback");
-        if (InstallLocationSettings(() => dialog!, feedback) is { } location) general.Children.Add(DialogCard(location));
+        if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));
         var supportId = _presentation.SupportId;
         var supportTime = supportId is null ? (DateTimeOffset?)null : _errorTime;
         var info = SettingsPanel(DialogCard(SettingsPanel(

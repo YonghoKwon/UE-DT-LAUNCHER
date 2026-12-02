@@ -136,7 +136,7 @@ public class EnterpriseAccessibilityTests
                 operation.Title="선택한 프로젝트의 설치 상태를 확인했습니다.";
             Invoke(window,"BuildEnterprise");Dispatcher.UIThread.RunJobs();
 
-            foreach(var id in new[]{"settings","primary-action","status-check","update","retry-operation"})
+            foreach(var id in new[]{"settings","primary-action","status-check","install-location","update","retry-operation"})
             {
                 var button=window.GetVisualDescendants().OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
                 if(button is not null)WithinWindow(window,button);

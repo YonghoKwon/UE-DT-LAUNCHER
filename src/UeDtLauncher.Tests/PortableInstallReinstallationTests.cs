@@ -71,10 +71,11 @@ public sealed class PortableInstallReinstallationTests
     }
 
     [Theory]
-    [InlineData("target-installed", false)]
-    [InlineData("before-activation", false)]
-    [InlineData("target-installed", true)]
-    public async Task InterruptedReinstallKeepsOriginalAndCanActivateTheVerifiedTarget(string interruptAt, bool catalog)
+    [InlineData("target-installed", false, false)]
+    [InlineData("before-activation", false, false)]
+    [InlineData("target-installed", true, false)]
+    [InlineData("before-activation", true, true)]
+    public async Task InterruptedReinstallKeepsOriginalAndCanActivateTheVerifiedTarget(string interruptAt, bool catalog, bool update)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
@@ -111,22 +112,23 @@ public sealed class PortableInstallReinstallationTests
             CredentialStore.Save(credentialName, tokenValue);
             await app.StartAsync();
             var origin = Assert.Single(app.Urls);
-            manifest = JsonSerializer.Serialize(new LauncherManifest
+            void Publish(string version, int sequence)
             {
-                AppId = "demo", Version = "1.0.0", Platform = platform, EntryPoint = "game.exe",
-                Files = [new() { Path = "game.exe", Url = origin + "/game.exe", Size = payload.Length,
-                    Sha256 = Convert.ToHexString(SHA256.HashData(payload)), Executable = true }]
-            }, JsonFiles.Options);
-            signature = Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(manifest), HashAlgorithmName.SHA256));
-            if (catalog)
-            {
+                manifest = JsonSerializer.Serialize(new LauncherManifest
+                {
+                    AppId = "demo", Version = version, Platform = platform, EntryPoint = "game.exe",
+                    Files = [new() { Path = "game.exe", Url = origin + "/game.exe", Size = payload.Length,
+                        Sha256 = Convert.ToHexString(SHA256.HashData(payload)), Executable = true }]
+                }, JsonFiles.Options);
+                signature = Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(manifest), HashAlgorithmName.SHA256));
+                if (!catalog) return;
                 var catalogJson = JsonSerializer.SerializeToUtf8Bytes(new DistributionCatalog
                 {
-                    SchemaVersion = 2, Sequence = 1, IssuedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+                    SchemaVersion = 2, Sequence = sequence, IssuedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
                     ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O"),
                     Projects = [new() { ProjectId = "demo", Releases = [new()
                     {
-                        Version = "1.0.0", IsLatest = true, Platform = platform,
+                        Version = version, IsLatest = true, Platform = platform,
                         ManifestUrl = origin + "/manifest.json", ManifestSignatureUrl = origin + "/manifest.sig"
                     }] }]
                 }, JsonFiles.Options);
@@ -137,6 +139,7 @@ public sealed class PortableInstallReinstallationTests
                 catalogResponse = JsonSerializer.Serialize(
                     new DistributionEnvelope(Convert.ToBase64String(catalogJson), catalogSignature), JsonFiles.Options);
             }
+            Publish("1.0.0", 1);
             var configPath = Path.Combine(root, "launcher.json");
             var viaSeparateDirectory = OperatingSystem.IsLinux() && catalog;
             var storedConfig = viaSeparateDirectory
@@ -173,34 +176,38 @@ public sealed class PortableInstallReinstallationTests
             var originalService = catalog ? null : await File.ReadAllBytesAsync(servicePath);
             var originalBytes = await File.ReadAllBytesAsync(configPath);
             var originalRuntime = await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source));
-            var context = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null, source.SelectedRelease);
+            if (update) Publish("2.0.0", 2);
+            var selection = update ? source.SelectedRelease! with { Version = "2.0.0" } : source.SelectedRelease;
+            var context = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null, selection);
             var choice = Directory.CreateDirectory(Path.Combine(root, "new location")).FullName;
             var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
             var change = await PortableInstallLocation.ReadAsync(configPath, display, context, CancellationToken.None);
+            Task<PortableInstallLocation.ReinstallPlan> Prepare() =>
+                change.PrepareReinstallAsync(choice, CancellationToken.None, update ? source.SelectedRelease : null);
 
             if (originalService is not null)
             {
                 using (RuntimeServiceState.Lock(source)) RuntimeServiceState.RecordFailure(source, backup: null);
-                await Assert.ThrowsAsync<RuntimeBlockedException>(() => change.PrepareReinstallAsync(choice, CancellationToken.None));
+                await Assert.ThrowsAsync<RuntimeBlockedException>(Prepare);
                 await File.WriteAllBytesAsync(servicePath, originalService);
             }
             await File.WriteAllTextAsync(UpdateTransactionManager.JournalPath(source), "unfinished");
-            await Assert.ThrowsAsync<InvalidOperationException>(() => change.PrepareReinstallAsync(choice, CancellationToken.None));
+            await Assert.ThrowsAsync<InvalidOperationException>(Prepare);
             File.Delete(UpdateTransactionManager.JournalPath(source));
             var actor = RuntimeIdentities.Current();
             var registry = new OperationRegistry(Path.Combine(source.StateRootDir, "operations"));
             var operationId = Guid.NewGuid().ToString("N");
             using (registry.Begin(operationId, actor, source.SelectedRelease))
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(() => change.PrepareReinstallAsync(choice, CancellationToken.None));
+                await Assert.ThrowsAsync<InvalidOperationException>(Prepare);
             }
-            await Assert.ThrowsAsync<InvalidOperationException>(() => change.PrepareReinstallAsync(choice, CancellationToken.None));
+            await Assert.ThrowsAsync<InvalidOperationException>(Prepare);
             registry.Discard(operationId, actor);
             var ticket = RuntimeStore.Begin(source, actor, Environment.ProcessPath!);
-            await Assert.ThrowsAsync<RuntimeBlockedException>(() => change.PrepareReinstallAsync(choice, CancellationToken.None));
+            await Assert.ThrowsAsync<RuntimeBlockedException>(Prepare);
             RuntimeStore.AbortBeforeStart(source, ticket, actor);
             originalRuntime = await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source));
-            var plan = await change.PrepareReinstallAsync(choice, CancellationToken.None);
+            var plan = await Prepare();
             PortableInstallLocation.ReinstallBoundary.Value = stage =>
             {
                 if (stage == interruptAt) throw new IOException("simulated interruption");
@@ -212,18 +219,18 @@ public sealed class PortableInstallReinstallationTests
             Assert.Equal(source.InstallDir, stillActive.InstallDir);
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, "game.exe")));
             Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));
-            if (catalog)
+            if (catalog && !update)
             {
                 Assert.False(File.Exists(servicePath));
                 Assert.Equal(0, await ServiceRunner.RunOnceAsync(stillActive, CancellationToken.None));
                 Assert.Equal(RuntimeStore.InstallationId(source), RuntimeServiceState.Read(stillActive)?.InstallationId);
                 originalService = await File.ReadAllBytesAsync(servicePath);
             }
-            else Assert.Equal(originalService, await File.ReadAllBytesAsync(servicePath));
+            else if (originalService is not null) Assert.Equal(originalService, await File.ReadAllBytesAsync(servicePath));
             RuntimeServiceState.RequireLaunch(source, serviceStart: false);
 
             PortableInstallLocation.ReinstallBoundary.Value = priorHook;
-            var retry = await change.PrepareReinstallAsync(choice, CancellationToken.None);
+            var retry = await Prepare();
             Assert.True(retry.Resuming);
             Assert.Equal(plan.Intent.Generation, retry.Intent.Generation);
             Assert.Equal(0, retry.Destination.PayloadBytes);
@@ -234,7 +241,13 @@ public sealed class PortableInstallReinstallationTests
             Assert.Equal(HttpStatusCode.Unauthorized, forbidden.StatusCode);
             Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
             allow = true;
-            Assert.Equal(0, await Program.MainAsync(["install-location", "set", choice, "--move-installed", "--config", configPath]));
+            if (update)
+            {
+                retry = await Prepare();
+                await change.ReinstallAsync(retry, _ => { }, CancellationToken.None);
+            }
+            else
+                Assert.Equal(0, await Program.MainAsync(["install-location", "set", choice, "--move-installed", "--config", configPath]));
             var active = await LauncherPaths.LoadResolvedAsync(configPath);
             if (viaSeparateDirectory)
             {
@@ -242,18 +255,31 @@ public sealed class PortableInstallReinstallationTests
                 Assert.Equal(Path.Combine(root, ".state"), active.StateRootDir);
                 Assert.True((await JsonFiles.ReadAsync<LauncherConfig>(storedConfig)).PortableInstallLocations?.Count > 0);
             }
-            if (source.SelectedRelease is { } relocatedRelease) VersionedReleasePaths.Bind(active, relocatedRelease);
+            if (selection is { } relocatedRelease) VersionedReleasePaths.Bind(active, relocatedRelease);
             Assert.Equal(plan.Destination.InstallDirectory, active.InstallDir);
             Assert.NotEqual(source.InstallStatePath, active.InstallStatePath);
             Assert.NotEqual(RuntimeStore.InstallationId(source), RuntimeStore.InstallationId(active));
             Assert.Equal(RuntimeState.Quiescent, RuntimeStore.Observe(active).State);
             Assert.Equal("new-install", RuntimeStore.Read(active)?.Origin);
-            Assert.NotEqual(servicePath, RuntimeServiceState.SnapshotPath(active));
-            Assert.Equal(RuntimeStore.InstallationId(active), RuntimeServiceState.Read(active)?.InstallationId);
+            if (update)
+            {
+                Assert.Equal(servicePath, RuntimeServiceState.SnapshotPath(active));
+                Assert.Null(RuntimeServiceState.Read(active));
+                var retained = await LauncherPaths.LoadResolvedAsync(configPath);
+                VersionedReleasePaths.Bind(retained, source.SelectedRelease!);
+                Assert.Equal(source.InstallDir, retained.InstallDir);
+                Assert.Equal(source.InstallStatePath, retained.InstallStatePath);
+            }
+            else
+            {
+                Assert.NotEqual(servicePath, RuntimeServiceState.SnapshotPath(active));
+                Assert.Equal(RuntimeStore.InstallationId(active), RuntimeServiceState.Read(active)?.InstallationId);
+            }
             RuntimeServiceState.RequireLaunch(active, serviceStart: false);
             var activeTicket = RuntimeStore.Begin(active, actor, Environment.ProcessPath!);
             RuntimeStore.AbortBeforeStart(active, activeTicket, actor);
-            Assert.Equal(originalService, await File.ReadAllBytesAsync(servicePath));
+            if (originalService is null) Assert.False(File.Exists(servicePath));
+            else Assert.Equal(originalService, await File.ReadAllBytesAsync(servicePath));
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(active.InstallDir, "game.exe")));
             Assert.Equal(new[] { "game.exe" }, Directory.GetFiles(active.InstallDir).Select(Path.GetFileName));
             Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));

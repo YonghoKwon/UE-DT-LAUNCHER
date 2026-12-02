@@ -5,171 +5,256 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private bool CanChangeInstallLocation => OperatingSystem.IsWindows() && !_config.IsManagedDeployment &&
-        _configurationError is null && HasProject && !_running && !_trayExitPending && !_readOnlyRecoveryFollowUp &&
-        _viewModel.GeneralState == GeneralLauncherState.NotInstalled;
-
-    private bool CanReinstallAtNewLocation => OperatingSystem.IsWindows() && !_config.IsManagedDeployment &&
-        _configurationError is null && HasProject && !_running && !_trayExitPending && !_readOnlyRecoveryFollowUp &&
-        _viewModel.ProjectStatus is { IsInstalled: true } &&
-        _viewModel.GeneralState is GeneralLauncherState.Ready or GeneralLauncherState.UpdateAvailable;
+    private Window? _installLocationDialog;
+    private string? _installLocationNotice;
 
     private bool IsSameInstallLocationSelection(LauncherConfig displayed, string path, LauncherUiOperationContext context) =>
         ReferenceEquals(displayed, _config) && ConfigPath == path && context == CaptureUiOperation();
 
-    private Control? InstallLocationSettings(Func<Window> dialog, TextBlock feedback)
+    private string? InstallLocationBlockReason()
     {
-        var installedDirectory = SelectedInstallDirectory();
-        if (!_config.IsManagedDeployment && !OperatingSystem.IsWindows() && installedDirectory is null) return null;
-        var panel = SettingsPanel();
-        if (_config.IsManagedDeployment)
-        {
-            panel.Children.Add(KeyValue("프로젝트 설치 위치", "업데이트 서비스에서 관리"));
-            if (installedDirectory is not null) panel.Children.Add(KeyValue("현재 경로", installedDirectory));
-        }
-        else
-        {
-            string? path = installedDirectory;
-            if (path is null && _configurationError is null && HasProject)
-            {
-                try { path = PortableInstallLocation.ConfiguredRoot(_config, ConfigPath, _selectedProject.ProjectId); }
-                catch (Exception error) when (error is ArgumentException or IOException or InvalidOperationException) { }
-            }
-            if (path is not null) panel.Children.Add(KeyValue("프로젝트 설치 위치", path));
-            if (OperatingSystem.IsWindows() && _configurationError is null && HasProject)
-            {
-                var change = EnterpriseButton("변경", "settings-install-location-change", async (sender, _) =>
-                {
-                    if (sender is not Button button || !button.IsEnabled) return;
-                    button.IsEnabled = false;
-                    try { await ChangeInstallLocationAsync(dialog(), feedback); }
-                    finally { if (dialog().IsVisible) button.IsEnabled = CanChangeInstallLocation; }
-                }, tracked: false);
-                change.IsEnabled = CanChangeInstallLocation;
-                panel.Children.Add(change);
-                if (!change.IsEnabled)
-                    panel.Children.Add(Muted(_viewModel.GeneralState is GeneralLauncherState.Ready or GeneralLauncherState.UpdateAvailable
-                        ? "첫 설치 전에 위치를 변경할 수 있습니다."
-                        : "배포와 설치 상태를 먼저 확인해 주세요.", LauncherVisualTokens.FontCaption));
-                if (_viewModel.ProjectStatus is { IsInstalled: true })
-                {
-                    var reinstall = EnterpriseButton("새 위치에 다시 설치", "settings-install-location-reinstall",
-                        async (sender, _) =>
-                        {
-                            if (sender is not Button button || !button.IsEnabled) return;
-                            button.IsEnabled = false;
-                            try { await ChangeInstallLocationAsync(dialog(), feedback, reinstall: true); }
-                            finally { if (dialog().IsVisible) button.IsEnabled = CanReinstallAtNewLocation; }
-                        }, tracked: false);
-                    reinstall.IsEnabled = CanReinstallAtNewLocation;
-                    panel.Children.Add(reinstall);
-                }
-            }
-        }
-        if (installedDirectory is not null)
-            panel.Children.Add(EnterpriseButton("설치 폴더", "open-folder", (_, _) => OpenInstallFolder(), tracked: false));
-        return panel.Children.Count == 0 ? null : panel;
+        if (_config.IsManagedDeployment) return "설치 위치는 업데이트 서비스에서 관리합니다. PC 관리자에게 요청해 주세요.";
+        if (_configurationError is not null || !HasProject) return "런처 설정과 프로젝트를 확인해 주세요.";
+        if (_running || _trayExitPending) return "진행 중인 작업을 마친 뒤 다시 선택해 주세요.";
+        if (_viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked) return "프로그램을 종료하고 실행 상태를 다시 확인해 주세요.";
+        if (_readOnlyRecoveryFollowUp || _viewModel.GeneralState is not
+            (GeneralLauncherState.NotInstalled or GeneralLauncherState.Ready or GeneralLauncherState.UpdateAvailable))
+            return "배포와 설치 상태를 먼저 확인해 주세요.";
+        return null;
     }
 
-    private async Task ChangeInstallLocationAsync(Window dialog, TextBlock feedback, bool reinstall = false)
+    private Control? InstallLocationSettings(Func<Window> owner)
     {
-        bool CanChange() => reinstall ? CanReinstallAtNewLocation : CanChangeInstallLocation;
-        if (!CanChange()) return;
-        if (!dialog.StorageProvider.CanPickFolder)
+        if (!OperatingSystem.IsWindows() && !_config.IsManagedDeployment && SelectedInstallDirectory() is null)
+            return null;
+        var panel = SettingsPanel(InstallLocationSummary());
+        if (OperatingSystem.IsWindows())
+            panel.Children.Add(EnterpriseButton("변경", "settings-install-location-change", async (_, _) =>
+            {
+                await ShowInstallLocationAsync(owner());
+                if (owner().IsVisible) panel.Children[0] = InstallLocationSummary();
+            }, tracked: false));
+        return panel;
+    }
+
+    private Control InstallLocationSummary()
+    {
+        var panel = SettingsPanel();
+        if (HasProject) panel.Children.Add(KeyValue("프로젝트", _selectedProject.DisplayName));
+        var installed = SelectedInstallDirectory();
+        string? path = installed;
+        if (_config.IsManagedDeployment)
+            panel.Children.Add(KeyValue("프로젝트 설치 위치", "업데이트 서비스에서 관리"));
+        else if (path is null && _configurationError is null && HasProject)
         {
-            feedback.Text = "폴더 선택기를 열 수 없습니다.";
+            try { path = PortableInstallLocation.ConfiguredRoot(_config, ConfigPath, _selectedProject.ProjectId); }
+            catch (Exception error) when (error is ArgumentException or IOException or InvalidOperationException)
+            { panel.Children.Add(Muted("설치 경로를 읽을 수 없습니다. 설정과 폴더 접근 권한을 확인해 주세요.", 14)); }
+        }
+        if (path is not null) panel.Children.Add(KeyValue("현재 경로", path));
+        else if (!_config.IsManagedDeployment && panel.Children.Count == 0)
+            panel.Children.Add(Muted("프로젝트의 설치 상태를 먼저 확인해 주세요.", 14));
+        if (installed is not null)
+            panel.Children.Add(EnterpriseButton("설치 폴더", "open-folder", (_, _) => OpenInstallFolder(), tracked: false));
+        return panel;
+    }
+
+    private Button InstallLocationEntry(string id) => EnterpriseButton("설치 위치", id,
+        async (_, _) => await ShowInstallLocationAsync(PresentationWindow), tracked: false, icon: LauncherIconKind.Folder);
+
+    internal async Task ShowInstallLocationAsync(Window owner, Func<Window, Task<string?>>? pickFolder = null)
+    {
+        if (_installLocationDialog is { IsVisible: true } open)
+        {
+            open.Activate();
             return;
         }
+        // The card overview tracks each project independently. Load the selected
+        // project's exact status before deciding whether its installation can move.
+        if (ShowsProjectCards && HasProject && !_running && !CatalogFailed)
+            await OpenProjectCardAsync(_selectedProject);
+        if (_windowClosed || !owner.IsVisible)
+        {
+            _installLocationNotice = "런처를 열고 설치 위치를 다시 선택해 주세요.";
+            if (!_windowClosed) Build();
+            return;
+        }
+
+        var feedback = CopyFeedback("install-location-feedback");
+        var panel = SettingsPanel(InstallLocationSummary());
+        if (InstallLocationBlockReason() is { } reason)
+            panel.Children.Add(Muted(reason, LauncherVisualTokens.FontBody));
+        var previous = _viewModel.ProjectStatus is { IsInstalled: false, PreviousInstallation: { } prior } ? prior.Release : null;
+        CheckBox? movePrevious = null;
+        if (previous is not null)
+        {
+            panel.Children.Add(KeyValue("이전 설치 버전", previous.Version));
+            movePrevious = Identify(new CheckBox { Content = "이전 버전을 새 위치에 옮기기" },
+                "install-location-move-previous", "이전 버전을 새 위치에 옮기기");
+            panel.Children.Add(movePrevious);
+            panel.Children.Add(Muted("선택하지 않으면 이전 설치를 보관하고 선택한 업데이트를 새 위치에 설치합니다.",
+                LauncherVisualTokens.FontBody));
+        }
+
+        Window? dialog = null;
+        var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
+        var change = EnterpriseButton("변경", "install-location-change", async (sender, _) =>
+        {
+            if (sender is not Button button || !button.IsEnabled || dialog is null) return;
+            button.IsEnabled = false;
+            try { await ChangeInstallLocationAsync(dialog, feedback, previous, movePrevious?.IsChecked == true, pickFolder); }
+            finally { if (dialog.IsVisible) button.IsEnabled = true; }
+        }, primary: true, tracked: false);
+        dialog = AccessibleDialog(owner, "설치 위치", panel, feedback, close, change);
+        _installLocationDialog = dialog;
+        try { await dialog.ShowDialog(owner); }
+        finally { if (ReferenceEquals(_installLocationDialog, dialog)) _installLocationDialog = null; }
+    }
+
+    private void LocationFeedback(Window dialog, TextBlock feedback, string message, bool persist = false)
+    {
+        feedback.Text = message;
+        if (!dialog.IsVisible || persist)
+        {
+            _installLocationNotice = message;
+            if (!_windowClosed) Build();
+        }
+    }
+
+    private async Task ChangeInstallLocationAsync(Window dialog, TextBlock feedback, ReleaseSelection? previous,
+        bool movePrevious, Func<Window, Task<string?>>? pickFolder)
+    {
+        _installLocationNotice = null;
+        feedback.Text = "";
+        if (InstallLocationBlockReason() is { } reason)
+        {
+            LocationFeedback(dialog, feedback, reason);
+            return;
+        }
+        if (pickFolder is null && !dialog.StorageProvider.CanPickFolder)
+        {
+            LocationFeedback(dialog, feedback, "폴더 선택기를 열 수 없습니다. 런처를 다시 열어 선택해 주세요.");
+            return;
+        }
+
         var displayed = _config;
         var path = ConfigPath;
+        var originalState = _viewModel.GeneralState;
+        var expectedStatus = _viewModel.ProjectStatus;
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         void OnClosed(object? sender, EventArgs args) => cancellation.Cancel();
         dialog.Closed += OnClosed;
         var started = false;
-        var originalState = _viewModel.GeneralState;
+        var installing = false;
+        var confirmed = false;
         try
         {
-            var context = CaptureUiOperation();
-            bool SelectionMatches() => dialog.IsVisible && IsSameInstallLocationSelection(displayed, path, context);
+            var displayedContext = CaptureUiOperation();
+            bool SelectionMatches() => IsPresentationVisible && IsSameInstallLocationSelection(displayed, path, displayedContext) &&
+                _viewModel.ProjectStatus == expectedStatus;
+            if (expectedStatus?.PreviousInstallation?.Release != previous && expectedStatus is { IsInstalled: false })
+                throw new InvalidOperationException("이전 설치가 바뀌었습니다. 상태를 다시 확인해 주세요.");
+            var context = movePrevious && previous is not null
+                ? displayedContext with { Selection = previous, VersionPolicy = "exact", RequestedVersion = previous.Version }
+                : displayedContext;
+            var retained = movePrevious ? null : previous;
+            installing = expectedStatus?.IsInstalled == true || previous is not null;
             var change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);
             token.ThrowIfCancellationRequested();
-            if (!dialog.IsVisible) return;
-            if (!CanChange() || !SelectionMatches())
-                throw new InvalidOperationException("설치 대상이 바뀌었습니다. 상태를 다시 확인해 주세요.");
-            var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            EnsureSelection(checkAvailability: true);
+            var folder = await (pickFolder ?? PickInstallDirectoryAsync)(dialog);
+            token.ThrowIfCancellationRequested();
+            EnsureSelection(checkAvailability: true);
+            if (folder is null)
             {
-                Title = "프로젝트 설치 폴더 선택",
-                AllowMultiple = false
-            });
-            if (folders.Count == 0 || token.IsCancellationRequested) return;
-            using var selectedFolder = folders.Single();
-            if (!CanChange() || !SelectionMatches())
-                throw new InvalidOperationException("설치 대상이 바뀌었습니다. 상태를 다시 확인해 주세요.");
-            var folder = selectedFolder.TryGetLocalPath()
-                ?? throw new IOException("로컬 설치 폴더를 선택해 주세요.");
+                LocationFeedback(dialog, feedback, "선택된 폴더가 없습니다. 새 설치 폴더를 다시 선택해 주세요.");
+                return;
+            }
+
             var original = PortableInstallLocation.ConfiguredRoot(displayed, path, context.ProjectId);
-            if (!reinstall && SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(original),
+            if (!installing && SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(original),
                 Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))))
             {
-                feedback.Text = "현재 설정과 같은 폴더입니다.";
+                LocationFeedback(dialog, feedback, "현재 설정과 같은 폴더입니다.");
                 return;
             }
 
             _running = started = true;
-            BeginTrayWork(showInstall: reinstall);
+            if (installing) BeginTrayWork(showInstall: true);
             SetBusy(true);
             feedback.Text = "설치 위치와 여유 공간을 확인하고 있습니다.";
-            var reinstallPlan = reinstall
-                ? await Task.Run(() => change.PrepareReinstallAsync(folder, token), token) : null;
-            var plan = reinstallPlan?.Destination ?? await Task.Run(() => change.PrepareAsync(folder, token), token);
-            token.ThrowIfCancellationRequested();
-            if (!SelectionMatches()) throw new InvalidOperationException("설치 대상이 바뀌었습니다. 상태를 다시 확인해 주세요.");
-            var label = reinstall ? "이 배포의 새 설치 위치"
+            var installPlan = installing
+                ? await Task.Run(() => change.PrepareReinstallAsync(folder, token, retained), token)
+                : null;
+            var plan = installPlan?.Destination ?? await Task.Run(() => change.PrepareAsync(folder, token), token);
+            EnsureSelection();
+            var label = installing ? "이 배포의 새 설치 위치"
                 : change.ChangesProjectOverride ? "이 프로젝트의 새 설치 위치" : "모든 프로젝트의 새 설치 위치";
             var confirmation = SettingsPanel(KeyValue(label, plan.Root));
             if (!SafePath.FileSystemComparer.Equals(plan.Root, plan.InstallDirectory))
                 confirmation.Children.Add(KeyValue("선택한 배포의 실제 경로", plan.InstallDirectory));
-            if (reinstall)
+            if (installing)
             {
                 confirmation.Children.Add(KeyValue("기존 설치 위치", plan.ExistingConfiguration.InstallDir));
-                confirmation.Children.Add(Muted("파일을 새 위치에 내려받아 검증한 뒤 전환합니다. 기존 설치와 데이터는 보관합니다.",
-                    LauncherVisualTokens.FontBody));
+                if (installPlan?.Target.SelectedRelease is { } selected)
+                    confirmation.Children.Add(KeyValue("새 위치에 설치할 버전", selected.Version));
+                var message = retained is null
+                    ? "설치한 앱을 새 위치에 다시 설치할까요? 파일 검증 뒤 선택 위치를 전환합니다. 기존 파일과 사용자 데이터는 보관합니다."
+                    : "이전 설치를 보관하고 선택한 업데이트를 새 위치에 설치할까요? 파일 검증 뒤 이번 배포의 경로를 전환합니다.";
+                confirmation.Children.Add(Muted(message, LauncherVisualTokens.FontBody));
             }
-            else confirmation.Children.Add(Muted("이미 설치된 앱은 그대로 유지됩니다.", LauncherVisualTokens.FontBody));
-            var title = reinstall ? "새 위치에 다시 설치 확인" : "프로젝트 설치 위치 변경 확인";
-            var accept = reinstall ? "다시 설치" : "변경 저장";
-            if (!await ShowConfirmationAsync(title, confirmation, accept, ownerOverride: dialog))
+            var title = retained is not null ? "새 위치에 업데이트 확인"
+                : installing ? "새 위치에 다시 설치 확인" : "프로젝트 설치 위치 변경 확인";
+            var accept = retained is not null ? "업데이트 설치" : installing ? "다시 설치" : "변경 저장";
+            confirmed = await ShowConfirmationAsync(title, confirmation, accept, ownerOverride: dialog);
+            token.ThrowIfCancellationRequested();
+            if (!confirmed)
             {
-                feedback.Text = "";
+                LocationFeedback(dialog, feedback, IsPresentationVisible ? "기존 설치 위치를 계속 사용합니다."
+                    : "런처를 열고 설치 위치를 다시 선택해 주세요.");
                 return;
             }
-            token.ThrowIfCancellationRequested();
-            if (!SelectionMatches()) throw new InvalidOperationException("설치 대상이 바뀌었습니다. 상태를 다시 확인해 주세요.");
-            if (reinstallPlan is null) await Task.Run(() => change.Apply(plan, token), token);
+
+            EnsureSelection();
+            if (installPlan is null) await Task.Run(() => change.Apply(plan, token), token);
             else
             {
                 dialog.Closed -= OnClosed;
                 _operationCancellation = cancellation;
                 feedback.Text = "새 위치에 설치하고 있습니다. 전환 전에는 기존 위치를 사용합니다.";
                 var progress = CreateUiProgress();
-                await Task.Run(() => change.ReinstallAsync(reinstallPlan, progress, token), token);
+                await Task.Run(() => change.ReinstallAsync(installPlan, progress, token), token);
                 RecordTrayWorkResult(TrayWorkResult.Completed);
-                _presentation.Complete("새 설치 위치로 전환했습니다.");
+            }
+            _readOnlyRecoveryFollowUp = true;
+
+            void EnsureSelection(bool checkAvailability = false)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!dialog.IsVisible || !SelectionMatches())
+                    throw new InvalidOperationException("설치 대상이 바뀌었거나 런처 창이 닫혔습니다. 상태를 다시 확인해 주세요.");
+                if (checkAvailability && InstallLocationBlockReason() is { } blocked)
+                    throw new InvalidOperationException(blocked);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
-        { if (reinstall) RecordTrayWorkResult(TrayWorkResult.Cancelled); return; }
-        catch (UnauthorizedAccessException)
         {
-            if (reinstall) RecordTrayWorkResult(TrayWorkResult.Failed);
-            feedback.Text = "폴더나 설정 파일에 쓸 권한을 확인해 주세요.";
+            if (started && installing) RecordTrayWorkResult(TrayWorkResult.Cancelled);
+            LocationFeedback(dialog, feedback, confirmed
+                ? "설치가 중단됐습니다. 기존 설치 위치를 계속 사용합니다."
+                : "설치 위치 선택이 중단됐습니다.");
             return;
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
-            if (reinstall) RecordTrayWorkResult(TrayWorkResult.Failed);
-            feedback.Text = DiagnosticRedactor.Redact(error.Message);
+            if (started && installing) RecordTrayWorkResult(TrayWorkResult.Failed);
+            var uiError = LauncherUiError.From(error);
+            var message = error is UnauthorizedAccessException ? "폴더나 설정 파일에 쓸 권한을 확인해 주세요."
+                : error is RuntimeBlockedException or HttpRequestException ? uiError.Message
+                : DiagnosticRedactor.Redact(error.Message);
+            AppendLog($"[{uiError.SupportId}] 설치 위치: {uiError.Code}", true);
+            LocationFeedback(dialog, feedback, $"{message} 지원 ID: {uiError.SupportId}");
             return;
         }
         finally
@@ -177,20 +262,54 @@ public sealed partial class MainWindow
             dialog.Closed -= OnClosed;
             if (started)
             {
-                if (reinstall)
-                {
-                    _viewModel.GeneralState = originalState;
-                    _viewModel.WorkflowStage = LauncherWorkflowStage.None;
-                }
+                _viewModel.GeneralState = originalState;
+                _viewModel.WorkflowStage = LauncherWorkflowStage.None;
                 FinishUiOperation();
             }
         }
+
+        var notice = installing ? "새 설치 위치로 전환했습니다." : "설치 위치를 저장했습니다.";
         if (dialog.IsVisible) dialog.Close();
+        LocationFeedback(dialog, feedback, notice, persist: true);
         if (!_windowClosed && !_trayExitPending)
         {
-            try { await ReloadDisplayConfigurationAsync(ReadDisplayConfig(path)); }
+            try
+            {
+                await ReloadDisplayConfigurationAsync(ReadDisplayConfig(path));
+                if (_configurationError is not null || !ShowsProjectCards && _viewModel.ProjectStatus is null)
+                {
+                    _readOnlyRecoveryFollowUp = true;
+                    LocationFeedback(dialog, feedback, notice + " 상태 확인을 눌러 다시 확인해 주세요.", persist: true);
+                }
+                else
+                {
+                    _readOnlyRecoveryFollowUp = false;
+                    Build();
+                }
+            }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
-            { SetStatus("설치 위치를 저장했습니다. 설정을 다시 읽어 확인해 주세요."); }
+            {
+                _readOnlyRecoveryFollowUp = true;
+                LocationFeedback(dialog, feedback, notice + " 상태 확인을 눌러 다시 확인해 주세요.", persist: true);
+            }
+        }
+    }
+
+    private static async Task<string?> PickInstallDirectoryAsync(Window dialog)
+    {
+        var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "프로젝트 설치 폴더 선택",
+            AllowMultiple = false
+        });
+        try
+        {
+            if (folders.Count == 0) return null;
+            return folders.Single().TryGetLocalPath() ?? throw new IOException("로컬 설치 폴더를 선택해 주세요.");
+        }
+        finally
+        {
+            foreach (var folder in folders) folder.Dispose();
         }
     }
 }
