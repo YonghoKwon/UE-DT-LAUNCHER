@@ -295,8 +295,7 @@ internal sealed partial class PortableInstallLocation
 
     private static void RequireReinstallIdle(LauncherConfig config)
     {
-        if (File.Exists(UpdateTransactionManager.JournalPath(config)) ||
-            config.SimpleLayout is { } simple && File.Exists(simple.JournalPath))
+        if (File.Exists(UpdateTransactionManager.JournalPath(config)))
             throw new InvalidOperationException("완료되지 않은 설치 또는 복원을 먼저 복구해 주세요.");
         new OperationRegistry(Path.Combine(config.StateRootDir, "operations")).RequireRelocationIdle(config.SelectedRelease);
     }

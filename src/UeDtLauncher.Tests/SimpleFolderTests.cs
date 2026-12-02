@@ -88,7 +88,8 @@ public sealed class SimpleFolderTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0,
             listen => listen.UseHttps(pfx, "test-certificate")));
         await using var server = builder.Build();
-        var payloads = new Dictionary<string, byte[]> { ["1.0.0"] = "version-one"u8.ToArray(), ["2.0.0"] = "version-two"u8.ToArray() };
+        var payloads = new Dictionary<string, byte[]> { ["1.0.0"] = "version-one"u8.ToArray(),
+            ["2.0.0"] = "version-two"u8.ToArray(), ["3.0.0"] = "version-three"u8.ToArray() };
         var manifests = new Dictionary<string, string>();
         var response = "";
         IResult Auth(HttpContext context, Func<IResult> reply) =>
@@ -160,6 +161,17 @@ public sealed class SimpleFolderTests
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal(destination, first.InstallDir);
             Assert.NotNull(first.SimpleLayout);
+            first.RuntimeData = new RuntimeDataOptions { Enabled = true, RootDirectory = Path.Combine(root.FullName, "runtime-user-data") };
+            var requester = RuntimeIdentities.Current();
+            var data = Assert.IsType<RuntimeDataPlan>(RuntimeDataPolicy.Plan(first, requester, Guid.NewGuid().ToString("N")));
+            Assert.Equal(first.SelectedRelease!.ReleaseId, data.ReleaseId);
+            Assert.Contains(first.InstallDir, data.ProtectedDirectories);
+            if (OperatingSystem.IsLinux())
+            {
+                File.SetUnixFileMode(firstPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                await Install(await Current());
+                Assert.NotEqual(0, (int)(File.GetUnixFileMode(firstPath) & UnixFileMode.UserExecute));
+            }
             var notes = Path.Combine(destination, "operator-note.txt");
             await File.WriteAllTextAsync(notes, "my notes");
 
@@ -168,7 +180,9 @@ public sealed class SimpleFolderTests
             Assert.Equal(first.InstallDir, second.InstallDir);
             Assert.Equal(RuntimeStore.RecordPath(first), RuntimeStore.RecordPath(second));
             Assert.Equal(LauncherPaths.UpdateLockPath(first), LauncherPaths.UpdateLockPath(second));
-            var requester = RuntimeIdentities.Current();
+            var query = await ReadStatus(configPath);
+            Assert.Equal("update-available", query.GetProperty("state").GetString());
+            Assert.Equal("1.0.0", query.GetProperty("installedVersion").GetString());
             var ticket = RuntimeStore.Begin(first, requester, Environment.ProcessPath!);
             await Assert.ThrowsAsync<RuntimeBlockedException>(() => Install(second));
             RuntimeStore.AbortBeforeStart(first, ticket, requester);
@@ -185,17 +199,29 @@ public sealed class SimpleFolderTests
                 Assert.Equal(["operator-note.txt"], paths);
                 return Task.FromResult(true);
             };
+            var oldStages = Directory.GetDirectories(root.FullName, "DT App.stage-*").ToHashSet();
+            string? unexpected = null;
             foreach (var point in new[] { "previous-displaced", "live-preserved", "incoming-active" })
             {
                 SimpleFolderSwap.Fault.Value = phase =>
                 {
-                    if (phase == point) throw new IOException("intentional interrupted swap");
+                    if (phase != point) return;
+                    if (point == "live-preserved")
+                    {
+                        var stage = Assert.Single(Directory.GetDirectories(root.FullName, "DT App.stage-*").Except(oldStages));
+                        unexpected = Path.Combine(stage, "outside-work.txt");
+                        File.WriteAllText(unexpected, "operator file arrived after staging");
+                        oldStages.Add(stage);
+                    }
+                    throw new IOException("intentional interrupted swap");
                 };
                 await Assert.ThrowsAsync<IOException>(() => Install(second));
                 Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
                 Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
                 Assert.False(File.Exists(second.SimpleLayout!.JournalPath));
             }
+            Assert.Equal("operator file arrived after staging", await File.ReadAllTextAsync(unexpected!));
+            Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(unexpected!)!, "game.exe")));
             SimpleFolderSwap.Fault.Value = null;
             await Install(second);
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(firstPath));
@@ -212,14 +238,26 @@ public sealed class SimpleFolderTests
             Recommend("1.0.0", 1);
             await Assert.ThrowsAsync<InvalidDataException>(Current);
             Recommend("2.0.0", 3);
+            second = await Current();
+            second.ConfirmSimpleFiles = (_, _) => Task.FromResult(true);
+            await Install(second);
+            Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.previous-*"));
+            Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.preserved-*"));
+            Recommend("3.0.0", 4);
+            await Install(await Current());
+            Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.previous-*"));
+            var preserved = Assert.Single(Directory.GetDirectories(root.FullName, "DT App.preserved-*"));
+            Assert.Equal("my notes", await File.ReadAllTextAsync(Path.Combine(preserved, "operator-note.txt")));
+            Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
             var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
             exact.VersionPolicy = "exact";
-            exact.RequestedVersion = "1.0.0";
+            exact.RequestedVersion = "2.0.0";
             await JsonFiles.WriteAsync(configPath, exact);
             Assert.Equal(0, await Program.MainAsync(["install-location", "set", other, "--move-installed", "--config", configPath]));
             Assert.Equal(other, (await Current()).InstallDir);
-            Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(Path.Combine(other, "game.exe")));
-            Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
+            Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(other, "game.exe")));
+            Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(firstPath));
+            Assert.Equal("my notes", await File.ReadAllTextAsync(Path.Combine(preserved, "operator-note.txt")));
         }
         finally
         {
@@ -240,6 +278,20 @@ public sealed class SimpleFolderTests
             Assert.True(await Program.MainAsync(arguments) == 0, errors.ToString());
         }
         finally { Console.SetError(previous); }
+    }
+
+    private static async Task<JsonElement> ReadStatus(string configPath)
+    {
+        var previous = Console.Out;
+        using var output = new StringWriter();
+        try
+        {
+            Console.SetOut(output);
+            Assert.Equal(0, await Program.MainAsync(["status", "--format", "json", "--config", configPath]));
+            using var document = JsonDocument.Parse(output.ToString());
+            return document.RootElement.GetProperty("installation").Clone();
+        }
+        finally { Console.SetOut(previous); }
     }
 
     private static X509Certificate2 Certificate()

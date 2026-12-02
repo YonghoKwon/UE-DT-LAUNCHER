@@ -199,14 +199,20 @@ public static class ManagedProjectStatusInspector
             }
 
             if (new FileInfo(installedPath).Length != file.Size ||
+                config.SimpleLayout is not null && !LauncherEngine.HasSimpleExecutableMode(installedPath, file.Executable) ||
                 !await hashMatches(installedPath, file.Sha256, token)) outcomes[index] = 2;
         }, cancellationToken);
         var missing = outcomes.Count(outcome => outcome == 1);
         var changed = outcomes.Count(outcome => outcome == 2);
 
         var installedVersion = installedManifest?.Version;
-        var sameSimpleRelease = config.SimpleLayout is not { } layout ||
-            layout.ReadInstallation(config.InstallDir)?.Release == config.SelectedRelease;
+        var activeSimple = config.SimpleLayout?.ReadInstallation(config.InstallDir)?.Release;
+        if (config.SimpleLayout is not null && installedManifest is not null &&
+            (activeSimple is null || activeSimple.Version != installedVersion ||
+                activeSimple.ProjectId != config.SelectedRelease?.ProjectId ||
+                activeSimple.Platform != config.SelectedRelease?.Platform))
+            throw new InvalidDataException("단순 폴더의 실제 설치 버전을 확인할 수 없습니다.");
+        var sameSimpleRelease = config.SimpleLayout is null || activeSimple == config.SelectedRelease;
         var updateRequired = installedManifest is null || !sameSimpleRelease ||
                              config.SimpleLayout is { } simpleState && File.Exists(simpleState.JournalPath)
                              || !string.Equals(installedVersion, availableManifest.Version, StringComparison.OrdinalIgnoreCase)

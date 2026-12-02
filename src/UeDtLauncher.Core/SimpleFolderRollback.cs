@@ -31,7 +31,7 @@ internal static class SimpleFolderRollback
         if (backupId is not (null or PreviousId)) return false;
         using var service = RuntimeServiceState.Lock(config);
         using var lease = InstallationMutationLease.AcquireMaintenance(config);
-        _ = SimpleFolderSwap.Recover(layout);
+        _ = SimpleFolderSwap.Recover(layout, log);
         var preview = Preview(config, layout);
         if (fingerprint is not null && preview?.MetadataFingerprint != fingerprint)
             throw new RollbackPreviewChangedException();
@@ -62,7 +62,7 @@ internal static class SimpleFolderRollback
         if (Preview(config, layout)?.MetadataFingerprint != preview.MetadataFingerprint ||
             layout.Inventory(layout.Root, current, config.Security.MaxManifestFiles).Fingerprint != approved.Fingerprint)
             throw new RollbackPreviewChangedException();
-        SimpleFolderSwap.Apply(layout, Guid.NewGuid().ToString("N"), previous.Stamp, rollback: true, token);
+        SimpleFolderSwap.Apply(layout, Guid.NewGuid().ToString("N"), previous.Stamp, rollback: true, token, log);
         log?.Invoke($"이전 폴더의 {previous.Release.Version} 버전으로 되돌렸습니다.");
         return true;
     }

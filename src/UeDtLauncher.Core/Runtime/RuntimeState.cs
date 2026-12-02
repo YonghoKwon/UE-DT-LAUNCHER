@@ -53,7 +53,7 @@ public static class RuntimeStore
         var value = document.RootElement.Deserialize<RuntimeRecord>(JsonFiles.Options) ?? throw new InvalidDataException("Invalid runtime record.");
         if (value.SchemaVersion != 1 || value.InstallationId != InstallationId(config) || !Enum.IsDefined(value.State)) throw new InvalidDataException("Runtime record identity mismatch.");
         ValidateRecord(value);
-        if (value.RuntimeData is { } plan) RuntimeDataPolicy.ValidateBinding(config, plan);
+        if (value.RuntimeData is { } plan) RuntimeDataPolicy.ValidateBinding(config, plan, value.State);
         return value;
     }
     internal static void RequireFields(JsonElement value, params string[] required)

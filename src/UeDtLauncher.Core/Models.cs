@@ -19,7 +19,6 @@ public sealed class LauncherConfig
     [JsonIgnore] internal PortableConfigGeneration? PortableConfigGeneration { get; set; }
     [JsonIgnore] internal SimpleInstallLayout? SimpleLayout { get; set; }
     [JsonIgnore] internal Func<IReadOnlyList<string>, CancellationToken, Task<bool>>? ConfirmSimpleFiles { get; set; }
-    [JsonIgnore] internal bool KeepSimpleStageCache { get; set; }
     [JsonIgnore] public ReleaseSelection? SelectedRelease { get; set; }
     [JsonIgnore] public ManagedClientPresentation? ManagedPresentation { get; set; }
     [JsonIgnore] public string? ManagedIntegrationWarning { get; set; }

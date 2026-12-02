@@ -73,10 +73,10 @@ public sealed partial class MainWindow
             throw new InvalidDataException("업데이트 서비스가 요청한 백업의 배포 선택을 확인하지 못했습니다. 상태를 다시 확인해 주세요.");
         return response.RollbackPreview;
     }
-    private async Task<bool> ConfirmPreviewAsync(RollbackPreview preview)
+    private async Task<bool> ConfirmPreviewAsync(RollbackPreview preview, Window? owner = null)
     {
         var info=new BackupInfo {PreviousVersion=preview.RestoresUninstalledState?"미설치 상태 (설치 파일 제거 가능)":preview.RestoreVersion,NewVersion=preview.CurrentVersion};
-        return await ConfirmRollback(preview.BackupId+" · "+preview.CreatedAtUtc,info);
+        return await ConfirmRollback(preview.BackupId+" · "+preview.CreatedAtUtc,info,owner);
     }
     private async Task<LauncherRestoreResult> RestoreManagedPreviewAsync(LauncherConfig config,RollbackPreview preview)
     {

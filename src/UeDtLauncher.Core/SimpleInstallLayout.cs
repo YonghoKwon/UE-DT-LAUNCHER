@@ -10,7 +10,8 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
     internal string LockPath => Root + ".launcher-lock";
     internal string JournalPath => Path.Combine(StateDirectory, "swap.json");
 
-    internal sealed record Installation(string Stamp, string Generation, ReleaseSelection Release, string CreatedAtUtc);
+    internal sealed record Installation(string Stamp, string Generation, ReleaseSelection Release, string CreatedAtUtc,
+        string? ManifestSha256 = null, string? StateSha256 = null);
     internal sealed record FolderEntry(string Name, long Length, long LastWriteUtc);
     internal sealed record FolderInventory(FolderEntry[] Entries, string[] Unmanaged)
     {
@@ -63,7 +64,6 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         var copy = config.CopyForSimpleWork();
         var state = SafePath.ResolveInsideChecked(StateDirectory, "work/" + attempt);
         copy.SimpleLayout = null;
-        copy.KeepSimpleStageCache = true;
         copy.InstallDir = Root + ".stage-" + attempt;
         copy.StagingDir = Path.Combine(state, "staging");
         copy.BackupDir = Path.Combine(state, "backups");
@@ -101,24 +101,80 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         return installation;
     }
 
-    internal void MarkStage(LauncherConfig staged, string attempt)
+    internal void MarkStage(LauncherConfig staged, string attempt, string signedManifest, InstallState state,
+        Dictionary<string, string> ownedFiles)
     {
         var directory = Path.Combine(staged.InstallDir, Metadata);
+        SimpleFolderSwap.RequireAbsent(directory);
         Directory.CreateDirectory(directory);
-        CopyMetadata(staged.InstalledManifestPath, ManifestPath(staged.InstallDir));
-        CopyMetadata(staged.InstallStatePath, StatePath(staged.InstallDir));
-        RuntimeStatePersistence.WriteSnapshot(MarkerPath(staged.InstallDir), new Installation(attempt, Generation,
-            staged.SelectedRelease!, DateTimeOffset.UtcNow.ToString("O")));
-        if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(staged.InstallDir);
-
-        static void CopyMetadata(string from, string to)
+        var manifestFile = WriteMetadata("installed-manifest.json", System.Text.Encoding.UTF8.GetBytes(signedManifest));
+        var stateFile = WriteMetadata("install-state.json", JsonSerializer.SerializeToUtf8Bytes(state, JsonFiles.Options));
+        var installation = new Installation(attempt, Generation, staged.SelectedRelease!, DateTimeOffset.UtcNow.ToString("O"),
+            manifestFile, stateFile);
+        WriteMetadata("identity.json", JsonSerializer.SerializeToUtf8Bytes(installation, JsonFiles.Options));
+        if (OperatingSystem.IsLinux())
         {
-            using var input = File.OpenRead(from);
-            using var output = new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            input.CopyTo(output);
+            RuntimeStatePersistence.FlushLinuxDirectory(directory);
+            RuntimeStatePersistence.FlushLinuxDirectory(staged.InstallDir);
+        }
+
+        string WriteMetadata(string name, byte[] bytes)
+        {
+            var relative = $"{Metadata}/{name}";
+            var path = SafePath.ResolveInsideChecked(staged.InstallDir, relative);
+            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            output.Write(bytes);
             output.Flush(flushToDisk: true);
+            var sha = Convert.ToHexString(SHA256.HashData(bytes));
+            ownedFiles.Add(relative, sha);
+            return sha;
         }
     }
+
+    internal bool TryRemoveRetired(string folder)
+    {
+        if (!Directory.Exists(folder)) return true;
+        var installed = ReadInstallation(folder);
+        if (installed is null) return RemoveOwnedFiles(folder, new Dictionary<string, string>());
+        var manifestPath = ManifestPath(folder);
+        var statePath = StatePath(folder);
+        if (installed.ManifestSha256 is not { } manifestHash || installed.StateSha256 is not { } stateHash ||
+            !Matches(manifestPath, manifestHash) || !Matches(statePath, stateHash)) return false;
+        var manifest = JsonFiles.ReadAsync<LauncherManifest>(manifestPath).GetAwaiter().GetResult();
+        LauncherEngine.ValidateManifest(manifest);
+        if (manifest.Version != installed.Release.Version || manifest.Platform != installed.Release.Platform ||
+            Inventory(folder, installed, 100_000).Unmanaged.Length != 0) return false;
+        var owned = manifest.Files.ToDictionary(file => file.Path, file => file.Sha256, SafePath.FileSystemComparer);
+        if (owned.Any(file => !Matches(SafePath.ResolveInsideChecked(folder, file.Key), file.Value))) return false;
+        owned.Add($"{Metadata}/installed-manifest.json", manifestHash);
+        owned.Add($"{Metadata}/install-state.json", stateHash);
+        owned.Add($"{Metadata}/identity.json", Hashing.Sha256FileAsync(MarkerPath(folder)).GetAwaiter().GetResult());
+        return RemoveOwnedFiles(folder, owned);
+    }
+
+    internal static bool RemoveOwnedFiles(string root, IReadOnlyDictionary<string, string> files)
+    {
+        try
+        {
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(root)!, root);
+            if (!Directory.Exists(root)) return true;
+            var directories = new HashSet<string>(SafePath.FileSystemComparer) { root };
+            foreach (var (relative, hash) in files)
+            {
+                var path = SafePath.ResolveInsideChecked(root, relative);
+                if (Matches(path, hash)) File.Delete(path);
+                for (var parent = Path.GetDirectoryName(path)!; directories.Add(parent); parent = Path.GetDirectoryName(parent)!) { }
+            }
+            foreach (var path in directories.OrderByDescending(path => path.Length))
+                if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
+                    Directory.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        return !Directory.Exists(root);
+    }
+
+    private static bool Matches(string path, string hash) =>
+        File.Exists(path) && Hashing.Sha256MatchesAsync(path, hash).GetAwaiter().GetResult();
 
     internal static void RejectMetadataPaths(LauncherManifest manifest)
     {

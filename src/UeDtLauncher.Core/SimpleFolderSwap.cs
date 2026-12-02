@@ -19,7 +19,8 @@ internal static class SimpleFolderSwap
     internal static string Stage(SimpleInstallLayout layout, string attempt) => layout.Root + ".stage-" + attempt;
     private static string Retired(SimpleInstallLayout layout, string attempt) => layout.Root + ".previous-" + attempt;
 
-    internal static void Apply(SimpleInstallLayout layout, string attempt, string incoming, bool rollback, CancellationToken token)
+    internal static void Apply(SimpleInstallLayout layout, string attempt, string incoming, bool rollback, CancellationToken token,
+        Action<string>? notice = null)
     {
         var live = layout.ReadInstallation(layout.Root);
         var previous = layout.ReadInstallation(layout.Previous);
@@ -55,13 +56,13 @@ internal static class SimpleFolderSwap
         }
         catch
         {
-            if (Recover(layout)) return;
+            if (Recover(layout, notice)) return;
             throw;
         }
-        _ = Recover(layout);
+        _ = Recover(layout, notice);
     }
 
-    internal static bool Recover(SimpleInstallLayout layout)
+    internal static bool Recover(SimpleInstallLayout layout, Action<string>? notice = null)
     {
         if (!File.Exists(layout.JournalPath)) return false;
         if (new FileInfo(layout.JournalPath).Length > 8192)
@@ -75,6 +76,8 @@ internal static class SimpleFolderSwap
             RequireIdentity(layout, layout.Root, journal.Incoming);
             if (journal.HadLive) RequireIdentity(layout, layout.Previous, journal.Live);
             else RequireAbsent(layout.Previous);
+            if (!journal.Rollback && journal.HadPrevious)
+                Retire(layout, journal, retired, notice);
             // The durable record remains authoritative when an external reader delays its removal.
             try { File.Delete(layout.JournalPath); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -112,6 +115,21 @@ internal static class SimpleFolderSwap
         else RequireAbsent(layout.Previous);
         File.Delete(layout.JournalPath);
         return false;
+    }
+
+    private static void Retire(SimpleInstallLayout layout, Journal journal, string retired, Action<string>? notice)
+    {
+        if (!Directory.Exists(retired)) return;
+        try
+        {
+            if (layout.ReadInstallation(retired)?.Stamp == journal.Previous && layout.TryRemoveRetired(retired)) return;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            InvalidDataException or InvalidOperationException or System.Text.Json.JsonException) { }
+        var preserved = layout.Root + ".preserved-" + journal.Attempt;
+        try { Move(retired, preserved); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { preserved = retired; }
+        notice?.Invoke($"직전보다 오래된 폴더에 별도 파일이나 변경된 기록이 있어 보존했습니다. {preserved}");
     }
 
     private static void Validate(Journal journal)

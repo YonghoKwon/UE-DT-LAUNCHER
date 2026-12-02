@@ -439,7 +439,7 @@ public sealed partial class MainWindow : Window
         finally { FinishUiOperation(); }
     }
 
-    private async Task RollbackLatestAsync()
+    private async Task RollbackLatestAsync(Window? owner = null)
     {
         if (_running || _trayExitPending) return;
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
@@ -462,7 +462,7 @@ public sealed partial class MainWindow : Window
                 : await Task.Run(() => BackupManager.ReadSelectionPreviewAsync(config));
             if (preview is null || !preview.CanRestore)
             { _presentation.Retry = CurrentContext(LauncherUiOperation.Check); SetStatus("복원할 수 있는 백업 정보를 확인해 주세요."); return; }
-            if (!await ConfirmPreviewAsync(preview))
+            if (!await ConfirmPreviewAsync(preview, owner))
             { _presentation.Restore(previousPresentation); _viewModel.GeneralState = previousState; return; }
             BeginOperation(LauncherUiOperation.Rollback);
             applying = true;
@@ -477,7 +477,7 @@ public sealed partial class MainWindow : Window
         finally { FinishUiOperation(); }
     }
 
-    private Task<bool> ConfirmRollback(string backupName, BackupInfo? info)
+    private Task<bool> ConfirmRollback(string backupName, BackupInfo? info, Window? owner = null)
     {
         return ShowConfirmationAsync("백업 복원 확인", new StackPanel
         {
@@ -487,7 +487,7 @@ public sealed partial class MainWindow : Window
             KeyValue("백업",backupName),KeyValue("현재 버전",info?.NewVersion??"기록 없음"),
             KeyValue("복원 상태",info?.PreviousVersion??"기록 없음"),
             Muted("다른 버전의 설치 경로로 전환하는 작업이 아닙니다. 설치 전 상태 백업은 선택 설치 파일을 제거할 수 있습니다.",14)}
-        }, "백업 복원");
+        }, "백업 복원", ownerOverride: owner);
     }
     private Task<bool> ConfirmDevLaunch(LauncherUiOperationContext context)
     {
