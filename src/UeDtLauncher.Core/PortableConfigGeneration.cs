@@ -1,16 +1,18 @@
 using System.Security.Cryptography;
+using System.Runtime.Versioning;
 
 namespace UeDtLauncher;
 
-/// <summary>Tracks the Windows portable settings bytes used to bind an installation.</summary>
+/// <summary>Tracks and locks the portable settings bytes used to bind an installation.</summary>
 internal sealed class PortableConfigGeneration(string path, byte[] source)
 {
     private readonly byte[] _digest = SHA256.HashData(source);
 
     internal FileStream OpenCurrent()
     {
-        // Windows will refuse replacement or in-place writes while a portable installation holds this read share.
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        // Windows refuses replacement with a held read share. Linux writers cooperate on the configuration inode.
+        var stream = OperatingSystem.IsLinux() ? OpenLinux(path, exclusive: false) :
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
             if (!SHA256.HashData(stream).AsSpan().SequenceEqual(_digest))
@@ -22,5 +24,32 @@ internal sealed class PortableConfigGeneration(string path, byte[] source)
             stream.Dispose();
             throw;
         }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static FileStream OpenLinux(string path, bool exclusive)
+    {
+        var stream = LinuxFileAccess.OpenRegularRead(path);
+        try
+        {
+            LinuxFileAccess.LockConfiguration(stream.SafeFileHandle, exclusive);
+            RequireCurrentLinuxFile(path, stream);
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void RequireCurrentLinuxFile(string path, FileStream locked)
+    {
+        using var current = LinuxFileAccess.OpenRegularRead(path);
+        var first = LinuxFileAccess.Inspect(locked.SafeFileHandle);
+        var second = LinuxFileAccess.Inspect(current.SafeFileHandle);
+        if (first.Device != second.Device || first.Inode != second.Inode)
+            throw new IOException("런처 설정 파일이 바뀌었습니다. 다시 읽은 뒤 작업해 주세요.");
     }
 }

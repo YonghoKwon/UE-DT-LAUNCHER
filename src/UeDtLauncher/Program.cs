@@ -23,7 +23,8 @@ public static partial class Program
     private static readonly string[] KnownSubcommands =
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
-        "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check"
+        "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release",
+        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location"
     };
 
     [STAThread]
@@ -244,7 +245,8 @@ public static partial class Program
             var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
             if (Has(args, "--help") || Has(args, "-h"))
             {
-                if (!(OperatingSystem.IsLinux() || command is "list" or "status") || !PrintCommandHelp(command, Console.Out)) PrintHelp();
+                if (!(OperatingSystem.IsLinux() || command is "list" or "status" or "install-location") ||
+                    !PrintCommandHelp(command, Console.Out)) PrintHelp();
                 return 0;
             }
 
@@ -258,6 +260,7 @@ public static partial class Program
                 "run" => await RunLauncherAsync(args.Skip(1).ToArray()),
                 "operation" => await RunOperationAsync(args.Skip(1).ToArray()),
                 "scheduled-check" => await RunScheduledCheckAsync(args.Skip(1).ToArray()),
+                "install-location" => await RunInstallLocationAsync(args[1..]),
                 "runtime" => await RunRuntimeCommandAsync(args.Skip(1).ToArray()),
                 "service" => await RunServiceAsync(args.Skip(1).ToArray()),
                 "rollback" => await RollbackAsync(args.Skip(1).ToArray()),

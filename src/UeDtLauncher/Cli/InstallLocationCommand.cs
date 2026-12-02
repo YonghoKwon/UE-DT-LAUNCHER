@@ -1,0 +1,126 @@
+using UeDtLauncher.Gui;
+
+namespace UeDtLauncher;
+
+public static partial class Program
+{
+    private static async Task<int> RunInstallLocationAsync(string[] args)
+    {
+        var action = args.FirstOrDefault();
+        if (action is not ("show" or "set"))
+            throw new CliArgumentException("install-location show 또는 install-location set <폴더>를 사용하세요.");
+        var changeFolder = action == "set";
+        var folder = changeFolder ? args.Skip(1).FirstOrDefault() : null;
+        if (changeFolder && (string.IsNullOrWhiteSpace(folder) || folder.StartsWith("--", StringComparison.Ordinal)))
+            throw new CliArgumentException("install-location set 뒤에 설치 폴더를 지정하세요.");
+
+        for (var index = changeFolder ? 2 : 1; index < args.Length; index++)
+        {
+            switch (args[index].ToLowerInvariant())
+            {
+                case "--config":
+                case "--layout" when changeFolder:
+                    index++;
+                    break;
+                case "--move-installed" when changeFolder:
+                case "--error-details":
+                    break;
+                default:
+                    throw new CliArgumentException("설치 위치의 옵션은 install-location --help에서 확인하세요.");
+            }
+        }
+        var layout = Get(args, "--layout");
+        if (layout is not (null or "versioned"))
+            throw new CliArgumentException("현재 이 명령의 --layout은 versioned를 지원합니다.");
+        var configPath = Path.GetFullPath(Get(args, "--config") ?? "launcher.config.json");
+        using var cancellation = new ConsoleCancellation();
+        var token = cancellation.Token;
+        var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath, token);
+        if (display.IsManagedDeployment)
+            throw new CliArgumentException("관리형 설치 위치는 업데이트 서비스에서 관리합니다. 관리자에게 문의하세요.");
+        if (display.TargetPlatform != LauncherBuildInfo.Platform)
+            throw new CliArgumentException("현재 PC의 플랫폼과 같은 런처 설정을 사용하세요.");
+        var project = display.ProjectId ?? "default";
+        ReleaseSidecar.Segment(project);
+        var distribution = !string.IsNullOrWhiteSpace(display.DistributionServerUrl);
+        if (layout is not null && !distribution)
+            throw new CliArgumentException("--layout versioned에는 배포 서버 등록 설정이 필요합니다.");
+        var configuredRoot = PortableInstallLocation.ConfiguredRoot(display, configPath, project);
+        if (!changeFolder)
+        {
+            ShowInstallLocation(display, project, configuredRoot, distribution);
+            return 0;
+        }
+
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder!));
+        var move = Has(args, "--move-installed");
+        if (!move && SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(configuredRoot), destination))
+        {
+            Console.WriteLine("현재 설정과 같은 폴더입니다. " + configuredRoot);
+            return 0;
+        }
+        ReleaseSelection? exact = null;
+        if (move && distribution)
+        {
+            var selected = await LauncherPaths.LoadResolvedAsync(configPath, token, readOnly: true);
+            using var http = SecureHttpClientFactory.Create(selected);
+            await CatalogResolver.ResolveAsync(selected, http, cancellationToken: token);
+            if (!selected.CatalogAuthenticated || selected.SelectedRelease is null)
+                throw new InvalidDataException("새 위치에 설치할 서명된 배포를 확인할 수 없습니다.");
+            exact = selected.SelectedRelease;
+        }
+        var context = new LauncherUiOperationContext(false, project, display.Environment, display.Channel,
+            display.TargetPlatform, display.VersionPolicy, display.RequestedVersion, exact);
+        var relocation = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
+        if (move)
+        {
+            var plan = await relocation.PrepareReinstallAsync(destination, token);
+            Console.WriteLine("서명된 배포를 새 위치에 내려받아 검증한 뒤 전환합니다. " + plan.Destination.InstallDirectory);
+            var progress = new ConsoleProgressReporter();
+            await relocation.ReinstallAsync(plan, progress.Report, token);
+            Console.WriteLine("새 설치 위치로 전환했습니다. " + plan.Destination.InstallDirectory);
+        }
+        else
+        {
+            var plan = await relocation.PrepareAsync(destination, token);
+            relocation.Apply(plan, token);
+            Console.WriteLine("설치 위치를 저장했습니다. " + plan.Root);
+            if (!SafePath.FileSystemComparer.Equals(plan.Root, plan.InstallDirectory))
+                Console.WriteLine("선택한 배포 경로 " + plan.InstallDirectory);
+        }
+        return 0;
+    }
+
+    private static void ShowInstallLocation(LauncherConfig config, string project, string root, bool distribution)
+    {
+        Console.WriteLine("설정의 설치 기본 폴더 " + root);
+        if (!distribution)
+        {
+            var legacyKey = PortableInstallLocations.LegacyKey(project, config.TargetPlatform);
+            if (PortableInstallLocations.Find(config, legacyKey, config.TargetPlatform) is { } location)
+                Console.WriteLine("선택한 설치 경로 " + location.InstallDirectory);
+            return;
+        }
+
+        var trackPrefix = string.Join('/', project, config.Environment, config.Channel) + "/";
+        if (config.VersionPolicy == "exact" && !string.IsNullOrWhiteSpace(config.RequestedVersion))
+        {
+            var selection = new ReleaseSelection(project, config.Environment, config.Channel, config.TargetPlatform, config.RequestedVersion);
+            selection.Validate();
+            var exact = PortableInstallLocations.Find(config, selection.ReleaseId, config.TargetPlatform)?.InstallDirectory ??
+                SafePath.ResolveInside(root, selection.ReleaseId);
+            Console.WriteLine("선택한 배포 경로 " + exact);
+            return;
+        }
+        Console.WriteLine("트랙 " + trackPrefix + config.TargetPlatform);
+        if (config.PortableInstallLocations is null) return;
+        foreach (var key in config.PortableInstallLocations.Keys
+            .Where(value => value.StartsWith(trackPrefix, SafePath.FileSystemComparison) &&
+                value.EndsWith("/" + config.TargetPlatform, SafePath.FileSystemComparison))
+            .Order(StringComparer.Ordinal))
+        {
+            if (PortableInstallLocations.Find(config, key, config.TargetPlatform) is { } location)
+                Console.WriteLine($"배포별 설치 경로 {key} · {location.InstallDirectory}");
+        }
+    }
+}

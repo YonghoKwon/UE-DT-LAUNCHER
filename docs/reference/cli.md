@@ -11,6 +11,7 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `gui`, `--gui`, `--cli` | GUI는 `--config`로 화면 설정을 지정합니다. `--cli` 뒤 기본 명령은 `run`입니다. `--build-info`는 실제 에디션·버전·커밋을 조회합니다. |
 | `list`, `status` | 등록된 portable 또는 관리형 설정의 조회 전용 명령. `--config`, `--format text\|json`. [출력 계약](#클라이언트-조회) |
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
+| `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정합니다. 이미 설치된 선택은 `--move-installed`, 버전형 등록 설정은 `--layout versioned`를 사용할 수 있습니다. [설치 위치 변경](../clients/linux.md#설치-위치-변경) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
 | `doctor`, `diagnostics export` | `doctor --config`는 읽기 전용이며 `--online`, `--format json\|text`를 지원합니다. export는 `--output`을 받습니다. [증상별 확인](../troubleshooting.md) |
 | `shortcuts create` | Windows에서 현재 사용자·에디션의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정하고, 기존 링크를 다른 등록 설정으로 전환할 때만 `--switch-profile`을 추가합니다. [바로가기](../clients/windows.md#시작과-바로가기) |

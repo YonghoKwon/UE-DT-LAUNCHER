@@ -25,13 +25,15 @@ public static partial class LauncherPaths
     {
         var fullConfigPath = Path.GetFullPath(configPath);
         LauncherConfig config;
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
             var original = await File.ReadAllBytesAsync(fullConfigPath, cancellationToken);
             await using var stream = new MemoryStream(original, writable: false);
             config = await JsonSerializer.DeserializeAsync<LauncherConfig>(stream, JsonFiles.Options, cancellationToken)
                 ?? throw new InvalidDataException("런처 설정을 읽을 수 없습니다.");
-            if (!config.IsManagedDeployment) config.PortableConfigGeneration = new(fullConfigPath, original);
+            if (!config.IsManagedDeployment && (!OperatingSystem.IsLinux() ||
+                (File.GetAttributes(fullConfigPath) & FileAttributes.ReparsePoint) == 0))
+                config.PortableConfigGeneration = new(fullConfigPath, original);
         }
         else config = await JsonFiles.ReadAsync<LauncherConfig>(fullConfigPath, cancellationToken);
         validateDisplay?.Invoke(config);

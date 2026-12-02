@@ -8,7 +8,8 @@ internal static class PortableInstallLocations
 
     internal static PortableInstallLocationOverride? Find(LauncherConfig config, string key, string platform)
     {
-        if (config.IsManagedDeployment || !OperatingSystem.IsWindows() || platform != "windows-x64" ||
+        if (config.IsManagedDeployment ||
+            !(OperatingSystem.IsWindows() && platform == "windows-x64" || OperatingSystem.IsLinux() && platform == "linux-x64") ||
             config.PortableInstallLocations is not { } locations)
             return null;
         if (locations.Count > MaximumLocations)

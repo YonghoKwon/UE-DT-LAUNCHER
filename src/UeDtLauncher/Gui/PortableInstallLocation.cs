@@ -10,6 +10,8 @@ internal sealed partial class PortableInstallLocation
 {
     private const int MaxWindowsPath = 259;
     private const int MaxWindowsDirectory = 247;
+    private const int LinuxPathCapacity = 4096;
+    private const int MaxLinuxComponent = 255;
     private static readonly string DownloadSuffix = ".download-" + new string('0', 32);
     private readonly string _configPath;
     private readonly byte[] _original;
@@ -115,7 +117,8 @@ internal sealed partial class PortableInstallLocation
 
     internal static Mutex OpenConfigurationSaveMutex(string configPath)
     {
-        var key = Path.GetFullPath(configPath).ToUpperInvariant();
+        var key = Path.GetFullPath(configPath);
+        if (OperatingSystem.IsWindows()) key = key.ToUpperInvariant();
         var lockId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
         return new Mutex(false, "UeDtLauncher.InstallLocation." + lockId);
     }
@@ -145,19 +148,27 @@ internal sealed partial class PortableInstallLocation
 
     private void SaveConfiguration(JsonObject updated, Action validate)
     {
-        var temporary = Path.Combine(Path.GetDirectoryName(_configPath)!, $".uedt-location-{Guid.NewGuid():N}.tmp");
+        using var original = OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(_configPath, exclusive: true) : null;
+        var directory = Path.GetDirectoryName(_configPath)!;
+        var temporary = Path.Combine(directory, $".uedt-location-{Guid.NewGuid():N}.tmp");
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write,
+            Share = FileShare.None, BufferSize = 4096, Options = FileOptions.WriteThrough };
+        if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         var created = false;
         try
         {
-            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                bufferSize: 4096, FileOptions.WriteThrough))
+            using (var output = new FileStream(temporary, options))
             {
                 created = true;
                 JsonSerializer.Serialize(output, updated, JsonFiles.Options);
+                if (OperatingSystem.IsLinux())
+                    LinuxFileAccess.PreserveAccess(output.SafeFileHandle, LinuxFileAccess.ReadMetadata(original!.SafeFileHandle));
                 output.Flush(flushToDisk: true);
             }
             validate();
+            if (OperatingSystem.IsLinux()) PortableConfigGeneration.RequireCurrentLinuxFile(_configPath, original!);
             File.Replace(temporary, _configPath, destinationBackupFileName: null);
+            if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(directory);
         }
         finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -173,6 +184,7 @@ internal sealed partial class PortableInstallLocation
     {
         if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             throw new InvalidOperationException("일반 로컬 설정 파일에서 설치 위치를 변경해 주세요.");
+        if (OperatingSystem.IsLinux()) using (LinuxFileAccess.OpenRegularRead(path)) { }
     }
 
     internal static void UpdateJson(JsonObject document, string projectId, string root, bool legacyOverride)
@@ -233,7 +245,7 @@ internal sealed partial class PortableInstallLocation
     internal static void ValidateDestination(Destination plan, Func<string, long?> available, bool resuming = false)
     {
         var volume = Path.GetPathRoot(plan.Root)!;
-        if (!Directory.Exists(plan.Root) || new DriveInfo(volume).DriveType != DriveType.Fixed)
+        if (!Directory.Exists(plan.Root) || !IsLocalDisk(plan.Root))
             throw new IOException("로컬 고정 드라이브의 폴더를 선택해 주세요.");
         SafePath.EnsureNoReparsePoints(volume, plan.InstallDirectory);
         var target = ExistingAttributes(plan.InstallDirectory);
@@ -249,19 +261,17 @@ internal sealed partial class PortableInstallLocation
         {
             var installed = SafePath.ResolveInside(plan.InstallDirectory, file);
             var staging = SafePath.ResolveInside(plan.StagingDirectory, file) + DownloadSuffix;
-            if (installed.Length > MaxWindowsPath || staging.Length > MaxWindowsPath ||
-                Path.GetDirectoryName(installed)!.Length > MaxWindowsDirectory ||
-                Path.GetDirectoryName(staging)!.Length > MaxWindowsDirectory)
+            if (PathTooLong(installed) || PathTooLong(staging))
                 throw new PathTooLongException("프로젝트 파일 경로가 너무 깁니다. 더 짧은 폴더를 선택해 주세요.");
         }
 
         var bytes = checked(plan.PayloadBytes + plan.PayloadBytes / 10);
         var stageVolume = Path.GetPathRoot(plan.StagingDirectory)!;
-        if (new DriveInfo(stageVolume).DriveType != DriveType.Fixed)
+        if (!IsLocalDisk(plan.StagingDirectory))
             throw new IOException("설치 준비 경로에 로컬 고정 드라이브가 필요합니다.");
         SafePath.EnsureNoReparsePoints(stageVolume, plan.StagingDirectory);
         if (bytes == 0) return;
-        if (SafePath.FileSystemComparer.Equals(VolumeIdentity(volume), VolumeIdentity(stageVolume)))
+        if (SafePath.FileSystemComparer.Equals(VolumeIdentity(plan.Root), VolumeIdentity(plan.StagingDirectory)))
             EnsureSpace(plan.Root, checked(bytes * 2), available);
         else
         {
@@ -278,10 +288,26 @@ internal sealed partial class PortableInstallLocation
             throw new IOException($"디스크 여유 공간이 부족합니다. 약 {DiskSpace.FormatBytes(required)} 필요, {DiskSpace.FormatBytes(free)} 사용 가능.");
     }
 
-    private static string VolumeIdentity(string volumeRoot)
+    private static bool PathTooLong(string path) => OperatingSystem.IsLinux()
+        ? Encoding.UTF8.GetByteCount(path) >= LinuxPathCapacity ||
+          path.Split('/').Any(part => Encoding.UTF8.GetByteCount(part) > MaxLinuxComponent)
+        : path.Length > MaxWindowsPath || Path.GetDirectoryName(path)!.Length > MaxWindowsDirectory;
+
+    private static bool IsLocalDisk(string path) => OperatingSystem.IsLinux()
+        ? DiskSpace.DriveFor(path)?.DriveType == DriveType.Fixed
+        : new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Fixed;
+
+    private static string VolumeIdentity(string path)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            // The selected staging directory may not exist on a first installation.
+            while (!Directory.Exists(path))
+                path = Path.GetDirectoryName(path) ?? throw new IOException("실제 로컬 볼륨을 확인할 수 없습니다.");
+            return LinuxFileAccess.DirectoryDevice(path).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         var identity = new StringBuilder(50);
-        if (!OperatingSystem.IsWindows() || !GetVolumeNameForVolumeMountPoint(volumeRoot, identity, identity.Capacity))
+        if (!OperatingSystem.IsWindows() || !GetVolumeNameForVolumeMountPoint(Path.GetPathRoot(path)!, identity, identity.Capacity))
             throw new IOException("실제 로컬 볼륨을 확인할 수 없습니다.");
         return identity.ToString();
     }
@@ -312,10 +338,13 @@ internal sealed partial class PortableInstallLocation
         {
             while (missing.TryPop(out var directory))
             {
-                if (CreateDirectory(directory, IntPtr.Zero)) { created.Push(directory); continue; }
+                var success = OperatingSystem.IsLinux() ? MkDir(directory, 0x1c0) == 0 : CreateDirectory(directory, IntPtr.Zero);
+                if (success) { created.Push(directory); continue; }
                 var error = Marshal.GetLastPInvokeError();
-                if (error == 5) throw new UnauthorizedAccessException("설치 하위 폴더를 만들 권한이 없습니다.");
-                if (error != 183) throw new IOException("설치 하위 폴더를 만들 수 없습니다.",
+                var linux = OperatingSystem.IsLinux();
+                if (linux ? error is 1 or 13 : error == 5)
+                    throw new UnauthorizedAccessException("설치 하위 폴더를 만들 권한이 없습니다.");
+                if (error != (linux ? 17 : 183)) throw new IOException("설치 하위 폴더를 만들 수 없습니다.",
                     new System.ComponentModel.Win32Exception(error));
                 SafePath.EnsureNoReparsePoints(root, directory);
             }
@@ -333,6 +362,8 @@ internal sealed partial class PortableInstallLocation
     [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateDirectory(string path, IntPtr securityAttributes);
+    [DllImport("libc", EntryPoint = "mkdir", SetLastError = true)]
+    private static extern int MkDir(string path, uint mode);
 
     private static FileAttributes? ExistingAttributes(string path)
     {

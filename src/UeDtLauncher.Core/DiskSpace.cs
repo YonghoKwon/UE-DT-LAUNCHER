@@ -6,16 +6,19 @@ internal static class DiskSpace
     {
         try
         {
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-            var drive = DriveInfo.GetDrives()
-                .Where(item => !Path.IsPathRooted(Path.GetRelativePath(item.RootDirectory.FullName, full)) &&
-                    Path.GetRelativePath(item.RootDirectory.FullName, full).Split(Path.DirectorySeparatorChar, 2)[0] != "..")
-                .OrderByDescending(item => item.RootDirectory.FullName.Length)
-                .FirstOrDefault();
-            return drive?.AvailableFreeSpace;
+            return DriveFor(directory)?.AvailableFreeSpace;
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
         { return null; }
+    }
+
+    internal static DriveInfo? DriveFor(string directory)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return DriveInfo.GetDrives()
+            .Where(item => SafePath.IsInside(item.RootDirectory.FullName, full, SafePath.FileSystemComparison))
+            .OrderByDescending(item => item.RootDirectory.FullName.Length)
+            .FirstOrDefault();
     }
 
     /// <summary>
