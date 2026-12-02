@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -9,7 +10,8 @@ internal enum AuthorityBoundary
 {
     GenerationWrite, GenerationFlush, GenerationRename, GenerationDirectoryFlush,
     HeadWrite, HeadFlush, BeforeHeadRename, HeadRename, HeadDirectoryFlush, AuditAppend,
-    BeforeCleanupDirectoryFlush, InitializationPrepared, InitializationPublished
+    BeforeCleanupDirectoryFlush, InitializationPrepared, InitializationPublished,
+    InitializationGateContended, InitializationReserved, WindowsStartupSharingRetry
 }
 
 internal static class AuthorityDisk
@@ -24,6 +26,142 @@ internal static class AuthorityDisk
     private const uint DeleteAccess = 0x00010000;
     private const uint GenericRead = 0x80000000;
     private const uint OpenExisting = 3;
+    private static readonly int[] WindowsStartupRetryDelays = [25, 50, 100, 200, 400, 800];
+
+    internal static T RetryWindowsStartupSharing<T>(string operation, Func<T> execute)
+    {
+        if (!OperatingSystem.IsWindows()) return execute();
+        var retries = 0;
+        var waitMilliseconds = 0;
+        int? firstError = null;
+        var completed = false;
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    var result = execute();
+                    completed = true;
+                    return result;
+                }
+                catch (Exception error) when (retries < WindowsStartupRetryDelays.Length &&
+                    WindowsStartupSharingError(error) is { } code)
+                {
+                    firstError ??= code;
+                    var delay = WindowsStartupRetryDelays[retries++];
+                    waitMilliseconds += delay;
+                    Reach(AuthorityBoundary.WindowsStartupSharingRetry);
+                    Thread.Sleep(delay);
+                }
+            }
+        }
+        finally
+        {
+            if (retries > 0)
+            {
+                var outcome = completed ? "completed" : "failed";
+                try
+                {
+                    Console.Error.WriteLine(FormattableString.Invariant(
+                        $"AuthorityWindowsRetry operation={operation} retries={retries} wait_ms={waitMilliseconds} first_error={firstError} outcome={outcome}"));
+                }
+                catch (IOException) { /* An unavailable log stream cannot change the operation result. */ }
+            }
+        }
+    }
+
+    private static int? WindowsStartupSharingError(Exception error)
+    {
+        for (Exception? current = error; current is IOException or UnauthorizedAccessException; current = current.InnerException)
+        {
+            if (current is AuthorityRootException { Kind: not AuthorityRootKind.Damaged }) return null;
+            if (current.HResult == unchecked((int)0x80070020)) return 32; // ERROR_SHARING_VIOLATION
+            if (current.HResult == unchecked((int)0x80070005)) return 5; // ERROR_ACCESS_DENIED can also mean an open NTFS child.
+            if (current.InnerException is Win32Exception { NativeErrorCode: 5 or 32 } native) return native.NativeErrorCode;
+        }
+        return null;
+    }
+
+    internal static void PublishInitializationDirectory(string source, string destination, Action revalidate)
+    {
+        var retry = false;
+        RetryWindowsStartupSharing("initialization-rename", () =>
+        {
+            if (retry) revalidate();
+            retry = true;
+            Rename(source, destination, directory: true);
+            return true;
+        });
+    }
+
+    // The gate leaves no file in the root. Even an invalid or interrupted root
+    // can be classified before creating the persistent writer/maintenance locks.
+    internal static IDisposable LockInitialization(string root)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            const uint backupSemantics = 0x02000000;
+            const int fileIdInfo = 18;
+            using var directory = CreateFile(ExtendedPath(root), 0, FileShare.ReadWrite | FileShare.Delete,
+                IntPtr.Zero, OpenExisting, backupSemantics, IntPtr.Zero);
+            if (directory.IsInvalid || !GetFileInformationByHandleEx(directory, fileIdInfo, out var id, 24))
+                throw NativeError("Identify authority root for initialization", Marshal.GetLastPInvokeError());
+            // Volume and file identity keep Windows path aliases on the same gate.
+            return new InitializationMutex(FormattableString.Invariant(
+                $"Global\\UeDtLauncher.AuthorityInit.{id.Volume:x16}.{id.FileLow:x16}.{id.FileHigh:x16}"));
+        }
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Authority storage supports Windows or Linux.");
+        var descriptor = OpenDirectory(root, DirectoryFlag | 0x80000); // O_DIRECTORY | O_CLOEXEC
+        if (descriptor < 0) throw NativeError("Open authority root for initialization lock", Marshal.GetLastPInvokeError());
+        var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        try
+        {
+            var started = Stopwatch.GetTimestamp();
+            var waiting = false;
+            while (Flock(handle, 2 | 4) != 0) // LOCK_EX | LOCK_NB
+            {
+                var error = Marshal.GetLastPInvokeError();
+                if (error is not (4 or 11) || Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(30))
+                    throw NativeError("Lock authority root for initialization", error);
+                if (!waiting)
+                {
+                    Reach(AuthorityBoundary.InitializationGateContended);
+                    waiting = true;
+                }
+                Thread.Sleep(20);
+            }
+            return handle;
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
+    private sealed class InitializationMutex : IDisposable
+    {
+        private readonly Mutex mutex;
+
+        internal InitializationMutex(string name)
+        {
+            mutex = new(false, name);
+            try
+            {
+                if (!mutex.WaitOne(0))
+                {
+                    Reach(AuthorityBoundary.InitializationGateContended);
+                    if (!mutex.WaitOne(TimeSpan.FromSeconds(30)))
+                        throw new IOException("Timed out waiting for authority initialization.");
+                }
+            }
+            catch (AbandonedMutexException) { /* The current thread owns the abandoned gate. */ }
+            catch { mutex.Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            mutex.ReleaseMutex();
+            mutex.Dispose();
+        }
+    }
 
     internal static FileStream OpenReader(string path) =>
         new(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
@@ -227,8 +365,8 @@ internal static class AuthorityDisk
         if (!OperatingSystem.IsLinux()) return ReadPrefix(path);
 
         // Open the inode without opening its contents, then refuse links, special
-        // files, and files from another user before any read. The descriptor pins
-        // this inode while a live initializer atomically renames its scratch file.
+        // files, and files from another user before any read. Read through the
+        // verified descriptor so the file identity cannot change with its path.
         var noFollow = RuntimeInformation.ProcessArchitecture is Architecture.Arm or Architecture.Arm64 ? 0x8000 : 0x20000;
         var descriptor = OpenDirectory(path, noFollow | 0x200000 | 0x80000); // O_PATH | O_CLOEXEC
         if (descriptor < 0)
@@ -335,6 +473,8 @@ internal static class AuthorityDisk
     private static extern int OpenDirectory(string path, int flags);
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     private static extern int Close(int descriptor);
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    private static extern int Flock(SafeFileHandle descriptor, int operation);
     [DllImport("libc", EntryPoint = "mkdir", SetLastError = true)]
     private static extern int Mkdir(string path, uint mode);
     [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
@@ -352,6 +492,14 @@ internal static class AuthorityDisk
         [FieldOffset(40)] internal ulong Length;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowsFileId
+    {
+        internal ulong Volume;
+        internal ulong FileLow;
+        internal ulong FileHigh;
+    }
+
     [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", SetLastError = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateWindowsDirectory(string path, IntPtr securityAttributes);
@@ -365,6 +513,10 @@ internal static class AuthorityDisk
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string fileName, uint access, FileShare share,
         IntPtr securityAttributes, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
+        out WindowsFileId information, uint size);
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, IntPtr buffer, uint size);

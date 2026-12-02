@@ -46,24 +46,38 @@ internal sealed partial class AuthorityStore
     }
 
     internal static AuthorityStore Open(string root, AuthorityLayout? layout = null,
-        Action<AuthoritySnapshot>? validate = null) =>
-        OpenCore(new(root, layout ?? AuthorityLayout.Default), validate);
+        Action<AuthoritySnapshot>? validate = null, Action? prepareStore = null) =>
+        OpenCore(new(root, layout ?? AuthorityLayout.Default), validate, prepareStore);
 
-    private static AuthorityStore OpenCore(AuthorityStore store, Action<AuthoritySnapshot>? validate = null)
+    private static AuthorityStore OpenCore(AuthorityStore store, Action<AuthoritySnapshot>? validate, Action? prepareStore)
     {
         // Validation precedes creation of even the maintenance/writer locks.
-        if (Attributes(store.Root) is null)
+        var rootAttributes = Attributes(store.Root);
+        if (rootAttributes is null)
             throw new AuthorityRootException(AuthorityRootKind.MissingRoot,
                 "The configured store root is missing. Create the empty root and grant the service account write access before starting the server.");
+        if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority root must be an ordinary directory.");
+        if (Attributes(store.DirectoryPath) is null && store.Initialize(validate, prepareStore)) return store;
         store.CheckInitializationMounts();
-        if (!store.CheckRoot(validateHistory: true, out var previous)) store.Initialize();
-        else validate?.Invoke(previous!);
-        using var writer = store.AcquireWriter(exclusiveMaintenance: false);
-        if (!store.CheckRoot(validateHistory: false, out var current))
-            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
-        if (previous?.Head.HeadSha256 != current!.Head.HeadSha256) validate?.Invoke(current);
-        store.OpenMaintenanceError = store.Recover(writer);
+        var previous = store.RequireOpenSnapshot(validateHistory: true);
+        validate?.Invoke(previous);
+        using var writer = store.AcquireWriter(exclusiveMaintenance: false, opening: true);
+        var current = store.RequireOpenSnapshot(validateHistory: false);
+        if (previous.Head.HeadSha256 != current.Head.HeadSha256) validate?.Invoke(current);
+        store.CompleteOpen(writer, prepareStore);
         return store;
+    }
+
+    private AuthoritySnapshot RequireOpenSnapshot(bool validateHistory) =>
+        AuthorityDisk.RetryWindowsStartupSharing("authority-open", () => CheckRoot(validateHistory, out var snapshot)
+            ? snapshot!
+            : throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing."));
+
+    private void CompleteOpen(WriterLease writer, Action? prepareStore)
+    {
+        OpenMaintenanceError = Recover(writer);
+        prepareStore?.Invoke();
     }
 
     internal static AuthorityStore OpenReadOnly(string root, DistributionMaintenanceLease exclusiveLease, AuthorityLayout? layout = null)
@@ -72,18 +86,23 @@ internal sealed partial class AuthorityStore
         var store = new AuthorityStore(root, layout ?? AuthorityLayout.Default, exclusiveLease);
         return exclusiveLease.UseExclusive(store.Root, () =>
         {
-            store.CheckInitializationMounts();
+            store.CheckInitializationMounts(includeStaging: true);
             if (!store.CheckRoot(validateHistory: true))
                 throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
             return store;
         });
     }
 
-    // CLI inspection must reject old, mixed, and damaged roots without creating any file or lock.
+    // CLI inspection must reject old, mixed, and damaged roots without writing any filesystem entry.
     internal static AuthoritySnapshot InspectExisting(string root, bool validateHistory = true)
     {
         var store = new AuthorityStore(root, AuthorityLayout.Default);
-        store.CheckInitializationMounts();
+        // Wait before probing a pending stage's mount. Inspecting an established store
+        // takes no bootstrap gate, and inspection never enumerates the staging tree.
+        using var bootstrap = Attributes(store.DirectoryPath) is null && IsOrdinaryDirectory(store.Root) &&
+            Attributes(store.InitializationPath) is not null
+            ? AuthorityDisk.LockInitialization(store.Root) : null;
+        store.CheckInitializationMounts(includeStaging: bootstrap is not null);
         return store.CheckRoot(validateHistory, out var snapshot)
             ? snapshot!
             : throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
@@ -399,7 +418,7 @@ internal sealed partial class AuthorityStore
 
     private bool CheckRoot(bool validateHistory = false) => CheckRoot(validateHistory, out _);
 
-    private bool CheckRoot(bool validateHistory, out AuthoritySnapshot? validatedSnapshot)
+    private bool CheckRoot(bool validateHistory, out AuthoritySnapshot? validatedSnapshot, bool validatePending = false)
     {
         validatedSnapshot = null;
         try
@@ -415,8 +434,8 @@ internal sealed partial class AuthorityStore
             AuthorityDisk.EnsureSupportedFileSystem(existingDirectory);
             if (existingDirectory != Root) return false;
 
-            var names = Directory.EnumerateFileSystemEntries(Root).Select(path => Path.GetFileName(path)!).ToArray();
             var hasAuthority = Attributes(DirectoryPath) is not null;
+            var names = Directory.EnumerateFileSystemEntries(Root).Select(path => Path.GetFileName(path)!).ToArray();
             foreach (var file in names)
                 if (file.Equals("distribution.db", StringComparison.OrdinalIgnoreCase) ||
                     (file.Equals("distribution.db-shm", StringComparison.OrdinalIgnoreCase) ||
@@ -428,12 +447,16 @@ internal sealed partial class AuthorityStore
 
             if (!hasAuthority)
             {
+                // Read-only callers may observe publication after their first probe.
+                if (Attributes(DirectoryPath) is not null) return CheckRoot(validateHistory, out validatedSnapshot);
                 foreach (var marker in layout.ExistingDistributionMarkers ?? AuthorityLayout.Default.ExistingDistributionMarkers!)
                     if (Attributes(SafePath.ResolveInsideChecked(Root, marker)) is not null)
+                    {
+                        if (Attributes(DirectoryPath) is not null) return CheckRoot(validateHistory, out validatedSnapshot);
                         throw new AuthorityRootException(AuthorityRootKind.ExistingDistribution, "Distribution files exist without an authority HEAD.");
-                if (names.Length == 0 || IsPendingInitialization(names)) return false;
-                // A concurrent initializer can publish authority between enumeration and this probe.
-                if (Attributes(DirectoryPath) is not null) return CheckRoot(validateHistory, out validatedSnapshot);
+                    }
+                if (names.Length == 0 || HasInitializationLayout(names) &&
+                    (!validatePending || IsPendingInitialization(names))) return false;
                 throw new AuthorityRootException(AuthorityRootKind.UnrecognizedLayout, "Existing files use an unrecognized distribution layout.");
             }
             RejectLink(DirectoryPath);
@@ -477,10 +500,13 @@ internal sealed partial class AuthorityStore
     private static bool IsReadError(Exception error) =>
         error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or OverflowException;
 
-    private WriterLease AcquireWriter(bool exclusiveMaintenance, bool waitForWriter = true)
+    private WriterLease AcquireWriter(bool exclusiveMaintenance, bool waitForWriter = true, bool opening = false)
     {
         BeforeAcquireWriter.Value?.Invoke();
-        var maintenance = DistributionMaintenanceLease.Acquire(Root, exclusiveMaintenance, create: false);
+        var maintenance = opening
+            ? AuthorityDisk.RetryWindowsStartupSharing("authority-maintenance-open",
+                () => DistributionMaintenanceLease.Acquire(Root, exclusiveMaintenance, create: false))
+            : DistributionMaintenanceLease.Acquire(Root, exclusiveMaintenance, create: false);
         try { return new(this, OpenWriterFile(Root, waitForWriter), maintenance); }
         catch { maintenance.Dispose(); throw; }
     }

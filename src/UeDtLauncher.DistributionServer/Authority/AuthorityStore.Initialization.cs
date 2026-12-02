@@ -6,19 +6,33 @@ internal sealed partial class AuthorityStore
     private const string OwnerMarkerPrefix = ".bootstrap-owner.tmp-";
     private string InitializationPath => Path.Combine(Root, InitializationDirectory);
 
-    private void Initialize()
+    private bool Initialize(Action<AuthoritySnapshot>? validate, Action? prepareStore)
     {
-        if (CheckRoot()) return;
+        // Bootstrap also needs to serialize the preflight that precedes any on-disk lock.
+        // In particular, a contender must not open staged paths while NTFS moves them.
+        try { AuthorityDisk.EnsureSupportedFileSystem(Root); }
+        catch (AuthorityFileSystemException error)
+        {
+            throw new AuthorityRootException(AuthorityRootKind.UnsupportedFileSystem, error.Message, error);
+        }
+        catch (Exception error) when (IsReadError(error))
+        {
+            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Distribution authority root is damaged or inaccessible.", error);
+        }
+        using var bootstrap = AuthorityDisk.LockInitialization(Root);
+        CheckInitializationMounts(includeStaging: true);
+        if (CheckRoot(validateHistory: false, out _, validatePending: true)) return false;
+
         // Reserve the workspace before creating locks. The directory's name and contents
         // distinguish an interrupted bootstrap from a foreign root with lock files.
         var staging = InitializationPath;
-        CheckInitializationMounts();
         AuthorityDisk.ReserveInitializationDirectory(staging);
-        CheckInitializationMounts();
         AuthorityDisk.FlushDirectory(Root);
+        AuthorityDisk.Reach(AuthorityBoundary.InitializationReserved);
 
-        using var writer = AcquireWriter(exclusiveMaintenance: false);
-        if (CheckRoot()) return; // Another initializer published while this caller waited.
+        using var writer = AcquireWriter(exclusiveMaintenance: false, opening: true);
+        CheckInitializationMounts(includeStaging: true);
+        if (CheckRoot(validateHistory: false, out _, validatePending: true)) return false;
 
         var owner = InitializationOwner(staging);
         if (owner is null)
@@ -44,64 +58,85 @@ internal sealed partial class AuthorityStore
         if (!File.Exists(headPath)) AuthorityDisk.Write(headPath, documents["HEAD"], head: true, initializationOwner: owner);
         AuthorityDisk.FlushDirectory(staging);
         AuthorityDisk.Reach(AuthorityBoundary.InitializationPrepared);
-        AuthorityDisk.Rename(staging, DirectoryPath, directory: true);
+        AuthorityDisk.PublishInitializationDirectory(staging, DirectoryPath, RevalidatePreparedStage);
         try
         {
             AuthorityDisk.Reach(AuthorityBoundary.InitializationPublished);
             AuthorityDisk.FlushDirectory(Root);
         }
         catch (IOException error) { throw new AuthorityCommitDurabilityException(0, error); }
+
+        // The first open is part of initialization. Reopening the maintenance and
+        // writer locks here would expose a gap after generation zero was published.
+        CheckInitializationMounts();
+        var snapshot = RequireOpenSnapshot(validateHistory: true);
+        validate?.Invoke(snapshot);
+        CompleteOpen(writer, prepareStore);
+        return true;
+
+        void RevalidatePreparedStage()
+        {
+            CheckInitializationMounts(includeStaging: true);
+            if (!IsOrdinaryDirectory(staging) || InitializationOwner(staging) != owner ||
+                CheckRoot(validateHistory: false, out _, validatePending: true) ||
+                dataDirectories.Any(name => !IsOrdinaryDirectory(Path.Combine(staging, name))) ||
+                documents.Keys.Any(relative => Attributes(SafePath.ResolveInsideChecked(staging, relative)) is null))
+                throw new AuthorityRootException(AuthorityRootKind.UnrecognizedLayout,
+                    "The prepared authority layout changed before publication.");
+        }
     }
 
-    private void CheckInitializationMounts()
+    private void CheckInitializationMounts(bool includeStaging = false)
     {
         if (!IsOrdinaryDirectory(Root)) return;
-        CheckInitializationMount(InitializationPath, "initialization staging");
+        if (includeStaging || Attributes(DirectoryPath) is not null)
+            CheckInitializationMount(InitializationPath, "initialization staging");
         CheckInitializationMount(DirectoryPath, "authority");
     }
 
     private void CheckInitializationMount(string path, string component)
     {
         if ((Attributes(path) & FileAttributes.Directory) != FileAttributes.Directory) return;
-        var rootMount = AuthorityDisk.DirectoryMountId(Root);
+        var rootMount = AuthorityDisk.DirectoryMountId(Root)
+            ?? throw new DirectoryNotFoundException("The configured store root is unavailable for mount identification.");
         var mount = AuthorityDisk.DirectoryMountId(path);
-        if (mount is not null && mount != rootMount)
+        if (mount is null)
+        {
+            if (Attributes(path) is null) return;
+            throw new IOException($"The {component} directory mount could not be identified.");
+        }
+        if (mount != rootMount)
             throw new AuthorityRootException(AuthorityRootKind.MountMismatch,
                 $"The {component} directory must be on the same mount as the configured store root.");
     }
 
+    private static bool HasInitializationLayout(string[] names) =>
+        names.Contains(InitializationDirectory, StringComparer.Ordinal) &&
+        names.All(name => name is InitializationDirectory or ".maintenance.lock" or ".writer.lock");
+
     private bool IsPendingInitialization(string[] names)
     {
-        if (!names.Contains(InitializationDirectory, StringComparer.Ordinal) ||
-            names.Any(name => name is not (InitializationDirectory or ".maintenance.lock" or ".writer.lock")))
-            return false;
-
         var staging = InitializationPath;
-        try
+        if (!IsOrdinaryDirectory(staging)) return false;
+        var documents = InitialDocuments();
+        var entries = Directory.GetFileSystemEntries(staging);
+        var owner = InitializationOwner(staging);
+        if (owner is null && entries.Length != 0) return false;
+        foreach (var path in entries)
         {
-            if (!IsOrdinaryDirectory(staging)) return false;
-            var documents = InitialDocuments();
-            var entries = Directory.GetFileSystemEntries(staging);
-            var owner = InitializationOwner(staging);
-            if (owner is null && entries.Length != 0) return false;
-            foreach (var path in entries)
+            var name = Path.GetFileName(path);
+            if (owner is not null && name == OwnerMarkerPrefix + owner) continue;
+            if (dataDirectories.Contains(name, StringComparer.Ordinal))
             {
-                var name = Path.GetFileName(path);
-                if (owner is not null && name == OwnerMarkerPrefix + owner) continue;
-                if (dataDirectories.Contains(name, StringComparer.Ordinal))
-                {
-                    if (!IsOrdinaryDirectory(path)) return false;
-                    CheckInitializationMount(path, "initialization data");
-                    foreach (var file in Directory.EnumerateFileSystemEntries(path))
-                        if (!IsInitialFile(file, name + "/" + Path.GetFileName(file), documents, owner)) return false;
-                }
-                else if (!IsInitialFile(path, name, documents, owner)) return false;
+                if (!IsOrdinaryDirectory(path)) return false;
+                CheckInitializationMount(path, "initialization data");
+                foreach (var file in Directory.EnumerateFileSystemEntries(path))
+                    if (!IsInitialFile(file, name + "/" + Path.GetFileName(file), documents, owner)) return false;
             }
-            // These names may exist only as ordinary empty locks created after the reservation.
-            return names.Where(name => name != InitializationDirectory).All(name => IsEmptyLock(Path.Combine(Root, name)));
+            else if (!IsInitialFile(path, name, documents, owner)) return false;
         }
-        catch (FileNotFoundException) when (Attributes(DirectoryPath) is not null) { return false; }
-        catch (DirectoryNotFoundException) when (Attributes(DirectoryPath) is not null) { return false; }
+        // These names may exist only as ordinary empty locks created after the reservation.
+        return names.Where(name => name != InitializationDirectory).All(name => IsEmptyLock(Path.Combine(Root, name)));
     }
 
     private static string? InitializationOwner(string staging)
@@ -126,13 +161,8 @@ internal sealed partial class AuthorityStore
         if (!stem.EndsWith(ownershipSuffix, StringComparison.Ordinal) ||
             !documents.TryGetValue(stem[..^ownershipSuffix.Length], out bytes)) return false;
         var attributes = Attributes(path);
-        if (attributes is null) return true; // The writer already renamed its recognized temporary file.
-        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
-        try
-        {
-            return AuthorityDisk.MatchesInitializationPrefix(path, bytes);
-        }
-        catch (FileNotFoundException) { return true; } // Atomically renamed after we enumerated it.
+        return attributes is { } temporary && (temporary & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0 &&
+            AuthorityDisk.MatchesInitializationPrefix(path, bytes);
     }
 
     private static bool IsOrdinaryDirectory(string path) => (Attributes(path) &
@@ -157,8 +187,7 @@ internal sealed partial class AuthorityStore
 
     private void RemoveEmptyInitializationDirectory()
     {
-        // A caller admitted before publication can reserve an empty workspace after the
-        // rename. It cannot write to it without obtaining this same writer lease.
+        // Recover an empty workspace left by an older initializer after publication.
         if (!IsOrdinaryDirectory(InitializationPath) || Directory.EnumerateFileSystemEntries(InitializationPath).Any()) return;
         Directory.Delete(InitializationPath);
         AuthorityDisk.FlushDirectory(Root);

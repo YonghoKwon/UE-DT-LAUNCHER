@@ -38,11 +38,33 @@ try
     if (await PlatformChecks.RunCommand(args) is { } platformExit) return platformExit;
     if (args[0] == "crash-init")
         AuthorityDisk.Boundary.Value = PauseAt(Enum.Parse<AuthorityBoundary>(args[2]));
+    if (args[0] is "init-waiter" or "inspect-root")
+        AuthorityDisk.Boundary.Value = reached =>
+        {
+            if (reached == AuthorityBoundary.InitializationGateContended) Console.WriteLine("CONTENDED");
+        };
+    if (args[0] == "inspect-root")
+    {
+        Console.WriteLine(AuthorityStore.InspectExisting(args[1]).Generation);
+        return 0;
+    }
+    if (args[0] == "init-pause")
+    {
+        var boundaries = args.Skip(2).Select(Enum.Parse<AuthorityBoundary>).ToHashSet();
+        AuthorityDisk.Boundary.Value = reached =>
+        {
+            if (!boundaries.Remove(reached)) return;
+            Console.WriteLine("BOUNDARY");
+            if (Console.ReadLine() != "CONTINUE") throw new IOException("Initialization was not resumed.");
+        };
+    }
     var store = AuthorityStore.Open(args[1]);
     if (store.OpenMaintenanceError is { } error) throw error;
     switch (args[0])
     {
         case "probe":
+        case "init-waiter":
+        case "init-pause":
             Console.WriteLine(store.ReadSnapshot().Generation);
             break;
         case "reopen":
@@ -97,6 +119,7 @@ catch (AuthorityRootException error)
 }
 catch (Exception error)
 {
+    if (args[0] == "init-pause") Console.Error.WriteLine($"HRESULT=0x{error.HResult:X8}");
     Console.Error.WriteLine(error);
     return 1;
 }

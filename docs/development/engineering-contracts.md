@@ -61,6 +61,10 @@
 
 ### 파일 권위 저장소 보장과 대체 시험
 
+- 빈 root의 초기화 시 같은 root를 여는 프로세스는 예약 전에 직렬화합니다. 예약이 만들어진 뒤 writer를 획득하고 staging의 mount·소유 marker·generation 0 문서를 다시 확인한 후 같은 mount에서 덮어쓰기 없이 게시합니다. 초기화에 사용한 잠금은 첫 open의 검증과 복구가 끝날 때까지 유지합니다. 중단된 초기화는 소유 marker와 확인 가능한 파일만 이어받습니다. 읽기 전용 점검의 staging mount 확인도 초기화와 직렬화합니다.
+- 접수 경로 준비는 open의 writer lease 안에서 끝냅니다. Windows 초기화 디렉터리 게시와 open의 저장소 검증·maintenance lock 획득에서 OS 공유 위반 또는 접근 거부가 발생하면 최대 6회, 예정 대기 합계 1,575ms로 다시 시도합니다. 재시도 횟수·대기·결과는 `AuthorityWindowsRetry`에 기록하며 지속 거부는 실패합니다.
+- 백그라운드 접수의 작업 잠금 경합은 다음 스캔에서 다시 확인합니다. FTP 복구 목록 조회와 접수 작업의 저장소 I/O 실패는 `IntakeStorageIo`, 작업 단계, 지원 ID를 운영 로그에 남깁니다. 프로세스별로 같은 단계의 로그는 1분에 한 번까지 기록합니다.
+
 | 기존 보장 | 파일 저장소 확인 |
 |---|---|
 | Catalog·promotion의 일관된 snapshot과 revision·감사 원자성 | `ReleasePromotionTests`와 `tools/test-release-promotion.py --catalog-proof`로 한 세대 조회, stale revision 거부, 동일 대상 no-op, 감사 검증 |

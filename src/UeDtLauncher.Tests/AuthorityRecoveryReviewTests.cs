@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using UeDtLauncher.Distribution;
 using UeDtLauncher.Distribution.Authority;
 using Xunit;
@@ -75,6 +77,7 @@ public sealed class AuthorityRecoveryReviewTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("InitializationReserved")]
     [InlineData("GenerationWrite")]
     [InlineData("BeforeHeadRename")]
     [InlineData("InitializationPrepared")]
@@ -86,7 +89,9 @@ public sealed class AuthorityRecoveryReviewTests(ITestOutputHelper output)
         Directory.CreateDirectory(root);
         using (var child = Start(root, "crash-init", boundary)) await ForceStop(child);
         var published = boundary == nameof(AuthorityBoundary.InitializationPublished);
-        string[] expected = [published ? "authority" : ".authority-init.v1", ".maintenance.lock", ".writer.lock"];
+        string[] expected = boundary == nameof(AuthorityBoundary.InitializationReserved)
+            ? [".authority-init.v1"]
+            : [published ? "authority" : ".authority-init.v1", ".maintenance.lock", ".writer.lock"];
         Assert.Equal(expected.Order(StringComparer.Ordinal),
             Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Equal([root], Directory.EnumerateFileSystemEntries(fixture.Root));
@@ -154,6 +159,236 @@ public sealed class AuthorityRecoveryReviewTests(ITestOutputHelper output)
         Assert.Single(Directory.EnumerateFiles(store.DataPath("events")));
         Assert.Equal([root], Directory.EnumerateFileSystemEntries(fixture.Root));
         Assert.False(Directory.Exists(Path.Combine(root, ".authority-init.v1")));
+    }
+
+    [Theory]
+    [InlineData(nameof(AuthorityBoundary.InitializationReserved))]
+    [InlineData(nameof(AuthorityBoundary.BeforeHeadRename))]
+    [InlineData(nameof(AuthorityBoundary.InitializationPrepared))]
+    public async Task WaitingInitializerRechecksAfterPublication(string boundary)
+    {
+        using var fixture = new AuthorityStoreFixture();
+        using var first = Start(fixture.Root, "init-pause", boundary);
+        Assert.Equal("BOUNDARY", await first.ReadLine());
+        using var second = Start(fixture.Root, "init-waiter");
+        Assert.Equal("CONTENDED", await second.ReadLine());
+
+        await first.Process.StandardInput.WriteLineAsync("CONTINUE");
+        foreach (var result in await Task.WhenAll(first.Finish(), second.Finish()))
+        {
+            Assert.True(result.ExitCode == 0, result.Error);
+            Assert.Equal("0", result.Output.Trim());
+        }
+        var store = fixture.Open();
+        Assert.Equal(0, store.ReadSnapshot().Generation);
+        Assert.Single(Directory.EnumerateFiles(store.DataPath("events")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, ".authority-init.v1")));
+    }
+
+    [Fact]
+    public async Task ReadOnlyMountInspectionWaitsForPreparedStageToPublish()
+    {
+        using var fixture = new AuthorityStoreFixture();
+        using var first = Start(fixture.Root, "init-pause", nameof(AuthorityBoundary.InitializationPrepared));
+        Assert.Equal("BOUNDARY", await first.ReadLine());
+        using var inspection = Start(fixture.Root, "inspect-root");
+        Assert.Equal("CONTENDED", await inspection.ReadLine());
+        await first.Process.StandardInput.WriteLineAsync("CONTINUE");
+        foreach (var result in await Task.WhenAll(first.Finish(), inspection.Finish()))
+        {
+            Assert.True(result.ExitCode == 0, result.Error);
+            Assert.Equal("0", result.Output.Trim());
+        }
+    }
+
+    [Fact]
+    public void WindowsColdOpenKeepsMaintenanceLeaseThroughInitialValidation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        var maintenance = Path.Combine(fixture.Root, ".maintenance.lock");
+        FileStream? contender = null;
+        var validations = 0;
+        try
+        {
+            var store = AuthorityStore.Open(fixture.Root, validate: snapshot =>
+            {
+                validations++;
+                Assert.Equal(0, snapshot.Generation);
+                // An OS handle obtained between publication and the first open can
+                // otherwise reject that open even though generation zero is committed.
+                try { contender = File.Open(maintenance, FileMode.Open, FileAccess.Read, FileShare.None); }
+                catch (IOException error) when (error.HResult == unchecked((int)0x80070020)) { }
+            });
+            Assert.Null(contender);
+            Assert.Null(store.OpenMaintenanceError);
+            Assert.Equal(1, validations);
+            Assert.Equal(0, store.ReadSnapshot().Generation);
+        }
+        finally { contender?.Dispose(); }
+    }
+
+    [Fact]
+    public async Task WindowsOpenStagedFileCanDenyDirectoryMoveAndReleaseAllowsRecovery()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        using (var initializer = Start(fixture.Root, "init-pause", nameof(AuthorityBoundary.InitializationPrepared)))
+        {
+            Assert.Equal("BOUNDARY", await initializer.ReadLine());
+            var head = Path.Combine(fixture.Root, ".authority-init.v1", "HEAD");
+            using var reader = File.Open(head, FileMode.Open, FileAccess.Read, FileShare.Read);
+            await initializer.Process.StandardInput.WriteLineAsync("CONTINUE");
+            var failure = await initializer.Finish();
+            Assert.Equal(1, failure.ExitCode);
+            Assert.True(failure.Error.Contains("AuthorityDisk.Rename", StringComparison.Ordinal), failure.Error);
+            Assert.Matches("HRESULT=0x800700(05|20)", failure.Error);
+            Assert.Matches("operation=initialization-rename retries=6 wait_ms=1575 first_error=(5|32) outcome=failed", failure.Error);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "authority")));
+            Assert.True(File.Exists(head));
+        }
+        Assert.Equal(0, fixture.Open().ReadSnapshot().Generation);
+    }
+
+    [Fact]
+    public async Task WindowsInitializationRenameRetriesOnlyUntilStagedReaderReleases()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        using var initializer = Start(fixture.Root, "init-pause", nameof(AuthorityBoundary.InitializationPrepared),
+            nameof(AuthorityBoundary.WindowsStartupSharingRetry));
+        Assert.Equal("BOUNDARY", await initializer.ReadLine());
+        var head = Path.Combine(fixture.Root, ".authority-init.v1", "HEAD");
+        using (File.Open(head, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await initializer.Process.StandardInput.WriteLineAsync("CONTINUE");
+            Assert.Equal("BOUNDARY", await initializer.ReadLine());
+            Assert.True(File.Exists(head));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "authority")));
+        }
+        await initializer.Process.StandardInput.WriteLineAsync("CONTINUE");
+        var result = await initializer.Finish();
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.Equal("0", result.Output.Trim());
+        Assert.Matches("operation=initialization-rename retries=1 wait_ms=25 first_error=(5|32) outcome=completed", result.Error);
+        var store = fixture.Open();
+        Assert.Single(Directory.EnumerateFiles(store.DataPath("events")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, ".authority-init.v1")));
+    }
+
+    [Fact]
+    public async Task WindowsInitializationRetriesValidateStagedDocumentsAgain()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        using var initializer = Start(fixture.Root, "init-pause", nameof(AuthorityBoundary.InitializationPrepared),
+            nameof(AuthorityBoundary.WindowsStartupSharingRetry));
+        Assert.Equal("BOUNDARY", await initializer.ReadLine());
+        var head = Path.Combine(fixture.Root, ".authority-init.v1", "HEAD");
+        using (File.Open(head, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await initializer.Process.StandardInput.WriteLineAsync("CONTINUE");
+            Assert.Equal("BOUNDARY", await initializer.ReadLine());
+        }
+        await File.WriteAllTextAsync(head, "{}");
+        await initializer.Process.StandardInput.WriteLineAsync("CONTINUE");
+        var result = await initializer.Finish();
+        Assert.Equal(3, result.ExitCode);
+        Assert.Contains("UnrecognizedLayout:", result.Error);
+        Assert.Matches("operation=initialization-rename retries=1 wait_ms=25 first_error=(5|32) outcome=failed", result.Error);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "authority")));
+        Assert.Equal("{}", await File.ReadAllTextAsync(head));
+    }
+
+    [Fact]
+    public async Task WindowsStartupRetriesMaintenanceSharingFailure()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        fixture.Open();
+        var maintenance = Path.Combine(fixture.Root, ".maintenance.lock");
+        using var competingReader = File.Open(maintenance, FileMode.Open, FileAccess.Read, FileShare.None);
+        using var opener = Start(fixture.Root, "init-pause", nameof(AuthorityBoundary.WindowsStartupSharingRetry));
+        Assert.Equal("BOUNDARY", await opener.ReadLine());
+        competingReader.Dispose();
+        await opener.Process.StandardInput.WriteLineAsync("CONTINUE");
+        var result = await opener.Finish();
+        Assert.True(result.ExitCode == 0, result.Error);
+        Assert.Equal("0", result.Output.Trim());
+        Assert.Contains("operation=authority-maintenance-open retries=1 wait_ms=25 first_error=32 outcome=completed", result.Error);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowsIntakePreparesDirectoriesBeforeReleasingTheOpenLease(bool alreadyInitialized)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        if (alreadyInitialized) fixture.Open();
+        var maintenance = Path.Combine(fixture.Root, ".maintenance.lock");
+        var acquisitions = 0;
+        FileStream? contender = null;
+        AuthorityStore.BeforeAcquireWriter.Value = () =>
+        {
+            if (++acquisitions == 2)
+                contender = File.Open(maintenance, FileMode.Open, FileAccess.Read, FileShare.None);
+        };
+        try
+        {
+            var store = new IntakeStore(new() { Root = fixture.Root });
+            Assert.Equal(1, acquisitions);
+            Assert.Empty(store.List());
+            foreach (var directory in new[] { "incoming", "processing", "releases", "archive", ".job-locks" })
+                Assert.True(Directory.Exists(Path.Combine(fixture.Root, directory)));
+        }
+        finally
+        {
+            AuthorityStore.BeforeAcquireWriter.Value = null;
+            contender?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task InitializationDoesNotReplaceAnAuthorityDirectoryThatAppearsBeforeRename()
+    {
+        using var fixture = new AuthorityStoreFixture();
+        using var initializer = Start(fixture.Root, "init-pause", nameof(AuthorityBoundary.InitializationPrepared));
+        Assert.Equal("BOUNDARY", await initializer.ReadLine());
+        var destination = Directory.CreateDirectory(Path.Combine(fixture.Root, "authority")).FullName;
+
+        await initializer.Process.StandardInput.WriteLineAsync("CONTINUE");
+        var failure = await initializer.Finish();
+        Assert.Equal(1, failure.ExitCode);
+        Assert.True(failure.Error.Contains("AuthorityDisk.Rename", StringComparison.Ordinal), failure.Error);
+        Assert.DoesNotContain("AuthorityWindowsRetry", failure.Error);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(destination));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, ".authority-init.v1", "HEAD")));
+    }
+
+    [Fact]
+    public void WindowsDeniedStagingListIsRejectedBeforeCreatingLocks()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        var staging = Directory.CreateDirectory(Path.Combine(fixture.Root, ".authority-init.v1"));
+        using var identity = WindowsIdentity.GetCurrent();
+        var acl = staging.GetAccessControl();
+        var deny = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+        acl.AddAccessRule(deny);
+        try
+        {
+            staging.SetAccessControl(acl);
+            var failure = Assert.Throws<AuthorityRootException>(fixture.Open);
+            Assert.Equal(AuthorityRootKind.Damaged, failure.Kind);
+            Assert.IsType<UnauthorizedAccessException>(failure.InnerException);
+            Assert.Equal([staging.FullName], Directory.EnumerateFileSystemEntries(fixture.Root));
+        }
+        finally
+        {
+            acl.RemoveAccessRuleSpecific(deny);
+            staging.SetAccessControl(acl);
+        }
     }
 
     [Fact]

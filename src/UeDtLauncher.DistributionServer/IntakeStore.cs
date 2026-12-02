@@ -5,6 +5,17 @@ using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
+internal sealed class IntakeClaimContentionException(IOException inner)
+    : IOException("Another intake operation owns this job claim.", inner);
+
+internal enum IntakeScanOperation { FtpRecovery, Discovery, JobLookup, JobSave, JobProcessing }
+
+internal sealed class IntakeStorageException(IntakeScanOperation operation, Exception inner)
+    : IOException("Intake could not access its job storage.", inner)
+{
+    internal IntakeScanOperation Operation { get; } = operation;
+}
+
 public sealed record IntakeJob(string Id, string Source, string State, string? Snapshot, string? Message,
     string? Phase = null, long ProcessedBytes = 0, long TotalBytes = 0,
     long EstimatedAdditionalDiskBytes = 0, string? ProgressUpdatedAt = null);
@@ -63,16 +74,23 @@ public sealed partial class IntakeStore
         Root = settings.Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Root));
         if (File.Exists(Path.Combine(Root, "restore-staged.json")))
             throw new InvalidDataException("Staged restored root rejects live operations.");
-        Authority = AuthorityStore.Open(Root, validate: snapshot => CatalogAuthority.ValidateRoot(snapshot, Root));
+        Authority = AuthorityStore.Open(Root, validate: snapshot => CatalogAuthority.ValidateRoot(snapshot, Root),
+            prepareStore: PrepareStoreDirectories);
         Credentials = new(Authority);
         Catalog = new(Authority, Root);
-        using (Authority.Lock())
-            foreach (var directory in new[] { "incoming", "processing", "releases", "archive", ".job-locks" })
-                Directory.CreateDirectory(Path.Combine(Root, directory));
     }
 
-    public async Task<IntakeJob> IngestAsync(string directory, CancellationToken token = default,
-        IProgress<PackageWorkProgress>? observer = null)
+    private void PrepareStoreDirectories()
+    {
+        foreach (var directory in new[] { "incoming", "processing", "releases", "archive", ".job-locks" })
+            Directory.CreateDirectory(Path.Combine(Root, directory));
+    }
+
+    public Task<IntakeJob> IngestAsync(string directory, CancellationToken token = default,
+        IProgress<PackageWorkProgress>? observer = null) => IngestAsync(directory, token, observer, scanning: false);
+
+    private async Task<IntakeJob> IngestAsync(string directory, CancellationToken token,
+        IProgress<PackageWorkProgress>? observer, bool scanning)
     {
         using var operationLease = DistributionMaintenanceLease.Acquire(Root, false);
         var source = Path.GetFullPath(directory);
@@ -80,11 +98,16 @@ public sealed partial class IntakeStore
         if (!string.Equals(Path.GetDirectoryName(source), incoming, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new InvalidDataException("Upload must be an immediate child of incoming.");
         var id = JobId(source);
-        using var jobLock = LockJob(id);
-        var previous = Find(id);
+        using var jobLock = LockJob(id, classifyContention: scanning);
+        IntakeJob? previous;
+        try { previous = Find(id); }
+        catch (Exception error) when (scanning && IsStorageAccessError(error))
+        {
+            throw new IntakeStorageException(IntakeScanOperation.JobLookup, error);
+        }
         if (previous is { State: "pending" or "published" or "rejected" or "failed" or "publishing" }) return previous;
         var job = new IntakeJob(id, source, "waiting", null, null);
-        SaveJob(job, resetClaim: true);
+        SaveIngestJob(job, resetClaim: true, scanning);
         IntakeWorkClaim? work = null;
         try
         {
@@ -130,15 +153,31 @@ public sealed partial class IntakeStore
             job = Get(id) with { State = "pending", Snapshot = snapshot, Message = BuildTrackWarning(metadata) };
         }
         catch (OperationCanceledException) { job = Find(id) ?? job; throw; }
-        catch (Exception ex) { job = (Find(id) ?? job) with { State = "failed", Message = ex.Message }; }
+        catch (Exception ex)
+        {
+            job = (Find(id) ?? job) with { State = "failed", Message = ex.Message };
+            if (scanning && IsStorageAccessError(ex))
+                throw new IntakeStorageException(IntakeScanOperation.JobProcessing, ex);
+        }
         finally
         {
             // Make a successful snapshot durable before removing its active-work protection.
-            try { Save(job); }
+            try { SaveIngestJob(job, resetClaim: false, scanning); }
             finally { work?.Dispose(); }
         }
         return job;
     }
+
+    private void SaveIngestJob(IntakeJob job, bool resetClaim, bool scanning)
+    {
+        try { SaveJob(job, resetClaim); }
+        catch (Exception error) when (scanning && IsStorageAccessError(error))
+        {
+            throw new IntakeStorageException(IntakeScanOperation.JobSave, error);
+        }
+    }
+
+    internal static bool IsStorageAccessError(Exception error) => error is IOException or UnauthorizedAccessException;
 
     internal static string JobId(string source) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant()[..24];
@@ -163,7 +202,9 @@ public sealed partial class IntakeStore
         using var jobLock = LockJob(id);
         if (!ChangeState(id, "failed", "waiting", reset: true)) throw new InvalidOperationException("Only failed jobs can be retried.");
     }
-    public async Task ScanAsync(CancellationToken token)
+    public Task ScanAsync(CancellationToken token) => ScanAsync(token, null);
+
+    internal async Task ScanAsync(CancellationToken token, Action<IntakeScanOperation>? reportFailure)
     {
         var queue = Channel.CreateBounded<string>(new BoundedChannelOptions(Settings.IntakeWorkers * 2)
         { SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
@@ -203,8 +244,12 @@ public sealed partial class IntakeStore
         async Task ConsumeAsync()
         {
             await foreach (var directory in queue.Reader.ReadAllAsync(token))
-                try { await IngestAsync(directory, token); }
-                catch (IOException) { /* Job claimed by another process; retry on the next scan. */ }
+                try { await IngestAsync(directory, token, observer: null, scanning: true); }
+                catch (IntakeClaimContentionException) { /* Revisit jobs owned by another worker on the next scan. */ }
+                catch (Exception error) when (reportFailure is not null && IsStorageAccessError(error))
+                {
+                    reportFailure(error is IntakeStorageException storage ? storage.Operation : IntakeScanOperation.JobProcessing);
+                }
         }
     }
     private static void RejectLink(string path)

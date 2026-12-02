@@ -15,7 +15,10 @@ public static class DistributionHttp
         await using var app = CreateApplication(store);
         var scanner = Task.Run(() => UploadStatusScanner.RunAsync(store,
             error => app.Logger.LogWarning("업로드 상태 파일을 갱신할 수 없습니다. 서버 상태 폴더를 확인하세요. ({ErrorType})",
-                error.GetType().Name), app.Lifetime.ApplicationStopping));
+                error.GetType().Name),
+            diagnostic => app.Logger.LogWarning("{ErrorType} {Operation} support ID {SupportId}",
+                IntakeScanDiagnostic.ErrorType, diagnostic.Operation, diagnostic.SupportId),
+            app.Lifetime.ApplicationStopping));
         await app.RunAsync(); await scanner;
     }
 
