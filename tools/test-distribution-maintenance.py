@@ -5,8 +5,25 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 from fixture_contract import claim, inside, verify
+
+
+UPLOAD_STATUS_TEMP = re.compile(r'\.([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json)\.[0-9a-f]{32}\.tmp')
+
+
+def verify_storage_format(authority_root):
+    for candidate in authority_root.rglob('*.db*'):
+        # Match JsonFiles' atomic name for a validated UploadStatusProjection ID.
+        # A nonce starting with db is unrelated to the final document's name.
+        temporary = UPLOAD_STATUS_TEMP.fullmatch(candidate.name)
+        if (candidate.parent == authority_root / 'upload-status' and temporary
+                and not candidate.with_name(temporary[1]).match('*.db*')
+                and stat.S_ISREG(candidate.lstat().st_mode)):
+            continue
+        raise RuntimeError('Maintenance used an unexpected storage format')
 
 
 def main():
@@ -120,8 +137,7 @@ def main():
         if not (authority_root/'authority'/'HEAD').is_file():
             raise RuntimeError('Maintenance authority HEAD was missing')
         phase(f'verify-{name}-storage-format')
-        if any(authority_root.rglob('*.db*')):
-            raise RuntimeError('Maintenance used an unexpected storage format')
+        verify_storage_format(authority_root)
     summary={'schemaVersion':1,'backup_verified':True,'live_exclusion':True,'staged_fence':True,'latest_revocation_preserved':True,
              'private_key_included':False,'source_loss_recovery_tested':False,'stale_retention_plan_rejected':True,'confirmed_temp_cleanup':True,'restored_authenticated_install':restored_authenticated}
     (args.output/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
