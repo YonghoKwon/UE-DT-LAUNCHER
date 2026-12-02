@@ -60,6 +60,11 @@ public static class LauncherDoctor
             if(!config.IsManagedClientContext)LauncherConfigValidator.Validate(config);
             checks.Add(new DoctorCheck("config", true, $"schemaVersion {config.SchemaVersion}"));
         }
+        catch (UnauthorizedAccessException) when (!cancellationToken.IsCancellationRequested)
+        {
+            config = null;
+            checks.Add(DoctorPresentation.Failure("config", new ConfigurationAccessException(), "client"));
+        }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             config = null;
@@ -100,10 +105,25 @@ public static class LauncherDoctor
                     { checks.Add(new("runtime-data-permissions", false, "User runtime directory is unavailable or unsafe; ask the administrator to check configuration and permissions.")); }
                 }
             }
-            var credential = string.IsNullOrWhiteSpace(config.Security.CredentialName) ? null : DeviceCredentials.Inspect(config.Security.CredentialName, DeviceCredentials.StorageLayout(config));
-            var credentialConfigured = credential is null || (credential.Ready && credential.Type == config.Security.AuthenticationMode);
-            checks.Add(new DoctorCheck("credential", credentialConfigured,
-                credentialConfigured ? "credential format, ownership and identity access passed" : "credential is missing, inaccessible, unsafe or has the wrong type"));
+            if (config.Security.AuthenticationMode == "request-signature-v1")
+            {
+                try
+                {
+                    _ = DeviceAuthenticationDiagnostics.ReadCredential(config);
+                    checks.Add(new DoctorCheck("credential", true, "credential format, ownership and identity access passed"));
+                }
+                catch (Exception ex) when (ex is DeviceAuthenticationException or IOException or UnauthorizedAccessException)
+                {
+                    checks.Add(DoctorPresentation.Failure("credential", ex, agentContext ? "agent" : "client"));
+                }
+            }
+            else
+            {
+                var credential = string.IsNullOrWhiteSpace(config.Security.CredentialName) ? null : DeviceCredentials.Inspect(config.Security.CredentialName, DeviceCredentials.StorageLayout(config));
+                var configured = credential is null || (credential.Ready && credential.Type == config.Security.AuthenticationMode);
+                checks.Add(new DoctorCheck("credential", configured,
+                    configured ? "credential format, ownership and identity access passed" : "credential is missing, inaccessible, unsafe or has the wrong type"));
+            }
             var publicKeys = config.Security.TrustedSigningKeys.Select(key => key.PublicKeyPath).ToList();
             if (publicKeys.Count == 0 && config.SchemaVersion < 3)
                 publicKeys.AddRange(new[] { config.CatalogPublicKeyPath, config.ManifestPublicKeyPath }.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!));

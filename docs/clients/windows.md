@@ -2,19 +2,42 @@
 
 ## 시작과 바로가기
 
-**사용자 / Windows x64 PC**. 운영자가 준 일반 portable ZIP 또는 관리형 런처를 사용하세요. 회사 관리형 PC의 설치·Agent는 [PC 관리자](managed.md)가 준비합니다. Portable은 승인 경로에서 받은 ZIP의 해시를 확인해 사용자 소유 폴더에 풀고, 첫 실행 전에 등록 프로필을 EXE와 같은 폴더에 둡니다.
+**사용자 / Windows x64 PC**. 운영자가 준 일반 portable ZIP 또는 관리형 런처를 사용하세요. 회사 관리형 PC의 설치·Agent는 [PC 관리자](managed.md)가 준비합니다. Portable은 승인된 ZIP의 SHA-256을 확인한 뒤 사용자 폴더 또는 관리자가 준비한 공용 실행 폴더에 풉니다. [구형 PowerShell 호환 절차](#구형-powershell에서-zip-확인과-교체)를 사용할 수 있습니다.
+
+공용 런처는 관리자가 D: 또는 E: 등 승인된 경로에 EXE와 등록 프로필을 배치하고 사용자에게 읽기·실행 권한을 부여합니다. 각 사용자는 **실제 실행할 Windows 계정**으로 로그인해 등록합니다. 다른 관리자 계정으로 입력한 등록은 그 관리자의 키와 설정을 사용합니다. 표준 사용자는 자신의 이름으로 새 등록을 요청합니다. [등록](../enrollment.md#portable-등록)
+
+탐색기에서 EXE를 직접 열면 실행 파일 옆의 `launcher.config.json`을 사용합니다. 새 portable 등록은 **이 PC 등록**에서 시작합니다. 완료하면 사용자 설정 경로를 담은 **DT Launcher** 또는 **DT Launcher (개발자)** 바로가기가 바탕화면과 시작 메뉴에 생깁니다. 공용 EXE를 사용하는 경우 다음 실행은 이 바로가기를 여세요. 다른 설정으로 창이 열려 있으면 알림 영역에서 **완전 종료** 후 원하는 바로가기를 엽니다.
+
+**현재 경로 확인 · 실제 실행 계정의 PowerShell**. 두 위치에서 `TargetPath`와 `--config` 값을 확인하세요. 링크가 없으면 탐색기에서 EXE 경로를 복사하고, 구성에 사용한 설정 또는 등록 시 생성된 사용자 설정을 확인합니다. 현재 사용자 프로필과 임시 경로도 함께 확인합니다.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\win-x64.zip
+# 이 PC에 맞게 바꿀 값
+$LinkName = 'DT Launcher.lnk'
+# 현재 경로 확인
+$Shell = New-Object -ComObject WScript.Shell
+foreach ($Folder in @([Environment]::GetFolderPath('DesktopDirectory'), [Environment]::GetFolderPath('Programs'))) {
+    if (!$Folder) { continue }
+    $LinkFile = Join-Path $Folder $LinkName
+    if (Test-Path -LiteralPath $LinkFile -PathType Leaf) {
+        $Link = $Shell.CreateShortcut($LinkFile)
+        $Link | Select-Object TargetPath, Arguments, WorkingDirectory
+    }
+}
+[Environment]::GetFolderPath('LocalApplicationData')
+[IO.Path]::GetTempPath()
 ```
 
-운영자가 제공한 해시와 일치하면 **이 PC 등록**에서 [등록](../enrollment.md#portable-등록)을 시작합니다. 등록 확인 후 바탕화면 또는 시작 메뉴의 바로가기를 엽니다. 기존 등록 PC에서는 사용자 PowerShell에서 설정 경로를 지정해 바로가기를 새로 만들 수 있습니다. 관리형의 경로는 PC 관리자가 배포한 화면 설정입니다.
+**기존 등록 및 바로가기 재생성 · 실제 실행 계정의 PowerShell**. 확인한 절대 경로로 현재 에디션의 링크를 만드세요. 관리형은 관리자가 배포한 화면 설정을 지정합니다.
 
 ```powershell
-.\UeDtLauncher.exe shortcuts create --config .\launcher.config.json
+# 이 PC에 맞게 바꿀 값
+$Launcher = 'E:\DT\Launcher\UeDtLauncher.exe'
+$Config = 'E:\DT\UserSetup\launcher.config.json'
+# 바로가기 만들기
+& $Launcher shortcuts create --config $Config | Out-Host
 ```
 
-바로가기는 등록한 설정 및 고정 런처 경로를 사용합니다. 일부 위치 쓰기 실패 시 지원 ID로 대상 폴더 권한을 확인하세요. 시작 결과에 **진단 실행**이 나오면 설정 준비 상태를 확인하고 **지원 ID 복사**로 담당자에게 보냅니다.
+다른 설정의 링크와 충돌하면 등록 화면에서 **기존 바로가기 유지** 또는 **이 설정으로 바로가기 전환**을 선택합니다. CLI에서 전환하려면 위 명령 끝에 `--switch-profile`을 추가합니다. 새 링크 확인 후 같은 설정의 이전 해시 이름 링크만 정리합니다. 쓰기 또는 정리 실패가 표시되면 지원 ID로 대상 폴더 권한을 확인하세요.
 
 ## 설치와 실행
 
@@ -61,7 +84,7 @@ Catalog 배포에서는 폴더를 설치 루트로 쓰고 그 아래에 프로�
 
 ## 런처 업데이트
 
-**Portable 사용자**. 이전 판에서 한 번 교체하도록 안내받았다면 승인된 ZIP과 SHA-256을 확인하고 알림 영역에서 **완전 종료**합니다. 임시 폴더에 풀어 현재 설치의 동일 에디션 실행 파일을 교체합니다. 파일을 교체할 때 기존 설정, PC 키, 서명 공개키, 앱과 사용자 데이터는 보존합니다. 개발자 ZIP 구성은 [개발자 런처](developer.md)를 확인하세요.
+**Portable 사용자 또는 공용 경로 PC 관리자**. 알림 영역에서 **완전 종료** 후 승인된 ZIP의 동일 에디션 EXE를 [확인하고 교체](#구형-powershell에서-zip-확인과-교체)합니다. 개발자 ZIP 구성은 [개발자 런처](developer.md)를 확인하세요.
 
 업데이트 트랙 권한이 있는 PC는 정상 확인 때 새 런처를 받아 둡니다. **런처 새 버전 있음 — 다음 시작 때 적용**이 표시되면 다음 시작에 후보·권한을 확인합니다. 실패하면 직전 정상판으로 시작하고 실패 사유가 표시됩니다.
 
@@ -70,6 +93,58 @@ Catalog 배포에서는 폴더를 설치 루트로 쓰고 그 아래에 프로�
 ```
 
 빌드 정보로 현재 동작 중인 에디션과 버전을 확인합니다. 관리형 업데이트는 [설치본 교체](managed.md#msi-설치와-업데이트)로 수행합니다.
+
+## 구형 PowerShell에서 ZIP 확인과 교체
+
+**최초 준비는 실행 폴더 쓰기 권한이 있는 사용자 또는 PC 관리자**의 PowerShell에서 진행합니다. `$PSVersionTable.PSVersion`을 확인하고 `Get-Command Get-FileHash,Expand-Archive -ErrorAction SilentlyContinue`로 cmdlet 사용 가능 여부를 확인합니다. 아래 절차는 두 cmdlet 없이 로컬 .NET의 SHA-256 및 ZIP 어셈블리를 사용합니다. `System.IO.Compression.FileSystem`을 불러올 수 없으면 승인된 관리 PC에서 같은 ZIP을 검증하고 풀어 개별 파일의 해시와 함께 전달하세요.
+
+파일은 D: 또는 E: 등 쓸 수 있는 작업 드라이브에 받습니다. 실제 경로는 탐색기 또는 [바로가기 조회](#시작과-바로가기)로 확인합니다. 신뢰할 수 있는 경로로 배포 담당자가 전달한 SHA-256과 일치한 경우에만 빈 작업 폴더에 풉니다.
+
+```powershell
+# 이 PC에 맞게 바꿀 값
+$Work = 'E:\DT\ReleaseStage'
+$ZipName = 'launcher-win-x64.zip'
+$Expected = '<승인된 SHA-256 64자리>'
+$ExeName = 'UeDtLauncher.exe'
+# ZIP 확인
+$ErrorActionPreference = 'Stop'
+if ($Expected -notmatch '^[0-9a-fA-F]{64}$') { throw '승인된 SHA-256을 입력하세요.' }
+$Zip = Join-Path $Work $ZipName
+$Sha = [Security.Cryptography.SHA256]::Create()
+$Stream = [IO.File]::OpenRead($Zip)
+try { $Actual = [BitConverter]::ToString($Sha.ComputeHash($Stream)).Replace('-', '') }
+finally { $Stream.Dispose(); $Sha.Dispose() }
+if ($Actual -ne $Expected) { throw 'ZIP 해시 불일치. 배포 담당자에게 확인하세요.' }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$Stage = Join-Path $Work ('stage-' + [Guid]::NewGuid().ToString('N'))
+[IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Stage)
+$Candidate = Join-Path $Stage $ExeName
+if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'ZIP에 지정한 에디션의 실행 파일이 없습니다.' }
+Get-ChildItem -LiteralPath $Stage
+& $Candidate --build-info | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
+```
+
+압축 오류가 나면 그 staging 경로에서 설치하지 말고 ZIP을 다시 받습니다. 최초 배치에서는 확인한 압축 내용을 새 실행 폴더에 두고 [등록](../enrollment.md#portable-등록)을 시작합니다. 기존 EXE 교체는 같은 PowerShell에서 아래 명령으로 진행합니다. 해당 에디션의 런처가 종료됐는지 확인하세요. 개발자 ZIP에 일반 EXE도 있는 배포에서는 일반 runtime-host도 같은 승인 절차로 확인합니다.
+
+```powershell
+# 이 PC에 맞게 바꿀 값
+$Target = 'E:\DT\Launcher\UeDtLauncher.exe'
+# 확인한 EXE 교체
+$ErrorActionPreference = 'Stop'
+if (!(Test-Path -LiteralPath $Target -PathType Leaf)) { throw '기존 실행 파일 경로를 확인하세요.' }
+if ((Split-Path -Leaf $Target) -ne $ExeName) { throw '대상 에디션을 확인하세요.' }
+$Stamp = [Guid]::NewGuid().ToString('N')
+$Pending = $Target + '.staged-' + $Stamp
+$Backup = $Target + '.previous-' + $Stamp
+[IO.File]::Copy($Candidate, $Pending, $false)
+[IO.File]::Replace($Pending, $Target, $Backup)
+$Backup
+& $Target --build-info | Out-Host
+if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 읽을 수 없습니다. 아래 원복을 확인하세요.' }
+```
+
+교체에 실패하면 EXE 사용 여부, NTFS 볼륨과 쓰기 권한을 확인합니다. 새 EXE에 문제가 있으면 알림 영역에서 종료하고 같은 PowerShell에서 `[IO.File]::Replace($Backup, $Target, ($Target + '.failed-' + $Stamp))`로 방금 확보한 이전 파일을 복원합니다. 일반 실행 계정으로 돌아와 바로가기를 연 뒤 **연결 진단**에서 온라인 조회를 확인하세요. 공용 EXE가 있는 드라이브와 별도로 현재 계정의 LocalAppData·TEMP에도 접근하고 쓸 수 있어야 합니다. C:가 제한된 PC는 관리자가 이 계정에 접근 가능한 프로필·임시 경로를 준비한 후 등록합니다.
 
 ## 접근성
 

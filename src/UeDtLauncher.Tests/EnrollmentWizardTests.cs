@@ -156,7 +156,7 @@ public sealed class EnrollmentWizardTests : IDisposable
         try
         {
             window.Show();
-            var operation = window.OpenEnrollmentAsync(displayed.Profile, _ => { shortcutCalls++; return null; });
+            var operation = window.OpenEnrollmentAsync(displayed.Profile, _ => { shortcutCalls++; return new(null); });
             var dialog = Assert.Single(window.OwnedWindows);
             var finish = EnrollmentControl<Button>(dialog, "enrollment-finish");
             var status = EnrollmentControl<TextBlock>(dialog, "enrollment-status");
@@ -257,7 +257,7 @@ public sealed class EnrollmentWizardTests : IDisposable
         return (files.Profile, files.Session, app);
     }
 
-    private string? CompleteWithFixtureShortcuts(string path, bool partialFailure)
+    private EnrollmentShortcuts CompleteWithFixtureShortcuts(string path, bool partialFailure)
     {
         // Confirm both durable files are present before Windows integration starts.
         Assert.True(File.Exists(path));

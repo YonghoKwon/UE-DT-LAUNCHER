@@ -134,7 +134,7 @@ internal static class ProtectedCredentialFile
         if (managed && (fchown(Fd(handle), 0, gid) != 0 || fchmod(Fd(handle), 0x1e8) != 0)) ThrowNative();
     }
 
-    private static void CheckAncestors(string path)
+    internal static void CheckAncestors(string path)
     {
         for (var current = new DirectoryInfo(path); current is not null; current = current.Parent)
         {
@@ -221,7 +221,9 @@ internal static class ProtectedCredentialFile
         if (managed && !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
             throw new UnauthorizedAccessException("Managed credential provisioning requires an elevated administrator.");
         var root = Path.GetDirectoryName(path)!; CheckAncestors(root);
-        if (!Directory.Exists(root))
+        if (!managed && !Directory.Exists(root))
+            WindowsPortableStorage.EnsurePrivateDirectory(root);
+        else if (!Directory.Exists(root))
         {
             var acl = new DirectorySecurity(); acl.SetAccessRuleProtection(true, false);
             var identities = WindowsIdentities(managed); acl.SetOwner(identities[0]);

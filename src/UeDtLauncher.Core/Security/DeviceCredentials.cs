@@ -14,7 +14,8 @@ public static class DeviceCredentials
     {
         if (storage is not ("managed" or "portable")) throw new ArgumentException("--storage must be managed or portable.");
         if (storage == "managed" || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT"))) return null;
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher");
+        var root = OperatingSystem.IsWindows() ? WindowsPortableStorage.LocalDataRoot() :
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher");
         return new(root, Path.Combine(root, "config"), Path.Combine(root, "state"), Path.Combine(root, "apps"), Path.Combine(root, "logs"), Path.Combine(root, "credentials"));
     }
     internal static ManagedLauncherPathLayout? StorageLayout(LauncherConfig config) => config.SchemaVersion == 3 && !config.IsManagedDeployment ? StorageLayout("portable") : null;
@@ -56,6 +57,17 @@ public static class DeviceCredentials
             return value;
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    internal static DevicePrivateKey ReadForCurrentSession(string name, ManagedLauncherPathLayout? layout)
+    {
+        try { return Read(name, layout); }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && layout is not null &&
+            SafePath.FileSystemComparer.Equals(layout.InstallRoot, WindowsPortableStorage.LocalDataRoot()))
+        {
+            WindowsPortableStorage.RepairOwnedFile(PathFor(name, layout), requireProtectedAcl: true);
+            return Read(name, layout);
+        }
     }
 
     public static void ValidatePublic(DevicePublicKey value)

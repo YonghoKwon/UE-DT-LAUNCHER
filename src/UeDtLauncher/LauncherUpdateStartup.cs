@@ -151,9 +151,8 @@ internal static class LauncherUpdateStartup
                 return false;
             }
             var initial = update.ReadState();
-            var configBoundShortcut = Program.StartsShortcutGui(args);
-            var activationConfig = gui && LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: _root)
-                .ConfigSource == LauncherConfigSource.Explicit ? configPath : null;
+            var configBoundShortcut = gui && OperatingSystem.IsWindows();
+            var activationConfig = configBoundShortcut ? configPath : null;
             TrialProcess? promoted = null;
             var lockUnavailable = false;
             SingleInstanceLock? lease = null;

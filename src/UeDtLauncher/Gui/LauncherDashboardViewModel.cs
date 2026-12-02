@@ -228,7 +228,8 @@ public sealed class LauncherDashboardViewModel : INotifyPropertyChanged
     {
         var error=LauncherUiError.From(exception);
         return IsDeveloper && error.Code is not ("authentication-failed" or "credential-name-mismatch" or
-            "credential-missing" or "signing-key-mismatch") ? DiagnosticRedactor.Redact(exception.Message) : error.Message;
+            "credential-missing" or "credential-access-denied" or "configuration-access-denied" or "file-access-denied" or
+            "signing-key-mismatch") ? DiagnosticRedactor.Redact(exception.Message) : error.Message;
     }
     public event PropertyChangedEventHandler? PropertyChanged;
 

@@ -35,6 +35,10 @@ internal static class DeviceAuthenticationDiagnostics
                 throw new DeviceAuthenticationException("credential-name-mismatch", new(name, name, matchingName));
             throw new DeviceAuthenticationException("credential-missing");
         }
+        catch (UnauthorizedAccessException)
+        {
+            throw new DeviceAuthenticationException("credential-access-denied");
+        }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or CryptographicException or ArgumentException)
         {
             // Credential contents may appear in parser exceptions. Keep the failure message fixed.
@@ -42,7 +46,7 @@ internal static class DeviceAuthenticationDiagnostics
         }
     }
 
-    private static bool IsMissing(IOException error) =>
+    internal static bool IsMissing(IOException error) =>
         error is FileNotFoundException or DirectoryNotFoundException ||
         (OperatingSystem.IsLinux() && error.InnerException is Win32Exception { NativeErrorCode: 2 });
 

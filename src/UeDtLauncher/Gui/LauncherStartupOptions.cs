@@ -26,16 +26,21 @@ public sealed record LauncherStartupOptions(
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
             var resolved = Path.GetFullPath(explicitPath, currentDirectory);
-            return new LauncherStartupOptions(resolved, LauncherConfigSource.Explicit, File.Exists(resolved));
+            return new LauncherStartupOptions(resolved, LauncherConfigSource.Explicit, ConfigMayExist(resolved));
         }
 
-        var layout = managedLayout ?? ManagedLauncherPathLayout.Current();
-        var localConfig = Path.Combine(baseDirectory, "launcher.config.json");
-        if (File.Exists(localConfig))
-            return new LauncherStartupOptions(Path.GetFullPath(localConfig), LauncherConfigSource.Portable, true);
         // A service-only configuration is not a GUI display configuration.
-        var portablePath = Path.Combine(baseDirectory, "launcher.config.json");
-        return new LauncherStartupOptions(Path.GetFullPath(portablePath), LauncherConfigSource.Missing, false);
+        var portablePath = Path.GetFullPath(Path.Combine(baseDirectory, "launcher.config.json"));
+        return ConfigMayExist(portablePath)
+            ? new LauncherStartupOptions(portablePath, LauncherConfigSource.Portable, true)
+            : new LauncherStartupOptions(portablePath, LauncherConfigSource.Missing, false);
+    }
+
+    private static bool ConfigMayExist(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException) { return true; }
     }
 
     private static string? ReadConfigArgument(IReadOnlyList<string> args)

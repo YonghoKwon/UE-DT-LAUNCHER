@@ -99,7 +99,8 @@ internal sealed class LauncherGuiInstance : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
-                if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease))
+                if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease,
+                        distinguishWindowsContention: OperatingSystem.IsWindows()))
                 {
                     try { return (new(pipe, lease!, configPath), false); }
                     catch { lease!.Dispose(); throw; }
