@@ -1033,17 +1033,13 @@ public sealed class LauncherEngine : IDisposable
         return transaction;
     }
 
-    private static void PublishWindowsPackageFile(string source, string target)
+    internal static void PublishWindowsPackageFile(string source, string target, Action<string, string>? copy = null)
     {
-        // Copy to a new file so the install directory, rather than the private staging directory, supplies its ACL.
-        var temporary = Path.Combine(Path.GetDirectoryName(target)!, ".package-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            File.Copy(source, temporary, overwrite: false);
-            File.Move(temporary, target, overwrite: true);
-            File.Delete(source);
-        }
-        finally { File.Delete(temporary); }
+        // The applying transaction already tracks this path and can restore or remove a partial copy.
+        // Creating a new file inherits the install ACL and avoids writing through an existing hard link.
+        File.Delete(target);
+        (copy ?? File.Copy)(source, target);
+        File.Delete(source);
     }
 
     private List<(LauncherPackage Package, Uri Download)> SelectPackages(LauncherManifest manifest,
