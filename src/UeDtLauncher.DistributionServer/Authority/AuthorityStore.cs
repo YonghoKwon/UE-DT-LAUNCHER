@@ -66,7 +66,7 @@ internal sealed partial class AuthorityStore
         using var writer = store.AcquireWriter(exclusiveMaintenance: false);
         if (!store.CheckRoot(validateHistory: false, out var current))
             throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
-        if (previous?.Head.HeadSha256 != current!.Head.HeadSha256) validate?.Invoke(current);
+        if (previous!.Head.HeadSha256 != current!.Head.HeadSha256) validate?.Invoke(current);
         store.OpenMaintenanceError = store.Recover(writer);
         return store;
     }
@@ -77,18 +77,23 @@ internal sealed partial class AuthorityStore
         var store = new AuthorityStore(root, layout ?? AuthorityLayout.Default, exclusiveLease);
         return exclusiveLease.UseExclusive(store.Root, () =>
         {
-            store.CheckInitializationMounts();
+            store.CheckInitializationMounts(includeStaging: true);
             if (!store.CheckRoot(validateHistory: true))
                 throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
             return store;
         });
     }
 
-    // CLI inspection must reject old, mixed, and damaged roots without creating any file or lock.
+    // CLI inspection must reject old, mixed, and damaged roots without writing any filesystem entry.
     internal static AuthoritySnapshot InspectExisting(string root, bool validateHistory = true)
     {
         var store = new AuthorityStore(root, AuthorityLayout.Default);
-        store.CheckInitializationMounts();
+        // Wait before probing a pending stage's mount. Inspecting an established store
+        // takes no bootstrap gate, and inspection never enumerates the staging tree.
+        using var bootstrap = Attributes(store.DirectoryPath) is null && IsOrdinaryDirectory(store.Root) &&
+            Attributes(store.InitializationPath) is not null
+            ? AuthorityDisk.LockInitialization(store.Root) : null;
+        store.CheckInitializationMounts(includeStaging: bootstrap is not null);
         return store.CheckRoot(validateHistory, out var snapshot)
             ? snapshot!
             : throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");

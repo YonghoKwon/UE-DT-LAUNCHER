@@ -243,6 +243,72 @@ public sealed class UploadStatusProjectionTests
     }
 
     [Fact]
+    public async Task FtpJournalEnumerationIoKeepsScannerAliveAndLogsOnce()
+    {
+        using var temp = new UploadStatusTestDirectory();
+        using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var store = new IntakeStore(new() { Root = temp.Path });
+        Directory.CreateDirectory(Path.Combine(temp.Path, ".ftp-intake"));
+        var diagnostics = new ConcurrentQueue<IntakeScanDiagnostic>();
+        var secondPass = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        FtpIntake.BeforeRecoveryEnumeration.Value = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 2) secondPass.TrySetResult();
+            throw new IOException("Injected FTP journal enumeration failure.");
+        };
+        var scanner = UploadStatusScanner.RunAsync(store, error => Assert.Fail(error.ToString()), diagnostics.Enqueue, stopping.Token);
+        FtpIntake.BeforeRecoveryEnumeration.Value = null;
+        try
+        {
+            await secondPass.Task.WaitAsync(stopping.Token);
+            UploadFolder(temp.Path, "processed-after-ftp-error");
+            while (store.List().Count == 0) await Task.Delay(25, stopping.Token);
+            var diagnostic = Assert.Single(diagnostics);
+            Assert.Equal(IntakeScanOperation.FtpRecovery, diagnostic.Operation);
+            Assert.True(Guid.TryParseExact(diagnostic.SupportId, "N", out _));
+            Assert.Equal("waiting", Assert.Single(store.List()).State);
+        }
+        finally
+        {
+            await stopping.CancelAsync();
+            await scanner;
+        }
+    }
+
+    [Fact]
+    public async Task SnapshotCopyIoIsLoggedAndPreservesFailedJob()
+    {
+        using var temp = new UploadStatusTestDirectory();
+        using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var store = new IntakeStore(new() { Root = temp.Path });
+        var source = UploadFolder(temp.Path, "copy-io");
+        var zip = Path.Combine(source, "payload.zip");
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        using (var stream = new StreamWriter(archive.CreateEntry("game.exe").Open()))
+            await stream.WriteAsync("fixture");
+        await SidecarPackageValidator.GenerateAsync(zip, Path.Combine(source, "release.json"),
+            new() { ProjectId = "demo", Version = "1.0", EntryPoint = "game.exe" });
+        using var heldZip = File.Open(zip, FileMode.Open, FileAccess.Read, FileShare.None);
+        var logged = new TaskCompletionSource<IntakeScanDiagnostic>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scanner = UploadStatusScanner.RunAsync(store, error => Assert.Fail(error.ToString()),
+            diagnostic => logged.TrySetResult(diagnostic), stopping.Token);
+        try
+        {
+            var diagnostic = await logged.Task.WaitAsync(stopping.Token);
+            Assert.Equal(IntakeScanOperation.JobProcessing, diagnostic.Operation);
+            Assert.True(Guid.TryParseExact(diagnostic.SupportId, "N", out _));
+            Assert.Equal("failed", Assert.Single(store.List()).State);
+            Assert.Empty(IntakeJobs.Read(store.Authority.ReadSnapshot()).ActiveWork);
+        }
+        finally
+        {
+            await stopping.CancelAsync();
+            await scanner;
+        }
+    }
+
+    [Fact]
     public async Task WritesExactlyOneHundredAtomicUpdatesDuringOneThousandReads()
     {
         using var temp = new UploadStatusTestDirectory();

@@ -20,6 +20,7 @@ internal static class FtpIntake
     private sealed record Transfer(string Id, string SourceName, string PackageFile, string ZipHash,
         string MetadataHash, string DirectoryIdentity, string ZipIdentity, string MetadataIdentity, long ZipBytes, string Phase);
     internal static readonly AsyncLocal<Action<string, IntakeJob>?> Boundary = new();
+    internal static readonly AsyncLocal<Action?> BeforeRecoveryEnumeration = new();
 
     internal static void RequireNoPending(string root)
     {
@@ -241,6 +242,7 @@ internal static class FtpIntake
     {
         var work = SafePath.ResolveInsideChecked(store.Root, WorkArea);
         if (!Directory.Exists(work)) return;
+        BeforeRecoveryEnumeration.Value?.Invoke();
         foreach (var path in Directory.EnumerateFiles(work, "*.json"))
         {
             try

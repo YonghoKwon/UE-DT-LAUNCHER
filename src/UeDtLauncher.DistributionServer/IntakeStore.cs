@@ -8,7 +8,7 @@ namespace UeDtLauncher.Distribution;
 internal sealed class IntakeClaimContentionException(IOException inner)
     : IOException("Another intake operation owns this job claim.", inner);
 
-internal enum IntakeScanOperation { Discovery, JobLookup, JobSave, JobProcessing }
+internal enum IntakeScanOperation { FtpRecovery, Discovery, JobLookup, JobSave, JobProcessing }
 
 internal sealed class IntakeStorageException(IntakeScanOperation operation, Exception inner)
     : IOException("Intake could not access its job storage.", inner)
@@ -149,7 +149,12 @@ public sealed partial class IntakeStore
             job = Get(id) with { State = "pending", Snapshot = snapshot, Message = BuildTrackWarning(metadata) };
         }
         catch (OperationCanceledException) { job = Find(id) ?? job; throw; }
-        catch (Exception ex) { job = (Find(id) ?? job) with { State = "failed", Message = ex.Message }; }
+        catch (Exception ex)
+        {
+            job = (Find(id) ?? job) with { State = "failed", Message = ex.Message };
+            if (scanning && IsStorageAccessError(ex))
+                throw new IntakeStorageException(IntakeScanOperation.JobProcessing, ex);
+        }
         finally
         {
             // Make a successful snapshot durable before removing its active-work protection.

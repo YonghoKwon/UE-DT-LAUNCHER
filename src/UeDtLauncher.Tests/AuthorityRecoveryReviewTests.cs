@@ -186,6 +186,22 @@ public sealed class AuthorityRecoveryReviewTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ReadOnlyMountInspectionWaitsForPreparedStageToPublish()
+    {
+        using var fixture = new AuthorityStoreFixture();
+        using var first = Start(fixture.Root, "init-pause", nameof(AuthorityBoundary.InitializationPrepared));
+        Assert.Equal("BOUNDARY", await first.ReadLine());
+        using var inspection = Start(fixture.Root, "inspect-root");
+        Assert.Equal("CONTENDED", await inspection.ReadLine());
+        await first.Process.StandardInput.WriteLineAsync("CONTINUE");
+        foreach (var result in await Task.WhenAll(first.Finish(), inspection.Finish()))
+        {
+            Assert.True(result.ExitCode == 0, result.Error);
+            Assert.Equal("0", result.Output.Trim());
+        }
+    }
+
+    [Fact]
     public async Task WindowsOpenStagedFileCanDenyDirectoryMoveAndReleaseAllowsRecovery()
     {
         if (!OperatingSystem.IsWindows()) return;

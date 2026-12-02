@@ -38,11 +38,16 @@ try
     if (await PlatformChecks.RunCommand(args) is { } platformExit) return platformExit;
     if (args[0] == "crash-init")
         AuthorityDisk.Boundary.Value = PauseAt(Enum.Parse<AuthorityBoundary>(args[2]));
-    if (args[0] == "init-waiter")
+    if (args[0] is "init-waiter" or "inspect-root")
         AuthorityDisk.Boundary.Value = reached =>
         {
             if (reached == AuthorityBoundary.InitializationGateContended) Console.WriteLine("CONTENDED");
         };
+    if (args[0] == "inspect-root")
+    {
+        Console.WriteLine(AuthorityStore.InspectExisting(args[1]).Generation);
+        return 0;
+    }
     if (args[0] == "init-pause")
     {
         var boundary = Enum.Parse<AuthorityBoundary>(args[2]);
