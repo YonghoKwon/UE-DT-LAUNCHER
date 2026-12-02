@@ -43,7 +43,8 @@ public sealed class ProjectCardsTests
     }
 
     private static Avalonia.Media.IImage?[] CardImages(Window window) =>
-        window.GetLogicalDescendants().OfType<Image>().Where(image => Id(image) != "brand-logo")
+        window.GetLogicalDescendants().OfType<Image>().Where(image => image.GetLogicalAncestors().OfType<Border>()
+            .Any(card => Id(card)?.StartsWith("program-card-", StringComparison.Ordinal) == true))
             .Select(image => image.Source).ToArray();
 
     [AvaloniaFact]
@@ -480,7 +481,7 @@ public sealed class ProjectCardsTests
         await fixture.Refresh();
         var service = fixture.Find<TextBlock>("service-status");
         Assert.True(service.IsEffectivelyVisible);
-        var header = fixture.Find<Image>("brand-logo").GetLogicalAncestors().OfType<Grid>().First();
+        var header = fixture.Find<Image>("launcher-mark").GetLogicalAncestors().OfType<Grid>().First();
         Assert.Contains(header, service.GetLogicalAncestors());
     }
 

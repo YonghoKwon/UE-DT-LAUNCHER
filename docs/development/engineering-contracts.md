@@ -140,7 +140,7 @@
 ### 에디션·설치본·CI
 
 - 일반/개발자 GUI는 LauncherBuildInfo의 컴파일 에디션으로 결정한다. config/env/실행 옵션/파일명으로 바꾸지 않는다. Core clientProfile는 CLI/legacy 선택 호환용이며 서버 권한과 혼용하지 않는다.
-- General/Developer GUI의 obj/bin·assembly를 분리하고 Developer의 브랜드 URI는 실제 assembly로 해석한다. 등록 프로필 role과 컴파일 에디션을 대조한다. 개발자 실행 파일은 조회·실행 전에 명시된 등록 설정의 프로필을 확인한다. 기존 역할 정보 없는 설정은 계속 사용하며 서버의 실제 grant를 따른다.
+- General/Developer GUI의 obj/bin·assembly를 분리하고 아이콘 리소스 URI는 실제 assembly로 해석한다. 등록 프로필 role과 컴파일 에디션을 대조한다. 개발자 실행 파일은 조회·실행 전에 명시된 등록 설정의 프로필을 확인한다. 기존 역할 정보 없는 설정은 계속 사용하며 서버의 실제 grant를 따른다.
 - 에디션별 portable ZIP에는 해당 실행 파일 한 개를 담고 SHA-256을 기록한다. portable 실행 파일은 자체 runtime-host 진입점을 사용한다. 관리형은 MSI에 동봉한 일반 runtime-host를 사용하며, 자동 업데이트 패키지는 두 에디션 파일을 유지한다.
 - Windows x64 portable GUI와 Linux x64 portable CLI는 배포 프로젝트 `ue-dt-launcher`의 OS별 prod/stable 권장판을 인증·서명·전체 파일 해시 검증 후 자동 준비한다. 다음 시작에서 현재 권한을 조회한다. 후보의 준비 응답과 Windows 창 확인을 검증하고 시도별 확인 표식을 저장한 뒤에만 활성 슬롯을 게시한다. 재시작·빌드 정보도 확인 표식이 일치하는 활성판·이전판만 사용한다. 실패 시 직전 정상판을 시작하고 같은 판 재시도를 차단한다. 설정·credential·설치 상태·기존 self-update 입력과 pending을 보존한다. 관리형 런처는 설치본 경로를 사용하며 Agent·서비스는 자체 교체하지 않는다.
 - 일반 MSI는 일반/Agent, 개발자 MSI는 일반/개발자/Agent이며 같은 제품 계열의 동일 버전 중복을 차단한다. RPM developer addon은 exact base version 의존성과 별도 파일 소유권을 가진다. 실제 설치/계정은 별도 인수다.
@@ -160,7 +160,7 @@
 ## UI 규칙
 
 - programmatic View와 LauncherVisualTokens·ViewModel을 사용합니다. 현행 레이아웃은 MainWindowEnterprise, 대화창은 MainWindowAccessibility, 피드백은 MainWindowFeedback입니다.
-- 일반은 밝은 POSCO DX 업무 화면, 개발자는 같은 브랜드의 다크 화면을 유지합니다. 공식 로고 원본/출처를 보존하며 임의 CI 재가공을 하지 않습니다.
+- 일반은 밝은 화면, 개발자는 다크 화면을 사용합니다. 창 상단과 Windows 실행 파일·작업 표시줄·트레이·바로가기는 런처의 모델 단면 아이콘을 사용합니다. 트레이 상태는 형태와 툴팁으로도 구분합니다. 런처 버전은 현재 실행 중인 빌드에서 읽고 지원 정보에 전체 버전과 에디션을 보존합니다.
 - 글자 배율·앱 고대비는 사용자별 ui-preferences.json에만 저장합니다. UI 스레드에서 비동기 파일 저장을 동기 대기하지 않습니다. OS 고대비 요청을 우선합니다.
 - 일반 화면은 한 버튼·친화적 오류, Agent 대신 업데이트 서비스로 표기합니다. 기술 예외·내부 경로·비밀정보를 기본 화면에 표시하지 않습니다.
 - 개발자 명령을 보존하되 서버 권한을 확대하지 않습니다. 배포 서버 모드 GUI는 현재 OS용 릴리스를 선택합니다.

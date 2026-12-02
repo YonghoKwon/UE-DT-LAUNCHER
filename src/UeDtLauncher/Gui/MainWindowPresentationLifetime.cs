@@ -123,8 +123,8 @@ public sealed partial class MainWindow
         _actionButtons.Clear();
         _selectionControls.Clear();
         DisposeProjectBitmaps();
-        _brandLogo?.Dispose();
-        _brandLogo = null;
+        _launcherMark?.Dispose();
+        _launcherMark = null;
     }
 
     private void DisposeProjectBitmaps()

@@ -32,12 +32,12 @@ public class EnterpriseLayoutTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public void BrandLogoMatchesPhysicalDisplaySizeAcrossDpiChanges(bool developer)
+    public void LauncherIdentityRemainsVisibleAcrossDpiChanges(bool developer)
     {
         var window = Create(developer);
         var changeScaling = typeof(TopLevel).GetMethod("HandleScalingChanged",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Bitmap? previous = null;
+        Bitmap? artwork = null;
         try
         {
             window.Show();
@@ -47,21 +47,44 @@ public class EnterpriseLayoutTests
                 Dispatcher.UIThread.RunJobs();
                 window.UpdateLayout();
                 var image = window.GetLogicalDescendants().OfType<Image>()
-                    .Single(control => AutomationProperties.GetAutomationId(control) == "brand-logo");
+                    .Single(control => AutomationProperties.GetAutomationId(control) == "launcher-mark");
                 var bitmap = Assert.IsType<Bitmap>(image.Source);
-                var fit = Math.Min(image.Bounds.Width / 3955, image.Bounds.Height / 1900) * scale;
-
-                Assert.True(fit > 0);
-                Assert.True(bitmap.PixelSize.Width >= Math.Ceiling(3955 * fit));
-                Assert.InRange(bitmap.PixelSize.Height, Math.Ceiling(1900 * fit), Math.Ceiling(36 * scale) + 1);
-                Assert.NotSame(previous, bitmap);
-                if (previous is not null)
-                    AssertBitmapReleased(previous);
-                previous = bitmap;
+                Assert.Equal(40, image.Bounds.Width);
+                Assert.Equal(image.Bounds.Width, image.Bounds.Height);
+                Assert.Equal(bitmap.PixelSize.Width, bitmap.PixelSize.Height);
+                Assert.True(bitmap.PixelSize.Width >= Math.Ceiling(image.Bounds.Width * scale));
+                artwork ??= bitmap;
+                Assert.Same(artwork, bitmap);
+                Assert.NotNull(window.Icon);
+                Assert.Equal(developer ? "DT Launcher (개발자)" : "DT Launcher", window.Title);
+                var labels = window.GetLogicalDescendants().OfType<TextBlock>().ToArray();
+                var subtitle = Assert.Single(labels, text => AutomationProperties.GetAutomationId(text) == "launcher-subtitle");
+                Assert.Equal("디지털 트윈 런처", subtitle.Text);
+                Assert.Equal(subtitle.Text, AutomationProperties.GetName(subtitle));
+                Assert.Equal(MainWindow.LauncherDisplayVersion, labels
+                    .Single(text => AutomationProperties.GetAutomationId(text) == "launcher-version").Text);
+                Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(),
+                    control => AutomationProperties.GetAutomationId(control) == "brand-logo");
             }
+
+            var dialog = window.ShowEnterpriseSettings(developer);
+            if (!developer)
+            {
+                var tabs = dialog.GetLogicalDescendants().OfType<TabControl>().Single();
+                tabs.SelectedItem = Assert.IsAssignableFrom<IEnumerable<TabItem>>(tabs.ItemsSource)
+                    .Single(item => AutomationProperties.GetAutomationId(item) == "settings-tab-info");
+            }
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Text == MainWindow.LauncherDisplayVersion && text.IsEffectivelyVisible);
+            var product = Assert.Single(dialog.GetVisualDescendants().OfType<TextBlock>(),
+                text => AutomationProperties.GetAutomationId(text) == "launcher-info-subtitle");
+            Assert.Equal("디지털 트윈 런처", product.Text);
+            Assert.Equal(product.Text, AutomationProperties.GetName(product));
+            dialog.Close();
         }
         finally { window.Close(); }
-        AssertBitmapReleased(Assert.IsType<Bitmap>(previous));
+        AssertBitmapReleased(Assert.IsType<Bitmap>(artwork));
     }
 
     private static void AssertBitmapReleased(Bitmap bitmap)
