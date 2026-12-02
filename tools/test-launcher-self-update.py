@@ -20,6 +20,7 @@ from ci_text import configure_console
 from evidence_contract import atomic
 from fixture_contract import claim, digest
 from promotion_fixture_support import promote
+from service_fixture_support import read_runtime
 
 configure_console()
 
@@ -274,7 +275,11 @@ def main():
             return False
 
     def state():
-        return json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+        # Poll without blocking Windows from atomically replacing the snapshot.
+        try:
+            return read_runtime(state_file)
+        except FileNotFoundError:
+            return {}
 
     def start():
         if windows:
@@ -317,10 +322,22 @@ def main():
             assert launches[-1].wait(15) == 0
 
     def gate_activate(active_version, rejected=None):
+        def observed(snapshot):
+            return {
+                "activeMatches": (snapshot.get("active") or {}).get("version") == active_version,
+                "pendingCleared": snapshot.get("pending") is None,
+                "rejectionRecorded": rejected is None or any(
+                    failure["slot"]["version"] == rejected for failure in snapshot.get("failures") or ()),
+            }
+
         start()
-        wait_for(lambda: (state().get("active") or {}).get("version") == active_version and
-                 state().get("pending") is None and
-                 (not rejected or any(failure["slot"]["version"] == rejected for failure in state()["failures"])))
+        try:
+            wait_for(lambda: all(observed(state()).values()))
+        except TimeoutError as error:
+            snapshot = state()
+            witness = dict(observed(snapshot), trialRecorded=snapshot.get("trial") is not None,
+                           rejectionProcessStarted=(prefs / "ci-trial-started").is_file())
+            raise TimeoutError(f"Self-update activation gate did not settle: {json.dumps(witness)}") from error
         active = slot(active_version)
         if windows:
             close_window(active)
