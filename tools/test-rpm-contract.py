@@ -39,7 +39,7 @@ class Archive(unittest.TestCase):
         self.assertIn('verify-rpm-payload.py', build)
         self.assertIn('Unverified prepublished payload reuse is not supported', build)
         self.assertNotIn('find artifacts/linux-rpm', release)
-        self.assertEqual(2, release.count('needs: [verify-signing-gate, functional-gate]'))
+        self.assertEqual(2, release.count('needs: [validate-version, verify-signing-gate, functional-gate]'))
 
 
 if __name__ == '__main__':
