@@ -79,7 +79,7 @@
 
 ### 설치·transaction·runtime 실행
 
-- 클라이언트 추가 패키지의 URL과 크기는 다운로드 전에 확인한다. ZIP·선택형 7z 항목에서 링크, 경로 충돌, 중복, 250,000개 초과와 500 GiB 초과 확장을 거부한다. ZIP은 기록된 파일 크기 안에서 스트리밍한다. 7z는 `security.sevenZipExecutablePath`의 검증된 절대 경로로 실행하고, 선언 항목 검사와 실제 추출 트리 검증을 거친다.
+- 클라이언트 추가 패키지의 URL과 크기는 다운로드 전에 확인한다. 선택 패키지의 검증 실패는 개별 건너뛰기로 기록한다. ZIP·선택형 7z는 별도의 비공개 준비 폴더에서 처리하며 링크, 호스트 경로 규칙에 따른 충돌과 중복, 250,000개 초과와 500 GiB 초과 확장을 거부한다. ZIP은 기록된 파일 크기 안에서 스트리밍한다. 7z는 `security.sevenZipExecutablePath`의 검증된 절대 경로로 실행하고, 선언 항목 검사와 실제 추출 트리 검증을 거친다.
 
 - 설치·상태·잠금·PID는 프로젝트/환경/채널/버전/OS별 격리입니다. 기존 설치·사용자 데이터는 승인 없이 삭제하지 않습니다.
 - 실행 시작과 모든 설치 변경은 InstallationMutationLease로 직렬화합니다. Prepare의 복구보다 먼저 검사하고 Running/LaunchPending/Unknown에서는 설치·state·backup·journal을 변경하지 않습니다.

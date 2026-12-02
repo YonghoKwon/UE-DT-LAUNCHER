@@ -43,8 +43,8 @@ public static class PackageExtractor
         using var archive = ZipFile.OpenRead(archivePath);
         if (archive.Entries.Count > limits.MaxFiles) throw new InvalidDataException("ZIP entry limit exceeded.");
 
-        var paths = new PackagePathTree(StringComparer.OrdinalIgnoreCase, rejectDirectoryAliases: true);
-        var explicitPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new PackagePathTree(SafePath.FileSystemComparer, rejectDirectoryAliases: true);
+        var explicitPaths = new HashSet<string>(SafePath.FileSystemComparer);
         var targets = new List<(ZipArchiveEntry Entry, string Target, bool Directory)>(archive.Entries.Count);
         long remaining = limits.MaxExpandedBytes;
         foreach (var entry in archive.Entries)
@@ -101,7 +101,7 @@ public static class PackageExtractor
         ZipIntakeLimits limits, CancellationToken token)
     {
         var expectedFiles = new Dictionary<string, long>(StringComparer.Ordinal);
-        var expectedTree = new PackagePathTree(StringComparer.OrdinalIgnoreCase, rejectDirectoryAliases: true);
+        var expectedTree = new PackagePathTree(SafePath.FileSystemComparer, rejectDirectoryAliases: true);
         await Run7ZipAsync(tool, ["l", "-slt", "-ba", "-sccUTF-8", "-t7z", "--", archivePath],
             output => Read7ZipListingAsync(output, expectedTree, expectedFiles, limits, token), token);
 
@@ -119,10 +119,10 @@ public static class PackageExtractor
         }
     }
 
-    private static async Task Read7ZipListingAsync(StreamReader output, PackagePathTree paths, Dictionary<string, long> files,
+    internal static async Task Read7ZipListingAsync(TextReader output, PackagePathTree paths, Dictionary<string, long> files,
         ZipIntakeLimits limits, CancellationToken token)
     {
-        var explicitPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var explicitPaths = new HashSet<string>(SafePath.FileSystemComparer);
         var record = new Dictionary<string, string>(StringComparer.Ordinal);
         long remaining = limits.MaxExpandedBytes;
         long listingCharacters = 128 * 1024 * 1024;
@@ -217,6 +217,7 @@ public static class PackageExtractor
     {
         var startInfo = new ProcessStartInfo(tool)
         {
+            WorkingDirectory = Path.GetDirectoryName(tool)!,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -236,7 +237,8 @@ public static class PackageExtractor
         }
         finally
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (process.HasExited) { }
             await process.WaitForExitAsync(CancellationToken.None);
         }
     }
