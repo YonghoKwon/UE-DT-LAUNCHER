@@ -6,7 +6,20 @@ internal sealed partial class AuthorityStore
     private const string OwnerMarkerPrefix = ".bootstrap-owner.tmp-";
     private string InitializationPath => Path.Combine(Root, InitializationDirectory);
 
+    internal const string InitializationFailurePhase = "AuthorityInitializationPhase";
+
     private bool Initialize(Action<AuthoritySnapshot>? validate, Action? prepareStore)
+    {
+        var phase = "volume";
+        try { return InitializeCore(validate, prepareStore, ref phase); }
+        catch (Exception error)
+        {
+            error.Data[InitializationFailurePhase] = phase;
+            throw;
+        }
+    }
+
+    private bool InitializeCore(Action<AuthoritySnapshot>? validate, Action? prepareStore, ref string phase)
     {
         // Bootstrap also needs to serialize the preflight that precedes any on-disk lock.
         // In particular, a contender must not open staged paths while NTFS moves them.
@@ -19,21 +32,28 @@ internal sealed partial class AuthorityStore
         {
             throw new AuthorityRootException(AuthorityRootKind.Damaged, "Distribution authority root is damaged or inaccessible.", error);
         }
+        phase = "gate";
         using var bootstrap = AuthorityDisk.LockInitialization(Root);
+        phase = "preflight-mounts";
         CheckInitializationMounts(includeStaging: true);
+        phase = "preflight-layout";
         if (CheckRoot(validateHistory: false, out _, validatePending: true)) return false;
 
         // Reserve the workspace before creating locks. The directory's name and contents
         // distinguish an interrupted bootstrap from a foreign root with lock files.
         var staging = InitializationPath;
+        phase = "reserve";
         AuthorityDisk.ReserveInitializationDirectory(staging);
         AuthorityDisk.FlushDirectory(Root);
         AuthorityDisk.Reach(AuthorityBoundary.InitializationReserved);
 
+        phase = "writer";
         using var writer = AcquireWriter(exclusiveMaintenance: false, opening: true);
+        phase = "reserved-layout";
         CheckInitializationMounts(includeStaging: true);
         if (CheckRoot(validateHistory: false, out _, validatePending: true)) return false;
 
+        phase = "owner";
         var owner = InitializationOwner(staging);
         if (owner is null)
         {
@@ -43,6 +63,7 @@ internal sealed partial class AuthorityStore
             using (File.Open(Path.Combine(staging, OwnerMarkerPrefix + owner), FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { }
             AuthorityDisk.FlushDirectory(staging);
         }
+        phase = "documents";
         foreach (var name in dataDirectories) Directory.CreateDirectory(Path.Combine(staging, name));
         var documents = InitialDocuments();
         foreach (var (relative, bytes) in documents)
@@ -58,6 +79,7 @@ internal sealed partial class AuthorityStore
         if (!File.Exists(headPath)) AuthorityDisk.Write(headPath, documents["HEAD"], head: true, initializationOwner: owner);
         AuthorityDisk.FlushDirectory(staging);
         AuthorityDisk.Reach(AuthorityBoundary.InitializationPrepared);
+        phase = "publish";
         AuthorityDisk.PublishInitializationDirectory(staging, DirectoryPath, RevalidatePreparedStage);
         try
         {
@@ -68,6 +90,7 @@ internal sealed partial class AuthorityStore
 
         // The first open is part of initialization. Reopening the maintenance and
         // writer locks here would expose a gap after generation zero was published.
+        phase = "complete-open";
         CheckInitializationMounts();
         var snapshot = RequireOpenSnapshot(validateHistory: true);
         validate?.Invoke(snapshot);

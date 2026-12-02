@@ -342,6 +342,15 @@ catch (IntakeOperationException error)
 catch(Exception error)
 {
     var supportId = CliErrors.Write(Console.Error, error, args.Contains("--error-details", StringComparer.OrdinalIgnoreCase), server: true);
+    if (Environment.GetEnvironmentVariable("UE_DT_PROMOTION_OPEN_DIAGNOSTICS") == "1" &&
+        error.Data[AuthorityStore.InitializationFailurePhase] is string phase)
+    {
+        var cause = error.GetBaseException();
+        var rootKind = error is AuthorityRootException rootError ? rootError.Kind.ToString() : "none";
+        var native = (cause as System.ComponentModel.Win32Exception)?.NativeErrorCode ?? -1;
+        Console.Error.WriteLine(FormattableString.Invariant(
+            $"AuthorityInitializationFailure phase={phase} kind={rootKind} hresult={cause.HResult:X8} native={native}"));
+    }
     if (!reportingUsage)
         CrashReporter.Report(error, "distribution-command:" + supportId, crashLogRoot);
     Environment.ExitCode=1;
