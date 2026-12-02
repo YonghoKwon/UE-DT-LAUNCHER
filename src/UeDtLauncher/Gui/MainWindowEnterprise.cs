@@ -40,6 +40,8 @@ public sealed partial class MainWindow
     private IBrush SurfaceBrush => HighContrast ? Brushes.Black : LauncherVisualTokens.Brush(LauncherVisualTokens.SurfaceColor(IsDeveloper, false));
     private bool HasProject => _viewModel.ProjectsForProfile().Any(p => p.ProjectId == _selectedProject.ProjectId);
     private bool CompactGeneralContent => CurrentLayoutWidth() < 800 || _preferences.TextScale > 1.5;
+    private bool CompactStatusToolbar => OperatingSystem.IsWindows() && _preferences.TextScale > 1.5 &&
+        CurrentLayoutWidth() < 1100;
     private bool CatalogFailed => _catalogState == "카탈로그 오류";
 
     private T Identify<T>(T control, string id, string name) where T : Control
@@ -129,6 +131,15 @@ public sealed partial class MainWindow
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };
+            var showActionBar = (!ShowsProjectCards || _cardOperation) &&
+                (IsDeveloper || _running || !CatalogFailed && (!_hasAuthorizedCatalog || HasProject));
+            if (showActionBar && !ShowsProjectCards && CompactStatusToolbar)
+            {
+                var toolbar = new WrapPanel();
+                AddStatusActions(toolbar);
+                toolbar.Children[0].Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, 0);
+                content.Children.Add(toolbar);
+            }
             if (CanOpenEnrollment)
                 content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment", async (_, _) => await OpenEnrollmentAsync(), primary: true));
             if (StartupFailureVisible && (IsDeveloper || !CatalogFailed)) content.Children.Add(StartupFailureCard());
@@ -227,8 +238,7 @@ public sealed partial class MainWindow
                 content.Children.Add(GeneralErrorDetails());
             _enterpriseScroll=Identify(new ScrollViewer {Content=content,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},"workspace-scroll","프로젝트 작업 공간");
             work.Children.Add(At(_enterpriseScroll,sidebar?1:0)); root.Children.Add(AtRow(work,1));
-            if ((!ShowsProjectCards || _cardOperation) &&
-                (IsDeveloper || _running || !CatalogFailed && (!_hasAuthorizedCatalog || HasProject)))
+            if (showActionBar)
                 root.Children.Add(AtRow(EnterpriseActionBar(projectCards: ShowsProjectCards),2));
             else
             {
@@ -507,8 +517,7 @@ public sealed partial class MainWindow
             if (!UsesDistributionServer || displayedRelease is not null)
                 await RunAsync(false, false, displayedRelease);
         },icon:LauncherIconKind.Download));
-        var check=EnterpriseButton(_readOnlyRecoveryFollowUp?"설치 상태 다시 확인":_viewModel.GeneralState==GeneralLauncherState.RuntimeBlocked?"다시 확인":_viewModel.GeneralState==GeneralLauncherState.RecoverableError&&IsDeveloper?"문제 해결":"상태 확인","status-check",async (_,_)=>await ExecuteStatusActionAsync(),icon:LauncherIconKind.Check);
-        if (!projectCards) { SetShortcut(check, Key.F6, "상태 확인"); actions.Children.Add(check); }
+        if (!projectCards && !CompactStatusToolbar) AddStatusActions(actions);
         if(_running && _operationCancellation is not null)
         {
             var cancel=EnterpriseButton(_operationCancellation.IsCancellationRequested ? "중단 요청 중" : _pauseAvailable ? "다운로드 일시 정지" : "작업 중단","cancel-operation",(_,_)=>RequestOperationCancellation(),tracked:false,icon:LauncherIconKind.Stop);
@@ -537,6 +546,9 @@ public sealed partial class MainWindow
         var detailsPanel=new StackPanel {Spacing=8};detailsPanel.Children.Add(_statusText);var detail=new Grid {ColumnDefinitions=new("*,Auto")};detail.Children.Add(_stageLabel);detail.Children.Add(At(_percentText,1));detailsPanel.Children.Add(detail);detailsPanel.Children.Add(_progress);panel.Children.Add(_announcer);
         _downloadDetails = Identify(Muted("", LauncherVisualTokens.FontSecondary), "download-details", "다운로드 양, 전송 속도와 남은 시간");
         detailsPanel.Children.Add(_downloadDetails);
+        if (_installLocationNotice is { } location)
+            detailsPanel.Children.Add(Identify(Muted(location, LauncherVisualTokens.FontCaption),
+                "install-location-result", "설치 위치 결과"));
         if (!IsDeveloper && _presentation.InstallationNotice is { } notice)
             detailsPanel.Children.Add(Identify(Txt(notice, LauncherVisualTokens.FontBody, true), "installation-completed", notice));
         if (!IsDeveloper && _viewModel.GeneralState == GeneralLauncherState.Ready)
@@ -554,6 +566,18 @@ public sealed partial class MainWindow
         _actionDetails=Identify(new ScrollViewer {Content=detailsPanel,Focusable=true,IsTabStop=true,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},"action-details","작업 상세 안내");
         panel.Children.Add(_actionDetails);
         return Card(panel,12);
+    }
+
+    private void AddStatusActions(WrapPanel panel)
+    {
+        var label = _readOnlyRecoveryFollowUp ? "설치 상태 다시 확인"
+            : _viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked ? "다시 확인"
+            : _viewModel.GeneralState == GeneralLauncherState.RecoverableError && IsDeveloper ? "문제 해결" : "상태 확인";
+        var check = EnterpriseButton(label, "status-check", async (_, _) => await ExecuteStatusActionAsync(),
+            icon: LauncherIconKind.Check);
+        SetShortcut(check, Key.F6, "상태 확인");
+        panel.Children.Add(check);
+        if (OperatingSystem.IsWindows()) panel.Children.Add(InstallLocationEntry("install-location"));
     }
     private void UpdateActionDetailsLimit()
     {

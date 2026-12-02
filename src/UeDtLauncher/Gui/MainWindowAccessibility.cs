@@ -144,13 +144,15 @@ public sealed partial class MainWindow
                 Identify(Txt(LauncherSubtitle, LauncherVisualTokens.FontBody, true), "launcher-info-subtitle", LauncherSubtitle),
                 KeyValue("런처 버전", LauncherDisplayVersion))
         }), "developer-settings-info", "정보"));
+        Window? dialog=null;
+        if (OperatingSystem.IsWindows() && InstallLocationSettings(() => dialog!) is { } location)
+            body.Children.Add(DialogCard(location));
         body.Children.Add(EnterpriseButton("지원 로그 ZIP 저장","settings-export",(_,_)=>ExportLogsZip(),tracked:false));
         body.Children.Add(EnterpriseButton("연결·준비 상태 점검","settings-readiness",(_,_)=>ShowReadinessDialog(),tracked:false));
         if (LauncherUpdateStartup.Notice() is { } launcherNotice) body.Children.Add(Muted(launcherNotice, 12));
         else if (_config.SelfUpdate?.Enabled == true ||
                  File.Exists(Path.Combine(LauncherUpdateStartup.BaseDirectory, "self-update-pending.json")))
             body.Children.Add(Muted(LauncherBuildInfo.UpdateNotice, 12));
-        Window? dialog=null;
         var close=Identify(SecondaryButton("닫기",(_,_)=>dialog!.Close(),40),"dialog-cancel","닫기");
         var apply=Identify(PrimaryButton("적용",async (sender,_)=>
         {
@@ -187,7 +189,8 @@ public sealed partial class MainWindow
     {
         "project-search"=>10,"clear-project-search"=>11,"project-list" or "compact-project"=>20,"catalog-refresh"=>21,
         "filter-환경"=>30,"filter-채널"=>31,"filter-버전 정책"=>32,"filter-exact-version" or "filter-요청 버전"=>33,
-        "primary-action"=>40,"update"=>41,"status-check"=>42,"maintenance"=>50,"repair"=>51,"rollback"=>52,
+        "primary-action"=>40,"update"=>41,"status-check" or "card-refresh"=>42,
+        "install-location" or "card-install-location"=>43,"maintenance"=>50,"repair"=>51,"rollback"=>52,
         "cache-clear"=>53,"backup-cleanup"=>54,"open-folder"=>55,"export-logs"=>56,"details-tabs"=>60,
         "release-help"=>50,"retry-operation"=>43,"action-details"=>44,"operation-log"=>80,"settings"=>90,_=>70
     };

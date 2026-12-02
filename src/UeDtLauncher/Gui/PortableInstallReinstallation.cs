@@ -11,29 +11,31 @@ internal sealed partial class PortableInstallLocation
     internal sealed record ReinstallIntent(string Generation, string Root, string SourceId,
         string ManifestHash, bool Verified = false);
     internal sealed record ReinstallPlan(Destination Destination, LauncherConfig Target, ManifestDocument Manifest,
-        string Key, string Journal, ReinstallIntent Intent, bool Resuming);
+        string Key, string Journal, ReinstallIntent Intent, bool Resuming, LauncherConfig? UnmovedTarget = null);
 
-    internal async Task<ReinstallPlan> PrepareReinstallAsync(string root, CancellationToken token)
+    internal async Task<ReinstallPlan> PrepareReinstallAsync(string root, CancellationToken token,
+        ReleaseSelection? retainedRelease = null)
     {
         EnsureUnchanged();
-        var source = ReadConfiguration();
-        using var http = SecureHttpClientFactory.Create(source);
-        await CatalogResolver.ResolveAsync(source, http, cancellationToken: token);
-        if (_context.Selection != source.SelectedRelease ||
-            !string.IsNullOrWhiteSpace(source.CatalogUrl) && !source.CatalogAuthenticated)
+        var original = ReadConfiguration(confirmRecommendation: retainedRelease is not null);
+        using var http = SecureHttpClientFactory.Create(original);
+        await CatalogResolver.ResolveAsync(original, http, cancellationToken: token);
+        if (_context.Selection != original.SelectedRelease ||
+            !string.IsNullOrWhiteSpace(original.CatalogUrl) && !original.CatalogAuthenticated)
             throw new InvalidDataException("현재 설치의 권한과 배포를 확인할 수 없습니다.");
-        var manifest = await ManifestDownloader.DownloadAsync(source, http, cancellationToken: token);
-        if (!manifest.SignatureVerified || source.Packages.Count != 0 ||
-            string.IsNullOrWhiteSpace(source.CatalogUrl) && string.IsNullOrWhiteSpace(source.Security.CredentialName))
+        var manifest = await ManifestDownloader.DownloadAsync(original, http, cancellationToken: token);
+        if (!manifest.SignatureVerified || original.Packages.Count != 0 ||
+            string.IsNullOrWhiteSpace(original.CatalogUrl) && string.IsNullOrWhiteSpace(original.Security.CredentialName))
             throw new InvalidOperationException("서명된 파일 배포만 새 위치에 다시 설치할 수 있습니다.");
-        await RequireReinstallSourceAsync(source, manifest, token);
-        RuntimeServiceState.RequireRelocationSource(source, manifest.Manifest.Version);
+        var source = retainedRelease is null ? original : ReadRetainedInstallation(original, retainedRelease);
+        var unmovedTarget = retainedRelease is null ? null : original;
+        await RequireRelocationSourceAsync(source, manifest, unmovedTarget, token);
 
         if (!Path.IsPathFullyQualified(root)) throw new IOException("로컬 설치 폴더를 선택해 주세요.");
         var choice = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var selection = source.SelectedRelease;
+        var selection = original.SelectedRelease;
         var key = selection?.ReleaseId ?? PortableInstallLocations.LegacyKey(_context.ProjectId, _context.Platform);
-        var journal = SafePath.ResolveInsideChecked(Path.GetDirectoryName(source.InstallStatePath)!, "reinstall.json");
+        var journal = SafePath.ResolveInsideChecked(Path.GetDirectoryName(original.InstallStatePath)!, "reinstall.json");
         var prior = File.Exists(journal) ? await ReadReinstallIntentAsync(journal, token) : null;
         var intent = new ReinstallIntent(prior?.Generation ?? Guid.NewGuid().ToString("N"), choice,
             RuntimeStore.InstallationId(source), ResumeCache.Digest(manifest.Json));
@@ -44,11 +46,11 @@ internal sealed partial class PortableInstallLocation
         var target = ReadConfiguration();
         PortableInstallLocations.Set(target, key, new(directory, intent.Generation));
         // Use the already authenticated selection and the pinned Manifest URL for the detached engine run.
-        target.ManifestUrl = source.ManifestUrl;
-        target.ManifestSignatureUrl = source.ManifestSignatureUrl;
-        target.ResolvedReleaseVersion = source.ResolvedReleaseVersion;
-        target.CatalogAuthenticated = source.CatalogAuthenticated;
-        target.AuthenticatedCatalog = source.AuthenticatedCatalog;
+        target.ManifestUrl = original.ManifestUrl;
+        target.ManifestSignatureUrl = original.ManifestSignatureUrl;
+        target.ResolvedReleaseVersion = original.ResolvedReleaseVersion;
+        target.CatalogAuthenticated = original.CatalogAuthenticated;
+        target.AuthenticatedCatalog = original.AuthenticatedCatalog;
         if (selection is not null) VersionedReleasePaths.Bind(target, selection);
         else LauncherPaths.ResolveInPlace(target, _configPath, _legacyOverride ? _oldRoot : null);
         target.LaunchAfterUpdate = false;
@@ -57,6 +59,7 @@ internal sealed partial class PortableInstallLocation
         var protectedPaths = new List<string> { source.InstallDir, _configPath, _physicalConfigPath, source.StateRootDir, source.LogDir,
             (DeviceCredentials.StorageLayout(source) ?? ManagedLauncherPathLayout.Current()).CredentialRoot,
             Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory) };
+        if (unmovedTarget is not null) protectedPaths.Add(unmovedTarget.InstallDir);
         if (source.SelfUpdate is { } selfUpdate) protectedPaths.Add(selfUpdate.InstallDir);
         if (source.PortableInstallLocations is { } oldLocations)
             protectedPaths.AddRange(oldLocations.Values.Select(value => value.InstallDirectory));
@@ -64,17 +67,22 @@ internal sealed partial class PortableInstallLocation
             manifest.Manifest.Files.Sum(file => file.Size), manifest.Manifest.Files.Select(file => file.Path).ToArray(),
             protectedPaths, source);
         destination = await CheckReinstallSpaceAsync(destination, manifest.Manifest, prior, token);
-        return new(destination, target, manifest, key, journal, prior ?? intent, prior is not null);
+        return new(destination, target, manifest, key, journal, prior ?? intent, prior is not null, unmovedTarget);
     }
 
     internal async Task ReinstallAsync(ReinstallPlan plan, Action<LauncherProgress> progress, CancellationToken token)
     {
         var source = plan.Destination.ExistingConfiguration;
         using var service = RuntimeServiceState.Lock(source);
-        using var sourceLease = InstallationMutationLease.AcquireMaintenance(source);
+        var unmovedTarget = plan.UnmovedTarget;
+        var sourceFirst = unmovedTarget is null ||
+            string.CompareOrdinal(RuntimeStore.InstallationId(source), RuntimeStore.InstallationId(unmovedTarget)) <= 0;
+        var first = sourceFirst ? source : unmovedTarget!;
+        var second = sourceFirst ? unmovedTarget : source;
+        using var firstLease = InstallationMutationLease.AcquireMaintenance(first);
+        using var secondLease = second is null ? null : InstallationMutationLease.AcquireMaintenance(second);
         EnsureUnchanged();
-        await RequireReinstallSourceAsync(source, plan.Manifest, token);
-        var serviceSnapshot = RuntimeServiceState.RequireRelocationSource(source, plan.Manifest.Manifest.Version);
+        var serviceSnapshot = await RequireRelocationSourceAsync(source, plan.Manifest, unmovedTarget, token);
         await CheckReinstallSpaceAsync(plan.Destination, plan.Manifest.Manifest, plan.Resuming ? plan.Intent : null, token);
         ProbeInstallDirectory(plan.Destination.Root, plan.Destination.InstallDirectory);
         var intent = plan.Intent;
@@ -140,9 +148,11 @@ internal sealed partial class PortableInstallLocation
             SaveConfiguration(updated, () =>
             {
                 token.ThrowIfCancellationRequested();
-                sourceLease.Validate(source);
+                firstLease.Validate(first);
+                if (second is not null) secondLease!.Validate(second);
                 targetLease.Validate(plan.Target);
                 RequireReinstallIdle(source);
+                if (unmovedTarget is not null) RequireUninstalledTarget(unmovedTarget);
                 ValidateTargetInventory(plan, allowOwner: false);
             });
         });
@@ -184,7 +194,7 @@ internal sealed partial class PortableInstallLocation
 
     private async Task VerifyReinstallAuthorityAsync(ReinstallPlan plan, CancellationToken token)
     {
-        var config = ReadConfiguration();
+        var config = ReadConfiguration(confirmRecommendation: plan.UnmovedTarget is not null);
         if (string.IsNullOrWhiteSpace(config.CatalogUrl))
         {
             await LaunchPolicy.VerifyOnlineAsync(config, token,
@@ -199,12 +209,17 @@ internal sealed partial class PortableInstallLocation
             throw new InvalidDataException("서버의 서명된 배포가 바뀌었습니다. 기존 설치 위치를 유지합니다.");
     }
 
-    private LauncherConfig ReadConfiguration()
+    private LauncherConfig ReadConfiguration(bool confirmRecommendation = false)
     {
         var config = _document.Deserialize<LauncherConfig>(JsonFiles.Options)!;
         config.ProjectId = _context.ProjectId;
         config.ClientProfile = _clientProfile;
         _context.Pin(config);
+        if (confirmRecommendation && _context.VersionPolicy == "latest")
+        {
+            config.VersionPolicy = "latest";
+            config.RequestedVersion = null;
+        }
         LauncherPaths.ResolveValidatedInPlace(config, _configPath, readOnly: true);
         if (_context.Selection is null && _legacyOverride) LauncherPaths.ResolveInPlace(config, _configPath, _oldRoot);
         return config;
@@ -220,7 +235,20 @@ internal sealed partial class PortableInstallLocation
         return intent;
     }
 
-    private static async Task RequireReinstallSourceAsync(LauncherConfig source, ManifestDocument manifest, CancellationToken token)
+    private LauncherConfig ReadRetainedInstallation(LauncherConfig original, ReleaseSelection retained)
+    {
+        if (original.SelectedRelease is not { } selected || retained.Version == selected.Version ||
+            (retained with { Version = selected.Version }) != selected)
+            throw new InvalidDataException("기존 설치와 선택한 업데이트의 대상이 일치하지 않습니다.");
+        var source = ReadConfiguration();
+        source.RequestedVersion = retained.Version;
+        source.ResolvedReleaseVersion = retained.Version;
+        VersionedReleasePaths.Bind(source, retained);
+        return source;
+    }
+
+    private static async Task<ServiceRuntimeSnapshot?> RequireRelocationSourceAsync(LauncherConfig source, ManifestDocument manifest,
+        LauncherConfig? unmovedTarget, CancellationToken token)
     {
         RuntimeStore.RequireQuiescent(source);
         RequireReinstallIdle(source);
@@ -229,9 +257,29 @@ internal sealed partial class PortableInstallLocation
         var state = await JsonFiles.ReadAsync<InstallState>(source.InstallStatePath, token);
         var installed = await JsonFiles.ReadAsync<LauncherManifest>(source.InstalledManifestPath, token);
         LauncherEngine.ValidateManifest(installed, source);
+        var version = unmovedTarget is null ? manifest.Manifest.Version : source.SelectedRelease!.Version;
         if (!File.Exists(SafePath.ResolveInsideChecked(source.InstallDir, installed.EntryPoint)) ||
-            installed.Version != manifest.Manifest.Version || state.ManifestSha256 != ResumeCache.Digest(manifest.Json))
+            installed.Version != version || state.Version != version ||
+            (unmovedTarget is null && state.ManifestSha256 != ResumeCache.Digest(manifest.Json)))
             throw new InvalidDataException("설치한 릴리스와 현재 서명된 배포가 일치해야 합니다.");
+        var service = RuntimeServiceState.RequireRelocationSource(source, version);
+        if (unmovedTarget is not null)
+        {
+            RequireUninstalledTarget(unmovedTarget);
+            if (service is not null) throw new InvalidOperationException("무인 서비스가 사용하는 배포는 기존 설치 위치에서 관리해 주세요.");
+        }
+        return service;
+    }
+
+    private static void RequireUninstalledTarget(LauncherConfig config)
+    {
+        RuntimeStore.RequireQuiescent(config);
+        RequireReinstallIdle(config);
+        if (File.Exists(config.InstalledManifestPath) || File.Exists(config.InstallStatePath) ||
+            (ExistingAttributes(config.InstallDir) is { } attributes &&
+                ((attributes & FileAttributes.Directory) == 0 || (attributes & FileAttributes.ReparsePoint) != 0 ||
+                    Directory.EnumerateFileSystemEntries(config.InstallDir).Any())))
+            throw new InvalidOperationException("선택한 업데이트 위치에 설치나 작업 기록이 있습니다. 상태를 다시 확인해 주세요.");
     }
 
     private static void RequireReinstallIdle(LauncherConfig config)

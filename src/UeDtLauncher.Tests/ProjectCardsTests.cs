@@ -17,6 +17,71 @@ namespace UeDtLauncher.Tests;
 public sealed class ProjectCardsTests
 {
     [AvaloniaFact]
+    public async Task ADelayedProjectCheckCanOpenOnlyOneLocationDialog()
+    {
+        using var fixture = new Fixture();
+        await fixture.Refresh();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Backend.CheckBarriers.Add(4, release);
+        var first = fixture.Window.ShowInstallLocationAsync(fixture.Window);
+        try
+        {
+            await WaitFor(() => fixture.Backend.Checks.Count == 4);
+            var duplicate = fixture.Window.ShowInstallLocationAsync(fixture.Window);
+            await duplicate.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Empty(fixture.Window.OwnedWindows);
+            release.TrySetResult();
+            await WaitFor(() => fixture.Window.OwnedWindows.Any());
+            Assert.Equal("설치 위치", Assert.Single(fixture.Window.OwnedWindows).Title);
+        }
+        finally
+        {
+            release.TrySetResult();
+            foreach (var dialog in fixture.Window.OwnedWindows.ToArray()) dialog.Close();
+            await first.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task LocationReadbackUsesTheCommittedCardsOwnVerifiedStatus()
+    {
+        using var fixture = new Fixture();
+        fixture.Backend.RecommendationInstalled = true;
+        await fixture.Refresh();
+        var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        LauncherUiOperationContext Context(string project) => new(false, project, "prod", "stable", platform, "latest", null,
+            new(project, "prod", "stable", platform, "1.0.0"));
+        Assert.False(await fixture.Window.ConfirmInstallLocationReadbackAsync(Context("c"), installed: true));
+        Assert.True(await fixture.Window.ConfirmInstallLocationReadbackAsync(Context("a"), installed: true));
+    }
+
+    [AvaloniaFact]
+    public async Task StatusCheckRetriesTheMovedOlderReleaseUntilItsReadbackSucceeds()
+    {
+        using var fixture = new Fixture { RecommendedVersion = "2.0.0" };
+        fixture.Backend.RecommendationInstalled = true;
+        await JsonFiles.WriteAsync(fixture.ConfigPath, fixture.Model.Config);
+        await fixture.Refresh();
+        var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        var moved = new ReleaseSelection("a", "prod", "stable", platform, "1.0.0");
+        var context = new LauncherUiOperationContext(false, "a", "prod", "stable", platform, "exact", moved.Version, moved);
+        fixture.Backend.DeniedReadback = moved;
+        fixture.Window.RecordCommittedInstallLocation(fixture.ConfigPath, context, installed: true, "설치 위치를 저장했습니다.");
+
+        await fixture.Refresh();
+        Assert.Contains(fixture.Texts(), text => text.Contains("상태 확인을 눌러 다시 확인", StringComparison.Ordinal));
+        Assert.Equal(1, fixture.Backend.CheckedSelections.Count(selection => selection == moved));
+
+        fixture.Backend.DeniedReadback = null;
+        await fixture.Refresh();
+        Assert.DoesNotContain(fixture.Texts(), text => text.Contains("상태 확인을 눌러 다시 확인", StringComparison.Ordinal));
+        Assert.Equal(2, fixture.Backend.CheckedSelections.Count(selection => selection == moved));
+        var followUp = typeof(MainWindow).GetField("_readOnlyRecoveryFollowUp",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture.Window);
+        Assert.Equal(false, followUp);
+    }
+
+    [AvaloniaFact]
     public async Task TrayRestoresCardImagesWithoutRecheckingProjectStatus()
     {
         using var fixture = new Fixture();
@@ -765,10 +830,11 @@ public sealed class ProjectCardsTests
         public LauncherDashboardViewModel Model { get; }
         public MainWindow Window { get; }
         public Backend Backend { get; } = new();
+        public string ConfigPath => Path.Combine(_root, "general.json");
 
         public Fixture(bool managed = false)
         {
-            var path = Path.Combine(_root, "general.json");
+            var path = ConfigPath;
             Directory.CreateDirectory(_root);
             File.WriteAllText(path, "{}");
             LauncherConfig Config() => new()
@@ -838,6 +904,8 @@ public sealed class ProjectCardsTests
     private sealed class Backend : ILauncherUiBackend
     {
         public List<string> Checks { get; } = [];
+        public List<ReleaseSelection?> CheckedSelections { get; } = [];
+        public ReleaseSelection? DeniedReadback { get; set; }
         public List<ReleaseSelection> RuntimeReads { get; } = [];
         public TaskCompletionSource? FirstCheck { get; set; }
         public Dictionary<int, TaskCompletionSource> CheckBarriers { get; } = new();
@@ -864,12 +932,14 @@ public sealed class ProjectCardsTests
         {
             Assert.Equal(context.ProjectId, config.ProjectId);
             Checks.Add(context.ProjectId);
+            CheckedSelections.Add(context.Selection);
             PeakChecks = Math.Max(PeakChecks, ++_concurrentChecks);
             try
             {
                 if (Checks.Count == 1 && FirstCheck is { } barrier) await barrier.Task.WaitAsync(token);
                 if (CheckBarriers.TryGetValue(Checks.Count, out var checkpoint)) await checkpoint.Task.WaitAsync(token);
-                if (context.ProjectId == "c") throw new HttpRequestException("secret-marker", null, HttpStatusCode.Forbidden);
+                if (context.ProjectId == "c" || DeniedReadback is not null && context.Selection == DeniedReadback)
+                    throw new HttpRequestException("secret-marker", null, HttpStatusCode.Forbidden);
                 var selected = context.Selection!;
                 Bind(config, selected);
                 var hint = context.ProjectId == "a" && PreviousVersion is { } version
