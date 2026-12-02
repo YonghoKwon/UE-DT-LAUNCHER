@@ -8,6 +8,9 @@ public sealed partial class MainWindow
     private Window? _installLocationDialog;
     private bool _openingInstallLocation;
     private string? _installLocationNotice;
+    private PendingInstallLocation? _pendingInstallLocation;
+    private bool _refreshingInstallLocation;
+    private sealed record PendingInstallLocation(string ConfigPath, LauncherUiOperationContext Context, bool Installed, string Notice);
 
     private bool IsSameInstallLocationSelection(LauncherConfig displayed, string path, LauncherUiOperationContext context) =>
         ReferenceEquals(displayed, _config) && ConfigPath == path && context == CaptureUiOperation();
@@ -157,7 +160,6 @@ public sealed partial class MainWindow
         var started = false;
         var installing = false;
         var confirmed = false;
-        LauncherUiOperationContext? committed = null;
         try
         {
             var displayedContext = CaptureUiOperation();
@@ -237,8 +239,8 @@ public sealed partial class MainWindow
                 await Task.Run(() => change.ReinstallAsync(installPlan, progress, token), token);
                 RecordTrayWorkResult(TrayWorkResult.Completed);
             }
-            _readOnlyRecoveryFollowUp = true;
-            committed = context;
+            RecordCommittedInstallLocation(path, context, installing,
+                installing ? "새 설치 위치로 전환했습니다." : "설치 위치를 저장했습니다.");
 
             void EnsureSelection(bool checkAvailability = false)
             {
@@ -282,28 +284,41 @@ public sealed partial class MainWindow
         var notice = installing ? "새 설치 위치로 전환했습니다." : "설치 위치를 저장했습니다.";
         if (dialog.IsVisible) dialog.Close();
         LocationFeedback(dialog, feedback, notice, persist: true);
-        if (!_windowClosed && !_trayExitPending)
+        await RefreshPendingInstallLocationAsync();
+    }
+
+    internal void RecordCommittedInstallLocation(string path, LauncherUiOperationContext context, bool installed, string notice)
+    {
+        _pendingInstallLocation = new(path, context, installed, notice);
+        _readOnlyRecoveryFollowUp = true;
+    }
+
+    private async Task<bool> RefreshPendingInstallLocationAsync()
+    {
+        if (_pendingInstallLocation is not { } pending) return false;
+        if (_windowClosed || _trayExitPending || _running || _refreshingInstallLocation) return true;
+        var verified = false;
+        _refreshingInstallLocation = true;
+        try
         {
-            try
+            if (SafePath.FileSystemComparer.Equals(ConfigPath, pending.ConfigPath))
             {
-                await ReloadDisplayConfigurationAsync(ReadDisplayConfig(path));
-                if (!await ConfirmInstallLocationReadbackAsync(committed!, installing))
-                {
-                    _readOnlyRecoveryFollowUp = true;
-                    LocationFeedback(dialog, feedback, notice + " 상태 확인을 눌러 다시 확인해 주세요.", persist: true);
-                }
-                else
-                {
-                    _readOnlyRecoveryFollowUp = false;
-                    Build();
-                }
-            }
-            catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
-            {
+                await ReloadDisplayConfigurationAsync(ReadDisplayConfig(pending.ConfigPath));
                 _readOnlyRecoveryFollowUp = true;
-                LocationFeedback(dialog, feedback, notice + " 상태 확인을 눌러 다시 확인해 주세요.", persist: true);
+                verified = await ConfirmInstallLocationReadbackAsync(pending.Context, pending.Installed);
             }
         }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            AppendLog($"설치 위치 재확인: {LauncherFailure.Code(error)}", true);
+        }
+        finally { _refreshingInstallLocation = false; }
+        if (!ReferenceEquals(pending, _pendingInstallLocation)) return true;
+        if (verified) _pendingInstallLocation = null;
+        _readOnlyRecoveryFollowUp = !verified;
+        _installLocationNotice = verified ? pending.Notice : pending.Notice + " 상태 확인을 눌러 다시 확인해 주세요.";
+        if (!_windowClosed) Build();
+        return true;
     }
 
     internal async Task<bool> ConfirmInstallLocationReadbackAsync(LauncherUiOperationContext context, bool installed)

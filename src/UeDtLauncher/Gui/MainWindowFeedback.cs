@@ -34,6 +34,7 @@ public sealed partial class MainWindow
     private async Task RefreshSelectionStatusAsync(bool rebuild=false)
     {
         if(_running)return;
+        if (await RefreshPendingInstallLocationAsync()) return;
         if(UsesDistributionServer)
         {
             if(!await RefreshCatalog(rebuild,suppressDialog:true) || !HasProject)return;
@@ -89,6 +90,7 @@ public sealed partial class MainWindow
     }
     private async Task ExecuteStatusActionAsync()
     {
+        if (await RefreshPendingInstallLocationAsync()) return;
         if(_configurationError is not null){await ExecutePrimaryActionAsync();return;}
         if(_readOnlyRecoveryFollowUp){await RefreshInstallStatusAsync();return;}
         await RefreshSelectionStatusAsync();
