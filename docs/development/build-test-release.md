@@ -62,7 +62,7 @@ $general.portableZip, $developer.portableZip | Get-FileHash -Algorithm SHA256
 
 제품 변경 후 환경·설정·커밋·파일 해시가 고정된 게시본으로 재검증합니다. 시험 경로, 입력, 테스트 수, 실패·미실행과 차단 조건을 기록하세요. 직접 GUI 수용은 [후보별 체크리스트](../archive/validation/gui-acceptance-checklist.md)와 대조합니다. [운영 인수](../operations/operational-acceptance.md)에는 대상 서버와 PC의 실측 결과를 기록합니다.
 
-승격 시험의 명령 실패는 CI 콘솔에서 고정 단계 ID, 하위 프로세스 종료 코드, 실행 대상과 게시 형태, 오류 분류로 확인합니다. 프로세스 시작 실패나 타임아웃은 종료 코드를 `unavailable`로 표시합니다. 원시 stdout/stderr는 시험의 비공개 루트에서 확인합니다. 자격 발급 출력은 파일에 기록하지 않습니다.
+승격 시험의 명령 실패는 CI 콘솔에서 고정 단계 ID, 하위 프로세스 종료 코드, 실행 대상과 게시 형태, 오류 분류로 확인합니다. 첫 `list`에서 진단 보고서와 대조가 되면 저장소 내부 단계도 고정된 이름으로 표시합니다. 프로세스 시작 실패나 타임아웃은 종료 코드를 `unavailable`로 표시합니다. 원시 stdout/stderr는 시험의 비공개 루트에서 확인합니다. 자격 발급 출력은 파일에 기록하지 않습니다.
 
 ## 공식 릴리스 게이트
 

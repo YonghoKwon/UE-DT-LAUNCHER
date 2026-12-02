@@ -29,6 +29,15 @@ PUBLIC_ERROR_TYPES = {
     'InvalidOperationException': 'invalid-operation',
     'JsonException': 'configuration-invalid',
 }
+LIST_FAILURE_PHASES = (
+    ('AuthorityDisk.Rename(', 'authority-initialization-rename'),
+    ('AuthorityStore.CheckInitializationMount(', 'authority-initialization-mount'),
+    ('AuthorityDisk.FlushDirectory(', 'authority-initialization-flush'),
+    ('AuthorityStore.Initialize(', 'authority-initialization'),
+    ('AuthorityStore.Open(', 'authority-open'),
+    ('IntakeStore.List(', 'store-list'),
+    ('IntakeStore..ctor(', 'store-open'),
+)
 
 
 def command_error_category(result):
@@ -46,11 +55,35 @@ def command_error_category(result):
     return 'unexpected-exit' if result.stdout or result.stderr else 'unexpected-exit-without-output'
 
 
-def fail_command(stage, role, form, exit_code, category):
+def initial_list_failure_phase(binary, stderr):
+    # The distribution CLI records the same support ID in its private crash report.
+    match = re.search(r'지원 ID: ([a-f0-9]{32})$', stderr, re.MULTILINE)
+    if not match:
+        return None
+    source = 'distribution-command:' + match[1]
+    for path in (binary.parent / 'logs').glob('crash-*.json'):
+        try:
+            report = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(report, dict) and report.get('source') == source:
+            stack = report.get('stackTrace')
+            if isinstance(stack, str):
+                # Only method names from this allowlist leave the private report.
+                initializing = 'AuthorityStore.Initialize(' in stack
+                for method, phase in LIST_FAILURE_PHASES:
+                    if method in stack and (not method.startswith('AuthorityDisk.') or initializing):
+                        return phase
+            return None
+    return None
+
+
+def fail_command(stage, role, form, exit_code, category, phase=None):
     # Each interpolated field is a harness label, a fixed category, or a process status.
     # SystemExit keeps the public error free of argv, exception messages and traceback paths.
+    detail = f' phase={phase}' if phase else ''
     raise SystemExit(f'Promotion proof failed: stage={stage} exit_code={exit_code} '
-                     f'execution_form={role}/{form}/{os.name} category={category}')
+                     f'execution_form={role}/{form}/{os.name} category={category}{detail}')
 
 
 def write_command_log(path, result, secret=False):
@@ -119,7 +152,8 @@ def main():
         write_command_log(root / f'command-{counter:02d}.log', result, secret=values[:1] == ('token-issue',))
         if result.returncode != expected and not (expected == 1 and result.returncode != 0):
             category = command_error_category(result) if result.returncode else 'unexpected-success'
-            fail_command(stage, role, form, result.returncode, category)
+            phase = initial_list_failure_phase(binary, result.stderr) if stage == 'initial-store-list' else None
+            fail_command(stage, role, form, result.returncode, category, phase)
         return result.stdout
     def write(path,value): path.write_text(json.dumps(value), encoding='utf-8')
     run('generate-signing-key','launcher','generate-signing-key','--private-key',root/'sign.pem','--public-key',root/'public.pem')
