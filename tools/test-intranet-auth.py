@@ -79,6 +79,7 @@ def main():
     parser.add_argument('--gui-download-proof',action='store_true',help='GUI-only: signed 64MiB synthetic download with loopback throttling and resume cache')
     parser.add_argument('--managed-client-proof',action='store_true',help='Published selection-only display config, diagnostics and managed launch')
     parser.add_argument('--managed-rollback-proof',action='store_true',help='Published real IPC backup restoration with committed outcome')
+    parser.add_argument('--client-query-proof',action='store_true',help='Published read-only list/status proof through portable and managed paths')
     args = parser.parse_args()
     publication=None
     if args.prepare_gui:
@@ -88,6 +89,7 @@ def main():
             **({'developer':args.developer_launcher} if args.developer_launcher else {}),**({'agent':args.agent} if args.agent else {})))
     if args.managed_client_proof and (not args.agent or args.prepare_gui):parser.error('--managed-client-proof requires console Agent without GUI')
     if args.managed_rollback_proof and (not args.agent or args.prepare_gui):parser.error('--managed-rollback-proof requires console Agent without GUI')
+    if args.client_query_proof and (not args.agent or args.prepare_gui):parser.error('--client-query-proof requires console Agent without GUI')
     if args.gui_download_proof and not args.prepare_gui:parser.error('--gui-download-proof requires --prepare-gui')
     if args.operation_proof and (not args.agent or args.prepare_gui):
         parser.error("--operation-proof requires console Agent without GUI")
@@ -191,7 +193,10 @@ def main():
     write(root / "server.json", {"root": str(root / "server"), "publicUrl": origin, "listenUrl": backend,
           "signingKeyPath": str(root / "release.pem"), "policyPath": str(root / "policy.json"),
           "authenticationMode": "request-signature-v1"})
-    write(root / "policy.json", fixture_access_policy(args.gui_long_labels))
+    access_policy = fixture_access_policy(args.gui_long_labels)
+    if args.client_query_proof:
+        access_policy["clients"][0]["grants"].append(dict(projectId="demo", environment="dev", channel="beta"))
+    write(root / "policy.json", access_policy)
     seal(root,{'server':server,'launcher':launcher,**({'agent':args.agent} if args.agent else {})},root/'server.json')
     credential_storage='portable' if args.prepare_gui and args.gui_mode=='portable' else 'managed'
     run(launcher, "credential", "keygen", "--name", "device", "--key-id", "pc-test-key", "--public-out", root / "device-public.json", "--storage", credential_storage)
@@ -244,6 +249,9 @@ def main():
         if secondary['state']!='pending':raise RuntimeError('Secondary stress release did not await approval')
         run(server,'approve',secondary['id'],'--config',root/'server.json')
         if not args.defer_promotion: promote(lambda *a: run(server,*a),root/'server.json','demo-secondary','1.0.0',platform)
+    if args.client_query_proof:
+        from client_query_fixture import publish_query_cases, query_managed_installed, query_portable_before_update, query_portable_damage
+        publish_query_cases(run, launcher, server, root, platform)
     generated = client / "generated.json"
     run(launcher, "sample-config", "--server-url", origin, "--project-id", "demo", "--profile", "developer", "--platform", platform,
         "--deployment-mode", "portable", "--credential-name", "device", "--public-key", root / "public.pem", "--output", generated)
@@ -318,6 +326,7 @@ http {{
         if args.readiness_proof:
             from readiness_fixture_support import prove_readiness
             readiness_proofs.append(prove_readiness(run,launcher,client,config,args.defer_promotion))
+        client_query_proof = {}
         if not args.prepare_gui:
             if args.readiness_proof: write(root / 'readiness-progress.json', {'phase': 'installation-execution-repair'})
             for version in ("1.0.0", "2.0.0"):
@@ -335,8 +344,12 @@ http {{
                 marker = client / "apps" / "demo" / "prod" / "stable" / version / platform / "runtime-marker.txt"
                 if not marker.exists() or "UE_DT_FAKE_GAME_OK" not in marker.read_text(encoding='utf-8'):
                     raise RuntimeError("Synthetic game execution marker was missing")
+                if args.client_query_proof and version == "1.0.0":
+                    client_query_proof["portable"] = query_portable_before_update(run, launcher, root, config, platform)
             target = client / "apps" / "demo" / "prod" / "stable" / "2.0.0" / platform / "version.txt"
             target.write_text("damaged", encoding="utf-8")
+            if args.client_query_proof:
+                client_query_proof["portable"].update(query_portable_damage(run, launcher, root, client / "config.json", platform))
             run(launcher, "run", "--config", client / "config.json", "--repair")
             if target.read_text(encoding='utf-8') != "2.0.0":
                 raise RuntimeError("Repair did not restore the expected contents")
@@ -450,6 +463,9 @@ http {{
             if args.readiness_proof:
                 readiness_proofs.append(prove_readiness(run,launcher,client,gui,args.defer_promotion))
             summary["managed_asset_and_doctor"] = True
+            if args.client_query_proof:
+                client_query_proof["managed"] = query_managed_installed(run, launcher, root, gui, platform)
+                summary["client_query_proof"] = client_query_proof
             if args.managed_client_proof:
                 from managed_display_fixture import prove_managed_display
                 summary['minimal_managed_client']=prove_managed_display(run,launcher,client,config)

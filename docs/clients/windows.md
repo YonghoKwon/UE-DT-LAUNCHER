@@ -82,6 +82,23 @@ Catalog 배포에서는 폴더를 설치 루트로 쓰고 그 아래에 프로�
 
 런처 창의 **다운로드 중** 제목 아래에서 받은 양, 네트워크 속도와 예상 남은 시간을 확인할 수 있습니다. 서버 요청 한도로 대기 중이면 런처가 표시한 시간 뒤 자동으로 다시 확인합니다. 검증 실패로 파일을 다시 받으면 진행률에 다시 받은 양이 표시됩니다. 부분 파일 보존을 확인한 경우 **다운로드 일시 정지**와 **다운로드 이어받기**를 순서대로 사용할 수 있습니다. **작업 중단** 후 **다시 다운로드**가 표시되면 받던 파일을 처음부터 받을 수 있습니다. 적용이 끝난 뒤 상태 조회를 다시 하려면 **설치 상태 다시 확인**을 누르세요.
 
+## CLI에서 배포와 설치 상태 확인
+
+**Windows 사용자 / 등록한 PC의 PowerShell**에서 portable 등록 설정 또는 관리형 화면 설정을 사용합니다. 두 명령은 목록과 설치 상태를 조회합니다.
+
+```powershell
+# 이 PC에 맞게 바꿀 값
+$launcher = '.\UeDtLauncher.exe'
+$config = '.\launcher.config.json'
+Get-Location
+Get-Item -LiteralPath $launcher, $config
+& $launcher list --config $config | Out-Host
+& $launcher status --config $config | Out-Host
+& $launcher --powershell status --config $config --format json | ConvertFrom-Json
+```
+
+권장 버전과 설치 확인 결과를 확인하세요. 권장 버전이 없으면 배포 관리자에게 트랙을 확인하고, 설치 확인에 실패하면 출력의 다음 명령으로 조회를 다시 시도합니다. [CLI 출력 계약](../reference/cli.md#클라이언트-조회)
+
 ## 런처 업데이트
 
 **Portable 사용자 또는 공용 경로 PC 관리자**. 알림 영역에서 **완전 종료** 후 승인된 ZIP의 동일 에디션 EXE를 [확인하고 교체](#구형-powershell에서-zip-확인과-교체)합니다. 일반용 ZIP은 `launcher-win-x64.zip`입니다. 개발자 ZIP 구성은 [개발자 런처](developer.md)를 확인하세요.

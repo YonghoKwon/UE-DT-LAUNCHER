@@ -9,6 +9,7 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | 명령 | 옵션과 판정 |
 |---|---|
 | `gui`, `--gui`, `--cli` | GUI는 `--config`로 화면 설정을 지정합니다. `--cli` 뒤 기본 명령은 `run`입니다. `--build-info`는 실제 에디션·버전·커밋을 조회합니다. |
+| `list`, `status` | 등록된 portable 또는 관리형 설정의 조회 전용 명령. `--config`, `--format text\|json`. [출력 계약](#클라이언트-조회) |
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
 | `doctor`, `diagnostics export` | `doctor --config`는 읽기 전용이며 `--online`, `--format json\|text`를 지원합니다. export는 `--output`을 받습니다. [증상별 확인](../troubleshooting.md) |
@@ -19,6 +20,17 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `service`, `scheduled-check` | portable service는 `--interval` 또는 `--once`, 관리형은 `--once`. scheduled-check는 명시 설정된 조회 전용 한 회차입니다. [운영 모드](../clients/managed.md#서비스-실행과-예약-점검) |
 
 Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. `--error-details`는 민감한 메시지·스택 대신 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows.md#powershell-출력)
+
+### 클라이언트 조회
+
+`list`는 이 PC에서 조회 가능한 Catalog를 읽고 `status`는 설정의 프로젝트·환경·채널·OS 및 버전 정책으로 설치 상태를 확인합니다. Portable은 서명된 Catalog를, 관리형은 Agent IPC의 Catalog와 설치 검사 응답을 사용합니다. 앱 파일이나 이미지를 받거나 설치·실행하지 않습니다. 설치 상태 확인에는 서명된 릴리스 메타데이터와 로컬 파일 읽기가 필요할 수 있습니다.
+
+- 기본 형식은 터미널에서 읽는 `text`입니다. `--format json`은 `schemaVersion: 1` 문서 한 개를 표준 출력으로 보냅니다.
+- `list`의 `projects[].tracks[]`는 환경·채널·플랫폼, `recommendedVersion` 및 `availableVersions`를 반환합니다. 명시 승격이 없는 트랙은 권장 버전이 `null`입니다.
+- `status`는 `track`, `requestedVersion`, `selectedVersion`, `installation`, `nextCommand`를 반환합니다. `installation.inspectedVersion`은 실제 확인한 버전입니다. `previousInstalledVersion`은 같은 트랙의 이전 설치 기록이며, 선택한 버전의 실행 상태를 뜻하지 않습니다.
+- `installation.state`는 `installed`, `not-installed`, `needs-repair`, `unverified` 중 하나입니다. 허용 배포가 없으면 목록은 비어 있고 상태는 `unverified`로 반환합니다. Catalog 조회 실패는 종료 1과 표준 오류를 반환합니다. Catalog 이후 설치 확인이 실패하면 `unverified` 결과와 종료 1을 반환합니다. 인수 오류는 종료 2입니다.
+
+로컬 Catalog 파일 검사에는 기존 `list-releases --catalog <파일>`을 사용합니다.
 
 ## 등록과 패키징
 

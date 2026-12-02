@@ -94,6 +94,7 @@
 
 - `upload`는 셸 없이 SSH 실행 파일을 호출하고 실패한 전송 뒤 이름을 바꾸지 않는다.
 - 관리형 GUI/CLI는 ManagedClientContext의 selection-only 설정과 Agent IPC를 사용한다. 운영 URL 누락을 portable/legacy fallback으로 해석하지 않는다. 보호 설정·credential·Manifest·설치 상태 직접 읽기/열거로 Agent 응답 누락을 보충하지 않는다. 관리형 로그는 사용자 저장소다.
+- CLI `list`·`status`는 허용 Catalog를 플랫폼·프로필로 필터링한다. 상태는 동일 트랙의 정확한 선택과 Agent 또는 portable 설치 검사 결과를 대조한다. 이전 설치 기록은 확인 중인 버전과 구분한다. 조회는 앱 파일 요청, 설치, 실행을 수행하지 않는다.
 - 관리형 직접 복원은 ManagedClientContext.Bind로 정확한 선택만 묶는다. VersionedReleasePaths.Bind는 portable에만 적용하며 managed client의 로컬 install root를 요구하지 않는다. 구형 Agent의 ClientPresentation 누락은 보조 기능 갱신 안내이며 권한 우회가 아니다.
 - 적용 완료/조회 필요/결과 불명을 구분한다. 완료 뒤 주/상태/재시도/F6는 조회만 하며 응답 유실을 자동 복원 재적용으로 처리하지 않는다. 설치 변경 성공은 오래된 재개 힌트를 해제한다.
 - Portable 정리는 정확한 선택의 설치 lease→runtime→미완료 journal 검사 후 staging/기존 보관 정책 범위만 처리한다. resume cache·공개/다른 버전 파일을 임시 파일로 삭제하지 않는다. 폴더 열기는 존재 여부를 확인하며 폴더를 생성하지 않는다.
