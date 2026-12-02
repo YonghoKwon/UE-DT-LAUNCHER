@@ -88,12 +88,20 @@ public sealed partial class IntakeStore
     public IDisposable Lock() => LockWriter();
     internal AuthorityStore.WriterLease LockWriter() => Authority.Lock();
 
-    public IDisposable LockJob(string id)
+    public IDisposable LockJob(string id) => LockJob(id, classifyContention: false);
+
+    private IDisposable LockJob(string id, bool classifyContention)
     {
         ReleaseSidecar.Segment(id);
         // A stable path and a single, nonblocking OS acquisition protect the job across processes.
-        return new FileStream(SafePath.ResolveInsideChecked(Root, ".job-locks/" + id + ".lock"),
-            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var path = SafePath.ResolveInsideChecked(Root, ".job-locks/" + id + ".lock");
+        try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException error) when (classifyContention &&
+            (OperatingSystem.IsWindows() && error.HResult == unchecked((int)0x80070020) || // ERROR_SHARING_VIOLATION
+             OperatingSystem.IsLinux() && error.HResult == 11)) // EWOULDBLOCK
+        {
+            throw new IntakeClaimContentionException(error);
+        }
     }
 
     internal bool ChangeState(string id, string expected, string next, bool reset = false, string? message = null,

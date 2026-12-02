@@ -312,6 +312,7 @@ switch (action)
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
             await UploadStatusScanner.RunAsync(store,
                 error => Console.Error.WriteLine($"업로드 상태 파일을 갱신할 수 없습니다. 서버 상태 폴더를 확인하세요. ({error.GetType().Name})"),
+                diagnostic => Console.Error.WriteLine($"{IntakeScanDiagnostic.ErrorType} {diagnostic.Operation} support ID {diagnostic.SupportId}"),
                 cancel.Token);
         }
         break;

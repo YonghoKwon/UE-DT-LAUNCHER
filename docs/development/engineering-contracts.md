@@ -61,6 +61,9 @@
 
 ### 파일 권위 저장소 보장과 대체 시험
 
+- 빈 root의 초기화 시 같은 root를 여는 프로세스는 예약 전에 직렬화합니다. 예약이 만들어진 뒤 writer를 획득하고 staging의 mount·소유 marker·generation 0 문서를 다시 확인한 후 같은 mount에서 덮어쓰기 없이 게시합니다. 중단된 초기화는 소유 marker와 확인 가능한 파일만 이어받습니다.
+- 백그라운드 접수의 작업 잠금 경합은 다음 스캔에서 다시 확인합니다. 저장소 I/O 실패는 `IntakeStorageIo`, 작업 단계, 지원 ID를 운영 로그에 남깁니다. 프로세스별로 같은 단계의 로그는 1분에 한 번까지 기록합니다.
+
 | 기존 보장 | 파일 저장소 확인 |
 |---|---|
 | Catalog·promotion의 일관된 snapshot과 revision·감사 원자성 | `ReleasePromotionTests`와 `tools/test-release-promotion.py --catalog-proof`로 한 세대 조회, stale revision 거부, 동일 대상 no-op, 감사 검증 |

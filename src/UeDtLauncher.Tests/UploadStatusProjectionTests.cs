@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using UeDtLauncher.Distribution;
+using UeDtLauncher.Distribution.Authority;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -123,7 +125,8 @@ public sealed class UploadStatusProjectionTests
 
         await using var app = DistributionHttp.CreateApplication(store);
         await app.StartAsync(stopping.Token);
-        var scanner = UploadStatusScanner.RunAsync(store, error => Assert.Fail(error.ToString()), stopping.Token);
+        var scanner = UploadStatusScanner.RunAsync(store, error => Assert.Fail(error.ToString()),
+            diagnostic => Assert.Fail(diagnostic.ToString()), stopping.Token);
         try
         {
             await validating.Task.WaitAsync(stopping.Token);
@@ -150,6 +153,93 @@ public sealed class UploadStatusProjectionTests
     {
         while (!File.Exists(StatusPath(root, uploadId)) || ReadStatus(root, uploadId).State != state)
             await Task.Delay(50, token);
+    }
+
+    [Fact]
+    public async Task ScanSilentlyDefersOnlyAnOwnedJobClaim()
+    {
+        using var temp = new UploadStatusTestDirectory();
+        var store = new IntakeStore(new() { Root = temp.Path });
+        var source = UploadFolder(temp.Path, "claim");
+        var id = IntakeStore.JobId(source);
+        var failures = new List<IntakeScanOperation>();
+        using (store.LockJob(id))
+        {
+            await store.ScanAsync(default, failures.Add);
+            Assert.Empty(failures);
+            Assert.Empty(store.List());
+        }
+
+        var claimPath = Path.Combine(temp.Path, ".job-locks", id + ".lock");
+        File.Delete(claimPath);
+        Directory.CreateDirectory(claimPath);
+        await store.ScanAsync(default, failures.Add);
+        Assert.Equal(IntakeScanOperation.JobProcessing, Assert.Single(failures));
+        Assert.Empty(store.List());
+
+        Directory.Delete(claimPath);
+        await store.ScanAsync(default, failures.Add);
+        Assert.Single(failures);
+        Assert.Equal("waiting", Assert.Single(store.List()).State);
+    }
+
+    [Fact]
+    public async Task ScanReportsInitialLookupIoAndRetriesOnNextPass()
+    {
+        using var temp = new UploadStatusTestDirectory();
+        var store = new IntakeStore(new() { Root = temp.Path });
+        UploadFolder(temp.Path, "lookup");
+        var failures = new List<IntakeScanOperation>();
+        var reads = 0;
+        AuthorityStore.AfterReadHead.Value = _ =>
+        {
+            if (Interlocked.Increment(ref reads) > 1) throw new IOException("Injected lookup failure.");
+        };
+        try { await store.ScanAsync(default, failures.Add); }
+        finally { AuthorityStore.AfterReadHead.Value = null; }
+
+        Assert.Equal(AuthorityStore.ReadRetries + 2, reads);
+        Assert.Equal(IntakeScanOperation.JobLookup, Assert.Single(failures));
+        Assert.Empty(store.List());
+        await store.ScanAsync(default, failures.Add);
+        Assert.Single(failures);
+        Assert.Equal("waiting", Assert.Single(store.List()).State);
+    }
+
+    [Fact]
+    public async Task ScannerLogsRepeatedJobSaveIoOnceAndRecovers()
+    {
+        using var temp = new UploadStatusTestDirectory();
+        using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var store = new IntakeStore(new() { Root = temp.Path });
+        UploadFolder(temp.Path, "save");
+        var diagnostics = new ConcurrentQueue<IntakeScanDiagnostic>();
+        var repeatedFailure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        AuthorityDisk.Boundary.Value = point =>
+        {
+            if (point != AuthorityBoundary.GenerationWrite) return;
+            var attempt = Interlocked.Increment(ref attempts);
+            if (attempt > 2) return;
+            if (attempt == 2) repeatedFailure.TrySetResult();
+            throw new IOException("Injected job save failure.");
+        };
+        var scanner = UploadStatusScanner.RunAsync(store, error => Assert.Fail(error.ToString()), diagnostics.Enqueue, stopping.Token);
+        AuthorityDisk.Boundary.Value = null;
+        try
+        {
+            await repeatedFailure.Task.WaitAsync(stopping.Token);
+            while (store.List().Count == 0) await Task.Delay(25, stopping.Token);
+            var diagnostic = Assert.Single(diagnostics);
+            Assert.Equal(IntakeScanOperation.JobSave, diagnostic.Operation);
+            Assert.True(Guid.TryParseExact(diagnostic.SupportId, "N", out _));
+            Assert.Equal("waiting", Assert.Single(store.List()).State);
+        }
+        finally
+        {
+            await stopping.CancelAsync();
+            await scanner;
+        }
     }
 
     [Fact]

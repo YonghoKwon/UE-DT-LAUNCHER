@@ -52,7 +52,7 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 
 | 명령과 콘솔 | 옵션과 판정 |
 |---|---|
-| `serve/watch/list/inspect`, 콘솔 1·2 | 접수 처리·현황과 작업 snapshot을 조회합니다. `inspect`에 작업 ID를 지정합니다. |
+| `serve/watch/list/inspect`, 콘솔 1·2 | 접수 처리·현황과 작업 snapshot을 조회합니다. `inspect`에 작업 ID를 지정합니다. `serve/watch` 로그에 `IntakeStorageIo`가 나오면 저장소 접근 권한·공간·마운트를 확인하고 지원 요청에 단계와 지원 ID를 첨부합니다. 같은 단계의 로그는 프로세스별로 1분에 한 번까지 출력됩니다. |
 | `approve/reject/retry`, 콘솔 3·4·5 | 작업 ID를 사용합니다. 승인 성공은 게시입니다. |
 | `release intake-ftp/accept`, 콘솔 12 | 직접 명령은 `--source`, `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용합니다. 게시만 할 때 `--no-promote`, 승격에는 `--reason`과 별도 확인이 필요합니다. 콘솔 12는 요약 뒤 `y` 한 번으로 게시·승격 또는 게시만 진행합니다. [반입](../operations/release.md#기본-ftp-반입과-게시) |
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |

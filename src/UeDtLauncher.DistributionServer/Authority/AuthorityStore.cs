@@ -52,12 +52,17 @@ internal sealed partial class AuthorityStore
     private static AuthorityStore OpenCore(AuthorityStore store, Action<AuthoritySnapshot>? validate = null)
     {
         // Validation precedes creation of even the maintenance/writer locks.
-        if (Attributes(store.Root) is null)
+        var rootAttributes = Attributes(store.Root);
+        if (rootAttributes is null)
             throw new AuthorityRootException(AuthorityRootKind.MissingRoot,
                 "The configured store root is missing. Create the empty root and grant the service account write access before starting the server.");
+        if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority root must be an ordinary directory.");
+        if (Attributes(store.DirectoryPath) is null) store.Initialize();
         store.CheckInitializationMounts();
-        if (!store.CheckRoot(validateHistory: true, out var previous)) store.Initialize();
-        else validate?.Invoke(previous!);
+        if (!store.CheckRoot(validateHistory: true, out var previous))
+            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
+        validate?.Invoke(previous!);
         using var writer = store.AcquireWriter(exclusiveMaintenance: false);
         if (!store.CheckRoot(validateHistory: false, out var current))
             throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
@@ -399,7 +404,7 @@ internal sealed partial class AuthorityStore
 
     private bool CheckRoot(bool validateHistory = false) => CheckRoot(validateHistory, out _);
 
-    private bool CheckRoot(bool validateHistory, out AuthoritySnapshot? validatedSnapshot)
+    private bool CheckRoot(bool validateHistory, out AuthoritySnapshot? validatedSnapshot, bool validatePending = false)
     {
         validatedSnapshot = null;
         try
@@ -415,8 +420,8 @@ internal sealed partial class AuthorityStore
             AuthorityDisk.EnsureSupportedFileSystem(existingDirectory);
             if (existingDirectory != Root) return false;
 
-            var names = Directory.EnumerateFileSystemEntries(Root).Select(path => Path.GetFileName(path)!).ToArray();
             var hasAuthority = Attributes(DirectoryPath) is not null;
+            var names = Directory.EnumerateFileSystemEntries(Root).Select(path => Path.GetFileName(path)!).ToArray();
             foreach (var file in names)
                 if (file.Equals("distribution.db", StringComparison.OrdinalIgnoreCase) ||
                     (file.Equals("distribution.db-shm", StringComparison.OrdinalIgnoreCase) ||
@@ -428,12 +433,16 @@ internal sealed partial class AuthorityStore
 
             if (!hasAuthority)
             {
+                // Read-only callers may observe publication after their first probe.
+                if (Attributes(DirectoryPath) is not null) return CheckRoot(validateHistory, out validatedSnapshot);
                 foreach (var marker in layout.ExistingDistributionMarkers ?? AuthorityLayout.Default.ExistingDistributionMarkers!)
                     if (Attributes(SafePath.ResolveInsideChecked(Root, marker)) is not null)
+                    {
+                        if (Attributes(DirectoryPath) is not null) return CheckRoot(validateHistory, out validatedSnapshot);
                         throw new AuthorityRootException(AuthorityRootKind.ExistingDistribution, "Distribution files exist without an authority HEAD.");
-                if (names.Length == 0 || IsPendingInitialization(names)) return false;
-                // A concurrent initializer can publish authority between enumeration and this probe.
-                if (Attributes(DirectoryPath) is not null) return CheckRoot(validateHistory, out validatedSnapshot);
+                    }
+                if (names.Length == 0 || HasInitializationLayout(names) &&
+                    (!validatePending || IsPendingInitialization(names))) return false;
                 throw new AuthorityRootException(AuthorityRootKind.UnrecognizedLayout, "Existing files use an unrecognized distribution layout.");
             }
             RejectLink(DirectoryPath);
