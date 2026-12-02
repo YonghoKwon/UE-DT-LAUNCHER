@@ -19,13 +19,13 @@ truncate -s 16G "$root/data.xfs"
 loop=$(losetup --find --show "$root/data.xfs")
 mkfs.xfs -q "$loop"
 mount -o noatime "$loop" /dt
-install -d -m 0700 -o dt2prod -g dt2prod /dt/store /dt/config /dt/keys
+install -d -m 0700 -o uedt-fixture -g uedt-fixture /dt/store /dt/config /dt/keys
 install -d -m 0755 /dt/publish
 cp -a /cohort/linux-server /cohort/linux-launcher /dt/publish/
 server=/dt/publish/linux-server/UeDtLauncher.DistributionServer
 launcher=/dt/publish/linux-launcher/UeDtLauncher
 chmod +x "$server" "$launcher"
-runuser -u dt2prod -- "$launcher" generate-signing-key --private-key /dt/keys/private.pem --public-key /dt/keys/public.pem
+runuser -u uedt-fixture -- "$launcher" generate-signing-key --private-key /dt/keys/private.pem --public-key /dt/keys/public.pem
 cp /dt/keys/public.pem /proof/release-public.pem
 chmod 0400 /dt/keys/private.pem
 
@@ -47,14 +47,14 @@ for name, value in (("server", settings), ("policy", policy)):
     with open("/dt/config/" + name + ".json", "w", encoding="utf-8") as stream:
         json.dump(value, stream)
 PY
-chown dt2prod:dt2prod /dt/config/*.json
+chown uedt-fixture:uedt-fixture /dt/config/*.json
 chmod 0600 /dt/config/*.json
-runuser -u dt2prod -- "$server" list --config /dt/config/server.json
-install -d -m 0700 -o dt2prod -g dt2prod /dt/store/ftp-inbox
+runuser -u uedt-fixture -- "$server" list --config /dt/config/server.json
+install -d -m 0700 -o uedt-fixture -g uedt-fixture /dt/store/ftp-inbox
 cp /proof/device-public.json /dt/config/device-public.json
-chown dt2prod:dt2prod /dt/config/device-public.json
+chown uedt-fixture:uedt-fixture /dt/config/device-public.json
 chmod 0600 /dt/config/device-public.json
-runuser -u dt2prod -- "$server" client-key add --client lab --public-key /dt/config/device-public.json --config /dt/config/server.json
+runuser -u uedt-fixture -- "$server" client-key add --client lab --public-key /dt/config/device-public.json --config /dt/config/server.json
 install -m 0644 /templates/uedt-signed-proxy.inc /etc/nginx/uedt-signed-proxy.inc
 install -m 0644 /templates/cutover/ue-dt-updates.conf /etc/nginx/conf.d/uedt-fixture.conf
 cmp /templates/uedt-signed-proxy.inc /etc/nginx/uedt-signed-proxy.inc
@@ -67,7 +67,7 @@ http { include /etc/nginx/conf.d/uedt-fixture.conf; }
 NGINX
 nginx -t
 nginx
-runuser -u dt2prod -- "$server" serve --config /dt/config/server.json &
+runuser -u uedt-fixture -- "$server" serve --config /dt/config/server.json &
 backend=$!
 for attempt in {1..120}; do
     if [[ $(curl --noproxy '*' --silent -o /dev/null -w '%{http_code}' http://127.0.0.1/api/v1/catalog) == 401 ]]; then

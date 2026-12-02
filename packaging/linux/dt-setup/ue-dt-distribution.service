@@ -1,5 +1,5 @@
 [Unit]
-Description=UE-DT distribution server (dt2prod)
+Description=UE-DT distribution server
 After=network.target
 RequiresMountsFor=/dt/store /dt/publish
 

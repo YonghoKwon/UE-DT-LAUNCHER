@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package reviewed linux-x64 multi-file publishes for the dt2prod installer."""
+"""Package reviewed linux-x64 multi-file publishes for the unprivileged installer."""
 
 import argparse
 import hashlib

@@ -4,7 +4,6 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>LauncherUpdateTrialFixture</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/UeDtLauncher/UeDtLauncher.csproj" />

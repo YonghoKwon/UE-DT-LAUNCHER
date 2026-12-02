@@ -1,5 +1,8 @@
 <Project>
   <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <AnalysisLevel>8.0</AnalysisLevel>
+    <TreatWarningsAsErrors Condition="'$(CI)' == 'true' and '$(Configuration)' == 'Release'">true</TreatWarningsAsErrors>
     <LauncherVersion Condition="'$(LauncherVersion)' == ''">1.0.0</LauncherVersion>
     <LauncherOfficialBuild Condition="'$(LauncherOfficialBuild)' == ''">false</LauncherOfficialBuild>
     <Version>$(LauncherVersion)</Version>

@@ -2,6 +2,7 @@
 {
   "publicUrl": "http://updates.example.com",
   "signingKeyId": "company-release-1",
+  "operatorUser": "uedt-distribution",
   "nginxMode": "coexist",
   "legacyProbe": "/catalogs/general/catalog.json"
 }

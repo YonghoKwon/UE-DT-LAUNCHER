@@ -17,17 +17,14 @@ if (Test-Path $output) {
     Remove-Item $output -Recurse -Force
 }
 
-& dotnet publish $project `
-    -c $Configuration `
-    -r win-x64 `
-    --self-contained true `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:IncludeAllContentForSelfExtract=true `
-    -o $output
-
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE"
+Push-Location -LiteralPath $repoRoot
+try {
+    & dotnet publish $project -c $Configuration -r win-x64 --self-contained true -p:PublishSingleFile=true -o $output
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet publish failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
 }
 
 $exePath = Join-Path $output "UeDtLauncher.exe"

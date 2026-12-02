@@ -123,7 +123,7 @@ WO-NEXT-18은 프로젝트 이름·이미지의 독립 변경과 되돌리기, �
 | ID/우선 | 진행률 | 상태 | 현재 근거·영향 | 보완 방향·완료 조건 |
 |---|---:|---|---|---|
 | OPS-01/P0 | 50% | 부분 · 로컬 Windows UE 확인 | 실제ma0t10_dt UE5.3 Development 328파일 패키징·ZIP/외부 JSON 서명 게시·GUI 설치/실행·수명/종료, Manifest 해시 확인. [실제 UE 기록](docs/archive/validation/real-ue-package-validation.md) | 실제 UE 업데이트/복구·Shipping/Linux/RHEL·회사 TLS/CA·IP·서비스 계정 검증은 남음. 로컬 성공은 회사 승인 아님 |
-| OPS-02/P0 | 0% | 대기 · 실설치 인수 | MSI/RPM 생성·비설치 payload/권한 검증, 미실행 VM 인수 계획 준비 | 실제 install/upgrade/repair/uninstall·재부팅/서비스·credential·데이터 보존. 계획 생성은 실설치 증거가 아님 |
+| OPS-02/P0 | 0% | 대기 · 실설치 인수 | MSI/RPM 생성·비설치 payload/권한 검증, [표준 이미지 인수 계획](docs/operations/operational-acceptance.md)의 패키지 해시·복구·재부팅 전후·제거 점검 | 실제 install/upgrade/repair/uninstall·재부팅/서비스·credential·데이터 보존. 계획 생성은 실설치 증거가 아님 |
 | OPS-03/P1 | 100% | 완료 · 로컬 승격 범위 | `cbb5ba7`·`9350e57`·`a8080ea`: 승인/승격 분리, revision/감사/legacy-baseline, 권한별 추천·구형 목록 제한·Core/GUI fallback 차단. 양 OS568개·게시 프로세스/서명/이전·티켓/Running 불변 통과. [증거](docs/archive/validation/release-promotion-validation.md) | 회사 인수·예약 공개·삭제·자동 앱 전환은 별도. 현재 파일 저장소에서 migrate는 읽기 전용 no-op이며 구형·혼합·손상 root는 거부 |
 | OPS-04/P1 | 50% | 부분 진행 · 확인형 비공개 정리와 공개 버전 보관 | 비공개 정리의 durable intent·directory identity·quarantine·삭제 ledger·재생성 보호. WO-NEXT-02에서 트랙별 공개 버전 보관·삭제와 별도 백업 복원 검증 경로를 추가. [공개 릴리스 버전 정리](docs/reference/distribution-workflow.md#공개-릴리스-버전-정리) | 열린 writer/모든 경합·실제 업로드 계정·회사 환경 인수 |
 | OPS-05/P1 | 50% | 부분 진행 · 통제된 복원 | exclusive stage/live fence·최신 권위 세대·정책·전체 graph/hash·독립 Manifest 서명, 양 OS 인증된 복원 설치 | 장애 전수·과거 signing key·회사 RPO/RTO/복구훈련 및 완전 유실 별도 |

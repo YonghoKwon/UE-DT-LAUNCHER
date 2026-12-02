@@ -8,14 +8,14 @@ next_archive=$(realpath "$2")
 home_mode=$3
 fixture=$(mktemp -d /var/tmp/dt-setup-systemd.XXXXXXXX)
 chmod 0755 "$fixture"
-user_home=$(getent passwd dt2prod | cut -d: -f6)
+user_home=$(getent passwd uedt-fixture | cut -d: -f6)
 loop=
 
 # The optional secret-residue test reads the private container's volatile journal.
-if [[ $# == 4 ]]; then usermod -aG systemd-journal dt2prod; fi
+if [[ $# == 4 ]]; then usermod -aG systemd-journal uedt-fixture; fi
 
 as_user() {
-    runuser -u dt2prod -- env XDG_RUNTIME_DIR=/run/user/301 \
+    runuser -u uedt-fixture -- env XDG_RUNTIME_DIR=/run/user/301 \
         DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/301/bus "$@"
 }
 
@@ -40,13 +40,13 @@ truncate -s 4G "$fixture/dt.xfs"
 loop=$(losetup --find --show "$fixture/dt.xfs")
 mkfs.xfs -q "$loop"
 mount -o noatime "$loop" /dt
-chown dt2prod:dt2prod /dt
+chown uedt-fixture:uedt-fixture /dt
 chmod 0755 /dt
 getconf GNU_LIBC_VERSION
 findmnt -nro FSTYPE,SOURCE,OPTIONS -M /dt
-id dt2prod
+id uedt-fixture
 printf '127.0.0.1 updates.test\n' >> /etc/hosts
-install -d -o dt2prod -g dt2prod /dt/{incoming,keys,publish,tools,ue-dt-updates}
+install -d -o uedt-fixture -g uedt-fixture /dt/{incoming,keys,publish,tools,ue-dt-updates}
 chmod 0700 /dt/keys
 for dir in /dt/{incoming,keys,publish,tools}; do
     printf 'original %s\n' "$dir" > "$dir/original"
@@ -76,21 +76,23 @@ NGINX
 cp "$site" "$fixture/nginx-before"
 nginx -t
 systemctl start nginx systemd-logind
-systemd-run --uid=dt2prod --property=PAMName=login --unit=fixture-session /usr/bin/sleep infinity
+systemd-run --uid=uedt-fixture --property=PAMName=login --unit=fixture-session /usr/bin/sleep infinity
 for attempt in {1..40}; do
     if as_user systemctl --user show-environment >/dev/null 2>&1; then break; fi
     sleep .25
 done
 as_user systemctl --user show-environment >/dev/null
-[[ $(loginctl show-user dt2prod -p Linger --value) == no ]]
-[[ $(loginctl show-user dt2prod -p RuntimePath --value) == /run/user/301 ]]
+[[ $(loginctl show-user uedt-fixture -p Linger --value) == no ]]
+[[ $(loginctl show-user uedt-fixture -p RuntimePath --value) == /run/user/301 ]]
 [[ -z $(ss -H -ltn 'sport = :18080 or sport = :18500') ]]
 
 stage_bundle() {
     mkdir "$2"
     tar -xzf "$1" --strip-components=1 -C "$2"
-    sed 's/updates.example.com/updates.test/' "$2/dt-setup.conf.example" > "$2/dt-setup.conf"
-    chown dt2prod:dt2prod "$2"
+    sed -e 's/updates.example.com/updates.test/' \
+        -e 's/"operatorUser": "uedt-distribution"/"operatorUser": "uedt-fixture"/' \
+        "$2/dt-setup.conf.example" > "$2/dt-setup.conf"
+    chown uedt-fixture:uedt-fixture "$2"
 }
 
 if [[ $home_mode == existing ]]; then
@@ -120,8 +122,8 @@ origin=http://updates.test
 legacy=/catalogs/general/catalog.json
 catalog=/api/v1/catalog
 [[ $(http_code "$origin$legacy") == 200 && $(http_code "$origin$catalog") == 404 ]]
-loginctl enable-linger dt2prod
-[[ $(loginctl show-user dt2prod -p Linger --value) == yes ]]
+loginctl enable-linger uedt-fixture
+[[ $(loginctl show-user uedt-fixture -p Linger --value) == yes ]]
 inventory > "$fixture/before"
 as_user "$first/dt-setup.sh" check
 inventory > "$fixture/after"
@@ -208,7 +210,7 @@ else
     grep -qF 'Unexpected owner or type:' "$fixture/foreign"
     inventory > "$fixture/after"
     diff -u "$fixture/foreign-before" "$fixture/after"
-    chown dt2prod:dt2prod "$user_home/.config"
+    chown uedt-fixture:uedt-fixture "$user_home/.config"
     chmod 0700 "$user_home/.config"
     echo 'PASS foreign-owned .config rejected without changes'
 

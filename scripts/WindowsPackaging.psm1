@@ -53,7 +53,10 @@ function Publish-LauncherPayload($Context) {
             '-r','win-x64','--self-contained','true','-p:PublishSingleFile=true',"-p:LauncherVersion=$($Context.Version)",
             "-p:LauncherOfficialBuild=$($Context.Official.ToString().ToLowerInvariant())",'-p:LauncherEdition=Developer','-o',(Join-Path $Context.Payload 'developer'))
     }
-    Set-Content -LiteralPath (Join-Path $Context.Payload 'BUILD-INFO.txt') -Encoding UTF8 -Value $(if ($Context.Official) { 'OFFICIAL BUILD - SIGNATURE VALIDATION REQUIRED' } else { 'UNSIGNED DEVELOPMENT BUILD - NOT FOR PRODUCTION' })
+    $sdk = (& dotnet --version).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Could not determine the packaging SDK.' }
+    $notice = if ($Context.Official) { 'OFFICIAL BUILD - SIGNATURE VALIDATION REQUIRED' } else { 'UNSIGNED DEVELOPMENT BUILD - NOT FOR PRODUCTION' }
+    Set-Content -LiteralPath (Join-Path $Context.Payload 'BUILD-INFO.txt') -Encoding UTF8 -Value @($notice, "dotnetSdk=$sdk")
     Copy-Item -LiteralPath (Join-Path $Context.Repo 'examples/configs/distribution-general-windows.config.json') -Destination (Join-Path $Context.Payload 'launcher.config.example.json')
     $example=Get-Content -LiteralPath (Join-Path $Context.Payload 'launcher.config.example.json') -Raw | ConvertFrom-Json
     $example.PSObject.Properties.Remove('clientProfile')

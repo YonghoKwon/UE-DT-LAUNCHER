@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-OPERATOR = "dt2prod"
+OPERATOR = "uedt-fixture"
 
 def command(args, *, expected=0, env=None):
     result = subprocess.run([str(arg) for arg in args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,

@@ -11,6 +11,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT"
 PROJECT="$REPO_ROOT/src/UeDtLauncher/UeDtLauncher.csproj"
 OUTPUT="$REPO_ROOT/$OUTPUT_DIR"
 

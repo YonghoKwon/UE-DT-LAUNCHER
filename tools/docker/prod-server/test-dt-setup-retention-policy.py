@@ -53,7 +53,7 @@ def change(backup, *args):
 
 
 def main(setup):
-    assert Path("/.dockerenv").exists() and pwd.getpwuid(os.getuid()).pw_name == "dt2prod", "Fixture only"
+    assert Path("/.dockerenv").exists() and pwd.getpwuid(os.getuid()).pw_name == "uedt-fixture", "Fixture only"
     original = CONFIG.read_bytes()
     config = json.loads(original.decode("utf-8"))
     assert config["root"] == str(STORE) and config["publicUrl"] == "http://updates.test", "Fixture only"

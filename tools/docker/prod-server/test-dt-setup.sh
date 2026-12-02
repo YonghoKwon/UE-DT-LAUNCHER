@@ -12,7 +12,7 @@ cleanup() {
     local code=$?
     set +e
     if [[ -x /dt/tools/dt-setup-cron.py || -f /dt/tools/dt-setup-cron.py ]]; then
-        runuser -u dt2prod -- python3 -B /dt/tools/dt-setup-cron.py stop
+        runuser -u uedt-fixture -- python3 -B /dt/tools/dt-setup-cron.py stop
     fi
     nginx -s quit >/dev/null 2>&1
     if [[ -n $disk_mount ]]; then
@@ -30,7 +30,7 @@ truncate -s 2G "$root/dt.xfs"
 loop=$(losetup --find --show "$root/dt.xfs")
 mkfs.xfs -q "$loop"
 mount -o noatime "$loop" /dt
-chown dt2prod:dt2prod /dt
+chown uedt-fixture:uedt-fixture /dt
 chmod 0755 /dt
 findmnt -nro FSTYPE,SOURCE,OPTIONS -M /dt
 nginx -v
@@ -38,7 +38,7 @@ getconf GNU_LIBC_VERSION
 python3 --version
 
 printf '127.0.0.1 updates.test\n' >> /etc/hosts
-install -d -o dt2prod -g dt2prod /dt/{keys,publish,tools,incoming,ue-dt-updates}
+install -d -o uedt-fixture -g uedt-fixture /dt/{keys,publish,tools,incoming,ue-dt-updates}
 chmod 0700 /dt/keys
 install -d /dt/ue-dt-updates/catalogs/{general,developer} /dt/ue-dt-updates/projects/demo/dev
 printf '{"legacy":true}\n' > /dt/ue-dt-updates/catalogs/general/catalog.json
@@ -78,9 +78,10 @@ crond
 stage_bundle() {
     mkdir "$2"
     tar -xzf "$1" --strip-components=1 -C "$2"
-    cp "$2/dt-setup.conf.example" "$2/dt-setup.conf"
+    sed 's/"operatorUser": "uedt-distribution"/"operatorUser": "uedt-fixture"/' \
+        "$2/dt-setup.conf.example" > "$2/dt-setup.conf"
     sed -i 's/updates.example.com/updates.test/' "$2/dt-setup.conf"
-    chown dt2prod:dt2prod "$2"
+    chown uedt-fixture:uedt-fixture "$2"
     chmod 0755 "$2"
 }
 one=$root/one
@@ -94,7 +95,7 @@ printf '# Third bundle fixture\n' >> "$three/dt-setup.conf.example"
 (cd "$three"; sed -i '/  dt-setup.conf.example$/d' SHA256SUMS; sha256sum dt-setup.conf.example >> SHA256SUMS)
 
 as_user() {
-    runuser -u dt2prod -- "$@"
+    runuser -u uedt-fixture -- "$@"
 }
 setup() {
     local bundle=$1
@@ -105,8 +106,8 @@ code() {
     curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' "http://updates.test$1"
 }
 inventory() {
-    find /dt /home/dt2prod /var/spool/cron -printf '%p %y %m %U %G %l\n' | sort
-    find /dt /home/dt2prod /var/spool/cron -type f -print0 | sort -z | xargs -0r sha256sum
+    find /dt /home/uedt-fixture /var/spool/cron -printf '%p %y %m %U %G %l\n' | sort
+    find /dt /home/uedt-fixture /var/spool/cron -type f -print0 | sort -z | xargs -0r sha256sum
 }
 expect_failure() {
     if "$@"; then
@@ -164,7 +165,7 @@ fault_install disk-threshold
 rm /dt/disk-fixture
 touch /dt/config-conflict
 mkdir /dt/config
-chown dt2prod:dt2prod /dt/config
+chown uedt-fixture:uedt-fixture /dt/config
 chmod 0700 /dt/config
 mv /dt/config-conflict /dt/config/server.json
 fault_install unmanaged-config
@@ -210,7 +211,7 @@ journal_rejected() {
     diff -u "$root/before" "$root/after"
     echo "PASS rejected journal $1 without changes"
 }
-install -d -o dt2prod -g dt2prod /dt/sentinel
+install -d -o uedt-fixture -g uedt-fixture /dt/sentinel
 printf 'retain\n' > /dt/sentinel/file
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["id"]="../sentinel"; print(json.dumps(d))' "$pending" > "$root/bad-journal"
 cat "$root/bad-journal" > "$pending"
@@ -221,7 +222,7 @@ cat "$root/bad-journal" > "$pending"
 journal_rejected out-of-scope-action
 cat "$root/pending-original" > "$pending"
 mv "$stage" "$stage.original"
-install -d -m 0700 -o dt2prod -g dt2prod "$stage"
+install -d -m 0700 -o uedt-fixture -g uedt-fixture "$stage"
 journal_rejected replacement-stage
 rmdir "$stage"
 mv "$stage.original" "$stage"
@@ -263,7 +264,7 @@ setup "$one" install
 authority | diff -u "$root/authority" -
 as_user python3 -B /dt/tools/dt-setup-cron.py stop
 mv /dt/store /dt/held-store
-install -d -o dt2prod -g dt2prod -m 0700 /dt/store
+install -d -o uedt-fixture -g uedt-fixture -m 0700 /dt/store
 expect_failure setup "$one" install
 expect_failure as_user bash -c "$guard_command"
 [[ -z $(ls -A /dt/store) ]]
@@ -334,7 +335,7 @@ setup "$one" verify
 if [[ $# == 3 ]]; then
     if [[ $(basename "$3") == test-dt-setup-disk.py ]]; then
         disk_mount=/dt/store/staging
-        install -d -m 0700 -o dt2prod -g dt2prod "$disk_mount" "$disk_mount/directory"
+        install -d -m 0700 -o uedt-fixture -g uedt-fixture "$disk_mount" "$disk_mount/directory"
         mkdir "$root/mounted-payload"
         printf 'excluded mount contents\n' > "$root/mounted-payload/source"
         touch "$disk_mount/file"
@@ -484,7 +485,7 @@ old_help=$(as_user "$one/server-linux-x64/UeDtLauncher.DistributionServer" --hel
 new_help=$(as_user "$two/server-linux-x64/UeDtLauncher.DistributionServer" --help)
 if [[ $old_help != *"$capability"* && $new_help == *"$capability"* ]]; then
     lifecycle=/dt/release-lifecycle-proof
-    install -d -o dt2prod -g dt2prod -m 0700 "$lifecycle"
+    install -d -o uedt-fixture -g uedt-fixture -m 0700 "$lifecycle"
     original_active=$(readlink /dt/publish/dt-current)
     setup "$two" update
     server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
@@ -648,7 +649,7 @@ PYTHON
 
     if [[ $old_help == *"$capability"* || $(as_user "$server" release format --config "$config") == 1 ]]; then
         setup "$two" rollback
-        expect_failure bash -c 'printf "project-info-proof\n" | runuser -u dt2prod -- script -q -e -c "$1" /dev/null' \
+        expect_failure bash -c 'printf "project-info-proof\n" | runuser -u uedt-fixture -- script -q -e -c "$1" /dev/null' \
             _ "$prior_publish/server-linux-x64/UeDtLauncher.DistributionServer project-info set --project project-info-proof --display-name Stale --config $config" > "$root/project-info-stale" 2>&1
         grep -qF 'Type the project ID' "$root/project-info-stale"
         grep -qF 'ERROR [catalog-format-inactive-publish]' "$root/project-info-stale"
