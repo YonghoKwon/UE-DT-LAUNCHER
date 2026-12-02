@@ -46,10 +46,10 @@ internal sealed partial class AuthorityStore
     }
 
     internal static AuthorityStore Open(string root, AuthorityLayout? layout = null,
-        Action<AuthoritySnapshot>? validate = null) =>
-        OpenCore(new(root, layout ?? AuthorityLayout.Default), validate);
+        Action<AuthoritySnapshot>? validate = null, Action? prepareStore = null) =>
+        OpenCore(new(root, layout ?? AuthorityLayout.Default), validate, prepareStore);
 
-    private static AuthorityStore OpenCore(AuthorityStore store, Action<AuthoritySnapshot>? validate = null)
+    private static AuthorityStore OpenCore(AuthorityStore store, Action<AuthoritySnapshot>? validate, Action? prepareStore)
     {
         // Validation precedes creation of even the maintenance/writer locks.
         var rootAttributes = Attributes(store.Root);
@@ -58,21 +58,27 @@ internal sealed partial class AuthorityStore
                 "The configured store root is missing. Create the empty root and grant the service account write access before starting the server.");
         if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority root must be an ordinary directory.");
-        if (Attributes(store.DirectoryPath) is null && store.Initialize(validate)) return store;
+        if (Attributes(store.DirectoryPath) is null && store.Initialize(validate, prepareStore)) return store;
         store.CheckInitializationMounts();
         var previous = store.RequireOpenSnapshot(validateHistory: true);
         validate?.Invoke(previous);
-        using var writer = store.AcquireWriter(exclusiveMaintenance: false);
+        using var writer = store.AcquireWriter(exclusiveMaintenance: false, opening: true);
         var current = store.RequireOpenSnapshot(validateHistory: false);
         if (previous.Head.HeadSha256 != current.Head.HeadSha256) validate?.Invoke(current);
-        store.OpenMaintenanceError = store.Recover(writer);
+        store.CompleteOpen(writer, prepareStore);
         return store;
     }
 
     private AuthoritySnapshot RequireOpenSnapshot(bool validateHistory) =>
-        CheckRoot(validateHistory, out var snapshot)
+        AuthorityDisk.RetryWindowsStartupSharing("authority-open", () => CheckRoot(validateHistory, out var snapshot)
             ? snapshot!
-            : throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
+            : throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing."));
+
+    private void CompleteOpen(WriterLease writer, Action? prepareStore)
+    {
+        OpenMaintenanceError = Recover(writer);
+        prepareStore?.Invoke();
+    }
 
     internal static AuthorityStore OpenReadOnly(string root, DistributionMaintenanceLease exclusiveLease, AuthorityLayout? layout = null)
     {
@@ -494,10 +500,13 @@ internal sealed partial class AuthorityStore
     private static bool IsReadError(Exception error) =>
         error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or OverflowException;
 
-    private WriterLease AcquireWriter(bool exclusiveMaintenance, bool waitForWriter = true)
+    private WriterLease AcquireWriter(bool exclusiveMaintenance, bool waitForWriter = true, bool opening = false)
     {
         BeforeAcquireWriter.Value?.Invoke();
-        var maintenance = DistributionMaintenanceLease.Acquire(Root, exclusiveMaintenance, create: false);
+        var maintenance = opening
+            ? AuthorityDisk.RetryWindowsStartupSharing("authority-maintenance-open",
+                () => DistributionMaintenanceLease.Acquire(Root, exclusiveMaintenance, create: false))
+            : DistributionMaintenanceLease.Acquire(Root, exclusiveMaintenance, create: false);
         try { return new(this, OpenWriterFile(Root, waitForWriter), maintenance); }
         catch { maintenance.Dispose(); throw; }
     }

@@ -74,12 +74,16 @@ public sealed partial class IntakeStore
         Root = settings.Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Root));
         if (File.Exists(Path.Combine(Root, "restore-staged.json")))
             throw new InvalidDataException("Staged restored root rejects live operations.");
-        Authority = AuthorityStore.Open(Root, validate: snapshot => CatalogAuthority.ValidateRoot(snapshot, Root));
+        Authority = AuthorityStore.Open(Root, validate: snapshot => CatalogAuthority.ValidateRoot(snapshot, Root),
+            prepareStore: PrepareStoreDirectories);
         Credentials = new(Authority);
         Catalog = new(Authority, Root);
-        using (Authority.Lock())
-            foreach (var directory in new[] { "incoming", "processing", "releases", "archive", ".job-locks" })
-                Directory.CreateDirectory(Path.Combine(Root, directory));
+    }
+
+    private void PrepareStoreDirectories()
+    {
+        foreach (var directory in new[] { "incoming", "processing", "releases", "archive", ".job-locks" })
+            Directory.CreateDirectory(Path.Combine(Root, directory));
     }
 
     public Task<IntakeJob> IngestAsync(string directory, CancellationToken token = default,

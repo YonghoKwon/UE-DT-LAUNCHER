@@ -6,7 +6,7 @@ internal sealed partial class AuthorityStore
     private const string OwnerMarkerPrefix = ".bootstrap-owner.tmp-";
     private string InitializationPath => Path.Combine(Root, InitializationDirectory);
 
-    private bool Initialize(Action<AuthoritySnapshot>? validate)
+    private bool Initialize(Action<AuthoritySnapshot>? validate, Action? prepareStore)
     {
         // Bootstrap also needs to serialize the preflight that precedes any on-disk lock.
         // In particular, a contender must not open staged paths while NTFS moves them.
@@ -30,7 +30,7 @@ internal sealed partial class AuthorityStore
         AuthorityDisk.FlushDirectory(Root);
         AuthorityDisk.Reach(AuthorityBoundary.InitializationReserved);
 
-        using var writer = AcquireWriter(exclusiveMaintenance: false);
+        using var writer = AcquireWriter(exclusiveMaintenance: false, opening: true);
         CheckInitializationMounts(includeStaging: true);
         if (CheckRoot(validateHistory: false, out _, validatePending: true)) return false;
 
@@ -58,7 +58,7 @@ internal sealed partial class AuthorityStore
         if (!File.Exists(headPath)) AuthorityDisk.Write(headPath, documents["HEAD"], head: true, initializationOwner: owner);
         AuthorityDisk.FlushDirectory(staging);
         AuthorityDisk.Reach(AuthorityBoundary.InitializationPrepared);
-        AuthorityDisk.Rename(staging, DirectoryPath, directory: true);
+        AuthorityDisk.PublishInitializationDirectory(staging, DirectoryPath, RevalidatePreparedStage);
         try
         {
             AuthorityDisk.Reach(AuthorityBoundary.InitializationPublished);
@@ -71,8 +71,19 @@ internal sealed partial class AuthorityStore
         CheckInitializationMounts();
         var snapshot = RequireOpenSnapshot(validateHistory: true);
         validate?.Invoke(snapshot);
-        OpenMaintenanceError = Recover(writer);
+        CompleteOpen(writer, prepareStore);
         return true;
+
+        void RevalidatePreparedStage()
+        {
+            CheckInitializationMounts(includeStaging: true);
+            if (!IsOrdinaryDirectory(staging) || InitializationOwner(staging) != owner ||
+                CheckRoot(validateHistory: false, out _, validatePending: true) ||
+                dataDirectories.Any(name => !IsOrdinaryDirectory(Path.Combine(staging, name))) ||
+                documents.Keys.Any(relative => Attributes(SafePath.ResolveInsideChecked(staging, relative)) is null))
+                throw new AuthorityRootException(AuthorityRootKind.UnrecognizedLayout,
+                    "The prepared authority layout changed before publication.");
+        }
     }
 
     private void CheckInitializationMounts(bool includeStaging = false)

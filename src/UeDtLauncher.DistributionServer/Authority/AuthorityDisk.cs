@@ -11,7 +11,7 @@ internal enum AuthorityBoundary
     GenerationWrite, GenerationFlush, GenerationRename, GenerationDirectoryFlush,
     HeadWrite, HeadFlush, BeforeHeadRename, HeadRename, HeadDirectoryFlush, AuditAppend,
     BeforeCleanupDirectoryFlush, InitializationPrepared, InitializationPublished,
-    InitializationGateContended, InitializationReserved
+    InitializationGateContended, InitializationReserved, WindowsStartupSharingRetry
 }
 
 internal static class AuthorityDisk
@@ -26,6 +26,74 @@ internal static class AuthorityDisk
     private const uint DeleteAccess = 0x00010000;
     private const uint GenericRead = 0x80000000;
     private const uint OpenExisting = 3;
+    private static readonly int[] WindowsStartupRetryDelays = [25, 50, 100, 200, 400, 800];
+
+    internal static T RetryWindowsStartupSharing<T>(string operation, Func<T> execute)
+    {
+        if (!OperatingSystem.IsWindows()) return execute();
+        var retries = 0;
+        var waitMilliseconds = 0;
+        int? firstError = null;
+        var completed = false;
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    var result = execute();
+                    completed = true;
+                    return result;
+                }
+                catch (Exception error) when (retries < WindowsStartupRetryDelays.Length &&
+                    WindowsStartupSharingError(error) is { } code)
+                {
+                    firstError ??= code;
+                    var delay = WindowsStartupRetryDelays[retries++];
+                    waitMilliseconds += delay;
+                    Reach(AuthorityBoundary.WindowsStartupSharingRetry);
+                    Thread.Sleep(delay);
+                }
+            }
+        }
+        finally
+        {
+            if (retries > 0)
+            {
+                var outcome = completed ? "completed" : "failed";
+                try
+                {
+                    Console.Error.WriteLine(FormattableString.Invariant(
+                        $"AuthorityWindowsRetry operation={operation} retries={retries} wait_ms={waitMilliseconds} first_error={firstError} outcome={outcome}"));
+                }
+                catch (IOException) { /* An unavailable log stream cannot change the operation result. */ }
+            }
+        }
+    }
+
+    private static int? WindowsStartupSharingError(Exception error)
+    {
+        for (Exception? current = error; current is IOException or UnauthorizedAccessException; current = current.InnerException)
+        {
+            if (current is AuthorityRootException { Kind: not AuthorityRootKind.Damaged }) return null;
+            if (current.HResult == unchecked((int)0x80070020)) return 32; // ERROR_SHARING_VIOLATION
+            if (current.HResult == unchecked((int)0x80070005)) return 5; // ERROR_ACCESS_DENIED can also mean an open NTFS child.
+            if (current.InnerException is Win32Exception { NativeErrorCode: 5 or 32 } native) return native.NativeErrorCode;
+        }
+        return null;
+    }
+
+    internal static void PublishInitializationDirectory(string source, string destination, Action revalidate)
+    {
+        var retry = false;
+        RetryWindowsStartupSharing("initialization-rename", () =>
+        {
+            if (retry) revalidate();
+            retry = true;
+            Rename(source, destination, directory: true);
+            return true;
+        });
+    }
 
     // The gate leaves no file in the root. Even an invalid or interrupted root
     // can be classified before creating the persistent writer/maintenance locks.

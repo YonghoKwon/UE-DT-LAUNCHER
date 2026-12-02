@@ -50,10 +50,10 @@ try
     }
     if (args[0] == "init-pause")
     {
-        var boundary = Enum.Parse<AuthorityBoundary>(args[2]);
+        var boundaries = args.Skip(2).Select(Enum.Parse<AuthorityBoundary>).ToHashSet();
         AuthorityDisk.Boundary.Value = reached =>
         {
-            if (reached != boundary) return;
+            if (!boundaries.Remove(reached)) return;
             Console.WriteLine("BOUNDARY");
             if (Console.ReadLine() != "CONTINUE") throw new IOException("Initialization was not resumed.");
         };
