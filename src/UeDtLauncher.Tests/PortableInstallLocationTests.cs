@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -194,6 +195,56 @@ public sealed class PortableInstallLocationTests
         change.Apply(plan, CancellationToken.None);
         Assert.Equal(mode, File.GetUnixFileMode(fixture.ConfigPath));
         Assert.Equal(fixture.TargetRoot, (await JsonFiles.ReadAsync<LauncherConfig>(fixture.ConfigPath)).InstallDir);
+    }
+
+    [Fact]
+    public void LinuxRelocationKeepsCaseDistinctTrackKeys()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        var selection = new ReleaseSelection("demo", "prod", "stable", "linux-x64", "1.0.0");
+        var other = selection with { ProjectId = "Demo" };
+        var document = new JsonObject();
+        var generation = Guid.NewGuid().ToString("N");
+        var destination = SafePath.ResolveInside(fixture.TargetRoot, selection.ReleaseId);
+        var otherDestination = SafePath.ResolveInside(fixture.TargetRoot, other.ReleaseId);
+        var first = JsonSerializer.SerializeToNode(new PortableInstallLocationOverride(otherDestination, generation), JsonFiles.Options)!;
+        var second = JsonSerializer.SerializeToNode(new PortableInstallLocationOverride(destination, generation), JsonFiles.Options)!;
+
+        PortableInstallLocation.UpdateMap(document, "portableInstallLocations", other.ReleaseId, first);
+        PortableInstallLocation.UpdateMap(document, "portableInstallLocations", selection.ReleaseId, second);
+        PortableInstallLocation.UpdateMap(document, "portableServiceStateGenerations", "Demo/prod/stable/linux-x64", JsonValue.Create(generation)!);
+        var updated = Guid.NewGuid().ToString("N");
+        PortableInstallLocation.UpdateMap(document, "portableServiceStateGenerations", "demo/prod/stable/linux-x64", JsonValue.Create(updated)!);
+
+        var config = document.Deserialize<LauncherConfig>(JsonFiles.Options)!;
+        Assert.Equal(otherDestination, PortableInstallLocations.Find(config, other.ReleaseId, "linux-x64")!.InstallDirectory);
+        Assert.Equal(destination, PortableInstallLocations.Find(config, selection.ReleaseId, "linux-x64")!.InstallDirectory);
+        Assert.Equal(generation, config.PortableServiceStateGenerations!["Demo/prod/stable/linux-x64"]);
+        Assert.Equal(updated, config.PortableServiceStateGenerations["demo/prod/stable/linux-x64"]);
+    }
+
+    [Fact]
+    public async Task LinuxConfigurationAliasLocksItsTargetAndRefusesStaleBindings()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        var bytes = """{"projectId":"demo","installDir":"before"}""";
+        await File.WriteAllTextAsync(fixture.ConfigPath, bytes);
+        var alias = Path.Combine(Path.GetDirectoryName(fixture.ConfigPath)!, "alias.json");
+        File.CreateSymbolicLink(alias, fixture.ConfigPath);
+        var fromAlias = await LauncherPaths.LoadResolvedAsync(alias, readOnly: true);
+        using (fromAlias.PortableConfigGeneration!.OpenCurrent())
+            Assert.Throws<IOException>(() => PortableConfigGeneration.OpenLinux(fixture.ConfigPath, exclusive: true));
+
+        await File.WriteAllTextAsync(fixture.ConfigPath, bytes.Replace("before", "after", StringComparison.Ordinal));
+        Assert.Throws<InvalidOperationException>(() => fromAlias.PortableConfigGeneration.OpenCurrent());
+        var fresh = await LauncherPaths.LoadResolvedAsync(alias, readOnly: true);
+        var another = Path.Combine(Path.GetDirectoryName(alias)!, "another.json");
+        File.Copy(fixture.ConfigPath, another);
+        File.Delete(alias);
+        File.CreateSymbolicLink(alias, another);
+        Assert.Throws<IOException>(() => fresh.PortableConfigGeneration!.OpenCurrent());
     }
 
     [Fact]

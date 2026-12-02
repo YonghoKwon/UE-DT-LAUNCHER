@@ -22,7 +22,7 @@ public static class RuntimeServiceState
     internal static string SnapshotPath(LauncherConfig config)
     {
         var lane = LaneRoot(config);
-        if (!OperatingSystem.IsWindows() || config.IsManagedDeployment ||
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) || config.IsManagedDeployment ||
             config.PortableServiceStateGenerations is not { } generations) return Path.Combine(lane, "service-state.json");
         var matches = generations.Where(pair => SafePath.FileSystemComparer.Equals(pair.Key, TrackKey(config))).ToArray();
         if (matches.Length == 0) return Path.Combine(lane, "service-state.json");
@@ -127,7 +127,8 @@ public static class RuntimeServiceState
 
     private static bool IsActiveInstallationRecord(LauncherConfig config, string track, string path)
     {
-        if (!OperatingSystem.IsWindows() || config.IsManagedDeployment || config.SelectedRelease is not { } selection)
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) || config.IsManagedDeployment ||
+            config.SelectedRelease is not { } selection)
             return true;
         var rel = Path.GetRelativePath(track, path).Split(Path.DirectorySeparatorChar);
         if (rel.Length < 3) return true;

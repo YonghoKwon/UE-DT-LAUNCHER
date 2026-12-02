@@ -174,12 +174,12 @@ internal sealed partial class PortableInstallLocation
         return outstanding;
     }
 
-    private static void UpdateMap(JsonObject document, string property, string key, JsonNode value)
+    internal static void UpdateMap(JsonObject document, string property, string key, JsonNode value)
     {
         var name = PropertyName(document, property);
         if (document[name] is null) document[name] = new JsonObject();
         var map = document[name] as JsonObject ?? throw new InvalidDataException("설치 위치 설정을 확인할 수 없습니다.");
-        map[PropertyName(map, key)] = value;
+        map[PropertyName(map, key, SafePath.FileSystemComparer)] = value;
     }
 
     private async Task VerifyReinstallAuthorityAsync(ReinstallPlan plan, CancellationToken token)

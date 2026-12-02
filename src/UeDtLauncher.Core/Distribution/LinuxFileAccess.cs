@@ -55,6 +55,15 @@ public static class LinuxFileAccess
         return Inspect(handle).Device;
     }
 
+    internal static string ResolveRealPath(string path)
+    {
+        var buffer = realpath(path, IntPtr.Zero);
+        if (buffer == IntPtr.Zero)
+            throw new IOException("런처 설정의 실제 경로를 확인할 수 없습니다.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        try { return Marshal.PtrToStringUTF8(buffer)!; }
+        finally { free(buffer); }
+    }
+
     internal static void LockConfiguration(SafeFileHandle handle, bool exclusive)
     {
         if (flock(handle, (exclusive ? 2 : 1) | 4) != 0) // LOCK_EX/LOCK_SH | LOCK_NB
@@ -97,6 +106,8 @@ public static class LinuxFileAccess
     private static IOException NativeError() => new("Cannot inspect or preserve Linux file access metadata.", new Win32Exception(Marshal.GetLastPInvokeError()));
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string path, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern IntPtr realpath(string path, IntPtr resolved);
+    [DllImport("libc")] private static extern void free(IntPtr buffer);
     [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle handle, int operation);
     [DllImport("libc", EntryPoint = "syscall", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     private static extern long FstatSyscall(long number, SafeFileHandle fd, IntPtr data);

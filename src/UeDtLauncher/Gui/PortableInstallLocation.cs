@@ -209,9 +209,10 @@ internal sealed partial class PortableInstallLocation
         target[PropertyName(target, "installPath")] = root;
     }
 
-    private static string PropertyName(JsonObject obj, string expected)
+    private static string PropertyName(JsonObject obj, string expected, StringComparer? comparer = null)
     {
-        var names = obj.Select(pair => pair.Key).Where(key => key.Equals(expected, StringComparison.OrdinalIgnoreCase)).ToArray();
+        comparer ??= StringComparer.OrdinalIgnoreCase;
+        var names = obj.Select(pair => pair.Key).Where(key => comparer.Equals(key, expected)).ToArray();
         if (names.Length > 1) throw new InvalidDataException("설정 파일의 중복 항목을 확인해 주세요.");
         return names.SingleOrDefault() ?? expected;
     }
