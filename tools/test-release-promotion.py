@@ -53,12 +53,6 @@ STARTUP_RETRY_LINE = re.compile(
     r' retries=([1-6]) wait_ms=(25|75|175|375|775|1575) first_error=(5|32) outcome=(completed|failed)$',
     re.MULTILINE,
 )
-INITIALIZATION_FAILURE_LINE = re.compile(
-    r'^AuthorityInitializationFailure phase=(volume|gate|preflight-mounts|preflight-layout|reserve|writer|'
-    r'reserved-layout|owner|documents|publish|complete-open) kind=(LegacyDatabase|ExistingDistribution|'
-    r'UnrecognizedLayout|Damaged|UnsupportedFileSystem|MissingRoot|MountMismatch|none) '
-    r'hresult=([0-9A-F]{8}) native=(-1|[0-9]{1,10})$', re.MULTILINE,
-)
 
 
 def command_error_category(result):
@@ -78,10 +72,6 @@ def command_error_category(result):
 
 def initial_list_failure_details(binary, store, stderr):
     details = {'layout': initial_list_layout(store)}
-    initialization = INITIALIZATION_FAILURE_LINE.search(stderr)
-    if initialization:
-        phase, kind, hresult, native = initialization.groups()
-        details.update(open_phase=phase, root_kind=kind, cause_hresult=hresult, cause_native=native)
     retries = STARTUP_RETRY_LINE.findall(stderr)
     if retries:
         operation, count, wait, error, outcome = retries[-1]
@@ -195,10 +185,9 @@ def main():
         nonlocal counter
         counter += 1
         binary, form = (server, args.server_form) if role == 'server' else (launcher, args.launcher_form)
-        env = {**os.environ, 'UE_DT_PROMOTION_OPEN_DIAGNOSTICS': '1'} if stage == 'initial-store-list' else None
         try:
             result = subprocess.run([str(binary), *map(str, values)], capture_output=True,
-                                    text=True, encoding='utf-8', errors='replace', timeout=60, env=env)
+                                    text=True, encoding='utf-8', errors='replace', timeout=60)
         except subprocess.TimeoutExpired:
             fail_command(stage, role, form, 'unavailable', 'process-timeout')
         except OSError:

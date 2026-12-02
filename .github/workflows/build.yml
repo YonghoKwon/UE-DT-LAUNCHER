@@ -129,16 +129,33 @@ jobs:
         if: runner.os == 'Windows'
         run: dotnet publish src/UeDtLauncher.DistributionServer -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/distribution-server
 
+      - name: Prepare Windows authority proof roots on local NTFS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The hosted runner workspace may be on a ReFS Dev Drive.
+          $fixtureBase = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($fixtureBase))
+          if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
+            throw 'Windows authority proofs require a local NTFS fixture volume.'
+          }
+          $root = Join-Path $fixtureBase "uedt-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "UE_DT_CI_NTFS_ROOT=$root" >> $env:GITHUB_ENV
+          Write-Output 'Windows authority proof fixture volume: local NTFS'
+
       - name: Controlled promotion published process proof
         timeout-minutes: 10
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             rid=win-x64; suffix=.exe; py=python; server_form=single-file
+            root="$(cygpath -u "${UE_DT_CI_NTFS_ROOT:?Windows authority proof root is required}")"
           else
             rid=linux-x64; suffix=; py=python3; server_form=multi-file
+            root="$PWD/publish"
           fi
-          "$py" tools/test-release-promotion.py --root "$PWD/publish/promotion-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --server-form "$server_form" --launcher-form single-file --catalog-proof
+          "$py" tools/test-release-promotion.py --root "$root/promotion-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --server-form "$server_form" --launcher-form single-file --catalog-proof
 
       - name: Controlled release retention and recovery proof
         timeout-minutes: 12
@@ -146,11 +163,13 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             rid=win-x64; suffix=.exe; py=python
+            root="$(cygpath -u "${UE_DT_CI_NTFS_ROOT:?Windows authority proof root is required}")"
           else
             rid=linux-x64; suffix=; py=python3
+            root="$PWD/publish"
           fi
           dotnet publish tools/AuthorityHarness -c Release -r "$rid" --self-contained false -o publish/authority-harness
-          "$py" -B tools/test-release-retention.py --root "$PWD/publish/release-retention-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --harness "publish/authority-harness/UeDtLauncher.AuthorityHarness$suffix"
+          "$py" -B tools/test-release-retention.py --root "$root/release-retention-proof" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --launcher "publish/$rid/UeDtLauncher$suffix" --harness "publish/authority-harness/UeDtLauncher.AuthorityHarness$suffix"
 
       - name: Install isolated distribution E2E prerequisites
         if: runner.os == 'Linux'
@@ -216,9 +235,14 @@ jobs:
         timeout-minutes: 12
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then rid=win-x64; suffix=.exe; py=python
-          else rid=linux-x64; suffix=; py=python3; fi
-          "$py" tools/test-intranet-auth.py --root "$PWD/publish/client-query-proof" \
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            rid=win-x64; suffix=.exe; py=python
+            root="$(cygpath -u "${UE_DT_CI_NTFS_ROOT:?Windows authority proof root is required}")"
+          else
+            rid=linux-x64; suffix=; py=python3
+            root="$PWD/publish"
+          fi
+          "$py" tools/test-intranet-auth.py --root "$root/client-query-proof" \
             --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" \
             --launcher "publish/$rid/UeDtLauncher$suffix" \
             --developer-launcher "publish/developer-$rid/UeDtLauncher.Developer$suffix" \
@@ -230,8 +254,10 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             rid=win-x64; suffix=.exe; scratch="$(cygpath -u "$RUNNER_TEMP")/ue-dt-self-update"
+            root="$(cygpath -u "${UE_DT_CI_NTFS_ROOT:?Windows authority proof root is required}")/self-update-proof"
           else
             rid=linux-x64; suffix=; scratch="$RUNNER_TEMP/ue-dt-self-update"
+            root="$scratch/private"
           fi
           dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.0 -o "$scratch/baseline"
           dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.1 -o "$scratch/general"
@@ -239,7 +265,7 @@ jobs:
           dotnet publish tools/LauncherUpdateTrialFixture -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true "-p:Description=UE-DT Launcher config-bound-shortcuts-v1" -o "$scratch/actor"
           python tools/package-launcher-update.py --general "$scratch/general/UeDtLauncher$suffix" \
             --developer "$scratch/developer/UeDtLauncher.Developer$suffix" --output "$scratch/replacement"
-          python tools/test-launcher-self-update.py --root "$scratch/private" \
+          python tools/test-launcher-self-update.py --root "$root" \
             --bootstrap "$scratch/baseline/UeDtLauncher$suffix" --package-v2 "$scratch/replacement" \
             --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" \
             --ci-reject "$scratch/actor/LauncherUpdateTrialFixture$suffix" --ci-summary publish/self-update-summary/summary.json

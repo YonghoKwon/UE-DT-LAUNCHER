@@ -66,6 +66,8 @@ $general.portableZip, $developer.portableZip | Get-FileHash -Algorithm SHA256
 
 승격 시험의 명령 실패는 CI 콘솔에서 고정 단계 ID, 하위 프로세스 종료 코드, 실행 대상과 게시 형태, 오류 분류로 확인합니다. 첫 `list`에서 진단 보고서와 대조가 되면 저장소 내부 단계도 고정된 이름으로 표시합니다. 프로세스 시작 실패나 타임아웃은 종료 코드를 `unavailable`로 표시합니다. 원시 stdout/stderr는 시험의 비공개 루트에서 확인합니다. 자격 발급 출력은 파일에 기록하지 않습니다.
 
+Windows 호스팅 러너에서는 승격·보존·Catalog 조회·런처 자체 업데이트 증명의 비공개 저장소를 실행별 임시 폴더에 만들고, 폴더의 볼륨이 로컬 NTFS인지 확인합니다. 게시 바이너리와 허용된 요약 파일은 기존 위치에 둡니다. [GitHub 러너 작업공간의 ReFS 전환 공지](https://github.com/actions/runner-images/issues/15315)
+
 ## 공식 릴리스 게이트
 
 공식 릴리스 태그는 `launcher-vMAJOR.MINOR.PATCH` 형식입니다. 숫자에 선행 0을 붙이거나 접미사를 붙이면 기능 검사와 서명 자격 확인 전에 중단합니다. 검증한 버전은 MSI와 RPM 빌드에 동일하게 전달하며 SBOM 생성기는 두 패키지 job에서 고정 버전을 사용합니다.
