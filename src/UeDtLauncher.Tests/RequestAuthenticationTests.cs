@@ -145,7 +145,7 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
 
         async Task EditConsole(string action, string value)
         {
-            using var input = new StringReader($"13\nid:pc\n{action}\n{value}\nUPDATE pc\n0\n");
+            using var input = new StringReader($"13\nid:pc\n{action}\n{value}\ny\n0\n");
             using var transcript = new StringWriter();
             await new OperationsConsole(fixture.Store.Settings, Path.Combine(fixture.Root, "server.json"), input, transcript, true).RunAsync();
             Assert.Contains("등록 PC 정책 변경 완료 · pc", transcript.ToString());

@@ -4,7 +4,7 @@ using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
-internal static class ReleaseAccept
+internal static partial class ReleaseAccept
 {
     internal static async Task<int> RunAsync(DistributionSettings settings, string uploadId, string? reason,
         bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default,
@@ -51,12 +51,31 @@ internal static class ReleaseAccept
                 job = current;
                 break;
             }
+            if (guided is not null && jobs is [{ State: "publishing" } interrupted] &&
+                ReadUnownedPublication(store, interrupted.Id) is { } resumable)
+            {
+                job = resumable;
+                break;
+            }
             if (jobs.Count == 0 && !paths.Any(Directory.Exists))
                 throw new IntakeOperationException("Upload has not been submitted.");
             if (timer.Elapsed > TimeSpan.FromMinutes(30)) throw new IntakeOperationException("Intake still processing. Check list/inspect before retrying.");
             await Task.Delay(TimeSpan.FromSeconds(1), token);
         }
         return await ConfirmAsync(store, job, reason, noPromote, input, output, ftpId: null, token, guided);
+    }
+
+    private static IntakeJob? ReadUnownedPublication(IntakeStore store, string id)
+    {
+        using var maintenance = DistributionMaintenanceLease.Acquire(store.Root, false, create: false);
+        IDisposable lease;
+        try { lease = store.LockJob(id); }
+        catch (IOException) { return null; }
+        using (lease)
+        {
+            var current = store.Get(id);
+            return current.State is "publishing" or "published" ? current : null;
+        }
     }
 
     internal static async Task<int> RunFtpAsync(DistributionSettings settings, string? source, string? uploadId,
@@ -133,6 +152,9 @@ internal static class ReleaseAccept
             else output.WriteLine($"Job {job.Id}: {job.State}. Preserved at {job.Source}. Use console 7 or retention plan --jobs {job.Id}.");
             return 1;
         }
+        if (guided is not null)
+            return await ConfirmGuidedAsync(store, job, reason, noPromote, output, guided, token);
+
         var publisher = new ApprovedPublisher(store);
         PublishedRelease published;
         if (job.State == "pending" || ftp && job.State == "publishing")
@@ -156,21 +178,19 @@ internal static class ReleaseAccept
                 }
                 output.WriteLine("게시 대상");
                 Summary(output, metadata, count, size);
-                if (guided is null) Next(output, $"게시하려면 '{confirmation}'을 입력하세요. 빈 줄은 취소합니다.");
+                Next(output, $"게시하려면 '{confirmation}'을 입력하세요. 빈 줄은 취소합니다.");
             }
             else
             {
                 output.WriteLine($"Pending {metadata.ReleaseId} | entry {HumanText.Safe(metadata.EntryPoint)} | ZIP {metadata.PackageSize} B | job {job.Id}");
-                if (guided is null) output.WriteLine("Type " + confirmation);
+                output.WriteLine("Type " + confirmation);
             }
-            var approved = guided is null ? await input.ReadLineAsync(token) == confirmation :
-                await guided.ConfirmAsync("게시 승인", metadata.ReleaseId, "선택한 버전을 게시합니다. 권장판은 유지합니다.",
-                    confirmation, token, "게시하지 않았습니다.");
+            var approved = await input.ReadLineAsync(token) == confirmation;
             if (!approved)
             {
                 if (ftp)
                 {
-                    if (guided is null) output.WriteLine("게시 확인이 취소되었습니다.");
+                    output.WriteLine("게시 확인이 취소되었습니다.");
                     Next(output, "같은 폴더 또는 업로드 ID로 다시 실행해 게시 여부를 확인할 수 있습니다.");
                 }
                 return 1;
@@ -210,20 +230,18 @@ internal static class ReleaseAccept
             output.WriteLine("승격 대상");
             Summary(output, release, manifest.Files.Count, manifest.Files.Sum(file => file.Size));
             output.WriteLine("승격 사유: " + HumanText.Safe(reason));
-            if (guided is null) Next(output, $"권장판으로 지정하려면 '{promote}'을 입력하세요. 빈 줄은 취소합니다.");
+            Next(output, $"권장판으로 지정하려면 '{promote}'을 입력하세요. 빈 줄은 취소합니다.");
         }
         else
         {
             output.WriteLine($"Current recommendation {snapshot.RecommendedRelease ?? "(none)"} | revision {snapshot.Revision} | reason {HumanText.Safe(reason)}");
-            if (guided is null) output.WriteLine("Type " + promote);
+            output.WriteLine("Type " + promote);
         }
-        var accepted = guided is null ? await input.ReadLineAsync(token) == promote :
-            await guided.ConfirmAsync("승격", published.ReleaseId, "이 트랙의 권장판을 선택한 버전으로 바꿉니다.",
-                promote, token, "게시 상태와 이전 권장판을 유지합니다.");
+        var accepted = await input.ReadLineAsync(token) == promote;
         if (!accepted)
         {
             if (ftp) Next(output, "게시되었습니다. 승격하려면 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
-            else if (guided is null) output.WriteLine("Published. Promotion confirmation was not received.");
+            else output.WriteLine("Published. Promotion confirmation was not received.");
             return 1;
         }
         token.ThrowIfCancellationRequested();
