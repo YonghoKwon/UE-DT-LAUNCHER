@@ -6,7 +6,7 @@ internal sealed partial class AuthorityStore
     private const string OwnerMarkerPrefix = ".bootstrap-owner.tmp-";
     private string InitializationPath => Path.Combine(Root, InitializationDirectory);
 
-    private void Initialize()
+    private bool Initialize(Action<AuthoritySnapshot>? validate)
     {
         // Bootstrap also needs to serialize the preflight that precedes any on-disk lock.
         // In particular, a contender must not open staged paths while NTFS moves them.
@@ -21,7 +21,7 @@ internal sealed partial class AuthorityStore
         }
         using var bootstrap = AuthorityDisk.LockInitialization(Root);
         CheckInitializationMounts(includeStaging: true);
-        if (CheckRoot(validateHistory: false, out _, validatePending: true)) return;
+        if (CheckRoot(validateHistory: false, out _, validatePending: true)) return false;
 
         // Reserve the workspace before creating locks. The directory's name and contents
         // distinguish an interrupted bootstrap from a foreign root with lock files.
@@ -32,7 +32,7 @@ internal sealed partial class AuthorityStore
 
         using var writer = AcquireWriter(exclusiveMaintenance: false);
         CheckInitializationMounts(includeStaging: true);
-        if (CheckRoot(validateHistory: false, out _, validatePending: true)) return;
+        if (CheckRoot(validateHistory: false, out _, validatePending: true)) return false;
 
         var owner = InitializationOwner(staging);
         if (owner is null)
@@ -65,6 +65,14 @@ internal sealed partial class AuthorityStore
             AuthorityDisk.FlushDirectory(Root);
         }
         catch (IOException error) { throw new AuthorityCommitDurabilityException(0, error); }
+
+        // The first open is part of initialization. Reopening the maintenance and
+        // writer locks here would expose a gap after generation zero was published.
+        CheckInitializationMounts();
+        var snapshot = RequireOpenSnapshot(validateHistory: true);
+        validate?.Invoke(snapshot);
+        OpenMaintenanceError = Recover(writer);
+        return true;
     }
 
     private void CheckInitializationMounts(bool includeStaging = false)

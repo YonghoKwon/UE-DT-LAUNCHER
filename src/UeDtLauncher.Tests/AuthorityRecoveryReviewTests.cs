@@ -202,6 +202,33 @@ public sealed class AuthorityRecoveryReviewTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void WindowsColdOpenKeepsMaintenanceLeaseThroughInitialValidation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new AuthorityStoreFixture();
+        var maintenance = Path.Combine(fixture.Root, ".maintenance.lock");
+        FileStream? contender = null;
+        var validations = 0;
+        try
+        {
+            var store = AuthorityStore.Open(fixture.Root, validate: snapshot =>
+            {
+                validations++;
+                Assert.Equal(0, snapshot.Generation);
+                // An OS handle obtained between publication and the first open can
+                // otherwise reject that open even though generation zero is committed.
+                try { contender = File.Open(maintenance, FileMode.Open, FileAccess.Read, FileShare.None); }
+                catch (IOException error) when (error.HResult == unchecked((int)0x80070020)) { }
+            });
+            Assert.Null(contender);
+            Assert.Null(store.OpenMaintenanceError);
+            Assert.Equal(1, validations);
+            Assert.Equal(0, store.ReadSnapshot().Generation);
+        }
+        finally { contender?.Dispose(); }
+    }
+
+    [Fact]
     public async Task WindowsOpenStagedFileCanDenyDirectoryMoveAndReleaseAllowsRecovery()
     {
         if (!OperatingSystem.IsWindows()) return;

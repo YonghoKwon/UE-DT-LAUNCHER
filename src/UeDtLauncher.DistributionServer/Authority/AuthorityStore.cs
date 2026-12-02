@@ -58,18 +58,21 @@ internal sealed partial class AuthorityStore
                 "The configured store root is missing. Create the empty root and grant the service account write access before starting the server.");
         if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority root must be an ordinary directory.");
-        if (Attributes(store.DirectoryPath) is null) store.Initialize();
+        if (Attributes(store.DirectoryPath) is null && store.Initialize(validate)) return store;
         store.CheckInitializationMounts();
-        if (!store.CheckRoot(validateHistory: true, out var previous))
-            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
-        validate?.Invoke(previous!);
+        var previous = store.RequireOpenSnapshot(validateHistory: true);
+        validate?.Invoke(previous);
         using var writer = store.AcquireWriter(exclusiveMaintenance: false);
-        if (!store.CheckRoot(validateHistory: false, out var current))
-            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
-        if (previous!.Head.HeadSha256 != current!.Head.HeadSha256) validate?.Invoke(current);
+        var current = store.RequireOpenSnapshot(validateHistory: false);
+        if (previous.Head.HeadSha256 != current.Head.HeadSha256) validate?.Invoke(current);
         store.OpenMaintenanceError = store.Recover(writer);
         return store;
     }
+
+    private AuthoritySnapshot RequireOpenSnapshot(bool validateHistory) =>
+        CheckRoot(validateHistory, out var snapshot)
+            ? snapshot!
+            : throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
 
     internal static AuthorityStore OpenReadOnly(string root, DistributionMaintenanceLease exclusiveLease, AuthorityLayout? layout = null)
     {
