@@ -157,7 +157,8 @@ public static partial class Program
         output.WriteLine("  publish-package --project-id id --entry-point app --version version --source folder-or-zip [--platform windows-x64|linux-x64] [--config launcher.config.json] [--dry-run]");
         output.WriteLine("  publish-package --project-profile project.json --version version --source folder-or-zip [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm");
         output.WriteLine("  publish-package --resume <saved-work-folder> [--config launcher.config.json]");
-        output.WriteLine("  prepare-package --project-profile project.json --version version --source folder-or-zip [--output-dir <new-folder>] [--build shipping|development] [--include-debug-symbols] [--dry-run|--confirm]");
+        output.WriteLine("  prepare-package --project-profile project.json --version version --source folder-or-zip [--output-dir <new-folder>] [--build shipping|development] [--include-debug-symbols] [--dry-run]");
+        output.WriteLine("    이 PC 에 파일만 만듭니다(업로드하지 않음). --dry-run은 미리보기만 출력합니다. 기존 --confirm도 사용할 수 있습니다.");
         output.WriteLine("    실제 접속 정보를 준비한 뒤 --dry-run을 빼면 전송합니다.");
         output.WriteLine("    명령줄 > 프로젝트 프로필 > 기본값. --project-profile만 주는 dry-run은 예시 접속 정보를 사용합니다.");
         output.WriteLine("    공통 메타데이터: --payload-root --display-name --environment --channel --executable-paths --hero-path --thumbnail-path");

@@ -103,10 +103,11 @@ public sealed partial class MainWindow : Window
         bool deferServices = false)
     {
         _uiBackend = backend ?? new LauncherUiBackend();
-        _runtimeConfigLoader = runtimeConfigLoader ?? (path => LauncherPaths.LoadResolvedAsync(path));
+        _runtimeConfigLoader = runtimeConfigLoader ??
+            (path => LauncherPaths.LoadResolvedAsync(path, default, false, LauncherBuildInfo.RequireGuiRegistration));
         _runPortableMaintenance = runPortableMaintenance ?? RunPortableMaintenanceAsync;
         _readOnlyRuntimeConfigLoader = runtimeConfigLoader is null
-            ? (path, token) => LauncherPaths.LoadResolvedAsync(path, token, readOnly: true)
+            ? (path, token) => LauncherPaths.LoadResolvedAsync(path, token, true, LauncherBuildInfo.RequireGuiRegistration)
             : (path, _) => runtimeConfigLoader(path);
         _managedRollbackPreview = managedRollbackPreview ?? PreviewManagedRollbackAsync;
         _restorePreview = restorePreview ?? ((config, preview) => config.IsManagedDeployment
@@ -225,6 +226,7 @@ public sealed partial class MainWindow : Window
         {
             var parsed = JsonSerializer.Deserialize<LauncherConfig>(ReadDisplayText(path), JsonFiles.Options)
                 ?? throw new ArgumentException("Launcher configuration is empty.");
+            LauncherBuildInfo.RequireGuiRegistration(parsed);
             if (parsed.Projects is null || parsed.Security is null || parsed.Performance is null ||
                 parsed.Projects.Any(p => p is null || string.IsNullOrWhiteSpace(p.ProjectId) || p.VisibleToProfiles is null || p.VisibleToProfiles.Any(v => v is null)))
                 throw new ArgumentException("Launcher display configuration is incomplete.");
@@ -281,7 +283,7 @@ public sealed partial class MainWindow : Window
             SetErrorDetails(error);
             if (!_startupInitialized) _startupSupportId = error.SupportId;
             _installState = "설정 확인 필요";
-            _installDetail = error.Message;
+            _installDetail = failure is CliArgumentException ? failure.Message : error.Message;
             _viewModel.GeneralState = GeneralLauncherState.ConfigurationRequired;
         }
 

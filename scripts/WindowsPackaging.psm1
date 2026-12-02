@@ -75,6 +75,30 @@ function Test-LauncherMsiPayload($Context) {
     return $report
 }
 
+function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirectory, [ValidateSet('General','Developer')][string]$Edition) {
+    $name = if ($Edition -eq 'Developer') { 'launcher-win-x64-developer.zip' } else { 'launcher-win-x64.zip' }
+    $entryName = if ($Edition -eq 'Developer') { 'UeDtLauncher.Developer.exe' } else { 'UeDtLauncher.exe' }
+    if ((Split-Path $Executable -Leaf) -cne $entryName) { throw "Expected $entryName for the $Edition archive." }
+    $archive = Join-Path $OutputDirectory $name
+    if (Test-Path -LiteralPath $archive) { throw "Archive already exists: $archive" }
+    Compress-Archive -LiteralPath $Executable -DestinationPath $archive
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
+    try {
+        if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne $entryName) { throw "Wrong $Edition ZIP inventory." }
+        $stream = $zip.Entries[0].Open()
+        try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        if ($actual -cne (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash) {
+            throw "Wrong $Edition ZIP executable hash."
+        }
+    }
+    finally { $zip.Dispose() }
+    $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText((Resolve-Path -LiteralPath $archive).Path + '.sha256', "$hash  $name`n", [Text.Encoding]::ASCII)
+    return (Resolve-Path -LiteralPath $archive).Path
+}
+
 # Private command seams are replaced only inside test module sessions. No public bypass flag.
 function Invoke-LauncherPackageBuild([string]$Repo, [string]$Artifacts, [string]$Version, [string]$Configuration, [bool]$Official, [ValidateSet('General','Developer')][string]$Edition='General') {
     if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'MSI Version must be numeric major.minor.patch.' }
@@ -100,11 +124,14 @@ function Invoke-LauncherPackageBuild([string]$Repo, [string]$Artifacts, [string]
         Copy-Item -LiteralPath $file -Destination $release
     }
     if($Edition -eq 'Developer'){Copy-Item -LiteralPath $context.Developer -Destination $release}
+    $portable = if ($Edition -eq 'Developer') { $context.Developer } else { $context.Gui }
+    $archive = New-LauncherPortableArchive $portable $release $Edition
     $result = [ordered]@{ version=$Version; edition=$Edition; label=$label; official=$Official; artifactDirectory=$release;
-        msi=(Join-Path $release (Split-Path $context.Msi -Leaf)); payloadVerified=$true; payloadHashes=$verification.Hashes }
+        msi=(Join-Path $release (Split-Path $context.Msi -Leaf)); portableZip=$archive;
+        payloadVerified=$true; payloadHashes=$verification.Hashes }
     $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $release 'package-result.json') -Encoding UTF8
     if ($env:GITHUB_ENV) { "UE_DT_PACKAGE_DIR=$release" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding UTF8 }
     return [pscustomobject]$result
 }
 
-Export-ModuleMember -Function Invoke-LauncherPackageBuild, Get-LauncherSigner, Invoke-LauncherSigning
+Export-ModuleMember -Function Invoke-LauncherPackageBuild, Get-LauncherSigner, Invoke-LauncherSigning, New-LauncherPortableArchive

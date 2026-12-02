@@ -187,6 +187,7 @@ public sealed partial class MainWindow : Window
     private async Task<LauncherConfig> RunProjectConfig(ProjectUiConfig project, LauncherUiOperationContext context,
         bool repair = false, bool launch = false, bool readOnly = false, CancellationToken token = default)
     {
+        if (_configurationError is CliArgumentException registration) throw registration;
         var runtimePath = ConfigPath;
         var installPath = UsesDistributionServer ? null : project.InstallPath;
         var c = _config.IsManagedDeployment ? ManagedClientContext.Create(_config)

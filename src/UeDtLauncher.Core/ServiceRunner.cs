@@ -3,15 +3,23 @@ namespace UeDtLauncher;
 /// <summary>Read/check loop with explicit quiescence. No guessed process termination or automatic version handoff.</summary>
 public static class ServiceRunner
 {
-    public static async Task<int> RunAsync(string configPath, int? intervalSecondsOverride, bool once, CancellationToken cancellationToken)
+    public static Task<int> RunAsync(string configPath, int? intervalSecondsOverride, bool once, CancellationToken cancellationToken) =>
+        RunAsync(configPath, intervalSecondsOverride, once, cancellationToken, validateDisplay: null);
+
+    internal static async Task<int> RunAsync(string configPath, int? intervalSecondsOverride, bool once,
+        CancellationToken cancellationToken, Action<LauncherConfig>? validateDisplay)
     {
-        var bootstrap = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken);
+        var bootstrap = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken, false, validateDisplay);
         var logger = new FileLogger(bootstrap.LogDir);
         var interval = TimeSpan.FromSeconds(Math.Max(15, intervalSecondsOverride ?? bootstrap.ServiceMode?.IntervalSeconds ?? 300));
         var exit = 0;
         while (!cancellationToken.IsCancellationRequested)
         {
-            try { await TickAsync(await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken), logger, cancellationToken); }
+            try
+            {
+                var config = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken, false, validateDisplay);
+                await TickAsync(config, logger, cancellationToken);
+            }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.Log("Service", DiagnosticRedactor.Redact(ex.Message)); Console.WriteLine("[Service] " + DiagnosticRedactor.Redact(ex.Message)); exit = 1; }
             if (once) break;

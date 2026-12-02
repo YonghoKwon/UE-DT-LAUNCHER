@@ -1,13 +1,18 @@
 # Windows 개발자 런처
 
-**배포 개발자 / Windows x64 PC**. 승인된 developer portable ZIP 또는 Developer MSI의 `UeDtLauncher.Developer.exe`를 사용합니다. Developer ZIP에는 실행 감독에 쓰이는 일반 런처도 들어 있습니다. 최초 교체 시 둘을 함께 배치하고 기존 설정을 보존하세요. [등록](../enrollment.md#portable-등록)에 사용할 developer 프로필과 검증할 프로젝트·환경·채널의 권한을 받습니다.
+**배포 개발자 / Windows x64 PC**. 승인된 `launcher-win-x64-developer.zip` 또는 Developer MSI의 `UeDtLauncher.Developer.exe`를 사용합니다. Developer portable ZIP에는 개발자 실행 파일 한 개가 들어 있습니다. 기존 설치를 갱신할 때 ZIP의 SHA-256을 대조하고 기존 설정을 보존하세요. [등록](../enrollment.md#portable-등록)에 사용할 `role=developer` 프로필과 검증할 프로젝트·환경·채널의 권한을 받습니다. 관리형에서는 관리자가 배포한 개발자용 화면 설정을 사용합니다.
 
 ```powershell
-.\UeDtLauncher.Developer.exe --build-info | Out-Host
-.\UeDtLauncher.Developer.exe gui --config .\launcher.config.json
+# 이 PC에 맞게 바꿀 값
+$launcher = '.\UeDtLauncher.Developer.exe'
+$config = '.\launcher.config.json'
+Get-Location
+Get-Item -LiteralPath $launcher, $config
+& $launcher --build-info | Out-Host
+& $launcher gui --config $config
 ```
 
-빌드 정보의 에디션과 구성을 확인합니다. 화면에 필요한 기능이 없으면 실제 실행 파일과 설정 경로를 먼저 확인하세요.
+빌드 정보의 에디션과 구성을 확인합니다. **개발자용 등록 필요**가 표시되면 관리자에게 받은 개발자용 설정 경로를 다시 확인하세요.
 
 ## 정확한 버전 검증
 

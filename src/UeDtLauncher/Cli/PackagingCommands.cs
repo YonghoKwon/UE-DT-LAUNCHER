@@ -69,22 +69,11 @@ public static partial class Program
             FtpDirectory = ftpDirectory, IntakeCommand = intakeCommand
         }, JsonFiles.Options));
         if (Has(args, "--dry-run")) return 0;
-        if (!Has(args, "--confirm"))
-        {
-            if (Console.IsInputRedirected)
-                throw new CliArgumentException("Use --confirm to prepare a package when input is redirected.");
-            DocumentProgress.Write("Create the FTP package shown above? [y/N] ");
-            DocumentProgress.Flush();
-            if (!string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase))
-            {
-                DocumentProgress.WriteLine("Package preparation canceled.");
-                return 0;
-            }
-        }
+        DocumentProgress.WriteLine("이 PC 에 파일만 만듭니다(업로드하지 않음)");
         await WriteDetectedPackageAsync(source, destination, input, plan);
-        DocumentProgress.WriteLine("Package ready: " + destination);
-        DocumentProgress.WriteLine("Upload package.zip and release.json to " + ftpDirectory);
-        DocumentProgress.WriteLine("Operator command after FTP transfer: " + intakeCommand);
+        DocumentProgress.WriteLine("패키지를 생성했습니다. 업로드는 하지 않습니다. " + destination);
+        DocumentProgress.WriteLine("FTP로 package.zip과 release.json을 옮길 위치: " + ftpDirectory);
+        DocumentProgress.WriteLine("전송 완료 후 운영자가 실행할 명령: " + intakeCommand);
         return 0;
     }
 

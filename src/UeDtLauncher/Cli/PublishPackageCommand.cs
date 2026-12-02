@@ -37,7 +37,7 @@ public static partial class Program
             else if (Get(args, "--build") is not null || Has(args, "--include-debug-symbols"))
                 throw new CliArgumentException("Resume uses the saved release fields.");
             var configPath = Path.GetFullPath(Get(args, "--config") ?? Path.Combine(AppContext.BaseDirectory, "launcher.config.json"));
-            var config = await LauncherPaths.LoadResolvedAsync(configPath, token, readOnly: true);
+            var config = await LoadClientConfigAsync(configPath, token, readOnly: true);
             if (config.IsManagedDeployment || config.SchemaVersion != 3 || config.Security.AuthenticationMode != "request-signature-v1")
                 throw new CliArgumentException("Provide a portable schema 3 request-signature launcher configuration.");
             var origin = RequestSignatures.Origin(new Uri(config.DistributionServerUrl!, UriKind.Absolute));
