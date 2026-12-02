@@ -352,7 +352,6 @@ public sealed partial class OperationsConsole
             return new ReleasePromotions(store).Promote(selection, inspection.Revision, reason);
         });
         output.WriteLine("승격 완료: " + HumanText.Safe(selected.ReleaseId));
-        output.WriteLine("다음 할 일: PC는 다음 상태 확인 때 권한 안에서 이 버전을 추천받습니다. 자동 설치는 아닙니다.");
         WriteCurrentState(settings, output, track, selected.JobId);
     }
 

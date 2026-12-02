@@ -65,7 +65,11 @@ if (action == "project-info")
 if (action == "console")
 {
     var interactive = !Console.IsInputRedirected;
-    await new OperationsConsole(settings, configPath, Console.In, Console.Out, interactive).RunAsync();
+    // Use the terminal's canonical line input on Linux. Console.In enables the terminal application keypad.
+    using var terminalInput = OperatingSystem.IsLinux() && interactive
+        ? new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: false)
+        : null;
+    await new OperationsConsole(settings, configPath, terminalInput ?? Console.In, Console.Out, interactive).RunAsync();
     return;
 }
 if (action == "client")
