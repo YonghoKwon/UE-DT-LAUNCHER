@@ -51,12 +51,31 @@ internal static partial class ReleaseAccept
                 job = current;
                 break;
             }
+            if (guided is not null && jobs is [{ State: "publishing" } interrupted] &&
+                ReadUnownedPublication(store, interrupted.Id) is { } resumable)
+            {
+                job = resumable;
+                break;
+            }
             if (jobs.Count == 0 && !paths.Any(Directory.Exists))
                 throw new IntakeOperationException("Upload has not been submitted.");
             if (timer.Elapsed > TimeSpan.FromMinutes(30)) throw new IntakeOperationException("Intake still processing. Check list/inspect before retrying.");
             await Task.Delay(TimeSpan.FromSeconds(1), token);
         }
         return await ConfirmAsync(store, job, reason, noPromote, input, output, ftpId: null, token, guided);
+    }
+
+    private static IntakeJob? ReadUnownedPublication(IntakeStore store, string id)
+    {
+        using var maintenance = DistributionMaintenanceLease.Acquire(store.Root, false, create: false);
+        IDisposable lease;
+        try { lease = store.LockJob(id); }
+        catch (IOException) { return null; }
+        using (lease)
+        {
+            var current = store.Get(id);
+            return current.State is "publishing" or "published" ? current : null;
+        }
     }
 
     internal static async Task<int> RunFtpAsync(DistributionSettings settings, string? source, string? uploadId,

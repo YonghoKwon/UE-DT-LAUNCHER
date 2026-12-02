@@ -334,6 +334,56 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Equal(snapshot.Generation, store.Authority.ReadSnapshot().Generation);
     }
 
+    [Fact]
+    public async Task IncomingAcceptResumesPublishingOnlyAfterTheOwnerReleasesTheJob()
+    {
+        var job = await UploadAsync("1.0");
+        CatalogAuthority.PublicationBoundary.Value = point =>
+        {
+            if (point == AuthorityBoundary.BeforeHeadRename) throw new IOException("interrupted publication");
+        };
+        try { await Assert.ThrowsAsync<IOException>(() => new ApprovedPublisher(store).ApproveAsync(job.Id)); }
+        finally { CatalogAuthority.PublicationBoundary.Value = null; }
+        Assert.Equal("publishing", store.Get(job.Id).State);
+        Assert.Null(new ApprovedPublisher(store).FindByJob(job.Id));
+        const string accept = "12\nincoming v1.0-prod\n\n\ny\n0\n";
+
+        using (store.LockJob(job.Id))
+        {
+            using var waiting = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var blocked = new StringWriter();
+            await new OperationsConsole(settings, Path.Combine(root, "server.json"),
+                new StringReader(accept), blocked, true).RunAsync(waiting.Token);
+            Assert.DoesNotContain("[y/N]", blocked.ToString());
+            Assert.Equal("publishing", store.Get(job.Id).State);
+        }
+
+        var resumed = await RunAsync(new StringReader(accept)).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains("승격 완료", resumed);
+        Assert.Equal("published", store.Get(job.Id).State);
+        var snapshot = store.Authority.ReadSnapshot();
+        Assert.Single(store.Authority.ReadAudit(snapshot), row => row.Action == "published" && row.Job == job.Id);
+    }
+
+    [Fact]
+    public async Task CurrentTrackShowsNewerPublishedOnlyVersionBesideTheCurrentRecommendation()
+    {
+        var first = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "1.0");
+        var publisher = new ApprovedPublisher(store);
+        await publisher.ApproveAsync((await UploadAsync(first.Version)).Id);
+        new ReleasePromotions(store).Promote(first, 0, "validated");
+        var later = await publisher.ApproveAsync((await UploadAsync("2.0")).Id);
+        var generation = store.Authority.ReadSnapshot().Generation;
+
+        var transcript = await RunAsync(new StringReader("16\n1\n0\n"));
+        Assert.Contains("현재 권장 · " + first.ReleaseId, transcript);
+        Assert.Contains("1.0 · 현재 권장", transcript);
+        Assert.Contains("2.0 · 게시만 됨 · 승격 필요(6번)", transcript);
+        Assert.Contains(later.JobId, transcript);
+        Assert.Contains("게시만 된 버전을 검증한 뒤 6번에서 승격하세요.", transcript);
+        Assert.Equal(generation, store.Authority.ReadSnapshot().Generation);
+    }
+
     [Theory]
     [InlineData("revision")]
     [InlineData("policy")]

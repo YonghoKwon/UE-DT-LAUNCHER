@@ -31,13 +31,14 @@ public sealed partial class OperationsConsole
         {
             var catalog = snapshot is null ? null : new CatalogAuthority(snapshot.Store, Path.GetFullPath(settings.Root)).Snapshot(snapshot);
             var releases = catalog?.Releases.Where(release => ReleaseRetention.Track(release.Metadata) == track).ToArray() ?? [];
-            var recommendation = catalog?.Events.LastOrDefault(row => row.Track == track);
+            var history = catalog?.Events.Where(row => row.Track == track).ToArray() ?? [];
+            var recommendation = history.LastOrDefault();
             var jobs = snapshot is null ? [] : IntakeJobs.Read(snapshot).Jobs;
-            var selectedId = jobId ?? releases.FirstOrDefault(release => release.ReleaseId == recommendation?.ReleaseId)?.JobId;
-            var job = selectedId is not null ? jobs.Find(row => row.Id == selectedId) :
+            var job = jobId is not null ? jobs.Find(row => row.Id == jobId) :
                 jobs.Where(row => releases.Any(release => release.JobId == row.Id))
                     .OrderByDescending(row => row.PublishedAt).FirstOrDefault();
-            return (releases, recommendation, job);
+            var promoted = history.Select(row => row.ReleaseId).ToHashSet(StringComparer.Ordinal);
+            return (releases, recommendation, job, promoted);
         });
         output.WriteLine("조회 대상 · " + HumanText.Safe(track ?? "접수"));
         var selectedId = jobId ?? state.job?.Id;
@@ -47,11 +48,18 @@ public sealed partial class OperationsConsole
         output.WriteLine("직전 권장 · " + HumanText.Safe(state.recommendation?.PreviousRelease ?? "없음"));
         output.WriteLine("게시 버전");
         if (state.releases.Length == 0) output.WriteLine("  없음");
+        var awaitingPromotion = false;
         foreach (var release in state.releases.OrderByDescending(row => row.Metadata.Version, StringComparer.Ordinal))
-            output.WriteLine("  " + HumanText.Safe(release.Metadata.Version));
-        output.WriteLine("다음 단계 · " + (next ?? (state.recommendation is null
-            ? "1번에서 접수를 확인하거나 6번에서 게시 버전을 승격하세요."
-            : "클라이언트에서 목록을 새로고침하세요.")));
+        {
+            var promoted = state.promoted.Contains(release.ReleaseId);
+            awaitingPromotion |= !promoted;
+            var label = release.ReleaseId == state.recommendation?.ReleaseId ? "현재 권장" :
+                promoted ? "승격 이력 있음" : "게시만 됨 · 승격 필요(6번)";
+            output.WriteLine($"  {HumanText.Safe(release.Metadata.Version)} · {label}");
+        }
+        output.WriteLine("다음 단계 · " + (next ?? (awaitingPromotion
+            ? "게시만 된 버전을 검증한 뒤 6번에서 승격하세요."
+            : state.recommendation is null ? "1번에서 접수를 확인하세요." : "클라이언트에서 목록을 새로고침하세요.")));
     });
 
     private async Task WriteCurrentClientAsync(string clientId)
