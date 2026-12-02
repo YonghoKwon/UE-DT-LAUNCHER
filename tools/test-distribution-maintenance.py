@@ -121,6 +121,10 @@ def main():
         if not (authority_root/'authority'/'HEAD').is_file():
             raise RuntimeError('Maintenance authority HEAD was missing')
         phase(f'verify-{name}-storage-format')
+        if name == 'source' and os.environ.get('UE_DT_STORAGE_FORMAT_PROBE') == 'inject-json-temp':
+            projection = authority_root / 'upload-status'
+            projection.mkdir(exist_ok=True)
+            (projection / ('.1.0.0.json.db' + '0' * 30 + '.tmp')).touch(exist_ok=False)
         try:
             match = next(authority_root.rglob('*.db*'), None)
         except OSError as error:
@@ -129,7 +133,7 @@ def main():
         if match is not None:
             kind = 'atomic-json-temp' if re.fullmatch(r'\..+\.json\.db[0-9a-f]{30}\.tmp', match.name, re.I) else 'other'
             parent = match.parent.relative_to(authority_root).parts
-            scope = 'root' if not parent else parent[0] if parent[0] in ('authority', 'processing', 'archive', 'incoming', 'releases') else 'other'
+            scope = 'root' if not parent else parent[0] if parent[0] in ('authority', 'processing', 'archive', 'incoming', 'releases', 'upload-status') else 'other'
             print(f'StorageFormatProbe outcome=match kind={kind} scope={scope}', flush=True)
             raise RuntimeError('Maintenance used an unexpected storage format')
     summary={'schemaVersion':1,'backup_verified':True,'live_exclusion':True,'staged_fence':True,'latest_revocation_preserved':True,

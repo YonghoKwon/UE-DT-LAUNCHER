@@ -46,7 +46,7 @@ def main():
     for name in ('launcher','agent','server','output'):parser.add_argument('--'+name,required=True)
     args=parser.parse_args();tools=Path(__file__).resolve().parent
     private=Path(tempfile.mkdtemp(prefix='uedt-headless-'));fixture=private/'fixture'
-    if os.name == 'nt' and os.environ.get('UE_DT_STORAGE_FORMAT_PROBE') == '1':
+    if os.name == 'nt' and os.environ.get('UE_DT_STORAGE_FORMAT_PROBE') in ('1', 'inject-json-temp'):
         import ctypes
         def format_category(path):
             volume = ctypes.create_unicode_buffer(32768)
@@ -80,9 +80,9 @@ def main():
                 failure = 'invalid-evidence' if code == 0 else 'process-failed'
             evidence_report.finish(name,failure is None,code,failure)
             if failure:
-                if name == 'offline-maintenance' and os.environ.get('UE_DT_STORAGE_FORMAT_PROBE') == '1':
+                if name == 'offline-maintenance' and os.environ.get('UE_DT_STORAGE_FORMAT_PROBE') in ('1', 'inject-json-temp'):
                     for line in (private/(name+'.log')).read_text(encoding='utf-8', errors='replace').splitlines():
-                        if re.fullmatch(r'StorageFormatProbe outcome=(?:match kind=(?:atomic-json-temp|other) scope=(?:root|authority|processing|archive|incoming|releases|other)|enumeration-error errno=[0-9]+ winerror=[0-9]+)', line):
+                        if re.fullmatch(r'StorageFormatProbe outcome=(?:match kind=(?:atomic-json-temp|other) scope=(?:root|authority|processing|archive|incoming|releases|upload-status|other)|enumeration-error errno=[0-9]+ winerror=[0-9]+)', line):
                             print(line, flush=True)
                 phase = f' phase={read_phase(*phase_source)}' if phase_source else ''
                 print(f'Headless check failed: check={name}{phase} reason={failure} exitCode={code}', flush=True)

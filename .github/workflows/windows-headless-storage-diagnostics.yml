@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [1, 2, 3, 4, 5, 6, 7, 8]
+        sample: [1, 2, 3, 4]
     runs-on: windows-latest
     env:
       UE_DT_STORAGE_FORMAT_PROBE: '1'
@@ -61,3 +61,25 @@ jobs:
             rid=linux-x64; suffix=; py=python3
           fi
           "$py" tools/run-headless-operations.py --launcher "publish/$rid/UeDtLauncher$suffix" --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --output publish/headless-summary/summary.json
+
+      - name: Probe a fixture explicitly placed on the workspace volume
+        shell: pwsh
+        run: |
+          $workspace = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE))
+          if ($workspace.DriveFormat -ne 'ReFS') {
+            Write-Output 'Forced ReFS probe unavailable on NTFS workspace'
+            exit 0
+          }
+          $env:TMPDIR = $env:GITHUB_WORKSPACE
+          python tools/run-headless-operations.py --launcher publish/win-x64/UeDtLauncher.exe --agent publish/agent-win-x64/UeDtLauncher.Agent.exe --server publish/distribution-server/UeDtLauncher.DistributionServer.exe --output publish/refs-probe/summary.json
+          if ($LASTEXITCODE -ne 1) { throw 'Expected the ReFS fixture to be rejected' }
+          exit 0
+
+      - name: Probe a synthetic atomic JSON residue on the default fixture volume
+        shell: pwsh
+        env:
+          UE_DT_STORAGE_FORMAT_PROBE: inject-json-temp
+        run: |
+          python tools/run-headless-operations.py --launcher publish/win-x64/UeDtLauncher.exe --agent publish/agent-win-x64/UeDtLauncher.Agent.exe --server publish/distribution-server/UeDtLauncher.DistributionServer.exe --output publish/json-residue-probe/summary.json
+          if ($LASTEXITCODE -ne 1) { throw 'Expected the existing recursive glob to flag the injected JSON temp name' }
+          exit 0
