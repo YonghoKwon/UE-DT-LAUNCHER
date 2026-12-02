@@ -53,7 +53,7 @@ def check_client_roles(developer, root, platform):
                             scheduledCheck=dict(enabled=True, intervalSeconds=60))
             commands = (("run", "--no-launch"), ("doctor", "--online"), ("scheduled-check",))
             config.write_text(json.dumps(dict(settings, clientProfile="general")), encoding="utf-8")
-            for command in commands:
+            for command in (*commands, ("list",), ("status",)):
                 output = run(developer, *command, "--config", config, succeeds=False)
                 assert "개발자용 등록 필요" in output
             assert requests == [] and not (root / "logs").exists()

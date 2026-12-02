@@ -34,9 +34,9 @@ public static partial class Program
         var configPath = Path.GetFullPath(Get(args, "--config") ?? "launcher.config.json");
         using var cancel = new ConsoleCancellation();
         var token = cancel.Token;
-        var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath, token);
+        var display = await ReadClientDisplayAsync(configPath, token);
         var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) :
-            await LauncherPaths.LoadResolvedAsync(configPath, token, readOnly: true);
+            await LoadClientConfigAsync(configPath, token, readOnly: true);
         var platform = LauncherBuildInfo.Platform;
         if (config.TargetPlatform != platform)
             throw new CliArgumentException($"현재 PC의 플랫폼({platform})에 맞는 런처 설정을 사용하세요.");
