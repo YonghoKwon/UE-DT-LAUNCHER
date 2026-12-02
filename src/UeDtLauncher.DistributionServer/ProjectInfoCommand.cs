@@ -58,7 +58,7 @@ internal static class ProjectInfoCommand
         }
         if (guided is not null)
         {
-            if (!await guided.ConfirmAsync("프로젝트 정보 " + action, project, "미리 본 표시 이름과 이미지를 적용합니다.", project, token))
+            if (!await guided.ConfirmAsync("프로젝트 정보 " + action, project, "미리 본 표시 이름과 이미지를 적용합니다.", token))
                 return 1;
         }
         else
@@ -77,6 +77,13 @@ internal static class ProjectInfoCommand
         var result = new CatalogAuthority(authority, root).ChangeProject(project, prior.Revision, action, candidate,
             new[] { hero, thumbnail }.OfType<ProjectImageInput>().ToArray());
         output.WriteLine(JsonSerializer.Serialize(new { Project = project, Info = result }, JsonFiles.Options));
+        if (guided is not null)
+            OperationsConsole.WriteLatest(output, () =>
+            {
+                var snapshot = authority.ReadSnapshot();
+                var current = new CatalogAuthority(authority, root).InspectProject(project, snapshot);
+                output.WriteLine(JsonSerializer.Serialize(new { Project = project, Info = current }, JsonFiles.Options));
+            });
         return 0;
     }
 

@@ -19,14 +19,14 @@ public sealed class ClientEnrollmentTests
         await fixture.AddBundleAsync("pc-a", "pc-a-key");
         var request = Path.Combine(fixture.Root, "bundles", "pc-a.enroll.json");
         using var input = new StringReader(string.Join("\n", "12", "", "14", request, "192.0.2.44",
-            "demo:prod:stable", "", "REGISTER pc-a", "0"));
+            "demo:prod:stable", "", "y", "0"));
         using var output = new StringWriter();
         await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
 
         var transcript = output.ToString();
         Assert.Contains("FTP 접수 선택", transcript);
         Assert.Contains("등록 요청 파일 경로", transcript);
-        Assert.Contains("REGISTER pc-a", transcript);
+        Assert.Contains("위 내용 적용 [y/N] >", transcript);
         Assert.Empty(new IntakeStore(fixture.Settings).List());
         var client = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients);
         Assert.Equal("pc-a", client.Id);
@@ -101,7 +101,7 @@ public sealed class ClientEnrollmentTests
         Assert.True(File.Exists(request));
 
         fixture.Settings.ConsoleEnrollmentInbox = inbox;
-        using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n");
+        using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\ny\n0\n");
         using var output = new StringWriter();
         await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
 
@@ -129,9 +129,9 @@ public sealed class ClientEnrollmentTests
         var other = JsonSerializer.Serialize(policy.Clients.Single(row => row.Id == "pc-b"), JsonFiles.Options);
         using var input = new StringReader(string.Join("\n",
             "13", "1", "1", "192.0.2.40", "NO",
-            "13", "1", "1", "192.0.2.41/32", "UPDATE pc-a",
-            "13", "id:pc-a", "2", "demo:dev:beta", "UPDATE pc-a",
-            "13", "id:pc-a", "3", "demo:prod:stable", "UPDATE pc-a", "0"));
+            "13", "1", "1", "192.0.2.41/32", "y",
+            "13", "id:pc-a", "2", "demo:dev:beta", "y",
+            "13", "id:pc-a", "3", "demo:prod:stable", "y", "0"));
         using var output = new StringWriter();
         await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
 
@@ -165,8 +165,8 @@ public sealed class ClientEnrollmentTests
         await fixture.AddBundleAsync("2", "numeric-key");
         await fixture.AddBundleAsync("pc-b", "pc-b-key");
         Assert.Equal(0, (await fixture.RunAsync()).Code);
-        using var input = new StringReader(string.Join("\n", "13", "2", "1", "192.0.2.45", "UPDATE pc-b",
-            "13", "id:2", "1", "192.0.2.46", "UPDATE 2", "0"));
+        using var input = new StringReader(string.Join("\n", "13", "2", "1", "192.0.2.45", "y",
+            "13", "id:2", "1", "192.0.2.46", "y", "0"));
         using var output = new StringWriter();
         await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
 
@@ -287,7 +287,7 @@ public sealed class ClientEnrollmentTests
         await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, preview.Confirmation));
         if (boundary == "after-policy")
         {
-            using var input = new StringReader("13\n1\nNO\n13\n1\nRESUME pc-a\n0\n");
+            using var input = new StringReader("13\n1\nNO\n13\n1\ny\n0\n");
             using var transcript = new StringWriter();
             await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, transcript, true).RunAsync();
             Assert.Contains("확인 입력 불일치 · 변경하지 않았습니다.", transcript.ToString());

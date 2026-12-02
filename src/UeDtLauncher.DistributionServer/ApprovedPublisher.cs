@@ -19,12 +19,17 @@ public sealed class ApprovedPublisher(IntakeStore store)
     internal Task<PublishedRelease> ApproveConfirmedAsync(string id, string digest, CancellationToken token) =>
         ApproveCoreAsync(id, digest, token, null);
 
+    internal Task<PublishedRelease> ApproveConfirmedAsync(IntakeJob job, string digest, CancellationToken token) =>
+        ApproveCoreAsync(job.Id, digest, token, null, job);
+
     private async Task<PublishedRelease> ApproveCoreAsync(string id, string? expectedDigest, CancellationToken token,
-        IProgress<PackageWorkProgress>? observer)
+        IProgress<PackageWorkProgress>? observer, IntakeJob? expectedJob = null)
     {
         using var operation = DistributionMaintenanceLease.Acquire(store.Root, false);
         using var jobLock = store.LockJob(id);
         var job = store.Get(id);
+        if (expectedJob is not null && job != expectedJob)
+            throw new InvalidOperationException("Job preview changed; inspect and confirm again.");
         if (job.State == "published" && expectedDigest is null) return FindByJob(id) ?? throw new InvalidDataException("Published release record missing.");
         if (expectedDigest is not null && job.State == "published")
             throw new InvalidOperationException("Job was published during confirmation. Inspect it again.");

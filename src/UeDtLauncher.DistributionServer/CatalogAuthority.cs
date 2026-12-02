@@ -148,11 +148,14 @@ internal sealed partial class CatalogAuthority(AuthorityStore store, string payl
         return entry is null ? null : LoadRelease(entry);
     }
 
-    internal PromotionInspection Promote(ReleaseSelection selection, string track, long expectedRevision, string reason)
+    internal PromotionInspection Promote(ReleaseSelection selection, string track, long expectedRevision, string reason,
+        string? expectedAuthDigest = null)
     {
         PromotionInspection? result = null;
         store.Commit(snapshot =>
         {
+            if (expectedAuthDigest is not null && snapshot.Head.Sha256["auth"] != expectedAuthDigest)
+                throw new InvalidOperationException("Client credentials changed; inspect again before retrying.");
             var catalog = ReadCatalog(snapshot);
             var target = catalog.Releases.Find(row => row.Id == selection.ReleaseId && row.Fields.Track == track)
                 ?? throw new InvalidOperationException("Only a published release in this exact track can be promoted.");

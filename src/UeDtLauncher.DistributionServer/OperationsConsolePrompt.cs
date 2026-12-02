@@ -11,15 +11,15 @@ internal sealed class OperationsConsolePrompt(TextReader input, TextWriter outpu
         return answer;
     }
 
-    internal async Task<bool> ConfirmAsync(string action, string target, string effect, string expected,
+    internal async Task<bool> ConfirmAsync(string action, string target, string effect,
         CancellationToken token, string unchanged = "변경하지 않았습니다.")
     {
         output.WriteLine("작업 · " + HumanText.Safe(action));
         output.WriteLine("대상 · " + HumanText.Safe(target));
         output.WriteLine("효과 · " + HumanText.Safe(effect));
-        output.WriteLine("확인 입력 · " + HumanText.Safe(expected) + " (빈 줄 취소)");
+        output.WriteLine("위 내용 적용 [y/N] >");
         var answer = await ReadAsync(token);
-        if (answer == expected) return true;
+        if (answer is "y" or "Y") return true;
         var outcome = answer switch
         {
             null => "입력 종료",

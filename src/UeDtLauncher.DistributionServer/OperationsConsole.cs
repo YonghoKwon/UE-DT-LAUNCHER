@@ -65,6 +65,7 @@ public sealed partial class OperationsConsole
             output.WriteLine("         11 버전 보관 정책");
             output.WriteLine("[PC·권한] 8 자격 현황 | 13 등록 PC | 14 신규 PC 등록");
             output.WriteLine("[프로젝트] 15 프로젝트 정보");
+            output.WriteLine("[상태] 16 현재 상태");
             output.WriteLine("0 종료");
             var action = await prompt.ReadAsync(token);
             if (action is null or "0") return;
@@ -85,7 +86,8 @@ public sealed partial class OperationsConsole
                     case "13": await ManageRegisteredClientAsync(token); break;
                     case "14": await EnrollClientAsync(token); break;
                     case "15": await ProjectInformationAsync(token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~15에서 다시 선택하세요. 변경 없음."); break;
+                    case "16": await SelectCurrentStateAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~16에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -121,9 +123,10 @@ public sealed partial class OperationsConsole
         var fingerprint = await ClientEnrollment.RunSingleAsync(settings, options, output);
         var effect = upload == "YES" ? "입력한 주소와 트랙에 다운로드·실행 및 업로드를 허용합니다."
             : "입력한 주소와 트랙에 다운로드·실행을 허용합니다.";
-        if (!await prompt.ConfirmAsync("신규 PC 등록", request.Bundle.ClientId, effect, "REGISTER " + request.Bundle.ClientId, token)) return;
+        if (!await prompt.ConfirmAsync("신규 PC 등록", request.Bundle.ClientId, effect, token)) return;
         await ClientEnrollment.RunSingleAsync(settings, options with { DryRun = false, Confirmation = fingerprint }, output);
         await ArchiveEnrollmentRequestAsync(selected);
+        await WriteCurrentClientAsync(request.Bundle.ClientId);
     }
 
     private async Task<T> SharedAsync<T>(Func<IntakeStore, Task<T>> action)
@@ -139,17 +142,22 @@ public sealed partial class OperationsConsole
         output.WriteLine("incoming 폴더를 정확히 지정하려면 incoming <폴더명>을 입력하세요.");
         var id = await PromptAsync("FTP 접수 선택 또는 기존 업로드 ID·incoming 폴더명 (빈 줄은 취소)", token);
         if (string.IsNullOrEmpty(id)) return;
-        var reason = await PromptAsync("승격 사유 (빈 줄은 게시 승인만 진행)", token);
-        if (reason is null) return;
+        var intent = await PromptAsync("작업 [1 게시·승격, Enter / 2 게시만 / 0 돌아가기]", token);
+        if (intent is null or "0") return;
+        if (intent is not ("" or "1" or "2")) throw new ArgumentException("1 또는 2를 선택하세요.");
+        var noPromote = intent == "2";
+        var reason = noPromote ? null : await PromptAsync("승격 사유 [검증 완료, Enter]", token);
+        if (!noPromote && reason is null) return;
+        if (reason == "") reason = "검증 완료";
         var source = id.StartsWith("ftp ", StringComparison.Ordinal) ? id[4..].Trim() : null;
         var uploadId = id.StartsWith("ftp-id ", StringComparison.Ordinal) ? id[7..].Trim() : null;
         if (source is not null || uploadId is not null)
         {
-            await ReleaseAccept.RunFtpAsync(settings, source, uploadId, reason, reason.Length == 0, input, output, interactive, token, prompt);
+            await ReleaseAccept.RunFtpAsync(settings, source, uploadId, reason, noPromote, input, output, interactive, token, prompt);
             return;
         }
         var exactIncoming = id.StartsWith("incoming ", StringComparison.Ordinal);
-        await ReleaseAccept.RunAsync(settings, exactIncoming ? id[9..].Trim() : id, reason, reason.Length == 0,
+        await ReleaseAccept.RunAsync(settings, exactIncoming ? id[9..].Trim() : id, reason, noPromote,
             input, output, interactive, token, exactIncoming, prompt);
     }
 
@@ -180,7 +188,7 @@ public sealed partial class OperationsConsole
                 var snapshot = SafePath.ResolveInsideChecked(processing, Path.GetRelativePath(processing, job.Snapshot));
                 var document = SafePath.ResolveInsideChecked(snapshot, "release.json");
                 var bytes = await SidecarPackageValidator.ReadDocumentAsync(document);
-                digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+                digest = Authority.AuthorityDocuments.Hash(bytes);
                 metadata = SidecarPackageValidator.Parse(bytes);
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
@@ -247,12 +255,11 @@ public sealed partial class OperationsConsole
             "4" => ("거절", "선택한 작업을 거절 상태로 바꿉니다."),
             _ => ("실패 재시도", "실패 작업을 대기 상태로 되돌립니다.")
         };
-        if (!await prompt.ConfirmAsync(work, id, effect,
-            action == "3" ? before.Version! : OperationsConsoleTables.ShortId(id), token)) return;
+        if (!await prompt.ConfirmAsync(work, id, effect, token)) return;
         var result = await SharedAsync(async store =>
         {
             if (await DetailAsync(store, id) != before) throw new InvalidOperationException("Job preview changed; inspect and confirm again.");
-            if (action == "3") await new ApprovedPublisher(store).ApproveAsync(id, token);
+            if (action == "3") await new ApprovedPublisher(store).ApproveConfirmedAsync(id, before.SnapshotDigest!, token);
             else if (action == "4") store.Reject(id);
             else store.Retry(id);
             return store.Get(id);
@@ -264,9 +271,16 @@ public sealed partial class OperationsConsole
             "4" => "다음 할 일: 수정한 자료는 새 업로드 ID로 올리세요.",
             _ => "다음 할 일: 서버의 다음 검사를 확인하세요. 오류가 반복되면 원인을 수정하고 새 업로드 ID로 올리세요."
         });
+        if (action == "3") output.WriteLine("게시 승인 완료 · 승격 미실행");
+        WriteCurrentState(settings, output, JobTrack(before), id, action switch
+        {
+            "3" => "정확한 버전을 검증한 뒤 6번에서 승격하세요.",
+            "4" => "수정한 자료는 새 업로드 ID로 올리세요.",
+            _ => "다음 검사 결과를 확인하세요."
+        });
     }
 
-    private static bool SameRelease(PublishedRelease left, PublishedRelease right) => left.ReleaseId == right.ReleaseId && left.JobId == right.JobId && left.Directory == right.Directory &&
+    internal static bool SameRelease(PublishedRelease left, PublishedRelease right) => left.ReleaseId == right.ReleaseId && left.JobId == right.JobId && left.Directory == right.Directory &&
         JsonSerializer.Serialize(left.Metadata, JsonFiles.Options) == JsonSerializer.Serialize(right.Metadata, JsonFiles.Options);
 
     private async Task PromoteAsync(CancellationToken token)
@@ -289,21 +303,25 @@ public sealed partial class OperationsConsole
             if (state.Revision != revision) throw new InvalidOperationException("Displayed promotion changed; inspect again.");
             return Task.FromResult(state);
         });
+        var manifest = await DistributionBackup.ReadVerifiedManifestAsync(selected.Directory, selected.ReleaseId, meta, settings, token);
         output.WriteLine("ReleaseId · " + HumanText.Safe(selected.ReleaseId));
         output.WriteLine("선택 버전: " + HumanText.Safe(meta.Version));
         output.WriteLine("트랙: " + HumanText.Safe(track));
         output.WriteLine("현재 추천: " + HumanText.Safe(inspection.RecommendedRelease ?? "없음") + " · revision " + inspection.Revision);
         var reason = await PromptAsync("검증 완료 사유 (빈 줄은 취소)", token);
         if (string.IsNullOrWhiteSpace(reason) || !await prompt.ConfirmAsync("승격", selected.ReleaseId,
-            "이 트랙의 권장판을 선택한 버전으로 바꿉니다.", meta.Version, token)) return;
-        await SharedAsync(store =>
+            "이 트랙의 권장판을 선택한 버전으로 바꿉니다.", token)) return;
+        await SharedAsync(async store =>
         {
             var current = new ApprovedPublisher(store).Find(selected.ReleaseId);
             if (current is null || !SameRelease(current, selected)) throw new InvalidOperationException("Publication changed; inspect again.");
-            return Task.FromResult(new ReleasePromotions(store).Promote(selection, inspection.Revision, reason));
+            var verified = await DistributionBackup.ReadVerifiedManifestAsync(current.Directory, current.ReleaseId, current.Metadata, settings, token);
+            if (verified.Digest != manifest.Digest) throw new InvalidDataException("The signed publication manifest changed after confirmation.");
+            return new ReleasePromotions(store).Promote(selection, inspection.Revision, reason);
         });
         output.WriteLine("승격 완료: " + HumanText.Safe(selected.ReleaseId));
         output.WriteLine("다음 할 일: PC는 다음 상태 확인 때 권한 안에서 이 버전을 추천받습니다. 자동 설치는 아닙니다.");
+        WriteCurrentState(settings, output, track, selected.JobId);
     }
 
     public static Task<IReadOnlyList<ConsoleCleanupChoice>> CleanupChoicesAsync(IntakeStore store)
@@ -329,7 +347,7 @@ public sealed partial class OperationsConsole
         { output.WriteLine("정리 대상 크기가 목록 표시 뒤 변경됐습니다. 다시 조회하고 선택하세요. 변경 없음."); return; }
         output.WriteLine("계획 ID: " + plan.PlanId);
         output.WriteLine("계획 크기: " + HumanText.Size(plan.Candidates.Sum(c => c.Bytes)) + " · 대상 " + plan.Candidates.Count + "개");
-        if (!await prompt.ConfirmAsync("저장 공간 정리", choice.Key, "보호 검사를 통과한 계획의 파일을 정리합니다.", plan.PlanId, token)) return;
+        if (!await prompt.ConfirmAsync("저장 공간 정리", choice.Key, "보호 검사를 통과한 계획의 파일을 정리합니다.", token)) return;
         var path = SafePath.ResolveInsideChecked(settings.Root, "console-retention-" + plan.PlanId + ".json");
         await SharedAsync(async _ => { await JsonFiles.WriteAsync(path, plan, false, token); return true; });
         // No shared lease survives into ApplyAsync; its existing offline locks and reference/hash checks remain authoritative.
@@ -346,6 +364,7 @@ public sealed partial class OperationsConsole
         try { File.Delete(path); output.WriteLine("이번 계획 파일 정리 완료."); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { output.WriteLine("자료 정리는 완료됐지만 계획 파일이 남았습니다. 재적용하지 말고 계획 파일만 확인하세요: " + HumanText.Safe(path)); }
+        WriteCurrentStorage(settings, output);
     }
 
     private static string Quote(string text) => "'" + text.Replace("'", OperatingSystem.IsWindows() ? "''" : "'\\''") + "'";
@@ -384,10 +403,11 @@ public sealed partial class OperationsConsole
             output.WriteLine("첫 보관은 되돌릴 수 없는 저장소 형식 변경입니다. 이전 서버 버전으로 rollback 할 수 없습니다. 확인 직전에 오프라인 백업을 만들고 검증하세요.");
         if (!await prompt.ConfirmAsync("버전 정리", $"계획 {plan.PlanId} · {plan.Candidates.Count}개",
             action == "purge" ? "보관 기한이 지난 버전을 삭제합니다." : "계획에 나온 버전을 보관으로 이동합니다.",
-            plan.PlanId.ToString(), token)) return;
+            token)) return;
         await ReleaseRetention.ApplyAsync(policySettings, action, plan, true,
             refreshSettings: () => RetentionPolicy.ReadSettings(configPath, policySettings.Root));
         output.WriteLine("버전 정리 적용 완료.");
+        WriteCurrentStorage(settings, output);
     }
 
     private async Task ReleasePolicyAsync(CancellationToken token)
@@ -428,10 +448,10 @@ public sealed partial class OperationsConsole
             output.WriteLine($"미리보기 | 보관 후보 {preview.CurrentArchiveCandidates} → {preview.ArchiveCandidates}개 | 삭제 후보 {preview.CurrentPurgeCandidates} → {preview.PurgeCandidates}개");
             Show(preview.Proposed);
             if (!await prompt.ConfirmAsync("버전 보관 정책 변경", project ?? "전체 기본값",
-                "미리 본 보관 정책을 저장합니다.", "저장", token)) return;
-            var saved = await RetentionPolicy.SaveAsync(configPath, change, preview.Confirmation, settings.Root);
+                "미리 본 보관 정책을 저장합니다.", token)) return;
+            await RetentionPolicy.SaveAsync(configPath, change, preview.Confirmation, settings.Root);
             output.WriteLine("버전 보관 정책 저장 완료. 버전 정리는 메뉴 9에서 진행하세요.");
-            Show(saved);
+            WriteLatest(output, () => Show(RetentionPolicy.Show(configPath, settings.Root)));
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or InvalidOperationException)
         {

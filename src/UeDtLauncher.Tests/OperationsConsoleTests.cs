@@ -61,7 +61,7 @@ public sealed class OperationsConsoleTests : IDisposable
         await publisher.ApproveAsync((await UploadAsync("3.0", project: "ue-dt-launcher")).Id);
 
         var requestBytes = await File.ReadAllBytesAsync(newest);
-        using var input = new StringReader("14\n\n192.0.2.44\n2,1,ue-dt-launcher:prod:stable\n\nREGISTER pc-new\n14\n2\n취소\n0\n");
+        using var input = new StringReader("14\n\n192.0.2.44\n2,1,ue-dt-launcher:prod:stable\n\ny\n14\n2\n취소\n0\n");
         var transcript = await RunAsync(input);
         Assert.Contains("1 | pc-new / pc-new-host | 192.0.2.3 | 2026-01-02", transcript);
         Assert.Contains("2 | pc-old / pc-old-host | 192.0.2.3 | 2026-01-01", transcript);
@@ -82,7 +82,7 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Equal(3, client.Grants.Count);
         Assert.Empty(client.UploadGrants ?? []);
 
-        using var number = new StringReader("14\n1\n192.0.2.45\n1\nYES\nREGISTER pc-old\n0\n");
+        using var number = new StringReader("14\n1\n192.0.2.45\n1\nYES\ny\n0\n");
         Assert.Contains("등록 완료 · 요청 파일 보관", await RunAsync(number));
         Assert.False(File.Exists(older));
         Assert.Equal(3, Directory.GetFiles(done).Length);
@@ -93,7 +93,7 @@ public sealed class OperationsConsoleTests : IDisposable
     {
         settings.ConsoleEnrollmentInbox = Path.Combine(root, "missing");
         var request = await WriteRequestAsync(root, "pc-a");
-        using var input = new StringReader($"14\n\n14\n취소\n14\n{request}\n192.0.2.44\nfuture:dev:beta\n\nREGISTER pc-a\n0\n");
+        using var input = new StringReader($"14\n\n14\n취소\n14\n{request}\n192.0.2.44\nfuture:dev:beta\n\ny\n0\n");
         var transcript = await RunAsync(input);
         Assert.Contains("받은 편지함에 선택할 수 있는 등록 요청이 없습니다", transcript);
         Assert.Contains("직접 입력한 트랙 future:dev:beta의 공개 릴리스가 현재 없습니다", transcript);
@@ -112,7 +112,7 @@ public sealed class OperationsConsoleTests : IDisposable
     {
         settings.ConsoleEnrollmentInbox = Directory.CreateDirectory(Path.Combine(root, "requests")).FullName;
         var request = await WriteRequestAsync(settings.ConsoleEnrollmentInbox, "pc-a");
-        var confirmation = stop switch { "decline" => "NO", "blank" => "", _ => "REGISTER pc-a" };
+        var confirmation = stop switch { "decline" => "NO", "blank" => "", _ => "y" };
         var lines = new[] { "14", "", "192.0.2.44", "demo:prod:stable", "", confirmation, "0" };
         using var input = new ActionReader(stop == "eof" ? lines[..5] : lines, index =>
         {
@@ -146,7 +146,7 @@ public sealed class OperationsConsoleTests : IDisposable
         var original = await File.ReadAllBytesAsync(request);
         var done = Path.Combine(settings.ConsoleEnrollmentInbox, "done");
         await File.WriteAllTextAsync(done, "blocks archival");
-        const string lines = "14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n";
+        const string lines = "14\n1\n192.0.2.44\ndemo:prod:stable\n\ny\n0\n";
         using var first = new StringReader(lines);
         Assert.Contains("등록 완료 · 파일 보관 필요", await RunAsync(first));
         Assert.Equal("pc-a", Assert.Single(new DistributionDeviceKeys(store).List()).ClientId);
@@ -199,7 +199,7 @@ public sealed class OperationsConsoleTests : IDisposable
         var existing = Path.Combine(done, Convert.ToHexString(SHA256.HashData(bytes)) + ".enroll.json");
         await File.WriteAllTextAsync(existing, "existing file");
 
-        using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n");
+        using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\ny\n0\n");
         Assert.Contains("등록 완료 · 파일 보관 필요", await RunAsync(input));
         Assert.Equal("pc-a", Assert.Single(new DistributionDeviceKeys(store).List()).ClientId);
         Assert.Equal(bytes, await File.ReadAllBytesAsync(request));
@@ -236,7 +236,7 @@ public sealed class OperationsConsoleTests : IDisposable
                 }
                 File.WriteAllText(replacement, "replacement");
             };
-            using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\nREGISTER pc-a\n0\n");
+            using var input = new StringReader("14\n1\n192.0.2.44\ndemo:prod:stable\n\ny\n0\n");
             Assert.Contains("등록 완료 · 파일 보관 필요", await RunAsync(input));
         }
         finally { EnrollmentArchive.BeforeMove.Value = null; }
@@ -276,14 +276,91 @@ public sealed class OperationsConsoleTests : IDisposable
         await SidecarPackageValidator.GenerateAsync(zip, Path.Combine(source, "release.json"), new()
         { ProjectId = "demo", Version = "1.0", EntryPoint = "app.exe" });
         const string release = "demo/prod/stable/1.0/windows-x64";
-        var posted = await RunAsync(new StringReader($"12\nftp {source}\n\n승인 {release}\n0\n"));
+        var posted = await RunAsync(new StringReader($"12\nftp {source}\n2\ny\n0\n"));
         Assert.Contains("게시 완료", posted);
-        Assert.DoesNotContain("승격 대상", posted);
+        Assert.Contains("게시 승인 완료 · 승격 미실행", posted);
         Assert.Equal("published", Assert.Single(store.List()).State);
-        var resumed = await RunAsync(new StringReader($"12\nftp {source}\n검증 완료\n승격 {release}\n0\n"));
-        Assert.DoesNotContain("게시 대상", resumed);
+        var resumed = await RunAsync(new StringReader($"12\nftp {source}\n\n\nY\n0\n"));
+        Assert.Contains("현재 권장 · " + release, resumed);
         Assert.Contains("승격 완료", resumed);
         Assert.Single(store.List());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\n0\n")]
+    [InlineData("n\n0\n")]
+    [InlineData("yes\n0\n")]
+    public async Task CombinedAcceptRequiresOneExplicitConfirmation(string confirmation)
+    {
+        var job = await UploadAsync("1.0");
+        var before = store.Authority.ReadSnapshot().Generation;
+        await RunAsync(new StringReader("12\nincoming v1.0-prod\n\n\n" + confirmation));
+        Assert.Equal(before, store.Authority.ReadSnapshot().Generation);
+        Assert.Equal("pending", store.Get(job.Id).State);
+        Assert.Empty(new ApprovedPublisher(store).List());
+    }
+
+    [Fact]
+    public async Task CombinedAcceptCanResumeAfterPublicationWithoutPublishingAgain()
+    {
+        var job = await UploadAsync("1.0");
+        var track = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "1.0");
+        const string accept = "12\nincoming v1.0-prod\n\n\ny\n0\n";
+        ReleasePromotions.BeforeCommit.Value = () => throw new IOException("synthetic interruption");
+        try
+        {
+            var partial = await RunAsync(new StringReader(accept));
+            Assert.Contains("게시 완료 · 이번 승격 처리 중단", partial);
+            Assert.Contains("현재 권장 · 없음", partial);
+            Assert.Equal("published", store.Get(job.Id).State);
+            Assert.Empty(new ReleasePromotions(store).Inspect(track).History);
+        }
+        finally { ReleasePromotions.BeforeCommit.Value = null; }
+
+        var resumed = await RunAsync(new StringReader(accept));
+        Assert.Contains("승격 완료 · " + track.ReleaseId, resumed);
+        Assert.Equal(track.ReleaseId, new ReleasePromotions(store).Inspect(track).RecommendedRelease);
+        var snapshot = store.Authority.ReadSnapshot();
+        var audit = store.Authority.ReadAudit(snapshot).ToArray();
+        Assert.Single(audit, row => row.Action == "published" && row.Job == job.Id);
+        Assert.Single(audit, row => row.Action == "release-promoted" && row.Job == track.ReleaseId);
+
+        var read = await RunAsync(new StringReader("16\n1\n0\n"));
+        Assert.Contains("현재 권장 · " + track.ReleaseId, read);
+        Assert.Contains("직전 권장 · 없음", read);
+        Assert.Equal(snapshot.Generation, store.Authority.ReadSnapshot().Generation);
+        Assert.Contains("이미 현재 권장판입니다.", await RunAsync(new StringReader(accept)));
+        Assert.Equal(snapshot.Generation, store.Authority.ReadSnapshot().Generation);
+    }
+
+    [Theory]
+    [InlineData("revision")]
+    [InlineData("policy")]
+    [InlineData("snapshot")]
+    [InlineData("manifest")]
+    public async Task CombinedAcceptRejectsChangesAfterPreview(string change)
+    {
+        var existing = await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("1.0")).Id);
+        var pending = await UploadAsync("2.0");
+        var prior = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "1.0");
+        var incoming = change == "manifest" ? "incoming v1.0-prod" : "incoming v2.0-prod";
+        using var input = new ActionReader(["12", incoming, "", "", "y", "0"], index =>
+        {
+            if (index != 4) return;
+            switch (change)
+            {
+                case "revision": new ReleasePromotions(store).Promote(prior, 0, "other operator"); break;
+                case "policy": File.AppendAllText(settings.PolicyPath, " "); break;
+                case "snapshot": File.AppendAllText(Path.Combine(pending.Snapshot!, "release.json"), " "); break;
+                case "manifest": File.AppendAllText(Path.Combine(existing.Directory, "manifest.json"), " "); break;
+            }
+        });
+        var transcript = await RunAsync(input);
+        Assert.Contains("처리 중단", transcript);
+        Assert.Equal("pending", store.Get(pending.Id).State);
+        Assert.Single(new ApprovedPublisher(store).List());
+        Assert.Equal(change == "revision" ? prior.ReleaseId : null, new ReleasePromotions(store).Inspect(prior).RecommendedRelease);
     }
 
     [Fact]
@@ -305,20 +382,20 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Equal(before, File.ReadAllBytes(path));
         Assert.False(File.Exists(path + ".bak"));
 
-        var save = await RunAsync(new StringReader("11\n2\ndemo\n1\n\n저장\n0\n"));
+        var save = await RunAsync(new StringReader("11\n2\ndemo\n1\n\ny\n0\n"));
         Assert.Contains("정책 저장 완료", save);
         Assert.Equal(before, File.ReadAllBytes(path + ".bak"));
         Assert.Equal(new ReleaseRetentionSettings(1, 7), RetentionPolicy.ReadSettings(path).ReleaseRetention.Effective("demo"));
         Assert.Contains("preserved", File.ReadAllText(path));
 
         var updated = File.ReadAllBytes(path);
-        var unset = await RunAsync(new StringReader("11\n3\ndemo\n저장\n0\n"));
+        var unset = await RunAsync(new StringReader("11\n3\ndemo\ny\n0\n"));
         Assert.Contains("보관 후보 1 → 0개", unset);
         Assert.Null(RetentionPolicy.ReadSettings(path).ReleaseRetention.Projects);
         Assert.Equal(updated, File.ReadAllBytes(path + ".bak"));
 
         var reset = File.ReadAllBytes(path);
-        var defaults = await RunAsync(new StringReader("11\n1\n4\n3\n저장\n0\n"));
+        var defaults = await RunAsync(new StringReader("11\n1\n4\n3\ny\n0\n"));
         Assert.Contains("전체 기본 | 트랙 상한 4 | 보관 3일", defaults);
         Assert.Equal(new ReleaseRetentionSettings(4, 3), RetentionPolicy.ReadSettings(path).ReleaseRetention);
         Assert.Equal(reset, File.ReadAllBytes(path + ".bak"));
@@ -443,7 +520,7 @@ public sealed class OperationsConsoleTests : IDisposable
         var job = await UploadAsync("1.0");
         var sourceMetadata = Path.Combine(job.Source, "release.json");
         File.WriteAllText(sourceMetadata, File.ReadAllText(sourceMetadata).Replace("1.0", "9.9"));
-        var output = await RunAsync(new StringReader($"3\n{job.Id}\n1.0\n0\n"));
+        var output = await RunAsync(new StringReader($"3\n{job.Id}\ny\n0\n"));
         Assert.Equal("published", store.Get(job.Id).State);
         Assert.Contains("버전: 1.0", output);
         Assert.DoesNotContain("9.9", output);
@@ -467,7 +544,7 @@ public sealed class OperationsConsoleTests : IDisposable
         var one = await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("1.0")).Id);
         var two = await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("2.0")).Id);
         var selection = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "2.0");
-        using var input = new ActionReader(["6", one.ReleaseId, "validated", "1.0", "0"], index =>
+        using var input = new ActionReader(["6", one.ReleaseId, "validated", "y", "0"], index =>
         {
             if (index == 3) new ReleasePromotions(store).Promote(selection, 0, "concurrent operator");
         });
@@ -497,7 +574,7 @@ public sealed class OperationsConsoleTests : IDisposable
     public async Task NonterminalCannotMutateAndEofExitsSafely()
     {
         var job = await UploadAsync("1.0");
-        await RunAsync(new StringReader($"3\n{job.Id}\n1.0\n"), false);
+        await RunAsync(new StringReader($"3\n{job.Id}\ny\n"), false);
         Assert.Equal("pending", store.Get(job.Id).State);
         await RunAsync(new StringReader(""));
         using var offline = DistributionMaintenanceLease.Acquire(store.Root, true);
@@ -514,10 +591,10 @@ public sealed class OperationsConsoleTests : IDisposable
     }
 
     [Fact]
-    public async Task SuccessfulPromotionUsesExplicitVersionConfirmation()
+    public async Task SuccessfulPromotionUsesExplicitConfirmation()
     {
         var release = await new ApprovedPublisher(store).ApproveAsync((await UploadAsync("1.0")).Id);
-        await RunAsync(new StringReader($"6\n{release.ReleaseId}\nvalidated\n1.0\n0\n"));
+        await RunAsync(new StringReader($"6\n{release.ReleaseId}\nvalidated\ny\n0\n"));
         Assert.Equal(release.ReleaseId, new ReleasePromotions(store).Inspect(new("demo", "prod", "stable", "windows-x64", "1.0")).RecommendedRelease);
     }
 
@@ -526,7 +603,7 @@ public sealed class OperationsConsoleTests : IDisposable
     {
         var source = Path.Combine(store.Root, "incoming", "failed"); Directory.CreateDirectory(source);
         store.Save(new("failed", source, "failed", null, "invalid archive"));
-        await RunAsync(new StringReader("5\nfailed\nfailed\n0\n"));
+        await RunAsync(new StringReader("5\nfailed\ny\n0\n"));
         Assert.Equal("waiting", store.Get("failed").State);
     }
 
@@ -575,7 +652,7 @@ public sealed class OperationsConsoleTests : IDisposable
         File.WriteAllText(Path.Combine(source, "payload"), "failed");
         store.Save(new("failed", source, "failed", null, null));
         using var output = new StringWriter();
-        using var input = new PlanReader(output);
+        using var input = new PlanReader();
         using (var live = DistributionMaintenanceLease.Acquire(store.Root, false))
             await new OperationsConsole(settings, Path.Combine(root, "server.json"), input, output, true).RunAsync();
         Assert.True(Directory.Exists(source));
@@ -587,7 +664,7 @@ public sealed class OperationsConsoleTests : IDisposable
         using var exclusive = DistributionMaintenanceLease.Acquire(store.Root, true);
     }
 
-    private sealed class PlanReader(StringWriter output) : TextReader
+    private sealed class PlanReader : TextReader
     {
         private int index;
         public override ValueTask<string?> ReadLineAsync(CancellationToken token)
@@ -596,7 +673,7 @@ public sealed class OperationsConsoleTests : IDisposable
             {
                 0 => "7",
                 1 => "job:failed",
-                2 => System.Text.RegularExpressions.Regex.Match(output.ToString(), "계획 ID: ([a-f0-9]+)").Groups[1].Value,
+                2 => "y",
                 _ => "0"
             };
             return ValueTask.FromResult<string?>(value);
@@ -645,7 +722,7 @@ public sealed class OperationsConsoleTests : IDisposable
         var two = await UploadAsync("2.0");
         var ordered = store.List().OrderBy(j => j.Id).ToList();
         var number = ordered.FindIndex(j => j.Id == two.Id) + 1;
-        var output = await RunAsync(new StringReader($"3\n{number}\n2.0\n0\n"));
+        var output = await RunAsync(new StringReader($"3\n{number}\ny\n0\n"));
         Assert.Equal("published", store.Get(two.Id).State);
         Assert.Equal("pending", store.Get(one.Id).State);
         Assert.Contains("승인 대기 2", output);
@@ -657,7 +734,7 @@ public sealed class OperationsConsoleTests : IDisposable
     public async Task SelectionChangedAfterTableWasShownIsRejected()
     {
         var job = await UploadAsync("1.0");
-        using var input = new ActionReader(["3", "1", "1.0", "0"], index => { if (index == 1) store.Reject(job.Id); });
+        using var input = new ActionReader(["3", "1", "y", "0"], index => { if (index == 1) store.Reject(job.Id); });
         var output = await RunAsync(input);
         Assert.Contains("목록이 변경됐습니다", output);
         Assert.Equal("rejected", store.Get(job.Id).State);
@@ -665,11 +742,11 @@ public sealed class OperationsConsoleTests : IDisposable
     }
 
     [Fact]
-    public async Task ApprovalRequiresTheDisplayedVersionRatherThanAnIdPrefix()
+    public async Task ApprovalConfirmationRejectsAnIdPrefix()
     {
         var job = await UploadAsync("1.0");
         var output = await RunAsync(new StringReader($"3\n1\n{OperationsConsoleTables.ShortId(job.Id)}\n0\n"));
-        Assert.Contains("확인 입력 · 1.0 (빈 줄 취소)", output);
+        Assert.Contains("위 내용 적용 [y/N] >", output);
         Assert.Equal("pending", store.Get(job.Id).State);
         Assert.Empty(new ApprovedPublisher(store).List());
     }
@@ -730,7 +807,7 @@ public sealed class OperationsConsoleTests : IDisposable
         var source = Path.Combine(store.Root, "incoming", "failed"); Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "payload"), "synthetic only");
         store.Save(new("failed", source, "failed", null, null));
-        using var output = new StringWriter(); using var input = new PlanReader(output);
+        using var output = new StringWriter(); using var input = new PlanReader();
         await new OperationsConsole(settings, Path.Combine(root, "server.json"), input, output, true).RunAsync();
         Assert.False(Directory.Exists(source));
         Assert.Empty(Directory.GetFiles(store.Root, "console-retention-*.json"));
@@ -764,7 +841,7 @@ public sealed class OperationsConsoleTests : IDisposable
         var source = Path.Combine(store.Root, "incoming", "failed"); Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "payload"), "synthetic only");
         store.Save(new("failed", source, "failed", null, null));
-        using var output = new StringWriter(); using var input = new PlanReader(output);
+        using var output = new StringWriter(); using var input = new PlanReader();
         RetentionMaintenance.Boundary.Value = phase => { if (phase == "quarantine") throw new IOException("synthetic failure"); };
         try { await new OperationsConsole(settings, Path.Combine(root, "server.json"), input, output, true).RunAsync(); }
         finally { RetentionMaintenance.Boundary.Value = null; }

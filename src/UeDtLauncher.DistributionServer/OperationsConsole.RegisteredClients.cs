@@ -101,10 +101,10 @@ public sealed partial class OperationsConsole
         if (preview.Resumed) output.WriteLine("확인하면 이전에 승인한 변경을 재개합니다.");
         var effect = preview.Resumed ? "이전에 승인한 정책 변경을 이어서 완료합니다."
             : "표시된 PC의 주소와 트랙 정책에 미리보기 결과를 적용합니다.";
-        if (!await prompt.ConfirmAsync(DescribeClientEdit(edit), edit.ClientId, effect,
-            (preview.Resumed ? "RESUME " : "UPDATE ") + edit.ClientId, token)) return;
+        if (!await prompt.ConfirmAsync(DescribeClientEdit(edit), edit.ClientId, effect, token)) return;
         await ClientEnrollment.ApplyClientEditAsync(settings, edit, preview.Confirmation);
         output.WriteLine($"등록 PC 정책 변경 완료 · {edit.ClientId}");
+        await WriteCurrentClientAsync(edit.ClientId);
     }
 
     private static string DescribeClientEdit(ClientEnrollment.ClientPolicyEdit edit) => edit.Action switch
