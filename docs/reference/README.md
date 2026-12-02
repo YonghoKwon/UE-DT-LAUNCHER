@@ -15,7 +15,6 @@
 | [보안](security.md) | TLS/Bearer·요청 서명, PC 키·권한·서명, 보존과 진단 |
 
 - [빌드·게시·검증](../development/build-test-release.md) · [구현 계약](../development/engineering-contracts.md) · [Windows Lab](../development/windows-lab.md)
-- [운영 인수](../operations/operational-acceptance.md) · [후보별 검증과 역사](../archive/README.md)
-- [제품 목표](../../PROJECT_GOALS.md) · [개선 대장](../../IMPROVEMENTS.md) · [저장소 작업 지침](../../AGENTS.md)
+- [운영 인수](../operations/operational-acceptance.md) · [후보별 검증과 보관 문서](../archive/README.md) · [저장소 작업 지침](../../AGENTS.md)
 
 이전 상세 문서 경로의 안내에서 새 절차를 열 수 있습니다. 이전 아카이브 색인은 [새 위치](../archive/README.md)로 연결합니다.

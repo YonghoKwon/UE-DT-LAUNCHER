@@ -1,11 +1,33 @@
-# Build output
+# Rider, Visual Studio and local editor state
+.idea/
+*.sln.iml
+.vs/
+*.user
+*.suo
+*.rsuser
+*.userprefs
+.vscode/
+.fleet/
+*.code-workspace
+/CLAUDE.local.md
+
+# .NET build, test and packaging output
 bin/
 obj/
 out/
 publish/
-artifacts/
-__pycache__/
 TestResults/
+*.trx
+coverage*
+*.binlog
+*.nupkg
+*.snupkg
+__pycache__/
+
+# Local artifacts. Evidence summaries can be tracked after review.
+/artifacts/**
+!/artifacts/**/
+!/artifacts/**/RESULT.md
 
 # Local launcher runtime state
 app/
@@ -16,14 +38,16 @@ launcher.config.json
 *.download
 /upload-work/
 
-# IDE
-.vs/
-.vscode/
-.idea/
-*.user
-*.suo
+# Local environment and credential material
+.env
+.env.*
+!.env.example
+*.pfx
+*.snk
+*.key
+*.pem
 
-# OS
-.DS_Store
+# Operating system metadata
 Thumbs.db
-/CLAUDE.local.md
+Desktop.ini
+.DS_Store

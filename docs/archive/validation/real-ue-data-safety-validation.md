@@ -94,4 +94,4 @@ portable은 위 root를 `publish/real-ue-data/accept-portable-02`로 바꾼다. 
 
 USER-01은50%(런처 정책/구현/회귀/게시 합성 실행), OPS-01은50% 유지. UI·OPS·SEC·PERF의 다른 진행률은 자동 변경하지 않는다. 회사 UE/RHEL/서비스 계정, 실제 다른 UE 빌드, 자동 데이터 이전, 앱 custom log 분리, 실제 GUI 적용은 남는다. 실제 회사 운영 승인 또는 제품 완성 선언이 아니다.
 
-[정제 JSON](real-ue-data-safety-evidence.json) · [현재 설정](../../reference/guide-03-launcher-usage.md) · [개선 대장](../../../IMPROVEMENTS.md)
+[정제 JSON](real-ue-data-safety-evidence.json) · [현재 설정](../../reference/guide-03-launcher-usage.md) · [개선 대장](../IMPROVEMENTS.md)

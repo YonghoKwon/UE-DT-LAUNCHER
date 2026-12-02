@@ -11,7 +11,7 @@ printf 'VALIDATION_ROOT=%s\n' "$work"
 for folder in src tools examples installer packaging scripts .github docs; do
     rsync -rt --exclude=bin --exclude=obj --exclude=logs "$source_repo/$folder/" "$work/$folder/"
 done
-for file in Directory.Build.props UeDtLauncher.sln README.md AGENTS.md IMPROVEMENTS.md PROJECT_GOALS.md; do cp "$source_repo/$file" "$work/$file"; done
+for file in Directory.Build.props UeDtLauncher.sln README.md AGENTS.md; do cp "$source_repo/$file" "$work/$file"; done
 cd "$work"
 export PATH="$(dirname "$sdk"):$PATH"
 if test -n "${3:-}"; then export LD_LIBRARY_PATH="$(realpath "$3")"; fi

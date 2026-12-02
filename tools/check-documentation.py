@@ -10,7 +10,7 @@ from markdown_anchors import anchors
 
 root = Path(__file__).resolve().parents[1]
 docs = root / "docs"
-managed = {"README.md", "AGENTS.md", "CLAUDE.md", "IMPROVEMENTS.md", "PROJECT_GOALS.md"}
+managed = {"README.md", "AGENTS.md", "CLAUDE.md"}
 root_documents = {p.name for p in root.glob("*.md")}
 if "CLAUDE.local.md" in root_documents:
     tracked_local = subprocess.check_output(
@@ -51,7 +51,7 @@ screenshots = tuple(p for p in images.iterdir() if p != lab_images) + tuple(lab_
 assert screenshots
 assert all(path.is_file() and path.suffix == ".png" for path in screenshots)
 archive = docs / "archive"
-assert (archive / "README.md").is_file()
+assert all((archive / name).is_file() for name in ("README.md", "IMPROVEMENTS.md", "PROJECT_GOALS.md"))
 required_evidence = {"deployment-safety-validation.md", "distribution-validation.md", "intranet-auth-validation.md",
                      "managed-gui-safety-validation.md", "performance-validation.md", "runtime-safety-completion-validation.md",
                      "gui-acceptance-checklist.md"}
@@ -105,5 +105,5 @@ for path in files:
             errors.append(f"{path.relative_to(root)} -> {link} (missing anchor)")
         links += 1
 assert not errors, "\n".join(errors)
-print(f"PASS: 5 root documents, maintained guides, legacy paths, protected archive evidence, "
+print(f"PASS: {len(managed)} root documents, maintained guides, legacy paths, protected archive evidence, "
       f"{len(files)} Markdown files, {links} local links")

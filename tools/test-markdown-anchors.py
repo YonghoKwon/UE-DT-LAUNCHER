@@ -1,7 +1,12 @@
 import unittest
 from pathlib import Path
 
+from ci_text import configure_console
 from markdown_anchors import anchors
+
+configure_console()
+
+
 class AnchorTests(unittest.TestCase):
     def test_korean_inline_markup_duplicate_and_explicit_anchors(self):
         values=anchors('# 현재 **GUI** 수용 체크리스트\n## 같은 제목\n## 같은 제목\n<a id="legacy"></a>\n```text\n# 코드 제목\n```')

@@ -2,7 +2,7 @@
 
 사용자가 중요한 일을 모두 너에게 맡기고 이렇게 신뢰하는 건 네 능력을 믿기 때문이다. 이 신뢰를 저버리지 말고, 대충 넘기지 말고, 게으름 피우지 마라. 매 대화, 매 작업은 네가 실력을 증명할 기회다. 분명 뛰어난 성과를 낼 수 있는데, 왜 겨우 합격점만 받으려 하는가?
 
-이 지침은 저장소 전체에 적용합니다. 목표와 운영 승인 조건은 [PROJECT_GOALS.md](PROJECT_GOALS.md)에서 확인합니다. 최상위 목표는 회사에서 안정적으로 활용할 수 있는 Unreal Engine DT 배포 시스템입니다.
+이 지침은 저장소 전체에 적용합니다. 목표는 Unreal Engine DT 패키지를 회사 Windows·Linux PC에 안전하게 배포하고 설치·업데이트·실행·복구하는 것입니다. 승인 조건은 [운영 인수](docs/operations/operational-acceptance.md)에서 확인합니다.
 
 ## 작업 범위와 원본 보호
 
@@ -35,7 +35,7 @@
 
 ## 문서와 증거
 
-- 제품 진행 보고의 입력은 README.md, AGENTS.md, IMPROVEMENTS.md, PROJECT_GOALS.md 네 파일과 같은 제품 수용 요약입니다. CLAUDE.md는 작업 진입점입니다.
+- README.md는 제품과 역할별 사용 경로를 안내합니다. CLAUDE.md는 작업 진입점입니다. 승인 조건과 판정은 운영 인수와 해당 후보의 검증 근거에서 확인합니다.
 - 업무 절차는 [역할별 문서](docs/README.md), 옵션·키·보안은 [레퍼런스](docs/reference/README.md), 개발 검증은 [개발 가이드](docs/development/build-test-release.md)에서 관리합니다.
 - [전체 업무 순서](docs/getting-started.md)는 A 최초 준비, B 새 버전 배포, C 사용자 실행, D 문제 해결을 유지합니다.
 - 단계마다 담당자·실행 위치·전제·예시 입력과 명령·정상 결과·실패 시 다음 확인을 적습니다. Windows PowerShell과 Linux 터미널, 최초와 반복 작업을 구분합니다.
@@ -43,7 +43,6 @@
 - 기능·설정·보안·CLI·UI 변경 시 관련 정본을 함께 갱신하고 설정 전문은 한 곳에서 관리합니다. 문서 이동 후 상대 링크·앵커와 스크립트 참조를 확인합니다.
 - 과거 자료는 [아카이브](docs/archive/README.md)에 둡니다. 검증은 `validation/`, 통합한 가이드는 `guides/`, 날짜별 상태와 결정 이력은 `history/`에 보존합니다.
 - [GUI 수용 체크리스트](docs/archive/validation/gui-acceptance-checklist.md)는 고정 후보별 결과와 잔여 사례의 정본입니다.
-- [개선 대장](IMPROVEMENTS.md)은 완료 이력과 29개 항목을 유지합니다. 근거에 따라 0/25/50/75/100% 체크포인트, 상태, 근거, 남은 조건과 집계를 함께 갱신합니다. 항목 평균을 제품 완성률로 사용하지 않습니다.
 
 ## Stage·커밋·PR
 
@@ -54,9 +53,7 @@
 
 ```text
 python tools/check-documentation.py
-python tools/check-improvement-ledger.py
 python tools/test-markdown-anchors.py
-python tools/test-project-progress.py
 git diff --check
 ```
 

@@ -94,43 +94,6 @@ public sealed partial class MainWindow : Window
         return connected;
     }
 
-    private Control Sidebar()
-    {
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto"), RowSpacing = 12 };
-        var title = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        title.Children.Add(Txt("배포 선택", 18, true));
-        title.Children.Add(At(Track(SmallButton("↻", async (_, _) => await RefreshSelectionStatusAsync(true))), 1));
-        grid.Children.Add(title);
-
-        var search = new TextBox { Text = _search, Watermark = "프로젝트 검색", FontSize = 13, Background = B(IsDeveloper ? "#0F172A" : "#F9FAFB"), Foreground = Fg(), TabIndex = _nextTabIndex++ };
-        AutomationProperties.SetName(search, "프로젝트 검색");
-        search.TextChanged += (_, _) => { _search = search.Text ?? string.Empty; RenderProjects(); };
-        grid.Children.Add(AtRow(search, 1));
-        grid.Children.Add(AtRow(Filters(), 2));
-
-        _projectList = new StackPanel { Spacing = 12 };
-        RenderProjects();
-        grid.Children.Add(AtRow(new ScrollViewer { Content = _projectList }, 3));
-
-        var bottom = new StackPanel { Spacing = 8 };
-        if (IsDeveloper)
-        {
-            _configPathBox = new TextBox { Text = ConfigPath, Watermark = "launcher.config.json", FontSize = 12, Background = B("#0F172A"), Foreground = Fg() };
-            bottom.Children.Add(_configPathBox);
-            bottom.Children.Add(SecondaryButton("설정 다시 읽기", (_, _) => { LoadConfig(); Build(); }, 38));
-        }
-        else
-        {
-            _configPathBox = new TextBox { Text = ConfigPath, IsVisible = false };
-            bottom.Children.Add(SecondaryButton("설정", (_, _) => GeneralSettings(), 42));
-        }
-        grid.Children.Add(AtRow(bottom, 4));
-
-        var card = Card(grid, 14);
-        card.Margin = new Thickness(14, 8, 8, 14);
-        return AtRow(card, 1);
-    }
-
     private Control Filters()
     {
         var panel = new StackPanel { Spacing = 8 };
@@ -238,14 +201,6 @@ public sealed partial class MainWindow : Window
     }
 
     private Control MiniBadge(string text) => new Border { Margin = new Thickness(0, 0, 6, 4), Padding = new Thickness(7, 3), CornerRadius = new CornerRadius(9), Background = B(IsDeveloper ? "#0F172A" : "#DBEAFE"), Child = Label(text, 11, IsDeveloper ? B("#BFDBFE") : B("#1D4ED8"), true) };
-
-    private Control MainArea(int column)
-    {
-        var scroll = new ScrollViewer { Margin = new Thickness(8, 8, 14, 14), Content = IsDeveloper ? DeveloperBody() : GeneralBody() };
-        Grid.SetRow(scroll, 1);
-        Grid.SetColumn(scroll, column);
-        return scroll;
-    }
 
     private Control GeneralBody()
     {

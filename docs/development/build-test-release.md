@@ -9,15 +9,13 @@ dotnet restore UeDtLauncher.sln
 dotnet build UeDtLauncher.sln -c Release --no-restore
 dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build
 python tools/check-documentation.py
-python tools/check-improvement-ledger.py
 python tools/test-markdown-anchors.py
-python tools/test-project-progress.py
 git diff --check
 ```
 
 Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요합니다. PowerShell 7을 시스템에 설치하지 않는 시험에서는 공식 Windows x64 ZIP의 SHA-256을 확인해 격리 위치에 풀고, 테스트 프로세스의 `UE_DT_TEST_POWERSHELL7`에 그 `pwsh.exe` 절대 경로를 지정합니다. 해당 세션의 환경 변수로만 전달하세요. 최초 실행과 재검증 결과를 각각 기록합니다.
 
-CI 빌드는 `main` 대상 PR과 `main` push에서 실행합니다. 같은 PR에 새 커밋을 푸시하면 이전 실행이 취소됩니다. `main` push마다 별도 실행을 유지합니다. CI는 합성 시험의 Python 의존성을 작업별 가상 환경에 설치합니다. 로컬에서는 Windows/Linux x64의 CPython 3.11 이상 가상 환경에서 `python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt`를 실행하세요. 버전을 올릴 때 직접·전이 의존성의 PyPI 휠 SHA-256을 함께 갱신하고 양쪽 OS의 설치를 확인합니다.
+공개 CI 빌드는 `main` 대상 PR과 `main` push에서 Windows·Ubuntu 실행을 생성합니다. 두 작업의 동일한 PR 후보를 확인하세요. 회사 저장소에서는 [개발자 PC 검증과 이관](company-release.md)을 따릅니다. 같은 PR에 새 커밋을 푸시하면 이전 실행이 취소됩니다. `main` push마다 별도 실행을 유지합니다. CI는 합성 시험의 Python 의존성을 작업별 가상 환경에 설치합니다. 로컬에서는 Windows/Linux x64의 CPython 3.11 이상 가상 환경에서 `python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt`를 실행하세요. 버전을 올릴 때 직접·전이 의존성의 PyPI 휠 SHA-256을 함께 갱신하고 양쪽 OS의 설치를 확인합니다.
 
 ## 게시와 검증 단위
 
@@ -78,6 +76,6 @@ Windows 호스팅 러너에서는 승격·보존·Catalog 조회·런처 자체 
 
 Windows PFX 방식은 승인된 서명 전용 Windows 계정의 개인 저장소에서 실행합니다. `build-signed-windows-installer.ps1`은 작업 중 생성한 PFX와 가져온 인증서 및 개인 키를 성공·실패 시 정리합니다. 기존 인증서가 설치된 서명 호스트에서는 회사 정책으로 관리하는 인증서를 지정해 `build-windows-installer.ps1 -OfficialBuild`를 실행합니다. Windows `BUILD-INFO.txt`와 Linux `dotnet-sdk.txt`에 실제 SDK가 기록되며, 패키지 폴더를 옮긴 뒤 그 위치에서 `SHA256SUMS.txt`를 검증합니다.
 
-개발자 PC의 비서명 번들·portable ZIP은 [회사 릴리스 빌드와 이관 초안](company-release.md)을 따릅니다.
+개발자 PC의 비서명 번들·portable ZIP은 [회사 로컬 빌드와 이관](company-release.md)을 따릅니다.
 
 [release workflow](../../.github/workflows/release.yml)는 같은 커밋의 기능 검증과 서명·패키지·SBOM·attestation을 연결합니다. 안정 릴리스는 동일 후보로 증거를 확인합니다. Windows 공식 빌드는 코드서명·타임스탬프·MSI 내장 파일 검증을 요구합니다. Linux는 기본·개발자 RPM의 exact 버전 의존성, 파일 소유권·payload 해시·서명을 확인합니다. 릴리스 파일과 검증 로그는 해당 실행의 정확한 결과 경로로 대조하세요. [설치본·CI 계약](engineering-contracts.md#에디션설치본ci)

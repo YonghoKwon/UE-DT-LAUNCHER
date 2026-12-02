@@ -1,5 +1,11 @@
 # Windows 일반 런처
 
+> **이 PC에 맞게 바꿀 값**
+>
+> 현재 실행 계정, 승인 ZIP·SHA-256, ZIP을 받은 작업 폴더, 런처 EXE·등록 프로필을 둘 폴더, 사용자 설정·프로젝트 설치 경로를 확인합니다. 예제의 `E:\DT`는 공용 실행 폴더나 사용 가능한 로컬 고정 드라이브에 맞게 바꿉니다. C:를 사용할 수 없는 스트리밍 서버는 관리자에게 실행 계정의 프로필·임시 폴더도 확인받습니다.
+
+PowerShell에서 `Get-PSDrive -PSProvider FileSystem`, `Get-Location`, `[Environment]::GetFolderPath('LocalApplicationData')` 및 `[IO.Path]::GetTempPath()`로 현재 경로를 확인합니다. 이미 설치한 PC는 아래 바로가기 조회로 EXE와 설정을 확인하세요.
+
 ## 시작과 바로가기
 
 **사용자 / Windows x64 PC**. 운영자가 준 일반 portable ZIP 또는 관리형 런처를 사용하세요. 회사 관리형 PC의 설치·Agent는 [PC 관리자](managed.md)가 준비합니다. Portable은 승인된 ZIP의 SHA-256을 확인한 뒤 사용자 폴더 또는 관리자가 준비한 공용 실행 폴더에 풉니다. [구형 PowerShell 호환 절차](#구형-powershell에서-zip-확인과-교체)를 사용할 수 있습니다.
@@ -182,7 +188,25 @@ Get-ChildItem -LiteralPath $Stage
 if ($LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
 ```
 
-압축 오류가 나면 그 staging 경로에서 설치하지 말고 ZIP을 다시 받습니다. 최초 배치에서는 확인한 압축 내용을 새 실행 폴더에 두고 [등록](../enrollment.md#portable-등록)을 시작합니다. 기존 EXE 교체는 같은 PowerShell에서 아래 명령으로 진행합니다. 해당 에디션의 런처가 종료됐는지 확인하세요. 개발자 ZIP에 일반 EXE도 있는 배포에서는 일반 runtime-host도 같은 승인 절차로 확인합니다.
+압축 오류가 나면 ZIP을 다시 받아 새 staging에서 시작합니다. 최초 배치에서는 관리자 또는 사용자 폴더 소유자가 다음을 실행합니다. 공용 폴더는 실제 실행 계정에 읽기·실행 권한을 부여하세요.
+
+```powershell
+# 이 PC에 맞게 바꿀 값
+$LaunchDir = 'E:\DT\Launcher'
+$ProfileSource = 'E:\DT\ReleaseStage\company-enrollment.json'
+$Profile = Join-Path $LaunchDir 'company-enrollment.json'
+$Target = Join-Path $LaunchDir $ExeName
+if (!(Test-Path -LiteralPath $ProfileSource -PathType Leaf)) { throw '승인된 등록 프로필 경로를 확인하세요.' }
+[IO.Directory]::CreateDirectory($LaunchDir) | Out-Null
+if ((Test-Path -LiteralPath $Target) -or (Test-Path -LiteralPath $Profile)) {
+    throw '기존 배치를 확인하세요. 기존 EXE는 아래 교체 절차를 사용하세요.'
+}
+[IO.File]::Copy($Candidate, $Target, $false)
+[IO.File]::Copy($ProfileSource, $Profile, $false)
+Get-Item -LiteralPath $Target, $Profile
+```
+
+실제 실행 계정으로 배치 폴더의 EXE를 열고 **이 PC 등록**에서 [PC 등록](../enrollment.md#portable-등록)을 시작합니다. 기존 EXE 교체는 같은 PowerShell에서 아래 명령으로 진행합니다. 해당 에디션의 런처가 종료됐는지 확인하세요. 개발자 ZIP에 일반 EXE도 있는 배포에서는 일반 runtime-host도 같은 승인 절차로 확인합니다.
 
 ```powershell
 # 이 PC에 맞게 바꿀 값

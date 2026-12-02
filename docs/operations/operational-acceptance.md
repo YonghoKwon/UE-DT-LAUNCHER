@@ -1,6 +1,24 @@
 # 운영 인수
 
-**운영 책임자와 참여 담당자**가 승인된 대상 서버·클라이언트·UE 패키지로 검증하고 결과를 기록합니다. Rocky 합성 시험, Windows Lab, CI, 현장 인수는 각각의 환경과 빌드 기준으로 기록합니다. 목표와 미정 정책은 [제품 목표](../../PROJECT_GOALS.md)를 따릅니다.
+> **이 PC/서버에 맞게 바꿀 값**
+>
+> 서버 운영 계정·서비스 단위·활성 게시본·서버 JSON과 권위 저장소, 대상 PC의 런처·설정·프로젝트 설치 경로, 증거 저장 폴더를 확인합니다. 승인된 번들·설치본·UE 패키지의 위치와 해시, origin·트랙·시험 계정을 인수 기록에 적습니다.
+
+**서버 운영자 / Linux Bash**. 번들 배치에서는 아래 예시의 활성 링크와 설정 파일을 확인합니다. 수동 배치에서는 실제 서비스 단위와 시작 인수를 `systemctl show <단위> -p FragmentPath -p ExecStart`로 확인합니다. 사용자 systemd 단위에는 `--user`를 추가합니다.
+
+```bash
+server_root=/dt
+server_config="$server_root/config/server.json"
+pwd
+id -un
+readlink -f -- "$server_root/publish/dt-current"
+ls -l -- "$server_config"
+findmnt --target "$server_root" -o TARGET,SOURCE,FSTYPE,OPTIONS
+```
+
+**PC 담당자 / 실제 실행 계정**. Windows PowerShell에서 `Get-Location`, `Get-PSDrive -PSProvider FileSystem`과 [바로가기 조회](../clients/windows.md#시작과-바로가기)로 런처와 설정을 찾습니다. Linux Bash에서는 `pwd`, `command -v UeDtLauncher`와 [설치 및 설정 경로](../clients/linux.md#설치와-실행)를 확인합니다. 설치한 portable 프로젝트의 경로는 해당 설정으로 `install-location show`를 실행해 확인합니다.
+
+**운영 책임자와 참여 담당자**가 승인된 대상 서버·클라이언트·UE 패키지로 검증하고 결과를 기록합니다. Rocky 합성 시험, Windows Lab, CI, 현장 인수는 각각의 환경과 빌드 기준으로 기록합니다. 신규 배치의 네트워크 정책과 전환은 [병행 종료 승인](server.md#병행-종료와-cutover-승인)에 기록합니다.
 
 ## 실행 순서와 판정
 
@@ -11,7 +29,7 @@
 | ID | 담당·실행 위치 | 절차와 필요한 증거 |
 |---|---|---|
 | T1 | 서버 관리자 / 대상 Linux 서버 | [번들 설치·verify](server.md#번들-설치와-nginx-전환), 재부팅 후 서비스와 공개·loopback Catalog 401 |
-| T2 | 보안·서버 관리자 / nginx·OS | 승인된 SELinux·방화벽 정책, 실제 프록시와 incoming 권한, 외부에서 backend 18500 접근 차단 |
+| T2 | 보안·서버 관리자 / nginx·OS | 승인된 SELinux·방화벽 정책, 실제 프록시와 incoming 권한, 외부에서 backend 18500 접근 차단, [병행 종료 증거](server.md#병행-종료와-cutover-승인) |
 | T3 | 서버 관리자 / 등록 PC와 nginx | 승인된 대형 릴리스의 Range 206, 전체 파일 해시와 실패 요청 기록 |
 | T4 | 서버 운영자 / 오프라인 저장소 | [백업·복원](maintenance.md#오프라인-백업과-복원) 검증, 생존 원본 복원 훈련, 전손 재게시 계획과 RPO/RTO |
 | T5 | 서버·네트워크 담당 / 대상 망 | 승인된 동시 PC 수, 시도·성공·실패 분모와 p95, 측정 조건 |
@@ -27,7 +45,7 @@
 | T15 | IT / 일괄 배포 도구 | 채택한 경우 GPO/SCCM의 대상·성공·실패 결과 |
 | T16 | 사용자 대표 / 실사용 화면 | 승인된 해상도·배율, 텍스트 잘림과 필요 시 내레이터 결과 |
 | T17 | 사용자 대표 / 파일럿 PC | 범위·기간, 최초/최종 성공의 분자·분모, 문의 건수 |
-| T18 | 운영 책임자 / 인계 회의 | 런북 리허설, 업무 소유자, SEC-04 잔여 위험 수용서 |
+| T18 | 운영 책임자 / 인계 회의 | 런북 리허설, 업무 소유자, 평문 HTTP 관측·실시간 중계 잔여 위험의 승인 기록 |
 | T19 | 서버 관리자 / 서버 Bash | 번들은 `findmnt -no FSTYPE,SOURCE,OPTIONS --target /dt`로 로컬 XFS·쓰기·실행 확인. 별도 수동 배치는 실제 저장소 마운트와 [해당 조건](server.md#배치-방식과-파일시스템) 확인 |
 
 **운영 책임자 / 비공개 인수 기록**에 아래 양식을 복사합니다.

@@ -1,20 +1,31 @@
 # Linux 사용자 소유 런처
 
+> **이 PC에 맞게 바꿀 값**
+>
+> 승인한 아카이브·설치기·해시, 사용자 실행 폴더, PC 설정과 등록 프로필의 절대 경로를 준비합니다. 사내 ZIP에는 `launcher-linux-x64.tar.gz`와 설치기가 들어 있습니다. ZIP의 외부 해시와 내부 `launcher-linux-x64.tar.gz.sha256`를 확인한 뒤 내부 tar.gz를 설치기에 전달합니다. 아래 예시의 홈 경로는 사용자에게 쓰기·실행이 허용된 로컬 디스크 경로로 바꿀 수 있습니다.
+
+로그인할 계정의 터미널에서 `id -un`, `pwd`, `printf '%s\n' "$HOME"`, `command -v UeDtLauncher`로 사용자와 현재 런처 위치를 확인합니다. 선택한 설치 위치 또는 기존 상위 경로는 `findmnt --target <경로>`와 `df -h <경로>`로 마운트와 여유 공간을 확인합니다.
+
 ## 설치와 실행
 
 **Linux 사용자 / x86-64 PC 터미널**. 승인받은 `linux-x64.tar.gz`, `install-linux-portable.py`, 독립된 신뢰 경로의 SHA-256을 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 기본 경로를 사용할 경우 `/dt/uedt/launcher`의 사용자 소유·쓰기 권한을 먼저 확인하세요.
 
 ```bash
-read -r -p '승인된 SHA-256: ' sha
-python3 ./install-linux-portable.py --archive ./linux-x64.tar.gz --sha256 "$sha" \
-  --install-dir "$HOME/uedt/launcher" --config "$HOME/uedt/pc/launcher.config.json" \
-  --enrollment-profile "$HOME/uedt/pc/company-enrollment.json"
+# 이 PC에 맞게 바꿀 값
+archive=./linux-x64.tar.gz # 회사 ZIP에서 풀었다면 ./launcher-linux-x64.tar.gz
+installer=./install-linux-portable.py
+install_dir="$HOME/uedt/launcher"
+config="$HOME/uedt/pc/launcher.config.json"
+profile="$HOME/uedt/pc/company-enrollment.json"
+read -r -p '승인된 내부 tar.gz의 SHA-256: ' sha
+python3 "$installer" --archive "$archive" --sha256 "$sha" \
+  --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile"
 ```
 
 스크립트는 승인된 해시, 아카이브 구조·ELF·기동과 지정 설정을 확인하고 런처를 준비합니다. 등록 전이면 표시된 `enroll prepare`와 `enroll finish`를 순서대로 사용하세요. [PC 등록](../enrollment.md#portable-등록)에서 실제 적용·완료 순서를 설명합니다. 이미 등록된 PC는 기존 설정을 지정하고 등록 프로필 인수를 생략할 수 있습니다. 쓰기 권한 문제는 사용자 전용 경로에서 해결하세요. 옵션 `--fix-permissions`는 지원 범위 내에서 설치 폴더 권한을 줄이고, `--allow-shared-dir`는 승인된 공유 폴더를 유지하는 별도 선택입니다. 해시·의존성·소유권 검사가 실패하면 같은 입력을 덮어쓰기 전에 원인을 확인합니다.
 
 ```bash
-"$HOME/uedt/launcher/UeDtLauncher" run --config "$HOME/uedt/pc/launcher.config.json"
+"$install_dir/UeDtLauncher" run --config "$config"
 ```
 
 서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.

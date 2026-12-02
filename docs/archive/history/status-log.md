@@ -1,6 +1,6 @@
 # 현황 이력 — 루트 정본에서 이동한 검증 기록
 
-2026-10-12 문서 구조 정리 1단계에서 README·PROJECT_GOALS·IMPROVEMENTS의 날짜·후보별 현황 문단을 기준 커밋 `3abf964` 원문 그대로 옮겼습니다. 링크 경로만 이 파일 위치에 맞게 바꿨습니다. 문장 안의 “현재/최신/이번”은 **당시 기준**이며 현재 상태가 아닙니다. 현재 상태는 [루트 README](../../../README.md)와 [자동 생성 진행표](../validation/local-completion-progress.md)를 확인하세요.
+2026-10-12 문서 구조 정리 1단계에서 README·PROJECT_GOALS·IMPROVEMENTS의 날짜·후보별 현황 문단을 기준 커밋 `3abf964` 원문 그대로 옮겼습니다. 링크 경로만 이 파일 위치에 맞게 바꿨습니다. 문장 안의 “현재/최신/이번”은 **당시 기준**이며 현재 상태가 아닙니다. 현재 사용 절차는 [루트 README](../../../README.md), 당시 판정은 [보관한 진행표](../validation/local-completion-progress.md)에 있습니다.
 
 ## README.md에서 이동
 

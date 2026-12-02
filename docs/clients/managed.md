@@ -1,5 +1,11 @@
 # 관리형 PC와 Agent
 
+> **이 PC에 맞게 바꿀 값**
+>
+> 승인 MSI 또는 RPM, 보호 설정·서비스 계정, 사용자 화면 설정을 확인합니다.
+
+현재 설치는 Windows PowerShell의 `Get-Service` 또는 Linux Bash의 `systemctl list-unit-files --type=service`에서 찾습니다. 실행 파일과 사용자 설정은 [Windows 경로 확인](windows.md#시작과-바로가기)과 [Linux 경로 확인](linux.md) 절차를 사용합니다.
+
 **PC 관리자**가 승인된 설치본과 보호 운영 설정을 설치합니다. Windows MSI의 일반판은 일반 EXE와 Agent, 개발자판은 일반·개발자 EXE와 Agent를 포함합니다. Linux의 Developer RPM은 같은 버전의 기본 RPM에 의존합니다. Agent는 IPC로 요청받아 설치합니다. GUI/CLI의 사용자 앱은 사용자 세션에서 시작합니다.
 
 ## MSI 설치와 업데이트

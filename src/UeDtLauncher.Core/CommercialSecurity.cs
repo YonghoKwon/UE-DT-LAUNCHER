@@ -1,5 +1,4 @@
 using System.Net.Http.Headers;
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Net.Security;
@@ -178,19 +177,6 @@ public static partial class CredentialStore
             throw new ArgumentException("Credential name must use 1-64 letters, digits, '.', '_' or '-'.", nameof(name));
         return name;
     }
-
-    [SupportedOSPlatform("windows")]
-    private static byte[] ProtectWindows(byte[] value) =>
-        ProtectedData.Protect(value, optionalEntropy: null, DataProtectionScope.LocalMachine);
-
-    [SupportedOSPlatform("windows")]
-    private static byte[] UnprotectWindows(byte[] value) =>
-        ProtectedData.Unprotect(value, optionalEntropy: null, DataProtectionScope.LocalMachine);
-
-    [SupportedOSPlatform("linux")]
-    [SupportedOSPlatform("macos")]
-    private static void SetUnixCredentialPermissions(string path) =>
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex CredentialNamePattern();

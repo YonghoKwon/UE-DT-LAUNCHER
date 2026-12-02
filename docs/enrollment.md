@@ -1,5 +1,11 @@
 # PC 등록
 
+> **이 PC에 맞게 바꿀 값**
+>
+> PC 이름과 승인 트랙·역할, 승인 채널에서 받은 같은 에디션의 런처와 `company-enrollment.json`, 사용자 작업·설정 폴더를 준비합니다. 운영자는 실제 요청 받은 편지함, 현재 서버 EXE·JSON, 승인된 PC 접속 주소 또는 CIDR을 확인합니다.
+
+**처음 등록하는 PC**는 [Windows 런처 배치](clients/windows.md#시작과-바로가기) 또는 [Linux 런처 설치](clients/linux.md#설치와-실행)부터 시작합니다. 실행할 계정에서 Windows의 `Get-Location`, `Get-PSDrive -PSProvider FileSystem` 또는 Linux의 `pwd`, `id -un`, `command -v UeDtLauncher`로 작업 위치를 확인합니다. Windows [바로가기 조회](clients/windows.md#시작과-바로가기) 또는 Linux `readlink -f`로 이미 배치된 실행 파일을 확인할 수 있습니다.
+
 서버가 준비된 뒤 PC 사용자는 자신이 쓰는 실행 환경에서 요청 인증키를 만들고, 서버 운영자는 공개 요청의 출처·접근 주소·트랙을 확인합니다. 이 절차는 schema 3 요청 서명용입니다. 기존 HTTPS/Bearer 배치는 기존 설정과 인증을 사용합니다. 요청 서명 HTTP의 본문은 평문입니다.
 
 | 상황 | 등록 방법 |
@@ -13,6 +19,8 @@
 ```bash
 server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 config=/dt/config/server.json
+readlink -f -- "$server"
+ls -l -- "$server" "$config"
 ```
 
 ## Portable 등록
@@ -38,10 +46,19 @@ $RequestFolder = Join-Path $UserWork 'enrollment'
 & $Launcher enroll prepare --profile $Profile --name $PcName --output $RequestFolder | Out-Host
 ```
 
-**Linux 사용자 / CLI가 있는 사용자 터미널**
+**Linux 사용자 / 런처를 설치한 같은 계정의 Bash**. [설치 단계](clients/linux.md#설치와-실행)에서 지정한 실행 폴더, 프로필, 설정 경로를 사용합니다. 다른 터미널을 열었다면 아래 값을 실제 경로에 맞게 다시 지정합니다.
 
 ```bash
-./UeDtLauncher enroll prepare --profile ./company-enrollment.json --name demo-pc --output ./enrollment
+# 이 PC에 맞게 바꿀 값
+install_dir="$HOME/uedt/launcher"
+profile="$HOME/uedt/pc/company-enrollment.json"
+config="$HOME/uedt/pc/launcher.config.json"
+pc_name=demo-pc
+
+launcher="$install_dir/UeDtLauncher"
+request_dir="$config.enrollment"
+ls -l -- "$launcher" "$profile" &&
+  "$launcher" enroll prepare --profile "$profile" --name "$pc_name" --output "$request_dir"
 ```
 
 표시된 `.enroll.json` 한 개만 운영자에게 전달합니다. 개인키와 `enrollment-session.json`은 등록한 PC에 보관합니다. 출력 경로 충돌 시 이전 요청을 보존하고 새 폴더를 지정하세요. CLI 완료 시 같은 폴더의 세션 파일을 사용합니다.
@@ -70,7 +87,7 @@ read -r -p '미리보기 fingerprint: ' fingerprint
 "$server" client-enroll "${args[@]}" --confirm "$fingerprint"
 ```
 
-**PC 사용자 / 처음 요청한 같은 PC와 계정**. 등록 완료 통보를 받고 GUI의 **전달 후 등록 확인**을 누르면 **3 등록 확인**이 시작됩니다. CLI 사용자는 앞서 준비에 사용한 PowerShell 변수와 같은 프로필·세션 파일을 사용해 완료합니다.
+**PC 사용자 / 처음 요청한 같은 PC와 계정**. 등록 완료 통보를 받고 GUI의 **전달 후 등록 확인**을 누르면 **3 등록 확인**이 시작됩니다. CLI 사용자는 각 OS의 준비 단계에서 지정한 런처와 프로필, 요청을 생성한 폴더의 세션 파일을 사용합니다.
 
 ```powershell
 # 이 PC에 맞게 바꿀 값
@@ -82,7 +99,10 @@ $Session = Join-Path $RequestFolder 'enrollment-session.json'
 ```
 
 ```bash
-./UeDtLauncher enroll finish --profile ./company-enrollment.json --session ./enrollment/enrollment-session.json --output ./launcher.config.json
+# 다른 터미널이면 준비 단계와 같은 절대 경로를 다시 지정합니다.
+session="$request_dir/enrollment-session.json"
+ls -l -- "$launcher" "$profile" "$session" &&
+  "$launcher" enroll finish --profile "$profile" --session "$session" --output "$config"
 ```
 
 서명된 Catalog 확인이 통과하면 설정과 진단 결과가 저장됩니다. Windows 바로가기 생성만 실패하면 등록 완료와 지원 ID가 함께 표시됩니다. 등록 확인이 실패하면 **진단 보고서 경로 복사**로 보고서 위치를 확인하세요. 운영자가 **13 등록 PC**에서 키·주소·정확한 트랙을 확인한 뒤 **등록 다시 확인**을 누르면 됩니다. 실패 보고서가 같은 요청에 속하면 창을 다시 열어도 3단계로 돌아옵니다. 새 요청을 만든 경우 2단계에서 해당 공개 요청 파일을 전달하세요. 확인 중 요청이 바뀌었다는 안내가 뜨면 창을 닫고 다시 열어 요청 파일과 승인 대상을 확인하세요.
