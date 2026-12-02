@@ -111,8 +111,8 @@ public sealed partial class OperationsConsole
         output.WriteLine("PC가 보고한 IP · " + HumanText.Safe(string.Join(", ", request.Bundle.Ipv4Addresses)));
         output.WriteLine("등록 요청이 서버에 도달한 주소 · " + HumanText.Safe(request.ServerObservedAddress ?? "확인 불가"));
         output.WriteLine("관측 주소는 중계 또는 NAT 주소일 수 있습니다. PC의 허용 주소를 별도로 확인하세요.");
-        var address = await PromptAsync("확인한 허용 IP/CIDR 입력 [Enter 또는 0 돌아가기]", token);
-        if (string.IsNullOrWhiteSpace(address) || address == "0") return;
+        var address = await PromptAsync("확인한 허용 IP/CIDR 입력 [Enter 돌아가기]", token);
+        if (string.IsNullOrWhiteSpace(address)) return;
         var grants = await PromptEnrollmentGrantsAsync(token);
         if (grants is null) return;
         var upload = await ChooseAsync("1 다운로드·실행 | 2 승인된 개발자 PC 업로드 추가", token, defaultChoice: "1");
@@ -160,16 +160,16 @@ public sealed partial class OperationsConsole
                 "3" => ("정확한 incoming 폴더명", "incoming "),
                 _ => ("FTP 완료 폴더 경로", "ftp ")
             };
-            var value = await PromptAsync(label + " [Enter 또는 0 돌아가기]", token);
-            if (value is null or "" or "0") return;
+            var value = await PromptAsync(label + " [Enter 돌아가기]", token);
+            if (string.IsNullOrWhiteSpace(value)) return;
             id = prefix + value;
         }
         var intent = await PromptAsync("작업 [1 게시·승격, Enter / 2 게시만 / 0 돌아가기]", token);
         if (intent is null or "0") return;
         if (intent is not ("" or "1" or "2")) throw new ArgumentException("1 또는 2를 선택하세요.");
         var noPromote = intent == "2";
-        var reason = noPromote ? null : await PromptAsync("승격 사유 [검증 완료, Enter / 0 돌아가기]", token);
-        if (!noPromote && (reason is null or "0")) return;
+        var reason = noPromote ? null : await PromptAsync("승격 사유 [검증 완료, Enter]", token);
+        if (!noPromote && reason is null) return;
         if (reason == "") reason = "검증 완료";
         var source = id.StartsWith("ftp ", StringComparison.Ordinal) ? id[4..].Trim() : null;
         var uploadId = id.StartsWith("ftp-id ", StringComparison.Ordinal) ? id[7..].Trim() : null;
@@ -331,8 +331,8 @@ public sealed partial class OperationsConsole
             return Task.FromResult(state);
         });
         var manifest = await DistributionBackup.ReadVerifiedManifestAsync(selected.Directory, selected.ReleaseId, meta, settings, token);
-        var reason = await PromptAsync("승격 사유 [검증 완료, Enter / 0 돌아가기]", token);
-        if (reason is null or "0") return;
+        var reason = await PromptAsync("승격 사유 [검증 완료, Enter]", token);
+        if (reason is null) return;
         if (reason.Length == 0) reason = "검증 완료";
         if (string.IsNullOrWhiteSpace(reason) || reason.Length > 2048 || reason.Any(char.IsControl))
             throw new ArgumentException("승격 사유를 다시 입력하세요.");
@@ -460,7 +460,7 @@ public sealed partial class OperationsConsole
         if (plan.Candidates.Count == 0) { output.WriteLine("적용할 버전이 없습니다."); return; }
         output.WriteLine("버전 정리 미리보기");
         output.WriteLine("계획 ID · " + plan.PlanId);
-        output.WriteLine($"보존 {plan.Protected.Count}개 · {(action == "purge" ? "영구 삭제" : "보관 이동")} {plan.Candidates.Count}개");
+        output.WriteLine($"보호 대상 {plan.Protected.Count}개 · {(action == "purge" ? "영구 삭제" : "보관 이동")} {plan.Candidates.Count}개");
         output.WriteLine(ReleaseRetention.StopService);
         if (plan.CatalogSchema == 1)
             output.WriteLine("첫 보관은 되돌릴 수 없는 저장소 형식 변경입니다. 이전 서버 버전으로 rollback 할 수 없습니다. 확인 직전에 오프라인 백업을 만들고 검증하세요.");
@@ -501,8 +501,8 @@ public sealed partial class OperationsConsole
             var action = await ChooseAsync("1 전체 기본값 변경 | 2 프로젝트 설정 변경 | 3 프로젝트 설정 해제", token);
             if (action is null) return;
             if (action is not ("1" or "2" or "3")) throw new ArgumentException("0~3에서 선택하세요.");
-            var project = action == "1" ? null : await PromptAsync("프로젝트 ID [Enter 또는 0 돌아가기]", token);
-            if (action != "1" && (string.IsNullOrWhiteSpace(project) || project == "0")) return;
+            var project = action == "1" ? null : await PromptAsync("프로젝트 ID [Enter 돌아가기]", token);
+            if (action != "1" && string.IsNullOrWhiteSpace(project)) return;
             int? limit = null, days = null;
             if (action != "3")
             {

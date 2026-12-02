@@ -23,9 +23,10 @@ public sealed class OperationsConsoleTests : IDisposable
         store = new(settings);
     }
 
-    private async Task<IntakeJob> UploadAsync(string version, string environment = "prod", string project = "demo", string channel = "stable")
+    private async Task<IntakeJob> UploadAsync(string version, string environment = "prod", string project = "demo", string channel = "stable",
+        string? incomingName = null)
     {
-        var source = Path.Combine(store.Root, "incoming", "v" + version + "-" + environment);
+        var source = Path.Combine(store.Root, "incoming", incomingName ?? "v" + version + "-" + environment);
         Directory.CreateDirectory(source);
         var zip = Path.Combine(source, "payload.zip");
         using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
@@ -562,6 +563,21 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Contains("9 버전 정리 | 10 디스크 사용량", output);
         Assert.Contains("demo | 2 |", output);
         foreach (var track in project.Tracks) Assert.Contains(track.Track + " | 1 |", output);
+    }
+
+    [Fact]
+    public async Task FreeformZeroIsAValidUploadAndProjectIdentifier()
+    {
+        var job = await UploadAsync("1.0", project: "0", incomingName: "0");
+        var published = await RunAsync(new StringReader("12\n2\n0\n2\ny\n0\n"));
+        Assert.Contains("승격 미실행", published);
+        Assert.Equal("published", store.Get(job.Id).State);
+
+        var config = Path.Combine(root, "server.json");
+        await JsonFiles.WriteAsync(config, settings);
+        var policy = await RunAsync(new StringReader("11\n2\n0\n2\n\ny\n0\n"));
+        Assert.Contains("정책 저장 완료", policy);
+        Assert.Equal(2, RetentionPolicy.ReadSettings(config).ReleaseRetention.Effective("0").MaxReleasesPerTrack);
     }
 
     [Fact]

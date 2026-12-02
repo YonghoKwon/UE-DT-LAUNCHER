@@ -66,15 +66,15 @@ public sealed partial class OperationsConsole
             switch (action)
             {
                 case "1":
-                    var address = await PromptAsync("교체할 IP 또는 CIDR 하나 [Enter 또는 0 돌아가기]", token);
-                    if (string.IsNullOrWhiteSpace(address) || address == "0") return;
+                    var address = await PromptAsync("교체할 IP 또는 CIDR 하나 [Enter 돌아가기]", token);
+                    if (string.IsNullOrWhiteSpace(address)) return;
                     edit = new(selected.Key, "set-address", Address: address.Trim());
                     break;
                 case "2":
                 case "3":
                     var verb = action == "2" ? "추가" : "제거";
-                    var track = await PromptAsync($"{verb}할 트랙 project:environment:channel [Enter 또는 0 돌아가기]", token);
-                    if (string.IsNullOrWhiteSpace(track) || track == "0") return;
+                    var track = await PromptAsync($"{verb}할 트랙 project:environment:channel [Enter 돌아가기]", token);
+                    if (string.IsNullOrWhiteSpace(track)) return;
                     edit = new(selected.Key, action == "2" ? "add-track" : "remove-track", Track: track.Trim());
                     break;
                 default:

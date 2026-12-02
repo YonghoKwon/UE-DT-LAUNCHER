@@ -65,11 +65,19 @@ if (action == "project-info")
 if (action == "console")
 {
     var interactive = !Console.IsInputRedirected;
-    // Use the terminal's canonical line input on Linux. Console.In enables the terminal application keypad.
-    using var terminalInput = OperatingSystem.IsLinux() && interactive
-        ? new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: false)
-        : null;
-    await new OperationsConsole(settings, configPath, terminalInput ?? Console.In, Console.Out, interactive).RunAsync();
+    if (OperatingSystem.IsLinux())
+    {
+        // Preserve canonical TTY input and plain UTF-8 output without .NET enabling the application keypad.
+        using var inputStream = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(0, ownsHandle: false), FileAccess.Read);
+        using var outputStream = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(1, ownsHandle: false), FileAccess.Write);
+        using var terminalInput = new StreamReader(inputStream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+        using var terminalOutput = new StreamWriter(outputStream, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+        await new OperationsConsole(settings, configPath, terminalInput, terminalOutput, interactive).RunAsync();
+    }
+    else
+    {
+        await new OperationsConsole(settings, configPath, Console.In, Console.Out, interactive).RunAsync();
+    }
     return;
 }
 if (action == "client")
