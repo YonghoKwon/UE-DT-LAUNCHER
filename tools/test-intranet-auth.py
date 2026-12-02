@@ -80,6 +80,7 @@ def main():
     parser.add_argument('--managed-client-proof',action='store_true',help='Published selection-only display config, diagnostics and managed launch')
     parser.add_argument('--managed-rollback-proof',action='store_true',help='Published real IPC backup restoration with committed outcome')
     parser.add_argument('--client-query-proof',action='store_true',help='Published read-only list/status proof through portable and managed paths')
+    parser.add_argument('--install-location-proof', action='store_true', help='Published signed relocation and interrupted move recovery')
     args = parser.parse_args()
     publication=None
     if args.prepare_gui:
@@ -90,6 +91,8 @@ def main():
     if args.managed_client_proof and (not args.agent or args.prepare_gui):parser.error('--managed-client-proof requires console Agent without GUI')
     if args.managed_rollback_proof and (not args.agent or args.prepare_gui):parser.error('--managed-rollback-proof requires console Agent without GUI')
     if args.client_query_proof and (not args.agent or args.prepare_gui):parser.error('--client-query-proof requires console Agent without GUI')
+    if args.install_location_proof and (not args.developer_launcher or args.prepare_gui):
+        parser.error('--install-location-proof requires a published Developer launcher and CLI mode')
     if args.gui_download_proof and not args.prepare_gui:parser.error('--gui-download-proof requires --prepare-gui')
     if args.operation_proof and (not args.agent or args.prepare_gui):
         parser.error("--operation-proof requires console Agent without GUI")
@@ -353,9 +356,13 @@ http {{
             run(launcher, "run", "--config", client / "config.json", "--repair")
             if target.read_text(encoding='utf-8') != "2.0.0":
                 raise RuntimeError("Repair did not restore the expected contents")
+        if args.install_location_proof:
+            from install_location_fixture import prove_install_location
+            prove_install_location(run, launcher, str(Path(args.developer_launcher).resolve()), root, config, platform, env, port)
         summary = {"platform": platform, "transport": "HTTP request-signature-v1", "published_processes": True,
                    "versions_installed_and_launched": 2, "repair": True, "nginx": bool(args.nginx), "company_or_unreal_validation": False}
         if args.readiness_proof: summary['readiness_proofs']=readiness_proofs
+        if args.install_location_proof: summary['install_location_proof'] = True
         if args.service_proof:
             def release_path(area, version):
                 return client / area / "demo" / "prod" / "stable" / version / platform

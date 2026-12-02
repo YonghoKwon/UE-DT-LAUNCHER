@@ -7,6 +7,10 @@ import re
 import subprocess
 import zipfile
 
+from ci_text import configure_console
+
+configure_console()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

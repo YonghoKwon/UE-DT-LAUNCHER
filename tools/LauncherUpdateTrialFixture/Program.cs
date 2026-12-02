@@ -7,20 +7,27 @@ using System.Text.Json;
 
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
-if (!OperatingSystem.IsWindows()) return 2;
+var rejectAtStartup = Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_REJECT_ON_START") == "1";
+if (!OperatingSystem.IsWindows() && !rejectAtStartup) return 2;
 if (args.Contains("--build-info", StringComparer.Ordinal))
 {
     var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     if (Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_VERSION") is { } fixtureVersion)
         version = fixtureVersion + "+" + version.Split('+', 2)[1];
     var edition = Path.GetFileName(Environment.ProcessPath!).Contains(".Developer", StringComparison.Ordinal) ? "Developer" : "General";
-    Console.WriteLine(JsonSerializer.Serialize(new { version, edition, platform = "windows-x64" }));
+    var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+    Console.WriteLine(JsonSerializer.Serialize(new { version, edition, platform }));
     return 0;
 }
 
 // This test executable requires a private fixture preferences directory.
 var preferences = Environment.GetEnvironmentVariable("UE_DT_UI_PREFERENCES_DIR");
 if (preferences is null || !Path.IsPathFullyQualified(preferences)) return 2;
+if (rejectAtStartup && args is ["--launcher-slot-session", "trial", var trial, ..] && Guid.TryParseExact(trial, "N", out _))
+{
+    File.WriteAllText(Path.Combine(preferences, "ci-trial-started"), trial);
+    return 47;
+}
 using var process = Process.GetCurrentProcess();
 var scope = Path.GetFullPath(preferences).ToUpperInvariant();
 var binding = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{scope}\nGeneral\n{process.SessionId}")));
