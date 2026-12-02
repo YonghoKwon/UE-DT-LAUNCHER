@@ -1,3 +1,6 @@
+from ci_text import configure_console
+configure_console()
+
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from tempfile import TemporaryDirectory
