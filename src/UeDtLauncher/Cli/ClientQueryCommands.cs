@@ -69,8 +69,10 @@ public static partial class Program
         var inspection = selected ?? track.AvailableVersions.FirstOrDefault();
         var installation = inspection is null ? new ClientQueryInstallation("unverified", ErrorCode: "no-authorized-release") :
             await InspectClientInstallationAsync(config, track, inspection, token);
-        var nextCommand = QuoteClientCommand(selected is null ? "list" :
-            installation.ErrorCode is not null ? "status" : "run", configPath);
+        var operation = selected is null ? "list" :
+            installation.State == "needs-repair" || installation.ErrorCode == "installation-record-missing" ? "run --repair --no-launch" :
+            installation.ErrorCode is not null ? "status" : "run";
+        var nextCommand = QuoteClientCommand(operation, configPath);
         if (format == "json")
             WriteClientQueryJson(new { SchemaVersion = 1, config.ProjectId, Track = track, RequestedVersion = requested,
                 SelectedVersion = selected, Installation = installation, NextCommand = nextCommand });
@@ -117,13 +119,15 @@ public static partial class Program
             var previous = status.PreviousInstallation?.Release;
             var previousVersion = previous is not null && (previous with { Version = version }) == selection &&
                 track.AvailableVersions.Contains(previous.Version, StringComparer.Ordinal) ? previous.Version : null;
-            if (!status.IsInstalled && checkedRelease.Runtime?.State == RuntimeState.Unknown)
-                return new("unverified", version, PreviousInstalledVersion: previousVersion,
-                    ErrorCode: checkedRelease.Runtime.Code);
+            if (!status.IsInstalled && checkedRelease.Runtime is not { Code: "new-install" })
+                return new("unverified", version, PreviousInstalledVersion: previousVersion, ErrorCode:
+                    checkedRelease.Runtime is null ? "installation-status-unavailable" : "installation-record-missing");
             return new(!status.IsInstalled ? "not-installed" : status.UpdateRequired ? "needs-repair" : "installed",
                 version, status.InstalledVersion, previousVersion);
         }
-        catch (Exception error) when (error is not OperationCanceledException && LauncherUpdateStartup.Expected(error))
+        catch (Exception error) when (error is OperationCanceledException
+            ? !token.IsCancellationRequested
+            : error is TimeoutException || LauncherUpdateStartup.Expected(error))
         {
             return new("unverified", version, ErrorCode: LauncherFailure.Code(error));
         }
@@ -156,7 +160,8 @@ public static partial class Program
             "installed" => $"설치됨 · {installation.InstalledVersion}",
             "needs-repair" => $"파일 확인 필요 · {installation.InstalledVersion}",
             "not-installed" => "미설치",
-            _ => "확인하지 못했습니다"
+            _ => installation.ErrorCode == "installation-record-missing"
+                ? "설치 상태 확인 필요 (복구 권장)" : "확인하지 못했습니다"
         };
         Console.WriteLine($"설치 상태 {detail}");
         if (installation.PreviousInstalledVersion is not null)

@@ -140,14 +140,14 @@ def main():
     counter = 0
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
-    def run(binary, *arguments, expected=0):
+    def run(binary, *arguments, expected=0, environment=None):
         nonlocal counter
         counter += 1
         sensitive = arguments[:2] in (("credential","set"),("credential","keygen")) or arguments[:1]==("token-issue",)
         name=arguments[0] if arguments else 'start';preparation.update(phase=name)
         atomic(root/'preparation-status.json',preparation)
         try:
-            result = subprocess.run([binary, *map(str, arguments)], env=env, capture_output=True, text=True,
+            result = subprocess.run([binary, *map(str, arguments)], env=env if environment is None else environment, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=120, creationflags=flags)
         except subprocess.TimeoutExpired:
             preparation.update(complete=True,success=False,failureType='timeout')
@@ -345,7 +345,7 @@ http {{
                 if not marker.exists() or "UE_DT_FAKE_GAME_OK" not in marker.read_text(encoding='utf-8'):
                     raise RuntimeError("Synthetic game execution marker was missing")
                 if args.client_query_proof and version == "1.0.0":
-                    client_query_proof["portable"] = query_portable_before_update(run, launcher, root, config, platform)
+                    client_query_proof["portable"] = query_portable_before_update(run, launcher, root, config, platform, env, port)
             target = client / "apps" / "demo" / "prod" / "stable" / "2.0.0" / platform / "version.txt"
             target.write_text("damaged", encoding="utf-8")
             if args.client_query_proof:

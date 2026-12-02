@@ -59,7 +59,7 @@ def write_config(path, config):
     return path
 
 
-def query_portable_before_update(run, launcher, root, config, platform):
+def query_portable_before_update(run, launcher, root, config, platform, environment, port):
     latest = dict(config, versionPolicy="latest", requestedVersion=None)
     # An apostrophe and a space exercise the printed next command's shell quoting.
     path = write_config(root / "client" / "query 'latest'.json", latest)
@@ -97,8 +97,24 @@ def query_portable_before_update(run, launcher, root, config, platform):
         offline = write_config(root / "client" / "query-offline.json", dict(
             latest, distributionServerUrl=origin, catalogUrl=origin + "/api/v1/catalog"))
         assert query(run, launcher, root, "status", offline, "--format", "json", expected=1) == ""
+    # Use a forwarding proxy only for the timeout command and keep the signed request origin.
+    from gui_download_proxy import DownloadProxy
+    timeout_config = write_config(root / "client" / "query-timeout.json", dict(latest, httpTimeoutSeconds=10))
+    proxy = DownloadProxy(root, 0, port, bytes_per_second=None, forward_proxy=True, manifest_delay=15)
+    proxy.start()
+    try:
+        proxy_url = "http://127.0.0.1:" + str(proxy.server.server_port)
+        timeout_env = dict(environment, HTTP_PROXY=proxy_url, http_proxy=proxy_url, NO_PROXY="", no_proxy="")
+
+        def run_with_proxy(*argv, **kwargs):
+            return run(*argv, environment=timeout_env, **kwargs)
+
+        status = json.loads(query(run_with_proxy, launcher, root, "status", timeout_config, "--format", "json", expected=1))
+        assert status["installation"]["state"] == "unverified" and status["installation"]["errorCode"] == "timeout", status
+    finally:
+        proxy.close()
     return {"listTextAndJson": True, "previousInstallation": "1.0.0", "exactSelectionPreserved": True, "unpromotedAndDenied": True,
-            "platformAndPendingFiltered": True, "offlineRejected": True}
+            "platformAndPendingFiltered": True, "offlineRejected": True, "manifestTimeoutUnverified": True}
 
 
 def query_portable_damage(run, launcher, root, config_path, platform):
@@ -112,9 +128,16 @@ def query_portable_damage(run, launcher, root, config_path, platform):
         status = json.loads(query(run, launcher, root, "status", config_path, "--format", "json", expected=1))
         assert status["installation"]["state"] == "unverified", status
         assert status["installation"]["installedVersion"] is None
+        manifest.unlink()
+        status = json.loads(query(run, launcher, root, "status", config_path, "--format", "json", expected=1))
+        assert status["installation"]["state"] == "unverified", status
+        assert status["installation"]["errorCode"] == "installation-record-missing", status
+        assert "run --repair --no-launch" in status["nextCommand"]
+        text = query(run, launcher, root, "status", config_path, expected=1)
+        assert "설치 상태 확인 필요 (복구 권장)" in text
     finally:
         manifest.write_bytes(original)
-    return {"damageDistinguishedFromUnverified": True}
+    return {"damageDistinguishedFromUnverified": True, "missingManifestRepair": True}
 
 
 def query_managed_installed(run, launcher, root, managed_display, platform):

@@ -28,7 +28,7 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 - 기본 형식은 터미널에서 읽는 `text`입니다. `--format json`은 `schemaVersion: 1` 문서 한 개를 표준 출력으로 보냅니다.
 - `list`의 `projects[].tracks[]`는 환경·채널·플랫폼, `recommendedVersion` 및 `availableVersions`를 반환합니다. 명시 승격이 없는 트랙은 권장 버전이 `null`입니다.
 - `status`는 `track`, `requestedVersion`, `selectedVersion`, `installation`, `nextCommand`를 반환합니다. `installation.inspectedVersion`은 실제 확인한 버전입니다. `previousInstalledVersion`은 같은 트랙의 이전 설치 기록이며, 선택한 버전의 실행 상태를 뜻하지 않습니다.
-- `installation.state`는 `installed`, `not-installed`, `needs-repair`, `unverified` 중 하나입니다. 허용 배포가 없으면 목록은 비어 있고 상태는 `unverified`로 반환합니다. Catalog 조회 실패는 종료 1과 표준 오류를 반환합니다. Catalog 이후 설치 확인이 실패하면 `unverified` 결과와 종료 1을 반환합니다. 인수 오류는 종료 2입니다.
+- `installation.state`는 `installed`, `not-installed`, `needs-repair`, `unverified` 중 하나입니다. 허용 배포가 없으면 목록은 비어 있고 상태는 `unverified`로 반환합니다. Catalog 조회 실패는 종료 1과 표준 오류를 반환합니다. Catalog 이후 설치 확인이 실패하거나 시간이 초과되면 `unverified` 결과와 종료 1을 반환합니다. 실행 기록이나 파일이 남아 있고 설치 Manifest가 없으면 복구 명령을 표시합니다. 인수 오류는 종료 2입니다.
 
 로컬 Catalog 파일 검사에는 기존 `list-releases --catalog <파일>`을 사용합니다.
 
