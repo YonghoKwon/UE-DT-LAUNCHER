@@ -60,7 +60,7 @@ cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 - [ ] 저장소 책임자가 공개 이력의 예제 설정·정책 위치만 회사 운영 인벤토리 담당자에게 비공개로 전달합니다. 담당자가 삭제된 설정과 접근 범위가 실제 배치와 일치하는지 판정합니다. 실제 운영 정보가 일치하면 저장소 책임자가 승인된 공개 이력 대응을 결정합니다. 실제 자격이 확인된 경우 해당 자격의 폐기·교체를 사고 대응 기록에 연결합니다.
 - [ ] 반입 승인자가 깨끗한 단일 커밋 기준점을 승인합니다. 이력 반입이 필요한 별도 업무에서는 검증된 이력만 승인하며, 이 절차는 승인한 트리 하나를 새 커밋으로 만듭니다.
 - [ ] 공개·반입 전에 파일·이력 검사 결과는 값 없이 경로와 판정으로 기록합니다. 운영 설정·호스트·경로·계정·접근 정책·비밀·키를 검사하고 스크린샷 등 이미지는 눈으로 검토합니다. 공개 GitHub 링크·배지, 태그·Release, LFS, submodule, 라이선스와 실행 비트는 승인 목록에 반영합니다.
-- [ ] 오래된 수동 재현·벤치마크 및 원시 기록을 [도구 색인](../../tools/README.md)에 따라 제외합니다. 보존할 설치·검증·빌드 의존성을 대조하고 제외 목록을 승인받습니다.
+- [ ] 이 절차의 추적 파일 제외 목록은 수동 Rocky 성능 실험의 `tools/docker/prod-server/bench/`입니다. 워크플로 정의와 현행 문서·시험에서 참조하는 도구는 원래 위치에 보존합니다. 승인 인벤토리와 [도구 색인](../../tools/README.md)을 대조합니다.
 
 ### 승인 트리 준비와 확인
 
@@ -86,12 +86,16 @@ if ($LASTEXITCODE) { throw '승인 커밋을 내보내지 못했습니다.' }
 archive=/mnt/d/DT/approved-company-source.tar
 target="$HOME/approved-company-source"
 
-mkdir -- "$target" && tar -xf "$archive" -C "$target" &&
+tar -tf "$archive" &&
+  mkdir -- "$target" &&
+  tar --exclude="tools/docker/prod-server/bench" -xf "$archive" -C "$target" &&
   test -x "$target/scripts/dt-setup.sh" &&
-  tar -tf "$archive"
+  test -f "$target/.github/workflows/build.yml" &&
+  test -f "$target/.github/workflows/release.yml" &&
+  test ! -e "$target/tools/docker/prod-server/bench"
 ```
 
-이관 관리자는 회사 저장소를 생성하거나 연결하기 전에 Actions를 비활성화합니다. 내보낸 폴더의 `.github/workflows`는 반입 정책에 따라 제외하거나 비활성 예제로 보관합니다. 공개 Release 태그 트리거, 환경 승인·비밀 참조, artifact 업로드, README 배지·링크와 공개 URL을 검토하고 회사의 저장 위치와 접근 정책으로 바꿉니다. 공개 workflow의 명령을 [빌드·검증](build-test-release.md#기본-검증)과 [도구 색인](../../tools/README.md)에서 확인합니다. 승인된 Windows 개발자 PC에서 최종 이관 커밋을 다시 checkout하여 기본 검증과 위 로컬 릴리스 빌드를 실행합니다. Linux 실행 시험은 지정된 Linux x64 환경에서 수행하고 필요 시 승인된 서명 호스트에서 서명·시각·SBOM 증거를 남깁니다. 새 저장소의 NuGet 원본, 오프라인 복원, 신뢰 CA와 실제 설정은 담당자 승인 값으로 준비합니다.
+이관 관리자는 새 회사 저장소에 첫 push를 받기 전에 저장소 또는 조직 설정에서 Actions를 비활성화합니다. `.github/workflows/build.yml`과 `.github/workflows/release.yml`은 패키징 계약 시험과 문서 링크의 입력이므로 원래 경로에 보존합니다. 공개 Release 트리거, 환경 승인·비밀 참조, artifact 업로드, README 배지·링크와 공개 URL을 검토한 뒤 회사의 저장 위치와 접근 정책을 확정합니다. 회사 정책상 워크플로 파일의 반입이 금지되면 계약 시험·문서의 대체 경로가 검증될 때까지 이관을 보류합니다. Linux 실행 시험은 지정된 Linux x64 환경에서 수행하고 필요 시 승인된 서명 호스트에서 서명·시각·SBOM 증거를 남깁니다. 새 저장소의 NuGet 원본, 오프라인 복원, 신뢰 CA와 실제 설정은 담당자 승인 값으로 준비합니다.
 
 ### 새 로컬 저장소에서 커밋
 
@@ -109,4 +113,4 @@ git rev-list --count HEAD
 git status --short
 ```
 
-정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 이관 커밋에서 도구·의존성 또는 기능 검증에 실패하면 반입 목록과 승인된 원본을 대조하고 새로 검증합니다. 원본 SHA, 이관 SHA, 승인 인벤토리와 제외 목록을 비공개 이관 기록에 남깁니다. 회사 저장소 전송은 별도 승인 뒤 수행합니다.
+정상 결과는 커밋 수 `1`과 깨끗한 작업 트리입니다. 승인된 Windows 개발자 PC의 새 로컬 checkout에서 이관 커밋을 열고 [기본 검증의 복원·빌드·전체 시험·문서 검사](build-test-release.md#기본-검증)를 모두 실행한 뒤 위 로컬 릴리스 빌드를 실행합니다. 실패하면 반입 목록과 승인된 원본을 대조하고 새로 검증합니다. 원본 SHA, 이관 SHA, 승인 인벤토리와 제외 목록을 비공개 이관 기록에 남깁니다. 회사 저장소 전송은 별도 승인 뒤 수행합니다.

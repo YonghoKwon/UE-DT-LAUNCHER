@@ -1,5 +1,23 @@
 # 운영 인수
 
+> **이 PC/서버에 맞게 바꿀 값**
+>
+> 서버 운영 계정·서비스 단위·활성 게시본·서버 JSON과 권위 저장소, 대상 PC의 런처·설정·프로젝트 설치 경로, 증거 저장 폴더를 확인합니다. 승인된 번들·설치본·UE 패키지의 위치와 해시, origin·트랙·시험 계정을 인수 기록에 적습니다.
+
+**서버 운영자 / Linux Bash**. 번들 배치에서는 아래 예시의 활성 링크와 설정 파일을 확인합니다. 수동 배치에서는 실제 서비스 단위와 시작 인수를 `systemctl show <단위> -p FragmentPath -p ExecStart`로 확인합니다. 사용자 systemd 단위에는 `--user`를 추가합니다.
+
+```bash
+server_root=/dt
+server_config="$server_root/config/server.json"
+pwd
+id -un
+readlink -f -- "$server_root/publish/dt-current"
+ls -l -- "$server_config"
+findmnt --target "$server_root" -o TARGET,SOURCE,FSTYPE,OPTIONS
+```
+
+**PC 담당자 / 실제 실행 계정**. Windows PowerShell에서 `Get-Location`, `Get-PSDrive -PSProvider FileSystem`과 [바로가기 조회](../clients/windows.md#시작과-바로가기)로 런처와 설정을 찾습니다. Linux Bash에서는 `pwd`, `command -v UeDtLauncher`와 [설치 및 설정 경로](../clients/linux.md#설치와-실행)를 확인합니다. 설치한 portable 프로젝트의 경로는 해당 설정으로 `install-location show`를 실행해 확인합니다.
+
 **운영 책임자와 참여 담당자**가 승인된 대상 서버·클라이언트·UE 패키지로 검증하고 결과를 기록합니다. Rocky 합성 시험, Windows Lab, CI, 현장 인수는 각각의 환경과 빌드 기준으로 기록합니다. 신규 배치의 네트워크 정책과 전환은 [병행 종료 승인](server.md#병행-종료와-cutover-승인)에 기록합니다.
 
 ## 실행 순서와 판정
