@@ -54,7 +54,7 @@ internal sealed partial class PortableInstallLocation
         target.LaunchAfterUpdate = false;
         target.Performance.ReusePreviousInstallations = false;
         target.ExpectedResumeManifestSha256 = intent.ManifestHash;
-        var protectedPaths = new List<string> { source.InstallDir, _configPath, source.StateRootDir, source.LogDir,
+        var protectedPaths = new List<string> { source.InstallDir, _configPath, _physicalConfigPath, source.StateRootDir, source.LogDir,
             (DeviceCredentials.StorageLayout(source) ?? ManagedLauncherPathLayout.Current()).CredentialRoot,
             Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory) };
         if (source.SelfUpdate is { } selfUpdate) protectedPaths.Add(selfUpdate.InstallDir);
@@ -140,7 +140,6 @@ internal sealed partial class PortableInstallLocation
             SaveConfiguration(updated, () =>
             {
                 token.ThrowIfCancellationRequested();
-                EnsureUnchanged();
                 sourceLease.Validate(source);
                 targetLease.Validate(plan.Target);
                 RequireReinstallIdle(source);
@@ -175,12 +174,12 @@ internal sealed partial class PortableInstallLocation
         return outstanding;
     }
 
-    private static void UpdateMap(JsonObject document, string property, string key, JsonNode value)
+    internal static void UpdateMap(JsonObject document, string property, string key, JsonNode value)
     {
         var name = PropertyName(document, property);
         if (document[name] is null) document[name] = new JsonObject();
         var map = document[name] as JsonObject ?? throw new InvalidDataException("설치 위치 설정을 확인할 수 없습니다.");
-        map[PropertyName(map, key)] = value;
+        map[PropertyName(map, key, SafePath.FileSystemComparer)] = value;
     }
 
     private async Task VerifyReinstallAuthorityAsync(ReinstallPlan plan, CancellationToken token)

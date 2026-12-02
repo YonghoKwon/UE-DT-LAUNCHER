@@ -37,6 +37,34 @@ ls -l -- "$launcher" "$config"
 
 `list`는 이 OS에서 받을 수 있는 프로그램을 트랙별로 표시합니다. `status`는 설정 파일의 프로젝트·환경·채널 및 버전 정책을 사용합니다. 권장 버전과 정확한 설치 확인 대상을 구분하고, 가능한 경우 같은 트랙의 이전 설치 기록도 표시합니다. **권장 버전 미지정**이면 목록과 관리자 승인 상태를 확인하세요. **확인하지 못했습니다**가 나오면 연결·권한 또는 설정을 점검합니다. 두 명령은 조회만 수행합니다. 파일 설치나 실행은 상태 출력의 다음 명령을 직접 입력할 때 시작됩니다. [반환 형식과 종료 코드](../reference/cli.md#클라이언트-조회)
 
+## 설치 위치 변경
+
+**Linux portable 사용자 / 실행하는 서버의 터미널**에서 기존 런처 설정과 쓰기 가능한 로컬 설치 폴더를 지정합니다.
+
+```bash
+# 이 서버에 맞게 바꿀 값
+launcher="$HOME/uedt/launcher/UeDtLauncher"
+config="$HOME/uedt/pc/launcher.config.json"
+destination="$HOME/uedt/apps-new"
+pwd
+command -v UeDtLauncher || true
+ls -l -- "$launcher" "$config"
+mkdir -p -- "$destination"
+"$launcher" install-location show --config "$config"
+"$launcher" install-location set "$destination" --config "$config" --layout versioned
+```
+
+첫 설치 전에는 경로 길이·쓰기·여유 공간 검사를 통과하면 기본 위치를 저장합니다. `show`는 기본 경로와 설정에 있는 정확한 버전의 경로 또는 트랙별 위치 변경을 보여 줍니다. 배포 서버 등록 설정에서 버전별 경로를 명시하려면 `--layout versioned`를 사용하세요. 설정에 심볼릭 링크를 사용한다면 `show`와 `set`에도 `run`에서 쓰는 것과 같은 `--config` 경로를 지정하세요. 상대 경로가 같은 위치로 해석됩니다.
+
+이미 설치됐다면 프로그램을 정상 종료하고, 진행 중이거나 복구가 필요한 작업을 먼저 정리합니다. 같은 설정에서 옮길 배포가 선택됐는지 확인한 뒤 다음 명령을 사용하세요.
+
+```bash
+"$launcher" install-location set "$destination" --config "$config" --move-installed
+"$launcher" install-location show --config "$config"
+```
+
+현재 사용 권한이 있는 서명 배포를 새 위치에 재설치해 검증한 뒤 전환합니다. 기존 설치 파일과 사용자 데이터는 보관합니다. 전환 전에 중단되면 기존 위치를 사용할 수 있습니다. 동일한 설정·배포·대상 폴더로 같은 명령을 다시 실행하면 확인된 준비 기록을 재사용합니다. 관리형 경로는 업데이트 서비스에서 관리합니다.
+
 ## 명령 도움말과 오류 확인
 
 **Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.

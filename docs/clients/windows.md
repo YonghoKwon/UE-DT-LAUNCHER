@@ -66,6 +66,24 @@ Catalog 배포에서는 폴더를 설치 루트로 쓰고 그 아래에 프로�
 
 이미 설치한 Windows portable 배포는 앱을 종료하고 진행 중이거나 복구가 필요한 작업을 정리한 뒤 **새 위치에 다시 설치**를 선택하세요. 확인 창에서 현재 위치와 새 경로를 확인하고 **다시 설치**를 누르면 같은 서명 배포를 내려받습니다. 파일을 모두 검증한 뒤 런처와 같은 설정 파일을 사용하는 CLI가 새 설치를 참조합니다. Catalog에서는 선택한 배포 한 건에 적용됩니다. 기존 설치 파일, 사용자 데이터, 다른 프로젝트는 보관되며 앱을 시작하려면 **실행**을 누르세요.
 
+**Windows portable 사용자 / 같은 PC의 PowerShell**에서도 설정의 위치를 확인하고 바꿀 수 있습니다. 아래 저장 명령은 첫 설치 전 또는 이미 설치된 경우에 해당하는 한 줄을 선택해 실행하세요.
+
+```powershell
+# 이 PC에 맞게 바꿀 값
+$launcher = '.\UeDtLauncher.exe'
+$config = '.\launcher.config.json'
+$destination = 'D:\DT Apps'
+Get-Location
+Get-Item -LiteralPath $launcher, $config, $destination
+& $launcher install-location show --config $config | Out-Host
+# 첫 설치 전에 기본 경로 변경
+& $launcher install-location set $destination --config $config --layout versioned | Out-Host
+# 설치 후 앱 종료와 대상 버전 확인을 마친 뒤 새 위치에 다시 설치
+& $launcher install-location set $destination --config $config --move-installed | Out-Host
+```
+
+실행 중이거나 확인이 필요한 작업이 있으면 변경이 차단됩니다. 재설치 중단 후에는 동일한 입력으로 재시도하세요. 위치 변경은 앱을 실행하지 않습니다. [Linux 명령과 재시도](linux.md#설치-위치-변경)
+
 전환이 완료되기 전 중단되면 기존 위치가 활성 상태입니다. 런처를 다시 열어 같은 폴더를 선택하면 권한과 서명된 배포를 다시 확인한 뒤 이어서 설치할 수 있습니다. 별도 외부 패키지가 구성된 경우에는 배포 담당자에게 설치 방법을 확인하세요.
 
 ## 연결 점검

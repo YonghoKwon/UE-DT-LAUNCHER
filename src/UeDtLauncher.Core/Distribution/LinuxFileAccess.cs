@@ -47,6 +47,30 @@ public static class LinuxFileAccess
         finally { Marshal.FreeHGlobal(data); }
     }
 
+    internal static ulong DirectoryDevice(string path)
+    {
+        // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        using var handle = new SafeFileHandle((IntPtr)open(path, 0x10000 | 0x20000 | 0x80000), ownsHandle: true);
+        if (handle.IsInvalid) throw NativeError();
+        return Inspect(handle).Device;
+    }
+
+    internal static string ResolveRealPath(string path)
+    {
+        var buffer = realpath(path, IntPtr.Zero);
+        if (buffer == IntPtr.Zero)
+            throw new IOException("런처 설정의 실제 경로를 확인할 수 없습니다.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        try { return Marshal.PtrToStringUTF8(buffer)!; }
+        finally { free(buffer); }
+    }
+
+    internal static void LockConfiguration(SafeFileHandle handle, bool exclusive)
+    {
+        if (flock(handle, (exclusive ? 2 : 1) | 4) != 0) // LOCK_EX/LOCK_SH | LOCK_NB
+            throw new IOException("런처 설정을 다른 작업에서 사용 중입니다. 작업이 끝난 뒤 다시 시도해 주세요.",
+                new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
     public static Metadata ReadMetadata(SafeFileHandle handle) => new(Inspect(handle), ReadAttribute(handle, AccessAcl), ReadAttribute(handle, SelinuxLabel));
 
     public static void PreserveAccess(SafeFileHandle target, Metadata source)
@@ -82,6 +106,9 @@ public static class LinuxFileAccess
     private static IOException NativeError() => new("Cannot inspect or preserve Linux file access metadata.", new Win32Exception(Marshal.GetLastPInvokeError()));
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string path, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern IntPtr realpath(string path, IntPtr resolved);
+    [DllImport("libc")] private static extern void free(IntPtr buffer);
+    [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle handle, int operation);
     [DllImport("libc", EntryPoint = "syscall", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     private static extern long FstatSyscall(long number, SafeFileHandle fd, IntPtr data);
     [DllImport("libc", SetLastError = true)] private static extern int fchown(SafeFileHandle fd, uint uid, uint gid);

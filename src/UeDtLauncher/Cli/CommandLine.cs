@@ -35,6 +35,7 @@ public static partial class Program
         "--interval",
         "--key-id",
         "--kind",
+        "--layout",
         "--manifest",
         "--manifest-signature-url",
         "--manifest-url",
@@ -95,6 +96,8 @@ public static partial class Program
     private const string RunUsage = "run [--config launcher.config.json] [--repair] [--no-launch] [--operation-id <32-hex-id>]";
     private const string DoctorUsage = "doctor [--config launcher.config.json] [--online] [--format json|text]";
     private const string QueryOptions = " [--config launcher.config.json] [--format text|json]";
+    private const string InstallLocationShowUsage = "install-location show [--config launcher.config.json]";
+    private const string InstallLocationSetUsage = "install-location set <폴더> [--config launcher.config.json] [--move-installed] [--layout versioned]";
 
     private static bool PrintCommandHelp(string command, TextWriter output)
     {
@@ -120,6 +123,11 @@ public static partial class Program
                     "설정에서 선택한 트랙의 권장 버전, 설치 상태와 다음 명령을 조회합니다.");
                 output.WriteLine("기본 출력은 text입니다. 파일 다운로드·설치·프로그램 실행은 하지 않습니다.");
                 return true;
+            case "install-location":
+                output.WriteLine("사용법: UeDtLauncher " + InstallLocationShowUsage);
+                output.WriteLine("        UeDtLauncher " + InstallLocationSetUsage);
+                output.WriteLine("portable 설치 위치를 조회하거나 바꿉니다. 기존 설치는 --move-installed로 새 위치에 다시 설치한 뒤 전환합니다.");
+                return true;
             default:
                 return false;
         }
@@ -134,6 +142,8 @@ public static partial class Program
         output.WriteLine("Current commands (distribution server mode):");
         output.WriteLine("설치·실행");
         output.WriteLine("  " + RunUsage);
+        output.WriteLine("  " + InstallLocationShowUsage);
+        output.WriteLine("  " + InstallLocationSetUsage);
         output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
         output.WriteLine("  shortcuts create --config <display-config.json> [--switch-profile] (Windows)");
         output.WriteLine("  --cli는 명령이 없으면 run을 사용합니다.");
