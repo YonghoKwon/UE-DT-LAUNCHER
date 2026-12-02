@@ -64,6 +64,7 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         var copy = config.CopyForSimpleWork();
         var state = SafePath.ResolveInsideChecked(StateDirectory, "work/" + attempt);
         copy.SimpleLayout = null;
+        copy.SimpleResumeCacheDirectory = Path.Combine(StateDirectory, "resume-cache");
         copy.InstallDir = Root + ".stage-" + attempt;
         copy.StagingDir = Path.Combine(state, "staging");
         copy.BackupDir = Path.Combine(state, "backups");
@@ -152,13 +153,14 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         return RemoveOwnedFiles(folder, owned);
     }
 
-    internal static bool RemoveOwnedFiles(string root, IReadOnlyDictionary<string, string> files)
+    internal static bool RemoveOwnedFiles(string root, IReadOnlyDictionary<string, string> files, params string[] emptyDirectories)
     {
         try
         {
             SafePath.EnsureNoReparsePoints(Path.GetPathRoot(root)!, root);
             if (!Directory.Exists(root)) return true;
             var directories = new HashSet<string>(SafePath.FileSystemComparer) { root };
+            foreach (var relative in emptyDirectories) directories.Add(SafePath.ResolveInsideChecked(root, relative));
             foreach (var (relative, hash) in files)
             {
                 var path = SafePath.ResolveInsideChecked(root, relative);

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -19,6 +20,7 @@ public sealed class LauncherEngine : IDisposable
     private readonly SemaphoreSlim _hashSlots;
     private ClientPerformanceCounters _performance = new();
     private bool _performanceReported;
+    private ConcurrentDictionary<string, string>? _ownedSimpleWork;
     public LauncherPerformanceMetrics PerformanceMetrics => _performance.Snapshot();
     public bool InstallationCommitted { get; private set; }
     public string? ManifestSha256 { get; private set; }
@@ -84,6 +86,11 @@ public sealed class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            if (_ownedSimpleWork is { } ownedWork)
+            {
+                ownedWork.TryAdd("update.lock", ResumeCache.Digest(""));
+                ownedWork.TryAdd("runtime-state.json", await Hashing.Sha256FileAsync(RuntimeStore.RecordPath(_config), CancellationToken.None));
+            }
             InstallationCommitted = false;
             ManifestSha256 = null;
             _resume = null;
@@ -121,8 +128,9 @@ public sealed class LauncherEngine : IDisposable
                 _resume = null;
                 Log("Download", "이어받기 캐시를 열 수 없어 준비 폴더로 다운로드합니다.");
             }
-            var previousInstallations = await PreviousInstallationReuse.DiscoverAsync(
-                _config, manifestDocument, targetExisted, cancellationToken);
+            var previousInstallations = _ownedSimpleWork is null
+                ? await PreviousInstallationReuse.DiscoverAsync(_config, manifestDocument, targetExisted, cancellationToken)
+                : null;
 
             Log("Manifest", $"App: {remoteManifest.AppId} / Version: {remoteManifest.Version} / Platform: {remoteManifest.Platform}", 10);
             var localManifest = await TryLoadLocalManifestAsync(cancellationToken);
@@ -217,10 +225,15 @@ public sealed class LauncherEngine : IDisposable
         var stagedConfig = layout.CreateDetachedStage(_config, attempt);
         stagedConfig.ExpectedResumeManifestSha256 = ManifestSha256;
         SimpleFolderSwap.RequireAbsent(stagedConfig.InstallDir);
+        var work = Path.GetDirectoryName(stagedConfig.InstallStatePath)!;
+        SimpleFolderSwap.RequireAbsent(work);
         using var staged = new LauncherEngine(stagedConfig, progress =>
         {
             Log(progress.Stage is "Apply" or "Backup" ? "Verify" : progress.Stage, progress.Message, progress.Percent);
-        }, echoToConsole: false);
+        }, echoToConsole: false)
+        {
+            _ownedSimpleWork = new(SafePath.FileSystemComparer)
+        };
         var ownedStageFiles = new Dictionary<string, string>(SafePath.FileSystemComparer);
         try
         {
@@ -256,6 +269,8 @@ public sealed class LauncherEngine : IDisposable
                 if (!SimpleInstallLayout.RemoveOwnedFiles(stagedConfig.InstallDir, ownedStageFiles))
                     Log("Recovery", $"별도 파일을 보존했습니다. {stagedConfig.InstallDir}");
             }
+            if (!SimpleInstallLayout.RemoveOwnedFiles(work, staged._ownedSimpleWork, "staging", "backups"))
+                Log("Recovery", $"별도 준비 기록을 보존했습니다. {work}");
         }
     }
 
@@ -531,7 +546,12 @@ public sealed class LauncherEngine : IDisposable
     private async Task PrepareStagingAsync(UpdatePlan plan, LauncherManifest remote,
         PreviousInstallationReuse? previousInstallations, CancellationToken cancellationToken)
     {
-        if (Directory.Exists(_config.StagingDir)) Directory.Delete(_config.StagingDir, recursive: true);
+        if (_ownedSimpleWork is null)
+        {
+            if (Directory.Exists(_config.StagingDir)) Directory.Delete(_config.StagingDir, recursive: true);
+        }
+        else if (Directory.EnumerateFileSystemEntries(_config.StagingDir).Any())
+            throw new IOException("다운로드 준비 폴더에 별도 파일이 있습니다. 기존 파일을 보관했습니다.");
         Directory.CreateDirectory(_config.StagingDir);
 
         var progress = new DownloadProgressAggregator(plan.DownloadOrRepair, value =>
@@ -547,7 +567,8 @@ public sealed class LauncherEngine : IDisposable
                 token.ThrowIfCancellationRequested();
                 var stagingPath = SafePath.ResolveInsideChecked(_config.StagingDir, file.Path);
                 Directory.CreateDirectory(Path.GetDirectoryName(stagingPath)!);
-                if (_resume is not null && await _resume.TryCopyAsync(file, stagingPath, token))
+                Action? remember = _ownedSimpleWork is null ? null : () => RememberSimpleWorkFile(file);
+                if (_resume is not null && await _resume.TryCopyAsync(file, stagingPath, token, remember))
                 {
                     _performance.AddReusedBytes(file.Size);
                     _readRetry.FileCompleted();
@@ -585,6 +606,9 @@ public sealed class LauncherEngine : IDisposable
     internal bool RetainedPartialDownload => Volatile.Read(ref _retainedPartialDownload) != 0;
     internal Action<string>? BeforeStagingVerification { get; set; }
     private sealed class CacheScratchIOException(Exception inner) : IOException("Resume cache scratch I/O failed.", inner);
+
+    private void RememberSimpleWorkFile(ManifestFile file) =>
+        _ownedSimpleWork?.TryAdd("staging/" + file.Path, file.Sha256);
 
     private async Task DownloadWithRetryAsync(Uri uri, string targetPath, ManifestFile file, Action<long, bool>? onBytes, CancellationToken cancellationToken)
     {
@@ -803,7 +827,7 @@ public sealed class LauncherEngine : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
         try
         {
-            File.Move(sourcePath, targetPath, overwrite: true);
+            File.Move(sourcePath, targetPath, overwrite: _ownedSimpleWork is null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -818,13 +842,14 @@ public sealed class LauncherEngine : IDisposable
                     ownsCopy = true;
                     await source.CopyToAsync(copy, token);
                 }
-                await MoveFileWithRetryAsync(copyPath, targetPath, token);
+                await MoveFileWithRetryAsync(copyPath, targetPath, token, overwrite: _ownedSimpleWork is null);
             }
             finally
             {
                 if (ownsCopy) DeletePlacementScratch(copyPath);
             }
         }
+        RememberSimpleWorkFile(file);
         BeforeStagingVerification?.Invoke(targetPath);
         if (new FileInfo(targetPath).Length != file.Size || !await HashMatchesAsync(targetPath, file.Sha256, token))
             throw new IOException($"SHA-256 or size mismatch after staging: {file.Path}");
@@ -836,7 +861,8 @@ public sealed class LauncherEngine : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    private static async Task MoveFileWithRetryAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
+    private static async Task MoveFileWithRetryAsync(string sourcePath, string targetPath, CancellationToken cancellationToken,
+        bool overwrite)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
         Exception? lastError = null;
@@ -846,7 +872,7 @@ public sealed class LauncherEngine : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                File.Move(sourcePath, targetPath, overwrite: true);
+                File.Move(sourcePath, targetPath, overwrite);
                 return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

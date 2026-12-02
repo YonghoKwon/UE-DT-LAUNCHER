@@ -92,6 +92,9 @@ public sealed class SimpleFolderTests
             ["2.0.0"] = "version-two"u8.ToArray(), ["3.0.0"] = "version-three"u8.ToArray() };
         var manifests = new Dictionary<string, string>();
         var response = "";
+        var requiredBytes = "second signed file"u8.ToArray();
+        int rejectRequired = 0, v2EntryReads = 0;
+        Action? putUnmanagedWorkFile = null;
         IResult Auth(HttpContext context, Func<IResult> reply) =>
             context.Request.Headers.Authorization == $"Bearer {secret}" ? reply() : Results.Unauthorized();
         server.MapGet("/api/v1/catalog", (HttpContext context) => Auth(context, () => Results.Text(response, "application/json")));
@@ -100,7 +103,17 @@ public sealed class SimpleFolderTests
         server.MapGet("/signature/{version}", (HttpContext context, string version) =>
             Auth(context, () => Results.Text(Sign(Encoding.UTF8.GetBytes(manifests[version])))));
         server.MapGet("/files/{version}/game.exe", (HttpContext context, string version) =>
-            Auth(context, () => Results.Bytes(payloads[version])));
+            Auth(context, () =>
+            {
+                if (version == "2.0.0") Interlocked.Increment(ref v2EntryReads);
+                return Results.Bytes(payloads[version]);
+            }));
+        server.MapGet("/files/2.0.0/required.txt", (HttpContext context) => Auth(context, () =>
+        {
+            if (Volatile.Read(ref rejectRequired) == 0) return Results.Bytes(requiredBytes);
+            Interlocked.Exchange(ref putUnmanagedWorkFile, null)?.Invoke();
+            return Results.StatusCode((int)HttpStatusCode.Forbidden);
+        }));
         string Sign(byte[] data) => Convert.ToBase64String(signer.SignData(data, HashAlgorithmName.SHA256));
 
         try
@@ -110,12 +123,23 @@ public sealed class SimpleFolderTests
             await server.StartAsync();
             var origin = Assert.Single(server.Urls);
             foreach (var (version, payload) in payloads)
+            {
+                var files = new List<ManifestFile>
+                {
+                    new() { Path = "game.exe", Url = $"{origin}/files/{version}/game.exe", Size = payload.Length,
+                        Executable = true, Sha256 = Convert.ToHexString(SHA256.HashData(payload)) }
+                };
+                if (version == "2.0.0") files.Add(new()
+                {
+                    Path = "required.txt", Url = $"{origin}/files/2.0.0/required.txt", Size = requiredBytes.Length,
+                    Sha256 = Convert.ToHexString(SHA256.HashData(requiredBytes))
+                });
                 manifests[version] = JsonSerializer.Serialize(new LauncherManifest
                 {
                     AppId = "demo", Platform = platform, Version = version, EntryPoint = "game.exe",
-                    Files = [new() { Path = "game.exe", Url = $"{origin}/files/{version}/game.exe", Size = payload.Length,
-                        Executable = true, Sha256 = Convert.ToHexString(SHA256.HashData(payload)) }]
+                    Files = files
                 }, JsonFiles.Options);
+            }
             void Recommend(string version, int sequence)
             {
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(new DistributionCatalog
@@ -137,6 +161,7 @@ public sealed class SimpleFolderTests
             {
                 SchemaVersion = 3, ProjectId = "demo", TargetPlatform = platform, DistributionServerUrl = origin,
                 RequireSignedManifests = true, ManifestPublicKeyPath = signerPath, LaunchAfterUpdate = false, InstallDir = "versioned",
+                Performance = new() { DownloadConcurrency = 1 },
                 Security = new() { CredentialName = credential, CustomCaCertificatePath = certificatePath,
                     TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = signerPath }] }
             });
@@ -199,6 +224,36 @@ public sealed class SimpleFolderTests
                 Assert.Equal(["operator-note.txt"], paths);
                 return Task.FromResult(true);
             };
+            var work = Path.Combine(second.SimpleLayout!.StateDirectory, "work");
+            string? retainedWorkFile = null;
+            string[] seenWhileFailing = [];
+            putUnmanagedWorkFile = () =>
+            {
+                seenWhileFailing = Directory.GetFiles(work, "*", SearchOption.AllDirectories);
+                var completed = seenWhileFailing.SingleOrDefault(path => Path.GetFileName(path) == "game.exe");
+                if (completed is null) return;
+                retainedWorkFile = Path.Combine(Path.GetDirectoryName(completed)!, "outside-work.txt");
+                File.WriteAllText(retainedWorkFile, "unmanaged preparation file");
+            };
+            Volatile.Write(ref rejectRequired, 1);
+            var failedTransfer = await Assert.ThrowsAsync<InvalidOperationException>(() => Install(second));
+            Assert.True(retainedWorkFile is not null,
+                $"{failedTransfer.Message} Files at the failed transfer: {string.Join(", ", seenWhileFailing)}");
+            AssertNoWorkDebris();
+            Assert.Equal(1, Volatile.Read(ref v2EntryReads));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Install(second));
+            AssertNoWorkDebris();
+            Assert.Equal("unmanaged preparation file", await File.ReadAllTextAsync(retainedWorkFile));
+            Assert.Equal(1, Volatile.Read(ref v2EntryReads));
+            Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+            Volatile.Write(ref rejectRequired, 0);
+            void AssertNoWorkDebris()
+            {
+                var debris = Directory.GetFiles(work, "*", SearchOption.AllDirectories);
+                Assert.True(debris is [var only] && only == retainedWorkFile,
+                    "Files left after cleanup: " + string.Join(", ", debris.Select(path => Path.GetRelativePath(work, path))));
+            }
+
             var oldStages = Directory.GetDirectories(root.FullName, "DT App.stage-*").ToHashSet();
             string? unexpected = null;
             foreach (var point in new[] { "previous-displaced", "live-preserved", "incoming-active" })

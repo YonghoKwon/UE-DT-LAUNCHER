@@ -38,7 +38,7 @@ internal sealed class ResumeCache
         if(document.Manifest.Files.Count>0 && document.Manifest.Files.All(file=>file.Size>budget))return null;
         var owner=config.IsManagedDeployment ? config.TrustedOperationOwner : RuntimeIdentities.Current();
         if (owner is null) return null;
-        var parent=Path.Combine(Path.GetDirectoryName(config.StagingDir)!,"resume-cache");
+        var parent=config.SimpleResumeCacheDirectory ?? Path.Combine(Path.GetDirectoryName(config.StagingDir)!,"resume-cache");
         SafePath.EnsureNoReparsePoints(Path.GetFullPath(config.StateRootDir),parent);
         var stored=new Dictionary<string,long>(SafePath.FileSystemComparer);
         if(Directory.Exists(parent))
@@ -142,7 +142,7 @@ internal sealed class ResumeCache
             }
         }
     }
-    internal async Task<bool> TryCopyAsync(ManifestFile file,string staging,CancellationToken token)
+    internal async Task<bool> TryCopyAsync(ManifestFile file,string staging,CancellationToken token,Action? placed=null)
     {
         var source=Complete(file);var created=false;
         try
@@ -151,10 +151,11 @@ internal sealed class ResumeCache
             if(new FileInfo(source).Length!=file.Size || !await Hashing.Sha256MatchesAsync(source,file.Sha256,token))
             {File.Delete(source);lock(gate)Refresh(source);return false;}
             File.Copy(source,staging,false);created=true;
+            placed?.Invoke();
             if(await Hashing.Sha256MatchesAsync(staging,file.Sha256,token))return true;
         }
         catch(Exception error)when(error is IOException or UnauthorizedAccessException){}
-        if(created)try{File.Delete(staging);}catch(IOException){}catch(UnauthorizedAccessException){}
+        if(created && placed is null)try{File.Delete(staging);}catch(IOException){}catch(UnauthorizedAccessException){}
         return false;
     }
     internal async Task StoreAsync(ManifestFile file,string staging,CancellationToken token)
