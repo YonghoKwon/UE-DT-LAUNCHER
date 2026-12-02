@@ -62,10 +62,10 @@ def main():
             path=root/'server'/name
             if path.exists():support['server/'+name]={'path':str(path),'sha256':sha256(path)}
         packages={}
-        for edition,roles in [('General',['launcher']),('Developer',['launcher','developer'])]:
+        for edition,role in [('General','launcher'),('Developer','developer')]:
             path=root/('UeDtLauncher-'+edition+'-'+args.rid+'-UNSIGNED-DEV.zip')
             with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as package:
-                for role in roles:package.write(binaries[role]['path'],Path(binaries[role]['path']).name)
+                package.write(binaries[role]['path'],Path(binaries[role]['path']).name)
             packages[edition]={'path':str(path),'sha256':sha256(path)}
         if inputs!=input_inventory(snapshot):raise ValueError('Frozen product build inputs changed')
         record.update(success=True,phase='complete',binaries=binaries,fixtureAssets=assets,supportFiles=support,packages=packages)
