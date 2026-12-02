@@ -10,27 +10,35 @@ namespace UeDtLauncher.Gui;
 internal sealed class LauncherGuiInstance : IDisposable
 {
     private readonly SingleInstanceLock _lease;
+    private readonly string _pipeName;
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource<Func<CancellationToken, Task<bool>>> _activation =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _listener;
+    private readonly object _configGate = new();
+    private ConfigListener? _configListener;
+    private Task _retiredConfigListeners = Task.CompletedTask;
+
+    private sealed record ConfigListener(string Name, CancellationTokenSource Stop, Task Listen)
+    {
+        internal async Task RetireAsync()
+        {
+            Stop.Cancel();
+            try { await Listen.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            finally { Stop.Dispose(); }
+        }
+    }
 
     private LauncherGuiInstance(string pipeName, SingleInstanceLock lease, string? configPath)
     {
         _lease = lease;
+        _pipeName = pipeName;
         // Publish a receiver before Avalonia starts loading fonts, assets and the window.
         var server = CreateReceiver(pipeName);
-        if (configPath is null)
-        {
-            _listener = ListenAsync(pipeName, server, _stop.Token);
-            return;
-        }
-        var configPipe = ConfigPipe(pipeName, configPath);
-        NamedPipeServerStream configReceiver;
-        try { configReceiver = CreateReceiver(configPipe); }
+        try { if (configPath is not null) BindConfigPath(configPath); }
         catch { server.Dispose(); _stop.Dispose(); throw; }
-        _listener = Task.WhenAll(ListenAsync(pipeName, server, _stop.Token),
-            ListenAsync(configPipe, configReceiver, _stop.Token));
+        _listener = ListenAsync(pipeName, server, _stop.Token);
     }
 
     internal static LauncherGuiInstance? AcquireOrActivate(string preferencesPath, LauncherEdition edition,
@@ -91,7 +99,7 @@ internal sealed class LauncherGuiInstance : IDisposable
         TimeSpan? wait = null)
     {
         var (pipe, lockPath) = Endpoint(preferencesPath, edition);
-        var activationPipe = explicitConfig ? ConfigPipe(pipe, configPath!) : pipe;
+        var activationPipe = explicitConfig ? ConfigPipe(pipe, Path.GetFullPath(configPath!)) : pipe;
         using var timeout = new CancellationTokenSource(wait ?? TimeSpan.FromSeconds(activateOnly ? 2 : 30));
         var token = timeout.Token;
         var acknowledgement = new byte[1];
@@ -99,7 +107,8 @@ internal sealed class LauncherGuiInstance : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
-                if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease))
+                if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease,
+                        distinguishWindowsContention: OperatingSystem.IsWindows()))
                 {
                     try { return (new(pipe, lease!, configPath), false); }
                     catch { lease!.Dispose(); throw; }
@@ -127,6 +136,22 @@ internal sealed class LauncherGuiInstance : IDisposable
         pipe + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())))[..32];
 
     internal void SetActivationHandler(Func<CancellationToken, Task<bool>> activate) => _activation.SetResult(activate);
+
+    internal void BindConfigPath(string configPath)
+    {
+        var name = ConfigPipe(_pipeName, Path.GetFullPath(configPath));
+        lock (_configGate)
+        {
+            _stop.Token.ThrowIfCancellationRequested();
+            if (_configListener?.Name == name) return;
+            var receiver = CreateReceiver(name);
+            var stop = new CancellationTokenSource();
+            var previous = _configListener;
+            _configListener = new(name, stop, ListenAsync(name, receiver, stop.Token));
+            if (previous is not null)
+                _retiredConfigListeners = Task.WhenAll(_retiredConfigListeners, previous.RetireAsync());
+        }
+    }
 
     private static NamedPipeServerStream CreateReceiver(string name) => new(name, PipeDirection.InOut, 1,
         PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -163,8 +188,14 @@ internal sealed class LauncherGuiInstance : IDisposable
 
     public void Dispose()
     {
-        _stop.Cancel();
-        try { _listener.GetAwaiter().GetResult(); }
+        Task retired;
+        lock (_configGate)
+        {
+            _stop.Cancel();
+            retired = _configListener is { } current
+                ? Task.WhenAll(_retiredConfigListeners, current.RetireAsync()) : _retiredConfigListeners;
+        }
+        try { Task.WhenAll(_listener, retired).GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { }
         finally
         {

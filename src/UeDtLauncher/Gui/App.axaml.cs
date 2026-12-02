@@ -105,7 +105,10 @@ public sealed partial class App : Application
         desktop.Exit += (_, _) => LauncherUpdateStartup.EndStaging();
     }
 
-    private static void BindActivation(LauncherGuiInstance instance, MainWindow window) =>
+    internal static void BindActivation(LauncherGuiInstance instance, MainWindow window)
+    {
+        window.BindActivationConfiguration = instance.BindConfigPath;
         instance.SetActivationHandler(token => Dispatcher.UIThread.InvokeAsync(
             window.OpenFromTray, DispatcherPriority.Normal, token).GetTask());
+    }
 }

@@ -23,10 +23,19 @@ config=/dt/config/server.json
 openssl pkey -pubin -in release-public.pem -outform DER | openssl dgst -sha256
 ```
 
-**Windows 사용자 / 런처**. 같은 에디션의 프로필을 EXE 옆에 둡니다. **이 PC 등록**에서 배포 대상을 확인하고 **프로필 발급 출처 확인**에서 서명 키와 지문을 대조합니다. **1 요청 만들기**에서 운영자가 배정한 PC 이름을 입력해 **등록 요청 만들기**를 누릅니다. **2 관리자에게 전달**에서 **요청 파일 경로 복사**로 `.enroll.json`의 위치를 찾고 해당 파일을 운영자에게 전달합니다. 창을 닫았다가 열면 저장된 요청으로 이어집니다. 또는 아래 준비 명령을 실행합니다.
+**Windows 실제 실행 사용자 / 런처**. 관리자 배치 후 평소 사용할 계정으로 로그인합니다. 같은 에디션의 프로필을 EXE 옆에 둡니다. **이 PC 등록**에서 배포 대상을 확인하고 **프로필 발급 출처 확인**에서 서명 키와 지문을 대조합니다. **1 요청 만들기**에서 운영자가 배정한 PC 이름을 입력해 **등록 요청 만들기**를 누릅니다. **2 관리자에게 전달**에서 **요청 파일 경로 복사**로 `.enroll.json`의 위치를 찾고 해당 파일을 운영자에게 전달합니다. 창을 닫았다가 열면 저장된 요청으로 이어집니다. 이 계정의 LocalAppData에 키와 마법사 설정을 저장합니다. 다른 관리자 계정에서 시작한 요청은 그 계정에 결속됩니다. 표준 사용자는 자신의 이름으로 다시 등록합니다.
+
+**Windows 실제 실행 사용자 / PowerShell**. CLI로 등록하려면 [현재 경로 확인](clients/windows.md#시작과-바로가기)에서 EXE, LocalAppData, TEMP 위치를 확인하고 이 사용자에게 쓰기 권한이 있는 작업 폴더를 지정합니다. 준비와 완료를 같은 계정에서 실행합니다.
 
 ```powershell
-.\UeDtLauncher.exe enroll prepare --profile .\company-enrollment.json --name demo-pc --output .\enrollment | Out-Host
+# 이 PC에 맞게 바꿀 값
+$Launcher = 'E:\DT\Launcher\UeDtLauncher.exe'
+$Profile = 'E:\DT\Launcher\company-enrollment.json'
+$UserWork = 'E:\DT\UserSetup'
+$PcName = 'demo-pc'
+# 등록 요청 만들기
+$RequestFolder = Join-Path $UserWork 'enrollment'
+& $Launcher enroll prepare --profile $Profile --name $PcName --output $RequestFolder | Out-Host
 ```
 
 **Linux 사용자 / CLI가 있는 사용자 터미널**
@@ -61,10 +70,15 @@ read -r -p '미리보기 fingerprint: ' fingerprint
 "$server" client-enroll "${args[@]}" --confirm "$fingerprint"
 ```
 
-**PC 사용자 / 처음 요청한 같은 PC**. 등록 완료 통보를 받고 GUI의 **전달 후 등록 확인**을 누르면 **3 등록 확인**이 시작됩니다. 같은 프로필과 세션으로 아래 명령을 실행할 수도 있습니다.
+**PC 사용자 / 처음 요청한 같은 PC와 계정**. 등록 완료 통보를 받고 GUI의 **전달 후 등록 확인**을 누르면 **3 등록 확인**이 시작됩니다. CLI 사용자는 앞서 준비에 사용한 PowerShell 변수와 같은 프로필·세션 파일을 사용해 완료합니다.
 
 ```powershell
-.\UeDtLauncher.exe enroll finish --profile .\company-enrollment.json --session .\enrollment\enrollment-session.json --output .\launcher.config.json | Out-Host
+# 이 PC에 맞게 바꿀 값
+$ConfigName = 'launcher.config.json'
+# 등록 확인 및 사용자 설정 저장
+$Config = Join-Path $UserWork $ConfigName
+$Session = Join-Path $RequestFolder 'enrollment-session.json'
+& $Launcher enroll finish --profile $Profile --session $Session --output $Config | Out-Host
 ```
 
 ```bash

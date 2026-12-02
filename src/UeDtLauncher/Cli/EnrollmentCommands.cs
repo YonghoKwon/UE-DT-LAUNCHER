@@ -73,13 +73,14 @@ public static partial class Program
     internal static DevicePublicKey EnrollmentPublicKey(string name, string keyId, ManagedLauncherPathLayout? layout, bool create = true,
         bool allowLegacyName = false)
     {
-        var path = DeviceCredentials.PathFor(name, layout);
-        if (create && !File.Exists(path))
+        DevicePrivateKey existing;
+        try { existing = DeviceCredentials.ReadForCurrentSession(name, layout); }
+        catch (IOException error) when (create && DeviceAuthenticationDiagnostics.IsMissing(error))
         {
             try { return DeviceCredentials.Generate(name, keyId, layout); }
-            catch (IOException) when (File.Exists(path)) { /* Another prepare published the credential. */ }
+            catch (IOException) when (File.Exists(DeviceCredentials.PathFor(name, layout)))
+            { existing = DeviceCredentials.ReadForCurrentSession(name, layout); }
         }
-        var existing = DeviceCredentials.Read(name, layout);
         if (!string.Equals(existing.KeyId, keyId, StringComparison.Ordinal))
         {
             if (!allowLegacyName)
@@ -93,7 +94,7 @@ public static partial class Program
     }
 
     internal static async Task<int> RunEnrollmentWizardAsync(string[] args, TextWriter? output = null,
-        Func<string, string?>? finishShortcuts = null)
+        Func<string, EnrollmentShortcuts>? finishShortcuts = null)
     {
         output ??= Console.Out;
         var names = args[0] switch

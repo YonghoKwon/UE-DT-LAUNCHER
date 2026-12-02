@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -50,13 +51,45 @@ internal sealed record EnrollmentSession(
     [property: JsonRequired] DeviceEnrollmentBundle Bundle);
 
 internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, bool HasObservation, string RequestSha256);
-internal sealed record EnrollmentCompletion(bool Confirmed, string ReportPath, DoctorReport Doctor, string? ShortcutNotice);
+internal sealed record EnrollmentShortcuts(string? Notice, bool ProfileConflict = false);
+internal sealed record EnrollmentCompletion(bool Confirmed, string ReportPath, DoctorReport Doctor, EnrollmentShortcuts? Shortcuts)
+{
+    internal string? ShortcutNotice => Shortcuts?.Notice;
+}
 
 internal static class EnrollmentWizard
 {
     internal const string ProfileFileName = "company-enrollment.json";
     internal const string SessionFileName = "enrollment-session.json";
     private const int MaxInputBytes = 32 * 1024;
+
+    [SupportedOSPlatform("windows")]
+    internal static string WindowsUserConfiguration(string launcherDirectory)
+    {
+        var scope = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launcherDirectory)).ToUpperInvariant();
+        var digest = Digest(Encoding.UTF8.GetBytes(scope + "\n" + LauncherBuildInfo.Profile));
+        return Path.Combine(WindowsPortableStorage.LocalDataRoot(), "profiles", digest, "launcher.config.json");
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static bool IsWindowsUserConfiguration(string path, string launcherDirectory)
+    {
+        try { return SafePath.FileSystemComparer.Equals(path, WindowsUserConfiguration(launcherDirectory)); }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void CheckWindowsTemporaryStorage()
+    {
+        try
+        {
+            using var probe = new FileStream(Path.Combine(Path.GetTempPath(), $"ue-dt-{Guid.NewGuid():N}.tmp"),
+                FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            probe.WriteByte(0);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { throw new CliArgumentException("현재 사용자 계정의 TEMP 폴더에 쓸 수 없습니다. 관리자에게 이 계정의 임시 경로와 권한을 확인해 달라고 요청하세요."); }
+    }
 
     internal static async Task<EnrollmentProfile> ReadProfileAsync(string path)
     {
@@ -70,6 +103,7 @@ internal static class EnrollmentWizard
         var profile = await ReadProfileAsync(profilePath);
         if (displayedProfile is not null && profile != displayedProfile) throw new InvalidDataException("The displayed enrollment profile changed.");
         var keyId = KeyId(name);
+        if (OperatingSystem.IsWindows()) CheckWindowsTemporaryStorage();
         var layout = DeviceCredentials.StorageLayout("portable");
         if (CredentialStore.Exists(name, layout))
             throw new CliArgumentException("이 이름으로 저장된 Bearer 자격이 있습니다. 다른 PC 이름을 입력하세요.");
@@ -118,7 +152,7 @@ internal static class EnrollmentWizard
     }
 
     internal static async Task<EnrollmentCompletion> FinishAsync(string profilePath, string sessionPath, string output,
-        EnrollmentProfile? displayedProfile = null, Func<string, string?>? finishShortcuts = null,
+        EnrollmentProfile? displayedProfile = null, Func<string, EnrollmentShortcuts>? finishShortcuts = null,
         string? displayedRequestSha256 = null)
     {
         var profile = await ReadProfileAsync(profilePath);
@@ -157,14 +191,14 @@ internal static class EnrollmentWizard
             throw ChangedRequest();
         await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, RequestSha256 = requestSha256,
             Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
-        string? shortcutNotice = null;
+        EnrollmentShortcuts? shortcuts = null;
         if (confirmed)
         {
             await PublishUnchangedAsync(configurationPath, configBytes);
             if (OperatingSystem.IsWindows())
-                shortcutNotice = finishShortcuts is null ? CompleteWindowsShortcuts(configurationPath) : finishShortcuts(configurationPath);
+                shortcuts = finishShortcuts is null ? CompleteWindowsShortcuts(configurationPath) : finishShortcuts(configurationPath);
         }
-        return new(confirmed, reportPath, doctor, shortcutNotice);
+        return new(confirmed, reportPath, doctor, shortcuts);
     }
 
     private static string RequestDigest(EnrollmentSession session) =>
@@ -223,23 +257,23 @@ internal static class EnrollmentWizard
         return bytes;
     }
 
-    internal static string? CompleteWindowsShortcuts(string configurationPath,
-        Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null)
+    internal static EnrollmentShortcuts CompleteWindowsShortcuts(string configurationPath,
+        Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null, bool switchProfile = false)
     {
         LauncherShortcutsResult result;
-        try { result = (create ?? WindowsIntegration.CreateLauncherShortcuts)(configurationPath); }
+        try { result = create?.Invoke(configurationPath) ?? Program.CreateEditionShortcuts(configurationPath, switchProfile); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
             NotSupportedException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
         {
             result = new([], [new("launcher", "storage-failed")]);
         }
 
-        if (result.Failures.Count == 0) return null;
+        if (result.Failures.Count == 0) return new(null);
         using var notice = new StringWriter();
         notice.WriteLine("등록을 완료했습니다. 만들지 못한 바로가기가 있습니다.");
         Program.WriteShortcutFailures(result.Failures, notice, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
         notice.WriteLine("문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다.");
-        return notice.ToString().TrimEnd();
+        return new(notice.ToString().TrimEnd(), result.Failures.Any(failure => failure.Code == "shortcut-profile-conflict"));
     }
 
     private static string KeyId(string name)

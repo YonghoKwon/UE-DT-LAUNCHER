@@ -51,6 +51,17 @@ internal sealed class WindowsShellLink : IDisposable
         set => _link.SetArguments(value);
     }
 
+    internal string Description
+    {
+        get
+        {
+            var value = new StringBuilder(MaxPath);
+            _link.GetDescription(value, value.Capacity);
+            return value.ToString();
+        }
+        set => _link.SetDescription(value);
+    }
+
     internal string WorkingDirectory
     {
         get

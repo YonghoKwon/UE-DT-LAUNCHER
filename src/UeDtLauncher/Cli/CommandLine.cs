@@ -127,7 +127,7 @@ public static partial class Program
         output.WriteLine("설치·실행");
         output.WriteLine("  " + RunUsage);
         output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
-        output.WriteLine("  shortcuts create --config <display-config.json> (Windows)");
+        output.WriteLine("  shortcuts create --config <display-config.json> [--switch-profile] (Windows)");
         output.WriteLine("  --cli는 명령이 없으면 run을 사용합니다.");
         output.WriteLine();
         output.WriteLine("점검·복구");

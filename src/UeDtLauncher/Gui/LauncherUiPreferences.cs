@@ -24,10 +24,9 @@ public sealed record LauncherUiPreferences(double TextScale = 1, bool HighContra
                 return Path.Combine(directory, FileName);
             }
 
-            var userConfigDirectory = OperatingSystem.IsWindows()
-                ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
-                : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME")
-                    ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
+            if (OperatingSystem.IsWindows()) return Path.Combine(WindowsPortableStorage.LocalDataRoot(), FileName);
+            var userConfigDirectory = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME")
+                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
             return Path.Combine(userConfigDirectory, "UE-DT Launcher", FileName);
         }
     }

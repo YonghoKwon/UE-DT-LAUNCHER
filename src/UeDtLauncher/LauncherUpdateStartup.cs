@@ -151,9 +151,10 @@ internal static class LauncherUpdateStartup
                 return false;
             }
             var initial = update.ReadState();
-            var configBoundShortcut = Program.StartsShortcutGui(args);
-            var activationConfig = gui && LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: _root)
-                .ConfigSource == LauncherConfigSource.Explicit ? configPath : null;
+            var configBoundShortcut = gui && OperatingSystem.IsWindows();
+            var activationConfig = configBoundShortcut ? configPath : null;
+            // A slot built before direct-start binding still honors the explicit shortcut entry.
+            var launchArgs = configBoundShortcut ? [WindowsIntegration.ShortcutGuiCommand, "--config", configPath] : args;
             TrialProcess? promoted = null;
             var lockUnavailable = false;
             SingleInstanceLock? lease = null;
@@ -168,7 +169,7 @@ internal static class LauncherUpdateStartup
                     if (!ownsSession && ActivateExistingGui(activationConfig)) return true;
                     if (ownsSession && state.Pending is { } pending)
                     {
-                        promoted = TryCandidate(update, config, state, pending, args, gui, configPath, configBoundShortcut);
+                        promoted = TryCandidate(update, config, state, pending, launchArgs, gui, configPath, configBoundShortcut);
                         if (promoted is null) state = update.ReadState();
                     }
                     initial = state;
@@ -202,7 +203,6 @@ internal static class LauncherUpdateStartup
                 return true;
             }
             if (cli && update.Notice is { } status) Console.Error.WriteLine(status);
-            var launchArgs = args;
             using var normal = UseKnownSlot(update.ConfirmedSlots(initial), (slot, token) =>
             {
                 update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();

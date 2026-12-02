@@ -164,7 +164,7 @@ public sealed partial class MainWindow : Window
     {
         if (_startupInitialized) return;
         _startupInitialized = true;
-        if (!File.Exists(ConfigPath) || _configurationError is not null)
+        if (_configurationError is not null)
         {
             _viewModel.GeneralState = GeneralLauncherState.ConfigurationRequired;
             CaptureStartupFailure();
@@ -180,6 +180,15 @@ public sealed partial class MainWindow : Window
         }
         try
         {
+            if (OperatingSystem.IsWindows() && !_config.IsManagedDeployment && _config.SchemaVersion == 3 &&
+                _config.Security.AuthenticationMode == "request-signature-v1" && _config.Security.CredentialName is { } name)
+            {
+                // Startup can recover the current account's private key ACL. Read-only
+                // diagnostics use the ordinary reader and leave the filesystem alone.
+                try { _ = DeviceCredentials.ReadForCurrentSession(name, DeviceCredentials.StorageLayout("portable")); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+                    System.Security.Cryptography.CryptographicException or JsonException) { }
+            }
             var serviceAvailable = await RefreshAgentStatusAsync();
             if (_config.IsManagedDeployment && !serviceAvailable)
             {
@@ -212,11 +221,9 @@ public sealed partial class MainWindow : Window
 
     private static (LauncherConfig Config, Exception? Error) ReadDisplayConfig(string path)
     {
-        if (!File.Exists(path))
-            return (new LauncherConfig(), new FileNotFoundException("Launcher display configuration is missing."));
         try
         {
-            var parsed = JsonSerializer.Deserialize<LauncherConfig>(File.ReadAllText(path), JsonFiles.Options)
+            var parsed = JsonSerializer.Deserialize<LauncherConfig>(ReadDisplayText(path), JsonFiles.Options)
                 ?? throw new ArgumentException("Launcher configuration is empty.");
             if (parsed.Projects is null || parsed.Security is null || parsed.Performance is null ||
                 parsed.Projects.Any(p => p is null || string.IsNullOrWhiteSpace(p.ProjectId) || p.VisibleToProfiles is null || p.VisibleToProfiles.Any(v => v is null)))
@@ -225,9 +232,28 @@ public sealed partial class MainWindow : Window
                 if (string.IsNullOrWhiteSpace(project.DisplayName)) project.DisplayName = project.ProjectId;
             return (parsed, null);
         }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (new LauncherConfig(), new FileNotFoundException("Launcher display configuration is missing."));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return (new LauncherConfig(), new ConfigurationAccessException());
+        }
         catch (Exception error)
         {
             return (new LauncherConfig(), error);
+        }
+    }
+
+    private static string ReadDisplayText(string path)
+    {
+        try { return File.ReadAllText(path); }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() &&
+            EnrollmentWizard.IsWindowsUserConfiguration(path, LauncherUpdateStartup.BaseDirectory))
+        {
+            WindowsPortableStorage.RepairOwnedFile(path, requireProtectedAcl: false);
+            return File.ReadAllText(path);
         }
     }
 
@@ -244,16 +270,18 @@ public sealed partial class MainWindow : Window
         ResetProjectCards();
         if (_configurationError is { } failure)
         {
-            var missing = failure is FileNotFoundException;
-            var error = LauncherUiError.From(missing
-                ? new AgentOperationException("not-configured", Guid.NewGuid().ToString("N"), "Launcher display configuration is missing.")
-                : new ArgumentException("Invalid launcher configuration.", failure));
+            var error = LauncherUiError.From(failure switch
+            {
+                FileNotFoundException => new AgentOperationException("not-configured", Guid.NewGuid().ToString("N"), "Launcher display configuration is missing."),
+                ConfigurationAccessException => failure,
+                _ => new ArgumentException("Invalid launcher configuration.", failure)
+            });
             _presentation.Title = "런처 설정을 확인해 주세요.";
             RecordDeveloperHistory("화면 설정", "확인", LauncherHistoryResult.Failed);
             SetErrorDetails(error);
             if (!_startupInitialized) _startupSupportId = error.SupportId;
             _installState = "설정 확인 필요";
-            _installDetail = missing && IsDeveloper ? $"설정 파일이 없습니다: {ConfigPath}" : error.Message;
+            _installDetail = error.Message;
             _viewModel.GeneralState = GeneralLauncherState.ConfigurationRequired;
         }
 

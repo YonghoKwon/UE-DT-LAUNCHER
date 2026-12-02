@@ -8,13 +8,13 @@ namespace UeDtLauncher.Gui;
 public sealed partial class MainWindow
 {
     private static string EnrollmentProfilePath => Path.Combine(LauncherUpdateStartup.BaseDirectory, EnrollmentWizard.ProfileFileName);
-    private string EnrollmentDirectory => ConfigPath + ".enrollment";
+    internal Action<string>? BindActivationConfiguration { get; set; }
     private bool CanOpenEnrollment => OperatingSystem.IsWindows() && _configurationError is FileNotFoundException &&
         File.Exists(EnrollmentProfilePath);
 
     private Task OpenEnrollmentAsync() => OpenEnrollmentAsync(EnrollmentProfilePath);
 
-    internal async Task OpenEnrollmentAsync(string profilePath, Func<string, string?>? finishShortcuts = null)
+    internal async Task OpenEnrollmentAsync(string profilePath, Func<string, EnrollmentShortcuts>? finishShortcuts = null)
     {
         var dialog = new Window
         {
@@ -36,6 +36,8 @@ public sealed partial class MainWindow
             "enrollment-request-path", "전달할 등록 요청 파일");
         var prepare = new Button { Content = "등록 요청 만들기", IsEnabled = false };
         var finish = new Button { Content = "전달 후 등록 확인", IsEnabled = false, IsVisible = false };
+        var switchShortcuts = Identify(new Button { Content = "이 설정으로 바로가기 전환", IsVisible = false },
+            "enrollment-switch-shortcuts", "이 설정으로 바로가기 전환");
         var copyRequest = Identify(SecondaryButton("요청 파일 경로 복사", async (_, _) => await CopyPathAsync(request.Text), 40),
             "enrollment-copy-request-path", "요청 파일 경로 복사");
         var report = Identify(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, IsVisible = false },
@@ -49,9 +51,11 @@ public sealed partial class MainWindow
         foreach (var label in steps) label.Margin = new Thickness(0, 0, 18, 0);
         var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12,
             Children = { profileSummary, profileDetails, stepList, stepStatus, nameLabel, name, prepare, request,
-                copyRequest, finish, status, report, copyReport, copyFeedback } };
+                copyRequest, finish, switchShortcuts, status, report, copyReport, copyFeedback } };
         dialog.Content = new ScrollViewer { Content = panel };
-        var sessionPath = Path.Combine(EnrollmentDirectory, EnrollmentWizard.SessionFileName);
+        var output = ConfigPath;
+        var directory = output + ".enrollment";
+        var sessionPath = Path.Combine(directory, EnrollmentWizard.SessionFileName);
         var confirmed = false;
         var busy = false;
         EnrollmentProfile? displayedProfile = null;
@@ -97,6 +101,21 @@ public sealed partial class MainWindow
         {
             try
             {
+                if (OperatingSystem.IsWindows() && _startupOptions.ConfigSource == LauncherConfigSource.Missing)
+                {
+                    output = EnrollmentWizard.WindowsUserConfiguration(LauncherUpdateStartup.BaseDirectory);
+                    directory = output + ".enrollment";
+                    sessionPath = Path.Combine(directory, EnrollmentWizard.SessionFileName);
+                    var stored = ReadDisplayConfig(output).Error;
+                    if (stored is null)
+                    {
+                        status.Text = "현재 사용자 계정에 등록된 설정이 있습니다.";
+                        FinishLabel("등록된 설정 열기");
+                        finish.IsEnabled = finish.IsVisible = true;
+                        return;
+                    }
+                    if (stored is not FileNotFoundException) throw stored;
+                }
                 var profile = await EnrollmentWizard.ReadProfileAsync(profilePath);
                 if (profile.Role != LauncherBuildInfo.Profile)
                 {
@@ -114,9 +133,9 @@ public sealed partial class MainWindow
                     if (session.Profile != profile) throw new InvalidDataException("Enrollment profile changed.");
                     name.Text = session.Bundle.ClientId;
                     name.IsReadOnly = true;
-                    var prepared = await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, EnrollmentDirectory, displayedProfile);
+                    var prepared = await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, directory, displayedProfile);
                     string? previousReport;
-                    try { previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, ConfigPath, prepared.RequestSha256); }
+                    try { previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, output, prepared.RequestSha256); }
                     finally { ShowRequest(prepared); }
                     if (previousReport is not null)
                     {
@@ -156,7 +175,12 @@ public sealed partial class MainWindow
         {
             prepare.IsEnabled = false;
             busy = true;
-            try { ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, name.Text?.Trim() ?? "", EnrollmentDirectory, displayedProfile)); }
+            try
+            {
+                if (OperatingSystem.IsWindows() && EnrollmentWizard.IsWindowsUserConfiguration(output, LauncherUpdateStartup.BaseDirectory))
+                    WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(output)!);
+                ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, name.Text?.Trim() ?? "", directory, displayedProfile));
+            }
             catch (CliArgumentException error) { status.Text = error.Message; prepare.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             {
@@ -167,8 +191,19 @@ public sealed partial class MainWindow
         };
         finish.Click += async (_, _) =>
         {
-            if (busy || displayedRequest is null) return;
+            if (busy) return;
             if (confirmed) { dialog.Close(); return; }
+            if (displayedRequest is null)
+            {
+                if (ReadDisplayConfig(output).Error is not null)
+                {
+                    status.Text = "등록된 설정을 읽을 수 없습니다. 이 계정의 설정과 바로가기를 확인하세요.";
+                    return;
+                }
+                confirmed = true;
+                dialog.Close();
+                return;
+            }
             finish.IsEnabled = false;
             busy = true;
             var close = false;
@@ -178,7 +213,7 @@ public sealed partial class MainWindow
             status.Text = "배포 서버에서 등록과 권한을 확인 중입니다.";
             try
             {
-                var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, ConfigPath, displayedProfile,
+                var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, output, displayedProfile,
                     finishShortcuts, displayedRequest.RequestSha256);
                 confirmed = result.Confirmed;
                 if (confirmed)
@@ -186,7 +221,8 @@ public sealed partial class MainWindow
                     if (result.ShortcutNotice is { } notice)
                     {
                         status.Text = notice;
-                        FinishLabel("계속");
+                        switchShortcuts.IsVisible = result.Shortcuts?.ProfileConflict == true;
+                        FinishLabel(switchShortcuts.IsVisible ? "기존 바로가기 유지" : "계속");
                         finish.IsEnabled = true;
                     }
                     else close = true;
@@ -209,9 +245,28 @@ public sealed partial class MainWindow
             }
             if (close) dialog.Close();
         };
+        switchShortcuts.Click += (_, _) =>
+        {
+            var result = EnrollmentWizard.CompleteWindowsShortcuts(output, switchProfile: true);
+            switchShortcuts.IsVisible = false;
+            if (result.Notice is { } notice)
+            {
+                status.Text = notice;
+                FinishLabel("계속");
+            }
+            else dialog.Close();
+        };
         await dialog.ShowDialog(PresentationWindow);
         if (confirmed && !_windowClosed)
         {
+            try { BindActivationConfiguration?.Invoke(output); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                MarkError(new LauncherConfigActivationException(), "등록된 설정으로 창을 전환하지 못했습니다", showDialog: false);
+                return;
+            }
+            _configDraft = output;
+            if (_configPathBox is not null) _configPathBox.Text = output;
             LoadConfig();
             Build();
             await RebindUserLoggerAsync();

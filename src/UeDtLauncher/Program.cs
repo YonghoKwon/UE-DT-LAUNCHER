@@ -114,7 +114,7 @@ public static partial class Program
                 var startup = OperatingSystem.IsWindows() ? DiscoverStartup(args) : null;
                 using var instance = isTrial ? null :
                     LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
-                        startup?.ConfigPath, startup?.ConfigSource == LauncherConfigSource.Explicit);
+                        startup?.ConfigPath, startup is not null);
                 if (!isTrial && instance is null) return 0;
                 return BuildAvaloniaApp()
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)

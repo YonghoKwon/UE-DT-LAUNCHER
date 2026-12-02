@@ -30,7 +30,7 @@ public static partial class Program
         catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { }
         var guidance = startup?.ConfigExists == true
             ? $"{failure.Message}\n설정과 연결을 진단하려면 확인을 누르세요."
-            : "바로가기에서 지정한 런처 설정을 확인하거나 관리자에게 화면 설정을 요청하세요.";
+            : $"{failure.Message}\n바로가기에서 지정한 런처 설정 또는 실행 파일 옆의 화면 설정을 확인하세요.";
         var response = MessageBox(IntPtr.Zero, $"{guidance}\n\n지원 ID: {failure.SupportId}\nCtrl+C로 안내를 복사할 수 있습니다.",
             title, errorIcon | (startup?.ConfigExists == true ? okCancel : 0));
         if (response == ok && startup?.ConfigExists == true)

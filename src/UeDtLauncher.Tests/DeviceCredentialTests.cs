@@ -86,6 +86,41 @@ public sealed class DeviceCredentialTests
     }
 
     [Fact]
+    public void WindowsRepairsSameOwnerAccessAndPreservesAStorageDeny()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new CredentialFixture();
+        DeviceCredentials.Generate("device", "id", fixture.Layout);
+        var file = new FileInfo(DeviceCredentials.PathFor("device", fixture.Layout));
+        var original = file.GetAccessControl();
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User!;
+        try
+        {
+            var restricted = new FileSecurity();
+            restricted.SetOwner(user);
+            restricted.SetAccessRuleProtection(true, false);
+            restricted.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.ReadAttributes, AccessControlType.Allow));
+            restricted.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+            file.SetAccessControl(restricted);
+            Assert.False(DeviceCredentials.Inspect("device", fixture.Layout).Ready);
+            WindowsPortableStorage.RepairOwnedFile(file.FullName, requireProtectedAcl: true);
+            Assert.Equal("id", DeviceCredentials.Read("device", fixture.Layout).KeyId);
+
+            var denied = file.GetAccessControl();
+            denied.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.ReadData, AccessControlType.Deny));
+            file.SetAccessControl(denied);
+            Assert.Throws<UnauthorizedAccessException>(() =>
+            {
+                if (OperatingSystem.IsWindows()) WindowsPortableStorage.RepairOwnedFile(file.FullName, requireProtectedAcl: true);
+            });
+            Assert.False(DeviceCredentials.Inspect("device", fixture.Layout).Ready);
+        }
+        finally { file.SetAccessControl(original); }
+    }
+
+    [Fact]
     public void Linux_LinksAndWritableDirectoryAreRejected()
     {
         if (!OperatingSystem.IsLinux()) return;

@@ -11,6 +11,7 @@ public sealed class AgentOperationException(string code,string correlationId,str
     public DeviceAuthenticationIdentity? AuthenticationIdentity { get; init; }
 }
 public sealed class AgentConnectionException(Exception inner) : IOException("Update service connection unavailable.",inner);
+internal sealed class ConfigurationAccessException() : IOException("The current account cannot read the launcher configuration.");
 public static class LauncherFailure
 {
     public static string Code(Exception error)
@@ -20,6 +21,7 @@ public static class LauncherFailure
             if(ex is AgentOperationException agent) return agent.ErrorCode;
             if(ex is DeviceAuthenticationException authentication) return authentication.Code;
             if(ex is SigningKeyMismatchException) return "signing-key-mismatch";
+            if(ex is ConfigurationAccessException) return "configuration-access-denied";
             if(ex is HttpStatusFailureException status) return status.Code;
             if(ex is NoPromotedReleaseException) return "no-promoted-release";
             if(ex is RuntimeDataException) return "runtime-data-unavailable";

@@ -3,7 +3,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
 {
     public static LauncherUiError From(Exception error)
     {
-        var code=LauncherFailure.Code(error);
+        var code=error is LauncherConfigActivationException ? "configuration-activation-failed" : LauncherFailure.Code(error);
         string? id=null;
         for(Exception? e=error;e is not null;e=e.InnerException)
         {
@@ -16,7 +16,8 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
         var message=code switch
         {
             "rate-limited" or "stale-challenge" or "authentication-failed" or "credential" or
-                "credential-name-mismatch" or "credential-missing" or "signing-key-mismatch" => GuidedMessage(error),
+                "credential-name-mismatch" or "credential-missing" or "credential-access-denied" or
+                "configuration-access-denied" or "signing-key-mismatch" => GuidedMessage(error),
             "no-authorized-release" => "아직 공개된 버전이 없습니다. 담당자가 공개하면 표시됩니다.",
             "server-unavailable" => "서버에 연결할 수 없습니다. 사내망 연결을 확인한 뒤 다시 확인을 누르세요.",
             "disk-full" => "설치할 공간이 부족합니다. 드라이브를 정리한 뒤 다시 시도하세요.",
@@ -25,6 +26,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
             "storage-failed"=>"파일을 처리할 수 없습니다. 저장 공간과 파일 사용 여부를 확인해 주세요.",
             "timeout"=>"연결 또는 작업 대기 시간이 초과됐습니다. 연결 상태를 확인한 뒤 같은 작업을 다시 시도해 주세요.",
             "not-configured" or "configuration-invalid"=>"런처 설정이 필요합니다. 관리자에게 문의해 주세요.",
+            "configuration-activation-failed"=>"지정한 설정으로 창을 열지 못했습니다. 알림 영역에서 완전 종료한 뒤 원하는 바로가기를 다시 열어 주세요.",
             "runtime-blocked"=>(error.GetBaseException() as RuntimeBlockedException)?.Observation.State == RuntimeState.Running
                 ? "실행 중—프로그램을 종료한 뒤 다시 시도해 주세요."
                 : "실행 상태 확인이 필요합니다. 관리자 점검 후 다시 시도해 주세요.",
@@ -36,7 +38,9 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
             "maintenance-partial"=>"일부 파일을 정리하지 못했습니다. 사용 중인 파일과 접근 권한을 확인한 뒤 정리를 다시 시도해 주세요.",
             _=>"작업을 완료하지 못했습니다. 다시 확인하거나 지원 ID와 함께 관리자에게 문의해 주세요."
         };
-        return new(IsSupportTag(code) ? code : "unknown",message,IsSupportTag(id) ? id! : Guid.NewGuid().ToString("N"),DiagnosticRedactor.Redact(error.ToString()));
+        var detail = code is "file-access-denied" or "configuration-access-denied" or "credential-access-denied"
+            ? message : DiagnosticRedactor.Redact(error.ToString());
+        return new(IsSupportTag(code) ? code : "unknown",message,IsSupportTag(id) ? id! : Guid.NewGuid().ToString("N"),detail);
     }
 
     private static string GuidedMessage(Exception error)

@@ -372,10 +372,11 @@ public sealed partial class MainWindow
         var refresh = EnterpriseButton("프로그램 목록 다시 확인", "catalog-retry",
             async (_, _) => await RefreshSelectionStatusAsync(), primary: true, icon: LauncherIconKind.Refresh);
         SetShortcut(refresh, Key.F6, "프로그램 목록과 설치 상태 확인");
-        return EmptyState(id, LauncherIconKind.Warning, "프로그램 목록을 확인할 수 없습니다.",
-            _hasAuthorizedCatalog && HasProject
-                ? "이전 확인 결과입니다. 연결을 확인한 뒤 프로그램 목록을 다시 확인해 주세요."
-                : "연결을 확인한 뒤 프로그램 목록을 다시 확인해 주세요.",
+        var guidance = LauncherGuidance.For(_presentation.ErrorCode ?? "unknown");
+        var detail = $"{guidance.Message} {guidance.NextAction}";
+        if (_hasAuthorizedCatalog && HasProject) detail = $"아래 목록은 이전 확인 결과입니다. {detail}";
+        if (LauncherUiError.IsSupportTag(_presentation.SupportId)) detail += $"\n지원 ID: {_presentation.SupportId}";
+        return EmptyState(id, LauncherIconKind.Warning, "프로그램 목록을 확인할 수 없습니다.", detail,
             refresh, EnterpriseButton("연결 진단", "catalog-diagnosis", (_, _) => ShowReadinessDialog(onlineOnOpen: true),
                 tracked: false, icon: LauncherIconKind.Wrench));
     }

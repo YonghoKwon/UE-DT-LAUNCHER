@@ -140,7 +140,7 @@ public sealed partial class MainWindow : Window
         Build();
         if (_statusText is not null) SetStatus(status);
         AppendLog($"[{uiError.SupportId}] {uiError.Code}: {FriendlyError(ex)}", true);
-        if (IsDeveloper) AppendLog(ex.ToString(), true);
+        if (IsDeveloper) AppendLog(uiError.Detail, true);
     }
     private string FriendlyError(Exception ex) => _viewModel.FriendlyError(ex);
     private void UpdateInstallTile() { if (_installStateText is not null) { _installStateText.Text = _installState; _installStateText.Foreground = StatusBrush(_installState); } if (_installDetailText is not null) _installDetailText.Text = _installDetail; }

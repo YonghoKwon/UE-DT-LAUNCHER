@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Security.Cryptography;
+using System.Text;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -7,7 +9,7 @@ namespace UeDtLauncher.Tests;
 public sealed class LauncherShortcutTests
 {
     [Fact]
-    public void ShortcutTargetsFixedEntryAndKeepsExistingArgumentsWhenTheTargetMoves()
+    public void ShortcutMigratesMatchingLegacyLinksAndTargetsTheFixedEntry()
     {
         if (!OperatingSystem.IsWindows()) return;
         using var root = new TempDirectory();
@@ -18,12 +20,26 @@ public sealed class LauncherShortcutTests
         var second = MakeFile("새 설치", "UeDtLauncher.exe");
         var config = MakeFile("설정 폴더", "사용자.json");
         var arguments = "shortcut-gui --config \"" + config + "\"";
+        Directory.CreateDirectory(desktop);
+        Directory.CreateDirectory(programs);
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(config.ToUpperInvariant())));
+        var legacyName = $"DT Launcher - {digest[..12]}.lnk";
+        var desktopLegacy = Path.Combine(desktop, legacyName);
+        var unrelatedLegacy = Path.Combine(programs, legacyName);
+        using (var legacy = new WindowsShellLink { TargetPath = first, Arguments = "gui --config \"" + config + "\"",
+            WorkingDirectory = Path.GetDirectoryName(config)! })
+            legacy.Save(desktopLegacy);
+        using (var unrelated = new WindowsShellLink { TargetPath = first, Arguments = "run" })
+            unrelated.Save(unrelatedLegacy);
 
         var registered = WindowsIntegration.CreateLauncherShortcuts(config, slot, desktop, programs);
         Assert.Empty(registered.Failures);
         Assert.Equal(2, registered.Paths.Count);
+        Assert.False(File.Exists(desktopLegacy));
+        Assert.True(File.Exists(unrelatedLegacy));
         foreach (var path in registered.Paths)
         {
+            Assert.Equal("DT Launcher.lnk", Path.GetFileName(path));
             Assert.Equal((first, arguments, Path.GetDirectoryName(config)), ReadShortcut(path));
         }
 
@@ -33,14 +49,13 @@ public sealed class LauncherShortcutTests
         var workingDirectory = Path.Combine(root.Path, "custom");
         using (var previousLink = new WindowsShellLink(registered.Paths[0]))
         {
-            previousLink.Arguments = "gui --config \"" + config + "\"";
             previousLink.WorkingDirectory = workingDirectory;
             previousLink.Save(registered.Paths[0]);
         }
         var moved = WindowsIntegration.CreateLauncherShortcuts(config, second, desktop, programs);
         Assert.Empty(moved.Failures);
         Assert.Equal(registered.Paths, moved.Paths);
-        Assert.Equal((second, arguments, workingDirectory), ReadShortcut(moved.Paths[0]));
+        Assert.Equal((second, arguments, Path.GetDirectoryName(config)), ReadShortcut(moved.Paths[0]));
         Assert.Equal((second, arguments, Path.GetDirectoryName(config)), ReadShortcut(moved.Paths[1]));
 
         var collision = File.ReadAllBytes(registered.Paths[0]);
@@ -54,6 +69,23 @@ public sealed class LauncherShortcutTests
         Assert.Equal(registered.Paths[1], Assert.Single(partial.Paths));
         Assert.Equal(differentLink, File.ReadAllBytes(registered.Paths[0]));
 
+        var otherConfig = MakeFile("다른 설정", "config.json");
+        var kept = WindowsIntegration.CreateLauncherShortcuts(otherConfig, second, desktop, programs);
+        Assert.Empty(kept.Paths);
+        Assert.Contains(new LauncherShortcutFailure("start-menu", "shortcut-profile-conflict"), kept.Failures);
+        Assert.Equal((second, arguments, Path.GetDirectoryName(config)), ReadShortcut(registered.Paths[1]));
+        var switched = WindowsIntegration.CreateLauncherShortcuts(otherConfig, second, desktop, programs, switchProfile: true);
+        Assert.Equal(new LauncherShortcutFailure("desktop", "shortcut-conflict"), Assert.Single(switched.Failures));
+        Assert.Equal(registered.Paths[1], Assert.Single(switched.Paths));
+        Assert.Equal((second, "shortcut-gui --config \"" + otherConfig + "\"", Path.GetDirectoryName(otherConfig)),
+            ReadShortcut(switched.Paths[0]));
+        Assert.Equal(differentLink, File.ReadAllBytes(registered.Paths[0]));
+
+        var developer = MakeFile("개발자 설치", "UeDtLauncher.Developer.exe");
+        var developerLinks = WindowsIntegration.CreateLauncherShortcuts(config, developer, desktop, programs);
+        Assert.Empty(developerLinks.Failures);
+        Assert.All(developerLinks.Paths, path => Assert.Equal("DT Launcher (개발자).lnk", Path.GetFileName(path)));
+
         string MakeFile(string folder, string name)
         {
             var directory = Directory.CreateDirectory(Path.Combine(root.Path, folder));
@@ -62,6 +94,38 @@ public sealed class LauncherShortcutTests
             else File.WriteAllText(file, "{}");
             return file;
         }
+    }
+
+    [Fact]
+    public void LegacyLinkFromAnotherInstallationOrWithAUserEditedWorkingDirectoryIsKept()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        var desktop = Directory.CreateDirectory(Path.Combine(root.Path, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(root.Path, "programs")).FullName;
+        var first = Path.Combine(root.Path, "UeDtLauncher.exe");
+        var second = Path.Combine(Directory.CreateDirectory(Path.Combine(root.Path, "other")).FullName, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, first);
+        File.Copy(ConsoleStreamsTests.Launcher, second);
+        var config = Path.Combine(root.Path, "registered.json");
+        File.WriteAllText(config, "{}");
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(config.ToUpperInvariant())));
+        var legacyName = $"DT Launcher - {digest[..12]}.lnk";
+        var sameConfig = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(config);
+        var otherInstall = Path.Combine(desktop, legacyName);
+        var userEdited = Path.Combine(programs, legacyName);
+        using (var link = new WindowsShellLink { TargetPath = second, Arguments = sameConfig, WorkingDirectory = root.Path })
+            link.Save(otherInstall);
+        using (var link = new WindowsShellLink { TargetPath = first, Arguments = sameConfig, WorkingDirectory = desktop })
+            link.Save(userEdited);
+        var otherBefore = File.ReadAllBytes(otherInstall);
+        var editedBefore = File.ReadAllBytes(userEdited);
+
+        var result = WindowsIntegration.CreateLauncherShortcuts(config, first, desktop, programs);
+        Assert.Empty(result.Failures);
+        Assert.Equal(2, result.Paths.Count);
+        Assert.Equal(otherBefore, File.ReadAllBytes(otherInstall));
+        Assert.Equal(editedBefore, File.ReadAllBytes(userEdited));
     }
 
     [Fact]
