@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -89,6 +90,42 @@ public class CommercialSecurityTests
             CatalogTrustManager.ValidateAndRecordAsync(config, Catalog(9, DateTimeOffset.UtcNow.AddHours(1))));
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             CatalogTrustManager.ValidateAndRecordAsync(config, Catalog(11, DateTimeOffset.UtcNow.AddMinutes(-1))));
+    }
+
+    [Theory]
+    [InlineData("1.1.0", 0)]
+    [InlineData("1.1.0-unsigned-dev", 0)]
+    [InlineData("1.1.0+0123456789abcdef", 0)]
+    [InlineData("1.1.0-unsigned-dev+0123456789abcdef", 0)]
+    [InlineData("1.0.9", -1)]
+    [InlineData("1.2.0", 1)]
+    public void CatalogTrust_ComparesNumericBuildVersions(string runningVersion, int expected)
+    {
+        Assert.Equal(expected, CatalogTrustManager.CompareVersions(runningVersion, "1.1.0"));
+    }
+
+    [Fact]
+    public async Task CatalogTrust_UsesInformationalVersionBeforeRecordingSequence()
+    {
+        using var temp = new TempDirectory();
+        var config = ProductionConfig();
+        config.InstallStatePath = Path.Combine(temp.Path, "state", "install-state.json");
+        var trustState = Path.Combine(temp.Path, "state", "catalog-trust.json");
+        var actual = typeof(CatalogTrustManager).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        Assert.Equal(actual, CatalogTrustManager.CurrentLauncherVersion());
+
+        var now = DateTimeOffset.UtcNow;
+        var allowed = Catalog(10, now.AddHours(1));
+        allowed.MinimumLauncherVersion = actual.Split('-', '+')[0];
+        var rejected = Catalog(11, now.AddHours(1));
+        rejected.MinimumLauncherVersion = new Version(Version.Parse(allowed.MinimumLauncherVersion).Major + 1, 0, 0).ToString();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CatalogTrustManager.ValidateAndRecordAsync(config, rejected));
+        Assert.Equal($"Launcher {rejected.MinimumLauncherVersion} or newer is required.", error.Message);
+        Assert.False(File.Exists(trustState));
+
+        await CatalogTrustManager.ValidateAndRecordAsync(config, allowed);
+        Assert.True(File.Exists(trustState));
     }
 
     [Fact]

@@ -88,7 +88,7 @@ public static class LauncherDoctor
                 {
                     checks.Add(DoctorPresentation.Failure("agent", ex, "client"));
                     return (DoctorPresentation.Complete(new(DateTimeOffset.UtcNow.ToString("O"), false,
-                        typeof(LauncherDoctor).Assembly.GetName().Version?.ToString() ?? "0", Environment.OSVersion.ToString(),
+                        LauncherAssemblyVersion.Read(typeof(LauncherDoctor).Assembly), Environment.OSVersion.ToString(),
                         checks.Select(c => DoctorPresentation.Normalize(c, "client")).ToArray()) { Target = target }), null);
                 }
             }
@@ -168,7 +168,7 @@ public static class LauncherDoctor
         var result = DoctorPresentation.Complete(new DoctorReport(
             DateTimeOffset.UtcNow.ToString("O"),
             checks.All(check => check.State != "failed"),
-            typeof(LauncherDoctor).Assembly.GetName().Version?.ToString() ?? "0.0.0.0",
+            LauncherAssemblyVersion.Read(typeof(LauncherDoctor).Assembly),
             Environment.OSVersion.ToString(),
             checks) { Target = config is null ? null : DoctorTarget.From(config),SelectedRelease=selected });
         return (result, PortableOrigin(config));
@@ -265,7 +265,7 @@ public static class CrashReporter
                 timestampUtc = DateTimeOffset.UtcNow.ToString("O"),
                 source,
                 processId = Environment.ProcessId,
-                launcherVersion = typeof(CrashReporter).Assembly.GetName().Version?.ToString(),
+                launcherVersion = LauncherAssemblyVersion.Read(typeof(CrashReporter).Assembly),
                 operatingSystem = Environment.OSVersion.ToString(),
                 errorType = exception.GetType().FullName,
                 message = DiagnosticRedactor.Redact(exception.Message),

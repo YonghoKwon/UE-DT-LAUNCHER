@@ -433,7 +433,12 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         await using var fixture = await Fixture.CreateAsync();
         var challenge = await fixture.Challenge();
         var path = "/releases/demo/prod/stable/1.0.0/windows-x64/files/game.bin";
-        using var full = await fixture.Send(fixture.Proof(path), challenge); Assert.Equal("abcdefghij", await full.Content.ReadAsStringAsync());
+        var fullProof = fixture.Proof(path);
+        using var full = await fixture.Send(fullProof, challenge);
+        Assert.Equal(HttpStatusCode.OK, full.StatusCode);
+        Assert.Equal("abcdefghij", await full.Content.ReadAsStringAsync());
+        using var fullReplay = await fixture.Send(fullProof, challenge);
+        Assert.Equal(HttpStatusCode.Unauthorized, fullReplay.StatusCode);
         using var range = await fixture.Send(fixture.Proof(path), challenge, "bytes=3-");
         Assert.Equal(HttpStatusCode.PartialContent, range.StatusCode); Assert.Equal("defghij", await range.Content.ReadAsStringAsync());
         using var deniedIp = await fixture.Send(fixture.Proof(path), challenge, ip: "203.0.113.99"); Assert.Equal(HttpStatusCode.Forbidden, deniedIp.StatusCode);
@@ -445,6 +450,34 @@ public sealed class RequestAuthenticationTests(ITestOutputHelper output)
         new DistributionDeviceKeys(fixture.Store).Revoke("pc-key");
         using var revoked = await fixture.Send(fixture.Proof(path), challenge); Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
         Assert.Throws<InvalidDataException>(() => new DistributionDeviceKeys(fixture.Store).Add("other", fixture.Public));
+    }
+
+    [Theory]
+    [InlineData("/releases/demo/prod/stable/1.0.0/windows-x64/files/game.bin", false)]
+    [InlineData("/releases/demo/prod/stable/9.0.0/windows-x64/files/game.bin", true)]
+    public async Task DownloadDenialConsumesProofBeforeWritingAudit(string path, bool allowsDemo)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Policy(allowsDemo);
+        var authority = fixture.Store.Authority;
+        var challenge = await fixture.Challenge();
+        var proof = fixture.Proof(path);
+
+        await File.WriteAllTextAsync(fixture.Store.Settings.PolicyPath, "invalid policy");
+        using var unavailable = await fixture.Send(proof, challenge);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        var beforeDenial = authority.ReadSnapshot();
+        Assert.DoesNotContain(authority.ReadAudit(beforeDenial), entry => entry.Action == "download-denied");
+
+        await fixture.Policy(allowsDemo);
+        using var denied = await fixture.Send(proof, challenge);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var afterDenial = authority.ReadSnapshot();
+        Assert.Equal("pc", Assert.Single(authority.ReadAudit(afterDenial), entry => entry.Action == "download-denied").Job);
+        using var replay = await fixture.Send(proof, challenge);
+        Assert.Equal(HttpStatusCode.Unauthorized, replay.StatusCode);
+        Assert.Equal("replayed-request", Assert.Single(replay.Headers.GetValues("X-UE-DT-Auth-Error")));
+        Assert.Equal(afterDenial.Generation, authority.ReadSnapshot().Generation);
     }
 
     [Theory]

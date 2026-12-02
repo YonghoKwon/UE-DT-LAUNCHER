@@ -19,6 +19,23 @@ public sealed class PortableLauncherUpdateTests
     private const string Version = "2.0.0";
 
     [Theory]
+    [InlineData("1.1.0", "1.1.0", false)]
+    [InlineData("1.1.0+0123456789abcdef", "1.1.0", false)]
+    [InlineData("1.1.0", "1.1.1", true)]
+    [InlineData("1.1.0+0123456789abcdef", "1.1.1", true)]
+    [InlineData("1.1.0-unsigned-dev+0123456789abcdef", "1.1.1", false)]
+    public async Task StageComparesOfficialBuildVersionIgnoringBuildMetadata(string running, string offered, bool stage)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline, offered);
+
+        await fixture.Update.StageAsync(fixture.Config, running, deadline.Token, client);
+
+        Assert.Equal(stage ? offered : null, fixture.Update.ReadState().Pending?.Version);
+    }
+
+    [Theory]
     [InlineData("catalog-signature")]
     [InlineData("manifest-signature")]
     [InlineData("file-hash")]

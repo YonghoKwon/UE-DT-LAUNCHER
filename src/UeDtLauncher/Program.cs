@@ -81,9 +81,7 @@ public static partial class Program
         }
         if (args.Length == 1 && args[0].Equals("--version", StringComparison.OrdinalIgnoreCase))
         {
-            Console.WriteLine(typeof(Program).Assembly.GetCustomAttributes(false)
-                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
-                .FirstOrDefault()?.InformationalVersion ?? typeof(Program).Assembly.GetName().Version?.ToString());
+            Console.WriteLine(LauncherBuildInfo.Version);
             return 0;
         }
         if (wantsGui && wantsCli)
