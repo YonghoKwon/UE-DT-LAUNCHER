@@ -136,6 +136,12 @@ public sealed partial class MainWindow
         body.Children.Add(keepInTray);
         body.Children.Add(Txt("확인 주기", LauncherVisualTokens.FontBody, true));
         body.Children.Add(trayInterval);
+        body.Children.Add(Identify(ScaleHeader(new Expander
+        {
+            Header = "정보",
+            IsExpanded = true,
+            Content = KeyValue("런처 버전", LauncherDisplayVersion)
+        }), "developer-settings-info", "정보"));
         body.Children.Add(EnterpriseButton("지원 로그 ZIP 저장","settings-export",(_,_)=>ExportLogsZip(),tracked:false));
         body.Children.Add(EnterpriseButton("연결·준비 상태 점검","settings-readiness",(_,_)=>ShowReadinessDialog(),tracked:false));
         if (LauncherUpdateStartup.Notice() is { } launcherNotice) body.Children.Add(Muted(launcherNotice, 12));

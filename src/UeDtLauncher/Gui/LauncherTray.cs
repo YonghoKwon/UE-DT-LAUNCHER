@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 
@@ -15,9 +14,9 @@ internal sealed class LauncherTray : IDisposable
     private readonly Application _app;
     private readonly MainWindow _window;
     private readonly TrayIcon _icon;
-    private readonly WindowIcon _normal = LoadIcon("normal");
-    private readonly WindowIcon _update = LoadIcon("update");
-    private readonly WindowIcon _disconnected = LoadIcon("disconnected");
+    private readonly WindowIcon _normal = LauncherArtwork.WindowIcon();
+    private readonly WindowIcon _update = LauncherArtwork.TrayIcon("update");
+    private readonly WindowIcon _disconnected = LauncherArtwork.TrayIcon("disconnected");
     private readonly NativeMenu _menu = new();
     private readonly NativeMenuItem _check = CreateCheckItem();
     private readonly NativeMenuItem _lastCheck = new() { IsEnabled = false };
@@ -124,13 +123,6 @@ internal sealed class LauncherTray : IDisposable
     {
         Setters = { new Setter(AutomationProperties.NameProperty, CheckDescription) }
     };
-
-    private static WindowIcon LoadIcon(string state)
-    {
-        var assembly = typeof(LauncherTray).Assembly.GetName().Name;
-        using var stream = AssetLoader.Open(new Uri($"avares://{assembly}/Assets/Tray/{state}.ico"));
-        return new WindowIcon(stream);
-    }
 
     public void Dispose()
     {

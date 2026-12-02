@@ -23,9 +23,7 @@ public sealed partial class MainWindow
     private ListBox? _enterpriseProjects;
     private Control? _projectSearchEmpty;
     private ScrollViewer? _enterpriseScroll;
-    private const double BrandLogoWidth = 128;
-    private const double BrandLogoHeight = 36;
-    private Bitmap? _brandLogo;
+    private Bitmap? _launcherMark;
     private bool _building;
     private string? _configDraft;
     private ScrollViewer? _actionDetails;
@@ -76,7 +74,6 @@ public sealed partial class MainWindow
     {
         if(_building) return;
         _building=true;
-        Bitmap? replacementLogo = null;
         try
         {
             var window=PresentationWindow;
@@ -94,7 +91,8 @@ public sealed partial class MainWindow
             _enterpriseProjects=null; _projectSearchEmpty=null;
             _projectCardsView = null;
             _actionButtons.Clear(); _selectionControls.Clear(); _nextTabIndex=0;
-            window.Title=IsDeveloper?"POSCO DX · DT Launcher — 개발자":"POSCO DX · DT Launcher";
+            window.Title=IsDeveloper?"DT Launcher (개발자)":"DT Launcher";
+            window.Icon ??= LauncherArtwork.WindowIcon();
             window.RequestedThemeVariant=IsDeveloper||HighContrast?Avalonia.Styling.ThemeVariant.Dark:Avalonia.Styling.ThemeVariant.Light;
             var screen=window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary;
             var availableWidth=screen?.WorkingArea.Width / (screen?.Scaling ?? 1) ?? 1280;
@@ -115,15 +113,6 @@ public sealed partial class MainWindow
             _logBox = null;
             _developerHistoryText = null;
             _developerServiceVersion = null;
-            // The landscape logo fits this box by height. An extra source row keeps
-            // the proportional width above the display width after the decoder rounds it down.
-            var logoPixelHeight = (int)Math.Ceiling(BrandLogoHeight * window.RenderScaling) + 1;
-            if (_brandLogo?.PixelSize.Height != logoPixelHeight)
-            {
-                using var stream = AssetLoader.Open(new Uri(
-                    $"avares://{typeof(App).Assembly.GetName().Name}/Assets/Branding/posco-dx-korean.png"));
-                replacementLogo = Bitmap.DecodeToHeight(stream, logoPixelHeight);
-            }
             var root=new Grid { RowDefinitions=new("Auto,*,Auto"), RowSpacing=LauncherVisualTokens.SpaceMd, Background=PageBrush, Margin=new Thickness(width<800?LauncherVisualTokens.SpaceMd:LauncherVisualTokens.SpaceXl) };
             root.AddHandler(KeyDownEvent, (_, args) =>
             {
@@ -135,7 +124,7 @@ public sealed partial class MainWindow
                     args.Handled = true;
                 }
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-            root.Children.Add(EnterpriseHeader((replacementLogo ?? _brandLogo)!));
+            root.Children.Add(EnterpriseHeader());
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };
@@ -247,13 +236,6 @@ public sealed partial class MainWindow
                 _actionDetails = null;
             }
             window.Content=root;
-            if (replacementLogo is not null)
-            {
-                var retiredLogo = _brandLogo;
-                _brandLogo = replacementLogo;
-                replacementLogo = null;
-                retiredLogo?.Dispose();
-            }
             UpdateActionDetailsLimit(); SetBusy(_running); RefreshPresentation();
             Dispatcher.UIThread.Post(()=>
             {
@@ -267,16 +249,25 @@ public sealed partial class MainWindow
         }
         finally
         {
-            replacementLogo?.Dispose();
             _building = false;
         }
     }
-    private Control EnterpriseHeader(Bitmap brandLogo)
+    private Control EnterpriseHeader()
     {
-        var grid=new Grid {ColumnDefinitions=new("Auto,*,Auto"),ColumnSpacing=14};
-        var logo=Identify(new Image {Source=brandLogo,Width=BrandLogoWidth,Height=BrandLogoHeight,Stretch=Stretch.Uniform},"brand-logo","포스코DX");
-        grid.Children.Add(new Border {Background=Brushes.White,Padding=new Thickness(12,8),CornerRadius=new CornerRadius(6),Child=logo});
-        grid.Children.Add(At(new StackPanel {Spacing=LauncherVisualTokens.SpaceXs,VerticalAlignment=VerticalAlignment.Center,Children={Txt("DT Launcher",LauncherVisualTokens.FontSection,true),Muted(IsDeveloper?"개발자 배포 작업 공간":"디지털 트윈 프로그램",LauncherVisualTokens.FontCaption)}},1));
+        var grid = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = LauncherVisualTokens.SpaceMd, MinHeight = 52 };
+        var mark = new Image { Source = _launcherMark ??= LauncherArtwork.Header(), Width = 40, Height = 40,
+            Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetAutomationId(mark, "launcher-mark");
+        AutomationProperties.SetAccessibilityView(mark, AccessibilityView.Raw);
+        grid.Children.Add(mark);
+        var title = Identify(Txt("DT Launcher", LauncherVisualTokens.FontSection, true), "launcher-title", "DT Launcher");
+        var version = Identify(Muted(LauncherDisplayVersion, LauncherVisualTokens.FontCaption),
+            "launcher-version", $"런처 버전 {LauncherDisplayVersion}");
+        title.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, 0);
+        title.VerticalAlignment = version.VerticalAlignment = VerticalAlignment.Center;
+        var name = new WrapPanel { Children = { title, version } };
+        grid.Children.Add(At(new StackPanel { Spacing = LauncherVisualTokens.SpaceXs, VerticalAlignment = VerticalAlignment.Center,
+            Children = { name, Muted("디지털트윈 프로그램", LauncherVisualTokens.FontCaption) } }, 1));
         _serviceLabel=Identify(Muted(_agentState,LauncherVisualTokens.FontCaption),"service-status","업데이트 서비스 상태");
         var right=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
         if (CurrentLayoutWidth() >= 800) right.Children.Add(_serviceLabel);

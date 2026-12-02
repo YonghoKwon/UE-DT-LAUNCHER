@@ -6,7 +6,7 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private static string LauncherDisplayVersion => LauncherBuildInfo.Version.Split('+', 2)[0];
+    internal static string LauncherDisplayVersion => "v" + LauncherBuildInfo.Version.Split('+', 2)[0].Split('-', 2)[0];
     private string? _serviceVersion;
     private DateTimeOffset? _lastServiceCheck;
     private event Action? _settingsConnectionChanged;

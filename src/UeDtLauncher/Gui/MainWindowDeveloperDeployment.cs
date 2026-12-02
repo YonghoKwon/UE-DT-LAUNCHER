@@ -352,7 +352,7 @@ public sealed partial class MainWindow
             Children =
             {
                 Txt("정보", LauncherVisualTokens.FontSection, true),
-                KeyValue("런처 빌드", LauncherDisplayVersion),
+                KeyValue("런처 버전", LauncherDisplayVersion),
                 KeyValue("운영체제", CurrentPlatform),
                 _developerServiceVersion
             }
