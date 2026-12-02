@@ -17,6 +17,45 @@ namespace UeDtLauncher.Tests;
 public sealed class ProjectCardsTests
 {
     [AvaloniaFact]
+    public async Task ADelayedProjectCheckCanOpenOnlyOneLocationDialog()
+    {
+        using var fixture = new Fixture();
+        await fixture.Refresh();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Backend.CheckBarriers.Add(4, release);
+        var first = fixture.Window.ShowInstallLocationAsync(fixture.Window);
+        try
+        {
+            await WaitFor(() => fixture.Backend.Checks.Count == 4);
+            var duplicate = fixture.Window.ShowInstallLocationAsync(fixture.Window);
+            await duplicate.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Empty(fixture.Window.OwnedWindows);
+            release.TrySetResult();
+            await WaitFor(() => fixture.Window.OwnedWindows.Any());
+            Assert.Equal("설치 위치", Assert.Single(fixture.Window.OwnedWindows).Title);
+        }
+        finally
+        {
+            release.TrySetResult();
+            foreach (var dialog in fixture.Window.OwnedWindows.ToArray()) dialog.Close();
+            await first.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task LocationReadbackUsesTheCommittedCardsOwnVerifiedStatus()
+    {
+        using var fixture = new Fixture();
+        fixture.Backend.RecommendationInstalled = true;
+        await fixture.Refresh();
+        var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        LauncherUiOperationContext Context(string project) => new(false, project, "prod", "stable", platform, "latest", null,
+            new(project, "prod", "stable", platform, "1.0.0"));
+        Assert.False(await fixture.Window.ConfirmInstallLocationReadbackAsync(Context("c"), installed: true));
+        Assert.True(await fixture.Window.ConfirmInstallLocationReadbackAsync(Context("a"), installed: true));
+    }
+
+    [AvaloniaFact]
     public async Task TrayRestoresCardImagesWithoutRecheckingProjectStatus()
     {
         using var fixture = new Fixture();

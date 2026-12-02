@@ -154,7 +154,7 @@ public sealed partial class MainWindow
     }
 
     private async Task<ProjectCardStatus> ReadProjectCardStatusAsync(ProjectUiConfig project,
-        LauncherUiOperationContext context, CancellationToken token)
+        LauncherUiOperationContext context, CancellationToken token, bool readOnly = false)
     {
         try
         {
@@ -165,7 +165,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("허용된 배포 버전을 먼저 선택해 주세요.");
             }
 
-            var config = await RunProjectConfig(project, context);
+            var config = await RunProjectConfig(project, context, readOnly: readOnly, token: token);
             var result = await _uiBackend.CheckAsync(context, config, _ => { }, token);
             context.Validate(result);
             var change = RecommendationChange.Find(context.VersionPolicy, SelectedCatalogRelease(project.ProjectId), result.Status);

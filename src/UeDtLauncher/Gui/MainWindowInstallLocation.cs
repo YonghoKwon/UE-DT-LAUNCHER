@@ -6,6 +6,7 @@ namespace UeDtLauncher.Gui;
 public sealed partial class MainWindow
 {
     private Window? _installLocationDialog;
+    private bool _openingInstallLocation;
     private string? _installLocationNotice;
 
     private bool IsSameInstallLocationSelection(LauncherConfig displayed, string path, LauncherUiOperationContext context) =>
@@ -69,6 +70,14 @@ public sealed partial class MainWindow
             open.Activate();
             return;
         }
+        if (_openingInstallLocation) return;
+        _openingInstallLocation = true;
+        try { await OpenInstallLocationDialogAsync(owner, pickFolder); }
+        finally { _openingInstallLocation = false; }
+    }
+
+    private async Task OpenInstallLocationDialogAsync(Window owner, Func<Window, Task<string?>>? pickFolder)
+    {
         // The card overview tracks each project independently. Load the selected
         // project's exact status before deciding whether its installation can move.
         if (ShowsProjectCards && HasProject && !_running && !CatalogFailed)
@@ -148,6 +157,7 @@ public sealed partial class MainWindow
         var started = false;
         var installing = false;
         var confirmed = false;
+        LauncherUiOperationContext? committed = null;
         try
         {
             var displayedContext = CaptureUiOperation();
@@ -228,6 +238,7 @@ public sealed partial class MainWindow
                 RecordTrayWorkResult(TrayWorkResult.Completed);
             }
             _readOnlyRecoveryFollowUp = true;
+            committed = context;
 
             void EnsureSelection(bool checkAvailability = false)
             {
@@ -276,7 +287,7 @@ public sealed partial class MainWindow
             try
             {
                 await ReloadDisplayConfigurationAsync(ReadDisplayConfig(path));
-                if (_configurationError is not null || !ShowsProjectCards && _viewModel.ProjectStatus is null)
+                if (!await ConfirmInstallLocationReadbackAsync(committed!, installing))
                 {
                     _readOnlyRecoveryFollowUp = true;
                     LocationFeedback(dialog, feedback, notice + " 상태 확인을 눌러 다시 확인해 주세요.", persist: true);
@@ -293,6 +304,23 @@ public sealed partial class MainWindow
                 LocationFeedback(dialog, feedback, notice + " 상태 확인을 눌러 다시 확인해 주세요.", persist: true);
             }
         }
+    }
+
+    internal async Task<bool> ConfirmInstallLocationReadbackAsync(LauncherUiOperationContext context, bool installed)
+    {
+        if (_configurationError is not null) return false;
+        var expectedState = installed ? GeneralLauncherState.Ready : GeneralLauncherState.NotInstalled;
+        if (!ShowsProjectCards && _selectedProject.ProjectId == context.ProjectId &&
+            CurrentReleaseSelection() == context.Selection)
+            return _viewModel.ProjectStatus is not null && _viewModel.GeneralState == expectedState;
+        if (_projectCardStatuses.TryGetValue(context.ProjectId, out var card) &&
+            card.Context.Selection == context.Selection)
+            return card.State == expectedState;
+
+        var project = _viewModel.ProjectsForProfile().FirstOrDefault(item => item.ProjectId == context.ProjectId);
+        if (context.Selection is null || project is null) return false;
+        var readback = await ReadProjectCardStatusAsync(project, context, _projectCardLifetime.Token, readOnly: true);
+        return readback.State == expectedState;
     }
 
     private static async Task<string?> PickInstallDirectoryAsync(Window dialog)
