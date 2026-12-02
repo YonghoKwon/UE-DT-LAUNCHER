@@ -46,26 +46,35 @@ cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```powershell
 # 이 PC에 맞게 바꿀 값. 저장소 루트에서 실행합니다.
 $source = '<승인된-전체-SHA>'
-$target = 'D:\DT\approved-company-source'
-$archive = "$target.zip"
+$archive = 'D:\DT\approved-company-source.tar'
 
-if ((Test-Path -LiteralPath $target) -or (Test-Path -LiteralPath $archive)) { throw '새 경로를 지정하세요.' }
-git archive --format=zip --output="$archive" "$source"
+if (Test-Path -LiteralPath $archive) { throw '새 경로를 지정하세요.' }
+git -c core.autocrlf=false archive --format=tar --output="$archive" "$source"
 if ($LASTEXITCODE) { throw '승인 커밋을 내보내지 못했습니다.' }
-Expand-Archive -LiteralPath $archive -DestinationPath $target
+```
+
+실행 비트를 보존하려면 WSL Bash에서 Linux 홈의 새 디렉터리로 풉니다. 출력은 Linux 파일시스템에 둡니다.
+
+```bash
+# 이 PC에 맞게 바꿀 값
+archive=/mnt/d/DT/approved-company-source.tar
+target="$HOME/approved-company-source"
+
+mkdir -- "$target" && tar -xf "$archive" -C "$target" &&
+  test -x "$target/scripts/dt-setup.sh"
 ```
 
 이관 관리자는 회사 저장소를 생성하거나 연결하기 전에 Actions를 비활성화합니다. 내보낸 폴더의 `.github/workflows`는 반입 정책에 따라 제외하거나 비활성 예제로 보관합니다. 공개 Release 태그 트리거, 환경 승인·비밀 참조, artifact 업로드, README 배지·링크와 공개 URL을 검토하고 회사의 저장 위치와 접근 정책으로 바꿉니다. 앱을 빌드하는 사내 CI가 없으면 승인된 Windows 개발자 PC에서 두 OS 기능 증거와 패키지 출처·해시를 수집하고, 승인된 서명 호스트에서 서명·시각·SBOM 근거를 남깁니다. 새 저장소의 NuGet 원본, 오프라인 복원, 신뢰 CA와 실제 설정은 담당자 승인 값으로 준비합니다.
 
 감사 담당자가 반입 목록을 승인한 뒤 새 폴더에서 다음을 실행합니다. `git ls-files`가 승인 목록과 일치하는지 확인한 후 커밋합니다.
 
-```powershell
-Set-Location -LiteralPath $target
+```bash
+cd -- "$target"
 git init -b main
+git config core.autocrlf false
 git add -- .
-git ls-files
-git diff --cached --check
-# 반입 목록과 위 명령 결과 확인 후 실행합니다.
+git ls-files --stage
+# 반입 목록, 실행 비트와 승인된 원본의 파일 해시 대조 후 실행합니다.
 git commit -m 'Import approved UE-DT Launcher source snapshot'
 git rev-list --count HEAD
 git status --short
