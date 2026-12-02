@@ -41,6 +41,17 @@ class Archive(unittest.TestCase):
         self.assertNotIn('find artifacts/linux-rpm', release)
         self.assertEqual(2, release.count('needs: [validate-version, verify-signing-gate, functional-gate]'))
 
+    def test_official_rpm_sbom_and_final_checksums_follow_signing(self):
+        release = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        linux = release.split('  linux-package:', 1)[1]
+        steps = (
+            'Sign and verify RPM', 'rm -- "$UE_DT_RPM_PACKAGE_DIR/SHA256SUMS.txt"',
+            'sbom-tool generate', 'sbom-tool validate', 'tools/write-release-checksums.py',
+            'sha256sum --strict --check SHA256SUMS.txt', 'actions/upload-artifact',
+        )
+        indexes = [linux.index(step) for step in steps]
+        self.assertEqual(indexes, sorted(indexes))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -48,7 +48,8 @@ try {
     foreach ($target in $targets) {
         Invoke-ReleaseTool dotnet @('publish', $target.Project, '-c', 'Release', '-r', $target.Rid,
             '--self-contained', 'true', "-p:PublishSingleFile=$($target.Single)", "-p:LauncherEdition=$($target.Edition)",
-            "-p:LauncherVersion=$Version", '-p:LauncherOfficialBuild=false', "-p:SourceRevisionId=$commit",
+            "-p:LauncherVersion=$Version", '-p:LauncherOfficialBuild=false',
+            "-p:LauncherCompanyPortableBuild=$($target.Single)", "-p:SourceRevisionId=$commit",
             '-o', (Join-Path $publish $target.Name)) | Out-Host
     }
     Import-Module (Join-Path $PSScriptRoot 'WindowsPackaging.psm1') -Force

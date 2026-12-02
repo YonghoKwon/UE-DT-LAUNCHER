@@ -128,15 +128,20 @@ def main():
     parser.add_argument("--package-v3", type=Path)
     parser.add_argument("--ci-reject", type=Path, help="Run only the representative gate with a private startup-exit actor.")
     parser.add_argument("--ci-summary", type=Path, help="Write a fixed-field summary for public CI retention.")
+    parser.add_argument("--company-portable", action="store_true", help="Verify two company builds on Linux with signed update metadata.")
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
     parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
     args = parser.parse_args()
+    historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
+                          args.restart_actor, args.legacy_gui_stall)
     if args.ci_reject:
-        if not args.ci_summary or any((args.old, args.package_v3, args.package_next, args.gui_stall,
-                                      args.restart_actor, args.legacy_gui_stall)):
-            parser.error("--ci-reject requires --ci-summary and cannot be combined with historical proof options")
+        if not args.ci_summary or args.company_portable or any(historical_options):
+            parser.error("--ci-reject requires --ci-summary and its own proof mode.")
+    elif args.company_portable:
+        if os.name == "nt" or args.ci_summary or any(historical_options):
+            parser.error("--company-portable uses the Linux portable CLI and its own proof mode.")
     elif args.ci_summary or not args.old or not args.package_v3:
         parser.error("Historical proof requires --old and --package-v3")
     root = args.root.resolve()
@@ -179,9 +184,10 @@ def main():
     def hash_files(paths):
         return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths if path.is_file()}
 
-    shutil.copy2((args.old or args.bootstrap).resolve(), launcher)
+    baseline_executable = args.bootstrap.resolve()
+    shutil.copy2(args.old.resolve() if args.old else baseline_executable, launcher)
     old = build()
-    if not args.ci_reject and not old.split("+", 1)[-1].startswith("ee3ec99"):
+    if args.old and not old.split("+", 1)[-1].startswith("ee3ec99"):
         raise ValueError("Migration requires an ee3ec99 publish.")
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
@@ -396,12 +402,13 @@ def main():
                                          previousVersionRetained=True, protectedFilesUnchanged=True))
             print("Published launcher self-update gate passed")
             return
-        baseline_executable = args.bootstrap.resolve()
-        replacement = portable / (launcher.name + ".overlay")
-        shutil.copy2(baseline_executable, replacement)
-        replacement.replace(launcher)
+        if not args.company_portable:
+            replacement = portable / (launcher.name + ".overlay")
+            shutil.copy2(baseline_executable, replacement)
+            replacement.replace(launcher)
         baseline = build()
-        assert baseline != old and not versions.exists() and hash_files(protected) == protected_before
+        assert (baseline == old) == args.company_portable
+        assert not versions.exists() and hash_files(protected) == protected_before
         if windows:
             update_directory = state_file.parent
             update_directory.mkdir(exist_ok=True)
@@ -461,6 +468,13 @@ def main():
         wait_for(lambda: (state().get("active") or {}).get("version") == second)
         promoted_build = build()
         assert promoted_build.startswith(second + "+") and hash_files(protected) == protected_before
+        if args.company_portable:
+            assert launcher.read_bytes() == baseline_executable.read_bytes()
+            write(root / "summary.json", {"platform": platform, "baseline": baseline, "updated": promoted_build,
+                "protectedFilesUnchanged": len(protected_before), "malformedServerSignatureKeepsPending": True,
+                "offlineDeferred": True, "fixedExecutableUnchanged": True})
+            print("PASS", root / "summary.json")
+            return
         if windows:
             wait_for(lambda: window_for(slot(second)))
         stop_server(service)

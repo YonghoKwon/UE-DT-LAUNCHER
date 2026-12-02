@@ -132,10 +132,14 @@ jobs:
           python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["UE_DT_RPM_PACKAGE_DIR"])/"developer-package-result.json"; d=json.loads(p.read_text(encoding="utf-8")); d.update(classification="SIGNED-RELEASE",signerFingerprint=os.environ["RPM_GPG_KEY_ID"],functionalGateSource=os.environ["GITHUB_SHA"]); p.write_text(json.dumps(d,indent=2),encoding="utf-8")'
       - name: Generate SBOM
         run: |
+          rm -- "$UE_DT_RPM_PACKAGE_DIR/SHA256SUMS.txt"
           dotnet tool install --tool-path .tools Microsoft.Sbom.DotNetTool --version "$SBOM_TOOL_VERSION"
-          ./.tools/sbom-tool generate -b "$UE_DT_RPM_PACKAGE_DIR" -bc . -pn UeDtLauncher -pv "$VERSION" -ps UE-DT -nsb https://ue-dt.local/sbom
-      - name: Generate checksum
-        run: python tools/write-release-checksums.py "$UE_DT_RPM_PACKAGE_DIR"
+          ./.tools/sbom-tool generate -b "$UE_DT_RPM_PACKAGE_DIR" -bc . -pn UeDtLauncher -pv "$VERSION" -ps UE-DT -nsb https://ue-dt.local/sbom -mi SPDX:2.2
+          ./.tools/sbom-tool validate -b "$UE_DT_RPM_PACKAGE_DIR" -o "$RUNNER_TEMP/rpm-sbom-validation.json" -mi SPDX:2.2
+      - name: Generate and verify final checksums
+        run: |
+          python tools/write-release-checksums.py "$UE_DT_RPM_PACKAGE_DIR"
+          (cd "$UE_DT_RPM_PACKAGE_DIR" && sha256sum --strict --check SHA256SUMS.txt)
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ue-dt-launcher-linux-${{ env.VERSION }}

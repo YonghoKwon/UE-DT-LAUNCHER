@@ -72,6 +72,8 @@ $general.portableZip, $developer.portableZip | Get-FileHash -Algorithm SHA256
 
 서명 자격 확인과 Windows/Linux 패키지 job은 GitHub의 `release-signing` 환경 승인을 거칩니다. 저장소 관리자는 이 환경에만 서명 비밀을 등록하고, 실행 전에 태그가 환경 배포 정책에 허용되는지 확인합니다.
 
+공식 RPM job은 서명과 payload 검증을 마친 뒤 빌드 시점의 `SHA256SUMS.txt`를 제거합니다. 서명된 RPM과 검증 메타데이터로 SBOM을 생성하고 같은 바이트로 SBOM을 검증한 뒤 최종 체크섬을 작성하고 대조합니다.
+
 Windows PFX 방식은 승인된 서명 전용 Windows 계정의 개인 저장소에서 실행합니다. `build-signed-windows-installer.ps1`은 작업 중 생성한 PFX와 가져온 인증서 및 개인 키를 성공·실패 시 정리합니다. 기존 인증서가 설치된 서명 호스트에서는 회사 정책으로 관리하는 인증서를 지정해 `build-windows-installer.ps1 -OfficialBuild`를 실행합니다. Windows `BUILD-INFO.txt`와 Linux `dotnet-sdk.txt`에 실제 SDK가 기록되며, 패키지 폴더를 옮긴 뒤 그 위치에서 `SHA256SUMS.txt`를 검증합니다.
 
 개발자 PC의 비서명 번들·portable ZIP은 [회사 릴리스 빌드와 이관 초안](company-release.md)을 따릅니다.

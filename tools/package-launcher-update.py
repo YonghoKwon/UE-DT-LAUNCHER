@@ -37,7 +37,7 @@ def main():
             or secondary["platform"] != platform or secondary["version"] != primary["version"]
             or not separator or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
             or not re.fullmatch(r"[0-9a-f]{40}", commit)):
-        raise ValueError("Use native, matching official General and Developer publishes with full source revision.")
+        raise ValueError("Use matching native General and Developer publishes with a numeric version and full source revision.")
 
     output = args.output.resolve()
     output.mkdir()
