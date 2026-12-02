@@ -59,8 +59,11 @@ public class RuntimeUxTests
         var root = Directory.CreateTempSubdirectory("uedt-legacy-shortcut-").FullName;
         try
         {
+            var old = new LauncherConfig { ClientProfile = "general", LaunchArguments = ["previous-link-argument"] };
+            var oldPath = WindowsIntegration.CreateLaunchProfile(old, "1.2.0", root);
             var legacy = JsonSerializer.Deserialize<LauncherConfig>("{}", JsonFiles.Options)!;
             var path = WindowsIntegration.CreateLaunchProfile(legacy, "1.2.0", root);
+            Assert.Equal(oldPath, path);
             if (OperatingSystem.IsWindows())
             {
                 var linkPath = Path.Combine(root, "test.lnk");
@@ -71,10 +74,12 @@ public class RuntimeUxTests
             var reopened = await JsonFiles.ReadAsync<LauncherConfig>(path);
             Assert.False(reopened.HasExplicitClientProfile);
             Assert.Equal("1.2.0", reopened.RequestedVersion);
+            Assert.Equal(new[] { "previous-link-argument" }, reopened.LaunchArguments);
             LauncherBuildInfo.RequireClientRegistration(reopened, LauncherEdition.Developer);
 
             var general = new LauncherConfig { ClientProfile = "general" };
-            var generalPath = WindowsIntegration.CreateLaunchProfile(general, "1.2.1", root);
+            var generalPath = WindowsIntegration.CreateLaunchProfile(general, "1.2.0", root);
+            Assert.Equal(path, generalPath);
             var reopenedGeneral = await JsonFiles.ReadAsync<LauncherConfig>(generalPath);
             Assert.Throws<CliArgumentException>(() => LauncherBuildInfo.RequireClientRegistration(reopenedGeneral, LauncherEdition.Developer));
         }

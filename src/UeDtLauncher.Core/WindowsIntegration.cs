@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace UeDtLauncher;
 
@@ -318,7 +319,25 @@ public static class WindowsIntegration
         if (!config.HasExplicitClientProfile) clone.Remove("clientProfile");
         var path = Path.Combine(root, version + ".json");
         Directory.CreateDirectory(root);
-        if (!File.Exists(path)) JsonFiles.WriteAsync(path, clone).GetAwaiter().GetResult();
+        if (!File.Exists(path))
+        {
+            JsonFiles.WriteAsync(path, clone).GetAwaiter().GetResult();
+            return path;
+        }
+
+        SafePath.EnsureNoReparsePoints(root, path);
+        var existing = JsonFiles.ReadAsync<JsonObject>(path).GetAwaiter().GetResult();
+        if (existing["requestedVersion"]?.GetValue<string>() != version ||
+            existing["versionPolicy"]?.GetValue<string>() != "exact")
+            throw new InvalidDataException("The existing shortcut profile does not match the expected version.");
+        var changed = clone.ContainsKey("clientProfile")
+            ? !existing.ContainsKey("clientProfile") || !JsonNode.DeepEquals(existing["clientProfile"], clone["clientProfile"])
+            : existing.Remove("clientProfile");
+        if (changed)
+        {
+            if (clone.ContainsKey("clientProfile")) existing["clientProfile"] = clone["clientProfile"]?.DeepClone();
+            JsonFiles.WriteAsync(path, existing).GetAwaiter().GetResult();
+        }
         return path;
     }
 
