@@ -336,6 +336,7 @@ public static class DistributionHttp
                         return;
                     }
                 }
+                if (!ConsumeProof()) return;
                 if (release is null || !client.AllowsRelease(release.Metadata))
                 {
                     try { store.Audit("download-denied", clientId); }
@@ -344,7 +345,6 @@ public static class DistributionHttp
                     context.Response.StatusCode = 403; return;
                 }
                 context.Items["release"] = release;
-                if (!ConsumeProof()) return;
                 await next();
             }
             catch (AuthorityStoreException) { AuthorityUnavailable(context); }
