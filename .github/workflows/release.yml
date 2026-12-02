@@ -7,12 +7,34 @@ on:
 permissions:
   contents: read
 
+env:
+  SBOM_TOOL_VERSION: '4.1.5'
+
 jobs:
+  validate-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Validate stable release tag
+        id: tag
+        shell: bash
+        run: |
+          # Both the MSI and RPM builders consume the numeric SemVer core.
+          if [[ ! "$GITHUB_REF_NAME" =~ ^launcher-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected launcher-vMAJOR.MINOR.PATCH with no leading zeroes.' >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "${GITHUB_REF_NAME#launcher-v}" >> "$GITHUB_OUTPUT"
+
   functional-gate:
+    needs: validate-version
     uses: ./.github/workflows/build.yml
 
   verify-signing-gate:
+    needs: validate-version
     runs-on: windows-latest
+    environment: release-signing
     steps:
       - name: Require production code-signing credentials
         shell: pwsh
@@ -30,18 +52,20 @@ jobs:
           }
 
   windows-package:
-    needs: [verify-signing-gate, functional-gate]
+    needs: [validate-version, verify-signing-gate, functional-gate]
+    environment: release-signing
+    env:
+      VERSION: ${{ needs.validate-version.outputs.version }}
     strategy:
       matrix:
         edition: [General, Developer]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with: { dotnet-version: '8.0.x' }
-      - name: Resolve version
-        shell: pwsh
-        run: '"VERSION=$($env:GITHUB_REF_NAME -replace ''^launcher-v'','''')" | Out-File $env:GITHUB_ENV -Append'
       - name: Import signing certificate
         shell: pwsh
         env:
@@ -58,25 +82,28 @@ jobs:
       - name: Generate SBOM
         shell: pwsh
         run: |
-          dotnet tool install --tool-path .tools Microsoft.Sbom.DotNetTool --version 4.1.5
+          dotnet tool install --tool-path .tools Microsoft.Sbom.DotNetTool --version $env:SBOM_TOOL_VERSION
           ./.tools/sbom-tool generate -b $env:UE_DT_PACKAGE_DIR -bc . -pn UeDtLauncher -pv $env:VERSION -ps UE-DT -nsb https://ue-dt.local/sbom
       - name: Checksums
         shell: pwsh
         run: Get-ChildItem $env:UE_DT_PACKAGE_DIR -Recurse -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path)" } | Set-Content (Join-Path $env:UE_DT_PACKAGE_DIR SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ue-dt-launcher-windows-${{ matrix.edition }}-${{ env.VERSION }}
           path: ${{ env.UE_DT_PACKAGE_DIR }}
 
   linux-package:
-    needs: [verify-signing-gate, functional-gate]
+    needs: [validate-version, verify-signing-gate, functional-gate]
+    environment: release-signing
+    env:
+      VERSION: ${{ needs.validate-version.outputs.version }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with: { dotnet-version: '8.0.x' }
-      - name: Resolve version
-        run: echo "VERSION=${GITHUB_REF_NAME#launcher-v}" >> "$GITHUB_ENV"
       - name: Install RPM tooling
         run: sudo apt-get update && sudo apt-get install -y rpm
       - name: Build RPM
@@ -112,11 +139,11 @@ jobs:
           python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["UE_DT_RPM_PACKAGE_DIR"])/"developer-package-result.json"; d=json.loads(p.read_text(encoding="utf-8")); d.update(classification="SIGNED-RELEASE",signerFingerprint=os.environ["RPM_GPG_KEY_ID"],functionalGateSource=os.environ["GITHUB_SHA"]); p.write_text(json.dumps(d,indent=2),encoding="utf-8")'
       - name: Generate SBOM
         run: |
-          dotnet tool install --tool-path .tools Microsoft.Sbom.DotNetTool --version 4.1.5
+          dotnet tool install --tool-path .tools Microsoft.Sbom.DotNetTool --version "$SBOM_TOOL_VERSION"
           ./.tools/sbom-tool generate -b "$UE_DT_RPM_PACKAGE_DIR" -bc . -pn UeDtLauncher -pv "$VERSION" -ps UE-DT -nsb https://ue-dt.local/sbom
       - name: Generate checksum
         run: cd "$UE_DT_RPM_PACKAGE_DIR" && sha256sum "$(basename "$UE_DT_RPM_PATH")" "$(basename "$UE_DT_DEVELOPER_RPM_PATH")" > SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ue-dt-launcher-linux-${{ env.VERSION }}
           path: ${{ env.UE_DT_RPM_PACKAGE_DIR }}

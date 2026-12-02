@@ -17,6 +17,8 @@ git diff --check
 
 Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요합니다. PowerShell 7을 시스템에 설치하지 않는 시험에서는 공식 Windows x64 ZIP의 SHA-256을 확인해 격리 위치에 풀고, 테스트 프로세스의 `UE_DT_TEST_POWERSHELL7`에 그 `pwsh.exe` 절대 경로를 지정합니다. 해당 세션의 환경 변수로만 전달하세요. 최초 실행과 재검증 결과를 각각 기록합니다.
 
+CI 빌드는 `main` 대상 PR과 `main` push에서 실행합니다. 같은 PR에 새 커밋을 푸시하면 이전 실행이 취소됩니다. 진행 중인 `main` 실행은 계속합니다. 합성 시험의 Python 의존성을 로컬에서 맞추려면 Windows/Linux x64의 CPython 3.11 이상 가상 환경에서 `python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt`를 실행하세요. 버전을 올릴 때 직접·전이 의존성의 PyPI 휠 SHA-256을 함께 갱신하고 양쪽 OS의 설치를 확인합니다.
+
 ## 게시와 검증 단위
 
 | 산출물 | 게시 도구·선택값 | 검증 기준 |
@@ -60,6 +62,12 @@ $general.portableZip, $developer.portableZip | Get-FileHash -Algorithm SHA256
 
 제품 변경 후 환경·설정·커밋·파일 해시가 고정된 게시본으로 재검증합니다. 시험 경로, 입력, 테스트 수, 실패·미실행과 차단 조건을 기록하세요. 직접 GUI 수용은 [후보별 체크리스트](../archive/validation/gui-acceptance-checklist.md)와 대조합니다. [운영 인수](../operations/operational-acceptance.md)에는 대상 서버와 PC의 실측 결과를 기록합니다.
 
+승격 시험의 명령 실패는 CI 콘솔에서 고정 단계 ID, 하위 프로세스 종료 코드, 실행 대상과 게시 형태, 오류 분류로 확인합니다. 프로세스 시작 실패나 타임아웃은 종료 코드를 `unavailable`로 표시합니다. 원시 stdout/stderr는 시험의 비공개 루트에서 확인합니다. 자격 발급 출력은 파일에 기록하지 않습니다.
+
 ## 공식 릴리스 게이트
+
+공식 릴리스 태그는 `launcher-vMAJOR.MINOR.PATCH` 형식입니다. 숫자에 선행 0을 붙이거나 접미사를 붙이면 기능 검사와 서명 자격 확인 전에 중단합니다. 검증한 버전은 MSI와 RPM 빌드에 동일하게 전달하며 SBOM 생성기는 두 패키지 job에서 고정 버전을 사용합니다.
+
+서명 자격 확인과 Windows/Linux 패키지 job은 GitHub의 `release-signing` 환경 승인을 거칩니다. 저장소 관리자는 이 환경에만 서명 비밀을 등록하고, 실행 전에 태그가 환경 배포 정책에 허용되는지 확인합니다.
 
 [release workflow](../../.github/workflows/release.yml)는 같은 커밋의 기능 검증과 서명·패키지·SBOM·attestation을 연결합니다. 안정 릴리스는 동일 후보로 증거를 확인합니다. Windows 공식 빌드는 코드서명·타임스탬프·MSI 내장 파일 검증을 요구합니다. Linux는 기본·개발자 RPM의 exact 버전 의존성, 파일 소유권·payload 해시·서명을 확인합니다. 릴리스 파일과 검증 로그는 해당 실행의 정확한 결과 경로로 대조하세요. [설치본·CI 계약](engineering-contracts.md#에디션설치본ci)
