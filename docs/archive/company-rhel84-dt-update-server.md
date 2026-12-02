@@ -35,24 +35,24 @@ launcher.config.json
     general/
       catalog.json
   projects/
-    m7at10/
+    sample-dt/
       dev/
         stable/
           1.0.3/
             windows-x64/
               manifest.json
               files/
-                m7at10_dt.exe
+                SampleDt.exe
                 Engine/
-                m7at10_dt/
+                SampleDt/
 ```
 
 nginx는 `/updates/` URL을 `/dt/ue-dt-updates/`로 매핑합니다.
 
 ```text
 http://<server>/updates/catalogs/developer/catalog.json
-http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/manifest.json
-http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/files/m7at10_dt.exe
+http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/manifest.json
+http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files/SampleDt.exe
 ```
 
 ## 2. Windows PC에서 nginx 설치 파일 준비
@@ -72,7 +72,7 @@ Invoke-WebRequest `
   -OutFile "nginx_signing.key"
 ```
 
-아래 두 파일을 폐쇄망 RHEL 8.4 서버의 `/dt/install-files/nginx-org`로 반입합니다.
+아래 두 파일을 폐쇄망 RHEL 8.4 서버의 `/srv/example-transfer/nginx-org`로 반입합니다.
 
 ```text
 nginx-1.30.0-1.el8.ngx.x86_64.rpm
@@ -82,8 +82,8 @@ nginx_signing.key
 서버에서 설치합니다.
 
 ```bash
-mkdir -p /dt/install-files/nginx-org
-cd /dt/install-files/nginx-org
+mkdir -p /srv/example-transfer/nginx-org
+cd /srv/example-transfer/nginx-org
 
 sudo rpm --import nginx_signing.key
 rpm -K nginx-1.30.0-1.el8.ngx.x86_64.rpm
@@ -195,11 +195,11 @@ sudo restorecon -Rv /dt/ue-dt-updates
 
 ## 4. Windows.zip 배포
 
-`Windows.zip` 안에 `m7at10_dt.exe`, `Engine/`, `m7at10_dt/`가 들어 있는 구조라면 `files` 아래에 압축 해제합니다.
+`Windows.zip` 안에 `SampleDt.exe`, `Engine/`, `SampleDt/`가 들어 있는 구조라면 `files` 아래에 압축 해제합니다.
 
 ```bash
-mkdir -p /dt/ue-dt-updates/projects/m7at10/dev/stable/1.0.3/windows-x64/files
-unzip Windows.zip -d /dt/ue-dt-updates/projects/m7at10/dev/stable/1.0.3/windows-x64/files
+mkdir -p /dt/ue-dt-updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files
+unzip Windows.zip -d /dt/ue-dt-updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files
 chmod -R 0755 /dt/ue-dt-updates
 sudo restorecon -Rv /dt/ue-dt-updates
 ```
@@ -207,7 +207,7 @@ sudo restorecon -Rv /dt/ue-dt-updates
 아래 파일이 존재해야 합니다.
 
 ```text
-/dt/ue-dt-updates/projects/m7at10/dev/stable/1.0.3/windows-x64/files/m7at10_dt.exe
+/dt/ue-dt-updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files/SampleDt.exe
 ```
 
 ## 5. manifest.json 생성
@@ -216,14 +216,14 @@ Windows 관리자 PC에서 PowerShell 스크립트로 manifest를 만들 수 있
 
 ```powershell
 .\tools\generate-manifest.ps1 `
-  -PackageDir "\\internal-share\ue-dt-updates\projects\m7at10\dev\stable\1.0.3\windows-x64\files" `
-  -Output "\\internal-share\ue-dt-updates\projects\m7at10\dev\stable\1.0.3\windows-x64\manifest.json" `
-  -ProjectId "m7at10" `
+  -PackageDir "\\files.example.com\ue-dt-updates\projects\sample-dt\dev\stable\1.0.3\windows-x64\files" `
+  -Output "\\files.example.com\ue-dt-updates\projects\sample-dt\dev\stable\1.0.3\windows-x64\manifest.json" `
+  -ProjectId "sample-dt" `
   -Version "1.0.3" `
   -Channel "stable" `
   -Platform "windows-x64" `
-  -EntryPoint "m7at10_dt.exe" `
-  -BaseUrl "http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/files"
+  -EntryPoint "SampleDt.exe" `
+  -BaseUrl "http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files"
 ```
 
 서버에서 PowerShell 7을 사용할 수 없다면 Windows PC에서 `manifest.json`을 만든 뒤 서버로 반입합니다.
@@ -244,15 +244,15 @@ Windows 관리자 PC에서 PowerShell 스크립트로 manifest를 만들 수 있
   "generatedAt": "2026-05-12T12:45:00Z",
   "projects": [
     {
-      "projectId": "m7at10",
-      "displayName": "m7at10 Local",
+      "projectId": "sample-dt",
+      "displayName": "sample-dt Local",
       "releases": [
         {
           "version": "1.0.3",
           "channel": "stable",
           "environment": "dev",
           "platform": "windows-x64",
-          "manifestUrl": "http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/manifest.json",
+          "manifestUrl": "http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/manifest.json",
           "manifestSignatureUrl": null,
           "allowedClientProfiles": ["developer"],
           "isLatest": true,
@@ -268,14 +268,14 @@ PowerShell 스크립트로 갱신하는 경우:
 
 ```powershell
 .\tools\update-catalog.ps1 `
-  -CatalogPath "\\internal-share\ue-dt-updates\catalogs\developer\catalog.json" `
-  -ProjectId "m7at10" `
-  -DisplayName "m7at10 Local" `
+  -CatalogPath "\\files.example.com\ue-dt-updates\catalogs\developer\catalog.json" `
+  -ProjectId "sample-dt" `
+  -DisplayName "sample-dt Local" `
   -Version "1.0.3" `
   -Environment "dev" `
   -Channel "stable" `
   -Platform "windows-x64" `
-  -ManifestUrl "http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/manifest.json" `
+  -ManifestUrl "http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/manifest.json" `
   -AllowedClientProfiles "developer" `
   -Notes "RHEL 8.4 internal test release" `
   -SetLatest
@@ -290,14 +290,14 @@ PowerShell 스크립트로 갱신하는 경우:
   "catalogUrl": "http://<server>/updates/catalogs/developer/catalog.json",
   "catalogSignatureUrl": null,
   "catalogPublicKeyPath": null,
-  "projectId": "m7at10",
+  "projectId": "sample-dt",
   "clientProfile": "developer",
   "environment": "dev",
   "channel": "stable",
   "versionPolicy": "latest",
   "requestedVersion": null,
   "targetPlatform": "windows-x64",
-  "manifestUrl": "http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/manifest.json",
+  "manifestUrl": "http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/manifest.json",
   "manifestSignatureUrl": null,
   "manifestPublicKeyPath": null,
   "installDir": "app",
@@ -313,8 +313,8 @@ PowerShell 스크립트로 갱신하는 경우:
   "projectAssetsDir": "assets/projects",
   "projects": [
     {
-      "projectId": "m7at10",
-      "displayName": "m7at10 Local",
+      "projectId": "sample-dt",
+      "displayName": "sample-dt Local",
       "description": "사내 RHEL 8.4 업데이트 서버 테스트 프로젝트입니다.",
       "status": "사내 테스트",
       "installPath": "app",
@@ -335,25 +335,25 @@ PowerShell 스크립트로 갱신하는 경우:
 
 ```bash
 curl -I http://localhost/updates/catalogs/developer/catalog.json
-curl -I http://localhost/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/manifest.json
-curl -I http://localhost/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/files/m7at10_dt.exe
+curl -I http://localhost/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/manifest.json
+curl -I http://localhost/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files/SampleDt.exe
 ```
 
 런처 PC에서:
 
 ```powershell
 curl.exe -I http://<server>/updates/catalogs/developer/catalog.json
-curl.exe -I http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/manifest.json
-curl.exe -I http://<server>/updates/projects/m7at10/dev/stable/1.0.3/windows-x64/files/m7at10_dt.exe
+curl.exe -I http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/manifest.json
+curl.exe -I http://<server>/updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files/SampleDt.exe
 ```
 
 모두 `200 OK`이면 런처 실행 준비가 끝난 상태입니다.
 
 ## 9. 오류별 확인
 
-`Project was not found in catalog: m7at10`
+`Project was not found in catalog: sample-dt`
 
-- `catalog.json`에 `projects[].projectId = "m7at10"`이 있어야 합니다.
+- `catalog.json`에 `projects[].projectId = "sample-dt"`이 있어야 합니다.
 - catalog는 `items[]`가 아니라 `projects[].releases[]` 구조여야 합니다.
 
 `No allowed release matched this client configuration`

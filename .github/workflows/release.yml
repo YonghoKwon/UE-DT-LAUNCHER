@@ -61,24 +61,17 @@ jobs:
         edition: [General, Developer]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with: { dotnet-version: '8.0.x' }
-      - name: Import signing certificate
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with: { global-json-file: global.json }
+      - name: Build signed MSI and verify payload
         shell: pwsh
         env:
           SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
           SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
-        run: |
-          $path = Join-Path $env:RUNNER_TEMP signing.pfx
-          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:SIGNING_PFX))
-          $cert = Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:SIGNING_PASSWORD -AsPlainText -Force)
-          "UE_DT_SIGNING_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File $env:GITHUB_ENV -Append
-      - name: Build MSI payload
-        shell: pwsh
-        run: ./scripts/build-windows-installer.ps1 -Version $env:VERSION -Edition '${{ matrix.edition }}' -OfficialBuild
+        run: ./scripts/build-signed-windows-installer.ps1 -Version $env:VERSION -Edition '${{ matrix.edition }}'
       - name: Generate SBOM
         shell: pwsh
         run: |
@@ -86,8 +79,8 @@ jobs:
           ./.tools/sbom-tool generate -b $env:UE_DT_PACKAGE_DIR -bc . -pn UeDtLauncher -pv $env:VERSION -ps UE-DT -nsb https://ue-dt.local/sbom
       - name: Checksums
         shell: pwsh
-        run: Get-ChildItem $env:UE_DT_PACKAGE_DIR -Recurse -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path)" } | Set-Content (Join-Path $env:UE_DT_PACKAGE_DIR SHA256SUMS.txt)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        run: python tools/write-release-checksums.py "$env:UE_DT_PACKAGE_DIR"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ue-dt-launcher-windows-${{ matrix.edition }}-${{ env.VERSION }}
           path: ${{ env.UE_DT_PACKAGE_DIR }}
@@ -99,11 +92,11 @@ jobs:
       VERSION: ${{ needs.validate-version.outputs.version }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with: { dotnet-version: '8.0.x' }
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with: { global-json-file: global.json }
       - name: Install RPM tooling
         run: sudo apt-get update && sudo apt-get install -y rpm
       - name: Build RPM
@@ -139,11 +132,17 @@ jobs:
           python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["UE_DT_RPM_PACKAGE_DIR"])/"developer-package-result.json"; d=json.loads(p.read_text(encoding="utf-8")); d.update(classification="SIGNED-RELEASE",signerFingerprint=os.environ["RPM_GPG_KEY_ID"],functionalGateSource=os.environ["GITHUB_SHA"]); p.write_text(json.dumps(d,indent=2),encoding="utf-8")'
       - name: Generate SBOM
         run: |
+          rm -- "$UE_DT_RPM_PACKAGE_DIR/SHA256SUMS.txt"
           dotnet tool install --tool-path .tools Microsoft.Sbom.DotNetTool --version "$SBOM_TOOL_VERSION"
-          ./.tools/sbom-tool generate -b "$UE_DT_RPM_PACKAGE_DIR" -bc . -pn UeDtLauncher -pv "$VERSION" -ps UE-DT -nsb https://ue-dt.local/sbom
-      - name: Generate checksum
-        run: cd "$UE_DT_RPM_PACKAGE_DIR" && sha256sum "$(basename "$UE_DT_RPM_PATH")" "$(basename "$UE_DT_DEVELOPER_RPM_PATH")" > SHA256SUMS.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+          ./.tools/sbom-tool generate -b "$UE_DT_RPM_PACKAGE_DIR" -bc . -pn UeDtLauncher -pv "$VERSION" -ps UE-DT -nsb https://ue-dt.local/sbom -mi SPDX:2.2
+          ./.tools/sbom-tool validate -b "$UE_DT_RPM_PACKAGE_DIR" -o "$RUNNER_TEMP/rpm-sbom-validation.json" -mi SPDX:2.2
+          # The pinned validator can exit zero for a report whose Result is Failure.
+          python3 -c 'import json, sys; from pathlib import Path; sys.exit(0 if json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["Result"] == "Success" else "RPM SBOM validation failed.")' "$RUNNER_TEMP/rpm-sbom-validation.json"
+      - name: Generate and verify final checksums
+        run: |
+          python tools/write-release-checksums.py "$UE_DT_RPM_PACKAGE_DIR"
+          (cd "$UE_DT_RPM_PACKAGE_DIR" && sha256sum --strict --check SHA256SUMS.txt)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ue-dt-launcher-linux-${{ env.VERSION }}
           path: ${{ env.UE_DT_RPM_PACKAGE_DIR }}

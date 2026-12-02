@@ -1,5 +1,8 @@
 <Project>
   <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <AnalysisLevel>8.0</AnalysisLevel>
+    <TreatWarningsAsErrors Condition="'$(CI)' == 'true' and '$(Configuration)' == 'Release'">true</TreatWarningsAsErrors>
     <LauncherVersion Condition="'$(LauncherVersion)' == ''">1.0.0</LauncherVersion>
     <LauncherOfficialBuild Condition="'$(LauncherOfficialBuild)' == ''">false</LauncherOfficialBuild>
     <Version>$(LauncherVersion)</Version>
@@ -7,6 +10,7 @@
     <FileVersion>$(LauncherVersion).0</FileVersion>
     <InformationalVersion Condition="'$(LauncherOfficialBuild)' == 'true'">$(LauncherVersion)</InformationalVersion>
     <InformationalVersion Condition="'$(LauncherOfficialBuild)' != 'true'">$(LauncherVersion)-unsigned-dev</InformationalVersion>
+    <InformationalVersion Condition="'$(LauncherCompanyPortableBuild)' == 'true' and '$(MSBuildProjectName)' == 'UeDtLauncher'">$(LauncherVersion)</InformationalVersion>
     <Company>UE-DT</Company>
     <Product>UE-DT Launcher</Product>
     <Copyright>Copyright © UE-DT 2026</Copyright>

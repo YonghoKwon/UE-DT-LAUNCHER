@@ -10,4 +10,9 @@ Import-Module (Join-Path $PSScriptRoot 'WindowsPackaging.psm1') -Force
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $artifacts = if ([IO.Path]::IsPathRooted($ArtifactsRoot)) { [IO.Path]::GetFullPath($ArtifactsRoot) }
     else { [IO.Path]::GetFullPath((Join-Path $repoRoot $ArtifactsRoot)) }
-Invoke-LauncherPackageBuild -Repo $repoRoot -Artifacts $artifacts -Version $Version -Configuration $Configuration -Official $OfficialBuild.IsPresent -Edition $Edition
+Push-Location -LiteralPath $repoRoot
+try {
+    Invoke-LauncherPackageBuild -Repo $repoRoot -Artifacts $artifacts -Version $Version -Configuration $Configuration -Official $OfficialBuild.IsPresent -Edition $Edition
+} finally {
+    Pop-Location
+}

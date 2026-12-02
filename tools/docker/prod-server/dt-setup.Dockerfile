@@ -7,6 +7,6 @@ RUN dnf -y --disablerepo='*' --enablerepo='uedt-8.4-*' --setopt=install_weak_dep
       install nginx libicu openssl curl shadow-utils util-linux findutils binutils diffutils \
               python3 procps-ng iproute cronie xfsprogs httpd-tools which \
     && dnf clean all \
-    && groupadd -g 300 dt2prod \
-    && useradd -u 301 -g dt2prod -m -s /bin/bash dt2prod \
+    && groupadd -g 300 uedt-fixture \
+    && useradd -u 301 -g uedt-fixture -m -s /bin/bash uedt-fixture \
     && mkdir /dt

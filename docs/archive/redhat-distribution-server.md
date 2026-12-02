@@ -322,7 +322,7 @@ catalog는 여러 프로젝트/버전/OS/환경 중 클라이언트가 받을 �
 .\publish\win-x64\UeDtLauncher.exe generate-manifest `
   --package-dir "C:\PackageBuilds\ue-dt-simulator\1.0.0\windows-x64" `
   --base-url "https://updates.example.com/projects/ue-dt-simulator/prod/stable/1.0.0/windows-x64/files" `
-  --entry-point "Windows/m7at10_dt.exe" `
+  --entry-point "Windows/SampleDt.exe" `
   --version "1.0.0" `
   --platform "windows-x64" `
   --output "manifest.json"

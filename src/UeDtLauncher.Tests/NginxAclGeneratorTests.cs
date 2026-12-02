@@ -93,6 +93,6 @@ public class NginxAclGeneratorTests
         var allowlist = await JsonFiles.ReadAsync<ProjectIpAllowlist>(
             Path.Combine(dir!, "examples", "project-ip-allowlist.json"));
         var conf = NginxAclGenerator.Generate(allowlist);
-        Assert.Contains("location ~ ^/projects/m7at10-dt/ {", conf);
+        Assert.Contains("location ~ ^/projects/sample-dt/ {", conf);
     }
 }

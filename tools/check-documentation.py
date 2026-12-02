@@ -40,7 +40,7 @@ assert {p.name for p in (docs / "operations").iterdir() if p.is_file()} == {
     "server.md", "release.md", "project-appearance.md", "maintenance.md", "operational-acceptance.md",
 }
 assert {p.name for p in (docs / "development").iterdir() if p.is_file()} == {
-    "build-test-release.md", "engineering-contracts.md", "windows-lab.md",
+    "build-test-release.md", "company-release.md", "engineering-contracts.md", "windows-lab.md",
 }
 assert all(p.is_file() for folder in ("clients", "operations", "development") for p in (docs / folder).iterdir())
 assert all((docs / name).is_file() for name in ("README.md", "getting-started.md", "enrollment.md", "troubleshooting.md"))

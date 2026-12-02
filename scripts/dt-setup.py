@@ -29,6 +29,8 @@ from dt_setup_guard import (SetupError, UUID, catalog_schemas, identity, need, p
                             read_control, recognized_store, version_path)
 
 BASE = Path("/dt")
+DEFAULT_OPERATOR = "uedt-distribution"
+OPERATOR = pwd.getpwuid(os.getuid())
 CONTROL = BASE / ".dt-setup"
 STATE = CONTROL / "state.json"
 PENDING = CONTROL / "pending.json"
@@ -36,7 +38,7 @@ CURRENT = BASE / "publish/dt-current"
 VERSIONS = BASE / "publish/dt-versions"
 LEGACY = BASE / ".dt-legacy"
 UNIT_NAME = "ue-dt-distribution.service"
-USER_CONFIG = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config"
+USER_CONFIG = Path(OPERATOR.pw_dir) / ".config"
 UNIT = USER_CONFIG / "systemd/user" / UNIT_NAME
 USER_UNIT_DIRECTORIES = (USER_CONFIG, UNIT.parent.parent, UNIT.parent)
 UNIT_WANTS = UNIT.parent / "default.target.wants"
@@ -110,11 +112,14 @@ def config_for(path):
     raw = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
                     if not line.lstrip().startswith("#"))
     config = json.loads(raw)
-    need(isinstance(config, dict) and set(config) == {
-        "publicUrl", "signingKeyId", "nginxMode", "legacyProbe"
-    }, "Review the four fields in dt-setup.conf.example.")
+    required = {"publicUrl", "signingKeyId", "nginxMode", "legacyProbe"}
+    need(isinstance(config, dict) and required <= set(config) <= required | {"operatorUser"},
+         "Review the fields in dt-setup.conf.example.")
+    config.setdefault("operatorUser", DEFAULT_OPERATOR)
     for key, value in config.items():
         need(isinstance(value, str), "{} must be text.".format(key))
+    need(re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", config["operatorUser"]),
+         "Invalid operatorUser.")
     need(re.fullmatch(r"http://[a-zA-Z0-9][a-zA-Z0-9.-]*(?::80)?", config["publicUrl"]),
          "Set publicUrl to the approved HTTP origin on port 80.")
     config["publicUrl"] = re.sub(r":80$", "", config["publicUrl"])
@@ -270,7 +275,7 @@ def nginx80():
          "Expected the system nginx master.")
     sockets = output("ss", "-H", "-ltnpe", "sport = :80").splitlines()
     # Unprivileged ss may hide the PID. Use the root-owned master and socket UID
-    # available to dt2prod; public HTTP is checked separately by verify.
+    # available to the operator; public HTTP is checked separately by verify.
     need(sockets and all(not re.search(r"\buid:[1-9][0-9]*\b", row) and
                          ("users:" not in row or '"nginx"' in row) for row in sockets),
          "Expected a system nginx listener on port 80.")
@@ -377,8 +382,8 @@ def cron_lines():
                             universal_newlines=True)
     if result.returncode == 0:
         return result.stdout
-    need(result.returncode == 1 and result.stderr.strip() == "no crontab for dt2prod",
-         "Cannot read the dt2prod crontab.")
+    need(result.returncode == 1 and result.stderr.strip() == "no crontab for " + OPERATOR.pw_name,
+         "Cannot read the operator's crontab.")
     return None
 
 
@@ -391,8 +396,8 @@ def cron_write(contents):
 
 
 def boot_options():
-    linger = succeeds("loginctl", "show-user", "dt2prod", "-p", "Linger", "--value") and \
-        output("loginctl", "show-user", "dt2prod", "-p", "Linger", "--value") == "yes"
+    linger = succeeds("loginctl", "show-user", OPERATOR.pw_name, "-p", "Linger", "--value") and \
+        output("loginctl", "show-user", OPERATOR.pw_name, "-p", "Linger", "--value") == "yes"
     user_bus = succeeds("systemctl", "--user", "show-environment")
     cron = bool(shutil.which("crontab")) and succeeds("pgrep", "-x", "crond")
     return linger, user_bus, cron
@@ -437,7 +442,7 @@ def check(config, state, bundle, recovery=False):
         need(not missing, "Missing {}".format(", ".join(missing)))
 
     def write_access():
-        need(os.access(str(BASE), os.W_OK | os.X_OK), "dt2prod needs write/search access on /dt.")
+        need(os.access(str(BASE), os.W_OK | os.X_OK), "The operator needs write/search access on /dt.")
         if not recovery:
             managed_paths(config, state)
 
@@ -1067,7 +1072,7 @@ def install(config, state, bundle):
     if mode == "systemd":
         need(not exists(UNIT) and not succeeds("systemctl", "--user", "cat", UNIT_NAME),
              "Existing user unit conflicts with the install.")
-        need(USER_CONFIG.parent.is_dir(), "The dt2prod home directory must exist.")
+        need(USER_CONFIG.parent.is_dir(), "The operator's home directory must exist.")
         need(UNIT.parent.resolve() == UNIT.parent, "User unit path must not contain symlinks.")
         for directory in USER_UNIT_DIRECTORIES:
             if exists(directory):
@@ -1512,7 +1517,7 @@ restore=$(mktemp /etc/nginx/conf.d/.ue-dt-updates.restore.XXXXXXXX) &&
     ])
     if not boot_options()[0]:
         lines.extend(["Only if the handover requires an enabled systemd user manager at boot:",
-                      "loginctl enable-linger dt2prod",
+                      "loginctl enable-linger " + shlex.quote(config["operatorUser"]),
                       "This install uses its existing crontab fallback until reinstalled.", ""])
     lines.extend([
         "After reload (expect HTTP 401):",
@@ -1549,8 +1554,9 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
-        need(os.getuid() != 0 and output("id", "-un") == "dt2prod", "Run as dt2prod.")
+        need(os.getuid() != 0 and os.geteuid() == os.getuid(), "Run as the unprivileged operator.")
         config = config_for(args.config.resolve(strict=True))
+        need(OPERATOR.pw_name == config["operatorUser"], "Run as the configured operatorUser.")
         state = read_state()
         if args.operation in ("verify", "admin-request"):
             need(not exists(PENDING), "Recover the pending transaction with install.")

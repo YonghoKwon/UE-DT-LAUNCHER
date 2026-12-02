@@ -97,7 +97,7 @@ def exercise_thresholds(setup):
 
 
 def main(setup):
-    assert Path("/.dockerenv").exists() and pwd.getpwuid(os.getuid()).pw_name == "dt2prod", "Fixture only"
+    assert Path("/.dockerenv").exists() and pwd.getpwuid(os.getuid()).pw_name == "uedt-fixture", "Fixture only"
     config = json.loads(CONFIG.read_text())
     assert config["root"] == str(STORE) and config["publicUrl"] == "http://updates.test", "Fixture only"
     assert run("findmnt", "-nro", "FSTYPE", "-M", "/dt").strip() == b"xfs"

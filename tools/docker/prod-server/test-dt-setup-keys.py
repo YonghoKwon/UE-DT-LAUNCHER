@@ -158,7 +158,7 @@ def prove_start_is_fenced(executable):
 
 
 def main(setup, boot):
-    assert pwd.getpwuid(os.getuid()).pw_name == "dt2prod"
+    assert pwd.getpwuid(os.getuid()).pw_name == "uedt-fixture"
     assert boot in ("cron", "systemd")
     assert Path("/.dockerenv").exists(), "Fixture only"
     os.umask(0o077)

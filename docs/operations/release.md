@@ -185,6 +185,8 @@ read -r -p '현재 revision: ' revision
 
 사용자에게 전달하는 에디션별 Windows ZIP과 달리, 자동 교체의 `package.zip`에는 같은 후보의 일반·개발자 파일과 업데이트 메타데이터가 들어갑니다. 이 패키지는 기존 업데이트 슬롯과 호환됩니다.
 
+회사용 비서명 portable은 숫자 빌드 버전을 사용합니다. Linux 업데이트용 개발자 실행 파일을 별도로 게시할 때는 일반 빌드와 동일한 소스 SHA와 버전에 `LauncherEdition=Developer`, `LauncherCompanyPortableBuild=true`, `LauncherOfficialBuild=false`, `PublishSingleFile=true`를 설정합니다. 게시 서버에서 서명한 배포 메타데이터와 해시를 설치된 런처가 확인합니다.
+
 ```powershell
 python tools/package-launcher-update.py --general .\publish\UeDtLauncher.exe --developer .\publish\UeDtLauncher.Developer.exe --output .\publish\launcher-update
 ```

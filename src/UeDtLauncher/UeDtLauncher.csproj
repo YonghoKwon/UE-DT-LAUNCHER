@@ -5,13 +5,11 @@
     <ApplicationIcon>Assets/Launcher.ico</ApplicationIcon>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <AssemblyName Condition="'$(LauncherEdition)' == 'General'">UeDtLauncher</AssemblyName>
     <AssemblyName Condition="'$(LauncherEdition)' == 'Developer'">UeDtLauncher.Developer</AssemblyName>
     <DefineConstants Condition="'$(LauncherEdition)' == 'Developer'">$(DefineConstants);LAUNCHER_DEVELOPER</DefineConstants>
     <RootNamespace>UeDtLauncher</RootNamespace>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <IncludeAllContentForSelfExtract Condition="'$(PublishSingleFile)' == 'true'">true</IncludeAllContentForSelfExtract>
   </PropertyGroup>
 
   <ItemGroup>
