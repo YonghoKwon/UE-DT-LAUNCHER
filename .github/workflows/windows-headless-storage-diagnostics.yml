@@ -63,23 +63,24 @@ jobs:
           "$py" tools/run-headless-operations.py --launcher "publish/$rid/UeDtLauncher$suffix" --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" --output publish/headless-summary/summary.json
 
       - name: Probe a fixture explicitly placed on the workspace volume
-        shell: pwsh
+        shell: bash
         run: |
-          $workspace = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE))
-          if ($workspace.DriveFormat -ne 'ReFS') {
-            Write-Output 'Forced ReFS probe unavailable on NTFS workspace'
-            exit 0
-          }
-          $env:TMPDIR = $env:GITHUB_WORKSPACE
-          python tools/run-headless-operations.py --launcher publish/win-x64/UeDtLauncher.exe --agent publish/agent-win-x64/UeDtLauncher.Agent.exe --server publish/distribution-server/UeDtLauncher.DistributionServer.exe --output publish/refs-probe/summary.json
-          if ($LASTEXITCODE -ne 1) { throw 'Expected the ReFS fixture to be rejected' }
-          exit 0
+          fs="$(pwsh -NoProfile -NonInteractive -Command '[IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE)).DriveFormat' | tr -d '\r')"
+          if [ "$fs" != ReFS ]; then echo 'Forced ReFS probe unavailable on NTFS workspace'; exit 0; fi
+          status=0
+          TMPDIR="$(cygpath -w "$PWD")" python tools/run-headless-operations.py --launcher publish/win-x64/UeDtLauncher.exe --agent publish/agent-win-x64/UeDtLauncher.Agent.exe --server publish/distribution-server/UeDtLauncher.DistributionServer.exe --output publish/refs-probe/summary.json > publish/refs-probe.log 2>&1 || status=$?
+          grep -E '^StorageVolumeProbe fixture=ReFS workspace=ReFS|^Headless check failed:' publish/refs-probe.log
+          test "$status" -eq 1
+          grep -q '^Headless check failed: check=auth-operations-schedule phase=provisioning reason=process-failed exitCode=1' publish/refs-probe.log
 
       - name: Probe a synthetic atomic JSON residue on the default fixture volume
-        shell: pwsh
+        shell: bash
         env:
           UE_DT_STORAGE_FORMAT_PROBE: inject-json-temp
         run: |
-          python tools/run-headless-operations.py --launcher publish/win-x64/UeDtLauncher.exe --agent publish/agent-win-x64/UeDtLauncher.Agent.exe --server publish/distribution-server/UeDtLauncher.DistributionServer.exe --output publish/json-residue-probe/summary.json
-          if ($LASTEXITCODE -ne 1) { throw 'Expected the existing recursive glob to flag the injected JSON temp name' }
-          exit 0
+          status=0
+          python tools/run-headless-operations.py --launcher publish/win-x64/UeDtLauncher.exe --agent publish/agent-win-x64/UeDtLauncher.Agent.exe --server publish/distribution-server/UeDtLauncher.DistributionServer.exe --output publish/json-residue-probe/summary.json > publish/json-residue-probe.log 2>&1 || status=$?
+          grep -E '^StorageVolumeProbe fixture=NTFS workspace=(ReFS|NTFS)|^StorageFormatProbe|^Headless check failed:' publish/json-residue-probe.log
+          test "$status" -eq 1
+          grep -q '^StorageFormatProbe outcome=match kind=atomic-json-temp scope=upload-status' publish/json-residue-probe.log
+          grep -q '^Headless check failed: check=offline-maintenance phase=verify-source-storage-format reason=process-failed exitCode=1' publish/json-residue-probe.log
