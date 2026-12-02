@@ -12,7 +12,7 @@ from gui_fixture_evidence import inside
 
 
 class DownloadProxy:
-    def __init__(self, root, public_port, upstream_port, bytes_per_second=512*1024, *, forward_proxy=False):
+    def __init__(self, root, public_port, upstream_port, bytes_per_second=512*1024, *, forward_proxy=False, manifest_delay=0):
         self.root=Path(root).resolve()
         self.control=self.root/'control';self.control.mkdir(exist_ok=True)
         self.upstream=upstream_port;self.rate=bytes_per_second
@@ -48,6 +48,8 @@ class DownloadProxy:
                     connection=http.client.HTTPConnection('127.0.0.1',owner.upstream,timeout=30)
                     connection.request(self.command,upstream_target,headers=headers)
                     response=connection.getresponse()
+                    if manifest_delay and path.endswith('/manifest.json') and response.status==200:
+                        if owner.stop.wait(manifest_delay):return
                     if path=='/api/v1/catalog' and response.status==200 and owner.fail_catalog_after_commit():
                         self.send_response(503);self.send_header('Content-Length','0');self.end_headers();self.close_connection=True;return
                     if path.endswith('/files/version.txt') and response.status in (200,206) and (owner.control/'proxy-fail-version').exists():

@@ -94,6 +94,7 @@ public static partial class Program
 
     private const string RunUsage = "run [--config launcher.config.json] [--repair] [--no-launch] [--operation-id <32-hex-id>]";
     private const string DoctorUsage = "doctor [--config launcher.config.json] [--online] [--format json|text]";
+    private const string QueryOptions = " [--config launcher.config.json] [--format text|json]";
 
     private static bool PrintCommandHelp(string command, TextWriter output)
     {
@@ -112,6 +113,13 @@ public static partial class Program
                 output.WriteLine("기본 출력은 JSON입니다. 터미널에서 읽으려면 --format text를 지정하세요.");
                 output.WriteLine("예: UeDtLauncher doctor --config ./launcher.config.json --format text");
                 return true;
+            case "list":
+            case "status":
+                output.WriteLine("사용법: UeDtLauncher " + command + QueryOptions);
+                output.WriteLine(command == "list" ? "이 PC에 허용된 프로젝트, 트랙, 권장 버전과 받을 수 있는 버전을 조회합니다." :
+                    "설정에서 선택한 트랙의 권장 버전, 설치 상태와 다음 명령을 조회합니다.");
+                output.WriteLine("기본 출력은 text입니다. 파일 다운로드·설치·프로그램 실행은 하지 않습니다.");
+                return true;
             default:
                 return false;
         }
@@ -121,7 +129,7 @@ public static partial class Program
     {
         output ??= Console.Out;
         output.WriteLine("UE-DT-LAUNCHER");
-        if (OperatingSystem.IsLinux()) output.WriteLine("명령별 안내: run --help · doctor --help");
+        if (OperatingSystem.IsLinux()) output.WriteLine("명령별 안내: run --help · list --help · status --help · doctor --help");
         output.WriteLine();
         output.WriteLine("Current commands (distribution server mode):");
         output.WriteLine("설치·실행");
@@ -131,6 +139,8 @@ public static partial class Program
         output.WriteLine("  --cli는 명령이 없으면 run을 사용합니다.");
         output.WriteLine();
         output.WriteLine("점검·복구");
+        output.WriteLine("  list" + QueryOptions);
+        output.WriteLine("  status" + QueryOptions);
         output.WriteLine("  " + DoctorUsage);
         output.WriteLine("  diagnostics export --config launcher.config.json [--output <diagnostics.zip>]");
         output.WriteLine("  scheduled-check --config <config.json> (one query/status cycle; default disabled, explicit interval required; never installs/starts apps)");

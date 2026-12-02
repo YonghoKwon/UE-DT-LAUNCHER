@@ -19,6 +19,24 @@ python3 ./install-linux-portable.py --archive ./linux-x64.tar.gz --sha256 "$sha"
 
 서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
 
+## 허용 배포와 설치 상태 조회
+
+**Linux 사용자 / 등록한 PC의 터미널**에서 실행합니다. Portable은 등록에 사용한 설정, 관리형은 관리자가 배포한 선택 전용 화면 설정을 지정합니다.
+
+```bash
+# 이 PC에 맞게 바꿀 값
+launcher="$HOME/uedt/launcher/UeDtLauncher"
+config="$HOME/uedt/pc/launcher.config.json"
+pwd
+command -v UeDtLauncher || true
+ls -l -- "$launcher" "$config"
+"$launcher" list --config "$config"
+"$launcher" status --config "$config"
+"$launcher" status --config "$config" --format json
+```
+
+`list`는 이 OS에서 받을 수 있는 프로그램을 트랙별로 표시합니다. `status`는 설정 파일의 프로젝트·환경·채널 및 버전 정책을 사용합니다. 권장 버전과 정확한 설치 확인 대상을 구분하고, 가능한 경우 같은 트랙의 이전 설치 기록도 표시합니다. **권장 버전 미지정**이면 목록과 관리자 승인 상태를 확인하세요. **확인하지 못했습니다**가 나오면 연결·권한 또는 설정을 점검합니다. 두 명령은 조회만 수행합니다. 파일 설치나 실행은 상태 출력의 다음 명령을 직접 입력할 때 시작됩니다. [반환 형식과 종료 코드](../reference/cli.md#클라이언트-조회)
+
 ## 명령 도움말과 오류 확인
 
 **Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.

@@ -23,7 +23,7 @@ public static partial class Program
     private static readonly string[] KnownSubcommands =
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
-        "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check"
+        "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release", "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check"
     };
 
     [STAThread]
@@ -244,7 +244,7 @@ public static partial class Program
             var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
             if (Has(args, "--help") || Has(args, "-h"))
             {
-                if (!OperatingSystem.IsLinux() || !PrintCommandHelp(command, Console.Out)) PrintHelp();
+                if (!(OperatingSystem.IsLinux() || command is "list" or "status") || !PrintCommandHelp(command, Console.Out)) PrintHelp();
                 return 0;
             }
 
@@ -264,6 +264,7 @@ public static partial class Program
                 "generate-manifest" => await GenerateManifestAsync(args.Skip(1).ToArray()),
                 "update-catalog" => await UpdateCatalogAsync(args.Skip(1).ToArray()),
                 "list-releases" => await ListReleasesAsync(args.Skip(1).ToArray()),
+                "list" or "status" => await QueryClientAsync(command, args[1..]),
                 "generate-nginx-acl" => await GenerateNginxAclAsync(args.Skip(1).ToArray()),
                 "sample-config" => await WriteSampleConfigAsync(args.Skip(1).ToArray()),
                 "enroll" => await RunEnrollmentAsync(args.Skip(1).ToArray()),
