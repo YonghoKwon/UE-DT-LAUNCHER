@@ -17,7 +17,7 @@ git diff --check
 
 Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요합니다. PowerShell 7을 시스템에 설치하지 않는 시험에서는 공식 Windows x64 ZIP의 SHA-256을 확인해 격리 위치에 풀고, 테스트 프로세스의 `UE_DT_TEST_POWERSHELL7`에 그 `pwsh.exe` 절대 경로를 지정합니다. 해당 세션의 환경 변수로만 전달하세요. 최초 실행과 재검증 결과를 각각 기록합니다.
 
-CI 빌드는 `main` 대상 PR과 `main` push에서 실행합니다. 같은 PR에 새 커밋을 푸시하면 이전 실행이 취소됩니다. 진행 중인 `main` 실행은 계속합니다. 합성 시험의 Python 의존성을 로컬에서 맞추려면 Windows/Linux x64의 CPython 3.11 이상 가상 환경에서 `python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt`를 실행하세요. 버전을 올릴 때 직접·전이 의존성의 PyPI 휠 SHA-256을 함께 갱신하고 양쪽 OS의 설치를 확인합니다.
+CI 빌드는 `main` 대상 PR과 `main` push에서 실행합니다. 같은 PR에 새 커밋을 푸시하면 이전 실행이 취소됩니다. 진행 중인 `main` 실행은 계속합니다. CI는 합성 시험의 Python 의존성을 작업별 가상 환경에 설치합니다. 로컬에서는 Windows/Linux x64의 CPython 3.11 이상 가상 환경에서 `python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt`를 실행하세요. 버전을 올릴 때 직접·전이 의존성의 PyPI 휠 SHA-256을 함께 갱신하고 양쪽 OS의 설치를 확인합니다.
 
 ## 게시와 검증 단위
 

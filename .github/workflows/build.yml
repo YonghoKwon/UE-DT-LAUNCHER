@@ -38,10 +38,24 @@ jobs:
       - name: Restore
         run: dotnet restore UeDtLauncher.sln
 
-      - name: Synthetic fixture dependencies and fast contracts
+      - name: Install locked synthetic fixture dependencies
         shell: bash
         run: |
-          python -m pip install --require-hashes --only-binary=:all: --ignore-installed -r tools/requirements-ci.txt
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            venv="$(cygpath -u "$RUNNER_TEMP")/ue-dt-ci-python"
+            bin="$venv/Scripts"
+          else
+            venv="$RUNNER_TEMP/ue-dt-ci-python"
+            bin="$venv/bin"
+          fi
+          python -m venv "$venv"
+          "$bin/python" -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt
+          "$bin/python" -m pip check
+          "$bin/python" -c 'from pathlib import Path; import sys; print(Path(sys.executable).parent)' >> "$GITHUB_PATH"
+
+      - name: Synthetic fixture fast contracts
+        shell: bash
+        run: |
           python tools/test-fixture-contract.py
           python tools/test-metric-contract.py
           python tools/test-performance-summary.py
