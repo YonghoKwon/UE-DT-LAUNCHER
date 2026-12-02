@@ -6,22 +6,24 @@
 | SSH | 전용 SSH 키·호스트 키·incoming 읽기/쓰기 권한을 별도로 인수한 환경 | 업로드 ID와 이전 상태 |
 | 서명 HTTP | 서버가 명시적으로 활성화하고 developer portable PC에 별도 upload grant를 준 환경 | pending 접수의 ID 또는 정확한 incoming 이름 |
 
-세 경로 모두 비공개 snapshot 검사 → 운영자 승인·게시 → 개발자 exact 검증 → 운영자 승격 순서입니다. 작업 ID와 릴리스 ID를 기록하세요.
+세 경로 모두 비공개 snapshot 검사 뒤 운영자 승인으로 게시합니다. 개발자 exact 검증이 게시 뒤에 필요한 경우 **게시만**을 선택합니다. 검증까지 완료된 자료는 콘솔 12에서 게시·승격을 한 번에 확인할 수 있습니다. 작업 ID와 릴리스 ID를 기록하세요.
 
 아래 서버 명령은 **운영자 / Linux 서버 Bash**에서 사용합니다. 서버 터미널을 새로 열 때 [설치 방식](server.md#배치-방식과-파일시스템)에 맞는 게시본과 설정 경로를 먼저 지정하세요.
 
-**dt-setup 번들**의 비root 운영 계정
+**이 서버에 맞게 바꿀 값**. dt-setup 번들의 비root 운영 계정에서 아래 경로를 확인합니다.
 
 ```bash
 server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 config=/dt/config/server.json
+readlink -e -- "$server" "$config"
 ```
 
-**수동 설치**의 저장소 운영 계정
+**이 서버에 맞게 바꿀 값**. 수동 설치에서는 현재 서비스의 실행 파일과 `--config` 경로를 확인해 지정합니다.
 
 ```bash
 server=/dt/publish/server-linux-x64/UeDtLauncher.DistributionServer
 config=/dt/config/server.json
+readlink -e -- "$server" "$config"
 ```
 
 ## 패키지 준비
