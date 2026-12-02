@@ -44,6 +44,8 @@ def pack_linux(stage, temporary, output):
     archive = temporary / LINUX_ARCHIVE
     with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
         member = tar.gettarinfo(executable, arcname=executable.name)
+        member.uid = member.gid = 0
+        member.uname = member.gname = "root"
         member.mode = 0o755
         with executable.open("rb") as stream:
             tar.addfile(member, stream)

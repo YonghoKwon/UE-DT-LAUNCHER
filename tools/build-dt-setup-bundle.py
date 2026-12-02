@@ -82,6 +82,12 @@ def audit(stage):
     print(record.strip())
 
 
+def archive_owner(member):
+    member.uid = member.gid = 0
+    member.uname = member.gname = "root"
+    return member
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
@@ -102,7 +108,7 @@ def main():
         (stage / "SHA256SUMS").write_text(manifest, encoding="ascii")
         archive = root / ARCHIVE
         with tarfile.open(str(archive), "w:gz") as output:
-            output.add(str(stage), arcname=stage.name)
+            output.add(str(stage), arcname=stage.name, filter=archive_owner)
         destination = args.output / ARCHIVE
         with destination.open("xb") as output:
             try:

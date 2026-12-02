@@ -16,8 +16,16 @@ $staging = Join-Path ([IO.Path]::GetTempPath()) ('uedt-sign-' + [guid]::NewGuid(
 $pfx = Join-Path $staging 'signing.pfx'
 $previousThumbprint = $env:UE_DT_SIGNING_CERT_THUMBPRINT
 $owned = @()
-New-Item -ItemType Directory -Path $staging | Out-Null
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$storeLock = [Threading.Mutex]::new($false, "Global\UE-DT-signing-$sid")
+$locked = $false
+$createdStaging = $false
 try {
+    try { $locked = $storeLock.WaitOne(0) }
+    catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) { throw 'Another UE-DT signing operation owns this certificate store.' }
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    $createdStaging = $true
     $password = ConvertTo-SecureString $env:SIGNING_PASSWORD -AsPlainText -Force
     [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX))
     Remove-Item Env:SIGNING_PFX, Env:SIGNING_PASSWORD
@@ -51,7 +59,14 @@ try {
         }
         if ($failures) { throw "Failed to remove temporary signing certificates: $failures" }
     } finally {
-        if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
-        Remove-Item -LiteralPath $staging
+        try {
+            if ($createdStaging) {
+                if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+                Remove-Item -LiteralPath $staging
+            }
+        } finally {
+            if ($locked) { $storeLock.ReleaseMutex() }
+            $storeLock.Dispose()
+        }
     }
 }

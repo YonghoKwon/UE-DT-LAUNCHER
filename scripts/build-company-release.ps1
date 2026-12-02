@@ -32,7 +32,7 @@ try {
     $sdk = (Invoke-ReleaseTool dotnet @('--version')).Trim()
     $wslRepo = Get-WslPath $repo
     Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--exec', 'bash', '-ec',
-        'for tool in python3 readelf tar sha256sum; do command -v "$tool" >/dev/null; done')
+        'command -v python3 && command -v readelf && command -v tar && command -v sha256sum') | Out-Null
     $assets = Join-Path $staging 'assets'
     $publish = Join-Path $staging 'publish'
     New-Item -ItemType Directory -Path $staging | Out-Null
