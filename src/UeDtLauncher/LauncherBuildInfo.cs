@@ -1,5 +1,3 @@
-using System.Reflection;
-
 namespace UeDtLauncher;
 
 public enum LauncherEdition { General, Developer }
@@ -33,7 +31,7 @@ public static class LauncherBuildInfo
         if (edition == LauncherEdition.Developer && config.HasExplicitClientProfile && config.ClientProfile != "developer")
             throw new CliArgumentException(DeveloperRegistrationRequired);
     }
-    public static string Version => typeof(LauncherBuildInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+    public static string Version => LauncherAssemblyVersion.Read(typeof(LauncherBuildInfo).Assembly);
     public static string Platform => OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
     public const string UpdateNotice = "이전 런처 자동 교체 기록을 보존하고 있습니다.";
 }

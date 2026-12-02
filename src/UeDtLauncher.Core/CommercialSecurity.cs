@@ -396,6 +396,6 @@ public static class CatalogTrustManager
         return 0;
     }
 
-    private static string CurrentLauncherVersion() =>
-        typeof(CatalogTrustManager).Assembly.GetName().Version?.ToString() ?? "0.0.0";
+    internal static string CurrentLauncherVersion() =>
+        LauncherAssemblyVersion.Read(typeof(CatalogTrustManager).Assembly);
 }

@@ -656,7 +656,5 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
             ClientIdentity = identity
         };
 
-    private static string AgentVersion() => typeof(AgentIpcHostedService).Assembly.GetCustomAttributes(false)
-        .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
-        .FirstOrDefault()?.InformationalVersion ?? typeof(AgentIpcHostedService).Assembly.GetName().Version?.ToString() ?? "0.0.0";
+    private static string AgentVersion() => LauncherAssemblyVersion.Read(typeof(AgentIpcHostedService).Assembly);
 }
