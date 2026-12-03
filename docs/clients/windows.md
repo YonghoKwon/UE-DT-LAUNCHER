@@ -254,6 +254,19 @@ $config = 'C:\Launcher\launcher.config.json'
 
 화면 전체를 보려면 위 텍스트 예시에서 `Select-String`을 빼세요. stdout과 stderr를 따로 수집하려면 아래처럼 각 파일을 지정합니다. 일반 리디렉션의 바이트는 UTF-8입니다.
 
+Windows PowerShell 5.1이 CP949를 사용할 때 `--powershell` 없이 `Out-String`이나 `Select-String`으로 보내면 UTF-8 한글이 깨질 수 있습니다. 기존 스크립트에서 원시 텍스트가 필요하면 호출 전에 콘솔 출력 인코딩을 UTF-8로 설정하고 끝난 뒤 원래 값으로 복원합니다.
+
+```powershell
+$previousEncoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    & $launcher install-location show --config $config | Out-String
+    $locationExit = $LASTEXITCODE
+} finally {
+    [Console]::OutputEncoding = $previousEncoding
+}
+```
+
 ```powershell
 $params = @{
     FilePath = $launcher
@@ -270,6 +283,6 @@ $process.ExitCode
 
 **사용자 / cmd**에서 `start "" /b /wait "C:\Launcher\UeDtLauncher.exe" doctor --summary --config "C:\Launcher\launcher.config.json"`을 실행한 뒤 다음 줄에서 `echo %ERRORLEVEL%`을 실행합니다.
 
-콘솔과 출력 핸들이 없는 부모에서 실행할 때는 `doctor --summary --output "C:\Support\launcher-summary.txt"`처럼 새 결과 파일을 지정하고 부모에서 프로세스 종료 코드를 받습니다. `list`, `status`, `install-location show`, `operation status`도 `--output`을 받습니다. 성공하면 화면에 저장 위치 한 줄이 표시됩니다. 기존 파일을 지정해 종료 2가 나오면 새 이름을 사용하세요. `list --format json`은 옵션을 지원하는 런처에서 실행하세요. 1.1.0의 `list` 결과는 텍스트로 확인합니다.
+콘솔과 출력 핸들이 없는 부모에서 실행할 때는 `doctor --summary --config "C:\Launcher\launcher.config.json" --output "C:\Support\launcher-summary.txt"`처럼 읽을 수 있는 설정과 새 결과 파일을 지정합니다. 부모에서 프로세스 종료 코드를 받습니다. `C:\Support`는 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더를 예로 든 것입니다. `list`, `status`, `install-location show`, `operation status`도 `--output`을 받습니다. 파일을 쓰면 화면에 저장 위치 한 줄이 표시됩니다. 기존 파일을 지정해 종료 2가 나오면 새 이름을 사용하세요. `list --format json`은 옵션을 지원하는 런처에서 실행하세요. 1.1.0의 `list` 결과는 텍스트로 확인합니다.
 
 **운영자 / 실제 실행 계정**에서 런처 설치 폴더의 1.1.2 이상 시작용 EXE와 현재 설정을 사용합니다. 시작용 EXE 버전은 `--version`으로 확인합니다. 이전 버전이면 [승인된 파일 교체 절차](#구형-powershell에서-zip-확인과-교체)를 따릅니다. `doctor --summary --config <설정>`은 런처 버전, 설정 경로, 저장된 자동 업데이트 결과, portable 설치 위치와 미완료 작업 ID·단계를 보여 줍니다. 출력에 로컬 경로가 포함되므로 전달 전 내용을 확인하세요. 관리형 위치와 작업은 [관리형 점검](managed.md#보호-설정과-연결-확인)을 따릅니다. 종료 1이면 보고서의 확인하지 못한 항목부터 점검하세요. [요약 옵션과 판정](../reference/cli.md#로컬-진단-요약)

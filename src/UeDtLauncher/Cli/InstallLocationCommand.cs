@@ -51,7 +51,7 @@ public static partial class Program
         var configuredRoot = PortableInstallLocation.ConfiguredRoot(display, configPath, project);
         if (!changeFolder)
         {
-            await WriteQueryOutputAsync(Get(args, "--output"),
+            await WriteQueryOutputAsync(PrepareQueryOutput(Get(args, "--output"), configPath, display),
                 writer => ShowInstallLocation(writer, display, project, configuredRoot, distribution));
             return 0;
         }

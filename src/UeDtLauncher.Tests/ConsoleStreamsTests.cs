@@ -187,8 +187,9 @@ public sealed class ConsoleStreamsTests : IDisposable
         var screen = json.RootElement.GetProperty("text").GetString()!;
         Assert.True(json.RootElement.GetProperty("exitCode").GetInt32() == 0, screen);
         AssertConsoleChildExited(json.RootElement, 0, expectLauncherSignal: true);
-        Assert.Contains("런처 버전", screen);
-        Assert.Contains("한글 설치", screen);
+        var directScreen = json.RootElement.GetProperty("directScreen").GetString();
+        Assert.Contains("런처 버전", directScreen);
+        Assert.Contains("한글 설치", directScreen);
         Assert.Contains("QUERY_SCREEN_PIPE_FILE_OK", screen);
     }
 
@@ -242,7 +243,7 @@ public sealed class ConsoleStreamsTests : IDisposable
 
     private async Task<string> WriteQueryConfigAsync()
     {
-        var config = Path.Combine(temporary, "한글 설정.json");
+        var config = Path.Combine(temporary, "config", "한글 설정.json");
         await JsonFiles.WriteAsync(config, new LauncherConfig { InstallDir = "한글 설치", ClientProfile = LauncherBuildInfo.Profile });
         return config;
     }

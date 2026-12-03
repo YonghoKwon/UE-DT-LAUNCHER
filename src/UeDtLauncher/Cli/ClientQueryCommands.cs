@@ -29,7 +29,6 @@ public static partial class Program
         }
 
         var format = Get(args, "--format") ?? "text";
-        var output = Get(args, "--output");
         if (format is not ("text" or "json"))
             throw new CliArgumentException("--format에 text 또는 json을 지정하세요.");
         var configPath = Path.GetFullPath(Get(args, "--config") ?? "launcher.config.json");
@@ -41,6 +40,7 @@ public static partial class Program
         var platform = LauncherBuildInfo.Platform;
         if (config.TargetPlatform != platform)
             throw new CliArgumentException($"현재 PC의 플랫폼({platform})에 맞는 런처 설정을 사용하세요.");
+        var output = PrepareQueryOutput(Get(args, "--output"), configPath, display);
         if (!config.IsManagedDeployment && string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             throw new CliArgumentException("배포 서버가 등록된 설정 또는 관리형 화면 설정을 사용하세요.");
         if (command == "status") ValidateStatusSelection(config);

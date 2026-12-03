@@ -133,7 +133,7 @@ public static class RuntimeDataPolicy
         return new(root, Path.Combine(release, "user"), Path.Combine(release, "logs", plan.AttemptId + ".log"));
     }
 
-    private static string DefaultRoot()
+    internal static string DefaultRoot()
     {
         var basePath = OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) :
             Environment.GetEnvironmentVariable("XDG_DATA_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");

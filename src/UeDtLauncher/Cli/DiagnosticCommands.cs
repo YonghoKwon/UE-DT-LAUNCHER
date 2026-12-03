@@ -17,13 +17,15 @@ public static partial class Program
             throw new ArgumentException("doctor --format must be json or text.");
         }
         var configPath = Get(args, "--config") ?? "launcher.config.json";
-        var output = Get(args, "--output");
-        if (summary) return await RunDoctorSummaryAsync(configPath, format, output);
+        var outputPath = Get(args, "--output");
+        if (summary) return await RunDoctorSummaryAsync(configPath, format, outputPath);
         var online = Has(args, "--online");
         var (report, _) = await LauncherDoctor.RunWithConnectionAsync(configPath, online, null, default,
             validateDisplay: online && LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
         if (online)
             report = report with { LauncherUpdate = LauncherUpdateDiagnostics.Read(LauncherUpdateStartup.BaseDirectory, configPath) };
+        var output = outputPath is null ? null : PrepareQueryOutput(outputPath, configPath,
+            report.Checks.Any(check => check.Name == "config" && check.Success) ? await ReadClientDisplayAsync(configPath) : null);
         if (format == "text")
             await WriteQueryOutputAsync(output, writer => writer.WriteLine(DoctorPresentation.FormatText(report)));
         else

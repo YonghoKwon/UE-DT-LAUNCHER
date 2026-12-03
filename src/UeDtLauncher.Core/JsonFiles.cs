@@ -25,15 +25,16 @@ public static class JsonFiles
     public static Task WriteAsync<T>(string path,T value,bool overwrite,CancellationToken cancellationToken=default) =>
         PublishAsync(path, (stream, token) => JsonSerializer.SerializeAsync(stream, value, Options, token), overwrite, cancellationToken);
 
-    internal static Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool overwrite, CancellationToken cancellationToken = default) =>
-        PublishAsync(path, (stream, token) => stream.WriteAsync(value, token).AsTask(), overwrite, cancellationToken);
+    internal static Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool overwrite,
+        CancellationToken cancellationToken = default, bool createDirectory = true) =>
+        PublishAsync(path, (stream, token) => stream.WriteAsync(value, token).AsTask(), overwrite, cancellationToken, createDirectory);
 
     private static async Task PublishAsync(string path, Func<FileStream, CancellationToken, Task> write, bool overwrite,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool createDirectory = true)
     {
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrWhiteSpace(directory))
+        if (createDirectory && !string.IsNullOrWhiteSpace(directory))
         {
             Directory.CreateDirectory(directory);
         }

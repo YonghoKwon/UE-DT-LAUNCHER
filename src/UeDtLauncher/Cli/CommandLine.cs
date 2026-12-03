@@ -195,6 +195,7 @@ public static partial class Program
         output.WriteLine();
         output.WriteLine("고급 명령");
         output.WriteLine("    Windows PowerShell 텍스트: --powershell <명령> | ForEach-Object { ConvertFrom-Json $_ }");
+        output.WriteLine("    PowerShell 5.1의 CP949 파이프는 기본 UTF-8 텍스트를 깨뜨릴 수 있습니다. --powershell을 사용하거나 콘솔 출력 인코딩을 UTF-8로 지정하세요.");
         output.WriteLine("    Windows PowerShell JSON 문서는 출력 전체를 ConvertFrom-Json으로 읽습니다.");
         output.WriteLine("    --error-details: 메시지와 스택을 제외한 예외 유형을 표시합니다.");
         output.WriteLine("  sample-config --output launcher.config.json [--mode distribution|managed-client|legacy-catalog] [--force]");

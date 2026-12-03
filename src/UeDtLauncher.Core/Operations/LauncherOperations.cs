@@ -19,11 +19,8 @@ public sealed class OperationRegistry(string root)
         if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException("Invalid operation ID.");
         return SafePath.ResolveInsideChecked(root, id + ".json");
     }
-    private static void Authorize(OperationStatus record, RuntimeIdentity peer)
-    {
-        if (!peer.Administrator && (record.Owner != peer.Owner || record.Session != peer.Session))
-            throw new UnauthorizedAccessException("Operation belongs to another OS user/session.");
-    }
+    private static bool CanInspect(OperationStatus record, RuntimeIdentity peer) =>
+        peer.Administrator || (record.Owner == peer.Owner && record.Session == peer.Session);
     internal void Save(OperationStatus record)
     {
         lock(recordGate)
@@ -85,11 +82,10 @@ public sealed class OperationRegistry(string root)
             if (!Guid.TryParseExact(id, "N", out _)) continue;
             try
             {
-                var status = Inspect(id, peer);
-                if (status.Phase is not ("Completed" or "Discarded")) visible.Add(status);
+                var status = Inspect(id, peer, omitOtherOwners: true);
+                if (status is not null && status.Phase is not ("Completed" or "Discarded")) visible.Add(status);
             }
-            catch (UnauthorizedAccessException) { /* Another user's operation is outside this report's scope. */ }
-            catch (Exception error) when (error is IOException or InvalidDataException or JsonException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
             {
                 incomplete = true;
             }
@@ -137,7 +133,9 @@ public sealed class OperationRegistry(string root)
             catch { ownership.Dispose(); throw; }
         }
     }
-    public OperationStatus Inspect(string id, RuntimeIdentity peer)
+    public OperationStatus Inspect(string id, RuntimeIdentity peer) => Inspect(id, peer, omitOtherOwners: false)!;
+
+    private OperationStatus? Inspect(string id, RuntimeIdentity peer, bool omitOtherOwners)
     {
         lock (gate)
         {
@@ -150,7 +148,11 @@ public sealed class OperationRegistry(string root)
                 throw new InvalidDataException("Operation record is incomplete.");
             if(record.Command is not ("update" or "repair") || (record.ManifestSha256 is { } digest && (digest.Length!=64 || !digest.All(Uri.IsHexDigit))))
                 throw new InvalidDataException("Operation binding is incomplete.");
-            Authorize(record, peer);
+            if (!CanInspect(record, peer))
+            {
+                if (omitOtherOwners) return null;
+                throw new UnauthorizedAccessException("Operation belongs to another OS user/session.");
+            }
             if (!active.ContainsKey(id) && !IsOwned(path + ".active.lock") && record.Phase is "Pending" or "Downloading" or "Applying" or "Cancelling")
                 record = record with { Phase = "Interrupted" };
             return record;

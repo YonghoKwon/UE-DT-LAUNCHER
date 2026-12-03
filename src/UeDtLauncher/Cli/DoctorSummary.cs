@@ -8,7 +8,7 @@ public static partial class Program
         string? FailedVersion = null);
     private sealed record OperationSummary(string Id, string Phase);
 
-    private static async Task<int> RunDoctorSummaryAsync(string configPath, string format, string? output)
+    private static async Task<int> RunDoctorSummaryAsync(string configPath, string format, string? outputPath)
     {
         configPath = Path.GetFullPath(configPath);
         var version = LauncherBuildInfo.Version;
@@ -22,6 +22,7 @@ public static partial class Program
             if (display.TargetPlatform != LauncherBuildInfo.Platform) display = null;
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
+        var output = PrepareQueryOutput(outputPath, configPath, display);
 
         var managed = display?.IsManagedDeployment == true ||
             LauncherUpdateStartup.IsManagedRoot(LauncherUpdateStartup.BaseDirectory);

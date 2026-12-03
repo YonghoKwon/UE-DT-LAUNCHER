@@ -157,6 +157,7 @@ internal static class Native
             if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
             phase = shellInvoking is null ? "wait-for-process" : "wait-for-shell-invocation";
             var started = Environment.TickCount64;
+            string? directScreen = null;
             while (true)
             {
                 if (!QueryInformationJobObject(job, 1, out Accounting state, Marshal.SizeOf<Accounting>(), IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -165,6 +166,8 @@ internal static class Native
                 if (phase == "wait-for-launcher" && launcherExit is not null &&
                     state.TotalProcesses > 1 && state.ActiveProcesses == 1)
                 {
+                    // Switching the private console code page later can clear its screen buffer.
+                    if (shell is "powershell-query" or "pwsh-query") directScreen = ReadScreen(buffer);
                     launcherExit.Set();
                     phase = "wait-for-shell";
                 }
@@ -176,15 +179,11 @@ internal static class Native
             phase = "read-exit";
             if (!GetExitCodeProcess(process.Process, out var exit)) throw new Win32Exception(Marshal.GetLastWin32Error());
             phase = "read-screen";
-            if (!GetConsoleScreenBufferInfo(buffer, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            var characters = new char[info.Size.X * (info.Cursor.Y + 1)];
-            if (!ReadConsoleOutputCharacter(buffer, characters, characters.Length, new(0, 0), out var read)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            var raw = new string(characters, 0, read); var lines = new List<string>();
-            for (var offset = 0; offset < raw.Length; offset += info.Size.X)
-                lines.Add(raw.Substring(offset, Math.Min(info.Size.X, raw.Length - offset)).TrimEnd(' ', '\0'));
+            var screen = ReadScreen(buffer);
             return new
             {
-                shell, exitCode = exit, text = string.Join("\n", lines).Trim(),
+                shell, exitCode = exit, text = screen,
+                directScreen,
                 standardHandlesInherited = false, screenBufferCapture = true,
                 launcherExitSignaled = launcherExit?.WaitOne(0) == true
             };
@@ -207,6 +206,19 @@ internal static class Native
             if (input != new IntPtr(-1)) CloseHandle(input);
             CloseHandle(buffer); FreeConsole();
         }
+    }
+
+    private static string ReadScreen(IntPtr buffer)
+    {
+        if (!GetConsoleScreenBufferInfo(buffer, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var characters = new char[info.Size.X * (info.Cursor.Y + 1)];
+        if (!ReadConsoleOutputCharacter(buffer, characters, characters.Length, new(0, 0), out var read))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        var raw = new string(characters, 0, read);
+        var lines = new List<string>();
+        for (var offset = 0; offset < raw.Length; offset += info.Size.X)
+            lines.Add(raw.Substring(offset, Math.Min(info.Size.X, raw.Length - offset)).TrimEnd(' ', '\0'));
+        return string.Join("\n", lines).Trim();
     }
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
@@ -242,9 +254,18 @@ internal static class Native
             if ($LASTEXITCODE -ne 0 -or !$report.configReadable -or $report.installLocation[0] -notmatch '한글 설치') {
                 throw 'JSON pipeline failed'
             }
-            if ($codePage -eq 65001) {
+            $raw = & $launcher install-location show --config $config | Out-String
+            if ($LASTEXITCODE -ne 0) { throw 'Raw text pipeline returned failure' }
+            if ($codePage -eq 949 -and $PSVersionTable.PSEdition -eq 'Desktop' -and $raw -match '한글 설치') {
+                throw 'The CP949 reader did not reproduce the legacy UTF-8 decoding mismatch'
+            }
+            $savedEncoding = [Console]::OutputEncoding
+            try {
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
                 $raw = & $launcher install-location show --config $config | Out-String
                 if ($LASTEXITCODE -ne 0 -or $raw -notmatch '한글 설치') { throw 'UTF-8 pipeline failed' }
+            } finally {
+                [Console]::OutputEncoding = $savedEncoding
             }
 
             $id = [Guid]::NewGuid().ToString('N')

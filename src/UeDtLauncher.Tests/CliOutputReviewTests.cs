@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -137,6 +139,144 @@ public sealed class CliOutputReviewTests
             Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("unfinishedOperations").ValueKind);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("doctor", "--summary")]
+    [InlineData("doctor")]
+    public async Task QueryOutputRequiresAReadableConfig(params string[] command)
+    {
+        var root = Directory.CreateTempSubdirectory("query-output-");
+        try
+        {
+            var config = Path.Combine(root.FullName, "missing-config", "launcher.json");
+            var file = Path.Combine(root.FullName, "result.json");
+            var (code, output, error) = await CaptureAsync([.. command, "--config", config, "--output", file]);
+            Assert.Equal(1, code);
+            Assert.Empty(output);
+            Assert.Contains("읽을 수 있는 런처 설정", error);
+            Assert.False(File.Exists(file));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task QueryOutputStaysOutsideProtectedDirectories()
+    {
+        var root = Directory.CreateTempSubdirectory("query-output-");
+        var oldManagedRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
+        try
+        {
+            var configFolder = root.CreateSubdirectory("config").FullName;
+            var install = root.CreateSubdirectory("install").FullName;
+            var moved = root.CreateSubdirectory("simple").FullName;
+            var previous = root.CreateSubdirectory("simple.previous").FullName;
+            var state = root.CreateSubdirectory("state").FullName;
+            var credential = root.CreateSubdirectory(Path.Combine("agent", "credentials")).FullName;
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", Path.GetDirectoryName(credential));
+            var config = Path.Combine(configFolder, "launcher.json");
+            var platform = LauncherBuildInfo.Platform;
+            await JsonFiles.WriteAsync(config, new LauncherConfig
+            {
+                ClientProfile = LauncherBuildInfo.Profile, ProjectId = "demo", InstallDir = install, StateRootDir = state,
+                DistributionServerUrl = "http://127.0.0.1", PortableInstallLocations = new()
+                {
+                    [PortableInstallLocations.SimpleKey("demo", platform)] = new(moved, Guid.NewGuid().ToString("N"))
+                }
+            });
+
+            foreach (var folder in new[] { configFolder, install, moved, previous, state, credential })
+            {
+                var file = Path.Combine(folder, "report.json");
+                var (code, output, error) = await CaptureAsync("doctor", "--summary", "--config", config, "--output", file);
+                Assert.Equal(2, code);
+                Assert.Empty(output);
+                Assert.Contains("보관하는 폴더 밖에", error);
+                Assert.False(File.Exists(file));
+            }
+            var missingFolder = Path.Combine(root.FullName, "missing-report-folder");
+            var missing = await CaptureAsync("install-location", "show", "--config", config,
+                "--output", Path.Combine(missingFolder, "report.txt"));
+            Assert.Equal(2, missing.Code);
+            Assert.False(Directory.Exists(missingFolder));
+
+            if (OperatingSystem.IsLinux())
+            {
+                var physicalState = root.CreateSubdirectory("physical-state").FullName;
+                var alias = Path.Combine(root.FullName, "state-alias");
+                Directory.CreateSymbolicLink(alias, physicalState);
+                var linkedConfig = Path.Combine(configFolder, "linked.json");
+                await JsonFiles.WriteAsync(linkedConfig, new LauncherConfig { StateRootDir = alias, ClientProfile = LauncherBuildInfo.Profile });
+                var protectedFile = Path.Combine(physicalState, "report.txt");
+                var linked = await CaptureAsync("install-location", "show", "--config", linkedConfig, "--output", protectedFile);
+                Assert.Equal(2, linked.Code);
+                Assert.False(File.Exists(protectedFile));
+            }
+
+            var report = Path.Combine(root.FullName, "보고서.txt");
+            var result = await CaptureAsync("install-location", "show", "--config", config, "--output", report);
+            Assert.Equal(0, result.Code);
+            Assert.Equal("저장한 파일 " + report, Assert.Single(Lines(result.Output)));
+            Assert.Empty(result.Error);
+            Assert.Contains(moved, await File.ReadAllTextAsync(report));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", oldManagedRoot);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OperationEnumerationOnlyOmitsRecordsWithVerifiedForeignOwnership()
+    {
+        var root = Directory.CreateTempSubdirectory("query-owner-");
+        try
+        {
+            var registry = new OperationRegistry(root.FullName);
+            var peer = RuntimeIdentities.Current() with { Administrator = false };
+            var id = Guid.NewGuid().ToString("N");
+            using (registry.Begin(id, peer with { Session = "different-fixture-session" }, null)) { }
+            Assert.Throws<UnauthorizedAccessException>(() => registry.Inspect(id, peer));
+            var (visible, incomplete) = registry.InspectUnfinished(peer);
+            Assert.Empty(visible);
+            Assert.False(incomplete);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task DoctorSummaryReturnsFailureForAnUnreadableOperationRecord()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("query-owner-");
+        var config = Path.Combine(root.FullName, "launcher.json");
+        try
+        {
+            await JsonFiles.WriteAsync(config, new LauncherConfig { ClientProfile = LauncherBuildInfo.Profile });
+            var state = Path.Combine(root.FullName, ".state", "operations");
+            var registry = new OperationRegistry(state);
+            var peer = RuntimeIdentities.Current();
+            var id = Guid.NewGuid().ToString("N");
+            using (registry.Begin(id, peer, null)) { }
+            var record = new FileInfo(Path.Combine(state, id + ".json"));
+            var original = record.GetAccessControl();
+            var restricted = record.GetAccessControl();
+            using var identity = WindowsIdentity.GetCurrent();
+            restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ReadData, AccessControlType.Deny));
+            try
+            {
+                record.SetAccessControl(restricted);
+                Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllText(record.FullName));
+                var summary = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json");
+                Assert.Equal(1, summary.Code);
+                using var json = JsonDocument.Parse(summary.Output);
+                Assert.True(json.RootElement.GetProperty("operationListIncomplete").GetBoolean());
+                Assert.Empty(json.RootElement.GetProperty("unfinishedOperations").EnumerateArray());
+            }
+            finally { record.SetAccessControl(original); }
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static string[] Lines(string text) => text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
