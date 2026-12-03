@@ -43,14 +43,19 @@ ssh '<비root 운영 계정>@<배포 서버>'
 ```bash
 V='1.1.3'
 SHA='c17becef0558b18f82a9f86df742eb77b142e4858e2653f0358cb68dc0c26d79'
+PC_IDS='' # 확인할 등록 PC ID를 아는 경우 공백으로 구분해 입력합니다.
 overview_report() (
     set -o pipefail
     umask 077
-    log=$(mktemp "$HOME/uedt-overview.XXXXXXXX.log") || { printf '❌ overview · 로그 생성 실패\n'; exit 1; }
+    expected=$1
+    label=${2:-overview}
+    log=$(mktemp "$HOME/uedt-overview.XXXXXXXX.log" 2>/dev/null) || { printf '❌ %s · 로그 생성 실패\n' "$label"; exit 1; }
     active=/dt/publish/dt-current
     server="$active/server-linux-x64/UeDtLauncher.DistributionServer"
     overview_read() {
-        readlink -f -- "$active" && systemctl --user is-active ue-dt-distribution.service || return 1
+        readlink -f -- "$active" && systemctl --user is-active ue-dt-distribution.service &&
+            "$active/linux-x64/UeDtLauncher" --build-info >"$scratch/build.json" || return 1
+        cat "$scratch/build.json" || return 1
         "$server" --help >"$scratch/help" || return 1
         if ! grep -q '^overview ' "$scratch/help"; then
             bundle=ue-dt-server-rhel84.tar.gz
@@ -61,16 +66,47 @@ overview_report() (
                 tar -xzf "$scratch/$bundle" -C "$scratch" ue-dt-server-rhel84/server-linux-x64 || return 1
             server="$scratch/ue-dt-server-rhel84/server-linux-x64/UeDtLauncher.DistributionServer"
         fi
-        "$server" overview --config /dt/config/server.json --format text
+        "$server" overview --config /dt/config/server.json --format json >"$scratch/overview.json" || return 1
+        cat "$scratch/overview.json" || return 1
+        PYTHONIOENCODING=utf-8 python3 - "$scratch/build.json" "$scratch/overview.json" "$expected" "$PC_IDS" <<'PY'
+import json
+import sys
+
+build, report = [json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3]]
+expected = sys.argv[3]
+version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
+errors = []
+if version != expected:
+    errors.append("활성 서버 버전: {} / 기대 {}".format(version, expected))
+tracks = {track["track"]: track for project in report["projects"]["data"]
+          if project["projectId"] == "ue-dt-launcher" for track in project["tracks"]}
+for platform in ("windows-x64", "linux-x64"):
+    track = tracks.get("ue-dt-launcher/prod/stable/" + platform, {})
+    release = "ue-dt-launcher/prod/stable/{}/{}".format(expected, platform)
+    if track.get("recommendedRelease") != release or track.get("recommendedVersion") != expected:
+        errors.append("{} 권장판: {} / 기대 {}".format(platform, track.get("recommendedRelease"), release))
+section = report["clients"]
+clients = {row["clientId"]: row for row in section["data"] if row["revoked"] is False}
+if section["verdict"] != "정상" or not clients:
+    errors.append("등록 PC 확인: " + section["summary"])
+missing = set(sys.argv[4].split()) - clients.keys()
+ungranted = {name for name, row in clients.items() if row["hasLauncherTrack"] is not True}
+if missing:
+    errors.append("확인할 PC 누락 또는 폐기: " + ", ".join(sorted(missing)))
+if ungranted:
+    errors.append("런처 트랙 권한 누락: " + ", ".join(sorted(ungranted)))
+if errors:
+    sys.exit("\n".join(errors))
+PY
     }
-    scratch=$(mktemp -d "$HOME/.uedt-overview.XXXXXXXX") || { printf '❌ overview · 임시 폴더 생성 실패 · %s\n' "$log"; exit 1; }
+    scratch=$(mktemp -d "$HOME/.uedt-overview.XXXXXXXX" 2>>"$log") || { printf '❌ %s · 임시 폴더 생성 실패 · %s\n' "$label" "$log"; exit 1; }
     trap 'rm -rf -- "$scratch"' EXIT
-    if overview_read >"$log" 2>&1; then printf '✅ overview · 서비스 active · %s\n' "$log"; else printf '❌ overview · %s\n' "$log"; exit 1; fi
+    if overview_read >"$log" 2>&1; then printf '✅ %s · 서버·양 OS 권장판 %s · 등록 PC 권한 정상 · %s\n' "$label" "$expected" "$log"; else printf '❌ %s · %s\n' "$label" "$log"; exit 1; fi
 )
-overview_report
+overview_report '1.1.2'
 ```
 
-**정상** · `✅ overview · 서비스 active`. 로그에서 활성 경로, 디스크, 프로젝트와 권장판, 키, 등록 PC, 접수·게시를 확인합니다. **실패 시** · 서비스와 파일 전송, 승인 해시, 로그의 오류를 확인합니다.
+**정상** · `✅ overview · 서버·양 OS 권장판 1.1.2 · 등록 PC 권한 정상`. 로그에서 활성 경로, 디스크, 프로젝트, 키, 접수·게시를 확인할 수 있습니다. **실패 시** · 서비스, 전송, 승인 해시와 로그의 오류를 확인합니다. 런처 권한만 누락된 경우 한 줄 반영 미리보기에서 추가 대상을 대조하고 승인합니다.
 
 ## 서버 한 줄 반영
 
@@ -87,10 +123,10 @@ overview_report
 ## 4. 서버 반영 후 상태 확인
 
 ```bash
-overview_report
+overview_report "$V"
 ```
 
-**정상** · `✅ overview · 서비스 active`. 두 로그를 대조해 활성 서버 경로가 바뀌고 `ue-dt-launcher`의 Windows·Linux 권장판이 `1.1.3`, 대상 PC의 런처 권한이 유지되는지 확인합니다. **실패 시** · `overview` 로그와 반영 단계 로그를 확인합니다. 서비스 원복이 승인되면 [서버 원복](#서버-원복)을 실행합니다.
+**정상** · `✅ overview · 서버·양 OS 권장판 1.1.3 · 등록 PC 권한 정상`. **실패 시** · `overview` 로그의 서버 버전, 두 권장판과 등록 PC 권한을 반영 단계 로그와 대조합니다. 서비스 원복이 승인되면 [서버 원복](#서버-원복)을 실행합니다.
 
 ## 5. Windows PC 런처
 
@@ -100,7 +136,24 @@ PC1과 PC2에서 기존 런처의 실제 사용자로 일반 Windows PowerShell�
 $V = '1.1.3'
 $Shortcut = ''
 function New-LauncherCheckLog($Name) {
-    Join-Path $CheckLogDir ($Name + '-' + [guid]::NewGuid().ToString('N') + '.log')
+    Join-Path $CheckLogDir ($Name + '-' + [guid]::NewGuid().ToString('N') + '.log') -ErrorAction Stop
+}
+function Read-LauncherSlotState {
+    if (!$Launcher) { throw '5단계에서 실제 바로가기를 확인하세요.' }
+    $Path = Join-Path (Split-Path -Parent $Launcher) 'launcher-update-state\general.json'
+    if (!(Test-Path -LiteralPath $Path -ErrorAction Stop)) { return }
+    $Raw = Get-Content -Raw -LiteralPath $Path -Encoding utf8 -ErrorAction Stop
+    $State = $Raw | ConvertFrom-Json -ErrorAction Stop
+    if ($Raw -notmatch '^\s*\{' -or $State.schema -ne 1) { throw "슬롯 상태 파일 형식 확인 필요 · $Path" }
+    foreach ($Slot in @($State.active,$State.pending,$State.trial)) {
+        if ($null -ne $Slot -and ($Slot.version -notmatch '^\d+\.\d+\.\d+$' -or $Slot.manifestHash -notmatch '^[0-9a-f]{64}$')) { throw "슬롯 버전 또는 해시 확인 필요 · $Path" }
+    }
+    $State
+}
+function Write-LauncherCheckFailure($Failure, $Log) {
+    if ($Log) { $Failure | Out-String | Add-Content -LiteralPath $Log -Encoding utf8 -ErrorAction SilentlyContinue }
+    $Message = ($Failure.Exception.Message -split '[\r\n]+')[0]
+    if ($Log) { "❌ $Message · $Log" } else { "❌ $Message" }
 }
 $Launcher = $Config = $LinkPath = $null
 try {
@@ -120,7 +173,7 @@ try {
     $CheckLogDir = Join-Path (Split-Path -Parent $Launcher) 'company-update-logs'
     [IO.Directory]::CreateDirectory($CheckLogDir) | Out-Null
     "✅ $Launcher · --config=$Config"
-} catch { $Launcher = $Config = $LinkPath = $null; "❌ $($_.Exception.Message)" }
+} catch { $Launcher = $Config = $LinkPath = $null; Write-LauncherCheckFailure $_ }
 ```
 
 **정상** · `✅`와 일반 EXE·설정 경로. **실패 시** · 탐색기에서 실제 바로가기를 찾아 **경로로 복사**하고 `$Shortcut`을 채웁니다. 로그 폴더에 오류가 나면 일반 계정의 런처 폴더 쓰기 권한을 확인합니다.
@@ -161,7 +214,7 @@ try {
         [IO.File]::Replace($TempConfig, $Config, $BackupConfig)
         if ((Get-FileHash -LiteralPath $BackupConfig -Algorithm SHA256).Hash -ne $BeforeHash) { throw "백업 해시를 확인하세요. $BackupConfig" }
         "✅ 빈 경로 $($Removed.Count)개 정리 · 백업 $BackupConfig"
-    } catch { "❌ $($_.Exception.Message)" }
+    } catch { Write-LauncherCheckFailure $_ }
     finally { if ($TempConfig -and (Test-Path -LiteralPath $TempConfig)) { Remove-Item -LiteralPath $TempConfig -ErrorAction SilentlyContinue } }
 }
 ```
@@ -176,21 +229,25 @@ try {
 try {
     if (!$Launcher) { throw '5단계에서 실제 바로가기를 확인하세요.' }
     $StatePath = Join-Path (Split-Path -Parent $Launcher) 'launcher-update-state\general.json'
-    $State = if (Test-Path -LiteralPath $StatePath) { Get-Content -Raw -LiteralPath $StatePath -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop }
-    if ($State.active.version -eq $V -and !$State.pending) { "✅ active=$V" }
-    elseif ($State.pending.version -eq $V) { "✅ pending=$V · 완전 종료 후 다시 시작" }
+    $State = Read-LauncherSlotState
+    if ($State.active.version -eq $V -and !$State.pending -and !$State.trial) {
+        $SlotExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($State.active.manifestHash)\UeDtLauncher.exe"
+        if (!(Test-Path -LiteralPath $SlotExe -PathType Leaf -ErrorAction Stop)) { throw "활성 슬롯 EXE를 찾을 수 없습니다. $SlotExe" }
+        "✅ active=$V"
+    }
+    elseif ($State.pending.version -eq $V) { "✅ pending=$V · 준비 또는 시험 적용 상태" }
     else { "❌ active=$($State.active.version) · pending=$($State.pending.version) · $StatePath" }
-} catch { "❌ $($_.Exception.Message)" }
+} catch { Write-LauncherCheckFailure $_ }
 ```
 
-**정상** · `✅ active=1.1.3`. **실패 시** · 다운로드가 끝났는지 확인하고, [Windows 상세 진단](#windows-상세-진단) 로그와 반영 후 권장판·PC 권한을 대조합니다. 자동 갱신이 계속 실패하면 [직접 교체](#자동-업데이트-실패-시-직접-교체)를 사용합니다.
+**정상** · `✅ active=1.1.3`. **실패 시** · 다운로드와 [Windows 상세 진단](#windows-상세-진단) 로그, 반영 후 권장판·PC 권한을 확인합니다. 활성·대기·시험 슬롯이 있으면 자동 갱신 상태를 진단합니다. 슬롯이 없는 PC에서 자동 갱신이 계속 실패하면 [직접 교체](#자동-업데이트-실패-시-직접-교체)를 사용합니다.
 
 ## 6. Linux 런처
 
 Linux PC의 **설정 파일을 소유한 등록 계정**으로 로그인합니다. 다른 계정은 기존 등록 키를 읽을 수 없습니다. 현재 실행기나 시작 스크립트에서 `--config`를 확인합니다. 경로를 모르면 아래 검색 명령을 사용합니다. `/dt`가 별도 디스크이므로 `/`를 시작점으로 한 `find -xdev` 대신 `/dt/uedt`를 직접 지정합니다.
 
 ```bash
-umask 077; linux_log=$(mktemp "$HOME/uedt-linux-paths.XXXXXXXX.log") && if find /dt/uedt -xdev -type f \( -name UeDtLauncher -o -name launcher.config.json \) -user "$(id -un)" -print >"$linux_log" 2>&1 && test -s "$linux_log"; then printf '✅ 경로 후보 · %s\n' "$linux_log"; else printf '❌ 경로 후보 확인 · %s\n' "$linux_log"; fi
+umask 077; if linux_log=$(mktemp "$HOME/uedt-linux-paths.XXXXXXXX.log" 2>/dev/null); then if find /dt/uedt -xdev -type f \( -name UeDtLauncher -o -name launcher.config.json \) -user "$(id -un)" -print >"$linux_log" 2>&1 && test -s "$linux_log"; then printf '✅ 경로 후보 · %s\n' "$linux_log"; else printf '❌ 경로 후보 확인 · %s\n' "$linux_log"; fi; else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
 ```
 
 **정상**은 로그의 설정 경로와 런처 경로입니다. 런처가 공용 설치본이면 실행기를 확인합니다. 둘 이상의 설정이 나오면 시작 스크립트의 `--config`와 대조합니다. 아래에서 계정과 경로, 버전을 채웁니다. `run --no-launch`는 DT 앱 설치·갱신을 진행할 수 있고 앱 시작은 생략합니다. 첫 호출이 런처 슬롯을 준비하고 다음 호출이 활성화합니다.
@@ -202,17 +259,18 @@ launcher='/dt/uedt/launcher/UeDtLauncher'
 client_conf='/dt/uedt/<Linux 호스트>/launcher.config.json'
 update_state="$(dirname -- "$launcher")/launcher-update-state/general.json"
 linux_update() {
-    local slot_hash candidate
+    local slot_hash candidate build
     [[ $(id -un) == "$linux_user" && -O $client_conf && -r $client_conf && -x $launcher ]] || { printf '등록 계정, 설정 소유자 또는 실행 경로를 확인하세요.\n'; return 1; }
     "$launcher" run --no-launch --config "$client_conf" &&
     "$launcher" run --no-launch --config "$client_conf" &&
     slot_hash=$(python3 -c 'import json,re,sys; s=json.load(open(sys.argv[1])); a=s.get("active") or {}; h=a.get("manifestHash") or ""; assert a.get("version") == sys.argv[2] and not s.get("pending") and re.fullmatch("[0-9a-f]{64}", h), s; print(h)' "$update_state" "$V") &&
     candidate="$(dirname -- "$launcher")/launcher-versions/$V-$slot_hash/UeDtLauncher" &&
-    "$candidate" --build-info &&
+    build=$("$candidate" --build-info) && printf '%s\n' "$build" &&
+    printf '%s\n' "$build" | python3 -c 'import json,sys; b=json.load(sys.stdin); sys.exit(0 if b["version"].split("+",1)[0] == sys.argv[1] and b["platform"] == "linux-x64" and b["edition"] == "General" else "활성 슬롯 빌드 불일치")' "$V" &&
     "$candidate" doctor --online --config "$client_conf" --format text
 }
 umask 077
-if linux_log=$(mktemp "$HOME/uedt-linux-update.XXXXXXXX.log"); then
+if linux_log=$(mktemp "$HOME/uedt-linux-update.XXXXXXXX.log" 2>/dev/null); then
     if linux_update >"$linux_log" 2>&1; then printf '✅ active=%s · doctor · %s\n' "$V" "$linux_log"; else printf '❌ Linux 런처 · %s\n' "$linux_log"; fi
 else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
 ```
@@ -234,11 +292,11 @@ else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
 PYTHONIOENCODING=utf-8 python3 "$HOME/uedt-bundle/release-$V/ue-dt-server-rhel84/update-site.py" rollback --version "$V" --sha256 "$SHA"
 ```
 
-**정상** · `✅ 서버 원복과 확인`. 직전 게시본·서비스를 확인합니다. 양 OS 권장판과 PC 권한은 유지됩니다. **실패 시** · 표시된 로그의 활성 경로와 진행 기록을 확인합니다. 원복을 시작한 상태로 같은 한 줄 반영을 다시 실행하면 도구가 중단하므로, 재갱신은 아래 수동 절차로 진행합니다.
+**정상** · `✅ 서버 원복과 확인`. 직전 게시본·서비스를 확인합니다. 런처 권장판과 PC 권한은 원복 직전 상태에 머무릅니다. 반영 중 오류가 있었다면 일부 게시나 권한 추가가 남아 있을 수 있습니다. **실패 시** · 로그의 활성 경로와 진행 기록을 확인합니다. 원복 기록이 생긴 뒤에는 아래 수동 재갱신으로 이어갑니다.
 
 ## 부록 · 수동 재갱신
 
-원복 뒤 같은 1.1.3을 다시 적용할 승인을 받은 서버 운영자가 사용합니다. 직전 원복의 진행 기록을 보존하고 새 키 백업을 만듭니다. 아래 세 블록은 같은 Bash에 한 블록씩 붙이며 암호가 필요한 줄은 단독 실행합니다.
+원복 뒤 같은 1.1.3을 다시 적용할 승인을 받은 서버 운영자가 사용합니다. 직전 원복의 진행 기록을 보존하고 새 키 백업을 만듭니다. 새 SSH 세션이면 2단계 블록으로 `overview_report`를 먼저 정의합니다. 원복 후 권장판이 이미 바뀌었다면 이때의 1.1.2 기준 조회는 ❌를 출력합니다. 아래 세 블록은 같은 Bash에 한 블록씩 붙이며 암호가 필요한 줄은 단독 실행합니다.
 
 ```bash
 V='1.1.3'
@@ -247,7 +305,9 @@ stage="$HOME/uedt-bundle/release-$V/ue-dt-server-rhel84"
 state="$HOME/uedt-update-logs/release-$V/state.json"
 setup="$stage/dt-setup.sh"
 conf="$stage/company-dt-setup.conf"
+backup_dir=''
 prepare_reapply() {
+    declare -F overview_report >/dev/null || { printf '2단계 블록으로 overview_report를 정의하세요.\n'; return 1; }
     [[ $(id -u) != 0 && -O $state && -O $conf && -x $setup ]] || return 1
     previous=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert s.get("rolled_back") is True and s["version"]==sys.argv[2]; print(s["previous"])' "$state" "$V") &&
     candidate=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate"])' "$state") &&
@@ -255,22 +315,22 @@ prepare_reapply() {
     (cd -- "$stage" && sha256sum --strict -c SHA256SUMS --quiet) && "$setup" check --config "$conf" &&
     backup_dir=$(mktemp -d "$HOME/uedt-key-backup/release-$V.XXXXXXXX")
 }
-reapply_log=$(mktemp "$HOME/uedt-reapply.XXXXXXXX.log") && if prepare_reapply >"$reapply_log" 2>&1; then printf '✅ 재갱신 준비 · %s\n' "$reapply_log"; else printf '❌ 재갱신 준비 · %s\n' "$reapply_log"; fi
+if reapply_log=$(mktemp "$HOME/uedt-reapply.XXXXXXXX.log" 2>/dev/null); then if prepare_reapply >"$reapply_log" 2>&1; then printf '✅ 재갱신 준비 · %s\n' "$reapply_log"; else printf '❌ 재갱신 준비 · %s\n' "$reapply_log"; fi; else printf '❌ 재갱신 준비 · 로그 생성 실패\n'; fi
 ```
 
 **정상** · `✅ 재갱신 준비`. **실패 시** · 원복 상태와 번들 검증 로그를 확인합니다.
 
 ```bash
-if [[ -n ${backup_dir:-} ]] && "$setup" key-backup --output "$backup_dir/signing.pem" --config "$conf" --korean-prompts; then printf '✅ 새 키 백업 · %s\n' "$backup_dir"; else printf '❌ 키 백업 · 재갱신을 중단하세요.\n'; fi
+if [[ -n ${backup_dir:-} ]] && "$setup" key-backup --output "$backup_dir/signing.pem" --config "$conf" --korean-prompts >>"$reapply_log" 2>&1; then printf '✅ 새 키 백업 · %s\n' "$backup_dir"; else printf '❌ 키 백업 · 준비와 로그 확인 · %s\n' "${reapply_log:-로그 없음}"; fi
 ```
 
 **정상** · 암호를 두 번 입력하고 `✅ 새 키 백업`. **실패 시** · 암호가 같은지와 백업 폴더를 확인합니다.
 
 ```bash
-( set -o pipefail; keys=("${backup_dir:?준비와 백업을 먼저 하세요}"/signing-*.pem); if [[ ${#keys[@]} == 1 && -f ${keys[0]} && $(readlink -f -- /dt/publish/dt-current) == "$previous" ]] && "$setup" key-verify --backup "${keys[0]}" --config "$conf" --korean-prompts --site-previous "$previous" --site-candidate "$candidate" && ( "$setup" update --config "$conf" --site-previous "$previous" --site-candidate "$candidate" && "$setup" verify --config "$conf" && systemctl --user is-active ue-dt-distribution.service && [[ $(readlink -f -- /dt/publish/dt-current) == "$candidate" ]] ) >>"$reapply_log" 2>&1; then printf '✅ 서버 재갱신 · %s\n' "$reapply_log"; else printf '❌ 서버 재갱신 · %s\n' "$reapply_log"; exit 1; fi )
+( set -o pipefail; keys=("${backup_dir:-}"/signing-*.pem); if [[ -n ${backup_dir:-} && ${#keys[@]} == 1 && -f ${keys[0]} && $(readlink -f -- /dt/publish/dt-current) == "$previous" ]] && ( "$setup" key-verify --backup "${keys[0]}" --config "$conf" --korean-prompts --site-previous "$previous" --site-candidate "$candidate" && "$setup" update --config "$conf" --site-previous "$previous" --site-candidate "$candidate" && "$setup" verify --config "$conf" && systemctl --user is-active ue-dt-distribution.service && [[ $(readlink -f -- /dt/publish/dt-current) == "$candidate" ]] ) >>"$reapply_log" 2>&1; then overview_report "$V" '서버 재갱신'; else printf '❌ 서버 재갱신 · 준비와 로그 확인 · %s\n' "${reapply_log:-로그 없음}"; exit 1; fi )
 ```
 
-**정상** · 같은 암호로 새 백업을 검증한 뒤 `✅ 서버 재갱신`. 4단계 `overview`로 다시 확인합니다. **실패 시** · 백업 검증 출력과 재갱신 로그를 확인합니다. 재시도할 때도 키를 검증합니다.
+**정상** · `✅ 서버 재갱신 · 서버·양 OS 권장판 1.1.3 · 등록 PC 권한 정상`. **실패 시** · 재갱신 로그와 `overview` 로그를 확인합니다. 서버가 이미 1.1.3이면 누락된 OS의 [접수·승격](release.md#검증-후-승격) 또는 [등록 PC 런처 권한](../enrollment.md#기존-pc에-런처-트랙-추가)을 완료한 다음 4단계로 최종 판정합니다. 서버 갱신을 다시 시도할 때는 키를 다시 검증합니다.
 
 초기 반영을 수동으로 해야 할 때는 같은 버전의 검증된 번들·설정을 준비하고 키 백업과 검증, 서버 갱신·확인, 양 OS 접수·승격, PC 권한 확인 순으로 수행합니다. [기존 수동 반영 절차 전문](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/404fdbe9f129f1a5372fbca7ca689aafc961aa2b/docs/operations/company-update-guide.md#수동-반영-기록--111--112) · [서버 운영](server.md) · [배포 게시와 승격](release.md#검증-후-승격)
 
@@ -279,12 +339,14 @@ if [[ -n ${backup_dir:-} ]] && "$setup" key-backup --output "$backup_dir/signing
 1.1.3에서 트레이의 새 버전 확인이 끝난 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 자동 적용의 통과 조건은 목표 빌드, `active` 슬롯의 1.1.3 및 최근 확인 결과 `up-to-date`입니다. 직접 교체했으면 아래 직접 교체 단계에서 검증한 EXE 해시를 이어서 사용할 수 있도록 같은 PowerShell로 돌아와 이 명령을 실행합니다. 기본 EXE의 목표 빌드와 해시, 온라인 점검을 확인합니다. 활성·대기 슬롯 없이 과거 자동 업데이트 실패만 남아 있어도 온라인 점검이 `healthy`이고 최근 확인이 `up-to-date`면 ✅이며, 실패 이력은 참고로 표시합니다. 이력이 없는 직접 교체는 `no-record`와 `not-checked/no-local-record`도 허용합니다. 서버 권장판은 4단계 overview 로그에서 확인합니다.
 
 ```powershell
-$StatePath = Join-Path (Split-Path -Parent $Launcher) 'launcher-update-state\general.json'
-$State = if (Test-Path -LiteralPath $StatePath) { Get-Content -Raw -LiteralPath $StatePath -Encoding utf8 | ConvertFrom-Json -ErrorAction Stop }
-$DoctorLog = New-LauncherCheckLog 'doctor'
+$DoctorLog = $null
 try {
+    $DoctorLog = New-LauncherCheckLog 'doctor'
+    $State = Read-LauncherSlotState
+    if ($State.pending -or $State.trial) { throw '대기·시험 슬롯을 확인하세요. 완전 종료 후 같은 바로가기를 다시 엽니다.' }
     $DoctorExe = $Launcher
-    if ($State.active.version -eq $V -and $State.active.manifestHash -match '^[0-9a-f]{64}$') {
+    if ($State.active) {
+        if ($State.active.version -ne $V -or $State.active.manifestHash -notmatch '^[0-9a-f]{64}$') { throw "활성 슬롯=$($State.active.version) · 목표=$V · 자동 업데이트 상태를 확인하세요." }
         $DoctorExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($State.active.manifestHash)\UeDtLauncher.exe"
     }
     if (!(Test-Path -LiteralPath $DoctorExe -PathType Leaf)) { throw '실행 중인 런처의 경로를 확인하세요.' }
@@ -295,11 +357,11 @@ try {
     $onlineJson = & $DoctorExe --powershell doctor --online --config $Config --format json 2>> $DoctorLog | Out-String
     $onlineExit = $LASTEXITCODE
     "build exit=$buildExit`n$buildJson`nsummary exit=$localExit`n$localJson`nonline exit=$onlineExit`n$onlineJson" |
-        Add-Content -LiteralPath $DoctorLog -Encoding utf8
+        Add-Content -LiteralPath $DoctorLog -Encoding utf8 -ErrorAction Stop
     if ($buildExit -ne 0 -or $localExit -ne 0 -or $onlineExit -ne 0) { throw '빌드 정보 또는 doctor 종료 코드를 확인하세요.' }
-    $Build = ConvertFrom-Json -InputObject $buildJson
-    $Local = ConvertFrom-Json -InputObject $localJson
-    $Online = ConvertFrom-Json -InputObject $onlineJson
+    $Build = ConvertFrom-Json -InputObject $buildJson -ErrorAction Stop
+    $Local = ConvertFrom-Json -InputObject $localJson -ErrorAction Stop
+    $Online = ConvertFrom-Json -InputObject $onlineJson -ErrorAction Stop
     $Online.checks | ForEach-Object { "[$($_.state)] $($_.name) $($_.message)" } |
         Add-Content -LiteralPath $DoctorLog -Encoding utf8
     if (($Build.version -split '\+')[0] -ne $V -or $Build.edition -ne 'General' -or $Build.platform -ne 'windows-x64') {
@@ -325,20 +387,16 @@ try {
     }
     if ($Online.healthy -ne $true -or !($slotOk -or $directOk)) { throw $detail }
     if ($directOk -and $pastFailureOnly) {
-        "✅ doctor · 기본 EXE $V 및 해시 일치 · 온라인 점검 정상 · $DoctorLog"
-        "참고 · 과거 자동 업데이트 실패 버전 $($update.failedVersion) · $DoctorLog"
+        "✅ doctor · 기본 EXE $V 및 해시 일치 · 온라인 점검 정상 · 참고: 과거 자동 업데이트 실패 $($update.failedVersion) · $DoctorLog"
     } else {
         "✅ doctor · $detail · $DoctorLog"
     }
-} catch {
-    $_ | Out-String | Add-Content -LiteralPath $DoctorLog -Encoding utf8
-    "❌ $($_.Exception.Message) · $DoctorLog"
-}
+} catch { Write-LauncherCheckFailure $_ $DoctorLog }
 ```
 
 ## 자동 업데이트 실패 시 직접 교체
 
-Windows 사용자가 **완전 종료**한 뒤, 승인된 같은 Release의 일반용 `launcher-win-x64.zip`과 `.sha256`을 받습니다. PC2처럼 E:만 쓸 수 있으면 ZIP과 `.sha256`을 접근 가능한 E: 경로에 받고, 아래 작업 폴더와 임시 디렉터리는 기존 EXE의 폴더 안에 둡니다. 입력을 바꾼 뒤 같은 PowerShell에서 실행합니다. Windows PowerShell 5.1 이상을 사용합니다. [구형 PowerShell 절차](../clients/windows.md#구형-powershell에서-zip-확인과-교체)
+활성·대기·시험 슬롯이 없는 PC2 형태에서 사용합니다. Windows 사용자가 **완전 종료**한 뒤, 승인된 같은 Release의 일반용 `launcher-win-x64.zip`과 `.sha256`을 받습니다. PC2처럼 E:만 쓸 수 있으면 ZIP과 `.sha256`을 접근 가능한 E: 경로에 받고, 아래 작업 폴더와 임시 디렉터리는 기존 EXE의 폴더 안에 둡니다. 입력을 바꾼 뒤 같은 PowerShell에서 실행합니다. Windows PowerShell 5.1 이상을 사용합니다. [구형 PowerShell 절차](../clients/windows.md#구형-powershell에서-zip-확인과-교체)
 
 기본 EXE에 직접 `--build-info`를 호출하면 활성 슬롯으로 연결될 수 있습니다. 아래 명령은 교체 대상 파일을 별도 이름으로 복사해 그 사본에서 `--build-info`를 읽고 기본 EXE 자체 버전으로 백업 이름을 정합니다. **설정 → 정보**와 슬롯 상태의 버전은 자동 업데이트 결과 확인에 사용합니다.
 
@@ -356,10 +414,16 @@ function Read-LauncherBuild($Exe, $Name) {
 function Assert-LauncherClosed {
     if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }
 }
+function Assert-DirectReplacementAllowed {
+    $Slots = Read-LauncherSlotState
+    if ($Slots.active -or $Slots.pending -or $Slots.trial) { throw '활성·대기·시험 슬롯이 있습니다. 자동 갱신과 슬롯 상태를 확인하세요.' }
+}
 $Work = $Backup = $ExpectedRestoreHash = $ExpectedFailedHash = $VerifiedDirectHash = $null
-$ReplaceLog = New-LauncherCheckLog 'replace'
+$ReplaceLog = $null
 try {
+    $ReplaceLog = New-LauncherCheckLog 'replace'
     Assert-LauncherClosed
+    Assert-DirectReplacementAllowed
     if ($V -notmatch '^\d+\.\d+\.\d+$') { throw '대상 버전을 확인하세요.' }
     if (!(Test-Path -LiteralPath $Launcher -PathType Leaf) -or (Split-Path -Leaf $Launcher) -ne 'UeDtLauncher.exe') { throw '일반 런처의 EXE 경로를 확인하세요.' }
     $Work = Join-Path (Split-Path -Parent $Launcher) ('cu-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -386,6 +450,7 @@ try {
         if (($Build.version -split '\+')[0] -ne $V -or $Build.edition -ne 'General' -or $Build.platform -ne 'windows-x64') { throw '후보의 버전, 일반 에디션 또는 Windows x64가 일치하지 않습니다.' }
         $CandidateHash = (Get-FileHash -LiteralPath $Candidate -Algorithm SHA256).Hash
         Assert-LauncherClosed
+        Assert-DirectReplacementAllowed
         if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $OriginalHash) { throw '점검 이후 기본 EXE가 변경됐습니다. 경로를 다시 확인하세요.' }
         if ($CandidateHash -eq $OriginalHash) {
             "✅ $V 이미 최신 · $ReplaceLog"
@@ -407,18 +472,17 @@ try {
         $env:TMP = $OldTmp
         $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $OldBundle
     }
-} catch {
-    $_ | Out-String | Add-Content -LiteralPath $ReplaceLog -Encoding utf8
-    "❌ $($_.Exception.Message) · $ReplaceLog"
-}
+} catch { Write-LauncherCheckFailure $_ $ReplaceLog }
 ```
 
 **정상**은 `✅ EXE 교체`와 `UeDtLauncher.exe.<이전버전>.bak`, 또는 기본 EXE와 후보의 해시가 같을 때의 `✅ 이미 최신`입니다. 이미 최신이면 기본 EXE를 그대로 두고 백업도 만들지 않습니다. 기존 바로가기로 다시 실행하고 **설정 → 정보**에서 버전을 확인합니다. 이미 실행 중이라고 나오면 트레이로 돌아가 종료합니다. 해시·쓰기 권한 오류는 ZIP과 실제 사용자 경로를 확인합니다. 교체한 EXE의 시작이나 연결이 실패하고 복구가 승인되면 완전히 종료한 후 아래를 같은 PowerShell에서 실행합니다. 이전 파일을 복구하고 교체했던 파일도 보존합니다.
 
 ```powershell
-$RestoreLog = New-LauncherCheckLog 'restore'
+$RestoreLog = $null
 try {
+    $RestoreLog = New-LauncherCheckLog 'restore'
     Assert-LauncherClosed
+    Assert-DirectReplacementAllowed
     if (!$Backup -or !(Test-Path -LiteralPath $Backup -PathType Leaf)) { throw '이전 EXE 백업을 찾을 수 없습니다.' }
     $BeforeBackup = (Get-FileHash -LiteralPath $Backup -Algorithm SHA256).Hash
     $BeforeCurrent = (Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash
@@ -432,10 +496,7 @@ try {
         Add-Content -LiteralPath $RestoreLog -Encoding utf8
     if ($AfterCurrent -ne $BeforeBackup -or $AfterSaved -ne $BeforeCurrent) { throw '복원 후 두 EXE의 해시를 확인하세요.' }
     "✅ 이전 EXE 복원 · $RestoreLog"
-} catch {
-    $_ | Out-String | Add-Content -LiteralPath $RestoreLog -Encoding utf8
-    "❌ $($_.Exception.Message) · $RestoreLog"
-}
+} catch { Write-LauncherCheckFailure $_ $RestoreLog }
 ```
 
 복원 후 같은 바로가기로 시작해 **설정 → 정보**와 **연결 진단**을 확인합니다. 자동 업데이트 슬롯은 이 EXE 복원과 별개입니다. 이전 버전으로 돌아가지 않거나 다시 목표 버전이 준비되면 배포 운영자가 4단계의 권장판과 진단 로그를 확인합니다.
