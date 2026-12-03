@@ -136,6 +136,7 @@
 - 오프라인 doctor의 전체 호출 경로는 설정·설치·state·backup·runtime·legacy 파일/디렉터리/잠금을 생성·변경하지 않는다. 검사 전용 설정 로딩은 legacy migration을 수행하지 않으며 credential 경로 조회는 순수 계산이다.
 - 온라인 점검은 기존 인증/서명/요청 결속/sequence 검증과 anti-replay 신뢰 기록을 유지한다. 점검과 조회 재시도가 설치·실행·복원으로 바뀌지 않게 한다.
 - Portable 런처 업데이트 진단은 사용자·부트스트랩 폴더·설정 절대 경로·에디션에 결속한 사용자 앱 설정 경로의 별도 최근 기록이다. 온라인 doctor는 시각·결과·이유·HTTP 상태만 조회하며 응답의 준비도와 종료 판정을 변경하지 않는다. 설치 경로 보호가 거부된 경우에도 설치 트리에는 진단을 쓰지 않는다.
+- 슬롯 EXE에서 직접 실행한 doctor는 기존 시작 확인 표식과 실행 파일 경로가 일치할 때 부트스트랩의 진단 범위를 사용한다. 진단 로그는 단계·오류 유형·코드만 저장한다. 정상 종료는 진행 중인 런처 확인을 취소하고 최종 기록까지 최대 2초 기다린다.
 - DoctorCheck의 passed/failed/waiting/deferred/not-applicable과 준비도 요약을 구분한다. Healthy/종료0을 설치 가능이나 사용자 쓰기 검증 성공으로 해석하지 않는다. 구형 상세 필드는 미검증이며 read-only-doctor-v1 없는 Agent에 기존 doctor를 우회 호출하지 않는다.
 - 진단 결과와 재시도는 요청 당시 선택에 결속한다. 늦은 결과를 버리고 일반 오류에는 원인·다음 조치·지원 ID를 제공한다. Support ZIP의 JSON/로그에서 비밀과 사용자 경로를 제거한다.
 - DoctorResponse의 envelope/검사/target 검증과 합성을 사용한다. 요청한 target은 Agent가 확인한 target이 아니다. 누락된 target/준비도/state 및 알 수 없는 state의 미검증 근거는 deferred 검사로 보존하고, 상위 Complete로 정상 승격하지 않는다. null 검사 목록/항목·대상 불일치·성공 모순은 정제된 진단 오류다.

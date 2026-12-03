@@ -91,8 +91,8 @@ public sealed partial class App : Application
                 window.ShowActivated = true;
                 window.Activate();
                 Volatile.Write(ref enabled, 1);
+                LauncherUpdateStartup.BeginStaging(announceStartupFailure: true);
                 window.StartDeferredServices();
-                LauncherUpdateStartup.BeginStaging();
                 _ = LauncherUpdateStartup.WatchTrialControllerAsync(() =>
                     Dispatcher.UIThread.Post(() => desktop.TryShutdown()));
             };

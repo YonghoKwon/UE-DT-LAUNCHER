@@ -13,7 +13,7 @@ internal enum LauncherUpdateReason
 {
     Ineligible, Configuration, ProtectedPath, UpdateLock, UpdateBusy, StateRead, TrialInProgress,
     FailureHistoryFull, CatalogRequest, CatalogAuthentication, CatalogPolicy, CatalogFreshness,
-    NoRecommendation, InvalidVersion, UpToDate, CandidateRejected, ManifestUrl, ManifestRequest,
+    NoRecommendation, InvalidVersion, UpToDate, Fallback, CandidateRejected, ManifestUrl, ManifestRequest,
     ManifestVerification, StorageLock, StorageBusy, StorageInventory, StorageLimit, Download,
     PayloadVerification, SlotPublish, StateWrite, Ready, Cancelled, Timeout, DiskFull
 }
@@ -118,14 +118,14 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     {
         Directory.CreateDirectory(StateDirectory);
         return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".lock"), out lease,
-            distinguishWindowsContention: OperatingSystem.IsWindows());
+            distinguishContention: true);
     }
 
     internal bool TrySession(out SingleInstanceLock? lease)
     {
         Directory.CreateDirectory(StateDirectory);
         return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".session.lock"), out lease,
-            distinguishWindowsContention: OperatingSystem.IsWindows());
+            distinguishContention: true);
     }
 
     internal void WriteHealth(string attempt, LauncherUpdateSlot slot)
@@ -234,6 +234,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     internal async Task<LauncherUpdateReason> StageAsync(LauncherConfig config, string runningVersion, CancellationToken token,
         HttpClient? testClient = null, Action<LauncherUpdateReason>? onPhase = null, Action<int>? onProgress = null)
     {
+        token.ThrowIfCancellationRequested();
         if (!Eligible(config)) return LauncherUpdateReason.Ineligible;
         onPhase?.Invoke(LauncherUpdateReason.ProtectedPath);
         CheckProtectedPaths(config);
@@ -259,7 +260,12 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             if (!Version.TryParse(release.Version, out var version) ||
                 !Version.TryParse(runningVersion.Split('+', 2)[0], out var running)) return LauncherUpdateReason.InvalidVersion;
             if (version <= running || state.Active is not null && version <= Version.Parse(state.Active.Version))
-                return LauncherUpdateReason.UpToDate;
+            {
+                var retainedOlderVersion = (state.Active is { } active && Version.Parse(active.Version) > running) ||
+                    state.Failures?.Any(failure => failure.Slot.Origin == Origin(config) &&
+                        Version.Parse(failure.Slot.Version) > running) == true;
+                return retainedOlderVersion ? LauncherUpdateReason.Fallback : LauncherUpdateReason.UpToDate;
+            }
             if (state.Failures?.Any(failure => failure.Slot.Version == release.Version &&
                 failure.Slot.Origin == Origin(config)) == true) return LauncherUpdateReason.CandidateRejected;
             var (json, signature, manifest) = await ReadReleaseAsync(config, client, release, token, onPhase);
@@ -273,7 +279,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
             onPhase?.Invoke(LauncherUpdateReason.StorageLock);
             using var storage = SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", "storage.lock"), out var storageLease,
-                distinguishWindowsContention: OperatingSystem.IsWindows())
+                distinguishContention: true)
                 ? storageLease : null;
             if (storage is null) return LauncherUpdateReason.StorageBusy;
             onPhase?.Invoke(LauncherUpdateReason.StorageInventory);

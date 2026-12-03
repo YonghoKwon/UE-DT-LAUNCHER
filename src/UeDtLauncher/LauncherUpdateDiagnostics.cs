@@ -8,7 +8,8 @@ namespace UeDtLauncher;
 
 internal static class LauncherUpdateDiagnostics
 {
-    private sealed record Entry(LauncherUpdateCheck Check, string Phase, string? ErrorType, int? HResult, string? Detail);
+    private sealed record Entry(LauncherUpdateCheck Check, string Phase, string? ErrorType, int? HResult,
+        string? CauseType, int? CauseHResult);
     private static readonly Dictionary<string, LauncherUpdateReason> Reasons = Enum.GetValues<LauncherUpdateReason>()
         .ToDictionary(ReasonCode, StringComparer.Ordinal);
 
@@ -31,6 +32,7 @@ internal static class LauncherUpdateDiagnostics
         LauncherUpdateReason.Ready => "ready",
         LauncherUpdateReason.UpToDate => "up-to-date",
         LauncherUpdateReason.Cancelled => "cancelled",
+        LauncherUpdateReason.Fallback => "fallback",
         _ => "failed"
     };
     private static string ReasonCode(LauncherUpdateReason reason) =>
@@ -41,9 +43,9 @@ internal static class LauncherUpdateDiagnostics
         try
         {
             var path = LogPath(root, configPath, create: true)!;
-            var detail = DiagnosticRedactor.RedactNullable(error?.Message);
-            if (detail?.Length > 2048) detail = detail[..2048];
-            RuntimeStatePersistence.Write(path, new Entry(check, ReasonCode(phase), error?.GetType().Name, error?.HResult, detail));
+            // Exception messages can contain absolute key and installation paths.
+            RuntimeStatePersistence.Write(path, new Entry(check, ReasonCode(phase), error?.GetType().Name, error?.HResult,
+                error?.InnerException?.GetType().Name, error?.InnerException?.HResult));
         }
         catch (Exception failure) when (LauncherUpdateStartup.Expected(failure)) { }
     }

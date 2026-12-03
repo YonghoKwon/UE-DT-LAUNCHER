@@ -358,9 +358,13 @@ def main():
                            rejectionProcessStarted=(prefs / "ci-trial-started").is_file())
             raise TimeoutError(f"Self-update activation gate did not settle: {json.dumps(witness)}") from error
         active = slot(active_version)
-        if args.observe_status and rejected is None:
-            wait_for(lambda: update_diagnostic(launcher) == "up-to-date")
-            if not windows:
+        if rejected is None:
+            # A released bootstrap can still be 1.1.1 after activating this slot.
+            # Issue the same direct active-executable query as the GUI's copied command.
+            wait_for(lambda: update_diagnostic(active) == "up-to-date")
+            report = run(active, "doctor", "--online", "--config", config, "--format", "text")
+            assert "런처 업데이트 · " in report and " · up-to-date · up-to-date" in report
+            if args.observe_status and not windows:
                 assert f"런처 {active_version} 업데이트 적용됨" in result.stderr
         if windows:
             close_window(active)

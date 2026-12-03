@@ -20,9 +20,9 @@ public sealed class SingleInstanceLock : IDisposable
     }
 
     public static bool TryAcquire(string lockPath, out SingleInstanceLock? acquired) =>
-        TryAcquire(lockPath, out acquired, distinguishWindowsContention: false);
+        TryAcquire(lockPath, out acquired, distinguishContention: false);
 
-    internal static bool TryAcquire(string lockPath, out SingleInstanceLock? acquired, bool distinguishWindowsContention)
+    internal static bool TryAcquire(string lockPath, out SingleInstanceLock? acquired, bool distinguishContention)
     {
         try
         {
@@ -32,12 +32,14 @@ public sealed class SingleInstanceLock : IDisposable
             acquired = new SingleInstanceLock(stream);
             return true;
         }
-        catch (IOException error) when (!distinguishWindowsContention || (error.HResult & 0xffff) is 32 or 33)
+        catch (IOException error) when (!distinguishContention ||
+            (OperatingSystem.IsWindows() && (error.HResult & 0xffff) is 32 or 33) ||
+            (OperatingSystem.IsLinux() && error.HResult == 11)) // EWOULDBLOCK
         {
             acquired = null;
             return false;
         }
-        catch (UnauthorizedAccessException) when (!distinguishWindowsContention)
+        catch (UnauthorizedAccessException) when (!distinguishContention)
         {
             acquired = null;
             return false;

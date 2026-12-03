@@ -54,7 +54,7 @@ internal sealed class LauncherGuiInstance : IDisposable
         string? configPath = null)
     {
         var (pipe, lockPath) = Endpoint(preferencesPath, edition, attempt);
-        if (!SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishWindowsContention: OperatingSystem.IsWindows()))
+        if (!SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishContention: OperatingSystem.IsWindows()))
             return null;
         try { return new(pipe, lease!, configPath); }
         catch { lease!.Dispose(); throw; }
@@ -108,7 +108,7 @@ internal sealed class LauncherGuiInstance : IDisposable
             while (!token.IsCancellationRequested)
             {
                 if (!activateOnly && SingleInstanceLock.TryAcquire(lockPath, out var lease,
-                        distinguishWindowsContention: OperatingSystem.IsWindows()))
+                        distinguishContention: OperatingSystem.IsWindows()))
                 {
                     try { return (new(pipe, lease!, configPath), false); }
                     catch { lease!.Dispose(); throw; }

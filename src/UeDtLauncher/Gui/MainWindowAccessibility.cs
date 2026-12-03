@@ -136,15 +136,22 @@ public sealed partial class MainWindow
         body.Children.Add(keepInTray);
         body.Children.Add(Txt("확인 주기", LauncherVisualTokens.FontBody, true));
         body.Children.Add(trayInterval);
+        Window? dialog=null;
+        var info = SettingsPanel(
+            Identify(Txt(LauncherSubtitle, LauncherVisualTokens.FontBody, true), "launcher-info-subtitle", LauncherSubtitle),
+            KeyValue("런처 버전", LauncherDisplayVersion));
+        var doctorFeedback = CopyFeedback("developer-settings-update-feedback");
+        if (LauncherUpdateDiagnosticButton(() => dialog, doctorFeedback) is { } doctor)
+        {
+            info.Children.Add(doctor);
+            info.Children.Add(doctorFeedback);
+        }
         body.Children.Add(Identify(ScaleHeader(new Expander
         {
             Header = "정보",
             IsExpanded = true,
-            Content = SettingsPanel(
-                Identify(Txt(LauncherSubtitle, LauncherVisualTokens.FontBody, true), "launcher-info-subtitle", LauncherSubtitle),
-                KeyValue("런처 버전", LauncherDisplayVersion))
+            Content = info
         }), "developer-settings-info", "정보"));
-        Window? dialog=null;
         if (OperatingSystem.IsWindows() && InstallLocationSettings(() => dialog!) is { } location)
             body.Children.Add(DialogCard(location));
         body.Children.Add(EnterpriseButton("지원 로그 ZIP 저장","settings-export",(_,_)=>ExportLogsZip(),tracked:false));

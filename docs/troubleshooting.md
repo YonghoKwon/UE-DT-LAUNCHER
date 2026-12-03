@@ -38,18 +38,18 @@ Windows 일반 화면에서 **프로그램 목록을 확인할 수 없습니다.
 
 ## 런처 자동 업데이트
 
-실제 사용자가 쓰는 고정 런처와 같은 설정으로 `doctor --online --config <설정> --format text`를 실행합니다. 트레이에서 다시 확인한 경우 최근 확인 시각으로 같은 시도를 맞춥니다. 아래 이유와 HTTP 상태가 나오는지 확인합니다.
+Windows에서는 실행 중인 1.1.2 이상 런처의 [업데이트 진단 명령을 복사](clients/windows.md#런처-업데이트)합니다. Linux에서는 진단을 지원하는 실행 파일과 동일한 설정으로 `doctor --online --config <설정> --format text`를 실행합니다. 트레이에서 다시 확인한 경우 최근 확인 시각으로 같은 시도를 맞춥니다. 아래 이유와 HTTP 상태가 나오는지 확인합니다.
 
 | 이유 | 다음 확인 |
 |---|---|
 | `configuration`, `ineligible`, `protected-path` | 바로가기의 실제 설정, portable 업데이트 조건, 업데이트 경로의 겹침·링크·권한을 확인합니다. |
 | `update-busy`, `storage-busy`, `trial-in-progress` | 다른 인스턴스의 업데이트 또는 다음 시작 확인이 끝날 때까지 기다립니다. 잠금 파일의 존재만으로 판정하지 않습니다. |
 | `catalog-authentication`, `catalog-policy`, `catalog-freshness` | 실제 등록 키, 목록 서명·승격 정책, PC 시각과 Catalog 신뢰 이력을 확인합니다. |
-| `no-recommendation`, `invalid-version`, `candidate-rejected` | 현재 OS·에디션의 런처 트랙 권한·승격, 실행 버전, 이전 후보의 시작 실패를 확인합니다. |
+| `no-recommendation`, `invalid-version`, `candidate-rejected`, `fallback` | 현재 OS·에디션의 런처 트랙 권한·승격, 실행 버전, 이전 후보의 시작 실패를 확인합니다. |
 | `manifest-url`, `manifest-request`, `manifest-verification`, `download`, `payload-verification` | 배포 URL, 요청 HTTP 상태, 서명, 파일 크기·해시 및 슬롯 검증을 확인합니다. |
 | `storage-limit`, `disk-full`, `storage-inventory`, `slot-publish`, `state-write` | 디스크 여유, 슬롯과 staging의 소유권·권한, 4 GiB 업데이트 저장 한도를 확인합니다. |
 
-상세 기록은 사용자 앱 설정 폴더 아래 `launcher-update-diagnostics`에서 찾을 수 있습니다. Windows 기본 경로는 `%LOCALAPPDATA%\UE-DT Launcher`, Linux 기본 경로는 `${XDG_CONFIG_HOME:-$HOME/.config}/UE-DT Launcher`입니다. 해당 시각의 JSON 기록에 단계, 예외 유형과 정제된 메시지가 들어 있습니다. 설치 폴더의 보호 검사에 실패해도 이 경로에서 확인 결과를 찾을 수 있습니다.
+상세 기록은 사용자 앱 설정 폴더 아래 `launcher-update-diagnostics`에서 찾을 수 있습니다. Windows 기본 경로는 `%LOCALAPPDATA%\UE-DT Launcher`, Linux 기본 경로는 `${XDG_CONFIG_HOME:-$HOME/.config}/UE-DT Launcher`입니다. 해당 시각의 JSON 기록에는 단계와 예외 유형, 오류 코드가 들어 있습니다. 설치 폴더의 보호 검사에 실패해도 이 경로에서 확인 결과를 찾을 수 있습니다.
 
 ## 설치와 실행 상태
 

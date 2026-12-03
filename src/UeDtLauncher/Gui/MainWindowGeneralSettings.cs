@@ -49,6 +49,7 @@ public sealed partial class MainWindow
         void QueueLauncherUpdate() => Avalonia.Threading.Dispatcher.UIThread.Post(ShowLauncherUpdate);
         ShowLauncherUpdate();
         info.Children.Add(updateStatus);
+        if (LauncherUpdateDiagnosticButton(() => dialog, feedback) is { } doctor) info.Children.Add(doctor);
         info.Children.Add(EnterpriseButton("지원 정보 복사", "settings-copy-support-info", async (_, _) =>
         {
             await CopySupportTextAsync(dialog!.Clipboard, feedback, SupportInfo(supportId, supportTime ?? DateTimeOffset.Now), "지원 정보를");
@@ -207,6 +208,14 @@ public sealed partial class MainWindow
         dialog.Closed += (_, _) => LauncherUpdateStartup.StatusChanged -= QueueLauncherUpdate;
         _ = dialog.ShowDialog(PresentationWindow);
         return dialog;
+    }
+
+    private Button? LauncherUpdateDiagnosticButton(Func<Window?> dialog, TextBlock feedback)
+    {
+        if (LauncherUpdateStartup.DiagnosticCommand() is not { } command) return null;
+        return EnterpriseButton("업데이트 진단 명령 복사", "settings-copy-update-doctor",
+            async (_, _) => await CopySupportTextAsync(dialog()?.Clipboard, feedback, command, "업데이트 진단 명령을"),
+            tracked: false);
     }
 
     private bool CanCleanFromSettings => !_config.IsManagedDeployment && _configurationError is null &&

@@ -134,6 +134,22 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task RecommendingTheRetainedVersionAfterRejectionDoesNotReportLatest()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var rejected = fixture.Client(null, deadline);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, rejected);
+        var state = fixture.Update.ReadState();
+        fixture.Update.Reject(state, state.Pending!, "candidate-exited");
+        using var retained = fixture.Client(null, deadline, "1.0.0");
+        var reason = await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, retained);
+        var check = LauncherUpdateDiagnostics.Result(reason);
+        Assert.Equal("fallback", check.Result);
+        Assert.Contains("이전 버전 사용 중", LauncherUpdateStartup.CheckNotice(check));
+    }
+
+    [Fact]
     public async Task CorruptOrFullHistoryAndSnapshotWriteFailureHaveDifferentReasons()
     {
         using var fixture = new Fixture();
@@ -175,12 +191,17 @@ public sealed class PortableLauncherUpdateTests
             Assert.Equal("not-checked", LauncherUpdateDiagnostics.Read(fixture.Root, config).Result);
             Assert.False(Directory.Exists(prefs));
             const LauncherUpdateReason phase = LauncherUpdateReason.ManifestRequest;
-            var error = new HttpRequestException("token=fixture-secret", null, HttpStatusCode.Forbidden);
+            var keyPath = Path.Combine(fixture.Root, "private-trust", "release-signing.pem");
+            var error = new HttpRequestException("token=fixture-secret", new IOException($"Cannot read key {keyPath}"),
+                HttpStatusCode.Forbidden);
             var report = LauncherUpdateDiagnostics.Result(phase, error);
             LauncherUpdateDiagnostics.Write(fixture.Root, config, report, phase, error);
             Assert.Equal(report, LauncherUpdateDiagnostics.Read(fixture.Root, config));
             var log = Assert.Single(Directory.GetFiles(Path.Combine(prefs, "launcher-update-diagnostics")));
-            Assert.DoesNotContain("fixture-secret", File.ReadAllText(log));
+            var contents = File.ReadAllText(log);
+            Assert.DoesNotContain("fixture-secret", contents);
+            Assert.DoesNotContain("private-trust", contents);
+            Assert.Contains(nameof(IOException), contents);
             Assert.Equal("not-checked", LauncherUpdateDiagnostics.Read(fixture.Root, config + ".other").Result);
             Assert.Equal("not-checked", LauncherUpdateDiagnostics.Read(Path.Combine(fixture.Root, "other"), config).Result);
             File.WriteAllText(log, """{"check":{"checkedUtc":"2026-12-03T00:00:00Z","result":"failed","reason":"unexpected"}}""");
@@ -190,21 +211,107 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Theory]
-    [InlineData(nameof(LauncherUpdateReason.StorageLimit), "storage-limit")]
-    [InlineData(nameof(LauncherUpdateReason.StorageInventory), "storage-inventory")]
-    [InlineData(nameof(LauncherUpdateReason.SlotPublish), "slot-publish")]
-    [InlineData(nameof(LauncherUpdateReason.UpdateLock), "update-lock")]
-    [InlineData(nameof(LauncherUpdateReason.StorageLock), "storage-lock")]
-    [InlineData(nameof(LauncherUpdateReason.Timeout), "timeout")]
-    public void DiagnosticKeepsStageSpecificCodes(string phase, string expected)
+    [InlineData("update-lock")]
+    [InlineData("storage-lock")]
+    [InlineData("storage-inventory")]
+    [InlineData("slot-publish")]
+    public async Task StageReportsRealFilesystemFailures(string reason)
     {
-        Assert.Equal(expected, LauncherUpdateDiagnostics.Result(Enum.Parse<LauncherUpdateReason>(phase)).Reason);
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var slots = Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory);
+        switch (reason)
+        {
+            case "update-lock":
+                Directory.CreateDirectory(Path.Combine(fixture.Root, "launcher-update-state", "general.lock"));
+                break;
+            case "storage-lock":
+                Directory.CreateDirectory(Path.Combine(fixture.Root, "launcher-update-state", "storage.lock"));
+                break;
+            case "storage-inventory":
+                var deep = Directory.CreateDirectory(Path.Combine(slots, "one", "two", "three", "four"));
+                File.WriteAllText(Path.Combine(deep.FullName, "file"), "fixture");
+                break;
+            case "slot-publish":
+                File.WriteAllText(slots, "blocks directory publication");
+                break;
+        }
+        var phase = LauncherUpdateReason.Configuration;
+        var error = await Record.ExceptionAsync(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token,
+            client, value => phase = value));
+        Assert.NotNull(error);
+        Assert.Equal(reason, LauncherUpdateDiagnostics.Result(phase, error).Reason);
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
+    public async Task StageReportsStoreBudgetExhaustionWithSparseLinuxFixture()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var slots = Directory.CreateDirectory(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory));
+        await using (var filler = File.Create(Path.Combine(slots.FullName, "sparse")))
+            filler.SetLength(PortableLauncherUpdate.MaxUpdateStoreBytes);
+        Assert.Equal(LauncherUpdateReason.StorageLimit,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        Assert.True(fixture.Update.ReadState().StorageLimited);
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StalledCatalogRequestDistinguishesDeadlineFromShutdown(bool stopping)
+    {
+        using var fixture = new Fixture();
+        using var lifetime = new CancellationTokenSource();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        using var handler = new StalledHttp();
+        using var client = new HttpClient(handler);
+        var phase = LauncherUpdateReason.Configuration;
+        var stage = fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client, value => phase = value);
+        async Task<LauncherUpdateCheck> CompleteStage()
+        {
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stage);
+            return LauncherUpdateDiagnostics.Result(LauncherUpdateStartup.FailureReason(phase, error, lifetime.Token), error);
+        }
+        var completed = CompleteStage();
+        await handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (stopping)
+        {
+            await LauncherUpdateStartup.DrainStagingAsync(lifetime, completed, TimeSpan.FromSeconds(2));
+            Assert.True(completed.IsCompletedSuccessfully);
+        }
+        else deadline.CancelAfter(TimeSpan.FromMilliseconds(30));
+        Assert.Equal(stopping ? "cancelled" : "timeout", (await completed.WaitAsync(TimeSpan.FromSeconds(5))).Reason);
+    }
+
+    [Fact]
+    public async Task ShutdownReturnsWhenTheStageDoesNotRespondBeforeTheGracePeriod()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var stage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await LauncherUpdateStartup.DrainStagingAsync(lifetime, stage.Task, TimeSpan.FromMilliseconds(30))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(lifetime.IsCancellationRequested);
+        Assert.False(stage.Task.IsCompleted);
+        stage.SetResult();
     }
 
     [Fact]
     public void DiagnosticDistinguishesDiskFullFromTransferFailure()
     {
-        var error = new IOException("Fixture storage exhausted.", OperatingSystem.IsWindows() ? 112 : 28);
+        // /dev/full exercises the real Linux error without consuming host storage.
+        var error = OperatingSystem.IsLinux() && File.Exists("/dev/full")
+            ? Assert.Throws<IOException>(() =>
+            {
+                using var full = new FileStream("/dev/full", FileMode.Open, FileAccess.Write, FileShare.Write, bufferSize: 1);
+                full.WriteByte(1);
+            })
+            : new IOException("Fixture storage exhausted.", OperatingSystem.IsWindows() ? 112 : 28);
         Assert.Equal("disk-full", LauncherUpdateDiagnostics.Result(LauncherUpdateReason.Download, error).Reason);
     }
 
@@ -1077,5 +1184,17 @@ public sealed class PortableLauncherUpdateTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = send(request.RequestUri!.AbsolutePath) });
+    }
+
+    private sealed class StalledHttp : HttpMessageHandler
+    {
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("The fixture request must be cancelled.");
+        }
     }
 }
