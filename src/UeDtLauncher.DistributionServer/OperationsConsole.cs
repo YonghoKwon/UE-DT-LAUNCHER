@@ -61,7 +61,7 @@ public sealed partial class OperationsConsole
             OperationsConsoleTables.Summary(output, states);
             output.WriteLine("[접수·배포] 1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절");
             output.WriteLine("            5 실패 재시도 | 6 승격 | 12 접수 승인·승격");
-            output.WriteLine("[상태] 16 현재 상태");
+            output.WriteLine("[상태] 16 현재 상태 | 18 서버 한눈에 보기");
             output.WriteLine("[PC·권한] 8 자격 현황 | 13 등록 PC | 14 신규 PC 등록 | 17 런처 트랙 일괄 추가");
             output.WriteLine("[저장소] 7 저장 공간·정리 | 9 버전 정리 | 10 디스크 사용량");
             output.WriteLine("         11 버전 보관 정책");
@@ -89,7 +89,8 @@ public sealed partial class OperationsConsole
                     case "15": await ProjectInformationAsync(token); break;
                     case "16": await SelectCurrentStateAsync(token); break;
                     case "17": await ClientEnrollment.AddLauncherTrackAsync(settings, prompt, output, token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~17에서 다시 선택하세요. 변경 없음."); break;
+                    case "18": await ShowOverviewAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~18에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -97,6 +98,21 @@ public sealed partial class OperationsConsole
             catch (EnrollmentInputException error) { foreach (var issue in error.Issues) output.WriteLine(issue); }
             catch (Exception error) { CliErrors.Write(output, error, server: true); }
         }
+    }
+
+    private async Task ShowOverviewAsync(CancellationToken token)
+    {
+        output.WriteLine("18 서버 한눈에 보기");
+        var choice = await PromptAsync("1 디스크 | 2 프로젝트 | 3 키 | 4 등록 PC | 5 접수·게시 [Enter 전체 / 0 돌아가기]", token);
+        if (choice is null or "0") return;
+        if (choice is not ("" or "1" or "2" or "3" or "4" or "5"))
+        {
+            output.WriteLine("0~5에서 다시 선택하세요.");
+            return;
+        }
+        var section = choice == "" ? null : ServerOverview.Sections[choice[0] - '1'];
+        if (section is null or "disk") output.WriteLine("저장 공간을 확인하고 있습니다.");
+        ServerOverview.WriteText(output, await ServerOverview.ReadAsync(settings, section, token));
     }
 
     private async Task EnrollClientAsync(CancellationToken token)

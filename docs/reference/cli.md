@@ -69,6 +69,7 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 | `release intake-ftp/accept`, 콘솔 12 | 직접 명령은 `--source`, `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용합니다. 파일 요약 뒤 `y`로 게시합니다. 게시만 할 때 `--no-promote`, 승격에는 `--reason`과 별도 확인이 필요합니다. 콘솔 12는 요약 뒤 `y` 한 번으로 게시·승격 또는 게시만 진행합니다. [반입](../operations/release.md#기본-ftp-반입과-게시) |
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
 | 콘솔 16 현재 상태 | 메인 메뉴에서도 Enter로 선택합니다. 트랙을 선택해 권장판·직전 권장판·버전별 승격 상태와 최근 작업을 조회합니다. |
+| `overview`, 콘솔 18 | 기본은 전체를 텍스트로 조회합니다. `--section disk\|projects\|keys\|clients\|releases`, `--format text\|json`, `--output <새 파일>`을 지원합니다. [서버 한눈에 보기](../operations/maintenance.md#서버-한눈에-보기) |
 | `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [PC 등록](../enrollment.md) |
 | `client list/set-address/revoke`, 콘솔 13 | list의 `--json`, 변경의 `--client`와 `--address`, revoke의 `--dry-run\|--confirm`. |
 | `client add-launcher-track`, 콘솔 17 | `--dry-run`으로 미리보기, 대화형 명령에서 `y`로 적용. [기존 PC](../enrollment.md#기존-pc에-런처-트랙-추가) |

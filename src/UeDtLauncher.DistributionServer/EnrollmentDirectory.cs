@@ -6,7 +6,7 @@ namespace UeDtLauncher.Distribution;
 /// <summary>Keeps request operations on the directories that were opened without following links.</summary>
 internal sealed class EnrollmentDirectory(string fullPath, IReadOnlyList<SafeFileHandle> handles) : IDisposable
 {
-    private SafeFileHandle Handle => handles[^1];
+    internal SafeFileHandle Handle => handles[^1];
     internal string PathOnHandle => VisiblePath(Handle, fullPath);
 
     internal string Identity

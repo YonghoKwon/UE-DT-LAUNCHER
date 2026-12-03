@@ -5,7 +5,7 @@ using UeDtLauncher.Distribution;
 using UeDtLauncher.Distribution.Authority;
 
 CliErrors.ConfigureRedirectedConsole();
-var reportingUsage = false;
+var reportingUsage = args.FirstOrDefault() == "overview";
 var publishDirectory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
 var crashLogRoot = OperatingSystem.IsLinux() &&
     (publishDirectory == "/dt/publish/dt-current/server-linux-x64" ||
@@ -20,6 +20,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("UeDtLauncher.DistributionServer <serve|watch|ingest directory|list|inspect id|approve id|promote|promotion inspect|promotion migrate --dry-run|--apply|reject id|retry id|token-issue client|token-revoke client|usage|cleanup> --config server.json");
     Console.WriteLine("cleanup only reports scratch data. For deletion, use retention plan followed by retention apply --plan plan.json --confirm.");
     Console.WriteLine("usage [--capacity-only] reports disk headroom and, by default, logical storage bytes and published release counts.");
+    Console.WriteLine(ServerOverview.Help);
     Console.WriteLine("promote --project-id id --environment prod --channel stable --platform windows-x64 --version version --expected-revision N --reason text; promotion inspect uses the same track flags without version/revision/reason.");
     Console.WriteLine("client-key add --client id --public-key device-public.json | client-key list | client-key revoke --key-id id; append --config server.json");
     Console.WriteLine("client-enroll --from folder [--grant project:environment:channel] [--no-launcher-track] [--allow-upload] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
@@ -47,16 +48,25 @@ if (arguments.FirstOrDefault() == "client-enroll")
     return;
 }
 var configIndex = arguments.IndexOf("--config");
+if (reportingUsage && configIndex >= 0 && (configIndex + 1 == arguments.Count ||
+    arguments[configIndex + 1].StartsWith("--", StringComparison.Ordinal) || arguments.LastIndexOf("--config") != configIndex))
+    throw new ReleaseMaintenanceException("overview-config", "서버 설정 파일 하나를 --config로 지정하세요.");
 var configPath = configIndex >= 0 ? arguments[configIndex + 1] : "/etc/ue-dt-distribution/server.json";
 if (configIndex >= 0) arguments.RemoveRange(configIndex, 2);
 var action = arguments.FirstOrDefault() ?? "list";
-reportingUsage = action is "usage" or "retention-policy" or "client";
+reportingUsage = action is "usage" or "retention-policy" or "client" or "overview";
 if (action == "retention-policy")
 {
     Environment.ExitCode = await RetentionPolicy.RunAsync(configPath, arguments.Skip(1).ToArray(), Console.Out, Console.Error);
     return;
 }
 var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
+if (action == "overview")
+{
+    Environment.ExitCode = await ServerOverview.RunAsync(settings, configPath, arguments.Skip(1).ToArray(),
+        Console.Out, Console.Error, !Console.IsOutputRedirected);
+    return;
+}
 if (action == "project-info")
 {
     Environment.ExitCode = await ProjectInfoCommand.RunAsync(settings, arguments.Skip(1).ToArray(),

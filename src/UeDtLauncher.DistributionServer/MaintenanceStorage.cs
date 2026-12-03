@@ -53,7 +53,7 @@ internal static class MaintenanceStorage
         try{if(FstatSyscall(LinuxX64Fstat,fd,stat)!=0)throw new IOException("Directory identity unavailable.");return "linux:"+Marshal.ReadInt64(stat,0)+":"+Marshal.ReadInt64(stat,8);}
         finally{Marshal.FreeHGlobal(stat);close(fd);}
     }
-    internal static long UnlinkedFileLength(string path)
+    internal static long UnlinkedFileLength(string path, SafeFileHandle? expectedParent = null)
     {
         using var handle = CreateFile(path, 0x80, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero); // OPEN_REPARSE_POINT
         if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
@@ -61,14 +61,16 @@ internal static class MaintenanceStorage
             if (Marshal.GetLastPInvokeError() is 2 or 3) return 0;
             throw new IOException("Storage usage file metadata is unavailable.");
         }
-        return info.Links == 1 && (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0
-            ? checked((long)((ulong)info.SizeHigh << 32 | info.SizeLow)) : 0;
+        if (info.Links != 1 || (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) return 0;
+        if (expectedParent is not null && !WindowsParentMatches(handle, expectedParent))
+            throw new IOException("Storage usage entry moved during the scan.");
+        return checked((long)((ulong)info.SizeHigh << 32 | info.SizeLow));
     }
 
-    internal static SafeFileHandle? OpenUsageDirectory(string path)
+    internal static SafeFileHandle? OpenUsageDirectory(string path, bool allowMove = false)
     {
-        // Keep the directory name stable across enumeration and descendant opens.
-        var handle = CreateFile(path, 0x80, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        // Other callers rely on a stable name. Overview permits rename and checks each opened object's parent.
+        var handle = CreateFile(path, 0x80, allowMove ? 7u : 3u, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
         if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
         {
             var error = Marshal.GetLastPInvokeError();
@@ -80,6 +82,32 @@ internal static class MaintenanceStorage
             return handle;
         handle.Dispose();
         return null;
+    }
+
+    internal static string WindowsFinalPath(SafeFileHandle handle)
+    {
+        var path = new System.Text.StringBuilder(256);
+        var length = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0);
+        if (length >= path.Capacity && length <= 32768)
+        {
+            path.EnsureCapacity((int)length + 1);
+            length = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0);
+        }
+        if (length == 0 || length >= path.Capacity) throw new IOException("Cannot resolve the opened file location.");
+        var full = path.ToString();
+        return full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + full[8..] :
+            full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..] : full;
+    }
+
+    internal static bool WindowsParentMatches(SafeFileHandle entry, SafeFileHandle parent)
+    {
+        var actual = Path.GetDirectoryName(WindowsFinalPath(entry));
+        if (actual is null || !IntakeJobs.PathComparer.Equals(actual, WindowsFinalPath(parent))) return false;
+        using var reopened = OpenUsageDirectory(actual, allowMove: true);
+        if (reopened is null) return false;
+        if (!GetFileInformationByHandle(reopened, out var current) || !GetFileInformationByHandle(parent, out var expected))
+            throw new IOException("Cannot verify the opened directory identity.");
+        return current.Volume == expected.Volume && current.IndexHigh == expected.IndexHigh && current.IndexLow == expected.IndexLow;
     }
 
     internal static string RegularFileIdentity(FileStream stream)
@@ -98,6 +126,8 @@ internal static class MaintenanceStorage
     [StructLayout(LayoutKind.Sequential)]private struct FileInfoNative{public uint Attributes,CreationLow,CreationHigh,AccessLow,AccessHigh,WriteLow,WriteHigh,Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;}
     [DllImport("kernel32.dll",EntryPoint="CreateFileW",CharSet=CharSet.Unicode,SetLastError=true)]private static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
     [DllImport("kernel32.dll",SetLastError=true)][return:MarshalAs(UnmanagedType.Bool)]private static extern bool GetFileInformationByHandle(SafeFileHandle handle,out FileInfoNative info);
+    [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, System.Text.StringBuilder path, uint length, uint flags);
     [DllImport("libc",SetLastError=true)]private static extern int open(string path,int flags);
     [DllImport("libc", EntryPoint = "syscall", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     private static extern long FstatSyscall(long number, long fd, IntPtr buffer);

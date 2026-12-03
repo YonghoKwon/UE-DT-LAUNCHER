@@ -24,7 +24,7 @@ internal static class RetentionPolicy
         using var lease = Inspect(config.Settings.Root, out var snapshot);
         var catalog = new CatalogAuthority(snapshot.Store, Path.TrimEndingDirectorySeparator(Path.GetFullPath(config.Settings.Root)));
         var releases = catalog.Snapshot(snapshot).Releases;
-        return View(config.Settings.ReleaseRetention, releases, Known(catalog, snapshot, releases));
+        return View(config.Settings.ReleaseRetention, releases, catalog, snapshot);
     }
 
     internal static async Task<RetentionPolicyPreview> PreviewAsync(string path, RetentionPolicyChange change, string? expectedRoot = null)
@@ -113,6 +113,10 @@ internal static class RetentionPolicy
     private static HashSet<string> Known(CatalogAuthority catalog, AuthoritySnapshot snapshot, IReadOnlyList<PublishedRelease> releases)
         => releases.Select(release => release.Metadata.ProjectId).Concat(catalog.Retired(snapshot)
             .Select(row => row.Release.Metadata.ProjectId)).ToHashSet(StringComparer.Ordinal);
+
+    internal static RetentionPolicyView View(ReleaseRetentionSettings policy, IReadOnlyList<PublishedRelease> releases,
+        CatalogAuthority? catalog, AuthoritySnapshot? snapshot) =>
+        View(policy, releases, catalog is null || snapshot is null ? new(StringComparer.Ordinal) : Known(catalog, snapshot, releases));
 
     private static RetentionPolicyView View(ReleaseRetentionSettings policy, IReadOnlyList<PublishedRelease> releases, HashSet<string> known)
     {
