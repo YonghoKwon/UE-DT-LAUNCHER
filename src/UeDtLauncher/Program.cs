@@ -8,17 +8,18 @@ namespace UeDtLauncher;
 
 public static partial class Program
 {
-    private static TextWriter? _powerShellRawStdout;
+    private static TextWriter? _machineStdout;
+    private static bool _powerShellLineOutput;
 
     // The handler that emits the document knows its format. Help and error text
     // stay on the normal writers even when the requested command usually emits JSON.
     internal static TextWriter MachineStdout(TextWriter? writer = null)
     {
         var stdout = Console.Out;
-        return writer is null || ReferenceEquals(writer, stdout) ? _powerShellRawStdout ?? stdout : writer;
+        return writer is null || ReferenceEquals(writer, stdout) ? _machineStdout ?? stdout : writer;
     }
 
-    private static TextWriter DocumentProgress => _powerShellRawStdout is null ? Console.Out : Console.Error;
+    private static TextWriter DocumentProgress => _powerShellLineOutput ? Console.Error : Console.Out;
 
     private static readonly string[] KnownSubcommands =
     {
@@ -42,7 +43,8 @@ public static partial class Program
         try { return RunEntry(ref args); }
         finally
         {
-            _powerShellRawStdout = null;
+            _machineStdout = null;
+            _powerShellLineOutput = false;
             LauncherUpdateStartup.ReleaseSession();
         }
     }
@@ -56,11 +58,14 @@ public static partial class Program
         // Attach before delegation so the fixed entry point preserves the caller's redirected streams.
         if (!LauncherUpdateStartup.WantsGui(args))
         {
-            if (OperatingSystem.IsWindows()) AttachParentConsole();
-            if (OperatingSystem.IsWindows() && powershell)
-                _powerShellRawStdout = CliErrors.ConfigurePowerShellRedirectedConsole();
+            if (OperatingSystem.IsWindows())
+            {
+                AttachParentConsole();
+                _powerShellLineOutput = powershell && CliErrors.RedirectedStandardHandle(-11) != IntPtr.Zero;
+                _machineStdout = CliErrors.ConfigureWindowsCliRedirectedConsole(powershell);
+                CliErrors.ConfigureWindowsConsole();
+            }
             else CliErrors.ConfigureRedirectedConsole();
-            if (OperatingSystem.IsWindows()) CliErrors.ConfigureWindowsConsole();
         }
         try
         {

@@ -71,6 +71,10 @@ def query_portable_before_update(run, launcher, root, config, platform, environm
         dict(environment="prod", channel="stable", platform=platform, recommendedVersion="2.0.0",
              availableVersions=["2.0.0", "1.0.0"]),
     ], tracks
+    saved_list = root / "배포 목록.json"
+    saved = query(run, launcher, root, "list", path, "--format", "json", "--output", saved_list)
+    assert saved.splitlines() == ["저장한 파일 " + str(saved_list)]
+    assert json.loads(saved_list.read_text(encoding="utf-8")) == result
     text = query(run, launcher, root, "list", path)
     assert "prod/stable/" + platform in text and "권장 2.0.0" in text
     status = json.loads(query(run, launcher, root, "status", path, "--format", "json"))

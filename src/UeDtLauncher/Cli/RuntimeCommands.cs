@@ -134,11 +134,16 @@ public static partial class Program
     private static async Task<int> RunOperationAsync(string[] args)
     {
         var action = args.FirstOrDefault() ?? "status";
+        var outputPath = Get(args, "--output");
+        if (action != "status" && outputPath is not null)
+            throw new CliArgumentException("--output은 operation status에서 사용하세요.");
+        QueryOutput? output = null;
         var id = Required(args, "--id");
         if (Get(args, "--config") is { } path)
         {
             var display = await ReadClientDisplayAsync(path);
             var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : await LoadClientConfigAsync(path, readOnly: true);
+            output = PrepareQueryOutput(outputPath, path, display);
             if (!config.IsManagedDeployment)
             {
                 var registry = new OperationRegistry(Path.Combine(config.StateRootDir, "operations"));
@@ -151,11 +156,15 @@ public static partial class Program
                     "discard" => registry.Discard(id, peer),
                     _ => throw new ArgumentException("Unknown operation action.")
                 };
-                MachineStdout().WriteLine(JsonSerializer.Serialize(status, JsonFiles.Options)); return 0;
+                await WriteQueryJsonAsync(output, status);
+                return 0;
             }
         }
+        else if (outputPath is not null)
+            throw new CliArgumentException("결과를 저장하려면 --config로 런처 설정을 지정하세요.");
         var response = await new ManagedAgentClient(Get(args, "--endpoint")).SendOperationAsync(action, id);
-        MachineStdout().WriteLine(JsonSerializer.Serialize(response, JsonFiles.Options)); return response.Success ? 0 : 1;
+        await WriteQueryJsonAsync(output, response);
+        return response.Success ? 0 : 1;
     }
     private static async Task<int> RunScheduledCheckAsync(string[] args)
     {

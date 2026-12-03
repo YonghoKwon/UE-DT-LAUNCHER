@@ -6,7 +6,10 @@ public static partial class Program
 {
     private static async Task<int> RunDoctorAsync(string[] args)
     {
-        var format = Get(args, "--format") ?? "json";
+        var summary = Has(args, "--summary");
+        if (summary && Has(args, "--online"))
+            throw new CliArgumentException("--summary는 로컬 조회입니다. --online을 빼고 실행하세요.");
+        var format = Get(args, "--format") ?? (summary ? "text" : "json");
         if (format is not ("json" or "text"))
         {
             if (OperatingSystem.IsLinux())
@@ -14,13 +17,20 @@ public static partial class Program
             throw new ArgumentException("doctor --format must be json or text.");
         }
         var configPath = Get(args, "--config") ?? "launcher.config.json";
+        var outputPath = Get(args, "--output");
+        if (summary) return await RunDoctorSummaryAsync(configPath, format, outputPath);
         var online = Has(args, "--online");
         var (report, _) = await LauncherDoctor.RunWithConnectionAsync(configPath, online, null, default,
             validateDisplay: online && LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
         if (online)
             report = report with { LauncherUpdate = LauncherUpdateDiagnostics.Read(LauncherUpdateStartup.BaseDirectory, configPath) };
-        if (format == "text") Console.WriteLine(DoctorPresentation.FormatText(report));
-        else MachineStdout().WriteLine(DiagnosticRedactor.Redact(JsonSerializer.Serialize(report, JsonFiles.Options)));
+        var output = outputPath is null ? null : PrepareQueryOutput(outputPath, configPath,
+            report.Checks.Any(check => check.Name == "config" && check.Success) ? await ReadClientDisplayAsync(configPath) : null);
+        if (format == "text")
+            await WriteQueryOutputAsync(output, writer => writer.WriteLine(DoctorPresentation.FormatText(report)));
+        else
+            await WriteQueryOutputAsync(output, writer =>
+                writer.WriteLine(DiagnosticRedactor.Redact(JsonSerializer.Serialize(report, JsonFiles.Options))), json: true);
         return report.Healthy ? 0 : 1;
     }
 

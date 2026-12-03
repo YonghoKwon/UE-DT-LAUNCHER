@@ -13,16 +13,26 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
 | `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정하고 `--layout simple` 또는 `--layout versioned`로 구조를 선택합니다. 이미 설치된 배포의 `--move-installed`는 같은 서명 배포를 대상 폴더에 다시 설치하고 검증한 뒤 설정을 전환합니다. 기존 설치와 사용자 데이터는 보관합니다. [Windows](../clients/windows.md#프로젝트-설치-위치) · [Linux](../clients/linux.md#설치-위치-변경) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
-| `doctor`, `diagnostics export` | `doctor --config`는 읽기 전용이며 `--online`, `--format json\|text`를 지원합니다. export는 `--output`을 받습니다. [증상별 확인](../troubleshooting.md) |
+| `doctor`, `diagnostics export` | `doctor --config`는 읽기 전용이며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 두 명령은 `--output`을 받습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
 | `shortcuts create` | Windows에서 현재 사용자·에디션의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정하고, 기존 링크를 다른 등록 설정으로 전환할 때만 `--switch-profile`을 추가합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
 | `operation status/cancel/resume/discard` | `--id`와 선택한 portable `--config` 또는 관리형 `--endpoint`. 작업 소유자와 선택이 일치해야 합니다. |
 | `runtime inspect/recover` | `--config`, 버전별 설치의 `--version`. recover는 `--dry-run` 또는 실제 정지 확인 후 `--confirm-stopped`. 서비스 선택에는 `--service-selection`. [실행 상태](../troubleshooting.md#실행-상태-수동-확인) |
 | `rollback`, `import-install` | rollback의 `--list`와 `--backup`은 같은 설치의 보관본을 다룹니다. import는 `--destination-root` 미리보기 뒤 `--apply`로 복사합니다. |
 | `service`, `scheduled-check` | portable service는 `--interval` 또는 `--once`, 관리형은 `--once`. scheduled-check는 명시 설정된 조회 전용 한 회차입니다. [운영 모드](../clients/managed.md#서비스-실행과-예약-점검) |
 
-Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. `--error-details`는 민감한 메시지·스택 대신 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows.md#powershell-출력)
+Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. 별도 UTF-8 리더에 텍스트 파이프를 연결하면 런처 자식의 환경에 `UE_DT_OUTPUT_ENCODING=utf-8`을 지정합니다. `--error-details`는 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows.md#powershell-출력)
+
+`list`, `status`, `install-location show`, `operation status`, `doctor`의 `--output <파일>`은 표준 출력으로 보낼 결과를 UTF-8 파일에 저장하고 저장 위치를 표준 출력에 표시합니다. 읽을 수 있는 설정이 필요합니다. 작업 상태를 파일에 저장할 때는 `--config`를 지정합니다. 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더에서 새 파일 이름을 사용하세요. 오류 메시지는 표준 오류로 나오고 판정은 종료 코드로 확인합니다.
 
 `doctor --online`의 JSON `launcherUpdate`에는 현재 사용자·부트스트랩 폴더·에디션·설정의 마지막 확인이 들어 있습니다. `checkedUtc`, `result`, `reason`과 해당하는 경우 `httpStatus`를 출력합니다. 이 항목을 보려면 1.1.2 이상 실행 파일을 사용합니다. 시작이 확인된 슬롯의 `doctor`는 같은 부트스트랩 폴더의 기록을 읽습니다. 이 정보는 조회 시점의 별도 연결 진단 결과 및 종료 코드와 독립적입니다. `fallback`은 새 버전 적용 실패 뒤 이전 버전으로 실행 중인 경우, `not-checked`는 기록이 없는 경우, `unavailable`은 기록을 읽지 못한 경우입니다. `--format text`에도 같은 결과가 표시됩니다. [런처 업데이트 문제 해결](../troubleshooting.md#런처-자동-업데이트)
+
+### 로컬 진단 요약
+
+운영자는 실제 실행 계정에서 `doctor --summary --config <설정>`을 실행합니다. 기본은 화면용 텍스트입니다. `--format json --output <새 파일>`을 붙이면 JSON으로 저장합니다. 버전은 이 명령을 실행한 EXE의 버전입니다. 자동 업데이트는 디스크에 기록된 적용·대기·실패 버전을 표시하며 서버에 연결하지 않습니다.
+
+Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확인 가능한 선택 경로입니다. 미완료 작업은 현재 사용자에게 허용된 작업 ID와 단계입니다. 설정 경로와 설치 위치는 로컬 경로이며 자격 증명, 서버 URL, 작업 소유자와 세션은 요약에 포함되지 않습니다. 관리형 설치 위치와 작업은 Agent의 [관리형 점검](../clients/managed.md#보호-설정과-연결-확인)을 사용하세요.
+
+종료 0은 요약 조회 완료, 종료 1은 설정·업데이트 결과·portable 설치 위치 또는 작업 기록을 일부 확인할 수 없음, 종료 2는 인수 오류입니다. 자동 업데이트 실패가 기록된 경우에는 조회가 완료되면 해당 상태와 함께 종료 0을 반환합니다.
 
 ### 클라이언트 조회
 

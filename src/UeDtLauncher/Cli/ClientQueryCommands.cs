@@ -1,4 +1,3 @@
-using System.Text.Json;
 using UeDtLauncher.Gui;
 
 namespace UeDtLauncher;
@@ -19,12 +18,13 @@ public static partial class Program
             {
                 case "--config":
                 case "--format":
+                case "--output":
                     index++; // Value presence and duplicates were validated before dispatch.
                     break;
                 case "--error-details":
                     break;
                 default:
-                    throw new CliArgumentException($"{command}는 --config와 --format을 사용합니다. --help에서 확인하세요.");
+                    throw new CliArgumentException($"{command}의 옵션은 --help에서 확인하세요.");
             }
         }
 
@@ -40,6 +40,7 @@ public static partial class Program
         var platform = LauncherBuildInfo.Platform;
         if (config.TargetPlatform != platform)
             throw new CliArgumentException($"현재 PC의 플랫폼({platform})에 맞는 런처 설정을 사용하세요.");
+        var output = PrepareQueryOutput(Get(args, "--output"), configPath, display);
         if (!config.IsManagedDeployment && string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             throw new CliArgumentException("배포 서버가 등록된 설정 또는 관리형 화면 설정을 사용하세요.");
         if (command == "status") ValidateStatusSelection(config);
@@ -56,8 +57,8 @@ public static partial class Program
                     .ThenBy(track => track.Key.Channel, StringComparer.Ordinal)
                     .Select(group => ToQueryTrack(group.Key.Environment, group.Key.Channel, platform, catalog.SelectionPolicy, group))
                     .ToArray())).ToArray();
-            if (format == "json") WriteClientQueryJson(new { SchemaVersion = 1, Projects = projects });
-            else PrintClientQueryList(projects);
+            if (format == "json") await WriteQueryJsonAsync(output, new { SchemaVersion = 1, Projects = projects });
+            else await WriteQueryOutputAsync(output, writer => PrintClientQueryList(writer, projects));
             return 0;
         }
 
@@ -74,9 +75,9 @@ public static partial class Program
             installation.ErrorCode is not null ? "status" : "run";
         var nextCommand = QuoteClientCommand(operation, configPath);
         if (format == "json")
-            WriteClientQueryJson(new { SchemaVersion = 1, config.ProjectId, Track = track, RequestedVersion = requested,
+            await WriteQueryJsonAsync(output, new { SchemaVersion = 1, config.ProjectId, Track = track, RequestedVersion = requested,
                 SelectedVersion = selected, Installation = installation, NextCommand = nextCommand });
-        else PrintClientQueryStatus(config.ProjectId!, track, selected, installation, nextCommand);
+        else await WriteQueryOutputAsync(output, writer => PrintClientQueryStatus(writer, config.ProjectId!, track, selected, installation, nextCommand));
         return inspection is not null && installation.ErrorCode is not null ? 1 : 0;
     }
 
@@ -136,28 +137,25 @@ public static partial class Program
         }
     }
 
-    private static void WriteClientQueryJson<T>(T result) =>
-        MachineStdout().WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options));
-
-    private static void PrintClientQueryList(ClientQueryProject[] projects)
+    private static void PrintClientQueryList(TextWriter writer, ClientQueryProject[] projects)
     {
-        if (projects.Length == 0) Console.WriteLine("이 PC에서 받을 수 있는 프로그램이 없습니다.");
+        if (projects.Length == 0) writer.WriteLine("이 PC에서 받을 수 있는 프로그램이 없습니다.");
         foreach (var project in projects)
         {
-            Console.WriteLine($"{project.DisplayName} ({project.ProjectId})");
+            writer.WriteLine($"{project.DisplayName} ({project.ProjectId})");
             foreach (var track in project.Tracks)
-                Console.WriteLine($"  {TrackHeading(track)} · 권장 {track.RecommendedVersion ?? "미지정"} · 받을 수 있는 버전 {string.Join(", ", track.AvailableVersions)}");
+                writer.WriteLine($"  {TrackHeading(track)} · 권장 {track.RecommendedVersion ?? "미지정"} · 받을 수 있는 버전 {string.Join(", ", track.AvailableVersions)}");
         }
     }
 
-    private static void PrintClientQueryStatus(string project, ClientQueryTrack track, string? selected,
+    private static void PrintClientQueryStatus(TextWriter writer, string project, ClientQueryTrack track, string? selected,
         ClientQueryInstallation installation, string nextCommand)
     {
-        Console.WriteLine($"{project} · {TrackHeading(track)}");
-        Console.WriteLine($"권장 버전 {track.RecommendedVersion ?? "미지정"}");
-        Console.WriteLine($"선택한 버전 {selected ?? "없음"}");
-        Console.WriteLine($"받을 수 있는 버전 {(track.AvailableVersions.Length == 0 ? "없음" : string.Join(", ", track.AvailableVersions))}");
-        if (installation.InspectedVersion is not null) Console.WriteLine($"설치 확인 대상 {installation.InspectedVersion}");
+        writer.WriteLine($"{project} · {TrackHeading(track)}");
+        writer.WriteLine($"권장 버전 {track.RecommendedVersion ?? "미지정"}");
+        writer.WriteLine($"선택한 버전 {selected ?? "없음"}");
+        writer.WriteLine($"받을 수 있는 버전 {(track.AvailableVersions.Length == 0 ? "없음" : string.Join(", ", track.AvailableVersions))}");
+        if (installation.InspectedVersion is not null) writer.WriteLine($"설치 확인 대상 {installation.InspectedVersion}");
         var detail = installation.State switch
         {
             "installed" => $"설치됨 · {installation.InstalledVersion}",
@@ -167,10 +165,10 @@ public static partial class Program
             _ => installation.ErrorCode == "installation-record-missing"
                 ? "설치 상태 확인 필요 (복구 권장)" : "확인하지 못했습니다"
         };
-        Console.WriteLine($"설치 상태 {detail}");
+        writer.WriteLine($"설치 상태 {detail}");
         if (installation.PreviousInstalledVersion is not null)
-            Console.WriteLine($"이전 설치 기록 {installation.PreviousInstalledVersion}");
-        Console.WriteLine($"다음 명령 {nextCommand}");
+            writer.WriteLine($"이전 설치 기록 {installation.PreviousInstalledVersion}");
+        writer.WriteLine($"다음 명령 {nextCommand}");
     }
 
     private static string TrackHeading(ClientQueryTrack track) =>

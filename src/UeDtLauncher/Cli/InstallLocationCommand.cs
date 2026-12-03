@@ -20,6 +20,7 @@ public static partial class Program
             {
                 case "--config":
                 case "--layout" when changeFolder:
+                case "--output" when !changeFolder:
                     index++;
                     break;
                 case "--move-installed" when changeFolder:
@@ -50,7 +51,8 @@ public static partial class Program
         var configuredRoot = PortableInstallLocation.ConfiguredRoot(display, configPath, project);
         if (!changeFolder)
         {
-            ShowInstallLocation(display, project, configuredRoot, distribution);
+            await WriteQueryOutputAsync(PrepareQueryOutput(Get(args, "--output"), configPath, display),
+                writer => ShowInstallLocation(writer, display, project, configuredRoot, distribution));
             return 0;
         }
 
@@ -112,20 +114,20 @@ public static partial class Program
         return 0;
     }
 
-    private static void ShowInstallLocation(LauncherConfig config, string project, string root, bool distribution)
+    private static void ShowInstallLocation(TextWriter writer, LauncherConfig config, string project, string root, bool distribution)
     {
-        Console.WriteLine("설정의 설치 기본 폴더 " + root);
+        writer.WriteLine("설정의 설치 기본 폴더 " + root);
         if (SimpleInstallLayout.Find(config, project, config.TargetPlatform) is { } simple)
         {
-            Console.WriteLine("단순 폴더 " + simple.Root);
-            Console.WriteLine("직전 설치 폴더 " + simple.Previous);
+            writer.WriteLine("단순 폴더 " + simple.Root);
+            writer.WriteLine("직전 설치 폴더 " + simple.Previous);
             return;
         }
         if (!distribution)
         {
             var legacyKey = PortableInstallLocations.LegacyKey(project, config.TargetPlatform);
             if (PortableInstallLocations.Find(config, legacyKey, config.TargetPlatform) is { } location)
-                Console.WriteLine("선택한 설치 경로 " + location.InstallDirectory);
+                writer.WriteLine("선택한 설치 경로 " + location.InstallDirectory);
             return;
         }
 
@@ -136,10 +138,10 @@ public static partial class Program
             selection.Validate();
             var exact = PortableInstallLocations.Find(config, selection.ReleaseId, config.TargetPlatform)?.InstallDirectory ??
                 SafePath.ResolveInside(root, selection.ReleaseId);
-            Console.WriteLine("선택한 배포 경로 " + exact);
+            writer.WriteLine("선택한 배포 경로 " + exact);
             return;
         }
-        Console.WriteLine("트랙 " + trackPrefix + config.TargetPlatform);
+        writer.WriteLine("트랙 " + trackPrefix + config.TargetPlatform);
         if (config.PortableInstallLocations is null) return;
         foreach (var key in config.PortableInstallLocations.Keys
             .Where(value => value.StartsWith(trackPrefix, SafePath.FileSystemComparison) &&
@@ -147,7 +149,7 @@ public static partial class Program
             .Order(StringComparer.Ordinal))
         {
             if (PortableInstallLocations.Find(config, key, config.TargetPlatform) is { } location)
-                Console.WriteLine($"배포별 설치 경로 {key} · {location.InstallDirectory}");
+                writer.WriteLine($"배포별 설치 경로 {key} · {location.InstallDirectory}");
         }
     }
 }

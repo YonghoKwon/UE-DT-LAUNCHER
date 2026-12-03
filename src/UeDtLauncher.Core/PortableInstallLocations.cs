@@ -22,17 +22,21 @@ internal static class PortableInstallLocations
             string.IsNullOrWhiteSpace(value.InstallDirectory) || !Path.IsPathFullyQualified(value.InstallDirectory))
             throw new InvalidDataException("저장된 프로젝트 설치 위치를 확인할 수 없습니다.");
         var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value.InstallDirectory));
-        if (key.Split('/') is { Length: 5 } releaseParts)
-        {
-            var root = new DirectoryInfo(directory);
-            foreach (var part in releaseParts.Reverse())
-            {
-                if (!SafePath.FileSystemComparer.Equals(root.Name, part) || root.Parent is not { } parent)
-                    throw new InvalidDataException("저장된 설치 경로와 배포 식별자가 일치하지 않습니다.");
-                root = parent;
-            }
-        }
+        _ = VersionedRoot(key, directory);
         return value with { InstallDirectory = directory };
+    }
+
+    internal static string? VersionedRoot(string key, string directory)
+    {
+        if (key.Split('/') is not { Length: 5 } releaseParts) return null;
+        var root = new DirectoryInfo(directory);
+        foreach (var part in releaseParts.Reverse())
+        {
+            if (!SafePath.FileSystemComparer.Equals(root.Name, part) || root.Parent is not { } parent)
+                throw new InvalidDataException("저장된 설치 경로와 배포 식별자가 일치하지 않습니다.");
+            root = parent;
+        }
+        return root.FullName;
     }
 
     internal static string StateDirectory(LauncherConfig config, string key, string platform, string? legacyRelative = null)

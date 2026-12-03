@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -28,6 +31,7 @@ public sealed class ConsoleStreamsTests : IDisposable
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
             StandardOutputEncoding = new UTF8Encoding(false, true), StandardErrorEncoding = new UTF8Encoding(false, true), StandardInputEncoding = new UTF8Encoding(false) };
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
+        start.Environment["UE_DT_OUTPUT_ENCODING"] = "utf-8";
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync();
         if (input is not null) await process.StandardInput.WriteAsync(input);
@@ -164,6 +168,112 @@ public sealed class ConsoleStreamsTests : IDisposable
         Assert.True(screen!.Contains("KOREAN_PIPE_FILE_JSON_OK"),
             string.Join('\n', screen.Split('\n').TakeLast(30)));
         Assert.Contains("지원 ID", await File.ReadAllTextAsync(file));
+    }
+
+    [Theory]
+    [InlineData("powershell-query", "949")]
+    [InlineData("powershell-query", "65001")]
+    [InlineData("pwsh-query", "949")]
+    [InlineData("pwsh-query", "65001")]
+    public async Task WindowsQueryOutputWorksInPowerShellScriptBlocks(string shell, string codePage)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var capture = Path.Combine(temporary, "capture.json");
+        var launcher = CopyLauncherToPrivateRoot();
+        var result = await RunAsync("dotnet", [Harness, "console", launcher, shell, capture,
+            codePage, config, Path.Combine(temporary, "redirected")]);
+        await AssertConsoleCaptureSucceeded(result.Code, capture);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(capture));
+        var screen = json.RootElement.GetProperty("text").GetString()!;
+        Assert.True(json.RootElement.GetProperty("exitCode").GetInt32() == 0, screen);
+        AssertConsoleChildExited(json.RootElement, 0, expectLauncherSignal: true);
+        var directScreen = json.RootElement.GetProperty("directScreen").GetString();
+        Assert.Contains("런처 버전", directScreen);
+        Assert.Contains("한글 설치", directScreen);
+        Assert.Contains("QUERY_SCREEN_PIPE_FILE_OK", screen);
+    }
+
+    [Fact]
+    public async Task CmdShowsKoreanAndReturnsLauncherExitCode()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var capture = Path.Combine(temporary, "cmd.json");
+        var result = await RunAsync("dotnet", [Harness, "console", CopyLauncherToPrivateRoot(), "cmd", capture,
+            "doctor", "--summary", "--config", config]);
+        await AssertConsoleCaptureSucceeded(result.Code, capture);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(capture));
+        AssertConsoleChildExited(json.RootElement, 0);
+        Assert.Contains("한글 설치", json.RootElement.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task HeadlessLauncherSavesAReportAndSignalsAnExistingOutputPath()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var output = Path.Combine(temporary, "한글 보고서.txt");
+        string[] args = [Harness, "headless", CopyLauncherToPrivateRoot(), "doctor", "--summary", "--config", config, "--output", output];
+        var saved = await RunAsync("dotnet", args);
+        Assert.Equal(0, saved.Code);
+        Assert.Empty(saved.Output);
+        Assert.Empty(saved.Error);
+        var bytes = await File.ReadAllBytesAsync(output);
+        Assert.Contains("한글 설치", new UTF8Encoding(false, true).GetString(bytes));
+        var duplicate = await RunAsync("dotnet", args);
+        Assert.Equal(2, duplicate.Code);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(output));
+    }
+
+    [Fact]
+    public async Task HeadlessPipesKeepQueryStdoutStderrAndExitCodeSeparate()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var saved = await RunAsync(Launcher, ["install-location", "show", "--config", config]);
+        Assert.Equal(0, saved.Code);
+        Assert.Contains("한글 설치", saved.Output);
+        Assert.Empty(saved.Error);
+
+        var missing = await RunAsync(Launcher, ["operation", "status", "--config", config, "--id", Guid.NewGuid().ToString("N")]);
+        Assert.Equal(1, missing.Code);
+        Assert.Empty(missing.Output);
+        Assert.Contains("지원 ID", missing.Error);
+    }
+
+    private async Task<string> WriteQueryConfigAsync()
+    {
+        var config = Path.Combine(temporary, "config", "한글 설정.json");
+        await JsonFiles.WriteAsync(config, new LauncherConfig { InstallDir = "한글 설치", ClientProfile = LauncherBuildInfo.Profile });
+        return config;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private string CopyLauncherToPrivateRoot()
+    {
+        var source = Environment.GetEnvironmentVariable("UE_DT_TEST_PUBLISHED_LAUNCHER") ?? Launcher;
+        var root = Path.Combine(temporary, "launcher");
+        using var identity = WindowsIdentity.GetCurrent();
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.SetOwner(identity.User!);
+        acl.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(root).Create(acl);
+
+        // The checkout volume can inherit broad write ACLs. Exercise the existing update-store
+        // policy with an isolated copy on the same NTFS volume as the config.
+        foreach (var path in Directory.EnumerateFiles(Path.GetDirectoryName(source)!))
+        {
+            var name = Path.GetFileName(path);
+            if (name == Path.GetFileName(source) || name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase))
+                File.Copy(path, Path.Combine(root, name));
+        }
+        return Path.Combine(root, Path.GetFileName(source));
     }
 
     [Theory]
