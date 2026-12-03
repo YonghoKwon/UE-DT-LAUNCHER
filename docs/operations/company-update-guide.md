@@ -1,4 +1,31 @@
-# 회사 업데이트 가이드 · 1.1.1 → 1.1.2
+# 회사 업데이트 가이드
+
+## 서버 한 줄 반영
+
+운영자는 승인된 Release에서 [업로드 자산 6개](#1-release-다운로드와-ftp-전송)를 받아 같은 이름으로 `~/uedt-upload`에 바이너리 모드로 올립니다. 1.1.3부터 서버 번들에 반영 도구가 포함됩니다. 아래 `V`와 `SHA`에는 목표 버전과 승인된 Release에서 별도로 확인한 **서버 번들** SHA-256을 넣으세요. 다운타임을 알린 뒤 서버에 비root 운영 계정으로 SSH 접속하여 Bash에서 한 줄을 실행합니다.
+
+```bash
+( V='1.1.3'; SHA='<승인된 서버 번들 SHA-256>'; SHA=${SHA,,}; umask 077; work=$(mktemp -d /tmp/uedt-site.XXXXXXXX) || exit 1; name=ue-dt-server-rhel84.tar.gz; log="$work/bootstrap.log"; if ( cd -- "$HOME/uedt-upload" && [[ -f $name && ! -L $name && $SHA =~ ^[0-9a-f]{64}$ ]] && cp --no-dereference -- "$name" "$work/$name" && [[ -f $work/$name && ! -L $work/$name ]] && cd -- "$work" && printf '%s  %s\n' "$SHA" "$name" | sha256sum --strict -c - && tar -xOzf "$name" ue-dt-server-rhel84/update-site.py > update-site.py && test -s update-site.py ) >"$log" 2>&1; then trap 'rm -f -- "$work/$name" "$work/update-site.py" "$log"; rmdir -- "$work"' EXIT; PYTHONIOENCODING=utf-8 python3 "$work/update-site.py" apply --version "$V" --sha256 "$SHA" --archive "$work/$name"; else rm -f -- "$work/$name" "$work/update-site.py"; printf '❌ 반영 도구 준비 · 업로드 파일과 승인 해시를 확인하세요. · %s\n' "$log" >&2; exit 1; fi )
+```
+
+초기 점검은 운영자 소유인 업로드 폴더와 여섯 파일의 그룹·기타 쓰기 권한을 제거하고 변경 내용을 로그에 남깁니다. 활성 게시본과 체크섬이 일치하는 이전 작업 폴더에서 `company-dt-setup.conf`를 선택합니다. 후보가 없거나 여러 개라면 실패 로그를 확인하세요. 직전 반영의 설정 경로를 확인한 뒤 위 명령의 마지막 `--archive "$work/$name"` 뒤에 `--previous-config '/절대/경로/company-dt-setup.conf'`를 붙여 다시 실행할 수 있습니다.
+
+번들과 설치 사전 점검이 끝나면 서버의 현재·목표 버전, 활성 경로, 번들 SHA-256, 양 OS 런처와 등록 PC 권한 미리보기가 표시됩니다. 이 범위를 확인하고 **y**를 한 번 입력하세요. 이어서 서명 키 백업 암호를 두 번, 검증에 같은 암호를 한 번 입력합니다. 암호는 SSH 터미널에 직접 입력합니다. 승인은 두 런처 게시·승격과 미리보기에 나온 누락 권한 추가에 함께 적용됩니다.
+
+| 단계 | 서버에서 수행하는 작업 | 실패 시 확인할 내용 |
+|---|---|---|
+| 1~3 | 운영 계정·로그 폴더 확인, 업로드 검사 및 권한 정리, 활성 서비스와 직전 설정 검색 | 계정과 파일 소유자, FTP 전송, `active`, 직전 설정 후보 |
+| 4~5 | Release와 `.sha256` 대조, 개인 작업 폴더에 번들 풀기, 내부 해시·설정·`check`, 서명 키 백업과 검증 | 승인 해시, 설정 사본 및 `operatorUser`, 백업 암호와 검증 기록 |
+| 6~7 | `update`·`verify`·활성 경로 확인, 두 OS 런처 게시 후 각각 승격 | 활성 경로, 기존 접수/게시 상태, 승격 revision |
+| 8~9 | 미리 본 등록 PC 권한 일괄 추가, 권장판과 권한 요약 | 추가 대상 변경, 만료·폐기·권한 정책이 없는 PC, 두 런처 권장판 |
+
+`✅`는 해당 단계가 완료됐다는 뜻입니다. `❌`이면 표시한 로그에서 실패 원인을 확인한 뒤 같은 명령으로 재개하세요. `~/uedt-update-logs/release-<버전>/state.json`에 완료 단계와 적용 증거가 저장됩니다. 재실행에서도 이번에 남은 범위를 미리 보여 주고 `y`를 받습니다. 완료된 키 백업은 해시를 확인해 재사용하고, 같은 메타데이터로 게시가 끝난 런처는 다시 접수하지 않습니다. 등록 또는 권한이 바뀌면 새 미리보기를 확인한 뒤 재실행하세요. `~/uedt-bundle/release-<버전>`과 백업·로그를 보존하세요.
+
+서버 원복이 승인되면 같은 서버 계정에서 결과에 표시된 `python3 … rollback --version … --sha256 …` 한 줄을 실행합니다. 이 명령은 서버만 이전 게시본으로 선택하고 `verify`와 경로 일치를 확인합니다. 원복 후에는 양 OS 권장판과 등록 PC 상태를 별도로 확인하세요. 권장판 승격 이력과 PC 권한은 유지됩니다. [서버 갱신과 원복](#4-3-갱신과-원복)
+
+서버 성공 뒤 등록 PC의 Windows·Linux 런처는 아래 6~8단계에서 확인합니다. 해당 명령의 목표 버전을 이번 Release 버전으로 바꿔 실행하세요.
+
+## 수동 반영 기록 · 1.1.1 → 1.1.2
 
 > **이 서버/PC에 맞게 바꿀 값**
 >

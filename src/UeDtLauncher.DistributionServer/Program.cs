@@ -26,6 +26,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("client-enroll --from folder [--grant project:environment:channel] [--no-launcher-track] [--allow-upload] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
     Console.WriteLine("client-enroll --request pc.enroll.json --address IP/CIDR [--grant project:environment:channel] [--no-launcher-track] [--allow-upload] (--dry-run | --confirm fingerprint) --config server.json");
     Console.WriteLine("client add-launcher-track [--dry-run] --config server.json: 등록 PC에 런처 트랙 일괄 추가.");
+    Console.WriteLine("client add-launcher-track --plan-json | --confirm <계획 SHA-256>: 업데이트 미리보기와 확인.");
     Console.WriteLine("client-upload list | grant/revoke --client id [--client id] --dry-run or --confirm fingerprint; append --config server.json.");
     Console.WriteLine("client list [--json] | set-address --client id --address IP/CIDR [--dry-run] | revoke --client id --dry-run or --confirm; append --config server.json.");
     Console.WriteLine("token-issue client [--expires-at UTC/offset-ISO] | token-list | token-revoke-id --id management-id; client-key add also accepts --expires-at. No expiry is invented for existing credentials.");
@@ -38,6 +39,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("retention-policy show | set [--project ID] [--max-releases-per-track N] [--archive-days D] | unset --project ID. Repeat set/unset with --confirm <preview confirmation> to save settings only.");
     Console.WriteLine("release intake-ftp --source <completed-ftp-folder>; release accept --upload-id id --reason text or --no-promote; append --config server.json.");
     Console.WriteLine("release accept (--source <완료-FTP-폴더> | --ftp-upload-id ID) (--reason <승격-사유> | --no-promote) --config server.json");
+    Console.WriteLine("자동 반영 게시: release accept --source <완료-FTP-폴더> --no-promote --expected-release <ID> --approved-sidecar <SHA-256> [--check-published]");
     Console.WriteLine("release accept --incoming-name <정확한 incoming 폴더명> (--reason <승격-사유> | --no-promote) --config server.json");
     Console.WriteLine("console --config server.json: Korean operations menu for an interactive terminal. --error-details shows exception types only.");
     return;
@@ -103,15 +105,18 @@ if (action == "client")
     }
     if (command == "add-launcher-track")
     {
-        var previewOnly = arguments.Count == 3 && arguments[2] == "--dry-run";
-        if (!previewOnly && arguments.Count != 2)
-            throw new ArgumentException("client add-launcher-track [--dry-run]을 사용하세요.");
-        if (!previewOnly && Console.IsInputRedirected)
+        var planJson = arguments.Count == 3 && arguments[2] == "--plan-json";
+        var previewOnly = planJson || arguments.Count == 3 && arguments[2] == "--dry-run";
+        var plan = arguments.Count == 4 && arguments[2] == "--confirm" && ValidDigest(arguments[3]) ? arguments[3] : null;
+        if (!previewOnly && plan is null && arguments.Count != 2)
+            throw new ArgumentException("client add-launcher-track --help에서 옵션을 확인하세요.");
+        if (!previewOnly && plan is null && Console.IsInputRedirected)
             throw new ArgumentException("일괄 추가는 대화형 터미널에서 실행하세요.");
         try
         {
             Environment.ExitCode = await ClientEnrollment.AddLauncherTrackAsync(settings,
-                new OperationsConsolePrompt(Console.In, Console.Out), Console.Out, CancellationToken.None, previewOnly);
+                new OperationsConsolePrompt(Console.In, Console.Out), Console.Out, CancellationToken.None, previewOnly,
+                planJson: planJson, expectedPlan: plan);
         }
         catch (EnrollmentInputException error)
         {
@@ -384,21 +389,29 @@ static async Task<int> RunFtpAcceptanceAsync(DistributionSettings settings, stri
     {
         var flag = options[index];
         string? value = null;
-        if (flag is "--source" or "--ftp-upload-id" or "--reason")
+        if (flag is "--source" or "--ftp-upload-id" or "--reason" or "--expected-release" or "--approved-sidecar")
         {
             if (index + 1 == options.Length || options[index + 1].StartsWith("--", StringComparison.Ordinal))
                 return Usage();
             value = options[++index];
         }
-        else if (flag != "--no-promote") return Usage();
+        else if (flag is not ("--no-promote" or "--check-published")) return Usage();
         if (!parsed.TryAdd(flag, value)) return Usage();
     }
     var source = parsed.GetValueOrDefault("--source");
     var uploadId = parsed.GetValueOrDefault("--ftp-upload-id");
     var reason = parsed.GetValueOrDefault("--reason");
     var noPromote = parsed.ContainsKey("--no-promote");
+    var releaseId = parsed.GetValueOrDefault("--expected-release");
+    var digest = parsed.GetValueOrDefault("--approved-sidecar");
+    var checkPublished = parsed.ContainsKey("--check-published");
     if ((source is null) == (uploadId is null) || (reason is null) == !noPromote)
         return Usage();
+    if ((releaseId is null) != (digest is null) || checkPublished && releaseId is null ||
+        releaseId is not null && (!noPromote || source is null || !ValidDigest(digest!) ||
+            !Regex.IsMatch(releaseId, @"\Aue-dt-launcher/prod/stable/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/(windows-x64|linux-x64)\z")))
+        return Usage();
+    var siteApproval = releaseId is null ? null : new ReleaseAccept.SiteIntakeApproval(releaseId, digest!);
 
     using var cancel = new CancellationTokenSource();
     void Cancel(object? sender, ConsoleCancelEventArgs args)
@@ -410,7 +423,8 @@ static async Task<int> RunFtpAcceptanceAsync(DistributionSettings settings, stri
     try
     {
         return await ReleaseAccept.RunFtpAsync(settings, source, uploadId, reason, noPromote,
-            Console.In, Console.Out, !Console.IsInputRedirected, cancel.Token);
+            Console.In, Console.Out, !Console.IsInputRedirected, cancel.Token, siteApproval: siteApproval,
+            checkPublished: checkPublished);
     }
     catch (OperationCanceledException) when (cancel.IsCancellationRequested)
     {
@@ -427,3 +441,5 @@ static async Task<int> RunFtpAcceptanceAsync(DistributionSettings settings, stri
         return 2;
     }
 }
+
+static bool ValidDigest(string value) => Regex.IsMatch(value, @"\A[a-f0-9]{64}\z");

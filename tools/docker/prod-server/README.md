@@ -72,6 +72,15 @@ docker --context desktop-linux exec $id bash /tmp/test-dt-setup.sh /tmp/first.ta
 종료 후 컨테이너와 이미지의 `uedt.run`이 이번 ID인지 확인하고 해당 리소스를 제거합니다. 스크립트의 종료 훅이 이번 루프 장치를 해제합니다. 전후 Docker 리소스 인벤토리를 대조합니다.
 
 사용자 systemd 회귀는 `test-dt-setup-systemd.sh <first.tar.gz> <next.tar.gz> <clean|existing>`로 확인합니다. 같은 Rocky 8.4 이미지에서 `systemd-logind.service` 마스크를 해제하고, PID 1을 `/sbin/init`으로 실행하는 새 컨테이너를 홈 유형별로 하나씩 만듭니다. Docker Desktop에서는 `--network none --cgroupns private --privileged --tmpfs /run --tmpfs /run/lock -e container=docker`를 사용합니다. 양쪽 홈에서 실제 사용자 bus와 linger, 서비스 시작 실패 원복의 파일 인벤토리, 설치, 요청서의 실제 nginx reload, 공존 확인, update와 rollback을 시험합니다.
+
+회사 한 줄 반영 리허설에는 승인된 1.1.2 서버 번들과 1.1.3 후보 서버 번들을 같은 컨테이너에 복사합니다. `test-update-site.py`를 `/tmp`에 함께 복사하고, [회사 업데이트 가이드의 실행 한 줄](../../../docs/operations/company-update-guide.md#서버-한-줄-반영)을 그대로 `/tmp/site-bootstrap.sh`에 저장하면 마지막 재개에 실제 부트스트랩을 사용합니다. 컨테이너에서 아래와 같이 실행하세요. 1.1.2 설치와 nginx 적용은 기존 systemd 시험이 담당합니다. 이후 비root 운영 계정과 합성 런처 2개·등록 PC 1개를 사용합니다.
+
+```bash
+LANG=C.utf8 UE_DT_SITE_REHEARSAL=/tmp/test-update-site.py bash /tmp/test-dt-setup-systemd.sh /tmp/first.tar.gz /tmp/next.tar.gz existing
+```
+
+정상 결과는 1~9단계의 실패와 재개, 1.1.2 → 1.1.3 → 1.1.2, 두 OS 승격, 키 암호 불일치 후 백업 검증, 중복 접수 없음입니다. 후보가 선택된 직후의 강제 중단은 테스트 프로세스에서만 주입합니다. 실패 시 컨테이너를 보존하고 비root 계정의 `uedt-update-logs/release-1.1.3`을 확인하세요.
+
 ## 서버 한눈에 보기 검증
 
 게시한 Linux x64 서버 실행 파일을 Rocky 8.4 시험 컨테이너에 복사합니다. `dt-setup.Dockerfile` 이미지의 `uedt-fixture` 계정과 비어 있는 ext4 또는 XFS `/dt` 볼륨을 사용합니다. 아래 명령은 시험 컨테이너 안에서 실행합니다.

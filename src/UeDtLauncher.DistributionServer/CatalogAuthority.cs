@@ -148,6 +148,15 @@ internal sealed partial class CatalogAuthority(AuthorityStore store, string payl
         return entry is null ? null : LoadRelease(entry);
     }
 
+    internal PublishedRelease? FindApprovedSiteRelease(string releaseId, string metadataDigest)
+    {
+        var entry = ReadCatalog(store.ReadSnapshot()).Releases.Find(row => row.Id == releaseId);
+        if (entry is null) return null;
+        if (entry.ArchivedAt is not null || entry.MetadataSha256 != metadataDigest)
+            throw new InvalidDataException("기존 게시본이 승인한 런처 자료와 다릅니다.");
+        return LoadRelease(entry);
+    }
+
     internal PromotionInspection Promote(ReleaseSelection selection, string track, long expectedRevision, string reason,
         string? expectedAuthDigest = null)
     {

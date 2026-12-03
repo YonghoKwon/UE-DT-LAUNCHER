@@ -594,9 +594,11 @@ def rename(source, dest):
 
 
 class Transaction:
-    def __init__(self, operation, created):
+    def __init__(self, operation, created, site_selection=None):
         self.data = {"id": uuid.uuid4().hex, "operation": operation, "undo": [],
                      "mode": None, "restart": False, "created_control": created}
+        if site_selection is not None:
+            self.data["site_selection"] = site_selection
         self.stage = CONTROL / self.data["id"]
         self.stage.mkdir(mode=0o700)
         self.data["stage_id"] = identity(self.stage, stat.S_ISDIR)
@@ -982,13 +984,13 @@ def recover_pending():
 
 
 @contextlib.contextmanager
-def mutation(operation):
+def mutation(operation, site_selection=None):
     created = not CONTROL.exists()
     if created:
         CONTROL.mkdir(mode=0o700)
         sync_dir(BASE)
     try:
-        yield Transaction(operation, created)
+        yield Transaction(operation, created, site_selection)
     except BaseException:
         recover_pending()
         if created and CONTROL.exists() and not exists(STATE):
@@ -1172,7 +1174,7 @@ def stage_update_guard(tx, bundle, installed_digest):
     return staged
 
 
-def update(state, bundle):
+def update(state, bundle, site_selection=None):
     need(state and state["active"], "Install before updating.")
     need(not exists(BASE / "store/.client-policy-change.json"), "Complete the pending client policy change before updating.")
     if state["active"] == str(VERSIONS / ("release-" + bundle[0])):
@@ -1183,7 +1185,7 @@ def update(state, bundle):
     check_version(state["active"])
     need(service_active(state["boot"]) and curl_code(LOOPBACK + CATALOG) == "401",
          "Verify the current service before updating.")
-    with catalog_selection_guard(), mutation("update") as tx:
+    with catalog_selection_guard(), mutation("update", site_selection) as tx:
         print("Staging verified server and CLI.", flush=True)
         candidate = stage_publish(tx, bundle)
         recognized_store(state["store_id"],
@@ -1205,7 +1207,7 @@ def update(state, bundle):
         print("Update complete.")
 
 
-def rollback(state):
+def rollback(state, site_selection=None):
     need(state and state["active"], "There is no active install or update to roll back.")
     need(not exists(BASE / "store/.client-policy-change.json"), "Complete the pending client policy change before rollback.")
     mode, history = state["boot"], state["history"]
@@ -1214,7 +1216,7 @@ def rollback(state):
         check_version(previous)
     with catalog_selection_guard(), contextlib.ExitStack() as stack:
         check_rollback_compatibility(state["active"], previous)
-        tx = stack.enter_context(mutation("rollback"))
+        tx = stack.enter_context(mutation("rollback", site_selection))
         tx.service(mode, service_active(mode))
         stop(mode)
         tx.link(CURRENT, previous)
@@ -1308,13 +1310,13 @@ def read_key_file(path, modes):
         return data
 
 
-def key_password(confirm=False):
+def key_password(confirm=False, korean=False):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
-            first = getpass.getpass("Backup passphrase: ")
+            first = getpass.getpass("백업 암호: " if korean else "Backup passphrase: ")
             if confirm:
-                need(first == getpass.getpass("Repeat backup passphrase: "),
+                need(first == getpass.getpass("백업 암호 다시 입력: " if korean else "Repeat backup passphrase: "),
                      "Passphrases differ.")
     except (OSError, EOFError, getpass.GetPassWarning):
         raise SetupError("An interactive terminal with echo disabled is required.") from None
@@ -1428,7 +1430,8 @@ def key_operation(args, config, state, stack):
                                       fingerprint[:12], args.output.suffix or ".pem")
         destination = parent / name
         encrypted = key_openssl("pkcs8", "-topk8", "-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA256",
-                                "-iter", "600000", "-passout", data=private_key, password=key_password(confirm=True))
+                                "-iter", "600000", "-passout", data=private_key,
+                                password=key_password(confirm=True, korean=args.korean_prompts))
         write_key_once(destination, encrypted, 0o600)
         print("Backup: {}\nSHA-256: {}\nPublic key SHA-256 (DER): {}".format(
             destination, hashlib.sha256(encrypted).hexdigest(), fingerprint))
@@ -1453,7 +1456,8 @@ def key_operation(args, config, state, stack):
     encrypted = read_key_file(args.backup, (0o400, 0o600))
     need(encrypted.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----\n"),
          "Expected an encrypted PKCS#8 PEM backup.")
-    private_key = key_openssl("pkcs8", "-passin", data=encrypted, password=key_password())
+    private_key = key_openssl("pkcs8", "-passin", data=encrypted,
+                              password=key_password(korean=args.korean_prompts))
     verify_private_key(private_key, public_pem, public_der)
     print("PASS signing key proof, public key SHA-256 (DER): {}".format(fingerprint))
     if restoring:
@@ -1543,12 +1547,21 @@ def main():
     parser.add_argument("--output", type=Path, help="Backup filename prefix for key-backup")
     parser.add_argument("--backup", type=Path, help="Encrypted PEM for key-verify or key-restore")
     parser.add_argument("--confirm", action="store_true", help="Write a missing signing key with key-restore")
+    parser.add_argument("--site-previous", help="Require the recorded prior publish for a site update or rollback")
+    parser.add_argument("--site-candidate", help="Require the publish from the approved site bundle")
+    parser.add_argument("--korean-prompts", action="store_true", help="Display signing backup prompts in Korean")
     args = parser.parse_args()
     key_command = args.operation.startswith("key-")
     if (bool(args.output) != (args.operation == "key-backup") or
             bool(args.backup) != (args.operation in ("key-verify", "key-restore")) or
             (args.confirm and args.operation != "key-restore")):
         parser.error("Use --output for key-backup, --backup for key-verify/key-restore, and --confirm only for key-restore.")
+    if (bool(args.site_previous) != bool(args.site_candidate) or
+            (args.site_previous and (args.operation not in ("update", "rollback") or
+             not version_path(args.site_previous) or not version_path(args.site_candidate)))):
+        parser.error("--site-previous and --site-candidate require update or rollback and two absolute publish paths.")
+    if args.korean_prompts and not key_command:
+        parser.error("--korean-prompts is for signing key operations.")
     result = run(args, key_command)
     if args.operation in ("check", "install", "update", "verify", "rollback"):
         sys.stdout.flush()
@@ -1593,21 +1606,44 @@ def run(args, key_command):
                 need(not pending, "Recover the pending transaction with install before handling keys.")
                 key_operation(args, config, state, stack)
                 return 0
+            bundle = bundle_info() if args.site_previous else None
+            site_selection = None
+            rollback_recovered = False
+            if args.site_previous:
+                candidate = str(VERSIONS / ("release-" + bundle[0]))
+                site_selection = [args.site_previous, candidate]
+                need(candidate == args.site_candidate and candidate != args.site_previous and state,
+                     "Site bundle or prior publish differs from approval.")
+                if pending:
+                    journal = read_control(PENDING)
+                    need(journal.get("operation") == args.operation and journal.get("site_selection") == site_selection,
+                         "Another transaction is pending. Preserve it and check with the operator.")
+                    rollback_recovered = args.operation == "rollback" and state.get("last_tx") == journal["id"]
+                if args.operation == "update":
+                    need(state["active"] == args.site_previous or
+                         (state["active"] == candidate and state["history"][-1:] == [args.site_previous]),
+                         "Active or prior publish changed after site approval.")
+                else:
+                    need((state["active"] == candidate and state["history"][-1:] == [args.site_previous]) or
+                         (rollback_recovered and state["active"] == args.site_previous),
+                         "Active or rollback target changed after site approval.")
             if pending:
-                need(args.operation == "install", "Run install to recover the pending transaction.")
-                need(check(config, state, bundle_info(), recovery=True), "Preflight failed.")
+                need(args.operation == "install" or site_selection, "Run install to recover the pending transaction.")
+                need(check(config, state, bundle or bundle_info(), recovery=True), "Preflight failed.")
                 recover_pending()
                 state = read_state()
+                if rollback_recovered:
+                    return 0
             if args.operation in ("install", "update"):
-                bundle = bundle_info()
+                bundle = bundle or bundle_info()
                 need(check(config, state, bundle), "Preflight failed.")
                 if args.operation == "install":
                     install(config, state, bundle)
                 else:
-                    update(state, bundle)
+                    update(state, bundle, site_selection)
             else:
                 managed_paths(config, state)
-                rollback(state)
+                rollback(state, site_selection)
         return 0
     except (SetupError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print("FAIL {}".format(error), file=sys.stderr)
