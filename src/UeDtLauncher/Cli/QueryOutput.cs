@@ -30,6 +30,9 @@ public static partial class Program
 
         if (!display.IsManagedDeployment)
         {
+            LauncherPaths.RequirePathConfiguration(display);
+            if (display.Projects is null || display.Projects.Any(project => project is null))
+                throw new InvalidDataException("Launcher project path configuration is incomplete.");
             var configured = new[] { display.InstallDir, display.StateRootDir, display.LogDir, display.StagingDir, display.BackupDir,
                 display.InstallStatePath, display.InstalledManifestPath, display.AppPidPath, display.RuntimeData?.RootDirectory,
                 display.SelfUpdate?.InstallDir, display.SelfUpdate?.ManifestPublicKeyPath, display.ManifestPublicKeyPath,

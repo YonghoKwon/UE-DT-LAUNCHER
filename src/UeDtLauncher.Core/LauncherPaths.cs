@@ -57,6 +57,7 @@ public static partial class LauncherPaths
         string configPath,
         string? installPathOverride = null)
     {
+        RequirePathConfiguration(config);
         var fullConfigPath = Path.GetFullPath(configPath);
         config.ConfiguredInstallRoot ??= ResolveConfigRelative(fullConfigPath, config.InstallDir);
         config.InstallDir = installPathOverride is null
@@ -101,6 +102,13 @@ public static partial class LauncherPaths
         config.InstalledManifestPath = state.InstalledManifestPath;
         config.InstallStatePath = state.InstallStatePath;
         config.AppPidPath = state.AppPidPath;
+    }
+
+    internal static void RequirePathConfiguration(LauncherConfig config)
+    {
+        if (config.Security?.TrustedSigningKeys is not { } keys || keys.Any(key => key is null) ||
+            config.Security.AllowedDownloadHosts is null || config.WindowsIntegration is null)
+            throw new InvalidDataException("Launcher path configuration is incomplete.");
     }
 
     public static ProjectStatePaths For(

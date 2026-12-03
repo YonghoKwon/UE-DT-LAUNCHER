@@ -128,9 +128,6 @@ internal static class LauncherUpdateStartup
                 if (cli) Console.Error.WriteLine(Administrator);
                 return false;
             }
-            if (config.Security is null || config.Security.TrustedSigningKeys is null ||
-                config.Security.TrustedSigningKeys.Any(key => key is null) || config.Performance is null)
-                throw new InvalidDataException("Launcher update configuration is incomplete.");
             LauncherPaths.ResolveInPlace(config, configPath);
             LauncherConfigValidator.Validate(config);
             if (!PortableLauncherUpdate.Eligible(config))
