@@ -47,11 +47,36 @@ else if (args[0] == "console")
         return 1;
     }
 }
-else throw new ArgumentException("Use guard or console.");
+else if (args[0] == "headless") return Native.RunHeadless(args[1], args[2..]);
+else throw new ArgumentException("Use guard, console or headless.");
 return 0;
 
 internal static class Native
 {
+    internal static int RunHeadless(string target, string[] arguments)
+    {
+        FreeConsole();
+        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
+        var command = new StringBuilder(Quote(target) + " " + string.Join(" ", arguments.Select(Quote)));
+        if (!CreateProcess(target, command, IntPtr.Zero, IntPtr.Zero, false, 8, IntPtr.Zero,
+            Path.GetDirectoryName(target), ref startup, out var process))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            if (WaitForSingleObject(process.Process, 30000) != 0)
+                throw new TimeoutException("Headless launcher did not exit.");
+            if (!GetExitCodeProcess(process.Process, out var exit))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return (int)exit;
+        }
+        finally
+        {
+            if (WaitForSingleObject(process.Process, 0) != 0) TerminateProcess(process.Process, 99);
+            CloseHandle(process.Thread);
+            CloseHandle(process.Process);
+        }
+    }
+
     internal static object Capture(string target, string shell, string[] arguments, ref string phase)
     {
         // This child owns a private console. Its screen buffer is read directly, not redirected from the target.
@@ -76,7 +101,7 @@ internal static class Native
             if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             var limits = new ExtendedLimits(); limits.Basic.LimitFlags = 0x2000; // Kill only the children assigned to this owned test job on failure/close.
             if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>())) throw new Win32Exception(Marshal.GetLastWin32Error());
-            var launcherExitName = shell is "powershell" or "powershell-korean" or "pwsh-korean"
+            var launcherExitName = shell is "powershell" or "powershell-korean" or "pwsh-korean" or "powershell-query" or "pwsh-query"
                 ? $"Local\\uedt-console-{Guid.NewGuid():N}" : null;
             using var launcherExit = launcherExitName is null ? null :
                 new EventWaitHandle(false, EventResetMode.ManualReset, launcherExitName);
@@ -89,9 +114,9 @@ internal static class Native
                 executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
                 command = Quote(executable) + " /d /c echo CONSOLE_POSITIVE_CONTROL";
             }
-            else if (shell is "powershell" or "powershell-file" or "powershell-korean" or "pwsh-korean")
+            else if (shell is "powershell" or "powershell-file" or "powershell-korean" or "pwsh-korean" or "powershell-query" or "pwsh-query")
             {
-                executable = shell == "pwsh-korean"
+                executable = shell is "pwsh-korean" or "pwsh-query"
                     ? Environment.GetEnvironmentVariable("UE_DT_TEST_POWERSHELL7") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell/7/pwsh.exe")
                     : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell/v1.0/powershell.exe");
                 // A real interactive shell stays alive after launching WinExe; do not end -Command before its child can attach.
@@ -102,6 +127,9 @@ internal static class Native
                         " 2>&1 | Out-File -Encoding utf8 '" + arguments[0].Replace("'", "''") + "'; exit $LASTEXITCODE";
                 else if (shell is "powershell-korean" or "pwsh-korean")
                     script = KoreanProofScript(target, arguments[0], arguments[1], SignalInvocation(shellInvokingName!), WaitForLauncher(launcherExitName!));
+                else if (shell is "powershell-query" or "pwsh-query")
+                    script = QueryProofScript(target, arguments[0], arguments[1], arguments[2],
+                        SignalInvocation(shellInvokingName!), WaitForLauncher(launcherExitName!));
                 else
                     script = SignalInvocation(shellInvokingName!) + "; " + script + "; " + WaitForLauncher(launcherExitName!);
                 command = Quote(executable) + " -NoLogo -NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
@@ -191,6 +219,52 @@ internal static class Native
     private static string SignalInvocation(string name) =>
         $"$fixtureInvoking = [Threading.EventWaitHandle]::OpenExisting('{name}'); " +
         "try { [void]$fixtureInvoking.Set() } finally { $fixtureInvoking.Dispose() }";
+
+    private static string QueryProofScript(string target, string codePage, string config, string prefix,
+        string signalInvocation, string waitForLauncher) => $$"""
+        $ErrorActionPreference = 'Stop'
+        $launcher = {{PowerShellQuote(target)}}
+        $config = {{PowerShellQuote(config)}}
+        $prefix = {{PowerShellQuote(prefix)}}
+        $codePage = [int]{{PowerShellQuote(codePage)}}
+        [Console]::OutputEncoding = [Text.Encoding]::GetEncoding($codePage)
+        & {
+            $argsForReport = 'doctor --summary --config "' + $config + '"'
+            {{signalInvocation}}
+            & $launcher doctor --summary --config $config
+            {{waitForLauncher}}
+
+            $match = & $launcher --powershell install-location show --config $config |
+                ForEach-Object { ConvertFrom-Json $_ } | Select-String '설정의 설치 기본 폴더'
+            if ($LASTEXITCODE -ne 0 -or !$match -or $match.Line -notmatch '한글 설치') { throw 'Text pipeline failed' }
+
+            $report = & $launcher --powershell doctor --summary --config $config --format json | Out-String | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or !$report.configReadable -or $report.installLocation[0] -notmatch '한글 설치') {
+                throw 'JSON pipeline failed'
+            }
+            if ($codePage -eq 65001) {
+                $raw = & $launcher install-location show --config $config | Out-String
+                if ($LASTEXITCODE -ne 0 -or $raw -notmatch '한글 설치') { throw 'UTF-8 pipeline failed' }
+            }
+
+            $id = [Guid]::NewGuid().ToString('N')
+            $badArgs = 'operation status --config "' + $config + '" --id ' + $id
+            $redirect = @{ RedirectStandardOutput = "$prefix.out"; RedirectStandardError = "$prefix.err" }
+            $failure = Start-Process -FilePath $launcher -ArgumentList $badArgs -Wait -PassThru @redirect
+            if ($failure.ExitCode -ne 1 -or (Get-Item -LiteralPath "$prefix.out").Length -ne 0 -or
+                (Get-Content -Raw -Encoding UTF8 -LiteralPath "$prefix.err") -notmatch '지원 ID') {
+                throw 'Redirected failure lost stderr or exit code'
+            }
+            $success = Start-Process -FilePath $launcher -ArgumentList $argsForReport -Wait -PassThru @redirect
+            if ($success.ExitCode -ne 0 -or (Get-Item -LiteralPath "$prefix.err").Length -ne 0 -or
+                (Get-Content -Raw -Encoding UTF8 -LiteralPath "$prefix.out") -notmatch '한글 설치') {
+                throw 'Redirected success lost stdout or exit code'
+            }
+            if ([Console]::OutputEncoding.CodePage -ne $codePage) { throw 'Launcher changed parent encoding' }
+        }
+        'QUERY_SCREEN_PIPE_FILE_OK'
+        exit 0
+        """;
 
     private static string KoreanProofScript(string target, string output, string missing, string signalInvocation, string waitForLauncher) => $$"""
         [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)

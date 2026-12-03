@@ -134,6 +134,9 @@ public static partial class Program
     private static async Task<int> RunOperationAsync(string[] args)
     {
         var action = args.FirstOrDefault() ?? "status";
+        var output = Get(args, "--output");
+        if (action != "status" && output is not null)
+            throw new CliArgumentException("--output은 operation status에서 사용하세요.");
         var id = Required(args, "--id");
         if (Get(args, "--config") is { } path)
         {
@@ -151,11 +154,13 @@ public static partial class Program
                     "discard" => registry.Discard(id, peer),
                     _ => throw new ArgumentException("Unknown operation action.")
                 };
-                MachineStdout().WriteLine(JsonSerializer.Serialize(status, JsonFiles.Options)); return 0;
+                await WriteQueryJsonAsync(output, status);
+                return 0;
             }
         }
         var response = await new ManagedAgentClient(Get(args, "--endpoint")).SendOperationAsync(action, id);
-        MachineStdout().WriteLine(JsonSerializer.Serialize(response, JsonFiles.Options)); return response.Success ? 0 : 1;
+        await WriteQueryJsonAsync(output, response);
+        return response.Success ? 0 : 1;
     }
     private static async Task<int> RunScheduledCheckAsync(string[] args)
     {

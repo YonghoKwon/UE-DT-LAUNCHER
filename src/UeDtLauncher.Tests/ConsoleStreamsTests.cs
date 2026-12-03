@@ -167,6 +167,84 @@ public sealed class ConsoleStreamsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("powershell-query", "949")]
+    [InlineData("powershell-query", "65001")]
+    [InlineData("pwsh-query", "949")]
+    [InlineData("pwsh-query", "65001")]
+    public async Task WindowsQueryOutputWorksInPowerShellScriptBlocks(string shell, string codePage)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var capture = Path.Combine(temporary, "capture.json");
+        var launcher = Environment.GetEnvironmentVariable("UE_DT_TEST_PUBLISHED_LAUNCHER") ?? Launcher;
+        var result = await RunAsync("dotnet", [Harness, "console", launcher, shell, capture,
+            codePage, config, Path.Combine(temporary, "redirected")]);
+        await AssertConsoleCaptureSucceeded(result.Code, capture);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(capture));
+        var screen = json.RootElement.GetProperty("text").GetString()!;
+        Assert.True(json.RootElement.GetProperty("exitCode").GetInt32() == 0, screen);
+        AssertConsoleChildExited(json.RootElement, 0, expectLauncherSignal: true);
+        Assert.Contains("런처 버전", screen);
+        Assert.Contains("한글 설치", screen);
+        Assert.Contains("QUERY_SCREEN_PIPE_FILE_OK", screen);
+    }
+
+    [Fact]
+    public async Task CmdShowsKoreanAndReturnsLauncherExitCode()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var capture = Path.Combine(temporary, "cmd.json");
+        var result = await RunAsync("dotnet", [Harness, "console", Launcher, "cmd", capture,
+            "doctor", "--summary", "--config", config]);
+        await AssertConsoleCaptureSucceeded(result.Code, capture);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(capture));
+        AssertConsoleChildExited(json.RootElement, 0);
+        Assert.Contains("한글 설치", json.RootElement.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task HeadlessLauncherSavesAReportAndSignalsAnExistingOutputPath()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var output = Path.Combine(temporary, "한글 보고서.txt");
+        string[] args = [Harness, "headless", Launcher, "doctor", "--summary", "--config", config, "--output", output];
+        var saved = await RunAsync("dotnet", args);
+        Assert.Equal(0, saved.Code);
+        Assert.Empty(saved.Output);
+        Assert.Empty(saved.Error);
+        var bytes = await File.ReadAllBytesAsync(output);
+        Assert.Contains("한글 설치", new UTF8Encoding(false, true).GetString(bytes));
+        var duplicate = await RunAsync("dotnet", args);
+        Assert.Equal(2, duplicate.Code);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(output));
+    }
+
+    [Fact]
+    public async Task HeadlessPipesKeepQueryStdoutStderrAndExitCodeSeparate()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var config = await WriteQueryConfigAsync();
+        var saved = await RunAsync(Launcher, ["install-location", "show", "--config", config]);
+        Assert.Equal(0, saved.Code);
+        Assert.Contains("한글 설치", saved.Output);
+        Assert.Empty(saved.Error);
+
+        var missing = await RunAsync(Launcher, ["operation", "status", "--config", config, "--id", Guid.NewGuid().ToString("N")]);
+        Assert.Equal(1, missing.Code);
+        Assert.Empty(missing.Output);
+        Assert.Contains("지원 ID", missing.Error);
+    }
+
+    private async Task<string> WriteQueryConfigAsync()
+    {
+        var config = Path.Combine(temporary, "한글 설정.json");
+        await JsonFiles.WriteAsync(config, new LauncherConfig { InstallDir = "한글 설치", ClientProfile = LauncherBuildInfo.Profile });
+        return config;
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(true, "--gui")]
     [InlineData(true, "gui")]

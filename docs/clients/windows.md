@@ -136,9 +136,9 @@ $launcher = '.\UeDtLauncher.exe'
 $config = '.\launcher.config.json'
 Get-Location
 Get-Item -LiteralPath $launcher, $config
-& $launcher list --config $config | Out-Host
-& $launcher status --config $config | Out-Host
-& $launcher --powershell status --config $config --format json | ConvertFrom-Json
+& $launcher --powershell list --config $config | ForEach-Object { ConvertFrom-Json $_ }
+& $launcher --powershell status --config $config | ForEach-Object { ConvertFrom-Json $_ }
+& $launcher --powershell status --config $config --format json | Out-String | ConvertFrom-Json
 ```
 
 권장 버전과 설치 확인 결과를 확인하세요. 권장 버전이 없으면 배포 관리자에게 트랙을 확인하고, 설치 확인에 실패하면 출력의 다음 명령으로 조회를 다시 시도합니다. [CLI 출력 계약](../reference/cli.md#클라이언트-조회)
@@ -237,11 +237,39 @@ if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 �
 
 ## PowerShell 출력
 
-**사용자 / Windows PowerShell**에서 파이프와 파일의 문자열을 읽으려면 구조화 출력이 필요한 명령에 전역 `--powershell` 옵션을 붙입니다. 일반 화면 모드와 같은 명령을 별도 콘솔에서도 점검할 수 있습니다.
+**사용자 / 실제 실행 계정의 PowerShell 5.1 또는 7**에서 기존 바로가기의 EXE와 설정을 지정합니다. 아래 블록은 붙여넣어 실행할 수 있습니다. 파이프가 GUI 방식의 EXE 종료를 기다립니다. `--powershell`의 텍스트는 한 줄씩 JSON 문자열로 전달되므로 먼저 풀고 검색합니다. JSON 문서 형식은 전체를 한 번 읽습니다.
 
 ```powershell
-& .\UeDtLauncher.exe --powershell doctor --help | ForEach-Object { ConvertFrom-Json $_ }
-$LASTEXITCODE
+$launcher = 'C:\Launcher\UeDtLauncher.exe'
+$config = 'C:\Launcher\launcher.config.json'
+& {
+    & $launcher --powershell install-location show --config $config |
+        ForEach-Object { ConvertFrom-Json $_ } | Select-String '설치'
+    $locationExit = $LASTEXITCODE
+    & $launcher --powershell list --config $config --format json | Out-String | ConvertFrom-Json
+    $listExit = $LASTEXITCODE
+    "install-location=$locationExit list=$listExit"
+}
 ```
 
-출력은 JSON 줄 단위로 확인합니다. Windows PowerShell 5.1에서 파일로 보존할 경우 호스트 디코딩과 `Out-File -Encoding utf8`을 확인하세요.
+화면 전체를 보려면 위 텍스트 예시에서 `Select-String`을 빼세요. stdout과 stderr를 따로 수집하려면 아래처럼 각 파일을 지정합니다. 일반 리디렉션의 바이트는 UTF-8입니다.
+
+```powershell
+$params = @{
+    FilePath = $launcher
+    ArgumentList = ('doctor --summary --config "{0}"' -f $config)
+    Wait = $true
+    PassThru = $true
+    RedirectStandardOutput = '.\launcher.stdout.txt'
+    RedirectStandardError = '.\launcher.stderr.txt'
+}
+$process = Start-Process @params
+Get-Content -Encoding UTF8 -LiteralPath $params.RedirectStandardOutput, $params.RedirectStandardError
+$process.ExitCode
+```
+
+**사용자 / cmd**에서 `start "" /b /wait "C:\Launcher\UeDtLauncher.exe" doctor --summary --config "C:\Launcher\launcher.config.json"`을 실행한 뒤 다음 줄에서 `echo %ERRORLEVEL%`을 실행합니다.
+
+콘솔과 출력 핸들이 없는 부모에서 실행할 때는 `doctor --summary --output "C:\Support\launcher-summary.txt"`처럼 새 결과 파일을 지정하고 부모에서 프로세스 종료 코드를 받습니다. `list`, `status`, `install-location show`, `operation status`도 `--output`을 받습니다. 성공하면 화면에 저장 위치 한 줄이 표시됩니다. 기존 파일을 지정해 종료 2가 나오면 새 이름을 사용하세요. `list --format json`은 옵션을 지원하는 런처에서 실행하세요. 1.1.0의 `list` 결과는 텍스트로 확인합니다.
+
+**운영자 / 실제 실행 계정**에서 현재 설정으로 `doctor --summary --config <설정>`을 실행하면 런처 버전, 설정 경로, 저장된 자동 업데이트 결과, portable 설치 위치와 미완료 작업 ID·단계를 볼 수 있습니다. 출력에 로컬 경로가 포함되므로 전달 전 내용을 확인하세요. 관리형 위치와 작업은 [관리형 점검](managed.md#보호-설정과-연결-확인)을 따릅니다. 종료 1이면 보고서의 확인하지 못한 항목부터 점검하세요. [요약 옵션과 판정](../reference/cli.md#로컬-진단-요약)

@@ -94,9 +94,9 @@ public static partial class Program
     private static bool Has(string[] args, string name) => args.Any(arg => string.Equals(arg, name, StringComparison.OrdinalIgnoreCase));
 
     private const string RunUsage = "run [--config launcher.config.json] [--repair] [--no-launch] [--operation-id <32-hex-id>]";
-    private const string DoctorUsage = "doctor [--config launcher.config.json] [--online] [--format json|text]";
-    private const string QueryOptions = " [--config launcher.config.json] [--format text|json]";
-    private const string InstallLocationShowUsage = "install-location show [--config launcher.config.json]";
+    private const string DoctorUsage = "doctor [--config launcher.config.json] [--online | --summary] [--format json|text] [--output <파일>]";
+    private const string QueryOptions = " [--config launcher.config.json] [--format text|json] [--output <파일>]";
+    private const string InstallLocationShowUsage = "install-location show [--config launcher.config.json] [--output <파일>]";
     private const string InstallLocationSetUsage = "install-location set <폴더> [--config launcher.config.json] [--move-installed] [--layout versioned|simple]";
 
     private static bool PrintCommandHelp(string command, TextWriter output)
@@ -113,6 +113,7 @@ public static partial class Program
             case "doctor":
                 output.WriteLine("사용법: UeDtLauncher " + DoctorUsage);
                 output.WriteLine("설정과 준비 상태를 점검합니다. --online을 붙이면 서버 연결도 점검합니다.");
+                output.WriteLine("--summary는 이 PC의 버전, 업데이트 결과, 설치 위치, 미완료 작업을 보여 줍니다.");
                 output.WriteLine("기본 출력은 JSON입니다. 터미널에서 읽으려면 --format text를 지정하세요.");
                 output.WriteLine("예: UeDtLauncher doctor --config ./launcher.config.json --format text");
                 return true;
@@ -157,7 +158,8 @@ public static partial class Program
         output.WriteLine("  runtime inspect --config <file> [--version <exact version>]");
         output.WriteLine("  runtime recover --config <file> --dry-run|--confirm-stopped [--version <exact version>] [--service-selection]");
         output.WriteLine("  rollback --config launcher.config.json [--list] [--backup <timestamp>]");
-        output.WriteLine("  operation status|cancel|resume|discard --id <operation-id> [--config portable.json] [--endpoint pipe-or-socket]");
+        output.WriteLine("  operation status --id <작업-ID> [--config portable.json] [--endpoint pipe-or-socket] [--output <파일>]");
+        output.WriteLine("  operation cancel|resume|discard --id <작업-ID> [--config portable.json] [--endpoint pipe-or-socket]");
         output.WriteLine("  agent [status] [--endpoint <pipe-or-socket>] [--project <id>]");
         output.WriteLine("  agent <check|update|repair> [--endpoint <pipe-or-socket>] [--project <id>]");
         output.WriteLine("    For an exact release, specify --project <id> --version <version> [--environment prod] [--channel stable] [--platform windows-x64|linux-x64].");

@@ -71,6 +71,32 @@ public sealed class OperationRegistry(string root)
     }
     internal int RecordLimit {get;init;}=4096;
 
+    internal (OperationStatus[] Operations, bool Incomplete) InspectUnfinished(RuntimeIdentity peer)
+    {
+        string[] paths;
+        try { paths = Directory.EnumerateFiles(root, "*.json").Take(RecordLimit + 1).ToArray(); }
+        catch (DirectoryNotFoundException) { return ([], false); }
+
+        var incomplete = paths.Length > RecordLimit;
+        var visible = new List<OperationStatus>();
+        foreach (var path in paths.Take(RecordLimit))
+        {
+            var id = Path.GetFileNameWithoutExtension(path);
+            if (!Guid.TryParseExact(id, "N", out _)) continue;
+            try
+            {
+                var status = Inspect(id, peer);
+                if (status.Phase is not ("Completed" or "Discarded")) visible.Add(status);
+            }
+            catch (UnauthorizedAccessException) { /* Another user's operation is outside this report's scope. */ }
+            catch (Exception error) when (error is IOException or InvalidDataException or JsonException)
+            {
+                incomplete = true;
+            }
+        }
+        return (visible.OrderBy(status => status.Id, StringComparer.Ordinal).ToArray(), incomplete);
+    }
+
     internal void RequireRelocationIdle(ReleaseSelection? selection)
     {
         if (!Directory.Exists(root)) return;

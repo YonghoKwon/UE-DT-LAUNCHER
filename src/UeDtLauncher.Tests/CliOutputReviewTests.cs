@@ -73,6 +73,72 @@ public sealed class CliOutputReviewTests
         Assert.False(string.IsNullOrWhiteSpace(document.RootElement.GetProperty("supportId").GetString()));
     }
 
+    [Fact]
+    public async Task DoctorSummaryProjectsOnlyVisibleUnfinishedWorkAndLeavesStateUntouched()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "summary-" + Guid.NewGuid().ToString("N"));
+        var config = Path.Combine(root, "설정.json");
+        var state = Path.Combine(root, ".state", "operations");
+        var visible = Guid.NewGuid().ToString("N");
+        var completed = Guid.NewGuid().ToString("N");
+        var malformed = Guid.NewGuid().ToString("N");
+        const string secret = "secret-marker-summary";
+        try
+        {
+            await JsonFiles.WriteAsync(config, new LauncherConfig
+            {
+                InstallDir = "새 설치", ManifestUrl = "http://127.0.0.1/" + secret,
+                LaunchArguments = [secret], ClientProfile = LauncherBuildInfo.Profile
+            });
+            var owner = RuntimeIdentities.Current();
+            var registry = new OperationRegistry(state);
+            using (registry.Begin(visible, owner, null)) { }
+            using (var operation = registry.Begin(completed, owner, null)) operation.Finish(committed: true);
+            await File.WriteAllTextAsync(Path.Combine(state, malformed + ".json"), secret);
+            var before = Directory.GetFiles(root, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllBytes);
+            var (code, output, error) = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json");
+            Assert.Equal(1, code); // The corrupt record makes the summary incomplete.
+            Assert.Empty(error);
+            Assert.DoesNotContain(secret, output);
+            using var document = JsonDocument.Parse(output);
+            var report = document.RootElement;
+            Assert.True(report.GetProperty("configReadable").GetBoolean());
+            Assert.True(report.GetProperty("operationListIncomplete").GetBoolean());
+            Assert.Contains("새 설치", report.GetProperty("installLocation")[0].GetString());
+            var unfinished = Assert.Single(report.GetProperty("unfinishedOperations").EnumerateArray());
+            Assert.Equal(visible, unfinished.GetProperty("id").GetString());
+            Assert.Equal("Interrupted", unfinished.GetProperty("phase").GetString());
+            Assert.Equal(2, unfinished.EnumerateObject().Count());
+            Assert.Equal(before.Keys.Order(), Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order());
+            foreach (var item in before) Assert.Equal(item.Value, await File.ReadAllBytesAsync(item.Key));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task DoctorSummaryDoesNotInspectManagedState()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "summary-" + Guid.NewGuid().ToString("N"));
+        var config = Path.Combine(root, "managed.json");
+        try
+        {
+            await JsonFiles.WriteAsync(config, new LauncherConfig
+            {
+                DeploymentMode = "managed-agent", InstallDir = "secret-install", StateRootDir = "secret-state",
+                ClientProfile = LauncherBuildInfo.Profile
+            });
+            var (code, output, error) = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json");
+            Assert.Equal(0, code);
+            Assert.Empty(error);
+            Assert.DoesNotContain("secret-", output);
+            using var document = JsonDocument.Parse(output);
+            Assert.Equal("managed", document.RootElement.GetProperty("update").GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("installLocation").ValueKind);
+            Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("unfinishedOperations").ValueKind);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
     private static string[] Lines(string text) => text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
 
     private static async Task<(int Code, string Output, string Error)> CaptureAsync(params string[] args)
