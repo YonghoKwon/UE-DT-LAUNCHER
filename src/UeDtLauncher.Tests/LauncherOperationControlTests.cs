@@ -146,8 +146,9 @@ public class LauncherOperationControlTests
             var progress = fixture.Backend.Progress!;
             progress(new("DownloadProgress", "received", 90) { BytesDownloaded = 42, TotalBytes = 100 });
             var row = Assert.Single(icon.Menu!.Items.OfType<NativeMenuItem>(), item => item.Header == "synthetic · 다운로드 42%");
-            Assert.Equal("런처 열기", Assert.IsType<NativeMenuItem>(icon.Menu.Items[0]).Header);
-            Assert.Same(row, icon.Menu.Items[1]);
+            Assert.Equal($"런처 {MainWindow.LauncherDisplayVersion}", Assert.IsType<NativeMenuItem>(icon.Menu.Items[0]).Header);
+            Assert.Equal("런처 열기", Assert.IsType<NativeMenuItem>(icon.Menu.Items[1]).Header);
+            Assert.Same(row, icon.Menu.Items[2]);
             Assert.True(row.IsVisible);
             Assert.False(row.IsEnabled);
             progress(new("DownloadProgress", "same percentage") { BytesDownloaded = 42, TotalBytes = 100 });

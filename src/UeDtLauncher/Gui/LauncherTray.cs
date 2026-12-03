@@ -39,10 +39,10 @@ internal sealed class LauncherTray : IDisposable
         _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
         exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
         _menu.Items.Add(_version);
-        _menu.Items.Add(_launcherUpdate);
         _menu.Items.Add(open);
         _menu.Items.Add(_work);
         _menu.Items.Add(_check);
+        _menu.Items.Add(_launcherUpdate);
         _menu.Items.Add(_lastCheck);
         _menu.Items.Add(_updates);
         _menu.Items.Add(new NativeMenuItemSeparator());
