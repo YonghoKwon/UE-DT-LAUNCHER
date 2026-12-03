@@ -256,6 +256,21 @@ public sealed record ManagedLauncherPathLayout(
         return SystemDefault();
     }
 
+    internal static string CredentialRootForPathProtection()
+    {
+        if (!OperatingSystem.IsWindows() ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT")))
+            return Current().CredentialRoot;
+
+        // The update only needs to compare names. A missing or inaccessible known
+        // folder must not be interpreted as a relative credential path.
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(programData))
+            throw new UnauthorizedAccessException("The Windows ProgramData path is unavailable.");
+        return Path.Combine(programData, "UE-DT Launcher", "credentials");
+    }
+
     internal static ManagedLauncherPathLayout SystemDefault()
     {
         if (OperatingSystem.IsWindows())

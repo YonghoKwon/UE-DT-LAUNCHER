@@ -12,7 +12,16 @@ public sealed record DoctorCheck(string Name, bool Success, string Message)
     public string? ActionOwner { get; init; }
     public string? NextAction { get; init; }
 }
-public sealed record LauncherUpdateCheck(DateTimeOffset? CheckedUtc, string Result, string Reason, int? HttpStatus);
+public sealed record LauncherUpdateCheck(DateTimeOffset? CheckedUtc, string Result, string Reason, int? HttpStatus)
+{
+    public LauncherUpdatePathFailure? PathFailure { get; init; }
+}
+public sealed record LauncherUpdatePathFailure(string Item, string MaskedPath, string ErrorType, int HResult,
+    string? UpdateDirectory)
+{
+    internal string FormatText() => $"보호 경로 · {Item} · {MaskedPath} · {ErrorType} (0x{HResult:X8})" +
+        (UpdateDirectory is null ? "" : $" · {UpdateDirectory}");
+}
 
 public sealed record DoctorReport(
     string GeneratedUtc,

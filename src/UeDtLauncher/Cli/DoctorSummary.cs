@@ -27,6 +27,7 @@ public static partial class Program
         var managed = display?.IsManagedDeployment == true ||
             LauncherUpdateStartup.IsManagedRoot(LauncherUpdateStartup.BaseDirectory);
         var update = ReadUpdateSummary(managed);
+        var launcherUpdate = managed ? null : LauncherUpdateDiagnostics.Read(LauncherUpdateStartup.BaseDirectory, configPath);
         if (display is not null && !managed)
         {
             try
@@ -56,7 +57,7 @@ public static partial class Program
             await WriteQueryJsonAsync(output, new
             {
                 SchemaVersion = 1, Version = version, ConfigPath = configPath, ConfigReadable = display is not null,
-                Managed = managed, Update = update, InstallLocation = installLocation,
+                Managed = managed, Update = update, LauncherUpdate = launcherUpdate, InstallLocation = installLocation,
                 UnfinishedOperations = operations, OperationListIncomplete = operationListIncomplete
             });
         else
@@ -79,6 +80,7 @@ public static partial class Program
                 if (update.ActiveVersion is not null) writer.WriteLine("적용된 버전 " + update.ActiveVersion);
                 if (update.PendingVersion is not null) writer.WriteLine("대기 중인 버전 " + update.PendingVersion);
                 if (update.FailedVersion is not null) writer.WriteLine("최근 실패 버전 " + update.FailedVersion);
+                if (launcherUpdate?.PathFailure is { } failure) writer.WriteLine(failure.FormatText());
                 if (installLocation is not null)
                     foreach (var line in installLocation) writer.WriteLine(line);
                 else writer.WriteLine(managed ? "설치 위치는 업데이트 서비스에서 관리합니다." : "설치 위치를 확인할 수 없습니다.");

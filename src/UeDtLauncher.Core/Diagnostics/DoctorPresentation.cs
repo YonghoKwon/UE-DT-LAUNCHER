@@ -80,6 +80,7 @@ public static class DoctorPresentation
                 .Append(" · ").Append(update.Result).Append(" · ").Append(update.Reason);
             if (update.HttpStatus is { } status) text.Append(" · HTTP ").Append(status);
             text.AppendLine();
+            if (update.PathFailure is { } failure) text.AppendLine(failure.FormatText());
         }
         text.Append("지원 ID: ").Append(report.SupportId ?? "미지원");
         return DiagnosticRedactor.Redact(text.ToString());
