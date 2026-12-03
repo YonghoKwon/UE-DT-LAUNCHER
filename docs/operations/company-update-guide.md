@@ -367,6 +367,7 @@ try {
 ```powershell
 $V = '1.1.2'
 $SlotLog = $null
+$State = $null
 try {
     $ErrorActionPreference = 'Stop'
     $SlotLog = New-LauncherCheckLog 'slot'
@@ -388,13 +389,23 @@ try {
 
 `active.version`은 자체 업데이트 슬롯 버전입니다. 기본 EXE 파일은 이전 버전으로 남을 수 있습니다. 1.1.1 반영 때 PC1과 PC2 모두 자동 업데이트가 완료되지 않아 기본 EXE를 직접 교체했습니다. 당시 실행 중인 1.1.0은 결과를 표시하지 않았고 원인은 미확정입니다.
 
-1.1.2 실행을 확인한 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 한글 출력과 런처 자체 업데이트의 현재 버전·권장 버전·진단 결과를 로그에서 확인합니다.
+1.1.2 실행을 확인한 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 자동 적용 PC에서는 활성 슬롯의 EXE로 점검합니다. 직접 교체한 PC에서는 기본 EXE로 점검합니다. 한글 출력과 런처 자체 업데이트의 현재 버전·권장 버전·진단 결과를 로그에서 확인합니다.
 
 ```powershell
 $DoctorLog = New-LauncherCheckLog 'doctor'
-& $Launcher --powershell doctor --online --config $Config --format text 2>&1 | Out-File -LiteralPath $DoctorLog -Encoding utf8
-$DoctorExit = $LASTEXITCODE
-if ($DoctorExit -eq 0) { "✅ doctor · $DoctorLog" } else { "❌ doctor 종료 $DoctorExit · $DoctorLog" }
+try {
+    $DoctorExe = $Launcher
+    if ($State.active.version -eq $V -and $State.active.manifestHash -match '^[0-9a-f]{64}$') {
+        $DoctorExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($State.active.manifestHash)\UeDtLauncher.exe"
+    }
+    if (!(Test-Path -LiteralPath $DoctorExe -PathType Leaf)) { throw '실행 중인 런처의 경로를 확인하세요.' }
+    & $DoctorExe --powershell doctor --online --config $Config --format text 2>&1 | Out-File -LiteralPath $DoctorLog -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "doctor 종료 $LASTEXITCODE" }
+    "✅ doctor · $DoctorLog"
+} catch {
+    $_ | Out-String | Add-Content -LiteralPath $DoctorLog -Encoding utf8
+    "❌ $($_.Exception.Message) · $DoctorLog"
+}
 ```
 
 ### 자동 업데이트 실패 시 직접 교체
@@ -488,11 +499,14 @@ launcher='/dt/uedt/launcher/UeDtLauncher'
 client_conf='/dt/uedt/<Linux 호스트>/launcher.config.json'
 update_state="$(dirname -- "$launcher")/launcher-update-state/general.json"
 linux_update() {
+    local slot_hash candidate
     [[ $(id -un) == "$linux_user" && -O $client_conf && -r $client_conf && -x $launcher ]] || { printf '등록 계정, 설정 소유자 또는 실행 경로를 확인하세요.\n'; return 1; }
     "$launcher" run --no-launch --config "$client_conf" &&
     "$launcher" run --no-launch --config "$client_conf" &&
-    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); a=s.get("active") or {}; print("active={} pending={}".format(a.get("version"), s.get("pending"))); sys.exit(a.get("version") != sys.argv[2] or bool(s.get("pending")))' "$update_state" "$V" &&
-    "$launcher" doctor --online --config "$client_conf" --format text
+    slot_hash=$(python3 -c 'import json,re,sys; s=json.load(open(sys.argv[1])); a=s.get("active") or {}; h=a.get("manifestHash") or ""; assert a.get("version") == sys.argv[2] and not s.get("pending") and re.fullmatch("[0-9a-f]{64}", h), s; print(h)' "$update_state" "$V") &&
+    candidate="$(dirname -- "$launcher")/launcher-versions/$V-$slot_hash/UeDtLauncher" &&
+    "$candidate" --build-info &&
+    "$candidate" doctor --online --config "$client_conf" --format text
 }
 umask 077
 if linux_log=$(mktemp "$HOME/uedt-linux-update.XXXXXXXX.log"); then
