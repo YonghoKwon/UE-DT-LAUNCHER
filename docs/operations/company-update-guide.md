@@ -5,6 +5,7 @@
 > | 값 | 입력할 내용과 확인 위치 |
 > |---|---|
 > | `V`, `bundle_sha` | `1.1.2`와 승인된 Release의 서버 번들 SHA-256. 현재 런처 버전은 설정 → 정보에서 기록합니다. |
+> | Release | `company-pilot-20261203-1.1.2`, 후보 `7087aba73c17f80d1d2df4cba2cb27c9961bdb01` |
 > | 서버 주소 / 운영 계정 | `<서버 주소>` / `<운영계정>` (비root). SSH 비밀번호와 2차 인증을 준비합니다. |
 > | FTP 수신 폴더 | `/home/<운영계정>/uedt-upload` (회차 공통) |
 > | `old_conf` | 직전 서버 설정. 예시 `$HOME/uedt-bundle/release-1.1.1/ue-dt-server-rhel84/company-dt-setup.conf`. 아래 3단계에서 후보를 찾습니다. |
@@ -44,7 +45,7 @@ flowchart TD
 
 ## 1. Release 다운로드와 FTP 전송
 
-관리자가 승인한 GitHub Release의 태그·후보 SHA와 `V`를 대조하고 운영자 PC에서 아래 자산을 사용합니다.
+운영자 PC에서 태그 `company-pilot-20261203-1.1.2`와 후보 SHA `7087aba73c17f80d1d2df4cba2cb27c9961bdb01`을 대조한 뒤 아래 자산을 받습니다. [UE-DT Launcher 1.1.2 Release](https://github.com/YonghoKwon/UE-DT-LAUNCHER/releases/tag/company-pilot-20261203-1.1.2)
 
 | 용도 | GitHub Release 자산 | 이번 서버 FTP |
 |---|---|---|
@@ -144,19 +145,41 @@ if step preflight server_before >"$logs/preflight-status.txt"; then conf=$(sed -
 
 ### 4-1. 번들 검증과 설정 사본
 
-운영 서버 Bash에서 `old_conf`에 3단계에서 확인한 절대 경로를 지정합니다. 번들 외부 해시와 내부 `SHA256SUMS`를 검사해 고정 버전 폴더에 풉니다. 설정에 `operatorUser`가 없으면 새 사본에 운영 계정을 넣습니다. 같은 계정이 이미 있으면 설정 내용을 그대로 복사하고 `check`를 실행합니다.
+운영 서버 Bash에서 `old_conf`에 3단계에서 확인한 절대 경로를 지정합니다. 홈·업로드 폴더와 두 전송 파일의 소유권 및 쓰기 권한을 확인합니다. 운영 계정 전용 버전 폴더의 번들 사본을 검증하고 그 사본을 풀어 내부 `SHA256SUMS`까지 확인합니다. 설정에 `operatorUser`가 없으면 새 사본에 운영 계정을 넣습니다. 같은 계정이 이미 있으면 설정 내용을 그대로 복사하고 `check`를 실행합니다.
 
 ```bash
 old_conf="$HOME/uedt-bundle/release-1.1.1/ue-dt-server-rhel84/company-dt-setup.conf"
+check_operator_path() {
+    local path=$1 kind=$2 mode
+    [[ ! -L $path && -O $path ]] &&
+        { [[ $kind == directory && -d $path ]] || [[ $kind == file && -f $path ]]; } ||
+        { printf '운영 계정 소유의 실제 %s 경로를 확인하세요 · %s\n' "$kind" "$path"; return 1; }
+    mode=$(stat -c '%a' -- "$path") || return 1
+    (( (8#$mode & 8#022) == 0 )) ||
+        { printf '그룹·다른 계정의 쓰기 권한을 확인하세요 · %s\n' "$path"; return 1; }
+}
 prepare_bundle() {
-    local helper
+    local name=ue-dt-server-rhel84.tar.gz archive sidecar snapshot received
     [[ -r $old_conf && $old_conf == /* ]] || { printf '직전 설정 파일을 확인하세요.\n'; return 1; }
     [[ $bundle_sha =~ ^[[:xdigit:]]{64}$ ]] || { printf '승인된 번들 해시를 확인하세요.\n'; return 1; }
-    (cd -- "$upload" && sha256sum --strict -c ue-dt-server-rhel84.tar.gz.sha256) &&
-    (cd -- "$upload" && printf '%s  %s\n' "${bundle_sha,,}" ue-dt-server-rhel84.tar.gz | sha256sum --strict -c -) &&
-    helper=$(mktemp "$logs/prepare-server-bundle.XXXXXXXX.sh") &&
-    tar -xOf "$upload/ue-dt-server-rhel84.tar.gz" ue-dt-server-rhel84/prepare-server-bundle.sh >"$helper" &&
-    bash "$helper" "$V" "$bundle_sha" &&
+    archive="$upload/$name"; sidecar="$archive.sha256"; snapshot="$stage/$name"
+    check_operator_path "$HOME" directory &&
+        check_operator_path "$upload" directory &&
+        check_operator_path "$archive" file &&
+        check_operator_path "$sidecar" file &&
+        mkdir -p -- "$HOME/uedt-bundle" &&
+        check_operator_path "$HOME/uedt-bundle" directory &&
+        mkdir -m 0700 -- "$stage" &&
+        cp --no-dereference -- "$archive" "$snapshot" &&
+        check_operator_path "$snapshot" file &&
+        cp --no-dereference -- "$sidecar" "$snapshot.sha256" &&
+        check_operator_path "$snapshot.sha256" file || return 1
+    received=$(cat -- "$snapshot.sha256") || return 1
+    [[ ${received,,} == "${bundle_sha,,}  $name" ]] ||
+        { printf '전송한 체크섬 파일과 승인 해시가 다릅니다.\n'; return 1; }
+    (cd -- "$stage" && printf '%s  %s\n' "${bundle_sha,,}" "$name" | sha256sum --strict -c -) &&
+    tar --no-same-owner -xzf "$snapshot" -C "$stage" &&
+    (cd -- "$(dirname -- "$setup")" && sha256sum --strict --quiet -c SHA256SUMS) &&
     python3 - "$old_conf" "$setup_conf" "$operator" <<'PY' || return 1
 import json
 import sys
@@ -224,13 +247,19 @@ rollback_server() { local previous; previous=$(cat -- "$stage/previous-release.t
 
 ### 5-1. Windows 접수 승인
 
-운영 서버 Bash에서 한 줄만 실행합니다. 표시된 Windows x64·1.1.2·파일 수를 확인하고 `y`를 입력합니다. Enter만 누르면 접수를 취소합니다.
+운영 서버 Bash에서 한 줄만 실행합니다. 표시된 Windows x64·1.1.2·파일 수를 확인하고 `y`를 입력합니다. Enter는 게시 승인만 취소합니다. 검증을 통과한 접수 작업과 비공개 사본은 `pending`으로 남으며 원래 FTP 폴더는 정리됐을 수 있습니다.
 
 ```bash
 intake() { /dt/tools/uedt-intake.sh "$1" --accept --no-promote; }; interactive_step intake-windows intake "$inbox/ue-dt-launcher-$V-windows-x64"
 ```
 
-**정상**은 `게시 완료`입니다. 실패하면 로그의 접수 상태와 작업 ID를 확인합니다. 이미 게시됐거나 검증을 통과해 승인 대기 중이면 해당 상태에서 이어갑니다. [접수와 게시](release.md#기본-ftp-반입과-게시)
+**정상**은 `게시 완료`입니다. 취소 후 승인하려면 로그에서 **FTP 업로드 ID**를 찾아 아래 한 줄에 넣고 `y`로 승인합니다. 원래 폴더를 지정한 같은 접수 명령으로도 이어갈 수 있습니다.
+
+```bash
+ftp_upload_id='<로그의 FTP 업로드 ID>'; interactive_step resume-intake "$server" release accept --ftp-upload-id "$ftp_upload_id" --no-promote --config "$server_conf"
+```
+
+보류하는 동안에는 pending을 보존합니다. 접수를 폐기하기로 승인받으면 콘솔 **2 작업 상세**에서 **작업 ID**를 확인한 뒤 **4 거절**을 사용합니다. failed/rejected 상태에서 정리가 승인된 자료는 콘솔 **7 저장 공간·정리**에서 계획을 확인합니다. 일시 오류로 실패한 작업은 **5 실패 재시도**를 사용합니다. [접수와 게시](release.md#기본-ftp-반입과-게시) · [실패 접수 정리](maintenance.md#실패-접수-정리)
 
 ### 5-2. Linux 접수 승인
 
@@ -240,7 +269,7 @@ Windows 승인과 결과 확인을 마친 뒤 Linux 한 줄을 실행합니다. 
 interactive_step intake-linux intake "$inbox/ue-dt-launcher-$V-linux-x64"
 ```
 
-**정상**은 `게시 완료`입니다. 실패하면 위와 같이 상태·작업 ID를 확인합니다. 두 OS가 모두 게시된 뒤 승격합니다.
+**정상**은 `게시 완료`입니다. Enter로 게시 승인을 취소한 경우와 실패한 경우는 5-1의 작업 ID 확인과 재시도 절차를 따릅니다. 두 OS가 모두 게시된 뒤 승격합니다.
 
 ### 5-3. 두 OS 승격
 
@@ -290,7 +319,7 @@ PY
         status=$?
         [[ $status == 0 || ! -s $pc_log.err ]] && return "$status"
     fi
-    printf '❌ 등록 PC 조회 · %s.err\n' "$pc_log"; tail -n 5 -- "$pc_log.err"; return 1
+    printf '❌ 등록 PC 조회 · %s.err\n' "$pc_log"; return 1
 )
 check_pc_grants
 ```
@@ -391,7 +420,7 @@ try {
 
 `active.version`은 자체 업데이트 슬롯 버전입니다. 기본 EXE 파일은 이전 버전으로 남을 수 있습니다. 1.1.1 반영 때 PC1과 PC2 모두 자동 업데이트가 완료되지 않아 기본 EXE를 직접 교체했습니다. 당시 실행 중인 1.1.0은 결과를 표시하지 않았고 원인은 미확정입니다.
 
-1.1.2 실행을 확인한 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 자동 적용 PC에서는 활성 슬롯의 EXE로 점검합니다. 직접 교체한 PC에서는 기본 EXE로 점검합니다. 한글 출력과 런처 자체 업데이트의 현재 버전·권장 버전·진단 결과를 로그에서 확인합니다.
+1.1.2에서 트레이의 새 버전 확인이 끝난 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 온라인 연결 판정과 런처 자체 업데이트 결과를 각각 읽습니다. 자동 적용의 통과 조건은 목표 빌드, `active` 슬롯의 1.1.2 및 최근 확인 결과 `up-to-date`입니다. 직접 교체는 기본 EXE 빌드를 확인하며 활성 슬롯이 없는 `no-record`와 자체 업데이트 확인 이력 없는 `not-checked`도 허용합니다. 서버 권장판은 5-3의 승격 로그에서 확인합니다.
 
 ```powershell
 $DoctorLog = New-LauncherCheckLog 'doctor'
@@ -401,11 +430,31 @@ try {
         $DoctorExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($State.active.manifestHash)\UeDtLauncher.exe"
     }
     if (!(Test-Path -LiteralPath $DoctorExe -PathType Leaf)) { throw '실행 중인 런처의 경로를 확인하세요.' }
-    & $DoctorExe --powershell doctor --online --config $Config --format text 2>&1 |
-        ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.ToString() } else { ConvertFrom-Json -InputObject $_ } } |
-        Out-File -LiteralPath $DoctorLog -Encoding utf8
-    if ($LASTEXITCODE -ne 0) { throw "doctor 종료 $LASTEXITCODE" }
-    "✅ doctor · $DoctorLog"
+    $buildJson = & $DoctorExe --build-info 2>> $DoctorLog | Out-String
+    $buildExit = $LASTEXITCODE
+    $localJson = & $DoctorExe --powershell doctor --summary --config $Config --format json 2>> $DoctorLog | Out-String
+    $localExit = $LASTEXITCODE
+    $onlineJson = & $DoctorExe --powershell doctor --online --config $Config --format json 2>> $DoctorLog | Out-String
+    $onlineExit = $LASTEXITCODE
+    "build exit=$buildExit`n$buildJson`nsummary exit=$localExit`n$localJson`nonline exit=$onlineExit`n$onlineJson" |
+        Add-Content -LiteralPath $DoctorLog -Encoding utf8
+    if ($buildExit -ne 0 -or $localExit -ne 0 -or $onlineExit -ne 0) { throw '빌드 정보 또는 doctor 종료 코드를 확인하세요.' }
+    $Build = ConvertFrom-Json -InputObject $buildJson
+    $Local = ConvertFrom-Json -InputObject $localJson
+    $Online = ConvertFrom-Json -InputObject $onlineJson
+    $Online.checks | ForEach-Object { "[$($_.state)] $($_.name) $($_.message)" } |
+        Add-Content -LiteralPath $DoctorLog -Encoding utf8
+    if (($Build.version -split '\+')[0] -ne $V -or $Build.edition -ne 'General' -or $Build.platform -ne 'windows-x64') {
+        throw "목표 일반 x64 빌드 불일치 · $($Build.version)"
+    }
+    $update = $Local.update
+    $check = $Online.launcherUpdate
+    $detail = "상태=$($update.status) · 활성=$($update.activeVersion) · 최근 확인=$($check.result)/$($check.reason)"
+    $slotOk = $DoctorExe -ne $Launcher -and $update.status -eq 'active' -and $update.activeVersion -eq $V -and !$update.pendingVersion -and $check.result -eq 'up-to-date'
+    $directOk = $DoctorExe -eq $Launcher -and $update.status -eq 'no-record' -and !$update.activeVersion -and
+        ($check.result -eq 'up-to-date' -or ($check.result -eq 'not-checked' -and $check.reason -eq 'no-local-record'))
+    if ($Online.healthy -ne $true -or !($slotOk -or $directOk)) { throw $detail }
+    "✅ doctor · $detail · $DoctorLog"
 } catch {
     $_ | Out-String | Add-Content -LiteralPath $DoctorLog -Encoding utf8
     "❌ $($_.Exception.Message) · $DoctorLog"
@@ -433,7 +482,7 @@ function Read-LauncherBuild($Exe, $Name) {
 function Assert-LauncherClosed {
     if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }
 }
-$Work = $Backup = $null
+$Work = $Backup = $ExpectedRestoreHash = $ExpectedFailedHash = $null
 $ReplaceLog = New-LauncherCheckLog 'replace'
 try {
     Assert-LauncherClosed
@@ -471,8 +520,11 @@ try {
             if (Test-Path -LiteralPath $BackupPath) { throw "기존 백업을 보존하세요. $BackupPath" }
             [IO.File]::Replace($Candidate, $Launcher, $BackupPath)
             $Backup = $BackupPath
+            $ExpectedRestoreHash = $OriginalHash
+            $ExpectedFailedHash = $CandidateHash
             if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $CandidateHash) { throw '교체 후 EXE 해시 확인에 실패했습니다.' }
-            "백업=$Backup" | Add-Content -LiteralPath $ReplaceLog -Encoding utf8
+            "백업=$Backup`n복원 예상 SHA-256=$ExpectedRestoreHash`n교체본 예상 SHA-256=$ExpectedFailedHash" |
+                Add-Content -LiteralPath $ReplaceLog -Encoding utf8
             "✅ $V EXE 교체 · 백업 $Backup · $ReplaceLog"
         }
     } finally {
@@ -493,12 +545,20 @@ $RestoreLog = New-LauncherCheckLog 'restore'
 try {
     Assert-LauncherClosed
     if (!$Backup -or !(Test-Path -LiteralPath $Backup -PathType Leaf)) { throw '이전 EXE 백업을 찾을 수 없습니다.' }
+    $BeforeBackup = (Get-FileHash -LiteralPath $Backup -Algorithm SHA256).Hash
+    $BeforeCurrent = (Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash
+    "before backup=$BeforeBackup`nbefore current=$BeforeCurrent" | Set-Content -LiteralPath $RestoreLog -Encoding utf8
+    if ($BeforeBackup -ne $ExpectedRestoreHash -or $BeforeCurrent -ne $ExpectedFailedHash) { throw '복원 전 백업 또는 현재 EXE 해시 불일치' }
     $Failed = $Launcher + '.failed-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
     [IO.File]::Replace($Backup, $Launcher, $Failed)
-    "복원=$Launcher`n교체본 보존=$Failed" | Set-Content -LiteralPath $RestoreLog -Encoding utf8
+    $AfterCurrent = (Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash
+    $AfterSaved = (Get-FileHash -LiteralPath $Failed -Algorithm SHA256).Hash
+    "after restored=$AfterCurrent`nafter saved=$AfterSaved`n복원=$Launcher`n교체본 보존=$Failed" |
+        Add-Content -LiteralPath $RestoreLog -Encoding utf8
+    if ($AfterCurrent -ne $BeforeBackup -or $AfterSaved -ne $BeforeCurrent) { throw '복원 후 두 EXE의 해시를 확인하세요.' }
     "✅ 이전 EXE 복원 · $RestoreLog"
 } catch {
-    $_ | Out-String | Set-Content -LiteralPath $RestoreLog -Encoding utf8
+    $_ | Out-String | Add-Content -LiteralPath $RestoreLog -Encoding utf8
     "❌ $($_.Exception.Message) · $RestoreLog"
 }
 ```
