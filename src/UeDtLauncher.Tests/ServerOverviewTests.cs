@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using UeDtLauncher.Distribution;
+using UeDtLauncher.Distribution.Authority;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -158,6 +159,23 @@ public sealed class ServerOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task MultipleSigningPemBlocksUseTheSameRejectionAsPublishing()
+    {
+        using var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var publicPem = signing.ExportSubjectPublicKeyInfoPem();
+        var ambiguous = signing.ExportPkcs8PrivateKeyPem() + "\n" + publicPem;
+        await File.WriteAllTextAsync(settings.SigningKeyPath, ambiguous);
+        await File.WriteAllTextAsync(Path.Combine(root, "keys", "release-public.pem"), publicPem);
+        Assert.Throws<ArgumentException>(() => ManifestSignatureVerifier.Sign("fixture", ambiguous));
+
+        var result = (await ServerOverview.ReadAsync(settings, "keys"))["keys"];
+        var data = JsonSerializer.SerializeToElement(result.Data, JsonFiles.Options);
+        Assert.False(data.GetProperty("signingKeyVerified").GetBoolean());
+        Assert.Equal(0, data.GetProperty("trustedKeys").GetArrayLength());
+        Assert.Equal("주의", result.Verdict);
+    }
+
+    [Fact]
     public async Task AuditLimitOmitsUnverifiedCredentialsAndStillReportsCurrentJobCounts()
     {
         AddKey("pc-a", "old-key");
@@ -174,6 +192,23 @@ public sealed class ServerOverviewTests : IDisposable
         using var cancel = new CancellationTokenSource();
         cancel.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => ServerOverview.ReadAsync(settings, "keys", cancel.Token));
+    }
+
+    [Fact]
+    public async Task SectionsWithoutUsableHistoryDoNotReadAuditBatches()
+    {
+        AddKey("pc-a", "old-key");
+        Publish("main", "prod", "stable", "windows-x64", "1.0", "published-a");
+        store.Save(new("pending-a", Path.Combine(store.Root, "incoming", "pending-a"), "pending", null, null));
+        store.Save(new("pending-b", Path.Combine(store.Root, "incoming", "pending-b"), "pending", null, null));
+        var snapshot = store.Authority.ReadSnapshot();
+        var unreadable = store.Authority.DataPath(AuthorityDocuments.RelativeFile(
+            AuthorityLayout.Default.EventsDirectory, snapshot.Generation - 1));
+        File.Delete(unreadable);
+        foreach (var section in new[] { "keys", "clients", "disk", "projects" })
+            Assert.Equal(section, Assert.Single(await ServerOverview.ReadAsync(settings, section, auditGenerationLimit: 2)).Key);
+        await Assert.ThrowsAsync<AuthorityStoreException>(() =>
+            ServerOverview.ReadAsync(settings, "releases", auditGenerationLimit: 2));
     }
 
     [Fact]
@@ -221,6 +256,30 @@ public sealed class ServerOverviewTests : IDisposable
         }
         Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
         Assert.Empty(Directory.EnumerateFiles(root, ".overview-*"));
+    }
+
+    [Fact]
+    public async Task ExportCannotCreateAFileAtTheConfiguredKeyDirectory()
+    {
+        var reserved = Path.Combine(root, "future-keys");
+        settings.SigningKeyPath = Path.Combine(reserved, "signing.pem");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var failure = await Assert.ThrowsAsync<ReleaseMaintenanceException>(() => ServerOverview.RunAsync(settings, configPath,
+            ["--section", "releases", "--output", reserved], output, error, false));
+        Assert.Equal("overview-output-path", failure.Code);
+        if (OperatingSystem.IsWindows())
+        {
+            await Assert.ThrowsAsync<ReleaseMaintenanceException>(() => ServerOverview.RunAsync(settings, configPath,
+                ["--section", "releases", "--output", reserved + "."], output, error, false));
+        }
+        Assert.False(Path.Exists(reserved));
+        Assert.Empty(Directory.EnumerateFiles(root, ".overview-*"));
+
+        var allowed = Path.Combine(root, "future-keys-report.txt");
+        Assert.Equal(0, await ServerOverview.RunAsync(settings, configPath,
+            ["--section", "releases", "--output", allowed], output, error, false));
+        Assert.True(File.Exists(allowed));
     }
 
     private ReleaseSelection Publish(string project, string environment, string channel, string platform, string version, string job)

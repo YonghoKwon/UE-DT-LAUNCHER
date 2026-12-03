@@ -68,15 +68,15 @@ internal static partial class ServerOverview
             path[Path.GetPathRoot(path)!.Length..].Contains(':')))
             throw new ReleaseMaintenanceException("overview-output-path", "드라이브의 일반 파일 경로를 선택하세요.");
         var parent = Path.GetDirectoryName(path);
-        if (parent is null || Path.GetFileName(path).Length == 0)
+        var name = Path.GetFileName(path);
+        if (parent is null || name.Length == 0 || (OperatingSystem.IsWindows() && name != name.TrimEnd(' ', '.')))
             throw new ReleaseMaintenanceException("overview-output-path", "일반 파일의 경로를 입력하세요.");
         using var directory = EnrollmentDirectory.Open(parent);
-        var name = Path.GetFileName(path);
         var protectedDirectories = new[] { DiskRoot(settings.Root), AppContext.BaseDirectory,
             Path.GetDirectoryName(Path.GetFullPath(configPath))!,
             Path.GetDirectoryName(Path.GetFullPath(settings.SigningKeyPath))!,
             Path.GetDirectoryName(Path.GetFullPath(settings.PolicyPath))! };
-        OverviewExportPath.RequireOutside(directory, parent, protectedDirectories);
+        OverviewExportPath.RequireOutside(directory, path, protectedDirectories);
         var target = directory.Entry(name);
         if (Path.Exists(target))
             throw new ReleaseMaintenanceException("overview-output-exists", "같은 이름의 파일이 있습니다. 새 파일 이름을 입력하세요.");
@@ -93,7 +93,7 @@ internal static partial class ServerOverview
                 await writer.WriteAsync(contents.AsMemory(), token);
             }
             token.ThrowIfCancellationRequested();
-            OverviewExportPath.RequireOutside(directory, parent, protectedDirectories);
+            OverviewExportPath.RequireOutside(directory, path, protectedDirectories);
             File.Move(temporary, target, overwrite: false);
             created = false;
         }

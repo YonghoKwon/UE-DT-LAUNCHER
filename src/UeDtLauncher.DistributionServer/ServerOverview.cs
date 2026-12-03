@@ -86,6 +86,8 @@ internal static partial class ServerOverview
         var first = Math.Max(0, snapshot.Generation - generationLimit + 1);
         var limited = first != 0;
         Dictionary<(string Action, string Id), StoredAuthorityEvent>? clients = includeClients && !limited ? new() : null;
+        var needJobHistory = latest.Count != 0 || published.Count != 0;
+        if (clients is null && !needJobHistory) return new(latest, published, null, limited);
         for (var generation = first; ; generation++)
         {
             token.ThrowIfCancellationRequested();
@@ -97,7 +99,9 @@ internal static partial class ServerOverview
                 if (clients is null) continue;
                 if (row.Action == "device-key-added") clients.TryAdd((row.Action, row.Job), row);
                 else if (row.Action == "client-revoked") clients.TryAdd((row.Action, row.Job.Split('/', 2)[0]), row);
-                if (clients.Count > MaxClientAuditRows) clients = null;
+                if (clients.Count <= MaxClientAuditRows) continue;
+                if (!needJobHistory) return new(latest, published, null, limited);
+                clients = null;
             }
             if (generation == snapshot.Generation) break;
         }
@@ -195,12 +199,12 @@ internal static partial class ServerOverview
             bytes = new byte[(int)length];
             stream.ReadExactly(bytes);
             pem = System.Text.Encoding.UTF8.GetChars(bytes);
-            if (!PemEncoding.TryFind(pem, out var fields)) return null;
-            var label = pem.AsSpan()[fields.Label];
-            if (signer ? !label.SequenceEqual("PRIVATE KEY") && !label.SequenceEqual("EC PRIVATE KEY") :
-                !label.SequenceEqual("PUBLIC KEY")) return null;
+            if (!signer && (!PemEncoding.TryFind(pem, out var fields) || !pem.AsSpan()[fields.Label].SequenceEqual("PUBLIC KEY")))
+                return null;
             using var key = ECDsa.Create();
-            key.ImportFromPem(pem.AsSpan()[fields.Location]);
+            // Use the same entire-file parse and signing operation as the publisher.
+            key.ImportFromPem(pem);
+            if (signer) _ = key.SignData(ReadOnlySpan<byte>.Empty, HashAlgorithmName.SHA256);
             return Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)

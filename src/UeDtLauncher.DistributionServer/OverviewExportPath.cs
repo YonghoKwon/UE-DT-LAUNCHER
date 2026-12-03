@@ -10,40 +10,45 @@ internal static class OverviewExportPath
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    internal static void RequireOutside(EnrollmentDirectory destination, string requestedParent, IEnumerable<string> protectedRoots)
+    internal static void RequireOutside(EnrollmentDirectory destination, string requestedPath, IEnumerable<string> protectedRoots)
     {
         var roots = protectedRoots.Select(Path.TrimEndingDirectorySeparator).Distinct(IntakeJobs.PathComparer).ToArray();
-        if (roots.Any(root => Contains(root, requestedParent))) throw Protected();
+        if (roots.Any(root => Contains(root, requestedPath))) throw Protected();
+        var name = Path.GetFileName(requestedPath);
         if (OperatingSystem.IsWindows())
         {
-            var parent = MaintenanceStorage.WindowsFinalPath(destination.Handle);
-            foreach (var root in roots.Where(Directory.Exists))
+            var target = Path.Combine(MaintenanceStorage.WindowsFinalPath(destination.Handle), name);
+            foreach (var root in roots)
             {
-                using var directory = EnrollmentDirectory.Open(ResolveDirectory(root));
-                if (Contains(MaintenanceStorage.WindowsFinalPath(directory.Handle), parent)) throw Protected();
+                using var directory = OpenExistingAncestor(root, out var relative);
+                var protectedPath = Path.GetFullPath(Path.Combine(MaintenanceStorage.WindowsFinalPath(directory.Handle), relative));
+                if (Contains(protectedPath, target)) throw Protected();
             }
         }
-        else if (OperatingSystem.IsLinux()) RequireOutsideLinux(destination, roots);
+        else if (OperatingSystem.IsLinux()) RequireOutsideLinux(destination, name, roots);
         else throw new PlatformNotSupportedException();
     }
 
     [SupportedOSPlatform("linux")]
-    private static void RequireOutsideLinux(EnrollmentDirectory destination, string[] roots)
+    private static void RequireOutsideLinux(EnrollmentDirectory destination, string name, string[] roots)
     {
         var mounts = File.ReadLines("/proc/self/mountinfo").Select(ParseMount).ToDictionary(mount => mount.Id);
         var parent = OpenedLocation(destination.Handle, mounts);
+        var target = parent with { Visible = Path.Combine(parent.Visible, name), Backing = Path.Combine(parent.Backing, name) };
         var identity = LinuxFileAccess.Inspect(destination.Handle);
-        foreach (var root in roots.Where(Directory.Exists))
+        foreach (var root in roots)
         {
-            using var directory = EnrollmentDirectory.Open(ResolveDirectory(root));
-            var source = OpenedLocation(directory.Handle, mounts);
+            using var directory = OpenExistingAncestor(root, out var relative);
+            var ancestor = OpenedLocation(directory.Handle, mounts);
+            var source = ancestor with { Visible = Path.GetFullPath(Path.Combine(ancestor.Visible, relative)),
+                Backing = Path.GetFullPath(Path.Combine(ancestor.Backing, relative)) };
             var protectedIdentity = LinuxFileAccess.Inspect(directory.Handle);
-            if ((identity.Device == protectedIdentity.Device && identity.Inode == protectedIdentity.Inode) ||
-                Contains(source.Visible, parent.Visible) || Encloses(source.Mount.Device, source.Backing, parent))
+            if ((relative == "." && identity.Device == protectedIdentity.Device && identity.Inode == protectedIdentity.Inode) ||
+                Contains(source.Visible, target.Visible) || Encloses(source.Mount.Device, source.Backing, target))
                 throw Protected();
 
             // A bind alias of a subdirectory on a nested mount may not share the installation root's device.
-            if (mounts.Values.Any(mount => Contains(source.Visible, mount.Target) && Encloses(mount.Device, mount.Root, parent)))
+            if (mounts.Values.Any(mount => Contains(source.Visible, mount.Target) && Encloses(mount.Device, mount.Root, target)))
                 throw Protected();
         }
     }
@@ -73,6 +78,16 @@ internal static class OverviewExportPath
 
     private static string Unescape(string value) => Regex.Replace(value, @"\\([0-7]{3})",
         match => ((char)Convert.ToInt32(match.Groups[1].Value, 8)).ToString());
+
+    private static EnrollmentDirectory OpenExistingAncestor(string path, out string relative)
+    {
+        var resolved = ResolveDirectory(path);
+        var ancestor = resolved;
+        while (!Directory.Exists(ancestor))
+            ancestor = Path.GetDirectoryName(ancestor) ?? throw new IOException("Cannot resolve the protected folder location.");
+        relative = Path.GetRelativePath(ancestor, resolved);
+        return EnrollmentDirectory.Open(ancestor);
+    }
 
     private static string ResolveDirectory(string path)
     {
