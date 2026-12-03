@@ -261,6 +261,30 @@ Windows PowerShell 5.1의 직접 텍스트 파이프는 현재 콘솔의 코드 
 $listExit = $LASTEXITCODE
 ```
 
+스크립트에서 `ProcessStartInfo`로 자식 프로세스의 stdout·stderr를 UTF-8로 읽을 때는 같은 자식에게 `UE_DT_OUTPUT_ENCODING=utf-8`을 전달하세요. 부모 셸의 코드 페이지를 바꿀 필요는 없습니다.
+
+```powershell
+$start = [Diagnostics.ProcessStartInfo]::new($launcher)
+$start.Arguments = ('install-location show --config "{0}"' -f $config)
+$start.UseShellExecute = $false
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
+$start.StandardErrorEncoding = $start.StandardOutputEncoding
+$start.EnvironmentVariables['UE_DT_OUTPUT_ENCODING'] = 'utf-8'
+$process = [Diagnostics.Process]::Start($start)
+try {
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    $stdout.GetAwaiter().GetResult()
+    $stderr.GetAwaiter().GetResult()
+    $process.ExitCode
+} finally {
+    $process.Dispose()
+}
+```
+
 stdout과 stderr를 따로 수집하려면 `Start-Process`에서 각 파일을 지정합니다. 이 방식으로 런처가 파일에 직접 보내는 바이트는 UTF-8입니다.
 
 ```powershell

@@ -20,7 +20,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 def run(executable, *args, succeeds=True, stdin=b""):
     result = subprocess.run([str(executable), *map(str, args)], input=stdin,
-                            capture_output=True, encoding=None, timeout=30)
+                            capture_output=True, encoding=None, timeout=30,
+                            env={**os.environ, "UE_DT_OUTPUT_ENCODING": "utf-8"})
     output = (result.stdout + result.stderr).decode("utf-8")
     assert (result.returncode == 0) == succeeds, (args[0], result.returncode, output)
     return output

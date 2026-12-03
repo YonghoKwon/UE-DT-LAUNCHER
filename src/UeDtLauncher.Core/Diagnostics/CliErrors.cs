@@ -19,8 +19,12 @@ public static class CliErrors
     [SupportedOSPlatform("windows")]
     internal static TextWriter? ConfigureWindowsCliRedirectedConsole(bool quoteLines)
     {
-        ConfigureStream(error: true, quoteLines, matchWindowsPowerShell: !quoteLines);
-        return ConfigureStream(error: false, quoteLines, matchWindowsPowerShell: !quoteLines);
+        // A receiving process can choose UTF-8 for its own reader independently of the console.
+        var utf8Requested = string.Equals(Environment.GetEnvironmentVariable("UE_DT_OUTPUT_ENCODING"), "utf-8",
+            StringComparison.OrdinalIgnoreCase);
+        var matchWindowsPowerShell = !quoteLines && !utf8Requested;
+        ConfigureStream(error: true, quoteLines, matchWindowsPowerShell);
+        return ConfigureStream(error: false, quoteLines, matchWindowsPowerShell);
     }
 
     [SupportedOSPlatform("windows")]

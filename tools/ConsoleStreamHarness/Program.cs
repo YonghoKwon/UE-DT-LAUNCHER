@@ -239,7 +239,31 @@ internal static class Native
         $config = {{PowerShellQuote(config)}}
         $prefix = {{PowerShellQuote(prefix)}}
         $codePage = [int]{{PowerShellQuote(codePage)}}
+        $env:UE_DT_OUTPUT_ENCODING = $null
         [Console]::OutputEncoding = [Text.Encoding]::GetEncoding($codePage)
+        function Invoke-ExplicitUtf8([string]$nativeArguments) {
+            $start = [Diagnostics.ProcessStartInfo]::new($launcher)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
+            $start.StandardErrorEncoding = $start.StandardOutputEncoding
+            $start.EnvironmentVariables['UE_DT_OUTPUT_ENCODING'] = 'utf-8'
+            $start.Arguments = $nativeArguments
+            $process = [Diagnostics.Process]::Start($start)
+            try {
+                $stdout = $process.StandardOutput.ReadToEndAsync()
+                $stderr = $process.StandardError.ReadToEndAsync()
+                if (!$process.WaitForExit(10000)) { throw 'Explicit UTF-8 child did not exit' }
+                [pscustomobject]@{
+                    ExitCode = $process.ExitCode
+                    Stdout = $stdout.GetAwaiter().GetResult()
+                    Stderr = $stderr.GetAwaiter().GetResult()
+                }
+            } finally {
+                $process.Dispose()
+            }
+        }
         & {
             $argsForReport = 'doctor --summary --config "' + $config + '"'
             {{signalInvocation}}
@@ -259,12 +283,35 @@ internal static class Native
                 if ($LASTEXITCODE -ne 0 -or !$raw -or $raw.Line -notmatch '한글 설치') {
                     throw "Default Korean text pipeline failed (codePage=$codePage)"
                 }
+
+                $source = "$prefix-ue"
+                $binaries = Join-Path $source 'Demo/Binaries/Win64'
+                [void][IO.Directory]::CreateDirectory($binaries)
+                [IO.File]::WriteAllText((Join-Path $source 'Demo.exe'), 'fixture')
+                [IO.File]::WriteAllText((Join-Path $binaries 'Demo-Win64-Shipping.exe'), 'fixture')
+                $profile = "$prefix-project.json"
+                [IO.File]::WriteAllText($profile, '{"schemaVersion":1,"projectId":"demo","displayName":"Demo"}')
+                $packageArgs = @('prepare-package', '--source', $source, '--project-profile', $profile,
+                    '--version', '1.2.3', '--output-dir', "$prefix-package")
+                $prepared = & $launcher @packageArgs 2>&1 | ForEach-Object { $_ }
+                if ($LASTEXITCODE -ne 0 -or ($prepared | Where-Object { $_ -is [Management.Automation.ErrorRecord] }) -or
+                    ($prepared -join [char]10) -notmatch '패키지를 생성했습니다') {
+                    throw "Default package progress was not on stdout (codePage=$codePage, exit=$LASTEXITCODE): $prepared"
+                }
             }
             $rawJson = & $launcher doctor --summary --config $config --format json | Out-String | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $rawJson.installLocation[0] -notmatch '한글 설치') { throw 'Default JSON pipeline failed' }
 
             $id = [Guid]::NewGuid().ToString('N')
             $badArgs = 'operation status --config "' + $config + '" --id ' + $id
+            $utf8Success = Invoke-ExplicitUtf8 ('install-location show --config "' + $config + '"')
+            if ($utf8Success.ExitCode -ne 0 -or $utf8Success.Stdout -notmatch '한글 설치' -or $utf8Success.Stderr) {
+                throw 'Explicit UTF-8 process stdout failed'
+            }
+            $utf8Failure = Invoke-ExplicitUtf8 $badArgs
+            if ($utf8Failure.ExitCode -ne 1 -or $utf8Failure.Stdout -or $utf8Failure.Stderr -notmatch '지원 ID') {
+                throw 'Explicit UTF-8 process stderr failed'
+            }
             $redirect = @{ RedirectStandardOutput = "$prefix.out"; RedirectStandardError = "$prefix.err" }
             $failure = Start-Process -FilePath $launcher -ArgumentList $badArgs -Wait -PassThru @redirect
             if ($failure.ExitCode -ne 1 -or (Get-Item -LiteralPath "$prefix.out").Length -ne 0 -or

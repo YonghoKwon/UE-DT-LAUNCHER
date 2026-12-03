@@ -123,7 +123,7 @@ def main():
     client = root / "client"
     private_root=client / ('portable-private' if args.prepare_gui and args.gui_mode=='portable' else 'agent')
     private_root.mkdir(parents=True)
-    env = dict(os.environ, UE_DT_AGENT_DATA_ROOT=str(private_root))
+    env = dict(os.environ, UE_DT_AGENT_DATA_ROOT=str(private_root), UE_DT_OUTPUT_ENCODING="utf-8")
     # Existing test override changes storage location only. --storage portable below still
     # exercises current-user credential protection and never touches the user's real keys.
     if args.prepare_gui:

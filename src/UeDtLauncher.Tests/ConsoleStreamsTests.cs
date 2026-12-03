@@ -31,6 +31,7 @@ public sealed class ConsoleStreamsTests : IDisposable
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
             StandardOutputEncoding = new UTF8Encoding(false, true), StandardErrorEncoding = new UTF8Encoding(false, true), StandardInputEncoding = new UTF8Encoding(false) };
         foreach (var arg in arguments) start.ArgumentList.Add(arg);
+        start.Environment["UE_DT_OUTPUT_ENCODING"] = "utf-8";
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync(); var stderr = process.StandardError.ReadToEndAsync();
         if (input is not null) await process.StandardInput.WriteAsync(input);

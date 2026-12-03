@@ -9,6 +9,7 @@ namespace UeDtLauncher;
 public static partial class Program
 {
     private static TextWriter? _machineStdout;
+    private static bool _powerShellLineOutput;
 
     // The handler that emits the document knows its format. Help and error text
     // stay on the normal writers even when the requested command usually emits JSON.
@@ -18,7 +19,7 @@ public static partial class Program
         return writer is null || ReferenceEquals(writer, stdout) ? _machineStdout ?? stdout : writer;
     }
 
-    private static TextWriter DocumentProgress => _machineStdout is null ? Console.Out : Console.Error;
+    private static TextWriter DocumentProgress => _powerShellLineOutput ? Console.Error : Console.Out;
 
     private static readonly string[] KnownSubcommands =
     {
@@ -43,6 +44,7 @@ public static partial class Program
         finally
         {
             _machineStdout = null;
+            _powerShellLineOutput = false;
             LauncherUpdateStartup.ReleaseSession();
         }
     }
@@ -59,6 +61,7 @@ public static partial class Program
             if (OperatingSystem.IsWindows())
             {
                 AttachParentConsole();
+                _powerShellLineOutput = powershell && CliErrors.RedirectedStandardHandle(-11) != IntPtr.Zero;
                 _machineStdout = CliErrors.ConfigureWindowsCliRedirectedConsole(powershell);
                 CliErrors.ConfigureWindowsConsole();
             }
