@@ -103,13 +103,40 @@ public sealed class PortableLauncherUpdateTests
         config.RequireSignedManifests = true;
         var logDir = config.LogDir;
         config.LogDir = Path.Combine(fixture.Root, "launcher-update-state");
-        await Assert.ThrowsAsync<InvalidDataException>(Stage);
+        var overlap = await Assert.ThrowsAsync<LauncherUpdatePathException>(Stage);
+        Assert.IsType<InvalidDataException>(overlap.InnerException);
+        Assert.Equal("logDir", overlap.Item);
+        Assert.Equal("launcher-update-state", overlap.UpdateDirectory);
         Assert.Equal(LauncherUpdateReason.ProtectedPath, phase);
         config.LogDir = logDir;
         Assert.True(fixture.Update.TryLock(out var updateLease));
         using (updateLease) Assert.Equal(LauncherUpdateReason.UpdateBusy, await Stage());
         using var storageLease = SingleInstanceLock.Acquire(Path.Combine(fixture.Root, "launcher-update-state", "storage.lock"));
         Assert.Equal(LauncherUpdateReason.StorageBusy, await Stage());
+    }
+
+    [Fact]
+    public void ProtectedPathCheckIgnoresBlankOptionalPathsButProtectsUnsetDirectories()
+    {
+        using var fixture = new Fixture();
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        var config = fixture.Config;
+        config.CatalogPublicKeyPath = "";
+        config.ManifestPublicKeyPath = " ";
+        config.Security.CustomCaCertificatePath = "\t";
+        fixture.Update.CheckProtectedPaths(config, configPath);
+
+        config.CatalogPublicKeyPath = Path.Combine(fixture.Root, "launcher-versions", "catalog.pem");
+        Assert.False(File.Exists(config.CatalogPublicKeyPath));
+        var collision = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(config, configPath));
+        Assert.Equal("catalogPublicKeyPath", collision.Item);
+        Assert.IsType<InvalidDataException>(collision.InnerException);
+
+        config.CatalogPublicKeyPath = null;
+        config.LogDir = Path.GetPathRoot(fixture.Root)!;
+        collision = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(config, configPath));
+        Assert.Equal("logDir", collision.Item);
+        Assert.IsType<InvalidDataException>(collision.InnerException);
     }
 
     [Fact]
@@ -209,6 +236,139 @@ public sealed class PortableLauncherUpdateTests
             Assert.Equal("unavailable", LauncherUpdateDiagnostics.Read(fixture.Root, config).Result);
         }
         finally { Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prior); }
+    }
+
+    [Fact]
+    public void ProtectedPathDiagnosticsFallBackToPrivateWindowsStorageAndKeepPathsMasked()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var blockedPreferences = Path.Combine(fixture.Root, "prefs-file");
+        File.WriteAllText(blockedPreferences, "");
+        var config = Path.Combine(fixture.Root, "launcher.config.json");
+        var prior = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, blockedPreferences);
+        try
+        {
+            var secret = Path.Combine(fixture.Root, "launcher-versions", "private-key-location");
+            fixture.Config.ManifestPublicKeyPath = secret;
+            var error = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config, config));
+            const LauncherUpdateReason phase = LauncherUpdateReason.ProtectedPath;
+            var report = LauncherUpdateDiagnostics.Result(phase, error);
+            LauncherUpdateDiagnostics.Write(fixture.Root, config, report, phase, error, fixture.Config);
+            Assert.Equal(report, LauncherUpdateDiagnostics.Read(fixture.Root, config));
+            Assert.Null(LauncherUpdateDiagnostics.Read(fixture.Root, config + ".other").PathFailure);
+            var detail = Assert.IsType<LauncherUpdatePathFailure>(report.PathFailure);
+            Assert.Equal("manifestPublicKeyPath", detail.Item);
+            Assert.StartsWith("masked-", detail.MaskedPath);
+            Assert.Equal(nameof(InvalidDataException), detail.ErrorType);
+            Assert.Equal("launcher-versions", detail.UpdateDirectory);
+            var folder = Assert.Single(Directory.GetDirectories(fixture.Root, "launcher-update-diagnostics-*"));
+            var contents = File.ReadAllText(Assert.Single(Directory.GetFiles(folder)));
+            Assert.DoesNotContain(fixture.Root, contents);
+            Assert.DoesNotContain("private-key-location", contents);
+
+            fixture.Config.ManifestPublicKeyPath = Path.Combine(folder, "protected.pem");
+            LauncherUpdateDiagnostics.Write(fixture.Root, config, report with { CheckedUtc = report.CheckedUtc!.Value.AddMinutes(1) },
+                phase, error, fixture.Config);
+            Assert.Equal(report, LauncherUpdateDiagnostics.Read(fixture.Root, config));
+        }
+        finally { Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prior); }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("relative-data")]
+    [InlineData(@"C:relative-data")]
+    [InlineData(@"\relative-data")]
+    [InlineData("C:\\bad\0path")]
+    public void WindowsBearerAndUpdateProtectionRejectUnresolvedProgramData(string programData)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var previousLookup = ManagedLauncherPathLayout.WindowsFolderLookup.Value;
+        var previousRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
+        Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", null);
+        ManagedLauncherPathLayout.WindowsFolderLookup.Value = (folder, options) =>
+        {
+            Assert.Equal(Environment.SpecialFolderOption.DoNotVerify, options);
+            return folder == Environment.SpecialFolder.CommonApplicationData ? programData : Environment.GetFolderPath(folder, options);
+        };
+        try
+        {
+            Assert.Throws<UnauthorizedAccessException>(() => CredentialStore.Read("fixture"));
+            Assert.Throws<UnauthorizedAccessException>(() => CredentialStore.Save("fixture", "synthetic-token"));
+            Assert.False(LauncherUpdateStartup.IsManagedRoot(fixture.Root));
+            var failure = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config));
+            Assert.Equal("managedCredentials", failure.Item);
+            Assert.IsType<UnauthorizedAccessException>(failure.InnerException);
+
+            var redirected = Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory);
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = (folder, options) =>
+                folder == Environment.SpecialFolder.CommonApplicationData ? redirected : Environment.GetFolderPath(folder, options);
+            Assert.Equal(Path.Combine(redirected, "UE-DT Launcher", "credentials"), ManagedLauncherPathLayout.Current().CredentialRoot);
+            Assert.Null(CredentialStore.Read("fixture"));
+            failure = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config));
+            Assert.Equal("managedCredentials", failure.Item);
+            Assert.Equal(PortableLauncherUpdate.VersionsDirectory, failure.UpdateDirectory);
+            Assert.IsType<InvalidDataException>(failure.InnerException);
+        }
+        finally
+        {
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = previousLookup;
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", previousRoot);
+        }
+    }
+
+    [Fact]
+    public async Task DoctorShowsLivePathFailureWhenBothDiagnosticStoresAreBlocked()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var blockedPreferences = Path.Combine(fixture.Root, "prefs-file");
+        File.WriteAllText(blockedPreferences, "protected content");
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        fixture.Config.TargetPlatform = LauncherBuildInfo.Platform;
+        fixture.Config.Security.EnforceCatalogFreshness = true;
+        await JsonFiles.WriteAsync(configPath, fixture.Config);
+        var originalConfig = File.ReadAllText(configPath);
+
+        var previousLookup = ManagedLauncherPathLayout.WindowsFolderLookup.Value;
+        var previousRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
+        var previousPreferences = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", null);
+        Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, blockedPreferences);
+        ManagedLauncherPathLayout.WindowsFolderLookup.Value = (folder, options) =>
+            folder == Environment.SpecialFolder.CommonApplicationData ? "" : Environment.GetFolderPath(folder, options);
+        try
+        {
+            var error = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config, configPath));
+            const LauncherUpdateReason phase = LauncherUpdateReason.ProtectedPath;
+            var check = LauncherUpdateDiagnostics.Result(phase, error);
+            LauncherUpdateDiagnostics.Write(fixture.Root, configPath, check, phase, error, fixture.Config);
+            Assert.Null(LauncherUpdateDiagnostics.Read(fixture.Root, configPath).PathFailure);
+
+            var observed = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath);
+            Assert.True(observed.CurrentPathCheck);
+            Assert.NotNull(observed.CheckedUtc);
+            Assert.Equal("protected-path", observed.Reason);
+            Assert.Equal(check.PathFailure, observed.PathFailure);
+            Assert.Equal("managedCredentials", observed.PathFailure!.Item);
+            Assert.Equal("unavailable", observed.PathFailure.MaskedPath);
+            Assert.Equal(nameof(UnauthorizedAccessException), observed.PathFailure.ErrorType);
+            Assert.Contains("managedCredentials", observed.FormatPathFailure());
+            Assert.Null((await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath + ".other")).PathFailure);
+            Assert.Empty(Directory.GetDirectories(fixture.Root, "launcher-update-diagnostics-*"));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "launcher-update-state")));
+            Assert.Equal(originalConfig, File.ReadAllText(configPath));
+            Assert.Equal("protected content", File.ReadAllText(blockedPreferences));
+        }
+        finally
+        {
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = previousLookup;
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", previousRoot);
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, previousPreferences);
+        }
     }
 
     [Theory]

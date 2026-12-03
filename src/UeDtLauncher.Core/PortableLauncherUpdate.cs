@@ -21,6 +21,13 @@ internal sealed class LauncherUpdateStorageLimitException : IOException
 {
     internal LauncherUpdateStorageLimitException() : base("Launcher update store limit reached.") { }
 }
+internal sealed class LauncherUpdatePathException(string item, string? path, Exception cause, string? updateDirectory = null)
+    : IOException("Launcher update path could not be validated.", cause)
+{
+    internal string Item { get; } = item;
+    internal string? Path { get; } = path;
+    internal string? UpdateDirectory { get; } = updateDirectory;
+}
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,
     LauncherUpdateSlot? Previous = null, LauncherUpdateSlot? Pending = null, LauncherUpdateSlot? Trial = null,
     LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false,
@@ -232,12 +239,13 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     }
 
     internal async Task<LauncherUpdateReason> StageAsync(LauncherConfig config, string runningVersion, CancellationToken token,
-        HttpClient? testClient = null, Action<LauncherUpdateReason>? onPhase = null, Action<int>? onProgress = null)
+        HttpClient? testClient = null, Action<LauncherUpdateReason>? onPhase = null, Action<int>? onProgress = null,
+        string? configPath = null)
     {
         token.ThrowIfCancellationRequested();
         if (!Eligible(config)) return LauncherUpdateReason.Ineligible;
         onPhase?.Invoke(LauncherUpdateReason.ProtectedPath);
-        CheckProtectedPaths(config);
+        CheckProtectedPaths(config, configPath);
         onPhase?.Invoke(LauncherUpdateReason.UpdateLock);
         if (!TryLock(out var lease)) return LauncherUpdateReason.UpdateBusy;
         using (lease)
@@ -614,24 +622,70 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal void CheckProtectedPaths(LauncherConfig config, string? configPath = null)
     {
-        var updatePaths = new[] { StateDirectory, Staging, PathFor(VersionsDirectory) };
-        var protectedPaths = new[] { config.InstallDir, config.StateRootDir, config.LogDir, configPath,
-                config.Security.CustomCaCertificatePath, config.CatalogPublicKeyPath, config.ManifestPublicKeyPath,
-                config.SelfUpdate?.InstallDir, DeviceCredentials.StorageLayout(config)?.CredentialRoot,
-                ManagedLauncherPathLayout.Current().CredentialRoot }
-            .Concat(config.Security.TrustedSigningKeys.Select(key => key.PublicKeyPath)).OfType<string>();
-        foreach (var update in updatePaths)
-        foreach (var item in protectedPaths)
+        CheckPathSeparation(config, configPath, new[]
         {
-            var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(item));
-            if (SafePath.FileSystemComparer.Equals(path, update) ||
-                Within(path, update) || Within(update, path))
-                throw new InvalidDataException("Launcher update path overlaps project data.");
+            ("launcher-update-state", CheckUpdateDirectory("launcher-update-state")),
+            ("staging/launcher", CheckUpdateDirectory("staging", "launcher")),
+            (VersionsDirectory, CheckUpdateDirectory(VersionsDirectory))
+        });
+    }
+
+    internal static void CheckPathSeparation(LauncherConfig config, string? configPath,
+        (string Directory, string Path)[] updatePaths)
+    {
+        var protectedPaths = new (string Item, string? Path)[]
+        {
+            ("installDir", config.InstallDir), ("stateRootDir", config.StateRootDir), ("logDir", config.LogDir),
+            ("config", configPath), ("customCaCertificatePath", Optional(config.Security.CustomCaCertificatePath)),
+            ("catalogPublicKeyPath", Optional(config.CatalogPublicKeyPath)),
+            ("manifestPublicKeyPath", Optional(config.ManifestPublicKeyPath)),
+            ("selfUpdate.installDir", config.SelfUpdate?.InstallDir),
+            ("portableCredentials", CredentialPath("portableCredentials", () => DeviceCredentials.StorageLayout(config)?.CredentialRoot)),
+            ("managedCredentials", CredentialPath("managedCredentials", () => ManagedLauncherPathLayout.Current().CredentialRoot))
+        };
+        foreach (var (item, configuredPath) in protectedPaths.Concat(config.Security.TrustedSigningKeys
+                     .Select(key => ("trustedSigningKeys.publicKeyPath", (string?)key.PublicKeyPath))))
+        {
+            if (configuredPath is null) continue;
+            string path;
+            try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configuredPath)); }
+            catch (Exception error) when (IsPathFailure(error))
+            {
+                throw new LauncherUpdatePathException(item, configuredPath, error);
+            }
+            foreach (var (directory, update) in updatePaths)
+            {
+                if (SafePath.IsInside(path, update, SafePath.FileSystemComparison) ||
+                    SafePath.IsInside(update, path, SafePath.FileSystemComparison))
+                    throw new LauncherUpdatePathException(item, path,
+                        new InvalidDataException("Launcher update path overlaps project data."), directory);
+            }
         }
     }
 
-    private static bool Within(string child, string parent) =>
-        child.StartsWith(parent + Path.DirectorySeparatorChar, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    private static string? Optional(string? path) => string.IsNullOrWhiteSpace(path) ? null : path;
+
+    private string CheckUpdateDirectory(params string[] segments)
+    {
+        var directory = string.Join("/", segments);
+        try { return PathFor(segments); }
+        catch (Exception error) when (IsPathFailure(error))
+        {
+            throw new LauncherUpdatePathException("updateDirectory", Path.Combine(root, Path.Combine(segments)), error, directory);
+        }
+    }
+
+    private static string? CredentialPath(string item, Func<string?> resolve)
+    {
+        try { return resolve(); }
+        catch (Exception error) when (IsPathFailure(error))
+        {
+            throw new LauncherUpdatePathException(item, null, error);
+        }
+    }
+
+    private static bool IsPathFailure(Exception error) => error is IOException or UnauthorizedAccessException or
+        ArgumentException or NotSupportedException or InvalidOperationException or System.Security.SecurityException;
 
     private string PathFor(params string[] segments)
     {

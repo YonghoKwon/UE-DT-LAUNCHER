@@ -22,12 +22,19 @@ public static partial class Program
             if (display.TargetPlatform != LauncherBuildInfo.Platform) display = null;
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
-        var output = PrepareQueryOutput(outputPath, configPath, display);
+        bool? managed = display?.IsManagedDeployment == true ? true : null;
+        if (managed is null)
+        {
+            try { managed = LauncherUpdateStartup.IsManagedRoot(LauncherUpdateStartup.BaseDirectory); }
+            catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
+        }
 
-        var managed = display?.IsManagedDeployment == true ||
-            LauncherUpdateStartup.IsManagedRoot(LauncherUpdateStartup.BaseDirectory);
+        var output = managed is null ? null : PrepareQueryOutput(outputPath, configPath, display);
+        if (managed is null && outputPath is not null)
+            Console.Error.WriteLine("관리형 여부를 확인할 수 없어 진단을 파일에 저장하지 못했습니다.");
         var update = ReadUpdateSummary(managed);
-        if (display is not null && !managed)
+        var launcherUpdate = managed == true ? null : await LauncherUpdateDiagnostics.ReadForDoctorAsync(LauncherUpdateStartup.BaseDirectory, configPath);
+        if (display is not null && managed == false)
         {
             try
             {
@@ -56,7 +63,7 @@ public static partial class Program
             await WriteQueryJsonAsync(output, new
             {
                 SchemaVersion = 1, Version = version, ConfigPath = configPath, ConfigReadable = display is not null,
-                Managed = managed, Update = update, InstallLocation = installLocation,
+                Managed = managed, Update = update, LauncherUpdate = launcherUpdate, InstallLocation = installLocation,
                 UnfinishedOperations = operations, OperationListIncomplete = operationListIncomplete
             });
         else
@@ -68,6 +75,7 @@ public static partial class Program
                 writer.WriteLine("런처 자동 업데이트 " + (update.Status switch
                 {
                     "managed" => "관리자가 진행합니다.",
+                    "management-unverified" => "관리형 여부를 확인할 수 없습니다.",
                     "storage-limited" => "저장 공간 한도에 도달했습니다.",
                     "trial" => "새 버전 시작을 확인 중입니다.",
                     "pending" => "다음 시작 때 적용합니다.",
@@ -79,9 +87,10 @@ public static partial class Program
                 if (update.ActiveVersion is not null) writer.WriteLine("적용된 버전 " + update.ActiveVersion);
                 if (update.PendingVersion is not null) writer.WriteLine("대기 중인 버전 " + update.PendingVersion);
                 if (update.FailedVersion is not null) writer.WriteLine("최근 실패 버전 " + update.FailedVersion);
+                if (launcherUpdate?.FormatPathFailure() is { } failure) writer.WriteLine(failure);
                 if (installLocation is not null)
                     foreach (var line in installLocation) writer.WriteLine(line);
-                else writer.WriteLine(managed ? "설치 위치는 업데이트 서비스에서 관리합니다." : "설치 위치를 확인할 수 없습니다.");
+                else writer.WriteLine(managed == true ? "설치 위치는 업데이트 서비스에서 관리합니다." : "설치 위치를 확인할 수 없습니다.");
 
                 if (operations is null) writer.WriteLine("미완료 작업을 확인할 수 없습니다.");
                 else
@@ -93,13 +102,14 @@ public static partial class Program
                 }
             });
 
-        return display is null || update.Status == "unavailable" ||
-            !managed && (installLocation is null || operations is null || operationListIncomplete) ? 1 : 0;
+        return display is null || managed is null || update.Status == "unavailable" ||
+            managed == false && (installLocation is null || operations is null || operationListIncomplete) ? 1 : 0;
     }
 
-    private static UpdateSummary ReadUpdateSummary(bool managed)
+    private static UpdateSummary ReadUpdateSummary(bool? managed)
     {
-        if (managed) return new("managed");
+        if (managed is null) return new("management-unverified");
+        if (managed == true) return new("managed");
         try
         {
             var update = new PortableLauncherUpdate(LauncherUpdateStartup.BaseDirectory, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);

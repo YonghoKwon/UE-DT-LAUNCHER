@@ -12,7 +12,21 @@ public sealed record DoctorCheck(string Name, bool Success, string Message)
     public string? ActionOwner { get; init; }
     public string? NextAction { get; init; }
 }
-public sealed record LauncherUpdateCheck(DateTimeOffset? CheckedUtc, string Result, string Reason, int? HttpStatus);
+public sealed record LauncherUpdateCheck(DateTimeOffset? CheckedUtc, string Result, string Reason, int? HttpStatus)
+{
+    public LauncherUpdatePathFailure? PathFailure { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CurrentPathCheck { get; init; }
+
+    internal string? FormatPathFailure() => PathFailure is { } failure
+        ? failure.FormatText() + (CurrentPathCheck ? " · 현재 경로 점검" : "") : null;
+}
+public sealed record LauncherUpdatePathFailure(string Item, string MaskedPath, string ErrorType, int HResult,
+    string? UpdateDirectory)
+{
+    internal string FormatText() => $"보호 경로 · {Item} · {MaskedPath} · {ErrorType} (0x{HResult:X8})" +
+        (UpdateDirectory is null ? "" : $" · {UpdateDirectory}");
+}
 
 public sealed record DoctorReport(
     string GeneratedUtc,
@@ -126,8 +140,16 @@ public static class LauncherDoctor
             }
             else
             {
-                var credential = string.IsNullOrWhiteSpace(config.Security.CredentialName) ? null : DeviceCredentials.Inspect(config.Security.CredentialName, DeviceCredentials.StorageLayout(config));
-                var configured = credential is null || (credential.Ready && credential.Type == config.Security.AuthenticationMode);
+                var configured = string.IsNullOrWhiteSpace(config.Security.CredentialName);
+                if (!configured)
+                {
+                    try
+                    {
+                        var credential = DeviceCredentials.Inspect(config.Security.CredentialName!, DeviceCredentials.StorageLayout(config));
+                        configured = credential.Ready && credential.Type == config.Security.AuthenticationMode;
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
                 checks.Add(new DoctorCheck("credential", configured,
                     configured ? "credential format, ownership and identity access passed" : "credential is missing, inaccessible, unsafe or has the wrong type"));
             }

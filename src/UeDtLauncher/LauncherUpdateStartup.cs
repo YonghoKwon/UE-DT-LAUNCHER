@@ -128,9 +128,6 @@ internal static class LauncherUpdateStartup
                 if (cli) Console.Error.WriteLine(Administrator);
                 return false;
             }
-            if (config.Security is null || config.Security.TrustedSigningKeys is null ||
-                config.Security.TrustedSigningKeys.Any(key => key is null) || config.Performance is null)
-                throw new InvalidDataException("Launcher update configuration is incomplete.");
             LauncherPaths.ResolveInPlace(config, configPath);
             LauncherConfigValidator.Validate(config);
             if (!PortableLauncherUpdate.Eligible(config))
@@ -140,9 +137,9 @@ internal static class LauncherUpdateStartup
                 return false;
             }
             phase = LauncherUpdateReason.ProtectedPath;
+            _config = config;
             update.CheckProtectedPaths(config, configPath);
             _update = update;
-            _config = config;
 
             if (pipe is not null)
             {
@@ -253,6 +250,9 @@ internal static class LauncherUpdateStartup
             {
                 _startupError = error;
                 _startupReason = phase;
+                if (phase == LauncherUpdateReason.ProtectedPath && _diagnosticConfigPath is { } path)
+                    LauncherUpdateDiagnostics.Write(BaseDirectory, path, LauncherUpdateDiagnostics.Result(phase, error),
+                        phase, error, _config);
                 return false;
             }
             exit = 1;
@@ -418,7 +418,7 @@ internal static class LauncherUpdateStartup
                     onPhase: current => phase = current,
                     onProgress: OperatingSystem.IsWindows()
                         ? percent => SetStageNotice(new(DownloadNotice(percent), Downloading: true))
-                        : null).ConfigureAwait(false);
+                        : null, configPath: path).ConfigureAwait(false);
             }
             catch (Exception failure) when (failure is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
             {
@@ -427,7 +427,7 @@ internal static class LauncherUpdateStartup
             }
         }
         var result = LauncherUpdateDiagnostics.Result(reason, error);
-        LauncherUpdateDiagnostics.Write(BaseDirectory, path, result, error is null ? reason : phase, error);
+        LauncherUpdateDiagnostics.Write(BaseDirectory, path, result, error is null ? reason : phase, error, _config);
         var notice = CheckNotice(result);
         SetStageNotice(new(notice));
         if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(notice);
@@ -673,8 +673,9 @@ internal static class LauncherUpdateStartup
     }
 
     internal static bool IsManagedRoot(string root, string? overrideInstallRoot = null) =>
-        SafePath.IsInside(ManagedLauncherPathLayout.SystemDefault().InstallRoot, root, SafePath.FileSystemComparison) ||
-        SafePath.IsInside(overrideInstallRoot ?? ManagedLauncherPathLayout.Current().InstallRoot, root, SafePath.FileSystemComparison);
+        SafePath.IsInside(ManagedLauncherPathLayout.SystemInstallRoot(), root, SafePath.FileSystemComparison) ||
+        ((overrideInstallRoot ?? ManagedLauncherPathLayout.OverrideInstallRoot()) is { } customRoot &&
+            SafePath.IsInside(customRoot, root, SafePath.FileSystemComparison));
 
     private static int PeerPid(NamedPipeServerStream pipe)
     {

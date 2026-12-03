@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using Xunit;
@@ -139,6 +140,109 @@ public sealed class CliOutputReviewTests
             Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("unfinishedOperations").ValueKind);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("security")]
+    [InlineData("trustedSigningKeys")]
+    [InlineData("trustedSigningKeyEntry")]
+    [InlineData("allowedDownloadHosts")]
+    [InlineData("windowsIntegration")]
+    public async Task DoctorKeepsSavedUpdateCheckWhenPathConfigurationIsNull(string member)
+    {
+        var root = Directory.CreateTempSubdirectory("doctor-config-");
+        var configPath = Path.Combine(root.FullName, "launcher.json");
+        var preferences = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, root.CreateSubdirectory("prefs").FullName);
+        try
+        {
+            var config = JsonSerializer.SerializeToNode(new LauncherConfig
+            {
+                ClientProfile = LauncherBuildInfo.Profile, TargetPlatform = LauncherBuildInfo.Platform,
+                SchemaVersion = 2, DistributionServerUrl = "https://127.0.0.1", RequireSignedManifests = true,
+                Security = new() { CredentialName = "fixture" }
+            }, JsonFiles.Options)!.AsObject();
+            if (member is "security" or "windowsIntegration") config[member] = null;
+            else if (member == "trustedSigningKeyEntry") config["security"]!["trustedSigningKeys"] = JsonNode.Parse("[null]");
+            else config["security"]![member] = null;
+            await File.WriteAllTextAsync(configPath, config.ToJsonString());
+
+            const LauncherUpdateReason phase = LauncherUpdateReason.UpToDate;
+            var saved = LauncherUpdateDiagnostics.Result(phase);
+            var bootstrap = LauncherUpdateStartup.BaseDirectory;
+            LauncherUpdateDiagnostics.Write(bootstrap, configPath, saved, phase, null);
+            Assert.Equal(saved, LauncherUpdateDiagnostics.Read(bootstrap, configPath));
+
+            foreach (var option in new[] { "--summary", "--online" })
+            {
+                var result = await CaptureAsync("doctor", option, "--config", configPath, "--format", "json");
+                Assert.Empty(result.Error);
+                using var document = JsonDocument.Parse(result.Output);
+                var update = document.RootElement.GetProperty("launcherUpdate").Deserialize<LauncherUpdateCheck>(JsonFiles.Options);
+                Assert.Equal(saved, update);
+                if (option == "--online")
+                {
+                    Assert.Equal(1, result.Code);
+                    Assert.False(document.RootElement.GetProperty("healthy").GetBoolean());
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, preferences);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DoctorSummaryReportsUnknownManagementWhenProgramFilesCannotBeResolved()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("doctor-unknown-management-");
+        var configPath = Path.Combine(root.FullName, "launcher.json");
+        var previousLookup = ManagedLauncherPathLayout.WindowsFolderLookup.Value;
+        var preferences = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, root.CreateSubdirectory("prefs").FullName);
+        try
+        {
+            await JsonFiles.WriteAsync(configPath, new LauncherConfig
+            {
+                ClientProfile = LauncherBuildInfo.Profile, TargetPlatform = LauncherBuildInfo.Platform,
+                SchemaVersion = 2, DistributionServerUrl = "https://127.0.0.1", RequireSignedManifests = true,
+                Security = new() { CredentialName = "fixture" }
+            });
+            const LauncherUpdateReason phase = LauncherUpdateReason.UpToDate;
+            var saved = LauncherUpdateDiagnostics.Result(phase);
+            LauncherUpdateDiagnostics.Write(LauncherUpdateStartup.BaseDirectory, configPath, saved, phase, null);
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = (folder, options) =>
+                folder == Environment.SpecialFolder.ProgramFiles ? "" : Environment.GetFolderPath(folder, options);
+            var reportFile = Path.Combine(root.FullName, "report.json");
+            var summary = await CaptureAsync("doctor", "--summary", "--config", configPath, "--format", "json", "--output", reportFile);
+            Assert.Equal(1, summary.Code);
+            Assert.Contains("관리형 여부를 확인할 수 없어", summary.Error);
+            Assert.False(File.Exists(reportFile));
+            using var document = JsonDocument.Parse(summary.Output);
+            var report = document.RootElement;
+            Assert.True(report.GetProperty("configReadable").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, report.GetProperty("managed").ValueKind);
+            Assert.Equal("management-unverified", report.GetProperty("update").GetProperty("status").GetString());
+            Assert.Equal(saved, report.GetProperty("launcherUpdate").Deserialize<LauncherUpdateCheck>(JsonFiles.Options));
+            Assert.Equal(JsonValueKind.Null, report.GetProperty("installLocation").ValueKind);
+            Assert.Equal(JsonValueKind.Null, report.GetProperty("unfinishedOperations").ValueKind);
+
+            var text = await CaptureAsync("doctor", "--summary", "--config", configPath);
+            Assert.Contains("관리형 여부를 확인할 수 없습니다.", text.Output);
+            Assert.Empty(text.Error);
+            var online = await CaptureAsync("doctor", "--online", "--config", configPath, "--format", "json");
+            using var onlineDocument = JsonDocument.Parse(online.Output);
+            Assert.Equal(saved, onlineDocument.RootElement.GetProperty("launcherUpdate").Deserialize<LauncherUpdateCheck>(JsonFiles.Options));
+        }
+        finally
+        {
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = previousLookup;
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, preferences);
+            root.Delete(recursive: true);
+        }
     }
 
     [Theory]
