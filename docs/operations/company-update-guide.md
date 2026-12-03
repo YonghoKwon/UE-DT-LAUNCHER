@@ -118,7 +118,7 @@ server_before() (
     set -o pipefail
     [[ $(id -un) == "$operator" && $(id -u) != 0 ]] || return 1
     id && readlink -- "$current" && systemctl --user is-active "$unit" || return 1
-    find "${conf_roots[@]}" -xdev -type f -name dt-setup.conf -printf '%T@ %p\n' | sort -nr >"$logs/config-candidates.txt" || return 1
+    find "${conf_roots[@]}" -xdev -type f \( -name dt-setup.conf -o -name company-dt-setup.conf \) -printf '%T@ %p\n' | sort -nr >"$logs/config-candidates.txt" || return 1
     cat -- "$logs/config-candidates.txt" && test -s "$logs/config-candidates.txt"
 )
 if step preflight server_before >"$logs/preflight-status.txt"; then conf=$(sed -n '1s/^[^ ]* //p' "$logs/config-candidates.txt"); printf '✅ %s · %s · active · 설정 후보 %s · %s\n' "$operator" "$(readlink -- "$current")" "$conf" "$logs/config-candidates.txt"; else cat "$logs/preflight-status.txt"; fi
@@ -130,7 +130,7 @@ if step preflight server_before >"$logs/preflight-status.txt"; then conf=$(sed -
 
 ### 4-1. 번들 검증과 설정 사본
 
-운영 서버 Bash에서 `old_conf`에 3단계에서 확인한 절대 경로를 지정합니다. 번들 외부 해시와 내부 `SHA256SUMS`를 검사해 고정 버전 폴더에 풉니다. 원본 설정을 읽어 새 사본에 `operatorUser`를 지정하고 `check`를 실행합니다.
+운영 서버 Bash에서 `old_conf`에 3단계에서 확인한 절대 경로를 지정합니다. 번들 외부 해시와 내부 `SHA256SUMS`를 검사해 고정 버전 폴더에 풉니다. 설정에 `operatorUser`가 없으면 새 사본에 운영 계정을 넣습니다. 같은 계정이 이미 있으면 설정 내용을 그대로 복사하고 `check`를 실행합니다.
 
 ```bash
 old_conf='<기존 dt-setup.conf 절대 경로>'
@@ -140,7 +140,22 @@ prepare_bundle() {
     mkdir -p -- "$HOME/uedt-bundle" && mkdir -- "$stage" &&
     tar -xzf "$upload/ue-dt-server-rhel84.tar.gz" -C "$stage" &&
     (cd -- "$(dirname -- "$setup")" && sha256sum --strict --quiet -c SHA256SUMS) &&
-    python3 -c 'import json,sys; src,dst,operator=sys.argv[1:]; cfg=json.load(open(src)); cfg["operatorUser"]=operator; json.dump(cfg,open(dst,"x"),indent=2)' "$old_conf" "$setup_conf" "$operator" &&
+    python3 - "$old_conf" "$setup_conf" "$operator" <<'PY' || return 1
+import json
+import sys
+from pathlib import Path
+
+source, destination, operator = sys.argv[1:]
+original = Path(source).read_bytes()
+config = json.loads(original)
+if "operatorUser" not in config:
+    config["operatorUser"] = operator
+    original = json.dumps(config, indent=2).encode("utf-8")
+elif config["operatorUser"] != operator:
+    sys.exit("설정의 operatorUser와 현재 운영 계정이 다릅니다.")
+with open(destination, "xb") as copy:
+    copy.write(original)
+PY
     "$setup" check --config "$setup_conf"
 }
 step prepare-bundle prepare_bundle
@@ -222,7 +237,7 @@ promote_launchers() { local os revision before after; local -a track; for os in 
 
 ### 5-4. 등록 PC별 권한 확인
 
-운영 서버 Bash에서 아래 등록 ID를 PC1, PC2, Linux 순으로 바꿔 한 줄을 실행합니다. 현재 자격과 `ue-dt-launcher:prod:stable`의 전체 버전 권한을 확인합니다.
+운영 서버 Bash에서 등록 ID를 모르면 `step list-registered "$server" client list --json --config "$server_conf"`를 실행합니다. 로그의 `clientId`와 `addresses`를 등록 기록과 대조합니다. 아래 등록 ID를 PC1, PC2, Linux 순으로 바꿔 한 줄을 실행하면 현재 자격과 `ue-dt-launcher:prod:stable`의 전체 버전 권한을 확인합니다.
 
 ```bash
 pc_ids=('<PC1 등록 ID>' '<PC2 등록 ID>' '<Linux 등록 ID>'); pc_log=$(mktemp "$logs/grants.XXXXXXXX.log") && if "$server" client list --json --config "$server_conf" >"$pc_log" 2>"$pc_log.err"; then python3 -c 'import json,sys; clients={c["clientId"]:c for c in json.load(open(sys.argv[1]))}; rows=[clients.get(i,{}) for i in sys.argv[2:]]; flags=[bool(c) and not any(c.get(k) for k in ("expired","keyRevoked","clientRevoked")) and any((g["projectId"],g["environment"],g["channel"])==("ue-dt-launcher","prod","stable") and not g["versions"] for g in c.get("grants",[])) for c in rows]; print(" · ".join(("✅" if ok else "❌")+" "+i for i,ok in zip(sys.argv[2:],flags))+" · "+sys.argv[1]); sys.exit(not all(flags))' "$pc_log" "${pc_ids[@]}"; else printf '❌ 등록 PC 조회 · %s.err\n' "$pc_log"; tail -n 5 -- "$pc_log.err"; fi
@@ -258,7 +273,7 @@ $Shortcut = '<바로가기 .lnk 절대 경로>'
 try { $ErrorActionPreference = 'Stop'; $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut); $Launcher = $Link.TargetPath; $Arg = [regex]::Match($Link.Arguments, '(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|(\S+))'); $Config = if ($Arg.Groups[1].Success) { $Arg.Groups[1].Value } else { $Arg.Groups[2].Value }; if (!(Test-Path -LiteralPath $Shortcut -PathType Leaf) -or !$Launcher -or !$Config -or !(Test-Path -LiteralPath $Launcher -PathType Leaf) -or !(Test-Path -LiteralPath $Config -PathType Leaf)) { throw '바로가기, TargetPath 또는 --config 파일을 확인하세요.' }; "✅ TargetPath=$Launcher · --config=$Config" } catch { "❌ $($_.Exception.Message)" }
 ```
 
-**정상**은 두 파일의 경로가 표시되는 `✅`입니다. 바로가기가 없거나 상대 경로를 사용하면 기존 실행 위치와 등록 시 사용한 설정을 확인하고 직접 절대 경로를 지정합니다. [Windows 시작과 바로가기](../clients/windows.md#시작과-바로가기)
+**정상**은 두 파일의 경로가 표시되는 `✅`입니다. 바로가기가 없거나 상대 경로를 사용하면 탐색기에서 런처 폴더의 `*config*.json`을 검색하고 등록 기록에 있는 실제 설정의 절대 경로를 지정합니다. [Windows 시작과 바로가기](../clients/windows.md#시작과-바로가기)
 
 ### 자동 업데이트
 
@@ -276,7 +291,7 @@ try { $StatePath = Join-Path (Split-Path -Parent $Launcher) 'launcher-update-sta
 
 ### 자동 업데이트 실패 시 직접 교체
 
-Windows 사용자가 **완전 종료**한 뒤, 승인된 같은 Release의 일반용 `launcher-win-x64.zip`과 `.sha256`을 받습니다. 배율이나 시작 설정과 관계없이 기존 EXE의 실제 폴더를 사용합니다. PC2처럼 E:만 쓸 수 있으면 ZIP과 `.sha256`도 E:의 런처 폴더에 받고, 아래 작업 폴더와 임시 디렉터리를 같은 볼륨에 둡니다. 입력을 바꾼 뒤 같은 PowerShell에서 실행합니다. Windows PowerShell 5.1 이상을 사용합니다. [구형 PowerShell 절차](../clients/windows.md#구형-powershell에서-zip-확인과-교체)
+Windows 사용자가 **완전 종료**한 뒤, 승인된 같은 Release의 일반용 `launcher-win-x64.zip`과 `.sha256`을 받습니다. PC2처럼 E:만 쓸 수 있으면 ZIP과 `.sha256`을 접근 가능한 E: 경로에 받고, 아래 작업 폴더와 임시 디렉터리는 기존 EXE의 폴더 안에 둡니다. 입력을 바꾼 뒤 같은 PowerShell에서 실행합니다. Windows PowerShell 5.1 이상을 사용합니다. [구형 PowerShell 절차](../clients/windows.md#구형-powershell에서-zip-확인과-교체)
 
 ```powershell
 $V = '1.1.2'
@@ -385,7 +400,7 @@ else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
 | 3. 트레이 | 버전 표시 없음 | |
 | 4. 설치 후 앱 시작 | 다음 반영 때 확인 | |
 | 5. 메모리 | PC2 창 약 200 MB 이상 · 트레이 약 188 MB | |
-| 6. PC2 일반 권한 | 운영 기록에 별도 확인 결과 필요 | |
+| 6. PC2 일반 권한 | 일반 사용자로 런처 실행 확인 | |
 
 ## 9. 실패 지점별 확인과 복구
 
