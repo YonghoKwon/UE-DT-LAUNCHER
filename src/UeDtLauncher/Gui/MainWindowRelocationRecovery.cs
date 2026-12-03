@@ -6,7 +6,7 @@ namespace UeDtLauncher.Gui;
 public sealed partial class MainWindow
 {
     private sealed record PendingRelocationResume(string ConfigPath, LauncherUiOperationContext Context,
-        LauncherUiError Error, string Message);
+        LauncherUiError Error, string Message, bool RepairRequired = false);
     private PendingRelocationResume? _pendingRelocationResume;
 
     private void ShowInstallPathConflict(Window dialog, TextBlock feedback, StackPanel details, InstallPathConflictException conflict)
@@ -132,14 +132,16 @@ public sealed partial class MainWindow
     private void PresentRelocationResumeFollowUp(PendingRelocationResume pending)
     {
         var context = pending.Context;
-        _presentation.BeginFollowUp($"{context.RequestedVersion} 설치 작업 완료 · 상태 재확인 필요");
+        _presentation.BeginFollowUp(pending.RepairRequired ? $"{context.RequestedVersion} 복구 필요"
+            : $"{context.RequestedVersion} 설치 작업 완료 · 상태 재확인 필요");
         _presentation.Retry = new(LauncherUiOperation.Check, context.ProjectId, context.Environment, context.Channel,
             "exact:" + context.RequestedVersion, context.Selection);
         SetErrorDetails(pending.Error);
-        _installLocationNotice = pending.Message;
+        _installLocationNotice = pending.RepairRequired
+            ? $"{context.RequestedVersion} 설치 파일을 복구해 주세요. 지원 ID: {pending.Error.SupportId}" : pending.Message;
     }
 
-    private async Task<bool> RefreshPendingRelocationResumeAsync()
+    private async Task<bool> RefreshPendingRelocationResumeAsync(bool repair = false)
     {
         if (_pendingRelocationResume is not { } pending) return false;
         if (_running || _trayExitPending || _windowClosed) return true;
@@ -155,16 +157,47 @@ public sealed partial class MainWindow
                 !SafePath.FileSystemComparer.Equals(ConfigPath, pending.ConfigPath))
                 throw new InvalidOperationException("완료한 작업의 런처 설정을 다시 열어 주세요.");
 
-            var config = await RunProjectConfig(project, context, readOnly: true, token: token);
-            var result = await _uiBackend.CheckAsync(context, config, CreateUiProgress(), token);
-            context.Validate(result);
-            if (!ReferenceEquals(pending, _pendingRelocationResume) || _windowClosed) return true;
-            if (!SafePath.FileSystemComparer.Equals(ConfigPath, pending.ConfigPath) ||
-                result is not { Completion: LauncherUiCompletion.Checked, Status: { IsInstalled: true, UpdateRequired: false },
-                    Runtime.State: RuntimeState.Quiescent or RuntimeState.Running } ||
-                result.Status.InstalledVersion != context.RequestedVersion)
-                throw new InvalidDataException("완료한 버전의 설치 상태를 확인할 수 없습니다.");
+            var result = await ReadRelocationResumeStatusAsync(project, pending, token);
+            if (!IsCurrentRelocationResume(pending)) return true;
+            if (result.Status.UpdateRequired && repair && pending.RepairRequired)
+            {
+                _viewModel.RequireRuntimeQuiescent(result.Runtime);
+                var confirmed = await ShowConfirmationAsync("설치 파일 복구",
+                    SettingsPanel(KeyValue("복구할 버전", context.RequestedVersion!)), "파일 복구");
+                if (!confirmed || !IsCurrentRelocationResume(pending)) return true;
 
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var originalState = _viewModel.GeneralState;
+                StartCancellableUiOperation(cancellation);
+                LauncherUiOperationResult repaired;
+                try
+                {
+                    repaired = await _uiBackend.ExecuteAsync(context, result.Config, repair: true, launch: false,
+                        CreateUiProgress(), _fileLogger, cancellation.Token);
+                }
+                finally
+                {
+                    _viewModel.GeneralState = originalState;
+                    EndCancellableUiPhase();
+                }
+                context.Validate(repaired);
+                if (!IsCurrentRelocationResume(pending)) return true;
+                pending = _pendingRelocationResume = pending with { RepairRequired = false };
+                if (repaired.Completion == LauncherUiCompletion.CommittedRefreshRequired || cancellation.IsCancellationRequested)
+                {
+                    RecordRelocationResumeFollowUp(context.Selection!, repaired.FollowUpFailure);
+                    return true;
+                }
+                PresentRelocationResumeFollowUp(pending);
+                result = await ReadRelocationResumeStatusAsync(project, pending, token);
+                if (!IsCurrentRelocationResume(pending)) return true;
+            }
+            if (result.Status.UpdateRequired)
+            {
+                _pendingRelocationResume = pending with { RepairRequired = true };
+                PresentRelocationResumeFollowUp(_pendingRelocationResume);
+                return true;
+            }
             _pendingRelocationResume = null;
             _readOnlyRecoveryFollowUp = false;
             _installLocationNotice = null;
@@ -178,11 +211,31 @@ public sealed partial class MainWindow
             if (ReferenceEquals(pending, _pendingRelocationResume) && !_windowClosed)
             {
                 PresentRelocationResumeFollowUp(pending);
+                if (repair) _installLocationNotice += " " + (error is OperationCanceledException
+                    ? "파일 복구를 중단했습니다." : LauncherUiError.From(error).Message);
                 AppendLog($"[{pending.Error.SupportId}] 설치 작업 후 확인: {LauncherFailure.Code(error)}", true);
             }
         }
         finally { FinishUiOperation(); }
         return true;
+    }
+
+    private bool IsCurrentRelocationResume(PendingRelocationResume pending) =>
+        ReferenceEquals(pending, _pendingRelocationResume) && !_windowClosed &&
+        SafePath.FileSystemComparer.Equals(ConfigPath, pending.ConfigPath);
+
+    private async Task<LauncherUiOperationResult> ReadRelocationResumeStatusAsync(ProjectUiConfig project,
+        PendingRelocationResume pending, CancellationToken token)
+    {
+        var context = pending.Context;
+        var config = await RunProjectConfig(project, context, readOnly: true, token: token);
+        var result = await _uiBackend.CheckAsync(context, config, CreateUiProgress(), token);
+        context.Validate(result);
+        if (result is not { Completion: LauncherUiCompletion.Checked, Status.IsInstalled: true,
+                Runtime.State: RuntimeState.Quiescent or RuntimeState.Running } ||
+            result.Status.InstalledVersion != context.RequestedVersion)
+            throw new InvalidDataException("완료한 버전의 설치 상태를 확인할 수 없습니다.");
+        return result;
     }
 
     internal static (LauncherUiError Error, string Message) RelocationResumeFollowUp(LauncherUiPostCommitFailure? failure)

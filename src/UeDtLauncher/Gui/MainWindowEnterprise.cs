@@ -512,6 +512,9 @@ public sealed partial class MainWindow
         SetShortcut(primary, Key.F5, $"{AutomationProperties.GetName(primary)} 버튼 실행");
         primary.IsVisible = IsDeveloper || HasProject || _configurationError is not null || _showStartupSkeleton;
         if (!projectCards) actions.Children.Add(primary);
+        if (_pendingRelocationResume is { RepairRequired: true } pendingRepair && !_running)
+            actions.Children.Add(EnterpriseButton($"{pendingRepair.Context.RequestedVersion} 파일 복구", "relocation-resume-repair",
+                async (_, _) => await TroubleshootAsync(), tracked: false, icon: LauncherIconKind.Refresh));
         if(IsDeveloper)actions.Children.Add(EnterpriseButton(VersionedAction("업데이트"),"update",async (_,_) =>
         {
             if (!UsesDistributionServer || displayedRelease is not null)

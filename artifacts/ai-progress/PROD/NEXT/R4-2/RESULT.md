@@ -91,3 +91,8 @@
 | `FailedArchiveMovePreservesOriginalRecordAndKeepsRelocationBlocked` | 성공한 보관본을 예전 런처처럼 파일에서 역직렬화해 `Discarded` 단계를 검증한다. 실패 시 원본 바이트를 대조하는 판정은 유지한다. |
 | `DiscardKeepsTheLiveRecordAuthoritativeUntilRemovalSucceeds` | 원본 삭제 실패와 보관본 게시 뒤 중단을 재현한다. 원본이 읽히고 재배치가 차단되며 재시도 후 보관본만 남는다. |
 | `RelocationResumeFollowUpWaitsForTheResumedReleaseInsteadOfTheRecommendation` | 권장 1.1.0과 재개 1.0.0을 구성한다. 다른 버전의 결과나 1.0.0 접근 실패로 확인 요구를 해제하지 않는다. 1.0.0 읽기 성공 뒤 해제하며 새 설치를 시작하지 않는다. |
+
+### Astra 3차 검토
+
+- 재개 버전의 서명된 배포와 설치가 확인됐지만 파일이 다르면 **복구 필요**와 버전별 **파일 복구** 버튼을 표시한다. 버튼에서 정확한 배포와 실행 상태를 다시 조회하고, 확인 창에서 선택한 경우에 그 버전만 복구한다. 복구 후에도 같은 버전의 상태를 읽기 전용으로 검증한다.
+- `DamagedRelocationResumeOffersExplicitRepairForTheResumedRelease`에서 권장 1.1.0과 손상된 재개 버전 1.0.0을 구분한다. 권한 실패와 확인 취소 시 파일 복구를 시작하지 않고, 확인 뒤 정확한 재개 버전에만 복구를 요청한다.

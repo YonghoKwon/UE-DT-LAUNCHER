@@ -357,6 +357,8 @@ public sealed partial class MainWindow : Window
     private async Task TroubleshootAsync()
     {
         if (_running || _trayExitPending) return;
+        if (_pendingRelocationResume is { RepairRequired: true })
+        { await RefreshPendingRelocationResumeAsync(repair: true); return; }
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
         _running = true; SetBusy(true);
         var history = BeginDeveloperHistory("문제 해결");
