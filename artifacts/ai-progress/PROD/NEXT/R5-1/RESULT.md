@@ -51,3 +51,12 @@
 | `DestinationChecksCombinedSpaceAndTheLongestProjectedFile` | 기존 설치 경로 거부를 유지하고 실제 길이·259자 한도·조치를 추가로 확인한다. |
 | `SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget` | 기존 배치를 유지하고 132자 자산을 사용하는 프로필형·런처 분리형 각 2건을 추가한다. |
 | `DestinationReportsTheDownloadScratchNameLimit` | 준비 파일 이름이 256자 또는 바이트일 때 255 한도와 조치가 표시되는 검사를 추가한다. |
+
+## 정리 대상
+
+직접 GUI에 사용한 합성 서버와 두 런처를 종료한 뒤 격리 실행 폴더를 정리했다. 실행 정책이 아래 기준 검증 복사본 삭제 요청을 차단했다. 기준 검증 로그는 로컬 증거 폴더에 별도 보관했다.
+
+| 임시 경로 | 파일 합계 |
+|---|---:|
+| `%TEMP%\uedt-r5-1-baseline-a10d4f89054c4adf8e7b50e5df7f5927` | 2,301,952바이트 |
+| `%TEMP%\uedt-r5-1-baseline-run-c4688a95092a45e4a06d383a71ec77dc` | 152,629,937바이트 |
