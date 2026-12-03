@@ -16,7 +16,7 @@
 
 | 아키텍처 | 저장소 엔진 | 보안 신뢰 모델 | 설치 · 자체 업데이트 | 검증 · 릴리스 체계 |
 | :---: | :---: | :---: | :---: | :---: |
-| **4-Tier 모듈 분리**<br/>Core · Launcher · Agent · Server | **DB-Less ACID**<br/>`HEAD` + 불변 세대 + `fsync` | **RFC 9421 ECDSA P-256**<br/>요청 서명 · Nonce · Catalog 바인딩 | **원자 스왑 2종 + 2-슬롯**<br/>버전별 · 단순 폴더(`.previous`) | **4-Layer Gate + 로컬 빌드**<br/>계약 · 단위 · 발행 E2E · 현장 인수 |
+| **4-Tier 모듈 분리**<br/>Core · Launcher · Agent · Server | **DB-Less ACID**<br/>`HEAD` + 불변 세대 + Linux 디렉터리 `fsync` | **RFC 9421 ECDSA P-256**<br/>요청 서명 · Nonce · Catalog 바인딩 | **원자 스왑 2종 + 2-슬롯**<br/>버전별 · 단순 폴더(`.previous`) | **4-Layer Gate + 로컬 빌드**<br/>계약 · 단위 · 발행 E2E · 현장 인수 |
 
 > [!NOTE]
 > UE-DT Launcher는 **비-root Linux 배포 서버**, **FTP 완료 폴더 반입**, **사내 HTTP 환경의 요청·응답 서명**, **비표준 드라이브(예: `E:`/`D:`) 및 10,000개 이상 대용량 UE 파일 이어받기**, **개발자 PC 로컬 릴리스 빌드**까지 실제 사내 운영 제약을 전제로 설계되었습니다. 현장 적용은 실제 UE 패키지와 운영 계정으로 검증합니다.
@@ -287,7 +287,7 @@ Signature: sig1=:<base64(IEEE-P1363-64B-ECDSA-signature)>:
 
 ## 파일 기반 권위 저장소
 
-외부 DB 설치·계정·백업 부담 없이 로컬 XFS/NTFS 위에서 크래시 내성을 보장하기 위해, **불변 세대 파일 + `HEAD` 단일 원자 교체 + `fsync`** 6단계 커밋 모델을 사용합니다.
+외부 DB 설치·계정·백업 부담 없이 로컬 XFS/NTFS 위에서 크래시 내성을 보장하기 위해, **불변 세대 파일 + `HEAD` 단일 원자 교체 + Linux 디렉터리 `fsync`** 6단계 커밋 모델을 사용합니다.
 
 ```mermaid
 flowchart LR
@@ -297,14 +297,14 @@ flowchart LR
 
     A["1. 루트 직렬화<br/>.writer.lock 획득<br/>마운트/FS 재검증"]:::s1 -->
     B["2. 임시 파일 플러시<br/>CreateNew(.tmp)<br/>Flush(disk=true)"]:::s1 -->
-    C["3. 불변 세대 게시<br/>변경 영역 → events 배치<br/>부모 디렉터리 fsync"]:::s1 -->
+    C["3. 불변 세대 게시<br/>변경 영역 → events 배치<br/>부모 디렉터리 fsync (Linux)"]:::s1 -->
     D["4. HEAD 원자 교체<br/>Linux rename /<br/>Win FileRenameInfoEx"]:::s4 -->
-    E["5. 영속 확정<br/>authority/ 디렉터리 fsync"]:::s1 -->
+    E["5. Linux 영속 확정<br/>authority/ 디렉터리 fsync"]:::s1 -->
     F["6. 무잠금 읽기<br/>HTTP 요청은 HEAD<br/>해시 검증 스냅샷"]:::s6
 ```
 
-- **백그라운드 접수 진단**: `UploadStatusScanner`가 2초 주기로 `incoming/`을 스캔하며, 확인된 Claim 경합만 무소음 스킵하고 디스크·권위 저장소 I/O 실패는 고정 Operation과 Support ID로 중복 억제 경고를 남깁니다.
-- 변경된 영역 파일과 감사 이벤트 배치(`events`)를 이 순서로 게시한 뒤 `HEAD`를 원자적으로 교체합니다. 이어서 `authority/` 디렉터리를 플러시해 게시를 영속화합니다.
+- **백그라운드 접수 진단**. `UploadStatusScanner`가 2초 주기로 `incoming/`을 스캔하며 확인된 Claim 경합만 조용히 건너뜁니다. 디스크·권위 저장소 I/O 경고는 작업 유형(operation)별로 1분 동안 중복을 억제합니다. 실제로 기록하는 경고마다 새 지원 ID(Support ID)를 발급합니다.
+- 변경된 영역 파일과 감사 이벤트 배치(`events`)를 이 순서로 게시한 뒤 `HEAD`를 원자적으로 교체합니다. Linux에서는 세대 파일을 게시할 때 부모 디렉터리를, `HEAD`를 교체한 뒤 `authority/` 디렉터리를 `fsync`합니다. Windows에서는 디렉터리 플러시를 생략하며 파일 데이터는 `FileStream.Flush(true)`로 플러시합니다.
 - **비-root · `kill` 제한 대응**. `dt-setup`은 `.dt-setup/pending.json` 저널을 사용해 갱신·원복합니다. 갱신 중 서비스가 잠시 중단되므로 운영자는 다운타임을 미리 알립니다. `dt-setup-cron.py`는 전용 Unix 소켓(`cron.sock`)을 통해 소유 자식 프로세스만 안전하게 종료합니다. [서버 갱신 절차](docs/operations/company-update-guide.md)
 
 ---
@@ -389,7 +389,7 @@ dotnet test UeDtLauncher.sln -c Release --no-build
 
 ### 개발자 PC 로컬 릴리스 빌드 & 이관
 
-사내 CI가 C#을 지원하지 않는 환경에서도 개발자 PC에서 서버 번들(`dt-setup`), Windows/Linux Portable(General·Developer), 상대 경로 `SHA256SUMS.txt`를 일관되게 생성하고 이력 없는 단일 커밋 스냅샷으로 이관할 수 있습니다.
+사내 CI가 C#을 지원하지 않는 환경에서도 개발자 PC에서 서버 번들(`dt-setup`), Windows portable 일반·개발자 런처(General·Developer), Linux portable 일반 CLI(General), 상대 경로 `SHA256SUMS.txt`를 일관되게 생성하고 이력 없는 단일 커밋 스냅샷으로 이관할 수 있습니다.
 
 - **로컬 릴리스 빌드 · 단일 커밋 이관**: [회사 로컬 빌드와 소스 이관](docs/development/company-release.md)
 - **도구 분류(운영 필수 · CI 게이트 · 벤치마크)**: [도구 색인](tools/README.md)
