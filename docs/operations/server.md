@@ -25,7 +25,7 @@ ls -ld -- /dt /dt/publish/dt-current
 
 ## 번들 설치와 nginx 전환
 
-1. **운영자 / Linux 서버 Bash**. 운영 계정으로 `mkdir -p -- "$HOME/uedt-upload"`를 실행합니다. 전송 담당자는 승인된 `ue-dt-server-rhel84.tar.gz`를 운영 계정 홈의 `uedt-upload`에 바이너리 모드로 올립니다. 같은 승인 소스의 [번들 준비 도구](../../scripts/prepare-server-bundle.sh)를 운영 계정 홈에 전달합니다. 이전 번들의 도구를 사용한다면 그 파일의 승인된 경로를 지정하세요.
+1. **운영자 / Linux 서버 Bash**. 운영 계정으로 `mkdir -p -- "$HOME/uedt-upload"`를 실행합니다. 전송 담당자는 승인된 `ue-dt-server-rhel84.tar.gz`를 운영 계정 홈의 `uedt-upload`에 바이너리 모드로 올립니다. 같은 승인 소스의 [번들 준비 도구](../../scripts/prepare-server-bundle.sh)를 LF 줄바꿈 그대로 운영 계정 홈에 전달합니다. 이전 번들의 도구를 사용한다면 그 파일의 승인된 경로를 지정하세요.
 
    ```bash
    version=1.2.0  # 반입한 버전으로 변경

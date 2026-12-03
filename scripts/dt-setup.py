@@ -1550,10 +1550,11 @@ def main():
             (args.confirm and args.operation != "key-restore")):
         parser.error("Use --output for key-backup, --backup for key-verify/key-restore, and --confirm only for key-restore.")
     result = run(args, key_command)
-    sys.stdout.flush()
-    summary = "dt-setup {} · {}\n".format(args.operation, "성공" if result == 0 else "실패")
-    sys.stdout.buffer.write(summary.encode("utf-8"))
-    sys.stdout.buffer.flush()
+    if args.operation in ("check", "install", "update", "verify", "rollback"):
+        sys.stdout.flush()
+        summary = "dt-setup {} · {}\n".format(args.operation, "성공" if result == 0 else "실패")
+        sys.stdout.buffer.write(summary.encode("utf-8"))
+        sys.stdout.buffer.flush()
     return result
 
 
