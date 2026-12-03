@@ -394,6 +394,7 @@ public sealed partial class MainWindow : Window
             {
                 repairAttempted = true;
                 ShowTrayInstallWork();
+                config.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
                 var repaired = await _uiBackend.ExecuteAsync(context, config, true, false, CreateUiProgress(history), _fileLogger, cancellation.Token);
                 ValidateUiResult(context, repaired);
                 if (repaired.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);

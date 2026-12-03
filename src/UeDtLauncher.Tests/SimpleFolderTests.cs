@@ -193,6 +193,24 @@ public sealed class SimpleFolderTests
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal(destination, first.InstallDir);
             Assert.NotNull(first.SimpleLayout);
+            var removed = await Current();
+            using (var http = SecureHttpClientFactory.Create(removed))
+            {
+                var manifest = await ManifestDownloader.DownloadAsync(removed, http);
+                Assert.True((await ManagedProjectStatusInspector.InspectAsync(removed, manifest.Manifest)).IsInstalled);
+            }
+            removed.RepairMode = true;
+            removed.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
+            var parked = Path.Combine(root.FullName, "temporarily-moved-install");
+            Directory.Move(destination, parked);
+            try
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(() => Install(removed));
+                Assert.False(Directory.Exists(destination));
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(Path.Combine(parked, "game.exe")));
+            }
+            finally { Directory.Move(parked, destination); }
+
             var beta = await LauncherPaths.LoadResolvedAsync(configPath);
             beta.Channel = "beta";
             beta.RequestedVersion = "1.0.0";
