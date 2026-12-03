@@ -34,6 +34,7 @@ public static partial class Program
                 display.InstallStatePath, display.InstalledManifestPath, display.AppPidPath, display.RuntimeData?.RootDirectory,
                 display.SelfUpdate?.InstallDir, display.SelfUpdate?.ManifestPublicKeyPath, display.ManifestPublicKeyPath,
                 display.CatalogPublicKeyPath, display.Security.CustomCaCertificatePath }
+                .Concat(display.Projects.Select(project => project.InstallPath))
                 .Concat(display.Security.TrustedSigningKeys.Select(key => key.PublicKeyPath));
             protectedPaths.AddRange(configured.Where(p => !string.IsNullOrWhiteSpace(p))
                 .Select(p => LauncherPaths.ResolveConfigRelative(configPath, p!)));
@@ -41,7 +42,7 @@ public static partial class Program
             foreach (var (key, _) in display.PortableInstallLocations ?? [])
             {
                 if (PortableInstallLocations.Find(display, key, display.TargetPlatform) is not { } location) continue;
-                protectedPaths.Add(location.InstallDirectory);
+                protectedPaths.Add(PortableInstallLocations.VersionedRoot(key, location.InstallDirectory) ?? location.InstallDirectory);
                 if (key.StartsWith("simple/", SafePath.FileSystemComparison))
                     protectedPaths.AddRange([location.InstallDirectory + ".previous", location.InstallDirectory + ".launcher-lock"]);
             }

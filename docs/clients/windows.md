@@ -252,20 +252,16 @@ $config = 'C:\Launcher\launcher.config.json'
 }
 ```
 
-화면 전체를 보려면 위 텍스트 예시에서 `Select-String`을 빼세요. stdout과 stderr를 따로 수집하려면 아래처럼 각 파일을 지정합니다. 일반 리디렉션의 바이트는 UTF-8입니다.
+화면 전체를 보려면 위 텍스트 예시에서 `Select-String`을 빼세요.
 
-Windows PowerShell 5.1이 CP949를 사용할 때 `--powershell` 없이 `Out-String`이나 `Select-String`으로 보내면 UTF-8 한글이 깨질 수 있습니다. 기존 스크립트에서 원시 텍스트가 필요하면 호출 전에 콘솔 출력 인코딩을 UTF-8로 설정하고 끝난 뒤 원래 값으로 복원합니다.
+Windows PowerShell 5.1의 직접 텍스트 파이프는 현재 콘솔의 코드 페이지를 사용합니다. CP949와 UTF-8에서는 아래 절차를 설정 변경 없이 사용할 수 있습니다. 한글을 지원하지 않는 코드 페이지에서는 위의 `--powershell` 예시를 사용하세요. JSON 문서와 `--output` 파일은 UTF-8입니다.
 
 ```powershell
-$previousEncoding = [Console]::OutputEncoding
-try {
-    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    & $launcher install-location show --config $config | Out-String
-    $locationExit = $LASTEXITCODE
-} finally {
-    [Console]::OutputEncoding = $previousEncoding
-}
+& $launcher list --config $config | Select-String '권장'
+$listExit = $LASTEXITCODE
 ```
+
+stdout과 stderr를 따로 수집하려면 `Start-Process`에서 각 파일을 지정합니다. 이 방식으로 런처가 파일에 직접 보내는 바이트는 UTF-8입니다.
 
 ```powershell
 $params = @{

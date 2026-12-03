@@ -254,19 +254,14 @@ internal static class Native
             if ($LASTEXITCODE -ne 0 -or !$report.configReadable -or $report.installLocation[0] -notmatch '한글 설치') {
                 throw 'JSON pipeline failed'
             }
-            $raw = & $launcher install-location show --config $config | Out-String
-            if ($LASTEXITCODE -ne 0) { throw 'Raw text pipeline returned failure' }
-            if ($codePage -eq 949 -and $PSVersionTable.PSEdition -eq 'Desktop' -and $raw -match '한글 설치') {
-                throw 'The CP949 reader did not reproduce the legacy UTF-8 decoding mismatch'
+            if ($codePage -eq 65001 -or $PSVersionTable.PSEdition -eq 'Desktop') {
+                $raw = & $launcher install-location show --config $config | Select-String '설정의 설치 기본 폴더'
+                if ($LASTEXITCODE -ne 0 -or !$raw -or $raw.Line -notmatch '한글 설치') {
+                    throw "Default Korean text pipeline failed (codePage=$codePage)"
+                }
             }
-            $savedEncoding = [Console]::OutputEncoding
-            try {
-                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-                $raw = & $launcher install-location show --config $config | Out-String
-                if ($LASTEXITCODE -ne 0 -or $raw -notmatch '한글 설치') { throw 'UTF-8 pipeline failed' }
-            } finally {
-                [Console]::OutputEncoding = $savedEncoding
-            }
+            $rawJson = & $launcher doctor --summary --config $config --format json | Out-String | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $rawJson.installLocation[0] -notmatch '한글 설치') { throw 'Default JSON pipeline failed' }
 
             $id = [Guid]::NewGuid().ToString('N')
             $badArgs = 'operation status --config "' + $config + '" --id ' + $id

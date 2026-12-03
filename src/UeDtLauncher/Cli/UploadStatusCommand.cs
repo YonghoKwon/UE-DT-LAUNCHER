@@ -26,7 +26,7 @@ public static partial class Program
                     foreach (var field in Document.EnumerateObject())
                     {
                         writer.WritePropertyName(field.Name);
-                        if (_powerShellRawStdout is null) writer.WriteRawValue(field.Value.GetRawText());
+                        if (_machineStdout is null) writer.WriteRawValue(field.Value.GetRawText());
                         else field.Value.WriteTo(writer);
                     }
                     writer.WriteString("queriedAtUtc", QueriedAtUtc);

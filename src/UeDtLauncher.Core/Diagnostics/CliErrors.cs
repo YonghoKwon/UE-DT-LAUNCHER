@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -15,10 +17,10 @@ public static class CliErrors
     }
 
     [SupportedOSPlatform("windows")]
-    internal static TextWriter? ConfigurePowerShellRedirectedConsole()
+    internal static TextWriter? ConfigureWindowsCliRedirectedConsole(bool quoteLines)
     {
-        ConfigureStream(error: true, quoteLines: true);
-        return ConfigureStream(error: false, quoteLines: true);
+        ConfigureStream(error: true, quoteLines, matchWindowsPowerShell: !quoteLines);
+        return ConfigureStream(error: false, quoteLines, matchWindowsPowerShell: !quoteLines);
     }
 
     [SupportedOSPlatform("windows")]
@@ -91,12 +93,15 @@ public static class CliErrors
         }
     }
 
-    private static TextWriter? ConfigureStream(bool error, bool quoteLines = false)
+    private static TextWriter? ConfigureStream(bool error, bool quoteLines = false, bool matchWindowsPowerShell = false)
     {
+        Encoding? shellEncoding = null;
         if (OperatingSystem.IsWindows())
         {
             // Do not initialize Console's cached redirection state while a WinExe has no console/standard handles yet.
-            if (RedirectedStandardHandle(error ? -12 : -11) == IntPtr.Zero) return null;
+            var handle = RedirectedStandardHandle(error ? -12 : -11);
+            if (handle == IntPtr.Zero) return null;
+            if (matchWindowsPowerShell) shellEncoding = WindowsPowerShellPipeEncoding(handle);
         }
         else if (!(error ? Console.IsErrorRedirected : Console.IsOutputRedirected)) return null;
 
@@ -105,13 +110,36 @@ public static class CliErrors
             var stream = error ? Console.OpenStandardError() : Console.OpenStandardOutput();
             if (ReferenceEquals(stream, Stream.Null) || !stream.CanWrite) return null;
             var raw = TextWriter.Synchronized(new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true });
-            var writer = quoteLines ? new PowerShellWriter(raw) : raw;
+            var writer = quoteLines ? new PowerShellWriter(raw) :
+                shellEncoding is not null ? new StreamWriter(stream, shellEncoding) { AutoFlush = true } : raw;
             if (error) Console.SetError(writer);
             else Console.SetOut(writer);
-            return raw;
+            return quoteLines || shellEncoding is not null ? raw : null;
         }
         catch (IOException) { /* Preserve Console's existing behavior for unavailable handles. */ }
         return null;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static Encoding? WindowsPowerShellPipeEncoding(IntPtr handle)
+    {
+        // Windows PowerShell decodes native text with the attached console's output code page.
+        // The matching writer is only for a pipe opened by Windows PowerShell itself.
+        var codePage = GetConsoleOutputCP();
+        if (codePage is 0 or 65001 || (GetFileType(handle) & 0x7fff) != 3 ||
+            !GetNamedPipeServerProcessId(handle, out var reader) || reader == 0)
+            return null;
+        try
+        {
+            using var process = Process.GetProcessById((int)reader);
+            return process.ProcessName.Equals("powershell", StringComparison.OrdinalIgnoreCase)
+                ? CodePagesEncodingProvider.Instance.GetEncoding((int)codePage)
+                : null;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            return null;
+        }
     }
 
     internal static IntPtr RedirectedStandardHandle(int id)
@@ -124,6 +152,9 @@ public static class CliErrors
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GetStdHandle(int id);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetFileType(IntPtr handle);
+    [DllImport("kernel32.dll")] private static extern uint GetConsoleOutputCP();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint processId);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
     [DllImport("kernel32.dll", EntryPoint = "WriteConsoleW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern bool WriteConsole(IntPtr handle, string text, uint length, out uint written, IntPtr reserved);

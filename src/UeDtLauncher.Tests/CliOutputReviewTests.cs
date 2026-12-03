@@ -171,6 +171,9 @@ public sealed class CliOutputReviewTests
             var install = root.CreateSubdirectory("install").FullName;
             var moved = root.CreateSubdirectory("simple").FullName;
             var previous = root.CreateSubdirectory("simple.previous").FullName;
+            var projectInstall = root.CreateSubdirectory("project-install").FullName;
+            var relativeInstall = root.CreateSubdirectory("relative-install").FullName;
+            var versionedRoot = root.CreateSubdirectory("moved-versioned").FullName;
             var state = root.CreateSubdirectory("state").FullName;
             var credential = root.CreateSubdirectory(Path.Combine("agent", "credentials")).FullName;
             Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", Path.GetDirectoryName(credential));
@@ -179,13 +182,20 @@ public sealed class CliOutputReviewTests
             await JsonFiles.WriteAsync(config, new LauncherConfig
             {
                 ClientProfile = LauncherBuildInfo.Profile, ProjectId = "demo", InstallDir = install, StateRootDir = state,
+                Projects =
+                [
+                    new() { ProjectId = "legacy", InstallPath = projectInstall },
+                    new() { ProjectId = "legacy-relative", InstallPath = Path.Combine("..", "relative-install") }
+                ],
                 DistributionServerUrl = "http://127.0.0.1", PortableInstallLocations = new()
                 {
-                    [PortableInstallLocations.SimpleKey("demo", platform)] = new(moved, Guid.NewGuid().ToString("N"))
+                    [PortableInstallLocations.SimpleKey("demo", platform)] = new(moved, Guid.NewGuid().ToString("N")),
+                    [$"demo/prod/stable/1.0.0/{platform}"] = new(
+                        Path.Combine(versionedRoot, "demo", "prod", "stable", "1.0.0", platform), Guid.NewGuid().ToString("N"))
                 }
             });
 
-            foreach (var folder in new[] { configFolder, install, moved, previous, state, credential })
+            foreach (var folder in new[] { configFolder, install, moved, previous, projectInstall, relativeInstall, versionedRoot, state, credential })
             {
                 var file = Path.Combine(folder, "report.json");
                 var (code, output, error) = await CaptureAsync("doctor", "--summary", "--config", config, "--output", file);
@@ -194,6 +204,21 @@ public sealed class CliOutputReviewTests
                 Assert.Contains("보관하는 폴더 밖에", error);
                 Assert.False(File.Exists(file));
             }
+
+            var legacyConfig = Path.Combine(configFolder, "legacy.json");
+            await JsonFiles.WriteAsync(legacyConfig, new LauncherConfig
+            {
+                ClientProfile = LauncherBuildInfo.Profile, ProjectId = "legacy",
+                Projects = [new() { ProjectId = "legacy", InstallPath = projectInstall }]
+            });
+            var legacyLocation = await CaptureAsync("install-location", "show", "--config", legacyConfig);
+            Assert.Equal(0, legacyLocation.Code);
+            Assert.Contains(projectInstall, legacyLocation.Output);
+            var legacyFile = Path.Combine(projectInstall, "legacy-report.txt");
+            var legacyOutput = await CaptureAsync("install-location", "show", "--config", legacyConfig, "--output", legacyFile);
+            Assert.Equal(2, legacyOutput.Code);
+            Assert.False(File.Exists(legacyFile));
+
             var missingFolder = Path.Combine(root.FullName, "missing-report-folder");
             var missing = await CaptureAsync("install-location", "show", "--config", config,
                 "--output", Path.Combine(missingFolder, "report.txt"));
