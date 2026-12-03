@@ -5,7 +5,8 @@
 > | 항목 | 입력 |
 > |---|---|
 > | 기준 → 목표 | `1.1.2` → `1.1.3` |
-> | 승인된 서버 번들 SHA-256 | 배포 승인 기록의 SHA-256을 서버 Bash 블록의 `SHA`에 입력합니다. |
+> | Release | [`company-pilot-20261203-1.1.3`](https://github.com/YonghoKwon/UE-DT-LAUNCHER/releases/tag/company-pilot-20261203-1.1.3) · 소스 `404fdbe9f129f1a5372fbca7ca689aafc961aa2b` |
+> | 승인된 서버 번들 SHA-256 | `c17becef0558b18f82a9f86df742eb77b142e4858e2653f0358cb68dc0c26d79`. Release의 `ue-dt-server-rhel84.tar.gz.sha256`과 대조합니다. |
 > | 서버 / 운영 계정 | `<배포 서버>` / `<비root 운영 계정>` |
 > | FTP 업로드 | 운영자 홈의 `~/uedt-upload` |
 > | 이전 서버 설정 | `~/uedt-bundle/release-1.1.2/ue-dt-server-rhel84/company-dt-setup.conf` |
@@ -37,11 +38,11 @@ ssh '<비root 운영 계정>@<배포 서버>'
 
 **정상** · 운영 계정의 Bash가 열립니다. **실패 시** · 대상 서버, 계정과 SSH 인증을 확인합니다.
 
-`SHA`를 승인 기록의 값으로 바꿔 붙여 넣습니다. 1.1.2에서는 승인 해시를 검증한 새 번들의 `overview`로 현재 저장소를 읽습니다. 1.1.3 활성화 후에는 같은 `$SHA`와 함수를 사용해 반영 후 상태를 조회합니다.
+`SHA`가 승인 기록과 일치하는지 확인하고 붙여 넣습니다. 1.1.2에서는 승인 해시를 검증한 새 번들의 `overview`로 현재 저장소를 읽습니다. 1.1.3 활성화 후에는 같은 `$SHA`와 함수를 사용해 반영 후 상태를 조회합니다.
 
 ```bash
 V='1.1.3'
-SHA='<승인된 서버 번들 SHA-256>'
+SHA='c17becef0558b18f82a9f86df742eb77b142e4858e2653f0358cb68dc0c26d79'
 overview_report() (
     set -o pipefail
     umask 077
