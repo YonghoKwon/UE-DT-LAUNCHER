@@ -47,8 +47,24 @@
 | 비밀 | 키는 원래 암호화 백업 경로에 보관. 터미널 암호 입력은 에코가 꺼진 상태로 처리하고 단계 로그와 진행 기록에 암호를 쓰지 않음. |
 | 기존 시험 변경 | assertion 변경 0건. 기존 systemd 시험에 선택형 리허설 진입만 추가. |
 
-## 나머지 검증
+## Windows와 PR 검증
 
-- 문서 계약, Markdown 앵커, `git diff --check` 통과.
-- Windows 전체 시험은 공유 레인 예약 상태. 격리 SDK 8.0.428과 공식 ZIP 체크섬을 확인한 PowerShell 7.7.0 준비.
-- 실제 회사 서버, 회사 Release 변경, 현장 PC 및 실제 UE 검증은 작업 범위 밖.
+| 항목 | 결과 |
+|---|---|
+| Windows 전체 restore와 Release build | `aa4d3cd87914adff163e784943ae0e61ebe7ed80`에서 성공. 컴파일 경고·오류 0건. 이후 변경은 문서와 이 기록에 한정. |
+| Windows 전체 시험 | 2,225건 통과, 실패·건너뜀 0건. 격리 SDK 8.0.428과 공식 ZIP SHA-256을 확인한 PowerShell 7.7.0 사용. |
+| 문서 계약, Markdown 앵커, Git diff | 통과. |
+| 초기 PR CI | [실행 47049333497](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47049333497). `aa4d3cd87914adff163e784943ae0e61ebe7ed80`의 Windows와 Ubuntu 모두 성공. |
+| 최종 PR 검증 | [PR #113의 현재 head 검사](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/113/checks). |
+| 회사 환경 | 실제 회사 서버, 회사 Release, 현장 PC 및 실제 UE 검증은 작업 범위 밖. |
+
+## 정리 대상
+
+격리 Docker 컨테이너와 시험 이미지를 제거하고 단계 로그를 보존했다. 로컬의 아래 초기 게시본 폴더는 실행 정책이 재귀 삭제 명령을 차단해 남아 있다.
+
+| 경로 | 크기 |
+|---|---:|
+| `%TEMP%\uedt-r5-3-fixtures\candidate` | 85.4 MiB |
+| `%TEMP%\uedt-r5-3-fixtures\candidate2` | 85.4 MiB |
+| `%TEMP%\uedt-r5-3-fixtures\server` | 106.5 MiB |
+| `%TEMP%\uedt-r5-3-fixtures\cli` | 91.8 MiB |

@@ -2,7 +2,9 @@
 
 ## 서버 한 줄 반영
 
-운영자는 승인된 Release에서 [업로드 자산 6개](#1-release-다운로드와-ftp-전송)를 받아 같은 이름으로 `~/uedt-upload`에 바이너리 모드로 올립니다. 1.1.3부터 서버 번들에 반영 도구가 포함됩니다. 아래 `V`와 `SHA`에는 목표 버전과 승인된 Release에서 별도로 확인한 **서버 번들** SHA-256을 넣으세요. 다운타임을 알린 뒤 서버에 비root 운영 계정으로 SSH 접속하여 Bash에서 한 줄을 실행합니다.
+운영자는 승인된 Release에서 `ue-dt-server-rhel84.tar.gz`와 그 `.sha256`, `ue-dt-launcher-<V>-windows-x64`와 `ue-dt-launcher-<V>-linux-x64`의 `.zip`·`.release.json`을 내려받습니다. 같은 이름의 여섯 파일을 `~/uedt-upload`에 바이너리 모드로 올립니다.
+
+1.1.3부터 서버 번들에 반영 도구가 포함됩니다. 아래 `V`와 `SHA`에는 목표 버전과 승인된 Release에서 별도로 확인한 **서버 번들** SHA-256을 넣으세요. 다운타임을 알린 뒤 서버에 비root 운영 계정으로 SSH 접속하여 Bash에서 한 줄을 실행합니다.
 
 ```bash
 ( V='1.1.3'; SHA='<승인된 서버 번들 SHA-256>'; SHA=${SHA,,}; umask 077; work=$(mktemp -d /tmp/uedt-site.XXXXXXXX) || exit 1; name=ue-dt-server-rhel84.tar.gz; log="$work/bootstrap.log"; if ( cd -- "$HOME/uedt-upload" && [[ -f $name && ! -L $name && $SHA =~ ^[0-9a-f]{64}$ ]] && cp --no-dereference -- "$name" "$work/$name" && [[ -f $work/$name && ! -L $work/$name ]] && cd -- "$work" && printf '%s  %s\n' "$SHA" "$name" | sha256sum --strict -c - && tar -xOzf "$name" ue-dt-server-rhel84/update-site.py > update-site.py && test -s update-site.py ) >"$log" 2>&1; then trap 'rm -f -- "$work/$name" "$work/update-site.py" "$log"; rmdir -- "$work"' EXIT; PYTHONIOENCODING=utf-8 python3 "$work/update-site.py" apply --version "$V" --sha256 "$SHA" --archive "$work/$name"; else rm -f -- "$work/$name" "$work/update-site.py"; printf '❌ 반영 도구 준비 · 업로드 파일과 승인 해시를 확인하세요. · %s\n' "$log" >&2; exit 1; fi )
