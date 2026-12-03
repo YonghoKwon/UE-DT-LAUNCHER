@@ -226,6 +226,12 @@ if(action=="retention")
 }
 if(action=="cleanup" && arguments.Contains("--apply"))throw new InvalidOperationException("Use retention plan followed by retention apply --plan ... --confirm; legacy unconfirmed cleanup apply is disabled.");
 ReleaseSelection Selection(bool version) => new(RequiredOption("--project-id"), RequiredOption("--environment"), RequiredOption("--channel"), RequiredOption("--platform"), version ? RequiredOption("--version") : "inspect");
+if (action == "promotion" && arguments.ElementAtOrDefault(1) == "inspect" && arguments.Contains("--site-preview"))
+{
+    var sitePreview = new ReleasePromotions(IntakeStore.OpenExistingReadOnly(settings)).Inspect(Selection(false));
+    Console.WriteLine(JsonSerializer.Serialize(sitePreview, JsonFiles.Options));
+    return;
+}
 if (action == "release")
 {
     var command = arguments.ElementAtOrDefault(1) ?? "";

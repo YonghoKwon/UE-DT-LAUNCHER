@@ -126,7 +126,7 @@ def inject(site, failure, args):
     update.step = interrupt_step
     update.command = interrupt_command
     if failure == "summary":
-        update.summarize = lambda _: broken()
+        update.summarize = lambda *_: broken()
     raise SystemExit(module["main"]())
 
 
@@ -186,6 +186,9 @@ def main(first_bundle, archive):
         def state():
             return json.loads(state_file.read_text(encoding="utf-8"))
 
+        def put_state(value):
+            state_file.write_text(json.dumps(value), encoding="utf-8")
+
         def job_ids():
             return sorted(row["id"] for row in json.loads(server("list")))
 
@@ -207,9 +210,9 @@ def main(first_bundle, archive):
         def fail_step(number, label, command, input_lines=()):
             output = terminal_run(command, input_lines, False)
             assert "❌ " + label + " · " in output, output
-            assert (state()["completed"] if state_file.exists() else 0) == number - 1
-            later_logs = "".join(path.read_text(encoding="utf-8")
-                                 for path in state_file.parent.glob("step-*.log"))
+            assert (state()["completed"] if state_file.exists() else 0) == (number - 1 if number >= 5 else 0)
+            log_path = Path(next(line for line in output.splitlines() if line.startswith("❌ ")).rsplit(" · ", 1)[1])
+            later_logs = log_path.read_text(encoding="utf-8")
             assert PASSPHRASE.decode("ascii") not in later_logs
             print("PASS 단계 {} 실패 및 완료 지점 보존".format(number))
             return output
@@ -225,14 +228,42 @@ def main(first_bundle, archive):
         duplicate = safe_old.parent.parent / "release-duplicate"
         shutil.copytree(str(safe_old), str(duplicate / BUNDLE))
         assert "후보 2개" in fail_step(3, "현재 서버와 직전 설정", wizard)
+        wrong = duplicate / BUNDLE
+        (wrong / "SHA256SUMS").write_text("different active manifest\n", encoding="ascii")
+        assert "매니페스트가 활성 게시본과 다릅니다." in fail_step(
+            3, "현재 서버와 직전 설정", wizard + ["--previous-config", str(wrong / "company-dt-setup.conf")])
         shutil.rmtree(str(duplicate))
-        assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in [upload, *upload.iterdir()])
         sidecar.write_text("0" * 64 + "  " + ARCHIVE + "\n", encoding="ascii")
         fail_step(4, "번들 검증과 설치 점검", wizard)
         sidecar.write_text(sha + "  " + ARCHIVE + "\n", encoding="ascii")
+        upload_paths = [upload, *upload.iterdir()]
+        original_modes = [item.stat().st_mode for item in upload_paths]
+        durable_stage = home / "uedt-bundle/release-1.1.3"
+        cancel = terminal_run(entry, [("이 계획대로 진행할까요?", b"n")], False)
+        assert "운영 확인을 취소했습니다." in cancel
+        assert not state_file.parent.exists() and not durable_stage.exists() and os.readlink(
+            "/dt/publish/dt-current") == previous
+        assert [item.stat().st_mode for item in upload_paths] == original_modes
+        print("PASS 승인 거부 시 업로드 권한·영구 폴더·진행 기록 유지")
         mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", b"mismatch")]
         fail_step(5, "이전 경로와 서명 키 백업", wizard, mismatch)
         assert not list(Path(state()["backup_dir"]).glob("*.pem"))
+        assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in upload_paths)
+        bad_verify = approve + passphrases[:2] + [("백업 암호: ", b"wrong-verification-password")]
+        assert "서명 키 확인 실패" in fail_step(5, "이전 경로와 서명 키 백업", wizard, bad_verify)
+        assert "key_proof" not in state() and list(Path(state()["backup_dir"]).glob("*.pem"))
+        assert os.readlink("/dt/publish/dt-current") == previous
+
+        stable = state()
+        for key, value in (("version", "1.1.4"), ("sha256", "0" * 64)):
+            put_state(dict(stable, **{key: value}))
+            mismatch_result = terminal_run(wizard, [], False)
+            assert "진행 기록의 버전·해시" in mismatch_result
+        wrong_publish = str(Path(stable["previous"]).parent / ("release-" + "0" * 64))
+        for key, value in (("previous", wrong_publish), ("config_sha", "0" * 64)):
+            put_state(dict(stable, **{key: value}))
+            assert "반영 폴더의 증거" in terminal_run(wizard, [], False)
+        put_state(stable)
 
         # Abort after the real installer selected the candidate, before service start/commit.
         shims = work / "shims"
@@ -247,11 +278,23 @@ exec /usr/bin/python3 "$@"
         shim.chmod(0o700)
         failure = ["env", "PATH={}:{}".format(shims, os.environ["PATH"]),
                    "UE_DT_SITE_REHEARSAL_DRIVER=" + __file__, *wizard]
-        fail_step(6, "서버 갱신과 확인", failure, approve + passphrases)
+        fail_step(6, "서버 갱신과 확인", failure, approve + [passphrases[-1]])
         assert Path("/dt/.dt-setup/pending.json").exists()
-        assert Path(state()["key_proof"]["file"]).is_file()
+        stable = state()
+        key = Path(stable["key_proof"]["file"])
+        original_key = key.read_bytes()
+        key.chmod(0o644)
+        assert "백업 파일 권한" in fail_step(6, "서버 갱신과 확인", wizard, approve)
+        key.chmod(0o600)
+        key.write_bytes(b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nforged\n")
+        put_state(dict(stable, key_proof=dict(stable["key_proof"], sha256=digest(key))))
+        assert "서명 키 확인 실패" in fail_step(6, "서버 갱신과 확인", wizard, approve + [passphrases[-1]])
+        assert Path("/dt/.dt-setup/pending.json").exists(), "Fake proof recovered the installer without verification"
+        key.write_bytes(original_key)
+        put_state(stable)
+        print("PASS 다른 버전·번들·변조 상태와 위조한 키 검증 기록 거부")
 
-        fail_step(7, "두 OS 런처 게시와 승격", injected("intake"), approve)
+        fail_step(7, "두 OS 런처 게시와 승격", injected("intake"), approve + [passphrases[-1]])
         assert not Path("/dt/.dt-setup/pending.json").exists()
         assert os.readlink("/dt/publish/dt-current") == state()["candidate"]
         windows_receipt = state()["launchers"]["windows-x64"]
@@ -282,6 +325,16 @@ exec /usr/bin/python3 "$@"
         output = terminal_run(entry, approve, True)
         assert "서버 1.1.2 → 1.1.3" in output and state()["completed"] == 9
         assert job_ids() == jobs, "Completed run duplicated an intake job"
+        saved = state_file.read_bytes()
+        refreshed = terminal_run(entry, [], True)
+        assert "✅ 반영 결과" in refreshed and state_file.read_bytes() == saved
+        final_policy = policy_path.read_bytes()
+        policy["clients"][0]["grants"] = []
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+        assert "현재 런처 권장판 또는 등록 PC 권한이 다릅니다." in terminal_run(entry, [], False)
+        assert state_file.read_bytes() == saved
+        policy_path.write_bytes(final_policy)
+        print("PASS 완료 상태 재조회와 실제 PC 권한 변경 검출")
         verify_rollback(output, state, previous)
 
 

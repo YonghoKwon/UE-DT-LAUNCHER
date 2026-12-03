@@ -1401,9 +1401,11 @@ def lock_installed_file(path, stack, busy):
         raise SetupError(busy) from None
 
 
-def key_operation(args, config, state, stack):
+def key_operation(args, config, state, stack, pending_site=None):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    need(state and version_path(state["active"]) and previous_value(CURRENT) == state["active"],
+    need(state and version_path(state["active"]) and
+         (previous_value(CURRENT) == state["active"] or
+          (pending_site and previous_value(CURRENT) in pending_site)),
          "No active dt-setup installation.")
     owned_directory(BASE / "config", private=True)
     validate_installed_server_config(config)
@@ -1557,9 +1559,9 @@ def main():
             (args.confirm and args.operation != "key-restore")):
         parser.error("Use --output for key-backup, --backup for key-verify/key-restore, and --confirm only for key-restore.")
     if (bool(args.site_previous) != bool(args.site_candidate) or
-            (args.site_previous and (args.operation not in ("update", "rollback") or
+            (args.site_previous and (args.operation not in ("update", "rollback", "key-verify") or
              not version_path(args.site_previous) or not version_path(args.site_candidate)))):
-        parser.error("--site-previous and --site-candidate require update or rollback and two absolute publish paths.")
+        parser.error("--site-previous and --site-candidate require update, rollback or key-verify and two absolute publish paths.")
     if args.korean_prompts and not key_command:
         parser.error("--korean-prompts is for signing key operations.")
     result = run(args, key_command)
@@ -1602,10 +1604,6 @@ def run(args, key_command):
             if args.operation == "check":
                 need(not pending, "Pending transaction. Run install to recover it.")
                 return 0 if check(config, state, bundle_info()) else 1
-            if key_command:
-                need(not pending, "Recover the pending transaction with install before handling keys.")
-                key_operation(args, config, state, stack)
-                return 0
             bundle = bundle_info() if args.site_previous else None
             site_selection = None
             rollback_recovered = False
@@ -1616,10 +1614,12 @@ def run(args, key_command):
                      "Site bundle or prior publish differs from approval.")
                 if pending:
                     journal = read_control(PENDING)
-                    need(journal.get("operation") == args.operation and journal.get("site_selection") == site_selection,
+                    expected_operation = "update" if args.operation == "key-verify" else args.operation
+                    need(journal.get("operation") == expected_operation and journal.get("site_selection") == site_selection,
                          "Another transaction is pending. Preserve it and check with the operator.")
+                    validate_journal(journal)
                     rollback_recovered = args.operation == "rollback" and state.get("last_tx") == journal["id"]
-                if args.operation == "update":
+                if args.operation in ("update", "key-verify"):
                     need(state["active"] == args.site_previous or
                          (state["active"] == candidate and state["history"][-1:] == [args.site_previous]),
                          "Active or prior publish changed after site approval.")
@@ -1627,6 +1627,11 @@ def run(args, key_command):
                     need((state["active"] == candidate and state["history"][-1:] == [args.site_previous]) or
                          (rollback_recovered and state["active"] == args.site_previous),
                          "Active or rollback target changed after site approval.")
+            if key_command:
+                need(not pending or (args.operation == "key-verify" and site_selection),
+                     "Recover the pending transaction with install before handling keys.")
+                key_operation(args, config, state, stack, site_selection if pending else None)
+                return 0
             if pending:
                 need(args.operation == "install" or site_selection, "Run install to recover the pending transaction.")
                 need(check(config, state, bundle or bundle_info(), recovery=True), "Preflight failed.")

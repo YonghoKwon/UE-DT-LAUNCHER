@@ -94,7 +94,7 @@ internal static partial class ReleaseAccept
         string? selected = uploadId;
         try
         {
-            var store = new IntakeStore(settings);
+            var store = checkPublished ? IntakeStore.OpenExistingReadOnly(settings) : new IntakeStore(settings);
             if (siteApproval is not null &&
                 store.Catalog.FindApprovedSiteRelease(siteApproval.ReleaseId, siteApproval.SidecarSha256) is { } existing)
             {
