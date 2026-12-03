@@ -189,7 +189,7 @@ key_proof=; verify_key() { local result status; local keys=("$backup_dir"/signin
 운영 서버 Bash에서 다운타임을 알린 뒤 실행합니다. 갱신 중 서비스가 잠깐 중단됩니다. 같은 Bash에서 이 작업의 키 검증을 성공시킨 뒤 갱신합니다. 갱신을 다시 시도하면 `key-verify`를 다시 실행합니다. 새 SSH 세션이면 2단계의 변수 먼저 설정하고 `backup_dir=$(cat -- "$stage/key-backup-dir.txt")`로 이번 백업을 지정한 뒤 검증부터 다시 실행합니다.
 
 ```bash
-update_server() { local previous now; [[ -n $backup_dir && $key_proof == "$stage/$backup_dir" ]] || { printf '이 Bash에서 이번 백업의 key-verify를 완료하세요.\n'; return 1; }; previous=$(cat -- "$stage/previous-release.txt") && [[ -n $previous && $(readlink -- "$current") == "$previous" ]] && "$setup" check --config "$setup_conf" && "$setup" update --config "$setup_conf" && "$setup" verify --config "$setup_conf" && systemctl --user is-active "$unit" && now=$(readlink -- "$current") && [[ -n $now && $now != "$previous" ]] && printf 'before=%s\nafter=%s\n' "$previous" "$now"; }; step update-server update_server; key_proof=
+update_server() { local previous now; [[ -n $backup_dir && $key_proof == "$stage/$backup_dir" ]] || { printf '이 Bash에서 이번 백업의 key-verify를 완료하세요.\n'; return 1; }; previous=$(cat -- "$stage/previous-release.txt") && [[ -n $previous && $(readlink -- "$current") == "$previous" ]] && "$setup" check --config "$setup_conf" && "$setup" update --config "$setup_conf" && "$setup" verify --config "$setup_conf" && systemctl --user is-active "$unit" && now=$(readlink -- "$current") && [[ -n $now && $now != "$previous" ]] && printf 'before=%s\nafter=%s\n' "$previous" "$now"; }; apply_server_update() { local status=0; step update-server update_server || status=$?; key_proof=; return "$status"; }; apply_server_update
 ```
 
 **정상**은 `✅ update-server`입니다. `verify` 로그에서 서명 challenge와 서비스 확인을 확인할 수 있습니다. 인증 정보 없이 조회한 Catalog의 HTTP `401`은 정상입니다. 실패하면 아래 읽기 전용 명령으로 실제 활성 경로를 확인합니다. 이전 경로가 활성이고 서비스가 정상이라면 원인을 조치합니다. 새 게시본이 선택된 상태에서 원복이 승인됐으면 다음 한 줄을 실행합니다. 경로를 읽을 수 없거나 호환성 검사에 막히면 지원 ID, 이전 경로와 로그를 운영 책임자에게 전달합니다. [서버 유지보수](maintenance.md)
@@ -409,8 +409,6 @@ try {
         $Installed = Read-LauncherBuild $Probe 'bootstrap'
         $Previous = ($Installed.version -split '\+')[0]
         if ($Previous -notmatch '^\d+\.\d+\.\d+$' -or $Installed.edition -ne 'General' -or $Installed.platform -ne 'windows-x64') { throw "기본 EXE 빌드 확인 필요. 현재=$($Installed.version) $($Installed.edition) $($Installed.platform)" }
-        $BackupPath = "$Launcher.$Previous.bak"
-        if (Test-Path -LiteralPath $BackupPath) { throw "기존 백업을 보존하세요. $BackupPath" }
         Expand-Archive -LiteralPath $Zip -DestinationPath $Unpacked
         $Candidate = Join-Path $Unpacked 'UeDtLauncher.exe'
         $Build = Read-LauncherBuild $Candidate 'candidate'
@@ -418,18 +416,24 @@ try {
         $CandidateHash = (Get-FileHash -LiteralPath $Candidate -Algorithm SHA256).Hash
         Assert-LauncherClosed
         if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $OriginalHash) { throw '점검 이후 기본 EXE가 변경됐습니다. 경로를 다시 확인하세요.' }
-        [IO.File]::Replace($Candidate, $Launcher, $BackupPath)
-        $Backup = $BackupPath
-        if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $CandidateHash) { throw '교체 후 EXE 해시 확인에 실패했습니다.' }
+        if ($CandidateHash -eq $OriginalHash) {
+            "✅ $V 이미 최신 · 로그 $Work"
+        } else {
+            $BackupPath = "$Launcher.$Previous.bak"
+            if (Test-Path -LiteralPath $BackupPath) { throw "기존 백업을 보존하세요. $BackupPath" }
+            [IO.File]::Replace($Candidate, $Launcher, $BackupPath)
+            $Backup = $BackupPath
+            if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $CandidateHash) { throw '교체 후 EXE 해시 확인에 실패했습니다.' }
+            "✅ $V EXE 교체 · 백업 $Backup · 로그 $Work"
+        }
     } finally { $env:TEMP = $OldTemp; $env:TMP = $OldTmp }
-    "✅ $V EXE 교체 · 백업 $Backup · 로그 $Work"
 } catch {
     if ($Work -and (Test-Path -LiteralPath $Work)) { $_ | Out-String | Set-Content -LiteralPath (Join-Path $Work 'failure.log') }
     "❌ $($_.Exception.Message) · $Work"
 }
 ```
 
-**정상**은 `✅`와 `UeDtLauncher.exe.<이전버전>.bak`입니다. 기존 바로가기로 다시 실행하고 **설정 → 정보**에서 버전을 확인합니다. 첫 줄에서 이미 실행 중이라고 나오면 트레이로 돌아가 종료합니다. 해시·쓰기 권한 오류는 ZIP과 실제 사용자 경로를 확인합니다. 교체한 EXE의 시작이나 연결이 실패하고 복구가 승인되면 완전히 종료한 후 아래를 같은 PowerShell에서 실행합니다. 이전 파일을 복구하고 교체했던 파일도 보존합니다.
+**정상**은 `✅ EXE 교체`와 `UeDtLauncher.exe.<이전버전>.bak`, 또는 기본 EXE와 후보의 해시가 같을 때의 `✅ 이미 최신`입니다. 이미 최신이면 기본 EXE를 그대로 두고 백업도 만들지 않습니다. 기존 바로가기로 다시 실행하고 **설정 → 정보**에서 버전을 확인합니다. 이미 실행 중이라고 나오면 트레이로 돌아가 종료합니다. 해시·쓰기 권한 오류는 ZIP과 실제 사용자 경로를 확인합니다. 교체한 EXE의 시작이나 연결이 실패하고 복구가 승인되면 완전히 종료한 후 아래를 같은 PowerShell에서 실행합니다. 이전 파일을 복구하고 교체했던 파일도 보존합니다.
 
 ```powershell
 try { Assert-LauncherClosed; if (!(Test-Path -LiteralPath $Backup -PathType Leaf)) { throw '이전 EXE 백업을 찾을 수 없습니다.' }; $Failed = $Launcher + '.failed-' + [guid]::NewGuid().ToString('N'); [IO.File]::Replace($Backup, $Launcher, $Failed); "✅ 이전 EXE 복원 · $Failed" } catch { "❌ $($_.Exception.Message)" }
