@@ -25,7 +25,7 @@ def normalized_scripts(stage):
         dest.write_bytes((packaging / name).read_bytes().replace(b"\r\n", b"\n"))
         dest.chmod(0o755 if dest.suffix == ".sh" else 0o644)
     for name in ("dt-setup.sh", "dt-setup.py", "dt-setup-cron.py", "dt_setup_guard.py",
-                 "prepare-server-store.sh", "server-disk-usage.sh"):
+                 "prepare-server-bundle.sh", "prepare-server-store.sh", "server-disk-usage.sh"):
         dest = stage / name
         dest.write_bytes((REPO / "scripts" / name).read_bytes().replace(b"\r\n", b"\n"))
         dest.chmod(0o755)

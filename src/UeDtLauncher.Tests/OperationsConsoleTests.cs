@@ -62,14 +62,14 @@ public sealed class OperationsConsoleTests : IDisposable
         await publisher.ApproveAsync((await UploadAsync("3.0", project: "ue-dt-launcher")).Id);
 
         var requestBytes = await File.ReadAllBytesAsync(newest);
-        using var input = new StringReader("14\n\n192.0.2.44\n2,1,ue-dt-launcher:prod:stable\n\ny\n14\n2\n취소\n0\n");
+        using var input = new StringReader("14\n\n192.0.2.44\n2,1\n\ny\n14\n2\n취소\n0\n");
         var transcript = await RunAsync(input);
         Assert.Contains("1 | pc-new / pc-new-host | 192.0.2.3 | 2026-01-02", transcript);
         Assert.Contains("2 | pc-old / pc-old-host | 192.0.2.3 | 2026-01-01", transcript);
         Assert.Contains("등록 요청 1개를 목록에서 제외", transcript);
         Assert.Contains("일반 예시 actual-project:prod:stable", transcript);
         Assert.Contains("개발자 예시 actual-project:prod:stable,actual-project:dev:beta", transcript);
-        Assert.Contains(",ue-dt-launcher:prod:stable 추가", transcript);
+        Assert.Contains("런처 업데이트 기본 포함 · ue-dt-launcher:prod:stable", transcript);
         Assert.Contains("2 승인된 개발자 PC 업로드 추가", transcript);
         Assert.Contains("화면에 표시된 요청 번호를 선택하세요", transcript);
         Assert.DoesNotContain("공개 릴리스가 현재 없습니다", transcript);
@@ -83,10 +83,12 @@ public sealed class OperationsConsoleTests : IDisposable
         Assert.Equal(3, client.Grants.Count);
         Assert.Empty(client.UploadGrants ?? []);
 
-        using var number = new StringReader("14\n1\n192.0.2.45\n1\n2\ny\n0\n");
+        using var number = new StringReader("14\n1\n192.0.2.45\n1,-launcher\n2\ny\n0\n");
         Assert.Contains("등록 완료 · 요청 파일 보관", await RunAsync(number));
         Assert.False(File.Exists(older));
         Assert.Equal(3, Directory.GetFiles(done).Length);
+        var other = (await JsonFiles.ReadAsync<AccessPolicy>(settings.PolicyPath)).Clients.Single(row => row.Id == "pc-old");
+        Assert.DoesNotContain(other.Grants, grant => ClientEnrollment.ClientGrantTrack(grant) == EnrollmentInputs.LauncherTrack);
     }
 
     [Fact]

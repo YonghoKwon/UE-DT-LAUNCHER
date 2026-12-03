@@ -22,8 +22,9 @@ if (arguments.Contains("--help"))
     Console.WriteLine("usage [--capacity-only] reports disk headroom and, by default, logical storage bytes and published release counts.");
     Console.WriteLine("promote --project-id id --environment prod --channel stable --platform windows-x64 --version version --expected-revision N --reason text; promotion inspect uses the same track flags without version/revision/reason.");
     Console.WriteLine("client-key add --client id --public-key device-public.json | client-key list | client-key revoke --key-id id; append --config server.json");
-    Console.WriteLine("client-enroll --from folder --grant project:environment:channel [--grant project:environment:channel] [--allow-upload] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
-    Console.WriteLine("client-enroll --request pc.enroll.json --address IP/CIDR --grant project:environment:channel [--allow-upload] (--dry-run | --confirm fingerprint) --config server.json");
+    Console.WriteLine("client-enroll --from folder [--grant project:environment:channel] [--no-launcher-track] [--allow-upload] [--address-source observed|file:<csv>] [--dry-run] --config server.json");
+    Console.WriteLine("client-enroll --request pc.enroll.json --address IP/CIDR [--grant project:environment:channel] [--no-launcher-track] [--allow-upload] (--dry-run | --confirm fingerprint) --config server.json");
+    Console.WriteLine("client add-launcher-track [--dry-run] --config server.json: 등록 PC에 런처 트랙 일괄 추가.");
     Console.WriteLine("client-upload list | grant/revoke --client id [--client id] --dry-run or --confirm fingerprint; append --config server.json.");
     Console.WriteLine("client list [--json] | set-address --client id --address IP/CIDR [--dry-run] | revoke --client id --dry-run or --confirm; append --config server.json.");
     Console.WriteLine("token-issue client [--expires-at UTC/offset-ISO] | token-list | token-revoke-id --id management-id; client-key add also accepts --expires-at. No expiry is invented for existing credentials.");
@@ -88,6 +89,25 @@ if (action == "client")
         var rows = await ClientEnrollment.ListClientsAsync(settings);
         if (arguments.Count == 3) Console.WriteLine(JsonSerializer.Serialize(rows, JsonFiles.Options));
         else ClientEnrollment.WriteClientTable(Console.Out, rows);
+        return;
+    }
+    if (command == "add-launcher-track")
+    {
+        var previewOnly = arguments.Count == 3 && arguments[2] == "--dry-run";
+        if (!previewOnly && arguments.Count != 2)
+            throw new ArgumentException("client add-launcher-track [--dry-run]을 사용하세요.");
+        if (!previewOnly && Console.IsInputRedirected)
+            throw new ArgumentException("일괄 추가는 대화형 터미널에서 실행하세요.");
+        try
+        {
+            Environment.ExitCode = await ClientEnrollment.AddLauncherTrackAsync(settings,
+                new OperationsConsolePrompt(Console.In, Console.Out), Console.Out, CancellationToken.None, previewOnly);
+        }
+        catch (EnrollmentInputException error)
+        {
+            foreach (var issue in error.Issues) Console.Error.WriteLine(issue);
+            Environment.ExitCode = 1;
+        }
         return;
     }
     var options = new Dictionary<string, string?>(StringComparer.Ordinal);

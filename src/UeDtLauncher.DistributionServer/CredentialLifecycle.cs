@@ -5,6 +5,8 @@ public sealed record CredentialMetadata(string Id, string Client, bool Revoked, 
 internal static class CredentialLifecycle
 {
     internal static string? Expiry(DateTimeOffset? expiry) => expiry?.ToUniversalTime().ToString("O");
+    internal static bool IsExpired(string? expiresAt, bool expired, DateTimeOffset now) => expired || Due(expiresAt, now);
+
     internal static bool Due(string? expiresAt, DateTimeOffset now)
     {
         if (expiresAt is null) return false;

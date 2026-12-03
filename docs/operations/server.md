@@ -25,15 +25,18 @@ ls -ld -- /dt /dt/publish/dt-current
 
 ## 번들 설치와 nginx 전환
 
-1. **운영자 / Linux 서버 Bash**. 승인된 번들을 새 작업 폴더에 반입하고 신뢰 경로에서 받은 해시와 비교합니다. 같은 폴더에서 번들을 푼 뒤 설정 예제를 복사합니다. 기존 설정 파일이 있으면 그 파일을 검토해 사용하세요.
+1. **운영자 / Linux 서버 Bash**. 운영 계정으로 `mkdir -p -- "$HOME/uedt-upload"`를 실행합니다. 전송 담당자는 승인된 `ue-dt-server-rhel84.tar.gz`를 운영 계정 홈의 `uedt-upload`에 바이너리 모드로 올립니다. 같은 승인 소스의 [번들 준비 도구](../../scripts/prepare-server-bundle.sh)를 LF 줄바꿈 그대로 운영 계정 홈에 전달합니다. 이전 번들의 도구를 사용한다면 그 파일의 승인된 경로를 지정하세요.
 
    ```bash
-   sha256sum ./ue-dt-server-rhel84.tar.gz
-   tar -xzf ./ue-dt-server-rhel84.tar.gz
-   cd ./ue-dt-server-rhel84
-   sha256sum -c SHA256SUMS
-   cp -n dt-setup.conf.example dt-setup.conf
+   version=1.2.0  # 반입한 버전으로 변경
+   read -r -p '승인 채널에서 받은 서버 번들 SHA-256: ' expected
+   bash "$HOME/prepare-server-bundle.sh" "$version" "$expected" &&
+     cd -- "$HOME/uedt-bundle/release-$version/ue-dt-server-rhel84" &&
+     cp -n dt-setup.conf.example dt-setup.conf
    ```
+
+   도구는 아카이브와 내부 `SHA256SUMS`를 검증하고 작업 경로를 출력합니다. `~/uedt-bundle/release-<버전>`이 이미 있으면 멈춥니다. 실패한 폴더는 보존하고 반입 해시와 작업 기록을 확인한 뒤 운영자가 기존 폴더를 다른 곳으로 옮기거나 검증된 작업 폴더를 사용할지 판단합니다.
+   운영 계정 홈과 `uedt-upload`, `uedt-bundle`은 운영 계정이 소유하고 그룹·기타 쓰기를 막아야 합니다. 권한 오류가 나면 출력된 경로와 수정 명령을 확인하세요. 예를 들어 `chmod go-w -- "$HOME/uedt-upload"`로 공유 쓰기를 해제한 뒤 다시 실행합니다.
 
    `dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, 기존 정적 파일의 `legacyProbe`와 운영 계정 `operatorUser`를 지정합니다. `coexist`는 기존 정적 경로를 유지합니다. 운영 승인을 받은 `cutover`는 그 경로에 404를 반환합니다. 여기서 사용하는 HTTP는 평문이며 PC 요청 서명과 메타데이터 서명을 사용합니다.
 2. **운영자 / 같은 폴더**. 사용자 systemd 배치에서는 관리자에게 사용자 bus와 linger 상태를 확인합니다. 지원되는 crond 예비안은 부팅 방식과 로그를 별도로 인수합니다. `check`에서 디스크 사용률 70%부터 경고하고 85%에서 중단합니다. 권한, 설치 공간, XFS, 포트, 무결성 오류를 해소한 뒤 실행하세요.
@@ -88,7 +91,7 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$leg
 
 ## 업데이트와 원복
 
-**운영자 / Linux 서버 Bash**에서 승인된 변경 시간에 실행합니다. 새 번들의 해시를 검증하고 기존 설치 설정 파일을 지정하세요. 갱신 전 [오프라인 백업](maintenance.md#오프라인-백업과-복원)과 키 백업을 확인합니다. [권위 형식 호환](project-appearance.md#업데이트와-원복-호환)과 이전 서버의 지원 형식도 확인합니다.
+**운영자 / Linux 서버 Bash**에서 승인된 변경 시간에 실행합니다. [번들 설치의 첫 단계](#번들-설치와-nginx-전환)에서 반입과 압축 해제를 마치고 새 버전 폴더로 이동합니다. 기존 설치 설정 파일을 지정하세요. 갱신 전 [오프라인 백업](maintenance.md#오프라인-백업과-복원)과 키 백업을 확인합니다. [권위 형식 호환](project-appearance.md#업데이트와-원복-호환)과 이전 서버의 지원 형식도 확인합니다.
 
 이전 서버가 게시 폴더의 `server-linux-x64/logs/`에 남긴 정상 형식의 crash 보고서는 제자리에 보관합니다. 갱신 후와 원복 후 검증에는 새 번들의 `dt-setup.sh verify`를 사용하세요. 게시 파일의 변경이나 다른 추가 파일을 발견하면 검증이 중단됩니다.
 
@@ -101,7 +104,7 @@ config=/dt/config-approved/dt-setup.conf
   ./dt-setup.sh verify --config "$config"
 ```
 
-정상 결과는 `/dt/publish/dt-current`가 새 서버·CLI 쌍을 가리키고 공개·내부 조회가 통과하는 상태입니다. 시작 또는 loopback 확인 실패 시 설치기가 직전 게시본과 서비스를 복구합니다. 설치 journal이 남았다면 기록을 보존하고 현재 설치에 사용한 번들의 `install`로 정상화한 뒤 새 작업을 다시 판단합니다.
+정상 결과는 `/dt/publish/dt-current`가 새 서버·CLI 쌍을 가리키고 공개·내부 조회가 통과하는 상태입니다. 각 명령은 상세 출력 뒤에 `dt-setup check · 성공`처럼 결과를 한 줄로 표시합니다. 실패하면 앞선 상세 결과에서 원인을 확인하세요. 시작 또는 loopback 확인 실패 시 설치기가 직전 게시본과 서비스를 복구합니다. 설치 journal이 남았다면 기록을 보존하고 현재 설치에 사용한 번들의 `install`로 정상화한 뒤 새 작업을 다시 판단합니다.
 
 운영자가 원복을 승인하면 설치와 같은 설정을 지정합니다. 첫 설치 자체를 원복한다면 nginx 원복 순서를 담당자와 먼저 조율하세요.
 

@@ -34,12 +34,17 @@ internal sealed class CredentialAuthority(AuthorityStore store)
     private static HashSet<string> RevokedClients(IEnumerable<StoredAuthorityEvent> events) => events.Where(row => row.Action == "client-revoked")
         .Select(row => row.Job.Split('/', 2)[0]).ToHashSet(StringComparer.Ordinal);
 
-    internal void CompleteClientChange(string client, string action, Guid operationId, AuthorityStore.WriterLease writer, string? track = null)
+    internal void CompleteClientChange(string client, string action, Guid operationId, AuthorityStore.WriterLease writer, string? track = null) =>
+        CompleteClientChanges([client], action, operationId, writer, track);
+
+    internal void CompleteLauncherTrackBatch(string[] clients, Guid operationId, AuthorityStore.WriterLease writer) =>
+        CompleteClientChanges(clients, "add-track", operationId, writer, EnrollmentInputs.LauncherTrack);
+
+    private void CompleteClientChanges(string[] clients, string action, Guid operationId, AuthorityStore.WriterLease writer, string? track)
     {
         store.CommitUnderHeldLock(writer, snapshot =>
         {
             var document = Read(snapshot);
-            var revoked = action == "revoke";
             var eventAction = action switch
             {
                 "revoke" => "client-revoked",
@@ -48,11 +53,19 @@ internal sealed class CredentialAuthority(AuthorityStore store)
                 "remove-track" => "client-track-removed",
                 _ => throw new ArgumentException("Invalid client policy audit action.")
             };
-            var eventId = $"{client}/{operationId:N}" + (track is null ? "" : "/" + track);
             var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
-            if (audit.Any(row => row.Action == eventAction && row.Job == eventId)) return CommitPlan.Audit();
-            RejectRevoked(RevokedClients(audit), client);
-            if (!revoked) return CommitPlan.Audit(Event(eventAction, eventId));
+            var alreadyRecorded = audit.Where(row => row.Action == eventAction).Select(row => row.Job).ToHashSet(StringComparer.Ordinal);
+            var revokedClients = RevokedClients(audit);
+            var events = new List<AuthorityEvent>();
+            foreach (var id in clients)
+            {
+                var eventId = $"{id}/{operationId:N}" + (track is null ? "" : "/" + track);
+                if (alreadyRecorded.Contains(eventId)) continue;
+                RejectRevoked(revokedClients, id);
+                events.Add(Event(eventAction, eventId));
+            }
+            if (action != "revoke" || events.Count == 0) return CommitPlan.Audit(events.ToArray());
+            var client = clients.Single();
             for (var i = 0; i < document.DeviceKeys.Count; i++)
                 if (document.DeviceKeys[i].ClientId == client) document.DeviceKeys[i] = document.DeviceKeys[i] with { Revoked = true };
             for (var i = 0; i < document.Tokens.Count; i++)
@@ -60,7 +73,7 @@ internal sealed class CredentialAuthority(AuthorityStore store)
             return new(new Dictionary<AuthorityArea, JsonElement>
             {
                 [AuthorityArea.Auth] = JsonSerializer.SerializeToElement(document, AuthorityDocuments.Json)
-            }, [Event(eventAction, eventId)]);
+            }, events);
         });
     }
 

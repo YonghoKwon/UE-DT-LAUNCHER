@@ -89,7 +89,7 @@ Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 
    "$server" release accept --source "$folder" --no-promote --config "$config"
    ```
 
-   직접 명령은 검사 통과 후 `pending`과 파일 요약을 비교해 `승인 <릴리스 ID>`를 입력합니다. 결과는 `published`이며 추천은 별도입니다. 서버는 pending 확정 뒤 신원이 확인된 원본만 정리합니다. 콘솔을 사용하려면 `"$server" console --config "$config"`를 실행하고 **12 접수 승인·승격**에서 `ftp <완료 폴더>`를 입력합니다. 게시만 하려면 작업에서 **2 게시만**을 선택합니다.
+   검사 통과 후 대상, 버전, 파일 수를 확인하고 `y`를 입력합니다. Enter와 다른 입력은 게시 확인을 취소합니다. 결과는 `published`이며 추천은 별도입니다. 서버는 pending 확정 뒤 신원이 확인된 원본만 정리합니다. 콘솔을 사용하려면 `"$server" console --config "$config"`를 실행하고 **12 접수 승인·승격**에서 `ftp <완료 폴더>`를 입력합니다. 게시만 하려면 작업에서 **2 게시만**을 선택합니다.
 3. **운영자 / 같은 서버**. 중단되면 동일 폴더 또는 표시된 FTP ID(`ftp-id <ID>`)로 돌아갑니다. **2 작업 상세**에서 실패 원인·보존 위치를 확인합니다. 일시적 장애를 해결한 뒤 **5 실패 재시도**로 같은 작업을 열 수 있습니다. 원본 신원이나 복원된 실패 기록을 확인할 수 없으면 새 폴더로 재접수합니다. 실패 자료는 [정비 계획](maintenance.md#실패-접수-정리)에 따라 처리합니다.
 
 접수만 하려면 번들은 `/dt/tools/uedt-intake.sh "$folder"`, 수동 설치는 `"$server" release intake-ftp --source "$folder" --config "$config"`를 사용합니다. 받은 FTP ID로 승인에 이어서 들어갈 수 있습니다.

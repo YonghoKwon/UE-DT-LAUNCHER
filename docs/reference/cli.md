@@ -54,11 +54,12 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 |---|---|
 | `serve/watch/list/inspect`, 콘솔 1·2 | 접수 처리·현황과 작업 snapshot을 조회합니다. `inspect`에 작업 ID를 지정합니다. `serve/watch` 로그에 `IntakeStorageIo`가 나오면 저장소 접근 권한·공간·마운트를 확인하고 지원 요청에 단계와 지원 ID를 첨부합니다. 같은 단계의 로그는 프로세스별로 1분에 한 번까지 출력됩니다. |
 | `approve/reject/retry`, 콘솔 3·4·5 | 작업 ID를 사용합니다. 승인 성공은 게시입니다. |
-| `release intake-ftp/accept`, 콘솔 12 | 직접 명령은 `--source`, `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용합니다. 게시만 할 때 `--no-promote`, 승격에는 `--reason`과 별도 확인이 필요합니다. 콘솔 12는 요약 뒤 `y` 한 번으로 게시·승격 또는 게시만 진행합니다. [반입](../operations/release.md#기본-ftp-반입과-게시) |
+| `release intake-ftp/accept`, 콘솔 12 | 직접 명령은 `--source`, `--ftp-upload-id`, `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용합니다. 파일 요약 뒤 `y`로 게시합니다. 게시만 할 때 `--no-promote`, 승격에는 `--reason`과 별도 확인이 필요합니다. 콘솔 12는 요약 뒤 `y` 한 번으로 게시·승격 또는 게시만 진행합니다. [반입](../operations/release.md#기본-ftp-반입과-게시) |
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
 | 콘솔 16 현재 상태 | 메인 메뉴에서도 Enter로 선택합니다. 트랙을 선택해 권장판·직전 권장판·버전별 승격 상태와 최근 작업을 조회합니다. |
-| `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 별도 `--allow-upload`. [PC 등록](../enrollment.md) |
+| `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [PC 등록](../enrollment.md) |
 | `client list/set-address/revoke`, 콘솔 13 | list의 `--json`, 변경의 `--client`와 `--address`, revoke의 `--dry-run\|--confirm`. |
+| `client add-launcher-track`, 콘솔 17 | `--dry-run`으로 미리보기, 대화형 명령에서 `y`로 적용. [기존 PC](../enrollment.md#기존-pc에-런처-트랙-추가) |
 | `client-key`, `client-upload`, 토큰 명령 | 키 add/list/revoke, upload list/grant/revoke. grant·revoke는 `--client`와 `--dry-run\|--confirm <fingerprint>`. 키·토큰 발급의 `--expires-at`는 UTC/오프셋 형식. [인증 경계](security.md) |
 | `usage`, `retention`, 콘솔 7·10 | 용량만 조회하는 `--capacity-only`, 실패 작업/임시 processing의 `plan`과 별도 `apply --plan --confirm`. |
 | `release prune/delete/purge`, `retention-policy`, 콘솔 9·11 | 릴리스 계획은 `--dry-run` 또는 `--plan`. 적용은 검토한 `--plan`, `--apply --confirm`. 정책의 `--confirm <preview confirmation>`은 설정만 저장합니다. [정비](../operations/maintenance.md) |
@@ -67,6 +68,7 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 
 ## 운영 도구
 
+- `prepare-server-bundle.sh <버전> <승인된 SHA-256>`는 운영 계정의 `~/uedt-upload`에서 번들을 읽고 해시를 확인한 뒤 `~/uedt-bundle/release-<버전>`에 압축을 풉니다. 기존 폴더가 있으면 멈춥니다. [서버 운영](../operations/server.md#번들-설치와-nginx-전환)
 - `dt-setup.sh`의 `check/install/admin-request/verify/update/rollback`은 비root 운영자 세션에서 사용합니다. `--config` 생략 시 번들의 `dt-setup.conf`를 사용합니다. 키 백업의 `--output`, verify/restore의 `--backup`, 복구 적용의 `--confirm`을 구분합니다. [서버 운영](../operations/server.md) · [서명키](../operations/maintenance.md#배포-서명키)
 - `install-linux-portable.py`는 `--archive`·`--sha256`을 요구하며 `--install-dir`, `--config`, `--enrollment-profile`을 지원합니다. `--fix-permissions`와 `--allow-shared-dir`는 서로 배타적입니다. [설치 순서](../clients/linux.md)
 - 정적 Manifest/Catalog 호환 명령은 현재 통합 서버의 운영 접수와 별도입니다. [이전 게시 도구 기록](../archive/release-publish-scripts.md)

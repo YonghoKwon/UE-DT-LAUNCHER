@@ -163,30 +163,20 @@ internal static partial class ReleaseAccept
             var bytes = await SidecarPackageValidator.ReadDocumentAsync(
                 SafePath.ResolveInsideChecked(directory, "release.json"), token);
             var metadata = SidecarPackageValidator.Parse(bytes);
-            var confirmation = (ftp ? "승인 " : "approve ") + metadata.ReleaseId;
-            if (ftp)
+            var payload = SafePath.ResolveInsideChecked(directory,
+                metadata.PayloadRoot == "." ? "payload" : "payload/" + ReleaseSidecar.Relative(metadata.PayloadRoot));
+            var count = 0;
+            long size = 0;
+            foreach (var file in DistributionBackup.Files(payload))
             {
-                var payload = SafePath.ResolveInsideChecked(directory,
-                    metadata.PayloadRoot == "." ? "payload" : "payload/" + ReleaseSidecar.Relative(metadata.PayloadRoot));
-                var count = 0;
-                long size = 0;
-                foreach (var file in DistributionBackup.Files(payload))
-                {
-                    token.ThrowIfCancellationRequested();
-                    count++;
-                    size = checked(size + new FileInfo(file).Length);
-                }
-                output.WriteLine("게시 대상");
-                Summary(output, metadata, count, size);
-                Next(output, $"게시하려면 '{confirmation}'을 입력하세요. 빈 줄은 취소합니다.");
+                token.ThrowIfCancellationRequested();
+                count++;
+                size = checked(size + new FileInfo(file).Length);
             }
-            else
-            {
-                output.WriteLine($"Pending {metadata.ReleaseId} | entry {HumanText.Safe(metadata.EntryPoint)} | ZIP {metadata.PackageSize} B | job {job.Id}");
-                output.WriteLine("Type " + confirmation);
-            }
-            var approved = await input.ReadLineAsync(token) == confirmation;
-            if (!approved)
+            output.WriteLine("게시 대상");
+            Summary(output, metadata, count, size);
+            var prompt = new OperationsConsolePrompt(input, output);
+            if (!await prompt.ConfirmAsync("게시 승인", metadata.ReleaseId, "선택한 버전을 게시합니다.", token))
             {
                 if (ftp)
                 {
