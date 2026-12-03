@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 using UeDtLauncher.Gui;
@@ -15,6 +16,9 @@ internal static class LauncherUpdateStartup
     private static string? _root;
     private static PortableLauncherUpdate? _update;
     private static LauncherConfig? _config;
+    private static string? _diagnosticConfigPath;
+    private static LauncherUpdateReason _startupReason = LauncherUpdateReason.Configuration;
+    private static Exception? _startupError;
     private static bool _managed;
     private static NamedPipeClientStream? _trial;
     private static NamedPipeClientStream? _trialController;
@@ -22,7 +26,12 @@ internal static class LauncherUpdateStartup
     private static LauncherUpdateSlot? _trialSlot;
     private static SingleInstanceLock? _session;
     private static readonly CancellationTokenSource StagingLifetime = new();
+    private static readonly TimeSpan StagingShutdownGrace = TimeSpan.FromSeconds(2);
     private static Task? _staging;
+    private sealed record StageNotice(string Text, bool Downloading = false);
+    private static StageNotice? _stageNotice;
+    private static bool _applied;
+    private static bool _startupCheckStarted;
     private sealed record TrialProcess(Process Process, NamedPipeServerStream? Channel, LauncherGuiInstance? Receiver) : IDisposable
     {
         public void Dispose()
@@ -34,10 +43,13 @@ internal static class LauncherUpdateStartup
     }
 
     internal static string BaseDirectory => _root ?? AppContext.BaseDirectory;
+    internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
+    internal static bool Applied => Volatile.Read(ref _applied);
 
     internal static string? Notice()
     {
         if (_managed) return Administrator;
+        if (Volatile.Read(ref _stageNotice) is { } status) return status.Text;
         try { return _update?.Notice; }
         catch (Exception error) when (Expected(error)) { return null; }
     }
@@ -45,6 +57,7 @@ internal static class LauncherUpdateStartup
     internal static bool IsTrial => _trial is not null;
     internal static string TrialAttempt => _attempt ?? throw new InvalidOperationException("No launcher trial was started.");
     internal static event Action? StatusChanged;
+    internal static event Action<string>? StartupCheckFailed;
 
     internal static bool WantsGui(string[] args) =>
         Program.StartsGui(args.Length >= 3 && args[0] == SlotArgument ? args[3..] : args);
@@ -78,8 +91,15 @@ internal static class LauncherUpdateStartup
         var buildInfo = args.SequenceEqual(["--build-info"]);
         var cli = OperatingSystem.IsLinux() && !gui && Program.StartsClientRun(args);
         var applicable = OperatingSystem.IsWindows() && gui || cli || buildInfo;
-        if (!applicable) return false;
+        if (!applicable)
+        {
+            if (!dispatch && string.Equals(Program.CliArgs(args, args.Contains("--cli", StringComparer.OrdinalIgnoreCase))
+                    .FirstOrDefault(), "doctor", StringComparison.OrdinalIgnoreCase))
+                _root = DoctorBootstrapDirectory(executable);
+            return false;
+        }
 
+        var phase = LauncherUpdateReason.Configuration;
         try
         {
             var update = new PortableLauncherUpdate(_root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
@@ -88,10 +108,13 @@ internal static class LauncherUpdateStartup
             var configPath = gui || buildInfo && OperatingSystem.IsWindows()
                 ? LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: _root).ConfigPath
                 : Program.ClientConfigPath(args);
+            if (!buildInfo) _diagnosticConfigPath = Path.GetFullPath(configPath);
             _managed = IsManagedRoot(_root);
             if (!File.Exists(configPath))
             {
                 if (pipe is not null) throw new InvalidDataException("Launcher trial configuration is unavailable.");
+                if (gui && !args.Contains("--config") &&
+                    !args.Contains(WindowsIntegration.ShortcutGuiCommand)) _diagnosticConfigPath = null;
                 return false;
             }
             // Managed GUI display configurations can contain only the selected project.
@@ -112,9 +135,11 @@ internal static class LauncherUpdateStartup
             LauncherConfigValidator.Validate(config);
             if (!PortableLauncherUpdate.Eligible(config))
             {
+                _startupReason = LauncherUpdateReason.Ineligible;
                 if (pipe is not null) throw new InvalidDataException("Launcher trial configuration is ineligible.");
                 return false;
             }
+            phase = LauncherUpdateReason.ProtectedPath;
             update.CheckProtectedPaths(config, configPath);
             _update = update;
             _config = config;
@@ -152,6 +177,7 @@ internal static class LauncherUpdateStartup
                 if (gui) HoldSession(update);
                 return false;
             }
+            phase = LauncherUpdateReason.StateRead;
             var initial = update.ReadState();
             var configBoundShortcut = gui && OperatingSystem.IsWindows();
             var activationConfig = configBoundShortcut ? configPath : null;
@@ -223,7 +249,12 @@ internal static class LauncherUpdateStartup
         }
         catch (Exception error) when (Expected(error))
         {
-            if (!dispatch) return false;
+            if (!dispatch)
+            {
+                _startupError = error;
+                _startupReason = phase;
+                return false;
+            }
             exit = 1;
             return true;
         }
@@ -268,7 +299,12 @@ internal static class LauncherUpdateStartup
             // After acknowledging readiness, the durable record is the only commit decision.
             accepted = await WaitForCommitAsync(pipe, () => _update.IsCommitted(_attempt!, _trialSlot!),
                 controllerRequired: OperatingSystem.IsWindows()).ConfigureAwait(false);
-            if (accepted && OperatingSystem.IsWindows()) _trialController = pipe;
+            if (accepted)
+            {
+                Volatile.Write(ref _applied, true);
+                if (OperatingSystem.IsWindows()) _trialController = pipe;
+                else Console.Error.WriteLine($"런처 {LauncherBuildInfo.Version.Split('+', 2)[0]} 업데이트 적용됨");
+            }
             return accepted;
         }
         catch (Exception error) when (Expected(error)) { return false; }
@@ -309,30 +345,134 @@ internal static class LauncherUpdateStartup
         if (!StagingLifetime.IsCancellationRequested) disconnected();
     }
 
-    internal static void BeginStaging()
+    internal static void BeginStaging(bool announceStartupFailure = false)
     {
-        if (_config is not null && _update is not null && _staging?.IsCompleted != false)
-            _staging = Task.Run(() => StageAsync(StagingLifetime.Token));
+        if (_managed || _diagnosticConfigPath is null || _staging?.IsCompleted == false) return;
+        announceStartupFailure &= !_startupCheckStarted;
+        _startupCheckStarted = true;
+        SetStageNotice(new(CheckingNotice));
+        _staging = Task.Run(() => StageAsync(StagingLifetime.Token, announceStartupFailure));
     }
 
-    internal static void EndStaging()
+    internal static string? DiagnosticCommand()
     {
-        StagingLifetime.Cancel();
+        if (!OperatingSystem.IsWindows() || _managed || _diagnosticConfigPath is not { } config ||
+            Environment.ProcessPath is not { } executable) return null;
+        return BuildDoctorCommand(executable, config);
     }
 
-    internal static async Task StageAsync(CancellationToken cancellationToken)
+    internal static string BuildDoctorCommand(string executable, string config)
     {
-        if (_config is null || _update is null) return;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        // Only the ASCII Base64 alphabet enters PowerShell's parser. The decoded paths are arguments.
+        static string PathArgument(string value) =>
+            $"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(value))}')))";
+        return $"& {PathArgument(executable)} --powershell doctor --online --config {PathArgument(config)} --format text" +
+            " | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Out-Host";
+    }
+
+    internal static string DoctorBootstrapDirectory(string executable)
+    {
+        var directory = Path.GetDirectoryName(executable)!;
+        var slotStore = Directory.GetParent(directory);
+        if (slotStore?.Name != PortableLauncherUpdate.VersionsDirectory || slotStore.Parent is not { } bootstrap)
+            return directory;
         try
         {
-            await _update.StageAsync(_config, LauncherBuildInfo.Version, timeout.Token).ConfigureAwait(false);
-            StatusChanged?.Invoke();
+            var update = new PortableLauncherUpdate(bootstrap.FullName, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+            if (update.ConfirmedSlots(update.ReadState()).Any(slot =>
+                    SafePath.FileSystemComparer.Equals(executable, update.Executable(slot))))
+                return bootstrap.FullName;
         }
         catch (Exception error) when (Expected(error)) { }
+        return directory;
     }
 
+    internal static void EndStaging() =>
+        DrainStagingAsync(StagingLifetime, _staging, StagingShutdownGrace).GetAwaiter().GetResult();
+
+    internal static async Task DrainStagingAsync(CancellationTokenSource lifetime, Task? staging, TimeSpan grace)
+    {
+        var cancellation = lifetime.CancelAsync();
+        try
+        {
+            await (staging is null ? cancellation : Task.WhenAll(cancellation, staging)).WaitAsync(grace)
+                .ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is TimeoutException || Expected(error)) { }
+    }
+
+    internal static async Task StageAsync(CancellationToken cancellationToken, bool announceStartupFailure = false)
+    {
+        if (_managed || _diagnosticConfigPath is not { } path) return;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        var reason = _startupReason;
+        var phase = reason;
+        var error = _startupError;
+        if (_config is not null && _update is not null)
+        {
+            error = null;
+            try
+            {
+                reason = await _update.StageAsync(_config, LauncherBuildInfo.Version, timeout.Token,
+                    onPhase: current => phase = current,
+                    onProgress: OperatingSystem.IsWindows()
+                        ? percent => SetStageNotice(new(DownloadNotice(percent), Downloading: true))
+                        : null).ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failure is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+            {
+                error = failure;
+                reason = FailureReason(phase, failure, cancellationToken);
+            }
+        }
+        var result = LauncherUpdateDiagnostics.Result(reason, error);
+        LauncherUpdateDiagnostics.Write(BaseDirectory, path, result, error is null ? reason : phase, error);
+        var notice = CheckNotice(result);
+        SetStageNotice(new(notice));
+        if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(notice);
+        if (OperatingSystem.IsLinux()) Console.Error.WriteLine(notice);
+    }
+
+    internal static LauncherUpdateReason FailureReason(LauncherUpdateReason phase, Exception failure, CancellationToken lifetime) =>
+        failure is OperationCanceledException
+            ? lifetime.IsCancellationRequested ? LauncherUpdateReason.Cancelled : LauncherUpdateReason.Timeout
+            : phase;
+
+    internal static bool NeedsStartupNotice(LauncherUpdateCheck result) => result.Result is "failed" or "fallback";
+
+    private static void SetStageNotice(StageNotice notice)
+    {
+        Volatile.Write(ref _stageNotice, notice);
+        StatusChanged?.Invoke();
+    }
+
+    internal const string CheckingNotice = "런처 새 버전 확인 중";
+    internal static string DownloadNotice(int percent) => $"런처 새 버전 받는 중 · {percent}%";
+
+    internal static string CheckNotice(LauncherUpdateCheck check) => check.Reason switch
+    {
+        "up-to-date" => "런처 최신 버전 사용 중",
+        "fallback" or "candidate-rejected" => "런처 새 버전 적용 실패 — 이전 버전 사용 중",
+        "ready" => PortableLauncherUpdate.ReadyNotice,
+        "cancelled" => "런처 업데이트 확인이 취소됨",
+        _ => "런처 업데이트 확인 실패 · " + (check.Reason switch
+        {
+            "configuration" => "런처 설정을 확인해 주세요",
+            "ineligible" => "자동 업데이트를 사용할 수 없는 설정",
+            "protected-path" => "업데이트 폴더의 위치 또는 권한 문제",
+            "update-busy" or "storage-busy" or "trial-in-progress" => "다른 업데이트 작업 진행 중",
+            "no-recommendation" => "설치할 수 있는 권장 버전 없음",
+            "invalid-version" => "버전 정보 오류",
+            "catalog-authentication" => "배포 서버 인증 실패",
+            "catalog-policy" or "catalog-freshness" => "배포 목록을 검증하지 못함",
+            "catalog-request" or "manifest-request" or "download" => "배포 서버에서 파일을 받지 못함",
+            "manifest-url" or "manifest-verification" or "payload-verification" => "새 버전 파일을 검증하지 못함",
+            "storage-limit" or "disk-full" => "저장 공간 부족",
+            "timeout" => "확인 시간 초과",
+            _ => "업데이트 파일이나 상태를 처리하지 못함"
+        })
+    };
     private static bool HoldSession(PortableLauncherUpdate update) =>
         _session is not null || update.TrySession(out _session);
 

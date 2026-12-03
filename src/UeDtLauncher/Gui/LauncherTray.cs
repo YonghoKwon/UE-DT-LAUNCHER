@@ -18,6 +18,8 @@ internal sealed class LauncherTray : IDisposable
     private readonly WindowIcon _update = LauncherArtwork.TrayIcon("update");
     private readonly WindowIcon _disconnected = LauncherArtwork.TrayIcon("disconnected");
     private readonly NativeMenu _menu = new();
+    private readonly NativeMenuItem _version = new() { IsEnabled = false };
+    private readonly NativeMenuItem _launcherUpdate = new() { IsEnabled = false };
     private readonly NativeMenuItem _check = CreateCheckItem();
     private readonly NativeMenuItem _lastCheck = new() { IsEnabled = false };
     private readonly NativeMenuItem _updates = new() { IsEnabled = false };
@@ -36,9 +38,11 @@ internal sealed class LauncherTray : IDisposable
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
         _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
         exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
+        _menu.Items.Add(_version);
         _menu.Items.Add(open);
         _menu.Items.Add(_work);
         _menu.Items.Add(_check);
+        _menu.Items.Add(_launcherUpdate);
         _menu.Items.Add(_lastCheck);
         _menu.Items.Add(_updates);
         _menu.Items.Add(new NativeMenuItemSeparator());
@@ -54,6 +58,7 @@ internal sealed class LauncherTray : IDisposable
         _window.TrayWorkChanged += RenderWork;
         _window.TrayWorkEnded += NotifyWork;
         LauncherUpdateStartup.StatusChanged += QueueRender;
+        LauncherUpdateStartup.StartupCheckFailed += NotifyStartupFailure;
         Render();
         RenderWork();
         TrayIcon.SetIcons(app, new TrayIcons { icon });
@@ -74,6 +79,7 @@ internal sealed class LauncherTray : IDisposable
             ? $"{status.LastCheckLabel} · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
             : $"{status.LastCheckLabel} · 기록 없음";
         _updates.Header = $"3D 프로그램 · {status.UpdateLabel}";
+        RenderLauncherUpdateRows(_version, _launcherUpdate, LauncherUpdateStartup.Notice(), LauncherUpdateStartup.Applied);
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")
             : status.HasUpdate ? (_update, $"{edition} · 업데이트 있음")
@@ -81,8 +87,6 @@ internal sealed class LauncherTray : IDisposable
         _menu.Items.Remove(_separator);
         foreach (var row in _rows) _menu.Items.Remove(row);
         _rows.Clear();
-        if (LauncherUpdateStartup.Notice() is { } launcherNotice)
-            _rows.Add(new NativeMenuItem(launcherNotice) { IsEnabled = false });
         foreach (var project in status.Projects.Take(5))
             _rows.Add(new NativeMenuItem($"{project.Name}: {project.Status}") { IsEnabled = false });
         if (status.Projects.Count > 5)
@@ -105,6 +109,12 @@ internal sealed class LauncherTray : IDisposable
         if (_active) _notify?.Invoke(project, completed, canLaunch);
     }
 
+    private void NotifyStartupFailure(string notice) => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_disposed && _active)
+            WindowsTrayNotification.TryShowLauncherFailure(notice, _window.TrayNotificationFailureLogger());
+    });
+
     private void QueueRender() => Dispatcher.UIThread.Post(() =>
     {
         if (!_disposed) Render();
@@ -114,6 +124,12 @@ internal sealed class LauncherTray : IDisposable
     private bool _active;
 
     internal static NativeMenuItem CreateCheckItem() => new(CheckLabel) { ToolTip = CheckDescription };
+    internal static void RenderLauncherUpdateRows(NativeMenuItem version, NativeMenuItem status, string? notice, bool applied)
+    {
+        version.Header = "런처 " + MainWindow.LauncherDisplayVersion + (applied ? " · 업데이트 적용됨" : "");
+        status.Header = notice;
+        status.IsVisible = notice is not null;
+    }
 
     // Avalonia's Windows tray creates a managed MenuItem and copies the tooltip,
     // while the automation name belongs to the generated control.
@@ -128,6 +144,7 @@ internal sealed class LauncherTray : IDisposable
     {
         _disposed = true;
         LauncherUpdateStartup.StatusChanged -= QueueRender;
+        LauncherUpdateStartup.StartupCheckFailed -= NotifyStartupFailure;
         _window.TrayStatusChanged -= Render;
         _window.TrayWorkChanged -= RenderWork;
         _window.TrayWorkEnded -= NotifyWork;

@@ -53,7 +53,7 @@ $general.portableZip, $developer.portableZip | Get-FileHash -Algorithm SHA256
 | 서명 HTTPS 배포 | `bash tools/test-distribution-e2e.sh <서버-exe> <런처-exe> <nginx-exe>` |
 | 요청 서명 HTTP와 관리형 Agent | `tools/test-intranet-auth.py`의 게시 server/launcher/agent와 nginx 입력 |
 | Windows·Linux portable 설치 위치 전환 | `tools/test-intranet-auth.py --install-location-proof`와 해당 OS에서 게시한 일반·개발자 런처. 서명된 버전별/단순 폴더의 중단, 재개, 새 프로세스 조회, 원본 보존을 확인합니다. |
-| Windows·Linux portable 런처 자체 업데이트 | `tools/test-launcher-self-update.py --ci-reject`로 서명 교체, 시작 확인, 후보가 시작 중 종료됐을 때 직전 정상판 재시작을 확인합니다. CI는 고정 필드 요약만 7일 보관합니다. |
+| Windows·Linux portable 런처 자체 업데이트 | `tools/test-launcher-self-update.py --ci-reject --observe-status`로 서명 교체, 준비·적용 상태, 시작 확인, 후보가 시작 중 종료됐을 때 직전 정상판 재시작을 확인합니다. CI는 고정 필드 요약만 7일 보관합니다. |
 | 승격·보존과 백업·복원 | `tools/test-release-promotion.py`, `tools/test-release-retention.py`, `tools/test-distribution-maintenance.py` |
 | 파일 권위 저장소 경계 | [AuthorityHarness](../../tools/AuthorityHarness/PLATFORM.md)의 플랫폼 suite |
 | Windows 개발 PC 시험 | [Windows Lab](windows-lab.md) |

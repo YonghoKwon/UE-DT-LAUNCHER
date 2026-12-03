@@ -17,6 +17,8 @@ public static partial class Program
         var online = Has(args, "--online");
         var (report, _) = await LauncherDoctor.RunWithConnectionAsync(configPath, online, null, default,
             validateDisplay: online && LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
+        if (online)
+            report = report with { LauncherUpdate = LauncherUpdateDiagnostics.Read(LauncherUpdateStartup.BaseDirectory, configPath) };
         if (format == "text") Console.WriteLine(DoctorPresentation.FormatText(report));
         else MachineStdout().WriteLine(DiagnosticRedactor.Redact(JsonSerializer.Serialize(report, JsonFiles.Options)));
         return report.Healthy ? 0 : 1;

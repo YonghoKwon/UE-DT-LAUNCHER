@@ -4,9 +4,25 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input.Platform;
+using UeDtLauncher;
+using UeDtLauncher.Gui;
 
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
+if (args is ["--copy-update-doctor-command", var executable, var config])
+{
+    AppBuilder.Configure<Application>().UseHeadless(new()).SetupWithoutStarting();
+    var window = new Window();
+    var clipboard = window.Clipboard ?? throw new InvalidOperationException("The fixture clipboard is unavailable.");
+    await MainWindow.CopySupportTextAsync(clipboard, new TextBlock(),
+        LauncherUpdateStartup.BuildDoctorCommand(executable, config), "업데이트 진단 명령을");
+    Console.WriteLine(await clipboard.TryGetTextAsync());
+    return 0;
+}
 var rejectAtStartup = Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_REJECT_ON_START") == "1";
 if (!OperatingSystem.IsWindows() && !rejectAtStartup) return 2;
 if (args.Contains("--build-info", StringComparer.Ordinal))

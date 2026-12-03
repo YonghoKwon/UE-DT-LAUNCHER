@@ -40,8 +40,16 @@ public sealed partial class MainWindow
             KeyValue("런처 버전", LauncherDisplayVersion),
             KeyValue("PC 이름", Environment.MachineName),
             KeyValue("지원 ID", LauncherUiError.IsSupportTag(supportId) ? supportId! : "없음"))));
-        if (LauncherUpdateStartup.Notice() is { } launcherNotice)
-            info.Children.Add(Muted(launcherNotice, LauncherVisualTokens.FontCaption));
+        var updateStatus = Identify(Muted("", LauncherVisualTokens.FontCaption), "launcher-update-status", "런처 업데이트 상태");
+        void ShowLauncherUpdate()
+        {
+            updateStatus.Text = LauncherUpdateStartup.Notice();
+            updateStatus.IsVisible = updateStatus.Text is not null;
+        }
+        void QueueLauncherUpdate() => Avalonia.Threading.Dispatcher.UIThread.Post(ShowLauncherUpdate);
+        ShowLauncherUpdate();
+        info.Children.Add(updateStatus);
+        if (LauncherUpdateDiagnosticButton(() => dialog, feedback) is { } doctor) info.Children.Add(doctor);
         info.Children.Add(EnterpriseButton("지원 정보 복사", "settings-copy-support-info", async (_, _) =>
         {
             await CopySupportTextAsync(dialog!.Clipboard, feedback, SupportInfo(supportId, supportTime ?? DateTimeOffset.Now), "지원 정보를");
@@ -196,8 +204,18 @@ public sealed partial class MainWindow
         dialog.Closing += (_, args) => args.Cancel = saving;
         _settingsConnectionChanged += ShowConnection;
         dialog.Closed += (_, _) => _settingsConnectionChanged -= ShowConnection;
+        LauncherUpdateStartup.StatusChanged += QueueLauncherUpdate;
+        dialog.Closed += (_, _) => LauncherUpdateStartup.StatusChanged -= QueueLauncherUpdate;
         _ = dialog.ShowDialog(PresentationWindow);
         return dialog;
+    }
+
+    private Button? LauncherUpdateDiagnosticButton(Func<Window?> dialog, TextBlock feedback)
+    {
+        if (LauncherUpdateStartup.DiagnosticCommand() is not { } command) return null;
+        return EnterpriseButton("업데이트 진단 명령 복사", "settings-copy-update-doctor",
+            async (_, _) => await CopySupportTextAsync(dialog()?.Clipboard, feedback, command, "업데이트 진단 명령을"),
+            tracked: false);
     }
 
     private bool CanCleanFromSettings => !_config.IsManagedDeployment && _configurationError is null &&

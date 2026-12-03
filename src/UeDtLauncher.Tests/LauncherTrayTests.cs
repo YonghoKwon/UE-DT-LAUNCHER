@@ -71,6 +71,31 @@ public sealed class LauncherTrayTests
     }
 
     [AvaloniaFact]
+    public void NativeMenuShowsLauncherVersionAndSelfUpdateProgress()
+    {
+        var version = new NativeMenuItem();
+        var status = new NativeMenuItem();
+        var stages = new[]
+        {
+            (LauncherUpdateStartup.CheckingNotice, "확인 중"),
+            (LauncherUpdateStartup.DownloadNotice(37), "받는 중 · 37%"),
+            (LauncherUpdateStartup.CheckNotice(LauncherUpdateDiagnostics.Result(LauncherUpdateReason.Ready)), "준비됨 — 완전 종료"),
+            (LauncherUpdateStartup.CheckNotice(LauncherUpdateDiagnostics.Result(LauncherUpdateReason.UpToDate)), "최신 버전 사용 중"),
+            (LauncherUpdateStartup.CheckNotice(LauncherUpdateDiagnostics.Result(LauncherUpdateReason.CatalogAuthentication)), "실패 · 배포 서버 인증")
+        };
+        foreach (var (notice, expected) in stages)
+        {
+            LauncherTray.RenderLauncherUpdateRows(version, status, notice, applied: false);
+            Assert.Equal($"런처 {MainWindow.LauncherDisplayVersion}", version.Header);
+            Assert.True(status.IsVisible);
+            Assert.Contains(expected, status.Header);
+        }
+        LauncherTray.RenderLauncherUpdateRows(version, status, null, applied: true);
+        Assert.Equal($"런처 {MainWindow.LauncherDisplayVersion} · 업데이트 적용됨", version.Header);
+        Assert.False(status.IsVisible);
+    }
+
+    [AvaloniaFact]
     public async Task TenCloseAndOpenCyclesKeepTheSameTimerUntilExplicitExit()
     {
         using var fixture = new Fixture();

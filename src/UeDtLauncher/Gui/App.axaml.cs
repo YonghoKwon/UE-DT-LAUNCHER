@@ -91,8 +91,8 @@ public sealed partial class App : Application
                 window.ShowActivated = true;
                 window.Activate();
                 Volatile.Write(ref enabled, 1);
+                LauncherUpdateStartup.BeginStaging(announceStartupFailure: true);
                 window.StartDeferredServices();
-                LauncherUpdateStartup.BeginStaging();
                 _ = LauncherUpdateStartup.WatchTrialControllerAsync(() =>
                     Dispatcher.UIThread.Post(() => desktop.TryShutdown()));
             };
@@ -100,7 +100,7 @@ public sealed partial class App : Application
         else
         {
             if (GuiInstance is { } instance) BindActivation(instance, window);
-            window.Opened += (_, _) => LauncherUpdateStartup.BeginStaging();
+            window.Opened += (_, _) => LauncherUpdateStartup.BeginStaging(announceStartupFailure: true);
         }
         desktop.Exit += (_, _) => LauncherUpdateStartup.EndStaging();
     }

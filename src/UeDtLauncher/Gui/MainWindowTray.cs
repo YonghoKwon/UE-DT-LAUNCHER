@@ -167,6 +167,9 @@ public sealed partial class MainWindow
         _trayExitPending = true;
         try
         {
+            if (LauncherUpdateStartup.IsDownloading && !await ShowConfirmationAsync("완전 종료 확인",
+                Txt("런처 업데이트를 받는 중입니다. 종료하면 다음 실행 때 다시 받습니다.", 14, false),
+                "완전 종료", "계속 받기", allowHidden: true)) return;
             if (_trayWork is { } work && !await ConfirmExitDuringTrayWorkAsync(work)) return;
             _exitingFromTray = true;
             await _trayNoticeSave;
@@ -213,6 +216,7 @@ public sealed partial class MainWindow
     internal Task CheckTrayUpdatesAsync()
     {
         if (!TrayCheckAvailable) return Task.CompletedTask;
+        LauncherUpdateStartup.BeginStaging();
         _trayCheckRequested = true;
         return RunTrayCheckIfReadyAsync(automatic: false);
     }
@@ -232,6 +236,7 @@ public sealed partial class MainWindow
         if (!manual && (!automatic || !StartupCompletion.IsCompleted || TimeUntilTrayCheck() > TimeSpan.Zero ||
             (_config.IsManagedDeployment && IsPresentationVisible))) return;
         _trayCheckRequested = false;
+        if (!manual) LauncherUpdateStartup.BeginStaging();
         var capturedConfig = _config;
         var context = DisplaySelectionContext();
         _trayTrack = (context.Environment, context.Channel);
@@ -254,7 +259,6 @@ public sealed partial class MainWindow
                 return (config, await loadCatalog(config, context.Platform, queryToken));
             }, token);
             token.ThrowIfCancellationRequested();
-            LauncherUpdateStartup.BeginStaging();
             Publish();
             if (usesDistribution || !string.IsNullOrWhiteSpace(catalogConfig.CatalogUrl))
             {
