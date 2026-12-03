@@ -76,6 +76,8 @@ internal sealed partial class PortableInstallLocation
         var destination = new Destination(choice, directory, source.StateRootDir, target.StagingDir,
             manifest.Manifest.Files.Sum(file => file.Size), manifest.Manifest.Files.Select(file => file.Path).ToArray(),
             ReinstallPaths(source, unmovedTarget), source);
+        if (target.SimpleLayout is { } targetSimple)
+            destination = destination.WithDetachedStage(targetSimple);
         destination = await CheckReinstallSpaceAsync(destination, manifest.Manifest, prior, token);
         return new(destination, target, manifest, key, journal, prior ?? intent, prior is not null, unmovedTarget);
     }

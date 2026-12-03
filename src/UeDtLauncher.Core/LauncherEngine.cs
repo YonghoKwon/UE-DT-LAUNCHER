@@ -617,6 +617,8 @@ public sealed class LauncherEngine : IDisposable
     internal Action<string>? BeforeStagingVerification { get; set; }
     private sealed class CacheScratchIOException(Exception inner) : IOException("Resume cache scratch I/O failed.", inner);
 
+    internal static string DownloadScratchPath(string targetPath, Guid id) => $"{targetPath}.download-{id:N}";
+
     private void RememberSimpleWorkFile(ManifestFile file) =>
         _ownedSimpleWork?.TryAdd("staging/" + file.Path, file.Sha256);
 
@@ -659,7 +661,7 @@ public sealed class LauncherEngine : IDisposable
         {
             Log("Cache", "이어받기 캐시에 쓸 수 없어 준비 폴더에 파일을 다시 다운로드합니다.");
         }
-        var scratch = targetPath + ".download-" + Guid.NewGuid().ToString("N");
+        var scratch = DownloadScratchPath(targetPath, Guid.NewGuid());
         try
         {
             await TransferWithRetryAsync(uri, file, scratch,
@@ -842,7 +844,7 @@ public sealed class LauncherEngine : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A read-shared file may be readable but cannot be renamed on Windows.
-            var copyPath = targetPath + ".download-" + Guid.NewGuid().ToString("N");
+            var copyPath = DownloadScratchPath(targetPath, Guid.NewGuid());
             var ownsCopy = false;
             try
             {

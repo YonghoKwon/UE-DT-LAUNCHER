@@ -55,9 +55,10 @@ internal sealed partial class PortableInstallLocation
                 throw new InvalidDataException("단순 폴더에는 서명된 파일 배포가 필요합니다.");
             SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
             proposal = SimpleDestination(config, destination, manifest.Manifest);
-            ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
             var location = new PortableInstallLocationOverride(destination, Guid.NewGuid().ToString("N"));
             PortableInstallLocations.Set(config, key, location);
+            proposal = proposal.WithDetachedStage(SimpleInstallLayout.Find(config, selected.ProjectId, selected.Platform)!);
+            ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
             UpdateMap(updated, "portableInstallLocations", key, JsonSerializer.SerializeToNode(location, JsonFiles.Options)!);
         }
         else if (updated[PropertyName(updated, "portableInstallLocations")] is System.Text.Json.Nodes.JsonObject locations)

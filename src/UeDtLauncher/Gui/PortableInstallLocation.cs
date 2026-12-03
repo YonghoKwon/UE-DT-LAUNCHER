@@ -10,9 +10,10 @@ internal sealed partial class PortableInstallLocation
 {
     private const int MaxWindowsPath = 259;
     private const int MaxWindowsDirectory = 247;
-    private const int LinuxPathCapacity = 4096;
-    private const int MaxLinuxComponent = 255;
-    private static readonly string DownloadSuffix = ".download-" + new string('0', 32);
+    // System.IO adds the four-character extended-path prefix. Reserve it and the terminating NUL.
+    private const int MaxWindowsPreparationPath = 32762;
+    private const int MaxLinuxPath = 4095;
+    private const int MaxPathComponent = 255;
     private readonly string _configPath;
     private readonly string _physicalConfigPath;
     private readonly byte[] _original;
@@ -34,7 +35,14 @@ internal sealed partial class PortableInstallLocation
 
     internal sealed record Destination(string Root, string InstallDirectory, string StateRoot, string StagingDirectory,
         long PayloadBytes, IReadOnlyList<string> Files, IReadOnlyList<ProtectedInstallPath> ProtectedPaths,
-        LauncherConfig ExistingConfiguration);
+        LauncherConfig ExistingConfiguration, string? MaterializationDirectory = null)
+    {
+        internal Destination WithDetachedStage(SimpleInstallLayout layout)
+        {
+            var (_, install, staging) = layout.DetachedStagePaths(Guid.Empty.ToString("N"));
+            return this with { StagingDirectory = staging, MaterializationDirectory = install };
+        }
+    }
 
     private IEnumerable<ProtectedInstallPath> ConfigurationPaths(LauncherConfig config) =>
     [
@@ -292,10 +300,11 @@ internal sealed partial class PortableInstallLocation
             throw new IOException("선택한 설치 경로에 기존 파일이 있습니다. 다른 폴더를 선택해 주세요.");
         foreach (var file in plan.Files)
         {
-            var installed = SafePath.ResolveInside(plan.InstallDirectory, file);
-            var staging = SafePath.ResolveInside(plan.StagingDirectory, file) + DownloadSuffix;
-            if (PathTooLong(installed) || PathTooLong(staging))
-                throw new PathTooLongException("프로젝트 파일 경로가 너무 깁니다. 더 짧은 폴더를 선택해 주세요.");
+            CheckPathLength(SafePath.ResolveInside(plan.InstallDirectory, file), preparation: false);
+            if (plan.MaterializationDirectory is { } materialization)
+                CheckPathLength(SafePath.ResolveInside(materialization, file), preparation: true);
+            var staging = SafePath.ResolveInside(plan.StagingDirectory, file);
+            CheckPathLength(LauncherEngine.DownloadScratchPath(staging, Guid.Empty), preparation: true);
         }
 
         var bytes = checked(plan.PayloadBytes + plan.PayloadBytes / 10);
@@ -328,10 +337,30 @@ internal sealed partial class PortableInstallLocation
             throw new IOException($"디스크 여유 공간이 부족합니다. 약 {DiskSpace.FormatBytes(required)} 필요, {DiskSpace.FormatBytes(free)} 사용 가능.");
     }
 
-    private static bool PathTooLong(string path) => OperatingSystem.IsLinux()
-        ? Encoding.UTF8.GetByteCount(path) >= LinuxPathCapacity ||
-          path.Split('/').Any(part => Encoding.UTF8.GetByteCount(part) > MaxLinuxComponent)
-        : path.Length > MaxWindowsPath || Path.GetDirectoryName(path)!.Length > MaxWindowsDirectory;
+    private static void CheckPathLength(string path, bool preparation)
+    {
+        var linux = OperatingSystem.IsLinux();
+        var length = linux ? Encoding.UTF8.GetByteCount(path) : path.Length;
+        var limit = linux ? MaxLinuxPath : preparation ? MaxWindowsPreparationPath : MaxWindowsPath;
+        var unit = linux ? "바이트" : "자";
+        var label = preparation ? "설치 준비" : "설치";
+        var remedy = preparation ? "관리자에게 배포 파일 이름이나 준비 폴더 경로를 줄여 달라고 요청해 주세요."
+            : "더 짧은 설치 폴더를 선택해 주세요.";
+        if (length > limit)
+            throw new PathTooLongException($"{label} 파일 경로가 {length}{unit}로 한도 {limit}{unit}를 넘습니다. {remedy}");
+        if (!linux && !preparation)
+        {
+            var directoryLength = Path.GetDirectoryName(path)!.Length;
+            if (directoryLength > MaxWindowsDirectory)
+                throw new PathTooLongException($"설치 폴더 경로가 {directoryLength}자로 한도 {MaxWindowsDirectory}자를 넘습니다. {remedy}");
+        }
+        foreach (var part in path.Split(Path.DirectorySeparatorChar))
+        {
+            var componentLength = linux ? Encoding.UTF8.GetByteCount(part) : part.Length;
+            if (componentLength > MaxPathComponent)
+                throw new PathTooLongException($"{label} 경로의 폴더 또는 파일 이름이 {componentLength}{unit}로 한도 {MaxPathComponent}{unit}를 넘습니다. 관리자에게 이름을 줄여 달라고 요청해 주세요.");
+        }
+    }
 
     private static bool IsLocalDisk(string path) => OperatingSystem.IsLinux()
         ? DiskSpace.DriveFor(path)?.DriveType == DriveType.Fixed

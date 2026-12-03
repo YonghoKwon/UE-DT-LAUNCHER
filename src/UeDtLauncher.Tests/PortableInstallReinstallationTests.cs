@@ -78,13 +78,21 @@ public sealed class PortableInstallReinstallationTests
     [InlineData("target-installed", true, false, false)]
     [InlineData("before-activation", true, true, false)]
     [InlineData(null, true, true, true)]
+    [InlineData(null, true, true, true, "profile")]
+    [InlineData(null, true, true, true, "streaming")]
+    [InlineData(null, true, true, true, "profile", true)]
+    [InlineData(null, true, true, true, "streaming", true)]
     public async Task SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget(string? interruptAt, bool catalog,
-        bool update, bool simpleSelection)
+        bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
         var directory = Directory.CreateTempSubdirectory("ulr-");
         var root = directory.FullName;
+        var longPathFixture = windowsLayout is not null;
+        const string assetPrefix = "Sample/Content/환경/대시보드/";
+        const string assetSuffix = "/상태_미리보기_Example.uasset";
+        var asset = assetPrefix + new string('가', 132 - assetPrefix.Length - assetSuffix.Length) + assetSuffix;
         const string overrideName = "UE_DT_AGENT_DATA_ROOT";
         const string credentialName = "reinstall-test";
         const string tokenValue = "isolated-test-credential";
@@ -103,6 +111,7 @@ public sealed class PortableInstallReinstallationTests
         await using var app = server.Build();
         var payload = "test payload"u8.ToArray();
         var offeredPayload = payload;
+        var corruptAsset = false;
         string manifest = "", signature = "";
         byte[] catalogJson = [];
         string catalogSignature = "";
@@ -136,6 +145,8 @@ public sealed class PortableInstallReinstallationTests
         app.MapGet("/manifest.json", (HttpContext http) => Authorize(http, _ => Results.Text(manifest, "application/json")));
         app.MapGet("/manifest.sig", (HttpContext http) => Authorize(http, _ => Results.Text(signature)));
         app.MapGet("/game.exe", (HttpContext http) => Authorize(http, _ => Results.Bytes(offeredPayload)));
+        app.MapGet("/asset", (HttpContext http) => Authorize(http, _ =>
+            Results.Bytes(corruptAsset ? new byte[offeredPayload.Length] : offeredPayload)));
         app.MapGet("/api/v1/catalog", (HttpContext http) => Authorize(http, proof =>
         {
             CatalogRequestBinding? binding = null;
@@ -158,11 +169,15 @@ public sealed class PortableInstallReinstallationTests
             void Publish(string version, int sequence)
             {
                 offeredPayload = simpleSelection && version != "1.0.0" ? "different payload for v1.1.0"u8.ToArray() : payload;
+                var sha256 = Convert.ToHexString(SHA256.HashData(offeredPayload));
+                List<ManifestFile> files = [new() { Path = "game.exe", Url = origin + "/game.exe", Size = offeredPayload.Length,
+                    Sha256 = sha256, Executable = true }];
+                if (longPathFixture)
+                    files.Add(new() { Path = asset, Url = origin + "/asset", Size = offeredPayload.Length, Sha256 = sha256 });
                 manifest = JsonSerializer.Serialize(new LauncherManifest
                 {
                     AppId = "demo", Version = version, Platform = platform, EntryPoint = "game.exe",
-                    Files = [new() { Path = "game.exe", Url = origin + "/game.exe", Size = offeredPayload.Length,
-                        Sha256 = Convert.ToHexString(SHA256.HashData(offeredPayload)), Executable = true }]
+                    Files = files
                 }, JsonFiles.Options);
                 var manifestBytes = Encoding.UTF8.GetBytes(manifest);
                 signature = simpleSelection ? Sign(manifestBytes) : Convert.ToBase64String(signer.SignData(manifestBytes, HashAlgorithmName.SHA256));
@@ -180,8 +195,15 @@ public sealed class PortableInstallReinstallationTests
                 catalogSignature = Sign(catalogJson);
             }
             Publish("1.0.0", 1);
-            var configPath = Path.Combine(root, "launcher.json");
-            var viaSeparateDirectory = OperatingSystem.IsLinux() && catalog;
+            var profile = Path.Combine(root, "LocalAppData", "SampleLauncher", "Windows");
+            var launcherFolder = windowsLayout switch
+            {
+                "profile" => profile,
+                "streaming" => Path.Combine(root, "remote", "Streaming", "Launcher", "SampleLauncher", "windows"),
+                _ => root
+            };
+            var configPath = Path.Combine(Directory.CreateDirectory(launcherFolder).FullName, "launcher.json");
+            var viaSeparateDirectory = OperatingSystem.IsLinux() && catalog && !longPathFixture;
             var storedConfig = viaSeparateDirectory
                 ? Path.Combine(Directory.CreateDirectory(Path.Combine(root, "settings")).FullName, "launcher.json")
                 : configPath;
@@ -208,6 +230,12 @@ public sealed class PortableInstallReinstallationTests
                 var historical = JsonSerializer.SerializeToNode(registeredConfig, JsonFiles.Options)!.AsObject();
                 // Published General 1.1.0 uses the same registration factory and omits this later optional field.
                 historical["security"]!.AsObject().Remove("sevenZipExecutablePath");
+                if (longPathFixture)
+                {
+                    historical["stateRootDir"] = Path.Combine(profile, ".state");
+                    // Force writes through the manifest-relative download scratch path.
+                    historical["performance"]!.AsObject()["resumeCacheBytes"] = 0;
+                }
                 await JsonFiles.WriteAsync(storedConfig, historical);
             }
             else
@@ -244,7 +272,9 @@ public sealed class PortableInstallReinstallationTests
                 var oldDisplay = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
                 Assert.Equal((3, "request-signature-v1", "portable", "app", ".state", "logs"),
                     (oldDisplay.SchemaVersion, oldDisplay.Security.AuthenticationMode, oldDisplay.DeploymentMode,
-                        oldDisplay.InstallDir, oldDisplay.StateRootDir, oldDisplay.LogDir));
+                        oldDisplay.InstallDir, longPathFixture ? Path.GetFileName(oldDisplay.StateRootDir) : oldDisplay.StateRootDir,
+                        oldDisplay.LogDir));
+                if (longPathFixture) Assert.Equal(Path.Combine(profile, ".state"), source.StateRootDir);
                 var oldChange = await PortableInstallLocation.ReadAsync(configPath, oldDisplay, oldContext, CancellationToken.None);
                 var oldActor = RuntimeIdentities.Current();
                 var oldRegistry = new OperationRegistry(Path.Combine(source.StateRootDir, "operations"));
@@ -303,6 +333,39 @@ public sealed class PortableInstallReinstallationTests
                 if (Environment.GetEnvironmentVariable("UE_DT_TEST_RELOCATION_DESTINATION_ROOT") is { } volume)
                     separateDestination = Directory.CreateDirectory(Path.Combine(volume, "uedt-r4-relocation-" + Guid.NewGuid().ToString("N")));
                 var nextChoice = Directory.CreateDirectory(Path.Combine(separateDestination?.FullName ?? root, "next-choice")).FullName;
+                if (verifyLongRelocation)
+                {
+                    Assert.Equal(132, asset.Length);
+                    var relocationChoice = Directory.CreateDirectory(Path.Combine(separateDestination?.FullName ?? root, "v")).FullName;
+                    simpleChange.PreflightReinstallFolder(relocationChoice, source.SelectedRelease);
+                    var move = await simpleChange.PrepareReinstallAsync(relocationChoice, CancellationToken.None, source.SelectedRelease);
+                    if (OperatingSystem.IsWindows())
+                    {
+                        Assert.True(SafePath.ResolveInside(move.Destination.InstallDirectory, asset).Length <= 259);
+                        Assert.True((SafePath.ResolveInside(move.Target.StagingDir, asset) + ".download-" + new string('0', 32)).Length > 259);
+                    }
+                    PortableInstallLocation.ReinstallBoundary.Value = stage =>
+                    {
+                        if (stage == "target-installed") throw new IOException("simulated interruption");
+                    };
+                    var interruptedMove = await Assert.ThrowsAsync<IOException>(() =>
+                        simpleChange.ReinstallAsync(move, _ => { }, CancellationToken.None));
+                    Assert.Equal("simulated interruption", interruptedMove.Message);
+                    Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
+                    Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));
+                    Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, asset)));
+                    PortableInstallLocation.ReinstallBoundary.Value = priorHook;
+                    var resume = await simpleChange.PrepareReinstallAsync(relocationChoice, CancellationToken.None, source.SelectedRelease);
+                    Assert.True(resume.Resuming);
+                    await simpleChange.ReinstallAsync(resume, _ => { }, CancellationToken.None);
+                    Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(move.Target.InstallDir, asset)));
+                    var activated = await LauncherPaths.LoadResolvedAsync(configPath);
+                    VersionedReleasePaths.Bind(activated, recommended);
+                    Assert.Equal(move.Target.InstallDir, activated.InstallDir);
+                    Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));
+                    Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, asset)));
+                    return;
+                }
                 var newFolder = Directory.CreateDirectory(Path.Combine(nextChoice + ".previous", "new simple folder")).FullName;
                 simpleChange.PreflightSimpleFolder(newFolder);
                 await simpleChange.SetSimpleLayoutAsync(newFolder, simple: true, CancellationToken.None);
@@ -311,11 +374,35 @@ public sealed class PortableInstallReinstallationTests
                 simpleConfig.LaunchAfterUpdate = false;
                 using (var http = SecureHttpClientFactory.Create(simpleConfig)) await CatalogResolver.ResolveAsync(simpleConfig, http);
                 Assert.Equal(recommended, simpleConfig.SelectedRelease);
+                if (longPathFixture)
+                {
+                    corruptAsset = true;
+                    using var failed = new LauncherEngine(simpleConfig, echoToConsole: false);
+                    var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => failed.RunAsync());
+                    Assert.Contains("SHA-256 mismatch", Assert.IsType<IOException>(rejected.InnerException).Message);
+                    Assert.Empty(Directory.GetFileSystemEntries(newFolder));
+                    Assert.False(Directory.Exists(newFolder + ".previous"));
+                    Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));
+                    Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, asset)));
+                    corruptAsset = false;
+                }
                 using (var engine = new LauncherEngine(simpleConfig, echoToConsole: false)) await engine.RunAsync();
                 Assert.Equal(newFolder, simpleConfig.InstallDir);
                 Assert.NotEqual(payload, offeredPayload);
                 Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(newFolder, "game.exe")));
                 Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, "game.exe")));
+                if (longPathFixture)
+                {
+                    Assert.Equal(132, asset.Length);
+                    if (OperatingSystem.IsWindows())
+                    {
+                        var stage = simpleConfig.SimpleLayout!.CreateDetachedStage(simpleConfig, new string('0', 32));
+                        Assert.True(SafePath.ResolveInside(newFolder, asset).Length <= 259);
+                        Assert.True((SafePath.ResolveInside(stage.StagingDir, asset) + ".download-" + new string('0', 32)).Length > 259);
+                    }
+                    Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(newFolder, asset)));
+                    Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, asset)));
+                }
 
                 var previous = Directory.CreateDirectory(newFolder + ".previous").FullName;
                 var marker = Path.Combine(previous, "backup-marker.txt");

@@ -79,14 +79,21 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         { throw new IOException("선택한 폴더 또는 연결된 보관·잠금 경로에 링크가 있습니다. 실제 폴더를 선택해 주세요.", error); }
     }
 
+    internal (string State, string Install, string Staging) DetachedStagePaths(string attempt)
+    {
+        var state = SafePath.ResolveInside(StateDirectory, "work/" + attempt);
+        return (state, Root + ".stage-" + attempt, Path.Combine(state, "staging"));
+    }
+
     internal LauncherConfig CreateDetachedStage(LauncherConfig config, string attempt)
     {
+        var (state, install, staging) = DetachedStagePaths(attempt);
+        SafePath.EnsureNoReparsePoints(Path.GetFullPath(StateDirectory), state);
         var copy = config.CopyForSimpleWork();
-        var state = SafePath.ResolveInsideChecked(StateDirectory, "work/" + attempt);
         copy.SimpleLayout = null;
         copy.SimpleResumeCacheDirectory = Path.Combine(StateDirectory, "resume-cache");
-        copy.InstallDir = Root + ".stage-" + attempt;
-        copy.StagingDir = Path.Combine(state, "staging");
+        copy.InstallDir = install;
+        copy.StagingDir = staging;
         copy.BackupDir = Path.Combine(state, "backups");
         copy.InstalledManifestPath = Path.Combine(state, "installed-manifest.json");
         copy.InstallStatePath = Path.Combine(state, "install-state.json");

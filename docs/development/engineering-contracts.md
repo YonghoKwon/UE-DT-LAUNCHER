@@ -99,6 +99,8 @@
 
 ### 관리형·portable 클라이언트
 
+- Windows portable의 위치 변경 검사는 앱이 사용할 설치 경로에 259자, 상위 폴더에 247자 한도를 적용한다. 런처가 다루는 준비 파일에는 .NET의 긴 경로를 사용하며 실제 다운로드 임시 이름과 단순 폴더의 교체 준비 경로까지 검사한다. 준비 파일과 세대별 작업 기록은 기존 위치에 둔다.
+
 - `upload`는 셸 없이 SSH 실행 파일을 호출하고 실패한 전송 뒤 이름을 바꾸지 않는다.
 - 관리형 GUI/CLI는 ManagedClientContext의 selection-only 설정과 Agent IPC를 사용한다. 운영 URL 누락을 portable/legacy fallback으로 해석하지 않는다. 보호 설정·credential·Manifest·설치 상태 직접 읽기/열거로 Agent 응답 누락을 보충하지 않는다. 관리형 로그는 사용자 저장소다.
 - CLI `list`·`status`는 허용 Catalog를 플랫폼·프로필로 필터링한다. 상태는 동일 트랙의 정확한 선택과 Agent 또는 portable 설치 검사 결과를 대조한다. 이전 설치 기록은 확인 중인 버전과 구분한다. 조회는 앱 파일 요청, 설치, 실행을 수행하지 않는다.
