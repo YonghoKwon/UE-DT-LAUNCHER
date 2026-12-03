@@ -9,6 +9,14 @@ internal sealed record LauncherPayloadBuild(string Version, string Commit, strin
 internal sealed record LauncherUpdateSlot(string Version, string ManifestHash, string Origin);
 internal sealed record LauncherUpdateFailure(LauncherUpdateSlot Slot, string Reason);
 internal sealed record LauncherUpdateHealth(string Attempt, LauncherUpdateSlot Slot, int Pid);
+internal enum LauncherUpdateReason
+{
+    Ineligible, Configuration, ProtectedPath, UpdateLock, UpdateBusy, StateRead, TrialInProgress,
+    FailureHistoryFull, CatalogRequest, CatalogAuthentication, CatalogPolicy, CatalogFreshness,
+    NoRecommendation, InvalidVersion, UpToDate, CandidateRejected, ManifestUrl, ManifestRequest,
+    ManifestVerification, StorageLock, StorageBusy, StorageInventory, StorageLimit, Download,
+    PayloadVerification, SlotPublish, StateWrite, Ready, Cancelled, Timeout, DiskFull
+}
 internal sealed class LauncherUpdateStorageLimitException : IOException
 {
     internal LauncherUpdateStorageLimitException() : base("Launcher update store limit reached.") { }
@@ -23,6 +31,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     internal const string Project = "ue-dt-launcher";
     internal const string VersionsDirectory = "launcher-versions";
     internal const string ShortcutIncompatibleReason = "shortcut-activation-incompatible";
+    internal const string ReadyNotice = "런처 업데이트 준비됨 — 완전 종료 후 다시 열면 적용";
     private const string BuildFile = "launcher-build.json";
     private const long MaxBinaryBytes = 512 * 1024 * 1024;
     internal const long MaxUpdateStoreBytes = 4L * 1024 * 1024 * 1024;
@@ -39,7 +48,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         {
             var state = ReadState();
             if (state.StorageLimited) return "런처 업데이트 저장 한도(4 GiB) 도달 — 관리자에게 이전 슬롯 정리 요청";
-            if (state.Pending is not null) return "런처 새 버전 있음 — 다음 시작 때 적용";
+            if (state.Pending is not null) return ReadyNotice;
             var failure = state.Failures?.LastOrDefault(failure => state.Active is null ||
                 Version.Parse(failure.Slot.Version) > Version.Parse(state.Active.Version));
             return failure is null ? null : FailureNotice(failure);
@@ -222,40 +231,52 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         return PathFor("launcher-update-state", attempt + suffix);
     }
 
-    internal async Task StageAsync(LauncherConfig config, string runningVersion, CancellationToken token,
-        HttpClient? testClient = null)
+    internal async Task<LauncherUpdateReason> StageAsync(LauncherConfig config, string runningVersion, CancellationToken token,
+        HttpClient? testClient = null, Action<LauncherUpdateReason>? onPhase = null, Action<int>? onProgress = null)
     {
-        if (!Eligible(config)) return;
+        if (!Eligible(config)) return LauncherUpdateReason.Ineligible;
+        onPhase?.Invoke(LauncherUpdateReason.ProtectedPath);
         CheckProtectedPaths(config);
-        if (!TryLock(out var lease)) return;
+        onPhase?.Invoke(LauncherUpdateReason.UpdateLock);
+        if (!TryLock(out var lease)) return LauncherUpdateReason.UpdateBusy;
         using (lease)
         {
+            onPhase?.Invoke(LauncherUpdateReason.StateRead);
             var state = ReadState();
-            if (state.Trial is not null || state.Failures is { Length: >= 1024 }) return;
+            if (state.Trial is not null) return LauncherUpdateReason.TrialInProgress;
+            if (state.Failures is { Length: >= 1024 }) return LauncherUpdateReason.FailureHistoryFull;
+            onPhase?.Invoke(LauncherUpdateReason.CatalogAuthentication);
             using var ownedClient = testClient is null ? SecureHttpClientFactory.Create(config) : null;
             var client = testClient ?? ownedClient!;
-            var release = await RecommendedAsync(config, client, token);
+            var release = await RecommendedAsync(config, client, token, onPhase);
             if (state.StorageLimited && !string.Equals(release?.Version, state.StorageLimitedVersion, StringComparison.Ordinal))
             {
+                onPhase?.Invoke(LauncherUpdateReason.StateWrite);
                 state = state with { StorageLimited = false, StorageLimitedVersion = null };
                 Save(state);
             }
-            if (release is null || !Version.TryParse(release.Version, out var version) ||
-                !Version.TryParse(runningVersion.Split('+', 2)[0], out var running) || version <= running ||
-                state.Active is not null && version <= Version.Parse(state.Active.Version) ||
-                state.Failures?.Any(failure => failure.Slot.Version == release.Version &&
-                    failure.Slot.Origin == Origin(config)) == true) return;
-            var (json, signature, manifest) = await ReadReleaseAsync(config, client, release, token);
+            if (release is null) return LauncherUpdateReason.NoRecommendation;
+            if (!Version.TryParse(release.Version, out var version) ||
+                !Version.TryParse(runningVersion.Split('+', 2)[0], out var running)) return LauncherUpdateReason.InvalidVersion;
+            if (version <= running || state.Active is not null && version <= Version.Parse(state.Active.Version))
+                return LauncherUpdateReason.UpToDate;
+            if (state.Failures?.Any(failure => failure.Slot.Version == release.Version &&
+                failure.Slot.Origin == Origin(config)) == true) return LauncherUpdateReason.CandidateRejected;
+            var (json, signature, manifest) = await ReadReleaseAsync(config, client, release, token, onPhase);
             var slot = new LauncherUpdateSlot(release.Version, Digest(json), Origin(config));
             if (state.Pending == slot)
             {
+                onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
                 await VerifySlotAsync(config, slot, token);
-                return;
+                return LauncherUpdateReason.Ready;
             }
 
-            using var storage = SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", "storage.lock"), out var storageLease)
+            onPhase?.Invoke(LauncherUpdateReason.StorageLock);
+            using var storage = SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", "storage.lock"), out var storageLease,
+                distinguishWindowsContention: OperatingSystem.IsWindows())
                 ? storageLease : null;
-            if (storage is null) return;
+            if (storage is null) return LauncherUpdateReason.StorageBusy;
+            onPhase?.Invoke(LauncherUpdateReason.StorageInventory);
             var published = SlotDirectory(slot);
             if (!Directory.Exists(published))
             {
@@ -264,19 +285,37 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                 try { CheckStoreBudget(bytes); }
                 catch (LauncherUpdateStorageLimitException)
                 {
+                    onPhase?.Invoke(LauncherUpdateReason.StateWrite);
                     if (!state.StorageLimited) Save(state with { StorageLimited = true, StorageLimitedVersion = slot.Version });
-                    return;
+                    return LauncherUpdateReason.StorageLimit;
                 }
                 var attempt = PathFor("staging", "launcher", slot.Version, Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(attempt);
                 try
                 {
+                    onPhase?.Invoke(LauncherUpdateReason.Download);
+                    onProgress?.Invoke(0);
+                    var payloadBytes = manifest.Files.Sum(file => file.Size);
+                    long received = 0;
+                    var shown = 0;
+                    void ReportBytes(int count)
+                    {
+                        received += count;
+                        var percent = (int)(received * 100 / payloadBytes);
+                        if (percent == shown) return;
+                        shown = percent;
+                        onProgress?.Invoke(percent);
+                    }
                     foreach (var file in manifest.Files)
-                        await DownloadAsync(config, client, manifest, file, attempt, token);
+                        await DownloadAsync(config, client, manifest, file, attempt, token, onPhase,
+                            onProgress is null ? null : ReportBytes);
+                    onPhase?.Invoke(LauncherUpdateReason.SlotPublish);
                     await WriteTextAsync(Path.Combine(attempt, "manifest.json"), json, token);
                     await WriteTextAsync(Path.Combine(attempt, "manifest.sig"), signature, token);
+                    onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
                     ReadBuild(attempt, slot);
                     token.ThrowIfCancellationRequested();
+                    onPhase?.Invoke(LauncherUpdateReason.SlotPublish);
                     Directory.CreateDirectory(Path.GetDirectoryName(published)!);
                     if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(attempt);
                     try { Directory.Move(attempt, published); }
@@ -297,9 +336,12 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     }
                 }
             }
+            onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
             await VerifySlotAsync(config, slot, token);
             token.ThrowIfCancellationRequested();
+            onPhase?.Invoke(LauncherUpdateReason.StateWrite);
             Save(state with { Pending = slot, StorageLimited = false, StorageLimitedVersion = null });
+            return LauncherUpdateReason.Ready;
         }
     }
 
@@ -387,12 +429,26 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         }
     }
 
-    private async Task<DistributionRelease?> RecommendedAsync(LauncherConfig config, HttpClient client, CancellationToken token)
+    private async Task<DistributionRelease?> RecommendedAsync(LauncherConfig config, HttpClient client, CancellationToken token,
+        Action<LauncherUpdateReason>? onPhase = null)
     {
         // Use updater-owned freshness state. Catalog checks for DT installations can run concurrently.
         config.InstallStatePath = PathFor("launcher-update-state", profile, "install-state.json");
-        var catalog = await CatalogResolver.DownloadCatalogAsync(config, client, cancellationToken: token);
-        if (!config.CatalogAuthenticated || catalog.SelectionPolicy != CatalogRecommendation.ExplicitPolicy)
+        onPhase?.Invoke(LauncherUpdateReason.CatalogRequest);
+        var catalog = await CatalogResolver.DownloadCatalogAsync(config, client, cancellationToken: token,
+            onPhase: phase => onPhase?.Invoke(phase switch
+            {
+                CatalogReadPhase.Authenticate => LauncherUpdateReason.CatalogAuthentication,
+                CatalogReadPhase.SelectionPolicy => LauncherUpdateReason.CatalogPolicy,
+                _ => LauncherUpdateReason.CatalogFreshness
+            }));
+        if (!config.CatalogAuthenticated)
+        {
+            onPhase?.Invoke(LauncherUpdateReason.CatalogAuthentication);
+            throw new CryptographicException("Launcher catalog did not authenticate an explicit promotion.");
+        }
+        onPhase?.Invoke(LauncherUpdateReason.CatalogPolicy);
+        if (catalog.SelectionPolicy != CatalogRecommendation.ExplicitPolicy)
             throw new CryptographicException("Launcher catalog did not authenticate an explicit promotion.");
         var releases = catalog.Projects.SingleOrDefault(project => project.ProjectId == Project)?.Releases;
         return releases is null ? null : CatalogRecommendation.Find(catalog.SelectionPolicy,
@@ -402,13 +458,17 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     }
 
     private async Task<(string Json, string Signature, LauncherManifest Manifest)> ReadReleaseAsync(
-        LauncherConfig config, HttpClient client, DistributionRelease release, CancellationToken token)
+        LauncherConfig config, HttpClient client, DistributionRelease release, CancellationToken token,
+        Action<LauncherUpdateReason>? onPhase = null)
     {
+        onPhase?.Invoke(LauncherUpdateReason.ManifestUrl);
         if (!Version.TryParse(release.Version, out _)) throw new InvalidDataException("Launcher version is invalid.");
         var manifestUrl = CheckedReleaseUrl(config, release.ManifestUrl, release.Version, "manifest.json");
         var signatureUrl = CheckedReleaseUrl(config, release.ManifestSignatureUrl, release.Version, "manifest.json.sig");
+        onPhase?.Invoke(LauncherUpdateReason.ManifestRequest);
         var json = await SecureHttpClientFactory.GetBoundedStringAsync(client, manifestUrl, config.Security.MaxManifestBytes, token);
         var signature = (await SecureHttpClientFactory.GetBoundedStringAsync(client, signatureUrl, config.Security.MaxSignatureBytes, token)).Trim();
+        onPhase?.Invoke(LauncherUpdateReason.ManifestVerification);
         if (!await VerifyManifestSignatureAsync(config, json, signature, token))
             throw new CryptographicException("Launcher manifest was not signed.");
         return (json, signature, ParseManifest(json, release.Version));
@@ -474,8 +534,9 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     }
 
     private async Task DownloadAsync(LauncherConfig config, HttpClient client, LauncherManifest manifest,
-        ManifestFile file, string directory, CancellationToken token)
+        ManifestFile file, string directory, CancellationToken token, Action<LauncherUpdateReason>? onPhase, Action<int>? onBytes)
     {
+        onPhase?.Invoke(LauncherUpdateReason.Download);
         var url = CheckedReleaseUrl(config, LauncherEngine.ResolveDownloadUri(config, manifest, file).AbsoluteUri,
             manifest.Version, "files/" + file.Path);
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
@@ -490,12 +551,20 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         while ((read = await input.ReadAsync(buffer, token)) != 0)
         {
             remaining -= read;
-            if (remaining < 0) throw new InvalidDataException("Launcher file is larger than its manifest.");
+            if (remaining < 0)
+            {
+                onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
+                throw new InvalidDataException("Launcher file is larger than its manifest.");
+            }
             digest.AppendData(buffer, 0, read);
             await output.WriteAsync(buffer.AsMemory(0, read), token);
+            onBytes?.Invoke(read);
         }
         if (remaining != 0 || !HashEquals(digest.GetHashAndReset(), file.Sha256))
+        {
+            onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
             throw new CryptographicException("Launcher file hash was not verified.");
+        }
         if (!OperatingSystem.IsWindows() && file.Path != BuildFile)
             File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         output.Flush(true);

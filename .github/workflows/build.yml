@@ -270,16 +270,16 @@ jobs:
             rid=linux-x64; suffix=; scratch="$RUNNER_TEMP/ue-dt-self-update"
             root="$scratch/private"
           fi
-          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.0 -o "$scratch/baseline"
-          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.1 -o "$scratch/general"
-          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.0.1 -p:LauncherEdition=Developer -o "$scratch/developer"
+          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.1.1 -o "$scratch/baseline"
+          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.1.2 -o "$scratch/general"
+          dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.1.2 -p:LauncherEdition=Developer -o "$scratch/developer"
           dotnet publish tools/LauncherUpdateTrialFixture -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true "-p:Description=UE-DT Launcher config-bound-shortcuts-v1" -o "$scratch/actor"
           python tools/package-launcher-update.py --general "$scratch/general/UeDtLauncher$suffix" \
             --developer "$scratch/developer/UeDtLauncher.Developer$suffix" --output "$scratch/replacement"
           python tools/test-launcher-self-update.py --root "$root" \
             --bootstrap "$scratch/baseline/UeDtLauncher$suffix" --package-v2 "$scratch/replacement" \
             --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" \
-            --ci-reject "$scratch/actor/LauncherUpdateTrialFixture$suffix" --ci-summary publish/self-update-summary/summary.json
+            --ci-reject "$scratch/actor/LauncherUpdateTrialFixture$suffix" --observe-status --ci-summary publish/self-update-summary/summary.json
 
       - name: Save sanitized launcher self-update summary
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

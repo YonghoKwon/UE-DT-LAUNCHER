@@ -22,6 +22,8 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 
 Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. `--error-details`는 민감한 메시지·스택 대신 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows.md#powershell-출력)
 
+`doctor --online`의 JSON `launcherUpdate`에는 현재 사용자·부트스트랩 폴더·에디션·설정의 마지막 확인이 들어 있습니다. `checkedUtc`, `result`, `reason`과 해당하는 경우 `httpStatus`를 출력합니다. 이 정보는 조회 시점의 별도 연결 진단 결과 및 종료 코드와 독립적입니다. `not-checked`는 이 조합에 기록이 없는 경우이고 `unavailable`은 기록을 읽지 못한 경우입니다. `--format text`에도 같은 결과가 표시됩니다. [런처 업데이트 문제 해결](../troubleshooting.md#런처-자동-업데이트)
+
 ### 클라이언트 조회
 
 `list`는 이 PC에서 조회 가능한 Catalog를 읽고 `status`는 설정의 프로젝트·환경·채널·OS 및 버전 정책으로 설치 상태를 확인합니다. Portable은 서명된 Catalog를, 관리형은 Agent IPC의 Catalog와 설치 검사 응답을 사용합니다. 앱 파일이나 이미지를 받거나 설치·실행하지 않습니다. 설치 상태 확인에는 서명된 릴리스 메타데이터와 로컬 파일 읽기가 필요할 수 있습니다.

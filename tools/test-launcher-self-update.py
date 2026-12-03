@@ -128,12 +128,15 @@ def main():
     parser.add_argument("--package-v3", type=Path)
     parser.add_argument("--ci-reject", type=Path, help="Run only the representative gate with a private startup-exit actor.")
     parser.add_argument("--ci-summary", type=Path, help="Write a fixed-field summary for public CI retention.")
+    parser.add_argument("--observe-status", action="store_true", help="Assert status from a bootstrap built with update diagnostics.")
     parser.add_argument("--company-portable", action="store_true", help="Verify two company builds on Linux with signed update metadata.")
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
     parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
     args = parser.parse_args()
+    if args.observe_status and not args.ci_reject:
+        parser.error("--observe-status requires the representative proof mode")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
     if args.ci_reject:
@@ -290,8 +293,14 @@ def main():
     def start():
         if windows:
             launches.append(subprocess.Popen([str(launcher), "gui"], cwd=portable, env=env))
+            return None
         else:
-            run(launcher, "run", "--no-launch")
+            return run(launcher, "run", "--no-launch", capture_result=True)
+
+    def update_diagnostic(binary):
+        result = json.loads(run(binary, "doctor", "--online", "--config", config, "--format", "json"))
+        update = result["launcherUpdate"]
+        return update["result"] if update["checkedUtc"] and update["result"] == update["reason"] else None
 
     def slot(version):
         return next(versions.glob(version + "-*")) / launcher.name
@@ -320,9 +329,13 @@ def main():
         return stall_dir, stall_pid
 
     def gate_cycle(pending, expected, running):
-        start()
+        result = start()
         wait_for(lambda: (state().get("pending") or {}).get("version") == pending)
         assert build() == expected
+        if args.observe_status:
+            wait_for(lambda: update_diagnostic(launcher) == "ready")
+            if not windows:
+                assert "런처 업데이트 준비됨" in result.stderr
         if windows:
             close_window(running)
             assert launches[-1].wait(15) == 0
@@ -336,7 +349,7 @@ def main():
                     failure["slot"]["version"] == rejected for failure in snapshot.get("failures") or ()),
             }
 
-        start()
+        result = start()
         try:
             wait_for(lambda: all(observed(state()).values()))
         except TimeoutError as error:
@@ -345,6 +358,10 @@ def main():
                            rejectionProcessStarted=(prefs / "ci-trial-started").is_file())
             raise TimeoutError(f"Self-update activation gate did not settle: {json.dumps(witness)}") from error
         active = slot(active_version)
+        if args.observe_status and rejected is None:
+            wait_for(lambda: update_diagnostic(launcher) == "up-to-date")
+            if not windows:
+                assert f"런처 {active_version} 업데이트 적용됨" in result.stderr
         if windows:
             close_window(active)
             assert launches[-1].wait(15) == 0
@@ -362,9 +379,13 @@ def main():
         assert any(path.name == entry for path in protected)
         if args.ci_reject:
             second_package = args.package_v2.resolve()
-            second = package_fields(second_package)["version"]
-            commit = old.split("+", 1)[1]
-            rejected = "1.0.2"
+            fields = package_fields(second_package)
+            second = fields["version"]
+            with zipfile.ZipFile(second_package / fields["packageFile"]) as archive:
+                candidate = json.loads(archive.read("launcher-build.json"))
+            commit = candidate["commit"]
+            major, minor, patch = map(int, second.split("."))
+            rejected = f"{major}.{minor}.{patch + 1}"
             rejection = root / "reject"
             rejection.mkdir()
             dev_name = "UeDtLauncher.Developer" + suffix
@@ -386,7 +407,7 @@ def main():
             wait_for(server_ready)
             gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
-            assert build() == second + "+" + commit and hash_files(protected) == protected_before
+            assert build() == candidate["general"] and hash_files(protected) == protected_before
             stop_server(service)
             assert publish_ftp(rejection) == rejected
             service = start_server()

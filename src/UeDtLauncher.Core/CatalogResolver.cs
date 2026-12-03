@@ -2,6 +2,8 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
+internal enum CatalogReadPhase { Authenticate, SelectionPolicy, Freshness }
+
 public static class CatalogResolver
 {
     public static async Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log = null, CancellationToken cancellationToken = default)
@@ -37,7 +39,8 @@ public static class CatalogResolver
         LauncherConfig config,
         HttpClient httpClient,
         Action<string, string, double?>? log = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<CatalogReadPhase>? onPhase = null)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -52,6 +55,7 @@ public static class CatalogResolver
         var catalogJson = await SecureHttpClientFactory.ReadBoundedStringAsync(response, config.Security.MaxCatalogBytes, cancellationToken);
 
         bool signatureVerified;
+        onPhase?.Invoke(CatalogReadPhase.Authenticate);
         if (!string.IsNullOrWhiteSpace(config.DistributionServerUrl))
         {
             var envelope = JsonSerializer.Deserialize<DistributionEnvelope>(catalogJson, JsonFiles.Options)
@@ -78,7 +82,9 @@ public static class CatalogResolver
 
         var catalog = JsonSerializer.Deserialize<DistributionCatalog>(catalogJson, JsonFiles.Options)
             ?? throw new InvalidOperationException("Release catalog JSON was empty or invalid.");
+        onPhase?.Invoke(CatalogReadPhase.SelectionPolicy);
         CatalogRecommendation.Validate(catalog.SelectionPolicy);
+        onPhase?.Invoke(CatalogReadPhase.Freshness);
         await CatalogTrustManager.ValidateAndRecordAsync(config, catalog, cancellationToken);
         config.CatalogAuthenticated = signatureVerified;
         config.AuthenticatedCatalog = signatureVerified ? catalog : null;

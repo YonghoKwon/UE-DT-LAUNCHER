@@ -30,35 +30,182 @@ public sealed class PortableLauncherUpdateTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var client = fixture.Client(null, deadline, offered);
 
-        await fixture.Update.StageAsync(fixture.Config, running, deadline.Token, client);
+        var reason = await fixture.Update.StageAsync(fixture.Config, running, deadline.Token, client);
+        Assert.Equal(stage ? LauncherUpdateReason.Ready : running.Contains("-unsigned-dev")
+            ? LauncherUpdateReason.InvalidVersion : LauncherUpdateReason.UpToDate, reason);
 
         Assert.Equal(stage ? offered : null, fixture.Update.ReadState().Pending?.Version);
     }
 
     [Theory]
-    [InlineData("catalog-signature")]
-    [InlineData("manifest-signature")]
-    [InlineData("file-hash")]
-    [InlineData("cancelled-download")]
-    [InlineData("catalog-expired")]
-    public async Task StageRejectsUnverifiedOrIncompletePayload(string failure)
+    [InlineData("catalog-signature", "catalog-authentication")]
+    [InlineData("manifest-signature", "manifest-verification")]
+    [InlineData("file-hash", "payload-verification")]
+    [InlineData("cancelled-download", "download")]
+    [InlineData("catalog-expired", "catalog-freshness")]
+    public async Task StageRejectsUnverifiedOrIncompletePayload(string failure, string reason)
     {
         using var fixture = new Fixture();
         using var cancel = new CancellationTokenSource();
         using var client = fixture.Client(failure, cancel);
+        var phase = LauncherUpdateReason.Configuration;
+        Task Stage() => fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client, value => phase = value);
         if (failure == "cancelled-download")
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Stage);
         else if (failure == "catalog-expired")
         {
-            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
-                fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client));
+            var error = await Assert.ThrowsAsync<InvalidDataException>(Stage);
             Assert.True(LauncherUpdateStartup.Expected(error));
         }
         else
-            await Assert.ThrowsAnyAsync<CryptographicException>(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, client));
+            await Assert.ThrowsAnyAsync<CryptographicException>(Stage);
 
+        Assert.Equal(reason, LauncherUpdateDiagnostics.Result(phase).Reason);
         Assert.Null(fixture.Update.ReadState().Pending);
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)));
+    }
+
+    [Theory]
+    [InlineData("no-recommendation", "no-recommendation", null)]
+    [InlineData("catalog-policy", "catalog-policy", null)]
+    [InlineData("catalog-denied", "catalog-authentication", 403)]
+    [InlineData("manifest-url", "manifest-url", null)]
+    [InlineData("manifest-missing", "manifest-request", 404)]
+    [InlineData("download-error", "download", 503)]
+    public async Task CheckDistinguishesCatalogAndTransferFailures(string scenario, string reason, int? status)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(scenario, deadline);
+        var phase = LauncherUpdateReason.Configuration;
+        var failure = await Record.ExceptionAsync(async () => phase = await fixture.Update.StageAsync(
+            fixture.Config, "1.0.0", deadline.Token, client, value => phase = value));
+        Assert.Equal(scenario != "no-recommendation", failure is not null);
+        var result = LauncherUpdateDiagnostics.Result(phase, failure);
+        Assert.Equal("failed", result.Result);
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(status, result.HttpStatus);
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
+    public async Task CheckDistinguishesIneligibilityProtectedPathsAndContention()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var config = fixture.Config;
+        var phase = LauncherUpdateReason.Configuration;
+        Task<LauncherUpdateReason> Stage() => fixture.Update.StageAsync(config, "1.0.0", deadline.Token,
+            client, value => phase = value);
+        config.RequireSignedManifests = false;
+        Assert.Equal(LauncherUpdateReason.Ineligible, await Stage());
+        config.RequireSignedManifests = true;
+        var logDir = config.LogDir;
+        config.LogDir = Path.Combine(fixture.Root, "launcher-update-state");
+        await Assert.ThrowsAsync<InvalidDataException>(Stage);
+        Assert.Equal(LauncherUpdateReason.ProtectedPath, phase);
+        config.LogDir = logDir;
+        Assert.True(fixture.Update.TryLock(out var updateLease));
+        using (updateLease) Assert.Equal(LauncherUpdateReason.UpdateBusy, await Stage());
+        using var storageLease = SingleInstanceLock.Acquire(Path.Combine(fixture.Root, "launcher-update-state", "storage.lock"));
+        Assert.Equal(LauncherUpdateReason.StorageBusy, await Stage());
+    }
+
+    [Fact]
+    public async Task StateAndDownloadProgressDistinguishPreparedPayloadAndBlockedCandidate()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var progress = new List<int>();
+        Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config,
+            "1.0.0", deadline.Token, client, onProgress: progress.Add));
+        Assert.Equal(0, progress.First());
+        Assert.Equal(100, progress.Last());
+        Assert.Equal(progress.Distinct().Order(), progress);
+        var state = fixture.Update.ReadState();
+        fixture.Update.Save(state with { Trial = state.Pending });
+        Assert.Equal(LauncherUpdateReason.TrialInProgress,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        fixture.Update.Reject(state, state.Pending!, "candidate-exited");
+        Assert.Equal(LauncherUpdateReason.CandidateRejected,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+    }
+
+    [Fact]
+    public async Task CorruptOrFullHistoryAndSnapshotWriteFailureHaveDifferentReasons()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var phase = LauncherUpdateReason.Configuration;
+        Task<LauncherUpdateReason> Stage() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token,
+            client, value => phase = value);
+        var record = Path.Combine(fixture.Root, "launcher-update-state", "general.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        File.WriteAllText(record, "broken JSON");
+        await Assert.ThrowsAsync<JsonException>(Stage);
+        Assert.Equal(LauncherUpdateReason.StateRead, phase);
+
+        var slot = new LauncherUpdateSlot(Version, new string('a', 64), Origin);
+        fixture.Update.Save(new(Failures: Enumerable.Repeat(new LauncherUpdateFailure(slot, "failed"), 1024).ToArray()));
+        Assert.Equal(LauncherUpdateReason.FailureHistoryFull, await Stage());
+        fixture.Update.Save(new());
+        RuntimeStatePersistence.Boundary.Value = (path, step) =>
+        {
+            if (path == record && step == "replace") throw new IOException("Fixture could not replace snapshot.");
+        };
+        try { await Assert.ThrowsAsync<IOException>(Stage); }
+        finally { RuntimeStatePersistence.Boundary.Value = null; }
+        Assert.Equal(LauncherUpdateReason.StateWrite, phase);
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
+    public void DiagnosticLogIsScopedToTheBootstrapAndConfiguration()
+    {
+        using var fixture = new Fixture();
+        var prefs = Path.Combine(fixture.Root, "prefs");
+        var config = Path.Combine(fixture.Root, "launcher.config.json");
+        var prior = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prefs);
+        try
+        {
+            Assert.Equal("not-checked", LauncherUpdateDiagnostics.Read(fixture.Root, config).Result);
+            Assert.False(Directory.Exists(prefs));
+            const LauncherUpdateReason phase = LauncherUpdateReason.ManifestRequest;
+            var error = new HttpRequestException("token=fixture-secret", null, HttpStatusCode.Forbidden);
+            var report = LauncherUpdateDiagnostics.Result(phase, error);
+            LauncherUpdateDiagnostics.Write(fixture.Root, config, report, phase, error);
+            Assert.Equal(report, LauncherUpdateDiagnostics.Read(fixture.Root, config));
+            var log = Assert.Single(Directory.GetFiles(Path.Combine(prefs, "launcher-update-diagnostics")));
+            Assert.DoesNotContain("fixture-secret", File.ReadAllText(log));
+            Assert.Equal("not-checked", LauncherUpdateDiagnostics.Read(fixture.Root, config + ".other").Result);
+            Assert.Equal("not-checked", LauncherUpdateDiagnostics.Read(Path.Combine(fixture.Root, "other"), config).Result);
+            File.WriteAllText(log, """{"check":{"checkedUtc":"2026-12-03T00:00:00Z","result":"failed","reason":"unexpected"}}""");
+            Assert.Equal("unavailable", LauncherUpdateDiagnostics.Read(fixture.Root, config).Result);
+        }
+        finally { Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prior); }
+    }
+
+    [Theory]
+    [InlineData(nameof(LauncherUpdateReason.StorageLimit), "storage-limit")]
+    [InlineData(nameof(LauncherUpdateReason.StorageInventory), "storage-inventory")]
+    [InlineData(nameof(LauncherUpdateReason.SlotPublish), "slot-publish")]
+    [InlineData(nameof(LauncherUpdateReason.UpdateLock), "update-lock")]
+    [InlineData(nameof(LauncherUpdateReason.StorageLock), "storage-lock")]
+    [InlineData(nameof(LauncherUpdateReason.Timeout), "timeout")]
+    public void DiagnosticKeepsStageSpecificCodes(string phase, string expected)
+    {
+        Assert.Equal(expected, LauncherUpdateDiagnostics.Result(Enum.Parse<LauncherUpdateReason>(phase)).Reason);
+    }
+
+    [Fact]
+    public void DiagnosticDistinguishesDiskFullFromTransferFailure()
+    {
+        var error = new IOException("Fixture storage exhausted.", OperatingSystem.IsWindows() ? 112 : 28);
+        Assert.Equal("disk-full", LauncherUpdateDiagnostics.Result(LauncherUpdateReason.Download, error).Reason);
     }
 
     [Fact]
@@ -70,7 +217,7 @@ public sealed class PortableLauncherUpdateTests
         using var legacyClient = fixture.Client(null, deadline);
         await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, legacyClient);
         var candidate = Assert.IsType<LauncherUpdateSlot>(fixture.Update.ReadState().Pending);
-        Assert.Contains("다음 시작 때 적용", fixture.Update.Notice);
+        Assert.Contains("다시 열면 적용", fixture.Update.Notice);
         var shortcut = new[] { "shortcut-gui", "--config", Path.Combine(fixture.Root, "selection.json") };
         var configBoundShortcut = Program.StartsShortcutGui(shortcut);
         Assert.True(configBoundShortcut);
@@ -97,7 +244,7 @@ public sealed class PortableLauncherUpdateTests
             Assert.Equal(new LauncherUpdateFailure(candidate, PortableLauncherUpdate.ShortcutIncompatibleReason),
                 Assert.Single(rejected.Failures!));
             Assert.Contains("호환되는 새 버전 게시", update.Notice);
-            Assert.DoesNotContain("다음 시작 때 적용", update.Notice);
+            Assert.DoesNotContain("다시 열면 적용", update.Notice);
             var currentBytes = File.ReadAllBytes(statePath);
             recorded ??= currentBytes;
             Assert.Equal(recorded, currentBytes);
@@ -114,7 +261,7 @@ public sealed class PortableLauncherUpdateTests
             Assert.Equal("3.0.0", compatible.Version);
             Assert.NotNull(LauncherUpdateStartup.VerifyPendingCandidate(fixture.Update, fixture.Config,
                 updated, compatible, configBoundShortcut, deadline.Token));
-            Assert.Contains("다음 시작 때 적용", fixture.Update.Notice);
+            Assert.Contains("다시 열면 적용", fixture.Update.Notice);
         }
     }
 
@@ -876,14 +1023,16 @@ public sealed class PortableLauncherUpdateTests
             {
                 SchemaVersion = 2, IssuedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-5).ToString("O"),
                 ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(failure == "catalog-expired" ? -1 : 1).ToString("O"),
-                SelectionPolicy = CatalogRecommendation.ExplicitPolicy, Sequence = 2,
+                SelectionPolicy = failure == "catalog-policy" ? "unknown-policy" : CatalogRecommendation.ExplicitPolicy, Sequence = 2,
                 Projects = [new DistributionProject
                 {
                     ProjectId = PortableLauncherUpdate.Project,
                     Releases = [new DistributionRelease
                     {
-                        Version = version, Environment = "prod", Channel = "stable", Platform = PlatformId, IsLatest = true,
-                        AllowedClientProfiles = ["general"], ManifestUrl = Origin + releasePath + "manifest.json",
+                        Version = version, Environment = "prod", Channel = "stable", Platform = PlatformId,
+                        IsLatest = failure != "no-recommendation",
+                        AllowedClientProfiles = ["general"],
+                        ManifestUrl = Origin + releasePath + (failure == "manifest-url" ? "unexpected.json" : "manifest.json"),
                         ManifestSignatureUrl = Origin + releasePath + "manifest.json.sig"
                     }]
                 }]
@@ -892,10 +1041,16 @@ public sealed class PortableLauncherUpdateTests
                 Sign(failure == "catalog-signature" ? "wrong catalog" : catalog));
             return new HttpClient(new MemoryHttp(path =>
             {
-                if (path == "/api/v1/catalog") return new StringContent(Json(envelope));
-                if (path == releasePath + "manifest.json") return new StringContent(manifest);
+                if (path == "/api/v1/catalog") return failure == "catalog-denied"
+                    ? throw new HttpRequestException("Fixture response", null, HttpStatusCode.Forbidden)
+                    : new StringContent(Json(envelope));
+                if (path == releasePath + "manifest.json") return failure == "manifest-missing"
+                    ? throw new HttpRequestException("Fixture response", null, HttpStatusCode.NotFound)
+                    : new StringContent(manifest);
                 if (path == releasePath + "manifest.json.sig") return new StringContent(Sign(failure == "manifest-signature" ? "wrong manifest" : manifest));
                 var name = path[(path.LastIndexOf('/') + 1)..];
+                if (failure == "download-error")
+                    throw new HttpRequestException("Fixture response", null, HttpStatusCode.ServiceUnavailable);
                 if (name == entry && failure == "cancelled-download")
                 {
                     cancel.Cancel();

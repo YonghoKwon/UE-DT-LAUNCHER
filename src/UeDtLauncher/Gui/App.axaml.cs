@@ -100,7 +100,7 @@ public sealed partial class App : Application
         else
         {
             if (GuiInstance is { } instance) BindActivation(instance, window);
-            window.Opened += (_, _) => LauncherUpdateStartup.BeginStaging();
+            window.Opened += (_, _) => LauncherUpdateStartup.BeginStaging(announceStartupFailure: true);
         }
         desktop.Exit += (_, _) => LauncherUpdateStartup.EndStaging();
     }

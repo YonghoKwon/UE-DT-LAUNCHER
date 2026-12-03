@@ -74,6 +74,13 @@ public static class DoctorPresentation
         foreach (var check in report.Checks)
             text.Append('[').Append(check.State ?? "미검증").Append("] ").Append(check.Code ?? check.Name).Append(": ")
                 .AppendLine(check.Message).AppendLine(check.NextAction is null ? "" : $"  {check.ActionOwner}: {check.NextAction}");
+        if (report.LauncherUpdate is { } update)
+        {
+            text.Append("런처 업데이트 · ").Append(update.CheckedUtc?.ToString("O") ?? "기록 없음")
+                .Append(" · ").Append(update.Result).Append(" · ").Append(update.Reason);
+            if (update.HttpStatus is { } status) text.Append(" · HTTP ").Append(status);
+            text.AppendLine();
+        }
         text.Append("지원 ID: ").Append(report.SupportId ?? "미지원");
         return DiagnosticRedactor.Redact(text.ToString());
     }

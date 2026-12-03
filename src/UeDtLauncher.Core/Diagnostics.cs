@@ -12,6 +12,8 @@ public sealed record DoctorCheck(string Name, bool Success, string Message)
     public string? ActionOwner { get; init; }
     public string? NextAction { get; init; }
 }
+public sealed record LauncherUpdateCheck(DateTimeOffset? CheckedUtc, string Result, string Reason, int? HttpStatus);
+
 public sealed record DoctorReport(
     string GeneratedUtc,
     bool Healthy,
@@ -23,6 +25,8 @@ public sealed record DoctorReport(
     public string? SupportId { get; init; }
     public DoctorTarget? Target { get; init; }
     public ReleaseSelection? SelectedRelease {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LauncherUpdateCheck? LauncherUpdate { get; init; }
 }
 
 public static class LauncherDoctor
