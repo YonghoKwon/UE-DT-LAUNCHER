@@ -44,6 +44,7 @@ internal sealed class CredentialAuthority(AuthorityStore store)
     {
         store.CommitUnderHeldLock(writer, snapshot =>
         {
+            var document = Read(snapshot);
             var eventAction = action switch
             {
                 "revoke" => "client-revoked",
@@ -65,7 +66,6 @@ internal sealed class CredentialAuthority(AuthorityStore store)
             }
             if (action != "revoke" || events.Count == 0) return CommitPlan.Audit(events.ToArray());
             var client = clients.Single();
-            var document = Read(snapshot);
             for (var i = 0; i < document.DeviceKeys.Count; i++)
                 if (document.DeviceKeys[i].ClientId == client) document.DeviceKeys[i] = document.DeviceKeys[i] with { Revoked = true };
             for (var i = 0; i < document.Tokens.Count; i++)
