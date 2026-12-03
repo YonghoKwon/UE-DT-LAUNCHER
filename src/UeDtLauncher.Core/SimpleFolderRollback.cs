@@ -32,6 +32,7 @@ internal static class SimpleFolderRollback
     {
         if (backupId is not (null or PreviousId)) return false;
         using var service = RuntimeServiceState.Lock(config);
+        InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일");
         using var lease = InstallationMutationLease.AcquireMaintenance(config);
         _ = SimpleFolderSwap.Recover(layout, log);
         var preview = Preview(config, layout);
@@ -60,6 +61,7 @@ internal static class SimpleFolderRollback
             state.ManifestSha256 != ResumeCache.Digest(signed.Json) ||
             !await LauncherEngine.VerifySimplePayloadAsync(layout.Previous, signed.Manifest, token))
             throw new InvalidDataException("이전 폴더의 파일과 현재 서명 배포가 일치하지 않습니다.");
+        InstallPathLength.CheckWindowsFiles(layout.Root, signed.Manifest.Files.Select(file => file.Path));
         lease.Validate(config);
         if (Preview(config, layout)?.MetadataFingerprint != preview.MetadataFingerprint ||
             layout.Inventory(layout.Root, current, config.Security.MaxManifestFiles).Fingerprint != approved.Fingerprint)

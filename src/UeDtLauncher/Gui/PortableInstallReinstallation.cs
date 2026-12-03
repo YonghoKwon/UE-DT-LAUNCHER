@@ -21,7 +21,11 @@ internal sealed partial class PortableInstallLocation
         var source = retainedRelease is null ? original : ReadRetainedInstallation(original, retainedRelease);
         var paths = ReinstallPaths(source, retainedRelease is null ? null : original);
         var target = ResolveDestination(root, source.SimpleLayout is null ? original.SelectedRelease : null).Directory;
-        if (source.SimpleLayout is not null) SimpleInstallLayout.ValidateSeparation(source, target, paths);
+        if (source.SimpleLayout is not null)
+        {
+            SimpleInstallLayout.ValidateSeparation(source, target, paths);
+            SimpleFolderSwap.ValidatePaths(target);
+        }
         else
         {
             ProtectedInstallPath.Check(target, previous: false, paths);
@@ -76,6 +80,8 @@ internal sealed partial class PortableInstallLocation
         var destination = new Destination(choice, directory, source.StateRootDir, target.StagingDir,
             manifest.Manifest.Files.Sum(file => file.Size), manifest.Manifest.Files.Select(file => file.Path).ToArray(),
             ReinstallPaths(source, unmovedTarget), source);
+        if (target.SimpleLayout is { } targetSimple)
+            destination = destination.WithDetachedStage(targetSimple);
         destination = await CheckReinstallSpaceAsync(destination, manifest.Manifest, prior, token);
         return new(destination, target, manifest, key, journal, prior ?? intent, prior is not null, unmovedTarget);
     }
@@ -191,7 +197,10 @@ internal sealed partial class PortableInstallLocation
         ReinstallIntent? intent, CancellationToken token)
     {
         if (plan.ExistingConfiguration.SimpleLayout is not null)
+        {
             SimpleInstallLayout.ValidateSeparation(plan.ExistingConfiguration, plan.InstallDirectory, plan.ProtectedPaths);
+            SimpleFolderSwap.ValidatePaths(plan.InstallDirectory);
+        }
         if (intent is null)
         {
             ValidateDestination(plan, DiskSpace.AvailableBytes);

@@ -8,11 +8,6 @@ namespace UeDtLauncher.Gui;
 
 internal sealed partial class PortableInstallLocation
 {
-    private const int MaxWindowsPath = 259;
-    private const int MaxWindowsDirectory = 247;
-    private const int LinuxPathCapacity = 4096;
-    private const int MaxLinuxComponent = 255;
-    private static readonly string DownloadSuffix = ".download-" + new string('0', 32);
     private readonly string _configPath;
     private readonly string _physicalConfigPath;
     private readonly byte[] _original;
@@ -34,7 +29,14 @@ internal sealed partial class PortableInstallLocation
 
     internal sealed record Destination(string Root, string InstallDirectory, string StateRoot, string StagingDirectory,
         long PayloadBytes, IReadOnlyList<string> Files, IReadOnlyList<ProtectedInstallPath> ProtectedPaths,
-        LauncherConfig ExistingConfiguration);
+        LauncherConfig ExistingConfiguration, string? MaterializationDirectory = null)
+    {
+        internal Destination WithDetachedStage(SimpleInstallLayout layout)
+        {
+            var (_, install, staging) = layout.DetachedStagePaths(Guid.Empty.ToString("N"));
+            return this with { StagingDirectory = staging, MaterializationDirectory = install };
+        }
+    }
 
     private IEnumerable<ProtectedInstallPath> ConfigurationPaths(LauncherConfig config) =>
     [
@@ -292,10 +294,11 @@ internal sealed partial class PortableInstallLocation
             throw new IOException("선택한 설치 경로에 기존 파일이 있습니다. 다른 폴더를 선택해 주세요.");
         foreach (var file in plan.Files)
         {
-            var installed = SafePath.ResolveInside(plan.InstallDirectory, file);
-            var staging = SafePath.ResolveInside(plan.StagingDirectory, file) + DownloadSuffix;
-            if (PathTooLong(installed) || PathTooLong(staging))
-                throw new PathTooLongException("프로젝트 파일 경로가 너무 깁니다. 더 짧은 폴더를 선택해 주세요.");
+            InstallPathLength.Check(SafePath.ResolveInside(plan.InstallDirectory, file), preparation: false, fileName: Path.GetFileName(file));
+            if (plan.MaterializationDirectory is { } materialization)
+                InstallPathLength.Check(SafePath.ResolveInside(materialization, file), preparation: true);
+            var staging = SafePath.ResolveInside(plan.StagingDirectory, file);
+            InstallPathLength.Check(LauncherEngine.DownloadScratchPath(staging, Guid.Empty), preparation: true);
         }
 
         var bytes = checked(plan.PayloadBytes + plan.PayloadBytes / 10);
@@ -327,11 +330,6 @@ internal sealed partial class PortableInstallLocation
         if (free < required)
             throw new IOException($"디스크 여유 공간이 부족합니다. 약 {DiskSpace.FormatBytes(required)} 필요, {DiskSpace.FormatBytes(free)} 사용 가능.");
     }
-
-    private static bool PathTooLong(string path) => OperatingSystem.IsLinux()
-        ? Encoding.UTF8.GetByteCount(path) >= LinuxPathCapacity ||
-          path.Split('/').Any(part => Encoding.UTF8.GetByteCount(part) > MaxLinuxComponent)
-        : path.Length > MaxWindowsPath || Path.GetDirectoryName(path)!.Length > MaxWindowsDirectory;
 
     private static bool IsLocalDisk(string path) => OperatingSystem.IsLinux()
         ? DiskSpace.DriveFor(path)?.DriveType == DriveType.Fixed
