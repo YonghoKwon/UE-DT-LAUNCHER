@@ -90,9 +90,11 @@ public sealed class PortableInstallReinstallationTests
         var directory = Directory.CreateTempSubdirectory("ulr-");
         var root = directory.FullName;
         var longPathFixture = windowsLayout is not null;
-        const string assetPrefix = "Sample/Content/환경/대시보드/";
+        const string assetPrefix = "Sample/Content/환경/대시보드/합성_윈도우_이동_검증/";
         const string assetSuffix = "/상태_미리보기_Example.uasset";
         var asset = assetPrefix + new string('가', 132 - assetPrefix.Length - assetSuffix.Length) + assetSuffix;
+        if (longPathFixture)
+            Assert.All(asset.Split('/'), component => Assert.InRange(Encoding.UTF8.GetByteCount(component), 1, 255));
         const string overrideName = "UE_DT_AGENT_DATA_ROOT";
         const string credentialName = "reinstall-test";
         const string tokenValue = "isolated-test-credential";
