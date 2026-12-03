@@ -91,15 +91,22 @@ internal static partial class ClientEnrollment
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         using var lease = DistributionMaintenanceLease.Acquire(store.Root, false, create: false, openExistingLock: true);
         var snapshot = store.Authority.ReadSnapshot();
-        var (keys, tokens, revoked) = CredentialAuthority.ClientInventory(snapshot);
+        var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
+        return await ListClientsAsync(settings, CredentialAuthority.ClientInventory(snapshot, audit), audit, DateTimeOffset.UtcNow);
+    }
+
+    internal static async Task<ClientRow[]> ListClientsAsync(DistributionSettings settings,
+        (RegisteredDeviceKey[] Keys, CredentialMetadata[] Tokens, HashSet<string> Revoked) inventory,
+        IReadOnlyList<StoredAuthorityEvent> audit, DateTimeOffset now)
+    {
+        var (keys, tokens, revoked) = inventory;
         var policy = ParsePolicy(await ReadPolicyAsync(Path.GetFullPath(settings.PolicyPath)));
         var clients = policy.Clients.ToDictionary(row => row.Id, StringComparer.Ordinal);
-        var dates = store.Authority.ReadAudit(snapshot).Where(row => row.Action == "device-key-added")
+        var dates = audit.Where(row => row.Action == "device-key-added")
             .GroupBy(row => row.Job, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().At, StringComparer.Ordinal);
         var clientKeys = keys.ToLookup(row => row.ClientId, StringComparer.Ordinal);
         var ids = clients.Keys.Concat(keys.Select(row => row.ClientId)).Concat(tokens.Select(row => row.Client))
             .Concat(revoked).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
-        var now = DateTimeOffset.UtcNow;
         return ids.SelectMany(id => clientKeys[id].OrderBy(key => key.KeyId, StringComparer.Ordinal).DefaultIfEmpty().Select(key =>
         {
             var row = clients.GetValueOrDefault(id);

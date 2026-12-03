@@ -21,16 +21,19 @@ public static class StorageMaintenance
         var capacity = DiskCapacity.Read(settings.Root, LargestZip(releases), settings.DiskWarning);
         var releaseBytes = releases.ToDictionary(release => release.Directory, _ => 0L, IntakeJobs.PathComparer);
         var directories = DirectoryTotals(settings.Root, releaseBytes);
-        var projects = releases.GroupBy(release => release.Metadata.ProjectId, StringComparer.Ordinal)
+        var projects = ProjectTotals(releases, releaseBytes);
+        var counts = projects.SelectMany(project => project.Tracks).OrderBy(track => track.Track, StringComparer.Ordinal)
+            .Select(track => new StorageReleaseTrackCount(track.Track, track.ReleaseCount)).ToArray();
+        return new(snapshot is null ? 0 : IntakeJobs.Read(snapshot).Jobs.Count, directories, counts, capacity, projects, releaseBytes.Values.DefaultIfEmpty().Max());
+    });
+
+    internal static StorageProjectUsage[] ProjectTotals(IReadOnlyList<PublishedRelease> releases, IReadOnlyDictionary<string, long> releaseBytes) =>
+        releases.GroupBy(release => release.Metadata.ProjectId, StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => new StorageProjectUsage(group.Key, group.Sum(release => releaseBytes[release.Directory]), group.Count(),
                 group.GroupBy(Track, StringComparer.Ordinal).OrderBy(track => track.Key, StringComparer.Ordinal)
                     .Select(track => new StorageTrackUsage(track.Key, track.Sum(release => releaseBytes[release.Directory]), track.Count())).ToArray()))
             .ToArray();
-        var counts = projects.SelectMany(project => project.Tracks).OrderBy(track => track.Track, StringComparer.Ordinal)
-            .Select(track => new StorageReleaseTrackCount(track.Track, track.ReleaseCount)).ToArray();
-        return new(snapshot is null ? 0 : IntakeJobs.Read(snapshot).Jobs.Count, directories, counts, capacity, projects, releaseBytes.Values.DefaultIfEmpty().Max());
-    });
 
     internal static StorageDirectoryUsage[] DirectoryTotals(string root, Dictionary<string, long>? releaseBytes = null)
         => StorageUsageScan.Read(root, Areas, releaseBytes);
@@ -46,12 +49,20 @@ public static class StorageMaintenance
 
     internal static T Inspect<T>(DistributionSettings settings, Func<AuthoritySnapshot?, T> action)
     {
-        var root = Path.GetFullPath(settings.Root);
+        using var lease = OpenInspection(settings.Root, out var snapshot);
+        return action(snapshot);
+    }
+
+    internal static DistributionMaintenanceLease? OpenInspection(string root, out AuthoritySnapshot? snapshot)
+    {
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (!Directory.Exists(root)) throw new AuthorityRootException(AuthorityRootKind.MissingRoot, "The server root is unavailable.");
         if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new IOException("Storage usage refuses a linked root.");
-        if (!Directory.EnumerateFileSystemEntries(root).Any()) return action(null);
-        using var lease = DistributionMaintenanceLease.Acquire(root, false, create: false, openExistingLock: true);
-        return action(AuthorityStore.InspectExisting(root, validateHistory: false));
+        snapshot = null;
+        if (!Directory.EnumerateFileSystemEntries(root).Any()) return null;
+        var lease = DistributionMaintenanceLease.Acquire(root, false, create: false, openExistingLock: true);
+        try { snapshot = AuthorityStore.InspectExisting(root, validateHistory: false); return lease; }
+        catch { lease.Dispose(); throw; }
     }
 
     private static string Track(PublishedRelease release) => ReleaseRetention.Track(release.Metadata);
