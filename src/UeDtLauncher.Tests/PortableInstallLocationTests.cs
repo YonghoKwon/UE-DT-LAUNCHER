@@ -69,7 +69,7 @@ public sealed class PortableInstallLocationTests
         Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(plan, _ => null));
         PortableInstallLocation.ValidateDestination(plan, _ => 2200);
         var longFile = new string('a', 235) + ".bin";
-        var installError = Assert.Throws<PathTooLongException>(() => PortableInstallLocation.ValidateDestination(
+        var installError = Assert.Throws<InstallPathLengthException>(() => PortableInstallLocation.ValidateDestination(
             plan with { Files = [longFile] }, _ => long.MaxValue));
         Assert.Contains($"설치 파일 경로가 {Path.Combine(plan.InstallDirectory, longFile).Length}자로 한도 259자", installError.Message);
         Assert.Contains("더 짧은 설치 폴더", installError.Message);
@@ -88,7 +88,7 @@ public sealed class PortableInstallLocationTests
         using var fixture = new Fixture();
         var plan = fixture.Destination();
         var shortInstallDirectory = Path.Combine(Path.GetPathRoot(plan.InstallDirectory)!, Guid.NewGuid().ToString("N"));
-        var error = Assert.Throws<PathTooLongException>(() => PortableInstallLocation.ValidateDestination(
+        var error = Assert.Throws<InstallPathLengthException>(() => PortableInstallLocation.ValidateDestination(
             plan with { InstallDirectory = shortInstallDirectory, Files = [new string('a', 214)] }, _ => long.MaxValue));
         Assert.Contains(OperatingSystem.IsWindows()
             ? "설치 준비 경로의 폴더 또는 파일 이름이 256자로 한도 255자"
@@ -262,7 +262,7 @@ public sealed class PortableInstallLocationTests
         var change = await PortableInstallLocation.ReadAsync(fixture.ConfigPath, displayed, context, CancellationToken.None);
         var plan = fixture.Destination(bytes: 1000);
         Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(plan, _ => 2199));
-        Assert.Throws<PathTooLongException>(() => PortableInstallLocation.ValidateDestination(
+        Assert.Throws<InstallPathLengthException>(() => PortableInstallLocation.ValidateDestination(
             plan with { Files = [new string('각', 86)] }, _ => long.MaxValue));
         change.Apply(plan, CancellationToken.None);
         Assert.Equal(mode, File.GetUnixFileMode(fixture.ConfigPath));

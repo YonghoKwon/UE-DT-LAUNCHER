@@ -7,8 +7,27 @@
 - `VersionedReleasePaths.Bind`가 재설치 준비 경로를 `상태 루트/릴리스 키/loc/32자 세대/staging`에 둔다. 다운로드 이름에 `.download-`와 32자 식별자가 더해진다. Windows 설치 위치 검사는 이 준비 파일에도 앱 설치 파일의 259자 한도를 적용했다.
 - 단순 폴더 선택은 기존 버전별 준비 경로로 검사했다. 실제 단순 폴더 설치는 `상태 루트/simple/프로젝트/플랫폼/loc/32자 세대/work/32자 시도/staging`과 설치 폴더 옆 `.stage-<시도>`를 사용한다. 새 검사는 실제 두 경로의 길이로 계산한다.
 - 59자 합성 상태 루트와 132자 합성 한글 경로로 계산하면, 짧은 버전별 폴더의 설치 파일은 172자, 준비 다운로드 파일은 314자다. 단순 폴더의 설치는 138자, 교체 전 준비 파일은 177자, 다운로드 파일은 341자다.
-- 앱 설치 경로는 기존 Windows 259자와 상위 폴더 247자 한도를 적용한다. 런처의 준비에는 .NET 8 `System.IO`의 긴 경로 지원과 파일명 한도를 적용한다. 설정과 상태 경로에 Windows 장치 경로 접두사를 저장하거나 OS 정책을 변경할 필요가 없다. [Microsoft .NET 경로 규칙](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats)
-- 오류에 설치 또는 설치 준비, 실제 길이, 한도와 조치 방법을 표시한다. 전체 경로는 오류 문구에 포함하지 않는다.
+- 앱 설치 경로는 기존 Windows 259자와 상위 폴더 247자 한도를 적용한다. 런처의 준비에는 .NET 8 `System.IO`의 긴 경로 지원과 파일명 한도를 적용한다. 긴 절대 경로는 Win32 호출 직전에 `\\?\`를 붙인다. [경로 변환 소스](https://github.com/dotnet/runtime/blob/v8.0.34/src/libraries/Common/src/System/IO/PathInternal.Windows.cs#L79-L117), [CreateFileW](https://github.com/dotnet/runtime/blob/v8.0.34/src/libraries/Common/src/Interop/Windows/Kernel32/Interop.CreateFile.cs#L23-L43), [MoveFileExW](https://github.com/dotnet/runtime/blob/v8.0.34/src/libraries/Common/src/Interop/Windows/Kernel32/Interop.MoveFileEx.cs#L27-L37), [Microsoft .NET 경로 규칙](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats)
+- 오류에 설치 또는 설치 준비, 실제 길이, 한도와 조치 방법을 표시한다. 최종 설치 오류는 배포 파일의 이름도 표시하며 로컬 전체 경로는 포함하지 않는다.
+
+## Astra 리뷰 후속 검증
+
+- 위치 저장 이후 권장 버전이 바뀌어도 서명된 파일 목록으로 최종 경로를 검사한다. 단순 폴더는 다운로드와 새 폴더 생성 전에, 버전별 설치는 새 파일 다운로드와 적용 전에 검사한다. 추가 패키지 파일에도 적용 전에 같은 한도를 적용한다.
+- 단순 폴더의 교체 준비, 직전 보관, 보존, 잠금 이름을 실제 이름 생성 함수로 확인한다. ASCII 212자 폴더의 최장 이름은 255자다. 213자와 214자에서 `.preserved-<32자>`가 각각 256자와 257자가 되므로 폴더 선택 단계에서 차단한다.
+- 이 PC의 리뷰 시점 `LongPathsEnabled`는 1이다. 이전 직접 GUI·전체 시험의 실행 당시에는 값을 기록하지 않았다. 정책은 변경하지 않았다.
+- 이전에 게시한 General EXE `ceb502b24733fc550c588071511ff66b19840aeb63efa1db61325f4daea1c842`와 별도 .NET 8.0.34 시험 EXE의 Win32 매니페스트에서 `longPathAware` 옵트인이 없음을 확인했다. 별도 EXE의 367자 한글 경로에서 접두사 없는 `CreateFileW`는 오류 3으로 실패했고, 접두사를 붙인 같은 호출과 일반 경로를 받은 `System.IO`의 생성·읽기·복사·파일/디렉터리 이동·삭제가 성공했다. 첫 시도에서는 네이티브 오류를 206으로만 기대해 중단했다. 같은 파일을 접두사로 열어 대조한 뒤 경로 오류 3도 검증했다. 이 비교는 옵트인 없이 작동하는 대체 검증이다. 레지스트리 값 0 상태의 전체 런처 시험은 미실행이다.
+
+### 유사 결함 점검
+
+| 항목 | 확인 |
+|---|---|
+| 경로 비교 | 최종 설치 검사를 버전별 설치와 단순 폴더 설치·복원에 연결했다. 다운로드 준비 파일은 긴 경로를 사용한다. 교체 이름과 운영 코드에서 실제 만드는 이름의 계산을 공유한다. |
+| 선택 결속 | 서명·선택 검증 뒤 받은 파일 목록을 사용한다. 단순 폴더 전환 직전의 Manifest 재확인도 수행한다. |
+| 경합과 복구 | 설치 및 서비스 잠금 아래에서 검사한다. 기존 작업의 교체·복원 기록을 복구한 후 새 적용을 판단한다. 새 작업은 보관 폴더 이동이나 교체 기록 생성 전에 검사한다. |
+| 실패 시 원본 | 권장 업데이트의 260자 파일 경로와 248자 상위 경로에서 다운로드 요청 없이 중단됐다. 설정과 설치 상태, 기존 파일 및 직전 위치 상태를 비교했다. |
+| 정보 노출 | UI 및 CLI에는 파일 이름을 표시하고 선택한 로컬 전체 경로를 표시하지 않는다. |
+
+집중 시험 첫 실행에서 합성 스트리밍 설정의 초기 설치가 271자였고 새 실패 검사의 초기 빈 `.previous` 가정도 틀렸다. 초기 설치 대상만 별도 짧은 경로로 두고 보관 폴더의 전후 상태를 직접 비교하도록 고친 뒤 Windows 교차 볼륨 포함 123개가 통과했다.
 
 ## PR 열기 전 자체 점검
 
@@ -51,6 +70,9 @@
 | `DestinationChecksCombinedSpaceAndTheLongestProjectedFile` | 기존 설치 경로 거부를 유지하고 실제 길이·259자 한도·조치를 추가로 확인한다. |
 | `SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget` | 기존 배치를 유지하고 132자 자산을 사용하는 프로필형·런처 분리형 각 2건을 추가한다. |
 | `DestinationReportsTheDownloadScratchNameLimit` | 준비 파일 이름이 256자 또는 바이트일 때 255 한도와 조치가 표시되는 검사를 추가한다. |
+| `PreflightIncludesTheLongestSwapName` | 212자 폴더는 통과한다. 교체 준비 이름이 255자 이내인 213자와 214자 폴더도 보존 임시 이름이 한도를 넘으면 거부한다. |
+| `SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback` | 기존 복구·롤백 단언을 유지하고, 새 권장판의 최종 파일 260자와 상위 폴더 248자에서 중단과 원본 보존을 확인한다. |
+| 장경로 예외 단언과 스트리밍 합성 설정 | 명시한 길이 오류 타입을 확인한다. 스트리밍형의 설정·상태 분리를 유지하고 초기 설치 위치를 짧게 지정한다. |
 
 ## 정리 대상
 

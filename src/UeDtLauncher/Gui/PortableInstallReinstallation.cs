@@ -21,7 +21,11 @@ internal sealed partial class PortableInstallLocation
         var source = retainedRelease is null ? original : ReadRetainedInstallation(original, retainedRelease);
         var paths = ReinstallPaths(source, retainedRelease is null ? null : original);
         var target = ResolveDestination(root, source.SimpleLayout is null ? original.SelectedRelease : null).Directory;
-        if (source.SimpleLayout is not null) SimpleInstallLayout.ValidateSeparation(source, target, paths);
+        if (source.SimpleLayout is not null)
+        {
+            SimpleInstallLayout.ValidateSeparation(source, target, paths);
+            SimpleFolderSwap.ValidatePaths(target);
+        }
         else
         {
             ProtectedInstallPath.Check(target, previous: false, paths);
@@ -193,7 +197,10 @@ internal sealed partial class PortableInstallLocation
         ReinstallIntent? intent, CancellationToken token)
     {
         if (plan.ExistingConfiguration.SimpleLayout is not null)
+        {
             SimpleInstallLayout.ValidateSeparation(plan.ExistingConfiguration, plan.InstallDirectory, plan.ProtectedPaths);
+            SimpleFolderSwap.ValidatePaths(plan.InstallDirectory);
+        }
         if (intent is null)
         {
             ValidateDestination(plan, DiskSpace.AvailableBytes);

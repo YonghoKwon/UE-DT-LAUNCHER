@@ -1,0 +1,54 @@
+using System.Text;
+
+namespace UeDtLauncher;
+
+internal sealed class InstallPathLengthException(string message, string nextAction)
+    : PathTooLongException(message + " " + nextAction)
+{
+    internal string Cause => message;
+    internal string NextAction => nextAction;
+}
+
+internal static class InstallPathLength
+{
+    private const int MaxWindowsPath = 259;
+    private const int MaxWindowsDirectory = 247;
+    // System.IO adds the four-character extended-path prefix. Reserve it and the terminating NUL.
+    private const int MaxWindowsPreparationPath = 32762;
+    private const int MaxLinuxPath = 4095;
+    private const int MaxComponent = 255;
+
+    internal static void CheckWindowsFiles(string root, IEnumerable<string> files)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        foreach (var file in files)
+            Check(SafePath.ResolveInside(root, file), preparation: false, fileName: Path.GetFileName(file));
+    }
+
+    internal static void Check(string path, bool preparation, string? fileName = null, string? purpose = null)
+    {
+        var linux = OperatingSystem.IsLinux();
+        var length = linux ? Encoding.UTF8.GetByteCount(path) : path.Length;
+        var limit = linux ? MaxLinuxPath : preparation ? MaxWindowsPreparationPath : MaxWindowsPath;
+        var unit = linux ? "바이트" : "자";
+        var label = preparation ? "설치 준비" : "설치";
+        var item = fileName is null ? "" : $" 파일 이름: {fileName}.";
+        var remedy = purpose is not null || !preparation ? "더 짧은 설치 폴더를 선택해 주세요."
+            : "관리자에게 배포 파일 이름이나 준비 폴더 경로를 줄여 달라고 요청해 주세요.";
+        if (length > limit)
+            throw new InstallPathLengthException($"{purpose ?? label + " 파일"} 경로가 {length}{unit}로 한도 {limit}{unit}를 넘습니다.{item}", remedy);
+        if (!linux && !preparation)
+        {
+            var directoryLength = Path.GetDirectoryName(path)!.Length;
+            if (directoryLength > MaxWindowsDirectory)
+                throw new InstallPathLengthException($"설치 폴더 경로가 {directoryLength}자로 한도 {MaxWindowsDirectory}자를 넘습니다.{item}", remedy);
+        }
+        foreach (var part in path.Split(Path.DirectorySeparatorChar))
+        {
+            var componentLength = linux ? Encoding.UTF8.GetByteCount(part) : part.Length;
+            if (componentLength > MaxComponent)
+                throw new InstallPathLengthException($"{purpose ?? label + " 경로의 폴더 또는 파일"} 이름이 {componentLength}{unit}로 한도 {MaxComponent}{unit}를 넘습니다.{item}",
+                    purpose is null ? "관리자에게 이름을 줄여 달라고 요청해 주세요." : remedy);
+        }
+    }
+}

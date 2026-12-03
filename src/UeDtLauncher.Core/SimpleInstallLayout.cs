@@ -8,9 +8,11 @@ internal enum SimpleInstallSourceMatch { Default, SameTrack, ExactIfInstalled, E
 internal sealed record SimpleInstallLayout(string Root, string Generation, string StateDirectory)
 {
     internal const string Metadata = ".uedt-simple";
-    internal string Previous => Root + ".previous";
-    internal string LockPath => Root + ".launcher-lock";
+    internal string Previous => PreviousPath(Root);
+    internal string LockPath => SingleInstanceLock.LockPathFor(Root);
     internal string JournalPath => Path.Combine(StateDirectory, "swap.json");
+
+    internal static string PreviousPath(string root) => root + ".previous";
 
     internal static void RequireExactRelease(ReleaseSelection? actual, ReleaseSelection? expected)
     {
@@ -68,12 +70,12 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         }.Concat(config.Security.TrustedSigningKeys.Select(key => new ProtectedInstallPath("서명 공개 키 파일", key.PublicKeyPath)))
             .Concat(additionalPaths ?? []);
         ProtectedInstallPath.Check(directory, previous: false, protectedPaths);
-        ProtectedInstallPath.Check(directory + ".previous", previous: true, protectedPaths);
+        ProtectedInstallPath.Check(PreviousPath(directory), previous: true, protectedPaths);
         try
         {
             SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory);
-            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory + ".previous");
-            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory + ".launcher-lock");
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, PreviousPath(directory));
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, SingleInstanceLock.LockPathFor(directory));
         }
         catch (InvalidOperationException error)
         { throw new IOException("선택한 폴더 또는 연결된 보관·잠금 경로에 링크가 있습니다. 실제 폴더를 선택해 주세요.", error); }
@@ -82,7 +84,7 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
     internal (string State, string Install, string Staging) DetachedStagePaths(string attempt)
     {
         var state = SafePath.ResolveInside(StateDirectory, "work/" + attempt);
-        return (state, Root + ".stage-" + attempt, Path.Combine(state, "staging"));
+        return (state, SimpleFolderSwap.Stage(Root, attempt), Path.Combine(state, "staging"));
     }
 
     internal LauncherConfig CreateDetachedStage(LauncherConfig config, string attempt)

@@ -16,12 +16,24 @@ internal static class SimpleFolderSwap
         [property: JsonRequired] bool Rollback,
         [property: JsonRequired] bool Committed);
 
-    internal static string Stage(SimpleInstallLayout layout, string attempt) => layout.Root + ".stage-" + attempt;
-    private static string Retired(SimpleInstallLayout layout, string attempt) => layout.Root + ".previous-" + attempt;
+    internal static string Stage(string root, string attempt) => root + ".stage-" + attempt;
+    private static string Retired(string root, string attempt) => root + ".previous-" + attempt;
+    private static string Preserved(string root, string attempt) => root + ".preserved-" + attempt;
+
+    internal static void ValidatePaths(string root)
+    {
+        var attempt = Guid.Empty.ToString("N"); // Every generated attempt uses 32 characters.
+        InstallPathLength.Check(Preserved(root, attempt), preparation: true, purpose: "보존 임시 폴더");
+        InstallPathLength.Check(Retired(root, attempt), preparation: true, purpose: "직전 보관 임시 폴더");
+        InstallPathLength.Check(Stage(root, attempt), preparation: true, purpose: "설치 교체 준비 폴더");
+        InstallPathLength.Check(SimpleInstallLayout.PreviousPath(root), preparation: true, purpose: "직전 보관 폴더");
+        InstallPathLength.Check(SingleInstanceLock.LockPathFor(root), preparation: true, purpose: "설치 잠금 파일");
+    }
 
     internal static void Apply(SimpleInstallLayout layout, string attempt, string incoming, bool rollback, CancellationToken token,
         Action<string>? notice = null)
     {
+        ValidatePaths(layout.Root);
         var live = layout.ReadInstallation(layout.Root);
         var previous = layout.ReadInstallation(layout.Previous);
         var journal = new Journal(attempt, incoming, Directory.Exists(layout.Root), live?.Stamp,
@@ -29,8 +41,8 @@ internal static class SimpleFolderSwap
         Validate(journal);
         if (journal.HadLive) RequireIdentity(layout, layout.Root, journal.Live);
         if (journal.HadPrevious) RequireIdentity(layout, layout.Previous, journal.Previous);
-        var stage = Stage(layout, attempt);
-        var retired = Retired(layout, attempt);
+        var stage = Stage(layout.Root, attempt);
+        var retired = Retired(layout.Root, attempt);
         RequireAbsent(retired);
         if (rollback)
         {
@@ -69,8 +81,8 @@ internal static class SimpleFolderSwap
             throw new InvalidDataException("단순 폴더 기록을 확인할 수 없습니다.");
         var journal = JsonFiles.ReadAsync<Journal>(layout.JournalPath).GetAwaiter().GetResult();
         Validate(journal);
-        var stage = Stage(layout, journal.Attempt);
-        var retired = Retired(layout, journal.Attempt);
+        var stage = Stage(layout.Root, journal.Attempt);
+        var retired = Retired(layout.Root, journal.Attempt);
         if (journal.Committed)
         {
             RequireIdentity(layout, layout.Root, journal.Incoming);
@@ -126,7 +138,7 @@ internal static class SimpleFolderSwap
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
             InvalidDataException or InvalidOperationException or System.Text.Json.JsonException) { }
-        var preserved = layout.Root + ".preserved-" + journal.Attempt;
+        var preserved = Preserved(layout.Root, journal.Attempt);
         try { Move(retired, preserved); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { preserved = retired; }
         notice?.Invoke($"직전보다 오래된 폴더에 별도 파일이나 변경된 기록이 있어 보존했습니다. {preserved}");

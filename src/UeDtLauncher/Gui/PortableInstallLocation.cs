@@ -8,12 +8,6 @@ namespace UeDtLauncher.Gui;
 
 internal sealed partial class PortableInstallLocation
 {
-    private const int MaxWindowsPath = 259;
-    private const int MaxWindowsDirectory = 247;
-    // System.IO adds the four-character extended-path prefix. Reserve it and the terminating NUL.
-    private const int MaxWindowsPreparationPath = 32762;
-    private const int MaxLinuxPath = 4095;
-    private const int MaxPathComponent = 255;
     private readonly string _configPath;
     private readonly string _physicalConfigPath;
     private readonly byte[] _original;
@@ -300,11 +294,11 @@ internal sealed partial class PortableInstallLocation
             throw new IOException("선택한 설치 경로에 기존 파일이 있습니다. 다른 폴더를 선택해 주세요.");
         foreach (var file in plan.Files)
         {
-            CheckPathLength(SafePath.ResolveInside(plan.InstallDirectory, file), preparation: false);
+            InstallPathLength.Check(SafePath.ResolveInside(plan.InstallDirectory, file), preparation: false, fileName: Path.GetFileName(file));
             if (plan.MaterializationDirectory is { } materialization)
-                CheckPathLength(SafePath.ResolveInside(materialization, file), preparation: true);
+                InstallPathLength.Check(SafePath.ResolveInside(materialization, file), preparation: true);
             var staging = SafePath.ResolveInside(plan.StagingDirectory, file);
-            CheckPathLength(LauncherEngine.DownloadScratchPath(staging, Guid.Empty), preparation: true);
+            InstallPathLength.Check(LauncherEngine.DownloadScratchPath(staging, Guid.Empty), preparation: true);
         }
 
         var bytes = checked(plan.PayloadBytes + plan.PayloadBytes / 10);
@@ -335,31 +329,6 @@ internal sealed partial class PortableInstallLocation
             throw new IOException("디스크 여유 공간을 확인할 수 없습니다.");
         if (free < required)
             throw new IOException($"디스크 여유 공간이 부족합니다. 약 {DiskSpace.FormatBytes(required)} 필요, {DiskSpace.FormatBytes(free)} 사용 가능.");
-    }
-
-    private static void CheckPathLength(string path, bool preparation)
-    {
-        var linux = OperatingSystem.IsLinux();
-        var length = linux ? Encoding.UTF8.GetByteCount(path) : path.Length;
-        var limit = linux ? MaxLinuxPath : preparation ? MaxWindowsPreparationPath : MaxWindowsPath;
-        var unit = linux ? "바이트" : "자";
-        var label = preparation ? "설치 준비" : "설치";
-        var remedy = preparation ? "관리자에게 배포 파일 이름이나 준비 폴더 경로를 줄여 달라고 요청해 주세요."
-            : "더 짧은 설치 폴더를 선택해 주세요.";
-        if (length > limit)
-            throw new PathTooLongException($"{label} 파일 경로가 {length}{unit}로 한도 {limit}{unit}를 넘습니다. {remedy}");
-        if (!linux && !preparation)
-        {
-            var directoryLength = Path.GetDirectoryName(path)!.Length;
-            if (directoryLength > MaxWindowsDirectory)
-                throw new PathTooLongException($"설치 폴더 경로가 {directoryLength}자로 한도 {MaxWindowsDirectory}자를 넘습니다. {remedy}");
-        }
-        foreach (var part in path.Split(Path.DirectorySeparatorChar))
-        {
-            var componentLength = linux ? Encoding.UTF8.GetByteCount(part) : part.Length;
-            if (componentLength > MaxPathComponent)
-                throw new PathTooLongException($"{label} 경로의 폴더 또는 파일 이름이 {componentLength}{unit}로 한도 {MaxPathComponent}{unit}를 넘습니다. 관리자에게 이름을 줄여 달라고 요청해 주세요.");
-        }
     }
 
     private static bool IsLocalDisk(string path) => OperatingSystem.IsLinux()

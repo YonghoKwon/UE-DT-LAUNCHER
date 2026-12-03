@@ -118,6 +118,8 @@ public sealed class LauncherEngine : IDisposable
                 (stage, message, percent) => Log(stage, message, percent),
                 cancellationToken);
             var remoteManifest = manifestDocument.Manifest;
+            if (!_config.IsManagedDeployment && _ownedSimpleWork is null)
+                InstallPathLength.CheckWindowsFiles(_config.InstallDir, remoteManifest.Files.Select(file => file.Path));
             _readRetry.SetFileCount(remoteManifest.Files.Count);
             var manifestJson = manifestDocument.Json;
             ManifestSha256 = ResumeCache.Digest(manifestJson);
@@ -201,6 +203,7 @@ public sealed class LauncherEngine : IDisposable
             throw new InvalidOperationException("단순 폴더에는 인증된 서명 파일 배포를 설치해 주세요.");
         if (RuntimeServiceState.RequireRelocationSource(_config, selection.Version) is not null)
             throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
+        InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일");
         using var lease = InstallationMutationLease.Acquire(_config);
         var sourceMatch = _config.SimpleSourceMatch;
         if (sourceMatch is (SimpleInstallSourceMatch.Exact or SimpleInstallSourceMatch.SameTrack) &&
@@ -221,6 +224,7 @@ public sealed class LauncherEngine : IDisposable
         ManifestSha256 = ResumeCache.Digest(manifest.Json);
         if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
             throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
+        InstallPathLength.CheckWindowsFiles(layout.Root, manifest.Manifest.Files.Select(file => file.Path));
         if (!_config.RepairMode && live?.Release == selection &&
             (await TryLoadInstallStateAsync(token))?.ManifestSha256 == ManifestSha256 &&
             await VerifySimplePayloadAsync(layout.Root, manifest.Manifest, token))
@@ -230,6 +234,7 @@ public sealed class LauncherEngine : IDisposable
             return manifest.Manifest;
         }
 
+        SimpleFolderSwap.ValidatePaths(layout.Root);
         var approved = await layout.ReviewFilesAsync(_config, live, token);
         var attempt = Guid.NewGuid().ToString("N");
         var stagedConfig = layout.CreateDetachedStage(_config, attempt);
@@ -1141,7 +1146,8 @@ public sealed class LauncherEngine : IDisposable
                     package,
                     expandedDir,
                     manifestPaths,
-                    packagePaths));
+                    packagePaths,
+                    _config.IsManagedDeployment ? null : _config.InstallDir));
                 prepared.AppliedPackageHashes[package.Id] = package.Sha256;
                 _readRetry.FileCompleted();
             }
@@ -1160,7 +1166,8 @@ public sealed class LauncherEngine : IDisposable
         LauncherPackage package,
         string expandedDir,
         IReadOnlySet<string> manifestPaths,
-        ISet<string> packagePaths)
+        ISet<string> packagePaths,
+        string? portableInstallDir = null)
     {
         var files = new List<PreparedPackageFile>();
         var localPaths = new HashSet<string>(
@@ -1186,6 +1193,8 @@ public sealed class LauncherEngine : IDisposable
             files.Add(new PreparedPackageFile(package.Id, sourcePath, installRelative));
         }
 
+        if (portableInstallDir is not null)
+            InstallPathLength.CheckWindowsFiles(portableInstallDir, files.Select(file => file.RelativeInstallPath));
         foreach (var file in files) packagePaths.Add(file.RelativeInstallPath);
         return files;
     }

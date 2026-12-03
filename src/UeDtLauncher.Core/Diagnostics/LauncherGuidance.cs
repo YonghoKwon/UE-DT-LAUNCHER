@@ -5,6 +5,12 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
     public static LauncherGuidance For(Exception error)
     {
         var code = LauncherFailure.Code(error);
+        if (code == "install-path-too-long")
+        {
+            for (Exception? current = error; current is not null; current = current.InnerException)
+                if (current is InstallPathLengthException length)
+                    return new(DiagnosticRedactor.Redact(length.Cause), length.NextAction, "user");
+        }
         var guidance = For(code);
         if (DeviceAuthenticationDiagnostics.IdentityFrom(error) is { } identity)
         {

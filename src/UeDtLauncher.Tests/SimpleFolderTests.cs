@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using UeDtLauncher.Gui;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -29,7 +30,7 @@ public sealed class SimpleFolderTests
             var live = Guid.NewGuid().ToString("N");
             var previous = Guid.NewGuid().ToString("N");
             var attempt = Guid.NewGuid().ToString("N");
-            var stage = SimpleFolderSwap.Stage(layout, attempt);
+            var stage = SimpleFolderSwap.Stage(layout.Root, attempt);
             void Payload(string folder, string stamp, string version)
             {
                 var metadata = Directory.CreateDirectory(Path.Combine(folder, SimpleInstallLayout.Metadata)).FullName;
@@ -61,10 +62,49 @@ public sealed class SimpleFolderTests
         finally { directory.Delete(recursive: true); }
     }
 
-    [Fact]
-    public async Task SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback()
+    [Theory]
+    [InlineData(212, 255)]
+    [InlineData(213, 256)]
+    [InlineData(214, 257)]
+    public async Task PreflightIncludesTheLongestSwapName(int folderLength, int preservedLength)
+    {
+        var root = Directory.CreateTempSubdirectory("uedt-swap-length-");
+        try
+        {
+            var path = Path.Combine(root.FullName, new string('a', folderLength));
+            var cfgPath = Path.Combine(root.FullName, "launcher.json");
+            var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+            var config = new LauncherConfig { ProjectId = "demo" };
+            await JsonFiles.WriteAsync(cfgPath, config);
+            var original = await File.ReadAllBytesAsync(cfgPath);
+            var context = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null, null);
+            var location = await PortableInstallLocation.ReadAsync(cfgPath, config, context, CancellationToken.None);
+            Directory.CreateDirectory(path);
+            Assert.InRange(Path.GetFileName(SimpleFolderSwap.Stage(path, new string('0', 32))).Length, 1, 255);
+            if (preservedLength == 255)
+                location.PreflightSimpleFolder(path);
+            else
+            {
+                var error = Assert.Throws<InstallPathLengthException>(() => location.PreflightSimpleFolder(path));
+                var unit = OperatingSystem.IsWindows() ? "자" : "바이트";
+                Assert.Contains($"보존 임시 폴더 이름이 {preservedLength}{unit}로 한도 255{unit}", error.Message);
+            }
+            Assert.Equal(original, await File.ReadAllBytesAsync(cfgPath));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(path));
+            Assert.False(Directory.Exists(SimpleInstallLayout.PreviousPath(path)));
+            Assert.False(File.Exists(SingleInstanceLock.LockPathFor(path)));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(260)]
+    [InlineData(248)]
+    public async Task SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback(int rejectedLength)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        if (rejectedLength != 0 && !OperatingSystem.IsWindows()) return;
         using var certificate = Certificate();
         using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var root = Directory.CreateTempSubdirectory("uedt-simple-");
@@ -193,6 +233,43 @@ public sealed class SimpleFolderTests
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal(destination, first.InstallDir);
             Assert.NotNull(first.SimpleLayout);
+            if (rejectedLength != 0)
+            {
+                var before = await File.ReadAllBytesAsync(configPath);
+                var existingState = await File.ReadAllBytesAsync(first.InstallStatePath);
+                var previousBefore = Directory.Exists(first.SimpleLayout!.Previous);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(first.SimpleLayout.Previous));
+                var path = rejectedLength == 260
+                    ? new string('a', rejectedLength - destination.Length - 1 - ".uasset".Length) + ".uasset"
+                    : new string('a', rejectedLength - destination.Length - 1) + "/ui.uasset";
+                var recommendedManifest = JsonSerializer.Deserialize<LauncherManifest>(manifests["2.0.0"], JsonFiles.Options)!;
+                recommendedManifest.Files.Add(new ManifestFile
+                {
+                    Path = path, Url = $"{origin}/files/2.0.0/required.txt", Size = requiredBytes.Length,
+                    Sha256 = Convert.ToHexString(SHA256.HashData(requiredBytes))
+                });
+                manifests["2.0.0"] = JsonSerializer.Serialize(recommendedManifest, JsonFiles.Options);
+                Recommend("2.0.0", 2);
+                var next = await Current();
+                var error = await Assert.ThrowsAsync<InstallPathLengthException>(() => Install(next));
+                var length = rejectedLength == 260 ? "설치 파일 경로가 260자로 한도 259자" : "설치 폴더 경로가 248자로 한도 247자";
+                var friendly = LauncherUiError.From(error);
+                Assert.Equal("install-path-too-long", friendly.Code);
+                Assert.Contains(length, friendly.Message);
+                Assert.Contains(Path.GetFileName(path), friendly.Message);
+                Assert.DoesNotContain(destination, friendly.Message);
+                using var cli = new StringWriter();
+                CliErrors.Write(cli, error);
+                Assert.Contains(length, cli.ToString());
+                Assert.Equal(0, Volatile.Read(ref v2EntryReads));
+                Assert.Equal(before, await File.ReadAllBytesAsync(configPath));
+                Assert.Equal(existingState, await File.ReadAllBytesAsync(first.InstallStatePath));
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+                Assert.Equal(previousBefore, Directory.Exists(first.SimpleLayout.Previous));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(first.SimpleLayout.Previous));
+                Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.stage-*"));
+                return;
+            }
             var removed = await Current();
             using (var http = SecureHttpClientFactory.Create(removed))
             {

@@ -234,6 +234,7 @@ public sealed class PortableInstallReinstallationTests
                 historical["security"]!.AsObject().Remove("sevenZipExecutablePath");
                 if (longPathFixture)
                 {
+                    historical["installDir"] = Path.Combine(root, "a");
                     historical["stateRootDir"] = Path.Combine(profile, ".state");
                     // Force writes through the manifest-relative download scratch path.
                     historical["performance"]!.AsObject()["resumeCacheBytes"] = 0;
@@ -272,7 +273,7 @@ public sealed class PortableInstallReinstallationTests
                 var oldContext = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null,
                     source.SelectedRelease);
                 var oldDisplay = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
-                Assert.Equal((3, "request-signature-v1", "portable", "app", ".state", "logs"),
+                Assert.Equal((3, "request-signature-v1", "portable", longPathFixture ? Path.Combine(root, "a") : "app", ".state", "logs"),
                     (oldDisplay.SchemaVersion, oldDisplay.Security.AuthenticationMode, oldDisplay.DeploymentMode,
                         oldDisplay.InstallDir, longPathFixture ? Path.GetFileName(oldDisplay.StateRootDir) : oldDisplay.StateRootDir,
                         oldDisplay.LogDir));

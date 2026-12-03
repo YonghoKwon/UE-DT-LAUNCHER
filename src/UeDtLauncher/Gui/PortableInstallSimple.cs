@@ -24,7 +24,8 @@ internal sealed partial class PortableInstallLocation
     private static void ValidateSimpleDestination(Destination plan, Func<string, long?> available)
     {
         SimpleInstallLayout.ValidateSeparation(plan.ExistingConfiguration, plan.Root, plan.ProtectedPaths);
-        SimpleFolderSwap.RequireAbsent(plan.Root + ".previous");
+        SimpleFolderSwap.ValidatePaths(plan.Root);
+        SimpleFolderSwap.RequireAbsent(SimpleInstallLayout.PreviousPath(plan.Root));
         ValidateDestination(plan, available);
     }
 
