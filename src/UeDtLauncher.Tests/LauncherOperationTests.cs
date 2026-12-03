@@ -153,6 +153,8 @@ public sealed class LauncherOperationTests : IDisposable
         var original = await File.ReadAllBytesAsync(path);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             registry.ResolveRelocationRecordAsync(expected with { UpdatedAtUtc = "" }, owner, null));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            registry.ResolveRelocationRecordAsync(expected with { Selection = Release with { Channel = "beta" } }, owner, null));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             registry.ResolveRelocationRecordAsync(expected, owner with { Owner = "other" }, null));
         await Assert.ThrowsAsync<IOException>(() => registry.ResolveRelocationRecordAsync(expected, owner,

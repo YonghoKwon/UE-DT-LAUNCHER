@@ -140,6 +140,9 @@ public sealed class SimpleFolderTests
                     Files = files
                 }, JsonFiles.Options);
             }
+            var betaManifest = JsonSerializer.Deserialize<LauncherManifest>(manifests["1.0.0"], JsonFiles.Options)!;
+            betaManifest.Channel = "beta";
+            manifests["beta"] = JsonSerializer.Serialize(betaManifest, JsonFiles.Options);
             void Recommend(string version, int sequence)
             {
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(new DistributionCatalog
@@ -150,6 +153,10 @@ public sealed class SimpleFolderTests
                     {
                         Version = item, Platform = platform, IsLatest = item == version,
                         ManifestUrl = $"{origin}/manifest/{item}", ManifestSignatureUrl = $"{origin}/signature/{item}"
+                    }).Append(new()
+                    {
+                        Channel = "beta", Version = "1.0.0", Platform = platform, IsLatest = true,
+                        ManifestUrl = $"{origin}/manifest/beta", ManifestSignatureUrl = $"{origin}/signature/beta"
                     }).ToList() }]
                 }, JsonFiles.Options);
                 var signature = JsonSerializer.Serialize(new DetachedSignatureEnvelope { KeyId = keyId, Signature = Sign(bytes) },
@@ -186,6 +193,45 @@ public sealed class SimpleFolderTests
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal(destination, first.InstallDir);
             Assert.NotNull(first.SimpleLayout);
+            var beta = await LauncherPaths.LoadResolvedAsync(configPath);
+            beta.Channel = "beta";
+            beta.RequestedVersion = "1.0.0";
+            beta.VersionPolicy = "exact";
+            using (var betaHttp = SecureHttpClientFactory.Create(beta))
+            {
+                await CatalogResolver.ResolveAsync(beta, betaHttp);
+                Assert.Equal(first.SelectedRelease! with { Channel = "beta" }, beta.SelectedRelease);
+                var remote = await ManifestDownloader.DownloadAsync(beta, betaHttp);
+                var status = await ManagedProjectStatusInspector.InspectAsync(beta, remote.Manifest);
+                Assert.Equal("1.0.0", status.InstalledVersion);
+                Assert.True(status.IsInstalled);
+                Assert.True(status.UpdateRequired);
+                Assert.Equal(0, status.ChangedFiles);
+                var live = first.SimpleLayout!.ReadInstallation(destination);
+                var previousExists = Directory.Exists(first.SimpleLayout.Previous);
+                var previousEntries = previousExists ? Directory.GetFileSystemEntries(first.SimpleLayout.Previous) : [];
+                var configBytes = await File.ReadAllBytesAsync(configPath);
+                beta.RepairMode = true;
+                beta.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
+                await Assert.ThrowsAsync<InvalidDataException>(() => Install(beta));
+                beta.SimpleSourceMatch = SimpleInstallSourceMatch.Default;
+                await Assert.ThrowsAsync<InvalidDataException>(() => Install(beta));
+                var actor = RuntimeIdentities.Current();
+                var registry = new OperationRegistry(Path.Combine(first.StateRootDir, "operations"));
+                var id = Guid.NewGuid().ToString("N");
+                using (var operation = registry.Begin(id, actor, beta.SelectedRelease))
+                {
+                    operation.Bind(beta.SelectedRelease, ResumeCache.Digest(remote.Json));
+                    operation.Finish(false, failed: true);
+                }
+                Assert.Equal(1, await Program.MainAsync(["operation", "resume", "--id", id, "--config", configPath]));
+                Assert.Equal(live, first.SimpleLayout.ReadInstallation(destination));
+                Assert.Equal("Failed", registry.Inspect(id, actor).Phase);
+                Assert.Equal(configBytes, await File.ReadAllBytesAsync(configPath));
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+                Assert.Equal(previousExists, Directory.Exists(first.SimpleLayout.Previous));
+                if (previousExists) Assert.Equal(previousEntries, Directory.GetFileSystemEntries(first.SimpleLayout.Previous));
+            }
             first.RuntimeData = new RuntimeDataOptions { Enabled = true, RootDirectory = Path.Combine(root.FullName, "runtime-user-data") };
             var requester = RuntimeIdentities.Current();
             var data = Assert.IsType<RuntimeDataPlan>(RuntimeDataPolicy.Plan(first, requester, Guid.NewGuid().ToString("N")));
@@ -285,6 +331,15 @@ public sealed class SimpleFolderTests
             Assert.False(File.Exists(notes));
             var preview = Assert.IsType<RollbackPreview>(await BackupManager.ReadSelectionPreviewAsync(second));
             Assert.Equal("1.0.0", preview.RestoreVersion);
+            var previousFolder = second.SimpleLayout!.Previous;
+            var previousMarker = Path.Combine(previousFolder, SimpleInstallLayout.Metadata, "identity.json");
+            var originalMarker = await File.ReadAllBytesAsync(previousMarker);
+            var previous = second.SimpleLayout.ReadInstallation(previousFolder)!;
+            await JsonFiles.WriteAsync(previousMarker, previous with { Release = previous.Release with { Channel = "beta" } });
+            await Assert.ThrowsAsync<RollbackPreviewChangedException>(() => BackupManager.RestoreSelectionAsync(second, preview.BackupId,
+                expectedFingerprint: preview.MetadataFingerprint));
+            Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(firstPath));
+            await File.WriteAllBytesAsync(previousMarker, originalMarker);
             Assert.True(await BackupManager.RestoreSelectionAsync(second, preview.BackupId,
                 expectedFingerprint: preview.MetadataFingerprint));
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));

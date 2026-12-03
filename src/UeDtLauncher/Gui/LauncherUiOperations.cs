@@ -96,6 +96,8 @@ internal static class LauncherUiOperations
         if(resumed is null)return null;
         if(!CanResume(resumed,context.Selection))throw new InvalidDataException("재개할 작업과 선택한 배포가 다릅니다.");
         config.RepairMode=resumed.Command=="repair";config.LaunchAfterUpdate=false;config.ExpectedResumeManifestSha256=resumed.ManifestSha256;
+        if (!context.Managed)
+            config.SimpleSourceMatch = config.RepairMode ? SimpleInstallSourceMatch.Exact : SimpleInstallSourceMatch.SameTrack;
         return resumed;
     }
     internal static LauncherTroubleshootAction TroubleshootAction(ManagedProjectStatus status) =>

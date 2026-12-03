@@ -3,12 +3,20 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
+internal enum SimpleInstallSourceMatch { Default, SameTrack, ExactIfInstalled, Exact }
+
 internal sealed record SimpleInstallLayout(string Root, string Generation, string StateDirectory)
 {
     internal const string Metadata = ".uedt-simple";
     internal string Previous => Root + ".previous";
     internal string LockPath => Root + ".launcher-lock";
     internal string JournalPath => Path.Combine(StateDirectory, "swap.json");
+
+    internal static void RequireExactRelease(ReleaseSelection? actual, ReleaseSelection? expected)
+    {
+        if (expected is null || actual != expected)
+            throw new InvalidDataException("현재 단순 폴더에 설치한 배포가 작업 대상과 일치하지 않습니다.");
+    }
 
     internal sealed record Installation(string Stamp, string Generation, ReleaseSelection Release, string CreatedAtUtc,
         string? ManifestSha256 = null, string? StateSha256 = null);

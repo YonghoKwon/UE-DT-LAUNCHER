@@ -66,6 +66,7 @@ public static partial class Program
             config.ProjectId = previous.Selection.ProjectId; config.Environment = previous.Selection.Environment; config.Channel = previous.Selection.Channel;
             config.TargetPlatform = previous.Selection.Platform; config.VersionPolicy = "exact"; config.RequestedVersion = previous.Selection.Version;
             config.ExpectedResumeManifestSha256 = previous.ManifestSha256; config.RepairMode = previous.Command == "repair";
+            config.SimpleSourceMatch = config.RepairMode ? SimpleInstallSourceMatch.Exact : SimpleInstallSourceMatch.SameTrack;
         }
         if (repair) config.RepairMode = true;
         if (noLaunch) config.LaunchAfterUpdate = false;

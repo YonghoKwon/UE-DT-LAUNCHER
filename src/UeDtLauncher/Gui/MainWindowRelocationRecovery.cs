@@ -172,6 +172,7 @@ public sealed partial class MainWindow
                 LauncherUiOperationResult repaired;
                 try
                 {
+                    result.Config.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
                     repaired = await _uiBackend.ExecuteAsync(context, result.Config, repair: true, launch: false,
                         CreateUiProgress(), _fileLogger, cancellation.Token);
                 }
@@ -235,6 +236,8 @@ public sealed partial class MainWindow
                 Runtime.State: RuntimeState.Quiescent or RuntimeState.Running } ||
             result.Status.InstalledVersion != context.RequestedVersion)
             throw new InvalidDataException("완료한 버전의 설치 상태를 확인할 수 없습니다.");
+        if (result.Config.SimpleLayout is { } layout)
+            SimpleInstallLayout.RequireExactRelease(layout.ReadInstallation(layout.Root)?.Release, context.Selection);
         return result;
     }
 

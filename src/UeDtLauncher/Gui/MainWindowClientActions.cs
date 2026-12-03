@@ -387,6 +387,9 @@ public sealed partial class MainWindow : Window
             checkedResult = await _uiBackend.CheckAsync(context, config, CreateUiProgress(history), cancellation.Token);
             ValidateUiResult(context, checkedResult); _viewModel.RequireRuntimeQuiescent(checkedResult.Runtime);
             var action = LauncherUiOperations.TroubleshootAction(checkedResult.Status);
+            if (action == LauncherTroubleshootAction.Repair && config.SimpleLayout is { } simple &&
+                simple.ReadInstallation(simple.Root)?.Release != context.Selection)
+                action = LauncherTroubleshootAction.OfferInstall;
             if (action == LauncherTroubleshootAction.Repair)
             {
                 repairAttempted = true;

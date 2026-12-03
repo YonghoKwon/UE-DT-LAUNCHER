@@ -72,6 +72,7 @@ internal sealed partial class PortableInstallLocation
         target.LaunchAfterUpdate = false;
         target.Performance.ReusePreviousInstallations = false;
         target.ExpectedResumeManifestSha256 = intent.ManifestHash;
+        target.SimpleSourceMatch = SimpleInstallSourceMatch.ExactIfInstalled;
         var destination = new Destination(choice, directory, source.StateRootDir, target.StagingDir,
             manifest.Manifest.Files.Sum(file => file.Size), manifest.Manifest.Files.Select(file => file.Path).ToArray(),
             ReinstallPaths(source, unmovedTarget), source);
@@ -179,6 +180,7 @@ internal sealed partial class PortableInstallLocation
                 if (second is not null) secondLease!.Validate(second);
                 targetLease.Validate(plan.Target);
                 RequireReinstallIdle(source);
+                RequireSimpleReinstallSource(source);
                 if (unmovedTarget is not null) RequireUninstalledTarget(unmovedTarget);
                 ValidateTargetInventory(plan, allowOwner: false);
             });
@@ -283,6 +285,7 @@ internal sealed partial class PortableInstallLocation
         RuntimeStore.RequireQuiescent(source);
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(source.InstallDir)!, source.InstallDir);
         SafePath.EnsureNoReparsePoints(source.SimpleLayout?.Root ?? source.StateRootDir, source.InstallStatePath);
+        RequireSimpleReinstallSource(source);
         var state = await JsonFiles.ReadAsync<InstallState>(source.InstallStatePath, token);
         var installed = await JsonFiles.ReadAsync<LauncherManifest>(source.InstalledManifestPath, token);
         LauncherEngine.ValidateManifest(installed, source);
@@ -298,6 +301,12 @@ internal sealed partial class PortableInstallLocation
             if (service is not null) throw new InvalidOperationException("무인 서비스가 사용하는 배포는 기존 설치 위치에서 관리해 주세요.");
         }
         return service;
+    }
+
+    private static void RequireSimpleReinstallSource(LauncherConfig config)
+    {
+        if (config.SimpleLayout is { } layout)
+            SimpleInstallLayout.RequireExactRelease(layout.ReadInstallation(layout.Root)?.Release, config.SelectedRelease);
     }
 
     private static void RequireUninstalledTarget(LauncherConfig config)
