@@ -82,6 +82,86 @@ public sealed class ProjectCardsTests
     }
 
     [AvaloniaFact]
+    public async Task RelocationResumeFollowUpWaitsForTheResumedReleaseInsteadOfTheRecommendation()
+    {
+        using var fixture = new Fixture { Allowed = ["a"], RecommendedVersion = "1.1.0" };
+        fixture.Backend.RecommendationInstalled = true;
+        await fixture.Refresh();
+        var recommended = Assert.IsType<ReleaseSelection>(Assert.Single(fixture.Backend.CheckedSelections));
+        var resumed = recommended with { Version = "1.0.0" };
+        var error = new AgentOperationException("file-access-denied", "resume-support-fixture", "Synthetic follow-up failure");
+        var notice = fixture.Window.RecordRelocationResumeFollowUp(resumed, new("Inspection", error));
+        Assert.Contains("1.0.0", notice);
+        Assert.Contains("지원 ID: resume-support-fixture", notice);
+        var followUp = typeof(MainWindow).GetField("_readOnlyRecoveryFollowUp",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        fixture.Backend.CheckedSelections.Clear();
+        fixture.Backend.ReturnedReadback = recommended;
+        await fixture.Refresh();
+        Assert.Equal(resumed, Assert.Single(fixture.Backend.CheckedSelections));
+        Assert.Equal(true, followUp.GetValue(fixture.Window));
+        Assert.Contains(fixture.Texts(), text => text.Contains("지원 ID: resume-support-fixture", StringComparison.Ordinal));
+
+        fixture.Backend.ReturnedReadback = null;
+        fixture.Backend.DeniedReadback = resumed;
+        await fixture.Refresh();
+        Assert.Equal(true, followUp.GetValue(fixture.Window));
+        Assert.Equal(new[] { resumed, resumed }, fixture.Backend.CheckedSelections);
+
+        fixture.Backend.DeniedReadback = null;
+        await fixture.Refresh();
+        Assert.Equal(new[] { resumed, resumed, resumed }, fixture.Backend.CheckedSelections);
+        Assert.Equal(false, followUp.GetValue(fixture.Window));
+        Assert.DoesNotContain(fixture.Texts(), text => text.Contains("지원 ID: resume-support-fixture", StringComparison.Ordinal));
+        Assert.Equal(0, fixture.Backend.Executions);
+    }
+
+    [AvaloniaFact]
+    public async Task DamagedRelocationResumeOffersExplicitRepairForTheResumedRelease()
+    {
+        using var fixture = new Fixture { Allowed = ["a"], RecommendedVersion = "1.1.0" };
+        fixture.Backend.RecommendationInstalled = true;
+        await fixture.Refresh();
+        var recommended = Assert.IsType<ReleaseSelection>(Assert.Single(fixture.Backend.CheckedSelections));
+        var resumed = recommended with { Version = "1.0.0" };
+        fixture.Backend.CheckedSelections.Clear();
+        fixture.Backend.DamagedReadback = resumed;
+        fixture.Window.RecordRelocationResumeFollowUp(resumed, null);
+        await fixture.Refresh();
+
+        Assert.Contains(fixture.Texts(), text => text.Contains("1.0.0 복구 필요", StringComparison.Ordinal));
+        Assert.Equal("1.0.0 파일 복구", AutomationProperties.GetName(fixture.Find<Button>("relocation-resume-repair")));
+        Assert.Equal(0, fixture.Backend.Executions);
+
+        fixture.Backend.DeniedReadback = resumed;
+        var checks = fixture.Backend.Checks.Count;
+        Click(fixture.Find<Button>("relocation-resume-repair"));
+        await WaitFor(() => fixture.Backend.Checks.Count > checks && !fixture.Model.Running);
+        Assert.Empty(fixture.Window.OwnedWindows);
+        Assert.Equal(0, fixture.Backend.Executions);
+
+        fixture.Backend.DeniedReadback = null;
+        Click(fixture.Find<Button>("relocation-resume-repair"));
+        await WaitFor(() => fixture.Window.OwnedWindows.Any());
+        var cancel = Assert.Single(fixture.Window.OwnedWindows);
+        Assert.Contains(cancel.GetLogicalDescendants().OfType<TextBlock>(), text => text.Text == "1.0.0");
+        Click(cancel.GetLogicalDescendants().OfType<Button>().Single(button => Id(button) == "dialog-cancel"));
+        await WaitFor(() => !fixture.Model.Running);
+        Assert.Equal(0, fixture.Backend.Executions);
+
+        Click(fixture.Find<Button>("relocation-resume-repair"));
+        await WaitFor(() => fixture.Window.OwnedWindows.Any());
+        var confirm = Assert.Single(fixture.Window.OwnedWindows);
+        Click(confirm.GetLogicalDescendants().OfType<Button>().Single(button => Id(button) == "dialog-confirm"));
+        await WaitFor(() => fixture.Backend.Executions == 1 && !fixture.Model.Running);
+        Assert.Equal(resumed, fixture.Backend.ExecutedSelection);
+        Assert.True(fixture.Backend.ExecutedRepair);
+        Assert.All(fixture.Backend.CheckedSelections, selection => Assert.Equal(resumed, selection));
+        Assert.DoesNotContain(fixture.Controls(), control => Id(control) == "relocation-resume-repair");
+    }
+
+    [AvaloniaFact]
     public async Task TrayRestoresCardImagesWithoutRecheckingProjectStatus()
     {
         using var fixture = new Fixture();
@@ -906,6 +986,8 @@ public sealed class ProjectCardsTests
         public List<string> Checks { get; } = [];
         public List<ReleaseSelection?> CheckedSelections { get; } = [];
         public ReleaseSelection? DeniedReadback { get; set; }
+        public ReleaseSelection? ReturnedReadback { get; set; }
+        public ReleaseSelection? DamagedReadback { get; set; }
         public List<ReleaseSelection> RuntimeReads { get; } = [];
         public TaskCompletionSource? FirstCheck { get; set; }
         public Dictionary<int, TaskCompletionSource> CheckBarriers { get; } = new();
@@ -924,6 +1006,7 @@ public sealed class ProjectCardsTests
         public int Launches { get; private set; }
         public string? ExecutedProject { get; private set; }
         public ReleaseSelection? ExecutedSelection { get; private set; }
+        public bool ExecutedRepair { get; private set; }
         public ReleaseSelection? LaunchedSelection { get; private set; }
         private readonly HashSet<ReleaseSelection> _installed = [];
 
@@ -940,15 +1023,16 @@ public sealed class ProjectCardsTests
                 if (CheckBarriers.TryGetValue(Checks.Count, out var checkpoint)) await checkpoint.Task.WaitAsync(token);
                 if (context.ProjectId == "c" || DeniedReadback is not null && context.Selection == DeniedReadback)
                     throw new HttpRequestException("secret-marker", null, HttpStatusCode.Forbidden);
-                var selected = context.Selection!;
+                var selected = ReturnedReadback ?? context.Selection!;
                 Bind(config, selected);
                 var hint = context.ProjectId == "a" && PreviousVersion is { } version
                     ? new PreviousInstallation(selected with { Version = version }, "2026-11-26T00:00:00Z")
                     : null;
                 var installed = context.ProjectId == "b" || RecommendationInstalled || _installed.Contains(selected);
+                var damaged = DamagedReadback == selected;
                 var runtime = context.ProjectId == "b" ? new(RuntimeState.Quiescent, "fixture", "fixture") : Runtime;
                 var status = new ManagedProjectStatus(installed, installed ? selected.Version : null, selected.Version,
-                    !installed, 0, 0, false, hint)
+                    !installed || damaged, 0, damaged ? 1 : 0, false, hint)
                 {
                     RecommendationHistory = LastActiveVersion is { } active
                         ? new(selected with { Version = active })
@@ -982,7 +1066,8 @@ public sealed class ProjectCardsTests
             ExecutedSelection = context.Selection;
             ResumedOperation = config.UiResumeOperation;
             Assert.False(launch);
-            Assert.False(repair);
+            Assert.Equal(DamagedReadback is not null && DamagedReadback == context.Selection, repair);
+            ExecutedRepair = repair;
             try
             {
                 if (CompleteExecution is { } barrier) await barrier.Task.WaitAsync(token);
@@ -993,6 +1078,7 @@ public sealed class ProjectCardsTests
                     context.Selection, "Cancelled", true, DateTimeOffset.UtcNow.ToString("O"), new string('a', 64)), true);
             }
             var selected = context.Selection!;
+            if (repair) DamagedReadback = null;
             Bind(config, selected);
             _installed.Add(selected);
             return new(config, selected, new(true, selected.Version, selected.Version, false, 0, 0, false),

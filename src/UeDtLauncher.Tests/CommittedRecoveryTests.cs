@@ -43,6 +43,16 @@ public class CommittedRecoveryTests
         f.Backend.FollowUpFinish.SetResult();await task;
         Assert.Equal("파일 복구 완료",f.Presentation.Title);Assert.Equal(1,f.Backend.Executions);
     }
+
+    [AvaloniaFact]
+    public async Task TroubleshootBindsRepairToAnExistingExactSimpleInstallation()
+    {
+        using var fixture = new Fixture(managed: false);
+        fixture.Window.Show();
+        await Invoke(fixture.Window, "TroubleshootAsync");
+        Assert.Equal(1, fixture.Backend.Executions);
+        Assert.Equal(SimpleInstallSourceMatch.Exact, fixture.Backend.RepairSourceMatch);
+    }
     public static IEnumerable<object[]> FollowUpCases=>from managed in new[]{false,true} from developer in new[]{false,true}
         from action in new[]{"primary-action","status-check","retry-operation","f6"} select new object[]{managed,developer,action};
 
@@ -207,6 +217,7 @@ public class CommittedRecoveryTests
         public TaskCompletionSource FollowUpEntered=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource? FollowUpFinish;
         public int Checks;public int Executions;public string AfterRepair="success";public bool AlreadyApplied;
+        public SimpleInstallSourceMatch RepairSourceMatch { get; private set; }
         public async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext c,LauncherConfig config,Action<LauncherProgress> progress,CancellationToken token=default)
         {
             Checks++;
@@ -218,6 +229,7 @@ public class CommittedRecoveryTests
         public Task<LauncherUiOperationResult> ExecuteAsync(LauncherUiOperationContext c,LauncherConfig config,bool repair,bool launch,Action<LauncherProgress> progress,FileLogger? logger,CancellationToken token=default)
         {
             Assert.True(repair);Assert.False(launch);Executions++;File.WriteAllText(f.Payload,"good");
+            RepairSourceMatch = config.SimpleSourceMatch;
             if(AfterRepair=="launch-failed")return Task.FromResult(f.Result(config,false,LauncherUiCompletion.CommittedRefreshRequired) with{FollowUpFailure=new("Launch",new AgentOperationException("launch-failed","synthetic-launch","synthetic launch failure"))});
             return Task.FromResult(f.Result(config,false,AfterRepair=="committed"?LauncherUiCompletion.CommittedRefreshRequired:LauncherUiCompletion.Completed));
         }

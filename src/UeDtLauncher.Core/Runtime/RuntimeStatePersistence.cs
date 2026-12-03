@@ -34,10 +34,11 @@ internal static class RuntimeStatePersistence
     }
 
     // Other callers (operation and cache records) retain their existing persistence contract.
-    internal static void Write<T>(string path, T value) => Write(path, value, runtimeSnapshot: false);
+    internal static void Write<T>(string path, T value, bool overwrite = true) =>
+        Write(path, value, runtimeSnapshot: false, overwrite);
     internal static void WriteSnapshot<T>(string path, T value) => Write(path, value, runtimeSnapshot: true);
 
-    private static void Write<T>(string path, T value, bool runtimeSnapshot)
+    private static void Write<T>(string path, T value, bool runtimeSnapshot, bool overwrite = true)
     {
         path=Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(path)!;
@@ -55,7 +56,7 @@ internal static class RuntimeStatePersistence
             if (runtimeSnapshot && OperatingSystem.IsWindows())
                 ReplaceWindows(temporary, path);
             else
-                File.Move(temporary, path, overwrite: true);
+                File.Move(temporary, path, overwrite);
             if (runtimeSnapshot && OperatingSystem.IsLinux())
             {
                 Boundary.Value?.Invoke(path, "directory-flush");

@@ -6,23 +6,30 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private Control SimpleFolderSettings(Func<Window> owner, TextBlock feedback)
+    private Control SimpleFolderSettings(Func<Window> owner, TextBlock feedback, StackPanel details)
     {
         var configured = SimpleInstallLayout.Find(_config, _selectedProject.ProjectId, CurrentPlatform);
         var panel = SettingsPanel(KeyValue("설치 구조", configured is null ? "버전별 폴더" : "단순 폴더"));
         if (configured is not null) panel.Children.Add(KeyValue("단순 폴더", configured.Root));
-        var label = configured is null ? "단순 폴더 사용" : "버전별 설치 사용";
-        panel.Children.Add(EnterpriseButton(label, "settings-install-layout", async (sender, _) =>
-        {
-            if (sender is not Button button || !button.IsEnabled) return;
-            button.IsEnabled = false;
-            try { await ChangeSimpleFolderAsync(owner(), feedback, enable: configured is null); }
-            finally { if (owner().IsVisible) button.IsEnabled = true; }
-        }, tracked: false));
+        panel.Children.Add(Muted("단순 폴더 선택은 경로를 저장합니다. 설치는 별도로 시작해 주세요.",
+            LauncherVisualTokens.FontBody));
+        AddChoice(configured is null ? "단순 폴더 선택" : "단순 폴더 다시 선택", "settings-install-layout", enable: true);
+        if (configured is not null) AddChoice("버전별 설치 사용", "settings-install-layout-versioned", enable: false);
         return panel;
+
+        void AddChoice(string label, string id, bool enable)
+        {
+            panel.Children.Add(EnterpriseButton(label, id, async (sender, _) =>
+            {
+                if (sender is not Button button || !button.IsEnabled) return;
+                button.IsEnabled = false;
+                try { await ChangeSimpleFolderAsync(owner(), feedback, details, enable); }
+                finally { if (owner().IsVisible) button.IsEnabled = true; }
+            }, tracked: false));
+        }
     }
 
-    private async Task ChangeSimpleFolderAsync(Window dialog, TextBlock feedback, bool enable)
+    private async Task ChangeSimpleFolderAsync(Window dialog, TextBlock feedback, StackPanel details, bool enable)
     {
         if (_running || _trayExitPending || _readOnlyRecoveryFollowUp ||
             _viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked)
@@ -30,6 +37,8 @@ public sealed partial class MainWindow
             feedback.Text = "진행 중인 작업과 프로그램 실행 상태를 확인한 뒤 설치 구조를 바꿔 주세요.";
             return;
         }
+        feedback.Text = "";
+        details.Children.Clear();
         var path = ConfigPath;
         var context = CaptureUiOperation();
         var displayed = _config;
@@ -56,6 +65,7 @@ public sealed partial class MainWindow
                     feedback.Text = "선택된 폴더가 없습니다. 단순 폴더를 다시 선택해 주세요.";
                     return;
                 }
+                await Task.Run(() => change.PreflightSimpleFolder(folder), closing.Token);
             }
             var body = SettingsPanel(KeyValue("선택한 폴더", folder),
                 Muted("저장 후 설치를 실행하면 선택한 구조를 사용합니다. 현재 설치와 사용자 파일은 보관합니다.",
@@ -79,6 +89,8 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (closing.IsCancellationRequested)
         { SetStatus("설치 구조 변경을 중단했습니다."); }
+        catch (InstallPathConflictException conflict)
+        { ShowInstallPathConflict(dialog, feedback, details, conflict); }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
             var guidance = error is UnauthorizedAccessException ? "폴더와 설정 파일의 쓰기 권한을 확인해 주세요."
@@ -90,9 +102,12 @@ public sealed partial class MainWindow
     }
 
     private Task<bool> ConfirmSimpleFolderFilesAsync(IReadOnlyList<string> paths, CancellationToken token) =>
+        ConfirmSimpleFolderFilesAsync(paths, token, owner: null);
+
+    private Task<bool> ConfirmSimpleFolderFilesAsync(IReadOnlyList<string> paths, CancellationToken token, Window? owner) =>
         Dispatcher.UIThread.InvokeAsync(() => ShowConfirmationAsync(
             "기존 파일 보관 확인",
             SettingsPanel(Muted("아래 파일은 직전 폴더에 함께 보관됩니다.", LauncherVisualTokens.FontBody),
                 new SelectableTextBlock { Text = string.Join("\n", paths), TextWrapping = Avalonia.Media.TextWrapping.Wrap }),
-            "보관하고 계속"), DispatcherPriority.Normal, token).GetTask().Unwrap();
+            "보관하고 계속", ownerOverride: owner), DispatcherPriority.Normal, token).GetTask().Unwrap();
 }

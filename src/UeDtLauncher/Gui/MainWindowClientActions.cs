@@ -307,6 +307,7 @@ public sealed partial class MainWindow : Window
     private async Task RefreshInstallStatusCoreAsync(bool suppressDialog, CatalogReleaseOption? focusVersionAfterCheck = null)
     {
         if (_running) return;
+        if (await RefreshPendingRelocationResumeAsync()) return;
         if (!HasProject) { await RefreshCatalog(true, suppressDialog: true); return; }
         if (NeedsDeveloperVersion)
         {
@@ -356,6 +357,8 @@ public sealed partial class MainWindow : Window
     private async Task TroubleshootAsync()
     {
         if (_running || _trayExitPending) return;
+        if (_pendingRelocationResume is { RepairRequired: true })
+        { await RefreshPendingRelocationResumeAsync(repair: true); return; }
         if (_readOnlyRecoveryFollowUp) { await RefreshInstallStatusAsync(); return; }
         _running = true; SetBusy(true);
         var history = BeginDeveloperHistory("문제 해결");
@@ -384,10 +387,14 @@ public sealed partial class MainWindow : Window
             checkedResult = await _uiBackend.CheckAsync(context, config, CreateUiProgress(history), cancellation.Token);
             ValidateUiResult(context, checkedResult); _viewModel.RequireRuntimeQuiescent(checkedResult.Runtime);
             var action = LauncherUiOperations.TroubleshootAction(checkedResult.Status);
+            if (action == LauncherTroubleshootAction.Repair && config.SimpleLayout is { } simple &&
+                simple.ReadInstallation(simple.Root)?.Release != context.Selection)
+                action = LauncherTroubleshootAction.OfferInstall;
             if (action == LauncherTroubleshootAction.Repair)
             {
                 repairAttempted = true;
                 ShowTrayInstallWork();
+                config.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
                 var repaired = await _uiBackend.ExecuteAsync(context, config, true, false, CreateUiProgress(history), _fileLogger, cancellation.Token);
                 ValidateUiResult(context, repaired);
                 if (repaired.Completion != LauncherUiCompletion.Checked) RecordTrayWorkResult(TrayWorkResult.Completed);

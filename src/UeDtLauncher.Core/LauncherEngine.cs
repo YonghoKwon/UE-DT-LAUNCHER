@@ -202,8 +202,17 @@ public sealed class LauncherEngine : IDisposable
         if (RuntimeServiceState.RequireRelocationSource(_config, selection.Version) is not null)
             throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
         using var lease = InstallationMutationLease.Acquire(_config);
+        var sourceMatch = _config.SimpleSourceMatch;
+        if (sourceMatch is (SimpleInstallSourceMatch.Exact or SimpleInstallSourceMatch.SameTrack) &&
+            File.Exists(layout.JournalPath))
+            throw new RelocationBlockedException(RelocationBlock.Transaction);
         _ = SimpleFolderSwap.Recover(layout, message => Log("Recovery", message));
         var live = layout.ReadInstallation(layout.Root);
+        if (sourceMatch == SimpleInstallSourceMatch.Exact ||
+            (live is not null && (_config.RepairMode || sourceMatch == SimpleInstallSourceMatch.ExactIfInstalled)))
+            SimpleInstallLayout.RequireExactRelease(live?.Release, selection);
+        else if (sourceMatch == SimpleInstallSourceMatch.SameTrack && live is not null)
+            SimpleInstallLayout.RequireExactRelease(live.Release with { Version = selection.Version }, selection);
         if (live is not null && (live.Release.ProjectId != selection.ProjectId || live.Release.Platform != selection.Platform))
             throw new InvalidDataException("단순 폴더의 설치 기록과 선택한 프로젝트가 일치하지 않습니다.");
         var manifest = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token);

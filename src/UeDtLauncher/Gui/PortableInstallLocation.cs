@@ -33,7 +33,18 @@ internal sealed partial class PortableInstallLocation
     }
 
     internal sealed record Destination(string Root, string InstallDirectory, string StateRoot, string StagingDirectory,
-        long PayloadBytes, IReadOnlyList<string> Files, IReadOnlyList<string> ProtectedPaths, LauncherConfig ExistingConfiguration);
+        long PayloadBytes, IReadOnlyList<string> Files, IReadOnlyList<ProtectedInstallPath> ProtectedPaths,
+        LauncherConfig ExistingConfiguration);
+
+    private IEnumerable<ProtectedInstallPath> ConfigurationPaths(LauncherConfig config) =>
+    [
+        new("설정 파일", _configPath),
+        new("설정 저장 파일", _physicalConfigPath),
+        new("상태 폴더", config.StateRootDir),
+        new("로그 폴더", config.LogDir),
+        new("자격 증명 폴더", (DeviceCredentials.StorageLayout(config) ?? ManagedLauncherPathLayout.Current()).CredentialRoot),
+        new("런처 버전 폴더", Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory))
+    ];
 
     internal bool ChangesProjectOverride => _legacyOverride;
 
@@ -73,6 +84,25 @@ internal sealed partial class PortableInstallLocation
         SafePath.FileSystemComparer.Equals(LauncherPaths.ResolveConfigRelative(configPath, first),
             LauncherPaths.ResolveConfigRelative(configPath, second));
 
+    internal void PreflightVersionedFolder(string root)
+    {
+        EnsureUnchanged();
+        var config = ReadConfiguration();
+        var target = ResolveDestination(root, _context.Selection).Directory;
+        ProtectedInstallPath.Check(target, previous: false, VersionedPaths(config));
+        EnsureDestinationHasNoLinks(target);
+    }
+
+    private ProtectedInstallPath[] VersionedPaths(LauncherConfig config) =>
+        [.. ConfigurationPaths(config), new("런처 업데이트 폴더", config.SelfUpdate?.InstallDir)];
+
+    private static (string Root, string Directory) ResolveDestination(string root, ReleaseSelection? selection)
+    {
+        if (!Path.IsPathFullyQualified(root)) throw new IOException("로컬 설치 폴더를 선택해 주세요.");
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        return (normalized, selection is null ? normalized : SafePath.ResolveInside(normalized, selection.ReleaseId));
+    }
+
     internal async Task<Destination> PrepareAsync(string root, CancellationToken token)
     {
         var config = _document.Deserialize<LauncherConfig>(JsonFiles.Options)!;
@@ -87,19 +117,13 @@ internal sealed partial class PortableInstallLocation
         if (_context.Selection is not null && _context.Selection != config.SelectedRelease)
             throw new InvalidDataException("선택한 배포를 확인하지 못했습니다.");
         var manifest = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
-        if (!Path.IsPathFullyQualified(root)) throw new IOException("로컬 설치 폴더를 선택해 주세요.");
-        var destinationRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var target = config.SelectedRelease is { } selection
-            ? SafePath.ResolveInside(destinationRoot, selection.ReleaseId) : destinationRoot;
+        var (destinationRoot, target) = ResolveDestination(root, config.SelectedRelease);
         var payloadBytes = checked(manifest.Manifest.Files.Sum(file => file.Size) +
             config.Packages.Sum(package => Math.Max(0, package.Size)));
-        var credentialRoot = (DeviceCredentials.StorageLayout(config) ?? ManagedLauncherPathLayout.Current()).CredentialRoot;
         if (config.SelectedRelease is null) config.InstallDir = _oldRoot;
         var plan = new Destination(destinationRoot, target, config.StateRootDir, config.StagingDir, payloadBytes,
             manifest.Manifest.Files.Select(file => file.Path).ToArray(),
-            [_configPath, _physicalConfigPath, config.StateRootDir, config.LogDir, credentialRoot,
-                Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory),
-                config.SelfUpdate?.InstallDir ?? _configPath], config);
+            VersionedPaths(config), config);
         ValidateDestination(plan, DiskSpace.AvailableBytes);
         return plan;
     }
@@ -258,19 +282,14 @@ internal sealed partial class PortableInstallLocation
 
     internal static void ValidateDestination(Destination plan, Func<string, long?> available, bool resuming = false)
     {
-        var volume = Path.GetPathRoot(plan.Root)!;
+        ProtectedInstallPath.Check(plan.InstallDirectory, previous: false, plan.ProtectedPaths);
         if (!Directory.Exists(plan.Root) || !IsLocalDisk(plan.Root))
             throw new IOException("로컬 고정 드라이브의 폴더를 선택해 주세요.");
-        SafePath.EnsureNoReparsePoints(volume, plan.InstallDirectory);
+        EnsureDestinationHasNoLinks(plan.InstallDirectory);
         var target = ExistingAttributes(plan.InstallDirectory);
         if (target is not null && ((target & FileAttributes.Directory) == 0 ||
             (!resuming && Directory.EnumerateFileSystemEntries(plan.InstallDirectory).Any())))
             throw new IOException("선택한 설치 경로에 기존 파일이 있습니다. 다른 폴더를 선택해 주세요.");
-        foreach (var protectedPath in plan.ProtectedPaths)
-            if (SafePath.IsInside(plan.InstallDirectory, protectedPath, SafePath.FileSystemComparison) ||
-                SafePath.IsInside(protectedPath, plan.InstallDirectory, SafePath.FileSystemComparison))
-                throw new IOException("설정, 상태 또는 사용자 로그와 겹치지 않는 설치 폴더를 선택해 주세요.");
-
         foreach (var file in plan.Files)
         {
             var installed = SafePath.ResolveInside(plan.InstallDirectory, file);
@@ -292,6 +311,13 @@ internal sealed partial class PortableInstallLocation
             EnsureSpace(plan.Root, bytes, available);
             EnsureSpace(plan.StagingDirectory, bytes, available);
         }
+    }
+
+    private static void EnsureDestinationHasNoLinks(string directory)
+    {
+        try { SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory); }
+        catch (InvalidOperationException error)
+        { throw new IOException("선택한 설치 경로에 링크가 있습니다. 실제 폴더를 선택해 주세요.", error); }
     }
 
     private static void EnsureSpace(string path, long required, Func<string, long?> available)

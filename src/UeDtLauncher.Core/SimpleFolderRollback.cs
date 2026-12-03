@@ -21,7 +21,9 @@ internal static class SimpleFolderRollback
         if (config.SelectedRelease is { } selection) RequireProject(selection, current.Release);
         var currentInventory = layout.Inventory(layout.Root, current, config.Security.MaxManifestFiles);
         var previousInventory = layout.Inventory(layout.Previous, previous, config.Security.MaxManifestFiles);
-        var fingerprint = ResumeCache.Digest($"{current.Stamp}:{currentInventory.Fingerprint}:{previous.Stamp}:{previousInventory.Fingerprint}");
+        var fingerprint = ResumeCache.Digest(
+            $"{current.Release.ReleaseId}:{current.Stamp}:{currentInventory.Fingerprint}:" +
+            $"{previous.Release.ReleaseId}:{previous.Stamp}:{previousInventory.Fingerprint}");
         return new(PreviousId, fingerprint, previous.CreatedAtUtc, current.Release.Version, previous.Release.Version, false, true);
     }
 
