@@ -420,7 +420,7 @@ try {
 
 `active.version`은 자체 업데이트 슬롯 버전입니다. 기본 EXE 파일은 이전 버전으로 남을 수 있습니다. 1.1.1 반영 때 PC1과 PC2 모두 자동 업데이트가 완료되지 않아 기본 EXE를 직접 교체했습니다. 당시 실행 중인 1.1.0은 결과를 표시하지 않았고 원인은 미확정입니다.
 
-1.1.2에서 트레이의 새 버전 확인이 끝난 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 온라인 연결 판정과 런처 자체 업데이트 결과를 각각 읽습니다. 자동 적용의 통과 조건은 목표 빌드, `active` 슬롯의 1.1.2 및 최근 확인 결과 `up-to-date`입니다. 직접 교체는 기본 EXE 빌드를 확인하며 활성 슬롯이 없는 `no-record`와 자체 업데이트 확인 이력 없는 `not-checked`도 허용합니다. 서버 권장판은 5-3의 승격 로그에서 확인합니다.
+1.1.2에서 트레이의 새 버전 확인이 끝난 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 자동 적용의 통과 조건은 목표 빌드, `active` 슬롯의 1.1.2 및 최근 확인 결과 `up-to-date`입니다. 직접 교체했으면 아래 직접 교체 단계에서 검증한 EXE 해시를 이어서 사용할 수 있도록 같은 PowerShell로 돌아와 이 명령을 실행합니다. 기본 EXE의 목표 빌드와 해시, 온라인 점검을 확인합니다. 활성·대기 슬롯 없이 과거 자동 업데이트 실패만 남아 있어도 온라인 점검이 `healthy`이고 최근 확인이 `up-to-date`면 ✅이며, 실패 이력은 참고로 표시합니다. 이력이 없는 직접 교체는 `no-record`와 `not-checked/no-local-record`도 허용합니다. 서버 권장판은 5-3의 승격 로그에서 확인합니다.
 
 ```powershell
 $DoctorLog = New-LauncherCheckLog 'doctor'
@@ -451,10 +451,27 @@ try {
     $check = $Online.launcherUpdate
     $detail = "상태=$($update.status) · 활성=$($update.activeVersion) · 최근 확인=$($check.result)/$($check.reason)"
     $slotOk = $DoctorExe -ne $Launcher -and $update.status -eq 'active' -and $update.activeVersion -eq $V -and !$update.pendingVersion -and $check.result -eq 'up-to-date'
-    $directOk = $DoctorExe -eq $Launcher -and $update.status -eq 'no-record' -and !$update.activeVersion -and
-        ($check.result -eq 'up-to-date' -or ($check.result -eq 'not-checked' -and $check.reason -eq 'no-local-record'))
+    $pastFailureOnly = $update.status -eq 'failed' -and $update.failedVersion -and !$update.activeVersion -and !$update.pendingVersion
+    $directOk = $false
+    if ($DoctorExe -eq $Launcher -and !$update.activeVersion -and !$update.pendingVersion) {
+        $baseHash = (Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash
+        "기본 EXE SHA-256=$baseHash`n직접 교체에서 검증한 SHA-256=$VerifiedDirectHash" |
+            Add-Content -LiteralPath $DoctorLog -Encoding utf8
+        if ($VerifiedDirectHash -match '^[0-9a-f]{64}$' -and $baseHash -eq $VerifiedDirectHash) {
+            $directOk = ($pastFailureOnly -and $check.result -eq 'up-to-date') -or
+                ($update.status -eq 'no-record' -and
+                    ($check.result -eq 'up-to-date' -or ($check.result -eq 'not-checked' -and $check.reason -eq 'no-local-record')))
+        } else {
+            throw '기본 EXE 해시를 확인하세요. 직접 교체 단계와 같은 PowerShell을 사용하세요.'
+        }
+    }
     if ($Online.healthy -ne $true -or !($slotOk -or $directOk)) { throw $detail }
-    "✅ doctor · $detail · $DoctorLog"
+    if ($directOk -and $pastFailureOnly) {
+        "✅ doctor · 기본 EXE $V 및 해시 일치 · 온라인 점검 정상 · $DoctorLog"
+        "참고 · 과거 자동 업데이트 실패 버전 $($update.failedVersion) · $DoctorLog"
+    } else {
+        "✅ doctor · $detail · $DoctorLog"
+    }
 } catch {
     $_ | Out-String | Add-Content -LiteralPath $DoctorLog -Encoding utf8
     "❌ $($_.Exception.Message) · $DoctorLog"
@@ -482,7 +499,7 @@ function Read-LauncherBuild($Exe, $Name) {
 function Assert-LauncherClosed {
     if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }
 }
-$Work = $Backup = $ExpectedRestoreHash = $ExpectedFailedHash = $null
+$Work = $Backup = $ExpectedRestoreHash = $ExpectedFailedHash = $VerifiedDirectHash = $null
 $ReplaceLog = New-LauncherCheckLog 'replace'
 try {
     Assert-LauncherClosed
@@ -527,6 +544,7 @@ try {
                 Add-Content -LiteralPath $ReplaceLog -Encoding utf8
             "✅ $V EXE 교체 · 백업 $Backup · $ReplaceLog"
         }
+        $VerifiedDirectHash = $CandidateHash
     } finally {
         $env:TEMP = $OldTemp
         $env:TMP = $OldTmp
