@@ -87,6 +87,8 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 
 ## 운영 도구
 
+- [회사 한 줄 반영](../operations/company-update-guide.md#서버-한-줄-반영)은 비root 운영 계정에서 시작합니다. 도구는 `release accept --source … --no-promote --expected-release … --approved-sidecar …`에 승인한 런처 ID와 메타데이터 SHA-256을 전달합니다. `--check-published`는 같은 자료가 게시됐으면 성공, 아직 게시되지 않았으면 종료 코드 3, 다른 자료가 같은 ID에 게시됐으면 오류를 반환합니다.
+- 자동 반영은 `client add-launcher-track --plan-json`의 미리보기 fingerprint를 같은 실행의 승인 후 `--confirm`에 전달합니다. 대상이나 권한이 달라지면 다시 미리 봅니다. 서버 선택과 원복에는 `dt-setup.sh --site-previous`와 `--site-candidate`에 기록된 두 게시본 경로를 전달합니다.
 - `prepare-server-bundle.sh <버전> <승인된 SHA-256>`는 운영 계정의 `~/uedt-upload`에서 번들을 읽고 해시를 확인한 뒤 `~/uedt-bundle/release-<버전>`에 압축을 풉니다. 기존 폴더가 있으면 멈춥니다. [서버 운영](../operations/server.md#번들-설치와-nginx-전환)
 - `dt-setup.sh`의 `check/install/admin-request/verify/update/rollback`은 비root 운영자 세션에서 사용합니다. `--config` 생략 시 번들의 `dt-setup.conf`를 사용합니다. 키 백업의 `--output`, verify/restore의 `--backup`, 복구 적용의 `--confirm`을 구분합니다. [서버 운영](../operations/server.md) · [서명키](../operations/maintenance.md#배포-서명키)
 - `install-linux-portable.py`는 `--archive`·`--sha256`을 요구하며 `--install-dir`, `--config`, `--enrollment-profile`을 지원합니다. `--fix-permissions`와 `--allow-shared-dir`는 서로 배타적입니다. [설치 순서](../clients/linux.md)

@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""Rocky 8.4 non-root systemd rehearsal, invoked after test-dt-setup-systemd.sh installs 1.1.2."""
+
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import runpy
+import select
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from zipfile import ZipFile
+
+
+ARCHIVE = "ue-dt-server-rhel84.tar.gz"
+BUNDLE = "ue-dt-server-rhel84"
+SERVER = "/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
+TRACK_NAME = "ue-dt-launcher/prod/stable/1.1.3/"
+# Deliberately public synthetic input, never used outside the disposable container.
+PASSPHRASE = b"site-fixture-passphrase"
+MISMATCH = b"site-fixture-mismatching-backup"
+WRONG_VERIFICATION = b"site-fixture-mismatching-verification"
+PASSWORD_INPUTS = (PASSPHRASE, MISMATCH, WRONG_VERIFICATION)
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(block)
+    return result.hexdigest()
+
+
+def terminal_run(argv, replies, success):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(argv[0], argv, dict(os.environ, PYTHONIOENCODING="utf-8"))
+    output = b""
+    seen = 0
+    offset = 0
+    try:
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if not select.select([fd], [], [], 1)[0]:
+                continue
+            try:
+                data = os.read(fd, 8192)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                data = b""
+            if not data:
+                break
+            output += data
+            while seen < len(replies):
+                prompt, reply = replies[seen]
+                match = output.find(prompt.encode("utf-8"), offset)
+                if match == -1:
+                    break
+                os.write(fd, reply + b"\n")
+                offset = match + len(prompt.encode("utf-8"))
+                seen += 1
+        else:
+            os.kill(pid, 9)
+            raise AssertionError("PTY timed out")
+    finally:
+        os.close(fd)
+        _, wait_status = os.waitpid(pid, 0)
+    result = output.decode("utf-8", errors="replace")
+    print(result, end="", flush=True)
+    assert os.WIFEXITED(wait_status) and (os.WEXITSTATUS(wait_status) == 0) == success, result
+    assert seen == len(replies) and not any(password in output for password in PASSWORD_INPUTS), result
+    assert result.count("[y/N]") <= 1, result
+    return result
+
+
+def server(*args):
+    return subprocess.check_output([SERVER, *args, "--config", "/dt/config/server.json"], encoding="utf-8")
+
+
+def launcher_pair(upload, platform):
+    name = "ue-dt-launcher-1.1.3-" + platform
+    entry = "UeDtLauncher.exe" if platform == "windows-x64" else "UeDtLauncher"
+    package = upload / (name + ".zip")
+    with ZipFile(str(package), "w") as archive:
+        archive.writestr(entry, "isolated test package\n")
+    metadata = upload / (name + ".release.json")
+    metadata.write_text(json.dumps({
+        "schemaVersion": 1, "packageFile": package.name, "packageSize": package.stat().st_size,
+        "packageSha256": digest(package), "projectId": "ue-dt-launcher", "displayName": "UE-DT Launcher",
+        "version": "1.1.3", "environment": "prod", "channel": "stable", "platform": platform,
+        "payloadRoot": ".", "entryPoint": entry
+    }) + "\n", encoding="ascii")
+    return metadata
+
+
+def inject(site, failure, args):
+    sys.argv = [str(site)] + args
+    module = runpy.run_path(str(site))
+    update = module["SiteUpdate"]
+    command = update.command
+    stage = update.step
+    fail = module["UpdateError"]
+
+    def interrupt_step(self, label, operation, *options, **kwargs):
+        if failure == "account" and label == module["STEPS"][0]:
+            return stage(self, label, broken, *options, **kwargs)
+        return stage(self, label, operation, *options, **kwargs)
+
+    def broken():
+        raise fail("fixture failure before account checkpoint")
+
+    def interrupt_command(self, argv, *options, **kwargs):
+        argv = [str(arg) for arg in argv]
+        if failure == "intake" and argv[1:3] == ["release", "accept"] and "--check-published" not in argv and any(
+                arg.endswith("/linux-x64") for arg in argv):
+            raise fail("fixture failure after the Linux submission")
+        if failure == "grant" and argv[1:4] == ["client", "add-launcher-track", "--confirm"]:
+            raise fail("fixture failure before PC grant")
+        return command(self, argv, *options, **kwargs)
+
+    update.step = interrupt_step
+    update.command = interrupt_command
+    if failure == "summary":
+        update.summarize = lambda *_: broken()
+    raise SystemExit(module["main"]())
+
+
+def verify_rollback(output, state, previous):
+    rollback = output.split("원복 · ", 1)[1].splitlines()[0].strip()
+    terminal_run(["bash", "-c", rollback], [], True)
+    assert os.readlink("/dt/publish/dt-current") == previous and state()["rolled_back"]
+    for platform in ("windows-x64", "linux-x64"):
+        promoted = json.loads(server("promotion", "inspect", "--project-id", "ue-dt-launcher",
+                                     "--environment", "prod", "--channel", "stable", "--platform", platform))
+        assert promoted["recommendedRelease"] == TRACK_NAME + platform
+    print("PASS 1.1.2 → 1.1.3 → 1.1.2, 양 OS 승격·PC 권한·키 증명·원복 일치")
+
+
+def main(first_bundle, archive):
+    assert os.getuid() != 0
+    if os.environ.get("UE_DT_SITE_REHEARSAL_NOEXEC") == "1":
+        assert os.statvfs("/tmp").f_flag & os.ST_NOEXEC, "/tmp must be mounted noexec"
+        print("PASS /tmp noexec 마운트 확인")
+    home = Path.home()
+    previous = os.readlink("/dt/publish/dt-current")
+    safe_old = home / "uedt-bundle/release-1.1.2" / BUNDLE
+    safe_old.mkdir(parents=True, mode=0o700)
+    shutil.copyfile(str(first_bundle / "SHA256SUMS"), str(safe_old / "SHA256SUMS"))
+    shutil.copyfile(str(first_bundle / "dt-setup.conf"), str(safe_old / "company-dt-setup.conf"))
+    upload = home / "uedt-upload"
+    upload.mkdir(mode=0o700)
+    bundle = upload / ARCHIVE
+    shutil.copyfile(str(archive), str(bundle))
+    sha = digest(bundle)
+    sidecar = bundle.with_name(ARCHIVE + ".sha256")
+    sidecar.write_text(sha + "  " + ARCHIVE + "\n", encoding="ascii")
+    windows = launcher_pair(upload, "windows-x64")
+    linux = launcher_pair(upload, "linux-x64")
+    for item in [upload, *upload.iterdir()]:
+        item.chmod(item.stat().st_mode | 0o022)
+
+    server_config = json.loads(Path("/dt/config/server.json").read_text(encoding="utf-8"))
+    policy_path = Path(server_config["policyPath"])
+    policy = json.loads(policy_path.read_text(encoding="utf-8"))
+    policy["clients"].append({"id": "site-fixture-pc", "addresses": ["127.0.0.1/32"], "grants": []})
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    # The issued synthetic token is deliberately discarded and never enters test logs.
+    server("token-issue", "site-fixture-pc")
+
+    with tempfile.TemporaryDirectory(prefix=".site-rehearsal-", dir=str(home)) as temp:
+        work = Path(temp)
+        approved = work / ARCHIVE
+        shutil.copyfile(str(bundle), str(approved))
+        site = work / "update-site.py"
+        with tarfile.open(str(approved), "r:gz") as packed:
+            site.write_bytes(packed.extractfile(BUNDLE + "/update-site.py").read())
+        args = ["apply", "--version", "1.1.3", "--sha256", sha, "--archive", str(approved)]
+        state_file = home / "uedt-update-logs/release-1.1.3/state.json"
+        wizard = ["python3", "-B", str(site), *args]
+        approve = [("이 계획대로 진행할까요?", b"y")]
+        passphrases = [("백업 암호: ", PASSPHRASE), ("백업 암호 다시 입력: ", PASSPHRASE),
+                       ("백업 암호: ", PASSPHRASE)]
+
+        def state():
+            return json.loads(state_file.read_text(encoding="utf-8"))
+
+        def put_state(value):
+            state_file.write_text(json.dumps(value), encoding="utf-8")
+
+        def job_ids():
+            return sorted(row["id"] for row in json.loads(server("list")))
+
+        def check_password_logs(*extra):
+            for path in [*state_file.parent.glob("step-*.log"), *extra]:
+                content = path.read_bytes()
+                assert not any(password in content for password in PASSWORD_INPUTS), path
+
+        bootstrap = Path("/tmp/site-bootstrap.sh")
+        entry = wizard
+        if bootstrap.is_file():
+            shell = bootstrap.read_text(encoding="utf-8").replace("<승인된 서버 번들 SHA-256>", sha)
+            entry = ["bash", "-c", shell]
+        if os.environ.get("UE_DT_SITE_REHEARSAL_CLEAN") == "1":
+            assert bootstrap.is_file()
+            output = terminal_run(entry, approve + passphrases, True)
+            assert len(job_ids()) == 2 and state()["completed"] == 9
+            assert "서버 1.1.2 → 1.1.3" in output and "런처 권한 추가 확인" in output
+            assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in [upload, *upload.iterdir()])
+            verify_rollback(output, state, previous)
+            check_password_logs()
+            print("PASS 부트스트랩 한 번 실행으로 9단계 완료")
+            return
+
+        def fail_step(number, label, command, input_lines=()):
+            output = terminal_run(command, input_lines, False)
+            assert "❌ " + label + " · " in output, output
+            assert (state()["completed"] if state_file.exists() else 0) == (number - 1 if number >= 5 else 0)
+            log_path = Path(next(line for line in output.splitlines() if line.startswith("❌ ")).rsplit(" · ", 1)[1])
+            check_password_logs(log_path)
+            print("PASS 단계 {} 실패 및 완료 지점 보존".format(number))
+            return output
+
+        def injected(stage):
+            return ["python3", "-B", __file__, "inject", str(site), stage, *args]
+
+        fail_step(1, "운영 계정과 로그", injected("account"))
+        saved_linux = work / linux.name
+        linux.rename(saved_linux)
+        fail_step(2, "업로드 확인과 권한 정리", wizard)
+        saved_linux.rename(linux)
+        duplicate = safe_old.parent.parent / "release-duplicate"
+        shutil.copytree(str(safe_old), str(duplicate / BUNDLE))
+        assert "후보 2개" in fail_step(3, "현재 서버와 직전 설정", wizard)
+        wrong = duplicate / BUNDLE
+        (wrong / "SHA256SUMS").write_text("different active manifest\n", encoding="ascii")
+        assert "매니페스트가 활성 게시본과 다릅니다." in fail_step(
+            3, "현재 서버와 직전 설정", wizard + ["--previous-config", str(wrong / "company-dt-setup.conf")])
+        shutil.rmtree(str(duplicate))
+        sidecar.write_text("0" * 64 + "  " + ARCHIVE + "\n", encoding="ascii")
+        fail_step(4, "번들 검증과 설치 점검", wizard)
+        sidecar.write_text(sha + "  " + ARCHIVE + "\n", encoding="ascii")
+        upload_paths = [upload, *upload.iterdir()]
+        original_modes = [item.stat().st_mode for item in upload_paths]
+        durable_stage = home / "uedt-bundle/release-1.1.3"
+        cancel = terminal_run(entry, [("이 계획대로 진행할까요?", b"n")], False)
+        assert "운영 확인을 취소했습니다." in cancel
+        assert not state_file.parent.exists() and not durable_stage.exists() and os.readlink(
+            "/dt/publish/dt-current") == previous
+        assert not list(home.glob(".uedt-site-preview-*")), "Preview folder survived cancellation"
+        assert [item.stat().st_mode for item in upload_paths] == original_modes
+        print("PASS 승인 거부 시 업로드 권한·영구 폴더·진행 기록 유지")
+        mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", MISMATCH)]
+        fail_step(5, "이전 경로와 서명 키 백업", wizard, mismatch)
+        assert not list(Path(state()["backup_dir"]).glob("*.pem"))
+        assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in upload_paths)
+        bad_verify = approve + passphrases[:2] + [("백업 암호: ", WRONG_VERIFICATION)]
+        assert "서명 키 확인 실패" in fail_step(5, "이전 경로와 서명 키 백업", wizard, bad_verify)
+        assert "key_proof" not in state() and list(Path(state()["backup_dir"]).glob("*.pem"))
+        assert os.readlink("/dt/publish/dt-current") == previous
+
+        stable = state()
+        for key, value in (("version", "1.1.4"), ("sha256", "0" * 64)):
+            put_state(dict(stable, **{key: value}))
+            mismatch_result = terminal_run(wizard, [], False)
+            assert "진행 기록의 버전·해시" in mismatch_result
+        wrong_publish = str(Path(stable["previous"]).parent / ("release-" + "0" * 64))
+        for key, value in (("previous", wrong_publish), ("config_sha", "0" * 64)):
+            put_state(dict(stable, **{key: value}))
+            assert "반영 폴더의 증거" in terminal_run(wizard, [], False)
+        put_state(stable)
+
+        # Abort after the real installer selected the candidate, before service start/commit.
+        shims = work / "shims"
+        shims.mkdir()
+        shim = shims / "python3"
+        shim.write_text("""#!/bin/bash
+if [[ $1 == -B && $2 == */dt-setup.py && $3 == update ]]; then
+    exec /usr/bin/python3 -B "$UE_DT_SITE_REHEARSAL_DRIVER" interrupt-setup "$2" "${@:3}"
+fi
+exec /usr/bin/python3 "$@"
+""", encoding="ascii")
+        shim.chmod(0o700)
+        failure = ["env", "PATH={}:{}".format(shims, os.environ["PATH"]),
+                   "UE_DT_SITE_REHEARSAL_DRIVER=" + __file__, *wizard]
+        fail_step(6, "서버 갱신과 확인", failure, approve + [passphrases[-1]])
+        assert Path("/dt/.dt-setup/pending.json").exists()
+        stable = state()
+        key = Path(stable["key_proof"]["file"])
+        original_key = key.read_bytes()
+        key.chmod(0o644)
+        assert "백업 파일 권한" in fail_step(6, "서버 갱신과 확인", wizard, approve)
+        key.chmod(0o600)
+        key.write_bytes(b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nforged\n")
+        put_state(dict(stable, key_proof=dict(stable["key_proof"], sha256=digest(key))))
+        assert "서명 키 확인 실패" in fail_step(6, "서버 갱신과 확인", wizard, approve + [passphrases[-1]])
+        assert Path("/dt/.dt-setup/pending.json").exists(), "Fake proof recovered the installer without verification"
+        key.write_bytes(original_key)
+        put_state(stable)
+        print("PASS 다른 버전·번들·변조 상태와 위조한 키 검증 기록 거부")
+
+        fail_step(7, "두 OS 런처 게시와 승격", injected("intake"), approve + [passphrases[-1]])
+        assert not Path("/dt/.dt-setup/pending.json").exists()
+        assert os.readlink("/dt/publish/dt-current") == state()["candidate"]
+        windows_receipt = state()["launchers"]["windows-x64"]
+        assert windows_receipt["submitted"] and state()["launchers"]["linux-x64"]["submitted"]
+        status = ["release", "accept", "--no-promote", "--expected-release", TRACK_NAME + "windows-x64",
+                  "--source", "/dt/store/ftp-inbox/" + windows_receipt["folder"]]
+        assert "게시 완료: " + TRACK_NAME + "windows-x64" in server(
+            *status, "--approved-sidecar", digest(windows), "--check-published")
+        bad_digest = subprocess.run([SERVER, *status, "--approved-sidecar", "0" * 64, "--check-published",
+                                     "--config", "/dt/config/server.json"], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE)
+        assert bad_digest.returncode == 1
+        jobs = job_ids()
+
+        fail_step(8, "등록 PC 런처 권한", injected("grant"), approve)
+        assert job_ids() == jobs, "Resume duplicated an intake job"
+        preview = json.loads(server("client", "add-launcher-track", "--plan-json"))
+        bad_plan = subprocess.run([SERVER, "client", "add-launcher-track", "--confirm", "0" * 64,
+                                   "--config", "/dt/config/server.json"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+        assert bad_plan.returncode == 1 and preview["count"] == 1
+        assert json.loads(server("client", "add-launcher-track", "--plan-json")) == preview
+
+        fail_step(9, "반영 결과", injected("summary"), approve)
+        second_preview = json.loads(server("client", "add-launcher-track", "--plan-json"))
+        assert second_preview["count"] == 0 and state()["pc_result"] == [
+            {"clientId": "site-fixture-pc", "status": "이미 있음"}]
+        output = terminal_run(entry, approve, True)
+        assert "서버 1.1.2 → 1.1.3" in output and state()["completed"] == 9
+        assert job_ids() == jobs, "Completed run duplicated an intake job"
+        saved = state_file.read_bytes()
+        refreshed = terminal_run(entry, [], True)
+        assert "✅ 반영 결과" in refreshed and state_file.read_bytes() == saved
+        final_policy = policy_path.read_bytes()
+        policy["clients"][0]["grants"] = []
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+        assert "현재 런처 권장판 또는 등록 PC 권한이 다릅니다." in terminal_run(entry, [], False)
+        assert state_file.read_bytes() == saved
+        policy_path.write_bytes(final_policy)
+        print("PASS 완료 상태 재조회와 실제 PC 권한 변경 검출")
+        verify_rollback(output, state, previous)
+        check_password_logs()
+        print("PASS 성공·실패를 포함한 단계 로그 전체에서 암호 미검출")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if sys.argv[1] == "inject":
+        inject(Path(sys.argv[2]), sys.argv[3], sys.argv[4:])
+    elif sys.argv[1] == "interrupt-setup":
+        setup = Path(sys.argv[2])
+        sys.argv = [str(setup), *sys.argv[3:]]
+        sys.path.insert(0, str(setup.parent))
+        module = runpy.run_path(str(setup))
+        tx = module["Transaction"]
+        link = tx.link
+
+        def abandon(self, path, target):
+            link(self, path, target)
+            if path == module["CURRENT"]:
+                os._exit(44)
+
+        tx.link = abandon
+        raise SystemExit(module["main"]())
+    else:
+        main(Path(sys.argv[1]), Path(sys.argv[2]))

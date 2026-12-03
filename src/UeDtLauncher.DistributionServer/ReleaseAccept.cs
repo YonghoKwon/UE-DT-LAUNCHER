@@ -80,9 +80,10 @@ internal static partial class ReleaseAccept
 
     internal static async Task<int> RunFtpAsync(DistributionSettings settings, string? source, string? uploadId,
         string? reason, bool noPromote, TextReader input, TextWriter output, bool interactive, CancellationToken token = default,
-        OperationsConsolePrompt? guided = null)
+        OperationsConsolePrompt? guided = null, SiteIntakeApproval? siteApproval = null, bool checkPublished = false)
     {
-        if (!interactive || (source is null) == (uploadId is null) ||
+        if ((!interactive && siteApproval is null) || (source is null) == (uploadId is null) ||
+            (siteApproval is not null && (!noPromote || guided is not null)) ||
             !noPromote && (string.IsNullOrWhiteSpace(reason) || reason.Length > 2048 || reason.Any(char.IsControl)))
         {
             if (!interactive) output.WriteLine("FTP 승인·승격에는 대화형 터미널이 필요합니다.");
@@ -93,7 +94,14 @@ internal static partial class ReleaseAccept
         string? selected = uploadId;
         try
         {
-            var store = new IntakeStore(settings);
+            var store = checkPublished ? IntakeStore.OpenExistingReadOnly(settings) : new IntakeStore(settings);
+            if (siteApproval is not null &&
+                store.Catalog.FindApprovedSiteRelease(siteApproval.ReleaseId, siteApproval.SidecarSha256) is { } existing)
+            {
+                output.WriteLine("게시 완료: " + existing.ReleaseId);
+                return 0;
+            }
+            if (checkPublished) return 3;
             output.WriteLine("FTP 접수 상태를 확인합니다.");
             Next(output, "접수 결과가 표시될 때까지 기다리세요.");
             var submission = source is not null
@@ -103,7 +111,7 @@ internal static partial class ReleaseAccept
                     output.WriteLine($"FTP 업로드 ID: {id}");
                     Next(output, "연결이 끊기면 같은 폴더 또는 이 업로드 ID로 다시 실행하세요.");
                     output.Flush();
-                }, token)
+                }, token, siteApproval)
                 : await FtpIntake.ResumeAsync(store, uploadId!, token);
             var job = store.Get(submission.JobId);
             if (!IntakeJobs.PathComparer.Equals(job.Source, SafePath.ResolveInsideChecked(store.Root, "incoming/ftp-" + submission.UploadId)))
@@ -116,7 +124,7 @@ internal static partial class ReleaseAccept
                 Next(output, "원본 정리 상태를 확인한 뒤 같은 폴더 또는 업로드 ID로 다시 실행하세요.");
                 return 1;
             }
-            return await ConfirmAsync(store, job, reason, noPromote, input, output, submission.UploadId, token, guided);
+            return await ConfirmAsync(store, job, reason, noPromote, input, output, submission.UploadId, token, guided, siteApproval);
         }
         catch (FtpSelectionException error)
         {
@@ -143,7 +151,8 @@ internal static partial class ReleaseAccept
     }
 
     private static async Task<int> ConfirmAsync(IntakeStore store, IntakeJob job, string? reason, bool noPromote,
-        TextReader input, TextWriter output, string? ftpId, CancellationToken token, OperationsConsolePrompt? guided)
+        TextReader input, TextWriter output, string? ftpId, CancellationToken token, OperationsConsolePrompt? guided,
+        SiteIntakeApproval? siteApproval = null)
     {
         var ftp = ftpId is not null;
         if (job.State is "failed" or "rejected")
@@ -163,6 +172,10 @@ internal static partial class ReleaseAccept
             var bytes = await SidecarPackageValidator.ReadDocumentAsync(
                 SafePath.ResolveInsideChecked(directory, "release.json"), token);
             var metadata = SidecarPackageValidator.Parse(bytes);
+            var metadataDigest = AuthorityDocuments.Hash(bytes);
+            if (siteApproval is not null &&
+                (metadata.ReleaseId != siteApproval.ReleaseId || metadataDigest != siteApproval.SidecarSha256))
+                throw new InvalidDataException("접수 자료가 승인한 런처와 다릅니다.");
             var payload = SafePath.ResolveInsideChecked(directory,
                 metadata.PayloadRoot == "." ? "payload" : "payload/" + ReleaseSidecar.Relative(metadata.PayloadRoot));
             var count = 0;
@@ -176,7 +189,8 @@ internal static partial class ReleaseAccept
             output.WriteLine("게시 대상");
             Summary(output, metadata, count, size);
             var prompt = new OperationsConsolePrompt(input, output);
-            if (!await prompt.ConfirmAsync("게시 승인", metadata.ReleaseId, "선택한 버전을 게시합니다.", token))
+            if (siteApproval is null &&
+                !await prompt.ConfirmAsync("게시 승인", metadata.ReleaseId, "선택한 버전을 게시합니다.", token))
             {
                 if (ftp)
                 {
@@ -185,11 +199,16 @@ internal static partial class ReleaseAccept
                 }
                 return 1;
             }
-            published = await publisher.ApproveConfirmedAsync(job.Id, AuthorityDocuments.Hash(bytes), token);
+            published = siteApproval is null
+                ? await publisher.ApproveConfirmedAsync(job.Id, metadataDigest, token)
+                : await publisher.ApproveConfirmedAsync(job, metadataDigest, token);
         }
         else if (job.State == "published")
         {
             published = publisher.FindByJob(job.Id) ?? throw new IntakeOperationException("Published job has no active release.");
+            if (siteApproval is not null &&
+                store.Catalog.FindApprovedSiteRelease(siteApproval.ReleaseId, siteApproval.SidecarSha256)?.JobId != job.Id)
+                throw new InvalidDataException("게시 작업이 승인한 런처와 다릅니다.");
         }
         else throw new IntakeOperationException("Job is not awaiting approval.");
 
@@ -284,4 +303,6 @@ internal static partial class ReleaseAccept
         "rejected" => "접수 거부",
         _ => "상태 확인 필요"
     };
+
+    internal sealed record SiteIntakeApproval(string ReleaseId, string SidecarSha256);
 }

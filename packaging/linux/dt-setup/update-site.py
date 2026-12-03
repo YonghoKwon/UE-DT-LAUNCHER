@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""Apply one approved company update and retain the receipts needed to resume it."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import traceback
+import uuid
+
+
+ARCHIVE = "ue-dt-server-rhel84.tar.gz"
+BUNDLE = "ue-dt-server-rhel84"
+CONFIG = "company-dt-setup.conf"
+BASE = Path("/dt")
+CURRENT = BASE / "publish/dt-current"
+VERSIONS = BASE / "publish/dt-versions"
+OPERATOR_STATE = BASE / ".dt-setup/state.json"
+PENDING = OPERATOR_STATE.with_name("pending.json")
+INBOX = BASE / "store/ftp-inbox"
+SERVER = "server-linux-x64/UeDtLauncher.DistributionServer"
+LAUNCHER = "linux-x64/UeDtLauncher"
+PLATFORMS = ("windows-x64", "linux-x64")
+TRACK = ("ue-dt-launcher", "prod", "stable")
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+SHA = r"[a-f0-9]{64}"
+STEPS = ("운영 계정과 로그", "업로드 확인과 권한 정리", "현재 서버와 직전 설정",
+         "번들 검증과 설치 점검", "이전 경로와 서명 키 백업", "서버 갱신과 확인",
+         "두 OS 런처 게시와 승격", "등록 PC 런처 권한", "반영 결과")
+SERVICE = ("systemctl", "--user", "is-active", "ue-dt-distribution.service")
+
+
+class UpdateError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise UpdateError(message)
+
+
+def exists(path):
+    return os.path.lexists(str(path))
+
+
+def sync_directory(path):
+    with directory(path) as fd:
+        os.fsync(fd)
+
+
+@contextmanager
+def directory(path):
+    # A directory descriptor can be synced and locked without a replaceable lock file.
+    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def document(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(block)
+    return result.hexdigest()
+
+
+def safe_path(path, is_directory=False, fix=False, log=None, allow_shared_write=False):
+    kind = stat.S_IFDIR if is_directory else stat.S_IFREG
+    fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW |
+                 (os.O_DIRECTORY if is_directory else 0))
+    try:
+        info = os.fstat(fd)
+        require(stat.S_IFMT(info.st_mode) == kind and info.st_uid == os.getuid() and
+                (is_directory or info.st_nlink == 1) and path.resolve() == path,
+                "운영 계정 소유의 실제 경로를 확인하세요.")
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & 0o022 and fix:
+            os.fchmod(fd, mode & ~0o022)
+            print("chmod {:04o} → {:04o} {}".format(mode, mode & ~0o022, repr(str(path))), file=log)
+        else:
+            require(allow_shared_write or not mode & 0o022, "공유 쓰기 권한이 있는 경로를 확인하세요.")
+        return info
+    finally:
+        os.close(fd)
+
+
+def private_directory(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    require(stat.S_IMODE(safe_path(path, is_directory=True).st_mode) == 0o700,
+            "작업 폴더 권한을 0700으로 설정하세요.")
+
+
+def atomic_json(path, data):
+    atomic_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def atomic_text(path, text):
+    fd, temp = tempfile.mkstemp(dir=str(path.parent), prefix=".state-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, str(path))
+        sync_directory(path.parent)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def active_publish():
+    value = os.readlink(str(CURRENT))
+    require(re.fullmatch(re.escape(str(VERSIONS)) + "/release-" + SHA, value) and
+            Path(value).is_dir() and Path(value).resolve() == Path(value),
+            "활성 게시본 경로를 확인하세요.")
+    return value
+
+
+def clean(value):
+    return "".join(char if char.isprintable() else "\\u{:04x}".format(ord(char)) for char in str(value))
+
+
+def verify_contents(bundle):
+    safe_path(bundle, is_directory=True)
+    safe_path(bundle / "SHA256SUMS")
+    entries = set()
+    for line in (bundle / "SHA256SUMS").read_text(encoding="ascii").splitlines():
+        match = re.fullmatch("(" + SHA + ")  ([A-Za-z0-9_.+/-]+)", line)
+        require(match, "번들 내부 체크섬 형식이 잘못됐습니다.")
+        sha, relative = match.groups()
+        require(relative not in entries and all(part not in ("", ".", "..") for part in relative.split("/")),
+                "번들 내부 체크섬 경로가 잘못됐습니다.")
+        entries.add(relative)
+        path = bundle / relative
+        safe_path(path)
+        require(digest(path) == sha, "번들 내부 파일의 해시가 다릅니다.")
+    require({"update-site.py", "dt-setup.sh", SERVER, LAUNCHER} <= entries, "번들 구성 파일이 없습니다.")
+    actual = set()
+    for path in bundle.rglob("*"):
+        if path.is_dir():
+            safe_path(path, is_directory=True)
+        else:
+            actual.add(str(path.relative_to(bundle)))
+    require(actual - {"SHA256SUMS", CONFIG} == entries, "번들에 기록되지 않은 파일이 있습니다.")
+    return str(VERSIONS / ("release-" + digest(bundle / "SHA256SUMS")))
+
+
+def extract(archive, destination):
+    with tarfile.open(str(archive), "r:gz") as tar:
+        members = tar.getmembers()
+        names = set()
+        for item in members:
+            parts = item.name.split("/")
+            require(parts[0] == BUNDLE and item.name not in names and
+                    all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.+-]+", part) for part in parts)
+                    and (item.isdir() or (item.isfile() and len(parts) > 1)),
+                    "번들에 안전하지 않은 경로가 있습니다.")
+            names.add(item.name)
+            item.mode = 0o700 if item.isdir() or item.mode & 0o100 else 0o600
+        tar.extractall(str(destination), members=members)
+
+
+class SiteUpdate:
+    def __init__(self, args, scratch):
+        self.args = args
+        self.user = pwd.getpwuid(os.getuid())
+        self.home = Path(self.user.pw_dir)
+        self.logs_root = self.home / "uedt-update-logs"
+        self.logs = self.logs_root / ("release-" + args.version)
+        self.state_path = self.logs / "state.json"
+        self.upload = self.home / "uedt-upload"
+        self.stages = self.home / "uedt-bundle"
+        self.stage = self.stages / ("release-" + args.version)
+        self.bundle = self.stage / BUNDLE
+        self.state = None
+        self.log = None
+        self.log_path = None
+        self.log_dir = scratch
+        self.preview_bundle = None
+        self.approved = False
+        self.verified_backup = None
+        self.granted_clients = set()
+
+    def check_account(self):
+        require(os.getuid() != 0 and os.getuid() == os.geteuid(), "비root 운영 계정으로 실행하세요.")
+        safe_path(self.home, is_directory=True)
+
+    def begin_changes(self):
+        private_directory(self.logs_root)
+        private_directory(self.logs)
+        if self.log_dir != self.logs:
+            for path in self.log_dir.glob("step-*.log"):
+                with path.open("rb") as source, (self.logs / path.name).open("xb") as target:
+                    shutil.copyfileobj(source, target)
+        self.log_dir = self.logs
+        self.approved = True
+        self.save()
+
+    def save(self, **changes):
+        self.state.update(changes)
+        if self.approved:
+            atomic_json(self.state_path, self.state)
+
+    def command(self, args, reason, capture=False, allowed=(0,), terminal=False):
+        print("$ " + " ".join(shlex.quote(str(arg)) for arg in args), file=self.log, flush=True)
+        result = subprocess.run([str(arg) for arg in args],
+                                stdin=None if terminal else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE if capture else self.log, stderr=self.log)
+        if capture:
+            self.log.buffer.write(result.stdout)
+            self.log.buffer.flush()
+        print("exit {}".format(result.returncode), file=self.log, flush=True)
+        require(result.returncode in allowed, reason)
+        return result
+
+    def json_command(self, args, reason):
+        return json.loads(self.command(args, reason, capture=True).stdout.decode("utf-8-sig"))
+
+    def setup(self, operation, reason, *args, terminal=False, bundle=None):
+        bundle = bundle or self.bundle
+        config = bundle / CONFIG
+        if bundle == self.bundle and "config_sha" in self.state:
+            safe_path(config)
+            require(digest(config) == self.state["config_sha"], "설정 사본이 변경됐습니다.")
+        return self.command([bundle / "dt-setup.sh", operation, "--config", config, *args],
+                            reason, terminal=terminal)
+
+    def server(self, binary, *args):
+        return [binary, *args, "--config", BASE / "config/server.json"]
+
+    def platform_track(self, platform):
+        return ["--project-id", TRACK[0], "--environment", TRACK[1], "--channel", TRACK[2], "--platform", platform]
+
+    def release_id(self, platform):
+        return "/".join((*TRACK, self.args.version, platform))
+
+    def source_names(self, platform):
+        prefix = "ue-dt-launcher-{}-{}".format(self.args.version, platform)
+        return prefix + ".zip", prefix + ".release.json"
+
+    def step(self, label, operation, checkpoint=None, show=True):
+        fd, self.log_path = tempfile.mkstemp(dir=str(self.log_dir), prefix="step-", suffix=".log")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as self.log:
+                print(label, file=self.log)
+                try:
+                    result = operation()
+                    if checkpoint is not None:
+                        self.save(completed=checkpoint)
+                except (Exception, KeyboardInterrupt) as error:
+                    traceback.print_exc(file=self.log)
+                    if isinstance(error, UpdateError):
+                        reason = error.args[0]
+                    elif isinstance(error, KeyboardInterrupt):
+                        reason = "작업을 중단했습니다."
+                    else:
+                        reason = "파일이나 실행 결과를 확인하세요."
+                    log_path = self.log_path
+                    if Path(log_path).parent != self.logs:
+                        self.log.flush()
+                        fd, log_path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
+                        with os.fdopen(fd, "wb") as failure:
+                            with open(self.log_path, "rb") as detail:
+                                shutil.copyfileobj(detail, failure)
+                    print("❌ {} · {} · {}".format(label, clean(reason), clean(log_path)), file=sys.stderr)
+                    raise SystemExit(1)
+            if show:
+                print("✅ " + label, flush=True)
+            return result
+        finally:
+            self.log = None
+
+    def initialize(self):
+        if exists(self.state_path):
+            for folder in (self.logs_root, self.logs):
+                require(stat.S_IMODE(safe_path(folder, is_directory=True).st_mode) == 0o700,
+                        "진행 기록 폴더 권한을 확인하세요.")
+            safe_path(self.state_path)
+            self.state = document(self.state_path)
+            require(self.state["version"] == self.args.version and self.state["sha256"] == self.args.sha256 and
+                    self.state["operator"] == self.user.pw_name and type(self.state["completed"]) is int and
+                    1 <= self.state["completed"] <= len(STEPS),
+                    "진행 기록의 버전·해시·운영 계정을 확인하세요.")
+            require(self.args.operation != "apply" or not self.state.get("rollback_started"),
+                    "원복을 시작한 반영 기록입니다. 원복 명령을 확인하세요.")
+            if (self.args.previous_config is not None and self.state["completed"] >= 3 and
+                    str(self.args.previous_config) != self.state["previous_config"]):
+                require(self.state["completed"] == 3 and not exists(self.stage), "진행 기록의 직전 설정과 다릅니다.")
+                self.save(completed=2)
+        else:
+            require(self.args.operation == "apply", "원복에 필요한 진행 기록이 없습니다.")
+            self.state = {}
+            self.save(version=self.args.version, sha256=self.args.sha256, operator=self.user.pw_name,
+                      completed=1, launchers={})
+        print("uid={} operator={}".format(self.user.pw_uid, self.user.pw_name), file=self.log)
+
+    def upload_permissions(self, fix=False):
+        safe_path(self.upload, is_directory=True, fix=fix, log=self.log, allow_shared_write=not fix)
+        names = [ARCHIVE, ARCHIVE + ".sha256"]
+        for platform in PLATFORMS:
+            names.extend(self.source_names(platform))
+        for name in names:
+            path = self.upload / name
+            require(exists(path), "업로드 파일이 없습니다. " + name)
+            info = safe_path(path, fix=fix, log=self.log, allow_shared_write=not fix)
+            require(info.st_size > 0, "업로드 파일이 비어 있습니다. " + name)
+        print("확인한 파일: " + ", ".join(names), file=self.log)
+
+    def server_before(self):
+        previous = active_publish()
+        self.command(SERVICE, "현재 사용자 서비스가 active 상태인지 확인하세요.")
+        safe_path(OPERATOR_STATE)
+        installed = document(OPERATOR_STATE)
+        require(installed["active"] == previous and not exists(PENDING), "설치 진행 기록과 활성 게시본을 확인하세요.")
+        build = self.json_command([Path(previous) / LAUNCHER, "--build-info"], "직전 버전을 읽을 수 없습니다.")
+        previous_version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
+        require(re.fullmatch(VERSION, previous_version), "현재 버전 형식을 확인하세요.")
+        if self.args.previous_config is not None:
+            selected = self.args.previous_config
+            require(self.matches_previous_config(selected, previous),
+                    "지정한 직전 설정과 같은 폴더의 매니페스트가 활성 게시본과 다릅니다.")
+            candidates = [selected]
+        else:
+            if exists(self.stages):
+                safe_path(self.stages, is_directory=True)
+            candidates = []
+            for folder in sorted(self.stages.glob("release-*")):
+                old_bundle = folder / BUNDLE
+                conf = old_bundle / CONFIG
+                if not exists(old_bundle / "SHA256SUMS") or not exists(conf):
+                    continue
+                try:
+                    if self.matches_previous_config(conf, previous):
+                        candidates.append(conf)
+                except (OSError, UpdateError) as error:
+                    print("설정 후보 제외: {} · {}".format(repr(str(conf)), error), file=self.log)
+        for conf in candidates:
+            print("설정 후보: " + repr(str(conf)), file=self.log)
+        require(len(candidates) == 1,
+                "직전 설정 후보 {}개입니다. 로그에서 확인하거나 --previous-config로 지정하세요.".format(len(candidates)))
+        selected = candidates[0]
+        safe_path(selected)
+        self.save(previous=previous, previous_version=previous_version,
+                  previous_config=str(selected), previous_config_sha=digest(selected))
+
+    @staticmethod
+    def matches_previous_config(config, expected):
+        manifest = config.parent / "SHA256SUMS"
+        safe_path(config.parent, is_directory=True)
+        safe_path(config)
+        return (exists(manifest) and safe_path(manifest) and
+                str(VERSIONS / ("release-" + digest(manifest))) == expected)
+
+    def launcher_inputs(self, allow_shared_write=False):
+        launchers = {}
+        for platform in PLATFORMS:
+            zip_name, metadata_name = self.source_names(platform)
+            zip_file, metadata = self.upload / zip_name, self.upload / metadata_name
+            length = safe_path(zip_file, allow_shared_write=allow_shared_write).st_size
+            require(safe_path(metadata, allow_shared_write=allow_shared_write).st_size <= 1024 * 1024,
+                    "런처 메타데이터가 너무 큽니다.")
+            sidecar = metadata.read_bytes()
+            value = json.loads(sidecar.decode("utf-8-sig"))
+            release = "/".join(value[key] for key in ("projectId", "environment", "channel", "version", "platform"))
+            require(release == self.release_id(platform) and value["packageFile"] == zip_name and
+                    value["packageSize"] == length and value["packageSha256"].lower() == digest(zip_file),
+                    "런처 ZIP과 메타데이터를 확인하세요. " + platform)
+            launchers[platform] = {"sidecar": hashlib.sha256(sidecar).hexdigest(),
+                                   "zip_sha": value["packageSha256"].lower(), "folder": "site-" + uuid.uuid4().hex}
+        return launchers
+
+    def prepare_bundle(self):
+        archive = self.args.archive
+        safe_path(archive)
+        require(digest(archive) == self.args.sha256, "Release와 번들 체크섬이 다릅니다.")
+        extract(archive, self.preview_bundle.parent)
+        candidate = verify_contents(self.preview_bundle)
+        require(candidate != self.state["previous"], "현재 게시본과 새 번들이 같습니다.")
+        build = self.json_command([self.preview_bundle / LAUNCHER, "--build-info"], "새 번들 버전을 읽을 수 없습니다.")
+        require(build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0] == self.args.version,
+                "번들의 버전과 입력한 버전이 다릅니다.")
+        if exists(self.stage):
+            require(candidate == self.state.get("candidate"), "승인 번들과 진행 기록의 후보 게시본이 다릅니다.")
+            self.check_stage()
+            return
+        require(self.state["completed"] < 4, "완료 기록에 필요한 반영 폴더가 없습니다.")
+        self.check_upload_sidecar(allow_shared_write=True)
+        launchers = self.launcher_inputs(allow_shared_write=True)
+        previous = Path(self.state["previous_config"])
+        require(self.matches_previous_config(previous, self.state["previous"]),
+                "직전 설정의 매니페스트와 활성 게시본이 다릅니다.")
+        original = previous.read_bytes()
+        require(hashlib.sha256(original).hexdigest() == self.state["previous_config_sha"],
+                "선택한 직전 설정이 변경됐습니다.")
+        config = json.loads("\n".join(line for line in original.decode("utf-8").splitlines()
+                                      if not line.lstrip().startswith("#")))
+        require(config.get("operatorUser", self.user.pw_name) == self.user.pw_name,
+                "직전 설정의 operatorUser와 현재 운영 계정이 다릅니다.")
+        if "operatorUser" not in config:
+            config["operatorUser"] = self.user.pw_name
+            original = (json.dumps(config, indent=2) + "\n").encode("utf-8")
+        config_digest = hashlib.sha256(original).hexdigest()
+        (self.preview_bundle / CONFIG).write_bytes(original)
+        self.setup("check", "새 번들의 설치 사전 점검에 실패했습니다.", bundle=self.preview_bundle)
+        self.save(candidate=candidate, config_sha=config_digest, launchers=launchers)
+
+    def stage_receipt(self):
+        receipts = self.state["launchers"]
+        require(set(receipts) == set(PLATFORMS), "런처 진행 기록의 플랫폼이 다릅니다.")
+        launchers = {}
+        for platform, receipt in receipts.items():
+            require(re.fullmatch(r"site-[a-f0-9]{32}", receipt["folder"]) and
+                    all(re.fullmatch(SHA, receipt[field]) for field in ("sidecar", "zip_sha")) and
+                    all(type(receipt.get(field, False)) is bool for field in ("submitted", "promoted")),
+                    "런처 진행 기록의 경로나 해시가 잘못됐습니다.")
+            launchers[platform] = {key: receipt[key] for key in ("folder", "sidecar", "zip_sha")}
+        return {"version": self.args.version, "sha256": self.args.sha256, "candidate": self.state["candidate"],
+                "config_sha": self.state["config_sha"], "previous": self.state["previous"],
+                "previous_config": self.state["previous_config"], "previous_config_sha": self.state["previous_config_sha"],
+                "previous_version": self.state["previous_version"], "launchers": launchers}
+
+    def publish_bundle(self):
+        if exists(self.stage):
+            self.check_stage()
+            return
+        self.check_upload_sidecar()
+        for platform, receipt in self.launcher_inputs().items():
+            require(all(receipt[key] == self.state["launchers"][platform][key] for key in ("zip_sha", "sidecar")),
+                    "확인 후 업로드 런처 자료가 변경됐습니다.")
+        self.selection(False)
+        self.stages.mkdir(mode=0o700, exist_ok=True)
+        safe_path(self.stages, is_directory=True)
+        with tempfile.TemporaryDirectory(dir=str(self.stages), prefix=".site-") as temp:
+            stage = Path(temp) / "stage"
+            stage.mkdir()
+            shutil.copytree(str(self.preview_bundle), str(stage / BUNDLE))
+            atomic_json(stage / "site.json", self.stage_receipt())
+            require(not exists(self.stage), "확인 후 기존 반영 폴더가 생겼습니다.")
+            os.rename(str(stage), str(self.stage))
+            sync_directory(self.stages)
+        self.check_stage()
+
+    def check_upload_sidecar(self, allow_shared_write=False):
+        path = self.upload / (ARCHIVE + ".sha256")
+        safe_path(path, allow_shared_write=allow_shared_write)
+        require(path.read_text(encoding="ascii").strip().lower() == "{}  {}".format(self.args.sha256, ARCHIVE),
+                "Release와 번들 체크섬이 다릅니다.")
+
+    def check_stage(self):
+        require(stat.S_IMODE(safe_path(self.stage, is_directory=True).st_mode) == 0o700,
+                "반영 폴더 권한을 확인하세요.")
+        safe_path(self.stage / "site.json")
+        require(document(self.stage / "site.json") == self.stage_receipt(), "진행 기록과 반영 폴더의 증거가 다릅니다.")
+        safe_path(self.bundle / CONFIG)
+        require(verify_contents(self.bundle) == self.state["candidate"] and
+                digest(self.bundle / CONFIG) == self.state["config_sha"],
+                "설치 파일이나 설정 사본이 변경됐습니다.")
+
+    def selection(self, approved):
+        current = active_publish()
+        before, candidate = self.state["previous"], self.state["candidate"]
+        allowed = (before, candidate) if approved else (before,)
+        require(current in allowed and (self.state["completed"] < 6 or current == candidate),
+                "활성 게시본이 반영 계획과 다릅니다.")
+        safe_path(OPERATOR_STATE)
+        installed = document(OPERATOR_STATE)
+        if not exists(PENDING):
+            require(installed["active"] == current and
+                    (current == before or installed["history"][-1:] == [before]),
+                    "설치 기록과 활성·직전 게시본이 다릅니다.")
+            self.command(SERVICE, "사용자 서비스가 active 상태인지 확인하세요.")
+        else:
+            require(approved and self.state.get("update_started") and self.state["completed"] == 5,
+                    "다른 설치 작업의 진행 기록을 확인하세요.")
+            safe_path(PENDING)
+            pending = document(PENDING)
+            require(pending.get("operation") == "update" and pending.get("site_selection") == [before, candidate],
+                    "설치 transaction의 후보와 직전 게시본이 다릅니다.")
+        return current
+
+    def promotion(self, binary, platform):
+        return self.json_command(self.server(binary, "promotion", "inspect", "--site-preview",
+                                             *self.platform_track(platform)),
+                                 "현재 런처 권장판을 확인할 수 없습니다.")
+
+    def pc_plan(self, binary):
+        return self.json_command(self.server(binary, "client", "add-launcher-track", "--plan-json"),
+                                 "등록 PC 권한을 확인할 수 없습니다.")
+
+    def preview(self):
+        self.selection(self.state.get("update_started", False))
+        binary = self.preview_bundle / SERVER
+        plan = self.pc_plan(binary)
+        promotions = {platform: self.promotion(binary, platform) for platform in PLATFORMS}
+        return plan, promotions
+
+    def approve(self, plan, promotions):
+        print("서버 {} → {}".format(self.state["previous_version"], self.args.version))
+        print("활성 게시본 {} → {}".format(self.state["previous"], self.state["candidate"]))
+        print("번들 SHA-256 " + self.args.sha256)
+        for platform in PLATFORMS:
+            print("{} 권장판 {} → {} · ZIP SHA-256 {}".format(
+                platform, clean(promotions[platform]["recommendedRelease"] or "없음"), self.release_id(platform),
+                self.state["launchers"][platform]["zip_sha"]))
+        print("남은 작업 · " + " → ".join(STEPS[self.state["completed"]:]))
+        print("등록 PC 권한 추가 대상 {}대".format(plan["count"]))
+        for row in plan["rows"]:
+            print("  {} · {}".format(clean(row["clientId"]), clean(row["status"])))
+        with open("/dev/tty", "r", encoding="utf-8") as terminal:
+            print("이 계획대로 진행할까요? [y/N] ", end="", flush=True)
+            require(terminal.readline().strip() in ("y", "Y"), "운영 확인을 취소했습니다.")
+
+    def key_backup(self):
+        self.selection(False)
+        root = self.home / "uedt-key-backup"
+        private_directory(root)
+        if "backup_dir" not in self.state:
+            folder = tempfile.mkdtemp(dir=str(root), prefix="release-" + self.args.version + ".")
+            self.save(backup_dir=folder)
+        folder = self.backup_folder()
+        previous_file = self.stage / "previous-release.txt"
+        if exists(previous_file):
+            safe_path(previous_file)
+            require(previous_file.read_text(encoding="ascii").strip() == self.state["previous"],
+                    "이전 게시본 기록이 다릅니다.")
+        else:
+            atomic_text(previous_file, self.state["previous"] + "\n")
+        keys = list(folder.glob("signing-*.pem"))
+        if not keys:
+            print("서명 키 백업 암호를 두 번 입력하세요.", flush=True)
+            self.setup("key-backup", "서명 키 백업 실패. 두 암호가 같은지 확인하세요.",
+                       "--output", folder / "signing.pem", "--korean-prompts", terminal=True)
+        self.verify_backup()
+
+    def backup_folder(self):
+        root = self.home / "uedt-key-backup"
+        folder = Path(self.state["backup_dir"])
+        require(folder.parent == root and re.fullmatch(
+                r"release-" + re.escape(self.args.version) + r"\.[a-z0-9_]{8}", folder.name),
+                "백업 폴더 경로가 다릅니다.")
+        for path in (root, folder):
+            require(stat.S_IMODE(safe_path(path, is_directory=True).st_mode) == 0o700,
+                    "백업 폴더 권한은 0700이어야 합니다.")
+        return folder
+
+    def backup_receipt(self):
+        keys = list(self.backup_folder().glob("signing-*.pem"))
+        require(len(keys) == 1, "이번 작업의 암호화 백업 파일을 확인하세요.")
+        key = keys[0]
+        require(stat.S_IMODE(safe_path(key).st_mode) in (0o400, 0o600),
+                "백업 파일 권한은 0400 또는 0600이어야 합니다.")
+        return {"file": str(key), "sha256": digest(key), "config_sha": self.state["config_sha"]}
+
+    def require_previous_receipt(self):
+        previous_file = self.stage / "previous-release.txt"
+        safe_path(previous_file)
+        require(previous_file.read_text(encoding="ascii").strip() == self.state["previous"],
+                "이전 게시본 기록이 다릅니다.")
+
+    def verify_backup(self):
+        self.require_previous_receipt()
+        proof = self.backup_receipt()
+        if self.state["completed"] >= 5 or "key_proof" in self.state:
+            require(proof == self.state.get("key_proof"), "검증한 키 백업이나 진행 기록이 변경됐습니다.")
+        print("서명 키 확인에 백업 암호를 한 번 입력하세요.", flush=True)
+        self.setup("key-verify", "서명 키 확인 실패. 백업 암호와 로그를 확인하세요.",
+                   "--backup", proof["file"], "--korean-prompts", "--site-previous", self.state["previous"],
+                   "--site-candidate", self.state["candidate"], terminal=True)
+        require(proof == self.backup_receipt(), "키를 확인하는 동안 백업 파일이 변경됐습니다.")
+        self.verified_backup = proof
+        self.save(key_proof=proof)
+
+    def update_server(self):
+        self.selection(self.state.get("update_started", False))
+        if self.verified_backup is None:
+            self.verify_backup()
+        require(self.verified_backup == self.backup_receipt(),
+                "이번 실행에서 확인한 키 백업이 필요합니다.")
+        self.save(update_started=True)
+        self.setup("update", "서버 갱신에 실패했습니다.", "--site-previous", self.state["previous"],
+                   "--site-candidate", self.state["candidate"])
+        self.verify_active(self.state["candidate"])
+
+    def verify_active(self, expected):
+        self.setup("verify", "서버 verify에 실패했습니다.")
+        self.command(SERVICE, "사용자 서비스가 active 상태인지 확인하세요.")
+        require(active_publish() == expected and document(OPERATOR_STATE)["active"] == expected,
+                "활성 게시본이 예상 경로와 다릅니다.")
+
+    def copy_pair(self, destination, platform, receipt):
+        safe_path(INBOX, is_directory=True)
+        zip_name, metadata_name = self.source_names(platform)
+        if not exists(destination):
+            with tempfile.TemporaryDirectory(dir=str(INBOX.parent), prefix=".site-intake-") as temp:
+                source = Path(temp) / "pair"
+                source.mkdir()
+                for name, target in ((zip_name, zip_name), (metadata_name, "release.json")):
+                    safe_path(self.upload / name)
+                    with (self.upload / name).open("rb") as original, (source / target).open("xb") as copy:
+                        shutil.copyfileobj(original, copy, 1024 * 1024)
+                        copy.flush()
+                        os.fsync(copy.fileno())
+                self.verify_pair(source, zip_name, receipt)
+                sync_directory(source)
+                require(not exists(destination), "다른 FTP 폴더가 생겼습니다.")
+                os.rename(str(source), str(destination))
+                sync_directory(INBOX)
+                sync_directory(INBOX.parent)
+        self.verify_pair(destination, zip_name, receipt)
+
+    def verify_pair(self, folder, zip_name, receipt):
+        safe_path(folder, is_directory=True)
+        for name, sha in ((zip_name, receipt["zip_sha"]), ("release.json", receipt["sidecar"])):
+            path = folder / name
+            safe_path(path)
+            require(digest(path) == sha, "접수 파일이 승인한 런처 자료와 다릅니다.")
+
+    def install_launchers(self, promotions):
+        self.selection(True)
+        binary = Path(self.state["candidate"]) / SERVER
+        for platform, receipt in self.state["launchers"].items():
+            folder = INBOX / receipt["folder"]
+            args = self.intake_command(binary, platform, receipt)
+            published = self.command([*args, "--check-published"], "기존 게시본을 확인할 수 없습니다.", allowed=(0, 3))
+            if published.returncode == 0:
+                continue
+            require(not receipt.get("promoted"), "이미 승격한 런처 게시본을 찾을 수 없습니다.")
+            if not receipt.get("submitted"):
+                self.copy_pair(folder, platform, receipt)
+                receipt["submitted"] = True
+                self.save()
+                self.command([BASE / "tools/uedt-intake.sh", folder], "FTP 반입에 실패했습니다. " + platform)
+            self.command(args, "런처 접수 또는 게시에 실패했습니다. " + platform)
+        for platform, receipt in self.state["launchers"].items():
+            expected = self.release_id(platform)
+            current = self.promotion(binary, platform)
+            if current["recommendedRelease"] != expected:
+                require(not receipt.get("promoted") and current["revision"] == promotions[platform]["revision"],
+                        "권장판이 확인 후 변경됐습니다. " + platform)
+                self.command(self.server(binary, "promote", *self.platform_track(platform),
+                                         "--version", self.args.version, "--expected-revision", str(current["revision"]),
+                                         "--reason", "서버 업데이트에서 승인한 런처 " + self.args.version),
+                             "런처 승격에 실패했습니다. " + platform)
+            require(self.promotion(binary, platform)["recommendedRelease"] == expected,
+                    "런처 권장판이 예상 버전과 다릅니다. " + platform)
+            receipt["promoted"] = True
+            self.save()
+
+    def intake_command(self, binary, platform, receipt):
+        return self.server(binary, "release", "accept", "--source", INBOX / receipt["folder"], "--no-promote",
+                           "--expected-release", self.release_id(platform), "--approved-sidecar", receipt["sidecar"])
+
+    def recommended_releases(self, binary):
+        recommended = {}
+        for platform, receipt in self.state["launchers"].items():
+            args = self.intake_command(binary, platform, receipt)
+            self.command([*args, "--check-published"], "승인한 런처 게시본을 확인하세요. " + platform)
+            value = self.promotion(binary, platform)["recommendedRelease"]
+            require(value == self.release_id(platform), "런처 권장판이 이번 버전과 다릅니다. " + platform)
+            recommended[platform] = value
+        return recommended
+
+    def grant(self, plan):
+        self.selection(True)
+        binary = Path(self.state["candidate"]) / SERVER
+        self.recommended_releases(binary)
+        if plan["count"]:
+            self.command(self.server(binary, "client", "add-launcher-track", "--confirm", plan["fingerprint"]),
+                         "PC 추가 계획이 변경됐거나 적용에 실패했습니다. 다시 미리 보세요.")
+            self.granted_clients = {row["clientId"] for row in plan["rows"] if row["status"] in ("추가", "완료 대기")}
+        final = self.pc_plan(binary)
+        require(final["count"] == 0, "런처 권한이 빠진 PC가 생겼습니다. 다시 미리 보세요.")
+        self.save(pc_result=final["rows"])
+
+    def summarize(self, completed=False):
+        self.selection(True)
+        binary = Path(self.state["candidate"]) / SERVER
+        recommended = self.recommended_releases(binary)
+        plan = self.pc_plan(binary)
+        if completed:
+            require(recommended == self.state["recommended"] and plan["count"] == 0 and
+                    plan["rows"] == self.state["pc_result"], "기록과 현재 런처 권장판 또는 등록 PC 권한이 다릅니다.")
+        if plan["count"]:
+            self.save(completed=7)
+            raise UpdateError("추가 권한이 필요한 PC가 생겼습니다. 다시 미리 보세요.")
+        self.save(recommended=recommended, pc_result=plan["rows"])
+
+    def show_summary(self):
+        print("서버 {} → {}".format(self.state["previous_version"], self.args.version))
+        print("활성 게시본 {} → {}".format(self.state["previous"], self.state["candidate"]))
+        for platform, value in self.state["recommended"].items():
+            print("{} 권장판 · {}".format(platform, clean(value)))
+        for row in self.state["pc_result"]:
+            status = row["status"]
+            if status == "이미 있음" and row["clientId"] in self.granted_clients:
+                status = "런처 권한 추가 확인"
+            print("등록 PC {} · {}".format(clean(row["clientId"]), clean(status)))
+        print("로그 · " + clean(self.logs))
+        print("원복 · python3 {} rollback --version {} --sha256 {}".format(
+            shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))
+
+    def apply(self):
+        if self.state["completed"] < 4 and not exists(self.stage):
+            self.step(STEPS[1], self.upload_permissions, show=False)
+            self.step(STEPS[2], self.server_before, show=False)
+        self.step(STEPS[3], self.prepare_bundle, show=False)
+        if self.state["completed"] == 9:
+            self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.summarize(completed=True)))
+            self.show_summary()
+            return
+        plan, promotions = self.step("반영 미리보기", self.preview, show=False)
+        self.step("반영 승인", lambda: self.approve(plan, promotions), show=False)
+        self.begin_changes()
+        if self.state["completed"] < 4:
+            self.step(STEPS[1], lambda: self.upload_permissions(fix=True), 2)
+            self.step(STEPS[2], lambda: self.selection(False), 3)
+            self.step(STEPS[3], self.publish_bundle, 4)
+        operations = (self.key_backup, self.update_server, lambda: self.install_launchers(promotions),
+                      lambda: self.grant(plan), self.summarize)
+        for index, operation in enumerate(operations, 5):
+            if self.state["completed"] < index:
+                if index < 7:
+                    self.step(STEPS[index - 1], operation, index)
+                else:
+                    self.step(STEPS[index - 1], lambda: self.with_current_publish(operation), index)
+        self.show_summary()
+
+    @staticmethod
+    def with_current_publish(operation):
+        # dt-setup uses the same directory lock exclusively for selection changes.
+        with directory(BASE) as fd:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            operation()
+
+    def rollback_preflight(self):
+        require(self.state.get("update_started"), "서버를 갱신한 진행 기록이 없습니다.")
+        self.check_stage()
+        self.require_previous_receipt()
+        current = active_publish()
+        before, candidate = self.state["previous"], self.state["candidate"]
+        require(current == candidate or (current == before and self.state.get("rollback_started")),
+                "현재 활성 게시본과 원복 기록을 확인하세요.")
+
+    def rollback(self):
+        self.rollback_preflight()
+        current = active_publish()
+        before, candidate = self.state["previous"], self.state["candidate"]
+        self.save(rollback_started=True)
+        if current == candidate or exists(PENDING):
+            self.setup("rollback", "서버 원복에 실패했습니다.", "--site-previous", before,
+                       "--site-candidate", candidate)
+        self.verify_active(before)
+        self.save(rolled_back=True)
+        print("활성 게시본 · " + before, file=self.log)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="회사 서버 반영과 원복")
+    parser.add_argument("operation", choices=("apply", "rollback"))
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--sha256", required=True, type=str.lower)
+    parser.add_argument("--archive", type=Path, help="승인 SHA-256을 확인한 비공개 번들 사본")
+    parser.add_argument("--previous-config", type=Path, help="직전 반영 설정의 절대 경로")
+    args = parser.parse_args()
+    if (not re.fullmatch(VERSION, args.version) or len(args.version) > 32 or not re.fullmatch(SHA, args.sha256) or
+            args.operation == "apply" and (args.archive is None or not args.archive.is_absolute()) or
+            args.previous_config is not None and not args.previous_config.is_absolute()):
+        parser.error("버전, 승인 SHA-256 및 절대 경로를 확인하세요.")
+    os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory(prefix="uedt-site-preview-", dir="/tmp") as scratch:
+            update = SiteUpdate(args, Path(scratch))
+            update.check_account()
+            with directory(update.home) as fd:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                update.step(STEPS[0], update.initialize, show=not exists(update.state_path))
+                if args.operation == "rollback":
+                    update.step("서버 원복 사전 점검", update.rollback_preflight, show=False)
+                    update.begin_changes()
+                    update.step("서버 원복과 확인", update.rollback)
+                else:
+                    # The approved archive and diagnostic logs can stay on a noexec /tmp.
+                    # Candidate ELF files and the installer run from the verified operator home.
+                    with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=str(update.home)) as preview:
+                        preview_path = Path(preview)
+                        safe_path(preview_path, is_directory=True)
+                        update.preview_bundle = preview_path / BUNDLE
+                        update.apply()
+    except (UpdateError, OSError, KeyboardInterrupt) as error:
+        fd, path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            traceback.print_exc(file=stream)
+        reason = str(error) if isinstance(error, UpdateError) else "로그 폴더, 실행 권한 또는 중복 실행을 확인하세요."
+        print("❌ {} · {} · {}".format(STEPS[0], clean(reason), clean(path)), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

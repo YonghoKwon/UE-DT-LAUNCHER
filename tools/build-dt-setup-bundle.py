@@ -19,7 +19,7 @@ def normalized_scripts(stage):
     packaging = REPO / "packaging/linux/dt-setup"
     for name in ("dt-setup.conf.example", "ue-dt-distribution.service",
                  "nginx/uedt-signed-proxy.inc", "nginx/coexist/ue-dt-updates.conf",
-                 "nginx/cutover/ue-dt-updates.conf", "tools/uedt-intake.sh"):
+                 "nginx/cutover/ue-dt-updates.conf", "tools/uedt-intake.sh", "update-site.py"):
         dest = stage / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes((packaging / name).read_bytes().replace(b"\r\n", b"\n"))

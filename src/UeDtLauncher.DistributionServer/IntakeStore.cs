@@ -48,11 +48,15 @@ public sealed partial class IntakeStore
     internal CatalogAuthority Catalog { get; }
     public DistributionSettings Settings { get; }
     public string Root { get; }
-    internal static IntakeStore OpenForEnrollmentValidation(DistributionSettings settings)
+    internal static IntakeStore OpenForEnrollmentValidation(DistributionSettings settings) =>
+        OpenExistingReadOnly(settings, "Staged restored root rejects enrollment.");
+
+    internal static IntakeStore OpenExistingReadOnly(DistributionSettings settings,
+        string restoreMessage = "Staged restored root rejects site preview.")
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Root));
         if (File.Exists(SafePath.ResolveInsideChecked(root, "restore-staged.json")))
-            throw new InvalidDataException("Staged restored root rejects enrollment.");
+            throw new InvalidDataException(restoreMessage);
         return new(settings, AuthorityStore.InspectExisting(root, validateHistory: false).Store);
     }
 

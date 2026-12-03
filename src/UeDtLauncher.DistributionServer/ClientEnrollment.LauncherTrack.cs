@@ -9,22 +9,32 @@ internal static partial class ClientEnrollment
 
     internal static async Task<int> AddLauncherTrackAsync(DistributionSettings settings, OperationsConsolePrompt prompt,
         TextWriter output, CancellationToken token, bool dryRun = false, TimeProvider? clock = null,
-        Action? afterPolicyReplace = null)
+        Action? afterPolicyReplace = null, bool planJson = false, string? expectedPlan = null)
     {
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         var path = Path.GetFullPath(settings.PolicyPath);
         var journal = SafePath.ResolveInsideChecked(store.Root, ClientPolicyJournal);
         var pending = await ReadPendingAsync();
         var preview = pending is null ? await PrepareAsync() : null;
-        output.WriteLine($"추가할 다운로드·실행 트랙 · {EnrollmentInputs.LauncherTrack}");
-        if (preview is not null)
-            foreach (var row in preview.Rows) output.WriteLine($"{HumanText.Safe(row.Id)} | {row.Status}");
-        else
-            foreach (var id in pending!.BatchClients!) output.WriteLine($"{HumanText.Safe(id)} | 완료 대기");
+        var rows = preview?.Rows ?? pending!.BatchClients!.Select(id => (Id: id, Status: "완료 대기")).ToList();
         var count = preview?.Edits.Count ?? pending!.BatchClients!.Length;
-        output.WriteLine($"추가 대상 {count}대");
+        var fingerprint = preview?.Fingerprint ??
+            AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(pending, JsonFiles.Options));
+        if (expectedPlan is not null && expectedPlan != fingerprint) throw PreviewChanged();
+        if (planJson)
+            output.WriteLine(JsonSerializer.Serialize(new
+            {
+                Fingerprint = fingerprint, Count = count,
+                Rows = rows.Select(row => new { ClientId = row.Id, row.Status })
+            }, JsonFiles.Options));
+        else
+        {
+            output.WriteLine($"추가할 다운로드·실행 트랙 · {EnrollmentInputs.LauncherTrack}");
+            foreach (var row in rows) output.WriteLine($"{HumanText.Safe(row.Id)} | {row.Status}");
+            output.WriteLine($"추가 대상 {count}대");
+        }
         if (dryRun || count == 0) return 0;
-        if (!await prompt.ConfirmAsync("런처 트랙 일괄 추가", $"{count}대",
+        if (expectedPlan is null && !await prompt.ConfirmAsync("런처 트랙 일괄 추가", $"{count}대",
             "표시된 PC에 런처 다운로드·실행을 허용합니다.", token)) return 1;
 
         token.ThrowIfCancellationRequested();

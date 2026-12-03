@@ -285,6 +285,9 @@ done
 as_user "$first/dt-setup.sh" verify
 echo "PASS administrator request, actual nginx reload and coexistence ($home_mode home)"
 if [[ $# == 4 ]]; then as_user python3 -B "$4" "$first/dt-setup.sh" systemd; fi
+if [[ -n ${UE_DT_SITE_REHEARSAL:-} ]]; then
+    as_user python3 -B "$UE_DT_SITE_REHEARSAL" "$first" "$next_archive"
+fi
 
 active=$(readlink /dt/publish/dt-current)
 legacy_logs=$active/server-linux-x64/logs

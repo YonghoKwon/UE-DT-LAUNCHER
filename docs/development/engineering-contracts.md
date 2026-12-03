@@ -26,6 +26,7 @@
 
 - 콘솔은 기존 명령과 같은 내부 경로·확인을 쓴다. 선택형 HTTP 쓰기는 등록키 서명·본문 결속·IP/CIDR·기존 정확 grant와 별도 upload grant가 적용되는 `/releases/_uploads/` 접수에만 허용한다. HTTP는 승인·승격을 수행하지 않는다.
 - FTP는 같은 마운트의 완료 폴더를 원자 이동한다. 검증용 snapshot이 pending으로 확정된 뒤에만 승인된 원본 파일과 빈 폴더를 정리한다. 실패 자료는 작업 ID와 보존 경로를 표시하며 기존 retention 확인 절차를 사용한다. 참조와 파일 신원을 확인할 수 없으면 자료와 journal을 보존한다.
+- 회사 서버 일괄 반영은 미리 본 런처 ID·메타데이터 SHA-256을 실제 게시와 대조하고 OS별 revision으로 승격한다. 기존 동일 게시본 확인에는 권위 카탈로그의 메타데이터 해시를 사용한다. 등록 PC 권한 변경은 같은 미리보기의 fingerprint를 쓰기 잠금 안에서 대조한다.
 - ZIP + 외부 release.json을 비공개 snapshot으로 검사하고 관리자 승인 후 게시합니다. 업로드 프로그램을 서버에서 실행하지 않습니다.
 - .uploading/한 파일만 도착한 상태를 게시하지 않습니다. 동일 릴리스 식별자 덮어쓰기를 허용하지 않습니다.
 - approve는 게시만 한다. 첫 버전도 명시적 promote가 필요하며 PC별 추천은 현재 허용된 승격 이력의 마지막 판이다. 프로젝트/환경/채널/플랫폼을 섞거나 미승격판으로 fallback하지 않는다.
@@ -88,6 +89,7 @@
 - 서비스 잠금 → 설치 ID 정렬 잠금 순서를 지킵니다. 단일 service snapshot에 시작 전 barrier를 기록하고 health 성공 기록 전에는 안전 상태로 풀지 않습니다. 기존 active/failure 기록은 명시적 확인 전 자동 통합하지 않습니다.
 - 공유 InstallDir의 portable→관리형 migrate apply를 재활성화하지 않습니다. import는 잠금 후 metadata를 다시 읽고 staging을 재검증합니다. 중단 transaction이 있으면 직접 실행하지 않습니다.
 - 테스트 전용 fault harness는 설치/공식 publish graph에 넣지 않습니다. 공개 CLI/환경변수로 장애 주입·가짜 종료·검사 우회를 제공하지 않습니다.
+- 회사 반영 도구는 버전·승인 번들 해시를 개인 진행 기록에 결속한다. 서버 갱신과 원복은 `dt-setup` 잠금 안에서 후보 번들 및 직전 게시본을 대조하고 동일 반영의 미완료 transaction만 이어받는다. 성공한 백업의 해시와 설정 사본을 다시 확인한 뒤 서버를 갱신한다.
 - 이름/PID만 보고 종료하거나 host 소멸/timeout을 Quiescent로 바꾸지 않습니다. runtime-host가 표준 후손 종료를 확인해야 하며 추적 불가 플랫폼에서 우회 실행하지 않습니다.
 - 관리형 실행 기록은 Agent 소유입니다. 티켓은 private pipe로 전달하고 실제 OS peer/생성 식별자/시도에 결속합니다. GUI에 보호 state 쓰기 권한이나 임의 원격 실행 IPC를 추가하지 않습니다.
 - service-run의 자동 kill·버전 handoff·health 실패 자동 rollback을 금지합니다. 수동 정지 확인은 관리자/portable 소유자 권한과 보존 기록을 요구하며 OS 종료 증거로 표시하지 않습니다.

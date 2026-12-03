@@ -53,7 +53,7 @@ internal static class FtpIntake
     }
 
     internal static async Task<FtpSubmission> SubmitOrResumeAsync(IntakeStore store, string directory,
-        Action<string> selected, CancellationToken token)
+        Action<string> selected, CancellationToken token, ReleaseAccept.SiteIntakeApproval? siteApproval = null)
     {
         using var maintenance = DistributionMaintenanceLease.Acquire(store.Root, false, create: false);
         var source = SourcePath(store, directory);
@@ -69,6 +69,7 @@ internal static class FtpIntake
             {
                 var record = ReadTransfer(journal, id);
                 if (!IntakeJobs.PathComparer.Equals(record.SourceName, name) ||
+                    siteApproval is not null && record.MetadataHash != siteApproval.SidecarSha256 ||
                     Path.Exists(source) && (record.Phase != "prepared" || Path.Exists(target)))
                     throw new FtpSelectionException("이미 사용된 FTP 폴더 이름입니다.");
                 selected(id);
@@ -86,7 +87,7 @@ internal static class FtpIntake
             {
                 if (Path.Exists(target))
                     throw new FtpSelectionException("FTP 접수 경로에 작업 기록이 없는 파일이 있습니다.");
-                var record = await PrepareAsync(store, source, id, token);
+                var record = await PrepareAsync(store, source, id, token, siteApproval);
                 Write(store.Root, record);
                 selected(id);
                 Move(store.Root, record);
@@ -135,7 +136,8 @@ internal static class FtpIntake
         return Convert.ToHexString(hash.AsSpan(0, 16)).ToLowerInvariant();
     }
 
-    private static async Task<Transfer> PrepareAsync(IntakeStore store, string source, string id, CancellationToken token)
+    private static async Task<Transfer> PrepareAsync(IntakeStore store, string source, string id, CancellationToken token,
+        ReleaseAccept.SiteIntakeApproval? siteApproval = null)
     {
         if (!Directory.Exists(source)) throw new IntakeOperationException("FTP folder is missing.");
         var actor = RuntimeIdentities.Current();
@@ -155,6 +157,9 @@ internal static class FtpIntake
             sidecar = await EnrollmentInputs.ReadBoundedAsync(input, UploadProtocol.MaxSidecarBytes);
         }
         var release = SidecarPackageValidator.Parse(sidecar);
+        if (siteApproval is not null &&
+            (release.ReleaseId != siteApproval.ReleaseId || AuthorityDocuments.Hash(sidecar) != siteApproval.SidecarSha256))
+            throw new InvalidDataException("FTP 자료가 승인한 런처와 다릅니다.");
         if (ReleaseSidecar.Relative(release.PackageFile) != release.PackageFile)
             throw new InvalidDataException("Invalid FTP package filename.");
         var package = SafePath.ResolveInsideChecked(source, release.PackageFile);
