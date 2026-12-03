@@ -341,18 +341,16 @@ if [[ -n ${backup_dir:-} ]] && "$setup" key-backup --output "$backup_dir/signing
 
 ## Windows 상세 진단
 
-1.1.3에서 트레이의 새 버전 확인이 끝난 뒤 같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 자동 적용의 통과 조건은 목표 빌드, `active` 슬롯의 1.1.3 및 최근 확인 결과 `up-to-date`입니다. 직접 교체했으면 아래 직접 교체 단계에서 검증한 EXE 해시를 이어서 사용할 수 있도록 같은 PowerShell로 돌아와 이 명령을 실행합니다. 기본 EXE의 목표 빌드와 해시, 온라인 점검을 확인합니다. 활성·대기 슬롯 없이 과거 자동 업데이트 실패만 남아 있어도 온라인 점검이 `healthy`이고 최근 확인이 `up-to-date`면 ✅이며, 실패 이력은 참고로 표시합니다. 이력이 없는 직접 교체는 `no-record`와 `not-checked/no-local-record`도 허용합니다. 서버 권장판은 4단계 overview 로그에서 확인합니다.
+같은 PowerShell에서 아래 명령을 사용합니다. `$Config`는 실제 바로가기의 `--config` 경로입니다. 활성 슬롯이 있으면 그 실행 파일의 빌드 정보와 로컬·온라인 진단을 로그에 저장합니다. 자동 적용의 통과 조건은 목표 빌드, `active` 슬롯의 1.1.3 및 최근 확인 결과 `up-to-date`입니다. 직접 교체했으면 아래 직접 교체 단계에서 검증한 EXE 해시를 이어서 사용할 수 있도록 같은 PowerShell로 돌아와 이 명령을 실행합니다. 기본 EXE의 목표 빌드와 해시, 온라인 점검을 확인합니다. 활성·대기 슬롯 없이 과거 자동 업데이트 실패만 남아 있어도 온라인 점검이 `healthy`이고 최근 확인이 `up-to-date`면 ✅이며, 실패 이력은 참고로 표시합니다. 이력이 없는 직접 교체는 `no-record`와 `not-checked/no-local-record`도 허용합니다. 서버 권장판은 4단계 overview 로그에서 확인합니다.
 
 ```powershell
 $DoctorLog = $null
 try {
     $DoctorLog = New-LauncherCheckLog 'doctor'
     $State = Read-LauncherSlotState
-    if ($State.pending -or $State.trial) { throw '대기·시험 슬롯을 확인하세요. 완전 종료 후 같은 바로가기를 다시 엽니다.' }
     $DoctorExe = $Launcher
     if ($State.active) {
-        if ($State.active.version -ne $V -or $State.active.manifestHash -notmatch '^[0-9a-f]{64}$') { throw "활성 슬롯=$($State.active.version) · 목표=$V · 자동 업데이트 상태를 확인하세요." }
-        $DoctorExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($State.active.manifestHash)\UeDtLauncher.exe"
+        $DoctorExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$($State.active.version)-$($State.active.manifestHash)\UeDtLauncher.exe"
     }
     if (!(Test-Path -LiteralPath $DoctorExe -PathType Leaf)) { throw '실행 중인 런처의 경로를 확인하세요.' }
     $buildJson = & $DoctorExe --build-info 2>> $DoctorLog | Out-String
@@ -364,6 +362,8 @@ try {
     "build exit=$buildExit`n$buildJson`nsummary exit=$localExit`n$localJson`nonline exit=$onlineExit`n$onlineJson" |
         Add-Content -LiteralPath $DoctorLog -Encoding utf8 -ErrorAction Stop
     if ($buildExit -ne 0 -or $localExit -ne 0 -or $onlineExit -ne 0) { throw '빌드 정보 또는 doctor 종료 코드를 확인하세요.' }
+    if ($State.active -and $State.active.version -ne $V) { throw "활성 슬롯=$($State.active.version) · 목표=$V · 자동 업데이트 상태를 확인하세요." }
+    if ($State.pending -or $State.trial) { throw '대기·시험 슬롯을 확인하세요. 완전 종료 후 같은 바로가기를 다시 엽니다.' }
     $Build = ConvertFrom-Json -InputObject $buildJson -ErrorAction Stop
     $Local = ConvertFrom-Json -InputObject $localJson -ErrorAction Stop
     $Online = ConvertFrom-Json -InputObject $onlineJson -ErrorAction Stop
