@@ -54,6 +54,8 @@ public sealed class OperationRegistry(string root)
             var prior = ReadRecord(path);
             if (prior.CancellationRequested) record = record with { CancellationRequested = true };
         }
+        else if (File.Exists(Archived(record.Id)))
+            throw new InvalidOperationException("Operation is already archived.");
         for(var attempt=0;;attempt++)
         {
             try{RuntimeStatePersistence.Write(path,record);break;}
@@ -181,9 +183,16 @@ public sealed class OperationRegistry(string root)
         lock (gate)
         {
             var path = PathFor(id);
-            if(!File.Exists(path))path=Archived(id);
-            if (!File.Exists(path) || new FileInfo(path).Length > 64 * 1024) throw new InvalidDataException("Operation record unavailable.");
-            var record = ReadRecord(path);
+            var archived = false;
+            OperationStatus record;
+            try { record = ReadRecord(path); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                try { record = ReadRecord(Archived(id)); }
+                catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+                { throw new InvalidDataException("Operation record unavailable.", missing); }
+                archived = true;
+            }
             if (record.SchemaVersion != 1 || record.Id != id || string.IsNullOrWhiteSpace(record.Owner) || string.IsNullOrWhiteSpace(record.Session) ||
                 record.Phase is not ("Pending" or "Downloading" or "Applying" or "Cancelling" or "Completed" or "Cancelled" or "Failed" or "Discarded"))
                 throw new InvalidDataException("Operation record is incomplete.");
@@ -191,6 +200,7 @@ public sealed class OperationRegistry(string root)
                 throw new InvalidDataException("Operation binding is incomplete.");
             if (omitOtherOwners && !CanInspect(record, peer)) return null;
             Authorize(record, peer);
+            if (archived) return record with { Phase = "Discarded" };
             if (!active.ContainsKey(id) && !IsOwned(path + ".active.lock")) record = ObserveInterruption(record);
             return record;
         }
@@ -214,8 +224,12 @@ public sealed class OperationRegistry(string root)
             if (active.ContainsKey(id) || IsOwned(PathFor(id) + ".active.lock")) throw new InvalidOperationException("Cancel and wait before discarding an active operation.");
             if(current.Phase=="Discarded" && File.Exists(Archived(id)))return current;
             using var index=AcquireWriter(SafePath.ResolveInsideChecked(root,"registry-index.lock"));
-            using var ownership=new FileStream(PathFor(id)+".active.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
-            Archive(current);
+            var path = PathFor(id);
+            using var ownership = new FileStream(path + ".active.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            var original = ReadRecord(path);
+            if (ObserveInterruption(original) != current)
+                throw new InvalidOperationException("Operation record changed; review it again.");
+            Archive(original);
             return Inspect(id, peer);
         }
     }
@@ -233,17 +247,22 @@ public sealed class OperationRegistry(string root)
             throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
         if (resume is not null) await resume();
         using var index = AcquireWriter(SafePath.ResolveInsideChecked(root, "registry-index.lock"));
-        if (ReadRecord(path) != current)
-            throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
         Archive(current);
     }
 
     private void Archive(OperationStatus current)
     {
-        Save(current with { Phase = "Discarded", UpdatedAtUtc = DateTimeOffset.UtcNow.ToString("O") });
+        var path = PathFor(current.Id);
         var archive = Archived(current.Id);
-        Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
-        File.Move(PathFor(current.Id), archive, false);
+        lock (recordGate)
+        {
+            using var writer = AcquireWriter(path + ".write.lock");
+            if (ReadRecord(path) != current)
+                throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
+            Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+            // The move commits the discard. Keep the original phase in the archived evidence.
+            File.Move(path, archive, overwrite: false);
+        }
     }
     internal void End(string id) { lock (gate) active.Remove(id); }
 }

@@ -2,7 +2,7 @@
 
 2026-12-03 KST · Windows x64 빌드 26300 · 기준 `8a39c1e795df9b762b5359adadcb02ff5592c9a3`
 
-검증 후보 `287f296ea1fa9ed3dd940cec3f620efa90452ef8` · [PR #108](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/108)
+초기 검증 후보 `287f296ea1fa9ed3dd940cec3f620efa90452ef8` · [PR #108](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/108)
 
 ## 변경
 
@@ -58,3 +58,15 @@
 | 게시용 소스 아카이브 | 12,021,760 |
 | 격리 PowerShell 실행 폴더 | 268,465,905 |
 | 격리 PowerShell ZIP | 115,330,228 |
+
+## Astra 리뷰 후속 수정
+
+- 기존 단순 설치와 보관 폴더를 새 설치 및 새 보관 경로 모두와 비교한다. 보관 폴더의 하위·동일 경로와 새 보관 폴더가 현재 설치를 포함하는 경우를 사전 검사와 저장에서 차단한다. 설정과 보관 파일의 바이트를 대조한다.
+- 작업 기록의 보관 이동을 정리 확정으로 사용한다. 성공 후 조회는 `Discarded`이며 보관 파일의 원래 단계·시각을 보존한다. 이동 실패 시 원본 바이트와 차단 상태가 유지되는지 CLI·GUI 공통 처리에서 검증한다.
+- 재개 후 추가 확인 오류의 완료 결과와 지원 ID를 전달하고 상태 재확인으로 연결한다. 재개 뒤 보관에 실패했을 때도 설치 완료와 남은 기록을 구분한다.
+- 1.1.0 소스 `36011ee943d8bfcb7e25358b09ed7292f690e7ab`와 등록 템플릿 파일이 일치하는 것을 대조했다. 배포된 General 1.1.0의 `sample-config`도 실행해 현재 출력과 비교했다. 이후 추가된 선택 필드 `security.sevenZipExecutablePath`의 null 출력만 달랐다. 회귀 시험은 해당 필드가 없던 schema 3 portable 설정과 요청에 결속된 서명 Catalog, 서로 다른 1.0.0·1.1.0 파일로 새 설치와 기존 설치 보존을 검증한다.
+
+| 시험 | 변경 |
+|---|---|
+| `SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget` | 기존 재개 성공 검증을 유지한다. 오래된 등록 설정 형태, 기존 보관과 새 보관의 경로 충돌, 커밋 후 오류 및 보관 실패 안내를 추가했다. |
+| `FailedArchiveMovePreservesOriginalRecordAndKeepsRelocationBlocked` | CLI 정리와 재배치 창의 정리에서 실패를 주입하고 원래 기록과 차단 유지, 재시도 성공, 보관 후 재생성 거부를 확인한다. |

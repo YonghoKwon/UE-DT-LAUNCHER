@@ -68,9 +68,20 @@ public sealed partial class MainWindow
             try
             {
                 feedback.Text = resume ? "기존 위치에서 설치를 진행하고 있습니다." : "작업 기록을 정리하고 있습니다.";
-                await Task.Run(() => change.ResolveBlockedOperationAsync(operation, resume, CreateUiProgress(), _fileLogger,
+                var result = await Task.Run(() => change.ResolveBlockedOperationAsync(operation, resume, CreateUiProgress(), _fileLogger,
                     (paths, token) => ConfirmSimpleFolderFilesAsync(paths, token, dialog), cancellation.Token));
                 details.Children.Clear();
+                if (result is { Completion: LauncherUiCompletion.CommittedRefreshRequired })
+                {
+                    var (error, message) = RelocationResumeFollowUp(result.FollowUpFailure);
+                    _readOnlyRecoveryFollowUp = true;
+                    _presentation.BeginFollowUp("설치 작업 완료 · 상태 재확인 필요");
+                    _presentation.Retry = CurrentContext(LauncherUiOperation.Check);
+                    SetErrorDetails(error);
+                    AppendLog($"[{error.SupportId}] 설치 작업 후 확인: {error.Code}", true);
+                    LocationFeedback(dialog, feedback, message, persist: true);
+                    return;
+                }
                 feedback.Text = resume ? "설치 작업을 완료했습니다. 설치 상태를 다시 확인합니다."
                     : "작업 기록을 정리했습니다. 설치 위치 변경을 다시 시도해 주세요.";
             }
@@ -105,5 +116,15 @@ public sealed partial class MainWindow
             feedback.Text = "선택한 배포가 바뀌었습니다. 설치 위치 창을 다시 열어 주세요.";
             return false;
         }
+    }
+
+    internal static (LauncherUiError Error, string Message) RelocationResumeFollowUp(LauncherUiPostCommitFailure? failure)
+    {
+        var error = LauncherUiError.From(failure?.Error ?? new AgentOperationException("status-refresh-required",
+            Guid.NewGuid().ToString("N"), "설치 상태를 다시 확인해 주세요."));
+        var guidance = failure?.Stage == "OperationArchive"
+            ? "이전 작업 기록을 정리하지 못했습니다. 설치 상태를 다시 확인한 뒤 기록을 확인해 주세요."
+            : "설치 상태를 다시 확인해 주세요.";
+        return (error, $"설치 작업을 완료했습니다. {guidance} 지원 ID: {error.SupportId}");
     }
 }

@@ -6,7 +6,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.Extensions.Logging;
+using UeDtLauncher.Distribution;
 using UeDtLauncher.Gui;
 using Xunit;
 
@@ -100,32 +102,72 @@ public sealed class PortableInstallReinstallationTests
             options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(pfx, "test-certificate")));
         await using var app = server.Build();
         var payload = "test payload"u8.ToArray();
-        string manifest = "", signature = "", catalogResponse = "";
+        var offeredPayload = payload;
+        string manifest = "", signature = "";
+        byte[] catalogJson = [];
+        string catalogSignature = "";
+        DevicePublicKey? device = null;
+        DeviceAuthenticationState? authentication = null;
         bool allow = true;
-        IResult Authorize(HttpContext http, Func<IResult> value) => allow && http.Request.Headers.Authorization == $"Bearer {tokenValue}"
-            ? value() : Results.Unauthorized();
-        app.MapGet("/manifest.json", (HttpContext http) => Authorize(http, () => Results.Text(manifest, "application/json")));
-        app.MapGet("/manifest.sig", (HttpContext http) => Authorize(http, () => Results.Text(signature)));
-        app.MapGet("/game.exe", (HttpContext http) => Authorize(http, () => Results.Bytes(payload)));
-        app.MapGet("/api/v1/catalog", (HttpContext http) => Authorize(http, () => Results.Text(catalogResponse, "application/json")));
+        string Sign(byte[] data) => JsonSerializer.Serialize(new DetachedSignatureEnvelope
+        {
+            KeyId = keyId, Signature = Convert.ToBase64String(signer.SignData(data, HashAlgorithmName.SHA256))
+        }, JsonFiles.Options);
+        IResult Authorize(HttpContext http, Func<RequestSignatureContext?, IResult> response)
+        {
+            if (!allow) return Results.Unauthorized();
+            if (!simpleSelection) return http.Request.Headers.Authorization == $"Bearer {tokenValue}"
+                ? response(null) : Results.Unauthorized();
+            if (device is null || authentication is null) return Results.Unauthorized();
+            var request = http.Request;
+            string? range = request.Headers.Range;
+            var target = RequestSignatures.Target(new Uri(request.GetEncodedUrl()));
+            var proof = RequestSignatures.Parse(request.Headers["Signature-Input"].ToString(), request.Method, target, range is not null);
+            var challenge = request.Headers[RequestSignatures.ChallengeHeader].ToString();
+            if (proof.KeyId != device.KeyId || !authentication.TryValidate(challenge, proof.KeyId, out var deadline) ||
+                !RequestSignatures.Verify(proof, challenge, range, request.Headers["Signature"].ToString(), device.PublicKeyPem) ||
+                authentication.Consume(proof.KeyId, proof.Nonce, deadline) is not null)
+                return Results.Unauthorized();
+            return response(proof);
+        }
+        app.MapGet("/api/v1/auth/challenge", (HttpContext http) =>
+            device is { } key && authentication is not null && http.Request.Query["keyId"] == key.KeyId
+                ? Results.Json(new AuthChallenge(authentication.Issue(key.KeyId)), JsonFiles.Options) : Results.Unauthorized());
+        app.MapGet("/manifest.json", (HttpContext http) => Authorize(http, _ => Results.Text(manifest, "application/json")));
+        app.MapGet("/manifest.sig", (HttpContext http) => Authorize(http, _ => Results.Text(signature)));
+        app.MapGet("/game.exe", (HttpContext http) => Authorize(http, _ => Results.Bytes(offeredPayload)));
+        app.MapGet("/api/v1/catalog", (HttpContext http) => Authorize(http, proof =>
+        {
+            CatalogRequestBinding? binding = null;
+            if (proof is not null)
+            {
+                var hash = Convert.ToHexString(SHA256.HashData(catalogJson)).ToLowerInvariant();
+                binding = new(proof.KeyId, proof.Nonce, proof.Method, proof.TargetUri, hash, Sign(RequestSignatures.BindingBytes(proof, hash)));
+            }
+            return Results.Json(new DistributionEnvelope(Convert.ToBase64String(catalogJson), catalogSignature, binding), JsonFiles.Options);
+        }));
 
         try
         {
             Environment.SetEnvironmentVariable(overrideName, Path.Combine(root, "credentials"));
-            CredentialStore.Save(credentialName, tokenValue);
+            if (simpleSelection) device = DeviceCredentials.Generate(credentialName, "reinstall-test-device");
+            else CredentialStore.Save(credentialName, tokenValue);
             await app.StartAsync();
             var origin = Assert.Single(app.Urls);
+            if (simpleSelection) authentication = new DeviceAuthenticationState(origin);
             void Publish(string version, int sequence)
             {
+                offeredPayload = simpleSelection && version != "1.0.0" ? "different payload for v1.1.0"u8.ToArray() : payload;
                 manifest = JsonSerializer.Serialize(new LauncherManifest
                 {
                     AppId = "demo", Version = version, Platform = platform, EntryPoint = "game.exe",
-                    Files = [new() { Path = "game.exe", Url = origin + "/game.exe", Size = payload.Length,
-                        Sha256 = Convert.ToHexString(SHA256.HashData(payload)), Executable = true }]
+                    Files = [new() { Path = "game.exe", Url = origin + "/game.exe", Size = offeredPayload.Length,
+                        Sha256 = Convert.ToHexString(SHA256.HashData(offeredPayload)), Executable = true }]
                 }, JsonFiles.Options);
-                signature = Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(manifest), HashAlgorithmName.SHA256));
+                var manifestBytes = Encoding.UTF8.GetBytes(manifest);
+                signature = simpleSelection ? Sign(manifestBytes) : Convert.ToBase64String(signer.SignData(manifestBytes, HashAlgorithmName.SHA256));
                 if (!catalog) return;
-                var catalogJson = JsonSerializer.SerializeToUtf8Bytes(new DistributionCatalog
+                catalogJson = JsonSerializer.SerializeToUtf8Bytes(new DistributionCatalog
                 {
                     SchemaVersion = 2, Sequence = sequence, IssuedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
                     ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O"),
@@ -135,12 +177,7 @@ public sealed class PortableInstallReinstallationTests
                         ManifestUrl = origin + "/manifest.json", ManifestSignatureUrl = origin + "/manifest.sig"
                     }] }]
                 }, JsonFiles.Options);
-                var catalogSignature = JsonSerializer.Serialize(new DetachedSignatureEnvelope
-                {
-                    KeyId = keyId, Signature = Convert.ToBase64String(signer.SignData(catalogJson, HashAlgorithmName.SHA256))
-                }, JsonFiles.Options);
-                catalogResponse = JsonSerializer.Serialize(
-                    new DistributionEnvelope(Convert.ToBase64String(catalogJson), catalogSignature), JsonFiles.Options);
+                catalogSignature = Sign(catalogJson);
             }
             Publish("1.0.0", 1);
             var configPath = Path.Combine(root, "launcher.json");
@@ -152,16 +189,32 @@ public sealed class PortableInstallReinstallationTests
             var publicKeyPath = Path.Combine(root, "manifest.pem");
             await File.WriteAllBytesAsync(certificatePath, certificate.Export(X509ContentType.Cert));
             await File.WriteAllTextAsync(publicKeyPath, signer.ExportSubjectPublicKeyInfoPem());
-            await JsonFiles.WriteAsync(storedConfig, new LauncherConfig
+            var registeredConfig = simpleSelection
+                ? LauncherConfigurationTemplates.Distribution(new(ServerUrl: origin, ProjectId: "demo", Platform: platform,
+                    DeploymentMode: "portable", CredentialName: credentialName, SigningKeyId: keyId, PublicKeyPath: publicKeyPath))
+                : new LauncherConfig
             {
                 ProjectId = "demo", SchemaVersion = 3, ManifestUrl = origin + "/manifest.json",
                 ManifestSignatureUrl = origin + "/manifest.sig", ManifestPublicKeyPath = publicKeyPath, RequireSignedManifests = true,
                 DistributionServerUrl = catalog ? origin : null,
                 Security = new() { CustomCaCertificatePath = certificatePath, CredentialName = credentialName,
                     TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = publicKeyPath }] },
-                InstallDir = simpleSelection ? "app" : "original", LaunchAfterUpdate = false,
+                InstallDir = "original",
                 ServiceMode = new() { AutoRestartApp = false }
-            });
+            };
+            registeredConfig.Security.CustomCaCertificatePath = certificatePath;
+            if (simpleSelection)
+            {
+                var historical = JsonSerializer.SerializeToNode(registeredConfig, JsonFiles.Options)!.AsObject();
+                // Published General 1.1.0 uses the same registration factory and omits this later optional field.
+                historical["security"]!.AsObject().Remove("sevenZipExecutablePath");
+                await JsonFiles.WriteAsync(storedConfig, historical);
+            }
+            else
+            {
+                registeredConfig.LaunchAfterUpdate = false;
+                await JsonFiles.WriteAsync(storedConfig, registeredConfig);
+            }
             if (viaSeparateDirectory) File.CreateSymbolicLink(configPath, storedConfig);
 
             if (!simpleSelection)
@@ -172,6 +225,7 @@ public sealed class PortableInstallReinstallationTests
             }
             var source = await LauncherPaths.LoadResolvedAsync(configPath);
             if (viaSeparateDirectory) Assert.Equal(Path.Combine(root, ".state"), source.StateRootDir);
+            source.LaunchAfterUpdate = false;
             using (var http = SecureHttpClientFactory.Create(source)) await CatalogResolver.ResolveAsync(source, http);
             using (var engine = new LauncherEngine(source, echoToConsole: false)) await engine.RunAsync();
             if (!catalog)
@@ -188,19 +242,55 @@ public sealed class PortableInstallReinstallationTests
                 var oldContext = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null,
                     source.SelectedRelease);
                 var oldDisplay = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                Assert.Equal((3, "request-signature-v1", "portable", "app", ".state", "logs"),
+                    (oldDisplay.SchemaVersion, oldDisplay.Security.AuthenticationMode, oldDisplay.DeploymentMode,
+                        oldDisplay.InstallDir, oldDisplay.StateRootDir, oldDisplay.LogDir));
                 var oldChange = await PortableInstallLocation.ReadAsync(configPath, oldDisplay, oldContext, CancellationToken.None);
                 var oldActor = RuntimeIdentities.Current();
                 var oldRegistry = new OperationRegistry(Path.Combine(source.StateRootDir, "operations"));
-                var id = Guid.NewGuid().ToString("N");
-                using (var operation = oldRegistry.Begin(id, oldActor, source.SelectedRelease))
+                OperationStatus Interrupted()
                 {
-                    operation.Bind(source.SelectedRelease, ResumeCache.Digest(manifest));
-                    operation.Phase("Downloading");
+                    var id = Guid.NewGuid().ToString("N");
+                    using (var operation = oldRegistry.Begin(id, oldActor, source.SelectedRelease))
+                    {
+                        operation.Bind(source.SelectedRelease, ResumeCache.Digest(manifest));
+                        operation.Phase("Downloading");
+                    }
+                    return oldRegistry.Inspect(id, oldActor);
                 }
-                var interruptedRecord = oldRegistry.Inspect(id, oldActor);
-                await oldChange.ResolveBlockedOperationAsync(interruptedRecord, resume: true, _ => { }, null,
+                var normal = Interrupted();
+                var completed = await oldChange.ResolveBlockedOperationAsync(normal, resume: true, _ => { }, null,
                     (_, _) => Task.FromResult(false), CancellationToken.None);
-                Assert.Equal("Discarded", oldRegistry.Inspect(id, oldActor).Phase);
+                Assert.Equal(LauncherUiCompletion.Completed, completed?.Completion);
+                Assert.Equal("Discarded", oldRegistry.Inspect(normal.Id, oldActor).Phase);
+
+                var interruptedRecord = Interrupted();
+                var failure = new AgentOperationException("file-access-denied", "resume-follow-up-fixture", "Injected post-commit failure");
+                var outcome = await oldChange.ResolveBlockedOperationAsync(interruptedRecord, resume: true, progress =>
+                {
+                    if (progress.Stage == "Complete") throw failure;
+                }, null,
+                    (_, _) => Task.FromResult(false), CancellationToken.None);
+                Assert.Equal("Discarded", oldRegistry.Inspect(interruptedRecord.Id, oldActor).Phase);
+                Assert.Equal(LauncherUiCompletion.CommittedRefreshRequired, outcome?.Completion);
+                Assert.Same(failure, outcome?.FollowUpFailure?.Error);
+                var (uiError, guidance) = MainWindow.RelocationResumeFollowUp(outcome!.FollowUpFailure);
+                Assert.Equal("resume-follow-up-fixture", uiError.SupportId);
+                Assert.Contains("설치 작업을 완료했습니다.", guidance);
+                Assert.Contains("지원 ID: resume-follow-up-fixture", guidance);
+
+                var unarchived = Interrupted();
+                var archiveCollision = Directory.CreateDirectory(Path.Combine(source.StateRootDir, "operations", "archive",
+                    unarchived.Id + ".json")).FullName;
+                var archiveWarning = await oldChange.ResolveBlockedOperationAsync(unarchived, resume: true, _ => { }, null,
+                    (_, _) => Task.FromResult(false), CancellationToken.None);
+                Assert.Equal(LauncherUiCompletion.CommittedRefreshRequired, archiveWarning?.Completion);
+                Assert.Equal("OperationArchive", archiveWarning?.FollowUpFailure?.Stage);
+                Assert.Contains("이전 작업 기록을 정리하지 못했습니다.", MainWindow.RelocationResumeFollowUp(archiveWarning!.FollowUpFailure).Message);
+                Assert.Equal(unarchived, oldRegistry.Inspect(unarchived.Id, oldActor));
+                Directory.Delete(archiveCollision);
+                await oldChange.ResolveBlockedOperationAsync(unarchived, resume: false, _ => { }, null,
+                    (_, _) => Task.FromResult(false), CancellationToken.None);
 
                 Publish("1.1.0", 2);
                 var recommended = source.SelectedRelease! with { Version = "1.1.0" };
@@ -212,17 +302,48 @@ public sealed class PortableInstallReinstallationTests
 
                 if (Environment.GetEnvironmentVariable("UE_DT_TEST_RELOCATION_DESTINATION_ROOT") is { } volume)
                     separateDestination = Directory.CreateDirectory(Path.Combine(volume, "uedt-r4-relocation-" + Guid.NewGuid().ToString("N")));
-                var newFolder = Directory.CreateDirectory(Path.Combine(separateDestination?.FullName ?? root, "new simple folder")).FullName;
+                var nextChoice = Directory.CreateDirectory(Path.Combine(separateDestination?.FullName ?? root, "next-choice")).FullName;
+                var newFolder = Directory.CreateDirectory(Path.Combine(nextChoice + ".previous", "new simple folder")).FullName;
                 simpleChange.PreflightSimpleFolder(newFolder);
                 await simpleChange.SetSimpleLayoutAsync(newFolder, simple: true, CancellationToken.None);
                 Assert.Empty(Directory.GetFileSystemEntries(newFolder));
                 var simpleConfig = await LauncherPaths.LoadResolvedAsync(configPath);
+                simpleConfig.LaunchAfterUpdate = false;
                 using (var http = SecureHttpClientFactory.Create(simpleConfig)) await CatalogResolver.ResolveAsync(simpleConfig, http);
                 Assert.Equal(recommended, simpleConfig.SelectedRelease);
                 using (var engine = new LauncherEngine(simpleConfig, echoToConsole: false)) await engine.RunAsync();
                 Assert.Equal(newFolder, simpleConfig.InstallDir);
-                Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(newFolder, "game.exe")));
+                Assert.NotEqual(payload, offeredPayload);
+                Assert.Equal(offeredPayload, await File.ReadAllBytesAsync(Path.Combine(newFolder, "game.exe")));
                 Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, "game.exe")));
+
+                var previous = Directory.CreateDirectory(newFolder + ".previous").FullName;
+                var marker = Path.Combine(previous, "backup-marker.txt");
+                await File.WriteAllTextAsync(marker, "preserved backup");
+                var nested = Directory.CreateDirectory(Path.Combine(previous, "empty")).FullName;
+                var stored = await File.ReadAllBytesAsync(configPath);
+                var simpleDisplay = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                var reselect = await PortableInstallLocation.ReadAsync(configPath, simpleDisplay,
+                    oldContext with { Selection = recommended }, CancellationToken.None);
+                await ExpectOverlap(nested, "기존 직전 보관 폴더", previous, candidateIsPrevious: false);
+                await ExpectOverlap(previous, "기존 직전 보관 폴더", previous, candidateIsPrevious: false);
+                await ExpectOverlap(nextChoice, "선택한 버전의 설치 폴더", newFolder, candidateIsPrevious: true);
+
+                async Task ExpectOverlap(string candidate, string label, string protectedPath, bool candidateIsPrevious)
+                {
+                    var preflightError = Assert.Throws<InstallPathConflictException>(() => reselect.PreflightSimpleFolder(candidate));
+                    var saveError = await Assert.ThrowsAsync<InstallPathConflictException>(() =>
+                        reselect.SetSimpleLayoutAsync(candidate, simple: true, CancellationToken.None));
+                    foreach (var error in new[] { preflightError, saveError })
+                    {
+                        Assert.Equal(label, error.Label);
+                        Assert.Equal(protectedPath, error.ProtectedPath);
+                        Assert.Equal(candidateIsPrevious, error.Previous);
+                    }
+                }
+                Assert.Equal(stored, await File.ReadAllBytesAsync(configPath));
+                Assert.Equal("preserved backup", await File.ReadAllTextAsync(marker));
+                Assert.Empty(Directory.GetFileSystemEntries(nested));
                 return;
             }
             if (update) Publish("2.0.0", 2);
@@ -349,6 +470,7 @@ public sealed class PortableInstallReinstallationTests
             PortableInstallLocation.ReinstallBoundary.Value = priorHook;
             Environment.SetEnvironmentVariable(overrideName, priorRoot);
             await app.StopAsync();
+            authentication?.Dispose();
             separateDestination?.Delete(recursive: true);
             directory.Delete(recursive: true);
         }

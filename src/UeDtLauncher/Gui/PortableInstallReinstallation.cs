@@ -319,7 +319,7 @@ internal sealed partial class PortableInstallLocation
             .RequireRelocationIdle(config.SelectedRelease, RuntimeIdentities.Current());
     }
 
-    internal async Task ResolveBlockedOperationAsync(OperationStatus operation, bool resume,
+    internal async Task<LauncherUiOperationResult?> ResolveBlockedOperationAsync(OperationStatus operation, bool resume,
         Action<LauncherProgress> progress, FileLogger? logger,
         Func<IReadOnlyList<string>, CancellationToken, Task<bool>> confirmFiles, CancellationToken token)
     {
@@ -332,17 +332,32 @@ internal sealed partial class PortableInstallLocation
         if (resume && !LauncherUiOperations.CanResume(operation, operation.Selection))
             throw new InvalidOperationException("재개할 배포 기록을 확인할 수 없습니다.");
         token.ThrowIfCancellationRequested();
-        await registry.ResolveRelocationRecordAsync(operation, RuntimeIdentities.Current(), resume ? async () =>
+        LauncherUiOperationResult? result = null;
+        try
         {
-            var release = operation.Selection!;
-            var context = _context with { Selection = release, VersionPolicy = "exact", RequestedVersion = release.Version };
-            config.PortableConfigGeneration = generation;
-            config.ConfirmSimpleFiles = confirmFiles;
-            config.SelfUpdate = null;
-            config.UiResumeOperation = operation;
-            await LauncherUiOperations.ExecuteAsync(context, config, operation.Command == "repair", launch: false,
-                progress, logger, token);
-        } : null);
+            await registry.ResolveRelocationRecordAsync(operation, RuntimeIdentities.Current(), resume ? async () =>
+            {
+                var release = operation.Selection!;
+                var context = _context with { Selection = release, VersionPolicy = "exact", RequestedVersion = release.Version };
+                config.PortableConfigGeneration = generation;
+                config.ConfirmSimpleFiles = confirmFiles;
+                config.SelfUpdate = null;
+                config.UiResumeOperation = operation;
+                result = await LauncherUiOperations.ExecuteAsync(context, config, operation.Command == "repair", launch: false,
+                    progress, logger, token);
+            } : null);
+        }
+        catch (Exception error) when (result is not null && error is
+            (IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException))
+        {
+            return result with
+            {
+                Completion = LauncherUiCompletion.CommittedRefreshRequired,
+                FollowUpFailure = new("OperationArchive", result.FollowUpFailure is { } original
+                    ? new AggregateException(original.Error, error) : error)
+            };
+        }
+        return result;
     }
 
     private static async Task VerifyTargetAsync(ReinstallPlan plan, CancellationToken token)

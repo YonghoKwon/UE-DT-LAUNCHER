@@ -173,4 +173,35 @@ public sealed class LauncherOperationTests : IDisposable
         Assert.Equal("Discarded", registry.Inspect(cancelled, owner).Phase);
         registry.RequireRelocationIdle(Release, owner);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedArchiveMovePreservesOriginalRecordAndKeepsRelocationBlocked(bool relocation)
+    {
+        var registry = new OperationRegistry(root);
+        var id = Guid.NewGuid().ToString("N");
+        using (var operation = registry.Begin(id, owner, Release)) operation.Finish(false, failed: true);
+        var expected = registry.Inspect(id, owner);
+        var path = Path.Combine(root, id + ".json");
+        var archive = Directory.CreateDirectory(Path.Combine(root, "archive", id + ".json")).FullName;
+        var bytes = await File.ReadAllBytesAsync(path);
+        Task DiscardAsync() => relocation ? registry.ResolveRelocationRecordAsync(expected, owner, null)
+            : Task.FromResult(registry.Discard(id, owner));
+
+        await Assert.ThrowsAnyAsync<IOException>(DiscardAsync);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+        Assert.Equal(expected, registry.Inspect(id, owner));
+        Assert.Equal(RelocationBlock.Failed,
+            Assert.Throws<RelocationBlockedException>(() => registry.RequireRelocationIdle(Release)).Reason);
+
+        Directory.Delete(archive);
+        await DiscardAsync();
+        Assert.False(File.Exists(path));
+        Assert.Equal("Discarded", registry.Inspect(id, owner).Phase);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(archive));
+        Assert.Throws<InvalidOperationException>(() => new OperationRegistry(root).Save(expected));
+        Assert.False(File.Exists(path));
+        registry.RequireRelocationIdle(Release);
+    }
 }

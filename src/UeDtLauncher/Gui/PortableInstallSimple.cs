@@ -18,6 +18,7 @@ internal sealed partial class PortableInstallLocation
         new(directory, directory, config.StateRootDir, config.StagingDir,
             manifest?.Files.Sum(file => file.Size) ?? 0, manifest?.Files.Select(file => file.Path).ToArray() ?? [],
             [.. ConfigurationPaths(config), new("선택한 버전의 설치 폴더", config.InstallDir),
+                new("기존 직전 보관 폴더", config.SimpleLayout?.Previous),
                 new("버전별 설치 루트", config.VersionedInstallRoot)], config);
 
     private static void ValidateSimpleDestination(Destination plan, Func<string, long?> available)
