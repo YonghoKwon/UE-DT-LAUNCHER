@@ -81,3 +81,5 @@ python3 tools/docker/prod-server/test-server-overview.py /tmp/server/UeDtLaunche
 ```
 
 스크립트가 비root 계정으로 CLI와 콘솔을 실행하고, 기존 조회 명령과 값이 일치하는지 검사합니다. 통과하면 PASS와 준비 1회·측정 3회의 시간을 표시합니다. 실패하면 해당 assertion과 서버 오류를 먼저 확인하세요.
+
+별도 저장소 마운트와 bind 별칭을 검사하려면 시험 컨테이너에만 마운트 권한을 주고 `/mnt/overview-store`에 별도 빈 볼륨을 연결합니다. 위 명령의 마지막에 `--mount-cases`를 붙입니다.

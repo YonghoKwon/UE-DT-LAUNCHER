@@ -97,6 +97,8 @@ public sealed class ServerOverviewTests : IDisposable
         var keys = sections.GetProperty("keys").GetProperty("data");
         Assert.Equal(Convert.ToHexString(SHA256.HashData(signing.ExportSubjectPublicKeyInfo())).ToLowerInvariant(),
             keys.GetProperty("publicKeySha256").GetString());
+        Assert.True(keys.GetProperty("signingKeyVerified").GetBoolean());
+        Assert.Single(keys.GetProperty("trustedKeys").EnumerateArray());
         foreach (var count in new[] { "validDeviceKeys", "revokedDeviceKeys", "expiredDeviceKeys", "tokens" })
             Assert.Equal(1, keys.GetProperty(count).GetInt32());
         var client = sections.GetProperty("clients").GetProperty("data").EnumerateArray().First();
@@ -138,6 +140,64 @@ public sealed class ServerOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task MismatchedPublicFileIsNotListedAsTrusted()
+    {
+        using var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var pem = signing.ExportPkcs8PrivateKeyPem();
+        await File.WriteAllTextAsync(settings.SigningKeyPath, pem);
+        await File.WriteAllTextAsync(Path.Combine(root, "keys", "release-public.pem"), other.ExportSubjectPublicKeyInfoPem());
+        var report = await ServerOverview.ReadAsync(settings, "keys");
+        var result = report["keys"];
+        var data = JsonSerializer.SerializeToElement(result.Data, JsonFiles.Options);
+        Assert.Equal("주의", result.Verdict);
+        Assert.False(data.GetProperty("signingKeyVerified").GetBoolean());
+        Assert.Equal(0, data.GetProperty("trustedKeys").GetArrayLength());
+        Assert.NotNull(data.GetProperty("publicKeySha256").GetString());
+        Assert.DoesNotContain(pem.Split('\n')[1].Trim(), data.ToString());
+    }
+
+    [Fact]
+    public async Task AuditLimitOmitsUnverifiedCredentialsAndStillReportsCurrentJobCounts()
+    {
+        AddKey("pc-a", "old-key");
+        store.Save(new("pending-job", Path.Combine(store.Root, "incoming", "pending-job"), "pending", null, null));
+        var before = Snapshot();
+        var report = await ServerOverview.ReadAsync(settings, null, auditGenerationLimit: 1);
+        Assert.Equal("주의", report["clients"].Verdict);
+        Assert.Contains("감사 기록 한도", report["clients"].Summary);
+        var releases = JsonSerializer.SerializeToElement(report["releases"].Data, JsonFiles.Options);
+        var keys = JsonSerializer.SerializeToElement(report["keys"].Data, JsonFiles.Options);
+        Assert.Equal(1, releases.GetProperty("waiting").GetInt32());
+        Assert.Equal(JsonValueKind.Null, keys.GetProperty("validDeviceKeys").ValueKind);
+        Assert.Equal(before, Snapshot());
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => ServerOverview.ReadAsync(settings, "keys", cancel.Token));
+    }
+
+    [Fact]
+    public void WindowsOverviewDirectoryPermitsConcurrentRename()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var source = Directory.CreateDirectory(Path.Combine(root, "publication-staging")).FullName;
+        File.WriteAllText(Path.Combine(source, "fixture.txt"), "payload");
+        var published = Path.Combine(root, "publication-final");
+        using var handle = MaintenanceStorage.OpenUsageDirectory(source, allowMove: true);
+        Assert.NotNull(handle);
+        using var parent = MaintenanceStorage.OpenUsageDirectory(root, allowMove: true);
+        Assert.NotNull(parent);
+        using var unrelated = MaintenanceStorage.OpenUsageDirectory(store.Root, allowMove: true);
+        Assert.NotNull(unrelated);
+        Assert.True(MaintenanceStorage.WindowsParentMatches(handle, parent));
+        Assert.False(MaintenanceStorage.WindowsParentMatches(handle, unrelated));
+        using var entries = Directory.EnumerateFileSystemEntries(source).GetEnumerator();
+        Assert.True(entries.MoveNext());
+        Directory.Move(source, published);
+        Assert.True(File.Exists(Path.Combine(published, "fixture.txt")));
+    }
+
+    [Fact]
     public async Task ExportIsUtf8AndRefusesExistingAndProtectedFiles()
     {
         var destination = Path.Combine(root, "status.txt");
@@ -153,6 +213,12 @@ public sealed class ServerOverviewTests : IDisposable
         var protectedPath = Path.Combine(store.Root, "should-not-exist.txt");
         await Assert.ThrowsAsync<ReleaseMaintenanceException>(() => Run(protectedPath));
         Assert.False(File.Exists(protectedPath));
+        if (OperatingSystem.IsLinux())
+        {
+            var alias = Directory.CreateSymbolicLink(Path.Combine(root, "server-link"), store.Root);
+            await Assert.ThrowsAsync<IOException>(() => Run(Path.Combine(alias.FullName, "should-not-exist.txt")));
+            Assert.False(File.Exists(protectedPath));
+        }
         Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
         Assert.Empty(Directory.EnumerateFiles(root, ".overview-*"));
     }

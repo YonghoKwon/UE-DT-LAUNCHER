@@ -10,6 +10,8 @@ internal static partial class ServerOverview
     private static readonly string[] StoreAreas = ["incoming", "processing", "archive", "releases", "staging"];
     private static readonly HashSet<string> JobStates = new(
         ["waiting", "validating", "pending", "publishing", "published", "failed", "rejected"], StringComparer.Ordinal);
+    private const int MaxAuditGenerations = 20_000;
+    private const int MaxClientAuditRows = 20_000;
 
     private sealed record DiskView(string Root, long LogicalBytes, IReadOnlyList<StorageDirectoryUsage> Directories,
         DiskCapacity Capacity, IReadOnlyList<StorageProjectUsage> Projects, int Unreadable, int OtherMounts);
@@ -18,7 +20,7 @@ internal static partial class ServerOverview
         int Published, DateTimeOffset? LatestPublishedAtUtc);
     private sealed record SigningPublicKey(string KeyId, string Sha256);
     private sealed record KeyView(string KeyId, bool SigningFileExists, bool PublicFileExists, string? PublicKeySha256,
-        SigningPublicKey[] TrustedKeys, int ValidDeviceKeys, int RevokedDeviceKeys, int ExpiredDeviceKeys, int Tokens);
+        bool SigningKeyVerified, SigningPublicKey[] TrustedKeys, int? ValidDeviceKeys, int? RevokedDeviceKeys, int? ExpiredDeviceKeys, int Tokens);
     private sealed record ClientKey(string? KeyId, string State, DateTimeOffset? RegisteredAtUtc, string? ExpiresAtUtc,
         bool HasUploadPermission);
     private sealed record ClientView(string ClientId, IReadOnlyList<string> Addresses, IReadOnlyList<ReleaseGrant> Grants,
@@ -26,6 +28,8 @@ internal static partial class ServerOverview
         DateTimeOffset? LastAccessAtUtc, ClientKey[] Keys);
     private sealed record RecentJob(string JobId, string State, DateTimeOffset? UpdatedAtUtc, string? ReleaseId);
     private sealed record ReleaseView(int Published, int Failed, int Waiting, int Rejected, RecentJob[] Recent);
+    private sealed record AuditView(Dictionary<string, DateTimeOffset?> LatestJob, Dictionary<string, DateTimeOffset?> LegacyPublished,
+        StoredAuthorityEvent[]? ClientRows, bool Limited);
     internal sealed record SectionResult(string Verdict, string Summary, object Data);
 
     internal static string DiskRoot(string store)
@@ -35,22 +39,24 @@ internal static partial class ServerOverview
     }
 
     internal static async Task<Dictionary<string, SectionResult>> ReadAsync(DistributionSettings settings, string? section,
-        CancellationToken token = default)
+        CancellationToken token = default, int auditGenerationLimit = MaxAuditGenerations)
     {
+        token.ThrowIfCancellationRequested();
         var store = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Root));
         using var lease = StorageMaintenance.OpenInspection(store, out var snapshot);
         var catalog = snapshot is null ? null : new CatalogAuthority(snapshot.Store, store);
         var view = section is null or "disk" or "projects" or "releases"
             ? snapshot is null ? new PromotionSnapshot(false, [], []) : catalog!.Snapshot(snapshot)
             : null;
-        var audit = snapshot is not null && section != "disk" ? snapshot.Store.ReadAudit(snapshot).ToArray() : [];
         var jobs = snapshot is not null && (section is null or "projects" or "releases") ? IntakeJobs.Read(snapshot).Jobs : [];
-        var credentials = snapshot is not null && (section is null or "keys" or "clients")
-            ? CredentialAuthority.ClientInventory(snapshot, audit)
+        var includeClients = section is null or "keys" or "clients";
+        var audit = ReadAudit(snapshot, jobs, includeClients, section is null or "releases", section is null or "projects",
+            auditGenerationLimit, token);
+        var credentials = snapshot is not null && includeClients
+            ? CredentialAuthority.ClientInventory(snapshot, audit.ClientRows ?? [])
             : (Keys: Array.Empty<RegisteredDeviceKey>(), Tokens: Array.Empty<CredentialMetadata>(), Revoked: new HashSet<string>(StringComparer.Ordinal));
-        var publishedTimes = audit.Where(row => row.Action == "published").ToLookup(row => row.Job, row => row.At, StringComparer.Ordinal);
         var now = DateTimeOffset.UtcNow;
-        var clients = section is null or "clients" ? await ReadClientsAsync(settings, snapshot, credentials, audit, now) : null;
+        var clients = section is null or "clients" ? await ReadClientsAsync(settings, snapshot, credentials, audit.ClientRows, now) : null;
         var report = new Dictionary<string, SectionResult>(StringComparer.Ordinal);
         foreach (var name in Sections)
         {
@@ -59,13 +65,43 @@ internal static partial class ServerOverview
             report.Add(name, name switch
             {
                 "disk" => ReadDisk(settings, store, view!, token),
-                "projects" => ReadProjects(settings, catalog, snapshot, view!, jobs, publishedTimes),
-                "keys" => ReadKeys(settings, credentials.Keys, credentials.Revoked, credentials.Tokens.Length, now),
+                "projects" => ReadProjects(settings, catalog, snapshot, view!, jobs, audit),
+                "keys" => ReadKeys(settings, credentials.Keys, credentials.Revoked, credentials.Tokens.Length, now, audit.ClientRows is not null),
                 "clients" => clients!,
                 _ => ReadReleases(view!, jobs, audit)
             });
         }
         return report;
+    }
+
+    private static AuditView ReadAudit(AuthoritySnapshot? snapshot, IReadOnlyList<StoredIntakeJob> jobs,
+        bool includeClients, bool includeRecentJobs, bool includeLegacyPublication, int generationLimit, CancellationToken token)
+    {
+        var latest = (includeRecentJobs ? jobs : []).ToDictionary(job => job.Id, _ => (DateTimeOffset?)null, StringComparer.Ordinal);
+        var published = (includeLegacyPublication ? jobs : []).Where(job => job.State == "published" && job.PublishedAt is null)
+            .ToDictionary(job => job.Id, _ => (DateTimeOffset?)null, StringComparer.Ordinal);
+        if (snapshot is null || (!includeClients && latest.Count == 0 && published.Count == 0)) return new(latest, published, [], false);
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generationLimit);
+        var first = Math.Max(0, snapshot.Generation - generationLimit + 1);
+        var limited = first != 0;
+        Dictionary<(string Action, string Id), StoredAuthorityEvent>? clients = includeClients && !limited ? new() : null;
+        for (var generation = first; ; generation++)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var row in snapshot.Store.ReadBatch(snapshot, generation).Events)
+            {
+                token.ThrowIfCancellationRequested();
+                if (JobStates.Contains(row.Action) && latest.ContainsKey(row.Job)) latest[row.Job] = row.At;
+                if (row.Action == "published" && published.ContainsKey(row.Job)) published[row.Job] = row.At;
+                if (clients is null) continue;
+                if (row.Action == "device-key-added") clients.TryAdd((row.Action, row.Job), row);
+                else if (row.Action == "client-revoked") clients.TryAdd((row.Action, row.Job.Split('/', 2)[0]), row);
+                if (clients.Count > MaxClientAuditRows) clients = null;
+            }
+            if (generation == snapshot.Generation) break;
+        }
+        return new(latest, published, clients?.Values.ToArray(), limited);
     }
 
     private static SectionResult ReadDisk(DistributionSettings settings, string store, PromotionSnapshot view, CancellationToken token)
@@ -74,7 +110,7 @@ internal static partial class ServerOverview
         var names = root == store ? StoreAreas : DeploymentAreas;
         var directories = names.ToDictionary(name => Path.Combine(root, name), _ => 0L, IntakeJobs.PathComparer);
         var releaseBytes = view.Releases.ToDictionary(release => release.Directory, _ => 0L, IntakeJobs.PathComparer);
-        var (bytes, unreadable, otherMounts) = StorageUsageScan.ReadTree(root, releaseBytes, directories, token);
+        var (bytes, unreadable, otherMounts) = StorageUsageScan.ReadTree(root, store, releaseBytes, directories, token);
         var areas = names.Select(name => new StorageDirectoryUsage(name, directories[Path.Combine(root, name)])).ToList();
         areas.Add(new("기타", bytes - areas.Sum(area => area.Bytes)));
         var capacity = DiskCapacity.Read(store, StorageMaintenance.LargestZip(view.Releases), settings.DiskWarning);
@@ -86,7 +122,7 @@ internal static partial class ServerOverview
     }
 
     private static SectionResult ReadProjects(DistributionSettings settings, CatalogAuthority? catalog, AuthoritySnapshot? snapshot,
-        PromotionSnapshot view, IReadOnlyList<StoredIntakeJob> jobs, ILookup<string, DateTimeOffset> publishedTimes)
+        PromotionSnapshot view, IReadOnlyList<StoredIntakeJob> jobs, AuditView audit)
     {
         ReleaseRetentionSettings.Validate(settings.ReleaseRetention);
         var policy = RetentionPolicy.View(settings.ReleaseRetention, view.Releases, catalog, snapshot);
@@ -100,32 +136,38 @@ internal static partial class ServerOverview
                 var active = releases[track.Track];
                 return new ProjectTrack(track.Track, recommended, active.FirstOrDefault(release => release.ReleaseId == recommended)?.Metadata.Version,
                     track.Published, active.Select(release => jobById.GetValueOrDefault(release.JobId)?.PublishedAt ??
-                        publishedTimes[release.JobId].Select(value => (DateTimeOffset?)value).LastOrDefault()).Max());
+                        audit.LegacyPublished.GetValueOrDefault(release.JobId)).Max());
             }).ToArray())).ToArray();
         var noRecommendation = projects.Sum(project => project.Tracks.Count(track => track.RecommendedVersion is null));
         var overLimit = projects.Where(project => project.MaxReleasesPerTrack > 0)
             .Sum(project => project.Tracks.Count(track => track.Published > project.MaxReleasesPerTrack));
-        return Result(projects, noRecommendation > 0 || overLimit > 0,
-            $"프로젝트 {projects.Length}개 · 권장판 없음 {noRecommendation}트랙 · 상한 초과 {overLimit}트랙");
+        var limited = audit.Limited && audit.LegacyPublished.Any(job => job.Value is null);
+        return Result(projects, noRecommendation > 0 || overLimit > 0 || limited,
+            $"프로젝트 {projects.Length}개 · 권장판 없음 {noRecommendation}트랙 · 상한 초과 {overLimit}트랙" +
+            (limited ? " · 오래된 게시 시각 일부 미확인" : ""));
     }
 
     private static SectionResult ReadKeys(DistributionSettings settings, RegisteredDeviceKey[] keys, HashSet<string> revoked,
-        int tokenCount, DateTimeOffset now)
+        int tokenCount, DateTimeOffset now, bool completeClientAudit)
     {
         var signingPath = Path.GetFullPath(settings.SigningKeyPath);
         var publicPath = Path.Combine(Path.GetDirectoryName(signingPath)!, "release-public.pem");
         var signingFile = OrdinaryFileExists(signingPath);
         var publicFile = !IntakeJobs.PathComparer.Equals(signingPath, publicPath) && OrdinaryFileExists(publicPath);
         var fingerprint = publicFile ? PublicFingerprint(publicPath) : null;
+        var verified = fingerprint is not null && signingFile && fingerprint == PublicFingerprint(signingPath, signer: true);
         var retired = keys.Count(key => key.Revoked || revoked.Contains(key.ClientId));
         var expired = keys.Count(key => !key.Revoked && !revoked.Contains(key.ClientId) &&
             CredentialLifecycle.IsExpired(key.ExpiresAtUtc, key.Expired, now));
         var issues = new List<string>();
         if (!signingFile) issues.Add("서명 파일 없음");
         if (fingerprint is null) issues.Add("공개키 지문 확인 불가");
-        if (expired > 0) issues.Add($"만료된 PC 키 {expired}개");
+        if (!verified && fingerprint is not null && signingFile) issues.Add("서명 키와 공개키 대응 확인 안 됨");
+        if (!completeClientAudit) issues.Add("감사 기록 한도를 넘어 PC 키 상태 미확인");
+        else if (expired > 0) issues.Add($"만료된 PC 키 {expired}개");
         return Result(new KeyView(settings.SigningKeyId, signingFile, publicFile, fingerprint,
-            fingerprint is null ? [] : [new(settings.SigningKeyId, fingerprint)], keys.Length - retired - expired, retired, expired, tokenCount),
+            verified, verified ? [new(settings.SigningKeyId, fingerprint!)] : [], completeClientAudit ? keys.Length - retired - expired : null,
+            completeClientAudit ? retired : null, completeClientAudit ? expired : null, tokenCount),
             issues.Count > 0, issues.Count > 0 ? string.Join(" · ", issues) : "서명 파일과 공개키를 확인했습니다.");
     }
 
@@ -139,30 +181,43 @@ internal static partial class ServerOverview
         catch (InvalidOperationException) { return false; }
     }
 
-    private static string? PublicFingerprint(string path)
+    private static string? PublicFingerprint(string path, bool signer = false)
     {
+        byte[]? bytes = null;
+        char[]? pem = null;
         try
         {
-            using var stream = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : AuthorityDisk.OpenReader(path);
-            _ = MaintenanceStorage.RegularFileIdentity(stream);
+            using var directory = EnrollmentDirectory.Open(Path.GetDirectoryName(path)!);
+            using var stream = directory.OpenFile(Path.GetFileName(path));
+            if (OperatingSystem.IsWindows()) _ = MaintenanceStorage.RegularFileIdentity(stream);
             var length = stream.Length;
             if (length is <= 0 or > 4096) return null;
-            var bytes = new byte[(int)length];
+            bytes = new byte[(int)length];
             stream.ReadExactly(bytes);
-            var pem = System.Text.Encoding.UTF8.GetString(bytes);
-            if (!PemEncoding.TryFind(pem, out var fields) || pem[fields.Label] != "PUBLIC KEY") return null;
+            pem = System.Text.Encoding.UTF8.GetChars(bytes);
+            if (!PemEncoding.TryFind(pem, out var fields)) return null;
+            var label = pem.AsSpan()[fields.Label];
+            if (signer ? !label.SequenceEqual("PRIVATE KEY") && !label.SequenceEqual("EC PRIVATE KEY") :
+                !label.SequenceEqual("PUBLIC KEY")) return null;
             using var key = ECDsa.Create();
             key.ImportFromPem(pem.AsSpan()[fields.Location]);
             return Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)
         { return null; }
+        finally
+        {
+            if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
+            if (pem is not null) Array.Clear(pem);
+        }
     }
 
     private static async Task<SectionResult> ReadClientsAsync(DistributionSettings settings, AuthoritySnapshot? snapshot,
         (RegisteredDeviceKey[] Keys, CredentialMetadata[] Tokens, HashSet<string> Revoked) inventory,
-        IReadOnlyList<StoredAuthorityEvent> audit, DateTimeOffset now)
+        IReadOnlyList<StoredAuthorityEvent>? audit, DateTimeOffset now)
     {
+        if (audit is null)
+            return Result(Array.Empty<ClientView>(), true, "감사 기록 한도를 넘어 등록 PC 이력을 확인하지 못했습니다. client list로 확인하세요.");
         ClientEnrollment.ClientRow[] rows;
         try
         {
@@ -192,19 +247,20 @@ internal static partial class ServerOverview
     }
 
     private static SectionResult ReadReleases(PromotionSnapshot view, IReadOnlyList<StoredIntakeJob> jobs,
-        IReadOnlyList<StoredAuthorityEvent> audit)
+        AuditView audit)
     {
-        var lastEvents = audit.Where(row => JobStates.Contains(row.Action)).ToLookup(row => row.Job, StringComparer.Ordinal);
         var releases = view.Releases.ToDictionary(release => release.JobId, StringComparer.Ordinal);
         var recent = jobs.Select(job => new RecentJob(job.Id, job.State,
-            lastEvents[job.Id].LastOrDefault()?.At ?? job.PublishedAt, releases.GetValueOrDefault(job.Id)?.ReleaseId))
+            audit.LatestJob.GetValueOrDefault(job.Id) ?? job.PublishedAt, releases.GetValueOrDefault(job.Id)?.ReleaseId))
             .OrderByDescending(job => job.UpdatedAtUtc).ThenBy(job => job.JobId, StringComparer.Ordinal).Take(10).ToArray();
         var published = jobs.Count(job => job.State == "published");
         var failed = jobs.Count(job => job.State == "failed");
         var rejected = jobs.Count(job => job.State == "rejected");
         var waiting = jobs.Count - published - failed - rejected;
-        return Result(new ReleaseView(published, failed, waiting, rejected, recent), failed > 0 || waiting > 0,
-            $"게시 {published} · 실패 {failed} · 대기/진행 {waiting} · 거절 {rejected}");
+        var limited = audit.Limited && recent.Any(job => job.UpdatedAtUtc is null);
+        return Result(new ReleaseView(published, failed, waiting, rejected, recent), failed > 0 || waiting > 0 || limited,
+            $"게시 {published} · 실패 {failed} · 대기/진행 {waiting} · 거절 {rejected}" +
+            (limited ? " · 오래된 작업 시각 일부 미확인" : ""));
     }
 
     private static SectionResult Result<T>(T data, bool warn, string summary) where T : notnull =>

@@ -27,9 +27,10 @@ def contents(root):
             for path in root.rglob("*") if path.is_file() and not path.is_symlink()}
 
 
-def run(binary, file_count):
+def run(binary, file_count, mount_cases):
     base = pathlib.Path("/dt")
-    assert os.getuid() == 0 and not any(base.iterdir()), "Use only a disposable container with an empty /dt"
+    if os.getuid() != 0 or any(base.iterdir()):
+        raise RuntimeError("Use only a disposable container with an empty /dt")
     account = pwd.getpwnam("uedt-fixture")
     assert account.pw_uid != 0
     store = base / "store"
@@ -41,6 +42,11 @@ def run(binary, file_count):
         (base / folder).mkdir()
         if folder != "store":
             (base / folder / "fixture").write_bytes(b"fixture")
+    if mount_cases:
+        backing = pathlib.Path("/mnt/overview-store")
+        if any(backing.iterdir()) or not os.path.ismount(str(backing)):
+            raise RuntimeError("Use a separate, empty test volume at /mnt/overview-store")
+        subprocess.check_call(("mount", "--bind", str(backing), str(store)))
     owner = account.pw_name
     launcher_grant = dict(projectId="ue-dt-launcher", environment="prod", channel="stable")
     sample_grant = dict(projectId="sample", environment="prod", channel="stable")
@@ -135,6 +141,7 @@ def run(binary, file_count):
     assert client["addresses"] == next(row["addresses"] for row in clients if row["clientId"] == "pc-test")
     key_data = report["keys"]["data"]
     assert key_data["signingFileExists"] and key_data["publicFileExists"]
+    assert key_data["signingKeyVerified"] and len(key_data["trustedKeys"]) == 1
     der = subprocess.check_output(("openssl", "pkey", "-pubin", "-in", str(public_key), "-outform", "DER"))
     assert key_data["publicKeySha256"] == hashlib.sha256(der).hexdigest()
     for name in ("validDeviceKeys", "revokedDeviceKeys", "expiredDeviceKeys", "tokens"):
@@ -152,12 +159,29 @@ def run(binary, file_count):
     prior = export.read_bytes()
     alias = pathlib.Path(account.pw_dir) / "config-alias"
     alias.symlink_to(base / "config", target_is_directory=True)
-    for bad in (str(export), str(base / "config" / "new.txt"), str(alias / "new.txt")):
-        result = subprocess.run(command + ("overview", "--section", "keys", "--output", bad, "--config", str(config)),
+    targets = [export, base / "config" / "new.txt", alias / "new.txt"]
+    if mount_cases:
+        for subfolder in ("config", "keys"):
+            source = base / subfolder / "private child"
+            source.mkdir()
+            os.chown(str(source), account.pw_uid, account.pw_gid)
+            bind = pathlib.Path(account.pw_dir) / ("bound " + subfolder)
+            bind.mkdir()
+            subprocess.check_call(("mount", "--bind", str(source), str(bind)))
+            targets.append(bind / "new.txt")
+        store_alias = pathlib.Path(account.pw_dir) / "bound store"
+        store_alias.mkdir()
+        subprocess.check_call(("mount", "--bind", str(store), str(store_alias)))
+        targets.append(store_alias / "new.txt")
+    for bad in targets:
+        result = subprocess.run(command + ("overview", "--section", "keys", "--output", str(bad), "--config", str(config)),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert result.returncode != 0 and not result.stdout
     assert export.read_bytes() == prior
     assert not (base / "config" / "new.txt").exists()
+    if mount_cases:
+        assert all(not (base / name / "private child" / "new.txt").exists() for name in ("config", "keys"))
+        assert not (store / "new.txt").exists()
     assert contents(base) == before
 
     master, slave = pty.openpty()
@@ -197,4 +221,4 @@ def run(binary, file_count):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 100000)
+    run(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 100000, "--mount-cases" in sys.argv[3:])

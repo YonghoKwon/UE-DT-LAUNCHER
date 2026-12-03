@@ -60,31 +60,6 @@ internal static partial class ServerOverview
         }
     }
 
-    private static void CheckExportPath(DistributionSettings settings, string configPath, string path)
-    {
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var protectedDirectories = new[] { DiskRoot(settings.Root), AppContext.BaseDirectory,
-            Path.GetDirectoryName(Path.GetFullPath(configPath))!,
-            Path.GetDirectoryName(Path.GetFullPath(settings.SigningKeyPath))!,
-            Path.GetDirectoryName(Path.GetFullPath(settings.PolicyPath))! };
-        if (protectedDirectories.SelectMany(directory => new[] { directory, ResolveDirectory(directory) })
-            .Any(directory => path.StartsWith(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar, comparison) ||
-                string.Equals(path, Path.TrimEndingDirectorySeparator(directory), comparison)))
-            throw new ReleaseMaintenanceException("overview-output-path", "설정·키·저장소 밖의 새 파일을 선택하세요.");
-    }
-
-    private static string ResolveDirectory(string path)
-    {
-        var root = Path.GetPathRoot(path)!;
-        var current = root;
-        foreach (var part in path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var next = new DirectoryInfo(Path.Combine(current, part));
-            current = next.LinkTarget is null ? next.FullName : next.ResolveLinkTarget(returnFinalTarget: true)!.FullName;
-        }
-        return current;
-    }
-
     private static async Task SaveAsync(DistributionSettings settings, string configPath, string requested, string contents,
         CancellationToken token)
     {
@@ -92,13 +67,16 @@ internal static partial class ServerOverview
         if (OperatingSystem.IsWindows() && (path.StartsWith(@"\\", StringComparison.Ordinal) ||
             path[Path.GetPathRoot(path)!.Length..].Contains(':')))
             throw new ReleaseMaintenanceException("overview-output-path", "드라이브의 일반 파일 경로를 선택하세요.");
-        var parent = Path.GetDirectoryName(path)!;
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null || Path.GetFileName(path).Length == 0)
+            throw new ReleaseMaintenanceException("overview-output-path", "일반 파일의 경로를 입력하세요.");
         using var directory = EnrollmentDirectory.Open(parent);
         var name = Path.GetFileName(path);
-        var resolvedParent = OperatingSystem.IsLinux()
-            ? new DirectoryInfo(directory.PathOnHandle).ResolveLinkTarget(returnFinalTarget: true)!.FullName : parent;
-        CheckExportPath(settings, configPath, path);
-        CheckExportPath(settings, configPath, Path.Combine(resolvedParent, name));
+        var protectedDirectories = new[] { DiskRoot(settings.Root), AppContext.BaseDirectory,
+            Path.GetDirectoryName(Path.GetFullPath(configPath))!,
+            Path.GetDirectoryName(Path.GetFullPath(settings.SigningKeyPath))!,
+            Path.GetDirectoryName(Path.GetFullPath(settings.PolicyPath))! };
+        OverviewExportPath.RequireOutside(directory, parent, protectedDirectories);
         var target = directory.Entry(name);
         if (Path.Exists(target))
             throw new ReleaseMaintenanceException("overview-output-exists", "같은 이름의 파일이 있습니다. 새 파일 이름을 입력하세요.");
@@ -115,6 +93,7 @@ internal static partial class ServerOverview
                 await writer.WriteAsync(contents.AsMemory(), token);
             }
             token.ThrowIfCancellationRequested();
+            OverviewExportPath.RequireOutside(directory, parent, protectedDirectories);
             File.Move(temporary, target, overwrite: false);
             created = false;
         }
@@ -153,11 +132,12 @@ internal static partial class ServerOverview
                     break;
                 case KeyView keys:
                     output.WriteLine("[키]");
-                    output.WriteLine("서명 키 ID | 서명 파일 | 공개키 파일 | 공개키 SHA-256");
-                    Row(output, keys.KeyId, Exists(keys.SigningFileExists), Exists(keys.PublicFileExists), keys.PublicKeySha256 ?? "—");
+                    output.WriteLine("서명 키 ID | 서명 파일 | 공개키 파일 | 공개키 SHA-256 | 키 대응");
+                    Row(output, keys.KeyId, Exists(keys.SigningFileExists), Exists(keys.PublicFileExists), keys.PublicKeySha256 ?? "—",
+                        keys.SigningKeyVerified ? "확인됨" : "확인 안 됨");
                     output.WriteLine("배포 신뢰 키 ID | 공개키 SHA-256");
                     foreach (var key in keys.TrustedKeys) Row(output, key.KeyId, key.Sha256);
-                    output.WriteLine($"PC 키 유효 {keys.ValidDeviceKeys} · 폐기 {keys.RevokedDeviceKeys} · 만료 {keys.ExpiredDeviceKeys} | 토큰 {keys.Tokens}");
+                    output.WriteLine($"PC 키 유효 {Count(keys.ValidDeviceKeys)} · 폐기 {Count(keys.RevokedDeviceKeys)} · 만료 {Count(keys.ExpiredDeviceKeys)} | 토큰 {keys.Tokens}");
                     break;
                 case ClientView[] clients:
                     output.WriteLine("[등록 PC]");
@@ -190,5 +170,6 @@ internal static partial class ServerOverview
         output.WriteLine(string.Join(" | ", cells.Select(HumanText.Safe)));
 
     private static string Date(DateTimeOffset? value) => value?.UtcDateTime.ToString("u") ?? "—";
+    private static string Count(int? count) => count?.ToString() ?? "—";
     private static string Exists(bool present) => present ? "있음" : "없음";
 }

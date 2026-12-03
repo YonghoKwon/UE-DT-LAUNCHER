@@ -21,20 +21,21 @@ internal static class StorageUsageScan
             mount, name == "releases" ? releaseBytes : null))).ToArray();
     }
 
-    internal static (long Bytes, int Unreadable, int OtherMounts) ReadTree(string root, Dictionary<string, long> releaseBytes,
+    internal static (long Bytes, int Unreadable, int OtherMounts) ReadTree(string root, string store, Dictionary<string, long> releaseBytes,
         Dictionary<string, long> areas, CancellationToken token)
     {
-        using var rootHandle = OpenDirectory(root) ?? throw new IOException("Storage usage root is unavailable.");
+        using var rootHandle = OpenDirectory(root, allowMove: true) ?? throw new IOException("Storage usage root is unavailable.");
         var mount = OperatingSystem.IsLinux() ? AuthorityDisk.LinuxMountId((int)rootHandle.DangerousGetHandle()) : null;
         var unreadable = 0;
         var otherMounts = 0;
         var bytes = Measure(ScanPath(rootHandle, root), root, mount, releaseBytes, areas, () => unreadable++,
-            () => otherMounts++, token);
+            () => otherMounts++, token, store);
         return (bytes, unreadable, otherMounts);
     }
 
     private static long Measure(string scanPath, string logicalPath, string? mount, Dictionary<string, long>? releaseBytes,
-        Dictionary<string, long>? areas = null, Action? unreadable = null, Action? otherMount = null, CancellationToken token = default)
+        Dictionary<string, long>? areas = null, Action? unreadable = null, Action? otherMount = null, CancellationToken token = default,
+        string? store = null)
     {
         var pending = new Stack<DirectoryFrame>();
         long bytes = 0;
@@ -62,8 +63,9 @@ internal static class StorageUsageScan
                         continue;
                     }
 
-                    var length = mount is not null
-                        ? AuthorityDisk.UnlinkedFileLength(path, mount) : MaintenanceStorage.UnlinkedFileLength(path);
+                    var length = parent.Mount is { } entryMount
+                        ? AuthorityDisk.UnlinkedFileLength(path, entryMount)
+                        : MaintenanceStorage.UnlinkedFileLength(path, areas is not null ? parent.Handle : null);
                     bytes = checked(bytes + length);
                     if (parent.ReleasePath is { } release)
                         releaseBytes![release] = checked(releaseBytes[release] + length);
@@ -91,19 +93,24 @@ internal static class StorageUsageScan
         {
             // For an overview, the first path is already pinned by the caller.
             var handle = areas is not null && pending.Count == 0 && OperatingSystem.IsLinux()
-                ? OpenDirectory(Path.Combine(path, ".")) : OpenDirectory(path);
+                ? OpenDirectory(Path.Combine(path, ".")) : OpenDirectory(path, allowMove: areas is not null);
             if (handle is null) return;
             var pushed = false;
             try
             {
-                if (mount is not null && AuthorityDisk.LinuxMountId((int)handle.DangerousGetHandle()) != mount)
+                pending.TryPeek(out var parent);
+                var entryMount = mount is null ? null : AuthorityDisk.LinuxMountId((int)handle.DangerousGetHandle());
+                if (entryMount != (parent?.Mount ?? mount) && !IntakeJobs.PathComparer.Equals(logical, store))
                 {
                     otherMount?.Invoke();
                     return;
                 }
+                if (OperatingSystem.IsWindows() && areas is not null && parent is not null &&
+                    !MaintenanceStorage.WindowsParentMatches(handle, parent.Handle))
+                    throw new IOException("Storage usage entry moved during the scan.");
                 var anchored = ScanPath(handle, path);
                 if (releaseBytes?.ContainsKey(logical) == true) release = logical;
-                pending.Push(new DirectoryFrame(handle, anchored, logical, release, bytes));
+                pending.Push(new DirectoryFrame(handle, anchored, logical, release, entryMount, bytes));
                 pushed = true;
             }
             finally
@@ -115,18 +122,20 @@ internal static class StorageUsageScan
 
     private static bool IsReadFailure(Exception error) => error is IOException or UnauthorizedAccessException;
 
-    private static SafeFileHandle? OpenDirectory(string path) => OperatingSystem.IsWindows()
-        ? MaintenanceStorage.OpenUsageDirectory(path) : AuthorityDisk.OpenUsageEntry(path, directory: true);
+    private static SafeFileHandle? OpenDirectory(string path, bool allowMove = false) => OperatingSystem.IsWindows()
+        ? MaintenanceStorage.OpenUsageDirectory(path, allowMove) : AuthorityDisk.OpenUsageEntry(path, directory: true);
 
     private static string ScanPath(SafeFileHandle handle, string path) => OperatingSystem.IsLinux()
         ? FormattableString.Invariant($"/proc/self/fd/{(int)handle.DangerousGetHandle()}") : path;
 
-    private sealed class DirectoryFrame(SafeFileHandle handle, string scanPath, string logicalPath, string? releasePath, long startBytes) : IDisposable
+    private sealed class DirectoryFrame(SafeFileHandle handle, string scanPath, string logicalPath, string? releasePath,
+        string? mount, long startBytes) : IDisposable
     {
         internal SafeFileHandle Handle { get; } = handle;
         internal string ScanPath { get; } = scanPath;
         internal string LogicalPath { get; } = logicalPath;
         internal string? ReleasePath { get; } = releasePath;
+        internal string? Mount { get; } = mount;
         internal long StartBytes { get; } = startBytes;
         internal IEnumerator<FileSystemInfo> Entries { get; } = new DirectoryInfo(scanPath).EnumerateFileSystemInfos("*", Options).GetEnumerator();
 
