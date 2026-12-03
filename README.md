@@ -29,9 +29,9 @@
 
 | 실행 환경 | 런처 형태 | 받는 채널 | 권장 설치 레이아웃 | 안내 문서 |
 | --- | --- | --- | --- | --- |
-| **Linux 스트리밍 서버** | Linux x64 portable CLI 또는 RPM·systemd Agent | `prod/stable` 권장판 | 단순 폴더(`--layout simple`) 또는 버전별 | [Linux portable](docs/clients/linux.md) · [관리형 서비스](docs/clients/managed.md#서비스-실행과-예약-점검) |
-| **Windows 스트리밍 서버** | Windows x64 CLI 또는 GUI, MSI Agent로 관리형 설치 | `prod/stable` 권장판 | 단순 폴더(고정 경로 · `.previous` 복원) | [Windows 런처](docs/clients/windows.md) · [관리형 설치](docs/clients/managed.md) |
-| **Windows 고성능 클라이언트 PC** | 일반 GUI (`General` 에디션), portable 또는 MSI 관리형 | `prod/stable` 권장판 | 버전별 기본 + 설치 위치 창 변경 | [Windows 일반 런처](docs/clients/windows.md) |
+| **Linux 스트리밍 서버** | Linux x64 portable CLI 또는 RPM·systemd Agent | `prod/stable` 권장판 | 등록된 portable은 버전별 또는 단순 폴더(`--layout simple`)<br/>RPM 관리형은 Agent가 설치 경로 관리 | [Linux portable](docs/clients/linux.md) · [관리형 서비스](docs/clients/managed.md#서비스-실행과-예약-점검) |
+| **Windows 스트리밍 서버** | Windows x64 portable CLI·GUI 또는 MSI Agent | `prod/stable` 권장판 | 등록된 portable은 단순 폴더(고정 경로 · `.previous` 복원) 선택 가능<br/>MSI 관리형은 Agent가 설치 경로 관리 | [Windows 런처](docs/clients/windows.md) · [관리형 설치](docs/clients/managed.md) |
+| **Windows 고성능 클라이언트 PC** | 일반 GUI (`General` 에디션), portable 또는 MSI 관리형 | `prod/stable` 권장판 | 버전별 기본. 등록된 portable은 **설치 위치**에서 변경 가능 | [Windows 일반 런처](docs/clients/windows.md) |
 | **개발자 PC** | 개발자 GUI (`Developer` 에디션) + Windows·Linux 배포 CLI | 허용된 `stable`·`dev`·`beta` 게시 버전 (`exact` 선택 가능) | 버전별 폴더 (다중 버전 비교 검증) | [개발자 검증](docs/clients/developer.md) · [패키지 배포](docs/operations/release.md) |
 
 ---
@@ -80,12 +80,12 @@ flowchart LR
         setup["운영 감독기 · dt-setup<br/>저널 전환 · cron.sock 안전 종료"]:::ops
         inbox --> backend
         nginx --- backend --- authority
-        setup -.->|"저널 복구 · 무중단 갱신"| backend
+        setup -.->|"저널 기반 갱신·원복 · 서비스 일시 중지"| backend
     end
 
     subgraph L3["LAYER 3~4 · 4종 타깃 클라이언트"]
         linux["Linux 스트리밍 서버<br/>Portable CLI · RPM Agent"]:::cli
-        winStream["Windows 스트리밍 서버<br/>비-C 드라이브 · 단순 폴더"]:::cli
+        winStream["Windows 스트리밍 서버<br/>비-C 드라이브 · 등록된 portable 단순 폴더"]:::cli
         desktop["Windows 고성능 PC<br/>General GUI · 트레이"]:::cli
         developer["개발자 PC<br/>Developer 에디션 · exact 검증"]:::dev
     end
@@ -116,7 +116,7 @@ flowchart LR
 | `src/UeDtLauncher` | Windows GUI(Avalonia) + Windows/Linux 공용 CLI | 단일 실행 파일 (`General` / `Developer`) | `LauncherEdition` MSBuild 속성으로 컴파일 시점에 일반/개발자 기능을 물리 분리 |
 | `src/UeDtLauncher.Agent` | 관리형 PC용 권한 분리 백그라운드 서비스 | Windows Service / Linux systemd | Named Pipe PID / Linux `SO_PEERCRED` 피어 신원 검증. 앱 실행은 사용자 세션 위임 |
 | `src/UeDtLauncher.DistributionServer` | HTTP 배포 API + 파일 권위 저장소 + 80열 운영 콘솔 | Linux/Windows self-contained 서버 | Loopback 바인딩. 읽기 요청은 무잠금 스냅샷, 쓰기는 `.writer.lock` 직렬화 |
-| `scripts/` · `packaging/` | 서버 설치·무중단 갱신·감독기·MSI/RPM/Portable 패키징 | Python 3 표준 라이브러리 · Bash · PowerShell | 외부 pip 없이 실행. 모든 시스템 명령은 `argv` 배열 호출(셸 문자열 해석 금지) |
+| `scripts/` · `packaging/` | 서버 설치·저널 기반 갱신 및 원복(서비스 일시 중지)·감독기·MSI/RPM/Portable 패키징 | Python 3 표준 라이브러리 · Bash · PowerShell | 외부 pip 없이 실행. 모든 시스템 명령은 `argv` 배열 호출(셸 문자열 해석 금지) |
 
 </details>
 
@@ -142,14 +142,17 @@ flowchart TD
     ssh --> inspect
     http --> inspect
 
-    inspect -->|"승인 대기 Job 등록"| approve["4. 운영자 · 명시 승인 및 불변 게시"]:::gate
-    approve --> verify["5. 개발자 · 게시된 exact 버전 설치·실행 검증"]:::dev
-    verify --> promote["6. 운영자 · 권장판 별도 승격 (재승격으로 즉시 롤백 가능)"]:::gate
-    promote --> install["7. 사용자 · 추천 조회 → 이어받기 설치·업데이트 → 수동 실행"]:::user
+    inspect -->|"승인 대기 Job 등록"| approve["4. 운영자 · 콘솔 12번에서 y로 불변 게시"]:::gate
+    approve -->|"기본 · 게시 및 승격"| manifest["5. 서버 · 게시된 서명 Manifest 검사"]:::srv
+    manifest -->|"같은 승인으로 승격"| promote["6. 권장판 승격"]:::gate
+    approve -->|"게시만 선택"| verify["5. 개발자 · 게시된 exact 버전 설치·실행 검증"]:::dev
+    verify -->|"운영자 · 콘솔 6번에서 별도 확인"| promote
+    promote --> install["7. 사용자 · 추천 조회 → 이어받기 설치·업데이트<br/>Windows GUI는 실행 선택 · CLI run은 기본적으로 실행까지"]:::user
 ```
 
 - 이전 게시판을 재승격하면 다음 조회에 새 권장판이 표시됩니다. 이미 실행 중인 앱은 강제 종료하지 않으며 사용자의 명시적 동작으로 교체합니다. [A~D 단계별 안내](docs/getting-started.md) · [릴리스 승인과 승격](docs/operations/release.md)
-- 패키지 보관 한도(기본 프로젝트당 10개, 설정 변경 가능)를 넘은 구버전은 전용 정리 절차로 안전하게 회수합니다. [유지보수](docs/operations/maintenance.md)
+- 1.1.2의 콘솔 **12 접수 승인·승격**에서 기본 작업을 선택하면 `y` 한 번으로 게시하고, 서버가 서명된 Manifest를 검사한 뒤 승격합니다. 게시 후 개발자 검증이 필요하면 **2 게시만**을 선택하고, 개발자가 `exact` 버전을 설치·실행해 검증한 뒤 운영자가 콘솔 **6 승격**에서 별도로 승인합니다. [릴리스 승인과 승격](docs/operations/release.md)
+- 패키지 보관 한도는 **트랙당 기본 10개**입니다. 프로젝트별로 정책을 설정할 수 있으며 각 트랙에 한도를 개별 적용합니다. 한도를 넘은 구버전은 전용 정리 절차로 회수합니다. [유지보수](docs/operations/maintenance.md)
 
 ---
 
@@ -203,7 +206,7 @@ sequenceDiagram
 **① RFC 9421 축소 프로파일 요청 서명 헤더**
 
 ```http
-GET /releases/sample-dt/prod/stable/1.2.0/win-x64/files/App.pak HTTP/1.1
+GET /releases/sample-dt/prod/stable/1.2.0/windows-x64/files/App.pak HTTP/1.1
 Range: bytes=10485760-
 X-UE-DT-Challenge: <base64url(payload)>.<base64url(hmac-sha256)>
 Signature-Input: sig1=("@method" "@target-uri" "x-ue-dt-challenge" "range");keyid="pc-01-k1";nonce="<43-char-base64url-32B>";alg="ecdsa-p256-sha256";tag="ue-dt-request-v1"
@@ -214,15 +217,15 @@ Signature: sig1=:<base64(IEEE-P1363-64B-ECDSA-signature)>:
 
 ```json
 {
-  "payloadBase64": "eyJzY2hlbWFWZXJzaW9uIjoyLCJzZXF1ZW5jZSI6NDIs...",
+  "payload": "eyJzY2hlbWFWZXJzaW9uIjoyLCJzZXF1ZW5jZSI6NDIs...",
   "signatureDocument": "{\"schemaVersion\":2,\"keyId\":\"pub-2026\",\"algorithm\":\"ECDSA-P256-SHA256\",\"signature\":\"...\"}",
   "requestBinding": {
     "keyId": "pc-01-k1",
     "nonce": "<요청에서 보낸 32B Nonce>",
     "method": "GET",
-    "targetUri": "http://dt-updates.internal/api/v1/catalog",
+    "targetUri": "http://updates.example.com/api/v1/catalog",
     "payloadSha256": "<64-hex-sha256(payload)>",
-    "signatureDocument": "{\"schemaVersion\":2,\"keyId\":\"pub-2026\",\"signature\":\"...\"}"
+    "signatureDocument": "{\"schemaVersion\":2,\"keyId\":\"pub-2026\",\"algorithm\":\"ECDSA-P256-SHA256\",\"signature\":\"...\"}"
   }
 }
 ```
@@ -231,65 +234,52 @@ Signature: sig1=:<base64(IEEE-P1363-64B-ECDSA-signature)>:
 
 ```json
 {
-  "schemaVersion": 1,
+  "schema": 1,
   "generation": 128,
   "files": {
     "catalog": "catalog/000128.json",
-    "credentials": "credentials/000120.json",
     "jobs": "jobs/000127.json",
+    "auth": "auth/000120.json",
+    "sequence": "sequence/000125.json",
     "events": "events/000128.json"
   },
   "sha256": {
     "catalog": "8f4e...c91a",
-    "credentials": "2b10...77de",
     "jobs": "9c03...41fb",
+    "auth": "2b10...77de",
+    "sequence": "bd64...a08d",
     "events": "e5a1...02bc"
   },
-  "previousHeadSha256": "41d7...9a02",
+  "previous": 127,
   "headSha256": "77c9...ef30"
 }
 ```
 
+이 예시의 SHA-256 값은 축약했습니다. `previous`는 직전 세대 번호이며 최초 세대에서는 `null`입니다.
+
 **④ Launcher Config v3 (단순 폴더 레이아웃 포함)**
 
-```json
-{
-  "schemaVersion": 3,
-  "deploymentMode": "portable",
-  "distributionServerUrl": "http://dt-updates.internal",
-  "requireSignedManifests": true,
-  "security": {
-    "authenticationMode": "request-signature-v1",
-    "requireHttps": false,
-    "credentialName": "company-pc01",
-    "enforceCatalogFreshness": true,
-    "trustedSigningKeys": [{ "keyId": "pub-2026", "publicKeyPath": "keys/pub-2026.pem" }]
-  },
-  "performance": { "downloadConcurrency": 4, "hashConcurrency": 2 },
-  "portableInstallLocations": {
-    "simple/sample-dt/win-x64": {
-      "installDirectory": "D:\\DT\\Windows",
-      "generation": "gen-20261202-01"
-    }
-  }
-}
-```
+`launcher.config.json`의 배포 모드와 인증·서명 설정은 [설정 레퍼런스](docs/reference/configuration.md)에서 확인하세요. 등록된 portable 런처에서 `install-location set <폴더> --layout simple --config <설정 파일>`을 실행하면 런처가 `portableInstallLocations`를 갱신합니다. Windows의 키는 `simple/<project>/windows-x64`이며 `generation`은 하이픈 없는 32자리 GUID(`N` 형식)입니다. [CLI 명령 참조](docs/reference/cli.md)
 
 **⑤ 외부 `release.json` (개발자 반입 메타데이터)**
 
 ```json
 {
+  "schemaVersion": 1,
   "projectId": "sample-dt",
   "environment": "prod",
   "channel": "stable",
   "version": "1.2.0",
-  "platform": "win-x64",
-  "packageFile": "sample-dt-1.2.0-win-x64.zip",
+  "platform": "windows-x64",
+  "packageFile": "sample-dt-1.2.0-windows-x64.zip",
+  "packageSize": 104857600,
   "packageSha256": "<64-hex-sha256-of-zip>",
   "entryPoint": "SampleDt.exe",
-  "releaseNotes": "시각화 성능 개선 및 초기 로딩 단축"
+  "notes": "시각화 성능 개선 및 초기 로딩 단축"
 }
 ```
+
+`packageSize`에는 ZIP의 실제 바이트 수를, `packageSha256`에는 같은 ZIP의 64자리 SHA-256 값을 넣습니다. [패키지 준비](docs/operations/release.md#패키지-준비)
 
 </details>
 
@@ -307,14 +297,15 @@ flowchart LR
 
     A["1. 루트 직렬화<br/>.writer.lock 획득<br/>마운트/FS 재검증"]:::s1 -->
     B["2. 임시 파일 플러시<br/>CreateNew(.tmp)<br/>Flush(disk=true)"]:::s1 -->
-    C["3. 불변 세대 게시<br/>renameat2(NOREPLACE)<br/>부모 디렉터리 fsync"]:::s1 -->
+    C["3. 불변 세대 게시<br/>변경 영역 → events 배치<br/>부모 디렉터리 fsync"]:::s1 -->
     D["4. HEAD 원자 교체<br/>Linux rename /<br/>Win FileRenameInfoEx"]:::s4 -->
-    E["5. 영속 확정·감사<br/>authority/ fsync<br/>events 배치 기록"]:::s1 -->
+    E["5. 영속 확정<br/>authority/ 디렉터리 fsync"]:::s1 -->
     F["6. 무잠금 읽기<br/>HTTP 요청은 HEAD<br/>해시 검증 스냅샷"]:::s6
 ```
 
 - **백그라운드 접수 진단**: `UploadStatusScanner`가 2초 주기로 `incoming/`을 스캔하며, 확인된 Claim 경합만 무소음 스킵하고 디스크·권위 저장소 I/O 실패는 고정 Operation과 Support ID로 중복 억제 경고를 남깁니다.
-- **비-root · `kill` 제한 대응**: `dt-setup`은 `.dt-setup/pending.json` 저널로 무중단 업데이트·원복을 보장하고, `dt-setup-cron.py`는 전용 Unix 소켓(`cron.sock`)을 통해 소유 자식 프로세스만 안전하게 종료합니다. [서버 설치와 운영](docs/operations/server.md)
+- 변경된 영역 파일과 감사 이벤트 배치(`events`)를 이 순서로 게시한 뒤 `HEAD`를 원자적으로 교체합니다. 이어서 `authority/` 디렉터리를 플러시해 게시를 영속화합니다.
+- **비-root · `kill` 제한 대응**. `dt-setup`은 `.dt-setup/pending.json` 저널을 사용해 갱신·원복합니다. 갱신 중 서비스가 잠시 중단되므로 운영자는 다운타임을 미리 알립니다. `dt-setup-cron.py`는 전용 Unix 소켓(`cron.sock`)을 통해 소유 자식 프로세스만 안전하게 종료합니다. [서버 갱신 절차](docs/operations/company-update-guide.md)
 
 ---
 
@@ -331,7 +322,7 @@ flowchart LR
         P2["2. Range 이어받기<br/>ArrayPool · 재개 캐시"]:::step -->
         P3["3. 크기·해시·ZIP 검증<br/>7z 기본 OFF"]:::step -->
         P4["4. 옆 준비 폴더 스테이징<br/>실행 앱 감지 · 잠금"]:::step -->
-        P5["5. 원자 스왑 완료<br/>자동 실행 OFF"]:::ok
+        P5["5. 원자 스왑 완료<br/>Windows GUI는 실행 선택<br/>CLI run은 기본적으로 실행까지 (--no-launch로 생략)"]:::ok
     end
 
     subgraph SU["Portable 2-슬롯 자체 업데이트"]
@@ -343,12 +334,12 @@ flowchart LR
 
 | 구분 | 동작 방식 | 적합한 상황 | 안내 문서 |
 | --- | --- | --- | --- |
-| **버전별 폴더 (기본)** | `<InstallRoot>/apps/<proj>/<env>/<ch>/<ver>/` | 여러 버전 병행 보관, 개발자 `exact` 비교 검증, 일반 PC | [Windows 일반](docs/clients/windows.md#설치와-실행) |
-| **단순 폴더 (`--layout simple`)** | 지정 폴더 1개(`D:\DT\Windows` 등)에 설치·교체, 직전 폴더는 `.previous` 보관 | 외부 실행 스크립트가 고정 경로를 쓰는 스트리밍 서버 | [CLI 참조](docs/reference/cli.md) |
+| **버전별 폴더 (기본)** | `<InstallRoot>/apps/<proj>/<env>/<ch>/<ver>/<platform>/` | 여러 버전 병행 보관, 개발자 `exact` 비교 검증, 일반 PC | [Windows 일반](docs/clients/windows.md#설치와-실행) |
+| **단순 폴더 (`--layout simple`)** | 등록된 portable 런처에서 지정 폴더 1개(`D:\DT\Windows` 등)에 설치·교체, 직전 폴더는 `.previous` 보관 | 외부 실행 스크립트가 고정 경로를 쓰는 스트리밍 서버 | [CLI 참조](docs/reference/cli.md) |
 | **Portable 2-슬롯 자체 업데이트** | 새 런처를 별도 슬롯에 사전 준비 후 다음 시작 시 건강 확인(실패 시 직전 슬롯 자동 복귀) | 업데이트 권한이 있는 Windows portable GUI · Linux portable CLI | [Windows 자체 업데이트](docs/clients/windows.md#런처-업데이트) · [Linux 자체 업데이트](docs/clients/linux.md#런처-업데이트) |
 
 > [!IMPORTANT]
-> 설치·업데이트가 완료되어도 UE 앱은 **자동으로 실행되지 않습니다**. Windows 알림 영역의 **새 버전 확인**은 권장판·런처 업데이트 상태를 표시하며, 사용자가 원하는 시점에 직접 실행합니다. [Windows 알림 영역](docs/clients/windows.md#알림-영역)
+> **Windows GUI**에서는 설치·업데이트를 마친 뒤 **실행**을 눌러 UE 앱을 시작합니다. 알림 영역의 **새 버전 확인**은 권장판·런처 업데이트 상태를 표시합니다. **CLI**의 `run`은 기본적으로 필요한 설치·업데이트를 마친 뒤 UE 앱을 실행합니다. 설치·업데이트까지만 하려면 `run --no-launch`를 사용하세요. [Windows 알림 영역](docs/clients/windows.md#알림-영역) · [CLI 명령 참조](docs/reference/cli.md)
 
 ---
 
