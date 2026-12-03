@@ -1,0 +1,401 @@
+# 회사 업데이트 가이드
+
+> **이 서버/PC에 맞게 바꿀 값**
+>
+> | 값 | 입력할 내용과 확인 위치 |
+> |---|---|
+> | `V` / `Previous` | 승인된 새 버전(예 `1.1.2`) / PC에서 현재 실행 중인 버전 |
+> | 서버 주소 / 운영 계정 | `<서버 주소>` / `<운영계정>` (비root). SSH 비밀번호와 2차 인증을 준비합니다. |
+> | FTP 수신 폴더 | `/home/<운영계정>/uedt-upload` (회차 공통) |
+> | `old_conf` | 직전 서버 반영에 사용한 `<기존 dt-setup.conf 절대 경로>`. 아래 3단계에서 후보를 찾습니다. |
+> | Windows PC1 / PC2 | 각 PC의 실제 실행 계정, `<바로가기 경로>`, `<런처 EXE 경로>`, `<설정 파일 경로>`, 서버 등록 ID. 아래 6단계 첫 명령에서 `TargetPath`와 `--config`를 조회합니다. |
+> | Linux | `<Linux 등록 계정>`, `/dt/uedt/launcher/UeDtLauncher`, `/dt/uedt/<Linux 호스트>/launcher.config.json`, 서버 등록 ID. 아래 7단계에서 경로와 설정 파일 소유자를 조회합니다. |
+> | 보관·전달 | `<다운로드 폴더>`, 승인된 Release 태그와 후보 SHA, 작업 시간, PC별 변경 전 버전, 점검 담당자 |
+
+이미 설치된 회사 서버와 등록된 PC의 일반 런처를 갱신하는 절차입니다. 승인된 작업 시간에 서버 운영자가 1~5단계를, 각 PC의 실제 사용자가 6~7단계를 실행하고 8단계에서 함께 확인합니다. 신규 환경은 [서버 설치](server.md), [PC 등록](../enrollment.md#portable-등록), [Windows](../clients/windows.md), [Linux](../clients/linux.md) 절차를 따릅니다.
+
+```mermaid
+flowchart TD
+    A[운영자 · 승인된 Release에서 6개 다운로드 및 FTP] --> B[자동 · 서버 상태, 번들 해시와 설정 검사]
+    B --> C[운영자 · 서명 키 암호 입력 및 검증]
+    C --> D[자동 · 서버 갱신, verify와 active 검사]
+    D --> E[운영자 · Windows와 Linux 접수 각각 승인]
+    E --> F[자동 · OS별 revision 조회, 승격과 권장판 검사]
+    F --> G[자동 · 등록 PC 권한 조회]
+    G -->|권한 누락| H[운영자 · 콘솔 미리보기와 승인]
+    G -->|권한 있음| I[사용자 · Windows 트레이 조작 및 버전 확인]
+    H --> I
+    H --> J[사용자 · Linux run 두 번과 활성 슬롯 확인]
+    G -->|권한 있음| J
+    I --> K[사용자 · 현장 점검과 결과 기록]
+    J --> K
+```
+
+| 순서 | 실행 위치 | 명령 또는 조작 | 통과 기준 |
+|---|---|---|---|
+| 1 | 운영자 PC / GitHub·FTP | Release에서 6개 내려받아 공통 수신 폴더에 그대로 전송 | FTP 전송 완료 6개 |
+| 2~3 | 운영 서버 / SSH Bash | 런처 쌍 복사, 로그인·설정·활성 게시본·서비스 확인 | 복사 성공, 올바른 운영 계정과 직전 설정, `active` |
+| 4 | 운영 서버 / SSH Bash | 번들과 `check` → 키 백업과 검증 → `update`와 `verify` | 키 증명, 서비스 `active`, 이전과 다른 활성 게시본 |
+| 5 | 운영 서버 / SSH Bash | 두 OS 수동 접수 → `promote` → 등록 PC 권한 확인 | 두 권장판이 새 버전, 각 PC에 런처 트랙 권한 |
+| 6~7 | 등록 PC / 실제 사용 계정 | Windows 트레이·필요 시 EXE 교체, Linux `run --no-launch` 두 번 | Windows 설정 → 정보 또는 확인 명령, Linux `active.version` |
+| 8 | 등록 PC / 현장 | DPI·창 전환·트레이·앱 시작·메모리·PC2 일반 계정 | 관찰과 실패·미실행을 기록 |
+
+## 1. Release 다운로드와 FTP 전송
+
+관리자가 승인한 GitHub Release의 태그·후보 SHA와 `V`를 대조하고 운영자 PC에서 아래 자산을 사용합니다.
+
+| 용도 | GitHub Release 자산 | 이번 서버 FTP |
+|---|---|---|
+| 배포 서버 갱신 | `ue-dt-server-rhel84.tar.gz`, `ue-dt-server-rhel84.tar.gz.sha256` | 2개 |
+| Windows 런처 자체 업데이트 | `ue-dt-launcher-<V>-windows-x64.zip`, `ue-dt-launcher-<V>-windows-x64.release.json` | 2개 |
+| Linux 런처 자체 업데이트 | `ue-dt-launcher-<V>-linux-x64.zip`, `ue-dt-launcher-<V>-linux-x64.release.json` | 2개 |
+| 신규 설치·직접 교체 | `launcher-win-x64.zip`, `launcher-win-x64-developer.zip`, `launcher-linux-x64.zip`와 각각의 `.sha256` | 필요할 때 해당 PC용만 받음 |
+| 전체 무결성·빌드 정보·공급망 기록 | `SHA256SUMS.txt`, `BUILD-INFO.json`, `ue-dt-launcher-<V>.spdx.json` | 감사 또는 전체 자산 검증에 사용 |
+
+FTP 클라이언트의 **바이너리** 모드로 여섯 파일 모두 `/home/<운영계정>/uedt-upload`에 원래 이름으로 올립니다. 회차별 하위 폴더를 만들지 않고 고정 폴더를 사용합니다. PC에서 여섯 파일의 해시 확인은 생략할 수 있습니다. 서버에서 번들 `.sha256`과 OS별 `release.json`의 ZIP 해시를 검증합니다.
+
+**정상**은 여섯 전송 모두 완료입니다. 전송이 중단됐거나 같은 이름의 번들이 이미 있으면 FTP의 전송 이력과 대상 버전을 확인하고 승인된 같은 Release에서 전송을 완료한 뒤 SSH 단계로 이동합니다.
+
+## 2. 서버 로그인과 런처 접수 폴더 준비
+
+운영자 PC 터미널에서 아래 명령만 실행하고 SSH 비밀번호와 2차 인증을 입력합니다. 이후 서버 명령은 같은 SSH Bash에서 운영 계정으로 실행합니다. `dt-setup.sh`는 `sudo` 없이 실행하며 서비스 정지가 필요할 때는 설치 도구의 처리 또는 현장에서 승인한 정지 스크립트를 사용합니다. `kill` 사용은 금지합니다.
+
+```bash
+ssh '<운영계정>@<서버 주소>'
+```
+
+아래 첫 두 값을 바꾸고 붙여넣습니다. `step`은 작업마다 개인 로그를 만들고 화면에 한 줄을 표시합니다. 실패 시 마지막 다섯 줄을 덧붙입니다. `❌`이면 다음 단계로 진행하기 전에 로그를 확인합니다. 암호·승인을 받는 명령은 별도 한 줄로 실행합니다.
+
+```bash
+V='1.1.2'
+operator='<운영계정>'
+upload="$HOME/uedt-upload"
+inbox='/dt/store/ftp-inbox'
+stage="$HOME/uedt-bundle/release-$V"
+setup="$stage/ue-dt-server-rhel84/dt-setup.sh"
+setup_conf="$stage/dt-setup.conf"
+current='/dt/publish/dt-current'
+unit='ue-dt-distribution.service'
+server="$current/server-linux-x64/UeDtLauncher.DistributionServer"
+server_conf='/dt/config/server.json'
+logs="$HOME/uedt-update-logs/release-$V"
+umask 077
+step() (
+    label=$1; shift
+    log=$(mktemp "$logs/$label.XXXXXXXX.log") || { printf '❌ %s 로그 생성 실패\n' "$label"; return 1; }
+    if "$@" >"$log" 2>&1; then printf '✅ %s · %s\n' "$label" "$log"
+    else printf '❌ %s · %s\n' "$label" "$log"; tail -n 5 -- "$log"; return 1; fi
+)
+if [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $(id -u) != 0 && $(id -un) == "$operator" ]] && install -d -m 0700 -- "$logs" 2>/dev/null; then printf '✅ %s · %s\n' "$operator" "$logs"; else printf '❌ 버전, 비root 운영 계정 또는 로그 폴더를 확인하세요.\n'; fi
+```
+
+다음 블록은 두 OS의 ZIP과 메타데이터를 모두 확인하고 각각 접수 폴더로 복사합니다. ZIP의 이름을 유지하고 외부 메타데이터만 목적지에서 `release.json`으로 저장합니다.
+
+```bash
+copy_launcher_pairs() {
+    local os base
+    for os in windows-x64 linux-x64; do
+        base="ue-dt-launcher-$V-$os"
+        [[ -s "$upload/$base.zip" && -s "$upload/$base.release.json" && ! -e "$inbox/$base" && ! -L "$inbox/$base" ]] || { printf '전송본 누락 또는 기존 접수 폴더: %s\n' "$base"; return 1; }
+    done
+    for os in windows-x64 linux-x64; do
+        base="ue-dt-launcher-$V-$os"
+        mkdir -- "$inbox/$base" && cp -- "$upload/$base.zip" "$inbox/$base/$base.zip" && cp -- "$upload/$base.release.json" "$inbox/$base/release.json" || return 1
+    done
+}
+step copy-launchers copy_launcher_pairs
+```
+
+**정상**은 `✅ copy-launchers`입니다. 파일 누락은 FTP 완료 기록과 파일명을 확인합니다. 목적지 폴더가 이미 있거나 복사가 중단됐으면 운영자가 어느 파일까지 도착했는지와 기존 접수 상태를 확인한 뒤 재개합니다. 접수 상태를 확인하기 전에는 기존 폴더를 덮어쓰지 않습니다.
+
+## 3. 서버 현재 상태 확인
+
+운영 서버의 같은 Bash에서 계정·UID, 설정 후보, 활성 symlink, 사용자 서비스를 한 번에 확인합니다. 가장 최근에 수정된 설정의 경로가 첫 후보로 표시됩니다. `dt-setup.conf`를 `/dt`에도 따로 보관하는 경우 첫 줄의 검색 경로 배열에 승인된 보관 폴더를 추가합니다.
+
+```bash
+conf_roots=("$HOME")
+server_before() (
+    set -o pipefail
+    [[ $(id -un) == "$operator" && $(id -u) != 0 ]] || return 1
+    id && readlink -- "$current" && systemctl --user is-active "$unit" || return 1
+    find "${conf_roots[@]}" -xdev -type f -name dt-setup.conf -printf '%T@ %p\n' | sort -nr >"$logs/config-candidates.txt" || return 1
+    cat -- "$logs/config-candidates.txt" && test -s "$logs/config-candidates.txt"
+)
+if step preflight server_before >"$logs/preflight-status.txt"; then conf=$(sed -n '1s/^[^ ]* //p' "$logs/config-candidates.txt"); printf '✅ %s · %s · active · 설정 후보 %s · %s\n' "$operator" "$(readlink -- "$current")" "$conf" "$logs/config-candidates.txt"; else cat "$logs/preflight-status.txt"; fi
+```
+
+**정상**은 `✅` 한 줄의 계정·활성 경로·설정 후보입니다. 후보가 여럿이면 로그의 최신 수정 시각을 직전 반영 기록과 대조합니다. 이전 실패 작업의 사본이 더 최근이면 마지막 성공 반영에 사용한 설정을 지정합니다. 설정을 찾지 못하거나 서비스가 비활성이면 기존 서버 구성을 확인한 뒤 계속합니다. [유지보수](maintenance.md)
+
+## 4. 서버 갱신
+
+### 4-1. 번들 검증과 설정 사본
+
+운영 서버 Bash에서 `old_conf`에 3단계에서 확인한 절대 경로를 지정합니다. 번들 외부 해시와 내부 `SHA256SUMS`를 검사해 고정 버전 폴더에 풉니다. 원본 설정을 읽어 새 사본에 `operatorUser`를 지정하고 `check`를 실행합니다.
+
+```bash
+old_conf='<기존 dt-setup.conf 절대 경로>'
+prepare_bundle() {
+    [[ -r $old_conf && $old_conf == /* ]] || { printf '직전 설정 파일을 확인하세요.\n'; return 1; }
+    (cd -- "$upload" && sha256sum --strict -c ue-dt-server-rhel84.tar.gz.sha256) &&
+    mkdir -p -- "$HOME/uedt-bundle" && mkdir -- "$stage" &&
+    tar -xzf "$upload/ue-dt-server-rhel84.tar.gz" -C "$stage" &&
+    (cd -- "$(dirname -- "$setup")" && sha256sum --strict --quiet -c SHA256SUMS) &&
+    python3 -c 'import json,sys; src,dst,operator=sys.argv[1:]; cfg=json.load(open(src)); cfg["operatorUser"]=operator; json.dump(cfg,open(dst,"x"),indent=2)' "$old_conf" "$setup_conf" "$operator" &&
+    "$setup" check --config "$setup_conf"
+}
+step prepare-bundle prepare_bundle
+```
+
+**정상**은 `✅ prepare-bundle`과 로그의 `PASS Bundle`, `/dt` 접근, 부팅 검사입니다. 이미 `~/uedt-bundle/release-<V>`가 있으면 실패합니다. 원인을 확인하고 반영 기록과 기존 폴더를 보존한 뒤 승인된 재시도 계획에 따라 진행합니다. `operatorUser` 오류라면 로그인과 새 설정 사본만 대조합니다.
+
+### 4-2. 이전 경로 기록과 서명 키 백업
+
+운영 서버 Bash에서 이전 활성 symlink를 `previous-release.txt`에 저장합니다. 암호화 백업은 `~/uedt-key-backup` 아래의 새 폴더에 생성합니다. 준비 명령은 암호를 묻지 않습니다.
+
+```bash
+backup_root="$HOME/uedt-key-backup"; prepare_backup() { systemctl --user is-active "$unit" && (set -o noclobber; readlink -- "$current" >"$stage/previous-release.txt") && install -d -m 0700 -- "$backup_root" && mktemp -d "$backup_root/release-$V.XXXXXXXX" >"$stage/key-backup-dir.txt"; }; if step prepare-backup prepare_backup; then backup_dir=$(cat -- "$stage/key-backup-dir.txt"); fi
+```
+
+**각 블록은 한 줄만 실행하고 암호 입력이 끝날 때까지 기다립니다.** 여러 줄을 한꺼번에 붙이면 다음 명령 줄이 암호 입력으로 들어갈 수 있습니다. 첫 명령의 백업 암호는 두 번, 다음 명령의 검증 암호는 한 번 입력합니다. 암호는 승인된 비밀 보관 경로에 별도로 저장합니다.
+
+```bash
+[[ -d $backup_dir ]] && step key-backup "$setup" key-backup --output "$backup_dir/signing.pem" --config "$setup_conf"
+```
+
+```bash
+keys=("$backup_dir"/signing-*.pem); verify_key() { [[ ${#keys[@]} == 1 && -f ${keys[0]} ]] && "$setup" key-verify --backup "${keys[0]}" --config "$setup_conf" && sha256sum -- "${keys[0]}"; }; step key-verify verify_key
+```
+
+**정상**은 `✅ prepare-backup`, `✅ key-backup`, `✅ key-verify`와 검증 로그의 `PASS signing key proof`입니다. 백업 폴더 생성, 암호 재입력, 백업 파일명이나 공개키 검증이 실패하면 이 단계에서 멈춥니다. 이전 경로 기록을 덮어쓰지 않고 키 백업만 다시 시도할 때는 새 백업 폴더를 할당합니다. [서명 키 백업과 복구](maintenance.md)
+
+### 4-3. 갱신과 원복
+
+운영 서버 Bash에서 다운타임을 알린 뒤 실행합니다. 갱신 중 서비스가 잠깐 중단됩니다. 업데이트 시작 전에 이전 경로와 키 검증 기록을 확인합니다.
+
+```bash
+update_server() { local previous now; previous=$(cat -- "$stage/previous-release.txt") && [[ -n $previous && $(readlink -- "$current") == "$previous" ]] && grep -q '^PASS signing key proof' "$logs"/key-verify.*.log && "$setup" check --config "$setup_conf" && "$setup" update --config "$setup_conf" && "$setup" verify --config "$setup_conf" && systemctl --user is-active "$unit" && now=$(readlink -- "$current") && [[ -n $now && $now != "$previous" ]] && printf 'before=%s\nafter=%s\n' "$previous" "$now"; }; step update-server update_server
+```
+
+**정상**은 `✅ update-server`입니다. `verify` 로그에서 서명 challenge와 서비스 확인을 확인할 수 있습니다. 인증 정보 없이 조회한 Catalog의 HTTP `401`은 정상입니다. 실패하면 아래 읽기 전용 명령으로 실제 활성 경로를 확인합니다. 이전 경로가 활성이고 서비스가 정상이라면 원인을 조치합니다. 새 게시본이 선택된 상태에서 원복이 승인됐으면 다음 한 줄을 실행합니다. 경로를 읽을 수 없거나 호환성 검사에 막히면 지원 ID, 이전 경로와 로그를 운영 책임자에게 전달합니다. [서버 유지보수](maintenance.md)
+
+```bash
+if now=$(readlink -- "$current" 2>/dev/null) && systemctl --user is-active --quiet "$unit" 2>/dev/null; then printf '✅ active · %s\n' "$now"; else printf '❌ 서비스 또는 활성 게시본 확인 · %s\n' "$logs"; fi
+```
+
+```bash
+rollback_server() { local previous; previous=$(cat -- "$stage/previous-release.txt") && [[ -n $previous && $(readlink -- "$current") != "$previous" ]] && "$setup" rollback --config "$setup_conf" && "$setup" verify --config "$setup_conf" && systemctl --user is-active "$unit" && [[ $(readlink -- "$current") == "$previous" ]] && printf 'restored=%s\n' "$previous"; }; step rollback-server rollback_server
+```
+
+`✅ rollback-server`는 이전 서버 실행본과의 일치 확인입니다. 런처 추천과 PC 활성 버전은 별도로 확인합니다. 원복 호환 기간에는 `project-info set`과 실제 릴리스 아카이브 적용을 보류합니다.
+
+## 5. 양 OS 게시와 등록 PC 권한
+
+### 5-1. Windows 접수 승인
+
+운영 서버 Bash에서 한 줄만 실행합니다. 표시된 OS·버전·파일을 확인한 다음, 현재 접수 도구 기준으로 `승인 ue-dt-launcher/prod/stable/<V>/windows-x64`의 `<V>`를 실제 버전으로 바꿔 입력합니다. 화면의 요구 문구가 다음 버전에서 바뀌면 화면에 나온 정확한 문구를 사용하고 이 가이드를 갱신합니다.
+
+```bash
+(set -o pipefail; /dt/tools/uedt-intake.sh "$inbox/ue-dt-launcher-$V-windows-x64" --accept --no-promote 2>&1 | tee "$logs/intake-windows.log")
+```
+
+**정상**은 `게시 완료`입니다. 실패하면 로그의 접수 상태와 작업 ID를 확인합니다. 이미 게시됐거나 검증을 통과해 승인 대기 중이면 해당 상태에서 이어갑니다. [접수와 게시](release.md#기본-ftp-반입과-게시)
+
+### 5-2. Linux 접수 승인
+
+Windows 승인과 결과 확인을 마친 뒤 Linux 한 줄을 실행합니다. 현재 접수 도구의 승인 문구는 `승인 ue-dt-launcher/prod/stable/<V>/linux-x64`입니다.
+
+```bash
+(set -o pipefail; /dt/tools/uedt-intake.sh "$inbox/ue-dt-launcher-$V-linux-x64" --accept --no-promote 2>&1 | tee "$logs/intake-linux.log")
+```
+
+**정상**은 `게시 완료`입니다. 실패하면 위와 같이 상태·작업 ID를 확인합니다. 두 OS가 모두 게시된 뒤 승격합니다.
+
+### 5-3. 두 OS 승격
+
+운영 서버 Bash에서 운영 승인이 유효할 때 실행합니다. 각 OS의 `promotion inspect`가 반환한 `revision`을 읽어 사용합니다. 승격 뒤 다시 조회해서 `recommendedRelease`가 두 OS 모두 목표 버전인지 확인합니다. 한 줄이며 입력을 묻지 않습니다.
+
+```bash
+promote_launchers() { local os revision before after; local -a track; for os in windows-x64 linux-x64; do track=(--project-id ue-dt-launcher --environment prod --channel stable --platform "$os"); before=$("$server" promotion inspect "${track[@]}" --config "$server_conf") && printf 'before %s\n%s\n' "$os" "$before" && revision=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])' <<<"$before") && "$server" promote "${track[@]}" --version "$V" --expected-revision "$revision" --reason "승인된 회사 런처 배포 $V" --config "$server_conf" && after=$("$server" promotion inspect "${track[@]}" --config "$server_conf") && printf 'after %s\n%s\n' "$os" "$after" && python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["recommendedRelease"] == sys.argv[1], s["recommendedRelease"]' "ue-dt-launcher/prod/stable/$V/$os" <<<"$after" || return 1; done; }; step promote-launchers promote_launchers
+```
+
+**정상**은 `✅ promote-launchers`입니다. OS별 승격은 각각 적용됩니다. 중간 실패 시 로그의 `before`·`after`에서 어느 OS까지 반영됐는지 확인합니다. revision 충돌이 나면 운영 승인 범위와 두 트랙의 현재 권장판을 확인하고 다음 적용을 결정합니다. 같은 버전의 재승격은 현재 revision에서 변경 없이 성공합니다. [검증 후 승격](release.md#검증-후-승격)
+
+### 5-4. 등록 PC별 권한 확인
+
+운영 서버 Bash에서 아래 등록 ID를 PC1, PC2, Linux 순으로 바꿔 한 줄을 실행합니다. 현재 자격과 `ue-dt-launcher:prod:stable`의 전체 버전 권한을 확인합니다.
+
+```bash
+pc_ids=('<PC1 등록 ID>' '<PC2 등록 ID>' '<Linux 등록 ID>'); pc_log=$(mktemp "$logs/grants.XXXXXXXX.log") && if "$server" client list --json --config "$server_conf" >"$pc_log" 2>"$pc_log.err"; then python3 -c 'import json,sys; clients={c["clientId"]:c for c in json.load(open(sys.argv[1]))}; rows=[clients.get(i,{}) for i in sys.argv[2:]]; flags=[bool(c) and not any(c.get(k) for k in ("expired","keyRevoked","clientRevoked")) and any((g["projectId"],g["environment"],g["channel"])==("ue-dt-launcher","prod","stable") and not g["versions"] for g in c.get("grants",[])) for c in rows]; print(" · ".join(("✅" if ok else "❌")+" "+i for i,ok in zip(sys.argv[2:],flags))+" · "+sys.argv[1]); sys.exit(not all(flags))' "$pc_log" "${pc_ids[@]}"; else printf '❌ 등록 PC 조회 · %s.err\n' "$pc_log"; tail -n 5 -- "$pc_log.err"; fi
+```
+
+**정상**은 세 ID 모두 `✅`인 한 줄입니다. `❌`이면 로그에서 먼저 등록 ID·만료·폐기를 확인합니다. 유효한 등록에 트랙만 빠졌다면 5-5를 수행합니다.
+
+### 5-5. 누락 권한 추가
+
+운영 서버 Bash에서 아래를 한 줄만 실행합니다. 런처 트랙 추가는 등록 PC마다 최초 1회 필요합니다.
+
+```bash
+(set -o pipefail; "$server" console --config "$server_conf" 2>&1 | tee -a "$logs/console-grant.log")
+```
+
+**13 등록 PC** → 대상 **PC 번호** → **2 트랙 추가** → `ue-dt-launcher:prod:stable` 입력 → 변경 전후 미리보기에서 대상 PC와 트랙을 확인 → `y`. 누락된 PC마다 적용하고 **0 종료** 후 5-4를 실행합니다.
+
+| 권한 | 대상 |
+|---|---|
+| `ue-dt-launcher:prod:stable` | 런처 자체를 받는 권한 |
+| `m7at10-dt:prod:stable` | 예시 DT 앱을 내려받아 실행하는 권한 |
+
+**정상**은 `등록 PC 정책 변경 완료`와 5-4의 `✅`입니다. `❌`가 남으면 변경 대상과 자격 상태를 대조하고 [PC 등록](../enrollment.md)을 확인합니다.
+
+## 6. Windows PC 런처
+
+### 경로 찾기
+
+PC1과 PC2 각각의 실제 사용자로 일반 Windows PowerShell을 엽니다. 탐색기에서 런처 바로가기를 찾고 **경로로 복사**를 사용해 아래 `$Shortcut`을 바꿉니다. `TargetPath`와 `--config`를 읽어서 현재 파일이 존재하는지 확인합니다.
+
+```powershell
+$Shortcut = '<바로가기 .lnk 절대 경로>'
+try { $ErrorActionPreference = 'Stop'; $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut); $Launcher = $Link.TargetPath; $Arg = [regex]::Match($Link.Arguments, '(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|(\S+))'); $Config = if ($Arg.Groups[1].Success) { $Arg.Groups[1].Value } else { $Arg.Groups[2].Value }; if (!(Test-Path -LiteralPath $Shortcut -PathType Leaf) -or !$Launcher -or !$Config -or !(Test-Path -LiteralPath $Launcher -PathType Leaf) -or !(Test-Path -LiteralPath $Config -PathType Leaf)) { throw '바로가기, TargetPath 또는 --config 파일을 확인하세요.' }; "✅ TargetPath=$Launcher · --config=$Config" } catch { "❌ $($_.Exception.Message)" }
+```
+
+**정상**은 두 파일의 경로가 표시되는 `✅`입니다. 바로가기가 없거나 상대 경로를 사용하면 기존 실행 위치와 등록 시 사용한 설정을 확인하고 직접 절대 경로를 지정합니다. [Windows 시작과 바로가기](../clients/windows.md#시작과-바로가기)
+
+### 자동 업데이트
+
+1. 사용자 바로가기로 런처를 열고 알림 영역의 **새 버전 확인**을 선택합니다.
+2. 다운로드 준비가 끝나면 트레이에서 **완전 종료**를 선택합니다. 같은 바로가기를 다시 엽니다.
+3. **설정 → 정보**에서 목표 버전을 확인합니다. 목표 버전이면 8단계로 이동합니다.
+
+**실패 시** 이전 버전 그대로이면 5-4의 권한과 5-3의 권장판을 먼저 확인합니다. 런처 폴더의 `logs`와 `launcher-update-state\general.json`을 보존하고 시각·지원 ID를 기록합니다. 아래 명령은 자체 업데이트 슬롯 상태를 한 줄로 읽습니다. 자동 업데이트를 다시 실행하더라도 파일과 슬롯을 임의로 삭제하지 않습니다.
+
+```powershell
+try { $StatePath = Join-Path (Split-Path -Parent $Launcher) 'launcher-update-state\general.json'; $State = Get-Content -Raw -LiteralPath $StatePath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop; if ($State.active.version -eq $V -and !$State.pending) { "✅ active=$($State.active.version)" } else { "❌ active=$($State.active.version) · pending=$($State.pending.version) · $StatePath" } } catch { "❌ $($_.Exception.Message)" }
+```
+
+이 명령 전에 `$V = '1.1.2'`의 값을 목표 버전으로 설정합니다. 자동 업데이트를 시작할 때 사용한 기본 EXE는 그대로 남을 수 있습니다. 1.1.1 반영 때 PC1과 PC2 모두 자동 업데이트가 완료되지 않았습니다. 당시 실행 중인 1.1.0은 결과를 표시하지 않았고 원인은 미확정입니다.
+
+### 자동 업데이트 실패 시 직접 교체
+
+Windows 사용자가 **완전 종료**한 뒤, 승인된 같은 Release의 일반용 `launcher-win-x64.zip`과 `.sha256`을 받습니다. 배율이나 시작 설정과 관계없이 기존 EXE의 실제 폴더를 사용합니다. PC2처럼 E:만 쓸 수 있으면 ZIP과 `.sha256`도 E:의 런처 폴더에 받고, 아래 작업 폴더와 임시 디렉터리를 같은 볼륨에 둡니다. 입력을 바꾼 뒤 같은 PowerShell에서 실행합니다. Windows PowerShell 5.1 이상을 사용합니다. [구형 PowerShell 절차](../clients/windows.md#구형-powershell에서-zip-확인과-교체)
+
+```powershell
+$V = '1.1.2'
+$Previous = '<현재 기본 EXE 버전>'
+$Launcher = '<런처 EXE 경로>'
+$Zip = '<launcher-win-x64.zip 절대 경로>'
+$ErrorActionPreference = 'Stop'
+function Read-LauncherBuild($Exe, $Name) {
+    $Out = Join-Path $Work "$Name.json"
+    $Err = Join-Path $Work "$Name.err.log"
+    $Process = Start-Process -FilePath $Exe -ArgumentList '--build-info' -Wait -PassThru -RedirectStandardOutput $Out -RedirectStandardError $Err
+    if ($Process.ExitCode -ne 0) { throw "$Name --build-info 실패. $Err" }
+    Get-Content -Raw -LiteralPath $Out | ConvertFrom-Json
+}
+function Assert-LauncherClosed {
+    if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }
+}
+$Work = $null
+try {
+    Assert-LauncherClosed
+    if ($Previous -notmatch '^\d+\.\d+\.\d+$' -or $V -notmatch '^\d+\.\d+\.\d+$' -or $Previous -eq $V) { throw '대상 버전과 현재 버전을 확인하세요.' }
+    if (!(Test-Path -LiteralPath $Launcher -PathType Leaf) -or (Split-Path -Leaf $Launcher) -ne 'UeDtLauncher.exe') { throw '일반 런처의 EXE 경로를 확인하세요.' }
+    $Backup = "$Launcher.$Previous.bak"
+    if (Test-Path -LiteralPath $Backup) { throw "기존 백업을 보존하세요. $Backup" }
+    $Work = Join-Path (Split-Path -Parent $Launcher) ('company-update-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $Work | Out-Null
+    $Expected = ((Get-Content -Raw -LiteralPath "$Zip.sha256").Trim() -split '\s+')[0]
+    $Actual = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash
+    "expected=$Expected`nactual=$Actual" | Set-Content -LiteralPath (Join-Path $Work 'zip-hash.log')
+    if ($Expected -notmatch '^[0-9a-fA-F]{64}$' -or $Expected -ne $Actual) { throw '교체용 ZIP 해시가 일치하지 않습니다.' }
+    $Unpacked = Join-Path $Work 'unpacked'
+    $OldTemp, $OldTmp = $env:TEMP, $env:TMP
+    try {
+        $env:TEMP = $env:TMP = $Work
+        $Installed = Read-LauncherBuild $Launcher 'previous'
+        if (($Installed.version -split '\+')[0] -ne $Previous -or $Installed.edition -ne 'General') { throw "기본 EXE 버전 또는 에디션 확인 필요. 현재=$($Installed.version) $($Installed.edition)" }
+        Expand-Archive -LiteralPath $Zip -DestinationPath $Unpacked
+        $Candidate = Join-Path $Unpacked 'UeDtLauncher.exe'
+        $Build = Read-LauncherBuild $Candidate 'candidate'
+        if (($Build.version -split '\+')[0] -ne $V -or $Build.edition -ne 'General' -or $Build.platform -ne 'windows-x64') { throw '후보의 버전, 일반 에디션 또는 Windows x64가 일치하지 않습니다.' }
+        $CandidateHash = (Get-FileHash -LiteralPath $Candidate -Algorithm SHA256).Hash
+        Assert-LauncherClosed
+        [IO.File]::Replace($Candidate, $Launcher, $Backup)
+        if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $CandidateHash) { throw '교체 후 EXE 해시 확인에 실패했습니다.' }
+    } finally { $env:TEMP = $OldTemp; $env:TMP = $OldTmp }
+    "✅ $V EXE 교체 · 백업 $Backup · 로그 $Work"
+} catch {
+    if ($Work -and (Test-Path -LiteralPath $Work)) { $_ | Out-String | Set-Content -LiteralPath (Join-Path $Work 'failure.log') }
+    "❌ $($_.Exception.Message) · $Work"
+}
+```
+
+**정상**은 `✅`와 `UeDtLauncher.exe.<이전버전>.bak`입니다. 기존 바로가기로 다시 실행하고 **설정 → 정보**에서 버전을 확인합니다. 첫 줄에서 이미 실행 중이라고 나오면 트레이로 돌아가 종료합니다. 해시·쓰기 권한 오류는 ZIP과 실제 사용자 경로를 확인합니다. 교체한 EXE의 시작이나 연결이 실패하고 복구가 승인되면 완전히 종료한 후 아래를 같은 PowerShell에서 실행합니다. 이전 파일을 복구하고 교체했던 파일도 보존합니다.
+
+```powershell
+try { Assert-LauncherClosed; if (!(Test-Path -LiteralPath $Backup -PathType Leaf)) { throw '이전 EXE 백업을 찾을 수 없습니다.' }; $Failed = $Launcher + '.failed-' + [guid]::NewGuid().ToString('N'); [IO.File]::Replace($Backup, $Launcher, $Failed); "✅ 이전 EXE 복원 · $Failed" } catch { "❌ $($_.Exception.Message)" }
+```
+
+복원 후 같은 바로가기로 시작해 **설정 → 정보**와 **연결 진단**을 확인합니다. 자동 업데이트 슬롯은 이 EXE 복원과 별개입니다. 이전 버전으로 돌아가지 않거나 다시 목표 버전이 준비되면 배포 운영자가 9단계의 권장판과 진단 로그를 확인합니다.
+
+## 7. Linux 런처
+
+Linux PC의 **설정 파일을 소유한 등록 계정**으로 로그인합니다. 다른 계정은 기존 등록 키를 읽을 수 없습니다. 현재 실행기나 시작 스크립트에서 `--config`를 확인합니다. 경로를 모르면 아래 검색 명령을 사용합니다. `/dt`가 별도 디스크이므로 `/`를 시작점으로 한 `find -xdev` 대신 `/dt/uedt`를 직접 지정합니다.
+
+```bash
+umask 077; linux_log=$(mktemp "$HOME/uedt-linux-paths.XXXXXXXX.log") && if find /dt/uedt -xdev -type f \( -name UeDtLauncher -o -name launcher.config.json \) -user "$(id -un)" -print >"$linux_log" 2>&1 && test -s "$linux_log"; then printf '✅ 경로 후보 · %s\n' "$linux_log"; else printf '❌ 경로 후보 확인 · %s\n' "$linux_log"; tail -n 5 -- "$linux_log"; fi
+```
+
+**정상**은 로그의 설정 경로와 런처 경로입니다. 런처가 공용 설치본이면 실행기를 확인합니다. 둘 이상의 설정이 나오면 시작 스크립트의 `--config`와 대조합니다. 아래에서 계정과 경로, 버전을 채웁니다. `run --no-launch`는 DT 앱 설치·갱신을 진행할 수 있고 앱 시작은 생략합니다. 첫 호출이 런처 슬롯을 준비하고 다음 호출이 활성화합니다.
+
+```bash
+V='1.1.2'
+linux_user='<Linux 등록 계정>'
+launcher='/dt/uedt/launcher/UeDtLauncher'
+client_conf='/dt/uedt/<Linux 호스트>/launcher.config.json'
+update_state="$(dirname -- "$launcher")/launcher-update-state/general.json"
+linux_update() {
+    [[ $(id -un) == "$linux_user" && -O $client_conf && -r $client_conf && -x $launcher ]] || { printf '등록 계정, 설정 소유자 또는 실행 경로를 확인하세요.\n'; return 1; }
+    "$launcher" run --no-launch --config "$client_conf" &&
+    "$launcher" run --no-launch --config "$client_conf" &&
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); a=s.get("active") or {}; print("active={} pending={}".format(a.get("version"), s.get("pending"))); sys.exit(a.get("version") != sys.argv[2] or bool(s.get("pending")))' "$update_state" "$V"
+}
+umask 077
+if linux_log=$(mktemp "$HOME/uedt-linux-update.XXXXXXXX.log"); then
+    if linux_update >"$linux_log" 2>&1; then printf '✅ active=%s · %s\n' "$V" "$linux_log"; else printf '❌ Linux 런처 · %s\n' "$linux_log"; tail -n 5 -- "$linux_log"; fi
+else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
+```
+
+**정상**은 `✅ active=<V>`입니다. 기본 EXE의 빌드 정보는 직전 버전일 수 있습니다. `pending`이 남거나 등록키 오류가 발생하면 로그인 계정, 설정 파일 소유자, 등록 권한, 로그의 지원 ID 순으로 확인합니다. [Linux 설치와 실행](../clients/linux.md#설치와-실행)
+
+## 8. 현장 확인 목록과 결과 기록
+
+등록 PC의 실제 사용자로 아래 항목을 확인합니다. PC별 적용 방식(자동·직접), 변경 전후 버전, 시각, OS와 PC 등록 ID, 이슈 또는 지원 ID를 작업 기록에 남깁니다. [운영 인수](operational-acceptance.md)
+
+- [ ] 1. Windows 디스플레이 배율 150%와 200%에서 텍스트·버튼과 설치 위치 창을 확인했다.
+- [ ] 2. Alt+Tab 및 작업 표시줄 아이콘으로 런처 창으로 돌아올 수 있다.
+- [ ] 3. 트레이에서 **런처 열기**, **새 버전 확인**, **완전 종료**를 확인했다. 자동 갱신 상태·버전 표시 여부를 기록했다.
+- [ ] 4. 앱 설치 완료 후 DT 앱이 자동 실행되지 않았고, **실행**을 누른 뒤 시작했다.
+- [ ] 5. 작업 관리자에서 창 상태와 트레이 상태의 메모리(MB)를 같은 열로 기록했다. 열 이름과 측정 시각을 남겼다.
+- [ ] 6. PC2의 실제 사용자가 관리자 권한 승인 없이 바로가기로 런처를 열고 설정·연결·필요한 작업을 확인했다.
+
+| 항목 | 2026-12-03 회사 1.1.1 기록 | 이번 버전 결과 |
+|---|---|---|
+| 1. 배율 | OK | |
+| 2. 창 전환 | OK | |
+| 3. 트레이 | 버전 표시 없음 | |
+| 4. 설치 후 앱 시작 | 다음 반영 때 확인 | |
+| 5. 메모리 | PC2 창 약 200 MB 이상 · 트레이 약 188 MB | |
+| 6. PC2 일반 권한 | 운영 기록에 별도 확인 결과 필요 | |
+
+## 9. 실패 지점별 확인과 복구
+
+| 증상 | 확인 명령 또는 조작 | 조치와 남길 기록 |
+|---|---|---|
+| 번들·런처 복사 실패 | 2단계 `step copy-launchers copy_launcher_pairs`의 기존 로그, 4-1의 해시 결과 | 승인 자산·전송 완료와 대상 폴더를 대조합니다. 실패 로그와 기존 파일 위치를 보존합니다. |
+| 설정·키 오류 | 3단계 계정·설정 확인, 4-2 백업 검증 | 올바른 설정 사본과 같은 계정에서 키를 다시 검증합니다. 공개키 지문만 기록합니다. |
+| 서버 갱신 실패 | 4-3의 `active`와 symlink 조회 | 반영 여부를 먼저 확인하고 승인된 경우 서버를 원복합니다. 이전/현재 경로, 종료 단계, `verify` 결과를 남깁니다. |
+| 접수 실패·권장판 불일치 | 운영 서버 Bash에서 `step inspect-windows "$server" promotion inspect --project-id ue-dt-launcher --environment prod --channel stable --platform windows-x64 --config "$server_conf"` (Linux는 OS와 로그 이름 변경) | 접수 로그와 작업 ID, 최신 revision·권장판을 확인합니다. 이전 권장판으로 되돌릴 때는 기록한 이전 릴리스 ID와 최신 revision으로 [승격 절차](release.md#검증-후-승격)를 따릅니다. |
+| 권장판은 새 버전, PC는 이전 버전 | 5-4의 PC 권한 한 줄과 6·7단계의 슬롯 상태 | 등록 자격과 계정을 확인합니다. Windows는 승인된 직접 교체로 복구한 뒤 버전과 연결을 기록합니다. Linux는 설정 소유자와 앱/런처 로그의 지원 ID를 남깁니다. |
+| 직접 교체 후 실행·연결 실패 | 6단계의 같은 바로가기 및 **연결 진단** | 승인된 PC 복구로 이전 EXE를 복원합니다. 서버 권장판·활성 슬롯·PC 복구 결과를 함께 대조합니다. |
+
+작업 종료 시 승인 태그·SHA, 적용 시각, OS별 권장판, PC별 결과와 원복 여부를 인계합니다. 암호·등록키·토큰을 기록에 붙이지 않습니다. [문제 해결 및 지원 정보](../troubleshooting.md)

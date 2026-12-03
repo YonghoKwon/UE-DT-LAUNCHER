@@ -15,6 +15,8 @@
 
 ## B. 새 버전 배포
 
+회사 배포 서버와 이미 등록된 PC의 런처 자체를 갱신할 때는 [회사 업데이트 가이드](operations/company-update-guide.md)를 따릅니다. 아래는 UE 프로젝트의 새 버전을 배포하는 순서입니다.
+
 | 담당·실행 위치 | 입력과 조치 | 정상 결과 또는 다음 확인 |
 |---|---|---|
 | 배포 개발자 / Windows PowerShell 또는 Linux PC | [패키지 준비](operations/release.md#패키지-준비) → [FTP 반입](operations/release.md#기본-ftp-반입과-게시) 또는 승인된 [SSH](operations/release.md#ssh-전송)·[서명 HTTP](operations/release.md#선택형-서명-http-업로드) | ZIP과 외부 `release.json`이 함께 도착. 실패 시 전송 출력과 작업 ID 확인 |
