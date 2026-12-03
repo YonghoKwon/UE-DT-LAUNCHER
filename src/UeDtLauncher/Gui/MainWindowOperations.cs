@@ -129,7 +129,7 @@ public sealed partial class MainWindow
     }
     private void InvalidateDisplayedInstallation()
     {
-        _selectedRuntimeConfig=null;_viewModel.ProjectStatus=null;_readOnlyRecoveryFollowUp=false;_checkedRecommendation=null;
+        _selectedRuntimeConfig=null;_viewModel.ProjectStatus=null;_readOnlyRecoveryFollowUp=_pendingRelocationResume is not null;_checkedRecommendation=null;
         _viewModel.GeneralState=GeneralLauncherState.Checking;
         _installState="확인 필요";_installDetail="배포 선택이 변경되었습니다. 설치 상태를 확인하고 있습니다.";
         _presentation.Retry=null;
@@ -221,7 +221,7 @@ public sealed partial class MainWindow
             else MarkError(new RuntimeBlockedException(LauncherDashboardViewModel.RequireRuntimeObservation(result.Runtime)),"실행 상태 확인",showDialog:false);
             return false;
         }
-        if(result.Completion==LauncherUiCompletion.Checked)_readOnlyRecoveryFollowUp=false;
+        if(result.Completion==LauncherUiCompletion.Checked && _pendingRelocationResume is null)_readOnlyRecoveryFollowUp=false;
         return true;
     }
     private async Task RestoreUiPreviewAsync(LauncherUiOperationContext context,LauncherConfig config,RollbackPreview preview)

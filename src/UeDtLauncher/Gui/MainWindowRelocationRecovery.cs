@@ -5,6 +5,10 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
+    private sealed record PendingRelocationResume(string ConfigPath, LauncherUiOperationContext Context,
+        LauncherUiError Error, string Message);
+    private PendingRelocationResume? _pendingRelocationResume;
+
     private void ShowInstallPathConflict(Window dialog, TextBlock feedback, StackPanel details, InstallPathConflictException conflict)
     {
         LocationFeedback(dialog, feedback, conflict.Message);
@@ -73,12 +77,7 @@ public sealed partial class MainWindow
                 details.Children.Clear();
                 if (result is { Completion: LauncherUiCompletion.CommittedRefreshRequired })
                 {
-                    var (error, message) = RelocationResumeFollowUp(result.FollowUpFailure);
-                    _readOnlyRecoveryFollowUp = true;
-                    _presentation.BeginFollowUp("설치 작업 완료 · 상태 재확인 필요");
-                    _presentation.Retry = CurrentContext(LauncherUiOperation.Check);
-                    SetErrorDetails(error);
-                    AppendLog($"[{error.SupportId}] 설치 작업 후 확인: {error.Code}", true);
+                    var message = RecordRelocationResumeFollowUp(operation.Selection!, result.FollowUpFailure);
                     LocationFeedback(dialog, feedback, message, persist: true);
                     return;
                 }
@@ -116,6 +115,74 @@ public sealed partial class MainWindow
             feedback.Text = "선택한 배포가 바뀌었습니다. 설치 위치 창을 다시 열어 주세요.";
             return false;
         }
+    }
+
+    internal string RecordRelocationResumeFollowUp(ReleaseSelection release, LauncherUiPostCommitFailure? failure)
+    {
+        var (error, message) = RelocationResumeFollowUp(failure);
+        var context = new LauncherUiOperationContext(false, release.ProjectId, release.Environment, release.Channel,
+            release.Platform, "exact", release.Version, release);
+        _pendingRelocationResume = new(ConfigPath, context, error, $"{release.Version} · {message}");
+        _readOnlyRecoveryFollowUp = true;
+        PresentRelocationResumeFollowUp(_pendingRelocationResume);
+        AppendLog($"[{error.SupportId}] 설치 작업 후 확인: {error.Code}", true);
+        return _pendingRelocationResume.Message;
+    }
+
+    private void PresentRelocationResumeFollowUp(PendingRelocationResume pending)
+    {
+        var context = pending.Context;
+        _presentation.BeginFollowUp($"{context.RequestedVersion} 설치 작업 완료 · 상태 재확인 필요");
+        _presentation.Retry = new(LauncherUiOperation.Check, context.ProjectId, context.Environment, context.Channel,
+            "exact:" + context.RequestedVersion, context.Selection);
+        SetErrorDetails(pending.Error);
+        _installLocationNotice = pending.Message;
+    }
+
+    private async Task<bool> RefreshPendingRelocationResumeAsync()
+    {
+        if (_pendingRelocationResume is not { } pending) return false;
+        if (_running || _trayExitPending || _windowClosed) return true;
+
+        var context = pending.Context;
+        var project = _viewModel.ProjectsForProfile().FirstOrDefault(item => item.ProjectId == context.ProjectId);
+        var token = _projectCardLifetime.Token;
+        _running = true;
+        SetBusy(true);
+        try
+        {
+            if (_configurationError is not null || project is null ||
+                !SafePath.FileSystemComparer.Equals(ConfigPath, pending.ConfigPath))
+                throw new InvalidOperationException("완료한 작업의 런처 설정을 다시 열어 주세요.");
+
+            var config = await RunProjectConfig(project, context, readOnly: true, token: token);
+            var result = await _uiBackend.CheckAsync(context, config, CreateUiProgress(), token);
+            context.Validate(result);
+            if (!ReferenceEquals(pending, _pendingRelocationResume) || _windowClosed) return true;
+            if (!SafePath.FileSystemComparer.Equals(ConfigPath, pending.ConfigPath) ||
+                result is not { Completion: LauncherUiCompletion.Checked, Status: { IsInstalled: true, UpdateRequired: false },
+                    Runtime.State: RuntimeState.Quiescent or RuntimeState.Running } ||
+                result.Status.InstalledVersion != context.RequestedVersion)
+                throw new InvalidDataException("완료한 버전의 설치 상태를 확인할 수 없습니다.");
+
+            _pendingRelocationResume = null;
+            _readOnlyRecoveryFollowUp = false;
+            _installLocationNotice = null;
+            _presentation.Retry = null;
+            if (DisplaySelectionContext().Selection == context.Selection)
+                ApplyUiResultState(result);
+            _presentation.Complete($"{context.RequestedVersion} 설치 상태 확인 완료", showCompletion: false);
+        }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            if (ReferenceEquals(pending, _pendingRelocationResume) && !_windowClosed)
+            {
+                PresentRelocationResumeFollowUp(pending);
+                AppendLog($"[{pending.Error.SupportId}] 설치 작업 후 확인: {LauncherFailure.Code(error)}", true);
+            }
+        }
+        finally { FinishUiOperation(); }
+        return true;
     }
 
     internal static (LauncherUiError Error, string Message) RelocationResumeFollowUp(LauncherUiPostCommitFailure? failure)

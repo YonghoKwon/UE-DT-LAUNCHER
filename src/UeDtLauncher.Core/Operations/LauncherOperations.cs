@@ -259,9 +259,26 @@ public sealed class OperationRegistry(string root)
             using var writer = AcquireWriter(path + ".write.lock");
             if (ReadRecord(path) != current)
                 throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
-            Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
-            // The move commits the discard. Keep the original phase in the archived evidence.
-            File.Move(path, archive, overwrite: false);
+            var discarded = current with { Phase = "Discarded" };
+            var createArchive = !File.Exists(archive);
+            if (createArchive)
+                RuntimeStatePersistence.Write(archive, discarded, overwrite: false);
+            else if (ReadRecord(archive) != discarded)
+                throw new IOException("기존 보관 기록이 달라 설치 작업을 정리하지 못했습니다.");
+
+            // Readers, including older launchers, use the live record first. Publishing a
+            // terminal archive before removing it therefore leaves the live record authoritative on failure.
+            try { File.Delete(path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (createArchive)
+                {
+                    try { File.Delete(archive); }
+                    catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+                    { /* A retry can finish an unchanged prepared archive. */ }
+                }
+                throw;
+            }
         }
     }
     internal void End(string id) { lock (gate) active.Remove(id); }

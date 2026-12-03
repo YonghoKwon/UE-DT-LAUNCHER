@@ -82,6 +82,42 @@ public sealed class ProjectCardsTests
     }
 
     [AvaloniaFact]
+    public async Task RelocationResumeFollowUpWaitsForTheResumedReleaseInsteadOfTheRecommendation()
+    {
+        using var fixture = new Fixture { Allowed = ["a"], RecommendedVersion = "1.1.0" };
+        fixture.Backend.RecommendationInstalled = true;
+        await fixture.Refresh();
+        var recommended = Assert.IsType<ReleaseSelection>(Assert.Single(fixture.Backend.CheckedSelections));
+        var resumed = recommended with { Version = "1.0.0" };
+        var error = new AgentOperationException("file-access-denied", "resume-support-fixture", "Synthetic follow-up failure");
+        var notice = fixture.Window.RecordRelocationResumeFollowUp(resumed, new("Inspection", error));
+        Assert.Contains("1.0.0", notice);
+        Assert.Contains("지원 ID: resume-support-fixture", notice);
+        var followUp = typeof(MainWindow).GetField("_readOnlyRecoveryFollowUp",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        fixture.Backend.CheckedSelections.Clear();
+        fixture.Backend.ReturnedReadback = recommended;
+        await fixture.Refresh();
+        Assert.Equal(resumed, Assert.Single(fixture.Backend.CheckedSelections));
+        Assert.Equal(true, followUp.GetValue(fixture.Window));
+        Assert.Contains(fixture.Texts(), text => text.Contains("지원 ID: resume-support-fixture", StringComparison.Ordinal));
+
+        fixture.Backend.ReturnedReadback = null;
+        fixture.Backend.DeniedReadback = resumed;
+        await fixture.Refresh();
+        Assert.Equal(true, followUp.GetValue(fixture.Window));
+        Assert.Equal(new[] { resumed, resumed }, fixture.Backend.CheckedSelections);
+
+        fixture.Backend.DeniedReadback = null;
+        await fixture.Refresh();
+        Assert.Equal(new[] { resumed, resumed, resumed }, fixture.Backend.CheckedSelections);
+        Assert.Equal(false, followUp.GetValue(fixture.Window));
+        Assert.DoesNotContain(fixture.Texts(), text => text.Contains("지원 ID: resume-support-fixture", StringComparison.Ordinal));
+        Assert.Equal(0, fixture.Backend.Executions);
+    }
+
+    [AvaloniaFact]
     public async Task TrayRestoresCardImagesWithoutRecheckingProjectStatus()
     {
         using var fixture = new Fixture();
@@ -906,6 +942,7 @@ public sealed class ProjectCardsTests
         public List<string> Checks { get; } = [];
         public List<ReleaseSelection?> CheckedSelections { get; } = [];
         public ReleaseSelection? DeniedReadback { get; set; }
+        public ReleaseSelection? ReturnedReadback { get; set; }
         public List<ReleaseSelection> RuntimeReads { get; } = [];
         public TaskCompletionSource? FirstCheck { get; set; }
         public Dictionary<int, TaskCompletionSource> CheckBarriers { get; } = new();
@@ -940,7 +977,7 @@ public sealed class ProjectCardsTests
                 if (CheckBarriers.TryGetValue(Checks.Count, out var checkpoint)) await checkpoint.Task.WaitAsync(token);
                 if (context.ProjectId == "c" || DeniedReadback is not null && context.Selection == DeniedReadback)
                     throw new HttpRequestException("secret-marker", null, HttpStatusCode.Forbidden);
-                var selected = context.Selection!;
+                var selected = ReturnedReadback ?? context.Selection!;
                 Bind(config, selected);
                 var hint = context.ProjectId == "a" && PreviousVersion is { } version
                     ? new PreviousInstallation(selected with { Version = version }, "2026-11-26T00:00:00Z")

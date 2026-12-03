@@ -199,9 +199,44 @@ public sealed class LauncherOperationTests : IDisposable
         await DiscardAsync();
         Assert.False(File.Exists(path));
         Assert.Equal("Discarded", registry.Inspect(id, owner).Phase);
-        Assert.Equal(bytes, await File.ReadAllBytesAsync(archive));
+        // The 1.1.1 registry reads the archive record's phase directly.
+        Assert.Equal(expected with { Phase = "Discarded" }, await JsonFiles.ReadAsync<OperationStatus>(archive));
         Assert.Throws<InvalidOperationException>(() => new OperationRegistry(root).Save(expected));
         Assert.False(File.Exists(path));
+        registry.RequireRelocationIdle(Release);
+    }
+
+    [Fact]
+    public async Task DiscardKeepsTheLiveRecordAuthoritativeUntilRemovalSucceeds()
+    {
+        var registry = new OperationRegistry(root);
+        var id = Guid.NewGuid().ToString("N");
+        using (var operation = registry.Begin(id, owner, Release)) operation.Finish(false, failed: true);
+        var expected = registry.Inspect(id, owner);
+        var path = Path.Combine(root, id + ".json");
+        var archive = Path.Combine(root, "archive", id + ".json");
+        var original = await File.ReadAllBytesAsync(path);
+        if (OperatingSystem.IsWindows())
+        {
+            using (var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var error = Record.Exception(() => registry.Discard(id, owner));
+                Assert.True(error is IOException or UnauthorizedAccessException);
+                Assert.Equal(original, await File.ReadAllBytesAsync(path));
+                Assert.False(File.Exists(archive));
+                Assert.Equal(expected, registry.Inspect(id, owner));
+            }
+        }
+
+        // An interrupted discard may have published the archive before removing the live record.
+        var discarded = expected with { Phase = "Discarded" };
+        await JsonFiles.WriteAsync(archive, discarded, overwrite: false);
+        Assert.Equal(expected, registry.Inspect(id, owner));
+        Assert.Equal(RelocationBlock.Failed,
+            Assert.Throws<RelocationBlockedException>(() => registry.RequireRelocationIdle(Release)).Reason);
+        Assert.Equal(discarded, registry.Discard(id, owner));
+        Assert.False(File.Exists(path));
+        Assert.Equal(discarded, await JsonFiles.ReadAsync<OperationStatus>(archive));
         registry.RequireRelocationIdle(Release);
     }
 }

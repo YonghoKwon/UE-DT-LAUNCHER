@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     }
     private async Task RetryCurrentAsync()
     {
+        if (await RefreshPendingRelocationResumeAsync()) return;
         var context=_presentation.Retry;
         if(_running||context is null)return;
         var operation=LauncherOperationPresentation.RetryOperation(context,CurrentContext(context.Operation),_viewModel.GeneralState==GeneralLauncherState.RuntimeBlocked);
@@ -35,6 +36,7 @@ public sealed partial class MainWindow
     {
         if(_running)return;
         if (await RefreshPendingInstallLocationAsync()) return;
+        if (await RefreshPendingRelocationResumeAsync()) return;
         if(UsesDistributionServer)
         {
             if(!await RefreshCatalog(rebuild,suppressDialog:true) || !HasProject)return;

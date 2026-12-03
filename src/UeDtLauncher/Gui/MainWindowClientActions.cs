@@ -307,6 +307,7 @@ public sealed partial class MainWindow : Window
     private async Task RefreshInstallStatusCoreAsync(bool suppressDialog, CatalogReleaseOption? focusVersionAfterCheck = null)
     {
         if (_running) return;
+        if (await RefreshPendingRelocationResumeAsync()) return;
         if (!HasProject) { await RefreshCatalog(true, suppressDialog: true); return; }
         if (NeedsDeveloperVersion)
         {
