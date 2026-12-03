@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 using UeDtLauncher.Gui;
@@ -357,8 +358,16 @@ internal static class LauncherUpdateStartup
     {
         if (!OperatingSystem.IsWindows() || _managed || _diagnosticConfigPath is not { } config ||
             Environment.ProcessPath is not { } executable) return null;
-        static string Quote(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
-        return $"& {Quote(executable)} doctor --online --config {Quote(config)} --format text | Out-Host";
+        return BuildDoctorCommand(executable, config);
+    }
+
+    internal static string BuildDoctorCommand(string executable, string config)
+    {
+        // Only the ASCII Base64 alphabet enters PowerShell's parser. The decoded paths are arguments.
+        static string PathArgument(string value) =>
+            $"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(value))}')))";
+        return $"& {PathArgument(executable)} --powershell doctor --online --config {PathArgument(config)} --format text" +
+            " | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Out-Host";
     }
 
     internal static string DoctorBootstrapDirectory(string executable)
@@ -421,7 +430,7 @@ internal static class LauncherUpdateStartup
         LauncherUpdateDiagnostics.Write(BaseDirectory, path, result, error is null ? reason : phase, error);
         var notice = CheckNotice(result);
         SetStageNotice(new(notice));
-        if (announceStartupFailure && result.Result == "failed") StartupCheckFailed?.Invoke(notice);
+        if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(notice);
         if (OperatingSystem.IsLinux()) Console.Error.WriteLine(notice);
     }
 
@@ -429,6 +438,8 @@ internal static class LauncherUpdateStartup
         failure is OperationCanceledException
             ? lifetime.IsCancellationRequested ? LauncherUpdateReason.Cancelled : LauncherUpdateReason.Timeout
             : phase;
+
+    internal static bool NeedsStartupNotice(LauncherUpdateCheck result) => result.Result is "failed" or "fallback";
 
     private static void SetStageNotice(StageNotice notice)
     {

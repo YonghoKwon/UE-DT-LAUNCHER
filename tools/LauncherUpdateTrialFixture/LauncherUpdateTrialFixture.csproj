@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="11.3.14" />
     <ProjectReference Include="../../src/UeDtLauncher/UeDtLauncher.csproj" />
   </ItemGroup>
 </Project>

@@ -147,6 +147,7 @@ public sealed class PortableLauncherUpdateTests
         var check = LauncherUpdateDiagnostics.Result(reason);
         Assert.Equal("fallback", check.Result);
         Assert.Contains("이전 버전 사용 중", LauncherUpdateStartup.CheckNotice(check));
+        Assert.True(LauncherUpdateStartup.NeedsStartupNotice(check));
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 """Published portable update proof using a private signed loopback distribution."""
 
 import argparse
+import base64
 import ctypes
 import hashlib
 import json
@@ -153,7 +154,7 @@ def main():
     windows = os.name == "nt"
     platform = "windows-x64" if windows else "linux-x64"
     suffix = ".exe" if windows else ""
-    portable = root / "portable"
+    portable = root / ("portable '‘’‛" if windows and args.ci_reject else "portable")
     portable.mkdir()
     launcher = portable / ("UeDtLauncher" + suffix)
     server = args.server.resolve()
@@ -302,6 +303,31 @@ def main():
         update = result["launcherUpdate"]
         return update["result"] if update["checkedUtc"] and update["result"] == update["reason"] else None
 
+    def verify_copied_doctor_command(active):
+        # Use the production command builder and copy routine with a private headless clipboard.
+        command = run(args.ci_reject.resolve(), "--copy-update-doctor-command", active, config).strip()
+        assert command
+        script = (
+            "$ErrorActionPreference = 'Stop'\n"
+            "if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 91 }\n"
+            "[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(949)\n"
+            f"{command}\n"
+            "if ([Console]::OutputEncoding.CodePage -ne 949) { exit 92 }\n"
+            "exit $LASTEXITCODE\n"
+        )
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                                cwd=portable, env=env, capture_output=True, timeout=90,
+                                startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        report = result.stdout.decode("cp949", errors="replace")
+        if result.returncode != 0 or "런처 업데이트 · " not in report or " · up-to-date · up-to-date" not in report:
+            raise RuntimeError(f"Copied doctor command failed in PowerShell 5.1 CP949 ({result.returncode}): "
+                               f"{report} {result.stderr.decode('cp949', errors='replace')}")
+
     def slot(version):
         return next(versions.glob(version + "-*")) / launcher.name
 
@@ -364,6 +390,8 @@ def main():
             wait_for(lambda: update_diagnostic(active) == "up-to-date")
             report = run(active, "doctor", "--online", "--config", config, "--format", "text")
             assert "런처 업데이트 · " in report and " · up-to-date · up-to-date" in report
+            if windows:
+                verify_copied_doctor_command(active)
             if args.observe_status and not windows:
                 assert f"런처 {active_version} 업데이트 적용됨" in result.stderr
         if windows:
