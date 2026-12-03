@@ -20,7 +20,7 @@ UE-DT Launcher는 Unreal Engine 디지털 트윈 패키지를 서버에서 검�
 |---|---|---|
 | Windows 사용자 | [런처 준비](docs/clients/windows.md) · [PC 등록](docs/enrollment.md) | [설치·업데이트·실행](docs/clients/windows.md#설치와-실행) · [지원 정보](docs/troubleshooting.md) |
 | Linux 사용자·PC 관리자 | [Linux portable](docs/clients/linux.md) 또는 [관리형](docs/clients/managed.md) 선택 · [PC 등록](docs/enrollment.md) | [CLI 실행](docs/clients/linux.md#설치와-실행) · [Agent 관리](docs/clients/managed.md) |
-| 배포 서버 운영자 | [서버 설치와 검증](docs/operations/server.md) | [접수·승격](docs/operations/release.md) · [유지보수](docs/operations/maintenance.md) |
+| 배포 서버 운영자 | [서버 설치와 검증](docs/operations/server.md) | [회사 서버·런처 업데이트](docs/operations/company-update-guide.md) · [접수·승격](docs/operations/release.md) · [유지보수](docs/operations/maintenance.md) |
 | UE 패키지 배포 개발자 | [Shipping·Development 패키지 준비](docs/operations/release.md#패키지-준비) | [ZIP과 외부 JSON 제출](docs/operations/release.md) · [정확한 버전 검증](docs/clients/developer.md) |
 
 <a id="사용-환경"></a>
