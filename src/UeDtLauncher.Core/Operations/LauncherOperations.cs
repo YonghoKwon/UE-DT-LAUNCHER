@@ -7,6 +7,22 @@ public sealed record OperationStatus(int SchemaVersion, string Id, string Owner,
     ReleaseSelection? Selection, string Phase, bool CancellationRequested, string UpdatedAtUtc,
     string? ManifestSha256 = null, string Command = "update");
 
+internal enum RelocationBlock { Running, Interrupted, Failed, Transaction }
+
+internal sealed class RelocationBlockedException(RelocationBlock reason, OperationStatus? operation = null, string? recordedPhase = null)
+    : InvalidOperationException(reason switch
+    {
+        RelocationBlock.Running => "설치 작업이 진행 중입니다. 끝난 뒤 위치를 변경해 주세요.",
+        RelocationBlock.Interrupted => "중단된 설치 작업이 있습니다. 작업을 이어서 진행하거나 기록을 정리해 주세요.",
+        RelocationBlock.Failed => "이전에 실패한 설치 작업이 있습니다. 작업을 다시 진행하거나 기록을 정리해 주세요.",
+        _ => "복구가 필요한 설치 또는 복원 기록이 있습니다. 기존 위치에서 설치 상태를 확인해 주세요."
+    })
+{
+    internal RelocationBlock Reason { get; } = reason;
+    internal OperationStatus? Operation { get; } = operation;
+    internal string? RecordedPhase { get; } = recordedPhase;
+}
+
 /// <summary>Local authenticated ownership, independent of the lifetime of an IPC connection.</summary>
 public sealed class OperationRegistry(string root)
 {
@@ -21,6 +37,11 @@ public sealed class OperationRegistry(string root)
     }
     private static bool CanInspect(OperationStatus record, RuntimeIdentity peer) =>
         peer.Administrator || (record.Owner == peer.Owner && record.Session == peer.Session);
+    private static void Authorize(OperationStatus record, RuntimeIdentity peer)
+    {
+        if (!CanInspect(record, peer))
+            throw new UnauthorizedAccessException("Operation belongs to another OS user/session.");
+    }
     internal void Save(OperationStatus record)
     {
         lock(recordGate)
@@ -93,20 +114,40 @@ public sealed class OperationRegistry(string root)
         return (visible.OrderBy(status => status.Id, StringComparer.Ordinal).ToArray(), incomplete);
     }
 
-    internal void RequireRelocationIdle(ReleaseSelection? selection)
+    internal void RequireRelocationIdle(ReleaseSelection? selection, RuntimeIdentity? peer = null)
     {
         if (!Directory.Exists(root)) return;
         var paths = Directory.EnumerateFiles(root, "*.json").Take(RecordLimit + 1).ToArray();
         if (paths.Length > RecordLimit) throw new IOException("설치 작업 기록을 먼저 확인해 주세요.");
+        RelocationBlockedException? inactive = null;
         foreach (var path in paths)
         {
             var record = ReadRecord(SafePath.ResolveInsideChecked(root, Path.GetFileName(path)));
             var active = IsOwned(path + ".active.lock");
             var matches = record.Selection == selection || (record.Selection is null && active);
-            if (matches && (active || record.Phase is not ("Completed" or "Discarded")))
-                throw new InvalidOperationException("진행 중이거나 완료되지 않은 설치 작업을 먼저 정리해 주세요.");
+            if (!matches || (!active && record.Phase is ("Completed" or "Discarded"))) continue;
+            OperationStatus? visible = null;
+            var id = Path.GetFileNameWithoutExtension(path);
+            if (peer is not null)
+            {
+                try
+                {
+                    var authorized = Inspect(id, peer);
+                    if (authorized == (active ? record : ObserveInterruption(record))) visible = authorized;
+                }
+                catch (Exception error) when (error is UnauthorizedAccessException or InvalidDataException or FileNotFoundException)
+                { /* Preserve the block without exposing or acting on an unavailable record. */ }
+            }
+            if (active) throw new RelocationBlockedException(RelocationBlock.Running, visible, visible?.Phase);
+            inactive ??= new RelocationBlockedException(record.Phase == "Failed" ? RelocationBlock.Failed : RelocationBlock.Interrupted,
+                visible, visible is null ? null : record.Phase);
         }
+        if (inactive is not null) throw inactive;
     }
+
+    private static OperationStatus ObserveInterruption(OperationStatus record) =>
+        record.Phase is "Pending" or "Downloading" or "Applying" or "Cancelling"
+            ? record with { Phase = "Interrupted" } : record;
 
     private string Archived(string id)=>SafePath.ResolveInsideChecked(root,"archive/"+id+".json");
     public OperationHandle Begin(string id, RuntimeIdentity peer, ReleaseSelection? selection, CancellationToken shutdown = default, string command = "update")
@@ -148,13 +189,9 @@ public sealed class OperationRegistry(string root)
                 throw new InvalidDataException("Operation record is incomplete.");
             if(record.Command is not ("update" or "repair") || (record.ManifestSha256 is { } digest && (digest.Length!=64 || !digest.All(Uri.IsHexDigit))))
                 throw new InvalidDataException("Operation binding is incomplete.");
-            if (!CanInspect(record, peer))
-            {
-                if (omitOtherOwners) return null;
-                throw new UnauthorizedAccessException("Operation belongs to another OS user/session.");
-            }
-            if (!active.ContainsKey(id) && !IsOwned(path + ".active.lock") && record.Phase is "Pending" or "Downloading" or "Applying" or "Cancelling")
-                record = record with { Phase = "Interrupted" };
+            if (omitOtherOwners && !CanInspect(record, peer)) return null;
+            Authorize(record, peer);
+            if (!active.ContainsKey(id) && !IsOwned(path + ".active.lock")) record = ObserveInterruption(record);
             return record;
         }
     }
@@ -178,11 +215,35 @@ public sealed class OperationRegistry(string root)
             if(current.Phase=="Discarded" && File.Exists(Archived(id)))return current;
             using var index=AcquireWriter(SafePath.ResolveInsideChecked(root,"registry-index.lock"));
             using var ownership=new FileStream(PathFor(id)+".active.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
-            Save(current with { Phase = "Discarded", UpdatedAtUtc = DateTimeOffset.UtcNow.ToString("O") });
-            Directory.CreateDirectory(Path.GetDirectoryName(Archived(id))!);
-            File.Move(PathFor(id),Archived(id),false);
+            Archive(current);
             return Inspect(id, peer);
         }
+    }
+
+    internal async Task ResolveRelocationRecordAsync(OperationStatus expected, RuntimeIdentity peer, Func<Task>? resume)
+    {
+        var path = PathFor(expected.Id);
+        if (expected.Phase is not ("Interrupted" or "Cancelled" or "Failed") || Inspect(expected.Id, peer) != expected)
+            throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
+        using var ownership = new FileStream(SafePath.ResolveInsideChecked(root, expected.Id + ".json.active.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var current = ReadRecord(path);
+        Authorize(current, peer);
+        if (ObserveInterruption(current) != expected)
+            throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
+        if (resume is not null) await resume();
+        using var index = AcquireWriter(SafePath.ResolveInsideChecked(root, "registry-index.lock"));
+        if (ReadRecord(path) != current)
+            throw new InvalidOperationException("설치 작업 기록이 바뀌었습니다. 다시 확인해 주세요.");
+        Archive(current);
+    }
+
+    private void Archive(OperationStatus current)
+    {
+        Save(current with { Phase = "Discarded", UpdatedAtUtc = DateTimeOffset.UtcNow.ToString("O") });
+        var archive = Archived(current.Id);
+        Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+        File.Move(PathFor(current.Id), archive, false);
     }
     internal void End(string id) { lock (gate) active.Remove(id); }
 }

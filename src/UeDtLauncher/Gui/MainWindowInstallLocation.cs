@@ -97,13 +97,14 @@ public sealed partial class MainWindow
         }
 
         var feedback = CopyFeedback("install-location-feedback");
+        var details = SettingsPanel();
         var panel = SettingsPanel(InstallLocationSummary());
         if (InstallLocationBlockReason() is { } reason)
             panel.Children.Add(Muted(reason, LauncherVisualTokens.FontBody));
         Window? dialog = null;
         if (OperatingSystem.IsWindows() && HasProject && _configurationError is null &&
             !_config.IsManagedDeployment && !string.IsNullOrWhiteSpace(_config.DistributionServerUrl))
-            panel.Children.Add(SimpleFolderSettings(() => dialog!, feedback));
+            panel.Children.Add(SimpleFolderSettings(() => dialog!, feedback, details));
         var simpleConfigured = HasProject && !_config.IsManagedDeployment && _configurationError is null &&
             SimpleInstallLayout.Find(_config, _selectedProject.ProjectId, CurrentPlatform) is not null;
         if (simpleConfigured && _viewModel.ProjectStatus?.HasBackup == true)
@@ -126,12 +127,15 @@ public sealed partial class MainWindow
                 LauncherVisualTokens.FontBody));
         }
 
+        panel.Children.Add(details);
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
-        var change = EnterpriseButton("변경", "install-location-change", async (sender, _) =>
+        var changeLabel = previous is not null ? "새 위치에 설치"
+            : _viewModel.ProjectStatus?.IsInstalled == true ? "새 위치에 다시 설치" : "설치 위치 변경";
+        var change = EnterpriseButton(changeLabel, "install-location-change", async (sender, _) =>
         {
             if (sender is not Button button || !button.IsEnabled || dialog is null) return;
             button.IsEnabled = false;
-            try { await ChangeInstallLocationAsync(dialog, feedback, previous, movePrevious?.IsChecked == true, pickFolder); }
+            try { await ChangeInstallLocationAsync(dialog, feedback, details, previous, movePrevious?.IsChecked == true, pickFolder); }
             finally { if (dialog.IsVisible) button.IsEnabled = true; }
         }, primary: true, tracked: false);
         dialog = AccessibleDialog(owner, "설치 위치", panel, feedback, close, change);
@@ -150,11 +154,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ChangeInstallLocationAsync(Window dialog, TextBlock feedback, ReleaseSelection? previous,
+    private async Task ChangeInstallLocationAsync(Window dialog, TextBlock feedback, StackPanel details, ReleaseSelection? previous,
         bool movePrevious, Func<Window, Task<string?>>? pickFolder)
     {
         _installLocationNotice = null;
         feedback.Text = "";
+        details.Children.Clear();
         if (InstallLocationBlockReason() is { } reason)
         {
             LocationFeedback(dialog, feedback, reason);
@@ -177,9 +182,11 @@ public sealed partial class MainWindow
         var started = false;
         var installing = false;
         var confirmed = false;
+        PortableInstallLocation? change = null;
+        LauncherUiOperationContext? displayContext = null;
         try
         {
-            var displayedContext = CaptureUiOperation();
+            var displayedContext = displayContext = CaptureUiOperation();
             var simple = SimpleInstallLayout.Find(displayed, displayedContext.ProjectId, displayedContext.Platform);
             var activeSimple = simple?.ReadInstallation(simple.Root)?.Release;
             bool SelectionMatches() => IsPresentationVisible && IsSameInstallLocationSelection(displayed, path, displayedContext) &&
@@ -193,7 +200,7 @@ public sealed partial class MainWindow
                 : displayedContext;
             var retained = movePrevious || simple is not null ? null : previous;
             installing = simple is not null ? activeSimple is not null : expectedStatus?.IsInstalled == true || previous is not null;
-            var change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);
+            change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);
             token.ThrowIfCancellationRequested();
             EnsureSelection(checkAvailability: true);
             var folder = await (pickFolder ?? PickInstallDirectoryAsync)(dialog);
@@ -217,10 +224,16 @@ public sealed partial class MainWindow
             if (installing) BeginTrayWork(showInstall: true);
             SetBusy(true);
             feedback.Text = "설치 위치와 여유 공간을 확인하고 있습니다.";
+            var changeSimple = simple is not null && !installing;
+            await Task.Run(() =>
+            {
+                if (installing) change.PreflightReinstallFolder(folder, retained);
+                else if (changeSimple) change.PreflightSimpleFolder(folder);
+                else change.PreflightVersionedFolder(folder);
+            }, token);
             var installPlan = installing
                 ? await Task.Run(() => change.PrepareReinstallAsync(folder, token, retained), token)
                 : null;
-            var changeSimple = simple is not null && !installing;
             var plan = installPlan?.Destination ?? (changeSimple ? null : await Task.Run(() => change.PrepareAsync(folder, token), token));
             EnsureSelection();
             var label = installing ? "이 배포의 새 설치 위치"
@@ -280,6 +293,19 @@ public sealed partial class MainWindow
             LocationFeedback(dialog, feedback, confirmed
                 ? "설치가 중단됐습니다. 기존 설치 위치를 계속 사용합니다."
                 : "설치 위치 선택이 중단됐습니다.");
+            return;
+        }
+        catch (InstallPathConflictException conflict)
+        {
+            if (started && installing) RecordTrayWorkResult(TrayWorkResult.Failed);
+            ShowInstallPathConflict(dialog, feedback, details, conflict);
+            return;
+        }
+        catch (RelocationBlockedException blocked) when (change is not null && displayContext is not null)
+        {
+            if (started && installing) RecordTrayWorkResult(TrayWorkResult.Failed);
+            ShowRelocationBlock(dialog, feedback, details, blocked, change,
+                () => IsSameInstallLocationSelection(displayed, path, displayContext));
             return;
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))

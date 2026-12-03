@@ -4,6 +4,29 @@ namespace UeDtLauncher.Gui;
 
 internal sealed partial class PortableInstallLocation
 {
+    internal void PreflightSimpleFolder(string root)
+    {
+        EnsureUnchanged();
+        var config = ReadConfiguration();
+        if (_context.Selection is { } selection) VersionedReleasePaths.Bind(config, selection);
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (config.SimpleLayout is { } current && SafePath.FileSystemComparer.Equals(current.Root, destination)) return;
+        ValidateSimpleDestination(SimpleDestination(config, destination), DiskSpace.AvailableBytes);
+    }
+
+    private Destination SimpleDestination(LauncherConfig config, string directory, LauncherManifest? manifest = null) =>
+        new(directory, directory, config.StateRootDir, config.StagingDir,
+            manifest?.Files.Sum(file => file.Size) ?? 0, manifest?.Files.Select(file => file.Path).ToArray() ?? [],
+            [.. ConfigurationPaths(config), new("선택한 버전의 설치 폴더", config.InstallDir),
+                new("버전별 설치 루트", config.VersionedInstallRoot)], config);
+
+    private static void ValidateSimpleDestination(Destination plan, Func<string, long?> available)
+    {
+        SimpleInstallLayout.ValidateSeparation(plan.ExistingConfiguration, plan.Root, plan.ProtectedPaths);
+        SimpleFolderSwap.RequireAbsent(plan.Root + ".previous");
+        ValidateDestination(plan, available);
+    }
+
     internal async Task SetSimpleLayoutAsync(string root, bool simple, CancellationToken token)
     {
         EnsureUnchanged();
@@ -30,15 +53,8 @@ internal sealed partial class PortableInstallLocation
             if (!manifest.SignatureVerified || config.Packages.Count != 0)
                 throw new InvalidDataException("단순 폴더에는 서명된 파일 배포가 필요합니다.");
             SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
-            SimpleInstallLayout.ValidateSeparation(config, destination);
-            SimpleFolderSwap.RequireAbsent(destination + ".previous");
-            var credentialRoot = (DeviceCredentials.StorageLayout(config) ?? ManagedLauncherPathLayout.Current()).CredentialRoot;
-            proposal = new Destination(destination, destination, config.StateRootDir, config.StagingDir,
-                manifest.Manifest.Files.Sum(file => file.Size), manifest.Manifest.Files.Select(file => file.Path).ToArray(),
-                [_configPath, _physicalConfigPath, config.InstallDir, config.VersionedInstallRoot!,
-                    config.StateRootDir, config.LogDir, credentialRoot,
-                    Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory)], config);
-            ValidateDestination(proposal, DiskSpace.AvailableBytes);
+            proposal = SimpleDestination(config, destination, manifest.Manifest);
+            ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
             var location = new PortableInstallLocationOverride(destination, Guid.NewGuid().ToString("N"));
             PortableInstallLocations.Set(config, key, location);
             UpdateMap(updated, "portableInstallLocations", key, JsonSerializer.SerializeToNode(location, JsonFiles.Options)!);
@@ -56,7 +72,7 @@ internal sealed partial class PortableInstallLocation
                 throw new InvalidOperationException("설치 복구 또는 무인 서비스 작업을 정리한 뒤 위치를 변경해 주세요.");
             if (proposal is not null)
             {
-                ValidateDestination(proposal, DiskSpace.AvailableBytes);
+                ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
                 ProbeInstallDirectory(destination, destination);
             }
             SaveConfiguration(updated, () =>
@@ -65,8 +81,7 @@ internal sealed partial class PortableInstallLocation
                 installed.Validate(config);
                 if (proposal is not null)
                 {
-                    ValidateDestination(proposal, DiskSpace.AvailableBytes);
-                    SimpleFolderSwap.RequireAbsent(destination + ".previous");
+                    ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
                 }
             });
         });

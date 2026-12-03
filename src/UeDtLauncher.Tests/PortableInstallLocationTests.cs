@@ -70,12 +70,65 @@ public sealed class PortableInstallLocationTests
         PortableInstallLocation.ValidateDestination(plan, _ => 2200);
         Assert.Throws<PathTooLongException>(() => PortableInstallLocation.ValidateDestination(
             plan with { Files = [new string('a', 235) + ".bin"] }, _ => long.MaxValue));
-        Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(
-            plan with { ProtectedPaths = [Path.Combine(plan.InstallDirectory, "logs")] }, _ => long.MaxValue));
+        var conflict = Assert.Throws<InstallPathConflictException>(() => PortableInstallLocation.ValidateDestination(
+            plan with { ProtectedPaths = [new("로그 폴더", Path.Combine(plan.InstallDirectory, "logs"))] }, _ => long.MaxValue));
+        Assert.Equal("로그 폴더", conflict.Label);
         var existing = Path.Combine(plan.InstallDirectory, "payload.bin");
         File.WriteAllText(existing, "untouched");
         Assert.Throws<IOException>(() => PortableInstallLocation.ValidateDestination(plan, _ => long.MaxValue));
         Assert.Equal("untouched", File.ReadAllText(existing));
+    }
+
+    [Theory]
+    [InlineData(".", false)]
+    [InlineData("candidate", false)]
+    [InlineData("candidate/logs", false)]
+    [InlineData("candidate.previous", true)]
+    [InlineData("candidate.previous/logs", true)]
+    public void SimpleSeparationIdentifiesTheProtectedFieldWithoutLeakingPaths(string relative, bool previous)
+    {
+        using var fixture = new Fixture();
+        var root = Path.GetDirectoryName(fixture.TargetRoot)!;
+        var candidate = Path.Combine(root, "candidate");
+        var config = fixture.Destination().ExistingConfiguration;
+        config.LogDir = Path.GetFullPath(Path.Combine(root, relative));
+        var conflict = Assert.Throws<InstallPathConflictException>(() => SimpleInstallLayout.ValidateSeparation(config, candidate));
+        Assert.Equal("로그 폴더", conflict.Label);
+        Assert.Equal(previous, conflict.Previous);
+        Assert.Equal(previous ? candidate + ".previous" : candidate, conflict.Candidate);
+        Assert.Equal(config.LogDir, conflict.ProtectedPath);
+        Assert.DoesNotContain(root, conflict.Message);
+
+        config.LogDir = Path.Combine(root, "candidate-other");
+        SimpleInstallLayout.ValidateSeparation(config, candidate);
+        Assert.False(Directory.Exists(candidate));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".previous")]
+    [InlineData(".launcher-lock")]
+    public void SimpleSeparationRejectsReparsePoints(string suffix)
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        var candidate = fixture.TargetRoot + "-candidate";
+        var link = candidate + suffix;
+        if (OperatingSystem.IsWindows())
+        {
+            var command = new System.Diagnostics.ProcessStartInfo("cmd.exe",
+                $"/d /c mklink /J \"{link}\" \"{fixture.TargetRoot}\"") { UseShellExecute = false, CreateNoWindow = true };
+            using var process = System.Diagnostics.Process.Start(command)!;
+            Assert.True(process.WaitForExit(5000));
+            Assert.Equal(0, process.ExitCode);
+        }
+        else Directory.CreateSymbolicLink(link, fixture.TargetRoot);
+        try
+        {
+            var config = fixture.Destination().ExistingConfiguration;
+            Assert.ThrowsAny<IOException>(() => SimpleInstallLayout.ValidateSeparation(config, candidate));
+        }
+        finally { Directory.Delete(link); }
     }
 
     [Fact]
@@ -421,6 +474,52 @@ public sealed class PortableInstallLocationTests
     }
 
     [AvaloniaFact]
+    public async Task LocationDialogPreflightShowsOverlapWithoutOpeningConfirmationOrRequestingTheManifest()
+    {
+        using var fixture = new Fixture();
+        var config = new LauncherConfig
+        {
+            ProjectId = "demo", Projects = [new() { ProjectId = "demo" }],
+            LogDir = fixture.TargetRoot, ManifestUrl = "https://fixture.invalid/manifest.json"
+        };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, config);
+        var before = await File.ReadAllBytesAsync(fixture.ConfigPath);
+        var model = new LauncherDashboardViewModel(LauncherEdition.General)
+        { Config = config, GeneralState = GeneralLauncherState.NotInstalled };
+        var window = new MainWindow(new(fixture.ConfigPath, LauncherConfigSource.Explicit, true), model, new(), false);
+        window.Show();
+        var opened = window.ShowInstallLocationAsync(window, _ => Task.FromResult<string?>(fixture.TargetRoot));
+        var dialog = Assert.Single(window.OwnedWindows);
+        try
+        {
+            var change = dialog.GetLogicalDescendants().OfType<Button>().Single(button =>
+                AutomationProperties.GetAutomationId(button) == "install-location-change");
+            var feedback = dialog.GetLogicalDescendants().OfType<TextBlock>().Single(text =>
+                AutomationProperties.GetAutomationId(text) == "install-location-feedback");
+            change.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            while (!change.IsEnabled || string.IsNullOrEmpty(feedback.Text))
+                await Task.Delay(20, timeout.Token);
+            Assert.Contains("로그 폴더", feedback.Text);
+            Assert.DoesNotContain(fixture.TargetRoot, feedback.Text);
+            var details = dialog.GetLogicalDescendants().OfType<Expander>().Single(expander =>
+                AutomationProperties.GetAutomationId(expander) == "install-location-path-details");
+            Assert.False(details.IsExpanded);
+            details.IsExpanded = true;
+            Assert.Contains(fixture.TargetRoot, Assert.IsType<SelectableTextBlock>(details.Content).Text);
+            Assert.Empty(dialog.OwnedWindows);
+            Assert.Equal(before, await File.ReadAllBytesAsync(fixture.ConfigPath));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(fixture.TargetRoot));
+        }
+        finally
+        {
+            dialog.Close();
+            await opened;
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void StandaloneCatalogLocationUsesTheInstallationContextRatherThanTheDisplayedRelease()
     {
         using var fixture = new Fixture();
@@ -474,7 +573,7 @@ public sealed class PortableInstallLocationTests
             var existing = new LauncherConfig { ProjectId = "demo", InstallDir = OldRoot, StateRootDir = StateRoot };
             LauncherPaths.ResolveInPlace(existing, ConfigPath);
             return new(TargetRoot, TargetRoot, StateRoot, existing.StagingDir, bytes,
-                ["bin/game.exe"], [ConfigPath, StateRoot], existing);
+                ["bin/game.exe"], [new("설정 파일", ConfigPath), new("상태 폴더", StateRoot)], existing);
         }
 
         public void Dispose() => _directory.Delete(recursive: true);

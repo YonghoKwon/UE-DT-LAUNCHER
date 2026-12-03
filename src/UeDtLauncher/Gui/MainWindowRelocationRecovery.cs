@@ -1,0 +1,109 @@
+using Avalonia.Controls;
+using Avalonia.Media;
+
+namespace UeDtLauncher.Gui;
+
+public sealed partial class MainWindow
+{
+    private void ShowInstallPathConflict(Window dialog, TextBlock feedback, StackPanel details, InstallPathConflictException conflict)
+    {
+        LocationFeedback(dialog, feedback, conflict.Message);
+        if (!dialog.IsVisible) return;
+        details.Children.Add(Identify(new Expander
+        {
+            Header = "경로 상세 보기",
+            Content = new SelectableTextBlock
+            {
+                Text = $"{(conflict.Previous ? "직전 보관 폴더" : "선택한 설치 경로")}\n{conflict.Candidate}\n\n{conflict.Label}\n{conflict.ProtectedPath}",
+                TextWrapping = TextWrapping.Wrap
+            }
+        }, "install-location-path-details", "경로 상세 보기"));
+    }
+
+    private void ShowRelocationBlock(Window dialog, TextBlock feedback, StackPanel details, RelocationBlockedException blocked,
+        PortableInstallLocation change, Func<bool> selectionMatches)
+    {
+        LocationFeedback(dialog, feedback, blocked.Message);
+        if (!dialog.IsVisible || blocked.Operation is not { } operation) return;
+
+        var phase = blocked.RecordedPhase switch
+        {
+            "Pending" => "대기",
+            "Downloading" => "다운로드",
+            "Applying" => "파일 적용",
+            "Cancelling" => "중단 요청",
+            "Cancelled" => "중단 완료",
+            "Failed" => "실패",
+            "Completed" => "완료",
+            "Discarded" => "정리됨",
+            _ => "확인 필요"
+        };
+        var timestamp = DateTimeOffset.TryParse(operation.UpdatedAtUtc, out var parsed)
+            ? parsed.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz") : "확인 필요";
+        details.Children.Add(KeyValue("작업 ID", operation.Id));
+        details.Children.Add(KeyValue("마지막 단계", phase));
+        details.Children.Add(KeyValue("마지막 기록 시각", timestamp));
+        if (operation.Selection is { } selection) details.Children.Add(KeyValue("작업 버전", selection.Version));
+        if (blocked.Reason == RelocationBlock.Running) return;
+
+        if (LauncherUiOperations.CanResume(operation, operation.Selection))
+            details.Children.Add(EnterpriseButton("이어서 진행", "install-location-operation-resume",
+                async (_, _) => await ResolveAsync(resume: true), tracked: false));
+        details.Children.Add(EnterpriseButton("기록 정리", "install-location-operation-discard",
+            async (_, _) => await ResolveAsync(resume: false), tracked: false));
+
+        async Task ResolveAsync(bool resume)
+        {
+            if (!CanResolve()) return;
+            var action = resume ? "이어서 진행" : "기록 정리";
+            var confirmation = SettingsPanel(KeyValue("작업 ID", operation.Id), Muted(resume
+                ? "기록에 있는 버전을 기존 위치에서 이어서 설치합니다."
+                : "선택한 작업 기록을 보관함으로 옮깁니다. 설치 파일은 보존합니다.", LauncherVisualTokens.FontBody));
+            if (!await ShowConfirmationAsync(action, confirmation, action, ownerOverride: dialog) || !CanResolve()) return;
+
+            using var cancellation = new CancellationTokenSource();
+            void OnClosed(object? sender, EventArgs args) => cancellation.Cancel();
+            dialog.Closed += OnClosed;
+            _running = true;
+            try
+            {
+                feedback.Text = resume ? "기존 위치에서 설치를 진행하고 있습니다." : "작업 기록을 정리하고 있습니다.";
+                await Task.Run(() => change.ResolveBlockedOperationAsync(operation, resume, CreateUiProgress(), _fileLogger,
+                    (paths, token) => ConfirmSimpleFolderFilesAsync(paths, token, dialog), cancellation.Token));
+                details.Children.Clear();
+                feedback.Text = resume ? "설치 작업을 완료했습니다. 설치 상태를 다시 확인합니다."
+                    : "작업 기록을 정리했습니다. 설치 위치 변경을 다시 시도해 주세요.";
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            { LocationFeedback(dialog, feedback, "설치 작업을 중단했습니다."); return; }
+            catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+            {
+                var uiError = LauncherUiError.From(error);
+                AppendLog($"[{uiError.SupportId}] 설치 작업: {uiError.Code}", true);
+                LocationFeedback(dialog, feedback, $"{uiError.Message} 지원 ID: {uiError.SupportId}");
+                return;
+            }
+            finally
+            {
+                dialog.Closed -= OnClosed;
+                _viewModel.WorkflowStage = LauncherWorkflowStage.None;
+                FinishUiOperation();
+            }
+            if (resume && dialog.IsVisible)
+            {
+                dialog.Close();
+                await RefreshInstallStatusCoreAsync(suppressDialog: true);
+            }
+        }
+
+        bool CanResolve()
+        {
+            if (!dialog.IsVisible || _running || _trayExitPending) return false;
+            try { if (selectionMatches()) return true; }
+            catch (Exception error) when (error is InvalidOperationException or InvalidDataException) { }
+            details.Children.Clear();
+            feedback.Text = "선택한 배포가 바뀌었습니다. 설치 위치 창을 다시 열어 주세요.";
+            return false;
+        }
+    }
+}

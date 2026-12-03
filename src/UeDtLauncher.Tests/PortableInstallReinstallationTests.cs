@@ -71,11 +71,13 @@ public sealed class PortableInstallReinstallationTests
     }
 
     [Theory]
-    [InlineData("target-installed", false, false)]
-    [InlineData("before-activation", false, false)]
-    [InlineData("target-installed", true, false)]
-    [InlineData("before-activation", true, true)]
-    public async Task InterruptedReinstallKeepsOriginalAndCanActivateTheVerifiedTarget(string interruptAt, bool catalog, bool update)
+    [InlineData("target-installed", false, false, false)]
+    [InlineData("before-activation", false, false, false)]
+    [InlineData("target-installed", true, false, false)]
+    [InlineData("before-activation", true, true, false)]
+    [InlineData(null, true, true, true)]
+    public async Task SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget(string? interruptAt, bool catalog,
+        bool update, bool simpleSelection)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
@@ -87,6 +89,7 @@ public sealed class PortableInstallReinstallationTests
         const string keyId = "reinstall-signing-key";
         var priorRoot = Environment.GetEnvironmentVariable(overrideName);
         var priorHook = PortableInstallLocation.ReinstallBoundary.Value;
+        DirectoryInfo? separateDestination = null;
         using var certificate = TestCertificate();
         using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var pfx = Path.Combine(root, "test.pfx");
@@ -156,13 +159,17 @@ public sealed class PortableInstallReinstallationTests
                 DistributionServerUrl = catalog ? origin : null,
                 Security = new() { CustomCaCertificatePath = certificatePath, CredentialName = credentialName,
                     TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = publicKeyPath }] },
-                InstallDir = "original", LaunchAfterUpdate = false, ServiceMode = new() { AutoRestartApp = false }
+                InstallDir = simpleSelection ? "app" : "original", LaunchAfterUpdate = false,
+                ServiceMode = new() { AutoRestartApp = false }
             });
             if (viaSeparateDirectory) File.CreateSymbolicLink(configPath, storedConfig);
 
-            var initial = Directory.CreateDirectory(Path.Combine(root, "first location")).FullName;
-            Assert.Equal(0, await Program.MainAsync(["install-location", "set", initial, "--config", configPath]));
-            Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath]));
+            if (!simpleSelection)
+            {
+                var initial = Directory.CreateDirectory(Path.Combine(root, "first location")).FullName;
+                Assert.Equal(0, await Program.MainAsync(["install-location", "set", initial, "--config", configPath]));
+                Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath]));
+            }
             var source = await LauncherPaths.LoadResolvedAsync(configPath);
             if (viaSeparateDirectory) Assert.Equal(Path.Combine(root, ".state"), source.StateRootDir);
             using (var http = SecureHttpClientFactory.Create(source)) await CatalogResolver.ResolveAsync(source, http);
@@ -176,6 +183,48 @@ public sealed class PortableInstallReinstallationTests
             var originalService = catalog ? null : await File.ReadAllBytesAsync(servicePath);
             var originalBytes = await File.ReadAllBytesAsync(configPath);
             var originalRuntime = await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source));
+            if (simpleSelection)
+            {
+                var oldContext = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null,
+                    source.SelectedRelease);
+                var oldDisplay = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                var oldChange = await PortableInstallLocation.ReadAsync(configPath, oldDisplay, oldContext, CancellationToken.None);
+                var oldActor = RuntimeIdentities.Current();
+                var oldRegistry = new OperationRegistry(Path.Combine(source.StateRootDir, "operations"));
+                var id = Guid.NewGuid().ToString("N");
+                using (var operation = oldRegistry.Begin(id, oldActor, source.SelectedRelease))
+                {
+                    operation.Bind(source.SelectedRelease, ResumeCache.Digest(manifest));
+                    operation.Phase("Downloading");
+                }
+                var interruptedRecord = oldRegistry.Inspect(id, oldActor);
+                await oldChange.ResolveBlockedOperationAsync(interruptedRecord, resume: true, _ => { }, null,
+                    (_, _) => Task.FromResult(false), CancellationToken.None);
+                Assert.Equal("Discarded", oldRegistry.Inspect(id, oldActor).Phase);
+
+                Publish("1.1.0", 2);
+                var recommended = source.SelectedRelease! with { Version = "1.1.0" };
+                var simpleChange = await PortableInstallLocation.ReadAsync(configPath, oldDisplay,
+                    oldContext with { Selection = recommended }, CancellationToken.None);
+                var logConflict = Assert.Throws<InstallPathConflictException>(() => simpleChange.PreflightSimpleFolder(source.LogDir));
+                Assert.Equal("로그 폴더", logConflict.Label);
+                Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
+
+                if (Environment.GetEnvironmentVariable("UE_DT_TEST_RELOCATION_DESTINATION_ROOT") is { } volume)
+                    separateDestination = Directory.CreateDirectory(Path.Combine(volume, "uedt-r4-relocation-" + Guid.NewGuid().ToString("N")));
+                var newFolder = Directory.CreateDirectory(Path.Combine(separateDestination?.FullName ?? root, "new simple folder")).FullName;
+                simpleChange.PreflightSimpleFolder(newFolder);
+                await simpleChange.SetSimpleLayoutAsync(newFolder, simple: true, CancellationToken.None);
+                Assert.Empty(Directory.GetFileSystemEntries(newFolder));
+                var simpleConfig = await LauncherPaths.LoadResolvedAsync(configPath);
+                using (var http = SecureHttpClientFactory.Create(simpleConfig)) await CatalogResolver.ResolveAsync(simpleConfig, http);
+                Assert.Equal(recommended, simpleConfig.SelectedRelease);
+                using (var engine = new LauncherEngine(simpleConfig, echoToConsole: false)) await engine.RunAsync();
+                Assert.Equal(newFolder, simpleConfig.InstallDir);
+                Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(newFolder, "game.exe")));
+                Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, "game.exe")));
+                return;
+            }
             if (update) Publish("2.0.0", 2);
             var selection = update ? source.SelectedRelease! with { Version = "2.0.0" } : source.SelectedRelease;
             var context = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null, selection);
@@ -192,16 +241,20 @@ public sealed class PortableInstallReinstallationTests
                 await File.WriteAllBytesAsync(servicePath, originalService);
             }
             await File.WriteAllTextAsync(UpdateTransactionManager.JournalPath(source), "unfinished");
-            await Assert.ThrowsAsync<InvalidOperationException>(Prepare);
+            Assert.Equal(RelocationBlock.Transaction, (await Assert.ThrowsAsync<RelocationBlockedException>(Prepare)).Reason);
             File.Delete(UpdateTransactionManager.JournalPath(source));
             var actor = RuntimeIdentities.Current();
             var registry = new OperationRegistry(Path.Combine(source.StateRootDir, "operations"));
             var operationId = Guid.NewGuid().ToString("N");
             using (registry.Begin(operationId, actor, source.SelectedRelease))
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(Prepare);
+                var liveBlock = await Assert.ThrowsAsync<RelocationBlockedException>(Prepare);
+                Assert.Equal(RelocationBlock.Running, liveBlock.Reason);
+                Assert.Equal(operationId, liveBlock.Operation?.Id);
             }
-            await Assert.ThrowsAsync<InvalidOperationException>(Prepare);
+            var interrupted = await Assert.ThrowsAsync<RelocationBlockedException>(Prepare);
+            Assert.Equal(RelocationBlock.Interrupted, interrupted.Reason);
+            Assert.Equal(operationId, interrupted.Operation?.Id);
             registry.Discard(operationId, actor);
             var ticket = RuntimeStore.Begin(source, actor, Environment.ProcessPath!);
             await Assert.ThrowsAsync<RuntimeBlockedException>(Prepare);
@@ -296,6 +349,7 @@ public sealed class PortableInstallReinstallationTests
             PortableInstallLocation.ReinstallBoundary.Value = priorHook;
             Environment.SetEnvironmentVariable(overrideName, priorRoot);
             await app.StopAsync();
+            separateDestination?.Delete(recursive: true);
             directory.Delete(recursive: true);
         }
     }

@@ -40,23 +40,35 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         config.AppPidPath = Path.Combine(StateDirectory, "app.pid");
     }
 
-    internal static void ValidateSeparation(LauncherConfig config, string directory)
+    internal static void ValidateSeparation(LauncherConfig config, string directory,
+        IEnumerable<ProtectedInstallPath>? additionalPaths = null)
     {
         if (!Path.IsPathFullyQualified(directory) || Path.GetDirectoryName(directory) is null)
             throw new IOException("드라이브 루트 아래의 로컬 폴더를 선택해 주세요.");
-        var protectedPaths = new[] { config.VersionedInstallRoot, config.StateRootDir, config.LogDir,
-            config.Security.CustomCaCertificatePath, config.SelfUpdate?.InstallDir, config.RuntimeData?.RootDirectory,
-            config.PortableConfigGeneration?.ConfigurationPath, config.PortableConfigGeneration?.StoragePath,
-            Environment.ProcessPath, (DeviceCredentials.StorageLayout(config) ?? ManagedLauncherPathLayout.Current()).CredentialRoot }
-            .OfType<string>().Concat(config.Security.TrustedSigningKeys.Select(key => key.PublicKeyPath));
-        foreach (var path in protectedPaths)
-        foreach (var candidate in new[] { directory, directory + ".previous" })
-            if (SafePath.IsInside(candidate, Path.GetFullPath(path), SafePath.FileSystemComparison) ||
-                SafePath.IsInside(Path.GetFullPath(path), candidate, SafePath.FileSystemComparison))
-                throw new IOException("설정, 버전별 설치 또는 상태 파일과 겹치지 않는 단순 폴더를 선택해 주세요.");
-        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory);
-        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory + ".previous");
-        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory + ".launcher-lock");
+        var protectedPaths = new ProtectedInstallPath[]
+        {
+            new("버전별 설치 루트", config.VersionedInstallRoot),
+            new("상태 폴더", config.StateRootDir),
+            new("로그 폴더", config.LogDir),
+            new("CA 인증서 파일", config.Security.CustomCaCertificatePath),
+            new("런처 업데이트 폴더", config.SelfUpdate?.InstallDir),
+            new("사용자 데이터 폴더", config.RuntimeData?.RootDirectory),
+            new("설정 파일", config.PortableConfigGeneration?.ConfigurationPath),
+            new("설정 저장 파일", config.PortableConfigGeneration?.StoragePath),
+            new("런처 실행 파일", Environment.ProcessPath),
+            new("자격 증명 폴더", (DeviceCredentials.StorageLayout(config) ?? ManagedLauncherPathLayout.Current()).CredentialRoot)
+        }.Concat(config.Security.TrustedSigningKeys.Select(key => new ProtectedInstallPath("서명 공개 키 파일", key.PublicKeyPath)))
+            .Concat(additionalPaths ?? []);
+        ProtectedInstallPath.Check(directory, previous: false, protectedPaths);
+        ProtectedInstallPath.Check(directory + ".previous", previous: true, protectedPaths);
+        try
+        {
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory);
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory + ".previous");
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory + ".launcher-lock");
+        }
+        catch (InvalidOperationException error)
+        { throw new IOException("선택한 폴더 또는 연결된 보관·잠금 경로에 링크가 있습니다. 실제 폴더를 선택해 주세요.", error); }
     }
 
     internal LauncherConfig CreateDetachedStage(LauncherConfig config, string attempt)

@@ -106,4 +106,71 @@ public sealed class LauncherOperationTests : IDisposable
         using var next=registry.Begin(Guid.NewGuid().ToString("N"),owner,Release);
         Assert.Throws<InvalidOperationException>(()=>registry.Discard(next.Status.Id,owner));
     }
+
+    [Theory]
+    [InlineData("Pending")]
+    [InlineData("Downloading")]
+    [InlineData("Applying")]
+    [InlineData("Cancelling")]
+    [InlineData("Cancelled")]
+    [InlineData("Failed")]
+    [InlineData("Completed")]
+    [InlineData("Discarded")]
+    public void RelocationReportsOnlyAuthorizedRecordsAndHonorsLiveLocks(string phase)
+    {
+        var registry = new OperationRegistry(root);
+        var id = Guid.NewGuid().ToString("N");
+        using (var operation = registry.Begin(id, owner, Release))
+        {
+            operation.Phase(phase);
+            var running = Assert.Throws<RelocationBlockedException>(() => registry.RequireRelocationIdle(Release, owner));
+            Assert.Equal(RelocationBlock.Running, running.Reason);
+            Assert.Equal(phase, running.RecordedPhase);
+            Assert.Equal(id, running.Operation?.Id);
+            Assert.Null(Assert.Throws<RelocationBlockedException>(() =>
+                registry.RequireRelocationIdle(Release, owner with { Session = "other" })).Operation);
+        }
+        registry.RequireRelocationIdle(Release with { Version = "1.1.0" }, owner);
+        if (phase is "Completed" or "Discarded")
+        {
+            registry.RequireRelocationIdle(Release, owner);
+            return;
+        }
+        var inactive = Assert.Throws<RelocationBlockedException>(() => registry.RequireRelocationIdle(Release, owner));
+        Assert.Equal(phase == "Failed" ? RelocationBlock.Failed : RelocationBlock.Interrupted, inactive.Reason);
+        Assert.Equal(phase, inactive.RecordedPhase);
+        Assert.Equal(registry.Inspect(id, owner), inactive.Operation);
+    }
+
+    [Fact]
+    public async Task RelocationRecoveryChecksSnapshotAndArchivesOnlyAfterSuccessfulResumeOrExplicitDiscard()
+    {
+        var registry = new OperationRegistry(root);
+        var id = Guid.NewGuid().ToString("N");
+        using (var operation = registry.Begin(id, owner, Release)) operation.Finish(false, failed: true);
+        var expected = registry.Inspect(id, owner);
+        var path = Path.Combine(root, id + ".json");
+        var original = await File.ReadAllBytesAsync(path);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            registry.ResolveRelocationRecordAsync(expected with { UpdatedAtUtc = "" }, owner, null));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            registry.ResolveRelocationRecordAsync(expected, owner with { Owner = "other" }, null));
+        await Assert.ThrowsAsync<IOException>(() => registry.ResolveRelocationRecordAsync(expected, owner,
+            () => throw new IOException("Synthetic resume failure")));
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        await registry.ResolveRelocationRecordAsync(expected, owner, () =>
+        {
+            Assert.Equal(RelocationBlock.Running, Assert.Throws<RelocationBlockedException>(() =>
+                registry.RequireRelocationIdle(Release, owner)).Reason);
+            return Task.CompletedTask;
+        });
+        Assert.False(File.Exists(path));
+        Assert.Equal("Discarded", registry.Inspect(id, owner).Phase);
+
+        var cancelled = Guid.NewGuid().ToString("N");
+        using (var operation = registry.Begin(cancelled, owner, Release)) operation.Phase("Cancelled");
+        await registry.ResolveRelocationRecordAsync(registry.Inspect(cancelled, owner), owner, null);
+        Assert.Equal("Discarded", registry.Inspect(cancelled, owner).Phase);
+        registry.RequireRelocationIdle(Release, owner);
+    }
 }
