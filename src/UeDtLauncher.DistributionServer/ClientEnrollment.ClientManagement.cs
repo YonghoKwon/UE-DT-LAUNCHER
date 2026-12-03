@@ -13,9 +13,10 @@ internal static partial class ClientEnrollment
     private const string ClientPolicyJournal = ".client-policy-change.json";
 
     private sealed record ClientPolicyChange(Guid Id, string ClientId, string Action, string? Address,
-        string PolicyPathHash, string Before, string After, string? Track = null)
+        string PolicyPathHash, string Before, string After, string? Track = null, string[]? BatchClients = null)
     {
         internal ClientPolicyEdit Edit => new(ClientId, Action, Address, Track);
+        internal bool IsLauncherBatch => Action == LauncherBatchAction;
     }
 
     internal sealed record ClientPolicyEdit(string ClientId, string Action, string? Address = null, string? Track = null);
@@ -43,7 +44,8 @@ internal static partial class ClientEnrollment
         {
             _ = SafePath.ResolveInsideChecked(root, ClientPolicyJournal);
             var pending = await ReadClientPolicyChangeAsync(path);
-            return pending.ClientId != client ? null : pending.Action == "revoke" ? 401 : 503;
+            var affected = pending.IsLauncherBatch ? pending.BatchClients!.Contains(client, StringComparer.Ordinal) : pending.ClientId == client;
+            return !affected ? null : pending.Action == "revoke" ? 401 : 503;
         }
         catch (IOException) when (!Path.Exists(path)) { return null; } // A completed operation retired the journal.
         catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or
@@ -55,7 +57,7 @@ internal static partial class ClientEnrollment
     {
         var journal = SafePath.ResolveInsideChecked(Path.GetFullPath(settings.Root), ClientPolicyJournal);
         if (!Path.Exists(journal)) return null;
-        try { return (await ReadClientPolicyChangeAsync(journal)).Edit; }
+        try { return SingleClientEdit(await ReadClientPolicyChangeAsync(journal)); }
         catch (IOException) when (!Path.Exists(journal)) { return null; }
     }
 
@@ -64,10 +66,25 @@ internal static partial class ClientEnrollment
         var pending = JsonSerializer.Deserialize<ClientPolicyChange>(await ReadPolicyAsync(path), JsonFiles.Options);
         if (pending is null || pending.Id == Guid.Empty || string.IsNullOrWhiteSpace(pending.ClientId) ||
             !Digest(pending.PolicyPathHash) || !Digest(pending.Before) || !Digest(pending.After) ||
-            NormalizePolicyEdit(pending.Edit) != pending.Edit)
+            !ValidJournalEdit(pending))
             throw new InvalidDataException("Invalid client policy journal.");
         return pending;
     }
+
+    private static bool ValidJournalEdit(ClientPolicyChange pending)
+    {
+        if (!pending.IsLauncherBatch) return pending.BatchClients is null && NormalizePolicyEdit(pending.Edit) == pending.Edit;
+        if (pending.BatchClients is not { Length: > 0 } clients || pending.ClientId != clients[0] ||
+            pending.Address is not null || pending.Track != EnrollmentInputs.LauncherTrack || pending.Before == pending.After ||
+            !clients.SequenceEqual(clients.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), StringComparer.Ordinal))
+            return false;
+        foreach (var client in clients) ReleaseSidecar.Segment(client);
+        return true;
+    }
+
+    private static ClientPolicyEdit SingleClientEdit(ClientPolicyChange pending) => pending.IsLauncherBatch
+        ? throw new EnrollmentInputException(["런처 트랙 일괄 추가가 진행 중입니다. 콘솔 17에서 완료하세요."])
+        : pending.Edit;
 
     internal static async Task<ClientRow[]> ListClientsAsync(DistributionSettings settings)
     {
@@ -95,7 +112,7 @@ internal static partial class ClientEnrollment
                 grants.Any(grant => upload.Contains(CompiledClientAccess.UploadScope(grant.ProjectId, grant.Environment, grant.Channel), StringComparer.Ordinal));
             return new ClientRow(id, key?.KeyId, addresses, grants, upload, canUpload,
                 key is not null && dates.TryGetValue(key.KeyId, out var date) ? date : null, key?.ExpiresAtUtc,
-                key?.Expired == true || CredentialLifecycle.Due(key?.ExpiresAtUtc, now), key?.Revoked == true, inactive);
+                key is not null && CredentialLifecycle.IsExpired(key.ExpiresAtUtc, key.Expired, now), key?.Revoked == true, inactive);
         })).ToArray();
     }
 
@@ -212,7 +229,7 @@ internal static partial class ClientEnrollment
 
         async Task<ClientPolicyPreview> PreviewPending(ClientPolicyChange pending)
         {
-            if (pending.Edit != edit || pending.PolicyPathHash != HashPath(path))
+            if (SingleClientEdit(pending) != edit || pending.PolicyPathHash != HashPath(path))
             {
                 if (legacy) throw new ClientPolicyPendingException();
                 throw new EnrollmentInputException(["다른 등록 PC 변경이 진행 중입니다. 원래 작업을 먼저 완료하세요."]);

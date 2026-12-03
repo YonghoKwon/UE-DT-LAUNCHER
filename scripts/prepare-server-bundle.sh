@@ -8,6 +8,16 @@ fail() {
     exit 1
 }
 
+check_private_directory() {
+    local mode repair
+    [[ -d $1 && ! -L $1 && -O $1 ]] || fail "운영 계정이 소유한 실제 폴더가 필요합니다 · $1"
+    mode=$(stat -c '%a' -- "$1") || fail "폴더 권한을 읽을 수 없습니다 · $1"
+    if (( (8#$mode & 8#022) != 0 )); then
+        printf -v repair 'chmod go-w -- %q' "$1"
+        fail "그룹이나 다른 계정에 쓰기 권한이 있습니다 · $1 · 권한 수정 예: $repair"
+    fi
+}
+
 [[ $# -eq 2 ]] || fail '사용법: bash prepare-server-bundle.sh <버전> <승인된 SHA-256>'
 version=$1
 expected=$2
@@ -15,13 +25,17 @@ expected=$2
 [[ $expected =~ ^[[:xdigit:]]{64}$ ]] || fail '승인된 SHA-256을 입력하세요.'
 [[ $EUID -ne 0 ]] || fail '비root 운영 계정에서 실행하세요.'
 
-upload=${HOME:?}/uedt-upload
+home=${HOME:?}
+home=${home%/}
+check_private_directory "$home"
+upload=$home/uedt-upload
 archive=$upload/ue-dt-server-rhel84.tar.gz
-bundles=$HOME/uedt-bundle
+bundles=$home/uedt-bundle
 stage=$bundles/release-$version
-[[ -d $upload && ! -L $upload && -f $archive && ! -L $archive ]] || fail "반입 파일을 확인하세요 · $archive"
+check_private_directory "$upload"
+[[ -f $archive && ! -L $archive ]] || fail "반입 파일을 확인하세요 · $archive"
 mkdir -p -- "$bundles"
-[[ -d $bundles && ! -L $bundles && -O $bundles ]] || fail "작업 경로를 확인하세요 · $bundles"
+check_private_directory "$bundles"
 mkdir -- "$stage" || fail "작업 폴더를 만들 수 없습니다 · $stage"
 
 if ! (

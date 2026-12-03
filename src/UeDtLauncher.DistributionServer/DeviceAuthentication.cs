@@ -39,7 +39,7 @@ public sealed class DistributionDeviceKeys(IntakeStore store, TimeProvider? cloc
     internal HashSet<string> RevokedClients() => store.Credentials.RevokedClients();
 
     internal static bool IsActive(RegisteredDeviceKey key, DateTimeOffset now) =>
-        !key.Revoked && !key.Expired && !CredentialLifecycle.Due(key.ExpiresAtUtc, now);
+        !key.Revoked && !CredentialLifecycle.IsExpired(key.ExpiresAtUtc, key.Expired, now);
 
     internal RegisteredDeviceKey? FindForHandoff(Authority.AuthorityStore.WriterLease writer, string keyId)
     {

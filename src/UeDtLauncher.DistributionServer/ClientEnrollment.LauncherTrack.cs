@@ -5,15 +5,23 @@ namespace UeDtLauncher.Distribution;
 
 internal static partial class ClientEnrollment
 {
+    private const string LauncherBatchAction = "add-launcher-track";
+
     internal static async Task<int> AddLauncherTrackAsync(DistributionSettings settings, OperationsConsolePrompt prompt,
-        TextWriter output, CancellationToken token, bool dryRun = false)
+        TextWriter output, CancellationToken token, bool dryRun = false, TimeProvider? clock = null,
+        Action? afterPolicyReplace = null)
     {
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         var path = Path.GetFullPath(settings.PolicyPath);
-        var preview = await PrepareAsync();
+        var journal = SafePath.ResolveInsideChecked(store.Root, ClientPolicyJournal);
+        var pending = await ReadPendingAsync();
+        var preview = pending is null ? await PrepareAsync() : null;
         output.WriteLine($"추가할 다운로드·실행 트랙 · {EnrollmentInputs.LauncherTrack}");
-        foreach (var row in preview.Rows) output.WriteLine($"{HumanText.Safe(row.Id)} | {row.Status}");
-        var count = preview.Edits.Count;
+        if (preview is not null)
+            foreach (var row in preview.Rows) output.WriteLine($"{HumanText.Safe(row.Id)} | {row.Status}");
+        else
+            foreach (var id in pending!.BatchClients!) output.WriteLine($"{HumanText.Safe(id)} | 완료 대기");
+        var count = preview?.Edits.Count ?? pending!.BatchClients!.Length;
         output.WriteLine($"추가 대상 {count}대");
         if (dryRun || count == 0) return 0;
         if (!await prompt.ConfirmAsync("런처 트랙 일괄 추가", $"{count}대",
@@ -21,17 +29,69 @@ internal static partial class ClientEnrollment
 
         token.ThrowIfCancellationRequested();
         using var writer = store.LockWriter();
-        var current = await PrepareAsync();
-        if (current.Fingerprint != preview.Fingerprint)
-            throw new EnrollmentInputException(["일괄 추가 대상 또는 권한이 바뀌었습니다. 다시 미리 본 뒤 확인하세요."]);
-        var updated = Rewrite(current.Original, current.Edits);
-        await ApplyAsync(new([], current.Original, updated), path, store.Credentials, writer, null);
+        var currentPending = await ReadPendingAsync();
+        if (pending is not null)
+        {
+            if (currentPending is null || pending.Id != currentPending.Id || pending.Before != currentPending.Before ||
+                pending.After != currentPending.After || !pending.BatchClients!.SequenceEqual(currentPending.BatchClients!, StringComparer.Ordinal))
+                throw PreviewChanged();
+            var original = await ReadPolicyAsync(path);
+            if (RequirePendingPolicy(pending, original) == pending.Before)
+                await ApplyPendingPolicy(pending, await PrepareAsync());
+        }
+        else
+        {
+            if (currentPending is not null) throw PreviewChanged();
+            var current = await PrepareAsync();
+            if (current.Fingerprint != preview!.Fingerprint) throw PreviewChanged();
+            var updated = Rewrite(current.Original, current.Edits);
+            var clients = current.Edits.Keys.ToArray();
+            pending = new(Guid.NewGuid(), clients[0], LauncherBatchAction, null, HashPath(path),
+                AuthorityDocuments.Hash(current.Original), AuthorityDocuments.Hash(updated), EnrollmentInputs.LauncherTrack, clients);
+            AuthorityDisk.Write(journal, JsonSerializer.SerializeToUtf8Bytes(pending, JsonFiles.Options));
+            await ApplyAsync(new([], current.Original, updated), path, store.Credentials, writer, null);
+        }
+        afterPolicyReplace?.Invoke();
+        AuthorityDisk.FlushDirectory(Path.GetDirectoryName(path)!);
+        store.Credentials.CompleteLauncherTrackBatch(pending.BatchClients!, pending.Id, writer);
+        RetireJournal();
         output.WriteLine($"런처 트랙 추가 완료 · {count}대");
         return 0;
 
+        async Task<ClientPolicyChange?> ReadPendingAsync()
+        {
+            if (!Path.Exists(journal)) return null;
+            ClientPolicyChange change;
+            try { change = await ReadClientPolicyChangeAsync(journal); }
+            catch (IOException) when (!Path.Exists(journal)) { return null; }
+            if (!change.IsLauncherBatch || change.PolicyPathHash != HashPath(path)) throw new ClientPolicyPendingException();
+            return change;
+        }
+
+        async Task ApplyPendingPolicy(ClientPolicyChange change, LauncherTrackPlan current)
+        {
+            if (RequirePendingPolicy(change, current.Original) != change.Before) throw PreviewChanged();
+            if (!current.Edits.Keys.SequenceEqual(change.BatchClients!, StringComparer.Ordinal))
+            {
+                RetireJournal();
+                throw PreviewChanged();
+            }
+            var updated = Rewrite(current.Original, current.Edits);
+            if (AuthorityDocuments.Hash(updated) != change.After) throw new IOException("Pending client policy fingerprint differs.");
+            await ApplyAsync(new([], current.Original, updated), path, store.Credentials, writer, null);
+        }
+
+        void RetireJournal()
+        {
+            File.Delete(journal);
+            AuthorityDisk.FlushDirectory(store.Root);
+        }
+
+        static EnrollmentInputException PreviewChanged() =>
+            new(["일괄 추가 대상 또는 권한이 바뀌었습니다. 다시 미리 본 뒤 확인하세요."]);
+
         async Task<LauncherTrackPlan> PrepareAsync()
         {
-            RequireNoClientPolicyChange(store.Root);
             var original = await ReadPolicyAsync(path);
             var clients = ParsePolicy(original).Clients.ToDictionary(row => row.Id, StringComparer.Ordinal);
             var snapshot = store.Authority.ReadSnapshot();
@@ -40,12 +100,17 @@ internal static partial class ClientEnrollment
                 .ToHashSet(StringComparer.Ordinal);
             var live = keys.Where(key => !key.Revoked).Select(key => key.ClientId)
                 .Concat(tokens.Where(token => !token.Revoked).Select(token => token.Client)).ToHashSet(StringComparer.Ordinal);
+            var now = (clock ?? TimeProvider.System).GetUtcNow();
+            var active = keys.Where(key => DistributionDeviceKeys.IsActive(key, now)).Select(key => key.ClientId)
+                .Concat(tokens.Where(token => !token.Revoked && !CredentialLifecycle.IsExpired(token.ExpiresAtUtc, token.Expired, now))
+                    .Select(token => token.Client)).ToHashSet(StringComparer.Ordinal);
             var ids = registered.Concat(revoked).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
             var rows = new List<(string Id, string Status)>();
             var edits = new Dictionary<string, (ClientPolicyEdit, ClientPolicyState)>(StringComparer.Ordinal);
             foreach (var id in ids)
             {
                 if (revoked.Contains(id) || !live.Contains(id)) rows.Add((id, "폐기됨 · 제외"));
+                else if (!active.Contains(id)) rows.Add((id, "제외(만료)"));
                 else if (!clients.TryGetValue(id, out var client)) rows.Add((id, "권한 정책 없음 · 제외"));
                 else
                 {
@@ -58,7 +123,7 @@ internal static partial class ClientEnrollment
             var fingerprint = AuthorityDocuments.Hash(JsonSerializer.SerializeToUtf8Bytes(new
             {
                 Policy = AuthorityDocuments.Hash(original), Auth = snapshot.Head.Sha256["auth"],
-                Revoked = revoked.Order(StringComparer.Ordinal).ToArray()
+                Rows = rows.Select(row => new { row.Id, row.Status })
             }, JsonFiles.Options));
             return new(original, rows, edits, fingerprint);
         }

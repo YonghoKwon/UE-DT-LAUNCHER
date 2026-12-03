@@ -210,6 +210,99 @@ public sealed class ClientEnrollmentTests
     }
 
     [Fact]
+    public async Task LauncherTrackBatchExcludesExpiredKeysAndTokensAndRejectsExpiryDuringConfirmation()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        var store = new IntakeStore(fixture.Settings);
+        var clock = new LauncherTrackClock();
+        var tokens = new DistributionTokens(store, clock);
+        var apps = EnrollmentInputs.ParseGrant("demo:prod:stable");
+        var ids = new[] { "due-key", "latched-key", "due-token", "latched-token", "clock-race", "mixed" };
+        await JsonFiles.WriteAsync(fixture.Settings.PolicyPath, new AccessPolicy
+        {
+            Clients = ids.Select(id => new ClientAccess { Id = id, Addresses = ["192.0.2.20"], Grants = [apps] }).ToList()
+        });
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        foreach (var id in new[] { "due-key", "latched-key", "clock-race", "mixed" })
+            fixture.Keys.Add(id, new(1, id + "-key", key.ExportSubjectPublicKeyInfoPem()),
+                id == "clock-race" ? clock.Now.AddSeconds(1) : id == "latched-key" ? clock.Now.AddDays(1) : clock.Now);
+        store.Credentials.LatchExpiry(true, "latched-key-key");
+        _ = tokens.Issue("due-token", clock.Now);
+        _ = tokens.Issue("latched-token", clock.Now.AddDays(1));
+        store.Credentials.LatchExpiry(false, tokens.List().Single(row => row.Client == "latched-token").Id);
+        _ = tokens.Issue("mixed");
+
+        using var output = new StringWriter();
+        var before = fixture.Snapshot();
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => Batch(new LauncherTrackRaceInput(() =>
+        {
+            clock.Now = clock.Now.AddSeconds(1);
+            return Task.CompletedTask;
+        })));
+        Assert.Equal(before, fixture.Snapshot());
+
+        output.GetStringBuilder().Clear();
+        Assert.Equal(0, await Batch(new StringReader("y\n")));
+        foreach (var id in ids.Where(id => id != "mixed"))
+            Assert.Contains($"{id} | 제외(만료)", output.ToString());
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        Assert.Equal("mixed", Assert.Single(policy.Clients, row => row.Grants.Any(
+            grant => ClientEnrollment.ClientGrantTrack(grant) == EnrollmentInputs.LauncherTrack)).Id);
+
+        Task<int> Batch(TextReader reader) => ClientEnrollment.AddLauncherTrackAsync(fixture.Settings,
+            new OperationsConsolePrompt(reader, output), output, default, clock: clock);
+    }
+
+    [Fact]
+    public async Task LauncherTrackBatchRecoversPolicyAndRecordsOneAuditPerChangedClient()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        foreach (var id in new[] { "pc-a", "pc-b", "pc-present" })
+            await fixture.AddBundleAsync(id, id + "-key");
+        Assert.Equal(0, (await fixture.RunAsync(extra: ["--no-launcher-track"])).Code);
+        var existing = new ClientEnrollment.ClientPolicyEdit("pc-present", "add-track", Track: EnrollmentInputs.LauncherTrack);
+        var approval = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, existing);
+        await ClientEnrollment.ApplyClientEditAsync(fixture.Settings, existing, approval.Confirmation);
+
+        using var output = new StringWriter();
+        await Assert.ThrowsAsync<IOException>(() => Batch(() => throw new IOException("Interrupted before audit.")));
+        Assert.Equal(["pc-present"], ChangedClients());
+        Assert.Equal(503, await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-a"));
+        Assert.Equal(503, await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-b"));
+        Assert.Null(await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-present"));
+        Assert.Equal(0, await Batch());
+        Assert.Null(await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-a"));
+        Assert.Equal(["pc-present", "pc-a", "pc-b"], ChangedClients());
+        var after = fixture.Snapshot();
+        Assert.Equal(0, await Batch());
+        Assert.Equal(after, fixture.Snapshot());
+
+        Task<int> Batch(Action? fail = null) => ClientEnrollment.AddLauncherTrackAsync(fixture.Settings,
+            new OperationsConsolePrompt(new StringReader("y\n"), output), output, default, afterPolicyReplace: fail);
+
+        string[] ChangedClients()
+        {
+            var snapshot = AuthorityStore.InspectExisting(fixture.Settings.Root);
+            return snapshot.Store.ReadAudit(snapshot).Where(row => row.Action == "client-track-added").Select(row =>
+            {
+                var parts = row.Job.Split('/');
+                Assert.Equal(3, parts.Length);
+                Assert.True(Guid.TryParseExact(parts[1], "N", out _));
+                Assert.Equal(EnrollmentInputs.LauncherTrack, parts[2]);
+                return parts[0];
+            }).ToArray();
+        }
+    }
+
+    private sealed class LauncherTrackClock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
     public async Task RegisteredPcConsoleDistinguishesNumericIdsFromRowNumbers()
     {
         using var fixture = new Fixture();
