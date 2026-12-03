@@ -83,6 +83,8 @@ LANG=C.utf8 UE_DT_SITE_REHEARSAL=/tmp/test-update-site.py bash /tmp/test-dt-setu
 
 별도 새 컨테이너에서 같은 명령에 `UE_DT_SITE_REHEARSAL_CLEAN=1`을 추가하면 실패 주입 없이 가이드의 한 줄로 9단계를 한 번에 실행하고, 결과의 원복 명령까지 확인합니다.
 
+`/tmp`가 실행 금지인 서버를 재현하려면 컨테이너 시작 시 `--tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777`을 지정하고 시험에 `UE_DT_SITE_REHEARSAL_NOEXEC=1`을 추가합니다. 입력은 `docker cp`로 컨테이너의 `/var/tmp/site-input`에 넣은 뒤 컨테이너 내부에서 `cp /var/tmp/site-input/* /tmp/`로 옮깁니다. 이 모드는 마운트 옵션을 실제 확인한 뒤 새 반영, 재개, 완료 상태 조회 및 원복을 시험합니다.
+
 ## 서버 한눈에 보기 검증
 
 게시한 Linux x64 서버 실행 파일을 Rocky 8.4 시험 컨테이너에 복사합니다. `dt-setup.Dockerfile` 이미지의 `uedt-fixture` 계정과 비어 있는 ext4 또는 XFS `/dt` 볼륨을 사용합니다. 아래 명령은 시험 컨테이너 안에서 실행합니다.

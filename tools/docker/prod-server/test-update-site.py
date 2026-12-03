@@ -25,6 +25,9 @@ SERVER = "/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServe
 TRACK_NAME = "ue-dt-launcher/prod/stable/1.1.3/"
 # Deliberately public synthetic input, never used outside the disposable container.
 PASSPHRASE = b"site-fixture-passphrase"
+MISMATCH = b"site-fixture-mismatching-backup"
+WRONG_VERIFICATION = b"site-fixture-mismatching-verification"
+PASSWORD_INPUTS = (PASSPHRASE, MISMATCH, WRONG_VERIFICATION)
 
 
 def digest(path):
@@ -73,7 +76,7 @@ def terminal_run(argv, replies, success):
     result = output.decode("utf-8", errors="replace")
     print(result, end="", flush=True)
     assert os.WIFEXITED(wait_status) and (os.WEXITSTATUS(wait_status) == 0) == success, result
-    assert seen == len(replies) and PASSPHRASE not in output, result
+    assert seen == len(replies) and not any(password in output for password in PASSWORD_INPUTS), result
     assert result.count("[y/N]") <= 1, result
     return result
 
@@ -143,6 +146,9 @@ def verify_rollback(output, state, previous):
 
 def main(first_bundle, archive):
     assert os.getuid() != 0
+    if os.environ.get("UE_DT_SITE_REHEARSAL_NOEXEC") == "1":
+        assert os.statvfs("/tmp").f_flag & os.ST_NOEXEC, "/tmp must be mounted noexec"
+        print("PASS /tmp noexec 마운트 확인")
     home = Path.home()
     previous = os.readlink("/dt/publish/dt-current")
     safe_old = home / "uedt-bundle/release-1.1.2" / BUNDLE
@@ -169,7 +175,7 @@ def main(first_bundle, archive):
     # The issued synthetic token is deliberately discarded and never enters test logs.
     server("token-issue", "site-fixture-pc")
 
-    with tempfile.TemporaryDirectory(prefix="site-rehearsal-") as temp:
+    with tempfile.TemporaryDirectory(prefix=".site-rehearsal-", dir=str(home)) as temp:
         work = Path(temp)
         approved = work / ARCHIVE
         shutil.copyfile(str(bundle), str(approved))
@@ -192,6 +198,11 @@ def main(first_bundle, archive):
         def job_ids():
             return sorted(row["id"] for row in json.loads(server("list")))
 
+        def check_password_logs(*extra):
+            for path in [*state_file.parent.glob("step-*.log"), *extra]:
+                content = path.read_bytes()
+                assert not any(password in content for password in PASSWORD_INPUTS), path
+
         bootstrap = Path("/tmp/site-bootstrap.sh")
         entry = wizard
         if bootstrap.is_file():
@@ -204,6 +215,7 @@ def main(first_bundle, archive):
             assert "서버 1.1.2 → 1.1.3" in output and "런처 권한 추가 확인" in output
             assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in [upload, *upload.iterdir()])
             verify_rollback(output, state, previous)
+            check_password_logs()
             print("PASS 부트스트랩 한 번 실행으로 9단계 완료")
             return
 
@@ -212,8 +224,7 @@ def main(first_bundle, archive):
             assert "❌ " + label + " · " in output, output
             assert (state()["completed"] if state_file.exists() else 0) == (number - 1 if number >= 5 else 0)
             log_path = Path(next(line for line in output.splitlines() if line.startswith("❌ ")).rsplit(" · ", 1)[1])
-            later_logs = log_path.read_text(encoding="utf-8")
-            assert PASSPHRASE.decode("ascii") not in later_logs
+            check_password_logs(log_path)
             print("PASS 단계 {} 실패 및 완료 지점 보존".format(number))
             return output
 
@@ -243,13 +254,14 @@ def main(first_bundle, archive):
         assert "운영 확인을 취소했습니다." in cancel
         assert not state_file.parent.exists() and not durable_stage.exists() and os.readlink(
             "/dt/publish/dt-current") == previous
+        assert not list(home.glob(".uedt-site-preview-*")), "Preview folder survived cancellation"
         assert [item.stat().st_mode for item in upload_paths] == original_modes
         print("PASS 승인 거부 시 업로드 권한·영구 폴더·진행 기록 유지")
-        mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", b"mismatch")]
+        mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", MISMATCH)]
         fail_step(5, "이전 경로와 서명 키 백업", wizard, mismatch)
         assert not list(Path(state()["backup_dir"]).glob("*.pem"))
         assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in upload_paths)
-        bad_verify = approve + passphrases[:2] + [("백업 암호: ", b"wrong-verification-password")]
+        bad_verify = approve + passphrases[:2] + [("백업 암호: ", WRONG_VERIFICATION)]
         assert "서명 키 확인 실패" in fail_step(5, "이전 경로와 서명 키 백업", wizard, bad_verify)
         assert "key_proof" not in state() and list(Path(state()["backup_dir"]).glob("*.pem"))
         assert os.readlink("/dt/publish/dt-current") == previous
@@ -336,6 +348,8 @@ exec /usr/bin/python3 "$@"
         policy_path.write_bytes(final_policy)
         print("PASS 완료 상태 재조회와 실제 PC 권한 변경 검출")
         verify_rollback(output, state, previous)
+        check_password_logs()
+        print("PASS 성공·실패를 포함한 단계 로그 전체에서 암호 미검출")
 
 
 if __name__ == "__main__":

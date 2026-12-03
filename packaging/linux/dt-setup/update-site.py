@@ -194,7 +194,7 @@ class SiteUpdate:
         self.log = None
         self.log_path = None
         self.log_dir = scratch
-        self.preview_bundle = scratch / BUNDLE
+        self.preview_bundle = None
         self.approved = False
         self.verified_backup = None
         self.granted_clients = set()
@@ -797,7 +797,13 @@ def main():
                     update.begin_changes()
                     update.step("서버 원복과 확인", update.rollback)
                 else:
-                    update.apply()
+                    # The approved archive and diagnostic logs can stay on a noexec /tmp.
+                    # Candidate ELF files and the installer run from the verified operator home.
+                    with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=str(update.home)) as preview:
+                        preview_path = Path(preview)
+                        safe_path(preview_path, is_directory=True)
+                        update.preview_bundle = preview_path / BUNDLE
+                        update.apply()
     except (UpdateError, OSError, KeyboardInterrupt) as error:
         fd, path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
