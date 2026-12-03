@@ -436,17 +436,18 @@ try {
     Assert-LauncherClosed
     if ($V -notmatch '^\d+\.\d+\.\d+$') { throw '대상 버전을 확인하세요.' }
     if (!(Test-Path -LiteralPath $Launcher -PathType Leaf) -or (Split-Path -Leaf $Launcher) -ne 'UeDtLauncher.exe') { throw '일반 런처의 EXE 경로를 확인하세요.' }
-    $Work = Join-Path (Split-Path -Parent $Launcher) ('company-update-' + [guid]::NewGuid().ToString('N'))
+    $Work = Join-Path (Split-Path -Parent $Launcher) ('cu-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $Work | Out-Null
     $Expected = ((Get-Content -Raw -LiteralPath "$Zip.sha256").Trim() -split '\s+')[0]
     $Actual = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash
     "expected=$Expected`nactual=$Actual" | Set-Content -LiteralPath (Join-Path $Work 'zip-hash.log')
     if ($Expected -notmatch '^[0-9a-fA-F]{64}$' -or $Expected -ne $Actual) { throw '교체용 ZIP 해시가 일치하지 않습니다.' }
     $Unpacked = Join-Path $Work 'unpacked'
-    $OldTemp, $OldTmp = $env:TEMP, $env:TMP
+    $OldTemp, $OldTmp, $OldBundle = $env:TEMP, $env:TMP, $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR
     try {
         $env:TEMP = $env:TMP = $Work
-        $Probe = Join-Path $Work 'UeDtLauncher.bootstrap-probe.exe'
+        $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $Work 'b'
+        $Probe = Join-Path $Work 'probe.exe'
         [IO.File]::Copy($Launcher, $Probe, $false)
         $OriginalHash = (Get-FileHash -LiteralPath $Probe -Algorithm SHA256).Hash
         $Installed = Read-LauncherBuild $Probe 'bootstrap'
@@ -469,7 +470,11 @@ try {
             if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $CandidateHash) { throw '교체 후 EXE 해시 확인에 실패했습니다.' }
             "✅ $V EXE 교체 · 백업 $Backup · 로그 $Work"
         }
-    } finally { $env:TEMP = $OldTemp; $env:TMP = $OldTmp }
+    } finally {
+        $env:TEMP = $OldTemp
+        $env:TMP = $OldTmp
+        $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $OldBundle
+    }
 } catch {
     if ($Work -and (Test-Path -LiteralPath $Work)) { $_ | Out-String | Set-Content -LiteralPath (Join-Path $Work 'failure.log') }
     "❌ $($_.Exception.Message) · $Work"
@@ -479,7 +484,18 @@ try {
 **정상**은 `✅ EXE 교체`와 `UeDtLauncher.exe.<이전버전>.bak`, 또는 기본 EXE와 후보의 해시가 같을 때의 `✅ 이미 최신`입니다. 이미 최신이면 기본 EXE를 그대로 두고 백업도 만들지 않습니다. 기존 바로가기로 다시 실행하고 **설정 → 정보**에서 버전을 확인합니다. 이미 실행 중이라고 나오면 트레이로 돌아가 종료합니다. 해시·쓰기 권한 오류는 ZIP과 실제 사용자 경로를 확인합니다. 교체한 EXE의 시작이나 연결이 실패하고 복구가 승인되면 완전히 종료한 후 아래를 같은 PowerShell에서 실행합니다. 이전 파일을 복구하고 교체했던 파일도 보존합니다.
 
 ```powershell
-try { Assert-LauncherClosed; if (!(Test-Path -LiteralPath $Backup -PathType Leaf)) { throw '이전 EXE 백업을 찾을 수 없습니다.' }; $Failed = $Launcher + '.failed-' + [guid]::NewGuid().ToString('N'); [IO.File]::Replace($Backup, $Launcher, $Failed); "✅ 이전 EXE 복원 · $Failed" } catch { "❌ $($_.Exception.Message)" }
+$RestoreLog = New-LauncherCheckLog 'restore'
+try {
+    Assert-LauncherClosed
+    if (!$Backup -or !(Test-Path -LiteralPath $Backup -PathType Leaf)) { throw '이전 EXE 백업을 찾을 수 없습니다.' }
+    $Failed = $Launcher + '.failed-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    [IO.File]::Replace($Backup, $Launcher, $Failed)
+    "복원=$Launcher`n교체본 보존=$Failed" | Set-Content -LiteralPath $RestoreLog -Encoding utf8
+    "✅ 이전 EXE 복원 · $RestoreLog"
+} catch {
+    $_ | Out-String | Set-Content -LiteralPath $RestoreLog -Encoding utf8
+    "❌ $($_.Exception.Message) · $RestoreLog"
+}
 ```
 
 복원 후 같은 바로가기로 시작해 **설정 → 정보**와 **연결 진단**을 확인합니다. 자동 업데이트 슬롯은 이 EXE 복원과 별개입니다. 이전 버전으로 돌아가지 않거나 다시 목표 버전이 준비되면 배포 운영자가 9단계의 권장판과 진단 로그를 확인합니다.
@@ -489,7 +505,7 @@ try { Assert-LauncherClosed; if (!(Test-Path -LiteralPath $Backup -PathType Leaf
 Linux PC의 **설정 파일을 소유한 등록 계정**으로 로그인합니다. 다른 계정은 기존 등록 키를 읽을 수 없습니다. 현재 실행기나 시작 스크립트에서 `--config`를 확인합니다. 경로를 모르면 아래 검색 명령을 사용합니다. `/dt`가 별도 디스크이므로 `/`를 시작점으로 한 `find -xdev` 대신 `/dt/uedt`를 직접 지정합니다.
 
 ```bash
-umask 077; linux_log=$(mktemp "$HOME/uedt-linux-paths.XXXXXXXX.log") && if find /dt/uedt -xdev -type f \( -name UeDtLauncher -o -name launcher.config.json \) -user "$(id -un)" -print >"$linux_log" 2>&1 && test -s "$linux_log"; then printf '✅ 경로 후보 · %s\n' "$linux_log"; else printf '❌ 경로 후보 확인 · %s\n' "$linux_log"; tail -n 5 -- "$linux_log"; fi
+umask 077; linux_log=$(mktemp "$HOME/uedt-linux-paths.XXXXXXXX.log") && if find /dt/uedt -xdev -type f \( -name UeDtLauncher -o -name launcher.config.json \) -user "$(id -un)" -print >"$linux_log" 2>&1 && test -s "$linux_log"; then printf '✅ 경로 후보 · %s\n' "$linux_log"; else printf '❌ 경로 후보 확인 · %s\n' "$linux_log"; fi
 ```
 
 **정상**은 로그의 설정 경로와 런처 경로입니다. 런처가 공용 설치본이면 실행기를 확인합니다. 둘 이상의 설정이 나오면 시작 스크립트의 `--config`와 대조합니다. 아래에서 계정과 경로, 버전을 채웁니다. `run --no-launch`는 DT 앱 설치·갱신을 진행할 수 있고 앱 시작은 생략합니다. 첫 호출이 런처 슬롯을 준비하고 다음 호출이 활성화합니다.
