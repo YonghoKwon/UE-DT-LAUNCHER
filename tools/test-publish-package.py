@@ -167,7 +167,7 @@ def main():
         server = "/dt/publish/linux-server/UeDtLauncher.DistributionServer"
         release = "demo/prod/stable/1.0.0/windows-x64"
         command = f"{server} release accept --upload-id {receipt['id']} --reason fixture --config /dt/config/server.json"
-        confirmation = f"approve {release}\npromote {release} 0\n"
+        confirmation = f"y\npromote {release} 0\n"
         control = in_server("script", "-qec", command, "/dev/null", log="accept.log", text_input=confirmation)
         require(f"Recommended {release} | revision 1" in control, "Confirmed accept did not promote the exact release.")
         client("run", "--config", config, "--no-launch", log="windows-install.log")

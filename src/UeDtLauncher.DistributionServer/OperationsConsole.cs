@@ -62,7 +62,7 @@ public sealed partial class OperationsConsole
             output.WriteLine("[접수·배포] 1 접수 현황 | 2 작업 상세 | 3 승인 | 4 거절");
             output.WriteLine("            5 실패 재시도 | 6 승격 | 12 접수 승인·승격");
             output.WriteLine("[상태] 16 현재 상태");
-            output.WriteLine("[PC·권한] 8 자격 현황 | 13 등록 PC | 14 신규 PC 등록");
+            output.WriteLine("[PC·권한] 8 자격 현황 | 13 등록 PC | 14 신규 PC 등록 | 17 런처 트랙 일괄 추가");
             output.WriteLine("[저장소] 7 저장 공간·정리 | 9 버전 정리 | 10 디스크 사용량");
             output.WriteLine("         11 버전 보관 정책");
             output.WriteLine("[프로젝트] 15 프로젝트 정보");
@@ -88,7 +88,8 @@ public sealed partial class OperationsConsole
                     case "14": await EnrollClientAsync(token); break;
                     case "15": await ProjectInformationAsync(token); break;
                     case "16": await SelectCurrentStateAsync(token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~16에서 다시 선택하세요. 변경 없음."); break;
+                    case "17": await ClientEnrollment.AddLauncherTrackAsync(settings, prompt, output, token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~17에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -115,12 +116,18 @@ public sealed partial class OperationsConsole
         if (string.IsNullOrWhiteSpace(address)) return;
         var grants = await PromptEnrollmentGrantsAsync(token);
         if (grants is null) return;
+        var includeLauncher = grants.RemoveAll(grant => grant == "-launcher") == 0;
+        if (!includeLauncher)
+        {
+            grants.RemoveAll(grant => grant == EnrollmentInputs.LauncherTrack);
+            if (grants.Count == 0) throw new EnrollmentInputException(["런처를 빼려면 다른 허용 트랙을 입력하세요."]);
+        }
         var upload = await ChooseAsync("1 다운로드·실행 | 2 승인된 개발자 PC 업로드 추가", token, defaultChoice: "1");
         if (upload is null) return;
         if (upload is not ("1" or "2")) { output.WriteLine("등록을 취소했습니다."); return; }
         var options = new EnrollmentOptions(configPath, "", "", grants, true, upload == "2", selected.Path, address.Trim(),
             DisplayedRequestSha256: selected.Digest, DisplayedRequestIdentity: selected.Identity,
-            ArchiveInboxRequest: selected.InboxIdentity is not null);
+            ArchiveInboxRequest: selected.InboxIdentity is not null, IncludeLauncherTrack: includeLauncher);
         var fingerprint = await ClientEnrollment.RunSingleAsync(settings, options, output, displayPreview: (state, keyDigest) =>
         {
             output.WriteLine("등록 미리보기");

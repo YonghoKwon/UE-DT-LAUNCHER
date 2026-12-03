@@ -101,13 +101,16 @@ internal static partial class ClientEnrollment
 
     internal static void WriteClientTable(TextWriter output, IEnumerable<ClientRow> rows)
     {
-        output.WriteLine("ClientId | KeyId | IP/CIDR | Release grants | Upload | Registered UTC | Expires UTC | Status");
+        output.WriteLine("ClientId | KeyId | IP/CIDR | Release grants | 런처 트랙 | Upload | Registered UTC | Expires UTC | Status");
         foreach (var row in rows)
         {
             var grants = row.Grants.Select(grant => $"{grant.ProjectId}:{grant.Environment}:{grant.Channel}" +
                 (grant.Versions.Count == 0 ? "" : " (" + string.Join(",", grant.Versions) + ")"));
+            var launcher = row.Grants.Where(grant => ClientGrantTrack(grant) == EnrollmentInputs.LauncherTrack).ToArray();
+            var launcherStatus = launcher.Any(grant => grant.Versions.Count == 0) ? "있음" :
+                launcher.Length != 0 ? "버전 제한" : "없음";
             output.WriteLine(string.Join(" | ", row.ClientId, row.KeyId ?? "—", string.Join(",", row.Addresses),
-                string.Join(", ", grants), row.HasUploadPermission ? "yes" : "no", row.RegisteredAtUtc?.ToString("O") ?? "—",
+                string.Join(", ", grants), launcherStatus, row.HasUploadPermission ? "yes" : "no", row.RegisteredAtUtc?.ToString("O") ?? "—",
                 row.ExpiresAtUtc ?? "—", row.ClientRevoked ? "client revoked" : row.KeyRevoked ? "key revoked" :
                 row.Expired ? "expired" : row.KeyId is null ? "no key" : "registered"));
         }
@@ -304,13 +307,21 @@ internal static partial class ClientEnrollment
     internal static string ClientGrantTrack(ReleaseGrant grant) =>
         $"{grant.ProjectId}:{grant.Environment}:{grant.Channel}";
 
-    private static byte[] Rewrite(byte[] original, ClientPolicyEdit edit, ClientPolicyState after)
+    private static byte[] Rewrite(byte[] original, ClientPolicyEdit edit, ClientPolicyState after) =>
+        Rewrite(original, new Dictionary<string, (ClientPolicyEdit, ClientPolicyState)>(StringComparer.Ordinal)
+        {
+            [edit.ClientId] = (edit, after)
+        });
+
+    private static byte[] Rewrite(byte[] original, IReadOnlyDictionary<string, (ClientPolicyEdit Edit, ClientPolicyState After)> edits)
     {
         var document = JsonNode.Parse(original)!.AsObject();
         foreach (var node in document.Single(property => property.Key.Equals("clients", StringComparison.OrdinalIgnoreCase)).Value!.AsArray())
         {
             var row = node!.AsObject();
-            if (row.Single(property => property.Key.Equals("id", StringComparison.OrdinalIgnoreCase)).Value!.GetValue<string>() != edit.ClientId) continue;
+            var id = row.Single(property => property.Key.Equals("id", StringComparison.OrdinalIgnoreCase)).Value!.GetValue<string>();
+            if (!edits.TryGetValue(id, out var change)) continue;
+            var (edit, after) = change;
             if (edit.Action is "set-address" or "revoke")
                 Replace("addresses", JsonSerializer.SerializeToNode(after.Addresses));
             if (edit.Action == "revoke")

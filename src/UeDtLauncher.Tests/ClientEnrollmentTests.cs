@@ -27,6 +27,7 @@ public sealed class ClientEnrollmentTests
         Assert.Contains("FTP 접수 선택", transcript);
         Assert.Contains("등록 요청 파일 경로", transcript);
         Assert.Contains("위 내용 적용 [y/N] >", transcript);
+        Assert.Contains("다운로드·실행 · ue-dt-launcher:prod:stable", transcript);
         Assert.Empty(new IntakeStore(fixture.Settings).List());
         var client = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath)).Clients);
         Assert.Equal("pc-a", client.Id);
@@ -145,7 +146,7 @@ public sealed class ClientEnrollmentTests
         policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
         var updated = policy.Clients.Single(row => row.Id == "pc-a");
         Assert.Equal("192.0.2.41/32", Assert.Single(updated.Addresses));
-        Assert.Equal("demo:dev:beta", ClientEnrollment.ClientGrantTrack(Assert.Single(updated.Grants)));
+        Assert.Equal([EnrollmentInputs.LauncherTrack, "demo:dev:beta"], updated.Grants.Select(ClientEnrollment.ClientGrantTrack));
         Assert.Empty(updated.UploadGrants ?? []);
         Assert.Equal(other, JsonSerializer.Serialize(policy.Clients.Single(row => row.Id == "pc-b"), JsonFiles.Options));
         var authority = AuthorityStore.InspectExisting(fixture.Settings.Root);
@@ -155,6 +156,57 @@ public sealed class ClientEnrollmentTests
         Assert.All(changes, row => Assert.StartsWith("pc-a/", row.Job));
         Assert.EndsWith("/demo:dev:beta", changes[1].Job);
         Assert.EndsWith("/demo:prod:stable", changes[2].Job);
+    }
+
+    [Fact]
+    public async Task LauncherTrackBatchConfirmsExactPreviewAndSkipsExistingAndRevokedClients()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        foreach (var id in new[] { "pc-old", "pc-present", "pc-revoked", "pc-race" })
+            await fixture.AddBundleAsync(id, id + "-key");
+        Assert.Equal(0, (await fixture.RunAsync(extra: ["--no-launcher-track"])).Code);
+        var existing = new ClientEnrollment.ClientPolicyEdit("pc-present", "add-track", Track: EnrollmentInputs.LauncherTrack);
+        var approval = await ClientEnrollment.PreviewClientEditAsync(fixture.Settings, existing);
+        await ClientEnrollment.ApplyClientEditAsync(fixture.Settings, existing, approval.Confirmation);
+        await ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-revoked", null, false);
+
+        using var output = new StringWriter();
+        var before = fixture.Snapshot();
+        Assert.Equal(1, await Batch(new StringReader("n\n")));
+        Assert.Equal(before, fixture.Snapshot());
+        Assert.Contains("pc-old | 추가", output.ToString());
+        Assert.Contains("pc-present | 이미 있음", output.ToString());
+        Assert.Contains("pc-revoked | 폐기됨 · 제외", output.ToString());
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => Batch(new LauncherTrackRaceInput(() =>
+            ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-race", null, false))));
+        var clients = await ClientEnrollment.ListClientsAsync(fixture.Settings);
+        Assert.DoesNotContain(clients.Single(row => row.ClientId == "pc-old").Grants,
+            grant => ClientEnrollment.ClientGrantTrack(grant) == EnrollmentInputs.LauncherTrack);
+
+        using var menuInput = new StringReader("17\ny\n0\n");
+        await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), menuInput, output, true).RunAsync();
+        Assert.Contains("런처 트랙 추가 완료 · 1대", output.ToString());
+        clients = await ClientEnrollment.ListClientsAsync(fixture.Settings);
+        Assert.Contains(clients.Single(row => row.ClientId == "pc-old").Grants,
+            grant => ClientEnrollment.ClientGrantTrack(grant) == EnrollmentInputs.LauncherTrack);
+        Assert.All(clients, row => Assert.Empty(row.UploadGrants));
+        Assert.All(clients.Where(row => row.ClientRevoked), row => Assert.Empty(row.Grants));
+        before = fixture.Snapshot();
+        Assert.Equal(0, await Batch(new StringReader("")));
+        Assert.Equal(before, fixture.Snapshot());
+
+        Task<int> Batch(TextReader reader) => ClientEnrollment.AddLauncherTrackAsync(fixture.Settings,
+            new OperationsConsolePrompt(reader, output), output, default);
+    }
+
+    private sealed class LauncherTrackRaceInput(Func<Task> change) : StringReader("y\n")
+    {
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            await change();
+            return await base.ReadLineAsync(cancellationToken);
+        }
     }
 
     [Fact]
@@ -185,7 +237,7 @@ public sealed class ClientEnrollmentTests
         Assert.Equal(0, (await fixture.RunAsync()).Code);
         var path = fixture.Settings.PolicyPath;
         var policy = await JsonFiles.ReadAsync<AccessPolicy>(path);
-        var existing = Assert.Single(Assert.Single(policy.Clients).Grants);
+        var existing = Assert.Single(Assert.Single(policy.Clients).Grants, grant => grant.ProjectId == "demo");
         existing.Versions.Add("1.0");
         await JsonFiles.WriteAsync(path, policy);
 
@@ -206,7 +258,7 @@ public sealed class ClientEnrollmentTests
         await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.ApplyClientEditAsync(fixture.Settings, track, preview.Confirmation));
         Assert.Equal(applied, fixture.Snapshot());
         var actual = Assert.Single((await JsonFiles.ReadAsync<AccessPolicy>(path)).Clients);
-        Assert.Equal("1.0", Assert.Single(actual.Grants.Single(grant => grant.Environment == "prod").Versions));
+        Assert.Equal("1.0", Assert.Single(actual.Grants.Single(grant => grant.ProjectId == "demo" && grant.Environment == "prod").Versions));
         Assert.Empty(actual.UploadGrants ?? []);
 
         await ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-a", null, false);

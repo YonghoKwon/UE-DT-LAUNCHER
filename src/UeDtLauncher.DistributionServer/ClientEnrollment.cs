@@ -83,7 +83,7 @@ internal static partial class ClientEnrollment
             {
                 store.Root, settings.PublicUrl, settings.SigningKeyId,
                 PolicyPath = policyPath, Policy = Convert.ToHexString(SHA256.HashData(plan.OriginalPolicy)),
-                inputs.Candidates, inputs.Grants, inputs.AllowUpload,
+                inputs.Candidates, inputs.Grants, inputs.AllowUpload, inputs.LauncherTrackIsImplicit,
                 plan.Rows[0].AddKey, plan.Rows[0].KeepPolicy
             }, PlanJson))).ToLowerInvariant();
             return (plan, inputs, fingerprint);
@@ -163,6 +163,10 @@ internal static partial class ClientEnrollment
         var rows = new List<EnrollmentRow>();
         var clientsToAdd = new List<ClientAccess>();
         var uploadChanges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        List<string> AllowedUploads(IEnumerable<ReleaseGrant> grants) => UploadScopes(inputs.LauncherTrackIsImplicit
+            ? grants.Where(grant => ClientGrantTrack(grant) != EnrollmentInputs.LauncherTrack)
+            : grants);
+        var newUploads = inputs.AllowUpload ? AllowedUploads(inputs.Grants) : null;
         foreach (var candidate in inputs.Candidates)
         {
             var bundle = candidate.Bundle;
@@ -187,7 +191,7 @@ internal static partial class ClientEnrollment
                     !current.Addresses.ToHashSet(StringComparer.Ordinal).SetEquals(candidate.Addresses) ||
                     current.Grants.Any(grant => grant.Versions.Count > 0) ||
                     !UploadScopes(current.Grants).SequenceEqual(UploadScopes(inputs.Grants), StringComparer.Ordinal) ||
-                    !(current.UploadGrants ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(inputs.AllowUpload ? UploadScopes(inputs.Grants) : [])))
+                    !(current.UploadGrants ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(newUploads ?? [])))
                 { errors.Add("이 PC에 다른 등록 정보가 있습니다. client list와 기존 등록 관리 명령에서 확인하세요."); continue; }
                 if (old is null && registered.Values.Any(key => key.ClientId.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)) ||
                     !keepPolicy && clientIds.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
@@ -197,17 +201,17 @@ internal static partial class ClientEnrollment
                 clientsToAdd.Add(new ClientAccess
                 {
                     Id = bundle.ClientId, Addresses = candidate.Addresses, Grants = inputs.Grants,
-                    UploadGrants = inputs.AllowUpload ? UploadScopes(inputs.Grants) : null
+                    UploadGrants = newUploads
                 });
-            var scopes = current is null ? inputs.AllowUpload ? UploadScopes(inputs.Grants) : null : current.UploadGrants;
+            var scopes = current is null ? newUploads : current.UploadGrants;
             if (current is not null && inputs.AllowUpload)
             {
-                var proposed = (scopes ?? []).Concat(UploadScopes(current.Grants)).Distinct(StringComparer.Ordinal)
+                var proposed = (scopes ?? []).Concat(AllowedUploads(current.Grants)).Distinct(StringComparer.Ordinal)
                     .Order(StringComparer.Ordinal).ToList();
                 if (!(scopes ?? []).SequenceEqual(proposed, StringComparer.Ordinal)) uploadChanges.Add(current.Id, proposed);
                 scopes = proposed;
             }
-            rows.Add(new(candidate, old is null, keepPolicy, scopes));
+            rows.Add(new(candidate, old is null, keepPolicy, current?.Grants ?? inputs.Grants, scopes));
         }
         if (errors.Count != 0) throw new EnrollmentInputException(errors);
         if (clientsToAdd.Count == 0 && uploadChanges.Count == 0) return new(rows, original, null);
@@ -372,6 +376,7 @@ internal static partial class ClientEnrollment
                 row.Candidate.Bundle.KeyId,
                 Key = row.AddKey ? "add" : "existing key retained",
                 Policy = row.KeepPolicy ? "기존 항목 유지" : "add",
+                row.Grants,
                 row.UploadGrants,
                 AddressLabels = row.Candidate.AddressLabels ?? [],
                 AddressLabelWarnings = (row.Candidate.AddressLabels ?? []).Where(label => !row.Candidate.Addresses.Any(address =>
@@ -380,7 +385,8 @@ internal static partial class ClientEnrollment
             })
         }, PlanJson));
 
-    private sealed record EnrollmentRow(EnrollmentCandidate Candidate, bool AddKey, bool KeepPolicy, List<string>? UploadGrants);
+    private sealed record EnrollmentRow(EnrollmentCandidate Candidate, bool AddKey, bool KeepPolicy, List<ReleaseGrant> Grants,
+        List<string>? UploadGrants);
     private sealed record EnrollmentPlan(List<EnrollmentRow> Rows, byte[] OriginalPolicy, byte[]? MergedPolicy)
     {
         internal bool HasChanges => MergedPolicy is not null || Rows.Any(row => row.AddKey);

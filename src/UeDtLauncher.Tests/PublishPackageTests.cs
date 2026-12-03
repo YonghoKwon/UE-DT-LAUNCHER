@@ -496,9 +496,8 @@ public sealed class PublishPackageTests : IDisposable
         _ = await DistributionBackup.StageAsync(backup, restored, settings);
         _ = await DistributionBackup.ActivateAsync(restored, settings, true);
         var target = new DistributionSettings { Root = restored, SigningKeyPath = settings.SigningKeyPath, PublicUrl = settings.PublicUrl };
-        const string release = "demo/prod/stable/1.0.0/windows-x64";
         Assert.Equal(0, await ReleaseAccept.RunAsync(target, submission.UploadId, null, true,
-            new StringReader($"approve {release}\n"), new StringWriter(), true));
+            new StringReader("y\n"), new StringWriter(), true));
         Assert.Equal("published", new IntakeStore(target).Get(submission.JobId).State);
     }
 
@@ -511,9 +510,12 @@ public sealed class PublishPackageTests : IDisposable
         var selection = new ReleaseSelection("demo", "prod", "stable", "windows-x64", "1.0.0");
         var output = new StringWriter();
         Assert.Equal(1, await ReleaseAccept.RunAsync(settings, "manual", "validated", false, new StringReader(""), output, true));
+        Assert.Equal(1, await ReleaseAccept.RunAsync(settings, "manual", "validated", false, new StringReader("n\n"), output, true));
+        Assert.Contains("버전: 1.0.0", output.ToString());
+        Assert.Contains("파일: 1개", output.ToString());
         Assert.Equal("pending", store.Get(job.Id).State);
         Assert.Equal(0, new ReleasePromotions(store).Inspect(selection).Revision);
-        var input = new StringReader($"approve {release}\npromote {release} 0\n");
+        var input = new StringReader($"y\npromote {release} 0\n");
         Assert.Equal(0, await ReleaseAccept.RunAsync(settings, "manual", "validated", false, input, output, true));
         Assert.Equal("published", store.Get(job.Id).State);
         Assert.Equal(1, new ReleasePromotions(store).Inspect(selection).Revision);
@@ -539,6 +541,8 @@ public sealed class PublishPackageTests : IDisposable
         Assert.Equal("pending", job.State);
         Assert.False(Directory.Exists(source));
         Assert.Equal(1, await Run($"승인 {release}\n"));
+        Assert.Equal("pending", store.Get(job.Id).State);
+        Assert.Equal(1, await Run("y\n"));
         Assert.Equal("published", store.Get(job.Id).State);
         Assert.Equal(0, promotions.Inspect(selection).Revision);
         var id = Path.GetFileName(job.Source)[4..];
@@ -617,14 +621,14 @@ public sealed class PublishPackageTests : IDisposable
         var signingKey = await File.ReadAllTextAsync(settings.SigningKeyPath);
         File.Delete(settings.SigningKeyPath);
         const string release = "demo/prod/stable/1.0.0/windows-x64";
-        Assert.Equal(1, await Run($"승인 {release}\n"));
+        Assert.Equal(1, await Run("y\n"));
         var job = Assert.Single(store.List());
         Assert.Equal("publishing", job.State);
         Assert.False(Directory.Exists(source));
         await File.WriteAllTextAsync(settings.SigningKeyPath, signingKey);
         Assert.Equal(1, await Run(""));
         Assert.Equal("publishing", store.Get(job.Id).State);
-        Assert.Equal(0, await Run($"승인 {release}\n"));
+        Assert.Equal(0, await Run("y\n"));
         Assert.Equal("published", Assert.Single(store.List()).State);
         Assert.Equal(release, Assert.Single(new ApprovedPublisher(store).List()).ReleaseId);
 
@@ -639,7 +643,7 @@ public sealed class PublishPackageTests : IDisposable
         var source = await MakeDrop(inbox, "shared", valid: true);
         const string first = "demo/prod/stable/1.0.0/windows-x64";
         Assert.Equal(0, await ReleaseAccept.RunFtpAsync(settings, source, null, null, true,
-            new StringReader($"승인 {first}\n"), new StringWriter(), true));
+            new StringReader("y\n"), new StringWriter(), true));
         var original = Assert.Single(store.List());
         await MakeDrop(inbox, "shared", valid: true, version: "2.0.0");
         await Assert.ThrowsAsync<IntakeOperationException>(() => FtpIntake.SubmitAsync(store, source, default));
@@ -654,7 +658,7 @@ public sealed class PublishPackageTests : IDisposable
         var other = await MakeDrop(inbox, "legacy-first", valid: true, version: "3.0.0");
         var intake = await FtpIntake.SubmitAsync(store, other, default);
         Assert.Equal(0, await ReleaseAccept.RunFtpAsync(settings, other, null, null, true,
-            new StringReader("승인 demo/prod/stable/3.0.0/windows-x64\n"), new StringWriter(), true));
+            new StringReader("y\n"), new StringWriter(), true));
         Assert.Equal("published", store.Get(intake.JobId).State);
     }
 
@@ -674,7 +678,7 @@ public sealed class PublishPackageTests : IDisposable
         Assert.Contains($"수동 | {ftp.UploadId} | {manual.Id} | --incoming-name", output.ToString());
         Assert.Equal(head, store.Authority.ReadSnapshot().Head.HeadSha256);
         Assert.Equal(0, await ReleaseAccept.RunAsync(settings, ftp.UploadId, null, true,
-            new StringReader("approve demo/prod/stable/2.0.0/windows-x64\n"), new StringWriter(), true, exactIncoming: true));
+            new StringReader("y\n"), new StringWriter(), true, exactIncoming: true));
         Assert.Equal("published", store.Get(manual.Id).State);
         Assert.Equal("pending", store.Get(http.Id).State);
         Assert.Equal("pending", store.Get(ftp.JobId).State);
@@ -688,7 +692,7 @@ public sealed class PublishPackageTests : IDisposable
         var manual = await store.IngestAsync(manualSource);
         var output = new StringWriter();
         Assert.Equal(1, await ReleaseAccept.RunFtpAsync(settings, null, id, null, true,
-            new StringReader("승인 demo/prod/stable/1.0.0/windows-x64\n"), output, true));
+            new StringReader("y\n"), output, true));
         Assert.DoesNotContain("게시 대상", output.ToString());
         Assert.Equal("pending", store.Get(manual.Id).State);
     }
@@ -713,7 +717,7 @@ public sealed class PublishPackageTests : IDisposable
         reopened.Retry(failed.JobId);
         const string release = "demo/prod/stable/1.0.0/windows-x64";
         Assert.Equal(0, await ReleaseAccept.RunFtpAsync(settings, null, failed.UploadId, "fixture", false,
-            new StringReader($"승인 {release}\n승격 {release}\n"), new StringWriter(), true));
+            new StringReader($"y\n승격 {release}\n"), new StringWriter(), true));
         Assert.False(Directory.Exists(failed.PreservedAt));
         Assert.Equal("published", reopened.Get(failed.JobId).State);
         Assert.Equal(release, Assert.Single(new ReleasePromotions(reopened).Snapshot().Events).ReleaseId);
@@ -808,7 +812,7 @@ public sealed class PublishPackageTests : IDisposable
     }
 
     private sealed class PromotionRaceReader(Action beforePromotion) : StringReader(
-        "승인 demo/prod/stable/1.0.0/windows-x64\n승격 demo/prod/stable/1.0.0/windows-x64\n")
+        "y\n승격 demo/prod/stable/1.0.0/windows-x64\n")
     {
         private int reads;
 

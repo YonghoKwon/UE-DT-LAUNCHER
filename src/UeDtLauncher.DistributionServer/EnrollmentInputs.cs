@@ -13,7 +13,7 @@ internal sealed class EnrollmentInputException(IReadOnlyList<string> issues) : E
 
 internal sealed record EnrollmentOptions(string Config, string Folder, string AddressSource, List<string> Grants, bool DryRun, bool AllowUpload = false,
     string? Request = null, string? Address = null, string? Confirmation = null, string? DisplayedRequestSha256 = null,
-    string? DisplayedRequestIdentity = null, bool ArchiveInboxRequest = false)
+    string? DisplayedRequestIdentity = null, bool ArchiveInboxRequest = false, bool IncludeLauncherTrack = true)
 {
     internal static EnrollmentOptions Parse(string[] args)
     {
@@ -25,6 +25,7 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
             if (option == "--error-details") continue;
             if (option == "--dry-run" && options.TryAdd(option, "")) continue;
             if (option == "--allow-upload" && options.TryAdd(option, "")) continue;
+            if (option == "--no-launcher-track" && options.TryAdd(option, "")) continue;
             if (option is not ("--config" or "--from" or "--grant" or "--address-source" or "--request" or "--address" or "--confirm"))
                 throw new EnrollmentInputException(["Unknown or duplicate option. See client-enroll --help."]);
             if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("--", StringComparison.Ordinal))
@@ -38,29 +39,32 @@ internal sealed record EnrollmentOptions(string Config, string Folder, string Ad
         var request = options.GetValueOrDefault("--request");
         var address = options.GetValueOrDefault("--address");
         var confirmation = options.GetValueOrDefault("--confirm");
-        if (!options.TryGetValue("--config", out var config) || grants.Count == 0)
-            throw new EnrollmentInputException(["Provide --config and at least one --grant."]);
+        var includeLauncher = !options.ContainsKey("--no-launcher-track");
+        if (!options.TryGetValue("--config", out var config) || !includeLauncher && grants.Count == 0)
+            throw new EnrollmentInputException(["--config와 허용할 트랙을 지정하세요. 런처 트랙은 기본으로 포함됩니다."]);
         if (request is not null)
         {
             if (options.ContainsKey("--from") || options.ContainsKey("--address-source") || dry == (confirmation is not null))
                 throw new EnrollmentInputException(["--request에는 --dry-run 또는 --confirm 중 하나를 지정하세요."]);
             if (address is null) throw new EnrollmentInputException(["별도로 확인한 허용 IP/CIDR을 --address에 지정하세요."]);
-            return new(config, "", "", grants, dry, upload, request, address, confirmation);
+            return new(config, "", "", grants, dry, upload, request, address, confirmation, IncludeLauncherTrack: includeLauncher);
         }
         if (!options.TryGetValue("--from", out var folder) || address is not null || confirmation is not null)
-            throw new EnrollmentInputException(["Provide --config, --from and at least one --grant."]);
+            throw new EnrollmentInputException(["등록 요청 폴더를 --from에 지정하세요."]);
         var source = options.GetValueOrDefault("--address-source", "observed");
         if (source != "observed" && !(source.StartsWith("file:", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(source[5..])))
             throw new EnrollmentInputException(["--address-source must be observed or file:<csv>."]);
-        return new(config, folder, source, grants, dry, upload);
+        return new(config, folder, source, grants, dry, upload, IncludeLauncherTrack: includeLauncher);
     }
 }
 
 internal sealed record EnrollmentCandidate(int Number, DeviceEnrollmentBundle Bundle, List<string> Addresses,
     IReadOnlyList<string>? AddressLabels = null, string? ServerObservedAddress = null, string? RequestSha256 = null);
 
-internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, List<ReleaseGrant> Grants, List<string> Errors, bool AllowUpload = false)
+internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, List<ReleaseGrant> Grants, List<string> Errors,
+    bool AllowUpload = false, bool LauncherTrackIsImplicit = false)
 {
+    internal const string LauncherTrack = "ue-dt-launcher:prod:stable";
     internal const int MaxBundles = 1000;
     private const int MaxBundleBytes = 16 * 1024;
 
@@ -88,7 +92,7 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         if (options.DisplayedRequestSha256 is not null && request.RequestSha256 != options.DisplayedRequestSha256)
             errors.Add("처음 표시한 등록 요청 파일이 바뀌었습니다. 요청과 주소를 처음부터 다시 확인하세요.");
         if (request.Addresses.Count == 0) errors.Add("별도로 확인한 허용 IP/CIDR을 입력하세요.");
-        return new([request], grants, errors, options.AllowUpload);
+        return WithDefaults([request], grants, errors, options);
     }
 
     internal static async Task<EnrollmentInputs> ReadAsync(EnrollmentOptions options)
@@ -127,7 +131,15 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
                 errors.Add($"Bundle {number}: invalid schema, identifiers or public key, or unreadable file.");
             }
         }
-        return new(candidates, grants, errors, options.AllowUpload);
+        return WithDefaults(candidates, grants, errors, options);
+    }
+
+    private static EnrollmentInputs WithDefaults(List<EnrollmentCandidate> candidates, List<ReleaseGrant> grants,
+        List<string> errors, EnrollmentOptions options)
+    {
+        var implicitLauncher = options.IncludeLauncherTrack && !options.Grants.Contains(LauncherTrack, StringComparer.Ordinal);
+        if (implicitLauncher) grants.Add(ParseGrant(LauncherTrack));
+        return new(candidates, grants, errors, options.AllowUpload, implicitLauncher);
     }
 
     internal static async Task<(DeviceEnrollmentBundle Bundle, string? AddressLabel, string RequestSha256, string? Identity, DateTime ReceivedEstimate)>

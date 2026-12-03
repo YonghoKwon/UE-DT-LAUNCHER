@@ -36,16 +36,16 @@ public sealed partial class OperationsConsole
         var developer = tracks.FirstOrDefault(row => row is { Environment: "dev", Channel: "beta" } &&
             general.Any(track => track.Project == row.Project));
         var ordinary = developer is null ? general.FirstOrDefault() : general.Single(row => row.Project == developer.Project);
-        var launcher = tracks.FirstOrDefault(row => row.Project == "ue-dt-launcher" && row is { Environment: "prod", Channel: "stable" });
         if (ordinary is not null) output.WriteLine($"일반 예시 {ordinary.Key}");
         if (developer is not null) output.WriteLine($"개발자 예시 {ordinary!.Key},{developer.Key}");
-        if (launcher is not null) output.WriteLine($"런처 업데이트를 함께 허용할 때 뒤에 ,{launcher.Key} 추가");
+        output.WriteLine($"런처 업데이트 기본 포함 · {EnrollmentInputs.LauncherTrack} · 빼려면 -launcher 입력");
 
         var label = "허용 트랙 번호 또는 직접 입력 (쉼표 구분)";
-        var answer = await PromptAsync(label + (tracks.Length == 1 ? " [1, Enter / 0 돌아가기]" : " [Enter 또는 0 돌아가기]"), token);
+        var answer = await PromptAsync(label + (tracks.Length == 1
+            ? " [Enter 1번 / 0 돌아가기]" : " [Enter 런처만 / 0 돌아가기]"), token);
         if (answer is null or "0") return null;
         if (answer == "" && tracks.Length == 1) answer = "1";
-        if (string.IsNullOrWhiteSpace(answer)) return null;
+        if (string.IsNullOrWhiteSpace(answer)) return [];
         var grants = new List<string>();
         foreach (var part in answer.Split(',', StringSplitOptions.TrimEntries))
         {
@@ -57,7 +57,7 @@ public sealed partial class OperationsConsole
             }
             else grants.Add(part);
         }
-        foreach (var grant in grants.Except(tracks.Select(track => track.Key), StringComparer.Ordinal))
+        foreach (var grant in grants.Where(grant => grant != "-launcher").Except(tracks.Select(track => track.Key), StringComparer.Ordinal))
             output.WriteLine($"직접 입력한 트랙 {grant}의 공개 릴리스가 현재 없습니다. 미리보기에서 부여할 권한을 확인하세요.");
         return grants;
     }
