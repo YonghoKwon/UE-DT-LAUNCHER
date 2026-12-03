@@ -4,11 +4,11 @@
 >
 > | 값 | 입력할 내용과 확인 위치 |
 > |---|---|
-> | `V` / `Previous` | 승인된 새 버전(예 `1.1.2`) / PC에서 현재 실행 중인 버전 |
+> | `V` | 승인된 새 버전(예 `1.1.2`). 현재 실행 버전은 설정 → 정보에서 기록합니다. 직접 교체 시 기본 EXE 빌드 버전은 명령이 읽습니다. |
 > | 서버 주소 / 운영 계정 | `<서버 주소>` / `<운영계정>` (비root). SSH 비밀번호와 2차 인증을 준비합니다. |
 > | FTP 수신 폴더 | `/home/<운영계정>/uedt-upload` (회차 공통) |
 > | `old_conf` | 직전 서버 반영에 사용한 `<기존 dt-setup.conf 절대 경로>`. 아래 3단계에서 후보를 찾습니다. |
-> | Windows PC1 / PC2 | 각 PC의 실제 실행 계정, `<바로가기 경로>`, `<런처 EXE 경로>`, `<설정 파일 경로>`, 서버 등록 ID. 아래 6단계 첫 명령에서 `TargetPath`와 `--config`를 조회합니다. |
+> | Windows PC1 / PC2 | 각 PC의 실제 실행 계정, `<바로가기 경로>`, `<런처 EXE 경로>`, `<설정 파일 경로>`, 쓰기 가능한 점검 로그 폴더, 서버 등록 ID. 아래 6단계 첫 명령에서 `TargetPath`와 `--config`를 조회합니다. |
 > | Linux | `<Linux 등록 계정>`, `/dt/uedt/launcher/UeDtLauncher`, `/dt/uedt/<Linux 호스트>/launcher.config.json`, 서버 등록 ID. 아래 7단계에서 경로와 설정 파일 소유자를 조회합니다. |
 > | 보관·전달 | `<다운로드 폴더>`, 승인된 Release 태그와 후보 SHA, 작업 시간, PC별 변경 전 버전, 점검 담당자 |
 
@@ -79,6 +79,7 @@ unit='ue-dt-distribution.service'
 server="$current/server-linux-x64/UeDtLauncher.DistributionServer"
 server_conf='/dt/config/server.json'
 logs="$HOME/uedt-update-logs/release-$V"
+backup_dir= key_proof=
 umask 077
 step() (
     label=$1; shift
@@ -168,33 +169,33 @@ step prepare-bundle prepare_bundle
 운영 서버 Bash에서 이전 활성 symlink를 `previous-release.txt`에 저장합니다. 암호화 백업은 `~/uedt-key-backup` 아래의 새 폴더에 생성합니다. 준비 명령은 암호를 묻지 않습니다.
 
 ```bash
-backup_root="$HOME/uedt-key-backup"; prepare_backup() { systemctl --user is-active "$unit" && (set -o noclobber; readlink -- "$current" >"$stage/previous-release.txt") && install -d -m 0700 -- "$backup_root" && mktemp -d "$backup_root/release-$V.XXXXXXXX" >"$stage/key-backup-dir.txt"; }; if step prepare-backup prepare_backup; then backup_dir=$(cat -- "$stage/key-backup-dir.txt"); fi
+backup_root="$HOME/uedt-key-backup"; backup_dir= key_proof=; prepare_backup() { systemctl --user is-active "$unit" && (set -o noclobber; readlink -- "$current" >"$stage/previous-release.txt") && install -d -m 0700 -- "$backup_root" && mktemp -d "$backup_root/release-$V.XXXXXXXX" >"$stage/key-backup-dir.txt"; }; if step prepare-backup prepare_backup; then backup_dir=$(cat -- "$stage/key-backup-dir.txt"); fi
 ```
 
 **각 블록은 한 줄만 실행하고 암호 입력이 끝날 때까지 기다립니다.** 여러 줄을 한꺼번에 붙이면 다음 명령 줄이 암호 입력으로 들어갈 수 있습니다. 첫 명령의 백업 암호는 두 번, 다음 명령의 검증 암호는 한 번 입력합니다. 암호는 승인된 비밀 보관 경로에 별도로 저장합니다.
 
 ```bash
-[[ -d $backup_dir ]] && step key-backup "$setup" key-backup --output "$backup_dir/signing.pem" --config "$setup_conf"
+key_proof=; [[ -d $backup_dir ]] && step key-backup "$setup" key-backup --output "$backup_dir/signing.pem" --config "$setup_conf"
 ```
 
 ```bash
-keys=("$backup_dir"/signing-*.pem); verify_key() { [[ ${#keys[@]} == 1 && -f ${keys[0]} ]] && "$setup" key-verify --backup "${keys[0]}" --config "$setup_conf" && sha256sum -- "${keys[0]}"; }; step key-verify verify_key
+key_proof=; verify_key() { local result status; local keys=("$backup_dir"/signing-*.pem); [[ -d $backup_dir && ${#keys[@]} == 1 && -f ${keys[0]} ]] || return 1; result=$("$setup" key-verify --backup "${keys[0]}" --config "$setup_conf" 2>&1); status=$?; printf '%s\n' "$result"; [[ $status == 0 ]] && grep -q '^PASS signing key proof' <<<"$result" && sha256sum -- "${keys[0]}"; }; if step key-verify verify_key; then key_proof="$stage/$backup_dir"; fi
 ```
 
 **정상**은 `✅ prepare-backup`, `✅ key-backup`, `✅ key-verify`와 검증 로그의 `PASS signing key proof`입니다. 백업 폴더 생성, 암호 재입력, 백업 파일명이나 공개키 검증이 실패하면 이 단계에서 멈춥니다. 이전 경로 기록을 덮어쓰지 않고 키 백업만 다시 시도할 때는 새 백업 폴더를 할당합니다. [서명 키 백업과 복구](maintenance.md)
 
 ### 4-3. 갱신과 원복
 
-운영 서버 Bash에서 다운타임을 알린 뒤 실행합니다. 갱신 중 서비스가 잠깐 중단됩니다. 업데이트 시작 전에 이전 경로와 키 검증 기록을 확인합니다.
+운영 서버 Bash에서 다운타임을 알린 뒤 실행합니다. 갱신 중 서비스가 잠깐 중단됩니다. 같은 Bash에서 이 작업의 키 검증을 성공시킨 뒤 갱신합니다. 갱신을 다시 시도하면 `key-verify`를 다시 실행합니다. 새 SSH 세션이면 2단계의 변수 먼저 설정하고 `backup_dir=$(cat -- "$stage/key-backup-dir.txt")`로 이번 백업을 지정한 뒤 검증부터 다시 실행합니다.
 
 ```bash
-update_server() { local previous now; previous=$(cat -- "$stage/previous-release.txt") && [[ -n $previous && $(readlink -- "$current") == "$previous" ]] && grep -q '^PASS signing key proof' "$logs"/key-verify.*.log && "$setup" check --config "$setup_conf" && "$setup" update --config "$setup_conf" && "$setup" verify --config "$setup_conf" && systemctl --user is-active "$unit" && now=$(readlink -- "$current") && [[ -n $now && $now != "$previous" ]] && printf 'before=%s\nafter=%s\n' "$previous" "$now"; }; step update-server update_server
+update_server() { local previous now; [[ -n $backup_dir && $key_proof == "$stage/$backup_dir" ]] || { printf '이 Bash에서 이번 백업의 key-verify를 완료하세요.\n'; return 1; }; previous=$(cat -- "$stage/previous-release.txt") && [[ -n $previous && $(readlink -- "$current") == "$previous" ]] && "$setup" check --config "$setup_conf" && "$setup" update --config "$setup_conf" && "$setup" verify --config "$setup_conf" && systemctl --user is-active "$unit" && now=$(readlink -- "$current") && [[ -n $now && $now != "$previous" ]] && printf 'before=%s\nafter=%s\n' "$previous" "$now"; }; step update-server update_server; key_proof=
 ```
 
 **정상**은 `✅ update-server`입니다. `verify` 로그에서 서명 challenge와 서비스 확인을 확인할 수 있습니다. 인증 정보 없이 조회한 Catalog의 HTTP `401`은 정상입니다. 실패하면 아래 읽기 전용 명령으로 실제 활성 경로를 확인합니다. 이전 경로가 활성이고 서비스가 정상이라면 원인을 조치합니다. 새 게시본이 선택된 상태에서 원복이 승인됐으면 다음 한 줄을 실행합니다. 경로를 읽을 수 없거나 호환성 검사에 막히면 지원 ID, 이전 경로와 로그를 운영 책임자에게 전달합니다. [서버 유지보수](maintenance.md)
 
 ```bash
-if now=$(readlink -- "$current" 2>/dev/null) && systemctl --user is-active --quiet "$unit" 2>/dev/null; then printf '✅ active · %s\n' "$now"; else printf '❌ 서비스 또는 활성 게시본 확인 · %s\n' "$logs"; fi
+server_status() { readlink -- "$current" && systemctl --user is-active "$unit"; }; step server-status server_status
 ```
 
 ```bash
@@ -237,13 +238,48 @@ promote_launchers() { local os revision before after; local -a track; for os in 
 
 ### 5-4. 등록 PC별 권한 확인
 
-운영 서버 Bash에서 등록 ID를 모르면 `step list-registered "$server" client list --json --config "$server_conf"`를 실행합니다. 로그의 `clientId`와 `addresses`를 등록 기록과 대조합니다. 아래 등록 ID를 PC1, PC2, Linux 순으로 바꿔 한 줄을 실행하면 현재 자격과 `ue-dt-launcher:prod:stable`의 전체 버전 권한을 확인합니다.
+운영 서버 Bash에서 등록 ID를 모르면 `step list-registered "$server" client list --json --config "$server_conf"`를 실행합니다. 로그의 `clientId`와 `addresses`를 등록 기록과 대조합니다. 아래 등록 ID를 PC1, PC2, Linux 순으로 바꿉니다. PC별로 모든 행을 확인해 폐기되지 않은 등록에 유효한 키가 하나 이상 있으며 그 정책에 `ue-dt-launcher:prod:stable` 전체 버전 권한이 있는지 확인합니다.
 
 ```bash
-pc_ids=('<PC1 등록 ID>' '<PC2 등록 ID>' '<Linux 등록 ID>'); pc_log=$(mktemp "$logs/grants.XXXXXXXX.log") && if "$server" client list --json --config "$server_conf" >"$pc_log" 2>"$pc_log.err"; then python3 -c 'import json,sys; clients={c["clientId"]:c for c in json.load(open(sys.argv[1]))}; rows=[clients.get(i,{}) for i in sys.argv[2:]]; flags=[bool(c) and not any(c.get(k) for k in ("expired","keyRevoked","clientRevoked")) and any((g["projectId"],g["environment"],g["channel"])==("ue-dt-launcher","prod","stable") and not g["versions"] for g in c.get("grants",[])) for c in rows]; print(" · ".join(("✅" if ok else "❌")+" "+i for i,ok in zip(sys.argv[2:],flags))+" · "+sys.argv[1]); sys.exit(not all(flags))' "$pc_log" "${pc_ids[@]}"; else printf '❌ 등록 PC 조회 · %s.err\n' "$pc_log"; tail -n 5 -- "$pc_log.err"; fi
+pc_ids=('<PC1 등록 ID>' '<PC2 등록 ID>' '<Linux 등록 ID>')
+check_pc_grants() (
+    pc_log=$(mktemp "$logs/grants.XXXXXXXX.log") || { printf '❌ 등록 PC 로그 생성 실패\n'; return 1; }
+    if "$server" client list --json --config "$server_conf" >"$pc_log" 2>"$pc_log.err"; then
+        python3 - "$pc_log" "${pc_ids[@]}" 2>>"$pc_log.err" <<'PY'
+import json
+import sys
+from collections import defaultdict
+
+log, *client_ids = sys.argv[1:]
+with open(log) as source:
+    rows_by_client = defaultdict(list)
+    for row in json.load(source):
+        rows_by_client[row["clientId"]].append(row)
+
+def has_launcher_track(row):
+    return any((grant["projectId"], grant["environment"], grant["channel"]) ==
+               ("ue-dt-launcher", "prod", "stable") and grant["versions"] == []
+               for grant in row["grants"])
+
+def permitted(rows):
+    return not any(row["clientRevoked"] for row in rows) and any(
+        row["keyId"] and not row["keyRevoked"] and not row["expired"] and has_launcher_track(row)
+        for row in rows)
+
+results = [permitted(rows_by_client[client_id]) for client_id in client_ids]
+print(" · ".join(("✅" if ok else "❌") + " " + client_id
+                 for client_id, ok in zip(client_ids, results)) + " · " + log)
+sys.exit(not all(results))
+PY
+        status=$?
+        [[ $status == 0 || ! -s $pc_log.err ]] && return "$status"
+    fi
+    printf '❌ 등록 PC 조회 · %s.err\n' "$pc_log"; tail -n 5 -- "$pc_log.err"; return 1
+)
+check_pc_grants
 ```
 
-**정상**은 세 ID 모두 `✅`인 한 줄입니다. `❌`이면 로그에서 먼저 등록 ID·만료·폐기를 확인합니다. 유효한 등록에 트랙만 빠졌다면 5-5를 수행합니다.
+**정상**은 세 ID 모두 `✅`인 한 줄입니다. 키가 없거나 유효한 키가 모두 폐기·만료된 PC, 폐기된 PC, 권한이 누락된 PC는 `❌`입니다. 로그에서 등록 ID와 모든 키 상태를 확인합니다. 유효한 등록에 트랙만 빠졌다면 5-5를 수행합니다.
 
 ### 5-5. 누락 권한 추가
 
@@ -266,11 +302,36 @@ pc_ids=('<PC1 등록 ID>' '<PC2 등록 ID>' '<Linux 등록 ID>'); pc_log=$(mktem
 
 ### 경로 찾기
 
-PC1과 PC2 각각의 실제 사용자로 일반 Windows PowerShell을 엽니다. 탐색기에서 런처 바로가기를 찾고 **경로로 복사**를 사용해 아래 `$Shortcut`을 바꿉니다. `TargetPath`와 `--config`를 읽어서 현재 파일이 존재하는지 확인합니다.
+PC1과 PC2 각각의 실제 사용자로 일반 Windows PowerShell을 엽니다. 탐색기에서 런처 바로가기를 찾고 **경로로 복사**를 사용해 아래 `$Shortcut`을 바꿉니다. `$CheckLogDir`에는 사용자가 쓸 수 있는 폴더의 절대 경로를 지정합니다. PC2에서 C:를 사용할 수 없으면 E:를 지정합니다. `TargetPath`와 `--config`를 읽어서 현재 파일이 존재하는지 확인합니다.
 
 ```powershell
 $Shortcut = '<바로가기 .lnk 절대 경로>'
-try { $ErrorActionPreference = 'Stop'; $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut); $Launcher = $Link.TargetPath; $Arg = [regex]::Match($Link.Arguments, '(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|(\S+))'); $Config = if ($Arg.Groups[1].Success) { $Arg.Groups[1].Value } else { $Arg.Groups[2].Value }; if (!(Test-Path -LiteralPath $Shortcut -PathType Leaf) -or !$Launcher -or !$Config -or !(Test-Path -LiteralPath $Launcher -PathType Leaf) -or !(Test-Path -LiteralPath $Config -PathType Leaf)) { throw '바로가기, TargetPath 또는 --config 파일을 확인하세요.' }; "✅ TargetPath=$Launcher · --config=$Config" } catch { "❌ $($_.Exception.Message)" }
+$CheckLogDir = '<쓰기 가능한 점검 로그 폴더>'
+function New-LauncherCheckLog($Name) {
+    [IO.Directory]::CreateDirectory($CheckLogDir) | Out-Null
+    $Path = Join-Path $CheckLogDir ($Name + '-' + [guid]::NewGuid().ToString('N') + '.log')
+    New-Item -ItemType File -Path $Path -ErrorAction Stop | Out-Null
+    $Path
+}
+$ShortcutLog = $null
+$Launcher = $Config = $null
+try {
+    $ErrorActionPreference = 'Stop'
+    $ShortcutLog = New-LauncherCheckLog 'shortcut'
+    "Shortcut=$Shortcut" | Set-Content -LiteralPath $ShortcutLog -Encoding UTF8
+    if (!(Test-Path -LiteralPath $Shortcut -PathType Leaf)) { throw '바로가기 파일을 확인하세요.' }
+    $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
+    $Arg = [regex]::Match($Link.Arguments, '(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|(\S+))')
+    $ConfigPath = if ($Arg.Groups[1].Success) { $Arg.Groups[1].Value } else { $Arg.Groups[2].Value }
+    "TargetPath=$($Link.TargetPath)`nConfig=$ConfigPath" | Add-Content -LiteralPath $ShortcutLog -Encoding UTF8
+    if (!$Link.TargetPath -or !$ConfigPath -or !(Test-Path -LiteralPath $Link.TargetPath -PathType Leaf) -or !(Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw 'TargetPath 또는 --config 파일을 확인하세요.' }
+    $Launcher = $Link.TargetPath
+    $Config = $ConfigPath
+    "✅ TargetPath=$Launcher · --config=$Config · $ShortcutLog"
+} catch {
+    if ($ShortcutLog) { $_ | Out-String | Add-Content -LiteralPath $ShortcutLog -Encoding UTF8 -ErrorAction SilentlyContinue }
+    "❌ $($_.Exception.Message) · $ShortcutLog"
+}
 ```
 
 **정상**은 두 파일의 경로가 표시되는 `✅`입니다. 바로가기가 없거나 상대 경로를 사용하면 탐색기에서 런처 폴더의 `*config*.json`을 검색하고 등록 기록에 있는 실제 설정의 절대 경로를 지정합니다. [Windows 시작과 바로가기](../clients/windows.md#시작과-바로가기)
@@ -281,21 +342,39 @@ try { $ErrorActionPreference = 'Stop'; $Link = (New-Object -ComObject WScript.Sh
 2. 다운로드 준비가 끝나면 트레이에서 **완전 종료**를 선택합니다. 같은 바로가기를 다시 엽니다.
 3. **설정 → 정보**에서 목표 버전을 확인합니다. 목표 버전이면 8단계로 이동합니다.
 
-**실패 시** 이전 버전 그대로이면 5-4의 권한과 5-3의 권장판을 먼저 확인합니다. 런처 폴더의 `logs`와 `launcher-update-state\general.json`을 보존하고 시각·지원 ID를 기록합니다. 아래 명령은 자체 업데이트 슬롯 상태를 한 줄로 읽습니다. 자동 업데이트를 다시 실행하더라도 파일과 슬롯을 임의로 삭제하지 않습니다.
+**실패 시** 이전 버전 그대로이면 5-4의 권한과 5-3의 권장판을 먼저 확인합니다. 런처 폴더의 `logs`와 `launcher-update-state\general.json`을 보존하고 시각·지원 ID를 기록합니다. 같은 PowerShell에서 목표 `$V`를 설정하고 아래 블록으로 활성 슬롯을 확인합니다. 경로를 직접 찾았다면 `$Launcher`에 그 절대 경로를 먼저 설정합니다. 자동 업데이트를 다시 실행하더라도 파일과 슬롯을 임의로 삭제하지 않습니다.
 
 ```powershell
-try { $StatePath = Join-Path (Split-Path -Parent $Launcher) 'launcher-update-state\general.json'; $State = Get-Content -Raw -LiteralPath $StatePath -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop; if ($State.active.version -eq $V -and !$State.pending) { "✅ active=$($State.active.version)" } else { "❌ active=$($State.active.version) · pending=$($State.pending.version) · $StatePath" } } catch { "❌ $($_.Exception.Message)" }
+$V = '1.1.2'
+$SlotLog = $null
+try {
+    $ErrorActionPreference = 'Stop'
+    $SlotLog = New-LauncherCheckLog 'slot'
+    "Goal=$V`nLauncher=$Launcher" | Set-Content -LiteralPath $SlotLog -Encoding UTF8
+    if ($V -notmatch '^\d+\.\d+\.\d+$') { throw '목표 버전을 지정하세요.' }
+    $StatePath = Join-Path (Split-Path -Parent $Launcher) 'launcher-update-state\general.json'
+    "StatePath=$StatePath" | Add-Content -LiteralPath $SlotLog -Encoding UTF8
+    $RawState = Get-Content -Raw -LiteralPath $StatePath
+    $RawState | Add-Content -LiteralPath $SlotLog -Encoding UTF8
+    $State = $RawState | ConvertFrom-Json
+    if ($State.active.version -eq $V -and !$State.pending) { "✅ active=$($State.active.version) · $SlotLog" }
+    else { "❌ active=$($State.active.version) · pending=$($State.pending.version) · $SlotLog" }
+} catch {
+    if ($SlotLog) { $_ | Out-String | Add-Content -LiteralPath $SlotLog -Encoding UTF8 -ErrorAction SilentlyContinue }
+    "❌ $($_.Exception.Message) · $SlotLog"
+}
 ```
 
-이 명령 전에 `$V = '1.1.2'`의 값을 목표 버전으로 설정합니다. 자동 업데이트를 시작할 때 사용한 기본 EXE는 그대로 남을 수 있습니다. 1.1.1 반영 때 PC1과 PC2 모두 자동 업데이트가 완료되지 않았습니다. 당시 실행 중인 1.1.0은 결과를 표시하지 않았고 원인은 미확정입니다.
+`active.version`은 자체 업데이트 슬롯 버전입니다. 기본 EXE 파일은 이전 버전으로 남을 수 있습니다. 1.1.1 반영 때 PC1과 PC2 모두 자동 업데이트가 완료되지 않았습니다. 당시 실행 중인 1.1.0은 결과를 표시하지 않았고 원인은 미확정입니다.
 
 ### 자동 업데이트 실패 시 직접 교체
 
 Windows 사용자가 **완전 종료**한 뒤, 승인된 같은 Release의 일반용 `launcher-win-x64.zip`과 `.sha256`을 받습니다. PC2처럼 E:만 쓸 수 있으면 ZIP과 `.sha256`을 접근 가능한 E: 경로에 받고, 아래 작업 폴더와 임시 디렉터리는 기존 EXE의 폴더 안에 둡니다. 입력을 바꾼 뒤 같은 PowerShell에서 실행합니다. Windows PowerShell 5.1 이상을 사용합니다. [구형 PowerShell 절차](../clients/windows.md#구형-powershell에서-zip-확인과-교체)
 
+기본 EXE에 직접 `--build-info`를 호출하면 활성 슬롯으로 연결될 수 있습니다. 아래 명령은 교체 대상 파일을 별도 이름으로 복사해 그 사본에서 `--build-info`를 읽고 기본 EXE 자체 버전으로 백업 이름을 정합니다. **설정 → 정보**와 슬롯 상태의 버전은 자동 업데이트 결과 확인에 사용합니다.
+
 ```powershell
 $V = '1.1.2'
-$Previous = '<현재 기본 EXE 버전>'
 $Launcher = '<런처 EXE 경로>'
 $Zip = '<launcher-win-x64.zip 절대 경로>'
 $ErrorActionPreference = 'Stop'
@@ -309,13 +388,11 @@ function Read-LauncherBuild($Exe, $Name) {
 function Assert-LauncherClosed {
     if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }
 }
-$Work = $null
+$Work = $Backup = $null
 try {
     Assert-LauncherClosed
-    if ($Previous -notmatch '^\d+\.\d+\.\d+$' -or $V -notmatch '^\d+\.\d+\.\d+$' -or $Previous -eq $V) { throw '대상 버전과 현재 버전을 확인하세요.' }
+    if ($V -notmatch '^\d+\.\d+\.\d+$') { throw '대상 버전을 확인하세요.' }
     if (!(Test-Path -LiteralPath $Launcher -PathType Leaf) -or (Split-Path -Leaf $Launcher) -ne 'UeDtLauncher.exe') { throw '일반 런처의 EXE 경로를 확인하세요.' }
-    $Backup = "$Launcher.$Previous.bak"
-    if (Test-Path -LiteralPath $Backup) { throw "기존 백업을 보존하세요. $Backup" }
     $Work = Join-Path (Split-Path -Parent $Launcher) ('company-update-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $Work | Out-Null
     $Expected = ((Get-Content -Raw -LiteralPath "$Zip.sha256").Trim() -split '\s+')[0]
@@ -326,15 +403,23 @@ try {
     $OldTemp, $OldTmp = $env:TEMP, $env:TMP
     try {
         $env:TEMP = $env:TMP = $Work
-        $Installed = Read-LauncherBuild $Launcher 'previous'
-        if (($Installed.version -split '\+')[0] -ne $Previous -or $Installed.edition -ne 'General') { throw "기본 EXE 버전 또는 에디션 확인 필요. 현재=$($Installed.version) $($Installed.edition)" }
+        $Probe = Join-Path $Work 'UeDtLauncher.bootstrap-probe.exe'
+        [IO.File]::Copy($Launcher, $Probe, $false)
+        $OriginalHash = (Get-FileHash -LiteralPath $Probe -Algorithm SHA256).Hash
+        $Installed = Read-LauncherBuild $Probe 'bootstrap'
+        $Previous = ($Installed.version -split '\+')[0]
+        if ($Previous -notmatch '^\d+\.\d+\.\d+$' -or $Installed.edition -ne 'General' -or $Installed.platform -ne 'windows-x64') { throw "기본 EXE 빌드 확인 필요. 현재=$($Installed.version) $($Installed.edition) $($Installed.platform)" }
+        $BackupPath = "$Launcher.$Previous.bak"
+        if (Test-Path -LiteralPath $BackupPath) { throw "기존 백업을 보존하세요. $BackupPath" }
         Expand-Archive -LiteralPath $Zip -DestinationPath $Unpacked
         $Candidate = Join-Path $Unpacked 'UeDtLauncher.exe'
         $Build = Read-LauncherBuild $Candidate 'candidate'
         if (($Build.version -split '\+')[0] -ne $V -or $Build.edition -ne 'General' -or $Build.platform -ne 'windows-x64') { throw '후보의 버전, 일반 에디션 또는 Windows x64가 일치하지 않습니다.' }
         $CandidateHash = (Get-FileHash -LiteralPath $Candidate -Algorithm SHA256).Hash
         Assert-LauncherClosed
-        [IO.File]::Replace($Candidate, $Launcher, $Backup)
+        if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $OriginalHash) { throw '점검 이후 기본 EXE가 변경됐습니다. 경로를 다시 확인하세요.' }
+        [IO.File]::Replace($Candidate, $Launcher, $BackupPath)
+        $Backup = $BackupPath
         if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $CandidateHash) { throw '교체 후 EXE 해시 확인에 실패했습니다.' }
     } finally { $env:TEMP = $OldTemp; $env:TMP = $OldTmp }
     "✅ $V EXE 교체 · 백업 $Backup · 로그 $Work"
@@ -400,7 +485,7 @@ else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
 | 3. 트레이 | 버전 표시 없음 | |
 | 4. 설치 후 앱 시작 | 다음 반영 때 확인 | |
 | 5. 메모리 | PC2 창 약 200 MB 이상 · 트레이 약 188 MB | |
-| 6. PC2 일반 권한 | 일반 사용자로 런처 실행 확인 | |
+| 6. PC2 일반 권한 | 사용자 현장 확인(12-03). 관리자 권한 없이 런처 실행 정상 | |
 
 ## 9. 실패 지점별 확인과 복구
 
