@@ -23,7 +23,7 @@ public static partial class Program
         var (report, _) = await LauncherDoctor.RunWithConnectionAsync(configPath, online, null, default,
             validateDisplay: online && LauncherBuildInfo.Profile == "developer" ? LauncherBuildInfo.RequireClientRegistration : null);
         if (online)
-            report = report with { LauncherUpdate = LauncherUpdateDiagnostics.Read(LauncherUpdateStartup.BaseDirectory, configPath) };
+            report = report with { LauncherUpdate = await LauncherUpdateDiagnostics.ReadForDoctorAsync(LauncherUpdateStartup.BaseDirectory, configPath) };
         var output = outputPath is null ? null : PrepareQueryOutput(outputPath, configPath,
             report.Checks.Any(check => check.Name == "config" && check.Success) ? await ReadClientDisplayAsync(configPath) : null);
         if (format == "text")

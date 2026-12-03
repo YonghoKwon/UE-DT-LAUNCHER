@@ -80,7 +80,7 @@ internal static class LauncherUpdateDiagnostics
                 using var document = RuntimeStatePersistence.ReadSnapshot(path);
                 if (document is null) return null;
                 var check = document.Deserialize<Entry>(JsonFiles.Options)?.Check;
-                if (check is { CheckedUtc: not null, Reason: not null, HttpStatus: null or >= 100 and <= 599 } &&
+                if (check is { CheckedUtc: not null, Reason: not null, HttpStatus: null or >= 100 and <= 599, CurrentPathCheck: false } &&
                     Reasons.TryGetValue(check.Reason, out var reason) && check.Result == Outcome(reason) &&
                     ValidPathFailure(check.PathFailure, reason))
                     return check;
@@ -88,6 +88,31 @@ internal static class LauncherUpdateDiagnostics
             catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
             return new(null, "unavailable", "diagnostic-read", null);
         }
+    }
+
+    internal static async Task<LauncherUpdateCheck> ReadForDoctorAsync(string root, string configPath,
+        CancellationToken cancellationToken = default)
+    {
+        var saved = Read(root, configPath);
+        try
+        {
+            if (LauncherUpdateStartup.IsManagedRoot(root)) return saved;
+            var config = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken, readOnly: true,
+                validateDisplay: OperatingSystem.IsWindows()
+                    ? LauncherBuildInfo.RequireGuiRegistration : LauncherBuildInfo.RequireClientRegistration);
+            if (config.TargetPlatform == LauncherBuildInfo.Platform && PortableLauncherUpdate.Eligible(config))
+                new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile)
+                    .CheckProtectedPaths(config, configPath);
+        }
+        catch (LauncherUpdatePathException error)
+        {
+            // Keep the write barrier when a protected namespace cannot be resolved.
+            // Doctor can still report the failure by validating the current paths without writing.
+            var current = Result(LauncherUpdateReason.ProtectedPath, error);
+            if (current.PathFailure != saved.PathFailure) return current with { CurrentPathCheck = true };
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested && LauncherUpdateStartup.Expected(error)) { }
+        return saved;
     }
 
     private static string MaskPath(string? path) => path is null ? "unavailable" : "masked-" + Hash(path)[..12];

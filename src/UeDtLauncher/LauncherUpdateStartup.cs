@@ -676,8 +676,9 @@ internal static class LauncherUpdateStartup
     }
 
     internal static bool IsManagedRoot(string root, string? overrideInstallRoot = null) =>
-        SafePath.IsInside(ManagedLauncherPathLayout.SystemDefault().InstallRoot, root, SafePath.FileSystemComparison) ||
-        SafePath.IsInside(overrideInstallRoot ?? ManagedLauncherPathLayout.Current().InstallRoot, root, SafePath.FileSystemComparison);
+        SafePath.IsInside(ManagedLauncherPathLayout.SystemInstallRoot(), root, SafePath.FileSystemComparison) ||
+        ((overrideInstallRoot ?? ManagedLauncherPathLayout.OverrideInstallRoot()) is { } customRoot &&
+            SafePath.IsInside(customRoot, root, SafePath.FileSystemComparison));
 
     private static int PeerPid(NamedPipeServerStream pipe)
     {

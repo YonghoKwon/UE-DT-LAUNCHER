@@ -277,6 +277,101 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("relative-data")]
+    [InlineData(@"C:relative-data")]
+    [InlineData(@"\relative-data")]
+    [InlineData("C:\\bad\0path")]
+    public void WindowsBearerAndUpdateProtectionRejectUnresolvedProgramData(string programData)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var previousLookup = ManagedLauncherPathLayout.WindowsFolderLookup.Value;
+        var previousRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
+        Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", null);
+        ManagedLauncherPathLayout.WindowsFolderLookup.Value = (folder, options) =>
+        {
+            Assert.Equal(Environment.SpecialFolderOption.DoNotVerify, options);
+            return folder == Environment.SpecialFolder.CommonApplicationData ? programData : Environment.GetFolderPath(folder, options);
+        };
+        try
+        {
+            Assert.Throws<UnauthorizedAccessException>(() => CredentialStore.Read("fixture"));
+            Assert.Throws<UnauthorizedAccessException>(() => CredentialStore.Save("fixture", "synthetic-token"));
+            Assert.False(LauncherUpdateStartup.IsManagedRoot(fixture.Root));
+            var failure = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config));
+            Assert.Equal("managedCredentials", failure.Item);
+            Assert.IsType<UnauthorizedAccessException>(failure.InnerException);
+
+            var redirected = Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory);
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = (folder, options) =>
+                folder == Environment.SpecialFolder.CommonApplicationData ? redirected : Environment.GetFolderPath(folder, options);
+            Assert.Equal(Path.Combine(redirected, "UE-DT Launcher", "credentials"), ManagedLauncherPathLayout.Current().CredentialRoot);
+            Assert.Null(CredentialStore.Read("fixture"));
+            failure = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config));
+            Assert.Equal("managedCredentials", failure.Item);
+            Assert.Equal(PortableLauncherUpdate.VersionsDirectory, failure.UpdateDirectory);
+            Assert.IsType<InvalidDataException>(failure.InnerException);
+        }
+        finally
+        {
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = previousLookup;
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", previousRoot);
+        }
+    }
+
+    [Fact]
+    public async Task DoctorShowsLivePathFailureWhenBothDiagnosticStoresAreBlocked()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var blockedPreferences = Path.Combine(fixture.Root, "prefs-file");
+        File.WriteAllText(blockedPreferences, "protected content");
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        fixture.Config.TargetPlatform = LauncherBuildInfo.Platform;
+        fixture.Config.Security.EnforceCatalogFreshness = true;
+        await JsonFiles.WriteAsync(configPath, fixture.Config);
+        var originalConfig = File.ReadAllText(configPath);
+
+        var previousLookup = ManagedLauncherPathLayout.WindowsFolderLookup.Value;
+        var previousRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
+        var previousPreferences = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", null);
+        Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, blockedPreferences);
+        ManagedLauncherPathLayout.WindowsFolderLookup.Value = (folder, options) =>
+            folder == Environment.SpecialFolder.CommonApplicationData ? "" : Environment.GetFolderPath(folder, options);
+        try
+        {
+            var error = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config, configPath));
+            const LauncherUpdateReason phase = LauncherUpdateReason.ProtectedPath;
+            var check = LauncherUpdateDiagnostics.Result(phase, error);
+            LauncherUpdateDiagnostics.Write(fixture.Root, configPath, check, phase, error, fixture.Config);
+            Assert.Null(LauncherUpdateDiagnostics.Read(fixture.Root, configPath).PathFailure);
+
+            var observed = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath);
+            Assert.True(observed.CurrentPathCheck);
+            Assert.NotNull(observed.CheckedUtc);
+            Assert.Equal("protected-path", observed.Reason);
+            Assert.Equal(check.PathFailure, observed.PathFailure);
+            Assert.Equal("managedCredentials", observed.PathFailure!.Item);
+            Assert.Equal("unavailable", observed.PathFailure.MaskedPath);
+            Assert.Equal(nameof(UnauthorizedAccessException), observed.PathFailure.ErrorType);
+            Assert.Contains("managedCredentials", observed.FormatPathFailure());
+            Assert.Null((await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath + ".other")).PathFailure);
+            Assert.Empty(Directory.GetDirectories(fixture.Root, "launcher-update-diagnostics-*"));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "launcher-update-state")));
+            Assert.Equal(originalConfig, File.ReadAllText(configPath));
+            Assert.Equal("protected content", File.ReadAllText(blockedPreferences));
+        }
+        finally
+        {
+            ManagedLauncherPathLayout.WindowsFolderLookup.Value = previousLookup;
+            Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", previousRoot);
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, previousPreferences);
+        }
+    }
+
+    [Theory]
     [InlineData("update-lock")]
     [InlineData("storage-lock")]
     [InlineData("storage-inventory")]

@@ -641,7 +641,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             ("manifestPublicKeyPath", Optional(config.ManifestPublicKeyPath)),
             ("selfUpdate.installDir", config.SelfUpdate?.InstallDir),
             ("portableCredentials", CredentialPath("portableCredentials", () => DeviceCredentials.StorageLayout(config)?.CredentialRoot)),
-            ("managedCredentials", CredentialPath("managedCredentials", ManagedLauncherPathLayout.CredentialRootForPathProtection))
+            ("managedCredentials", CredentialPath("managedCredentials", () => ManagedLauncherPathLayout.Current().CredentialRoot))
         };
         foreach (var (item, configuredPath) in protectedPaths.Concat(config.Security.TrustedSigningKeys
                      .Select(key => ("trustedSigningKeys.publicKeyPath", (string?)key.PublicKeyPath))))

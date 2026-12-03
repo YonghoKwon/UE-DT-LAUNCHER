@@ -244,48 +244,45 @@ public sealed record ManagedLauncherPathLayout(
     string LogRoot,
     string CredentialRoot)
 {
+    internal static readonly AsyncLocal<Func<Environment.SpecialFolder, Environment.SpecialFolderOption, string>?> WindowsFolderLookup = new();
+
     public static ManagedLauncherPathLayout Current()
     {
-        var overrideRoot = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
-        if (!string.IsNullOrWhiteSpace(overrideRoot))
-        {
-            var root = Path.GetFullPath(overrideRoot);
-            return UnderRoot(root, root);
-        }
-
-        return SystemDefault();
+        return OverrideInstallRoot() is { } root ? UnderRoot(root, root) : SystemDefault();
     }
 
-    internal static string CredentialRootForPathProtection()
+    internal static string? OverrideInstallRoot()
     {
-        if (!OperatingSystem.IsWindows() ||
-            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT")))
-            return Current().CredentialRoot;
+        var value = Environment.GetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT");
+        return string.IsNullOrWhiteSpace(value) ? null : Path.GetFullPath(value);
+    }
 
-        // The update only needs to compare names. A missing or inaccessible known
-        // folder must not be interpreted as a relative credential path.
-        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify);
-        if (!Path.IsPathFullyQualified(programData))
-            throw new UnauthorizedAccessException("The Windows ProgramData path is unavailable.");
-        return Path.Combine(programData, "UE-DT Launcher", "credentials");
+    internal static string SystemInstallRoot() => OperatingSystem.IsWindows()
+        ? WindowsLauncherRoot(Environment.SpecialFolder.ProgramFiles) : "/opt/ue-dt-launcher";
+
+    private static string WindowsLauncherRoot(Environment.SpecialFolder folder)
+    {
+        // Use the same absolute known-folder name for protection and for actual storage I/O.
+        try
+        {
+            var lookup = WindowsFolderLookup.Value ?? Environment.GetFolderPath;
+            var path = lookup(folder, Environment.SpecialFolderOption.DoNotVerify);
+            if (Path.IsPathFullyQualified(path)) return Path.GetFullPath(Path.Combine(path, "UE-DT Launcher"));
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            throw new UnauthorizedAccessException("The Windows launcher known folder is unavailable.", error);
+        }
+        throw new UnauthorizedAccessException("The Windows launcher known folder is unavailable.");
     }
 
     internal static ManagedLauncherPathLayout SystemDefault()
     {
         if (OperatingSystem.IsWindows())
-        {
-            var dataRoot = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "UE-DT Launcher");
-            var installRoot = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "UE-DT Launcher");
-            return UnderRoot(installRoot, dataRoot);
-        }
+            return UnderRoot(SystemInstallRoot(), WindowsLauncherRoot(Environment.SpecialFolder.CommonApplicationData));
 
         return new ManagedLauncherPathLayout(
-            "/opt/ue-dt-launcher",
+            SystemInstallRoot(),
             "/etc/ue-dt-launcher",
             "/var/lib/ue-dt-launcher/state",
             "/var/lib/ue-dt-launcher/apps",

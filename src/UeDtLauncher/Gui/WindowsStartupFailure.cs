@@ -41,6 +41,8 @@ public static partial class Program
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                 var report = LauncherDoctor.RunAsync(startup.ConfigPath, online: true, cancellationToken: timeout.Token)
                     .GetAwaiter().GetResult();
+                report = report with { LauncherUpdate = LauncherUpdateDiagnostics.ReadForDoctorAsync(
+                    LauncherUpdateStartup.BaseDirectory, startup.ConfigPath, timeout.Token).GetAwaiter().GetResult() };
                 diagnostic = DoctorPresentation.FormatText(report);
             }
             catch (Exception ex)
