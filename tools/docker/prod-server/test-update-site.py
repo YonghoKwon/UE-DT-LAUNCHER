@@ -130,6 +130,17 @@ def inject(site, failure, args):
     raise SystemExit(module["main"]())
 
 
+def verify_rollback(output, state, previous):
+    rollback = output.split("원복 · ", 1)[1].splitlines()[0].strip()
+    terminal_run(["bash", "-c", rollback], [], True)
+    assert os.readlink("/dt/publish/dt-current") == previous and state()["rolled_back"]
+    for platform in ("windows-x64", "linux-x64"):
+        promoted = json.loads(server("promotion", "inspect", "--project-id", "ue-dt-launcher",
+                                     "--environment", "prod", "--channel", "stable", "--platform", platform))
+        assert promoted["recommendedRelease"] == TRACK_NAME + platform
+    print("PASS 1.1.2 → 1.1.3 → 1.1.2, 양 OS 승격·PC 권한·키 증명·원복 일치")
+
+
 def main(first_bundle, archive):
     assert os.getuid() != 0
     home = Path.home()
@@ -177,6 +188,21 @@ def main(first_bundle, archive):
 
         def job_ids():
             return sorted(row["id"] for row in json.loads(server("list")))
+
+        bootstrap = Path("/tmp/site-bootstrap.sh")
+        entry = wizard
+        if bootstrap.is_file():
+            shell = bootstrap.read_text(encoding="utf-8").replace("<승인된 서버 번들 SHA-256>", sha)
+            entry = ["bash", "-c", shell]
+        if os.environ.get("UE_DT_SITE_REHEARSAL_CLEAN") == "1":
+            assert bootstrap.is_file()
+            output = terminal_run(entry, approve + passphrases, True)
+            assert len(job_ids()) == 2 and state()["completed"] == 9
+            assert "서버 1.1.2 → 1.1.3" in output and "런처 권한 추가 확인" in output
+            assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in [upload, *upload.iterdir()])
+            verify_rollback(output, state, previous)
+            print("PASS 부트스트랩 한 번 실행으로 9단계 완료")
+            return
 
         def fail_step(number, label, command, input_lines=()):
             output = terminal_run(command, input_lines, False)
@@ -253,22 +279,10 @@ exec /usr/bin/python3 "$@"
         second_preview = json.loads(server("client", "add-launcher-track", "--plan-json"))
         assert second_preview["count"] == 0 and state()["pc_result"] == [
             {"clientId": "site-fixture-pc", "status": "이미 있음"}]
-        bootstrap = Path("/tmp/site-bootstrap.sh")
-        if bootstrap.is_file():
-            shell = bootstrap.read_text(encoding="utf-8").replace("<승인된 서버 번들 SHA-256>", sha)
-            output = terminal_run(["bash", "-c", shell], approve, True)
-        else:
-            output = terminal_run(wizard, approve, True)
+        output = terminal_run(entry, approve, True)
         assert "서버 1.1.2 → 1.1.3" in output and state()["completed"] == 9
         assert job_ids() == jobs, "Completed run duplicated an intake job"
-        rollback = output.split("원복 · ", 1)[1].splitlines()[0].strip()
-        terminal_run(["bash", "-c", rollback], [], True)
-        assert os.readlink("/dt/publish/dt-current") == previous and state()["rolled_back"]
-        for platform in ("windows-x64", "linux-x64"):
-            promoted = json.loads(server("promotion", "inspect", "--project-id", "ue-dt-launcher",
-                                         "--environment", "prod", "--channel", "stable", "--platform", platform))
-            assert promoted["recommendedRelease"] == TRACK_NAME + platform
-        print("PASS 1.1.2 → 1.1.3 → 1.1.2, 양 OS 승격·PC 권한·키 증명·원복 일치")
+        verify_rollback(output, state, previous)
 
 
 if __name__ == "__main__":

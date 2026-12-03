@@ -81,6 +81,8 @@ LANG=C.utf8 UE_DT_SITE_REHEARSAL=/tmp/test-update-site.py bash /tmp/test-dt-setu
 
 정상 결과는 1~9단계의 실패와 재개, 1.1.2 → 1.1.3 → 1.1.2, 두 OS 승격, 키 암호 불일치 후 백업 검증, 중복 접수 없음입니다. 후보가 선택된 직후의 강제 중단은 테스트 프로세스에서만 주입합니다. 실패 시 컨테이너를 보존하고 비root 계정의 `uedt-update-logs/release-1.1.3`을 확인하세요.
 
+별도 새 컨테이너에서 같은 명령에 `UE_DT_SITE_REHEARSAL_CLEAN=1`을 추가하면 실패 주입 없이 가이드의 한 줄로 9단계를 한 번에 실행하고, 결과의 원복 명령까지 확인합니다.
+
 ## 서버 한눈에 보기 검증
 
 게시한 Linux x64 서버 실행 파일을 Rocky 8.4 시험 컨테이너에 복사합니다. `dt-setup.Dockerfile` 이미지의 `uedt-fixture` 계정과 비어 있는 ext4 또는 XFS `/dt` 볼륨을 사용합니다. 아래 명령은 시험 컨테이너 안에서 실행합니다.
