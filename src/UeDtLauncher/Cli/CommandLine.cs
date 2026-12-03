@@ -114,7 +114,7 @@ public static partial class Program
                 output.WriteLine("사용법: UeDtLauncher " + DoctorUsage);
                 output.WriteLine("설정과 준비 상태를 점검합니다. --online을 붙이면 서버 연결도 점검합니다.");
                 output.WriteLine("--summary는 이 PC의 버전, 업데이트 결과, 설치 위치, 미완료 작업을 보여 줍니다.");
-                output.WriteLine("기본 출력은 JSON입니다. 터미널에서 읽으려면 --format text를 지정하세요.");
+                output.WriteLine("기본 출력은 JSON이며 --summary는 기본으로 텍스트를 표시합니다.");
                 output.WriteLine("예: UeDtLauncher doctor --config ./launcher.config.json --format text");
                 return true;
             case "list":
