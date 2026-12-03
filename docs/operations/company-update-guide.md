@@ -401,7 +401,9 @@ try {
         $DoctorExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($State.active.manifestHash)\UeDtLauncher.exe"
     }
     if (!(Test-Path -LiteralPath $DoctorExe -PathType Leaf)) { throw '실행 중인 런처의 경로를 확인하세요.' }
-    & $DoctorExe --powershell doctor --online --config $Config --format text 2>&1 | Out-File -LiteralPath $DoctorLog -Encoding utf8
+    & $DoctorExe --powershell doctor --online --config $Config --format text 2>&1 |
+        ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.ToString() } else { ConvertFrom-Json -InputObject $_ } } |
+        Out-File -LiteralPath $DoctorLog -Encoding utf8
     if ($LASTEXITCODE -ne 0) { throw "doctor 종료 $LASTEXITCODE" }
     "✅ doctor · $DoctorLog"
 } catch {
@@ -432,6 +434,7 @@ function Assert-LauncherClosed {
     if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }
 }
 $Work = $Backup = $null
+$ReplaceLog = New-LauncherCheckLog 'replace'
 try {
     Assert-LauncherClosed
     if ($V -notmatch '^\d+\.\d+\.\d+$') { throw '대상 버전을 확인하세요.' }
@@ -441,6 +444,7 @@ try {
     $Expected = ((Get-Content -Raw -LiteralPath "$Zip.sha256").Trim() -split '\s+')[0]
     $Actual = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash
     "expected=$Expected`nactual=$Actual" | Set-Content -LiteralPath (Join-Path $Work 'zip-hash.log')
+    "work=$Work`nexpected=$Expected`nactual=$Actual" | Set-Content -LiteralPath $ReplaceLog -Encoding utf8
     if ($Expected -notmatch '^[0-9a-fA-F]{64}$' -or $Expected -ne $Actual) { throw '교체용 ZIP 해시가 일치하지 않습니다.' }
     $Unpacked = Join-Path $Work 'unpacked'
     $OldTemp, $OldTmp, $OldBundle = $env:TEMP, $env:TMP, $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR
@@ -461,14 +465,15 @@ try {
         Assert-LauncherClosed
         if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $OriginalHash) { throw '점검 이후 기본 EXE가 변경됐습니다. 경로를 다시 확인하세요.' }
         if ($CandidateHash -eq $OriginalHash) {
-            "✅ $V 이미 최신 · 로그 $Work"
+            "✅ $V 이미 최신 · $ReplaceLog"
         } else {
             $BackupPath = "$Launcher.$Previous.bak"
             if (Test-Path -LiteralPath $BackupPath) { throw "기존 백업을 보존하세요. $BackupPath" }
             [IO.File]::Replace($Candidate, $Launcher, $BackupPath)
             $Backup = $BackupPath
             if ((Get-FileHash -LiteralPath $Launcher -Algorithm SHA256).Hash -ne $CandidateHash) { throw '교체 후 EXE 해시 확인에 실패했습니다.' }
-            "✅ $V EXE 교체 · 백업 $Backup · 로그 $Work"
+            "백업=$Backup" | Add-Content -LiteralPath $ReplaceLog -Encoding utf8
+            "✅ $V EXE 교체 · 백업 $Backup · $ReplaceLog"
         }
     } finally {
         $env:TEMP = $OldTemp
@@ -476,8 +481,8 @@ try {
         $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $OldBundle
     }
 } catch {
-    if ($Work -and (Test-Path -LiteralPath $Work)) { $_ | Out-String | Set-Content -LiteralPath (Join-Path $Work 'failure.log') }
-    "❌ $($_.Exception.Message) · $Work"
+    $_ | Out-String | Add-Content -LiteralPath $ReplaceLog -Encoding utf8
+    "❌ $($_.Exception.Message) · $ReplaceLog"
 }
 ```
 
