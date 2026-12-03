@@ -70,3 +70,12 @@
 |---|---|
 | `SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget` | 기존 재개 성공 검증을 유지한다. 오래된 등록 설정 형태, 기존 보관과 새 보관의 경로 충돌, 커밋 후 오류 및 보관 실패 안내를 추가했다. |
 | `FailedArchiveMovePreservesOriginalRecordAndKeepsRelocationBlocked` | CLI 정리와 재배치 창의 정리에서 실패를 주입하고 원래 기록과 차단 유지, 재시도 성공, 보관 후 재생성 거부를 확인한다. |
+
+### Astra 수정 후보 검증
+
+후보 `fb2af7bbadb966d8f8a5d3f032be6a0622d9d016` · 기반 main `7d5edb880167bf3931abb016ae1facdce9fbb1c0` · 2026-12-03 KST · Windows x64 빌드 26300.
+
+- Release 빌드 경고 0건. 집중 시험 28개와 Windows 전체 2,186개 통과. 실물 C:와 D: 고정 NTFS에서 교차 볼륨 필터 시험 5개 통과. 전체·필터에서 실패와 건너뜀은 0개.
+- 고정 후보 General EXE SHA-256 `664d54d325c70f534493e14add63a5263b2b0cd86547f7a1f120b13539c17efc`. 보관 경로 충돌을 만든 합성 실패 기록의 정리 버튼을 눌러 오류와 지원 ID를 확인했다. 설정·설치 버전 파일·실패 기록 바이트는 보존됐다. 같은 작업을 재개하니 설치 완료, 보관 오류와 지원 ID가 함께 표시됐으며 상태 다시 확인으로 이어졌다. 단순 폴더를 저장하고 설치한 뒤 기존 `.previous` 아래 빈 폴더를 선택하니 확인 창을 열기 전에 차단했다. 현재 설정·설치와 보관 파일은 유지됐다.
+- 첫 자동 조작 스크립트의 명령 이름 충돌은 제품 입력 전에 발견해 수정했다. 네이티브 폴더 선택에서 현재 폴더와 같은 경로 제출이 제한 시간 안에 닫히지 않은 시도가 있었다. 별도 빈 폴더를 고른 뒤 저장·설치·보관 충돌을 관측했다. 시험 앱과 서버를 종료한 뒤 공유 PC 슬롯을 반환했다.
+- [수정 코드 후보의 CI 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47015947304). 이전 중간 head의 CI는 1.1.0 산출물에서 확인한 필드 차이를 시험 입력에 반영하면서 대체됐다.
