@@ -90,11 +90,16 @@ clients = {row["clientId"]: row for row in section["data"] if row["revoked"] is 
 if section["verdict"] != "정상" or not clients:
     errors.append("등록 PC 확인: " + section["summary"])
 missing = set(sys.argv[4].split()) - clients.keys()
-ungranted = {name for name, row in clients.items() if row["hasLauncherTrack"] is not True}
+def can_update(row):
+    return row["hasLauncherTrack"] is True and any(
+        (grant["projectId"], grant["environment"], grant["channel"]) == ("ue-dt-launcher", "prod", "stable")
+        and (not grant["versions"] or expected in grant["versions"]) for grant in row["grants"])
+
+ungranted = {name for name, row in clients.items() if not can_update(row)}
 if missing:
     errors.append("확인할 PC 누락 또는 폐기: " + ", ".join(sorted(missing)))
 if ungranted:
-    errors.append("런처 트랙 권한 누락: " + ", ".join(sorted(ungranted)))
+    errors.append("런처 트랙 권한 누락: {} · 대상 버전 {}".format(", ".join(sorted(ungranted)), expected))
 if errors:
     sys.exit("\n".join(errors))
 PY
@@ -330,7 +335,7 @@ if [[ -n ${backup_dir:-} ]] && "$setup" key-backup --output "$backup_dir/signing
 ( set -o pipefail; keys=("${backup_dir:-}"/signing-*.pem); if [[ -n ${backup_dir:-} && ${#keys[@]} == 1 && -f ${keys[0]} && $(readlink -f -- /dt/publish/dt-current) == "$previous" ]] && ( "$setup" key-verify --backup "${keys[0]}" --config "$conf" --korean-prompts --site-previous "$previous" --site-candidate "$candidate" && "$setup" update --config "$conf" --site-previous "$previous" --site-candidate "$candidate" && "$setup" verify --config "$conf" && systemctl --user is-active ue-dt-distribution.service && [[ $(readlink -f -- /dt/publish/dt-current) == "$candidate" ]] ) >>"$reapply_log" 2>&1; then overview_report "$V" '서버 재갱신'; else printf '❌ 서버 재갱신 · 준비와 로그 확인 · %s\n' "${reapply_log:-로그 없음}"; exit 1; fi )
 ```
 
-**정상** · `✅ 서버 재갱신 · 서버·양 OS 권장판 1.1.3 · 등록 PC 권한 정상`. **실패 시** · 재갱신 로그와 `overview` 로그를 확인합니다. 서버가 이미 1.1.3이면 누락된 OS의 [접수·승격](release.md#검증-후-승격) 또는 [등록 PC 런처 권한](../enrollment.md#기존-pc에-런처-트랙-추가)을 완료한 다음 4단계로 최종 판정합니다. 서버 갱신을 다시 시도할 때는 키를 다시 검증합니다.
+**정상** · `✅ 서버 재갱신 · 서버·양 OS 권장판 1.1.3 · 등록 PC 권한 정상`. **실패 시** · 재갱신 로그와 `overview` 로그를 확인합니다. 서버가 이미 1.1.3이면 누락된 OS의 [접수·승격](release.md#검증-후-승격) 또는 [등록 PC 런처 권한](../enrollment.md#기존-pc에-런처-트랙-추가)을 완료한 다음 4단계로 최종 판정합니다. 권한에 버전 제한이 있으면 1.1.3을 허용하는지 확인합니다. 서버 갱신을 다시 시도할 때는 키를 다시 검증합니다.
 
 초기 반영을 수동으로 해야 할 때는 같은 버전의 검증된 번들·설정을 준비하고 키 백업과 검증, 서버 갱신·확인, 양 OS 접수·승격, PC 권한 확인 순으로 수행합니다. [기존 수동 반영 절차 전문](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/404fdbe9f129f1a5372fbca7ca689aafc961aa2b/docs/operations/company-update-guide.md#수동-반영-기록--111--112) · [서버 운영](server.md) · [배포 게시와 승격](release.md#검증-후-승격)
 
