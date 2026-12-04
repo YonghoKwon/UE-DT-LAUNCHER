@@ -59,8 +59,6 @@ public static partial class Program
 
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder!));
         var move = Has(args, "--move-installed");
-        if (move && layout is not null && layout != currentLayout)
-            throw new CliArgumentException("설치 구조 전환과 기존 설치의 재설치를 각각 진행해 주세요.");
         if (!move && layout is null && simple is null &&
             SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(configuredRoot), destination))
         {
@@ -86,6 +84,8 @@ public static partial class Program
                 throw new InvalidDataException("새 위치에 설치할 서명된 배포를 확인할 수 없습니다.");
             exact = selected.SelectedRelease;
         }
+        if (move && layout is not null && layout != currentLayout)
+            throw new CliArgumentException("설치 구조 전환과 기존 설치의 재설치를 각각 진행해 주세요.");
         var context = new LauncherUiOperationContext(false, project, exact?.Environment ?? display.Environment, exact?.Channel ?? display.Channel,
             display.TargetPlatform, exact is null ? display.VersionPolicy : "exact", exact?.Version ?? display.RequestedVersion, exact);
         var relocation = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
