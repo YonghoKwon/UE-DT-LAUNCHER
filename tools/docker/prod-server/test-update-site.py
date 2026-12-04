@@ -355,7 +355,7 @@ def main(first_bundle, archive):
         fail_step(2, "업로드 확인과 권한 정리", wizard)
         saved_linux.rename(linux)
         if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
-            opaque = home / ".site-opaque"
+            opaque = safe_old.parent.parent / ".site-opaque"
             opaque_candidate = safe_old.parent.parent / "release-opaque"
             opaque.rename(opaque_candidate)
             rejected = fail_step(3, "현재 서버와 직전 설정", wizard)

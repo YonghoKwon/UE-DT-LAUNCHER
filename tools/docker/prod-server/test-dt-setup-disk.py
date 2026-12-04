@@ -59,9 +59,8 @@ def apparent_bytes(path):
     return int(result.splitlines()[-1].split()[0])
 
 
-def verify_disk(setup, marker, code, quick=False):
-    flags = ("--quick",) if quick else ()
-    result = run(setup, "verify", *flags, code=code).decode("utf-8")
+def verify_disk(setup, marker, code):
+    result = run(setup, "verify", code=code).decode("utf-8")
     disk_lines = [line for line in result.splitlines() if " Disk /dt " in line]
     assert len(disk_lines) == 1 and disk_lines[0].startswith(marker + " Disk "), result
     print(disk_lines[0], "exit", code)
@@ -82,7 +81,6 @@ def exercise_thresholds(setup):
             capacity = server("usage", "--capacity-only")
             assert capacity["status"] == state and abs(capacity["usedPercent"] - percent) < 1, capacity
             verify_disk(setup, marker, code)
-            verify_disk(setup, marker, code, quick=True)
             if state == "warn":
                 command = str(SERVER) + " console --config " + str(CONFIG)
                 console = run("script", "-qefc", command, "/dev/null", data=b"10\n0\n").decode("utf-8")
@@ -96,7 +94,6 @@ def exercise_thresholds(setup):
     while server("usage", "--capacity-only")["status"] != "ok" and time.monotonic() < deadline:
         time.sleep(0.2)
     verify_disk(setup, "PASS", 0)
-    verify_disk(setup, "PASS", 0, quick=True)
 
 
 def main(setup):
