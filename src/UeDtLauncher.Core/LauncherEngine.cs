@@ -47,7 +47,9 @@ public sealed class LauncherEngine : IDisposable
         _echoToConsole = echoToConsole;
         _ownsHttpClient = httpClient is null;
         _readRetry = readRetry ?? new();
-        _readRetry.ReportWait = seconds => Log("RateLimitWait", DistributionReadRetry.WaitMessage(seconds));
+        _readRetry.ReportWait = seconds =>
+            Report(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds),
+                Performance: PerformanceMetrics, RetryAfterSeconds: seconds));
         _httpClient = httpClient ?? SecureHttpClientFactory.Create(config, _readRetry);
         if (httpClient is not null) _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
     }

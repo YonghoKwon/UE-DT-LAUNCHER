@@ -115,7 +115,7 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
     private static TimeSpan Fallback(int retry) => TimeSpan.FromSeconds(1 << Math.Min(retry, 4));
     private static int Seconds(TimeSpan duration) => (int)Math.Clamp(Math.Ceiling(duration.TotalSeconds), 0, 86400);
     internal static string WaitMessage(int seconds) =>
-        $"서버 요청 한도에 도달했습니다. 서버 대기 (429) · 약 {seconds}초 뒤 자동으로 다시 확인합니다.";
+        $"서버 요청 한도에 도달했습니다. 약 {seconds}초 뒤 자동으로 다시 확인합니다.";
     private static HttpStatusFailureException Exhausted(int seconds) =>
         new("rate-limited", HttpStatusCode.TooManyRequests, seconds);
 

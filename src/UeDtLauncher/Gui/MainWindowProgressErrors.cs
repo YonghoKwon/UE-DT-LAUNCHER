@@ -23,7 +23,7 @@ public sealed partial class MainWindow : Window
             _downloadRate.Reset();
             _presentation.DownloadDetails = null;
             _presentation.WaitingForServer = true;
-            SetStatus(p.Message);
+            SetStatus(p.RetryAfterSeconds is { } seconds ? $"서버 대기 (429) · 약 {seconds}초 뒤 다시 확인합니다." : p.Message);
             AppendLog(p.Message);
             return;
         }

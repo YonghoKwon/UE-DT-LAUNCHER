@@ -61,7 +61,9 @@ public sealed partial class MainWindow
         if (!work.ShowInstall) return;
         var status = work.Applying ? "설치 마무리 중" : progress.Stage switch
         {
-            "RateLimitWait" => progress.Message,
+            "RateLimitWait" => progress.RetryAfterSeconds is { } seconds
+                ? $"서버 대기 (429) · 약 {seconds}초"
+                : "서버 요청 한도 대기 중",
             "Verify" => "파일 검증 및 설치 준비 중",
             "Download" => "다운로드 중",
             "Retry" => "다운로드 재시도 중",

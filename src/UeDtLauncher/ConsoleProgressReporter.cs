@@ -106,7 +106,9 @@ public sealed class ConsoleProgressReporter
     }
 
     private static string FormatPlainLine(LauncherProgress progress) =>
-        progress.Percent.HasValue
+        progress.Stage == "RateLimitWait" && progress.RetryAfterSeconds is { } seconds
+            ? $"[RateLimitWait] 서버 대기 (429) · 약 {seconds}초 뒤 다시 확인합니다."
+            : progress.Percent.HasValue
             ? $"[{progress.Stage}] {progress.Message} ({progress.Percent:0}%)"
             : $"[{progress.Stage}] {progress.Message}";
 

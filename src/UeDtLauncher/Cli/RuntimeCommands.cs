@@ -106,7 +106,7 @@ public static partial class Program
         try
         {
             var readRetry = new DistributionReadRetry(seconds =>
-                reporter.Report(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+                reporter.Report(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds), RetryAfterSeconds: seconds)));
             await ResolveCatalogForCliAsync(config, (stage, message, percent) => reporter.Report(new LauncherProgress(stage, message, percent)),
                 readRetry, cancel.Token);
             var id = Get(args, "--operation-id") ?? Guid.NewGuid().ToString("N");
