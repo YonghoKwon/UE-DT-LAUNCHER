@@ -64,7 +64,7 @@ public sealed class ClientEnrollmentTests
             {
                 Assert.Equal(fixture.Root, Path.GetDirectoryName(quarantine));
                 Directory.Move(quarantine, quarantine + "-original");
-                Directory.CreateDirectory(quarantine, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                AuthorityDisk.ReserveInitializationDirectory(quarantine, requireNew: true);
                 substituted = Path.Combine(quarantine, Path.GetFileName(request));
                 File.WriteAllBytes(substituted, expected);
             };
