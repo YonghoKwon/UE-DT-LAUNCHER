@@ -1285,8 +1285,6 @@ def verify(config, state, quick=False):
         print("PASS signed challenge at {}".format(endpoint))
     print("PASS {} service".format(state["boot"]))
     check_version(state["active"])
-    if quick:
-        return True
     server = Path(state["active"]) / SERVER
     if "usage [--capacity-only]" not in output(server, "--help"):
         print("PASS Disk /dt {} (legacy bundle)".format(disk()))
@@ -1295,6 +1293,9 @@ def verify(config, state, quick=False):
     status = disk_report.get("status")
     levels = {"ok": "PASS", "warn": "WARN", "critical": "FAIL"}
     need(status in levels, "Disk status is unavailable from the active server bundle.")
+    if quick and status == "ok":
+        print("PASS Disk /dt capacity")
+        return True
     print("{} Disk /dt {:.2f}% used, {} bytes available, largest ZIP {} bytes{}".format(
         levels[status], disk_report["usedPercent"], disk_report["freeBytes"], disk_report["largestZipBytes"],
         " ({})".format(", ".join(disk_report["reasons"])) if disk_report["reasons"] else ""))
@@ -1554,7 +1555,7 @@ def main():
     parser.add_argument("--site-previous", help="Require the recorded prior publish for a site update or rollback")
     parser.add_argument("--site-candidate", help="Require the publish from the approved site bundle")
     parser.add_argument("--korean-prompts", action="store_true", help="Display signing backup prompts in Korean")
-    parser.add_argument("--quick", action="store_true", help="Check the active service and publish without disk usage reporting")
+    parser.add_argument("--quick", action="store_true", help="Check the active service, publish and capacity with a short disk summary")
     args = parser.parse_args()
     key_command = args.operation.startswith("key-")
     if (bool(args.output) != (args.operation == "key-backup") or

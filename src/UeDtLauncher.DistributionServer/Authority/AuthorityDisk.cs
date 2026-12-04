@@ -496,7 +496,7 @@ internal static class AuthorityDisk
     [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     private static extern int Statx(int descriptor, string path, int flags, uint mask, out InitializationFileStat stat);
     [DllImport("libc", EntryPoint = "geteuid")]
-    private static extern uint EffectiveUserId();
+    internal static extern uint EffectiveUserId();
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct InitializationFileStat

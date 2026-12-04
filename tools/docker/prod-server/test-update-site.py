@@ -163,6 +163,55 @@ def check_overview_guide():
         print("PASS guide overview {} {:.3f}s".format(status, time.monotonic() - start))
 
 
+def check_pinned_permissions(site, work):
+    module = runpy.run_path(str(site))
+    parent = work / "selected-parent"
+    replacement = work / "replacement-parent"
+    parked = work / "original-parent"
+    for path in (parent, replacement):
+        path.mkdir(mode=0o700)
+        (path / "target").mkdir(mode=0o700)
+        (path / "target").chmod(0o775)
+    original_open = os.open
+
+    def swap_after_open(path, flags, *args, **kwargs):
+        descriptor = original_open(path, flags, *args, **kwargs)
+        if path == "target" and kwargs.get("dir_fd") is not None:
+            parent.rename(parked)
+            replacement.rename(parent)
+        return descriptor
+
+    os.open = swap_after_open
+    try:
+        module["private_directory"](parent / "target", None)
+    except module["UpdateError"] as error:
+        assert "경로가 변경" in str(error) and str(parent / "target") in str(error)
+    else:
+        raise AssertionError("Permission repair accepted a replaced parent")
+    finally:
+        os.open = original_open
+    assert all(stat.S_IMODE((path / "target").stat().st_mode) == 0o775 for path in (parent, parked))
+    print("PASS permission repair refused a replaced parent and preserved both modes")
+
+
+def check_quick_capacity(entry, state_file):
+    config = Path("/dt/config/server.json")
+    original = config.read_bytes()
+    recorded = state_file.read_bytes()
+    try:
+        critical = json.loads(original.decode("utf-8"))
+        critical["diskWarning"] = {"warnUsedPercent": 0, "criticalUsedPercent": 1}
+        config.write_text(json.dumps(critical), encoding="utf-8")
+        output = terminal_run(entry, [], False)
+        verdict = next(line for line in output.splitlines() if line.startswith("❌ 반영 후 확인 ·"))
+        log = Path(verdict.rsplit(" · ", 1)[1]).read_text(encoding="utf-8")
+        assert "FAIL Disk /dt" in log and "used-percent-critical" in log
+        assert state_file.read_bytes() == recorded
+    finally:
+        config.write_bytes(original)
+    print("PASS quick site verification fails on configured critical disk usage without changing the receipt")
+
+
 def main(first_bundle, archive):
     assert os.getuid() != 0
     if os.environ.get("UE_DT_SITE_REHEARSAL_NOEXEC") == "1":
@@ -238,6 +287,7 @@ def main(first_bundle, archive):
         transition = "서버 {} → {}".format(PREVIOUS, TARGET)
 
         if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
+            check_pinned_permissions(site, work)
             root = safe_old.parent.parent
             logs = state_file.parent.parent
             logs.mkdir(mode=0o775)
@@ -280,6 +330,8 @@ def main(first_bundle, archive):
                 assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in
                            (root, logs, safe_old.parent, safe_old, root_backup))
             check_overview_guide()
+            if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
+                check_quick_capacity(entry, state_file)
             verify_rollback(output, state, previous)
             check_password_logs()
             print("PASS 부트스트랩 한 번 실행으로 9단계 완료")
@@ -302,6 +354,15 @@ def main(first_bundle, archive):
         linux.rename(saved_linux)
         fail_step(2, "업로드 확인과 권한 정리", wizard)
         saved_linux.rename(linux)
+        if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
+            opaque = home / ".site-opaque"
+            opaque_candidate = safe_old.parent.parent / "release-opaque"
+            opaque.rename(opaque_candidate)
+            rejected = fail_step(3, "현재 서버와 직전 설정", wizard)
+            assert str(opaque_candidate) in rejected and "직전 설정 후보를 확인할 수 없습니다." in rejected
+            assert opaque_candidate.stat().st_uid != os.getuid() and stat.S_IMODE(opaque_candidate.stat().st_mode) == 0o000
+            opaque_candidate.rename(opaque)
+            print("PASS unreadable previous bundle stops automatic search with its path")
         duplicate = safe_old.parent.parent / "release-duplicate"
         shutil.copytree(str(safe_old), str(duplicate / BUNDLE))
         assert "후보 2개" in fail_step(3, "현재 서버와 직전 설정", wizard)

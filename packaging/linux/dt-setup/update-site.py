@@ -89,53 +89,94 @@ def digest(path):
     return result.hexdigest()
 
 
-def safe_path(path, is_directory=False, fix=False, log=None, allow_shared_write=False, private=False):
+@contextmanager
+def pinned_parent(path, for_change):
+    require(path.is_absolute() and path.anchor == "/" and ".." not in path.parts and path.name,
+            "절대 경로를 확인하세요. " + str(path))
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    current = Path("/")
+    try:
+        for part in (*path.parts[1:-1], None):
+            if for_change:
+                info = os.fstat(fd)
+                require(info.st_uid in (0, os.getuid()) and
+                        (not info.st_mode & 0o022 or info.st_mode & stat.S_ISVTX),
+                        "상위 폴더 소유자와 쓰기 권한을 확인하세요. {} · 확인: ls -ld -- {}".format(
+                            current, shlex.quote(str(current))))
+            if part is not None:
+                current /= part
+                try:
+                    child = os.open(part, flags, dir_fd=fd)
+                except OSError as error:
+                    raise OSError(error.errno, error.strerror, str(current)) from error
+                os.close(fd)
+                fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def safe_path(path, is_directory=False, fix=False, log=None, allow_shared_write=False,
+              private=False, missing_ok=False, create=False):
     kind = stat.S_IFDIR if is_directory else stat.S_IFREG
     quoted = shlex.quote(str(path))
     inspect = " · 확인: ls -ld -- " + quoted
+    preserve = " · 보관: mv -i -- {} {}".format(quoted, shlex.quote(str(path) + ".saved"))
     try:
-        entry = path.lstat()
-        preserve = " · 보관: mv -i -- {} {}".format(quoted, shlex.quote(str(path) + ".saved"))
-        require(stat.S_IFMT(entry.st_mode) == kind and entry.st_uid == os.getuid() and
-                (is_directory or entry.st_nlink == 1) and path.resolve() == path,
-                "운영 계정 소유의 실제 경로가 필요합니다. {}{}{}".format(
-                    quoted, inspect, preserve if fix or allow_shared_write else ""))
-        fd = os.open(str(path), os.O_PATH | os.O_NOFOLLOW |
-                     (os.O_DIRECTORY if is_directory else 0))
-    except (OSError, RuntimeError):
-        raise UpdateError("경로를 열 수 없습니다. " + quoted + inspect)
-    try:
-        info = os.fstat(fd)
-        require(stat.S_IFMT(info.st_mode) == kind and info.st_uid == os.getuid() and
-                (is_directory or info.st_nlink == 1) and os.path.samestat(entry, info) and path.resolve() == path,
-                "확인 중 경로가 변경됐습니다. " + quoted + inspect)
-        mode = stat.S_IMODE(info.st_mode)
-        required = 0o700 if private else mode & ~0o022
-        if mode != required:
-            command = "chmod {} -- {}".format("700" if private else "go-w", quoted)
-            if fix:
+        with pinned_parent(path, fix or create) as parent:
+            if create:
                 try:
+                    os.mkdir(path.name, mode=0o700, dir_fd=parent)
+                except FileExistsError:
+                    pass
+            fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+            try:
+                info = os.fstat(fd)
+                require(stat.S_IFMT(info.st_mode) == kind and info.st_uid == os.getuid() and
+                        (is_directory or info.st_nlink == 1),
+                        "운영 계정 소유의 실제 경로가 필요합니다. {}{}{}".format(
+                            quoted, inspect, preserve if fix or allow_shared_write else ""))
+                mode = stat.S_IMODE(info.st_mode)
+                required = 0o700 if private else mode & ~0o022
+                if mode == required:
+                    return info
+                command = "chmod {} -- {}".format("700" if private else "go-w", quoted)
+                if not fix:
+                    require(allow_shared_write, "공유 쓰기 권한이 있는 경로 · {} · 해결: {}".format(quoted, command))
+                    return info
+                try:
+                    with pinned_parent(path, True) as visible:
+                        entry = os.stat(path.name, dir_fd=visible, follow_symlinks=False)
+                        require(os.path.samestat(os.fstat(parent), os.fstat(visible)) and os.path.samestat(info, entry),
+                                "확인 중 경로가 변경됐습니다. " + quoted + inspect)
+                except FileNotFoundError:
+                    raise UpdateError("확인 중 경로가 변경됐습니다. " + quoted + inspect)
+                try:
+                    # O_PATH can pin an owned mode-0000 entry. chmod through this descriptor
+                    # changes its inode and never looks up the original pathname again.
                     os.chmod("/proc/self/fd/{}".format(fd), required)
-                    require(os.path.samestat(path.lstat(), info), "권한 정리 중 경로가 바뀌었습니다. " + quoted + inspect)
                 except OSError:
                     raise UpdateError("권한을 정리할 수 없습니다. " + quoted + " · 해결: " + command)
                 message = "권한 정리 {:04o} → {:04o} · {}".format(mode, required, clean(quoted))
                 print(message, flush=True)
                 if log is not None:
                     print(message, file=log)
-            elif not allow_shared_write:
-                raise UpdateError("권한을 확인하세요. {} · 해결: {}".format(quoted, command) if private else
-                                  "공유 쓰기 권한이 있는 경로 · {} · 해결: {}".format(quoted, command))
-        return info
-    finally:
-        os.close(fd)
+                return os.fstat(fd)
+            finally:
+                os.close(fd)
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise UpdateError("경로가 없습니다. " + quoted + inspect)
+    except OSError as error:
+        raise UpdateError("경로를 열 수 없습니다. {} · {}{}".format(
+            shlex.quote(error.filename or str(path)), error.strerror, inspect))
 
 
 def private_directory(path, log, create=False):
-    if create and not exists(path):
-        path.mkdir(mode=0o700)
-    if create or exists(path):
-        safe_path(path, is_directory=True, fix=True, log=log, private=True)
+    return safe_path(path, is_directory=True, fix=True, log=log, private=True,
+                     missing_ok=not create, create=create)
 
 
 def atomic_json(path, data):
@@ -394,23 +435,23 @@ class SiteUpdate:
                     "지정한 직전 설정과 같은 폴더의 매니페스트가 활성 게시본과 다릅니다.")
             candidates = [selected]
         else:
-            if exists(self.stages):
-                safe_path(self.stages, is_directory=True)
             candidates = []
-            for folder in sorted(self.stages.glob("release-*")):
+            names = []
+            if safe_path(self.stages, is_directory=True, missing_ok=True) is not None:
+                with directory(self.stages) as opened_stages:
+                    names = sorted(name for name in os.listdir(opened_stages) if name.startswith("release-"))
+            for name in names:
+                folder = self.stages / name
                 old_bundle = folder / BUNDLE
                 conf = old_bundle / CONFIG
-                if not exists(old_bundle / "SHA256SUMS") or not exists(conf):
-                    continue
                 try:
-                    private_directory(folder, self.log)
-                    private_directory(old_bundle, self.log)
-                    if self.matches_previous_config(conf, previous):
+                    if private_directory(folder, self.log) is None or private_directory(old_bundle, self.log) is None:
+                        continue
+                    if self.matches_previous_config(conf, previous, allow_missing=True):
                         candidates.append(conf)
                 except (OSError, UpdateError) as error:
-                    detail = "설정 후보 제외 · {} · {}".format(str(conf), error)
-                    print(detail, file=self.log)
-                    print(clean(detail), flush=True)
+                    raise UpdateError("직전 설정 후보를 확인할 수 없습니다. {} · {} · "
+                                      "경로를 확인하거나 --previous-config를 지정하세요.".format(conf, error)) from error
         for conf in candidates:
             print("설정 후보: " + repr(str(conf)), file=self.log)
         require(len(candidates) == 1,
@@ -421,11 +462,11 @@ class SiteUpdate:
                   previous_config=str(selected), previous_config_sha=digest(selected))
 
     @staticmethod
-    def matches_previous_config(config, expected):
+    def matches_previous_config(config, expected, allow_missing=False):
         manifest = config.parent / "SHA256SUMS"
         safe_path(config.parent, is_directory=True)
-        safe_path(config)
-        return (exists(manifest) and safe_path(manifest) and
+        return (safe_path(config, missing_ok=allow_missing) is not None and
+                safe_path(manifest, missing_ok=allow_missing) is not None and
                 str(VERSIONS / ("release-" + digest(manifest))) == expected)
 
     def launcher_inputs(self, allow_shared_write=False):
