@@ -283,6 +283,11 @@ public sealed class CliOutputReviewTests
             Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", Path.GetDirectoryName(credential));
             var config = Path.Combine(configFolder, "launcher.json");
             var platform = LauncherBuildInfo.Platform;
+            var defaultShort = root.CreateSubdirectory("default-short").FullName;
+            var shortInstall = root.CreateSubdirectory(Path.Combine("track-short", "demo", ".tracks", "dev", "beta", platform)).FullName;
+            var shortPrevious = Directory.CreateDirectory(SimpleInstallLayout.PreviousPath(shortInstall)).FullName;
+            var shortStage = Directory.CreateDirectory(SimpleFolderSwap.Stage(shortInstall, Guid.NewGuid().ToString("N"))).FullName;
+            var trackVersioned = root.CreateSubdirectory("track-versioned").FullName;
             await JsonFiles.WriteAsync(config, new LauncherConfig
             {
                 ClientProfile = LauncherBuildInfo.Profile, ProjectId = "demo", InstallDir = install, StateRootDir = state,
@@ -291,15 +296,19 @@ public sealed class CliOutputReviewTests
                     new() { ProjectId = "legacy", InstallPath = projectInstall },
                     new() { ProjectId = "legacy-relative", InstallPath = Path.Combine("..", "relative-install") }
                 ],
-                DistributionServerUrl = "http://127.0.0.1", PortableInstallLocations = new()
+                DistributionServerUrl = "http://127.0.0.1", PortableShortInstallRoot = Path.Combine("..", "default-short"),
+                PortableInstallLayouts = new() { [PortableInstallLocations.ShortKey("demo", "prod", "beta", platform)] = trackVersioned },
+                PortableInstallLocations = new()
                 {
                     [PortableInstallLocations.SimpleKey("demo", platform)] = new(moved, Guid.NewGuid().ToString("N")),
+                    [PortableInstallLocations.ShortKey("demo", "dev", "beta", platform)] = new(shortInstall, Guid.NewGuid().ToString("N")),
                     [$"demo/prod/stable/1.0.0/{platform}"] = new(
                         Path.Combine(versionedRoot, "demo", "prod", "stable", "1.0.0", platform), Guid.NewGuid().ToString("N"))
                 }
             });
 
-            foreach (var folder in new[] { configFolder, install, moved, previous, projectInstall, relativeInstall, versionedRoot, state, credential })
+            foreach (var folder in new[] { configFolder, install, moved, previous, projectInstall, relativeInstall,
+                versionedRoot, state, credential, defaultShort, shortInstall, shortPrevious, shortStage, trackVersioned })
             {
                 var file = Path.Combine(folder, "report.json");
                 var (code, output, error) = await CaptureAsync("doctor", "--summary", "--config", config, "--output", file);

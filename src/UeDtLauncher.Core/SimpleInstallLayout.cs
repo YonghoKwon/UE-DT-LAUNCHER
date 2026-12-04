@@ -33,27 +33,30 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
     internal static SimpleInstallLayout? Find(LauncherConfig config, string project, string platform,
         string? environment = null, string? channel = null, string? configPath = null)
     {
-        var key = PortableInstallLocations.SimpleKey(project, platform);
-        var stateRoot = configPath is null ? config.StateRootDir : LauncherPaths.ResolveConfigRelative(configPath, config.StateRootDir);
-        var location = PortableInstallLocations.Find(config, key, platform);
-        var shortLayout = location is null;
-        if (shortLayout)
+        if (config.IsManagedDeployment || !PortableInstallLocations.SupportsPlatform(platform)) return null;
+        environment ??= config.Environment;
+        channel ??= config.Channel;
+        var shortKey = PortableInstallLocations.ShortKey(project, environment, channel, platform);
+        if (PortableInstallLocations.VersionedTrackRoot(config, shortKey) is not null) return null;
+        var key = shortKey;
+        var location = PortableInstallLocations.Find(config, shortKey, platform);
+        var shortLayout = true;
+        if (location is null)
         {
-            if (config.IsManagedDeployment || !PortableInstallLocations.SupportsPlatform(platform) ||
-                string.IsNullOrWhiteSpace(config.DistributionServerUrl)) return null;
-            environment ??= config.Environment;
-            channel ??= config.Channel;
-            key = PortableInstallLocations.ShortKey(project, environment, channel, platform);
-            if (PortableInstallLocations.VersionedTrackRoot(config, key) is not null) return null;
+            key = PortableInstallLocations.SimpleKey(project, platform);
             location = PortableInstallLocations.Find(config, key, platform);
-            if (location is null && config.PortableShortInstallRoot is { } root)
-            {
-                if (configPath is not null) root = LauncherPaths.ResolveConfigRelative(configPath, root);
-                if (!Path.IsPathFullyQualified(root))
-                    throw new InvalidDataException("짧은 설치 구조의 기본 폴더를 확인할 수 없습니다.");
-                var path = PortableInstallLocations.ShortPath(root, project, environment, channel, platform);
-                location = new(path, PortableInstallLocations.PathIdentity($"{path}\n{stateRoot}\n{config.DistributionServerUrl}"));
-            }
+            shortLayout = location is null;
+        }
+        var stateRoot = configPath is null ? config.StateRootDir : LauncherPaths.ResolveConfigRelative(configPath, config.StateRootDir);
+        if (location is null && !string.IsNullOrWhiteSpace(config.DistributionServerUrl) &&
+            config.PortableShortInstallRoot is { } root)
+        {
+            if (configPath is not null) root = LauncherPaths.ResolveConfigRelative(configPath, root);
+            if (!Path.IsPathFullyQualified(root))
+                throw new InvalidDataException("짧은 설치 구조의 기본 폴더를 확인할 수 없습니다.");
+            var path = PortableInstallLocations.ShortPath(root, project, environment, channel, platform);
+            key = shortKey;
+            location = new(path, PortableInstallLocations.PathIdentity($"{path}\n{stateRoot}\n{config.DistributionServerUrl}"));
         }
         if (location is null) return null;
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl))

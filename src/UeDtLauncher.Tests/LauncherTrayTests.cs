@@ -397,6 +397,39 @@ public sealed class LauncherTrayTests
     }
 
     [AvaloniaFact]
+    public async Task TrayCatalogWaitShowsTheDelayUntilTheCheckFinishes()
+    {
+        using var fixture = new Fixture(managed: false);
+        var window = fixture.CreateWindow(new(), startServices: false);
+        var release = new TaskCompletionSource<CatalogSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.EnableTrayWithProgress((_, _, progress, _) =>
+        {
+            progress(DistributionReadRetry.WaitProgress(20));
+            return release.Task;
+        });
+        window.TrayStatusChanged += () =>
+        {
+            if (window.TrayStatus.RetryAfterSeconds == 20) announced.TrySetResult();
+        };
+        try
+        {
+            var check = window.CheckTrayUpdatesAsync();
+            await announced.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("서버 대기 (429) · 약 20초", window.TrayStatus.UpdateLabel);
+            release.SetResult(new CatalogSnapshot());
+            await check.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(window.TrayStatus.RetryAfterSeconds);
+            Assert.False(window.TrayStatus.Checking);
+        }
+        finally
+        {
+            release.TrySetResult(new CatalogSnapshot());
+            await window.ExitFromTrayAsync();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task ManualCheckPressedDuringStatusProbeRunsWhenProbeFinishes()
     {
         using var fixture = new Fixture(managed: true);

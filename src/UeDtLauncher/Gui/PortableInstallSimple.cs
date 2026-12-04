@@ -55,20 +55,23 @@ internal sealed partial class PortableInstallLocation
         var key = shortLayout ? shortKey : simpleKey;
         var current = config.SimpleLayout;
         var destination = FolderFor(root, shortLayout);
-        if (layout != "versioned" && current is not null && current.IsShort == shortLayout &&
-            SafePath.FileSystemComparer.Equals(current.Root, destination)) return;
+        var sameFolder = current is not null && current.IsShort == shortLayout &&
+            SafePath.FileSystemComparer.Equals(current.Root, destination);
+        if (layout != "versioned" && sameFolder &&
+            (!shortLayout || PortableInstallLocations.Find(config, shortKey, selected.Platform) is not null)) return;
 
         Destination? proposal = null;
         var versioned = layout == "versioned";
         var updated = (System.Text.Json.Nodes.JsonObject)_document.DeepClone();
-        if (layout != "simple")
-            RemoveMapEntry(updated, "portableInstallLocations", simpleKey);
         if (versioned)
         {
             if (config.PortableInstallLayouts?.Count >= PortableInstallLocations.MaximumLocations &&
                 VersionedReleasePaths.TrackRoot(config, selected) is null)
                 throw new IOException("저장할 수 있는 설치 구조 수를 넘었습니다.");
             var target = ResolveDestination(root, selected);
+            if (PortableInstallLocations.Find(config, selected.ReleaseId, selected.Platform) is { } relocated &&
+                !SafePath.FileSystemComparer.Equals(target.Directory, relocated.InstallDirectory))
+                throw new InvalidOperationException("이 배포의 설치 위치를 바꾸려면 새 위치에 다시 설치해 주세요.");
             ProtectedInstallPath[] paths =
                 [.. VersionedPaths(config), new("기존 설치 폴더", current?.Root), new("기존 직전 보관 폴더", current?.Previous)];
             ProtectedInstallPath.Check(target.Directory, previous: false, paths);
@@ -90,20 +93,26 @@ internal sealed partial class PortableInstallLocation
         }
         else
         {
-            var manifest = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
-            if (!manifest.SignatureVerified || config.Packages.Count != 0)
-                throw new InvalidDataException("단순 폴더에는 서명된 파일 배포가 필요합니다.");
-            SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
-            proposal = SimpleDestination(config, destination,
-                shortLayout ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) : null, manifest.Manifest);
-            var location = new PortableInstallLocationOverride(destination, Guid.NewGuid().ToString("N"));
+            var location = new PortableInstallLocationOverride(destination,
+                sameFolder ? current!.Generation : Guid.NewGuid().ToString("N"));
             var proposalConfig = config.CopyForSimpleWork();
             PortableInstallLocations.Set(proposalConfig, key, location);
-            var state = SafePath.ResolveInsideChecked(config.StateRootDir, $"{key}/loc/{location.Generation}");
-            proposal = proposal.WithDetachedStage(new SimpleInstallLayout(destination, location.Generation, state) { IsShort = shortLayout });
-            ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
+            if (!sameFolder)
+            {
+                var manifest = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
+                if (!manifest.SignatureVerified || config.Packages.Count != 0)
+                    throw new InvalidDataException("단순 폴더에는 서명된 파일 배포가 필요합니다.");
+                SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
+                proposal = SimpleDestination(config, destination,
+                    shortLayout ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) : null, manifest.Manifest);
+                var state = SafePath.ResolveInsideChecked(config.StateRootDir, $"{key}/loc/{location.Generation}");
+                proposal = proposal.WithDetachedStage(new SimpleInstallLayout(destination, location.Generation, state)
+                    { IsShort = shortLayout });
+                ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
+            }
             UpdateMap(updated, "portableInstallLocations", key, JsonSerializer.SerializeToNode(location, JsonFiles.Options)!);
-            if (shortLayout) RemoveMapEntry(updated, "portableInstallLayouts", shortKey);
+            RemoveMapEntry(updated, "portableInstallLayouts", shortKey);
+            if (!shortLayout) RemoveMapEntry(updated, "portableInstallLocations", shortKey);
         }
 
         WithConfigurationSaveLock(() =>

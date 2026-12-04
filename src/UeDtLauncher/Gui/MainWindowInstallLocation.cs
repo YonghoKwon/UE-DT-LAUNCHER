@@ -203,6 +203,8 @@ public sealed partial class MainWindow
                 ? displayedContext with { Selection = exact, Environment = exact.Environment, Channel = exact.Channel,
                     VersionPolicy = "exact", RequestedVersion = exact.Version }
                 : displayedContext;
+            if (activeSimple is not null && FindDisplayedFolderLayout(displayed, path, context) != simple)
+                throw new InvalidDataException("배포 트랙의 설치 위치가 다릅니다. 해당 트랙에서 위치를 변경해 주세요.");
             var retained = movePrevious || simple is not null ? null : previous;
             installing = simple is not null ? activeSimple is not null : expectedStatus?.IsInstalled == true || previous is not null;
             change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);

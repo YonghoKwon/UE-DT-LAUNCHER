@@ -48,8 +48,7 @@ public sealed class LauncherEngine : IDisposable
         _ownsHttpClient = httpClient is null;
         _readRetry = readRetry ?? new();
         _readRetry.ReportWait = seconds =>
-            Report(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds),
-                Performance: PerformanceMetrics, RetryAfterSeconds: seconds));
+            Report(DistributionReadRetry.WaitProgress(seconds) with { Performance = PerformanceMetrics });
         _httpClient = httpClient ?? SecureHttpClientFactory.Create(config, _readRetry);
         if (httpClient is not null) _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
     }
@@ -233,7 +232,7 @@ public sealed class LauncherEngine : IDisposable
         if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
             throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
         InstallPathLength.CheckWindowsFiles(layout.Root, manifest.Manifest.Files.Select(file => file.Path));
-        layout.RecoverDetachedWork(_config, selection, manifest.Manifest, ManifestSha256,
+        await layout.RecoverDetachedWorkAsync(_config, selection, manifest, _httpClient,
             message => Log("Recovery", message), token);
         if (!_config.RepairMode && live?.Release == selection &&
             (await TryLoadInstallStateAsync(token))?.ManifestSha256 == ManifestSha256 &&
@@ -252,7 +251,7 @@ public sealed class LauncherEngine : IDisposable
         SimpleFolderSwap.RequireAbsent(stagedConfig.InstallDir);
         var work = Path.GetDirectoryName(stagedConfig.InstallStatePath)!;
         SimpleFolderSwap.RequireAbsent(work);
-        var ownedWork = layout.BeginDetachedWork(work, attempt, selection, ManifestSha256);
+        var ownedWork = layout.BeginDetachedWork(work, attempt, selection, manifest);
         using var staged = new LauncherEngine(stagedConfig, progress =>
         {
             Report(progress.Stage is "Apply" or "Backup" ? progress with { Stage = "Verify" } : progress);

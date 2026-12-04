@@ -53,6 +53,24 @@ public sealed class ConfigurationTemplateTests
         Assert.Equal(Path.Combine(root, "versioned", "demo", "prod", "stable", "1.0.0", platform), config.InstallDir);
         VersionedReleasePaths.Bind(config, stable with { Environment = "dev", Channel = "beta" });
         Assert.True(config.SimpleLayout!.IsShort);
+
+        var legacySimple = Path.Combine(root, "legacy-simple");
+        var beta = stable with { Environment = "dev", Channel = "beta" };
+        var betaBase = Path.Combine(root, "beta");
+        var betaDirectory = PortableInstallLocations.ShortPath(betaBase, beta.ProjectId, beta.Environment, beta.Channel, platform);
+        PortableInstallLocations.Set(config, PortableInstallLocations.SimpleKey(stable.ProjectId, platform),
+            new(legacySimple, Guid.NewGuid().ToString("N")));
+        PortableInstallLocations.Set(config, PortableInstallLocations.ShortKey(beta.ProjectId, beta.Environment, beta.Channel, platform),
+            new(betaDirectory, Guid.NewGuid().ToString("N")));
+        VersionedReleasePaths.Bind(config, stable);
+        Assert.Null(config.SimpleLayout);
+        Assert.Equal(Path.Combine(root, "versioned", "demo", "prod", "stable", "1.0.0", platform), config.InstallDir);
+        VersionedReleasePaths.Bind(config, beta);
+        Assert.Equal(betaDirectory, config.InstallDir);
+        Assert.True(config.SimpleLayout!.IsShort);
+        VersionedReleasePaths.Bind(config, stable with { Channel = "dev" });
+        Assert.Equal(legacySimple, config.InstallDir);
+        Assert.False(config.SimpleLayout!.IsShort);
     }
 
     [Fact]

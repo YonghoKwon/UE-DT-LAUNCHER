@@ -15,6 +15,7 @@ internal sealed partial class PortableInstallLocation
     private readonly LauncherUiOperationContext _context;
     private readonly string _clientProfile;
     private readonly bool _legacyOverride;
+    private readonly bool _trackOverride;
     private readonly string _oldRoot;
 
     private PortableInstallLocation(string configPath, string physicalConfigPath, byte[] original, JsonObject document, LauncherConfig config,
@@ -24,7 +25,9 @@ internal sealed partial class PortableInstallLocation
         _physicalConfigPath = physicalConfigPath;
         _clientProfile = clientProfile;
         _legacyOverride = LegacyOverride(config, context.ProjectId) is not null;
-        _oldRoot = ConfiguredRoot(config, configPath, context.ProjectId);
+        var trackRoot = ConfiguredTrackRoot(config, context);
+        _trackOverride = trackRoot is not null;
+        _oldRoot = trackRoot ?? ConfiguredRoot(config, configPath, context.ProjectId);
     }
 
     internal sealed record Destination(string Root, string InstallDirectory, string StateRoot, string StagingDirectory,
@@ -48,7 +51,7 @@ internal sealed partial class PortableInstallLocation
         new("런처 버전 폴더", Path.Combine(LauncherUpdateStartup.BaseDirectory, PortableLauncherUpdate.VersionsDirectory))
     ];
 
-    internal bool ChangesProjectOverride => _legacyOverride;
+    internal bool ChangesProjectOverride => _legacyOverride || _trackOverride;
 
     private static string? LegacyOverride(LauncherConfig config, string projectId) =>
         string.IsNullOrWhiteSpace(config.DistributionServerUrl)
@@ -78,6 +81,9 @@ internal sealed partial class PortableInstallLocation
             SimpleInstallLayout.Find(displayed, context.ProjectId, context.Platform, context.Environment, context.Channel, path) !=
                 SimpleInstallLayout.Find(config, context.ProjectId, context.Platform, context.Environment, context.Channel, path) ||
             !SafePath.FileSystemComparer.Equals(ConfiguredTrackRoot(displayed, context), ConfiguredTrackRoot(config, context)) ||
+            (context.Selection is { } selected &&
+                PortableInstallLocations.Find(displayed, selected.ReleaseId, selected.Platform) !=
+                PortableInstallLocations.Find(config, selected.ReleaseId, selected.Platform)) ||
             !SafePath.FileSystemComparer.Equals(ConfiguredRoot(displayed, path, context.ProjectId), ConfiguredRoot(config, path, context.ProjectId)))
             throw new InvalidOperationException("설정이 바뀌었습니다. 설정을 다시 읽은 뒤 선택해 주세요.");
         return new(path, physical, original, document, config, context, displayed.ClientProfile);
@@ -125,10 +131,25 @@ internal sealed partial class PortableInstallLocation
             throw new InvalidDataException("선택한 배포를 확인하지 못했습니다.");
         var manifest = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
         var (destinationRoot, target) = ResolveDestination(root, config.SelectedRelease);
+        var staging = config.StagingDir;
+        if (config.SelectedRelease is { } release)
+        {
+            if (PortableInstallLocations.Find(config, release.ReleaseId, release.Platform) is not null)
+                throw new InvalidOperationException("이 배포의 설치 위치를 바꾸려면 새 위치에 다시 설치해 주세요.");
+            if (VersionedReleasePaths.TrackRoot(config, release) is not null)
+            {
+                var proposed = config.CopyForSimpleWork();
+                proposed.PortableInstallLayouts = new(SafePath.FileSystemComparer)
+                {
+                    [PortableInstallLocations.ShortKey(release.ProjectId, release.Environment, release.Channel, release.Platform)] = destinationRoot
+                };
+                staging = Path.Combine(VersionedReleasePaths.StateDirectory(proposed, release), "staging");
+            }
+        }
         var payloadBytes = checked(manifest.Manifest.Files.Sum(file => file.Size) +
             config.Packages.Sum(package => Math.Max(0, package.Size)));
         if (config.SelectedRelease is null) config.InstallDir = _oldRoot;
-        var plan = new Destination(destinationRoot, target, config.StateRootDir, config.StagingDir, payloadBytes,
+        var plan = new Destination(destinationRoot, target, config.StateRootDir, staging, payloadBytes,
             manifest.Manifest.Files.Select(file => file.Path).ToArray(),
             VersionedPaths(config), config);
         ValidateDestination(plan, DiskSpace.AvailableBytes);
@@ -171,7 +192,12 @@ internal sealed partial class PortableInstallLocation
         ProbeInstallDirectory(plan.Root, plan.InstallDirectory);
 
         var updated = (JsonObject)_document.DeepClone();
-        UpdateJson(updated, _context.ProjectId, plan.Root, _legacyOverride);
+        if (plan.ExistingConfiguration.SelectedRelease is { } release &&
+            VersionedReleasePaths.TrackRoot(plan.ExistingConfiguration, release) is not null)
+            UpdateMap(updated, "portableInstallLayouts",
+                PortableInstallLocations.ShortKey(release.ProjectId, release.Environment, release.Channel, release.Platform),
+                JsonValue.Create(plan.Root)!);
+        else UpdateJson(updated, _context.ProjectId, plan.Root, _legacyOverride);
         SaveConfiguration(updated, () =>
         {
             token.ThrowIfCancellationRequested();

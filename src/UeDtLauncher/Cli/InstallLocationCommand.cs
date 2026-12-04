@@ -59,10 +59,12 @@ public static partial class Program
 
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder!));
         var move = Has(args, "--move-installed");
+        var currentRoot = PortableInstallLocations.VersionedTrackRoot(display,
+            PortableInstallLocations.ShortKey(project, display.Environment, display.Channel, display.TargetPlatform)) ?? configuredRoot;
         if (!move && layout is null && simple is null &&
-            SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(configuredRoot), destination))
+            SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(currentRoot), destination))
         {
-            Console.WriteLine("현재 설정과 같은 폴더입니다. " + configuredRoot);
+            Console.WriteLine("현재 설정과 같은 폴더입니다. " + currentRoot);
             return 0;
         }
         ReleaseSelection? exact = null;
@@ -82,6 +84,8 @@ public static partial class Program
             await CatalogResolver.ResolveAsync(selected, http, cancellationToken: token);
             if (!selected.CatalogAuthenticated || selected.SelectedRelease is null)
                 throw new InvalidDataException("새 위치에 설치할 서명된 배포를 확인할 수 없습니다.");
+            if (simple is not null && selected.SimpleLayout != simple)
+                throw new InvalidDataException("배포 트랙의 설치 위치가 다릅니다. 해당 트랙에서 위치를 변경해 주세요.");
             exact = selected.SelectedRelease;
         }
         if (move && layout is not null && layout != currentLayout)

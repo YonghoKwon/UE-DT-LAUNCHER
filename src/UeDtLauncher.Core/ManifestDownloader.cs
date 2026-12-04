@@ -2,7 +2,8 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
-internal sealed record ManifestDocument(LauncherManifest Manifest, string Json, bool SignatureVerified = false);
+internal sealed record ManifestDocument(LauncherManifest Manifest, string Json, bool SignatureVerified = false,
+    string? SignatureDocument = null);
 
 internal static class ManifestDownloader
 {
@@ -18,12 +19,9 @@ internal static class ManifestDownloader
             config.ManifestUrl,
             config.Security.MaxManifestBytes,
             cancellationToken);
-        var signatureVerified = await ManifestSignatureVerifier.VerifyIfConfiguredAsync(
-            json,
-            config,
-            httpClient,
-            cancellationToken);
-        if (!signatureVerified)
+        var signature = await DetachedSignatureVerifier.ReadVerifiedDocumentAsync(json, config.ManifestSignatureUrl,
+            config.ManifestPublicKeyPath, config, httpClient, cancellationToken);
+        if (signature is null)
         {
             if (config.RequireSignedManifests)
             {
@@ -40,6 +38,6 @@ internal static class ManifestDownloader
         var manifest = JsonSerializer.Deserialize<LauncherManifest>(json, JsonFiles.Options)
                        ?? throw new InvalidOperationException("Remote manifest JSON was empty or invalid.");
         LauncherEngine.ValidateManifest(manifest, config);
-        return new ManifestDocument(manifest, json, signatureVerified);
+        return new ManifestDocument(manifest, json, signature is not null, signature);
     }
 }

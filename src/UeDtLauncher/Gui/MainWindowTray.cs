@@ -14,8 +14,10 @@ internal sealed record LauncherTrayStatus(IReadOnlyList<TrayProjectStatus> Proje
     internal bool HasUpdate => Projects.Any(project => project.HasUpdate);
     internal DateTimeOffset? LastCheckedAt { get; init; }
     internal bool Checking { get; init; }
+    internal int? RetryAfterSeconds { get; init; }
     internal string LastCheckLabel => LastCheckedAt is not null && CheckFailed ? "최근 확인 시도" : "최근 확인";
-    internal string UpdateLabel => HasUpdate ? "새 버전 있음"
+    internal string UpdateLabel => Checking && RetryAfterSeconds is { } seconds ? $"서버 대기 (429) · 약 {seconds}초"
+        : HasUpdate ? "새 버전 있음"
         : Checking ? "확인 중"
         : CheckFailed || ConnectionFailed ? "확인 필요"
         : LastCheckedAt is null ? "아직 확인하지 않음"
@@ -26,7 +28,7 @@ public sealed partial class MainWindow
 {
     private readonly CancellationTokenSource _trayLifetime = new();
     private HashSet<string> _trayHiddenProjects = new(StringComparer.OrdinalIgnoreCase);
-    private Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>>? _trayCatalogLoader;
+    private Func<LauncherConfig, string, Action<LauncherProgress>, CancellationToken, Task<CatalogSnapshot>>? _trayCatalogLoader;
     private TimeProvider _trayClock = TimeProvider.System;
     private TimeSpan _trayQueryTimeout = TimeSpan.FromSeconds(30);
     private CancellationTokenSource? _trayCheck;
@@ -48,6 +50,11 @@ public sealed partial class MainWindow
     internal Task TrayNoticeSaved => _trayNoticeSave;
 
     internal void EnableTray(Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>> loadCatalog,
+        TimeProvider? clock = null, TimeSpan? queryTimeout = null) =>
+        EnableTrayWithProgress((config, platform, _, token) => loadCatalog(config, platform, token), clock, queryTimeout);
+
+    internal void EnableTrayWithProgress(
+        Func<LauncherConfig, string, Action<LauncherProgress>, CancellationToken, Task<CatalogSnapshot>> loadCatalog,
         TimeProvider? clock = null, TimeSpan? queryTimeout = null)
     {
         _trayCatalogLoader = loadCatalog;
@@ -256,7 +263,16 @@ public sealed partial class MainWindow
             var (catalogConfig, catalog) = await QueryTrayAsync(context.Managed, async queryToken =>
             {
                 var config = await RunProjectConfig(_selectedProject, context, readOnly: true, token: queryToken);
-                return (config, await loadCatalog(config, context.Platform, queryToken));
+                return (config, await loadCatalog(config, context.Platform, progress =>
+                {
+                    if (progress is { Stage: "RateLimitWait", RetryAfterSeconds: { } seconds })
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (ReferenceEquals(_trayCheck, check) && TrayStatus.Checking &&
+                                !queryToken.IsCancellationRequested && MatchesTrayContext())
+                                SetTrayStatus(TrayStatus with { RetryAfterSeconds = seconds });
+                        });
+                }, queryToken));
             }, token);
             token.ThrowIfCancellationRequested();
             Publish();
@@ -430,6 +446,7 @@ public sealed partial class MainWindow
         status = status with { Projects = status.Projects.Select(PresentTrayRuntime).ToArray() };
         if (status.ConnectionFailed == TrayStatus.ConnectionFailed && status.CheckFailed == TrayStatus.CheckFailed &&
             status.LastCheckedAt == TrayStatus.LastCheckedAt && status.Checking == TrayStatus.Checking &&
+            status.RetryAfterSeconds == TrayStatus.RetryAfterSeconds &&
             status.Projects.SequenceEqual(TrayStatus.Projects))
             return;
         TrayStatus = status;

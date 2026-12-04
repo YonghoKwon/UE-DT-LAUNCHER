@@ -211,11 +211,19 @@ public sealed class SimpleFolderTests
             {
                 SchemaVersion = 3, ProjectId = "demo", TargetPlatform = platform, DistributionServerUrl = origin,
                 RequireSignedManifests = true, ManifestPublicKeyPath = signerPath, LaunchAfterUpdate = false, InstallDir = "versioned",
+                PortableShortInstallRoot = shortLayout ? destinationBase : null,
                 Performance = new() { DownloadConcurrency = 1 },
                 Security = new() { CredentialName = credential, CustomCaCertificatePath = certificatePath,
                     TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = signerPath }] }
             });
             await ExpectCommand(["install-location", "set", destinationBase, "--layout", shortLayout ? "short" : "simple", "--config", configPath]);
+            if (shortLayout)
+            {
+                var stored = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                var pinned = PortableInstallLocations.ShortKey("demo", "prod", "stable", platform);
+                Assert.Equal(destination, Assert.IsType<PortableInstallLocationOverride>(
+                    PortableInstallLocations.Find(stored, pinned, platform)).InstallDirectory);
+            }
             Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath]));
 
             async Task<LauncherConfig> Current()
@@ -382,12 +390,25 @@ public sealed class SimpleFolderTests
             await Assert.ThrowsAsync<RuntimeBlockedException>(() => Install(second));
             RuntimeStore.AbortBeforeStart(first, ticket, requester);
 
+            var oldAttempt = Guid.NewGuid().ToString("N");
+            var layout = second.SimpleLayout!;
+            var oldStage = layout.DetachedStagePaths(oldAttempt);
+            Directory.CreateDirectory(oldStage.Staging);
+            await File.WriteAllBytesAsync(Path.Combine(oldStage.Staging, "game.exe"), payloads["1.0.0"]);
+            await File.WriteAllTextAsync(Path.Combine(oldStage.State, "update.lock"), "");
+            await JsonFiles.WriteAsync(Path.Combine(oldStage.State, "preparation.json"), new
+            {
+                Attempt = oldAttempt, layout.Generation, Release = first.SelectedRelease,
+                ManifestHash = ResumeCache.Digest(manifests["1.0.0"])
+            });
             second.ConfirmSimpleFiles = (paths, _) =>
             {
                 Assert.Equal(["operator-note.txt"], paths);
                 return Task.FromResult(false);
             };
             await Assert.ThrowsAsync<OperationCanceledException>(() => Install(second));
+            Assert.False(Directory.Exists(oldStage.State));
+            Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
             second.ConfirmSimpleFiles = (paths, _) =>
             {
@@ -482,6 +503,31 @@ public sealed class SimpleFolderTests
             Assert.Empty(SwapDirectories(".previous-*"));
             var preserved = Assert.Single(SwapDirectories(".preserved-*"));
             Assert.Equal("my notes", await File.ReadAllTextAsync(Path.Combine(preserved, "operator-note.txt")));
+            if (shortLayout)
+            {
+                var trackCase = root.CreateSubdirectory("track-change");
+                var trackConfig = Path.Combine(trackCase.FullName, "launcher.json");
+                var oldTrack = trackCase.CreateSubdirectory("old").FullName;
+                var newTrack = trackCase.CreateSubdirectory("new").FullName;
+                var versioned = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                versioned.VersionPolicy = "latest";
+                versioned.RequestedVersion = null;
+                versioned.PortableShortInstallRoot = null;
+                versioned.PortableInstallLocations = null;
+                await JsonFiles.WriteAsync(trackConfig, versioned);
+                Recommend("1.0.0", 5);
+                await ExpectCommand(["install-location", "set", oldTrack, "--layout", "versioned", "--config", trackConfig]);
+                await ExpectCommand(["install-location", "set", newTrack, "--config", trackConfig]);
+                await ExpectCommand(["run", "--no-launch", "--config", trackConfig]);
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(At("1.0.0")));
+                Recommend("3.0.0", 6);
+                await ExpectCommand(["run", "--no-launch", "--config", trackConfig]);
+                Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(At("3.0.0")));
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(At("1.0.0")));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(oldTrack));
+
+                string At(string version) => Path.Combine(newTrack, "demo", "prod", "stable", version, platform, "game.exe");
+            }
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
             var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
             exact.VersionPolicy = "exact";

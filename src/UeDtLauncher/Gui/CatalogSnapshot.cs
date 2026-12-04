@@ -57,7 +57,7 @@ public static class CatalogSnapshotService
         else
         {
             using var httpClient = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
-                progress?.Invoke(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds)))));
+                progress?.Invoke(DistributionReadRetry.WaitProgress(seconds))));
             catalog = await CatalogResolver.DownloadCatalogAsync(config, httpClient, cancellationToken: cancellationToken);
         }
 

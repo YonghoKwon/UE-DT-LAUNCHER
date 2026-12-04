@@ -20,6 +20,18 @@ internal static class SimpleFolderSwap
     private static string Retired(string root, string attempt) => root + ".previous-" + attempt;
     private static string Preserved(string root, string attempt) => root + ".preserved-" + attempt;
 
+    internal static bool IsWorkPath(string root, string path)
+    {
+        foreach (var prefix in new[] { Stage(root, ""), Retired(root, ""), Preserved(root, "") })
+        {
+            if (!path.StartsWith(prefix, SafePath.FileSystemComparison)) continue;
+            var suffix = path.AsSpan(prefix.Length);
+            var separator = suffix.IndexOf(Path.DirectorySeparatorChar);
+            if (Guid.TryParseExact(separator < 0 ? suffix : suffix[..separator], "N", out _)) return true;
+        }
+        return false;
+    }
+
     internal static void ValidatePaths(string root)
     {
         var attempt = Guid.Empty.ToString("N"); // Every generated attempt uses 32 characters.
