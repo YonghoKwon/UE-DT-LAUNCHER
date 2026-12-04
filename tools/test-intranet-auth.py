@@ -263,6 +263,8 @@ def main():
     if unchanged != generated.read_bytes():
         raise RuntimeError("Existing configuration was overwritten")
     config = json.loads(generated.read_text(encoding="utf-8"))
+    # This fixture verifies versioned release paths, including the service selection proof.
+    config.pop("portableShortInstallRoot", None)
     config.update(versionPolicy="exact", requestedVersion="1.0.0", installDir=str(client / "apps"), stateRootDir=str(client / "state"),
                   launchArguments=["/c", "echo UE_DT_FAKE_GAME_OK>runtime-marker.txt"] if os.name == "nt" else [])
     if args.gui_download_proof: config['performance']={'resumeCacheBytes':256*1024*1024}

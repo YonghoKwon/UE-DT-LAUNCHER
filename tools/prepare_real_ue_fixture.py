@@ -158,6 +158,7 @@ def prepare(args):
     sink.daemon_threads=True
     sink_origin=f'http://127.0.0.1:{sink.server_port}'
     config=json.loads((root/'generated.json').read_text(encoding='utf-8-sig'))
+    config.pop('portableShortInstallRoot', None)
     config.update(installDir=str(root/'client/apps'),stateRootDir=str(root/'client/state'),logDir=str(root/'client/logs'),
         versionPolicy='exact',requestedVersion=args.version,launchArguments=[
             '-windowed','-ResX=1280','-ResY=720','-d3d12',f'-UserDir={root}/ue-user/',f'-abslog={root}/ue-runtime.log',

@@ -134,6 +134,7 @@ def prove_client(config, work, label):
     client = json.loads(config.read_text())
     app = work / (label + "-app")
     client.update(versionPolicy="exact", requestedVersion="1.0.0", installDir=str(app),
+                  portableShortInstallRoot=str(app),
                   stateRootDir=str(work / (label + "-state")))
     config.write_text(json.dumps(client))
     run(LAUNCHER, "run", "--config", config, "--no-launch")
