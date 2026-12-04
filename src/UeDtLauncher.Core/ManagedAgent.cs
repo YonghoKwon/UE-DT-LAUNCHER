@@ -139,10 +139,14 @@ public sealed record ManagedAgentProgress(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FileCount = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LauncherPerformanceMetrics? Performance = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PauseAvailable = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CurrentBytesDownloaded = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CurrentBytesDownloaded = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RetryAfterSeconds = null)
 {
     internal LauncherProgress ToLauncherProgress() => new(Stage, Message, Percent,
-        BytesDownloaded, TotalBytes, FileIndex, FileCount, Performance, PauseAvailable, CurrentBytesDownloaded);
+        BytesDownloaded, TotalBytes, FileIndex, FileCount, Performance, PauseAvailable, CurrentBytesDownloaded,
+        Stage == "RateLimitWait"
+            ? RetryAfterSeconds is >= 0 and <= 86400 ? RetryAfterSeconds : DistributionReadRetry.LegacyWaitSeconds(Message)
+            : null);
 }
 
 public sealed record ManagedProjectStatus(

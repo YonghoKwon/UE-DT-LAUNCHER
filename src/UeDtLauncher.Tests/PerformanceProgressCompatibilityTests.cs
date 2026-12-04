@@ -19,6 +19,18 @@ public class PerformanceProgressCompatibilityTests
     }
 
     [Fact]
+    public void ManagedWaitPreservesCurrentAndOlderAgentTiming()
+    {
+        var tagged = new ManagedAgentProgress("RateLimitWait", "Waiting", null, RetryAfterSeconds: 60);
+        var restored = JsonSerializer.Deserialize<ManagedAgentProgress>(JsonSerializer.Serialize(tagged, JsonFiles.Options), JsonFiles.Options)!;
+        Assert.Equal(60, restored.ToLauncherProgress().RetryAfterSeconds);
+        Assert.Equal(60, new ManagedAgentProgress("RateLimitWait", DistributionReadRetry.WaitMessage(60), null)
+            .ToLauncherProgress().RetryAfterSeconds);
+        Assert.Null(new ManagedAgentProgress("RateLimitWait", "Waiting 60", null).ToLauncherProgress().RetryAfterSeconds);
+        Assert.Null(new ManagedAgentProgress("Catalog", DistributionReadRetry.WaitMessage(60), null).ToLauncherProgress().RetryAfterSeconds);
+    }
+
+    [Fact]
     public void AdditiveMetricsRoundTripThroughIpcAndGuiAdapterWithoutChangingMessage()
     {
         var metrics = new LauncherPerformanceMetrics(10, 20, 5, 0, NetworkBytes: 100, ReusedBytes: 900);
