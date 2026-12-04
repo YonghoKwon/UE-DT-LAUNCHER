@@ -154,7 +154,7 @@ def check_overview_guide():
         start = time.monotonic()
         result = subprocess.run(["bash", str(guide), target], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         lines = result.stdout.decode("utf-8").splitlines()
-        assert (result.returncode == 0) == (status == "✅") and len(lines) == 4, lines
+        assert (result.returncode == 0) == (status == "✅") and len(lines) == (5 if status == "✅" else 4), lines
         assert lines[-1].startswith(status + " overview ·"), lines
         log = Path(lines[-1].rsplit(" · ", 1)[1])
         detail = log.read_text(encoding="utf-8")
@@ -196,6 +196,14 @@ def main(first_bundle, archive):
 
     with tempfile.TemporaryDirectory(prefix=".site-rehearsal-", dir=str(home)) as temp:
         work = Path(temp)
+        device_key = work / "device.pem"
+        subprocess.check_call(("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(device_key)))
+        public_pem = subprocess.check_output(("openssl", "pkey", "-in", str(device_key), "-pubout")).decode("ascii")
+        device_key.unlink()
+        device_public = work / "device-public.json"
+        device_public.write_text(json.dumps({"schemaVersion": 1, "keyId": "site-fixture-key", "publicKeyPem": public_pem}),
+                                 encoding="ascii")
+        server("client-key", "add", "--client", "site-fixture-pc", "--public-key", str(device_public))
         approved = work / ARCHIVE
         shutil.copyfile(str(bundle), str(approved))
         site = work / "update-site.py"
