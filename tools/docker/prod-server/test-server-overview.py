@@ -27,7 +27,7 @@ def contents(root):
             for path in root.rglob("*") if path.is_file() and not path.is_symlink()}
 
 
-def run(binary, file_count, mount_cases):
+def run(binary, file_count, mount_cases, baseline=None):
     base = pathlib.Path("/dt")
     if os.getuid() != 0 or any(base.iterdir()):
         raise RuntimeError("Use only a disposable container with an empty /dt")
@@ -121,11 +121,11 @@ def run(binary, file_count, mount_cases):
     all_json = cli("overview", "--format", "json")
     report = json.loads(all_json)
     text = cli("overview")
-    assert text.count("판정 ·") == 5
-    assert set(report) == {"disk", "projects", "keys", "clients", "releases"}
+    assert text.count("판정 ·") == 4
+    assert set(report) == {"projects", "keys", "clients", "releases"}
     for section in report:
         assert json.loads(cli("overview", "--section", section, "--format", "json"))[section]["verdict"] in ("정상", "주의")
-    disk = report["disk"]["data"]
+    disk = json.loads(cli("overview", "--section", "disk", "--format", "json"))["disk"]["data"]
     assert disk["root"] == str(base) and disk["unreadable"] == 1
     assert disk["capacity"]["largestZipBytes"] == usage["capacity"]["largestZipBytes"]
     assert disk["projects"] == usage["projects"]
@@ -184,41 +184,104 @@ def run(binary, file_count, mount_cases):
         assert not (store / "new.txt").exists()
     assert contents(base) == before
 
-    master, slave = pty.openpty()
-    with subprocess.Popen(command + ("console", "--config", str(config)), stdin=slave, stdout=slave, stderr=slave) as console:
-        os.close(slave)
-        try:
-            os.write(master, b"18\n5\n0\n")
-            transcript = bytearray()
-            while select.select([master], [], [], 5)[0]:
-                try:
-                    chunk = os.read(master, 8192)
-                except OSError:
-                    break  # PTY closed.
-                if not chunk:
-                    break
-                transcript.extend(chunk)
-            assert console.wait(timeout=5) == 0
-            assert "[접수·게시]" in transcript.decode("utf-8")
-        finally:
-            os.close(master)
+    def console_input(data):
+        master, slave = pty.openpty()
+        with subprocess.Popen(command + ("console", "--config", str(config)), stdin=slave, stdout=slave, stderr=slave) as console:
+            os.close(slave)
+            try:
+                os.write(master, data.encode("utf-8"))
+                transcript = bytearray()
+                while select.select([master], [], [], 5)[0]:
+                    try:
+                        chunk = os.read(master, 8192)
+                    except OSError:
+                        break  # PTY closed.
+                    if not chunk:
+                        break
+                    transcript.extend(chunk)
+                assert console.wait(timeout=5) == 0
+                return transcript.decode("utf-8")
+            finally:
+                os.close(master)
 
-    total_bytes = disk["logicalBytes"]
+    transcript = console_input("18\n5\n0\n")
+    assert "[접수·게시]" in transcript and "100%" in transcript
+
+    home = pathlib.Path(account.pw_dir)
+    profile = home / "company-enrollment.json"
+    menu_profile = home / "menu-company-enrollment.json"
+    cli("enrollment-profile", "--project-id", "sample", "--output", str(profile))
+    transcript = console_input("19\nsample\n1\n{}\n0\n".format(menu_profile))
+    assert "등록 프로필 저장" in transcript and menu_profile.read_bytes() == profile.read_bytes()
+    assert profile.stat().st_mode & 0o777 == 0o600
+    saved_profile = json.loads(profile.read_text(encoding="utf-8"))
+    assert set(saved_profile) == {"schemaVersion", "serverUrl", "projectId", "environment", "channel",
+                                  "role", "signingKeyId", "publicKeyPem", "publicKeySha256"}
+    assert saved_profile["publicKeyPem"].strip() == public_key.read_text().strip()
+    assert saved_profile["publicKeySha256"] == hashlib.sha256(der).hexdigest()
+    assert saved_profile["serverUrl"] == "https://updates.example.com" and saved_profile["role"] == "general"
+    assert all(secret not in profile.read_text() for secret in (token, key.read_text().splitlines()[1], str(key)))
+    for bad in (profile, base / "config" / "profile.json"):
+        failure = subprocess.run(command + ("enrollment-profile", "--project-id", "sample",
+                                             "--output", str(bad), "--config", str(config)),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert failure.returncode != 0
+
+    inbox = home / "uedt-enroll"
+    inbox.mkdir()
+    request = inbox / "pc-test.enroll.json"
+    write_json(request, dict(schemaVersion=1, clientId="pc-test", keyId="different-key", publicKeyPem=saved_profile["publicKeyPem"],
+                             hostName="fixture-pc", ipv4Addresses=["192.0.2.10"], createdAtUtc="2026-11-30T00:00:00Z"))
+    subprocess.check_call(("chown", "-R", "{}:{}".format(account.pw_uid, account.pw_gid), str(inbox)))
+    transcript = console_input("21\nPC-TEST\n21\nnew-pc\n14\n1\n192.0.2.10\nsample:prod:stable\n1\n0\n")
+    assert "PC-TEST · 사용 중" in transcript and "new-pc · 사용 가능" in transcript
+    assert "새 이름으로 등록을 다시 요청하세요." in transcript and request.exists(), transcript
+    transcript = console_input("20\n1\nyes\n0\n")
+    assert "확인 입력 불일치" in transcript and request.exists()
+    transcript = console_input("20\n1\ny\n0\n")
+    assert "대기 요청 삭제 완료" in transcript and not any(inbox.iterdir())
+
+    transcript = console_input("13\nid:pc-retired\n4\nyes\n0\n")
+    assert "PC 정책 변경 미리보기" in transcript and "확인 입력 불일치" in transcript
+    assert any(row["clientId"] == "pc-retired" and not row["clientRevoked"]
+               for row in json.loads(cli("client", "list", "--json")))
+    transcript = console_input("13\nid:pc-retired\n4\ny\n21\nPC-RETIRED\n0\n")
+    assert "등록 PC 폐기 완료" in transcript and "PC-RETIRED · 폐기됨" in transcript
+    assert any(row["clientId"] == "pc-retired" and row["clientRevoked"]
+               for row in json.loads(cli("client", "list", "--json")))
+
+    total_bytes = json.loads(cli("overview", "--section", "disk", "--format", "json"))["disk"]["data"]["logicalBytes"]
     bulk = base / "ue-dt-updates" / "bulk"
     for offset in range(0, file_count, 1000):
         folder = bulk / str(offset)
         folder.mkdir(parents=True)
         for item in range(min(1000, file_count - offset)):
             (folder / str(item)).write_bytes(b"x")
-    elapsed = []
-    for _ in range(4):
+    def measure(executable, section):
+        args = ("--section", section) if section else ()
         start = time.monotonic()
-        result = json.loads(cli("overview", "--section", "disk", "--format", "json"))
-        elapsed.append(time.monotonic() - start)
-        assert result["disk"]["data"]["logicalBytes"] == total_bytes + file_count
+        completed = subprocess.run(command[:-1] + (executable, "overview") + args +
+                                   ("--format", "json", "--config", str(config)),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        return time.monotonic() - start, json.loads(completed.stdout.decode("utf-8")), completed.stderr
+
+    for executable in filter(None, (baseline, binary)):
+        elapsed = {"disk": [], "default": []}
+        for _ in range(4):
+            duration, result, progress = measure(executable, "disk")
+            assert result["disk"]["data"]["logicalBytes"] == total_bytes + file_count
+            if executable == binary:
+                assert b"100%" in progress and b"\r" not in progress and b"ue-dt-updates" in progress
+            elapsed["disk"].append(round(duration, 3))
+            duration, default, _ = measure(executable, None)
+            assert ("disk" in default) == (executable == baseline)
+            elapsed["default"].append(round(duration, 3))
+        print("{} {} files (warm-up, then 3 runs): {}".format(
+            "baseline" if executable == baseline else "candidate", file_count, elapsed))
     print("PASS Rocky 8.4 non-root uid {}, CLI/PTY, report parity, protected UTF-8 export, read-only and secret checks".format(account.pw_uid))
-    print("{} extra files, disk elapsed seconds (warm-up then 3 runs): {}".format(file_count, [round(value, 3) for value in elapsed]))
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 100000, "--mount-cases" in sys.argv[3:])
+    args = sys.argv[3:]
+    baseline = args[args.index("--baseline") + 1] if "--baseline" in args else None
+    run(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 100000, "--mount-cases" in args, baseline)

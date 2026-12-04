@@ -9,7 +9,7 @@ public sealed partial class OperationsConsole
     private sealed record EnrollmentRequest(string Path, DeviceEnrollmentBundle Bundle, string Identity,
         string Digest, DateTime ReceivedEstimate, string? InboxIdentity);
 
-    private async Task<EnrollmentRequest?> SelectEnrollmentRequestAsync(CancellationToken token)
+    private async Task<EnrollmentRequest?> SelectEnrollmentRequestAsync(CancellationToken token, bool inboxOnly = false)
     {
         var inbox = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.ConsoleEnrollmentInbox ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "uedt-enroll")));
@@ -60,20 +60,47 @@ public sealed partial class OperationsConsole
             }
         }
 
-        var choice = (await PromptAsync(rows.Count > 0
+        if (inboxOnly && rows.Count == 0) return null;
+        var choice = (await PromptAsync(inboxOnly ? "삭제할 요청 번호 [Enter 또는 0 돌아가기]" : rows.Count > 0
             ? "요청 번호 (Enter = 1번, 0 돌아가기) 또는 등록 요청 파일 경로 (숫자 이름은 ./이름)"
             : "등록 요청 파일 경로 [Enter 또는 0 돌아가기, 숫자 이름은 ./이름]", token))?.Trim();
         if (choice is null or "0" or "취소") return null;
-        if (choice.Length == 0) return rows.FirstOrDefault();
+        if (choice.Length == 0) return inboxOnly ? null : rows.FirstOrDefault();
         if (int.TryParse(choice, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
         {
             if (number >= 1 && number <= rows.Count) return rows[number - 1];
             output.WriteLine("화면에 표시된 요청 번호를 선택하세요.");
             return null;
         }
+        if (inboxOnly)
+        {
+            output.WriteLine("화면에 표시된 요청 번호를 선택하세요.");
+            return null;
+        }
         var fullPath = Path.GetFullPath(choice);
         return await ReadEnrollmentRequestAsync(fullPath,
             IntakeJobs.PathComparer.Equals(Path.GetDirectoryName(fullPath), inbox) ? inboxIdentity : null);
+    }
+
+    private async Task CleanEnrollmentInboxAsync(CancellationToken token)
+    {
+        output.WriteLine("20 대기 중 등록 요청");
+        var selected = await SelectEnrollmentRequestAsync(token, inboxOnly: true);
+        if (selected?.InboxIdentity is null) return;
+        output.WriteLine("등록 ID · " + HumanText.Safe(selected.Bundle.ClientId));
+        output.WriteLine("요청 파일 · " + HumanText.Safe(selected.Path));
+        if (!await prompt.ConfirmAsync("대기 요청 삭제", selected.Bundle.ClientId, "선택한 요청 파일을 삭제합니다.", token)) return;
+        var recoveryPath = selected.Path;
+        try
+        {
+            await EnrollmentArchive.DeleteAsync(selected.Path, selected.InboxIdentity, selected.Identity, selected.Digest,
+                path => recoveryPath = path);
+            output.WriteLine("대기 요청 삭제 완료");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+        {
+            output.WriteLine("요청 삭제 결과를 확인하세요. · " + HumanText.Safe(recoveryPath));
+        }
     }
 
     private static async Task<EnrollmentRequest> ReadEnrollmentRequestAsync(string path, string? inboxIdentity)

@@ -50,9 +50,20 @@ overview_report() (
     expected=$1
     label=${2:-overview}
     log=$(mktemp "$HOME/uedt-overview.XXXXXXXX.log" 2>/dev/null) || { printf '❌ %s · 로그 생성 실패\n' "$label"; exit 1; }
+    exec 3>&1
+    SECONDS=0
+    progress() {
+        local end='\n'
+        if [[ -t 3 ]]; then
+            printf '\r\033[2K' >&3
+            if [[ $2 != 100 ]]; then end=''; fi
+        fi
+        printf "[%s/3] %3d%% · %s초 · %s%b" "$1" "$2" "$SECONDS" "$3" "$end" >&3
+    }
     active=/dt/publish/dt-current
     server="$active/server-linux-x64/UeDtLauncher.DistributionServer"
     overview_read() {
+        progress 1 0 '활성 서버 확인'
         readlink -f -- "$active" && systemctl --user is-active ue-dt-distribution.service &&
             "$active/linux-x64/UeDtLauncher" --build-info >"$scratch/build.json" || return 1
         cat "$scratch/build.json" || return 1
@@ -66,30 +77,36 @@ overview_report() (
                 tar -xzf "$scratch/$bundle" -C "$scratch" ue-dt-server-rhel84/server-linux-x64 || return 1
             server="$scratch/ue-dt-server-rhel84/server-linux-x64/UeDtLauncher.DistributionServer"
         fi
-        "$server" overview --config /dt/config/server.json --format json >"$scratch/overview.json" || return 1
-        cat "$scratch/overview.json" || return 1
-        PYTHONIOENCODING=utf-8 python3 - "$scratch/build.json" "$scratch/overview.json" "$expected" "$PC_IDS" <<'PY'
+        local head=/dt/store/authority/HEAD
+        sha256sum -- "$head" >"$scratch/head" || return 1
+        progress 2 33 '프로젝트와 등록 PC 조회'
+        "$server" overview --section projects --config /dt/config/server.json --format json >"$scratch/projects.json" &&
+            "$server" overview --section clients --config /dt/config/server.json --format json >"$scratch/clients.json" &&
+            sha256sum --status -c "$scratch/head" || { printf '조회 중 저장소가 바뀌었거나 조회에 실패했습니다.\n'; return 1; }
+        cat "$scratch/projects.json" "$scratch/clients.json" || return 1
+        progress 3 67 '대상 버전과 권한 대조'
+        PYTHONIOENCODING=utf-8 python3 - "$scratch/build.json" "$scratch/projects.json" "$scratch/clients.json" "$expected" "$PC_IDS" <<'PY'
 import json
 import sys
 
-build, report = [json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3]]
-expected = sys.argv[3]
+build, projects, clients_report = [json.load(open(path, encoding="utf-8")) for path in sys.argv[1:4]]
+expected = sys.argv[4]
 version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
 errors = []
 if version != expected:
     errors.append("활성 서버 버전: {} / 기대 {}".format(version, expected))
-tracks = {track["track"]: track for project in report["projects"]["data"]
+tracks = {track["track"]: track for project in projects["projects"]["data"]
           if project["projectId"] == "ue-dt-launcher" for track in project["tracks"]}
 for platform in ("windows-x64", "linux-x64"):
     track = tracks.get("ue-dt-launcher/prod/stable/" + platform, {})
     release = "ue-dt-launcher/prod/stable/{}/{}".format(expected, platform)
     if track.get("recommendedRelease") != release or track.get("recommendedVersion") != expected:
         errors.append("{} 권장판: {} / 기대 {}".format(platform, track.get("recommendedRelease"), release))
-section = report["clients"]
+section = clients_report["clients"]
 clients = {row["clientId"]: row for row in section["data"] if row["revoked"] is False}
 if section["verdict"] != "정상" or not clients:
     errors.append("등록 PC 확인: " + section["summary"])
-missing = set(sys.argv[4].split()) - clients.keys()
+missing = set(sys.argv[5].split()) - clients.keys()
 def can_update(row):
     return row["hasLauncherTrack"] is True and any(
         (grant["projectId"], grant["environment"], grant["channel"]) == ("ue-dt-launcher", "prod", "stable")
@@ -106,19 +123,26 @@ PY
     }
     scratch=$(mktemp -d "$HOME/.uedt-overview.XXXXXXXX" 2>>"$log") || { printf '❌ %s · 임시 폴더 생성 실패 · %s\n' "$label" "$log"; exit 1; }
     trap 'rm -rf -- "$scratch"' EXIT
-    if overview_read >"$log" 2>&1; then printf '✅ %s · 서버·양 OS 권장판 %s · 등록 PC 권한 정상 · %s\n' "$label" "$expected" "$log"; else printf '❌ %s · %s\n' "$label" "$log"; exit 1; fi
+    if overview_read >"$log" 2>&1; then
+        progress 3 100 '확인 완료'
+        printf '✅ %s · 서버·양 OS 권장판 %s · 등록 PC 권한 정상 · %s\n' "$label" "$expected" "$log"
+    else
+        if [[ -t 3 ]]; then printf '\n' >&3; fi
+        printf '❌ %s · %s\n' "$label" "$log"
+        exit 1
+    fi
 )
 overview_report '1.1.2'
 ```
 
-**정상** · `✅ overview · 서버·양 OS 권장판 1.1.2 · 등록 PC 권한 정상`. 로그에서 활성 경로, 디스크, 프로젝트, 키, 접수·게시를 확인할 수 있습니다. **실패 시** · 서비스, 전송, 승인 해시와 로그의 오류를 확인합니다. 런처 권한만 누락된 경우 한 줄 반영 미리보기에서 추가 대상을 대조하고 승인합니다.
+**정상** · `✅ overview · 서버·양 OS 권장판 1.1.2 · 등록 PC 권한 정상`. 로그에서 활성 경로, 프로젝트와 등록 PC를 확인할 수 있습니다. 폴더별 용량은 별도로 `overview --section disk`를 실행합니다. **실패 시** · 서비스, 전송, 승인 해시와 로그의 오류를 확인합니다. 런처 권한만 누락된 경우 한 줄 반영 미리보기에서 추가 대상을 대조하고 승인합니다.
 
 ## 서버 한 줄 반영
 
 다운타임을 알리고 운영 계정의 같은 Bash에서 아래 한 줄만 실행합니다. 미리보기에 서버 전환, Windows·Linux 런처 접수·승격, 등록 PC의 런처 권한이 표시됩니다. 대상이 맞으면 `y`를 입력합니다. 이어서 서명 키 백업 암호를 두 번, 같은 암호로 백업 검증을 한 번 입력합니다. 도구가 운영자 소유의 업로드 폴더와 여섯 파일에서 그룹·기타 쓰기 권한을 제거합니다.
 
 ```bash
-( SHA=${SHA,,}; umask 077; work=$(mktemp -d /tmp/uedt-site.XXXXXXXX) || exit 1; name=ue-dt-server-rhel84.tar.gz; log="$work/bootstrap.log"; if ( cd -- "$HOME/uedt-upload" && [[ -f $name && ! -L $name && $SHA =~ ^[0-9a-f]{64}$ ]] && cp --no-dereference -- "$name" "$work/$name" && [[ -f $work/$name && ! -L $work/$name ]] && cd -- "$work" && printf '%s  %s\n' "$SHA" "$name" | sha256sum --strict -c - && tar -xOzf "$name" ue-dt-server-rhel84/update-site.py > update-site.py && test -s update-site.py ) >"$log" 2>&1; then trap 'rm -f -- "$work/$name" "$work/update-site.py" "$log"; rmdir -- "$work"' EXIT; PYTHONIOENCODING=utf-8 python3 "$work/update-site.py" apply --version "$V" --sha256 "$SHA" --archive "$work/$name"; else rm -f -- "$work/$name" "$work/update-site.py"; printf '❌ 반영 도구 준비 · 업로드 파일과 승인 해시를 확인하세요. · %s\n' "$log" >&2; exit 1; fi )
+( SHA=${SHA,,}; umask 077; work=$(mktemp -d /tmp/uedt-site.XXXXXXXX) || exit 1; name=ue-dt-server-rhel84.tar.gz; upload="$HOME/uedt-upload"; log="$work/bootstrap.log"; if ( [[ -d $upload && -O $upload && ! -L $upload ]] && cd -- "$upload" && [[ -f $name && -O $name && ! -L $name && $SHA =~ ^[0-9a-f]{64}$ ]] && cp --no-dereference -- "$name" "$work/$name" && [[ -f $work/$name && ! -L $work/$name ]] && cd -- "$work" && printf '%s  %s\n' "$SHA" "$name" | sha256sum --strict -c - && tar -xOzf "$name" ue-dt-server-rhel84/update-site.py > update-site.py && test -s update-site.py ) >"$log" 2>&1; then trap 'rm -f -- "$work/$name" "$work/update-site.py" "$log"; rmdir -- "$work"' EXIT; PYTHONIOENCODING=utf-8 python3 "$work/update-site.py" apply --version "$V" --sha256 "$SHA" --archive "$work/$name"; else rm -f -- "$work/$name" "$work/update-site.py"; printf '❌ 반영 도구 준비 · 운영자 소유의 실제 경로와 승인 해시를 확인하세요. · ls -ld -- %q %q · %s\n' "$upload" "$upload/$name" "$log" >&2; exit 1; fi )
 ```
 
 **정상** · `✅ 반영 결과`, 양 OS 권장판 `1.1.3`, 등록 PC의 런처 권한이 나옵니다. **실패 시** · 표시된 단계 로그를 확인하고 원인을 정리한 뒤 같은 한 줄로 재개합니다. 갱신이 남아 있으면 이번 실행에서 백업을 검증합니다. `~/uedt-update-logs/release-1.1.3`, `~/uedt-bundle/release-1.1.3`, 암호화 키 백업을 보존합니다.

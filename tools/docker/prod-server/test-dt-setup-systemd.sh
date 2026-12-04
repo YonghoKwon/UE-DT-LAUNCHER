@@ -286,6 +286,9 @@ as_user "$first/dt-setup.sh" verify
 echo "PASS administrator request, actual nginx reload and coexistence ($home_mode home)"
 if [[ $# == 4 ]]; then as_user python3 -B "$4" "$first/dt-setup.sh" systemd; fi
 if [[ -n ${UE_DT_SITE_REHEARSAL:-} ]]; then
+    if [[ ${UE_DT_SITE_PERMISSIONS:-} == 1 ]]; then
+        install -d -m 0777 -o root -g root "$user_home/.site-foreign"
+    fi
     as_user python3 -B "$UE_DT_SITE_REHEARSAL" "$first" "$next_archive"
 fi
 

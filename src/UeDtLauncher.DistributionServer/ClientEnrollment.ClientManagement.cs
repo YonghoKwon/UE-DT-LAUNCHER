@@ -95,6 +95,24 @@ internal static partial class ClientEnrollment
         return await ListClientsAsync(settings, CredentialAuthority.ClientInventory(snapshot, audit), audit, DateTimeOffset.UtcNow);
     }
 
+    internal static async Task<string> GetEnrollmentNameStateAsync(DistributionSettings settings, string name)
+    {
+        var store = IntakeStore.OpenForEnrollmentValidation(settings);
+        using var lease = DistributionMaintenanceLease.Acquire(store.Root, false, create: false, openExistingLock: true);
+        RequireNoClientPolicyChange(store.Root);
+        var snapshot = store.Authority.ReadSnapshot();
+        var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
+        var inventory = CredentialAuthority.ClientInventory(snapshot, audit);
+        var policy = ParsePolicy(await ReadPolicyAsync(Path.GetFullPath(settings.PolicyPath)));
+        RequireNoClientPolicyChange(store.Root);
+        if (store.Authority.ReadSnapshot().Head.HeadSha256 != snapshot.Head.HeadSha256)
+            throw new EnrollmentInputException(["조회 중 등록 상태가 바뀌었습니다. 다시 확인하세요."]);
+        bool Matches(string id) => id.Equals(name, StringComparison.OrdinalIgnoreCase);
+        if (inventory.Revoked.Any(Matches)) return "폐기됨";
+        return inventory.Keys.Any(key => Matches(key.ClientId)) || policy.Clients.Any(client => Matches(client.Id))
+            ? "사용 중" : "사용 가능";
+    }
+
     internal static async Task<ClientRow[]> ListClientsAsync(DistributionSettings settings,
         (RegisteredDeviceKey[] Keys, CredentialMetadata[] Tokens, HashSet<string> Revoked) inventory,
         IReadOnlyList<StoredAuthorityEvent> audit, DateTimeOffset now)

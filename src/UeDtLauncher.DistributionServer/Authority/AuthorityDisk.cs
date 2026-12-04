@@ -171,7 +171,7 @@ internal static class AuthorityDisk
     internal static string Temporary(string path) => path + ".tmp-" + Guid.NewGuid().ToString("N");
 
     // Create exactly one entry. Directory.CreateDirectory can recreate missing ancestors.
-    internal static void ReserveInitializationDirectory(string path)
+    internal static void ReserveInitializationDirectory(string path, bool requireNew = false)
     {
         bool created;
         int alreadyExists;
@@ -188,7 +188,7 @@ internal static class AuthorityDisk
         else throw new PlatformNotSupportedException("Authority storage supports Windows or Linux.");
         if (created) return;
         var error = Marshal.GetLastPInvokeError();
-        if (error != alreadyExists) throw NativeError("Reserve authority initialization directory", error);
+        if (requireNew || error != alreadyExists) throw NativeError("Reserve authority initialization directory", error);
     }
 
     internal static void Write(string path, byte[] bytes, bool head = false, string? initializationOwner = null)
@@ -289,6 +289,19 @@ internal static class AuthorityDisk
             if (replace && error is 1 or 50 or 87 or 120)
                 throw NativeError("Atomic authority replacement requires FileRenameInfoEx with POSIX semantics on local NTFS", error);
             if (error != 0) throw NativeError("Atomic file rename", error);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    internal static void DeleteWindowsEnrollmentFile(SafeFileHandle handle)
+    {
+        const int fileDispositionInfo = 4;
+        var buffer = Marshal.AllocHGlobal(1); // FILE_DISPOSITION_INFO.DeleteFile is a BOOLEAN.
+        try
+        {
+            Marshal.WriteByte(buffer, 1);
+            if (!SetFileInformationByHandle(handle, fileDispositionInfo, buffer, 1))
+                throw NativeError("Delete enrollment file", Marshal.GetLastPInvokeError());
         }
         finally { Marshal.FreeHGlobal(buffer); }
     }
@@ -414,10 +427,13 @@ internal static class AuthorityDisk
         if (handle is null) return 0;
         var descriptor = (int)handle.DangerousGetHandle();
         const uint required = 0x205; // STATX_TYPE | STATX_NLINK | STATX_SIZE
-        if (Statx(descriptor, "", 0x1000, required, out var stat) != 0) // AT_EMPTY_PATH
+        const uint mountId = 0x1000; // STATX_MNT_ID, absent on older RHEL kernels
+        if (Statx(descriptor, "", 0x1000, required | mountId, out var stat) != 0) // AT_EMPTY_PATH
             throw NativeError("Inspect storage usage file", Marshal.GetLastPInvokeError());
         if ((stat.Mask & required) != required) throw new IOException("Storage usage file metadata is unavailable.");
-        return (stat.Mode & 0xf000) == 0x8000 && stat.Links == 1 && LinuxMountId(descriptor) == mount
+        return (stat.Mode & 0xf000) == 0x8000 && stat.Links == 1 &&
+            ((stat.Mask & mountId) != 0 && ulong.TryParse(mount, out var expectedMount)
+                ? stat.MountId == expectedMount : LinuxMountId(descriptor) == mount)
             ? checked((long)stat.Length) : 0;
     }
 
@@ -490,6 +506,7 @@ internal static class AuthorityDisk
         [FieldOffset(20)] internal uint User;
         [FieldOffset(28)] internal ushort Mode;
         [FieldOffset(40)] internal ulong Length;
+        [FieldOffset(144)] internal ulong MountId;
     }
 
     [StructLayout(LayoutKind.Sequential)]

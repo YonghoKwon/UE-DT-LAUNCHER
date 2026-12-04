@@ -63,6 +63,7 @@ public sealed class ServerOverviewTests : IDisposable
 
         var before = Snapshot();
         var report = await ServerOverview.ReadAsync(settings, null);
+        var diskReport = await ServerOverview.ReadAsync(settings, "disk");
         var json = JsonSerializer.Serialize(report, JsonFiles.Options);
         using var text = new StringWriter();
         ServerOverview.WriteText(text, report);
@@ -77,8 +78,8 @@ public sealed class ServerOverviewTests : IDisposable
 
         using var document = JsonDocument.Parse(json);
         var sections = document.RootElement;
-        Assert.Equal(ServerOverview.Sections, sections.EnumerateObject().Select(value => value.Name));
-        var disk = sections.GetProperty("disk").GetProperty("data");
+        Assert.Equal(ServerOverview.Sections.Skip(1), sections.EnumerateObject().Select(value => value.Name));
+        var disk = JsonSerializer.SerializeToElement(diskReport["disk"], JsonFiles.Options).GetProperty("data");
         var usage = StorageMaintenance.Usage(settings);
         Assert.Equal(JsonSerializer.Serialize(usage.Projects, JsonFiles.Options),
             JsonSerializer.Serialize(disk.GetProperty("projects"), JsonFiles.Options));

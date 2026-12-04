@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rocky 8.4 non-root systemd rehearsal, invoked after test-dt-setup-systemd.sh installs 1.1.2."""
+"""Rocky 8.4 non-root systemd rehearsal after test-dt-setup-systemd.sh installs the prior bundle."""
 
 import errno
 import hashlib
@@ -22,7 +22,9 @@ from zipfile import ZipFile
 ARCHIVE = "ue-dt-server-rhel84.tar.gz"
 BUNDLE = "ue-dt-server-rhel84"
 SERVER = "/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
-TRACK_NAME = "ue-dt-launcher/prod/stable/1.1.3/"
+PREVIOUS = os.environ.get("UE_DT_SITE_PREVIOUS", "1.1.2")
+TARGET = os.environ.get("UE_DT_SITE_TARGET", "1.1.3")
+TRACK_NAME = "ue-dt-launcher/prod/stable/{}/".format(TARGET)
 # Deliberately public synthetic input, never used outside the disposable container.
 PASSPHRASE = b"site-fixture-passphrase"
 MISMATCH = b"site-fixture-mismatching-backup"
@@ -86,7 +88,7 @@ def server(*args):
 
 
 def launcher_pair(upload, platform):
-    name = "ue-dt-launcher-1.1.3-" + platform
+    name = "ue-dt-launcher-{}-{}".format(TARGET, platform)
     entry = "UeDtLauncher.exe" if platform == "windows-x64" else "UeDtLauncher"
     package = upload / (name + ".zip")
     with ZipFile(str(package), "w") as archive:
@@ -95,7 +97,7 @@ def launcher_pair(upload, platform):
     metadata.write_text(json.dumps({
         "schemaVersion": 1, "packageFile": package.name, "packageSize": package.stat().st_size,
         "packageSha256": digest(package), "projectId": "ue-dt-launcher", "displayName": "UE-DT Launcher",
-        "version": "1.1.3", "environment": "prod", "channel": "stable", "platform": platform,
+        "version": TARGET, "environment": "prod", "channel": "stable", "platform": platform,
         "payloadRoot": ".", "entryPoint": entry
     }) + "\n", encoding="ascii")
     return metadata
@@ -141,7 +143,24 @@ def verify_rollback(output, state, previous):
         promoted = json.loads(server("promotion", "inspect", "--project-id", "ue-dt-launcher",
                                      "--environment", "prod", "--channel", "stable", "--platform", platform))
         assert promoted["recommendedRelease"] == TRACK_NAME + platform
-    print("PASS 1.1.2 → 1.1.3 → 1.1.2, 양 OS 승격·PC 권한·키 증명·원복 일치")
+    print("PASS {} → {} → {}, 양 OS 승격·PC 권한·키 증명·원복 일치".format(PREVIOUS, TARGET, PREVIOUS))
+
+
+def check_overview_guide():
+    guide = Path("/tmp/site-overview.sh")
+    if not guide.is_file():
+        return
+    for target, status in ((TARGET, "✅"), ("99.0.0", "❌")):
+        start = time.monotonic()
+        result = subprocess.run(["bash", str(guide), target], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        lines = result.stdout.decode("utf-8").splitlines()
+        assert (result.returncode == 0) == (status == "✅") and len(lines) == 4, lines
+        assert lines[-1].startswith(status + " overview ·"), lines
+        log = Path(lines[-1].rsplit(" · ", 1)[1])
+        detail = log.read_text(encoding="utf-8")
+        assert '"projects"' in detail and '"clients"' in detail and '"logicalBytes"' not in detail
+        assert all(password not in log.read_bytes() for password in PASSWORD_INPUTS)
+        print("PASS guide overview {} {:.3f}s".format(status, time.monotonic() - start))
 
 
 def main(first_bundle, archive):
@@ -151,7 +170,7 @@ def main(first_bundle, archive):
         print("PASS /tmp noexec 마운트 확인")
     home = Path.home()
     previous = os.readlink("/dt/publish/dt-current")
-    safe_old = home / "uedt-bundle/release-1.1.2" / BUNDLE
+    safe_old = home / ("uedt-bundle/release-" + PREVIOUS) / BUNDLE
     safe_old.mkdir(parents=True, mode=0o700)
     shutil.copyfile(str(first_bundle / "SHA256SUMS"), str(safe_old / "SHA256SUMS"))
     shutil.copyfile(str(first_bundle / "dt-setup.conf"), str(safe_old / "company-dt-setup.conf"))
@@ -182,8 +201,8 @@ def main(first_bundle, archive):
         site = work / "update-site.py"
         with tarfile.open(str(approved), "r:gz") as packed:
             site.write_bytes(packed.extractfile(BUNDLE + "/update-site.py").read())
-        args = ["apply", "--version", "1.1.3", "--sha256", sha, "--archive", str(approved)]
-        state_file = home / "uedt-update-logs/release-1.1.3/state.json"
+        args = ["apply", "--version", TARGET, "--sha256", sha, "--archive", str(approved)]
+        state_file = home / ("uedt-update-logs/release-" + TARGET) / "state.json"
         wizard = ["python3", "-B", str(site), *args]
         approve = [("이 계획대로 진행할까요?", b"y")]
         passphrases = [("백업 암호: ", PASSPHRASE), ("백업 암호 다시 입력: ", PASSPHRASE),
@@ -206,14 +225,53 @@ def main(first_bundle, archive):
         bootstrap = Path("/tmp/site-bootstrap.sh")
         entry = wizard
         if bootstrap.is_file():
-            shell = bootstrap.read_text(encoding="utf-8").replace("<승인된 서버 번들 SHA-256>", sha)
+            shell = "V={}; SHA={}; ".format(TARGET, sha) + bootstrap.read_text(encoding="utf-8")
             entry = ["bash", "-c", shell]
+        transition = "서버 {} → {}".format(PREVIOUS, TARGET)
+
+        if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
+            root = safe_old.parent.parent
+            logs = state_file.parent.parent
+            logs.mkdir(mode=0o775)
+            root.chmod(0o777)
+            safe_old.parent.chmod(0o775)
+            safe_old.chmod(0o755)
+            root_backup = home / "uedt-key-backup"
+            foreign = home / ".site-foreign"
+            foreign.rename(root_backup)
+            foreign_mode = root_backup.stat().st_mode
+            denied = terminal_run(wizard, [], False)
+            assert "❌ 운영 계정과 로그" in denied and str(root_backup) in denied and "ls -ld --" in denied
+            assert root_backup.stat().st_mode == foreign_mode and root_backup.stat().st_uid != os.getuid()
+            root_backup.rename(foreign)
+            target = work / "linked-backup"
+            target.mkdir()
+            target.chmod(0o777)
+            root_backup.symlink_to(target, target_is_directory=True)
+            denied = terminal_run(wizard, [], False)
+            assert "❌ 운영 계정과 로그" in denied and str(root_backup) in denied and root_backup.is_symlink()
+            assert stat.S_IMODE(target.stat().st_mode) == 0o777
+            root_backup.unlink()
+            root_backup.mkdir()
+            root_backup.chmod(0o000)
+            package = upload / linux.name
+            moved_package = work / linux.name
+            package.rename(moved_package)
+            package.symlink_to(moved_package)
+            denied = terminal_run(entry, [], False)
+            assert "❌ 업로드 확인과 권한 정리" in denied and str(package) in denied and package.is_symlink()
+            package.unlink()
+            moved_package.rename(package)
         if os.environ.get("UE_DT_SITE_REHEARSAL_CLEAN") == "1":
             assert bootstrap.is_file()
             output = terminal_run(entry, approve + passphrases, True)
             assert len(job_ids()) == 2 and state()["completed"] == 9
-            assert "서버 1.1.2 → 1.1.3" in output and "런처 권한 추가 확인" in output
+            assert transition in output and "런처 권한 추가 확인" in output
             assert all(not stat.S_IMODE(item.stat().st_mode) & 0o022 for item in [upload, *upload.iterdir()])
+            if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
+                assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in
+                           (root, logs, safe_old.parent, safe_old, root_backup))
+            check_overview_guide()
             verify_rollback(output, state, previous)
             check_password_logs()
             print("PASS 부트스트랩 한 번 실행으로 9단계 완료")
@@ -249,13 +307,18 @@ def main(first_bundle, archive):
         sidecar.write_text(sha + "  " + ARCHIVE + "\n", encoding="ascii")
         upload_paths = [upload, *upload.iterdir()]
         original_modes = [item.stat().st_mode for item in upload_paths]
-        durable_stage = home / "uedt-bundle/release-1.1.3"
+        durable_stage = home / ("uedt-bundle/release-" + TARGET)
         cancel = terminal_run(entry, [("이 계획대로 진행할까요?", b"n")], False)
         assert "운영 확인을 취소했습니다." in cancel
         assert not state_file.parent.exists() and not durable_stage.exists() and os.readlink(
             "/dt/publish/dt-current") == previous
         assert not list(home.glob(".uedt-site-preview-*")), "Preview folder survived cancellation"
         assert [item.stat().st_mode for item in upload_paths] == original_modes
+        if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
+            assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in
+                       (root, logs, safe_old.parent, safe_old, root_backup))
+            assert "권한 정리" in cancel and "✅ 반영 전 확인 · " in cancel
+            print("PASS 0777/0775/0755/0000 자가 소유 폴더 정리, 링크 및 타인 소유 경로 중단")
         print("PASS 승인 거부 시 업로드 권한·영구 폴더·진행 기록 유지")
         mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", MISMATCH)]
         fail_step(5, "이전 경로와 서명 키 백업", wizard, mismatch)
@@ -267,7 +330,7 @@ def main(first_bundle, archive):
         assert os.readlink("/dt/publish/dt-current") == previous
 
         stable = state()
-        for key, value in (("version", "1.1.4"), ("sha256", "0" * 64)):
+        for key, value in (("version", "99.0.0"), ("sha256", "0" * 64)):
             put_state(dict(stable, **{key: value}))
             mismatch_result = terminal_run(wizard, [], False)
             assert "진행 기록의 버전·해시" in mismatch_result
@@ -335,8 +398,10 @@ exec /usr/bin/python3 "$@"
         assert second_preview["count"] == 0 and state()["pc_result"] == [
             {"clientId": "site-fixture-pc", "status": "이미 있음"}]
         output = terminal_run(entry, approve, True)
-        assert "서버 1.1.2 → 1.1.3" in output and state()["completed"] == 9
+        assert transition in output and state()["completed"] == 9
+        assert "✅ 반영 후 확인 · " in output and "100%" in output
         assert job_ids() == jobs, "Completed run duplicated an intake job"
+        check_overview_guide()
         saved = state_file.read_bytes()
         refreshed = terminal_run(entry, [], True)
         assert "✅ 반영 결과" in refreshed and state_file.read_bytes() == saved

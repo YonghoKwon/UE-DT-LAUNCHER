@@ -12,6 +12,39 @@ namespace UeDtLauncher.Tests;
 public sealed class ClientEnrollmentTests
 {
     [Fact]
+    public async Task InboxCleanupPreservesARequestThatReplacesTheSelectedFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "key-a");
+        await fixture.AddBundleAsync("pc-b", "key-b");
+        var inbox = Path.Combine(fixture.Root, "bundles");
+        var selected = Path.Combine(inbox, "pc-a.enroll.json");
+        var replacement = Path.Combine(inbox, "pc-b.enroll.json");
+        var original = Path.Combine(inbox, "original.json");
+        var (_, _, digest, identity, _) = await EnrollmentInputs.ReadBundleAsync(selected, captureIdentity: true);
+        var expectedReplacement = await File.ReadAllBytesAsync(replacement);
+        var expectedOriginal = await File.ReadAllBytesAsync(selected);
+        string? recovery = null;
+        try
+        {
+            EnrollmentArchive.BeforeMove.Value = (_, _) =>
+            {
+                File.Move(selected, original);
+                File.Move(replacement, selected);
+            };
+            await Assert.ThrowsAsync<IOException>(() => EnrollmentArchive.DeleteAsync(selected,
+                MaintenanceStorage.DirectoryIdentity(inbox), identity!, digest, path => recovery = path));
+        }
+        finally { EnrollmentArchive.BeforeMove.Value = null; }
+
+        Assert.NotNull(recovery);
+        Assert.Equal(expectedReplacement, await File.ReadAllBytesAsync(recovery));
+        Assert.Equal(expectedOriginal, await File.ReadAllBytesAsync(original));
+    }
+
+    [Fact]
     public async Task FtpIntakeAndNewPcEnrollmentUseSeparateConsoleMenus()
     {
         using var fixture = new Fixture();

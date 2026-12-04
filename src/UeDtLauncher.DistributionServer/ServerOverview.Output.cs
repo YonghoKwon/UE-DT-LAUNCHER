@@ -33,10 +33,11 @@ internal static partial class ServerOverview
             cancel.Cancel();
         }
         Console.CancelKeyPress += Cancel;
+        using var progress = new OverviewProgress(error, interactive);
         try
         {
-            if (interactive && (section is null or "disk")) error.WriteLine("저장 공간을 확인하고 있습니다. 중단하려면 Ctrl+C를 누르세요.");
-            var report = await ReadAsync(settings, section, cancel.Token);
+            var report = await ReadAsync(settings, section, cancel.Token, progress: progress);
+            progress.EndLine();
             cancel.Token.ThrowIfCancellationRequested();
             using var buffer = new StringWriter();
             if (format == "json") buffer.WriteLine(JsonSerializer.Serialize(report, JsonFiles.Options));
@@ -47,6 +48,7 @@ internal static partial class ServerOverview
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
+            progress.EndLine();
             error.WriteLine("상태 조회를 중단했습니다.");
             return 130;
         }
@@ -60,7 +62,7 @@ internal static partial class ServerOverview
         }
     }
 
-    private static async Task SaveAsync(DistributionSettings settings, string configPath, string requested, string contents,
+    internal static async Task SaveAsync(DistributionSettings settings, string configPath, string requested, string contents,
         CancellationToken token)
     {
         var path = Path.GetFullPath(requested);

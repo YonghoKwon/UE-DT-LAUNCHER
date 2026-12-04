@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import traceback
 import uuid
 
@@ -40,6 +41,12 @@ STEPS = ("운영 계정과 로그", "업로드 확인과 권한 정리", "현재
          "번들 검증과 설치 점검", "이전 경로와 서명 키 백업", "서버 갱신과 확인",
          "두 OS 런처 게시와 승격", "등록 PC 런처 권한", "반영 결과")
 SERVICE = ("systemctl", "--user", "is-active", "ue-dt-distribution.service")
+PREVIEW = "반영 미리보기"
+APPROVAL = "반영 승인"
+BEFORE = "반영 전 확인"
+AFTER = "반영 후 확인"
+APPLY_PROGRESS = (*STEPS[:4], BEFORE, PREVIEW, APPROVAL, *STEPS[4:8], AFTER, STEPS[8])
+ROLLBACK_PROGRESS = (STEPS[0], "서버 원복 사전 점검", "서버 원복과 확인")
 
 
 class UpdateError(Exception):
@@ -82,30 +89,53 @@ def digest(path):
     return result.hexdigest()
 
 
-def safe_path(path, is_directory=False, fix=False, log=None, allow_shared_write=False):
+def safe_path(path, is_directory=False, fix=False, log=None, allow_shared_write=False, private=False):
     kind = stat.S_IFDIR if is_directory else stat.S_IFREG
-    fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW |
-                 (os.O_DIRECTORY if is_directory else 0))
+    quoted = shlex.quote(str(path))
+    inspect = " · 확인: ls -ld -- " + quoted
+    try:
+        entry = path.lstat()
+        preserve = " · 보관: mv -i -- {} {}".format(quoted, shlex.quote(str(path) + ".saved"))
+        require(stat.S_IFMT(entry.st_mode) == kind and entry.st_uid == os.getuid() and
+                (is_directory or entry.st_nlink == 1) and path.resolve() == path,
+                "운영 계정 소유의 실제 경로가 필요합니다. {}{}{}".format(
+                    quoted, inspect, preserve if fix or allow_shared_write else ""))
+        fd = os.open(str(path), os.O_PATH | os.O_NOFOLLOW |
+                     (os.O_DIRECTORY if is_directory else 0))
+    except (OSError, RuntimeError):
+        raise UpdateError("경로를 열 수 없습니다. " + quoted + inspect)
     try:
         info = os.fstat(fd)
         require(stat.S_IFMT(info.st_mode) == kind and info.st_uid == os.getuid() and
-                (is_directory or info.st_nlink == 1) and path.resolve() == path,
-                "운영 계정 소유의 실제 경로를 확인하세요.")
+                (is_directory or info.st_nlink == 1) and os.path.samestat(entry, info) and path.resolve() == path,
+                "확인 중 경로가 변경됐습니다. " + quoted + inspect)
         mode = stat.S_IMODE(info.st_mode)
-        if mode & 0o022 and fix:
-            os.fchmod(fd, mode & ~0o022)
-            print("chmod {:04o} → {:04o} {}".format(mode, mode & ~0o022, repr(str(path))), file=log)
-        else:
-            require(allow_shared_write or not mode & 0o022, "공유 쓰기 권한이 있는 경로를 확인하세요.")
+        required = 0o700 if private else mode & ~0o022
+        if mode != required:
+            command = "chmod {} -- {}".format("700" if private else "go-w", quoted)
+            if fix:
+                try:
+                    os.chmod("/proc/self/fd/{}".format(fd), required)
+                    require(os.path.samestat(path.lstat(), info), "권한 정리 중 경로가 바뀌었습니다. " + quoted + inspect)
+                except OSError:
+                    raise UpdateError("권한을 정리할 수 없습니다. " + quoted + " · 해결: " + command)
+                message = "권한 정리 {:04o} → {:04o} · {}".format(mode, required, clean(quoted))
+                print(message, flush=True)
+                if log is not None:
+                    print(message, file=log)
+            elif not allow_shared_write:
+                raise UpdateError("권한을 확인하세요. {} · 해결: {}".format(quoted, command) if private else
+                                  "공유 쓰기 권한이 있는 경로 · {} · 해결: {}".format(quoted, command))
         return info
     finally:
         os.close(fd)
 
 
-def private_directory(path):
-    path.mkdir(mode=0o700, exist_ok=True)
-    require(stat.S_IMODE(safe_path(path, is_directory=True).st_mode) == 0o700,
-            "작업 폴더 권한을 0700으로 설정하세요.")
+def private_directory(path, log, create=False):
+    if create and not exists(path):
+        path.mkdir(mode=0o700)
+    if create or exists(path):
+        safe_path(path, is_directory=True, fix=True, log=log, private=True)
 
 
 def atomic_json(path, data):
@@ -198,14 +228,15 @@ class SiteUpdate:
         self.approved = False
         self.verified_backup = None
         self.granted_clients = set()
+        self.started = time.monotonic()
 
     def check_account(self):
         require(os.getuid() != 0 and os.getuid() == os.geteuid(), "비root 운영 계정으로 실행하세요.")
         safe_path(self.home, is_directory=True)
 
     def begin_changes(self):
-        private_directory(self.logs_root)
-        private_directory(self.logs)
+        private_directory(self.logs_root, self.log, create=True)
+        private_directory(self.logs, self.log, create=True)
         if self.log_dir != self.logs:
             for path in self.log_dir.glob("step-*.log"):
                 with path.open("rb") as source, (self.logs / path.name).open("xb") as target:
@@ -256,7 +287,19 @@ class SiteUpdate:
         prefix = "ue-dt-launcher-{}-{}".format(self.args.version, platform)
         return prefix + ".zip", prefix + ".release.json"
 
-    def step(self, label, operation, checkpoint=None, show=True):
+    def step(self, label, operation, checkpoint=None, show=True, progress=True):
+        render = None
+        if progress:
+            labels = APPLY_PROGRESS if self.args.operation == "apply" else ROLLBACK_PROGRESS
+            step = labels.index(label) + 1
+            def render(finished, end):
+                print("[{}/{}] {:3d}% · {:.1f}초 · {}".format(
+                    step, len(labels), (step - int(not finished)) * 100 // len(labels),
+                    time.monotonic() - self.started, label), end=end, flush=True)
+        inline = render is not None and sys.stdout.isatty() and label not in (
+            STEPS[0], STEPS[1], STEPS[2], APPROVAL, STEPS[4], STEPS[5], STEPS[6])
+        if render is not None:
+            render(False, "\r" if inline else "\n")
         fd, self.log_path = tempfile.mkstemp(dir=str(self.log_dir), prefix="step-", suffix=".log")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as self.log:
@@ -266,6 +309,8 @@ class SiteUpdate:
                     if checkpoint is not None:
                         self.save(completed=checkpoint)
                 except (Exception, KeyboardInterrupt) as error:
+                    if inline:
+                        render(False, "\n")
                     traceback.print_exc(file=self.log)
                     if isinstance(error, UpdateError):
                         reason = error.args[0]
@@ -273,6 +318,8 @@ class SiteUpdate:
                         reason = "작업을 중단했습니다."
                     else:
                         reason = "파일이나 실행 결과를 확인하세요."
+                        if isinstance(error, OSError) and error.filename:
+                            reason += " · " + str(error.filename)
                     log_path = self.log_path
                     if Path(log_path).parent != self.logs:
                         self.log.flush()
@@ -282,17 +329,25 @@ class SiteUpdate:
                                 shutil.copyfileobj(detail, failure)
                     print("❌ {} · {} · {}".format(label, clean(reason), clean(log_path)), file=sys.stderr)
                     raise SystemExit(1)
+            if inline:
+                render(True, "\n")
             if show:
-                print("✅ " + label, flush=True)
+                suffix = " · " + clean(self.log_path) if label in (BEFORE, AFTER, ROLLBACK_PROGRESS[-1]) else ""
+                if suffix and Path(self.log_path).parent != self.logs:
+                    fd, retained = tempfile.mkstemp(prefix="uedt-update-check-", suffix=".log")
+                    with os.fdopen(fd, "wb") as target, open(self.log_path, "rb") as source:
+                        shutil.copyfileobj(source, target)
+                    suffix = " · " + clean(retained)
+                print("✅ " + label + suffix, flush=True)
             return result
         finally:
             self.log = None
 
     def initialize(self):
+        for folder in (self.logs_root, self.logs, self.stages, self.stage, self.stage / BUNDLE,
+                       self.home / "uedt-key-backup"):
+            private_directory(folder, self.log)
         if exists(self.state_path):
-            for folder in (self.logs_root, self.logs):
-                require(stat.S_IMODE(safe_path(folder, is_directory=True).st_mode) == 0o700,
-                        "진행 기록 폴더 권한을 확인하세요.")
             safe_path(self.state_path)
             self.state = document(self.state_path)
             require(self.state["version"] == self.args.version and self.state["sha256"] == self.args.sha256 and
@@ -319,9 +374,9 @@ class SiteUpdate:
             names.extend(self.source_names(platform))
         for name in names:
             path = self.upload / name
-            require(exists(path), "업로드 파일이 없습니다. " + name)
+            require(exists(path), "업로드 파일이 없습니다. " + str(path))
             info = safe_path(path, fix=fix, log=self.log, allow_shared_write=not fix)
-            require(info.st_size > 0, "업로드 파일이 비어 있습니다. " + name)
+            require(info.st_size > 0, "업로드 파일이 비어 있습니다. " + str(path))
         print("확인한 파일: " + ", ".join(names), file=self.log)
 
     def server_before(self):
@@ -348,10 +403,14 @@ class SiteUpdate:
                 if not exists(old_bundle / "SHA256SUMS") or not exists(conf):
                     continue
                 try:
+                    private_directory(folder, self.log)
+                    private_directory(old_bundle, self.log)
                     if self.matches_previous_config(conf, previous):
                         candidates.append(conf)
                 except (OSError, UpdateError) as error:
-                    print("설정 후보 제외: {} · {}".format(repr(str(conf)), error), file=self.log)
+                    detail = "설정 후보 제외 · {} · {}".format(str(conf), error)
+                    print(detail, file=self.log)
+                    print(clean(detail), flush=True)
         for conf in candidates:
             print("설정 후보: " + repr(str(conf)), file=self.log)
         require(len(candidates) == 1,
@@ -446,8 +505,7 @@ class SiteUpdate:
             require(all(receipt[key] == self.state["launchers"][platform][key] for key in ("zip_sha", "sidecar")),
                     "확인 후 업로드 런처 자료가 변경됐습니다.")
         self.selection(False)
-        self.stages.mkdir(mode=0o700, exist_ok=True)
-        safe_path(self.stages, is_directory=True)
+        private_directory(self.stages, self.log, create=True)
         with tempfile.TemporaryDirectory(dir=str(self.stages), prefix=".site-") as temp:
             stage = Path(temp) / "stage"
             stage.mkdir()
@@ -531,7 +589,7 @@ class SiteUpdate:
     def key_backup(self):
         self.selection(False)
         root = self.home / "uedt-key-backup"
-        private_directory(root)
+        private_directory(root, self.log, create=True)
         if "backup_dir" not in self.state:
             folder = tempfile.mkdtemp(dir=str(root), prefix="release-" + self.args.version + ".")
             self.save(backup_dir=folder)
@@ -557,8 +615,7 @@ class SiteUpdate:
                 r"release-" + re.escape(self.args.version) + r"\.[a-z0-9_]{8}", folder.name),
                 "백업 폴더 경로가 다릅니다.")
         for path in (root, folder):
-            require(stat.S_IMODE(safe_path(path, is_directory=True).st_mode) == 0o700,
-                    "백업 폴더 권한은 0700이어야 합니다.")
+            safe_path(path, is_directory=True, fix=True, private=True, log=self.log)
         return folder
 
     def backup_receipt(self):
@@ -599,9 +656,8 @@ class SiteUpdate:
                    "--site-candidate", self.state["candidate"])
         self.verify_active(self.state["candidate"])
 
-    def verify_active(self, expected):
-        self.setup("verify", "서버 verify에 실패했습니다.")
-        self.command(SERVICE, "사용자 서비스가 active 상태인지 확인하세요.")
+    def verify_active(self, expected, bundle=None):
+        self.setup("verify", "서버 확인에 실패했습니다.", "--quick", bundle=bundle)
         require(active_publish() == expected and document(OPERATOR_STATE)["active"] == expected,
                 "활성 게시본이 예상 경로와 다릅니다.")
 
@@ -609,11 +665,12 @@ class SiteUpdate:
         safe_path(INBOX, is_directory=True)
         zip_name, metadata_name = self.source_names(platform)
         if not exists(destination):
+            safe_path(self.upload, is_directory=True, fix=True, log=self.log)
             with tempfile.TemporaryDirectory(dir=str(INBOX.parent), prefix=".site-intake-") as temp:
                 source = Path(temp) / "pair"
                 source.mkdir()
                 for name, target in ((zip_name, zip_name), (metadata_name, "release.json")):
-                    safe_path(self.upload / name)
+                    safe_path(self.upload / name, fix=True, log=self.log)
                     with (self.upload / name).open("rb") as original, (source / target).open("xb") as copy:
                         shutil.copyfileobj(original, copy, 1024 * 1024)
                         copy.flush()
@@ -704,6 +761,8 @@ class SiteUpdate:
         self.save(recommended=recommended, pc_result=plan["rows"])
 
     def show_summary(self):
+        if not sys.stdout.isatty():
+            print("[{0}/{0}] 100% · {1:.1f}초 · 반영 완료".format(len(APPLY_PROGRESS), time.monotonic() - self.started))
         print("서버 {} → {}".format(self.state["previous_version"], self.args.version))
         print("활성 게시본 {} → {}".format(self.state["previous"], self.state["candidate"]))
         for platform, value in self.state["recommended"].items():
@@ -723,19 +782,27 @@ class SiteUpdate:
             self.step(STEPS[2], self.server_before, show=False)
         self.step(STEPS[3], self.prepare_bundle, show=False)
         if self.state["completed"] == 9:
+            self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
             self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.summarize(completed=True)))
             self.show_summary()
             return
-        plan, promotions = self.step("반영 미리보기", self.preview, show=False)
-        self.step("반영 승인", lambda: self.approve(plan, promotions), show=False)
+        # A pending update must be recovered by dt-setup before the live service can be checked.
+        if not exists(PENDING):
+            setup_bundle = self.bundle if exists(self.stage) else self.preview_bundle
+            self.step(BEFORE, lambda: self.verify_active(
+                self.selection(self.state.get("update_started", False)), setup_bundle))
+        plan, promotions = self.step(PREVIEW, self.preview, show=False)
+        self.step(APPROVAL, lambda: self.approve(plan, promotions), show=False)
         self.begin_changes()
         if self.state["completed"] < 4:
-            self.step(STEPS[1], lambda: self.upload_permissions(fix=True), 2)
-            self.step(STEPS[2], lambda: self.selection(False), 3)
-            self.step(STEPS[3], self.publish_bundle, 4)
+            self.step(STEPS[1], lambda: self.upload_permissions(fix=True), 2, progress=False)
+            self.step(STEPS[2], lambda: self.selection(False), 3, progress=False)
+            self.step(STEPS[3], self.publish_bundle, 4, progress=False)
         operations = (self.key_backup, self.update_server, lambda: self.install_launchers(promotions),
                       lambda: self.grant(plan), self.summarize)
         for index, operation in enumerate(operations, 5):
+            if index == 9:
+                self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
             if self.state["completed"] < index:
                 if index < 7:
                     self.step(STEPS[index - 1], operation, index)
@@ -796,6 +863,8 @@ def main():
                     update.step("서버 원복 사전 점검", update.rollback_preflight, show=False)
                     update.begin_changes()
                     update.step("서버 원복과 확인", update.rollback)
+                    print("[{0}/{0}] 100% · {1:.1f}초 · 원복 완료".format(
+                        len(ROLLBACK_PROGRESS), time.monotonic() - update.started), flush=True)
                 else:
                     # The approved archive and diagnostic logs can stay on a noexec /tmp.
                     # Candidate ELF files and the installer run from the verified operator home.
@@ -809,6 +878,8 @@ def main():
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             traceback.print_exc(file=stream)
         reason = str(error) if isinstance(error, UpdateError) else "로그 폴더, 실행 권한 또는 중복 실행을 확인하세요."
+        if isinstance(error, OSError) and error.filename:
+            reason += " · " + str(error.filename)
         print("❌ {} · {} · {}".format(STEPS[0], clean(reason), clean(path)), file=sys.stderr)
         return 1
     return 0
