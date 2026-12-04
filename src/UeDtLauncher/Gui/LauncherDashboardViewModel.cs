@@ -199,7 +199,7 @@ public sealed class LauncherDashboardViewModel : INotifyPropertyChanged
         {
             "Catalog" => LauncherWorkflowStage.Catalog,
             "Download" or "DownloadProgress" => LauncherWorkflowStage.Download,
-            "Manifest" or "Plan" => LauncherWorkflowStage.Verify,
+            "Manifest" or "Plan" or "Verify" => LauncherWorkflowStage.Verify,
             "Apply" or "Package" or "Rollback" => LauncherWorkflowStage.Apply,
             "Launch" => LauncherWorkflowStage.Launch,
             _ => WorkflowStage

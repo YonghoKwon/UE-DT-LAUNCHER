@@ -68,6 +68,7 @@ public static partial class LauncherPaths
             config.VersionedInstallRoot ??= config.InstallDir;
         }
         config.StateRootDir = ResolveConfigRelative(fullConfigPath, config.StateRootDir);
+        config.PortableShortInstallRoot = ResolveOptionalConfigRelative(fullConfigPath, config.PortableShortInstallRoot);
         config.LogDir = ResolveConfigRelative(fullConfigPath, config.LogDir);
         config.ManifestPublicKeyPath = ResolveOptionalConfigRelative(fullConfigPath, config.ManifestPublicKeyPath);
         config.CatalogPublicKeyPath = ResolveOptionalConfigRelative(fullConfigPath, config.CatalogPublicKeyPath);

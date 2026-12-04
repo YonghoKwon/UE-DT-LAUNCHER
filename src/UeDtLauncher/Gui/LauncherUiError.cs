@@ -45,7 +45,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
 
     private static string GuidedMessage(Exception error)
     {
-        var guidance = LauncherGuidance.For(error);
+        var guidance = LauncherGuidance.For(error, includeLocalPath: true);
         return guidance.Message + " " + guidance.NextAction;
     }
 

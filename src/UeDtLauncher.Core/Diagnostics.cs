@@ -297,7 +297,9 @@ public static class CrashReporter
                 errorType = exception.GetType().FullName,
                 baseHResult = cause.HResult,
                 nativeError = (cause as System.ComponentModel.Win32Exception)?.NativeErrorCode,
-                message = DiagnosticRedactor.Redact(exception.Message),
+                message = cause is InstallPathLengthException length
+                    ? DiagnosticRedactor.RedactLocalPath(length.Cause)
+                    : DiagnosticRedactor.Redact(exception.Message),
                 exception = DiagnosticRedactor.Redact(exception.ToString()),
                 stackTrace = DiagnosticRedactor.Redact(exception.StackTrace)
             };

@@ -31,8 +31,8 @@ public static partial class Program
             }
         }
         var layout = Get(args, "--layout");
-        if (layout is not (null or "versioned" or "simple"))
-            throw new CliArgumentException("설치 구조는 --layout versioned 또는 --layout simple로 선택하세요.");
+        if (layout is not (null or "short" or "versioned" or "simple"))
+            throw new CliArgumentException("설치 구조는 --layout short, versioned, simple 중에서 선택하세요.");
         var configPath = Path.GetFullPath(Get(args, "--config") ?? "launcher.config.json");
         using var cancellation = new ConsoleCancellation();
         var token = cancellation.Token;
@@ -47,18 +47,21 @@ public static partial class Program
         var distribution = !string.IsNullOrWhiteSpace(display.DistributionServerUrl);
         if (layout is not null && !distribution)
             throw new CliArgumentException("--layout에는 배포 서버 등록 설정이 필요합니다.");
-        var simple = SimpleInstallLayout.Find(display, project, display.TargetPlatform);
+        var simple = SimpleInstallLayout.Find(display, project, display.TargetPlatform, configPath: configPath);
+        var currentLayout = simple is null ? "versioned" : simple.IsShort ? "short" : "simple";
         var configuredRoot = PortableInstallLocation.ConfiguredRoot(display, configPath, project);
         if (!changeFolder)
         {
             await WriteQueryOutputAsync(PrepareQueryOutput(Get(args, "--output"), configPath, display),
-                writer => ShowInstallLocation(writer, display, project, configuredRoot, distribution));
+                writer => ShowInstallLocation(writer, display, project, configuredRoot, distribution, simple));
             return 0;
         }
 
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder!));
         var move = Has(args, "--move-installed");
-        if (!move && layout != "simple" && simple is null &&
+        if (move && layout is not null && layout != currentLayout)
+            throw new CliArgumentException("설치 구조 전환과 기존 설치의 재설치를 각각 진행해 주세요.");
+        if (!move && layout is null && simple is null &&
             SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(configuredRoot), destination))
         {
             Console.WriteLine("현재 설정과 같은 폴더입니다. " + configuredRoot);
@@ -86,17 +89,13 @@ public static partial class Program
         var context = new LauncherUiOperationContext(false, project, exact?.Environment ?? display.Environment, exact?.Channel ?? display.Channel,
             display.TargetPlatform, exact is null ? display.VersionPolicy : "exact", exact?.Version ?? display.RequestedVersion, exact);
         var relocation = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
-        if (layout == "simple" && !move || simple is not null && (!move || layout == "versioned"))
+        if (!move && (layout is not null || simple is not null))
         {
-            if (move)
-                throw new CliArgumentException("설치 구조 전환과 기존 설치의 재설치를 각각 진행해 주세요.");
-            await relocation.SetSimpleLayoutAsync(destination, layout != "versioned", token);
-            Console.WriteLine(layout == "versioned" ? "버전별 설치 구조를 저장했습니다." : "단순 폴더를 저장했습니다. " + destination);
+            await relocation.SetLayoutAsync(destination, layout ?? currentLayout, token);
+            Console.WriteLine("설치 구조와 위치를 저장했습니다. " + destination);
         }
         else if (move)
         {
-            if (layout == "simple" && simple is null)
-                throw new CliArgumentException("단순 폴더를 먼저 저장한 뒤 설치를 진행해 주세요.");
             var plan = await relocation.PrepareReinstallAsync(destination, token);
             Console.WriteLine("서명된 배포를 새 위치에 내려받아 검증한 뒤 전환합니다. " + plan.Destination.InstallDirectory);
             var progress = new ConsoleProgressReporter();
@@ -114,12 +113,13 @@ public static partial class Program
         return 0;
     }
 
-    private static void ShowInstallLocation(TextWriter writer, LauncherConfig config, string project, string root, bool distribution)
+    private static void ShowInstallLocation(TextWriter writer, LauncherConfig config, string project, string root,
+        bool distribution, SimpleInstallLayout? simple)
     {
         writer.WriteLine("설정의 설치 기본 폴더 " + root);
-        if (SimpleInstallLayout.Find(config, project, config.TargetPlatform) is { } simple)
+        if (simple is not null)
         {
-            writer.WriteLine("단순 폴더 " + simple.Root);
+            writer.WriteLine((simple.IsShort ? "짧은 폴더 " : "단순 폴더 ") + simple.Root);
             writer.WriteLine("직전 설치 폴더 " + simple.Previous);
             return;
         }
@@ -131,6 +131,9 @@ public static partial class Program
             return;
         }
 
+        var trackKey = PortableInstallLocations.ShortKey(project, config.Environment, config.Channel, config.TargetPlatform);
+        root = PortableInstallLocations.VersionedTrackRoot(config, trackKey) ?? root;
+        writer.WriteLine("버전별 폴더 " + root);
         var trackPrefix = string.Join('/', project, config.Environment, config.Channel) + "/";
         if (config.VersionPolicy == "exact" && !string.IsNullOrWhiteSpace(config.RequestedVersion))
         {

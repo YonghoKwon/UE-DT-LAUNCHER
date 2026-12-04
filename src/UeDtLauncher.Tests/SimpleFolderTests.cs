@@ -98,10 +98,11 @@ public sealed class SimpleFolderTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(260)]
-    [InlineData(248)]
-    public async Task SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback(int rejectedLength)
+    [InlineData(0, false)]
+    [InlineData(260, false)]
+    [InlineData(248, false)]
+    [InlineData(0, true)]
+    public async Task SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback(int rejectedLength, bool shortLayout)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         if (rejectedLength != 0 && !OperatingSystem.IsWindows()) return;
@@ -115,8 +116,10 @@ public sealed class SimpleFolderTests
         const string keyId = "simple-public";
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
         var configPath = Path.Combine(root.FullName, "launcher.json");
-        var destination = Directory.CreateDirectory(Path.Combine(root.FullName, "DT App")).FullName;
+        var destinationBase = Directory.CreateDirectory(Path.Combine(root.FullName, "DT App")).FullName;
+        var destination = shortLayout ? Path.Combine(destinationBase, "demo", platform) : destinationBase;
         var other = Directory.CreateDirectory(Path.Combine(root.FullName, "Another simple folder")).FullName;
+        string[] SwapDirectories(string suffix) => Directory.GetDirectories(Path.GetDirectoryName(destination)!, Path.GetFileName(destination) + suffix);
         var certificatePath = Path.Combine(root.FullName, "tls.cer");
         var signerPath = Path.Combine(root.FullName, "release.pem");
         var pfx = Path.Combine(root.FullName, "tls.pfx");
@@ -212,7 +215,7 @@ public sealed class SimpleFolderTests
                 Security = new() { CredentialName = credential, CustomCaCertificatePath = certificatePath,
                     TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = signerPath }] }
             });
-            await ExpectCommand(["install-location", "set", destination, "--layout", "simple", "--config", configPath]);
+            await ExpectCommand(["install-location", "set", destinationBase, "--layout", shortLayout ? "short" : "simple", "--config", configPath]);
             Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath]));
 
             async Task<LauncherConfig> Current()
@@ -224,8 +227,18 @@ public sealed class SimpleFolderTests
             }
             async Task Install(LauncherConfig config)
             {
-                using var engine = new LauncherEngine(config, echoToConsole: false);
+                LauncherProgress? received = null;
+                using var engine = new LauncherEngine(config, progress =>
+                {
+                    if (progress.Stage == "DownloadProgress") received = progress;
+                }, echoToConsole: false);
                 await engine.RunAsync();
+                if (received is not null)
+                {
+                    Assert.NotNull(received.Performance);
+                    Assert.Equal(received.FileCount, received.FileIndex);
+                    Assert.Equal(received.TotalBytes, received.BytesDownloaded);
+                }
             }
             var first = await Current();
             await Install(first);
@@ -257,17 +270,20 @@ public sealed class SimpleFolderTests
                 Assert.Equal("install-path-too-long", friendly.Code);
                 Assert.Contains(length, friendly.Message);
                 Assert.Contains(Path.GetFileName(path), friendly.Message);
-                Assert.DoesNotContain(destination, friendly.Message);
+                Assert.Contains(SafePath.ResolveInside(destination, path), friendly.Message);
+                Assert.Contains("단계 설치", friendly.Message);
                 using var cli = new StringWriter();
-                CliErrors.Write(cli, error);
+                var supportId = CliErrors.Write(cli, error);
                 Assert.Contains(length, cli.ToString());
+                Assert.Contains(SafePath.ResolveInside(destination, path), cli.ToString());
+                Assert.Contains(supportId, cli.ToString());
                 Assert.Equal(0, Volatile.Read(ref v2EntryReads));
                 Assert.Equal(before, await File.ReadAllBytesAsync(configPath));
                 Assert.Equal(existingState, await File.ReadAllBytesAsync(first.InstallStatePath));
                 Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
                 Assert.Equal(previousBefore, Directory.Exists(first.SimpleLayout.Previous));
                 Assert.Empty(Directory.EnumerateFileSystemEntries(first.SimpleLayout.Previous));
-                Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.stage-*"));
+                Assert.Empty(SwapDirectories(".stage-*"));
                 return;
             }
             var removed = await Current();
@@ -292,40 +308,53 @@ public sealed class SimpleFolderTests
             beta.Channel = "beta";
             beta.RequestedVersion = "1.0.0";
             beta.VersionPolicy = "exact";
+            if (shortLayout) beta.PortableShortInstallRoot = destinationBase;
             using (var betaHttp = SecureHttpClientFactory.Create(beta))
             {
                 await CatalogResolver.ResolveAsync(beta, betaHttp);
                 Assert.Equal(first.SelectedRelease! with { Channel = "beta" }, beta.SelectedRelease);
                 var remote = await ManifestDownloader.DownloadAsync(beta, betaHttp);
                 var status = await ManagedProjectStatusInspector.InspectAsync(beta, remote.Manifest);
-                Assert.Equal("1.0.0", status.InstalledVersion);
-                Assert.True(status.IsInstalled);
-                Assert.True(status.UpdateRequired);
-                Assert.Equal(0, status.ChangedFiles);
-                var live = first.SimpleLayout!.ReadInstallation(destination);
-                var previousExists = Directory.Exists(first.SimpleLayout.Previous);
-                var previousEntries = previousExists ? Directory.GetFileSystemEntries(first.SimpleLayout.Previous) : [];
-                var configBytes = await File.ReadAllBytesAsync(configPath);
-                beta.RepairMode = true;
-                beta.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
-                await Assert.ThrowsAsync<InvalidDataException>(() => Install(beta));
-                beta.SimpleSourceMatch = SimpleInstallSourceMatch.Default;
-                await Assert.ThrowsAsync<InvalidDataException>(() => Install(beta));
-                var actor = RuntimeIdentities.Current();
-                var registry = new OperationRegistry(Path.Combine(first.StateRootDir, "operations"));
-                var id = Guid.NewGuid().ToString("N");
-                using (var operation = registry.Begin(id, actor, beta.SelectedRelease))
+                if (shortLayout)
                 {
-                    operation.Bind(beta.SelectedRelease, ResumeCache.Digest(remote.Json));
-                    operation.Finish(false, failed: true);
+                    Assert.False(status.IsInstalled);
+                    Assert.Equal(Path.Combine(destinationBase, "demo", ".tracks", "prod", "beta", platform), beta.InstallDir);
+                    Assert.NotEqual(first.SimpleLayout!.LockPath, beta.SimpleLayout!.LockPath);
+                    await Install(beta);
+                    Assert.Equal("beta", beta.SimpleLayout.ReadInstallation(beta.InstallDir)!.Release.Channel);
+                    Assert.Equal("stable", first.SimpleLayout.ReadInstallation(destination)!.Release.Channel);
                 }
-                Assert.Equal(1, await Program.MainAsync(["operation", "resume", "--id", id, "--config", configPath]));
-                Assert.Equal(live, first.SimpleLayout.ReadInstallation(destination));
-                Assert.Equal("Failed", registry.Inspect(id, actor).Phase);
-                Assert.Equal(configBytes, await File.ReadAllBytesAsync(configPath));
-                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
-                Assert.Equal(previousExists, Directory.Exists(first.SimpleLayout.Previous));
-                if (previousExists) Assert.Equal(previousEntries, Directory.GetFileSystemEntries(first.SimpleLayout.Previous));
+                else
+                {
+                    Assert.Equal("1.0.0", status.InstalledVersion);
+                    Assert.True(status.IsInstalled);
+                    Assert.True(status.UpdateRequired);
+                    Assert.Equal(0, status.ChangedFiles);
+                    var live = first.SimpleLayout!.ReadInstallation(destination);
+                    var previousExists = Directory.Exists(first.SimpleLayout.Previous);
+                    var previousEntries = previousExists ? Directory.GetFileSystemEntries(first.SimpleLayout.Previous) : [];
+                    var configBytes = await File.ReadAllBytesAsync(configPath);
+                    beta.RepairMode = true;
+                    beta.SimpleSourceMatch = SimpleInstallSourceMatch.Exact;
+                    await Assert.ThrowsAsync<InvalidDataException>(() => Install(beta));
+                    beta.SimpleSourceMatch = SimpleInstallSourceMatch.Default;
+                    await Assert.ThrowsAsync<InvalidDataException>(() => Install(beta));
+                    var actor = RuntimeIdentities.Current();
+                    var registry = new OperationRegistry(Path.Combine(first.StateRootDir, "operations"));
+                    var id = Guid.NewGuid().ToString("N");
+                    using (var operation = registry.Begin(id, actor, beta.SelectedRelease))
+                    {
+                        operation.Bind(beta.SelectedRelease, ResumeCache.Digest(remote.Json));
+                        operation.Finish(false, failed: true);
+                    }
+                    Assert.Equal(1, await Program.MainAsync(["operation", "resume", "--id", id, "--config", configPath]));
+                    Assert.Equal(live, first.SimpleLayout.ReadInstallation(destination));
+                    Assert.Equal("Failed", registry.Inspect(id, actor).Phase);
+                    Assert.Equal(configBytes, await File.ReadAllBytesAsync(configPath));
+                    Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+                    Assert.Equal(previousExists, Directory.Exists(first.SimpleLayout.Previous));
+                    if (previousExists) Assert.Equal(previousEntries, Directory.GetFileSystemEntries(first.SimpleLayout.Previous));
+                }
             }
             first.RuntimeData = new RuntimeDataOptions { Enabled = true, RootDirectory = Path.Combine(root.FullName, "runtime-user-data") };
             var requester = RuntimeIdentities.Current();
@@ -395,7 +424,7 @@ public sealed class SimpleFolderTests
                     "Files left after cleanup: " + string.Join(", ", debris.Select(path => Path.GetRelativePath(work, path))));
             }
 
-            var oldStages = Directory.GetDirectories(root.FullName, "DT App.stage-*").ToHashSet();
+            var oldStages = SwapDirectories(".stage-*").ToHashSet();
             string? unexpected = null;
             foreach (var point in new[] { "previous-displaced", "live-preserved", "incoming-active" })
             {
@@ -404,7 +433,7 @@ public sealed class SimpleFolderTests
                     if (phase != point) return;
                     if (point == "live-preserved")
                     {
-                        var stage = Assert.Single(Directory.GetDirectories(root.FullName, "DT App.stage-*").Except(oldStages));
+                        var stage = Assert.Single(SwapDirectories(".stage-*").Except(oldStages));
                         unexpected = Path.Combine(stage, "outside-work.txt");
                         File.WriteAllText(unexpected, "operator file arrived after staging");
                         oldStages.Add(stage);
@@ -446,12 +475,12 @@ public sealed class SimpleFolderTests
             second = await Current();
             second.ConfirmSimpleFiles = (_, _) => Task.FromResult(true);
             await Install(second);
-            Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.previous-*"));
-            Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.preserved-*"));
+            Assert.Empty(SwapDirectories(".previous-*"));
+            Assert.Empty(SwapDirectories(".preserved-*"));
             Recommend("3.0.0", 4);
             await Install(await Current());
-            Assert.Empty(Directory.GetDirectories(root.FullName, "DT App.previous-*"));
-            var preserved = Assert.Single(Directory.GetDirectories(root.FullName, "DT App.preserved-*"));
+            Assert.Empty(SwapDirectories(".previous-*"));
+            var preserved = Assert.Single(SwapDirectories(".preserved-*"));
             Assert.Equal("my notes", await File.ReadAllTextAsync(Path.Combine(preserved, "operator-note.txt")));
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
             var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
@@ -459,8 +488,9 @@ public sealed class SimpleFolderTests
             exact.RequestedVersion = "2.0.0";
             await JsonFiles.WriteAsync(configPath, exact);
             Assert.Equal(0, await Program.MainAsync(["install-location", "set", other, "--move-installed", "--config", configPath]));
-            Assert.Equal(other, (await Current()).InstallDir);
-            Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(other, "game.exe")));
+            var moved = shortLayout ? Path.Combine(other, "demo", platform) : other;
+            Assert.Equal(moved, (await Current()).InstallDir);
+            Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
             Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal("my notes", await File.ReadAllTextAsync(Path.Combine(preserved, "operator-note.txt")));
         }

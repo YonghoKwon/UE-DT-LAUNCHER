@@ -117,7 +117,8 @@ internal static class PreviousInstallationStatus
         try
         {
             var bound = new LauncherConfig { StateRootDir = config.StateRootDir, VersionedInstallRoot = config.VersionedInstallRoot,
-                DeploymentMode = config.DeploymentMode, PortableInstallLocations = config.PortableInstallLocations };
+                DeploymentMode = config.DeploymentMode, PortableInstallLocations = config.PortableInstallLocations,
+                PortableInstallLayouts = config.PortableInstallLayouts };
             VersionedReleasePaths.Bind(bound, selection);
             var directory = VersionedReleasePaths.StateDirectory(config, selection);
             SafePath.EnsureNoReparsePoints(config.StateRootDir, directory);

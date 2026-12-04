@@ -20,10 +20,12 @@ internal sealed partial class PortableInstallLocation
         if (_context.Selection is { } selection) VersionedReleasePaths.Bind(original, selection);
         var source = retainedRelease is null ? original : ReadRetainedInstallation(original, retainedRelease);
         var paths = ReinstallPaths(source, retainedRelease is null ? null : original);
-        var target = ResolveDestination(root, source.SimpleLayout is null ? original.SelectedRelease : null).Directory;
+        var target = source.SimpleLayout is { IsShort: true } ? FolderFor(root, shortLayout: true)
+            : ResolveDestination(root, source.SimpleLayout is null ? original.SelectedRelease : null).Directory;
         if (source.SimpleLayout is not null)
         {
-            SimpleInstallLayout.ValidateSeparation(source, target, paths);
+            SimpleInstallLayout.ValidateSeparation(source, target, paths,
+                source.SimpleLayout.IsShort ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) : null);
             SimpleFolderSwap.ValidatePaths(target);
         }
         else
@@ -54,8 +56,13 @@ internal sealed partial class PortableInstallLocation
         var selection = original.SelectedRelease;
         var simple = source.SimpleLayout;
         var (choice, directory) = ResolveDestination(root, simple is null ? selection : null);
-        var key = simple is not null ? PortableInstallLocations.SimpleKey(_context.ProjectId, _context.Platform)
-            : selection?.ReleaseId ?? PortableInstallLocations.LegacyKey(_context.ProjectId, _context.Platform);
+        if (simple is { IsShort: true }) directory = FolderFor(choice, shortLayout: true);
+        var key = simple switch
+        {
+            { IsShort: true } => PortableInstallLocations.ShortKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform),
+            not null => PortableInstallLocations.SimpleKey(_context.ProjectId, _context.Platform),
+            _ => selection?.ReleaseId ?? PortableInstallLocations.LegacyKey(_context.ProjectId, _context.Platform)
+        };
         var journal = SafePath.ResolveInsideChecked(simple?.StateDirectory ?? Path.GetDirectoryName(original.InstallStatePath)!, "reinstall.json");
         var prior = File.Exists(journal) ? await ReadReinstallIntentAsync(journal, token) : null;
         var intent = new ReinstallIntent(prior?.Generation ?? Guid.NewGuid().ToString("N"), choice,
@@ -198,7 +205,8 @@ internal sealed partial class PortableInstallLocation
     {
         if (plan.ExistingConfiguration.SimpleLayout is not null)
         {
-            SimpleInstallLayout.ValidateSeparation(plan.ExistingConfiguration, plan.InstallDirectory, plan.ProtectedPaths);
+            var shortBase = plan.ExistingConfiguration.SimpleLayout.IsShort ? plan.Root : null;
+            SimpleInstallLayout.ValidateSeparation(plan.ExistingConfiguration, plan.InstallDirectory, plan.ProtectedPaths, shortBase);
             SimpleFolderSwap.ValidatePaths(plan.InstallDirectory);
         }
         if (intent is null)

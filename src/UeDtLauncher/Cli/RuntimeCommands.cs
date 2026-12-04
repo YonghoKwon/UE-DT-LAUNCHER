@@ -123,6 +123,13 @@ public static partial class Program
             running = engine;
             try { await engine.RunAsync(operation.Token); operation.Finish(true); }
             catch (OperationCanceledException) { operation.Finish(engine.InstallationCommitted); throw; }
+            catch (InstallPathLengthException error)
+            {
+                operation.Finish(engine.InstallationCommitted, failed: true);
+                fileLogger.Log(LauncherLogLevel.Warning, "InstallPath", $"[{error.SupportId}] {error.Cause}",
+                    operationId: error.SupportId, includeLocalPath: true);
+                throw;
+            }
             catch { operation.Finish(engine.InstallationCommitted, failed: true); throw; }
         }
         finally

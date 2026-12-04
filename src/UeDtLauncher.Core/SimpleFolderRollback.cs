@@ -41,6 +41,8 @@ internal static class SimpleFolderRollback
         if (preview is null) return false;
         var previous = layout.ReadInstallation(layout.Previous)!;
         var current = layout.ReadInstallation(layout.Root)!;
+        if (layout.IsShort)
+            SimpleInstallLayout.RequireExactRelease(previous.Release with { Version = current.Release.Version }, current.Release);
         if (RuntimeServiceState.RequireRelocationSource(config, current.Release.Version) is not null)
             throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
         var approved = await layout.ReviewFilesAsync(config, current, token);

@@ -27,7 +27,7 @@ internal sealed class PreviousInstallationReuse
         if (!Same(selected.ProjectId, target.Manifest.AppId) || !Same(selected.Version, target.Manifest.Version) ||
             !Same(selected.Platform, target.Manifest.Platform) || !Same(selected.Channel, target.Manifest.Channel)) return null;
 
-        var installRoot = Path.GetFullPath(config.VersionedInstallRoot);
+        var installRoot = Path.GetFullPath(VersionedReleasePaths.TrackRoot(config, selected) ?? config.VersionedInstallRoot);
         var stateRoot = Path.GetFullPath(config.StateRootDir);
         var candidates = new List<Candidate>();
         try
@@ -50,14 +50,16 @@ internal sealed class PreviousInstallationReuse
                     selection.Validate();
                     if (PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform) is not null)
                         continue; // Other-volume installations remain usable through their own exact selection.
-                    var statePath = SafePath.ResolveInsideChecked(stateRoot, selection.ReleaseId + "/install-state.json");
+                    var state = VersionedReleasePaths.StateDirectory(config, selection);
+                    SafePath.EnsureNoReparsePoints(stateRoot, state);
+                    var statePath = SafePath.ResolveInsideChecked(state, "install-state.json");
                     if (!File.Exists(statePath)) continue;
-                    var state = await ReadBoundedAsync<InstallState>(statePath, 64 * 1024, token);
-                    if (!Same(state.Version, version) || !Same(state.Environment, selected.Environment) ||
-                        !Same(state.Channel, selected.Channel) || !Same(state.Platform, selected.Platform) ||
-                        string.IsNullOrWhiteSpace(state.ManifestSha256) ||
-                        !DateTimeOffset.TryParse(state.InstalledAtUtc, out var installedAt)) continue;
-                    var journal = SafePath.ResolveInsideChecked(stateRoot, selection.ReleaseId + "/transaction.json");
+                    var evidence = await ReadBoundedAsync<InstallState>(statePath, 64 * 1024, token);
+                    if (!Same(evidence.Version, version) || !Same(evidence.Environment, selected.Environment) ||
+                        !Same(evidence.Channel, selected.Channel) || !Same(evidence.Platform, selected.Platform) ||
+                        string.IsNullOrWhiteSpace(evidence.ManifestSha256) ||
+                        !DateTimeOffset.TryParse(evidence.InstalledAtUtc, out var installedAt)) continue;
+                    var journal = SafePath.ResolveInsideChecked(state, "transaction.json");
                     if (File.Exists(journal))
                     {
                         var transaction = await ReadBoundedAsync<UpdateTransactionJournal>(journal, 1024 * 1024, token);
@@ -75,7 +77,9 @@ internal sealed class PreviousInstallationReuse
                 try
                 {
                     var source = SafePath.ResolveInsideChecked(installRoot, record.Selection.ReleaseId);
-                    var manifestPath = SafePath.ResolveInsideChecked(stateRoot, record.Selection.ReleaseId + "/installed-manifest.json");
+                    var state = VersionedReleasePaths.StateDirectory(config, record.Selection);
+                    SafePath.EnsureNoReparsePoints(stateRoot, state);
+                    var manifestPath = SafePath.ResolveInsideChecked(state, "installed-manifest.json");
                     var manifest = await ReadBoundedAsync<LauncherManifest>(manifestPath, config.Security.MaxManifestBytes, token);
                     if (manifest.Files is null || manifest.Files.Any(file => file is null)) continue;
                     LauncherEngine.ValidateManifest(manifest);

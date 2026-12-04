@@ -61,7 +61,7 @@ public sealed class LauncherOperationPresentation
         if (stage is "Apply" or "Backup" or "Rollback") CurrentStage = "적용";
         else if (stage == "Launch") CurrentStage = "실행";
         else if (stage is "Download" or "DownloadProgress" or "Retry" && !Committing) CurrentStage = "파일 준비";
-        else if (stage == "Package" && !Committing) CurrentStage = "검증";
+        else if (stage is "Verify" or "Package" && !Committing) CurrentStage = "검증";
         else if (stage is "Recovery" or "Repair") CurrentStage = "복구";
         if (stage is "Apply" or "Backup") Committing = true;
     }
@@ -95,6 +95,7 @@ public sealed class LauncherOperationPresentation
         "Catalog" => "허용된 배포를 확인하고 있습니다.",
         "Manifest" or "Plan" => "파일 정보를 확인하고 있습니다.",
         "Download" or "DownloadProgress" => "다운로드 중",
+        "Verify" => "파일 검증 및 설치 준비 중",
         "Package" => "추가 패키지 준비 및 검증 중",
         "Apply" or "Backup" => "설치 마무리 중",
         "Recovery" or "Repair" => "파일을 복구하고 있습니다.",

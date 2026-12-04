@@ -5,8 +5,9 @@ namespace UeDtLauncher;
 
 internal enum SimpleInstallSourceMatch { Default, SameTrack, ExactIfInstalled, Exact }
 
-internal sealed record SimpleInstallLayout(string Root, string Generation, string StateDirectory)
+internal sealed partial record SimpleInstallLayout(string Root, string Generation, string StateDirectory)
 {
+    internal bool IsShort { get; init; }
     internal const string Metadata = ".uedt-simple";
     internal string Previous => PreviousPath(Root);
     internal string LockPath => SingleInstanceLock.LockPathFor(Root);
@@ -29,19 +30,47 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
             JsonSerializer.SerializeToUtf8Bytes(Entries, JsonFiles.Options)));
     }
 
-    internal static SimpleInstallLayout? Find(LauncherConfig config, string project, string platform)
+    internal static SimpleInstallLayout? Find(LauncherConfig config, string project, string platform,
+        string? environment = null, string? channel = null, string? configPath = null)
     {
         var key = PortableInstallLocations.SimpleKey(project, platform);
-        if (PortableInstallLocations.Find(config, key, platform) is not { } location) return null;
+        var stateRoot = configPath is null ? config.StateRootDir : LauncherPaths.ResolveConfigRelative(configPath, config.StateRootDir);
+        var location = PortableInstallLocations.Find(config, key, platform);
+        var shortLayout = location is null;
+        if (shortLayout)
+        {
+            if (config.IsManagedDeployment || !PortableInstallLocations.SupportsPlatform(platform) ||
+                string.IsNullOrWhiteSpace(config.DistributionServerUrl)) return null;
+            environment ??= config.Environment;
+            channel ??= config.Channel;
+            key = PortableInstallLocations.ShortKey(project, environment, channel, platform);
+            if (PortableInstallLocations.VersionedTrackRoot(config, key) is not null) return null;
+            location = PortableInstallLocations.Find(config, key, platform);
+            if (location is null && config.PortableShortInstallRoot is { } root)
+            {
+                if (configPath is not null) root = LauncherPaths.ResolveConfigRelative(configPath, root);
+                if (!Path.IsPathFullyQualified(root))
+                    throw new InvalidDataException("짧은 설치 구조의 기본 폴더를 확인할 수 없습니다.");
+                var path = PortableInstallLocations.ShortPath(root, project, environment, channel, platform);
+                location = new(path, PortableInstallLocations.PathIdentity($"{path}\n{stateRoot}\n{config.DistributionServerUrl}"));
+            }
+        }
+        if (location is null) return null;
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             throw new InvalidDataException("단순 폴더는 서명된 배포 서버 설정에서 사용합니다.");
-        var state = SafePath.ResolveInsideChecked(config.StateRootDir, $"{key}/loc/{location.Generation}");
-        return new SimpleInstallLayout(location.InstallDirectory, location.Generation, state);
+        var state = SafePath.ResolveInsideChecked(stateRoot, $"{key}/loc/{location.Generation}");
+        return new SimpleInstallLayout(location.InstallDirectory, location.Generation, state) { IsShort = shortLayout };
     }
 
     internal void Bind(LauncherConfig config)
     {
-        ValidateSeparation(config, Root);
+        var paths = IsShort ? config.PortableInstallLocations?.Where(pair =>
+            !SafePath.FileSystemComparer.Equals(pair.Key, PortableInstallLocations.ShortKey(
+                config.SelectedRelease!.ProjectId, config.SelectedRelease.Environment,
+                config.SelectedRelease.Channel, config.SelectedRelease.Platform)))
+            .Select(pair => new ProtectedInstallPath("저장된 설치 폴더", pair.Value.InstallDirectory)) : null;
+        ValidateSeparation(config, Root, paths, IsShort
+            ? PortableInstallLocations.ShortRoot(Root, config.SelectedRelease!.Environment, config.SelectedRelease.Channel) : null);
         config.InstallDir = Root;
         config.StagingDir = Path.Combine(StateDirectory, "staging");
         config.BackupDir = Path.Combine(StateDirectory, "backups");
@@ -51,13 +80,14 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
     }
 
     internal static void ValidateSeparation(LauncherConfig config, string directory,
-        IEnumerable<ProtectedInstallPath>? additionalPaths = null)
+        IEnumerable<ProtectedInstallPath>? additionalPaths = null, string? shortBase = null)
     {
         if (!Path.IsPathFullyQualified(directory) || Path.GetDirectoryName(directory) is null)
             throw new IOException("드라이브 루트 아래의 로컬 폴더를 선택해 주세요.");
         var protectedPaths = new ProtectedInstallPath[]
         {
-            new("버전별 설치 루트", config.VersionedInstallRoot),
+            new("버전별 설치 루트", SafePath.FileSystemComparer.Equals(shortBase, config.VersionedInstallRoot)
+                ? null : config.VersionedInstallRoot),
             new("상태 폴더", config.StateRootDir),
             new("로그 폴더", config.LogDir),
             new("CA 인증서 파일", config.Security.CustomCaCertificatePath),

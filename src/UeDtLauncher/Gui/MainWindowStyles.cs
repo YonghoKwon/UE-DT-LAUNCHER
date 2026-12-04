@@ -116,10 +116,12 @@ public sealed partial class MainWindow : Window
     private static Control AtRow(Control c, int row) { Grid.SetRow(c, row); return c; }
     private static void Add(Grid g, Control c, int col) { Grid.SetColumn(c, col); g.Children.Add(c); }
 
-    private void AppendLog(string msg, bool force = false)
+    private void AppendLog(string msg, bool force = false, bool includeLocalPath = false)
     {
         var safe = DiagnosticRedactor.Redact(msg);
-        _fileLogger?.Log("UI", safe);
+        if (includeLocalPath)
+            _fileLogger?.Log(LauncherLogLevel.Warning, "UI", msg, includeLocalPath: true);
+        else _fileLogger?.Log("UI", safe);
         _presentation.Append($"{DateTime.Now:HH:mm:ss} {safe}");
         if (_logBox is null) return;
         var caret = _logBox.CaretIndex; var start = _logBox.SelectionStart; var stop = _logBox.SelectionEnd;

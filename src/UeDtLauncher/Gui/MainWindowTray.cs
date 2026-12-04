@@ -121,8 +121,8 @@ public sealed partial class MainWindow
 
     private void ShowTrayNotice()
     {
-        const string title = "알림 영역에 계속 실행 중";
-        const string message = "런처는 알림 영역에서 계속 실행됩니다. 종료하려면 아이콘 메뉴의 [종료]를 누르세요.";
+        const string title = "트레이로 내려갑니다";
+        const string message = "런처는 계속 실행됩니다. 종료하려면 트레이 메뉴에서 종료를 누르세요.";
         var close = Identify(PrimaryButton("확인", (_, _) => _trayNotice?.Close(), 40), "tray-notice-close", "확인");
         var notice = AccessibleDialog(null, title, Txt(message, LauncherVisualTokens.FontBody, false), close);
         notice.Closed += (_, _) => _trayNotice = null;

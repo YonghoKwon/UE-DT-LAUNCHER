@@ -2,15 +2,53 @@ namespace UeDtLauncher;
 
 internal static class PortableInstallLocations
 {
-    private const int MaximumLocations = 64;
+    internal const int MaximumLocations = 64;
 
     internal static string LegacyKey(string project, string platform) => $"legacy/{project}/{platform}";
     internal static string SimpleKey(string project, string platform) => $"simple/{project}/{platform}";
+    internal static bool SupportsPlatform(string platform) =>
+        OperatingSystem.IsWindows() && platform == "windows-x64" || OperatingSystem.IsLinux() && platform == "linux-x64";
+
+    internal static string PathIdentity(string path) =>
+        ResumeCache.Digest(OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path)[..32];
+    internal static string ShortKey(string project, string environment, string channel, string platform) =>
+        $"short/track/{project}/{environment.ToLowerInvariant()}/{channel.ToLowerInvariant()}/{platform}";
+
+    internal static string ShortPath(string root, string project, string environment, string channel, string platform)
+    {
+        ReleaseSidecar.Segment(project);
+        KnownValues.ValidateReleaseTuple(platform, environment, channel);
+        return SafePath.ResolveInside(root, DefaultTrack(environment, channel)
+            ? $"{project}/{platform}" : $"{project}/.tracks/{environment.ToLowerInvariant()}/{channel.ToLowerInvariant()}/{platform}");
+    }
+
+    internal static string ShortRoot(string directory, string environment, string channel)
+    {
+        var result = new DirectoryInfo(directory);
+        var levels = DefaultTrack(environment, channel) ? 2 : 5;
+        for (var level = 0; level < levels; level++)
+            result = result.Parent ?? throw new InvalidDataException("짧은 설치 경로를 확인할 수 없습니다.");
+        return result.FullName;
+    }
+
+    private static bool DefaultTrack(string environment, string channel) =>
+        string.Equals(environment, "prod", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(channel, "stable", StringComparison.OrdinalIgnoreCase);
+
+    internal static string? VersionedTrackRoot(LauncherConfig config, string key)
+    {
+        if (config.PortableInstallLayouts is not { } layouts) return null;
+        var matches = layouts.Where(pair => SafePath.FileSystemComparer.Equals(pair.Key, key)).ToArray();
+        if (layouts.Count > MaximumLocations || matches.Length > 1 ||
+            matches.Any(pair => string.IsNullOrWhiteSpace(pair.Value) || !Path.IsPathFullyQualified(pair.Value)))
+            throw new InvalidDataException("저장된 설치 구조를 확인할 수 없습니다.");
+        return matches.Length == 1 ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(matches[0].Value)) : null;
+    }
 
     internal static PortableInstallLocationOverride? Find(LauncherConfig config, string key, string platform)
     {
         if (config.IsManagedDeployment ||
-            !(OperatingSystem.IsWindows() && platform == "windows-x64" || OperatingSystem.IsLinux() && platform == "linux-x64") ||
+            !SupportsPlatform(platform) ||
             config.PortableInstallLocations is not { } locations)
             return null;
         if (locations.Count > MaximumLocations)
@@ -22,6 +60,10 @@ internal static class PortableInstallLocations
             string.IsNullOrWhiteSpace(value.InstallDirectory) || !Path.IsPathFullyQualified(value.InstallDirectory))
             throw new InvalidDataException("저장된 프로젝트 설치 위치를 확인할 수 없습니다.");
         var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value.InstallDirectory));
+        if (key.Split('/') is ["short", "track", var project, var environment, var channel, var targetPlatform] &&
+            !SafePath.FileSystemComparer.Equals(directory,
+                ShortPath(ShortRoot(directory, environment, channel), project, environment, channel, targetPlatform)))
+            throw new InvalidDataException("저장된 짧은 설치 경로가 선택한 배포 트랙과 일치하지 않습니다.");
         _ = VersionedRoot(key, directory);
         return value with { InstallDirectory = directory };
     }

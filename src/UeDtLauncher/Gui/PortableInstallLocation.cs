@@ -75,8 +75,9 @@ internal sealed partial class PortableInstallLocation
             displayed.DistributionServerUrl != config.DistributionServerUrl || displayed.CatalogUrl != config.CatalogUrl ||
             displayed.ManifestUrl != config.ManifestUrl ||
             !SamePath(displayed.StateRootDir, config.StateRootDir, path) || !SamePath(displayed.LogDir, config.LogDir, path) ||
-            PortableInstallLocations.Find(displayed, PortableInstallLocations.SimpleKey(context.ProjectId, context.Platform), context.Platform) !=
-                PortableInstallLocations.Find(config, PortableInstallLocations.SimpleKey(context.ProjectId, context.Platform), context.Platform) ||
+            SimpleInstallLayout.Find(displayed, context.ProjectId, context.Platform, context.Environment, context.Channel, path) !=
+                SimpleInstallLayout.Find(config, context.ProjectId, context.Platform, context.Environment, context.Channel, path) ||
+            !SafePath.FileSystemComparer.Equals(ConfiguredTrackRoot(displayed, context), ConfiguredTrackRoot(config, context)) ||
             !SafePath.FileSystemComparer.Equals(ConfiguredRoot(displayed, path, context.ProjectId), ConfiguredRoot(config, path, context.ProjectId)))
             throw new InvalidOperationException("설정이 바뀌었습니다. 설정을 다시 읽은 뒤 선택해 주세요.");
         return new(path, physical, original, document, config, context, displayed.ClientProfile);
@@ -85,6 +86,10 @@ internal sealed partial class PortableInstallLocation
     private static bool SamePath(string first, string second, string configPath) =>
         SafePath.FileSystemComparer.Equals(LauncherPaths.ResolveConfigRelative(configPath, first),
             LauncherPaths.ResolveConfigRelative(configPath, second));
+
+    internal static string? ConfiguredTrackRoot(LauncherConfig config, LauncherUiOperationContext context) =>
+        PortableInstallLocations.VersionedTrackRoot(config, PortableInstallLocations.ShortKey(
+            context.ProjectId, context.Environment, context.Channel, context.Platform));
 
     internal void PreflightVersionedFolder(string root)
     {
@@ -294,11 +299,11 @@ internal sealed partial class PortableInstallLocation
             throw new IOException("선택한 설치 경로에 기존 파일이 있습니다. 다른 폴더를 선택해 주세요.");
         foreach (var file in plan.Files)
         {
-            InstallPathLength.Check(SafePath.ResolveInside(plan.InstallDirectory, file), preparation: false, fileName: Path.GetFileName(file));
+            InstallPathLength.Check(SafePath.ResolveInside(plan.InstallDirectory, file), preparation: false, fileName: file);
             if (plan.MaterializationDirectory is { } materialization)
-                InstallPathLength.Check(SafePath.ResolveInside(materialization, file), preparation: true);
+                InstallPathLength.Check(SafePath.ResolveInside(materialization, file), preparation: true, fileName: file);
             var staging = SafePath.ResolveInside(plan.StagingDirectory, file);
-            InstallPathLength.Check(LauncherEngine.DownloadScratchPath(staging, Guid.Empty), preparation: true);
+            InstallPathLength.Check(LauncherEngine.DownloadScratchPath(staging, Guid.Empty), preparation: true, fileName: file);
         }
 
         var bytes = checked(plan.PayloadBytes + plan.PayloadBytes / 10);

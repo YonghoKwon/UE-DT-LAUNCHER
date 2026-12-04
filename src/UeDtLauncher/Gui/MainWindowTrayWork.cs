@@ -10,6 +10,7 @@ public sealed partial class MainWindow
         internal string ProjectName { get; } = projectName;
         internal bool ShowInstall { get; set; } = showInstall;
         internal bool Restoring { get; set; }
+        internal bool WaitingForExit { get; set; }
         internal bool Applying => Volatile.Read(ref _applying) != 0;
         internal void BeginApply() => Volatile.Write(ref _applying, 1);
         internal TrayWorkResult Result { get; set; }
@@ -55,12 +56,13 @@ public sealed partial class MainWindow
 
     private void ReportTrayWork(TrayWork? work, LauncherProgress progress)
     {
-        if (work is null || work.Restoring || work.Result != TrayWorkResult.None) return;
+        if (work is null || work.Restoring || work.WaitingForExit || work.Result != TrayWorkResult.None) return;
         work.ShowInstall |= progress.Stage is "Download" or "DownloadProgress" or "Apply" or "Backup" or "Package";
         if (!work.ShowInstall) return;
         var status = work.Applying ? "설치 마무리 중" : progress.Stage switch
         {
-            "RateLimitWait" => "서버 요청 한도 대기 중",
+            "RateLimitWait" => progress.Message,
+            "Verify" => "파일 검증 및 설치 준비 중",
             "Download" => "다운로드 중",
             "Retry" => "다운로드 재시도 중",
             "DownloadProgress" when DownloadDisplay.TryGetCounts(progress, out var received, out var total) =>
@@ -130,8 +132,32 @@ public sealed partial class MainWindow
 
         foreach (var dialog in _openDialogs.ToArray().Reverse())
             if (dialog.IsVisible) dialog.Close();
-        if (canCancel && CanCancelTrayWork(work)) RequestOperationCancellation();
-        if (await work.Finished.Task != TrayWorkResult.Unknown) return true;
+        var cancelling = canCancel && CanCancelTrayWork(work);
+        work.WaitingForExit = true;
+        var waiting = cancelling ? "설치를 중단하고 준비 파일을 정리하고 있습니다." : "파일 작업이 끝나기를 기다리고 있습니다.";
+        SetTrayWorkLabel($"{work.ProjectName} · {waiting}");
+        SetStatus(waiting);
+        AppendLog(waiting);
+        if (cancelling) RequestOperationCancellation();
+        TrayWorkResult result;
+        try
+        {
+            result = await work.Finished.Task.WaitAsync(TimeSpan.FromSeconds(30), _trayClock);
+        }
+        catch (TimeoutException)
+        {
+            var reason = cancelling
+                ? "30초 안에 설치 중단과 파일 정리가 끝나지 않았습니다. 런처를 유지합니다."
+                : "30초 안에 적용 또는 복원이 끝나지 않았습니다. 런처를 유지합니다.";
+            SetStatus(reason);
+            SetTrayWorkLabel($"{work.ProjectName} · {reason}");
+            AppendLog(reason, true);
+            await ShowConfirmationAsync("종료 대기 시간 초과", Txt(reason, 14, false),
+                "확인", "닫기", allowHidden: true);
+            return false;
+        }
+        finally { work.WaitingForExit = false; }
+        if (result != TrayWorkResult.Unknown) return true;
         return await ShowConfirmationAsync(work.Restoring ? "복원 결과 확인 필요" : "설치 결과 확인 필요",
             Txt("업데이트 서비스의 작업 결과를 확인하지 못했습니다. 서비스에서 작업이 계속될 수 있습니다. 상태를 다시 확인해 주세요.", 14, false),
             "완전 종료", "런처 유지", allowHidden: true);

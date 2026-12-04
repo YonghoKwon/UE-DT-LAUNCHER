@@ -52,6 +52,10 @@ public sealed class LauncherConfig
 
     public string InstallDir { get; set; } = "app";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PortableShortInstallRoot { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? PortableInstallLayouts { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, PortableInstallLocationOverride>? PortableInstallLocations { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string>? PortableServiceStateGenerations { get; set; }

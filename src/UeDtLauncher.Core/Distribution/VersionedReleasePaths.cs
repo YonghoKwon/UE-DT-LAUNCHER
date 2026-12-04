@@ -6,7 +6,7 @@ public static class VersionedReleasePaths
         selection.Validate();
         if (config.VersionedInstallRoot is null) throw new InvalidOperationException("Versioned install root must be resolved first.");
         config.SelectedRelease = selection;
-        config.SimpleLayout = SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform);
+        config.SimpleLayout = SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform, selection.Environment, selection.Channel);
         if (config.SimpleLayout is { } simple)
         {
             simple.Bind(config);
@@ -21,8 +21,18 @@ public static class VersionedReleasePaths
 
     internal static string InstallDirectory(LauncherConfig config, ReleaseSelection selection) =>
         PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform)?.InstallDirectory ??
-        SafePath.ResolveInside(config.VersionedInstallRoot!, selection.ReleaseId);
+        SafePath.ResolveInside(TrackRoot(config, selection) ?? config.VersionedInstallRoot!, selection.ReleaseId);
 
-    internal static string StateDirectory(LauncherConfig config, ReleaseSelection selection) =>
-        PortableInstallLocations.StateDirectory(config, selection.ReleaseId, selection.Platform);
+    internal static string? TrackRoot(LauncherConfig config, ReleaseSelection selection) =>
+        config.IsManagedDeployment ? null : PortableInstallLocations.VersionedTrackRoot(config,
+            PortableInstallLocations.ShortKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform));
+
+    internal static string StateDirectory(LauncherConfig config, ReleaseSelection selection)
+    {
+        var state = PortableInstallLocations.StateDirectory(config, selection.ReleaseId, selection.Platform);
+        var root = TrackRoot(config, selection);
+        return root is null || SafePath.FileSystemComparer.Equals(root, config.VersionedInstallRoot) ||
+            PortableInstallLocations.Find(config, selection.ReleaseId, selection.Platform) is not null
+            ? state : SafePath.ResolveInside(state, "loc/" + PortableInstallLocations.PathIdentity(root));
+    }
 }

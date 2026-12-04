@@ -159,6 +159,8 @@ public sealed class LauncherEngine : IDisposable
 
                 Log("Download", "Downloading changed files to staging...", 35);
                 await PrepareStagingAsync(plan, remoteManifest, previousInstallations, cancellationToken);
+                if (_ownedSimpleWork is null)
+                    Log("Verify", "다운로드한 파일을 검증하고 설치를 준비합니다.", 65);
                 await PreparePackagesAsync(packagesToPrepare, remoteManifest, preparedPackages, cancellationToken);
             }
 
@@ -199,6 +201,8 @@ public sealed class LauncherEngine : IDisposable
 
     internal async Task<LauncherManifest> RunSimpleUnderServiceLockAsync(SimpleInstallLayout layout, CancellationToken token)
     {
+        _performance = new ClientPerformanceCounters();
+        _performanceReported = false;
         if (_config.SelectedRelease is not { } selection || !_config.CatalogAuthenticated || _config.Packages.Count != 0)
             throw new InvalidOperationException("단순 폴더에는 인증된 서명 파일 배포를 설치해 주세요.");
         if (RuntimeServiceState.RequireRelocationSource(_config, selection.Version) is not null)
@@ -211,6 +215,8 @@ public sealed class LauncherEngine : IDisposable
             throw new RelocationBlockedException(RelocationBlock.Transaction);
         _ = SimpleFolderSwap.Recover(layout, message => Log("Recovery", message));
         var live = layout.ReadInstallation(layout.Root);
+        if (layout.IsShort && live is not null)
+            SimpleInstallLayout.RequireExactRelease(live.Release with { Version = selection.Version }, selection);
         if (sourceMatch == SimpleInstallSourceMatch.Exact ||
             (live is not null && (_config.RepairMode || sourceMatch == SimpleInstallSourceMatch.ExactIfInstalled)))
             SimpleInstallLayout.RequireExactRelease(live?.Release, selection);
@@ -225,6 +231,8 @@ public sealed class LauncherEngine : IDisposable
         if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
             throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
         InstallPathLength.CheckWindowsFiles(layout.Root, manifest.Manifest.Files.Select(file => file.Path));
+        layout.RecoverDetachedWork(_config, selection, manifest.Manifest, ManifestSha256,
+            message => Log("Recovery", message), token);
         if (!_config.RepairMode && live?.Release == selection &&
             (await TryLoadInstallStateAsync(token))?.ManifestSha256 == ManifestSha256 &&
             await VerifySimplePayloadAsync(layout.Root, manifest.Manifest, token))
@@ -242,18 +250,24 @@ public sealed class LauncherEngine : IDisposable
         SimpleFolderSwap.RequireAbsent(stagedConfig.InstallDir);
         var work = Path.GetDirectoryName(stagedConfig.InstallStatePath)!;
         SimpleFolderSwap.RequireAbsent(work);
+        var ownedWork = layout.BeginDetachedWork(work, attempt, selection, ManifestSha256);
         using var staged = new LauncherEngine(stagedConfig, progress =>
         {
-            Log(progress.Stage is "Apply" or "Backup" ? "Verify" : progress.Stage, progress.Message, progress.Percent);
+            Report(progress.Stage is "Apply" or "Backup" ? progress with { Stage = "Verify" } : progress);
         }, echoToConsole: false)
         {
-            _ownedSimpleWork = new(SafePath.FileSystemComparer)
+            _ownedSimpleWork = ownedWork
         };
         var ownedStageFiles = new Dictionary<string, string>(SafePath.FileSystemComparer);
         try
         {
             using (var prepared = await staged.PrepareAsync(token))
+            {
+                _performance = staged._performance;
+                Report(new LauncherProgress("Verify", "다운로드한 파일을 검증하고 설치를 준비합니다.",
+                    Performance: staged.PerformanceMetrics));
                 staged.MaterializeSimpleStage(prepared, ownedStageFiles, token);
+            }
             if (!await VerifySimplePayloadAsync(stagedConfig.InstallDir, manifest.Manifest, token))
                 throw new InvalidDataException("새 단순 폴더의 파일 검증에 실패했습니다.");
             layout.MarkStage(stagedConfig, attempt, manifest.Json,
@@ -269,8 +283,10 @@ public sealed class LauncherEngine : IDisposable
             var stagedInstallation = layout.ReadInstallation(stagedConfig.InstallDir);
             if (layout.Inventory(stagedConfig.InstallDir, stagedInstallation, _config.Security.MaxManifestFiles).Unmanaged.Length != 0)
                 throw new IOException("준비 폴더에서 별도 파일을 발견했습니다. 파일을 보관한 채 설치를 중단합니다.");
-            Log("Apply", "검증한 단순 폴더를 적용하고 이전 내용은 .previous에 보관합니다.", 80);
-            SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token, message => Log("Recovery", message));
+            Log("Apply", "검증한 파일을 적용하고 이전 설치를 보관합니다.", 80);
+            var applying = Stopwatch.GetTimestamp();
+            try { SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token, message => Log("Recovery", message)); }
+            finally { _performance.AddApply(applying); }
             InstallationCommitted = true;
             if (staged._resume is { } cache && !cache.ClearCompleted(_config.StateRootDir, manifest.Manifest.Files))
                 Log("Cache", "설치는 완료됐지만 이어받기 캐시 일부를 정리하지 못했습니다.");
@@ -278,6 +294,7 @@ public sealed class LauncherEngine : IDisposable
         }
         finally
         {
+            _performance = staged._performance;
             if (staged.RetainedPartialDownload) _retainedPartialDownload = 1;
             if (!File.Exists(layout.JournalPath))
             {
@@ -286,6 +303,7 @@ public sealed class LauncherEngine : IDisposable
             }
             if (!SimpleInstallLayout.RemoveOwnedFiles(work, staged._ownedSimpleWork, "staging", "backups"))
                 Log("Recovery", $"별도 준비 기록을 보존했습니다. {work}");
+            ReportPerformance();
         }
     }
 
@@ -299,6 +317,7 @@ public sealed class LauncherEngine : IDisposable
             token.ThrowIfCancellationRequested();
             var download = SafePath.ResolveInsideChecked(_config.StagingDir, file.Path);
             var destination = SafePath.ResolveInsideChecked(_config.InstallDir, file.Path);
+            InstallPathLength.Check(destination, preparation: true, fileName: file.Path);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Move(download, destination, overwrite: false);
             ownedFiles.Add(file.Path, file.Sha256);
@@ -405,16 +424,20 @@ public sealed class LauncherEngine : IDisposable
 
     internal Action<System.Diagnostics.Process>? SupervisorStarted { get; set; }
 
-    private void Log(string stage, string message, double? percent = null)
+    private void Log(string stage, string message, double? percent = null) =>
+        Report(new LauncherProgress(stage, message, percent, Performance: PerformanceMetrics));
+
+    private void Report(LauncherProgress progress)
     {
         lock (_progressGate)
         {
+            var (stage, message, percent) = (progress.Stage, progress.Message, progress.Percent);
             if (_echoToConsole)
             {
                 Console.WriteLine(percent.HasValue ? $"[{stage}] {message} ({percent:0}%)" : $"[{stage}] {message}");
             }
             _fileLogger?.Log(stage, message);
-            _progress?.Invoke(new LauncherProgress(stage, message, percent, Performance: PerformanceMetrics));
+            _progress?.Invoke(progress);
         }
     }
 
@@ -581,6 +604,8 @@ public sealed class LauncherEngine : IDisposable
                 var file = plan.DownloadOrRepair[index];
                 token.ThrowIfCancellationRequested();
                 var stagingPath = SafePath.ResolveInsideChecked(_config.StagingDir, file.Path);
+                if (!_config.IsManagedDeployment)
+                    InstallPathLength.Check(stagingPath, preparation: true, fileName: file.Path);
                 Directory.CreateDirectory(Path.GetDirectoryName(stagingPath)!);
                 Action? remember = _ownedSimpleWork is null ? null : () => RememberSimpleWorkFile(file);
                 if (_resume is not null && await _resume.TryCopyAsync(file, stagingPath, token, remember))
@@ -667,6 +692,8 @@ public sealed class LauncherEngine : IDisposable
             Log("Cache", "이어받기 캐시에 쓸 수 없어 준비 폴더에 파일을 다시 다운로드합니다.");
         }
         var scratch = DownloadScratchPath(targetPath, Guid.NewGuid());
+        if (!_config.IsManagedDeployment)
+            InstallPathLength.Check(scratch, preparation: true, fileName: file.Path);
         try
         {
             await TransferWithRetryAsync(uri, file, scratch,
@@ -850,6 +877,8 @@ public sealed class LauncherEngine : IDisposable
         {
             // A read-shared file may be readable but cannot be renamed on Windows.
             var copyPath = DownloadScratchPath(targetPath, Guid.NewGuid());
+            if (!_config.IsManagedDeployment)
+                InstallPathLength.Check(copyPath, preparation: true, fileName: file.Path);
             var ownsCopy = false;
             try
             {

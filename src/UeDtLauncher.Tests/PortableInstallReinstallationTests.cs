@@ -232,6 +232,8 @@ public sealed class PortableInstallReinstallationTests
                 var historical = JsonSerializer.SerializeToNode(registeredConfig, JsonFiles.Options)!.AsObject();
                 // Published General 1.1.0 uses the same registration factory and omits this later optional field.
                 historical["security"]!.AsObject().Remove("sevenZipExecutablePath");
+                historical.Remove("portableShortInstallRoot");
+                historical["installDir"] = "app";
                 if (longPathFixture)
                 {
                     historical["installDir"] = Path.Combine(root, "a");
