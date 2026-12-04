@@ -1267,7 +1267,7 @@ def check_rollback_compatibility(active, previous):
          "An earlier server requires recovery from a verified pre-upgrade backup.")
 
 
-def verify(config, state):
+def verify(config, state, quick=False):
     need(state and state["active"], "No installed service. Run install.")
     need(service_active(state["boot"]), "The installed service is inactive.")
     nginx80()
@@ -1293,6 +1293,9 @@ def verify(config, state):
     status = disk_report.get("status")
     levels = {"ok": "PASS", "warn": "WARN", "critical": "FAIL"}
     need(status in levels, "Disk status is unavailable from the active server bundle.")
+    if quick and status == "ok":
+        print("PASS Disk /dt capacity")
+        return True
     print("{} Disk /dt {:.2f}% used, {} bytes available, largest ZIP {} bytes{}".format(
         levels[status], disk_report["usedPercent"], disk_report["freeBytes"], disk_report["largestZipBytes"],
         " ({})".format(", ".join(disk_report["reasons"])) if disk_report["reasons"] else ""))
@@ -1552,6 +1555,7 @@ def main():
     parser.add_argument("--site-previous", help="Require the recorded prior publish for a site update or rollback")
     parser.add_argument("--site-candidate", help="Require the publish from the approved site bundle")
     parser.add_argument("--korean-prompts", action="store_true", help="Display signing backup prompts in Korean")
+    parser.add_argument("--quick", action="store_true", help="Check the active service, publish and capacity with a short disk summary")
     args = parser.parse_args()
     key_command = args.operation.startswith("key-")
     if (bool(args.output) != (args.operation == "key-backup") or
@@ -1564,6 +1568,8 @@ def main():
         parser.error("--site-previous and --site-candidate require update, rollback or key-verify and two absolute publish paths.")
     if args.korean_prompts and not key_command:
         parser.error("--korean-prompts is for signing key operations.")
+    if args.quick and args.operation != "verify":
+        parser.error("--quick is for verify.")
     result = run(args, key_command)
     if args.operation in ("check", "install", "update", "verify", "rollback"):
         sys.stdout.flush()
@@ -1587,7 +1593,7 @@ def run(args, key_command):
             need(not exists(PENDING), "Recover the pending transaction with install.")
             managed_paths(config, state)
             if args.operation == "verify":
-                return 0 if verify(config, state) else 1
+                return 0 if verify(config, state, quick=args.quick) else 1
             else:
                 admin_request(config, state, bundle_info(), args.config.resolve().parent)
             return 0

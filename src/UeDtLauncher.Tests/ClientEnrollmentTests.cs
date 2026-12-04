@@ -12,6 +12,93 @@ namespace UeDtLauncher.Tests;
 public sealed class ClientEnrollmentTests
 {
     [Fact]
+    public async Task InboxCleanupPreservesARequestThatReplacesTheSelectedFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "key-a");
+        await fixture.AddBundleAsync("pc-b", "key-b");
+        var inbox = Path.Combine(fixture.Root, "bundles");
+        var selected = Path.Combine(inbox, "pc-a.enroll.json");
+        var replacement = Path.Combine(inbox, "pc-b.enroll.json");
+        var original = Path.Combine(inbox, "original.json");
+        var (_, _, digest, identity, _) = await EnrollmentInputs.ReadBundleAsync(selected, captureIdentity: true);
+        var expectedReplacement = await File.ReadAllBytesAsync(replacement);
+        var expectedOriginal = await File.ReadAllBytesAsync(selected);
+        string? recovery = null;
+        try
+        {
+            EnrollmentArchive.BeforeMove.Value = (_, _) =>
+            {
+                File.Move(selected, original);
+                File.Move(replacement, selected);
+            };
+            await Assert.ThrowsAsync<IOException>(() => EnrollmentArchive.DeleteAsync(selected,
+                MaintenanceStorage.DirectoryIdentity(inbox), identity!, digest, path => recovery = path));
+        }
+        finally { EnrollmentArchive.BeforeMove.Value = null; }
+
+        Assert.NotNull(recovery);
+        Assert.Equal(expectedReplacement, await File.ReadAllBytesAsync(recovery));
+        Assert.Equal(expectedOriginal, await File.ReadAllBytesAsync(original));
+    }
+
+    [Fact]
+    public async Task InboxCleanupRefusesAReplacedQuarantineBeforeMovingTheRequest()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        await fixture.AddBundleAsync("pc-a", "key-a");
+        var inbox = Path.Combine(fixture.Root, "bundles");
+        var request = Path.Combine(inbox, "pc-a.enroll.json");
+        var expected = await File.ReadAllBytesAsync(request);
+        var (_, _, digest, identity, _) = await EnrollmentInputs.ReadBundleAsync(request, captureIdentity: true);
+        File.SetUnixFileMode(inbox, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute);
+        string? substituted = null;
+        try
+        {
+            EnrollmentArchive.BeforeMove.Value = (quarantine, _) =>
+            {
+                Assert.Equal(fixture.Root, Path.GetDirectoryName(quarantine));
+                Directory.Move(quarantine, quarantine + "-original");
+                AuthorityDisk.ReserveInitializationDirectory(quarantine, requireNew: true);
+                substituted = Path.Combine(quarantine, Path.GetFileName(request));
+                File.WriteAllBytes(substituted, expected);
+            };
+            await Assert.ThrowsAsync<IOException>(() => EnrollmentArchive.DeleteAsync(request,
+                MaintenanceStorage.DirectoryIdentity(inbox), identity!, digest, _ => Assert.Fail("The request moved.")));
+        }
+        finally { EnrollmentArchive.BeforeMove.Value = null; }
+        Assert.NotNull(substituted);
+        Assert.Equal(expected, await File.ReadAllBytesAsync(request));
+        Assert.Equal(expected, await File.ReadAllBytesAsync(substituted));
+    }
+
+    [Fact]
+    public async Task InboxCleanupCanSelectAndDeleteBeyondTheFirstThousandRequests()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        var template = await fixture.AddBundleAsync("pc-0000", "key-a");
+        var inbox = fixture.Settings.ConsoleEnrollmentInbox = Path.Combine(fixture.Root, "bundles");
+        for (var index = 1; index <= 1000; index++)
+        {
+            var client = $"pc-{index:D4}";
+            await JsonFiles.WriteAsync(Path.Combine(inbox, client + ".enroll.json"), template with { ClientId = client });
+        }
+        using var input = new StringReader("20\n" + string.Concat(Enumerable.Repeat("n\n", 40)) + "1\ny\n0\n");
+        using var output = new StringWriter();
+        await new OperationsConsole(fixture.Settings, Path.Combine(fixture.Root, "server.json"), input, output, true).RunAsync();
+        Assert.Contains("1001개 · 41/41쪽", output.ToString());
+        Assert.Contains("대기 요청 삭제 완료", output.ToString());
+        Assert.False(File.Exists(Path.Combine(inbox, "pc-1000.enroll.json")));
+        Assert.Equal(1000, Directory.GetFileSystemEntries(inbox).Length);
+    }
+
+    [Fact]
     public async Task FtpIntakeAndNewPcEnrollmentUseSeparateConsoleMenus()
     {
         using var fixture = new Fixture();

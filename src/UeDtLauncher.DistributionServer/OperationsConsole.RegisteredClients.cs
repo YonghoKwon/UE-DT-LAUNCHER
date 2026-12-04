@@ -41,13 +41,12 @@ public sealed partial class OperationsConsole
             output.WriteLine($"키 · {HumanText.Safe(key.KeyId ?? "없음")} · {status}");
             output.WriteLine($"  등록 UTC {key.RegisteredAtUtc:O} · 만료 UTC {HumanText.Safe(key.ExpiresAtUtc ?? "미지정")}");
         }
-        if (selected.First().ClientRevoked) return;
-
         var pending = await ClientEnrollment.PendingClientEditAsync(settings);
+        if (selected.First().ClientRevoked && (pending is not { Action: "revoke" } || pending.ClientId != selected.Key)) return;
         ClientEnrollment.ClientPolicyEdit edit;
         if (pending is not null)
         {
-            if (pending.ClientId != selected.Key || pending.Action == "revoke")
+            if (pending.ClientId != selected.Key)
             {
                 output.WriteLine($"진행 중인 변경이 있습니다. 원래 작업의 PC와 명령을 확인하세요. PC {pending.ClientId}");
                 return;
@@ -60,7 +59,7 @@ public sealed partial class OperationsConsole
             WritePolicyState("현재 정책", new(current.Addresses, current.Grants, current.UploadGrants));
             output.WriteLine(selected.Any(row => row.HasUploadPermission)
                 ? "서명 HTTP 업로드 · 사용 가능" : "서명 HTTP 업로드 · 사용 불가");
-            var action = await ChooseAsync("1 허용 IP/CIDR 교체 | 2 트랙 추가 | 3 트랙 제거", token);
+            var action = await ChooseAsync("1 허용 IP/CIDR 교체 | 2 트랙 추가 | 3 트랙 제거 | 4 PC 폐기", token);
             switch (action)
             {
                 case "1":
@@ -75,8 +74,11 @@ public sealed partial class OperationsConsole
                     if (string.IsNullOrWhiteSpace(track)) return;
                     edit = new(selected.Key, action == "2" ? "add-track" : "remove-track", Track: track.Trim());
                     break;
+                case "4":
+                    edit = new(selected.Key, "revoke");
+                    break;
                 default:
-                    if (!string.IsNullOrWhiteSpace(action)) output.WriteLine("1~3 중 작업을 선택하세요.");
+                    if (!string.IsNullOrWhiteSpace(action)) output.WriteLine("1~4 중 작업을 선택하세요.");
                     return;
             }
         }
@@ -103,10 +105,11 @@ public sealed partial class OperationsConsole
         }
         if (preview.Resumed) output.WriteLine("확인하면 이전에 승인한 변경을 재개합니다.");
         var effect = preview.Resumed ? "이전에 승인한 정책 변경을 이어서 완료합니다."
+            : edit.Action == "revoke" ? "이 PC의 접속을 영구 차단합니다. 같은 이름을 다시 쓸 수 없습니다."
             : "표시된 PC의 주소와 트랙 정책에 미리보기 결과를 적용합니다.";
         if (!await prompt.ConfirmAsync(DescribeClientEdit(edit), edit.ClientId, effect, token)) return;
         await ClientEnrollment.ApplyClientEditAsync(settings, edit, preview.Confirmation);
-        output.WriteLine($"등록 PC 정책 변경 완료 · {edit.ClientId}");
+        output.WriteLine(edit.Action == "revoke" ? $"등록 PC 폐기 완료 · {edit.ClientId}" : $"등록 PC 정책 변경 완료 · {edit.ClientId}");
         await WriteCurrentClientAsync(edit.ClientId);
     }
 
@@ -115,6 +118,7 @@ public sealed partial class OperationsConsole
         "set-address" => $"허용 IP/CIDR 전체 교체 {edit.Address}",
         "add-track" => $"트랙 추가 {edit.Track}",
         "remove-track" => $"트랙 제거 {edit.Track}",
+        "revoke" => "PC 폐기",
         _ => throw new ArgumentException("Invalid registered PC action.")
     };
 

@@ -14,6 +14,7 @@ public sealed partial class OperationsConsole
     private readonly string configPath;
     private readonly TextReader input;
     private readonly TextWriter output;
+    private readonly TextWriter terminalOutput;
     private readonly bool interactive;
     private readonly OperationsConsolePrompt prompt;
     private (string Path, string Digest)? diskCatalog;
@@ -26,6 +27,7 @@ public sealed partial class OperationsConsole
         this.configPath = configPath;
         this.input = input;
         this.output = new OperationsConsoleWriter(output);
+        terminalOutput = output;
         this.interactive = interactive;
         prompt = new(input, this.output);
     }
@@ -63,6 +65,7 @@ public sealed partial class OperationsConsole
             output.WriteLine("            5 실패 재시도 | 6 승격 | 12 접수 승인·승격");
             output.WriteLine("[상태] 16 현재 상태 | 18 서버 한눈에 보기");
             output.WriteLine("[PC·권한] 8 자격 현황 | 13 등록 PC | 14 신규 PC 등록 | 17 런처 트랙 일괄 추가");
+            output.WriteLine("          19 등록 프로필 저장 | 20 대기 요청 | 21 PC 이름 확인");
             output.WriteLine("[저장소] 7 저장 공간·정리 | 9 버전 정리 | 10 디스크 사용량");
             output.WriteLine("         11 버전 보관 정책");
             output.WriteLine("[프로젝트] 15 프로젝트 정보");
@@ -90,7 +93,10 @@ public sealed partial class OperationsConsole
                     case "16": await SelectCurrentStateAsync(token); break;
                     case "17": await ClientEnrollment.AddLauncherTrackAsync(settings, prompt, output, token); break;
                     case "18": await ShowOverviewAsync(token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~18에서 다시 선택하세요. 변경 없음."); break;
+                    case "19": await ExportEnrollmentProfileAsync(token); break;
+                    case "20": await CleanEnrollmentInboxAsync(token); break;
+                    case "21": await CheckEnrollmentNameAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~21에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -103,7 +109,7 @@ public sealed partial class OperationsConsole
     private async Task ShowOverviewAsync(CancellationToken token)
     {
         output.WriteLine("18 서버 한눈에 보기");
-        var choice = await PromptAsync("1 디스크 | 2 프로젝트 | 3 키 | 4 등록 PC | 5 접수·게시 [Enter 전체 / 0 돌아가기]", token);
+        var choice = await PromptAsync("1 디스크 | 2 프로젝트 | 3 키 | 4 등록 PC | 5 접수·게시 [Enter 디스크 제외 / 0 돌아가기]", token);
         if (choice is null or "0") return;
         if (choice is not ("" or "1" or "2" or "3" or "4" or "5"))
         {
@@ -111,8 +117,51 @@ public sealed partial class OperationsConsole
             return;
         }
         var section = choice == "" ? null : ServerOverview.Sections[choice[0] - '1'];
-        if (section is null or "disk") output.WriteLine("저장 공간을 확인하고 있습니다.");
-        ServerOverview.WriteText(output, await ServerOverview.ReadAsync(settings, section, token));
+        using var progress = new OverviewProgress(terminalOutput, terminal: !Console.IsOutputRedirected);
+        var report = await ServerOverview.ReadAsync(settings, section, token, progress: progress);
+        progress.EndLine();
+        ServerOverview.WriteText(output, report);
+    }
+
+    private async Task ExportEnrollmentProfileAsync(CancellationToken token)
+    {
+        output.WriteLine("19 등록 프로필 저장");
+        var project = await PromptAsync("프로젝트 ID [Enter 돌아가기]", token);
+        if (string.IsNullOrWhiteSpace(project)) return;
+        var choice = await ChooseAsync("1 일반 | 2 개발자", token, defaultChoice: "1");
+        if (choice is null) return;
+        var role = choice switch { "1" => "general", "2" => "developer", _ => "" };
+        if (role.Length == 0) { output.WriteLine("1 또는 2를 선택하세요."); return; }
+        var environment = "prod";
+        var channel = "stable";
+        if (role == "developer")
+        {
+            environment = await PromptAsync("환경 prod 또는 dev [Enter prod]", token) ?? "";
+            channel = await PromptAsync("채널 stable, beta 또는 dev [Enter stable]", token) ?? "";
+            if (environment.Length == 0) environment = "prod";
+            if (channel.Length == 0) channel = "stable";
+        }
+        var path = await PromptAsync("새 company-enrollment.json의 경로 [Enter 돌아가기]", token);
+        if (string.IsNullOrWhiteSpace(path)) return;
+        var current = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
+        await EnrollmentProfileExport.SaveAsync(current, configPath, path, project.Trim(), role, environment, channel, output, token);
+    }
+
+    private async Task CheckEnrollmentNameAsync(CancellationToken token)
+    {
+        output.WriteLine("21 PC 이름 확인");
+        var name = await PromptAsync("확인할 PC 이름 [Enter 돌아가기]", token);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        name = name.Trim();
+        try { DeviceCredentials.ValidateIdentifier(name); }
+        catch (ArgumentException)
+        {
+            output.WriteLine("PC 이름은 영문자·숫자로 시작하고 영문자, 숫자, 점, 밑줄, 하이픈을 사용할 수 있습니다.");
+            return;
+        }
+        var state = await ClientEnrollment.GetEnrollmentNameStateAsync(settings, name);
+        output.WriteLine("PC 이름 · " + HumanText.Safe(name) + " · " + state);
+        output.WriteLine("사용 중이거나 폐기된 이름은 다시 쓸 수 없습니다.");
     }
 
     private async Task EnrollClientAsync(CancellationToken token)

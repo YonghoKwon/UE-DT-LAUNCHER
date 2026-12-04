@@ -172,13 +172,15 @@ internal static partial class ClientEnrollment
             var bundle = candidate.Bundle;
             if (revoked.Contains(bundle.ClientId) || strictNewClient && revoked.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
             {
-                errors.Add($"Bundle {candidate.Number}: the client is permanently revoked.");
+                errors.Add(strictNewClient ? "폐기된 PC 이름입니다. 새 이름으로 등록을 다시 요청하세요."
+                    : $"Bundle {candidate.Number}: the client is permanently revoked.");
                 continue;
             }
             var old = registered.GetValueOrDefault(bundle.KeyId);
             if (old is not null && (old.ClientId != bundle.ClientId || old.PublicKeyPem != bundle.PublicKeyPem))
             {
-                errors.Add($"Bundle {candidate.Number}: key ID is already registered to a different client or public key.");
+                errors.Add(strictNewClient ? "이미 쓰는 키입니다. 새 이름으로 등록을 다시 요청하세요."
+                    : $"Bundle {candidate.Number}: key ID is already registered to a different client or public key.");
                 continue;
             }
             var keepPolicy = clientIds.Contains(bundle.ClientId);
@@ -192,10 +194,10 @@ internal static partial class ClientEnrollment
                     current.Grants.Any(grant => grant.Versions.Count > 0) ||
                     !UploadScopes(current.Grants).SequenceEqual(UploadScopes(inputs.Grants), StringComparer.Ordinal) ||
                     !(current.UploadGrants ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(newUploads ?? [])))
-                { errors.Add("이 PC에 다른 등록 정보가 있습니다. client list와 기존 등록 관리 명령에서 확인하세요."); continue; }
+                { errors.Add("등록 정보가 다릅니다. 새 이름으로 등록을 다시 요청하세요."); continue; }
                 if (old is null && registered.Values.Any(key => key.ClientId.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)) ||
                     !keepPolicy && clientIds.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
-                { errors.Add("이 PC 이름은 이미 사용 중입니다. client list로 확인하세요."); continue; }
+                { errors.Add("이 PC 이름은 이미 사용 중입니다. 새 이름으로 등록을 다시 요청하세요."); continue; }
             }
             if (!keepPolicy)
                 clientsToAdd.Add(new ClientAccess

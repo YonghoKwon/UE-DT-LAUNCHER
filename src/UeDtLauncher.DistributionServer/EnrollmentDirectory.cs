@@ -7,6 +7,7 @@ namespace UeDtLauncher.Distribution;
 internal sealed class EnrollmentDirectory(string fullPath, IReadOnlyList<SafeFileHandle> handles) : IDisposable
 {
     internal SafeFileHandle Handle => handles[^1];
+    internal string FullPath => fullPath;
     internal string PathOnHandle => VisiblePath(Handle, fullPath);
 
     internal string Identity

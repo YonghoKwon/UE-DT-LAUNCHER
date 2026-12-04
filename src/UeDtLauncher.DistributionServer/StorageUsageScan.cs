@@ -22,20 +22,20 @@ internal static class StorageUsageScan
     }
 
     internal static (long Bytes, int Unreadable, int OtherMounts) ReadTree(string root, string store, Dictionary<string, long> releaseBytes,
-        Dictionary<string, long> areas, CancellationToken token)
+        Dictionary<string, long> areas, CancellationToken token, Action<string>? directoryComplete = null)
     {
         using var rootHandle = OpenDirectory(root, allowMove: true) ?? throw new IOException("Storage usage root is unavailable.");
         var mount = OperatingSystem.IsLinux() ? AuthorityDisk.LinuxMountId((int)rootHandle.DangerousGetHandle()) : null;
         var unreadable = 0;
         var otherMounts = 0;
         var bytes = Measure(ScanPath(rootHandle, root), root, mount, releaseBytes, areas, () => unreadable++,
-            () => otherMounts++, token, store);
+            () => otherMounts++, token, store, directoryComplete);
         return (bytes, unreadable, otherMounts);
     }
 
     private static long Measure(string scanPath, string logicalPath, string? mount, Dictionary<string, long>? releaseBytes,
         Dictionary<string, long>? areas = null, Action? unreadable = null, Action? otherMount = null, CancellationToken token = default,
-        string? store = null)
+        string? store = null, Action<string>? directoryComplete = null)
     {
         var pending = new Stack<DirectoryFrame>();
         long bytes = 0;
@@ -49,7 +49,10 @@ internal static class StorageUsageScan
                 {
                     pending.Pop().Dispose();
                     if (pending.Count == 1 && areas?.ContainsKey(parent.LogicalPath) == true)
+                    {
                         areas[parent.LogicalPath] = bytes - parent.StartBytes;
+                        directoryComplete?.Invoke(Path.GetFileName(parent.LogicalPath));
+                    }
                     continue;
                 }
 

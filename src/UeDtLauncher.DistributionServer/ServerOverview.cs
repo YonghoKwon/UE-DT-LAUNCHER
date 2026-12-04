@@ -39,10 +39,13 @@ internal static partial class ServerOverview
     }
 
     internal static async Task<Dictionary<string, SectionResult>> ReadAsync(DistributionSettings settings, string? section,
-        CancellationToken token = default, int auditGenerationLimit = MaxAuditGenerations)
+        CancellationToken token = default, int auditGenerationLimit = MaxAuditGenerations, OverviewProgress? progress = null)
     {
         token.ThrowIfCancellationRequested();
         var store = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Root));
+        var sections = section is null ? Sections.Where(name => name != "disk").ToArray() : [section];
+        var diskFolders = store == DiskRoot(store) ? StoreAreas : DeploymentAreas;
+        progress?.Start(section == "disk" ? diskFolders.Length + 2 : sections.Length + 1, "서버 기록 조회");
         using var lease = StorageMaintenance.OpenInspection(store, out var snapshot);
         var catalog = snapshot is null ? null : new CatalogAuthority(snapshot.Store, store);
         var view = section is null or "disk" or "projects" or "releases"
@@ -56,19 +59,22 @@ internal static partial class ServerOverview
             ? CredentialAuthority.ClientInventory(snapshot, audit.ClientRows ?? [])
             : (Keys: Array.Empty<RegisteredDeviceKey>(), Tokens: Array.Empty<CredentialMetadata>(), Revoked: new HashSet<string>(StringComparer.Ordinal));
         var now = DateTimeOffset.UtcNow;
-        var clients = section is null or "clients" ? await ReadClientsAsync(settings, snapshot, credentials, audit.ClientRows, now) : null;
         var report = new Dictionary<string, SectionResult>(StringComparer.Ordinal);
-        foreach (var name in Sections)
+        progress?.Complete("서버 기록 조회");
+        foreach (var name in sections)
         {
             token.ThrowIfCancellationRequested();
-            if (section is not null && section != name) continue;
             report.Add(name, name switch
             {
-                "disk" => ReadDisk(settings, store, view!, token),
+                "disk" => ReadDisk(settings, store, view!, token, progress),
                 "projects" => ReadProjects(settings, catalog, snapshot, view!, jobs, audit),
                 "keys" => ReadKeys(settings, credentials.Keys, credentials.Revoked, credentials.Tokens.Length, now, audit.ClientRows is not null),
-                "clients" => clients!,
+                "clients" => await ReadClientsAsync(settings, snapshot, credentials, audit.ClientRows, now),
                 _ => ReadReleases(view!, jobs, audit)
+            });
+            if (name != "disk") progress?.Complete(name switch
+            {
+                "projects" => "프로젝트", "keys" => "키", "clients" => "등록 PC", _ => "접수·게시"
             });
         }
         return report;
@@ -108,18 +114,26 @@ internal static partial class ServerOverview
         return new(latest, published, clients?.Values.ToArray(), limited);
     }
 
-    private static SectionResult ReadDisk(DistributionSettings settings, string store, PromotionSnapshot view, CancellationToken token)
+    private static SectionResult ReadDisk(DistributionSettings settings, string store, PromotionSnapshot view, CancellationToken token,
+        OverviewProgress? progress)
     {
         var root = DiskRoot(store);
         var names = root == store ? StoreAreas : DeploymentAreas;
         var directories = names.ToDictionary(name => Path.Combine(root, name), _ => 0L, IntakeJobs.PathComparer);
         var releaseBytes = view.Releases.ToDictionary(release => release.Directory, _ => 0L, IntakeJobs.PathComparer);
-        var (bytes, unreadable, otherMounts) = StorageUsageScan.ReadTree(root, store, releaseBytes, directories, token);
+        var remaining = names.ToHashSet(IntakeJobs.PathComparer);
+        var (bytes, unreadable, otherMounts) = StorageUsageScan.ReadTree(root, store, releaseBytes, directories, token, name =>
+        {
+            if (remaining.Remove(name)) progress?.Complete(name);
+        });
+        foreach (var name in names.Where(remaining.Contains)) progress?.Complete(name);
         var areas = names.Select(name => new StorageDirectoryUsage(name, directories[Path.Combine(root, name)])).ToList();
         areas.Add(new("기타", bytes - areas.Sum(area => area.Bytes)));
         var capacity = DiskCapacity.Read(store, StorageMaintenance.LargestZip(view.Releases), settings.DiskWarning);
+        var projects = StorageMaintenance.ProjectTotals(view.Releases, releaseBytes);
+        progress?.Complete("기타 및 프로젝트 합계");
         var partial = unreadable > 0 || otherMounts > 0;
-        return Result(new DiskView(root, bytes, areas, capacity, StorageMaintenance.ProjectTotals(view.Releases, releaseBytes),
+        return Result(new DiskView(root, bytes, areas, capacity, projects,
             unreadable, otherMounts), capacity.Status != "ok" || partial,
             partial ? "읽을 수 없거나 다른 마운트에 있는 항목이 빠졌습니다." :
             capacity.Status == "ok" ? "디스크 여유 공간이 기준을 충족합니다." : "디스크 여유 공간을 확인하세요.");
@@ -185,7 +199,7 @@ internal static partial class ServerOverview
         catch (InvalidOperationException) { return false; }
     }
 
-    private static string? PublicFingerprint(string path, bool signer = false)
+    internal static string? PublicFingerprint(string path, bool signer = false)
     {
         byte[]? bytes = null;
         char[]? pem = null;
