@@ -65,13 +65,16 @@ public sealed class ServerOverviewTests : IDisposable
         var report = await ServerOverview.ReadAsync(settings, null);
         var diskReport = await ServerOverview.ReadAsync(settings, "disk");
         var json = JsonSerializer.Serialize(report, JsonFiles.Options);
+        var diskJson = JsonSerializer.Serialize(diskReport, JsonFiles.Options);
         using var text = new StringWriter();
         ServerOverview.WriteText(text, report);
+        ServerOverview.WriteText(text, diskReport);
         foreach (var secret in new[] { privateKey.Split('\n')[1].Trim(), publicKey.Split('\n')[1].Trim(),
                      bearer, Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(bearer))),
                      "private promotion note", "private job error", settings.SigningKeyPath })
         {
             Assert.DoesNotContain(secret, json);
+            Assert.DoesNotContain(secret, diskJson);
             Assert.DoesNotContain(secret, text.ToString());
         }
         Assert.Equal(before, Snapshot());
@@ -79,7 +82,8 @@ public sealed class ServerOverviewTests : IDisposable
         using var document = JsonDocument.Parse(json);
         var sections = document.RootElement;
         Assert.Equal(ServerOverview.Sections.Skip(1), sections.EnumerateObject().Select(value => value.Name));
-        var disk = JsonSerializer.SerializeToElement(diskReport["disk"], JsonFiles.Options).GetProperty("data");
+        using var diskDocument = JsonDocument.Parse(diskJson);
+        var disk = diskDocument.RootElement.GetProperty("disk").GetProperty("data");
         var usage = StorageMaintenance.Usage(settings);
         Assert.Equal(JsonSerializer.Serialize(usage.Projects, JsonFiles.Options),
             JsonSerializer.Serialize(disk.GetProperty("projects"), JsonFiles.Options));
