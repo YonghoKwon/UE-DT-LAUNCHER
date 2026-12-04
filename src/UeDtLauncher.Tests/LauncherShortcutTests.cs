@@ -6,6 +6,8 @@ using Xunit;
 
 namespace UeDtLauncher.Tests;
 
+// CrashReporter skips concurrent reports process-wide, including reports from other CLI tests.
+[Collection(ProcessAndStorageCollection.Name)]
 public sealed class LauncherShortcutTests
 {
     [Fact]
