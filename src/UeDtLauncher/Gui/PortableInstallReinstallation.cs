@@ -60,7 +60,7 @@ internal sealed partial class PortableInstallLocation
         var key = simple switch
         {
             { IsShort: true } => PortableInstallLocations.ShortKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform),
-            not null => PortableInstallLocations.SimpleKey(_context.ProjectId, _context.Platform),
+            not null => PortableInstallLocations.TrackSimpleKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform),
             _ => selection?.ReleaseId ?? PortableInstallLocations.LegacyKey(_context.ProjectId, _context.Platform)
         };
         var journal = SafePath.ResolveInsideChecked(simple?.StateDirectory ?? Path.GetDirectoryName(original.InstallStatePath)!, "reinstall.json");

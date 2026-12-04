@@ -301,6 +301,7 @@ public sealed class CliOutputReviewTests
                 PortableInstallLocations = new()
                 {
                     [PortableInstallLocations.SimpleKey("demo", platform)] = new(moved, Guid.NewGuid().ToString("N")),
+                    [PortableInstallLocations.TrackSimpleKey("demo", "prod", "stable", platform)] = new(moved, Guid.NewGuid().ToString("N")),
                     [PortableInstallLocations.ShortKey("demo", "dev", "beta", platform)] = new(shortInstall, Guid.NewGuid().ToString("N")),
                     [$"demo/prod/stable/1.0.0/{platform}"] = new(
                         Path.Combine(versionedRoot, "demo", "prod", "stable", "1.0.0", platform), Guid.NewGuid().ToString("N"))

@@ -7,6 +7,57 @@ namespace UeDtLauncher.Tests;
 public sealed class DetachedInstallRecoveryTests
 {
     [Theory]
+    [InlineData("before-owner", false)]
+    [InlineData("owner", true)]
+    [InlineData("manifest", true)]
+    [InlineData("signature", true)]
+    [InlineData("receipt-draft", true)]
+    [InlineData("fresh", false)]
+    [InlineData("stage", false)]
+    [InlineData("unrelated", false)]
+    public async Task UnpublishedPreparationRequiresAnOldOwnerAndOnlyKnownProofFiles(string boundary, bool removed)
+    {
+        using var directory = new TempDirectory();
+        var live = Path.Combine(directory.Path, "live");
+        var state = Path.Combine(directory.Path, "state");
+        var release = new ReleaseSelection("demo", "prod", "stable",
+            OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64", "2.0.0");
+        var layout = new SimpleInstallLayout(live, Guid.NewGuid().ToString("N"), state);
+        var config = new LauncherConfig { InstallDir = live, StateRootDir = state, SelectedRelease = release };
+        Directory.CreateDirectory(live);
+        var active = Path.Combine(live, "active.txt");
+        await File.WriteAllTextAsync(active, "keep active");
+        const string attempt = "ffffffffffffffffffffffffffffffff";
+        // Earlier unknown attempts may not prevent recovery of later attempts.
+        for (var i = 0; i < 70; i++)
+            Directory.CreateDirectory(layout.DetachedStagePaths(i.ToString("x32")).State);
+        var paths = layout.DetachedStagePaths(attempt);
+        Directory.CreateDirectory(paths.State);
+        if (boundary != "before-owner")
+            await JsonFiles.WriteAsync(Path.Combine(paths.State, "preparation-owner.json"), new
+            {
+                Attempt = attempt, layout.Generation,
+                CreatedAtUtc = DateTimeOffset.UtcNow.AddMinutes(boundary == "fresh" ? 0 : -10)
+            });
+        if (boundary is "manifest" or "signature" or "receipt-draft")
+            await File.WriteAllTextAsync(Path.Combine(paths.State, "preparation-manifest.json"), "interrupted proof");
+        if (boundary is "signature" or "receipt-draft")
+            await File.WriteAllTextAsync(Path.Combine(paths.State, "preparation-manifest.sig"), "interrupted signature");
+        if (boundary == "receipt-draft")
+            await File.WriteAllTextAsync(Path.Combine(paths.State, "preparation.pending"), "interrupted receipt");
+        if (boundary == "stage") Directory.CreateDirectory(paths.Install);
+        if (boundary == "unrelated") await File.WriteAllTextAsync(Path.Combine(paths.State, "unrelated.txt"), "keep");
+
+        using var http = new HttpClient(new UnexpectedNetwork());
+        await layout.RecoverDetachedWorkAsync(config, release, new(new LauncherManifest(), "current", true), http,
+            _ => { }, CancellationToken.None);
+
+        Assert.Equal(removed, !Directory.Exists(paths.State));
+        Assert.Equal("keep active", await File.ReadAllTextAsync(active));
+        Assert.Equal(removed ? 70 : 71, Directory.EnumerateDirectories(Path.GetDirectoryName(paths.State)!).Count());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task OldPreparationRequiresSignedProofEvenWhenTheOldReleaseIsGone(bool tampered)

@@ -8,6 +8,7 @@ internal enum SimpleInstallSourceMatch { Default, SameTrack, ExactIfInstalled, E
 internal sealed partial record SimpleInstallLayout(string Root, string Generation, string StateDirectory)
 {
     internal bool IsShort { get; init; }
+    internal bool IsTrackScoped { get; init; }
     internal const string Metadata = ".uedt-simple";
     internal string Previous => PreviousPath(Root);
     internal string LockPath => SingleInstanceLock.LockPathFor(Root);
@@ -41,11 +42,12 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
         var key = shortKey;
         var location = PortableInstallLocations.Find(config, shortKey, platform);
         var shortLayout = true;
+        var trackScoped = true;
         if (location is null)
         {
-            key = PortableInstallLocations.SimpleKey(project, platform);
+            key = PortableInstallLocations.TrackSimpleKey(project, environment, channel, platform);
             location = PortableInstallLocations.Find(config, key, platform);
-            shortLayout = location is null;
+            shortLayout = false;
         }
         var stateRoot = configPath is null ? config.StateRootDir : LauncherPaths.ResolveConfigRelative(configPath, config.StateRootDir);
         if (location is null && !string.IsNullOrWhiteSpace(config.DistributionServerUrl) &&
@@ -57,20 +59,30 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
             var path = PortableInstallLocations.ShortPath(root, project, environment, channel, platform);
             key = shortKey;
             location = new(path, PortableInstallLocations.PathIdentity($"{path}\n{stateRoot}\n{config.DistributionServerUrl}"));
+            shortLayout = true;
+        }
+        if (location is null)
+        {
+            key = PortableInstallLocations.SimpleKey(project, platform);
+            location = PortableInstallLocations.Find(config, key, platform);
+            trackScoped = false;
         }
         if (location is null) return null;
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             throw new InvalidDataException("단순 폴더는 서명된 배포 서버 설정에서 사용합니다.");
         var state = SafePath.ResolveInsideChecked(stateRoot, $"{key}/loc/{location.Generation}");
-        return new SimpleInstallLayout(location.InstallDirectory, location.Generation, state) { IsShort = shortLayout };
+        return new SimpleInstallLayout(location.InstallDirectory, location.Generation, state)
+            { IsShort = shortLayout, IsTrackScoped = trackScoped };
     }
 
     internal void Bind(LauncherConfig config)
     {
-        var paths = IsShort ? config.PortableInstallLocations?.Where(pair =>
-            !SafePath.FileSystemComparer.Equals(pair.Key, PortableInstallLocations.ShortKey(
-                config.SelectedRelease!.ProjectId, config.SelectedRelease.Environment,
-                config.SelectedRelease.Channel, config.SelectedRelease.Platform)))
+        var selected = config.SelectedRelease!;
+        var key = IsShort
+            ? PortableInstallLocations.ShortKey(selected.ProjectId, selected.Environment, selected.Channel, selected.Platform)
+            : PortableInstallLocations.TrackSimpleKey(selected.ProjectId, selected.Environment, selected.Channel, selected.Platform);
+        var paths = IsTrackScoped ? config.PortableInstallLocations?.Where(pair =>
+            !SafePath.FileSystemComparer.Equals(pair.Key, key))
             .Select(pair => new ProtectedInstallPath("저장된 설치 폴더", pair.Value.InstallDirectory)) : null;
         ValidateSeparation(config, Root, paths, IsShort
             ? PortableInstallLocations.ShortRoot(Root, config.SelectedRelease!.Environment, config.SelectedRelease.Channel) : null);

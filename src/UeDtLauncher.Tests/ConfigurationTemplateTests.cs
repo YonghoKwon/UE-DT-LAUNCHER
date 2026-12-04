@@ -58,6 +58,18 @@ public sealed class ConfigurationTemplateTests
         var beta = stable with { Environment = "dev", Channel = "beta" };
         var betaBase = Path.Combine(root, "beta");
         var betaDirectory = PortableInstallLocations.ShortPath(betaBase, beta.ProjectId, beta.Environment, beta.Channel, platform);
+        var betaSimpleKey = PortableInstallLocations.TrackSimpleKey(beta.ProjectId, beta.Environment, beta.Channel, platform);
+        var betaSimple = Path.Combine(root, "beta-simple");
+        PortableInstallLocations.Set(config, betaSimpleKey, new(betaSimple, Guid.NewGuid().ToString("N")));
+        config.PortableInstallLayouts = null;
+        VersionedReleasePaths.Bind(config, stable);
+        Assert.Equal(Path.Combine(root, "app", "demo", platform), config.InstallDir);
+        VersionedReleasePaths.Bind(config, beta);
+        Assert.Equal(betaSimple, config.InstallDir);
+        Assert.True(config.SimpleLayout!.IsTrackScoped);
+        Assert.False(config.SimpleLayout.IsShort);
+        config.PortableInstallLocations!.Remove(betaSimpleKey);
+        config.PortableInstallLayouts = new() { [key] = Path.Combine(root, "versioned") };
         PortableInstallLocations.Set(config, PortableInstallLocations.SimpleKey(stable.ProjectId, platform),
             new(legacySimple, Guid.NewGuid().ToString("N")));
         PortableInstallLocations.Set(config, PortableInstallLocations.ShortKey(beta.ProjectId, beta.Environment, beta.Channel, platform),
@@ -68,6 +80,7 @@ public sealed class ConfigurationTemplateTests
         VersionedReleasePaths.Bind(config, beta);
         Assert.Equal(betaDirectory, config.InstallDir);
         Assert.True(config.SimpleLayout!.IsShort);
+        config.PortableShortInstallRoot = null;
         VersionedReleasePaths.Bind(config, stable with { Channel = "dev" });
         Assert.Equal(legacySimple, config.InstallDir);
         Assert.False(config.SimpleLayout!.IsShort);

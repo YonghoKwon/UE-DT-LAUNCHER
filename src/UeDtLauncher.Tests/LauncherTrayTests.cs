@@ -401,30 +401,34 @@ public sealed class LauncherTrayTests
     {
         using var fixture = new Fixture(managed: false);
         var window = fixture.CreateWindow(new(), startServices: false);
-        var release = new TaskCompletionSource<CatalogSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new ControlledTimerClock();
         var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        window.EnableTrayWithProgress((_, _, progress, _) =>
+        window.EnableTrayWithProgress(async (_, _, progress, token) =>
         {
-            progress(DistributionReadRetry.WaitProgress(20));
-            return release.Task;
-        });
+            progress(DistributionReadRetry.WaitProgress(60));
+            await Task.Delay(TimeSpan.FromSeconds(60), clock, token);
+            return new CatalogSnapshot();
+        }, clock);
         window.TrayStatusChanged += () =>
         {
-            if (window.TrayStatus.RetryAfterSeconds == 20) announced.TrySetResult();
+            if (window.TrayStatus.RetryAfterSeconds == 60) announced.TrySetResult();
         };
         try
         {
             var check = window.CheckTrayUpdatesAsync();
             await announced.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("서버 대기 (429) · 약 20초", window.TrayStatus.UpdateLabel);
-            release.SetResult(new CatalogSnapshot());
+            Assert.Equal("서버 대기 (429) · 약 60초", window.TrayStatus.UpdateLabel);
+            Assert.False(clock.HasActiveTimer(TimeSpan.FromSeconds(30)));
+            Assert.True(clock.HasActiveTimer(TimeSpan.FromSeconds(90)));
+            using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await clock.FireNextAsync(TimeSpan.FromSeconds(60), watchdog.Token);
             await check.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Null(window.TrayStatus.RetryAfterSeconds);
             Assert.False(window.TrayStatus.Checking);
+            Assert.False(clock.HasActiveTimer(TimeSpan.FromSeconds(90)));
         }
         finally
         {
-            release.TrySetResult(new CatalogSnapshot());
             await window.ExitFromTrayAsync();
         }
     }

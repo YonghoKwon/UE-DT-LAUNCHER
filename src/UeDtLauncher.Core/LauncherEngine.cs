@@ -216,7 +216,7 @@ public sealed class LauncherEngine : IDisposable
             throw new RelocationBlockedException(RelocationBlock.Transaction);
         _ = SimpleFolderSwap.Recover(layout, message => Log("Recovery", message));
         var live = layout.ReadInstallation(layout.Root);
-        if (layout.IsShort && live is not null)
+        if (layout.IsTrackScoped && live is not null)
             SimpleInstallLayout.RequireExactRelease(live.Release with { Version = selection.Version }, selection);
         if (sourceMatch == SimpleInstallSourceMatch.Exact ||
             (live is not null && (_config.RepairMode || sourceMatch == SimpleInstallSourceMatch.ExactIfInstalled)))

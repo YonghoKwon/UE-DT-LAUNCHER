@@ -6,6 +6,8 @@ internal static class PortableInstallLocations
 
     internal static string LegacyKey(string project, string platform) => $"legacy/{project}/{platform}";
     internal static string SimpleKey(string project, string platform) => $"simple/{project}/{platform}";
+    internal static string TrackSimpleKey(string project, string environment, string channel, string platform) =>
+        $"simple/track/{project}/{environment.ToLowerInvariant()}/{channel.ToLowerInvariant()}/{platform}";
     internal static bool SupportsPlatform(string platform) =>
         OperatingSystem.IsWindows() && platform == "windows-x64" || OperatingSystem.IsLinux() && platform == "linux-x64";
 

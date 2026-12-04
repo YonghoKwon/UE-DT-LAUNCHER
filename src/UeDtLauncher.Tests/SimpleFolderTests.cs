@@ -98,11 +98,13 @@ public sealed class SimpleFolderTests
     }
 
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(260, false)]
-    [InlineData(248, false)]
-    [InlineData(0, true)]
-    public async Task SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback(int rejectedLength, bool shortLayout)
+    [InlineData(0, false, false)]
+    [InlineData(260, false, false)]
+    [InlineData(248, false, false)]
+    [InlineData(0, true, true)]
+    [InlineData(0, true, false)]
+    public async Task SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback(
+        int rejectedLength, bool shortLayout, bool reselectDefault)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         if (rejectedLength != 0 && !OperatingSystem.IsWindows()) return;
@@ -211,7 +213,7 @@ public sealed class SimpleFolderTests
             {
                 SchemaVersion = 3, ProjectId = "demo", TargetPlatform = platform, DistributionServerUrl = origin,
                 RequireSignedManifests = true, ManifestPublicKeyPath = signerPath, LaunchAfterUpdate = false, InstallDir = "versioned",
-                PortableShortInstallRoot = shortLayout ? destinationBase : null,
+                PortableShortInstallRoot = shortLayout ? (reselectDefault ? destinationBase : "default-apps") : null,
                 Performance = new() { DownloadConcurrency = 1 },
                 Security = new() { CredentialName = credential, CustomCaCertificatePath = certificatePath,
                     TrustedSigningKeys = [new() { KeyId = keyId, PublicKeyPath = signerPath }] }
@@ -223,6 +225,16 @@ public sealed class SimpleFolderTests
                 var pinned = PortableInstallLocations.ShortKey("demo", "prod", "stable", platform);
                 Assert.Equal(destination, Assert.IsType<PortableInstallLocationOverride>(
                     PortableInstallLocations.Find(stored, pinned, platform)).InstallDirectory);
+            }
+            else
+            {
+                // Exercise the shipped project-wide setting for updates and cross-track compatibility.
+                var stored = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                var scoped = PortableInstallLocations.TrackSimpleKey("demo", "prod", "stable", platform);
+                var location = stored.PortableInstallLocations![scoped];
+                stored.PortableInstallLocations.Remove(scoped);
+                stored.PortableInstallLocations.Add(PortableInstallLocations.SimpleKey("demo", platform), location);
+                await JsonFiles.WriteAsync(configPath, stored);
             }
             Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath]));
 

@@ -8,9 +8,13 @@ namespace UeDtLauncher;
 internal sealed partial record SimpleInstallLayout
 {
     private const string WorkReceipt = "preparation.json";
+    private const string WorkReceiptDraft = "preparation.pending";
     private const string WorkManifest = "preparation-manifest.json";
     private const string WorkSignature = "preparation-manifest.sig";
+    private const string WorkOwner = "preparation-owner.json";
+    private static readonly TimeSpan UnpublishedGrace = TimeSpan.FromMinutes(5);
     private sealed record DetachedWork(string Attempt, string Generation, ReleaseSelection Release, string ManifestHash);
+    private sealed record DetachedWorkOwner(string Attempt, string Generation, DateTimeOffset CreatedAtUtc);
 
     internal ConcurrentDictionary<string, string> BeginDetachedWork(string work, string attempt,
         ReleaseSelection release, ManifestDocument manifest)
@@ -20,10 +24,15 @@ internal sealed partial record SimpleInstallLayout
         var signature = manifest.SignatureDocument ?? throw new InvalidDataException("설치 준비에 필요한 배포 서명이 없습니다.");
         try
         {
+            WriteProof(WorkOwner, JsonSerializer.Serialize(
+                new DetachedWorkOwner(attempt, Generation, DateTimeOffset.UtcNow), JsonFiles.Options));
             WriteProof(WorkManifest, manifest.Json);
             WriteProof(WorkSignature, signature);
-            WriteProof(WorkReceipt, JsonSerializer.Serialize(
+            WriteProof(WorkReceiptDraft, JsonSerializer.Serialize(
                 new DetachedWork(attempt, Generation, release, ResumeCache.Digest(manifest.Json)), JsonFiles.Options));
+            File.Move(SafePath.ResolveInsideChecked(work, WorkReceiptDraft), SafePath.ResolveInsideChecked(work, WorkReceipt));
+            owned.TryRemove(WorkReceiptDraft, out var receiptHash);
+            owned.TryAdd(WorkReceipt, receiptHash!);
             if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(work);
             return owned;
         }
@@ -52,7 +61,7 @@ internal sealed partial record SimpleInstallLayout
         if (!Directory.Exists(workRoot) || File.Exists(JournalPath)) return;
         var currentHash = ResumeCache.Digest(current.Json);
         var legacyProofs = new Dictionary<ReleaseSelection, ManifestDocument> { [release] = current };
-        foreach (var work in Directory.EnumerateDirectories(workRoot).Take(64))
+        foreach (var work in Directory.EnumerateDirectories(workRoot))
         {
             token.ThrowIfCancellationRequested();
             var attempt = Path.GetFileName(work);
@@ -61,17 +70,26 @@ internal sealed partial record SimpleInstallLayout
             {
                 SafePath.EnsureNoReparsePoints(StateDirectory, work);
                 var receipt = await ReadProofAsync(work, WorkReceipt, 8192, token);
-                if (receipt is null) continue;
+                var ownerJson = await ReadProofAsync(work, WorkOwner, 8192, token);
+                var owner = ReadOwner(ownerJson, attempt);
+                if (receipt is null)
+                {
+                    if (owner is not null && DateTimeOffset.UtcNow - owner.CreatedAtUtc >= UnpublishedGrace)
+                        await RecoverUnpublishedWorkAsync(config, work, attempt, ResumeCache.Digest(ownerJson!), notice, token);
+                    continue;
+                }
                 var record = JsonSerializer.Deserialize<DetachedWork>(receipt, JsonFiles.Options);
                 if (record?.Release is not { } previous || record.Attempt != attempt || record.Generation != Generation ||
                     record.ManifestHash is not { Length: 64 } || !record.ManifestHash.All(Uri.IsHexDigit) ||
                     previous.ProjectId != release.ProjectId || previous.Platform != release.Platform ||
-                    IsShort && (previous.Environment != release.Environment || previous.Channel != release.Channel)) continue;
+                    IsTrackScoped && (previous.Environment != release.Environment || previous.Channel != release.Channel)) continue;
                 previous.Validate();
                 var ownedProof = new Dictionary<string, string>(SafePath.FileSystemComparer)
                 {
                     [WorkReceipt] = ResumeCache.Digest(receipt)
                 };
+                if (owner is not null)
+                    ownedProof.Add(WorkOwner, ResumeCache.Digest(ownerJson!));
                 var previousConfig = config.CopyForSimpleWork();
                 previousConfig.SelectedRelease = previous;
                 previousConfig.Channel = previous.Channel;
@@ -154,6 +172,39 @@ internal sealed partial record SimpleInstallLayout
                 notice($"중단된 설치의 준비 기록을 보존했습니다. {work}");
             }
         }
+    }
+
+    private DetachedWorkOwner? ReadOwner(string? json, string attempt) =>
+        json is not null && JsonSerializer.Deserialize<DetachedWorkOwner>(json, JsonFiles.Options) is { } owner &&
+        owner.Attempt == attempt && owner.Generation == Generation && owner.CreatedAtUtc != default ? owner : null;
+
+    private async Task RecoverUnpublishedWorkAsync(LauncherConfig config, string work, string attempt, string ownerHash,
+        Action<string> notice, CancellationToken token)
+    {
+        var (_, stage, _) = DetachedStagePaths(attempt);
+        SimpleFolderSwap.RequireAbsent(stage);
+        var limits = new Dictionary<string, long>(SafePath.FileSystemComparer)
+        {
+            [WorkOwner] = 8192, [WorkReceiptDraft] = 8192,
+            [WorkManifest] = config.Security.MaxManifestBytes, [WorkSignature] = config.Security.MaxSignatureBytes
+        };
+        // A detached engine starts only after the receipt is published. The private owner
+        // record can authorize these regular proof files, even if a write was interrupted.
+        var owned = new Dictionary<string, string>(SafePath.FileSystemComparer);
+        foreach (var path in Directory.EnumerateFileSystemEntries(work))
+        {
+            token.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(path);
+            if (!limits.TryGetValue(name, out var limit) ||
+                (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                new FileInfo(path).Length > limit) return;
+            owned.Add(name, await Hashing.Sha256FileAsync(path, token));
+        }
+        if (!owned.Remove(WorkOwner, out var actualOwnerHash) || actualOwnerHash != ownerHash) return;
+        RemoveOwnedFiles(work, owned);
+        if (Directory.EnumerateFileSystemEntries(work).All(path => SafePath.FileSystemComparer.Equals(Path.GetFileName(path), WorkOwner)) &&
+            RemoveOwnedFiles(work, new Dictionary<string, string> { [WorkOwner] = ownerHash }))
+            notice("중단된 설치의 준비 기록을 정리했습니다.");
     }
 
     private static async Task<string?> ReadProofAsync(string work, string name, long limit, CancellationToken token)

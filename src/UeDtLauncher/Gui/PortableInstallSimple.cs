@@ -49,7 +49,7 @@ internal sealed partial class PortableInstallLocation
         if (!config.CatalogAuthenticated || config.SelectedRelease is not { } selected ||
             _context.Selection is not null && _context.Selection != selected)
             throw new InvalidDataException("선택한 서명 배포를 확인할 수 없습니다.");
-        var simpleKey = PortableInstallLocations.SimpleKey(selected.ProjectId, selected.Platform);
+        var simpleKey = PortableInstallLocations.TrackSimpleKey(selected.ProjectId, selected.Environment, selected.Channel, selected.Platform);
         var shortKey = PortableInstallLocations.ShortKey(selected.ProjectId, selected.Environment, selected.Channel, selected.Platform);
         var shortLayout = layout == "short";
         var key = shortLayout ? shortKey : simpleKey;
@@ -107,12 +107,12 @@ internal sealed partial class PortableInstallLocation
                     shortLayout ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) : null, manifest.Manifest);
                 var state = SafePath.ResolveInsideChecked(config.StateRootDir, $"{key}/loc/{location.Generation}");
                 proposal = proposal.WithDetachedStage(new SimpleInstallLayout(destination, location.Generation, state)
-                    { IsShort = shortLayout });
+                    { IsShort = shortLayout, IsTrackScoped = true });
                 ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
             }
             UpdateMap(updated, "portableInstallLocations", key, JsonSerializer.SerializeToNode(location, JsonFiles.Options)!);
             RemoveMapEntry(updated, "portableInstallLayouts", shortKey);
-            if (!shortLayout) RemoveMapEntry(updated, "portableInstallLocations", shortKey);
+            RemoveMapEntry(updated, "portableInstallLocations", shortLayout ? simpleKey : shortKey);
         }
 
         WithConfigurationSaveLock(() =>

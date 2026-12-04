@@ -260,12 +260,12 @@ public sealed partial class MainWindow
         if (!_config.IsManagedDeployment) StartStatusPolling();
         try
         {
-            var (catalogConfig, catalog) = await QueryTrayAsync(context.Managed, async queryToken =>
+            var (catalogConfig, catalog) = await QueryTrayAsync(context.Managed, async (queryToken, honorWait) =>
             {
                 var config = await RunProjectConfig(_selectedProject, context, readOnly: true, token: queryToken);
                 return (config, await loadCatalog(config, context.Platform, progress =>
                 {
-                    if (progress is { Stage: "RateLimitWait", RetryAfterSeconds: { } seconds })
+                    if (progress is { Stage: "RateLimitWait", RetryAfterSeconds: { } seconds } && honorWait(seconds))
                         Dispatcher.UIThread.Post(() =>
                         {
                             if (ReferenceEquals(_trayCheck, check) && TrayStatus.Checking &&
@@ -350,12 +350,13 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<T> QueryTrayAsync<T>(bool managed, Func<CancellationToken, Task<T>> query, CancellationToken sessionToken)
+    private async Task<T> QueryTrayAsync<T>(bool managed,
+        Func<CancellationToken, Func<int, bool>, Task<T>> query, CancellationToken sessionToken)
     {
         sessionToken.ThrowIfCancellationRequested();
         // A disconnected client cannot cancel a v1 server command. Let the current managed read drain
         // on foreground handoff, and prevent the remainder of the scan from entering the Agent gate.
-        using var deadline = new CancellationTokenSource(_trayQueryTimeout, _trayClock);
+        using var deadline = new TrayQueryDeadline(_trayClock, _trayQueryTimeout);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(
             managed ? _trayLifetime.Token : sessionToken, deadline.Token);
         var request = ReadAsync();
@@ -378,13 +379,64 @@ public sealed partial class MainWindow
             {
                 sessionToken.ThrowIfCancellationRequested();
                 limit.Token.ThrowIfCancellationRequested();
-                try { return await query(limit.Token); }
+                try { return await query(limit.Token, deadline.HonorWait); }
                 catch (AgentOperationException error) when (managed && error.ErrorCode == "busy")
                 {
                     // An earlier request or another client can still be draining the shared Agent gate.
                     using var retry = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, sessionToken);
                     await Task.Delay(TimeSpan.FromMilliseconds(250), _trayClock, retry.Token);
                 }
+            }
+        }
+    }
+
+    private sealed class TrayQueryDeadline : IDisposable
+    {
+        private readonly TimeProvider _clock;
+        private readonly TimeSpan _queryTimeout;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly object _gate = new();
+        private ITimer? _timer;
+        private int _generation;
+        private bool _disposed;
+
+        internal TrayQueryDeadline(TimeProvider clock, TimeSpan queryTimeout)
+        {
+            _clock = clock;
+            _queryTimeout = queryTimeout;
+            Schedule(queryTimeout);
+        }
+
+        internal CancellationToken Token => _stop.Token;
+
+        internal bool HonorWait(int seconds)
+        {
+            lock (_gate)
+            {
+                if (_disposed || _stop.IsCancellationRequested) return false;
+                Schedule(TimeSpan.FromSeconds(seconds) + _queryTimeout);
+                return true;
+            }
+        }
+
+        private void Schedule(TimeSpan duration)
+        {
+            var generation = ++_generation;
+            _timer?.Dispose();
+            _timer = _clock.CreateTimer(_ =>
+            {
+                lock (_gate)
+                    if (!_disposed && generation == _generation) _stop.Cancel();
+            }, null, duration, Timeout.InfiniteTimeSpan);
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                _disposed = true;
+                _timer?.Dispose();
+                _stop.Dispose();
             }
         }
     }
@@ -401,7 +453,7 @@ public sealed partial class MainWindow
     {
         try
         {
-            var result = await QueryTrayAsync(context.Managed, async queryToken =>
+            var result = await QueryTrayAsync(context.Managed, async (queryToken, _) =>
             {
                 var config = await RunProjectConfig(project, context, readOnly: true, token: queryToken);
                 return await _uiBackend.CheckAsync(context, config, _ => { }, queryToken);
@@ -414,7 +466,7 @@ public sealed partial class MainWindow
             var change = RecommendationChange.Find("latest", recommendation, status);
             if (!IsDeveloper && change is not null && result.Runtime?.State == RuntimeState.Quiescent)
             {
-                var prior = await QueryTrayAsync(context.Managed, queryToken =>
+                var prior = await QueryTrayAsync(context.Managed, (queryToken, _) =>
                     ReadPreviousRecommendationRuntimeAsync(project, context, change, queryToken, readOnly: true), token);
                 TrackPreviousRuntime(prior.Target, prior.Config ?? _config, prior.Observation, context);
             }
