@@ -103,6 +103,13 @@ public static partial class LauncherPaths
         config.InstalledManifestPath = state.InstalledManifestPath;
         config.InstallStatePath = state.InstallStatePath;
         config.AppPidPath = state.AppPidPath;
+        foreach (var path in new[] { config.InstallDir, config.ConfiguredInstallRoot, config.StateRootDir, config.LogDir,
+                     config.PortableShortInstallRoot, config.SelfUpdate?.InstallDir, config.RuntimeData?.RootDirectory, config.ProjectAssetsDir }
+                     .Concat(config.Projects?.Select(project => project?.InstallPath) ?? [])
+                     .Concat(config.PortableInstallLocations?.Values.Select(location => location?.InstallDirectory) ?? []))
+        {
+            if (!string.IsNullOrWhiteSpace(path)) LauncherSlotPaths.CheckWrite(ResolveConfigRelative(fullConfigPath, path));
+        }
     }
 
     internal static void RequirePathConfiguration(LauncherConfig config)

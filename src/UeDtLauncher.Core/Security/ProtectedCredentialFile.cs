@@ -20,6 +20,7 @@ internal static class ProtectedCredentialFile
 
     public static void Write(string path, byte[] plain, bool managed, bool replace)
     {
+        LauncherSlotPaths.CheckWrite(path);
         if (plain.Length > MaxBytes) throw new InvalidDataException("Credential exceeds size limit.");
         if (OperatingSystem.IsWindows()) { WriteWindows(path, plain, managed, replace); return; }
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Protected credentials support Windows and Linux.");

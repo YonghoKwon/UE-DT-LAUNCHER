@@ -49,7 +49,7 @@ public static partial class Program
 
     private static async Task<int> RunLauncherAsync(string[] args)
     {
-        var configPath = Get(args, "--config") ?? "launcher.config.json";
+        var configPath = ClientConfigPath(args);
         var repair = Has(args, "--repair");
         var noLaunch = Has(args, "--no-launch");
         using var cancel = new ConsoleCancellation();
@@ -184,7 +184,7 @@ public static partial class Program
 
     private static async Task<int> RunServiceAsync(string[] args)
     {
-        var configPath = Get(args, "--config") ?? "launcher.config.json";
+        var configPath = ClientConfigPath(args);
         var once = Has(args, "--once");
         var managedConfig = await LoadClientConfigAsync(configPath);
         if (managedConfig.IsManagedDeployment)
@@ -219,7 +219,7 @@ public static partial class Program
 
     private static async Task<int> RollbackAsync(string[] args)
     {
-        var configPath = Get(args, "--config") ?? "launcher.config.json";
+        var configPath = ClientConfigPath(args);
         var display = await ReadClientDisplayAsync(configPath);
         var listOnly = Has(args, "--list");
         var requested = Get(args, "--backup");

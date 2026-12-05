@@ -6,7 +6,7 @@ public static partial class Program
 {
     private static async Task<int> WriteSampleConfigAsync(string[] args)
     {
-        var output = Get(args, "--output") ?? "launcher.config.json";
+        var output = Get(args, "--output") ?? LauncherSlotPaths.Default("launcher.config.json");
         if (File.Exists(output) && !Has(args, "--force")) throw new IOException("Config already exists; use a new output or explicit --force.");
         var mode = Get(args, "--mode") ?? "distribution";
         if (mode == "managed-client")

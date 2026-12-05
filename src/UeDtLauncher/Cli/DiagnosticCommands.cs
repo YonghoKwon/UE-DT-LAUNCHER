@@ -84,7 +84,7 @@ public static partial class Program
 
     private static string DoctorDefaultConfig()
     {
-        const string conventional = "launcher.config.json";
+        var conventional = LauncherSlotPaths.Default("launcher.config.json");
         if (!EnrollmentWizard.IsMissingFile(conventional)) return conventional;
         var startup = LauncherStartupOptions.Discover([], baseDirectory: LauncherUpdateStartup.BaseDirectory);
         if (startup.ConfigExists || !OperatingSystem.IsWindows()) return startup.ConfigPath;

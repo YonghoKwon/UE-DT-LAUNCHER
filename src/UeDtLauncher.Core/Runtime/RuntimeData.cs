@@ -124,6 +124,7 @@ public static class RuntimeDataPolicy
         ValidatePlan(plan);
         var root = plan.RootDirectory ?? DefaultRoot();
         root = Path.GetFullPath(root);
+        LauncherSlotPaths.CheckWrite(root);
         ValidateSeparation(root, plan.ProtectedDirectories);
         // A service's profile is different from the user host's profile. Protect both.
         ValidateSeparation(root, [ManagedLauncherPathLayout.Current().CredentialRoot,

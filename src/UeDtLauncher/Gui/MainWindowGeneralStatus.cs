@@ -120,7 +120,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                var folder = Path.Combine(Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!, "support");
+                var folder = LauncherSlotPaths.Writable(Path.Combine(Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!, "support"));
                 await Task.Run(() =>
                 {
                     Directory.CreateDirectory(folder);

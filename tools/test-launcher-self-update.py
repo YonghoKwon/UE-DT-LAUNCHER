@@ -450,6 +450,45 @@ def main():
                 launches.append(subprocess.Popen([str(active), "gui", "--config", str(config)], cwd=portable, env=env))
                 close_window(active)
                 assert launches[-1].wait(15) == 0
+            cwd = active.parent
+            for command in (("run", "--no-launch"), ("list",), ("status",), ("doctor", "--summary"),
+                            ("install-location", "show"), ("runtime", "inspect", "--config", config, "--version", "1.0.0"),
+                            ("diagnostics", "export", "--output", root / "slot-diagnostics.zip")):
+                run(active, *command, directory=cwd)
+            for command in (("diagnostics", "export", "--output"), ("doctor", "--summary", "--output"),
+                            ("list", "--output"), ("status", "--output"), ("install-location", "set"),
+                            ("sample-config", "--output"), ("upload", "init", "--output"), ("upload", "project-init", "--output"),
+                            ("prepare-package", "--output-dir"), ("publish-package", "--resume"),
+                            ("publish-release", "--server-root"), ("release-metadata", "--output"),
+                            ("generate-manifest", "--output"), ("generate-nginx-acl", "--output"),
+                            ("sign-manifest", "--output"), ("update-catalog", "--catalog"),
+                            ("import-install", "--destination-root"), ("credential", "keygen", "--public-out"),
+                            ("generate-signing-key", "--private-key"), ("generate-signing-key", "--public-key"),
+                            ("enroll", "prepare", "--output"), ("enroll", "reset", "--session"), ("operation", "--output")):
+                result = run(active, *command, "blocked-test-output", directory=cwd, expected=1, capture_result=True)
+                assert "launcher-slot-write" in result.stderr
+
+            # Refuse the connection on loopback after the real local upload work is prepared.
+            upload_zip = root / "slot-upload.zip"
+            with zipfile.ZipFile(upload_zip, "x") as archive:
+                archive.writestr(entry, "isolated slot upload")
+            with socket.socket() as refused:
+                refused.bind(("127.0.0.1", 0))
+                run(active, "upload", "--server", "fixture@127.0.0.1", "--port", refused.getsockname()[1],
+                    "--remote-incoming", "/incoming", "--zip", upload_zip, "--entry-point", entry,
+                    "--project-id", "demo", "--version", "1.0.0", "--platform", platform,
+                    directory=cwd, expected=1, capture_result=True)
+            assert any((portable / "upload-work").glob("*/payload.zip"))
+
+            # A regular portable copy in a directory named launcher-versions still discovers its adjacent config.
+            ordinary = root / "ordinary" / "launcher-versions" / "portable"
+            ordinary.mkdir(parents=True)
+            ordinary_launcher = ordinary / launcher.name
+            shutil.copy2(active, ordinary_launcher)
+            ordinary_config = ordinary / config.name
+            shutil.copy2(config, ordinary_config)
+            report = json.loads(run(ordinary_launcher, "doctor", "--summary", "--format", "json", directory=ordinary.parent))
+            assert Path(report["configPath"]) == ordinary_config and report["configReadable"] is True
             reports = set((portable / "logs").glob("crash-*.json"))
             run(active, "run", "--config", root / "missing-launcher-config.json", expected=1)
             assert set((portable / "logs").glob("crash-*.json")) - reports

@@ -79,6 +79,7 @@ internal static class WindowsPortableStorage
 
     internal static void EnsurePrivateDirectory(string path, bool create = true)
     {
+        if (create) LauncherSlotPaths.CheckWrite(path);
         ProtectedCredentialFile.CheckAncestors(path);
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User!;

@@ -160,6 +160,16 @@ internal sealed class WindowsPathLease : IDisposable
         return physical.ToString();
     }
 
+    internal static string ResolveExistingPath(string path)
+    {
+        const uint backupSemantics = 0x02000000;
+        using var handle = CreateFile(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, backupSemantics, IntPtr.Zero);
+        if (handle.IsInvalid) throw NativeFailure();
+        var physical = FinalPath(handle, 0);
+        return physical.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + physical[8..] :
+            physical.StartsWith(@"\\?\", StringComparison.Ordinal) ? physical[4..] : physical;
+    }
+
     private static void RenameVerifiedPath(SafeFileHandle handle, string path)
     {
         var destination = Encoding.Unicode.GetBytes(Path.GetFullPath(path));

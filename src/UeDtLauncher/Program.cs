@@ -31,6 +31,7 @@ public static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        using var slotProtection = LauncherSlotPaths.ProtectLauncherWrites();
         // Runtime protocol pipes are never attached to a terminal or routed through GUI/CLI initialization.
         if (args.SequenceEqual(new[] { "runtime-host", "--capability-probe" }))
         { CliErrors.ConfigureRedirectedConsole(); return RuntimeHost.RunProbe(); }
@@ -121,7 +122,8 @@ public static partial class Program
                         startup?.ConfigPath, startup is not null);
                 if (!isTrial && instance is null) return 0;
                 var executableName = Path.GetFileName(Environment.ProcessPath);
-                if (OperatingSystem.IsWindows() && executableName is ("UeDtLauncher.exe" or "UeDtLauncher.Developer.exe"))
+                if (OperatingSystem.IsWindows() && executableName is ("UeDtLauncher.exe" or "UeDtLauncher.Developer.exe") &&
+                    LauncherSlotPaths.Find(LauncherUpdateStartup.BaseDirectory) is null)
                     WindowsIntegration.CleanInterruptedLauncherShortcuts(LauncherUpdateStartup.BaseDirectory, executableName);
                 return BuildAvaloniaApp()
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)
@@ -168,7 +170,7 @@ public static partial class Program
     }
 
     internal static string ClientConfigPath(string[] args) =>
-        Get(CliArgs(args, Has(args, "--cli")), "--config") ?? "launcher.config.json";
+        Get(CliArgs(args, Has(args, "--cli")), "--config") ?? LauncherSlotPaths.Default("launcher.config.json");
 
     // Returns true when running on Linux with neither X11 (DISPLAY) nor Wayland (WAYLAND_DISPLAY) available.
     internal static bool GuiUnavailable(bool isLinux, string? display, string? wayland)
@@ -255,6 +257,7 @@ public static partial class Program
                     !PrintCommandHelp(command, Console.Out)) PrintHelp();
                 return 0;
             }
+            CheckExplicitWritePaths(command, args);
 
             return command switch
             {
@@ -300,6 +303,21 @@ public static partial class Program
             CrashReporter.Report(ex, "cli-command:" + supportId);
             return 1;
         }
+    }
+
+    private static void CheckExplicitWritePaths(string command, string[] args)
+    {
+        foreach (var option in new[] { "--output", "--output-dir", "--public-out", "--destination-root", "--server-root", "--resume" })
+            if (Get(args, option) is { } path) LauncherSlotPaths.Writable(path);
+
+        if (command == "generate-signing-key")
+        {
+            if (Get(args, "--private-key") is { } privateKey) LauncherSlotPaths.Writable(privateKey);
+            if (Get(args, "--public-key") is { } publicKey) LauncherSlotPaths.Writable(publicKey);
+        }
+        if (command == "update-catalog" && Get(args, "--catalog") is { } catalog) LauncherSlotPaths.Writable(catalog);
+        if (command == "enroll" && args.Skip(1).FirstOrDefault() == "reset" && Get(args, "--session") is { } session)
+            LauncherSlotPaths.Writable(session);
     }
 
 }

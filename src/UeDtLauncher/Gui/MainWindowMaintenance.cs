@@ -146,7 +146,7 @@ public sealed partial class MainWindow : Window
         var history = BeginDeveloperHistory("로그 ZIP 저장", "저장");
         try
         {
-            var support = Path.Combine(Path.GetDirectoryName(_preferencesPath ?? LauncherUiPreferences.DefaultPath)!, "support");
+            var support = LauncherSlotPaths.Writable(Path.Combine(Path.GetDirectoryName(_preferencesPath ?? LauncherUiPreferences.DefaultPath)!, "support"));
             var log = _presentation.LogText;
             var doctor = _lastDoctorReport;
             var zip = await Task.Run(() =>

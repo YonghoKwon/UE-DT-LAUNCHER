@@ -48,15 +48,8 @@ internal static class LauncherUpdateStartup
 
     internal static string BaseDirectory => _root ?? AppContext.BaseDirectory;
 
-    private static string? SlotBootstrapDirectory(string directory)
-    {
-        var slotStore = Directory.GetParent(Path.TrimEndingDirectorySeparator(directory));
-        return slotStore is not null && SafePath.FileSystemComparer.Equals(slotStore.Name, PortableLauncherUpdate.VersionsDirectory)
-            ? slotStore.Parent?.FullName : null;
-    }
-
     internal static string CrashLogDirectory(string directory) =>
-        Path.Combine(SlotBootstrapDirectory(directory) ?? directory, "logs");
+        LauncherSlotPaths.Default(Path.Combine(directory, "logs"));
 
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
@@ -88,9 +81,9 @@ internal static class LauncherUpdateStartup
         if (executable is null || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
             !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return false;
         var directory = Path.GetDirectoryName(executable)!;
-        var bootstrap = SlotBootstrapDirectory(directory);
-        var fromSlot = bootstrap is not null;
         var dispatch = args.Length >= 3 && args[0] == SlotArgument;
+        var location = LauncherSlotPaths.Find(directory);
+        var fromSlot = location is not null && IsRecordedSlot(location, executable, args, dispatch ? args[1] : null);
         string? pipe = null;
         if (dispatch)
         {
@@ -105,13 +98,14 @@ internal static class LauncherUpdateStartup
                 _slotInventoryRejected = Environment.GetEnvironmentVariable(SlotFallbackEnvironment) == "1";
             args = args[3..];
         }
-        _root = bootstrap ?? directory;
+        _root = fromSlot ? location!.Bootstrap : directory;
 
         var gui = Program.StartsGui(args);
         var buildInfo = args.SequenceEqual(["--build-info"]);
         var cli = OperatingSystem.IsLinux() && !gui && Program.StartsClientRun(args);
         var applicable = OperatingSystem.IsWindows() && gui || cli || buildInfo;
-        if (!applicable || fromSlot && buildInfo) return false;
+        // A damaged or unconfirmed candidate is never allowed to stage updates in its own directory.
+        if (!applicable || fromSlot && buildInfo || location is not null && !fromSlot) return false;
 
         var phase = LauncherUpdateReason.Configuration;
         try
@@ -277,6 +271,42 @@ internal static class LauncherUpdateStartup
             exit = 1;
             return true;
         }
+    }
+
+    private static bool IsRecordedSlot(LauncherSlotPaths.Location location, string executable, string[] args, string? dispatchMode)
+    {
+        try
+        {
+            var update = new PortableLauncherUpdate(location.Bootstrap, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+            var state = update.ReadState();
+            var slots = update.ConfirmedSlots(state);
+            if (dispatchMode is "trial" or "probe" && state.Trial is { } trial) slots = slots.Append(trial);
+            var slot = slots.FirstOrDefault(item => SafePath.FileSystemComparer.Equals(executable, update.Executable(item)));
+            if (slot is null) return false;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (dispatchMode is null && FindSlotConfig(location.Bootstrap, args) is { } configPath)
+            {
+                var config = JsonFiles.ReadAsync<LauncherConfig>(configPath, timeout.Token).GetAwaiter().GetResult();
+                LauncherPaths.ResolveInPlace(config, configPath);
+                if (!PortableLauncherUpdate.Eligible(config)) return false;
+                update.VerifySlotAsync(config, slot, timeout.Token).GetAwaiter().GetResult();
+            }
+            else update.VerifyRecordedInventoryAsync(slot, timeout.Token).GetAwaiter().GetResult();
+            return true;
+        }
+        catch (Exception error) when (Expected(error)) { return false; }
+    }
+
+    private static string? FindSlotConfig(string bootstrap, string[] args)
+    {
+        var startup = LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: bootstrap);
+        if (startup.ConfigExists) return startup.ConfigPath;
+        if (startup.ConfigSource != LauncherConfigSource.Explicit && OperatingSystem.IsWindows())
+        {
+            var registered = EnrollmentWizard.WindowsUserConfiguration(bootstrap);
+            if (File.Exists(registered)) return registered;
+        }
+        return null;
     }
 
     private static void RecordSlotInventoryFallback(LauncherConfig config, bool cli)

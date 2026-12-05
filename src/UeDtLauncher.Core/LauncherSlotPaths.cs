@@ -1,0 +1,104 @@
+namespace UeDtLauncher;
+
+internal sealed class LauncherSlotWriteException() : IOException("런처 자체 업데이트 슬롯 안에는 저장할 수 없습니다.");
+
+internal static class LauncherSlotPaths
+{
+    internal sealed record Location(string Bootstrap, string Directory);
+    private static int _launcherEntryCount;
+
+    internal static IDisposable ProtectLauncherWrites()
+    {
+        Interlocked.Increment(ref _launcherEntryCount);
+        return new Entry();
+    }
+
+    private sealed class Entry : IDisposable
+    {
+        public void Dispose() => Interlocked.Decrement(ref _launcherEntryCount);
+    }
+
+    internal static void CheckWrite(string path)
+    {
+        if (Volatile.Read(ref _launcherEntryCount) != 0) Writable(path);
+    }
+
+    // Finding a reserved namespace protects writes. It does not authenticate an executable.
+    internal static Location? Find(string path)
+    {
+        var full = Path.GetFullPath(path);
+        return FindInPath(full) ?? FindInPath(PhysicalPath(full));
+    }
+
+    private static Location? FindInPath(string path)
+    {
+        for (var current = new DirectoryInfo(path); current?.Parent is { Parent: { } bootstrap } store; current = current.Parent)
+        {
+            if (!SafePath.FileSystemComparer.Equals(store.Name, PortableLauncherUpdate.VersionsDirectory)) continue;
+            // Do not reserve every portable folder named launcher-versions. Update metadata
+            // makes a candidate ambiguous even when the state record is damaged or absent.
+            if (LooksLikeSlot(current.Name) && (File.Exists(Path.Combine(current.FullName, "launcher-build.json")) ||
+                (File.Exists(Path.Combine(current.FullName, "manifest.json")) &&
+                 File.Exists(Path.Combine(current.FullName, "manifest.sig"))) ||
+                Directory.Exists(Path.Combine(bootstrap.FullName, "launcher-update-state"))))
+                return new(bootstrap.FullName, current.FullName);
+        }
+        return null;
+    }
+
+    private static bool LooksLikeSlot(string name)
+    {
+        var separator = name.LastIndexOf('-');
+        return separator > 0 && Version.TryParse(name.AsSpan(0, separator), out _) &&
+            name.Length - separator == 65 && name[(separator + 1)..].All(Uri.IsHexDigit);
+    }
+
+    internal static string Default(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (FindInPath(full) is { } slot)
+            return Writable(Path.Combine(slot.Bootstrap, Path.GetRelativePath(slot.Directory, full)));
+        var physical = PhysicalPath(full);
+        return FindInPath(physical) is { } alias
+            ? Writable(Path.Combine(alias.Bootstrap, Path.GetRelativePath(alias.Directory, physical))) : path;
+    }
+
+    internal static string Writable(string path)
+    {
+        if (Find(path) is not null)
+            throw new LauncherSlotWriteException();
+        return path;
+    }
+
+    internal static string CreateTemporaryDirectory(string prefix)
+    {
+        var system = Path.GetTempPath();
+        if (Find(system) is not { } slot) return Directory.CreateTempSubdirectory(prefix).FullName;
+        var work = Writable(Path.Combine(slot.Bootstrap, prefix + Guid.NewGuid().ToString("N")));
+        return (OperatingSystem.IsLinux()
+            ? Directory.CreateDirectory(work, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            : Directory.CreateDirectory(work)).FullName;
+    }
+
+    private static string PhysicalPath(string path)
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return path;
+        var parent = path;
+        var missing = new Stack<string>();
+        while (!File.Exists(parent) && !Directory.Exists(parent) && Path.GetDirectoryName(parent) is { } ancestor)
+        {
+            missing.Push(Path.GetFileName(parent));
+            parent = ancestor;
+        }
+        try
+        {
+            var physical = OperatingSystem.IsWindows() ? WindowsPathLease.ResolveExistingPath(parent) : LinuxFileAccess.ResolveRealPath(parent);
+            foreach (var name in missing) physical = Path.Combine(physical, name);
+            return physical;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return path; // The destination's existing access and no-link checks still apply.
+        }
+    }
+}

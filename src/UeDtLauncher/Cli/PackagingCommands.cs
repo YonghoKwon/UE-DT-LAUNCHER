@@ -12,7 +12,7 @@ public static partial class Program
             return await GenerateDetectedPackageAsync(args, zip, input);
         if (Has(args, "--dry-run") || Get(args, "--output-dir") is not null)
             throw new CliArgumentException("Omit --entry-point or supply --build to prepare an Unreal package.");
-        var output = Get(args, "--output") ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(zip))!, "release.json");
+        var output = Get(args, "--output") ?? LauncherSlotPaths.Default(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(zip))!, "release.json"));
         var entryWarning = PublishPackageArchive.ClassifyExistingZip(zip, input.Metadata, input.Detection!);
         try { await SidecarPackageValidator.GenerateAsync(zip, output, input.Metadata); }
         catch (ReleaseDocumentSizeException)
@@ -59,7 +59,7 @@ public static partial class Program
             var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(folderName)));
             folderName = folderName[..95] + "-" + hash[..32].ToLowerInvariant();
         }
-        var output = Get(args, "--output-dir") ?? Path.Combine(Path.GetDirectoryName(source)!, folderName);
+        var output = Get(args, "--output-dir") ?? LauncherSlotPaths.Default(Path.Combine(Path.GetDirectoryName(source)!, folderName));
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
         var ftpDirectory = "/dt/store/ftp-inbox/" + folderName;
         var intakeCommand = "/dt/tools/uedt-intake.sh " + ftpDirectory;
@@ -154,7 +154,7 @@ public static partial class Program
     private static async Task<int> GenerateManifestAsync(string[] args)
     {
         var packageDir = Required(args, "--package-dir");
-        var output = Get(args, "--output") ?? Path.Combine(packageDir, "manifest.json");
+        var output = Get(args, "--output") ?? LauncherSlotPaths.Default(Path.Combine(packageDir, "manifest.json"));
         var baseUrl = Required(args, "--base-url");
         var entryPoint = Required(args, "--entry-point");
         var version = Get(args, "--version") ?? "1.0.0";
@@ -271,7 +271,7 @@ public static partial class Program
         var manifestPath = Required(args, "--manifest");
         var privateKeyPath = Required(args, "--private-key");
         var keyId = Get(args, "--key-id");
-        var output = Get(args, "--output") ?? manifestPath + ".sig";
+        var output = Get(args, "--output") ?? LauncherSlotPaths.Default(manifestPath + ".sig");
         var payload = await File.ReadAllTextAsync(manifestPath);
         var privateKey = await File.ReadAllTextAsync(privateKeyPath);
         var signature = ManifestSignatureVerifier.Sign(payload, privateKey);
