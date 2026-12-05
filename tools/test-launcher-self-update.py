@@ -523,9 +523,14 @@ def main():
             directory_overrides = ("UE_DT_UI_PREFERENCES_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                                    "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "LOCALAPPDATA",
                                    "APPDATA", "TEMP", "TMP", "TMPDIR")
+            redirected_preferences = portable / "launcher-environment" / "UE_DT_UI_PREFERENCES_DIR"
+            redirected_preferences.mkdir(parents=True)
+            shutil.copy2(prefs / "ui-preferences.json", redirected_preferences)
             try:
                 for key in directory_overrides:
                     env[key] = str(cwd)
+                    if not windows and key == "XDG_CONFIG_HOME":
+                        env.pop("UE_DT_UI_PREFERENCES_DIR")
                     launched = time.time()
                     start()
                     if windows:
@@ -536,6 +541,11 @@ def main():
                                     datetime.fromisoformat(update["checkedUtc"]).timestamp() >= launched)
                         wait_for(fresh_record)
                         close_window(active)
+                    if key == "UE_DT_UI_PREFERENCES_DIR":
+                        assert any((redirected_preferences / "launcher-update-diagnostics").glob("*.json"))
+                    if not windows and key == "XDG_CONFIG_HOME":
+                        assert any((portable / "launcher-environment" / key / "UE-DT Launcher" /
+                                    "launcher-update-diagnostics").glob("*.json"))
                     assert sorted(path.name for path in cwd.iterdir()) == inventory, key
                     assert hash_files(cwd.iterdir()) == payload_before, key
                     assert state()["active"] == accepted["active"] and build() == candidate["general"], key
