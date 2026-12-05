@@ -385,7 +385,11 @@ try {
     } | Sort-Object Exe,Config -Unique)
     if ($MatchesFound.Count -ne 1) { throw "런처 후보 $($MatchesFound.Count)개. 실제 바로가기 경로를 지정하세요." }
     $Launcher, $Config, $LinkPath = $MatchesFound[0].Exe, $MatchesFound[0].Config, $MatchesFound[0].Shortcut
-    if ($ExpectedLaunchDir -and [IO.Path]::GetFullPath($ExpectedLaunchDir).TrimEnd('\') -ne (Split-Path -Parent $Launcher)) { throw '바로가기의 실제 런처 폴더와 입력한 폴더가 다릅니다.' }
+    if ($ExpectedLaunchDir) {
+        $ExpectedPath = [IO.Path]::GetFullPath($ExpectedLaunchDir).TrimEnd('\')
+        $ShortcutPath = [IO.Path]::GetFullPath((Split-Path -Parent $Launcher)).TrimEnd('\')
+        if ($ExpectedPath -ne $ShortcutPath) { throw '바로가기의 실제 런처 폴더와 입력한 폴더가 다릅니다.' }
+    }
     if (!(Test-Path -LiteralPath $CheckLogDir -PathType Container)) { throw '로그 작업 폴더를 확인하세요.' }
     $PathLog = New-LauncherCheckLog 'paths'
     "EXE=$Launcher`n설정=$Config`n바로가기=$LinkPath" | Set-Content -LiteralPath $PathLog -Encoding utf8 -ErrorAction Stop
