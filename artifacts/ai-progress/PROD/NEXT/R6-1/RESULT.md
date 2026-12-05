@@ -163,3 +163,18 @@ Windows 집중 회귀 시험 160개 통과. 앞선 실행에서는 버전별 이
 | 다른 프로젝트와 다른 트랙 | 실행·업데이트는 저장된 실제 폴더와 이미 설치한 버전별 폴더를 대조한다. 앞으로 만들어질 루트의 중첩은 구조 저장·이동에서 검사한다. 다른 프로젝트와 같은 프로젝트의 다른 트랙이 각각 분리된 경우를 시험한다. |
 | 단순 교체와 복구 | 다른 배포의 실제 파일이 활성 또는 직전 폴더 아래에 있으면 이동 전에 거부한다. 다른 트랙의 파일이 생긴 상태를 시험하고, 별도 위치로 바꾸면 계속 설치할 수 있음을 확인한다. |
 | 이전 직접 배포의 재설치 | 선택한 배포 정보가 없는 서명된 직접 배포에서도 다른 프로젝트의 저장 위치와 설정에서 지정한 위치를 보호한다. 보호 폴더 아래 빈 목적지는 준비 전에 거부하고 기존 배포와 설정을 보존한다. |
+
+### 설치 루트 규칙 최종 확인
+
+| 상황 | 동작 | 회귀 시험 |
+| --- | --- | --- |
+| 플랫폼 폴더에 기존 설치가 있거나 단순 폴더에 설치 기록이 있음 | 기존 설치를 실행할 수 있다. 업데이트나 폴더 교체가 다른 트랙의 실제 설치와 겹치면 해당 쓰기나 이동을 거부한다. | `ExistingInstallCanBindAndUpdateUntilAnotherTrackHasAnActualInstallation`, `InstalledVersionedPlatformCanUpdateAcrossAnEmptyForeignReservation`, `SwapChecksProtectedVersionedRootsBeforeMovingLiveOrPrevious` |
+| 다른 트랙의 명시 저장 루트가 비어 있음 | 단순·짧은·버전별 저장 위치는 예약이다. 같은 곳, 상위, 하위에 새 설치를 거부한다. 서로 다른 트랙이 같은 공통 기점에서 생성한 서로 분리된 설치 경로는 공존한다. | `ExplicitRootsRejectEveryMixedLayoutOverlap`, `ImplicitShortRootAndLegacySimpleFolderAreReserved`, `ReservedVersionedTrackBaseBlocksANewVersionedInstallFromADifferentRoot`, `DefaultContainerKeepsDisjointGeneratedTrackPathsUsable` |
+| 1.1.3 개별 배포 이동 기록 | 이동한 릴리스 폴더의 범위만 예약한다. 이전 기점 아래 별도 프로젝트나 트랙의 폴더를 계속 사용한다. | `LegacyMovedReleaseDoesNotReserveSiblingInstallations`, 게시 CLI로 1.1.3 이동본 실행·업데이트 |
+| 설치 위치 저장 또는 변경 | 다른 트랙의 실제 설치나 예약과 겹치면 저장을 거부한다. 충돌한 트랙과 위치 변경 안내를 표시한다. | `ExplicitRootsRejectEveryMixedLayoutOverlap`의 추가 저장 검사, `SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback`의 설정 보존 검사 |
+| 이전 설정이 이미 중첩됨 | 기존 폴더를 사용할 수 있다. 겹치는 새 설치는 거부하고 한쪽 설치 위치를 바꾸도록 안내한다. 변경이 끝나면 새 위치에서 설치할 수 있다. | `ExistingInstallCanBindAndUpdateUntilAnotherTrackHasAnActualInstallation`, `SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback`의 빈 루트 CLI 거부·별도 위치 복구 |
+| 이전 직접 배포의 `--move-installed` | 다른 프로젝트의 저장 경로 보호를 유지한다. 보호받는 기존 배포와 설정은 거부 후에도 보존한다. | `SignedRelocationKeepsOriginalAndCanActivateTheVerifiedTarget`의 서명된 직접 배포 분기 |
+
+혼합 구조 시험은 `Bind` 거부를 양방향으로 확인하며 저장 거부를 별도로 확인한다. CLI 시험은 다른 트랙의 플랫폼 폴더가 없는 원래 빈 루트와 실제 파일이 생긴 뒤의 거부를 각각 확인한다. 버전별 설치는 다운로드가 끝나고 적용 검사를 마친 뒤 플랫폼 폴더를 만든다. 다운로드 중단으로 생긴 빈 플랫폼 폴더를 다음 실행이 기존 설치로 취급하는 일을 막는다.
+
+문서 반영 메모에는 빈 예약과 실제 설치의 구분, 다른 트랙을 명시한 충돌 메시지, 이미 충돌하는 설정의 위치 변경 복구를 포함한다.

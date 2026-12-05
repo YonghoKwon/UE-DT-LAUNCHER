@@ -105,7 +105,10 @@ public sealed class LauncherEngine : IDisposable
                     throw new InvalidDataException("Authenticated manifest changed; start a new operation instead of resuming.");
             }
             var targetExisted = Directory.Exists(_config.InstallDir) || File.Exists(_config.InstallStatePath);
-            Directory.CreateDirectory(_config.InstallDir);
+            // Keep a new portable platform directory absent during download so the
+            // commit recheck and retries cannot mistake it for an existing install.
+            if (_config.IsManagedDeployment || _config.SelectedRelease is null || _ownedSimpleWork is not null)
+                Directory.CreateDirectory(_config.InstallDir);
             Directory.CreateDirectory(_config.StagingDir);
             Directory.CreateDirectory(_config.BackupDir);
             await UpdateTransactionManager.RecoverIfNeededAsync(
@@ -355,6 +358,7 @@ public sealed class LauncherEngine : IDisposable
     {
         prepared.ThrowIfDisposed();
         prepared.Lease.Validate(_config);
+        Directory.CreateDirectory(_config.InstallDir);
         if (!prepared.HasLiveChanges)
         {
             Log("Plan", "Already up to date.", 70);

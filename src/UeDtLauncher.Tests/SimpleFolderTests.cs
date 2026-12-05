@@ -611,6 +611,9 @@ public sealed class SimpleFolderTests
                 Assert.Equal(unchanged, await File.ReadAllBytesAsync(reviewConfig));
                 cfg.PortableInstallLocations = new() { [stableKey] = new(shared, Guid.NewGuid().ToString("N")) };
                 await JsonFiles.WriteAsync(reviewConfig, cfg);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
+                Assert.Equal(1, await Program.MainAsync(["run", "--no-launch", "--config", reviewConfig]));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
                 var betaTree = Path.Combine(shared, "demo");
                 var installedBeta = Directory.CreateDirectory(Path.Combine(betaTree, "prod", "beta", "1.0.0", platform)).FullName;
                 var foreignPayload = Path.Combine(installedBeta, "foreign.bin");

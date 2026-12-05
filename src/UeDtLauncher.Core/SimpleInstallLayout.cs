@@ -78,7 +78,7 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
     internal void Bind(LauncherConfig config, bool forLocationEdit)
     {
         var selected = config.SelectedRelease!;
-        if (!forLocationEdit) PortableInstallTopology.CheckBound(config, this);
+        if (!forLocationEdit) PortableInstallTopology.CheckBinding(config, this);
         ValidateSeparation(config, Root, shortBase: forLocationEdit ? config.VersionedInstallRoot : IsShort
             ? PortableInstallLocations.ShortRoot(Root, selected.Environment, selected.Channel) : null);
         config.InstallDir = Root;
