@@ -161,7 +161,9 @@ Get-Item -LiteralPath $launcher, $config
 
 ## 런처 업데이트
 
-Windows의 자체 업데이트 폴더는 현재 계정, Administrators, SYSTEM 또는 TrustedInstaller가 소유할 수 있습니다. 현재 계정이 파일·하위 폴더를 만들 수 있어야 하고 일반 공유 그룹에 쓰기를 허용한 폴더는 거부됩니다. 실패하면 화면이나 진단에 나온 실제 폴더·소유자·실행 계정과 조치부터 확인합니다. [회사 업데이트 가이드](../operations/company-update-guide.md#자동-업데이트)
+1.1.4부터는 PC2와 같이 Windows Administrators 그룹이 폴더를 소유하고 실제 실행 계정에 쓰기 권한이 있는 구성에서도 자체 업데이트할 수 있습니다. 현재 실행 계정, SYSTEM, TrustedInstaller도 신뢰하는 소유자입니다. 실행 계정은 파일과 하위 폴더를 만들 수 있어야 합니다.
+
+**자체 업데이트 실패 시** · `Authenticated Users`, `Users`, `Everyone` 등 일반 그룹에 쓰기가 열려 있으면 업데이트를 거부합니다. 화면과 진단에 실제 폴더·소유자·실행 계정 및 **업데이트를 막은 쓰기 권한**의 주체가 표시됩니다. 이 주체를 알려 줄 수 있는 경우 해당 허용 권한을 제거하는 관리자 PowerShell용 `icacls` 한 줄도 표시됩니다. 상속된 권한이면 `/inheritance:d`가 포함되어 상속 값을 해당 폴더에 복사한 뒤 그 주체의 허용 권한을 제거합니다. 관리자가 표시된 경로와 대상 권한을 확인해 조치한 뒤 실제 실행 계정에서 다시 확인하세요. [회사 업데이트 가이드](../operations/company-update-guide.md#자동-업데이트)
 
 **Portable 사용자 또는 공용 경로 PC 관리자**. 자동 갱신을 먼저 확인합니다. 자동 준비가 되지 않고 활성·대기·시험 슬롯도 없으면 알림 영역에서 **완전 종료**한 뒤 승인된 같은 에디션의 ZIP으로 [직접 교체](../operations/company-update-guide.md#자동-업데이트-실패-시-직접-교체)합니다. 일반용 ZIP은 `launcher-win-x64.zip`입니다. 개발자 ZIP 구성은 [개발자 런처](developer.md)를 확인하세요.
 
