@@ -286,15 +286,51 @@ find_linux_paths() (
 find_linux_paths
 ```
 
-`✅`이면 로그에서 두 경로를 확인합니다. `❌`에는 찾지 못한 종류가 표시됩니다. 공용 런처는 시작 스크립트의 실행 경로를 확인하고, 검색 루트가 다르면 실제 경로를 직접 지정합니다. 둘 이상의 설정이 나오면 시작 스크립트의 `--config`와 대조합니다. 상단 값에서 계정과 경로를 확인한 뒤 같은 Bash에서 아래 블록을 실행합니다. `run --no-launch`는 DT 앱 설치·갱신을 진행할 수 있고 앱 시작은 생략합니다. 첫 호출이 런처 슬롯을 준비하고 다음 호출이 활성화합니다.
+`✅`이면 로그에서 두 경로를 확인합니다. `❌`에는 찾지 못한 종류가 표시됩니다. 공용 런처는 시작 스크립트의 실행 경로를 확인하고, 검색 루트가 다르면 실제 경로를 직접 지정합니다. 둘 이상의 설정이 나오면 시작 스크립트의 `--config`와 대조합니다. 상단 값을 확인한 뒤 같은 Bash에서 아래 전제 조건부터 점검합니다. `✅`일 때만 다음 명령을 실행합니다.
 
 ```bash
+linux_first_status=1
+if [[ $(id -un) == "$linux_user" && -f $client_conf && -O $client_conf && -r $client_conf && -x $launcher ]]; then
+    printf '✅ Linux 실행 준비 · 등록 계정과 설정 확인\n'
+else
+    printf '❌ Linux 실행 준비 · 등록 계정, 설정 소유자 또는 실행 경로를 확인하세요.\n'
+fi
+```
+
+`run --no-launch`는 런처와 DT 앱을 갱신할 수 있으며 DT 앱 시작은 생략합니다. 각 실행은 같은 터미널에서 한 줄만 붙여 넣습니다. 별도 파일 목록과 승인 질문이 나오면 화면의 내용을 확인하고 계속할 때만 `y`를 입력합니다.
+
+```bash
+"$launcher" run --no-launch --config "$client_conf"
+```
+
+명령이 끝나면 다른 명령을 입력하기 전에 바로 아래 블록으로 결과를 확인합니다. 첫 실행은 새 런처 슬롯을 준비할 수 있습니다.
+
+```bash
+linux_first_status=$?
+if ((linux_first_status == 0)); then
+    printf '✅ Linux 첫 실행 · 다음 실행에서 슬롯 확인\n'
+else
+    printf '❌ Linux 첫 실행 · 종료 코드 %s · 터미널 출력과 런처 로그 확인\n' "$linux_first_status"
+fi
+```
+
+첫 실행이 성공했을 때만, 같은 Bash에서 두 번째 실행을 아래 한 줄로 시작합니다. 슬롯이 준비됐다면 다음 시작에서 적용합니다. 두 번째 실행에서도 파일 목록과 승인 질문을 화면에서 확인합니다.
+
+```bash
+"$launcher" run --no-launch --config "$client_conf"
+```
+
+두 번째 실행이 끝나면 다른 명령을 입력하기 전에 바로 아래 블록으로 결과를 판정합니다. 두 실행의 종료 코드와 활성 슬롯·온라인 진단을 확인합니다. 실행 중 메시지는 터미널에 표시되고, 이 블록의 상세 판정은 로그에 저장됩니다.
+
+```bash
+linux_second_status=$?
 update_state="$(dirname -- "$launcher")/launcher-update-state/general.json"
-linux_update() {
+linux_update_check() {
     local slot_hash candidate build
-    [[ $(id -un) == "$linux_user" && -O $client_conf && -r $client_conf && -x $launcher ]] || { printf '등록 계정, 설정 소유자 또는 실행 경로를 확인하세요.\n'; return 1; }
-    "$launcher" run --no-launch --config "$client_conf" &&
-    "$launcher" run --no-launch --config "$client_conf" &&
+    if [[ ${linux_first_status:-1} != 0 || $linux_second_status != 0 ]]; then
+        printf '런처 실행 결과 · 첫 번째 %s · 두 번째 %s\n' "${linux_first_status:-미실행}" "$linux_second_status"
+        return 1
+    fi
     slot_hash=$(python3 -c 'import json,re,sys; s=json.load(open(sys.argv[1])); a=s.get("active") or {}; h=a.get("manifestHash") or ""; assert a.get("version") == sys.argv[2] and not s.get("pending") and not s.get("trial") and re.fullmatch("[0-9a-f]{64}", h), s; print(h)' "$update_state" "$V") &&
     candidate="$(dirname -- "$launcher")/launcher-versions/$V-$slot_hash/UeDtLauncher" &&
     build=$("$candidate" --build-info) && printf '%s\n' "$build" &&
@@ -303,7 +339,7 @@ linux_update() {
 }
 umask 077
 if linux_log=$(mktemp "$HOME/uedt-linux-update.XXXXXXXX.log" 2>/dev/null); then
-    if linux_update >"$linux_log" 2>&1; then printf '✅ active=%s · doctor · %s\n' "$V" "$linux_log"; else printf '❌ Linux 런처 · %s\n' "$linux_log"; fi
+    if linux_update_check >"$linux_log" 2>&1; then printf '✅ active=%s · doctor · %s\n' "$V" "$linux_log"; else printf '❌ Linux 런처 · %s\n' "$linux_log"; fi
 else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
 ```
 
@@ -430,22 +466,46 @@ if reapply_log=$(mktemp "$HOME/uedt-reapply.XXXXXXXX.log" 2>/dev/null); then if 
 
 **정상** · `✅ 재갱신 준비`. **실패 시** · 원복 상태와 번들 검증 로그를 확인합니다.
 
+`✅ 재갱신 준비`를 확인한 뒤 아래 명령을 단독 실행하고 화면에서 암호를 두 번 입력합니다.
+
 ```bash
-if [[ -n ${backup_dir:-} ]] && "$setup" key-backup --output "$backup_dir/signing.pem" --config "$conf" --korean-prompts >>"$reapply_log" 2>&1; then printf '✅ 새 키 백업 · %s\n' "$backup_dir"; else printf '❌ 키 백업 · 준비와 로그 확인 · %s\n' "${reapply_log:-로그 없음}"; fi
+"$setup" key-backup --output "$backup_dir/signing.pem" --config "$conf" --korean-prompts
 ```
 
-**정상** · 암호를 두 번 입력하고 `✅ 새 키 백업`. **실패 시** · 암호가 같은지와 백업 폴더를 확인합니다.
+명령이 끝나면 다른 명령을 실행하기 전에 바로 아래 블록으로 백업 결과와 검증 준비를 확인합니다.
 
 ```bash
+backup_status=$?
 verified_key=''
 verified_key_digest=''
+key_to_verify=''
 keys=("${backup_dir:-}"/signing-*.pem)
+if [[ $backup_status == 0 && -n ${backup_dir:-} && ${#keys[@]} == 1 && -f ${keys[0]} && $(readlink -f -- "$SITE_ACTIVE") == "$previous" ]] &&
+   verified_key_digest=$(sha256sum -- "${keys[0]}" 2>>"$reapply_log"); then
+    key_to_verify="${keys[0]}"
+    printf '✅ 새 키 백업 · %s\n' "$key_to_verify"
+else
+    printf '❌ 키 백업 또는 검증 준비 · 터미널 출력과 %s 확인\n' "${reapply_log:-로그 없음}"
+fi
 ```
 
-같은 Bash에서 암호를 묻는 아래 한 줄을 따로 실행합니다.
+`✅ 새 키 백업`이 확인된 경우에만 같은 Bash에서 다음 명령을 단독 실행합니다. 암호를 화면에서 입력합니다.
 
 ```bash
-if [[ -n ${backup_dir:-} && ${#keys[@]} == 1 && -f ${keys[0]} && $(readlink -f -- "$SITE_ACTIVE") == "$previous" ]] && verified_key_digest=$(sha256sum -- "${keys[0]}" 2>>"$reapply_log") && "$setup" key-verify --backup "${keys[0]}" --config "$conf" --korean-prompts --site-previous "$previous" --site-candidate "$candidate" >>"$reapply_log" 2>&1 && [[ $(sha256sum -- "${keys[0]}" 2>>"$reapply_log") == "$verified_key_digest" ]]; then verified_key="${keys[0]}"; printf '✅ 키 백업 검증 · %s\n' "$reapply_log"; else verified_key=''; printf '❌ 키 백업 검증 · %s\n' "${reapply_log:-로그 없음}"; fi
+"$setup" key-verify --backup "$key_to_verify" --config "$conf" --korean-prompts --site-previous "$previous" --site-candidate "$candidate"
+```
+
+명령이 끝나면 바로 아래 블록으로 검증 결과와 백업 해시를 확인합니다.
+
+```bash
+verify_status=$?
+verified_key=''
+if [[ $verify_status == 0 && -n ${key_to_verify:-} && $(sha256sum -- "$key_to_verify" 2>>"$reapply_log") == "$verified_key_digest" ]]; then
+    verified_key=$key_to_verify
+    printf '✅ 키 백업 검증 · %s\n' "$reapply_log"
+else
+    printf '❌ 키 백업 검증 · 터미널 출력과 %s 확인\n' "${reapply_log:-로그 없음}"
+fi
 ```
 
 `✅ 키 백업 검증` 뒤 같은 Bash에서 재갱신을 실행합니다.

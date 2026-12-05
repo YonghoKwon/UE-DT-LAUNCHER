@@ -75,17 +75,23 @@ Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 
 1. **개발자 / FTP 클라이언트**. 프로젝트·트랙·플랫폼·버전마다 새 폴더를 만들고 두 파일을 바이너리 모드로 전송합니다. 두 전송을 닫고 운영자에게 완료 폴더를 알립니다. 접수 중인 폴더에는 추가로 쓰지 않습니다.
 2. **운영자 / Linux 서버 Bash**. FTP inbox와 incoming은 같은 마운트여야 합니다. 완료 폴더는 `ftp-inbox`의 바로 아래에 두고, 폴더 소유자가 명령을 실행할 계정인지 확인합니다. OS 관리자가 접수할 때는 저장소 소유자의 폴더도 허용됩니다. 수동 설치에서는 FTP를 사용하기 전에 관리자가 운영 계정과 FTP 전달 권한에 맞게 `/dt/store/ftp-inbox`를 준비합니다.
 
-   **dt-setup 번들**
+   다음 블록에서 완료 폴더를 지정합니다.
 
    ```bash
    folder=/dt/store/ftp-inbox/demo-prod-stable-windows-x64-1.2.0
+   ```
+
+   같은 Bash에서 설치 방식에 맞는 승인 명령 한 줄만 실행합니다. 대상과 승인 질문은 화면에서 확인합니다.
+
+   **dt-setup 번들**
+
+   ```bash
    /dt/tools/uedt-intake.sh "$folder" --accept --no-promote
    ```
 
    **수동 설치**
 
    ```bash
-   folder=/dt/store/ftp-inbox/demo-prod-stable-windows-x64-1.2.0
    "$server" release accept --source "$folder" --no-promote --config "$config"
    ```
 

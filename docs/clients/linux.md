@@ -89,10 +89,21 @@ ls -l -- "$launcher" "$config"
 mkdir -p -- "$destination"
 "$launcher" install-location set "$destination" --layout simple --config "$config"
 "$launcher" install-location show --config "$config"
+```
+
+같은 Bash에서 아래 설치 명령만 실행합니다. 별도 파일 목록과 승인 질문은 터미널에 표시됩니다. 보관할 파일을 확인하고 계속할 때만 `y`를 입력합니다.
+
+```bash
 "$launcher" run --config "$config" --no-launch
 ```
 
-파일을 옆 준비 폴더에서 검증한 뒤 선택 폴더로 전환합니다. 출력된 별도 파일 목록은 대화형 터미널에서 확인합니다. 실행 중에는 교체가 차단됩니다. 중단된 교체는 다음 설치에서 먼저 복구합니다. 승인된 이전 배포를 `rollback --list`로 확인하고 `rollback --backup previous --config "$config"`로 복원할 수 있습니다. 이후 `install-location show`와 실제 실행 대상 버전을 확인하세요.
+파일을 옆 준비 폴더에서 검증한 뒤 선택 폴더로 전환합니다. 출력된 별도 파일 목록은 대화형 터미널에서 확인합니다. 실행 중에는 교체가 차단됩니다. 중단된 교체는 다음 설치에서 먼저 복구합니다. 승인된 이전 배포를 `rollback --list`로 확인합니다. 직전 배포를 복원하려면 아래 한 줄만 실행합니다. 별도 파일이 표시되면 목록을 확인하고 승인합니다.
+
+```bash
+"$launcher" rollback --backup previous --config "$config"
+```
+
+이후 `install-location show`와 실제 실행 대상 버전을 확인하세요.
 
 ## 명령 도움말과 오류 확인
 
