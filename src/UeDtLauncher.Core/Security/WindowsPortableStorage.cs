@@ -19,6 +19,8 @@ internal static class WindowsPortableStorage
         var current = new SecurityIdentifier(owner);
         var allowed = new HashSet<SecurityIdentifier> { current, Administrators, SystemAccount, TrustedInstaller };
         SecurityIdentifier? actualOwner = null;
+        QualifiedAce? blockingGrant = null;
+        var inheritedGrant = false;
         const int dangerous = (int)(FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
             FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership) | 0x50000000; // GENERIC_WRITE | GENERIC_ALL
         try
@@ -29,11 +31,18 @@ internal static class WindowsPortableStorage
             if (actualOwner is null || !allowed.Contains(actualOwner))
                 throw new UnauthorizedAccessException("Untrusted directory owner.");
             var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-            if (descriptor.DiscretionaryAcl is null ||
-                descriptor.DiscretionaryAcl.OfType<QualifiedAce>().Any(rule =>
-                    rule.AceQualifier == AceQualifier.AccessAllowed &&
-                    (rule.AccessMask & dangerous) != 0 && !allowed.Contains(rule.SecurityIdentifier)))
+            if (descriptor.DiscretionaryAcl is null)
                 throw new UnauthorizedAccessException("Untrusted write access.");
+            blockingGrant = descriptor.DiscretionaryAcl.OfType<QualifiedAce>().FirstOrDefault(rule =>
+                    rule.AceQualifier == AceQualifier.AccessAllowed &&
+                    (rule.AccessMask & dangerous) != 0 && !allowed.Contains(rule.SecurityIdentifier));
+            if (blockingGrant is not null)
+            {
+                inheritedGrant = descriptor.DiscretionaryAcl.OfType<QualifiedAce>().Any(rule =>
+                    rule.SecurityIdentifier.Equals(blockingGrant.SecurityIdentifier) &&
+                    rule.AceQualifier == AceQualifier.AccessAllowed && (rule.AccessMask & dangerous) != 0 && rule.IsInherited);
+                throw new UnauthorizedAccessException("Untrusted write access.");
+            }
 
             const uint addFileAndSubdirectory = 0x6, shareAll = 7, openExisting = 3, openDirectoryWithoutFollowingLinks = 0x02200000;
             using var handle = CreateFile(path, addFileAndSubdirectory, shareAll, IntPtr.Zero, openExisting,
@@ -43,7 +52,12 @@ internal static class WindowsPortableStorage
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            throw new LauncherUpdateDirectoryAccessException(path, AccountName(actualOwner), AccountName(current), error);
+            throw new LauncherUpdateDirectoryAccessException(new(path, AccountName(actualOwner), AccountName(current))
+            {
+                BlockingWriter = blockingGrant is null ? null : AccountName(blockingGrant.SecurityIdentifier),
+                BlockingWriterSid = blockingGrant?.SecurityIdentifier.Value,
+                BlockingWriterInherited = inheritedGrant
+            }, error);
         }
     }
 

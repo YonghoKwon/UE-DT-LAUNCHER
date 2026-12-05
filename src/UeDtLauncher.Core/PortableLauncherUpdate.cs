@@ -28,10 +28,10 @@ internal sealed class LauncherUpdatePathException(string item, string? path, Exc
     internal string? Path { get; } = path;
     internal string? UpdateDirectory { get; } = updateDirectory;
 }
-internal sealed class LauncherUpdateDirectoryAccessException(string directory, string owner, string account, Exception cause)
+internal sealed class LauncherUpdateDirectoryAccessException(LauncherUpdateDirectoryAccess detail, Exception cause)
     : UnauthorizedAccessException("Launcher update directory access is unsafe or unavailable.", cause)
 {
-    internal LauncherUpdateDirectoryAccess Detail { get; } = new(directory, owner, account);
+    internal LauncherUpdateDirectoryAccess Detail { get; } = detail;
 }
 
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,

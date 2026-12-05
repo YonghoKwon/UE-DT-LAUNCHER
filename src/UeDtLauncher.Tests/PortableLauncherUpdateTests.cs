@@ -301,32 +301,58 @@ public sealed class PortableLauncherUpdateTests
         Assert.True(Directory.Exists(displaced));
     }
 
-    [Fact]
-    public void WindowsUpdatePermissionFailureNamesTheActualDirectoryOwnerAndAccount()
+    [Theory]
+    [InlineData("S-1-1-0", false)]
+    [InlineData("S-1-5-11", true)]
+    public void WindowsUpdatePermissionFailureNamesTheBlockingWriterAndLogsAnAclRepairExample(string sid, bool inherited)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
-        var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "staging", "launcher"));
+        var staging = Directory.CreateDirectory(Path.Combine(fixture.Root, "staging"));
+        var directory = staging.CreateSubdirectory("launcher");
         using var identity = WindowsIdentity.GetCurrent();
-        var original = directory.GetAccessControl();
-        var unsafeAcl = directory.GetAccessControl();
-        var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
-        unsafeAcl.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.Write, AccessControlType.Allow));
-        fixture.Update.CheckProtectedPaths(fixture.Config);
+        var writer = new SecurityIdentifier(sid);
+        var writerName = writer.Translate(typeof(NTAccount)).Value;
+        var changed = inherited ? staging : directory;
+        var original = changed.GetAccessControl();
+        var unsafeAcl = changed.GetAccessControl();
+        unsafeAcl.AddAccessRule(new FileSystemAccessRule(writer, FileSystemRights.Write,
+            inherited ? InheritanceFlags.ContainerInherit : InheritanceFlags.None,
+            inherited ? PropagationFlags.InheritOnly : PropagationFlags.None, AccessControlType.Allow));
+        var prior = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        var updater = new PortableLauncherUpdate(directory.FullName, "windows-x64", "general");
+        updater.CheckProtectedPaths(fixture.Config);
         try
         {
-            directory.SetAccessControl(unsafeAcl);
-            var error = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config));
-            var report = LauncherUpdateDiagnostics.Result(LauncherUpdateReason.ProtectedPath, error);
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, Path.Combine(fixture.Root, "prefs"));
+            changed.SetAccessControl(unsafeAcl);
+            var error = Assert.Throws<LauncherUpdatePathException>(() => updater.CheckProtectedPaths(fixture.Config));
+            const LauncherUpdateReason phase = LauncherUpdateReason.ProtectedPath;
+            var report = LauncherUpdateDiagnostics.Result(phase, error);
             var access = Assert.IsType<LauncherUpdateDirectoryAccess>(report.PathFailure?.DirectoryAccess);
             Assert.Equal(directory.FullName, access.Directory);
             Assert.Equal(identity.Name, access.Account, ignoreCase: true);
-            Assert.Equal(original.GetOwner(typeof(NTAccount))!.Value, access.Owner, ignoreCase: true);
-            Assert.Contains(directory.FullName, LauncherUpdateStartup.CheckNotice(report));
-            Assert.Contains("Everyone", LauncherUpdateStartup.CheckNotice(report));
+            Assert.Equal(directory.GetAccessControl().GetOwner(typeof(NTAccount))!.Value, access.Owner, ignoreCase: true);
+            Assert.Equal(writerName, access.BlockingWriter);
+            Assert.Equal(sid, access.BlockingWriterSid);
+            Assert.Equal(inherited, access.BlockingWriterInherited);
+            var notice = LauncherUpdateStartup.CheckNotice(report);
+            Assert.Contains(directory.FullName, notice);
+            Assert.Contains(writerName, notice);
+            Assert.Contains($"icacls '{directory.FullName}' /remove:g '*{sid}'", notice);
+            Assert.Equal(inherited, notice.Contains("/inheritance:d", StringComparison.Ordinal));
+            var config = Path.Combine(fixture.Root, "launcher.config.json");
+            LauncherUpdateDiagnostics.Write(fixture.Root, config, report, phase, error, fixture.Config);
+            var saved = LauncherUpdateDiagnostics.Read(fixture.Root, config);
+            Assert.Equal(access, saved.PathFailure?.DirectoryAccess);
+            Assert.Contains(writerName, saved.FormatPathFailure());
             Assert.Empty(directory.EnumerateFileSystemInfos());
         }
-        finally { directory.SetAccessControl(original); }
+        finally
+        {
+            changed.SetAccessControl(original);
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prior);
+        }
     }
 
     [Fact]

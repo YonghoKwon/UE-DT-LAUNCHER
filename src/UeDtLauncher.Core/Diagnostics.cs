@@ -32,8 +32,29 @@ public sealed record LauncherUpdatePathFailure(string Item, string MaskedPath, s
 
 public sealed record LauncherUpdateDirectoryAccess(string Directory, string Owner, string Account)
 {
-    internal string FormatText() => $"업데이트 폴더 {Directory}\n소유자 {Owner}\n현재 계정 {Account}\n" +
-        "관리자에게 이 계정의 쓰기 권한과 폴더 소유자를 확인하고, 다른 일반 계정이나 Everyone의 쓰기 권한을 제거해 달라고 요청하세요.";
+    public string? BlockingWriter { get; init; }
+    public string? BlockingWriterSid { get; init; }
+    public bool BlockingWriterInherited { get; init; }
+
+    internal bool HasValidBlockingWriter => BlockingWriter is { Length: > 0 and <= 256 } &&
+        BlockingWriterSid is { Length: > 4 and <= 184 } sid && sid.StartsWith("S-1-", StringComparison.Ordinal) &&
+        sid[4..].Split('-').All(segment => segment.Length > 0 && segment.All(char.IsAsciiDigit));
+
+    internal string FormatText()
+    {
+        var location = $"업데이트 폴더 {Directory}\n소유자 {Owner}\n현재 계정 {Account}\n";
+        if (!HasValidBlockingWriter)
+            return location + "관리자에게 이 계정의 쓰기 권한과 폴더 소유자를 확인하고, 다른 일반 계정이나 Everyone의 쓰기 권한을 제거해 달라고 요청하세요.";
+        var quotedDirectory = "'" + Directory.Replace("'", "''", StringComparison.Ordinal) + "'";
+        var remove = $"icacls {quotedDirectory} /remove:g '*{BlockingWriterSid}'";
+        var example = BlockingWriterInherited
+            ? $"icacls {quotedDirectory} /inheritance:d; if ($LASTEXITCODE -eq 0) {{ {remove} }}"
+            : remove;
+        var inheritance = BlockingWriterInherited ? " 이 예시는 상속된 권한을 이 폴더에 복사한 뒤 해당 주체의 허용 권한을 제거합니다." : "";
+        return location + $"업데이트를 막은 쓰기 권한 {BlockingWriter}\n" +
+            $"관리자에게 이 주체의 허용 권한을 제거해 달라고 요청하세요. 관리자 PowerShell 예시입니다.{inheritance}\n" +
+            example;
+    }
 }
 
 public sealed record DoctorReport(

@@ -130,7 +130,8 @@ internal static class LauncherUpdateDiagnostics
             mask.StartsWith("masked-", StringComparison.Ordinal) && mask[7..].All(Uri.IsHexDigit)) &&
         detail.ErrorType is { Length: > 0 and <= 64 } type && type.All(char.IsAsciiLetter) &&
         (detail.DirectoryAccess is null || detail.Item == "updateDirectory" &&
-            detail.DirectoryAccess is { Directory.Length: > 0 and <= 32767, Owner.Length: > 0 and <= 256, Account.Length: > 0 and <= 256 });
+            detail.DirectoryAccess is { Directory.Length: > 0 and <= 32767, Owner.Length: > 0 and <= 256, Account.Length: > 0 and <= 256 } access &&
+            (access is { BlockingWriter: null, BlockingWriterSid: null } || access.HasValidBlockingWriter));
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 

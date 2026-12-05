@@ -72,6 +72,15 @@
 - PC2 합성 시험의 관리자 사전 구성 폴더 `D:\uedt-r62-pc2`. 폴더는 제공자가 정리할 수 있게 기록한다.
 - 로컬 원시 시험 로그, 합성 키와 실행 파일은 `D:\uedt-r62-evidence`에 보관한다. 재검토의 전체 시험 중인 2026-12-06 00:36 KST 기준 약 531 MiB다. 화면 증거만 이 결과와 함께 게시했다.
 
+## PC2 합성 폴더 확인
+
+2026-12-06 KST, PR head `644dcaaf07dd8c89a1259215034327903f99c6b9`. 도구를 관리자 권한 없이 실행했다. 소유자는 `BUILTIN\Administrators`였으며 `E:\Streaming\Launcher\UE-DT-Launcher\windows`에서 시험 파일 쓰기에 성공했다. 제공된 폴더는 `Authenticated Users`의 상속된 수정 권한도 포함했다. 실제 런처의 보호 경로 검사에서 `updateDirectory` / `Untrusted write access`로 거부됐다. 위험 구성 거부는 통과했다. 양성 자체 업데이트는 넓은 쓰기 권한을 제거한 폴더 준비가 필요하다. E: 임시 매핑을 해제했고 시험 폴더는 비어 있는 상태로 보존했다.
+
+기존 안내는 문제 폴더·소유자·실행 계정을 표시했다. 후속 수정에서 거부를 일으킨 ACL 항목의 주체 이름을 화면 및 저장 진단에 추가했다. 관리자 PowerShell에 복사할 `icacls` 예시에는 이름과 별개로 실제 SID를 사용한다. 상속된 권한에는 상속 항목을 복사한 뒤 해당 SID의 허용 항목을 제거하는 한 줄을 안내한다.
+
+- 거부 규칙은 동일하다. 직접 Everyone 쓰기와 상속된 Authenticated Users 쓰기가 거부되는지, 해당 이름과 SID 명령이 화면 문자열과 저장 진단에 들어가는지 확인했다. Windows 관련 시험 9개 통과, Release 빌드 경고·오류 0개.
+- 작은 격리 폴더에서 상속된 Authenticated Users 허용 항목이 예시 실행 전 2개, 실행 후 0개임을 확인했다. 관리자가 제공한 PC2 시험 폴더의 ACL에는 이 예시를 적용하지 않았다.
+
 ## 직접 GUI 증거
 
 2026-12-05 Windows x64, .NET SDK 8.0.428 일반 에디션 Release 로컬 개발 빌드. 기본 개발 버전은 1.0.0이다. 앱 호스트 SHA-256은 `a7464c4f85dcc2c1ade021b5ef332aab7fba8c84c2f5a20b20c59d71e6df4995`, 런처 DLL은 `e63d1ae47f3b2489d78cd24e9f13433a532f1e61aafce5b3997e44f2900af7d5`다. 전체 시험에서 발견한 CLI 출력 보정 전 바이너리로 GUI를 확인했다.
