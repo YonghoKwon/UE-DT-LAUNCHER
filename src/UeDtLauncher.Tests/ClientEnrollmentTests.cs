@@ -615,6 +615,43 @@ public sealed class ClientEnrollmentTests
     }
 
     [Fact]
+    public async Task SingleEnrollmentRejectsAConflictingKeyWithABoundSignedResult()
+    {
+        using var fixture = new Fixture();
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        fixture.Settings.SigningKeyPath = Path.Combine(fixture.Root, "receipt-key.pem");
+        await fixture.InitializeAsync();
+        await File.WriteAllTextAsync(fixture.Settings.SigningKeyPath, signer.ExportPkcs8PrivateKeyPem());
+        var request = await fixture.AddBundleAsync("demo-pc", "demo-pc-key");
+        using var existing = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        fixture.Keys.Add("demo-pc", new(1, request.KeyId, existing.ExportSubjectPublicKeyInfoPem()));
+        var path = Path.Combine(fixture.Root, "bundles", "demo-pc.enroll.json");
+        var hash = await EnrollmentInputs.ReadRequestAsync(fixture.Settings, path, null);
+        var options = new EnrollmentOptions("", "", "", ["demo:prod:stable"], true, false, path, Address: "192.0.2.44");
+
+        var rejection = await RejectAsync();
+        Assert.Equal(EnrollmentRejection.ExistingKey, rejection.Reason);
+        Assert.True(rejection.CanReset);
+
+        fixture.Keys.Add("another-pc", new(1, "another-key", request.PublicKeyPem));
+        rejection = await RejectAsync();
+        Assert.Equal(EnrollmentRejection.ExistingKey, rejection.Reason);
+        Assert.False(rejection.CanReset);
+
+        async Task<EnrollmentRejectionResult> RejectAsync()
+        {
+            using var output = new StringWriter();
+            var before = fixture.Snapshot();
+            await Assert.ThrowsAsync<EnrollmentInputException>(() => ClientEnrollment.RunSingleAsync(fixture.Settings, options, output));
+            Assert.Equal(before, fixture.Snapshot());
+            var receipt = Assert.Single(output.ToString().Split(Environment.NewLine),
+                line => line.StartsWith(EnrollmentRejection.ReceiptPrefix, StringComparison.Ordinal));
+            return EnrollmentRejection.VerifyReceipt(receipt, RequestSignatures.Origin(new Uri(fixture.Settings.PublicUrl)),
+                hash.RequestSha256!, fixture.Settings.SigningKeyId, signer.ExportSubjectPublicKeyInfoPem(), DateTimeOffset.UtcNow);
+        }
+    }
+
+    [Fact]
     public async Task AddressLabelIsOnlyDisplayMetadata()
     {
         using var fixture = new Fixture();

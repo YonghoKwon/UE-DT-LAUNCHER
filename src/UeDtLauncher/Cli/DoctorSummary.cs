@@ -30,21 +30,9 @@ public static partial class Program
             catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
         }
 
-        QueryOutput? output = null;
         var outputUnavailable = false;
-        if (managed is not null)
-        {
-            try { output = PrepareDoctorOutput(outputPath, configPath, display, format, missingConfig); }
-            catch (Exception error) when (outputPath is not null && error is not CliArgumentException &&
-                LauncherUpdateStartup.Expected(error))
-            {
-                Console.Error.WriteLine("보호 경로를 확인할 수 없어 진단을 파일에 저장하지 못했습니다.");
-                outputUnavailable = true;
-            }
-        }
         if (managed is null && outputPath is not null)
             Console.Error.WriteLine("관리형 여부를 확인할 수 없어 진단을 파일에 저장하지 못했습니다.");
-        var savedReportPath = outputPath is null ? output?.Path : null;
         var update = ReadUpdateSummary(managed);
         var logDirectory = DiagnosisLogDirectory(configPath, display, useEnrollmentLocation);
         var registration = display is null && missingConfig &&
@@ -77,17 +65,20 @@ public static partial class Program
             catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
         }
 
-        if (format == "json")
-            await WriteQueryOutputAsync(output, writer => writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+        void Render(TextWriter writer, string? savedReportPath)
+        {
+            if (format == "json")
             {
-                SchemaVersion = 1, Version = version, ConfigPath = configPath, ConfigReadable = display is not null,
-                LogDirectory = logDirectory, SavedReportPath = savedReportPath,
-                RegistrationMessage = registration?.Message, RegistrationNextAction = registration?.NextAction,
-                Managed = managed, Update = update, LauncherUpdate = launcherUpdate, InstallLocation = installLocation,
-                UnfinishedOperations = operations, OperationListIncomplete = operationListIncomplete
-            }, JsonFiles.Options)), json: true, alsoWriteStandardOutput: outputPath is null);
-        else
-            await WriteQueryOutputAsync(output, writer =>
+                writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    SchemaVersion = 1, Version = version, ConfigPath = configPath, ConfigReadable = display is not null,
+                    LogDirectory = logDirectory, SavedReportPath = savedReportPath,
+                    RegistrationMessage = registration?.Message, RegistrationNextAction = registration?.NextAction,
+                    Managed = managed, Update = update, LauncherUpdate = launcherUpdate, InstallLocation = installLocation,
+                    UnfinishedOperations = operations, OperationListIncomplete = operationListIncomplete
+                }, JsonFiles.Options));
+            }
+            else
             {
                 writer.WriteLine("런처 버전 " + version);
                 writer.WriteLine("설정 경로 " + configPath);
@@ -123,7 +114,21 @@ public static partial class Program
                         writer.WriteLine($"  {operation.Id} · {OperationPhaseLabel(operation.Phase)}");
                     if (operationListIncomplete) writer.WriteLine("일부 작업 기록을 읽을 수 없습니다.");
                 }
-            }, alsoWriteStandardOutput: outputPath is null);
+            }
+        }
+
+        try
+        {
+            await WriteDoctorReportAsync(managed is null ? null : outputPath, configPath, display, format, missingConfig,
+                Render, allowDefault: managed is not null);
+        }
+        catch (Exception error) when (outputPath is not null && error is not CliArgumentException &&
+            LauncherUpdateStartup.Expected(error))
+        {
+            Console.Error.WriteLine("보호 경로를 확인하거나 파일에 저장하지 못했습니다. 쓰기 가능한 기존 폴더를 지정하세요.");
+            Render(format == "json" ? MachineStdout() : Console.Out, null);
+            outputUnavailable = true;
+        }
 
         return outputUnavailable || display is null || managed is null || update.Status == "unavailable" ||
             managed == false && (installLocation is null || operations is null || operationListIncomplete) ? 1 : 0;

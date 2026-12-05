@@ -107,8 +107,7 @@ public static partial class Program
     private static Task WriteQueryJsonAsync<T>(QueryOutput? output, T result) =>
         WriteQueryOutputAsync(output, writer => writer.WriteLine(JsonSerializer.Serialize(result, JsonFiles.Options)), json: true);
 
-    private static async Task WriteQueryOutputAsync(QueryOutput? output, Action<TextWriter> write, bool json = false,
-        bool alsoWriteStandardOutput = false)
+    private static async Task WriteQueryOutputAsync(QueryOutput? output, Action<TextWriter> write, bool json = false)
     {
         if (output is null)
         {
@@ -116,20 +115,40 @@ public static partial class Program
             return;
         }
 
-        var fullPath = output.Path;
-        CheckQueryOutputPath(fullPath);
         using var buffer = new StringWriter();
         write(buffer);
+        await SaveQueryOutputAsync(output, buffer.ToString());
+        Console.WriteLine("저장한 파일 " + output.Path);
+    }
+
+    private static async Task SaveQueryOutputAsync(QueryOutput output, string content)
+    {
+        var fullPath = output.Path;
+        using var guard = BindQueryOutputDirectory(fullPath);
+        CheckQueryOutputPath(fullPath);
         try
         {
-            await JsonFiles.WriteBytesAsync(fullPath, Encoding.UTF8.GetBytes(buffer.ToString()), overwrite: false, createDirectory: false);
+            await JsonFiles.WriteBytesAsync(fullPath, Encoding.UTF8.GetBytes(content), overwrite: false, createDirectory: false);
         }
         catch (IOException) when (File.Exists(fullPath) || Directory.Exists(fullPath))
         {
             throw new CliArgumentException("출력 파일이 이미 있습니다. 새 파일 이름을 지정하세요.");
         }
-        if (alsoWriteStandardOutput)
-            (json ? MachineStdout() : Console.Out).Write(buffer.ToString());
-        else Console.WriteLine("저장한 파일 " + fullPath);
+    }
+
+    private static WindowsPathLease? BindQueryOutputDirectory(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var lease = new WindowsPathLease();
+        try
+        {
+            lease.PinDirectory(Path.GetDirectoryName(path)!);
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 }

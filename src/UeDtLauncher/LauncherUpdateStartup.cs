@@ -138,7 +138,7 @@ internal static class LauncherUpdateStartup
             }
             phase = LauncherUpdateReason.ProtectedPath;
             _config = config;
-            update.CheckProtectedPaths(config, configPath);
+            using var paths = update.BindProtectedPaths(config, configPath);
             _update = update;
 
             if (pipe is not null)

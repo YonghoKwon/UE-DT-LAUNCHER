@@ -78,7 +78,30 @@ internal static partial class ClientEnrollment
         {
             RequireNoClientPolicyChange(store.Root);
             var inputs = await EnrollmentInputs.ReadSingleAsync(settings, options);
-            var plan = await BuildPlanAsync(policyPath, keys, inputs, strictNewClient: true);
+            (string Reason, bool CanReset)? rejection = null;
+            EnrollmentPlan plan;
+            try
+            {
+                plan = await BuildPlanAsync(policyPath, keys, inputs, strictNewClient: true,
+                    reportRejection: (reason, canReset) => rejection = (reason, canReset));
+            }
+            catch (EnrollmentInputException) when (rejection is not null)
+            {
+                var (reason, canReset) = rejection.Value;
+                var digest = inputs.Candidates[0].RequestSha256!;
+                var receipt = new EnrollmentRejectionResult(RequestSignatures.Origin(new Uri(settings.PublicUrl)), digest,
+                    reason, canReset, DateTimeOffset.UtcNow.AddMinutes(10));
+                string? encoded = null;
+                try { encoded = EnrollmentRejection.EncodeReceipt(receipt, new ApprovedPublisher(store).Sign); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)
+                { await output.WriteLineAsync("거절 결과에 서명할 수 없습니다. 배포 서버의 서명 키를 확인하세요."); }
+                if (encoded is not null)
+                {
+                    await output.WriteLineAsync("아래 등록 거절 결과 한 줄을 요청을 보낸 PC 사용자에게 전달하세요.");
+                    await output.WriteLineAsync(encoded);
+                }
+                throw;
+            }
             var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
             {
                 store.Root, settings.PublicUrl, settings.SigningKeyId,
@@ -145,7 +168,7 @@ internal static partial class ClientEnrollment
     }
 
     private static async Task<EnrollmentPlan> BuildPlanAsync(string policyPath, DistributionDeviceKeys keys, EnrollmentInputs inputs,
-        bool strictNewClient = false)
+        bool strictNewClient = false, Action<string, bool>? reportRejection = null)
     {
         var errors = new List<string>(inputs.Errors);
         var original = await ReadPolicyAsync(policyPath);
@@ -170,17 +193,25 @@ internal static partial class ClientEnrollment
         foreach (var candidate in inputs.Candidates)
         {
             var bundle = candidate.Bundle;
+            void Reject(string reason, bool permanentlyBlocked = false)
+            {
+                errors.Add(reason);
+                if (reportRejection is null) return;
+                var key = EnrollmentRejection.PublicKeyIdentity(bundle.PublicKeyPem);
+                reportRejection(reason, permanentlyBlocked && !registered.Values.Any(registeredKey =>
+                    key.AsSpan().SequenceEqual(EnrollmentRejection.PublicKeyIdentity(registeredKey.PublicKeyPem))));
+            }
             if (revoked.Contains(bundle.ClientId) || strictNewClient && revoked.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
             {
-                errors.Add(strictNewClient ? EnrollmentRejection.RevokedName
-                    : $"Bundle {candidate.Number}: the client is permanently revoked.");
+                Reject(strictNewClient ? EnrollmentRejection.RevokedName
+                    : $"Bundle {candidate.Number}: the client is permanently revoked.", revoked.Contains(bundle.ClientId));
                 continue;
             }
             var old = registered.GetValueOrDefault(bundle.KeyId);
             if (old is not null && (old.ClientId != bundle.ClientId || old.PublicKeyPem != bundle.PublicKeyPem))
             {
-                errors.Add(strictNewClient ? EnrollmentRejection.ExistingKey
-                    : $"Bundle {candidate.Number}: key ID is already registered to a different client or public key.");
+                Reject(strictNewClient ? EnrollmentRejection.ExistingKey
+                    : $"Bundle {candidate.Number}: key ID is already registered to a different client or public key.", permanentlyBlocked: true);
                 continue;
             }
             var keepPolicy = clientIds.Contains(bundle.ClientId);
@@ -194,10 +225,10 @@ internal static partial class ClientEnrollment
                     current.Grants.Any(grant => grant.Versions.Count > 0) ||
                     !UploadScopes(current.Grants).SequenceEqual(UploadScopes(inputs.Grants), StringComparer.Ordinal) ||
                     !(current.UploadGrants ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(newUploads ?? [])))
-                { errors.Add(EnrollmentRejection.DifferentRegistration); continue; }
+                { Reject(EnrollmentRejection.DifferentRegistration); continue; }
                 if (old is null && registered.Values.Any(key => key.ClientId.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)) ||
                     !keepPolicy && clientIds.Any(id => id.Equals(bundle.ClientId, StringComparison.OrdinalIgnoreCase)))
-                { errors.Add(EnrollmentRejection.ExistingName); continue; }
+                { Reject(EnrollmentRejection.ExistingName); continue; }
             }
             if (!keepPolicy)
                 clientsToAdd.Add(new ClientAccess

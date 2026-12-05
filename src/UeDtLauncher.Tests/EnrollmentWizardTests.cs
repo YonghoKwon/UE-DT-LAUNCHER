@@ -54,6 +54,12 @@ public sealed class EnrollmentWizardTests : IDisposable
         Assert.NotNull(before.PendingId);
         var permanent = DeviceCredentials.PathFor(before.Bundle.ClientId);
         Assert.False(File.Exists(permanent));
+        var beforeBytes = await File.ReadAllBytesAsync(session);
+        var blocked = await Assert.ThrowsAsync<CliArgumentException>(() =>
+            EnrollmentWizard.ResetAsync(profile, session, output, request.RequestSha256));
+        Assert.Contains("먼저 등록 확인", blocked.Message);
+        Assert.True(File.Exists(request.RequestPath));
+        Assert.Equal(beforeBytes, await File.ReadAllBytesAsync(session));
 
         var result = await EnrollmentWizard.FinishAsync(profile, session, output, finishShortcuts: _ => new(null));
         Assert.True(result.Confirmed);
@@ -373,13 +379,34 @@ public sealed class EnrollmentWizardTests : IDisposable
         var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
         var output = Path.Combine(root, "launcher.json");
         var directory = output + ".enrollment";
-        await JsonFiles.WriteAsync(profile, MakeProfile());
+        using var signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var approvedProfile = MakeProfile() with { PublicKeyPem = signingKey.ExportSubjectPublicKeyInfoPem(),
+            PublicKeySha256 = EnrollmentWizard.Digest(signingKey.ExportSubjectPublicKeyInfo()) };
+        await JsonFiles.WriteAsync(profile, approvedProfile);
         var first = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01", directory);
         var before = await File.ReadAllBytesAsync(first.RequestPath);
         var keyPath = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(DeviceCredentials.PathFor("fixture"))!, "*.keycred"));
         var keyBytes = await File.ReadAllBytesAsync(keyPath);
         string[] command = ["reset", "--profile", profile, "--session", first.SessionPath, "--output", output];
         using var messages = new StringWriter();
+        var blocked = await Assert.ThrowsAsync<CliArgumentException>(() =>
+            Program.RunEnrollmentWizardAsync(command, messages, input: new StringReader("y")));
+        Assert.Contains("먼저 등록 확인", blocked.Message);
+        var rejection = new EnrollmentRejectionResult(approvedProfile.Validate(), first.RequestSha256,
+            EnrollmentRejection.ExistingKey, CanReset: true, DateTimeOffset.UtcNow.AddMinutes(5));
+        string Sign(string value) => JsonSerializer.Serialize(new DetachedSignatureEnvelope
+        {
+            KeyId = approvedProfile.SigningKeyId, Signature = ManifestSignatureVerifier.Sign(value, signingKey.ExportPkcs8PrivateKeyPem())
+        }, JsonFiles.Options);
+        var wrongReceipt = EnrollmentRejection.EncodeReceipt(rejection with { RequestSha256 = new string('0', 64) }, Sign);
+        await Assert.ThrowsAsync<CliArgumentException>(() => EnrollmentWizard.ResetAsync(profile, first.SessionPath,
+            output, first.RequestSha256, wrongReceipt));
+        var unsigned = EnrollmentRejection.EncodeReceipt(rejection, _ =>
+            JsonSerializer.Serialize(new { keyId = approvedProfile.SigningKeyId, signature = (string?)null }));
+        await Assert.ThrowsAsync<CliArgumentException>(() => EnrollmentWizard.ResetAsync(profile, first.SessionPath,
+            output, first.RequestSha256, unsigned));
+        var receipt = EnrollmentRejection.EncodeReceipt(rejection, Sign);
+        command = [.. command, "--rejection", receipt];
         Assert.Equal(1, await Program.RunEnrollmentWizardAsync(command, messages, input: new StringReader("yes")));
         Assert.Equal(before, await File.ReadAllBytesAsync(first.RequestPath));
         Assert.Equal(keyBytes, await File.ReadAllBytesAsync(keyPath));
@@ -389,6 +416,12 @@ public sealed class EnrollmentWizardTests : IDisposable
         Assert.Equal("another file", await File.ReadAllTextAsync(first.RequestPath));
         Assert.Equal(keyBytes, await File.ReadAllBytesAsync(keyPath));
         await File.WriteAllBytesAsync(first.RequestPath, before);
+        File.Move(first.SessionPath, first.SessionPath + ".verified-reset");
+        var interrupted = await EnrollmentWizard.ReadInterruptedResetAsync(approvedProfile, first.SessionPath);
+        Assert.True(interrupted?.InterruptedReset);
+        await Assert.ThrowsAsync<CliArgumentException>(() =>
+            EnrollmentWizard.ResetAsync(profile, first.SessionPath, output, first.RequestSha256));
+        Assert.Equal(keyBytes, await File.ReadAllBytesAsync(keyPath));
         Assert.Equal(0, await Program.RunEnrollmentWizardAsync(command, messages, input: new StringReader("y")));
         Assert.False(File.Exists(first.RequestPath));
         Assert.False(File.Exists(first.SessionPath));
@@ -397,6 +430,23 @@ public sealed class EnrollmentWizardTests : IDisposable
         var next = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01b", directory);
         Assert.NotEqual(first.RequestSha256, next.RequestSha256);
         Assert.Equal("demo-pc01b", (await EnrollmentWizard.ReadSessionAsync(next.SessionPath)).Bundle.ClientId);
+    }
+
+    [Fact]
+    public async Task DraftCanBeResetBeforePublicRequestIsCreated()
+    {
+        var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
+        var output = Path.Combine(root, "launcher.json");
+        await JsonFiles.WriteAsync(profile, MakeProfile());
+        var draft = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01", output + ".enrollment", publishRequest: false);
+        Assert.False(draft.Published);
+        Assert.False(File.Exists(draft.RequestPath));
+        await Assert.ThrowsAsync<CliArgumentException>(() => EnrollmentWizard.FinishAsync(profile, draft.SessionPath, output));
+        await EnrollmentWizard.ResetAsync(profile, draft.SessionPath, output, draft.RequestSha256);
+        Assert.False(File.Exists(draft.SessionPath));
+        var next = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01b", output + ".enrollment");
+        Assert.True(next.Published);
+        Assert.True(File.Exists(next.RequestPath));
     }
 
     [Fact]

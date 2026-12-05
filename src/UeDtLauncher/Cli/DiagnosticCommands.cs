@@ -39,23 +39,22 @@ public static partial class Program
             catch (Exception error) when (outputPath is null && LauncherUpdateStartup.Expected(error)) { }
         }
         var logDirectory = DiagnosisLogDirectory(configPath, display, useEnrollmentLocation);
-        var output = PrepareDoctorOutput(outputPath, configPath, display, format, missingConfig);
-        var savedReportPath = outputPath is null ? output?.Path : null;
-        if (format == "text")
-            await WriteQueryOutputAsync(output, writer =>
+        await WriteDoctorReportAsync(outputPath, configPath, display, format, missingConfig, (writer, savedReportPath) =>
+        {
+            if (format == "text")
             {
                 writer.WriteLine(DoctorPresentation.FormatText(report));
                 if (logDirectory is not null) writer.WriteLine("로그 폴더 " + logDirectory);
                 if (savedReportPath is not null) writer.WriteLine("저장한 파일 " + savedReportPath);
-            }, alsoWriteStandardOutput: outputPath is null);
-        else
-            await WriteQueryOutputAsync(output, writer =>
+            }
+            else
             {
                 var safeReport = JsonNode.Parse(DiagnosticRedactor.Redact(JsonSerializer.Serialize(report, JsonFiles.Options)))!.AsObject();
                 safeReport["logDirectory"] = logDirectory;
                 if (savedReportPath is not null) safeReport["savedReportPath"] = savedReportPath;
                 writer.WriteLine(safeReport.ToJsonString(JsonFiles.Options));
-            }, json: true, alsoWriteStandardOutput: outputPath is null);
+            }
+        });
         return report.Healthy ? 0 : 1;
     }
 
@@ -67,10 +66,19 @@ public static partial class Program
         var configPath = Get(args, "--config") ?? DoctorDefaultConfig();
         var requested = Get(args, "--output");
         var display = await ReadClientDisplayAsync(configPath);
-        var output = PrepareDoctorOutput(requested, configPath, display, "zip", missingConfig: false);
-        if (output is null) return 1;
-        CheckQueryOutputPath(output.Path);
-        Console.WriteLine("저장한 파일 " + await DiagnosticsExporter.ExportAsync(configPath, output.Path, createDirectory: false));
+        string? saved = null;
+        async Task SaveAsync(QueryOutput output)
+        {
+            using var guard = BindQueryOutputDirectory(output.Path);
+            CheckQueryOutputPath(output.Path);
+            saved = await DiagnosticsExporter.ExportAsync(configPath, output.Path, createDirectory: false);
+        }
+        if (requested is not null)
+        {
+            await SaveAsync(PrepareQueryOutput(requested, configPath, display, createDirectory: true)!);
+        }
+        else if (!await TrySaveDefaultDoctorOutputAsync(configPath, display, "zip", missingConfig: false, SaveAsync)) return 1;
+        Console.WriteLine("저장한 파일 " + saved);
         return 0;
     }
 
@@ -98,26 +106,52 @@ public static partial class Program
         catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { return null; }
     }
 
-    private static QueryOutput? PrepareDoctorOutput(string? requested, string configPath, LauncherConfig? display,
-        string format, bool missingConfig)
+    private static async Task WriteDoctorReportAsync(string? requested, string configPath, LauncherConfig? display,
+        string format, bool missingConfig, Action<TextWriter, string?> write, bool allowDefault = true)
     {
-        if (requested is not null) return PrepareQueryOutput(requested, configPath, display, createDirectory: format == "zip");
-        if (display is null && !missingConfig) return null;
+        var json = format == "json";
+        if (requested is not null)
+        {
+            await WriteQueryOutputAsync(PrepareQueryOutput(requested, configPath, display), writer => write(writer, null), json);
+            return;
+        }
+        string? saved = null;
+        if (allowDefault && await TrySaveDefaultDoctorOutputAsync(configPath, display, format, missingConfig, async output =>
+            {
+                using var buffer = new StringWriter();
+                write(buffer, output.Path);
+                var content = buffer.ToString();
+                await SaveQueryOutputAsync(output, content);
+                saved = content;
+            }))
+        {
+            (json ? MachineStdout() : Console.Out).Write(saved);
+            return;
+        }
+        await WriteQueryOutputAsync(null, writer => write(writer, null), json);
+    }
+
+    private static async Task<bool> TrySaveDefaultDoctorOutputAsync(string configPath, LauncherConfig? display,
+        string format, bool missingConfig, Func<QueryOutput, Task> save)
+    {
+        if (display is null && !missingConfig) return false;
         var extension = format == "text" ? "txt" : format;
         var file = $"launcher-diagnostics-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.{extension}";
         foreach (var folder in new[] { Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.MyDocuments })
         {
-            var lookup = DiagnosticFolderLookup.Value ?? Environment.GetFolderPath;
-            var parent = lookup(folder, Environment.SpecialFolderOption.DoNotVerify);
-            if (!Path.IsPathFullyQualified(parent)) continue;
             try
             {
-                return PrepareQueryOutput(Path.Combine(parent, "DT Launcher Diagnostics", file), configPath,
-                    display, createDirectory: true, missingConfig: missingConfig);
+                var lookup = DiagnosticFolderLookup.Value ?? Environment.GetFolderPath;
+                var parent = lookup(folder, Environment.SpecialFolderOption.DoNotVerify);
+                if (!Path.IsPathFullyQualified(parent)) continue;
+                var output = PrepareQueryOutput(Path.Combine(parent, "DT Launcher Diagnostics", file), configPath,
+                    display, createDirectory: true, missingConfig: missingConfig)!;
+                await save(output);
+                return true;
             }
             catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
         }
         Console.Error.WriteLine("진단을 파일에 저장하지 못했습니다. --output에 설정 및 설치 폴더 밖의 쓰기 가능한 기존 폴더와 새 파일 이름을 지정하세요.");
-        return null;
+        return false;
     }
 }

@@ -229,6 +229,49 @@ public sealed class CliOutputReviewTests
     }
 
     [Fact]
+    public async Task DoctorRetriesTheDocumentsFolderWhenTheFirstFileCannotBeCreated()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        var config = Path.Combine(root.Path, "client", "launcher.config.json");
+        await JsonFiles.WriteAsync(config, new LauncherConfig { DeploymentMode = "managed-agent", ClientProfile = LauncherBuildInfo.Profile });
+        var local = Path.Combine(root.Path, "first");
+        var documents = Path.Combine(root.Path, "second");
+        var blocked = Directory.CreateDirectory(Path.Combine(local, "DT Launcher Diagnostics"));
+        using var identity = WindowsIdentity.GetCurrent();
+        var original = blocked.GetAccessControl();
+        var denied = blocked.GetAccessControl();
+        denied.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles, AccessControlType.Deny));
+        var lookup = Program.DiagnosticFolderLookup.Value;
+        Program.DiagnosticFolderLookup.Value = (folder, _) => folder == Environment.SpecialFolder.LocalApplicationData ? local : documents;
+        try
+        {
+            blocked.SetAccessControl(denied);
+            Assert.Throws<UnauthorizedAccessException>(() => File.Create(Path.Combine(blocked.FullName, "probe.tmp")).Dispose());
+            var result = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json");
+            Assert.Equal(0, result.Code);
+            Assert.Empty(result.Error);
+            Assert.Equal(result.Output, await File.ReadAllTextAsync(AssertSavedDoctor(result.Output, documents)));
+            var archive = await CaptureAsync("diagnostics", "export", "--config", config);
+            Assert.Equal(0, archive.Code);
+            Assert.Empty(archive.Error);
+            Assert.EndsWith(".zip", AssertSavedDoctor(archive.Output, documents));
+            Assert.Empty(blocked.EnumerateFileSystemInfos());
+
+            Program.DiagnosticFolderLookup.Value = (_, _) => local;
+            var unsaved = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json");
+            Assert.Contains("--output", unsaved.Error);
+            Assert.Null(JsonNode.Parse(unsaved.Output)!["savedReportPath"]);
+            Assert.Empty(blocked.EnumerateFileSystemInfos());
+        }
+        finally
+        {
+            Program.DiagnosticFolderLookup.Value = lookup;
+            blocked.SetAccessControl(original);
+        }
+    }
+
+    [Fact]
     public async Task DoctorShowsHowToRecoverMissingWindowsEnrollmentProfile()
     {
         if (!OperatingSystem.IsWindows()) return;

@@ -109,7 +109,9 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal void Save(LauncherUpdateState state)
     {
-        RuntimeStatePersistence.WriteSnapshot(StatePath, state);
+        var path = StatePath;
+        using var guard = BindWriteParent(path);
+        RuntimeStatePersistence.WriteSnapshot(path, state);
     }
 
     internal LauncherUpdateState Reject(LauncherUpdateState state, LauncherUpdateSlot slot, string reason)
@@ -129,6 +131,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal bool TryLock(out SingleInstanceLock? lease)
     {
+        using var guard = BindWriteParent(Path.Combine(StateDirectory, profile + ".lock"));
         Directory.CreateDirectory(StateDirectory);
         return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".lock"), out lease,
             distinguishContention: true);
@@ -136,6 +139,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal bool TrySession(out SingleInstanceLock? lease)
     {
+        using var guard = BindWriteParent(Path.Combine(StateDirectory, profile + ".session.lock"));
         Directory.CreateDirectory(StateDirectory);
         return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".session.lock"), out lease,
             distinguishContention: true);
@@ -143,7 +147,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal void WriteHealth(string attempt, LauncherUpdateSlot slot)
     {
-        RuntimeStatePersistence.WriteSnapshot(HealthPath(attempt), new LauncherUpdateHealth(attempt, slot, Environment.ProcessId));
+        WriteHealthSnapshot(HealthPath(attempt), new LauncherUpdateHealth(attempt, slot, Environment.ProcessId));
     }
 
     internal bool HasHealth(string attempt, LauncherUpdateSlot slot, int pid) =>
@@ -162,7 +166,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         if (state.Trial != pending || state.Pending != pending || !HasHealth(attempt, pending, pid) ||
             (platform == "windows-x64" && !HasStartedWindow(attempt, pending, pid)))
             throw new InvalidDataException("Launcher candidate has no startup confirmation.");
-        RuntimeStatePersistence.WriteSnapshot(HealthPath(attempt, ".confirmed"), new LauncherUpdateHealth(attempt, pending, pid));
+        WriteHealthSnapshot(HealthPath(attempt, ".confirmed"), new LauncherUpdateHealth(attempt, pending, pid));
     }
 
     internal void Commit(LauncherUpdateSlot pending, string attempt)
@@ -192,7 +196,13 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     }
 
     internal void WriteWindowStarted(string attempt, LauncherUpdateSlot slot) =>
-        RuntimeStatePersistence.WriteSnapshot(HealthPath(attempt, ".window"), new LauncherUpdateHealth(attempt, slot, Environment.ProcessId));
+        WriteHealthSnapshot(HealthPath(attempt, ".window"), new LauncherUpdateHealth(attempt, slot, Environment.ProcessId));
+
+    private void WriteHealthSnapshot(string path, LauncherUpdateHealth value)
+    {
+        using var guard = BindWriteParent(path);
+        RuntimeStatePersistence.WriteSnapshot(path, value);
+    }
 
     internal bool HasStartedWindow(string attempt, LauncherUpdateSlot slot, int pid)
     {
@@ -251,8 +261,9 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         token.ThrowIfCancellationRequested();
         if (!Eligible(config)) return LauncherUpdateReason.Ineligible;
         onPhase?.Invoke(LauncherUpdateReason.ProtectedPath);
-        CheckProtectedPaths(config, configPath);
+        using var paths = BindProtectedPaths(config, configPath);
         onPhase?.Invoke(LauncherUpdateReason.UpdateLock);
+        paths?.PinDirectory(StateDirectory, create: true);
         if (!TryLock(out var lease)) return LauncherUpdateReason.UpdateBusy;
         using (lease)
         {
@@ -310,7 +321,10 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     return LauncherUpdateReason.StorageLimit;
                 }
                 var attempt = PathFor("staging", "launcher", slot.Version, Guid.NewGuid().ToString("N"));
+                paths?.PinDirectory(Path.GetDirectoryName(attempt)!, create: true);
                 Directory.CreateDirectory(attempt);
+                paths?.PinDirectory(attempt);
+                var attemptIdentity = paths is null ? (WindowsPathLease.FileIdentity?)null : WindowsPathLease.ReadDirectoryIdentity(attempt);
                 try
                 {
                     onPhase?.Invoke(LauncherUpdateReason.Download);
@@ -327,17 +341,23 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                         onProgress?.Invoke(percent);
                     }
                     foreach (var file in manifest.Files)
+                    {
+                        paths?.PinDirectory(attempt);
                         await DownloadAsync(config, client, manifest, file, attempt, token, onPhase,
                             onProgress is null ? null : ReportBytes);
+                    }
                     onPhase?.Invoke(LauncherUpdateReason.SlotPublish);
+                    paths?.PinDirectory(attempt);
                     await WriteTextAsync(Path.Combine(attempt, "manifest.json"), json, token);
                     await WriteTextAsync(Path.Combine(attempt, "manifest.sig"), signature, token);
                     onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
                     ReadBuild(attempt, slot);
                     token.ThrowIfCancellationRequested();
                     onPhase?.Invoke(LauncherUpdateReason.SlotPublish);
+                    paths?.PinDirectory(Path.GetDirectoryName(published)!, create: true);
                     Directory.CreateDirectory(Path.GetDirectoryName(published)!);
                     if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(attempt);
+                    ReleaseForDirectoryMutation(paths, attempt, attemptIdentity);
                     try { Directory.Move(attempt, published); }
                     catch (IOException) when (Directory.Exists(published)) { }
                     if (OperatingSystem.IsLinux())
@@ -350,8 +370,12 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                 {
                     if (Directory.Exists(attempt))
                     {
+                        paths?.PinDirectory(attempt);
+                        if (attemptIdentity is { } expected && WindowsPathLease.ReadDirectoryIdentity(attempt) != expected)
+                            throw new IOException("The interrupted launcher update directory was replaced.");
                         foreach (var file in manifest.Files.Select(file => file.Path).Append("manifest.json").Append("manifest.sig"))
-                            File.Delete(Path.Combine(attempt, file));
+                            File.Delete(PathFor("staging", "launcher", slot.Version, Path.GetFileName(attempt), file));
+                        ReleaseForDirectoryMutation(paths, attempt, attemptIdentity);
                         Directory.Delete(attempt);
                     }
                 }
@@ -404,12 +428,17 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     // Caller owns the shared storage lease. A staged transfer cannot race another edition here.
     internal void RecoverInterruptedDownloads()
     {
+        using var paths = OperatingSystem.IsWindows() ? new WindowsPathLease() : null;
         if (!Directory.Exists(Staging)) return;
+        paths?.PinDirectory(Staging);
         foreach (var versionPath in Directory.EnumerateDirectories(Staging).Take(1024))
         {
             var version = Path.GetFileName(versionPath);
             if (!Version.TryParse(version, out _)) continue;
             var checkedVersion = PathFor("staging", "launcher", version);
+            using var entries = OperatingSystem.IsWindows() ? new WindowsPathLease() : null;
+            entries?.PinDirectory(checkedVersion);
+            var versionIdentity = entries is null ? (WindowsPathLease.FileIdentity?)null : WindowsPathLease.ReadDirectoryIdentity(checkedVersion);
             foreach (var candidate in Directory.EnumerateDirectories(checkedVersion).Take(1024))
             {
                 var attempt = Path.GetFileName(candidate);
@@ -417,14 +446,25 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                 var checkedAttempt = PathFor("staging", "launcher", version, attempt);
                 try
                 {
+                    entries?.PinDirectory(checkedAttempt);
+                    var identity = entries is null ? (WindowsPathLease.FileIdentity?)null : WindowsPathLease.ReadDirectoryIdentity(checkedAttempt);
                     foreach (var name in new[] { General, Developer, BuildFile, "manifest.json", "manifest.sig" })
                         File.Delete(PathFor("staging", "launcher", version, attempt, name));
-                    if (!Directory.EnumerateFileSystemEntries(checkedAttempt).Any()) Directory.Delete(checkedAttempt);
+                    if (!Directory.EnumerateFileSystemEntries(checkedAttempt).Any())
+                    {
+                        ReleaseForDirectoryMutation(entries, checkedAttempt, identity);
+                        Directory.Delete(checkedAttempt);
+                    }
                 }
                 catch (IOException) { /* Preserve a busy or linked record and account for it. */ }
                 catch (UnauthorizedAccessException) { }
+                finally { entries?.ReleaseDirectory(checkedAttempt); }
             }
-            if (!Directory.EnumerateFileSystemEntries(checkedVersion).Any()) Directory.Delete(checkedVersion);
+            if (!Directory.EnumerateFileSystemEntries(checkedVersion).Any())
+            {
+                ReleaseForDirectoryMutation(entries, checkedVersion, versionIdentity);
+                Directory.Delete(checkedVersion);
+            }
         }
     }
 
@@ -634,6 +674,58 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             ("staging/launcher", CheckUpdateDirectory("staging", "launcher")),
             (VersionsDirectory, CheckUpdateDirectory(VersionsDirectory))
         });
+    }
+
+    internal WindowsPathLease? BindProtectedPaths(LauncherConfig config, string? configPath = null)
+    {
+        var lease = OperatingSystem.IsWindows() ? new WindowsPathLease() : null;
+        try
+        {
+            if (lease is not null)
+            {
+                foreach (var directory in new[] { "launcher-update-state", "staging/launcher", VersionsDirectory })
+                {
+                    var path = Path.Combine(root, directory.Replace('/', Path.DirectorySeparatorChar));
+                    try { lease.PinExisting(path); }
+                    catch (Exception error) when (IsPathFailure(error))
+                    { throw new LauncherUpdatePathException("updateDirectory", path, error, directory); }
+                }
+            }
+            CheckProtectedPaths(config, configPath);
+            return lease;
+        }
+        catch
+        {
+            lease?.Dispose();
+            throw;
+        }
+    }
+
+    private WindowsPathLease? BindWriteParent(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var parent = Path.GetDirectoryName(path)!;
+        var lease = new WindowsPathLease();
+        try
+        {
+            lease.PinDirectory(parent, create: true);
+            WindowsPortableStorage.ValidateUpdateDirectory(parent, _owner);
+            if (SafePath.IsReparsePoint(path)) throw new IOException("The update file contains a link.");
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    private static void ReleaseForDirectoryMutation(WindowsPathLease? paths, string path, WindowsPathLease.FileIdentity? expected)
+    {
+        if (paths is null) return;
+        paths.ReleaseDirectory(path);
+        if (WindowsPathLease.ReadDirectoryIdentity(path) != expected)
+            throw new IOException("The launcher update directory was replaced before publication or cleanup.");
     }
 
     internal static void CheckPathSeparation(LauncherConfig config, string? configPath,

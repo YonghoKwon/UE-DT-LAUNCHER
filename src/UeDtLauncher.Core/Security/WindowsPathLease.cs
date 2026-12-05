@@ -1,0 +1,182 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+
+namespace UeDtLauncher;
+
+internal sealed class WindowsPathLease : IDisposable
+{
+    private readonly Dictionary<string, SafeFileHandle> _directories = new(SafePath.FileSystemComparer);
+
+    internal void PinDirectory(string path, bool create = false)
+    {
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null) return;
+        PinDirectory(parent, create);
+        if (_directories.TryGetValue(path, out var held))
+        {
+            RequireDirectory(held);
+            return;
+        }
+        if (create && !Directory.Exists(path)) Directory.CreateDirectory(path);
+        // Attribute-only handles do not deny renames through Windows share access.
+        const uint traverseAndReadAttributes = 0xA0;
+        var handle = Open(path, readAccess: traverseAndReadAttributes, share: FileShare.ReadWrite);
+        try
+        {
+            RequireDirectory(handle);
+            _directories.Add(path, handle);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    internal void PinExisting(string path)
+    {
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null || _directories.ContainsKey(path)) return;
+        PinExisting(parent);
+        if (SafePath.IsReparsePoint(path)) throw new IOException("The update directory contains a link.");
+        if (Directory.Exists(path)) PinDirectory(path);
+    }
+
+    internal void ReleaseDirectory(string path)
+    {
+        if (_directories.Remove(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), out var handle)) handle.Dispose();
+    }
+
+    public void Dispose()
+    {
+        foreach (var handle in _directories.Values.Reverse()) handle.Dispose();
+        _directories.Clear();
+    }
+
+    internal static FileIdentity ReadIdentity(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandleEx(handle, 18, out var id, Marshal.SizeOf<FileIdentity>()))
+            throw NativeFailure();
+        return id;
+    }
+
+    internal static FileIdentity ReadDirectoryIdentity(string path)
+    {
+        using var handle = Open(path, readAccess: 0x80, share: FileShare.ReadWrite);
+        RequireDirectory(handle);
+        return ReadIdentity(handle);
+    }
+
+    private static void RequireDirectory(SafeFileHandle handle)
+    {
+        if ((Info(handle).Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new IOException("Expected a regular Windows directory.");
+    }
+
+    internal static FileStream OpenBoundFile(string path, bool delete = false, bool setOwner = false)
+    {
+        const uint genericRead = 0x80000000, deleteAccess = 0x10000, writeOwner = 0x80000;
+        var access = genericRead | (delete ? deleteAccess : 0) | (setOwner ? writeOwner : 0);
+        var handle = Open(path, readAccess: access, share: FileShare.Read);
+        try
+        {
+            var info = Info(handle);
+            if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || info.NumberOfLinks != 1)
+                throw new IOException("Expected a regular, single-link Windows file.");
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    internal static byte[] SmallFileHash(FileStream file, int limit)
+    {
+        if (file.Length > limit) throw new IOException("The file exceeds its verification limit.");
+        return SHA256.HashData(file);
+    }
+
+    internal static void DeleteVerifiedFile(FileStream file)
+    {
+        var disposition = 1;
+        if (!SetFileInformationByHandle(file.SafeFileHandle, 4, ref disposition, sizeof(int))) throw NativeFailure();
+    }
+
+    internal static void PublishVerifiedFile(FileStream file, string path)
+    {
+        var destination = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(path));
+        var rootOffset = IntPtr.Size;
+        var lengthOffset = rootOffset + IntPtr.Size;
+        var nameOffset = lengthOffset + sizeof(int);
+        var size = nameOffset + destination.Length + sizeof(char);
+        var info = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.WriteInt32(info, 0, 0); // FILE_RENAME_INFO, ReplaceIfExists = false.
+            Marshal.WriteIntPtr(info, rootOffset, IntPtr.Zero);
+            Marshal.WriteInt32(info, lengthOffset, destination.Length);
+            Marshal.Copy(destination, 0, IntPtr.Add(info, nameOffset), destination.Length);
+            Marshal.WriteInt16(info, nameOffset + destination.Length, 0);
+            if (!SetFileInformationByHandle(file.SafeFileHandle, 3, info, size)) throw NativeFailure();
+        }
+        finally { Marshal.FreeHGlobal(info); }
+    }
+
+    private static SafeFileHandle Open(string path, uint readAccess, FileShare share)
+    {
+        const uint openExisting = 3, openWithoutFollowingLinks = 0x02200000;
+        var handle = CreateFile(path, readAccess, share, IntPtr.Zero, openExisting, openWithoutFollowingLinks, IntPtr.Zero);
+        if (!handle.IsInvalid) return handle;
+        var error = Marshal.GetLastPInvokeError();
+        handle.Dispose();
+        if (error == 2) throw new FileNotFoundException("The Windows path could not be opened.", path);
+        if (error == 3) throw new DirectoryNotFoundException("The Windows path could not be opened.");
+        throw NativeFailure(error);
+    }
+
+    private static FileInformation Info(SafeFileHandle file)
+    {
+        if (!GetFileInformationByHandle(file, out var info)) throw NativeFailure();
+        return info;
+    }
+
+    private static IOException NativeFailure(int? code = null) =>
+        new("The Windows file or directory could not be bound.", new Win32Exception(code ?? Marshal.GetLastPInvokeError()));
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct FileIdentity(ulong Volume, ulong Low, ulong High);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileInformation
+    {
+        internal FileAttributes Attributes;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME Creation, LastAccess, LastWrite;
+        internal uint Volume, SizeHigh, SizeLow, NumberOfLinks, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileIdentity info, int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref int info, int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, IntPtr info, int size);
+}

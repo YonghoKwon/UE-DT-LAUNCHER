@@ -239,6 +239,30 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task WindowsUpdatePinsValidatedFoldersBeforeOpeningTheUpdateLock()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var versions = Directory.CreateDirectory(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)).FullName;
+        var displaced = versions + ".displaced";
+        var checkedBeforeWrite = false;
+        var reason = await fixture.Update.StageAsync(fixture.Config, Version, deadline.Token, client, phase =>
+        {
+            if (phase != LauncherUpdateReason.UpdateLock) return;
+            var error = Record.Exception(() => Directory.Move(versions, displaced));
+            Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+            Assert.False(Directory.Exists(displaced));
+            checkedBeforeWrite = true;
+        });
+        Assert.True(checkedBeforeWrite);
+        Assert.Equal(LauncherUpdateReason.UpToDate, reason);
+        Directory.Move(versions, displaced);
+        Assert.True(Directory.Exists(displaced));
+    }
+
+    [Fact]
     public void WindowsUpdatePermissionFailureNamesTheActualDirectoryOwnerAndAccount()
     {
         if (!OperatingSystem.IsWindows()) return;
