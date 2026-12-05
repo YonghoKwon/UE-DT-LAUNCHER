@@ -277,22 +277,15 @@ internal static class LauncherUpdateStartup
     {
         try
         {
-            var update = new PortableLauncherUpdate(location.Bootstrap, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
-            var state = update.ReadState();
-            var slots = update.ConfirmedSlots(state);
-            if (dispatchMode is "trial" or "probe" && state.Trial is { } trial) slots = slots.Append(trial);
-            var slot = slots.FirstOrDefault(item => SafePath.FileSystemComparer.Equals(executable, update.Executable(item)));
-            if (slot is null) return false;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            LauncherConfig? config = null;
             if (dispatchMode is null && FindSlotConfig(location.Bootstrap, args) is { } configPath)
             {
-                var config = JsonFiles.ReadAsync<LauncherConfig>(configPath, timeout.Token).GetAwaiter().GetResult();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                config = JsonFiles.ReadAsync<LauncherConfig>(configPath, timeout.Token).GetAwaiter().GetResult();
                 LauncherPaths.ResolveInPlace(config, configPath);
                 if (!PortableLauncherUpdate.Eligible(config)) return false;
-                update.VerifySlotAsync(config, slot, timeout.Token).GetAwaiter().GetResult();
             }
-            else update.VerifyRecordedInventoryAsync(slot, timeout.Token).GetAwaiter().GetResult();
-            return true;
+            return LauncherSlotPaths.MatchesRecordedExecutable(location, executable, dispatchMode is "trial" or "probe", config);
         }
         catch (Exception error) when (Expected(error)) { return false; }
     }

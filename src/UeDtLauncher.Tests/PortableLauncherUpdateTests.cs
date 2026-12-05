@@ -1356,17 +1356,18 @@ public sealed class PortableLauncherUpdateTests
         }
     }
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        public string Root { get; } = Directory.CreateTempSubdirectory("self-update-").FullName;
+        public string Root { get; }
         public LauncherConfig Config { get; }
         public PortableLauncherUpdate Update { get; }
 
         public string PlatformId { get; }
 
-        public Fixture(string platform = Platform)
+        public Fixture(string platform = Platform, string? root = null)
         {
+            Root = root is null ? Directory.CreateTempSubdirectory("self-update-").FullName : Directory.CreateDirectory(root).FullName;
             PlatformId = platform;
             if (OperatingSystem.IsWindows())
             {

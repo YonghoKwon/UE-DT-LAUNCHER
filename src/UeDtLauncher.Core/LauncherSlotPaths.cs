@@ -35,6 +35,35 @@ internal static class LauncherSlotPaths
         return FindInPath(full) ?? FindInPath(PhysicalPath(full));
     }
 
+    internal static bool MatchesRecordedExecutable(Location location, string executable, bool allowTrial, LauncherConfig? config = null)
+    {
+        var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        var profile = Path.GetFileName(executable) is "UeDtLauncher.Developer.exe" or "UeDtLauncher.Developer"
+            ? "developer" : "general";
+        try
+        {
+            var update = new PortableLauncherUpdate(location.Bootstrap, platform, profile);
+            var state = update.ReadState();
+            var slots = update.ConfirmedSlots(state);
+            if (allowTrial && state.Trial is { } trial) slots = slots.Append(trial);
+            var slot = slots.FirstOrDefault(item => SafePath.FileSystemComparer.Equals(executable, update.Executable(item)));
+            if (slot is null) return false;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (config is null)
+                update.VerifyRecordedInventoryAsync(slot, timeout.Token).GetAwaiter().GetResult();
+            else
+                update.VerifySlotAsync(config, slot, timeout.Token).GetAwaiter().GetResult();
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or FormatException or UnauthorizedAccessException or
+            ArgumentException or InvalidOperationException or OperationCanceledException or System.Security.Cryptography.CryptographicException or
+            System.Text.Json.JsonException or System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    internal static string BootstrapExecutable(string executable) =>
+        Find(Path.GetDirectoryName(executable)!) is { } location && MatchesRecordedExecutable(location, executable, allowTrial: false)
+            ? Path.Combine(location.Bootstrap, Path.GetFileName(executable)) : executable;
+
     private static Location? FindInPath(string path)
     {
         for (var current = new DirectoryInfo(path); current?.Parent is { Parent: { } bootstrap } store; current = current.Parent)
