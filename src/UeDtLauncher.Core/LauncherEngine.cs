@@ -87,6 +87,7 @@ public sealed class LauncherEngine : IDisposable
         var instanceLock = InstallationMutationLease.Acquire(_config);
         try
         {
+            if (_ownedSimpleWork is null) PortableInstallTopology.CheckBound(_config, null);
             if (_ownedSimpleWork is { } ownedWork)
             {
                 ownedWork.TryAdd("update.lock", ResumeCache.Digest(""));
@@ -189,7 +190,11 @@ public sealed class LauncherEngine : IDisposable
         CancellationToken cancellationToken = default)
     {
         var started = Stopwatch.GetTimestamp();
-        try { return await CommitPreparedCoreAsync(prepared, cancellationToken); }
+        try
+        {
+            PortableInstallTopology.CheckBound(_config, null);
+            return await CommitPreparedCoreAsync(prepared, cancellationToken);
+        }
         finally
         {
             if (InstallationCommitted && !_config.IsManagedDeployment && _resume is not null &&
@@ -214,7 +219,8 @@ public sealed class LauncherEngine : IDisposable
         if (sourceMatch is (SimpleInstallSourceMatch.Exact or SimpleInstallSourceMatch.SameTrack) &&
             File.Exists(layout.JournalPath))
             throw new RelocationBlockedException(RelocationBlock.Transaction);
-        _ = SimpleFolderSwap.Recover(layout, message => Log("Recovery", message));
+        PortableInstallTopology.CheckBound(_config, layout);
+        _ = SimpleFolderSwap.Recover(layout, message => Log("Recovery", message), _config);
         var live = layout.ReadInstallation(layout.Root);
         if (layout.IsTrackScoped && live is not null)
             SimpleInstallLayout.RequireExactRelease(live.Release with { Version = selection.Version }, selection);
@@ -247,6 +253,7 @@ public sealed class LauncherEngine : IDisposable
         var approved = await layout.ReviewFilesAsync(_config, live, token);
         var attempt = Guid.NewGuid().ToString("N");
         var stagedConfig = layout.CreateDetachedStage(_config, attempt);
+        PortableInstallTopology.CheckBound(_config, layout, stagedConfig.InstallDir);
         stagedConfig.ExpectedResumeManifestSha256 = ManifestSha256;
         SimpleFolderSwap.RequireAbsent(stagedConfig.InstallDir);
         var work = Path.GetDirectoryName(stagedConfig.InstallStatePath)!;
@@ -286,7 +293,7 @@ public sealed class LauncherEngine : IDisposable
                 throw new IOException("준비 폴더에서 별도 파일을 발견했습니다. 파일을 보관한 채 설치를 중단합니다.");
             Log("Apply", "검증한 파일을 적용하고 이전 설치를 보관합니다.", 80);
             var applying = Stopwatch.GetTimestamp();
-            try { SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token, message => Log("Recovery", message)); }
+            try { SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token, message => Log("Recovery", message), _config); }
             finally { _performance.AddApply(applying); }
             InstallationCommitted = true;
             if (staged._resume is { } cache && !cache.ClearCompleted(_config.StateRootDir, manifest.Manifest.Files))

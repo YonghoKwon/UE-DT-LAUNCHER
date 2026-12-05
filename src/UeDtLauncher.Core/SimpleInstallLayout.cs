@@ -78,8 +78,8 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
     internal void Bind(LauncherConfig config, bool forLocationEdit)
     {
         var selected = config.SelectedRelease!;
-        if (!forLocationEdit) CheckSavedPaths(Root, OtherSavedPaths(config, LocationKey(selected)));
-        ValidateSeparation(config, Root, shortBase: IsShort
+        if (!forLocationEdit) PortableInstallTopology.CheckBound(config, this);
+        ValidateSeparation(config, Root, shortBase: forLocationEdit ? config.VersionedInstallRoot : IsShort
             ? PortableInstallLocations.ShortRoot(Root, selected.Environment, selected.Channel) : null);
         config.InstallDir = Root;
         config.StagingDir = Path.Combine(StateDirectory, "staging");
@@ -94,29 +94,6 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
         : IsTrackScoped
             ? PortableInstallLocations.TrackSimpleKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform)
             : PortableInstallLocations.SimpleKey(selection.ProjectId, selection.Platform);
-
-    internal static IEnumerable<ProtectedInstallPath> OtherSavedPaths(LauncherConfig config, params string[] excludedKeys)
-    {
-        foreach (var (key, _) in config.PortableInstallLocations ?? [])
-        {
-            if (excludedKeys.Contains(key, SafePath.FileSystemComparer) ||
-                PortableInstallLocations.Find(config, key, config.TargetPlatform) is not { } location) continue;
-            yield return new("다른 배포에 저장된 설치 폴더", location.InstallDirectory);
-            if (key.StartsWith("simple/", SafePath.FileSystemComparison) || key.StartsWith("short/track/", SafePath.FileSystemComparison))
-            {
-                yield return new("다른 배포의 직전 보관 폴더", PreviousPath(location.InstallDirectory));
-                yield return new("다른 배포의 설치 잠금 파일", SingleInstanceLock.LockPathFor(location.InstallDirectory));
-            }
-        }
-    }
-
-    internal static void CheckSavedPaths(string directory, IEnumerable<ProtectedInstallPath> paths)
-    {
-        var protectedPaths = paths.ToArray();
-        ProtectedInstallPath.Check(directory, previous: false, protectedPaths);
-        ProtectedInstallPath.Check(PreviousPath(directory), previous: true, protectedPaths);
-        ProtectedInstallPath.Check(SingleInstanceLock.LockPathFor(directory), previous: false, protectedPaths);
-    }
 
     internal static void ValidateSeparation(LauncherConfig config, string directory,
         IEnumerable<ProtectedInstallPath>? additionalPaths = null, string? shortBase = null)

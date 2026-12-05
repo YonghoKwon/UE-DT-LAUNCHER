@@ -10,7 +10,7 @@ internal sealed partial class PortableInstallLocation
         var config = ReadConfiguration();
         if (_context.Selection is { } selection) VersionedReleasePaths.Bind(config, selection, forLocationEdit: true);
         var destination = FolderFor(root, shortLayout);
-        CheckSavedFolderConflicts(config, destination, shortLayout);
+        CheckFolderTopology(config, destination, shortLayout);
         if (config.SimpleLayout is { } current && current.IsShort == shortLayout &&
             SafePath.FileSystemComparer.Equals(current.Root, destination)) return;
         ValidateSimpleDestination(SimpleDestination(config, destination,
@@ -56,7 +56,7 @@ internal sealed partial class PortableInstallLocation
         var key = shortLayout ? shortKey : simpleKey;
         var current = config.SimpleLayout;
         var destination = FolderFor(root, shortLayout);
-        if (layout != "versioned") CheckSavedFolderConflicts(config, destination, shortLayout);
+        if (layout != "versioned") CheckFolderTopology(config, destination, shortLayout);
         var sameFolder = current is not null && current.IsShort == shortLayout &&
             SafePath.FileSystemComparer.Equals(current.Root, destination);
         if (layout != "versioned" && sameFolder &&
@@ -69,7 +69,7 @@ internal sealed partial class PortableInstallLocation
         if (current is { IsTrackScoped: false } legacy)
         {
             var legacyKey = legacy.LocationKey(selected);
-            try { SimpleInstallLayout.CheckSavedPaths(legacy.Root, SimpleInstallLayout.OtherSavedPaths(config, legacyKey)); }
+            try { PortableInstallTopology.CheckBound(config, legacy); }
             catch (InstallPathConflictException)
             {
                 // Releasing this unusable legacy alias does not change any files in the shared folder.
@@ -88,8 +88,7 @@ internal sealed partial class PortableInstallLocation
             ProtectedInstallPath[] paths =
                 [.. VersionedPaths(config), new("기존 설치 폴더", current?.Root), new("기존 직전 보관 폴더", current?.Previous)];
             ProtectedInstallPath.Check(target.Directory, previous: false, paths);
-            ProtectedInstallPath.Check(target.Directory, previous: false,
-                SimpleInstallLayout.OtherSavedPaths(config, selected.ReleaseId));
+            PortableInstallTopology.Check(config, target.Directory, InstallRootKind.Versioned, target.Root, selected, selected.ReleaseId);
             EnsureDestinationHasNoLinks(target.Directory);
             var previousRoot = VersionedReleasePaths.TrackRoot(config, selected) ?? config.VersionedInstallRoot!;
             if (!SafePath.FileSystemComparer.Equals(target.Root, previousRoot))
@@ -152,7 +151,12 @@ internal sealed partial class PortableInstallLocation
             {
                 token.ThrowIfCancellationRequested();
                 installed.Validate(config);
-                if (!versioned) CheckSavedFolderConflicts(config, destination, shortLayout);
+                if (!versioned) CheckFolderTopology(config, destination, shortLayout);
+                else
+                {
+                    var target = ResolveDestination(root, selected);
+                    PortableInstallTopology.Check(config, target.Directory, InstallRootKind.Versioned, target.Root, selected, selected.ReleaseId);
+                }
                 if (proposal is not null)
                 {
                     ValidateProposal(proposal);
@@ -167,17 +171,21 @@ internal sealed partial class PortableInstallLocation
         }
     }
 
-    private void CheckSavedFolderConflicts(LauncherConfig config, string destination, bool shortLayout)
+    private void CheckFolderTopology(LauncherConfig config, string destination, bool shortLayout)
     {
-        var paths = SimpleInstallLayout.OtherSavedPaths(config,
-            PortableInstallLocations.TrackSimpleKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform),
-            PortableInstallLocations.ShortKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform));
+        var release = config.SelectedRelease ?? _context.Selection ??
+            new ReleaseSelection(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform, "preflight");
+        var kind = shortLayout ? InstallRootKind.Short : InstallRootKind.Simple;
+        var key = shortLayout ? PortableInstallLocations.ShortKey(release.ProjectId, release.Environment, release.Channel, release.Platform)
+            : PortableInstallLocations.TrackSimpleKey(release.ProjectId, release.Environment, release.Channel, release.Platform);
         var current = config.SimpleLayout ?? SimpleInstallLayout.Find(config, _context.ProjectId,
             _context.Platform, _context.Environment, _context.Channel);
         if (!shortLayout && current is { IsTrackScoped: false } legacy &&
             SafePath.FileSystemComparer.Equals(legacy.Root, destination))
-            paths = SimpleInstallLayout.OtherSavedPaths(config, PortableInstallLocations.SimpleKey(_context.ProjectId, _context.Platform));
-        SimpleInstallLayout.CheckSavedPaths(destination, paths);
+            key = legacy.LocationKey(release);
+        var basePath = shortLayout ? PortableInstallLocations.ShortRoot(destination, release.Environment, release.Channel) : null;
+        PortableInstallTopology.Check(config, destination, kind, basePath, release, key,
+            SimpleInstallLayout.PreviousPath(destination), SingleInstanceLock.LockPathFor(destination));
     }
 
     private static void RemoveMapEntry(System.Text.Json.Nodes.JsonObject document, string map, string key)

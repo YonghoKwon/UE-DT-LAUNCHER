@@ -130,6 +130,7 @@ internal sealed partial record SimpleInstallLayout
                 }
                 RejectMetadataPaths(manifest);
                 var staged = CreateDetachedStage(config, attempt);
+                PortableInstallTopology.CheckBound(config, this, staged.InstallDir);
                 var runtime = RuntimeStore.Read(staged);
                 if (runtime is not null && runtime is not { State: RuntimeState.Quiescent, Origin: "new-install" })
                     continue;

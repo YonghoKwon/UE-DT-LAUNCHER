@@ -104,6 +104,8 @@ internal sealed partial class PortableInstallLocation
         var target = ResolveDestination(root, _context.Selection).Directory;
         ProtectedInstallPath.Check(target, previous: false, VersionedPaths(config));
         EnsureDestinationHasNoLinks(target);
+        if (_context.Selection is { } release)
+            PortableInstallTopology.Check(config, target, InstallRootKind.Versioned, Path.GetFullPath(root), release, release.ReleaseId);
     }
 
     private ProtectedInstallPath[] VersionedPaths(LauncherConfig config) =>
@@ -126,7 +128,7 @@ internal sealed partial class PortableInstallLocation
         EnsurePreinstall(_oldRoot, config.StateRootDir);
 
         using var http = SecureHttpClientFactory.Create(config);
-        await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
+        await CatalogResolver.ResolveAsync(config, http, log: null, token, forLocationEdit: true);
         if (_context.Selection is not null && _context.Selection != config.SelectedRelease)
             throw new InvalidDataException("선택한 배포를 확인하지 못했습니다.");
         var manifest = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
@@ -136,6 +138,7 @@ internal sealed partial class PortableInstallLocation
         {
             if (PortableInstallLocations.Find(config, release.ReleaseId, release.Platform) is not null)
                 throw new InvalidOperationException("이 배포의 설치 위치를 바꾸려면 새 위치에 다시 설치해 주세요.");
+            PortableInstallTopology.Check(config, target, InstallRootKind.Versioned, destinationRoot, release, release.ReleaseId);
             if (VersionedReleasePaths.TrackRoot(config, release) is not null)
             {
                 var proposed = config.CopyForSimpleWork();
@@ -145,6 +148,7 @@ internal sealed partial class PortableInstallLocation
                 };
                 staging = Path.Combine(VersionedReleasePaths.StateDirectory(proposed, release), "staging");
             }
+            else PortableInstallTopology.CheckDefaultVersionedChange(config, destinationRoot, release);
         }
         var payloadBytes = checked(manifest.Manifest.Files.Sum(file => file.Size) +
             config.Packages.Sum(package => Math.Max(0, package.Size)));
@@ -189,6 +193,7 @@ internal sealed partial class PortableInstallLocation
         EnsureUnchanged();
         EnsurePreinstall(_oldRoot, plan.StateRoot);
         ValidateDestination(plan, DiskSpace.AvailableBytes);
+        CheckVersionedDestination(plan);
         ProbeInstallDirectory(plan.Root, plan.InstallDirectory);
 
         var updated = (JsonObject)_document.DeepClone();
@@ -204,7 +209,19 @@ internal sealed partial class PortableInstallLocation
             installation.Validate(plan.ExistingConfiguration);
             EnsurePreinstall(_oldRoot, plan.StateRoot);
             ValidateDestination(plan, DiskSpace.AvailableBytes);
+            CheckVersionedDestination(plan);
         });
+    }
+
+    private static void CheckVersionedDestination(Destination plan)
+    {
+        if (plan.ExistingConfiguration.SelectedRelease is { } release)
+        {
+            PortableInstallTopology.Check(plan.ExistingConfiguration, plan.InstallDirectory, InstallRootKind.Versioned,
+                plan.Root, release, release.ReleaseId);
+            if (VersionedReleasePaths.TrackRoot(plan.ExistingConfiguration, release) is null)
+                PortableInstallTopology.CheckDefaultVersionedChange(plan.ExistingConfiguration, plan.Root, release);
+        }
     }
 
     private void SaveConfiguration(JsonObject updated, Action validate)

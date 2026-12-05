@@ -599,6 +599,23 @@ public sealed class SimpleFolderTests
                 Assert.False(converted.PortableInstallLocations.ContainsKey(shortKey));
                 Assert.Equal(separate, converted.PortableInstallLocations[stableKey].InstallDirectory);
                 Assert.Equal(betaLocation, converted.PortableInstallLocations[betaKey]);
+
+                cfg.PortableInstallLocations = null;
+                cfg.PortableInstallLayouts = new()
+                {
+                    [PortableInstallLocations.ShortKey("demo", "prod", "beta", platform)] = shared
+                };
+                await JsonFiles.WriteAsync(reviewConfig, cfg);
+                var unchanged = await File.ReadAllBytesAsync(reviewConfig);
+                Assert.Equal(1, await Program.MainAsync(["install-location", "set", shared, "--layout", "simple", "--config", reviewConfig]));
+                Assert.Equal(unchanged, await File.ReadAllBytesAsync(reviewConfig));
+                cfg.PortableInstallLocations = new() { [stableKey] = new(shared, Guid.NewGuid().ToString("N")) };
+                await JsonFiles.WriteAsync(reviewConfig, cfg);
+                Assert.Equal(1, await Program.MainAsync(["run", "--no-launch", "--config", reviewConfig]));
+                await ExpectCommand(["install-location", "set", separate, "--layout", "simple", "--config", reviewConfig]);
+                await ExpectCommand(["run", "--no-launch", "--config", reviewConfig]);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
+                Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(separate, "game.exe")));
             }
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
             var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);

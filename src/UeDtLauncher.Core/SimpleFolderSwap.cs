@@ -43,9 +43,10 @@ internal static class SimpleFolderSwap
     }
 
     internal static void Apply(SimpleInstallLayout layout, string attempt, string incoming, bool rollback, CancellationToken token,
-        Action<string>? notice = null)
+        Action<string>? notice = null, LauncherConfig? config = null)
     {
         ValidatePaths(layout.Root);
+        CheckSwapPaths(config, layout, attempt);
         var live = layout.ReadInstallation(layout.Root);
         var previous = layout.ReadInstallation(layout.Previous);
         var journal = new Journal(attempt, incoming, Directory.Exists(layout.Root), live?.Stamp,
@@ -68,31 +69,35 @@ internal static class SimpleFolderSwap
         RuntimeStatePersistence.WriteSnapshot(layout.JournalPath, journal);
         try
         {
+            CheckSwapPaths(config, layout, attempt);
             if (rollback) Move(layout.Previous, stage);
             else if (journal.HadPrevious) Move(layout.Previous, retired);
             Fault.Value?.Invoke("previous-displaced");
+            CheckSwapPaths(config, layout, attempt);
             if (journal.HadLive) Move(layout.Root, layout.Previous);
             Fault.Value?.Invoke("live-preserved");
             if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
+            CheckSwapPaths(config, layout, attempt);
             Move(stage, layout.Root);
             Fault.Value?.Invoke("incoming-active");
             RuntimeStatePersistence.WriteSnapshot(layout.JournalPath, journal with { Committed = true });
         }
         catch
         {
-            if (Recover(layout, notice)) return;
+            if (Recover(layout, notice, config)) return;
             throw;
         }
-        _ = Recover(layout, notice);
+        _ = Recover(layout, notice, config);
     }
 
-    internal static bool Recover(SimpleInstallLayout layout, Action<string>? notice = null)
+    internal static bool Recover(SimpleInstallLayout layout, Action<string>? notice = null, LauncherConfig? config = null)
     {
         if (!File.Exists(layout.JournalPath)) return false;
         if (new FileInfo(layout.JournalPath).Length > 8192)
             throw new InvalidDataException("단순 폴더 기록을 확인할 수 없습니다.");
         var journal = JsonFiles.ReadAsync<Journal>(layout.JournalPath).GetAwaiter().GetResult();
         Validate(journal);
+        CheckSwapPaths(config, layout, journal.Attempt);
         var stage = Stage(layout.Root, journal.Attempt);
         var retired = Retired(layout.Root, journal.Attempt);
         if (journal.Committed)
@@ -139,6 +144,13 @@ internal static class SimpleFolderSwap
         else RequireAbsent(layout.Previous);
         File.Delete(layout.JournalPath);
         return false;
+    }
+
+    private static void CheckSwapPaths(LauncherConfig? config, SimpleInstallLayout layout, string attempt)
+    {
+        if (config is not null)
+            PortableInstallTopology.CheckBound(config, layout,
+                Stage(layout.Root, attempt), Retired(layout.Root, attempt), Preserved(layout.Root, attempt));
     }
 
     private static void Retire(SimpleInstallLayout layout, Journal journal, string retired, Action<string>? notice)

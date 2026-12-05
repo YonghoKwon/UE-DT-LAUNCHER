@@ -15,6 +15,7 @@ public static class VersionedReleasePaths
             return;
         }
         config.InstallDir = InstallDirectory(config, selection);
+        if (!forLocationEdit) PortableInstallTopology.CheckBound(config, null);
         var state = StateDirectory(config, selection);
         config.StagingDir = Path.Combine(state, "staging"); config.BackupDir = Path.Combine(state, "backups");
         config.InstalledManifestPath = Path.Combine(state, "installed-manifest.json");
