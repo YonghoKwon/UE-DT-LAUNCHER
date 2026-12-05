@@ -442,10 +442,19 @@ def main():
             assert build() == candidate["general"] and hash_files(protected) == protected_before
             active = slot(second)
             inventory = sorted(path.name for path in active.parent.iterdir())
+            manifest = read_runtime(active.parent / "manifest.json")
+            assert set(inventory) == {file["path"] for file in manifest["files"]} | {"manifest.json", "manifest.sig"}
+            payload_before = hash_files(active.parent.iterdir())
+            run(active, "run", "--no-launch", "--config", config)
+            if windows:
+                launches.append(subprocess.Popen([str(active), "gui", "--config", str(config)], cwd=portable, env=env))
+                close_window(active)
+                assert launches[-1].wait(15) == 0
             reports = set((portable / "logs").glob("crash-*.json"))
             run(active, "run", "--config", root / "missing-launcher-config.json", expected=1)
             assert set((portable / "logs").glob("crash-*.json")) - reports
             assert sorted(path.name for path in active.parent.iterdir()) == inventory
+            assert hash_files(active.parent.iterdir()) == payload_before
             for _ in range(2):
                 start()
                 if windows:
@@ -464,6 +473,23 @@ def main():
             assert failure["slot"]["version"] == rejected and failure["reason"] == "candidate-exited"
             assert retained["acceptedAttempt"] == accepted["acceptedAttempt"] and retained["active"] == accepted["active"]
             assert hash_files(protected) == protected_before and digest(launcher) == baseline_hash
+            stop_server(service)
+            extra = active.parent / "logs"
+            extra.mkdir()
+            try:
+                if windows:
+                    start()
+                    wait_for(lambda: window_for(launcher))
+                    report = json.loads(run(launcher, "doctor", "--summary", "--config", config, "--format", "json"))
+                    assert report["launcherUpdate"]["reason"] == "slot-inventory-fallback"
+                    close_window(launcher)
+                    assert launches[-1].wait(15) == 0
+                else:
+                    result = run(launcher, "run", "--no-launch", expected=1, capture_result=True)
+                    assert "파일 구성이 변경되어 이전 버전을 사용 중" in result.stderr
+                assert state()["active"] == accepted["active"]
+            finally:
+                extra.rmdir()
             atomic(args.ci_summary, dict(schemaVersion=1, signedReplacement=True, startupConfirmed=True,
                                          previousVersionRetained=True, protectedFilesUnchanged=True))
             print("Published launcher self-update gate passed")
