@@ -119,15 +119,16 @@ internal static class PortableInstallTopology
 
     private static IEnumerable<Root> InstalledRoots(LauncherConfig config, ReleaseSelection selection, string[] candidates)
     {
-        foreach (var root in Enumerate(config, selection, includeDormantVersioned: true))
+        foreach (var root in Enumerate(config, selection, includeDormantLayouts: true))
         {
             if (root.Directory is not { } directory) continue;
             if (root.Kind != InstallRootKind.Versioned)
             {
+                var previous = SimpleInstallLayout.PreviousPath(directory);
                 if (root.Kind == InstallRootKind.Short
-                    ? ExistingDirectory(directory) || ExistingDirectory(SimpleInstallLayout.PreviousPath(directory))
-                    : File.Exists(SimpleInstallLayout.ManifestPath(directory)) ||
-                      File.Exists(SimpleInstallLayout.ManifestPath(SimpleInstallLayout.PreviousPath(directory))))
+                    ? ExistingDirectory(directory) || ExistingDirectory(previous)
+                    : File.Exists(SimpleInstallLayout.ManifestPath(directory)) || File.Exists(SimpleInstallLayout.ManifestPath(previous)) ||
+                      File.Exists(SimpleInstallLayout.StatePath(directory)) || File.Exists(SimpleInstallLayout.StatePath(previous)))
                     yield return root;
                 continue;
             }
@@ -183,7 +184,7 @@ internal static class PortableInstallTopology
                 yield return (key, location);
     }
 
-    private static IEnumerable<Root> Enumerate(LauncherConfig config, ReleaseSelection selection, bool includeDormantVersioned = false)
+    private static IEnumerable<Root> Enumerate(LauncherConfig config, ReleaseSelection selection, bool includeDormantLayouts = false)
     {
         var versionedBase = config.VersionedInstallRoot;
         var shortBase = config.PortableShortInstallRoot;
@@ -230,9 +231,17 @@ internal static class PortableInstallTopology
         foreach (var channel in KnownValues.Channels)
         {
             var key = PortableInstallLocations.ShortKey(project, environment, channel, selection.Platform);
-            if (includeDormantVersioned && versionedBase is not null)
-                yield return new(InstallRootKind.Versioned, VersionedTrack(versionedBase, project, environment, channel),
-                    versionedBase, key, Calculated: true);
+            if (includeDormantLayouts)
+            {
+                if (versionedBase is not null)
+                    yield return new(InstallRootKind.Versioned, VersionedTrack(versionedBase, project, environment, channel),
+                        versionedBase, key, Calculated: true);
+                if (shortBase is not null)
+                    yield return new(InstallRootKind.Short,
+                        PortableInstallLocations.ShortPath(shortBase, project, environment, channel, selection.Platform),
+                        shortBase, key, Calculated: true);
+                continue;
+            }
             if (PortableInstallLocations.VersionedTrackRoot(config, key) is not null ||
                 PortableInstallLocations.Find(config, key, selection.Platform) is not null ||
                 PortableInstallLocations.Find(config, PortableInstallLocations.TrackSimpleKey(project, environment, channel, selection.Platform),
@@ -241,7 +250,7 @@ internal static class PortableInstallTopology
                 yield return new(InstallRootKind.Short,
                     PortableInstallLocations.ShortPath(shortBase, project, environment, channel, selection.Platform),
                     shortBase, key, Calculated: true);
-            else if (!includeDormantVersioned && versionedBase is not null &&
+            else if (versionedBase is not null &&
                 PortableInstallLocations.Find(config, PortableInstallLocations.SimpleKey(project, selection.Platform), selection.Platform) is null)
                 yield return new(InstallRootKind.Versioned, VersionedTrack(versionedBase, project, environment, channel),
                     versionedBase, key, Calculated: true);

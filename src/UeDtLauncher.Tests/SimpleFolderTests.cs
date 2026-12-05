@@ -63,6 +63,72 @@ public sealed class SimpleFolderTests
     }
 
     [Theory]
+    [InlineData("simple")]
+    [InlineData("local-state")]
+    [InlineData("relocated-state")]
+    public void SwapRechecksLiveContentsImmediatelyBeforeMoveWithoutTopologyReservations(string evidence)
+    {
+        var fixture = Directory.CreateTempSubdirectory("uedt-swap-guard-");
+        var originalFault = SimpleFolderSwap.Fault.Value;
+        try
+        {
+            var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+            var stable = new ReleaseSelection("demo", "prod", "stable", platform, "1.0.0");
+            var beta = stable with { Channel = "beta" };
+            var config = new LauncherConfig { StateRootDir = Path.Combine(fixture.FullName, "state"), SelectedRelease = stable };
+            var layout = new SimpleInstallLayout(Path.Combine(fixture.FullName, "live"), Guid.NewGuid().ToString("N"), config.StateRootDir);
+            var attempt = Guid.NewGuid().ToString("N");
+            var stage = SimpleFolderSwap.Stage(layout.Root, attempt);
+            Mark(layout, layout.Root, stable, Guid.NewGuid().ToString("N"));
+            Mark(layout, layout.Previous, stable with { Version = "0.9.0" }, Guid.NewGuid().ToString("N"));
+            Mark(layout, stage, stable with { Version = "2.0.0" }, attempt);
+
+            var foreign = SafePath.ResolveInside(layout.Root, beta.ReleaseId);
+            var foreignPayload = Path.Combine(foreign, "game.bin");
+            SimpleFolderSwap.Fault.Value = phase =>
+            {
+                if (phase != "previous-displaced") return;
+                Assert.False(Directory.Exists(layout.Previous));
+                Directory.CreateDirectory(foreign);
+                File.WriteAllText(foreignPayload, "keep beta");
+                if (evidence == "simple")
+                    Mark(layout with { Generation = Guid.NewGuid().ToString("N") }, foreign, beta, Guid.NewGuid().ToString("N"));
+                else
+                {
+                    var stateDir = evidence == "local-state" ? foreign : SafePath.ResolveInside(config.StateRootDir,
+                        $"{beta.ReleaseId}/loc/{Guid.NewGuid():N}");
+                    Directory.CreateDirectory(stateDir);
+                    JsonFiles.WriteAsync(Path.Combine(stateDir, "install-state.json"), new InstallState
+                    {
+                        Version = beta.Version, Environment = beta.Environment, Channel = beta.Channel,
+                        Platform = beta.Platform, ManifestSha256 = new string('0', 64)
+                    }).GetAwaiter().GetResult();
+                    if (evidence == "relocated-state") File.WriteAllText(Path.Combine(stateDir, "installed-manifest.json"), "{}");
+                }
+            };
+
+            var error = Assert.Throws<InstallPathConflictException>(() =>
+                SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, CancellationToken.None, config: config));
+            Assert.Equal(layout.Root, error.Candidate);
+            Assert.Equal(foreign, error.ProtectedPath);
+            Assert.Equal("keep beta", File.ReadAllText(foreignPayload));
+            Assert.Equal("1.0.0", layout.ReadInstallation(layout.Root)!.Release.Version);
+            Assert.Equal("0.9.0", layout.ReadInstallation(layout.Previous)!.Release.Version);
+            Assert.Equal("2.0.0", layout.ReadInstallation(stage)!.Release.Version);
+            Assert.False(File.Exists(layout.JournalPath));
+        }
+        finally
+        {
+            SimpleFolderSwap.Fault.Value = originalFault;
+            fixture.Delete(recursive: true);
+        }
+
+        static void Mark(SimpleInstallLayout layout, string path, ReleaseSelection release, string attempt) =>
+            layout.MarkStage(new LauncherConfig { InstallDir = path, SelectedRelease = release }, attempt, "{}", new InstallState(),
+                new Dictionary<string, string>());
+    }
+
+    [Theory]
     [InlineData(212, 255)]
     [InlineData(213, 256)]
     [InlineData(214, 257)]
@@ -625,6 +691,44 @@ public sealed class SimpleFolderTests
                 await ExpectCommand(["run", "--no-launch", "--config", reviewConfig]);
                 Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
                 Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(separate, "game.exe")));
+
+                var live = Path.Combine(review.FullName, "stable-live");
+                var dormantBase = Path.Combine(live, "short-base");
+                var stableLocation = new PortableInstallLocationOverride(live, Guid.NewGuid().ToString("N"));
+                cfg.PortableInstallLayouts = null;
+                cfg.PortableInstallLocations = new() { [stableKey] = stableLocation };
+                cfg.VersionPolicy = "exact";
+                cfg.RequestedVersion = "2.0.0";
+                await JsonFiles.WriteAsync(reviewConfig, cfg);
+                await ExpectCommand(["run", "--no-launch", "--config", reviewConfig]);
+
+                cfg.PortableInstallLocations = null;
+                cfg.PortableShortInstallRoot = dormantBase;
+                cfg.Channel = "beta";
+                cfg.RequestedVersion = "1.0.0";
+                await JsonFiles.WriteAsync(reviewConfig, cfg);
+                await ExpectCommand(["run", "--no-launch", "--config", reviewConfig]);
+                var dormant = PortableInstallLocations.ShortPath(dormantBase, "demo", "prod", "beta", platform);
+                var dormantState = await File.ReadAllBytesAsync(SimpleInstallLayout.StatePath(dormant));
+
+                cfg.PortableInstallLocations = new() { [stableKey] = stableLocation };
+                cfg.PortableInstallLayouts = new()
+                {
+                    [PortableInstallLocations.ShortKey("demo", "prod", "beta", platform)] = separate
+                };
+                cfg.Channel = "stable";
+                cfg.RequestedVersion = "3.0.0";
+                await JsonFiles.WriteAsync(reviewConfig, cfg);
+                var update = await LauncherPaths.LoadResolvedAsync(reviewConfig);
+                update.ConfirmSimpleFiles = (_, _) => Task.FromResult(true);
+                using (var http = SecureHttpClientFactory.Create(update)) await CatalogResolver.ResolveAsync(update, http);
+                var rejected = await Assert.ThrowsAsync<InstallPathConflictException>(() => Install(update));
+                Assert.Equal(dormant, rejected.ProtectedPath);
+                Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(Path.Combine(live, "game.exe")));
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(Path.Combine(dormant, "game.exe")));
+                Assert.Equal(dormantState, await File.ReadAllBytesAsync(SimpleInstallLayout.StatePath(dormant)));
+                Assert.False(Directory.Exists(SimpleInstallLayout.PreviousPath(live)));
+                Assert.False(File.Exists(update.SimpleLayout!.JournalPath));
             }
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
             var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
