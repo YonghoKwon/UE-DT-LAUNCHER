@@ -307,8 +307,10 @@ public static partial class Program
 
     private static void CheckExplicitWritePaths(string command, string[] args)
     {
-        foreach (var option in new[] { "--output", "--output-dir", "--public-out", "--destination-root", "--server-root", "--resume" })
+        foreach (var option in new[] { "--output", "--public-out" })
             if (Get(args, option) is { } path) LauncherSlotPaths.Writable(path);
+        foreach (var option in new[] { "--output-dir", "--destination-root", "--server-root", "--resume" })
+            if (Get(args, option) is { } path) LauncherSlotPaths.WritableTree(path);
 
         if (command == "generate-signing-key")
         {
@@ -316,7 +318,8 @@ public static partial class Program
             if (Get(args, "--public-key") is { } publicKey) LauncherSlotPaths.Writable(publicKey);
         }
         if (command == "update-catalog" && Get(args, "--catalog") is { } catalog) LauncherSlotPaths.Writable(catalog);
-        if (command == "enroll" && args.Skip(1).FirstOrDefault() == "reset" && Get(args, "--session") is { } session)
+        if (command == "enroll" && string.Equals(args.ElementAtOrDefault(1), "reset", StringComparison.OrdinalIgnoreCase) &&
+            Get(args, "--session") is { } session)
             LauncherSlotPaths.Writable(session);
     }
 

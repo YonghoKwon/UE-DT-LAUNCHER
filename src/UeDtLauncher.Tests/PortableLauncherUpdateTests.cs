@@ -839,6 +839,7 @@ public sealed class PortableLauncherUpdateTests
         var work = LauncherSlotPaths.Default(Path.Combine(directory, "upload-work"));
         Assert.Equal(Path.Combine(LauncherSlotPaths.Find(directory)!.Bootstrap, "upload-work"), work);
         Assert.Throws<LauncherSlotWriteException>(() => LauncherSlotPaths.Writable(Path.Combine(directory, "report.json")));
+        Assert.Throws<LauncherSlotWriteException>(() => LauncherSlotPaths.WritableTree(LauncherSlotPaths.Find(directory)!.Bootstrap));
         var extra = Directory.CreateDirectory(Path.Combine(directory, "logs"));
         await Assert.ThrowsAsync<LauncherUpdateSlotInventoryException>(() => fixture.Update.VerifySlotAsync(fixture.Config, slot, default));
         Assert.True(extra.Exists);

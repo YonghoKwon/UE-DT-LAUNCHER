@@ -23,6 +23,11 @@ internal static class LauncherSlotPaths
         if (Volatile.Read(ref _launcherEntryCount) != 0) Writable(path);
     }
 
+    internal static void CheckWriteTree(string path)
+    {
+        if (Volatile.Read(ref _launcherEntryCount) != 0) WritableTree(path);
+    }
+
     // Finding a reserved namespace protects writes. It does not authenticate an executable.
     internal static Location? Find(string path)
     {
@@ -66,6 +71,17 @@ internal static class LauncherSlotPaths
     internal static string Writable(string path)
     {
         if (Find(path) is not null)
+            throw new LauncherSlotWriteException();
+        return path;
+    }
+
+    internal static string WritableTree(string path)
+    {
+        Writable(path);
+        var full = PhysicalPath(Path.GetFullPath(path));
+        var store = SafePath.FileSystemComparer.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(full)),
+            PortableLauncherUpdate.VersionsDirectory) ? full : Path.Combine(full, PortableLauncherUpdate.VersionsDirectory);
+        if (Directory.Exists(store) && Directory.EnumerateDirectories(store).Any(slot => FindInPath(slot) is not null))
             throw new LauncherSlotWriteException();
         return path;
     }

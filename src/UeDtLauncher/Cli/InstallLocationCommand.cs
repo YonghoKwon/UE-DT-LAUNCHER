@@ -58,7 +58,7 @@ public static partial class Program
         }
 
         LauncherSlotPaths.Writable(configPath);
-        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(LauncherSlotPaths.Writable(folder!)));
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(LauncherSlotPaths.WritableTree(folder!)));
         var move = Has(args, "--move-installed");
         var currentRoot = PortableInstallLocations.VersionedTrackRoot(display,
             PortableInstallLocations.ShortKey(project, display.Environment, display.Channel, display.TargetPlatform)) ?? configuredRoot;

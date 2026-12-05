@@ -468,16 +468,26 @@ def main():
                 result = run(active, *command, "blocked-test-output", directory=cwd, expected=1, capture_result=True)
                 assert "launcher-slot-write" in result.stderr
 
-            # Refuse the connection on loopback after the real local upload work is prepared.
+            # Run the real upload entry point with an inert executable in place of each SSH client.
             upload_zip = root / "slot-upload.zip"
             with zipfile.ZipFile(upload_zip, "x") as archive:
                 archive.writestr(entry, "isolated slot upload")
-            with socket.socket() as refused:
-                refused.bind(("127.0.0.1", 0))
-                run(active, "upload", "--server", "fixture@127.0.0.1", "--port", refused.getsockname()[1],
+            transport = root / "inert-ssh"
+            transport.mkdir()
+            for tool in ("ssh", "scp"):
+                shutil.copy2(args.ci_reject, transport / (tool + suffix))
+            original_path = env.get("PATH")
+            env["PATH"] = str(transport)
+            try:
+                run(active, "upload", "--server", "fixture@127.0.0.1",
                     "--remote-incoming", "/incoming", "--zip", upload_zip, "--entry-point", entry,
                     "--project-id", "demo", "--version", "1.0.0", "--platform", platform,
                     directory=cwd, expected=1, capture_result=True)
+            finally:
+                if original_path is None:
+                    env.pop("PATH")
+                else:
+                    env["PATH"] = original_path
             assert any((portable / "upload-work").glob("*/payload.zip"))
 
             # A regular portable copy in a directory named launcher-versions still discovers its adjacent config.

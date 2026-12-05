@@ -11,6 +11,9 @@ using Avalonia.Input.Platform;
 using UeDtLauncher;
 using UeDtLauncher.Gui;
 
+// The published upload proof exercises local work preparation without running any network client.
+if (Path.GetFileNameWithoutExtension(Environment.ProcessPath) is "ssh" or "scp") return 1;
+
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
 if (args is ["--copy-update-doctor-command", var executable, var config])
