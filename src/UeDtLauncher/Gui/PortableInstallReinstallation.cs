@@ -99,8 +99,7 @@ internal sealed partial class PortableInstallLocation
         new("기존 설치 폴더", source.InstallDir),
         new("권장 버전 설치 폴더", unmovedTarget?.InstallDir),
         new("기존 직전 보관 폴더", source.SimpleLayout?.Previous),
-        .. (source.PortableInstallLocations?.Values.Select(value =>
-            new ProtectedInstallPath("저장된 설치 폴더", value.InstallDirectory)) ?? [])
+        .. SimpleInstallLayout.OtherSavedPaths(source)
     ];
 
     internal async Task ReinstallAsync(ReinstallPlan plan, Action<LauncherProgress> progress, CancellationToken token)

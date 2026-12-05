@@ -263,16 +263,7 @@ public sealed partial class MainWindow
             var (catalogConfig, catalog) = await QueryTrayAsync(context.Managed, async (queryToken, honorWait) =>
             {
                 var config = await RunProjectConfig(_selectedProject, context, readOnly: true, token: queryToken);
-                return (config, await loadCatalog(config, context.Platform, progress =>
-                {
-                    if (progress is { Stage: "RateLimitWait", RetryAfterSeconds: { } seconds } && honorWait(seconds))
-                        Dispatcher.UIThread.Post(() =>
-                        {
-                            if (ReferenceEquals(_trayCheck, check) && TrayStatus.Checking &&
-                                !queryToken.IsCancellationRequested && MatchesTrayContext())
-                                SetTrayStatus(TrayStatus with { RetryAfterSeconds = seconds });
-                        });
-                }, queryToken));
+                return (config, await loadCatalog(config, context.Platform, WaitProgress(queryToken, honorWait), queryToken));
             }, token);
             token.ThrowIfCancellationRequested();
             Publish();
@@ -303,13 +294,13 @@ public sealed partial class MainWindow
                     // Standalone catalogs bind by exact version rather than a versioned installation ID.
                     var read = new LauncherUiOperationContext(context.Managed, selection.ProjectId, selection.Environment,
                         selection.Channel, selection.Platform, "exact", selection.Version, usesDistribution ? selection : null);
-                    projects.Add(await ReadTrayProjectAsync(target, read, project.DisplayName, recommendation, token));
+                    projects.Add(await ReadTrayProjectAsync(target, read, project.DisplayName, recommendation, WaitProgress, token));
                     Publish();
                 }
             }
             else if (HasProject)
             {
-                projects.Add(await ReadTrayProjectAsync(_selectedProject, context, _selectedProject.DisplayName, null, token));
+                projects.Add(await ReadTrayProjectAsync(_selectedProject, context, _selectedProject.DisplayName, null, WaitProgress, token));
                 Publish();
             }
             token.ThrowIfCancellationRequested();
@@ -341,6 +332,17 @@ public sealed partial class MainWindow
 
         bool MatchesTrayContext() => !_windowClosed && ReferenceEquals(_config, capturedConfig) &&
             ConfigPath == path && DisplaySelectionContext() == context;
+
+        Action<LauncherProgress> WaitProgress(CancellationToken queryToken, Func<int, bool> honorWait) => progress =>
+        {
+            if (progress is { Stage: "RateLimitWait", RetryAfterSeconds: { } seconds } && honorWait(seconds))
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_trayCheck, check) && TrayStatus.Checking &&
+                        !token.IsCancellationRequested && !queryToken.IsCancellationRequested && MatchesTrayContext())
+                        SetTrayStatus(TrayStatus with { RetryAfterSeconds = seconds });
+                });
+        };
 
         void Publish()
         {
@@ -449,14 +451,15 @@ public sealed partial class MainWindow
     }
 
     private async Task<TrayProjectStatus> ReadTrayProjectAsync(ProjectUiConfig project, LauncherUiOperationContext context,
-        string name, CatalogReleaseOption? recommendation, CancellationToken token)
+        string name, CatalogReleaseOption? recommendation,
+        Func<CancellationToken, Func<int, bool>, Action<LauncherProgress>> waitProgress, CancellationToken token)
     {
         try
         {
-            var result = await QueryTrayAsync(context.Managed, async (queryToken, _) =>
+            var result = await QueryTrayAsync(context.Managed, async (queryToken, honorWait) =>
             {
                 var config = await RunProjectConfig(project, context, readOnly: true, token: queryToken);
-                return await _uiBackend.CheckAsync(context, config, _ => { }, queryToken);
+                return await _uiBackend.CheckAsync(context, config, waitProgress(queryToken, honorWait), queryToken);
             }, token);
             context.Validate(result);
             var status = result.Status;
@@ -466,8 +469,9 @@ public sealed partial class MainWindow
             var change = RecommendationChange.Find("latest", recommendation, status);
             if (!IsDeveloper && change is not null && result.Runtime?.State == RuntimeState.Quiescent)
             {
-                var prior = await QueryTrayAsync(context.Managed, (queryToken, _) =>
-                    ReadPreviousRecommendationRuntimeAsync(project, context, change, queryToken, readOnly: true), token);
+                var prior = await QueryTrayAsync(context.Managed, (queryToken, honorWait) =>
+                    ReadPreviousRecommendationRuntimeAsync(project, context, change, queryToken, readOnly: true,
+                        progress: waitProgress(queryToken, honorWait)), token);
                 TrackPreviousRuntime(prior.Target, prior.Config ?? _config, prior.Observation, context);
             }
             TrackRuntime(context, result);

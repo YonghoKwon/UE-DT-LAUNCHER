@@ -434,6 +434,41 @@ public sealed class LauncherTrayTests
     }
 
     [AvaloniaFact]
+    public async Task TrayProjectCheckHonorsTheDelayAfterTheCatalogHasLoaded()
+    {
+        using var fixture = new Fixture(managed: false);
+        var clock = new ControlledTimerClock();
+        var window = fixture.CreateWindow(new(), startServices: false, clock: clock);
+        var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Backend.ReportCheckProgress = async (context, progress, token) =>
+        {
+            if (context.ProjectId != "second") return;
+            progress(DistributionReadRetry.WaitProgress(60));
+            await Task.Delay(TimeSpan.FromSeconds(60), clock, token);
+        };
+        window.TrayStatusChanged += () =>
+        {
+            if (window.TrayStatus.RetryAfterSeconds == 60) announced.TrySetResult();
+        };
+        try
+        {
+            var check = window.CheckTrayUpdatesAsync();
+            await announced.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(window.TrayStatus.HasUpdate);
+            Assert.Equal("서버 대기 (429) · 약 60초", window.TrayStatus.UpdateLabel);
+            Assert.False(clock.HasActiveTimer(TimeSpan.FromSeconds(30)));
+            Assert.True(clock.HasActiveTimer(TimeSpan.FromSeconds(90)));
+            using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await clock.FireNextAsync(TimeSpan.FromSeconds(60), watchdog.Token);
+            await check.WaitAsync(watchdog.Token);
+            Assert.False(window.TrayStatus.CheckFailed);
+            Assert.Contains(window.TrayStatus.Projects, row => row.Name == "second" && row.Status == "최신 상태");
+            Assert.Null(window.TrayStatus.RetryAfterSeconds);
+        }
+        finally { await window.ExitFromTrayAsync(); }
+    }
+
+    [AvaloniaFact]
     public async Task ManualCheckPressedDuringStatusProbeRunsWhenProbeFinishes()
     {
         using var fixture = new Fixture(managed: true);
@@ -609,6 +644,7 @@ public sealed class LauncherTrayTests
     {
         internal readonly List<LauncherUiOperationContext> Checks = [];
         internal Func<LauncherUiOperationContext, CancellationToken, Task>? BeforeCheck;
+        internal Func<LauncherUiOperationContext, Action<LauncherProgress>, CancellationToken, Task>? ReportCheckProgress;
         internal int Executions;
 
         public async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context, LauncherConfig config,
@@ -616,6 +652,7 @@ public sealed class LauncherTrayTests
         {
             Checks.Add(context);
             if (BeforeCheck is { } before) await before(context, token);
+            if (ReportCheckProgress is { } report) await report(context, progress, token);
             var selection = context.Selection;
             config.SelectedRelease = selection;
             var version = selection?.Version ?? context.RequestedVersion;

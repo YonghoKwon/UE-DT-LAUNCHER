@@ -1,7 +1,9 @@
 namespace UeDtLauncher;
 public static class VersionedReleasePaths
 {
-    public static void Bind(LauncherConfig config, ReleaseSelection selection)
+    public static void Bind(LauncherConfig config, ReleaseSelection selection) => Bind(config, selection, forLocationEdit: false);
+
+    internal static void Bind(LauncherConfig config, ReleaseSelection selection, bool forLocationEdit)
     {
         selection.Validate();
         if (config.VersionedInstallRoot is null) throw new InvalidOperationException("Versioned install root must be resolved first.");
@@ -9,7 +11,7 @@ public static class VersionedReleasePaths
         config.SimpleLayout = SimpleInstallLayout.Find(config, selection.ProjectId, selection.Platform, selection.Environment, selection.Channel);
         if (config.SimpleLayout is { } simple)
         {
-            simple.Bind(config);
+            simple.Bind(config, forLocationEdit);
             return;
         }
         config.InstallDir = InstallDirectory(config, selection);

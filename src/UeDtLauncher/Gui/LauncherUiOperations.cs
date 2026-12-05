@@ -157,7 +157,8 @@ internal static class LauncherUiOperations
         }
         return await Task.Run(async ()=>
         {
-            using var http=SecureHttpClientFactory.Create(config);
+            using var http=SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
+                progress(DistributionReadRetry.WaitProgress(seconds))));
             await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
             var document=await ManifestDownloader.DownloadAsync(config,http,cancellationToken:token);
             var status=await ManagedProjectStatusInspector.InspectAsync(config,document.Manifest,token);

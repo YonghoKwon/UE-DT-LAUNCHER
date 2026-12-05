@@ -6,7 +6,11 @@ internal enum CatalogReadPhase { Authenticate, SelectionPolicy, Freshness }
 
 public static class CatalogResolver
 {
-    public static async Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log = null, CancellationToken cancellationToken = default)
+    public static Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log = null, CancellationToken cancellationToken = default) =>
+        ResolveAsync(config, httpClient, log, cancellationToken, forLocationEdit: false);
+
+    internal static async Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log,
+        CancellationToken cancellationToken, bool forLocationEdit)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -30,7 +34,8 @@ public static class CatalogResolver
         config.TargetPlatform = release.Platform;
         config.ResolvedReleaseVersion = release.Version;
         if (!string.IsNullOrWhiteSpace(config.DistributionServerUrl))
-            VersionedReleasePaths.Bind(config, new ReleaseSelection(config.ProjectId!, release.Environment, release.Channel, release.Platform, release.Version));
+            VersionedReleasePaths.Bind(config, new ReleaseSelection(config.ProjectId!, release.Environment, release.Channel, release.Platform, release.Version),
+                forLocationEdit);
 
         log?.Invoke("Catalog", $"Selected {config.ProjectId} {release.Version} / {release.Environment} / {release.Platform} / {release.Channel}", 4);
     }

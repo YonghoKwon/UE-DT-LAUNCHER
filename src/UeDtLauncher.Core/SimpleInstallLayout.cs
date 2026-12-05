@@ -75,23 +75,47 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
             { IsShort = shortLayout, IsTrackScoped = trackScoped };
     }
 
-    internal void Bind(LauncherConfig config)
+    internal void Bind(LauncherConfig config, bool forLocationEdit)
     {
         var selected = config.SelectedRelease!;
-        var key = IsShort
-            ? PortableInstallLocations.ShortKey(selected.ProjectId, selected.Environment, selected.Channel, selected.Platform)
-            : PortableInstallLocations.TrackSimpleKey(selected.ProjectId, selected.Environment, selected.Channel, selected.Platform);
-        var paths = IsTrackScoped ? config.PortableInstallLocations?.Where(pair =>
-            !SafePath.FileSystemComparer.Equals(pair.Key, key))
-            .Select(pair => new ProtectedInstallPath("저장된 설치 폴더", pair.Value.InstallDirectory)) : null;
-        ValidateSeparation(config, Root, paths, IsShort
-            ? PortableInstallLocations.ShortRoot(Root, config.SelectedRelease!.Environment, config.SelectedRelease.Channel) : null);
+        if (!forLocationEdit) CheckSavedPaths(Root, OtherSavedPaths(config, LocationKey(selected)));
+        ValidateSeparation(config, Root, shortBase: IsShort
+            ? PortableInstallLocations.ShortRoot(Root, selected.Environment, selected.Channel) : null);
         config.InstallDir = Root;
         config.StagingDir = Path.Combine(StateDirectory, "staging");
         config.BackupDir = Path.Combine(StateDirectory, "backups");
         config.InstalledManifestPath = ManifestPath(Root);
         config.InstallStatePath = StatePath(Root);
         config.AppPidPath = Path.Combine(StateDirectory, "app.pid");
+    }
+
+    internal string LocationKey(ReleaseSelection selection) => IsShort
+        ? PortableInstallLocations.ShortKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform)
+        : IsTrackScoped
+            ? PortableInstallLocations.TrackSimpleKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform)
+            : PortableInstallLocations.SimpleKey(selection.ProjectId, selection.Platform);
+
+    internal static IEnumerable<ProtectedInstallPath> OtherSavedPaths(LauncherConfig config, params string[] excludedKeys)
+    {
+        foreach (var (key, _) in config.PortableInstallLocations ?? [])
+        {
+            if (excludedKeys.Contains(key, SafePath.FileSystemComparer) ||
+                PortableInstallLocations.Find(config, key, config.TargetPlatform) is not { } location) continue;
+            yield return new("다른 배포에 저장된 설치 폴더", location.InstallDirectory);
+            if (key.StartsWith("simple/", SafePath.FileSystemComparison) || key.StartsWith("short/track/", SafePath.FileSystemComparison))
+            {
+                yield return new("다른 배포의 직전 보관 폴더", PreviousPath(location.InstallDirectory));
+                yield return new("다른 배포의 설치 잠금 파일", SingleInstanceLock.LockPathFor(location.InstallDirectory));
+            }
+        }
+    }
+
+    internal static void CheckSavedPaths(string directory, IEnumerable<ProtectedInstallPath> paths)
+    {
+        var protectedPaths = paths.ToArray();
+        ProtectedInstallPath.Check(directory, previous: false, protectedPaths);
+        ProtectedInstallPath.Check(PreviousPath(directory), previous: true, protectedPaths);
+        ProtectedInstallPath.Check(SingleInstanceLock.LockPathFor(directory), previous: false, protectedPaths);
     }
 
     internal static void ValidateSeparation(LauncherConfig config, string directory,

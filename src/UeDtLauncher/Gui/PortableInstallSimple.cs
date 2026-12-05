@@ -8,8 +8,9 @@ internal sealed partial class PortableInstallLocation
     {
         EnsureUnchanged();
         var config = ReadConfiguration();
-        if (_context.Selection is { } selection) VersionedReleasePaths.Bind(config, selection);
+        if (_context.Selection is { } selection) VersionedReleasePaths.Bind(config, selection, forLocationEdit: true);
         var destination = FolderFor(root, shortLayout);
+        CheckSavedFolderConflicts(config, destination, shortLayout);
         if (config.SimpleLayout is { } current && current.IsShort == shortLayout &&
             SafePath.FileSystemComparer.Equals(current.Root, destination)) return;
         ValidateSimpleDestination(SimpleDestination(config, destination,
@@ -45,7 +46,7 @@ internal sealed partial class PortableInstallLocation
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             throw new InvalidOperationException("단순 폴더는 배포 서버에 등록한 Windows·Linux portable 런처에서 사용합니다.");
         using var http = SecureHttpClientFactory.Create(config);
-        await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
+        await CatalogResolver.ResolveAsync(config, http, log: null, token, forLocationEdit: true);
         if (!config.CatalogAuthenticated || config.SelectedRelease is not { } selected ||
             _context.Selection is not null && _context.Selection != selected)
             throw new InvalidDataException("선택한 서명 배포를 확인할 수 없습니다.");
@@ -55,6 +56,7 @@ internal sealed partial class PortableInstallLocation
         var key = shortLayout ? shortKey : simpleKey;
         var current = config.SimpleLayout;
         var destination = FolderFor(root, shortLayout);
+        if (layout != "versioned") CheckSavedFolderConflicts(config, destination, shortLayout);
         var sameFolder = current is not null && current.IsShort == shortLayout &&
             SafePath.FileSystemComparer.Equals(current.Root, destination);
         if (layout != "versioned" && sameFolder &&
@@ -63,6 +65,17 @@ internal sealed partial class PortableInstallLocation
         Destination? proposal = null;
         var versioned = layout == "versioned";
         var updated = (System.Text.Json.Nodes.JsonObject)_document.DeepClone();
+        var replaced = new List<string>();
+        if (current is { IsTrackScoped: false } legacy)
+        {
+            var legacyKey = legacy.LocationKey(selected);
+            try { SimpleInstallLayout.CheckSavedPaths(legacy.Root, SimpleInstallLayout.OtherSavedPaths(config, legacyKey)); }
+            catch (InstallPathConflictException)
+            {
+                // Releasing this unusable legacy alias does not change any files in the shared folder.
+                replaced.Add(legacyKey);
+            }
+        }
         if (versioned)
         {
             if (config.PortableInstallLayouts?.Count >= PortableInstallLocations.MaximumLocations &&
@@ -75,6 +88,8 @@ internal sealed partial class PortableInstallLocation
             ProtectedInstallPath[] paths =
                 [.. VersionedPaths(config), new("기존 설치 폴더", current?.Root), new("기존 직전 보관 폴더", current?.Previous)];
             ProtectedInstallPath.Check(target.Directory, previous: false, paths);
+            ProtectedInstallPath.Check(target.Directory, previous: false,
+                SimpleInstallLayout.OtherSavedPaths(config, selected.ReleaseId));
             EnsureDestinationHasNoLinks(target.Directory);
             var previousRoot = VersionedReleasePaths.TrackRoot(config, selected) ?? config.VersionedInstallRoot!;
             if (!SafePath.FileSystemComparer.Equals(target.Root, previousRoot))
@@ -90,13 +105,16 @@ internal sealed partial class PortableInstallLocation
                 ValidateDestination(proposal, DiskSpace.AvailableBytes);
             }
             UpdateMap(updated, "portableInstallLayouts", shortKey, System.Text.Json.Nodes.JsonValue.Create(target.Root)!);
+            replaced.Add(simpleKey);
+            replaced.Add(shortKey);
         }
         else
         {
+            replaced.Add(shortLayout ? simpleKey : shortKey);
             var location = new PortableInstallLocationOverride(destination,
                 sameFolder ? current!.Generation : Guid.NewGuid().ToString("N"));
             var proposalConfig = config.CopyForSimpleWork();
-            PortableInstallLocations.Set(proposalConfig, key, location);
+            PortableInstallLocations.Set(proposalConfig, key, location, [.. replaced]);
             if (!sameFolder)
             {
                 var manifest = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
@@ -110,10 +128,12 @@ internal sealed partial class PortableInstallLocation
                     { IsShort = shortLayout, IsTrackScoped = true });
                 ValidateSimpleDestination(proposal, DiskSpace.AvailableBytes);
             }
+            foreach (var obsolete in replaced) RemoveMapEntry(updated, "portableInstallLocations", obsolete);
             UpdateMap(updated, "portableInstallLocations", key, JsonSerializer.SerializeToNode(location, JsonFiles.Options)!);
             RemoveMapEntry(updated, "portableInstallLayouts", shortKey);
-            RemoveMapEntry(updated, "portableInstallLocations", shortLayout ? simpleKey : shortKey);
         }
+        if (versioned)
+            foreach (var obsolete in replaced) RemoveMapEntry(updated, "portableInstallLocations", obsolete);
 
         WithConfigurationSaveLock(() =>
         {
@@ -132,6 +152,7 @@ internal sealed partial class PortableInstallLocation
             {
                 token.ThrowIfCancellationRequested();
                 installed.Validate(config);
+                if (!versioned) CheckSavedFolderConflicts(config, destination, shortLayout);
                 if (proposal is not null)
                 {
                     ValidateProposal(proposal);
@@ -144,6 +165,19 @@ internal sealed partial class PortableInstallLocation
             if (versioned) ValidateDestination(plan, DiskSpace.AvailableBytes);
             else ValidateSimpleDestination(plan, DiskSpace.AvailableBytes);
         }
+    }
+
+    private void CheckSavedFolderConflicts(LauncherConfig config, string destination, bool shortLayout)
+    {
+        var paths = SimpleInstallLayout.OtherSavedPaths(config,
+            PortableInstallLocations.TrackSimpleKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform),
+            PortableInstallLocations.ShortKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform));
+        var current = config.SimpleLayout ?? SimpleInstallLayout.Find(config, _context.ProjectId,
+            _context.Platform, _context.Environment, _context.Channel);
+        if (!shortLayout && current is { IsTrackScoped: false } legacy &&
+            SafePath.FileSystemComparer.Equals(legacy.Root, destination))
+            paths = SimpleInstallLayout.OtherSavedPaths(config, PortableInstallLocations.SimpleKey(_context.ProjectId, _context.Platform));
+        SimpleInstallLayout.CheckSavedPaths(destination, paths);
     }
 
     private static void RemoveMapEntry(System.Text.Json.Nodes.JsonObject document, string map, string key)

@@ -91,12 +91,14 @@ internal static class PortableInstallLocations
             : original;
     }
 
-    internal static void Set(LauncherConfig config, string key, PortableInstallLocationOverride location)
+    internal static void Set(LauncherConfig config, string key, PortableInstallLocationOverride location, params string[] replacedKeys)
     {
         var locations = config.PortableInstallLocations is { } existing
             ? new Dictionary<string, PortableInstallLocationOverride>(existing, SafePath.FileSystemComparer)
             : new Dictionary<string, PortableInstallLocationOverride>(SafePath.FileSystemComparer);
-        if (!locations.ContainsKey(key) && locations.Count == MaximumLocations)
+        foreach (var replacedKey in replacedKeys)
+            if (!SafePath.FileSystemComparer.Equals(replacedKey, key)) locations.Remove(replacedKey);
+        if (!locations.ContainsKey(key) && locations.Count >= MaximumLocations)
             throw new IOException("저장할 수 있는 설치 위치 수에 도달했습니다.");
         locations[key] = location;
         config.PortableInstallLocations = locations;

@@ -540,6 +540,66 @@ public sealed class SimpleFolderTests
 
                 string At(string version) => Path.Combine(newTrack, "demo", "prod", "stable", version, platform, "game.exe");
             }
+            if (shortLayout && !reselectDefault)
+            {
+                var review = root.CreateSubdirectory("location-review");
+                var reviewConfig = Path.Combine(review.FullName, "launcher.json");
+                var shared = review.CreateSubdirectory("shared").FullName;
+                var separate = review.CreateSubdirectory("separate").FullName;
+                var shortBase = review.CreateSubdirectory("short").FullName;
+                var cfg = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                cfg.PortableShortInstallRoot = null;
+                cfg.PortableInstallLocations = new();
+                var stableKey = PortableInstallLocations.TrackSimpleKey("demo", "prod", "stable", platform);
+                var betaKey = PortableInstallLocations.TrackSimpleKey("demo", "prod", "beta", platform);
+                var shortKey = PortableInstallLocations.ShortKey("demo", "prod", "stable", platform);
+                var betaLocation = new PortableInstallLocationOverride(shared, Guid.NewGuid().ToString("N"));
+                cfg.PortableInstallLocations[betaKey] = betaLocation;
+                await JsonFiles.WriteAsync(reviewConfig, cfg);
+                var before = await File.ReadAllBytesAsync(reviewConfig);
+                Assert.Equal(1, await Program.MainAsync(["install-location", "set", shared, "--layout", "simple", "--config", reviewConfig]));
+                Assert.Equal(before, await File.ReadAllBytesAsync(reviewConfig));
+                foreach (var conflictingKey in new[] { stableKey, PortableInstallLocations.SimpleKey("demo", platform) })
+                {
+                    cfg.PortableInstallLocations[conflictingKey] = new(shared, Guid.NewGuid().ToString("N"));
+                    await JsonFiles.WriteAsync(reviewConfig, cfg);
+                    var blocked = await LauncherPaths.LoadResolvedAsync(reviewConfig);
+                    using (var http = SecureHttpClientFactory.Create(blocked))
+                        await Assert.ThrowsAsync<InstallPathConflictException>(() => CatalogResolver.ResolveAsync(blocked, http));
+                    var repairMode = conflictingKey == stableKey ? "versioned" : "simple";
+                    await ExpectCommand(["install-location", "set", separate, "--layout", repairMode, "--config", reviewConfig]);
+                    var repaired = await JsonFiles.ReadAsync<LauncherConfig>(reviewConfig);
+                    Assert.Equal(betaLocation, repaired.PortableInstallLocations![betaKey]);
+                    if (repairMode == "versioned")
+                    {
+                        Assert.Equal(separate, repaired.PortableInstallLayouts![shortKey]);
+                        Assert.Single(repaired.PortableInstallLocations);
+                    }
+                    else
+                    {
+                        Assert.Equal(separate, repaired.PortableInstallLocations[stableKey].InstallDirectory);
+                        Assert.Equal(2, repaired.PortableInstallLocations.Count);
+                    }
+                    Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
+                    cfg.PortableInstallLocations.Remove(conflictingKey);
+                }
+                for (var i = 0; i < 62; i++)
+                    cfg.PortableInstallLocations[PortableInstallLocations.SimpleKey($"unrelated-{i}", platform)] =
+                        new(Path.Combine(review.FullName, $"unrelated-{i}"), Guid.NewGuid().ToString("N"));
+                cfg.PortableInstallLocations[stableKey] = new(separate, Guid.NewGuid().ToString("N"));
+                await JsonFiles.WriteAsync(reviewConfig, cfg);
+                await ExpectCommand(["install-location", "set", shortBase, "--layout", "short", "--config", reviewConfig]);
+                var converted = await JsonFiles.ReadAsync<LauncherConfig>(reviewConfig);
+                Assert.Equal(64, converted.PortableInstallLocations!.Count);
+                Assert.False(converted.PortableInstallLocations.ContainsKey(stableKey));
+                Assert.True(converted.PortableInstallLocations.ContainsKey(shortKey));
+                await ExpectCommand(["install-location", "set", separate, "--layout", "simple", "--config", reviewConfig]);
+                converted = await JsonFiles.ReadAsync<LauncherConfig>(reviewConfig);
+                Assert.Equal(64, converted.PortableInstallLocations!.Count);
+                Assert.False(converted.PortableInstallLocations.ContainsKey(shortKey));
+                Assert.Equal(separate, converted.PortableInstallLocations[stableKey].InstallDirectory);
+                Assert.Equal(betaLocation, converted.PortableInstallLocations[betaKey]);
+            }
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
             var exact = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
             exact.VersionPolicy = "exact";
