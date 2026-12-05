@@ -89,9 +89,12 @@ public sealed class LauncherShortcutTests
         Assert.Equal(differentLink, File.ReadAllBytes(registered.Paths[0]));
         Assert.All(developerLinks.Paths, path => Assert.Equal("DT Launcher (개발자).lnk", Path.GetFileName(path)));
         var emptyDesktop = Directory.CreateDirectory(Path.Combine(root.Path, "developer-desktop")).FullName;
+        var oldDeveloperDesktop = Path.Combine(emptyDesktop, "DT Launcher (개발자).lnk");
+        File.Copy(Assert.Single(developerLinks.Paths), oldDeveloperDesktop);
         var developerDesktop = WindowsIntegration.CreateLauncherShortcuts(config, developer, emptyDesktop, programs);
         Assert.Empty(developerDesktop.Failures);
         Assert.Contains(Path.Combine(emptyDesktop, "DT Launcher.lnk"), developerDesktop.Paths);
+        Assert.False(File.Exists(oldDeveloperDesktop));
 
         string MakeFile(string folder, string name)
         {

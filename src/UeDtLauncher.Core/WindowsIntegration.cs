@@ -128,8 +128,14 @@ public static class WindowsIntegration
 
                 paths.Add(path);
                 var legacyPath = Path.Combine(folder, legacyLinkName);
-                var cleanupFailure = LinkFailure(() => RemoveLegacyLink(legacyPath, executable!, arguments, legacyArguments,
-                    Path.GetDirectoryName(configPath)!));
+                var cleanupFailure = LinkFailure(() =>
+                {
+                    var workingDirectory = Path.GetDirectoryName(configPath)!;
+                    RemoveLegacyLink(legacyPath, executable, arguments, legacyArguments, workingDirectory);
+                    if (location == "desktop" && linkName != label + ".lnk")
+                        RemoveLegacyLink(Path.Combine(folder, label + ".lnk"), executable, arguments, legacyArguments,
+                            workingDirectory, requireRegisteredDescription: true);
+                });
                 if (cleanupFailure is not null) failures.Add(new(location, "shortcut-cleanup-failed"));
             }
             return new(paths.AsReadOnly(), failures.AsReadOnly());
@@ -291,7 +297,8 @@ public static class WindowsIntegration
     }
 
     [SupportedOSPlatform("windows")]
-    private static void RemoveLegacyLink(string path, string executable, string arguments, string legacyArguments, string workingDirectory)
+    private static void RemoveLegacyLink(string path, string executable, string arguments, string legacyArguments,
+        string workingDirectory, bool requireRegisteredDescription = false)
     {
         if (LinkAttributes(path) is not { } attributes ||
             (attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) return;
@@ -299,6 +306,7 @@ public static class WindowsIntegration
         {
             if (!string.Equals(link.TargetPath, executable, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(link.WorkingDirectory, workingDirectory, StringComparison.OrdinalIgnoreCase) ||
+                (requireRegisteredDescription && link.Description != RegisteredShortcutDescription) ||
                 !(string.Equals(link.Arguments, arguments, StringComparison.OrdinalIgnoreCase) ||
                   string.Equals(link.Arguments, legacyArguments, StringComparison.OrdinalIgnoreCase))) return;
         }
