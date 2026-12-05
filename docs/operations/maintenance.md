@@ -74,8 +74,23 @@ Stage 결과와 payload를 확인합니다. 승인된 최신 원본이 없거나
 
 ```bash
 install -d -m 0700 "$HOME/uedt-key-backups"
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 ./dt-setup.sh key-backup --output "$HOME/uedt-key-backups/signing.pem"
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 read -r -p '출력된 백업 PEM 경로: ' key_backup
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 ./dt-setup.sh key-verify --backup "$key_backup"
 ```
 
@@ -83,6 +98,11 @@ read -r -p '출력된 백업 PEM 경로: ' key_backup
 
 ```bash
 ./dt-setup.sh key-restore --backup "$key_backup"
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 ./dt-setup.sh key-restore --backup "$key_backup" --confirm
 ```
 
@@ -94,7 +114,17 @@ read -r -p '출력된 백업 PEM 경로: ' key_backup
 
 ```bash
 "$server" retention inspect --config "$config"
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 read -r -p '정리 승인 대상의 작업 ID: ' job
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```bash
 plan="$HOME/retention-$job.json"
 "$server" retention plan --jobs "$job" --output "$plan" --config "$config"
 ```
@@ -130,7 +160,12 @@ prune="$HOME/prune-$(date -u +%Y%m%dT%H%M%SZ).json"
 미리보기의 `plan.planId`, 대상 버전, 보호 사유와 파일 목록을 확인합니다. 적용을 승인한 경우 같은 셸에서 다음 블록을 실행하고 검토한 ID를 직접 입력하세요. 저장된 계획의 ID가 입력과 일치하면 서버가 `--plan`의 지문과 현재 저장소를 다시 검증합니다.
 
 ```bash
-read -r -p '검토한 보관 계획 ID: ' plan_id &&
+read -r -p '검토한 보관 계획 ID: ' plan_id || plan_id=''
+```
+
+같은 Bash에서 입력한 계획 ID를 대조합니다.
+
+```bash
   python3 -c 'import json, sys; from pathlib import Path; sys.exit(0 if json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["planId"] == sys.argv[2] else "Plan ID mismatch")' "$prune" "$plan_id" &&
   "$server" release prune --apply --plan "$prune" --confirm --config "$config"
 ```
@@ -147,7 +182,12 @@ purge="$HOME/purge-$(date -u +%Y%m%dT%H%M%SZ).json"
 미리보기의 `plan.planId`, 대상과 보존 기한을 확인합니다. 영구 삭제를 승인한 경우 같은 셸에서 검토한 삭제 계획 ID를 직접 입력하세요. ID가 일치하고 서버의 지문·저장소 검증이 통과해야 적용됩니다.
 
 ```bash
-read -r -p '검토한 영구 삭제 계획 ID: ' plan_id &&
+read -r -p '검토한 영구 삭제 계획 ID: ' plan_id || plan_id=''
+```
+
+같은 Bash에서 입력한 계획 ID를 대조합니다.
+
+```bash
   python3 -c 'import json, sys; from pathlib import Path; sys.exit(0 if json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["planId"] == sys.argv[2] else "Plan ID mismatch")' "$purge" "$plan_id" &&
   "$server" release purge --apply --plan "$purge" --confirm --config "$config"
 ```

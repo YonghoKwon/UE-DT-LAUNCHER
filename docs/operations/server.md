@@ -14,6 +14,17 @@ df -h /dt
 ls -ld -- /dt /dt/publish/dt-current
 ```
 
+등록과 빠른 확인에 사용할 값입니다. 실제 활성 경로를 위에서 찾은 뒤 같은 Bash에 붙여 넣습니다. 설정과 출력 폴더는 서버에 맞게 지정합니다.
+
+```bash
+server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
+server_json=/dt/config/server.json
+setup=./dt-setup.sh
+setup_conf="$HOME/dt-setup.conf"
+project_id=demo
+profile_out="$HOME/profile-out/company-enrollment.json"
+```
+
 ## 배치 방식과 파일시스템
 
 | 방식 | 담당·실행 위치 | 시작 전 확인 |
@@ -28,8 +39,18 @@ ls -ld -- /dt /dt/publish/dt-current
 1. **운영자 / Linux 서버 Bash**. 운영 계정으로 `mkdir -p -- "$HOME/uedt-upload"`를 실행합니다. 전송 담당자는 승인된 `ue-dt-server-rhel84.tar.gz`를 운영 계정 홈의 `uedt-upload`에 바이너리 모드로 올립니다. 같은 승인 소스의 [번들 준비 도구](../../scripts/prepare-server-bundle.sh)를 LF 줄바꿈 그대로 운영 계정 홈에 전달합니다. 이전 번들의 도구를 사용한다면 그 파일의 승인된 경로를 지정하세요.
 
    ```bash
-   version=1.2.0  # 반입한 버전으로 변경
+   version=1.1.4  # 반입한 버전으로 변경
+   ```
+
+   같은 Bash에서 아래 한 줄로 승인 해시를 입력합니다.
+
+   ```bash
    read -r -p '승인 채널에서 받은 서버 번들 SHA-256: ' expected
+   ```
+
+   입력이 끝나면 같은 Bash에서 번들을 준비합니다.
+
+   ```bash
    bash "$HOME/prepare-server-bundle.sh" "$version" "$expected" &&
      cd -- "$HOME/uedt-bundle/release-$version/ue-dt-server-rhel84" &&
      cp -n dt-setup.conf.example dt-setup.conf
@@ -86,6 +107,11 @@ config=/dt/config-approved/dt-setup-cutover.conf
 
 ```bash
 read -r -p '검증할 이전 정적 URL: ' legacy_url
+```
+
+같은 Bash에서 입력한 URL을 조회합니다.
+
+```bash
 curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$legacy_url"
 ```
 
@@ -115,13 +141,64 @@ config=/dt/config-approved/dt-setup.conf
 
 위 연결 명령은 **게시본 업데이트 원복**에서 사용합니다. 첫 설치 원복의 성공 판정은 이전 서비스·정적 경로 복귀입니다. 형식이 맞지 않는 후보는 서비스 중지 전에 거부됩니다. 오류가 나면 더 오래된 바이너리를 직접 가리키기 전에 활성 서버의 형식과 journal을 확인합니다.
 
+## 등록 프로필과 PC 관리
+
+**1. 등록 프로필 재생성 · 운영자 Bash · 약 1분.** 앞의 서버 값 블록을 실행합니다. 출력 폴더를 준비하고 새 파일 이름을 사용합니다. 일반 프로필의 기본은 `general` 및 `prod/stable`입니다. 개발자용은 `--role developer --environment dev --channel beta`처럼 승인된 초기 트랙을 전달합니다. 같은 작업은 콘솔 **19 등록 프로필 저장**에서 할 수 있습니다. 성공한 프로필은 승인 채널로 실제 PC 사용자에게 전달합니다.
+
+```bash
+umask 077
+if log=$(mktemp "$HOME/uedt-enrollment-profile.XXXXXXXX.log"); then
+    if (mkdir -p -- "$(dirname -- "$profile_out")" &&
+        "$server" enrollment-profile --project-id "$project_id" --output "$profile_out" --config "$server_json") >"$log" 2>&1; then
+        printf '✅ 등록 프로필 저장 · %s\n' "$log"
+    else
+        printf '❌ 등록 프로필 저장 · %s\n' "$log"
+    fi
+else
+    printf '❌ 등록 프로필 로그 생성\n'
+fi
+```
+
+**2. 이름·대기 요청·폐기 · 운영자 콘솔 · 변경당 약 1~3분.** 같은 Bash에서 대화형 명령을 한 줄만 실행합니다.
+
+```bash
+"$server" console --config "$server_json"
+```
+
+| 메뉴 | 확인과 다음 작업 |
+|---|---|
+| **21 PC 이름 확인** | 배정하려는 등록 ID를 입력합니다. 사용 중 또는 영구 폐기된 이름이면 다른 이름을 정합니다. |
+| **20 대기 요청** | 받은 편지함의 이름·요청 파일을 확인하고 정리할 대기 요청을 선택합니다. 변경은 미리보기를 읽고 `y`로 승인합니다. 다음 등록에 사용할 요청은 보관합니다. |
+| **13 등록 PC → 대상 선택 → 4 폐기** | 새 이름의 PC가 정상 실행되는지 확인한 뒤 옛 ID와 폐기 미리보기를 대조하고 `y`로 승인합니다. 21에서 폐기 결과를 확인합니다. |
+| **14 신규 PC 등록** | 이름 충돌로 거절되면 해당 단일 요청에 대해 서버가 표시한 서명 거절 결과를 사용자에게 전달합니다. [요청 다시 만들기](../enrollment.md#요청-다시-만들기) |
+
+콘솔의 결과를 작업 기록에 `✅ 완료` 또는 `❌ 확인 필요` 한 줄로 남기고 관련 메시지와 로그 위치를 기록합니다.
+
+## 반영 뒤 빠른 확인
+
+**운영자 / Linux 서버 Bash · 약 1~5분.** 상단 값 블록의 `setup`과 `setup_conf`를 점검한 뒤 같은 Bash에서 실행합니다. 서비스와 활성 게시본, 사용률과 최대 ZIP 기준 여유 공간을 확인합니다. 용량 경고는 로그에서 확인하고 위험이면 실패로 처리합니다.
+
+```bash
+umask 077
+if log=$(mktemp "$HOME/uedt-verify.XXXXXXXX.log"); then
+    if "$setup" verify --quick --config "$setup_conf" >"$log" 2>&1; then
+        printf '✅ 서버 빠른 확인 · %s\n' "$log"
+    else
+        printf '❌ 서버 빠른 확인 · %s\n' "$log"
+    fi
+else
+    printf '❌ 서버 확인 로그 생성\n'
+fi
+```
+
+`overview`는 기본으로 프로젝트, 키, 등록 PC, 접수·게시 상태를 읽습니다. 용량이 필요할 때 `overview --section disk --config "$server_json"` 또는 콘솔 **18 → 1**을 사용합니다. 용량 집계가 오래 걸려도 진행 상태를 확인하며 기다립니다. 진행 표시는 표준 오류로 흐르므로 JSON 본문을 저장할 때 두 스트림을 분리합니다. [서버 한눈에 보기](maintenance.md#서버-한눈에-보기)
+
 ## 수동 설치
 
 **시스템 관리자 / Linux 서버의 저장소 루트**에서 검증된 self-contained 게시본, 서버 설정, 서명키 원본 및 검토한 nginx 설정을 준비합니다. 아래 인수는 승인된 사전 준비 디렉터리의 예입니다. 제품의 예시 HTTP 설정은 조회·다운로드용 본문 제한이 있으므로 서명 HTTP 업로드를 사용할 배치에는 [릴리스 설정](release.md#선택형-서명-http-업로드)을 먼저 확인하세요.
 
 ```bash
-sudo bash ./scripts/install-server.sh --apply /srv/uedt-input/server /srv/uedt-input/launcher \
-  /srv/uedt-input/config /srv/uedt-input/keys /srv/uedt-input/ue-dt.conf
+sudo bash ./scripts/install-server.sh --apply /srv/uedt-input/server /srv/uedt-input/launcher /srv/uedt-input/config /srv/uedt-input/keys /srv/uedt-input/ue-dt.conf
 ```
 
 생성된 배치와 unit을 확인하고 출력에 따라 관리자가 기동합니다. nginx 구문 및 서비스 상태, 공개 Catalog의 401과 승인 PC의 인증 조회를 확인합니다. 경로 충돌 또는 파일시스템 오류가 나오면 원본·기존 unit을 보존하고 설치 출력의 실패 경로를 검토합니다.

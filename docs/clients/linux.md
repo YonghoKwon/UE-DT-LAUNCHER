@@ -2,22 +2,33 @@
 
 > **이 PC에 맞게 바꿀 값**
 >
-> 승인한 아카이브·설치기·해시, 사용자 실행 폴더, PC 설정과 등록 프로필의 절대 경로를 준비합니다. 사내 ZIP에는 `launcher-linux-x64.tar.gz`와 설치기가 들어 있습니다. ZIP의 외부 해시와 내부 `launcher-linux-x64.tar.gz.sha256`를 확인한 뒤 내부 tar.gz를 설치기에 전달합니다. 아래 예시의 홈 경로는 사용자에게 쓰기·실행이 허용된 로컬 디스크 경로로 바꿀 수 있습니다.
+> 승인 Release의 `launcher-linux-x64.zip`과 `launcher-linux-x64.zip.sha256`, 사용자 실행 폴더, PC 설정과 등록 프로필의 절대 경로를 준비합니다. ZIP에는 `launcher-linux-x64.tar.gz`와 설치기가 들어 있습니다. ZIP의 외부 해시와 내부 `launcher-linux-x64.tar.gz.sha256`를 확인한 뒤 내부 tar.gz를 설치기에 전달합니다. 아래 예시의 홈 경로는 사용자에게 쓰기·실행이 허용된 로컬 디스크 경로로 바꿀 수 있습니다.
 
 로그인할 계정의 터미널에서 `id -un`, `pwd`, `printf '%s\n' "$HOME"`, `command -v UeDtLauncher`로 사용자와 현재 런처 위치를 확인합니다. 선택한 설치 위치 또는 기존 상위 경로는 `findmnt --target <경로>`와 `df -h <경로>`로 마운트와 여유 공간을 확인합니다.
 
-## 설치와 실행
-
-**Linux 사용자 / x86-64 PC 터미널**. 승인받은 `linux-x64.tar.gz`, `install-linux-portable.py`, 독립된 신뢰 경로의 SHA-256을 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 기본 경로를 사용할 경우 `/dt/uedt/launcher`의 사용자 소유·쓰기 권한을 먼저 확인하세요.
+아래 값은 로그인한 같은 터미널에서 먼저 준비합니다. 런처 설치는 보통 2~5분이며, DT 앱은 파일 수와 전송량에 따라 더 오래 걸립니다. 진행률과 로그가 갱신되는 동안 기다립니다.
 
 ```bash
-# 이 PC에 맞게 바꿀 값
-archive=./linux-x64.tar.gz # 회사 ZIP에서 풀었다면 ./launcher-linux-x64.tar.gz
+archive=./launcher-linux-x64.tar.gz
 installer=./install-linux-portable.py
 install_dir="$HOME/uedt/launcher"
+launcher="$install_dir/UeDtLauncher"
 config="$HOME/uedt/pc/launcher.config.json"
-profile="$HOME/uedt/pc/company-enrollment.json"
+profile="$install_dir/company-enrollment.json"
+destination="$HOME/uedt/apps-new"
+```
+
+## 설치와 실행
+
+**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`를 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 설치기의 기본 위치를 사용할 경우 해당 폴더의 사용자 소유·쓰기 권한을 먼저 확인하세요.
+
+신규 등록은 서버에서 받은 `company-enrollment.json`을 실행 파일 옆에 둡니다. 새 PC나 새 설정으로 다시 등록하는 경우에는 [PC 등록](../enrollment.md#완전히-새로-등록하는-경우)의 이름과 요청 절차를 사용합니다. 상단 값 블록을 실행한 동일 Bash에서 다음 한 줄로 승인 해시를 입력합니다.
+
+```bash
 read -r -p '승인된 내부 tar.gz의 SHA-256: ' sha
+```
+
+```bash
 python3 "$installer" --archive "$archive" --sha256 "$sha" \
   --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile"
 ```
@@ -28,16 +39,13 @@ python3 "$installer" --archive "$archive" --sha256 "$sha" \
 "$install_dir/UeDtLauncher" run --config "$config"
 ```
 
-서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
+`✅ 런처 준비` 또는 `❌ 설치 실패`를 실행 결과와 로그 경로로 기록합니다. 서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. CLI 진행에 파일 수·바이트, 검증 준비·적용, 429 대기가 표시됩니다. 429의 남은 시간은 마지막 이벤트 기준입니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
 
 ## 허용 배포와 설치 상태 조회
 
 **Linux 사용자 / 등록한 PC의 터미널**에서 실행합니다. Portable은 등록에 사용한 설정, 관리형은 관리자가 배포한 선택 전용 화면 설정을 지정합니다.
 
 ```bash
-# 이 PC에 맞게 바꿀 값
-launcher="$HOME/uedt/launcher/UeDtLauncher"
-config="$HOME/uedt/pc/launcher.config.json"
 pwd
 command -v UeDtLauncher || true
 ls -l -- "$launcher" "$config"
@@ -53,10 +61,6 @@ ls -l -- "$launcher" "$config"
 **Linux portable 사용자 / 실행하는 서버의 터미널**에서 기존 런처 설정과 쓰기 가능한 로컬 설치 폴더를 지정합니다.
 
 ```bash
-# 이 서버에 맞게 바꿀 값
-launcher="$HOME/uedt/launcher/UeDtLauncher"
-config="$HOME/uedt/pc/launcher.config.json"
-destination="$HOME/uedt/apps-new"
 pwd
 command -v UeDtLauncher || true
 ls -l -- "$launcher" "$config"
@@ -65,7 +69,7 @@ mkdir -p -- "$destination"
 "$launcher" install-location set "$destination" --config "$config" --layout versioned
 ```
 
-첫 설치 전에는 경로 길이·쓰기·여유 공간 검사를 통과하면 기본 위치를 저장합니다. `show`는 기본 경로와 설정에 있는 정확한 버전의 경로 또는 트랙별 위치 변경을 보여 줍니다. 배포 서버 등록 설정에서 버전별 경로를 명시하려면 `--layout versioned`를 사용하세요. 설정에 심볼릭 링크를 사용한다면 `show`와 `set`에도 `run`에서 쓰는 것과 같은 `--config` 경로를 지정하세요. 상대 경로가 같은 위치로 해석됩니다.
+신규 portable 등록 기본은 **짧은 폴더**입니다. `install-location set "$destination" --config "$config" --layout short`로 지정할 수 있습니다. 기존 설치는 기존 위치를 사용합니다. 다른 트랙의 빈 예약이나 실제 설치와 겹치면 표시된 트랙과 보호 경로를 확인해 독립된 위치를 선택합니다. 첫 설치 전에는 경로 길이·쓰기·여유 공간 검사를 통과하면 기본 위치를 저장합니다. `show`는 기본 경로와 설정에 있는 정확한 버전의 경로 또는 트랙별 위치 변경을 보여 줍니다. 배포 서버 등록 설정에서 버전별 경로를 명시하려면 `--layout versioned`를 사용하세요. 설정에 심볼릭 링크를 사용한다면 `show`와 `set`에도 `run`에서 쓰는 것과 같은 `--config` 경로를 지정하세요. 상대 경로가 같은 위치로 해석됩니다.
 
 이미 설치됐다면 프로그램을 정상 종료하고, 진행 중이거나 복구가 필요한 작업을 먼저 정리합니다. 같은 설정에서 옮길 배포가 선택됐는지 확인한 뒤 다음 명령을 사용하세요.
 
@@ -81,26 +85,31 @@ mkdir -p -- "$destination"
 **등록한 Linux portable 사용자 / 실행하는 서버의 터미널**에서 위 절차의 실제 런처 경로와 설정을 확인하고 비어 있는 로컬 폴더를 지정합니다. Windows와 Linux의 설정은 플랫폼별로 저장합니다.
 
 ```bash
-# 이 서버에 맞게 바꿀 값
-launcher="$HOME/uedt/launcher/UeDtLauncher"
-config="$HOME/uedt/pc/launcher.config.json"
-destination="$HOME/uedt/apps/Linux"
 ls -l -- "$launcher" "$config"
 mkdir -p -- "$destination"
 "$launcher" install-location set "$destination" --layout simple --config "$config"
 "$launcher" install-location show --config "$config"
+```
+
+같은 Bash에서 아래 설치 명령만 실행합니다. 별도 파일 목록과 승인 질문은 터미널에 표시됩니다. 보관할 파일을 확인하고 계속할 때만 `y`를 입력합니다.
+
+```bash
 "$launcher" run --config "$config" --no-launch
 ```
 
-파일을 옆 준비 폴더에서 검증한 뒤 선택 폴더로 전환합니다. 출력된 별도 파일 목록은 대화형 터미널에서 확인합니다. 실행 중에는 교체가 차단됩니다. 중단된 교체는 다음 설치에서 먼저 복구합니다. 승인된 이전 배포를 `rollback --list`로 확인하고 `rollback --backup previous --config "$config"`로 복원할 수 있습니다. 이후 `install-location show`와 실제 실행 대상 버전을 확인하세요.
+파일을 옆 준비 폴더에서 검증한 뒤 선택 폴더로 전환합니다. 출력된 별도 파일 목록은 대화형 터미널에서 확인합니다. 실행 중에는 교체가 차단됩니다. 중단된 교체는 다음 설치에서 먼저 복구합니다. 승인된 이전 배포를 `rollback --list`로 확인합니다. 직전 배포를 복원하려면 아래 한 줄만 실행합니다. 별도 파일이 표시되면 목록을 확인하고 승인합니다.
+
+```bash
+"$launcher" rollback --backup previous --config "$config"
+```
+
+이후 `install-location show`와 실제 실행 대상 버전을 확인하세요.
 
 ## 명령 도움말과 오류 확인
 
 **Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.
 
 ```bash
-launcher="$HOME/uedt/launcher/UeDtLauncher"
-config="$HOME/uedt/pc/launcher.config.json"
 "$launcher" --help
 "$launcher" run --help
 "$launcher" doctor --help

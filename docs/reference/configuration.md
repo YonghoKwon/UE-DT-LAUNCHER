@@ -25,6 +25,8 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 | `portableInstallLocations` | Windows·Linux portable의 전환 완료 기록. 런처가 선택한 배포별 경로와 상태 세대를 함께 저장합니다. 기존 파일에 이 값이 없으면 `installDir` 및 `stateRootDir`의 기존 경로 계산을 사용합니다. |
 | `portableInstallLocations["simple/<프로젝트>/<플랫폼>"]` | 단순 폴더 선택 기록. `installDirectory`는 절대 폴더 경로, `generation`은 런처가 관리하는 세대입니다. Windows 설정과 `install-location set --layout simple`에서 변경합니다. |
 | `portableShortInstallRoot` | 새 portable 등록의 짧은 설치 기본 폴더. 이 값과 별도 구조 선택이 없는 기존 설정은 버전별 구조를 사용합니다. |
+| `portableInstallLocations["short/track/<프로젝트>/<환경>/<채널>/<플랫폼>"]` | 트랙별 짧은 위치와 세대 기록. `install-location set --layout short`로 선택합니다. |
+| `portableInstallLayouts` | 명시적으로 선택한 트랙별 버전 구조와 설치 루트. |
 | `portableServiceStateGenerations` | Windows portable 재설치에서 기존 무인 서비스 상태가 확인된 경우 런처가 새 트랙 상태 세대를 함께 저장합니다. |
 | `security.credentialName`, `allowedDownloadHosts`, `trustedSigningKeys` | 키 저장 이름, 허용 호스트, 서명 ID와 공개키 경로. 요청 인증키와 배포 서명키는 역할이 다릅니다. |
 | `security.maxManifestBytes` | 클라이언트 기본 32 MiB. 명시된 기존 값은 유지합니다. |

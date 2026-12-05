@@ -28,6 +28,11 @@ Get-CimInstance Win32_Service -Filter "Name='UeDtLauncherAgent'" | Select-Object
 ```bash
 rpm -K ./ue-dt-launcher-1.2.0-1.x86_64.rpm
 sha256sum ./ue-dt-launcher-1.2.0-1.x86_64.rpm
+```
+
+서명과 해시를 확인한 뒤 아래 한 줄을 실행하고 필요한 인증과 설치 승인을 화면에서 확인합니다.
+
+```bash
 sudo dnf install ./ue-dt-launcher-1.2.0-1.x86_64.rpm
 ```
 
@@ -48,7 +53,17 @@ Get-Service -Name UeDtLauncherAgent
 
 ```bash
 sudo systemctl enable --now ue-dt-launcher-agent.service
+```
+
+서비스 설정을 갱신한 경우 같은 터미널에서 아래 한 줄로 다시 시작합니다.
+
+```bash
 sudo systemctl restart ue-dt-launcher-agent.service
+```
+
+시작 후 상태를 확인합니다.
+
+```bash
 systemctl status ue-dt-launcher-agent.service
 ```
 

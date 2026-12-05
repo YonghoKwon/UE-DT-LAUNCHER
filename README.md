@@ -25,13 +25,15 @@
 
 <a id="사용-환경"></a>
 
+**1.1.4 운영** · 새 portable 등록은 짧은 설치 구조로 시작합니다. 등록 프로필 재생성, PC 이름 확인·폐기, 다운로드 진행률 및 진단 위치를 [회사 업데이트 가이드](docs/operations/company-update-guide.md)와 [PC 등록](docs/enrollment.md)에서 확인할 수 있습니다.
+
 ## 지원 실행 환경 (4종 타깃 PC · 서버)
 
 | 실행 환경 | 런처 형태 | 받는 채널 | 권장 설치 레이아웃 | 안내 문서 |
 | --- | --- | --- | --- | --- |
-| **Linux 스트리밍 서버** | Linux x64 portable CLI 또는 RPM·systemd Agent | `prod/stable` 권장판 | 등록된 portable은 버전별 또는 단순 폴더(`--layout simple`)<br/>RPM 관리형은 Agent가 설치 경로 관리 | [Linux portable](docs/clients/linux.md) · [관리형 서비스](docs/clients/managed.md#서비스-실행과-예약-점검) |
+| **Linux 스트리밍 서버** | Linux x64 portable CLI 또는 RPM·systemd Agent | `prod/stable` 권장판 | 등록된 portable은 짧은·버전별·단순 폴더(`--layout simple`)<br/>RPM 관리형은 Agent가 설치 경로 관리 | [Linux portable](docs/clients/linux.md) · [관리형 서비스](docs/clients/managed.md#서비스-실행과-예약-점검) |
 | **Windows 스트리밍 서버** | Windows x64 portable CLI·GUI 또는 MSI Agent | `prod/stable` 권장판 | 등록된 portable은 단순 폴더(고정 경로 · `.previous` 복원) 선택 가능<br/>MSI 관리형은 Agent가 설치 경로 관리 | [Windows 런처](docs/clients/windows.md) · [관리형 설치](docs/clients/managed.md) |
-| **Windows 고성능 클라이언트 PC** | 일반 GUI (`General` 에디션), portable 또는 MSI 관리형 | `prod/stable` 권장판 | 버전별 기본. 등록된 portable은 **설치 위치**에서 변경 가능 | [Windows 일반 런처](docs/clients/windows.md) |
+| **Windows 고성능 클라이언트 PC** | 일반 GUI (`General` 에디션), portable 또는 MSI 관리형 | `prod/stable` 권장판 | 신규 portable 등록은 짧은 폴더 기본. 등록된 portable은 **설치 위치**에서 변경 가능 | [Windows 일반 런처](docs/clients/windows.md) |
 | **개발자 PC** | 개발자 GUI (`Developer` 에디션) + Windows·Linux 배포 CLI | 허용된 `stable`·`dev`·`beta` 게시 버전 (`exact` 선택 가능) | 버전별 폴더 (다중 버전 비교 검증) | [개발자 검증](docs/clients/developer.md) · [패키지 배포](docs/operations/release.md) |
 
 ---
@@ -334,7 +336,8 @@ flowchart LR
 
 | 구분 | 동작 방식 | 적합한 상황 | 안내 문서 |
 | --- | --- | --- | --- |
-| **버전별 폴더 (기본)** | `<InstallRoot>/apps/<proj>/<env>/<ch>/<ver>/<platform>/` | 여러 버전 병행 보관, 개발자 `exact` 비교 검증, 일반 PC | [Windows 일반](docs/clients/windows.md#설치와-실행) |
+| **짧은 폴더 (`--layout short`)** | 트랙별 짧은 경로에 설치하고 직전 폴더를 보관 | 신규 portable 등록 기본 | [설치 위치](docs/clients/windows.md#프로젝트-설치-위치) |
+| **버전별 폴더** | `<InstallRoot>/apps/<proj>/<env>/<ch>/<ver>/<platform>/` | 여러 버전 병행 보관, 개발자 `exact` 비교 검증, 일반 PC | [Windows 일반](docs/clients/windows.md#설치와-실행) |
 | **단순 폴더 (`--layout simple`)** | 등록된 portable 런처에서 지정 폴더 1개(`D:\DT\Windows` 등)에 설치·교체, 직전 폴더는 `.previous` 보관 | 외부 실행 스크립트가 고정 경로를 쓰는 스트리밍 서버 | [CLI 참조](docs/reference/cli.md) |
 | **Portable 2-슬롯 자체 업데이트** | 새 런처를 별도 슬롯에 사전 준비 후 다음 시작 시 건강 확인(실패 시 직전 슬롯 자동 복귀) | 업데이트 권한이 있는 Windows portable GUI · Linux portable CLI | [Windows 자체 업데이트](docs/clients/windows.md#런처-업데이트) · [Linux 자체 업데이트](docs/clients/linux.md#런처-업데이트) |
 
