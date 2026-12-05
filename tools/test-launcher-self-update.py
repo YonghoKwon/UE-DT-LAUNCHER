@@ -558,8 +558,16 @@ def main():
                 outcome = run(active, "credential", "keygen", "--storage", "portable", "--name", "slot-guard",
                               "--key-id", "slot-guard", "--public-out", root / "guarded-device.json",
                               expected=1, capture_result=True)
-                assert "launcher-slot-write" in outcome.stderr and build() == candidate["general"]
+                assert "launcher-slot-write" in outcome.stderr
+                assert not (root / "guarded-device.json").exists()
+                assert state()["active"] == accepted["active"] and hash_files(cwd.iterdir()) == payload_before
+                # A rejected explicit service location has to be corrected before restarting normally.
+                env.clear()
                 env.update(protected_env)
+                start()
+                if windows:
+                    close_window(active)
+                assert build() == candidate["general"]
                 env["UE_DT_AGENT_ENDPOINT"] = str(cwd / "missing-agent.sock")
                 run(active, "agent", "status", expected=1)
                 assert build() == candidate["general"]

@@ -17,9 +17,14 @@ if (Path.GetFileNameWithoutExtension(Environment.ProcessPath) is "ssh" or "scp")
 if (args is ["--probe-protected-bundle-child", var bootstrap, var slotDirectory])
 {
     // Change the override after this fixture's own native app host has already extracted.
-    Environment.SetEnvironmentVariable("DOTNET_BUNDLE_EXTRACT_BASE_DIR", slotDirectory);
+    const string bundleVariable = "DOTNET_BUNDLE_EXTRACT_BASE_DIR";
+    Environment.SetEnvironmentVariable(bundleVariable, slotDirectory);
+    using var writes = LauncherSlotPaths.ProtectLauncherWrites();
     using var protection = LauncherSlotPaths.ProtectEnvironmentDirectories();
     var start = new ProcessStartInfo(bootstrap) { UseShellExecute = false, RedirectStandardOutput = true };
+    LauncherSlotPaths.SnapshotChildEnvironment(start);
+    if (start.Environment[bundleVariable] is not { } safe || LauncherSlotPaths.Find(safe) is not null)
+        throw new IOException("The child bundle path was not redirected.");
     start.ArgumentList.Add("--build-info");
     using var child = Process.Start(start) ?? throw new IOException("Could not start the protected bootstrap probe.");
     Console.Write(await child.StandardOutput.ReadToEndAsync());
