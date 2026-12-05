@@ -33,7 +33,7 @@ public static partial class Program
         var layout = Get(args, "--layout");
         if (layout is not (null or "short" or "versioned" or "simple"))
             throw new CliArgumentException("설치 구조는 --layout short, versioned, simple 중에서 선택하세요.");
-        var configPath = Path.GetFullPath(Get(args, "--config") ?? "launcher.config.json");
+        var configPath = Path.GetFullPath(ClientConfigPath(args));
         using var cancellation = new ConsoleCancellation();
         var token = cancellation.Token;
         var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath, token);
@@ -57,7 +57,8 @@ public static partial class Program
             return 0;
         }
 
-        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder!));
+        LauncherSlotPaths.Writable(configPath);
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(LauncherSlotPaths.WritableTree(folder!)));
         var move = Has(args, "--move-installed");
         var currentRoot = PortableInstallLocations.VersionedTrackRoot(display,
             PortableInstallLocations.ShortKey(project, display.Environment, display.Channel, display.TargetPlatform)) ?? configuredRoot;

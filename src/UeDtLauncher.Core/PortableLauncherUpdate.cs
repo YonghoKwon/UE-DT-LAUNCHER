@@ -15,8 +15,10 @@ internal enum LauncherUpdateReason
     FailureHistoryFull, CatalogRequest, CatalogAuthentication, CatalogPolicy, CatalogFreshness,
     NoRecommendation, InvalidVersion, UpToDate, Fallback, CandidateRejected, ManifestUrl, ManifestRequest,
     ManifestVerification, StorageLock, StorageBusy, StorageInventory, StorageLimit, Download,
-    PayloadVerification, SlotPublish, StateWrite, Ready, Cancelled, Timeout, DiskFull
+    PayloadVerification, SlotPublish, StateWrite, Ready, Cancelled, Timeout, DiskFull, SlotInventoryFallback
 }
+internal sealed class LauncherUpdateSlotInventoryException() : IOException("Launcher slot inventory changed.");
+
 internal sealed class LauncherUpdateStorageLimitException : IOException
 {
     internal LauncherUpdateStorageLimitException() : base("Launcher update store limit reached.") { }
@@ -412,10 +414,27 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         var signature = ReadBounded(Path.Combine(directory, "manifest.sig"), config.Security.MaxSignatureBytes);
         if (Digest(json) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, json, signature, token))
             throw new CryptographicException("Launcher slot signature was not verified.");
+        return await VerifySlotInventoryAsync(slot, directory, json, token);
+    }
+
+    // The caller matched an already accepted record (or a verified parent dispatch).
+    // Its manifest digest binds the signed inventory without requiring this CLI command to have a config.
+    internal Task<LauncherPayloadBuild> VerifyRecordedInventoryAsync(LauncherUpdateSlot slot, CancellationToken token)
+    {
+        var directory = SlotDirectory(slot);
+        var json = ReadBounded(Path.Combine(directory, "manifest.json"), LauncherSecurityConfig.MaximumManifestBytes);
+        var signature = ReadBounded(Path.Combine(directory, "manifest.sig"), 64 * 1024);
+        if (Digest(json) != slot.ManifestHash || string.IsNullOrWhiteSpace(signature))
+            throw new CryptographicException("Launcher slot does not match the accepted manifest.");
+        return VerifySlotInventoryAsync(slot, directory, json, token);
+    }
+
+    private async Task<LauncherPayloadBuild> VerifySlotInventoryAsync(LauncherUpdateSlot slot, string directory, string json, CancellationToken token)
+    {
         var manifest = ParseManifest(json, slot.Version);
         var expected = manifest.Files.Select(file => file.Path).Append("manifest.json").Append("manifest.sig");
         if (!Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal).SetEquals(expected))
-            throw new InvalidDataException("Launcher slot inventory changed.");
+            throw new LauncherUpdateSlotInventoryException();
         foreach (var file in manifest.Files)
         {
             var source = PathFor(VersionsDirectory, SlotName(slot), file.Path);

@@ -33,6 +33,7 @@ public sealed class OperationRegistry(string root)
     private string PathFor(string id)
     {
         if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException("Invalid operation ID.");
+        LauncherSlotPaths.CheckWrite(root);
         return SafePath.ResolveInsideChecked(root, id + ".json");
     }
     private static bool CanInspect(OperationStatus record, RuntimeIdentity peer) =>

@@ -13,14 +13,15 @@ namespace UeDtLauncher.Tests;
 public sealed class LauncherShortcutTests
 {
     [Fact]
-    public void ShortcutMigratesMatchingLegacyLinksAndTargetsTheFixedEntry()
+    public async Task ShortcutMigratesMatchingLegacyLinksAndTargetsTheFixedEntry()
     {
         if (!OperatingSystem.IsWindows()) return;
         using var root = new TempDirectory();
         var desktop = Path.Combine(root.Path, "desktop");
         var programs = Path.Combine(root.Path, "programs");
         var first = MakeFile("처음 설치", "UeDtLauncher.exe");
-        var slot = MakeFile(Path.Combine("처음 설치", "launcher-versions", "2.0.0"), "UeDtLauncher.exe");
+        using var update = new PortableLauncherUpdateTests.Fixture(root: Path.GetDirectoryName(first)!);
+        var slot = await CreateConfirmedSlotAsync(update);
         var second = MakeFile("새 설치", "UeDtLauncher.exe");
         var config = MakeFile("설정 폴더", "사용자.json");
         var arguments = "shortcut-gui --config \"" + config + "\"";
@@ -230,14 +231,14 @@ public sealed class LauncherShortcutTests
     }
 
     [Fact]
-    public void CurrentSlotRejectsAnOlderFixedEntryAndExplicitShortcutSkipsOlderSlots()
+    public async Task CurrentSlotRejectsAnOlderFixedEntryAndExplicitShortcutSkipsOlderSlots()
     {
         if (!OperatingSystem.IsWindows()) return;
         using var root = new TempDirectory();
-        var old = Path.Combine(root.Path, "UeDtLauncher.exe");
+        using var update = new PortableLauncherUpdateTests.Fixture(root: Path.Combine(root.Path, "fixed"));
+        var old = Path.Combine(update.Root, "UeDtLauncher.exe");
         File.Copy(Environment.ProcessPath!, old);
-        var slot = Path.Combine(Directory.CreateDirectory(Path.Combine(root.Path, "launcher-versions", "2.0.0")).FullName, "UeDtLauncher.exe");
-        File.Copy(ConsoleStreamsTests.Launcher, slot);
+        var slot = await CreateConfirmedSlotAsync(update);
         var config = Path.Combine(root.Path, "selection.json");
         File.WriteAllText(config, "{}");
         var desktop = Path.Combine(root.Path, "desktop");
@@ -256,6 +257,37 @@ public sealed class LauncherShortcutTests
         Assert.True(LauncherUpdateStartup.WantsGui(shortcutArgs));
         Assert.Equal(new[] { "--config", config }, Program.GuiArgs(shortcutArgs));
         Assert.False(LauncherUpdateStartup.WantsGui(["shortcut-gui"]));
+    }
+
+    private static async Task<string> CreateConfirmedSlotAsync(PortableLauncherUpdateTests.Fixture fixture)
+    {
+        using var timeout = new CancellationTokenSource();
+        using var client = fixture.Client(null, timeout, generalPayload: await File.ReadAllBytesAsync(ConsoleStreamsTests.Launcher));
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", timeout.Token, client);
+        var slot = Assert.IsType<LauncherUpdateSlot>(fixture.Update.ReadState().Pending);
+        fixture.Update.Save(fixture.Update.ReadState() with { Trial = slot });
+        var attempt = Guid.NewGuid().ToString("N");
+        fixture.WriteCandidateProof(slot, attempt);
+        fixture.ConfirmAndCommit(slot, attempt);
+        return fixture.Update.Executable(slot);
+    }
+
+    [Fact]
+    public void OrdinaryPortableShortcutKeepsItsEntryInsideLauncherVersions()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        File.Copy(Environment.ProcessPath!, Path.Combine(root.Path, "UeDtLauncher.exe"));
+        var directory = Directory.CreateDirectory(Path.Combine(root.Path, "launcher-versions", "portable")).FullName;
+        var executable = Path.Combine(directory, "UeDtLauncher.exe");
+        var config = Path.Combine(directory, "launcher.config.json");
+        File.Copy(ConsoleStreamsTests.Launcher, executable);
+        File.WriteAllText(config, "{}");
+        var result = WindowsIntegration.CreateLauncherShortcuts(config, executable,
+            Path.Combine(root.Path, "desktop"), Path.Combine(root.Path, "programs"));
+        Assert.Empty(result.Failures);
+        Assert.Equal(2, result.Paths.Count);
+        foreach (var link in result.Paths) Assert.Equal(executable, ReadShortcut(link).Item1);
     }
 
     [Fact]

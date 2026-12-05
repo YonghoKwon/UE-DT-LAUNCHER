@@ -124,6 +124,7 @@ public static class RuntimeDataPolicy
         ValidatePlan(plan);
         var root = plan.RootDirectory ?? DefaultRoot();
         root = Path.GetFullPath(root);
+        LauncherSlotPaths.CheckWrite(root);
         ValidateSeparation(root, plan.ProtectedDirectories);
         // A service's profile is different from the user host's profile. Protect both.
         ValidateSeparation(root, [ManagedLauncherPathLayout.Current().CredentialRoot,
@@ -140,7 +141,7 @@ public static class RuntimeDataPolicy
         var basePath = Environment.GetEnvironmentVariable("XDG_DATA_HOME") ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
         if (!Path.IsPathFullyQualified(basePath)) throw new RuntimeDataException();
-        return Path.Combine(basePath, "UE-DT Launcher", "RuntimeData");
+        return LauncherSlotPaths.Default(Path.Combine(basePath, "UE-DT Launcher", "RuntimeData"));
     }
 
     internal static void InspectUserRootReadOnly(LauncherConfig config)

@@ -13,6 +13,7 @@ public static class PackageExtractor
     internal static async Task ExtractAsync(string archivePath, string destinationDir, string? format, string? sevenZipPath,
         ZipIntakeLimits limits, Action<string>? log, CancellationToken cancellationToken)
     {
+        LauncherSlotPaths.CheckWriteTree(destinationDir);
         destinationDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDir));
         archivePath = Path.GetFullPath(archivePath);
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(destinationDir)!, destinationDir);
@@ -223,6 +224,7 @@ public static class PackageExtractor
             RedirectStandardError = true,
             StandardOutputEncoding = System.Text.Encoding.UTF8
         };
+        LauncherSlotPaths.SnapshotChildEnvironment(startInfo);
         foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
 
         token.ThrowIfCancellationRequested();

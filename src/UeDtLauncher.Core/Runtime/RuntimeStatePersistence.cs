@@ -40,6 +40,7 @@ internal static class RuntimeStatePersistence
 
     private static void Write<T>(string path, T value, bool runtimeSnapshot, bool overwrite = true)
     {
+        LauncherSlotPaths.CheckWrite(path);
         path=Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(directory);

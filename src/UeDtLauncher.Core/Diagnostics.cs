@@ -311,7 +311,8 @@ public static class CrashReporter
         try
         {
             var cause = exception.GetBaseException();
-            var root = logRoot ?? _logRoot ?? Path.Combine(AppContext.BaseDirectory, "logs");
+            var root = logRoot ?? _logRoot ?? LauncherSlotPaths.Default(Path.Combine(AppContext.BaseDirectory, "logs"));
+            LauncherSlotPaths.CheckWrite(root);
             Directory.CreateDirectory(root);
             var path = Path.Combine(root, $"crash-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}.json");
             var payload = new

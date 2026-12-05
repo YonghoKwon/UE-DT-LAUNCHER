@@ -20,6 +20,7 @@ internal static class ProtectedCredentialFile
 
     public static void Write(string path, byte[] plain, bool managed, bool replace)
     {
+        LauncherSlotPaths.CheckWrite(path);
         if (plain.Length > MaxBytes) throw new InvalidDataException("Credential exceeds size limit.");
         if (OperatingSystem.IsWindows()) { WriteWindows(path, plain, managed, replace); return; }
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Protected credentials support Windows and Linux.");
@@ -88,6 +89,7 @@ internal static class ProtectedCredentialFile
     public static string RepairLinux(string path, bool managed, bool apply)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Permission repair is Linux-only.");
+        if (apply) LauncherSlotPaths.CheckWrite(path);
         var owner = LinuxOwner(managed);
         using var parent = OpenDirectory(Path.GetDirectoryName(path)!, managed);
         using var handle = Handle(openat(Fd(parent), Path.GetFileName(path), NoFollow | CloseOnExec, 0));

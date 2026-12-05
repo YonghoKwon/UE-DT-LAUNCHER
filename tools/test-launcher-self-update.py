@@ -3,6 +3,7 @@
 import argparse
 import base64
 import ctypes
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -440,6 +441,145 @@ def main():
             gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
             assert build() == candidate["general"] and hash_files(protected) == protected_before
+            active = slot(second)
+            inventory = sorted(path.name for path in active.parent.iterdir())
+            manifest = read_runtime(active.parent / "manifest.json")
+            assert set(inventory) == {file["path"] for file in manifest["files"]} | {"manifest.json", "manifest.sig"}
+            payload_before = hash_files(active.parent.iterdir())
+            run(active, "run", "--no-launch", "--config", config)
+            if windows:
+                launches.append(subprocess.Popen([str(active), "gui", "--config", str(config)], cwd=portable, env=env))
+                close_window(active)
+                assert launches[-1].wait(15) == 0
+            cwd = active.parent
+            for command in (("run", "--no-launch"), ("list",), ("status",), ("doctor", "--summary"),
+                            ("install-location", "show"), ("runtime", "inspect", "--config", config, "--version", "1.0.0"),
+                            ("diagnostics", "export", "--output", root / "slot-diagnostics.zip")):
+                run(active, *command, directory=cwd)
+            for command in (("diagnostics", "export", "--output"), ("doctor", "--summary", "--output"),
+                            ("list", "--output"), ("status", "--output"), ("install-location", "set"),
+                            ("sample-config", "--output"), ("upload", "init", "--output"), ("upload", "project-init", "--output"),
+                            ("prepare-package", "--output-dir"), ("publish-package", "--resume"),
+                            ("publish-release", "--server-root"), ("release-metadata", "--output"),
+                            ("generate-manifest", "--output"), ("generate-nginx-acl", "--output"),
+                            ("sign-manifest", "--output"), ("update-catalog", "--catalog"),
+                            ("import-install", "--destination-root"), ("credential", "keygen", "--public-out"),
+                            ("generate-signing-key", "--private-key"), ("generate-signing-key", "--public-key"),
+                            ("enroll", "prepare", "--output"), ("enroll", "reset", "--session"), ("operation", "--output")):
+                result = run(active, *command, "blocked-test-output", directory=cwd, expected=1, capture_result=True)
+                assert "launcher-slot-write" in result.stderr
+
+            # Run the real upload entry point with an inert executable in place of each SSH client.
+            upload_zip = root / "slot-upload.zip"
+            with zipfile.ZipFile(upload_zip, "x") as archive:
+                archive.writestr(entry, "isolated slot upload")
+            transport = root / "inert-ssh"
+            transport.mkdir()
+            for tool in ("ssh", "scp"):
+                shutil.copy2(args.ci_reject, transport / (tool + suffix))
+            original_path = env.get("PATH")
+            env["PATH"] = str(transport)
+            try:
+                run(active, "upload", "--server", "fixture@127.0.0.1",
+                    "--remote-incoming", "/incoming", "--zip", upload_zip, "--entry-point", entry,
+                    "--project-id", "demo", "--version", "1.0.0", "--platform", platform,
+                    directory=cwd, expected=1, capture_result=True)
+            finally:
+                if original_path is None:
+                    env.pop("PATH")
+                else:
+                    env["PATH"] = original_path
+            assert any((portable / "upload-work").glob("*/payload.zip"))
+
+            # A regular portable copy in a directory named launcher-versions still discovers its adjacent config.
+            ordinary = root / "ordinary" / "launcher-versions" / "portable"
+            ordinary.mkdir(parents=True)
+            ordinary_launcher = ordinary / launcher.name
+            shutil.copy2(active, ordinary_launcher)
+            ordinary_config = ordinary / config.name
+            shutil.copy2(config, ordinary_config)
+            report = json.loads(run(ordinary_launcher, "doctor", "--summary", "--format", "json", directory=ordinary.parent))
+            assert Path(report["configPath"]) == ordinary_config and report["configReadable"] is True
+            reports = set((portable / "logs").glob("crash-*.json"))
+            run(active, "run", "--config", root / "missing-launcher-config.json", expected=1)
+            assert set((portable / "logs").glob("crash-*.json")) - reports
+            assert sorted(path.name for path in active.parent.iterdir()) == inventory
+            assert hash_files(active.parent.iterdir()) == payload_before
+            for _ in range(2):
+                start()
+                if windows:
+                    close_window(active)
+                current = state()
+                assert current["active"] == accepted["active"] and current["acceptedAttempt"] == accepted["acceptedAttempt"]
+                assert current["trial"] is None and build() == candidate["general"]
+
+            # Native app-host extraction and runtime diagnostic sockets can precede Main. Pin
+            # extraction outside the slot and disable the runtime IPC socket in this managed-path
+            # matrix, then separately verify that a managed parent can protect child extraction.
+            bundle = root / "native-bundle-extraction"
+            bundle.mkdir()
+            original_env = env.copy()
+            env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(bundle)
+            env["DOTNET_EnableDiagnostics"] = "0"
+            protected_env = env.copy()
+            directory_overrides = ("UE_DT_UI_PREFERENCES_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+                                   "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "LOCALAPPDATA",
+                                   "APPDATA", "TEMP", "TMP", "TMPDIR")
+            redirected_preferences = portable / "launcher-environment" / "UE_DT_UI_PREFERENCES_DIR"
+            redirected_preferences.mkdir(parents=True)
+            shutil.copy2(prefs / "ui-preferences.json", redirected_preferences)
+            try:
+                for key in directory_overrides:
+                    env[key] = str(cwd)
+                    if not windows and key == "XDG_CONFIG_HOME":
+                        env.pop("UE_DT_UI_PREFERENCES_DIR")
+                    launched = time.time()
+                    start()
+                    if windows:
+                        def fresh_record():
+                            report = json.loads(run(active, "doctor", "--summary", "--config", config, "--format", "json"))
+                            update = report["launcherUpdate"]
+                            return (update["result"] == "up-to-date" and update["checkedUtc"] and
+                                    datetime.fromisoformat(update["checkedUtc"]).timestamp() >= launched)
+                        wait_for(fresh_record)
+                        close_window(active)
+                    if key == "UE_DT_UI_PREFERENCES_DIR":
+                        assert any((redirected_preferences / "launcher-update-diagnostics").glob("*.json"))
+                    if not windows and key == "XDG_CONFIG_HOME":
+                        assert any((portable / "launcher-environment" / key / "UE-DT Launcher" /
+                                    "launcher-update-diagnostics").glob("*.json"))
+                    assert sorted(path.name for path in cwd.iterdir()) == inventory, key
+                    assert hash_files(cwd.iterdir()) == payload_before, key
+                    assert state()["active"] == accepted["active"] and build() == candidate["general"], key
+                    env.clear()
+                    env.update(protected_env)
+
+                env["UE_DT_AGENT_DATA_ROOT"] = str(cwd)
+                outcome = run(active, "credential", "keygen", "--storage", "portable", "--name", "slot-guard",
+                              "--key-id", "slot-guard", "--public-out", root / "guarded-device.json",
+                              expected=1, capture_result=True)
+                assert "launcher-slot-write" in outcome.stderr
+                assert not (root / "guarded-device.json").exists()
+                assert state()["active"] == accepted["active"] and hash_files(cwd.iterdir()) == payload_before
+                # A rejected explicit service location has to be corrected before restarting normally.
+                env.clear()
+                env.update(protected_env)
+                start()
+                if windows:
+                    close_window(active)
+                assert build() == candidate["general"]
+                env["UE_DT_AGENT_ENDPOINT"] = str(cwd / "missing-agent.sock")
+                run(active, "agent", "status", expected=1)
+                assert build() == candidate["general"]
+                env.pop("UE_DT_AGENT_ENDPOINT")
+                env.update(protected_env)
+                child = json.loads(run(args.ci_reject.resolve(), "--probe-protected-bundle-child", launcher, cwd))
+                assert child["version"] == candidate["general"]
+                assert sorted(path.name for path in cwd.iterdir()) == inventory
+                assert hash_files(cwd.iterdir()) == payload_before
+            finally:
+                env.clear()
+                env.update(original_env)
             stop_server(service)
             assert publish_ftp(rejection) == rejected
             service = start_server()
@@ -451,6 +591,23 @@ def main():
             assert failure["slot"]["version"] == rejected and failure["reason"] == "candidate-exited"
             assert retained["acceptedAttempt"] == accepted["acceptedAttempt"] and retained["active"] == accepted["active"]
             assert hash_files(protected) == protected_before and digest(launcher) == baseline_hash
+            stop_server(service)
+            extra = active.parent / "logs"
+            extra.mkdir()
+            try:
+                if windows:
+                    start()
+                    wait_for(lambda: window_for(launcher))
+                    report = json.loads(run(launcher, "doctor", "--summary", "--config", config, "--format", "json"))
+                    assert report["launcherUpdate"]["reason"] == "slot-inventory-fallback"
+                    close_window(launcher)
+                    assert launches[-1].wait(15) == 0
+                else:
+                    result = run(launcher, "run", "--no-launch", expected=1, capture_result=True)
+                    assert "파일 구성이 변경되어 이전 버전을 사용 중" in result.stderr
+                assert state()["active"] == accepted["active"]
+            finally:
+                extra.rmdir()
             atomic(args.ci_summary, dict(schemaVersion=1, signedReplacement=True, startupConfirmed=True,
                                          previousVersionRetained=True, protectedFilesUnchanged=True))
             print("Published launcher self-update gate passed")

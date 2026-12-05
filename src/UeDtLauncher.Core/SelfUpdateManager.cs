@@ -34,13 +34,14 @@ public static class SelfUpdateManager
                 ? BuildWindowsSwapScript(LauncherDirectory, pending.StagedDir, launcherExe, Environment.ProcessId, pendingPath, args)
                 : BuildUnixSwapScript(LauncherDirectory, pending.StagedDir, launcherExe, Environment.ProcessId, pendingPath, args);
 
-            var scriptPath = Path.Combine(Path.GetTempPath(), "uedt-self-update-" + Guid.NewGuid().ToString("N") + (OperatingSystem.IsWindows() ? ".cmd" : ".sh"));
+            var scriptPath = LauncherSlotPaths.Default(Path.Combine(Path.GetTempPath(), "uedt-self-update-" + Guid.NewGuid().ToString("N") + (OperatingSystem.IsWindows() ? ".cmd" : ".sh")));
             File.WriteAllText(scriptPath, script);
 
             var startInfo = OperatingSystem.IsWindows()
                 ? new ProcessStartInfo { FileName = "cmd.exe", ArgumentList = { "/c", scriptPath }, UseShellExecute = false, CreateNoWindow = true }
                 : new ProcessStartInfo { FileName = "/bin/sh", ArgumentList = { scriptPath }, UseShellExecute = false };
 
+            LauncherSlotPaths.SnapshotChildEnvironment(startInfo);
             Process.Start(startInfo);
             Console.WriteLine("Applying staged launcher self-update; restarting...");
             return true;

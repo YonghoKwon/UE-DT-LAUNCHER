@@ -31,6 +31,8 @@ public static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        using var slotProtection = LauncherSlotPaths.ProtectLauncherWrites();
+        using var environmentProtection = LauncherSlotPaths.ProtectEnvironmentDirectories();
         // Runtime protocol pipes are never attached to a terminal or routed through GUI/CLI initialization.
         if (args.SequenceEqual(new[] { "runtime-host", "--capability-probe" }))
         { CliErrors.ConfigureRedirectedConsole(); return RuntimeHost.RunProbe(); }
@@ -78,7 +80,7 @@ public static partial class Program
         var wantsGui = Has(args, "--gui");
         var wantsCli = Has(args, "--cli");
         var isGui = StartsGui(args);
-        CrashReporter.Install(Path.Combine(LauncherUpdateStartup.BaseDirectory, "logs"));
+        CrashReporter.Install(LauncherUpdateStartup.CrashLogDirectory(LauncherUpdateStartup.BaseDirectory));
         if (args.SequenceEqual(new[] { "--build-info" }))
         {
             MachineStdout().WriteLine(JsonSerializer.Serialize(new { version=LauncherBuildInfo.Version, edition=LauncherBuildInfo.Edition.ToString(), platform=LauncherBuildInfo.Platform },JsonFiles.Options));
@@ -121,7 +123,8 @@ public static partial class Program
                         startup?.ConfigPath, startup is not null);
                 if (!isTrial && instance is null) return 0;
                 var executableName = Path.GetFileName(Environment.ProcessPath);
-                if (OperatingSystem.IsWindows() && executableName is ("UeDtLauncher.exe" or "UeDtLauncher.Developer.exe"))
+                if (OperatingSystem.IsWindows() && executableName is ("UeDtLauncher.exe" or "UeDtLauncher.Developer.exe") &&
+                    LauncherSlotPaths.Find(LauncherUpdateStartup.BaseDirectory) is null)
                     WindowsIntegration.CleanInterruptedLauncherShortcuts(LauncherUpdateStartup.BaseDirectory, executableName);
                 return BuildAvaloniaApp()
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)
@@ -168,7 +171,7 @@ public static partial class Program
     }
 
     internal static string ClientConfigPath(string[] args) =>
-        Get(CliArgs(args, Has(args, "--cli")), "--config") ?? "launcher.config.json";
+        Get(CliArgs(args, Has(args, "--cli")), "--config") ?? LauncherSlotPaths.Default("launcher.config.json");
 
     // Returns true when running on Linux with neither X11 (DISPLAY) nor Wayland (WAYLAND_DISPLAY) available.
     internal static bool GuiUnavailable(bool isLinux, string? display, string? wayland)
@@ -255,6 +258,7 @@ public static partial class Program
                     !PrintCommandHelp(command, Console.Out)) PrintHelp();
                 return 0;
             }
+            CheckExplicitWritePaths(command, args);
 
             return command switch
             {
@@ -300,6 +304,24 @@ public static partial class Program
             CrashReporter.Report(ex, "cli-command:" + supportId);
             return 1;
         }
+    }
+
+    private static void CheckExplicitWritePaths(string command, string[] args)
+    {
+        foreach (var option in new[] { "--output", "--public-out" })
+            if (Get(args, option) is { } path) LauncherSlotPaths.Writable(path);
+        foreach (var option in new[] { "--output-dir", "--destination-root", "--server-root", "--resume", "--cache" })
+            if (Get(args, option) is { } path) LauncherSlotPaths.WritableTree(path);
+
+        if (command == "generate-signing-key")
+        {
+            if (Get(args, "--private-key") is { } privateKey) LauncherSlotPaths.Writable(privateKey);
+            if (Get(args, "--public-key") is { } publicKey) LauncherSlotPaths.Writable(publicKey);
+        }
+        if (command == "update-catalog" && Get(args, "--catalog") is { } catalog) LauncherSlotPaths.Writable(catalog);
+        if (command == "enroll" && string.Equals(args.ElementAtOrDefault(1), "reset", StringComparison.OrdinalIgnoreCase) &&
+            Get(args, "--session") is { } session)
+            LauncherSlotPaths.Writable(session);
     }
 
 }

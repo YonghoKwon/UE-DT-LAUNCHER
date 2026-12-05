@@ -114,7 +114,7 @@ internal static class EnrollmentWizard
     {
         try
         {
-            using var probe = new FileStream(Path.Combine(Path.GetTempPath(), $"ue-dt-{Guid.NewGuid():N}.tmp"),
+            using var probe = new FileStream(LauncherSlotPaths.Default(Path.Combine(Path.GetTempPath(), $"ue-dt-{Guid.NewGuid():N}.tmp")),
                 FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
             probe.WriteByte(0);
         }

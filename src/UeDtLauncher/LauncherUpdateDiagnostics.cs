@@ -41,7 +41,7 @@ internal static class LauncherUpdateDiagnostics
         LauncherUpdateReason.Ready => "ready",
         LauncherUpdateReason.UpToDate => "up-to-date",
         LauncherUpdateReason.Cancelled => "cancelled",
-        LauncherUpdateReason.Fallback => "fallback",
+        LauncherUpdateReason.Fallback or LauncherUpdateReason.SlotInventoryFallback => "fallback",
         _ => "failed"
     };
     private static string ReasonCode(LauncherUpdateReason reason) =>
@@ -142,6 +142,7 @@ internal static class LauncherUpdateDiagnostics
         var directory = fallback
             ? Path.Combine(root, DirectoryName + "-" + Hash(owner))
             : Path.Combine(Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!, DirectoryName);
+        if (create) LauncherSlotPaths.Writable(directory);
         ProtectedCredentialFile.CheckAncestors(directory);
         if (!create && !Directory.Exists(directory)) return null;
         if (fallback)

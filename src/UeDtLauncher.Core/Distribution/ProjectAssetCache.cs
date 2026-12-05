@@ -26,6 +26,7 @@ public static class ProjectAssetCache
     {
         try
         {
+            LauncherSlotPaths.CheckWrite(current);
             var unused = new DirectoryInfo(Path.GetDirectoryName(current)!).EnumerateFiles()
                 .Where(file => file.FullName != current && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
                     System.Text.RegularExpressions.Regex.IsMatch(file.Name, @"\A[0-9a-f]{64}\.(png|jpg)\z"))
@@ -41,6 +42,7 @@ public static class ProjectAssetCache
         if (asset is null) return null;
         try
         {
+            LauncherSlotPaths.CheckWrite(cacheRoot);
             var target = Target(asset, cacheRoot);
             if (target is null) return null;
             var uri = new Uri(asset.Url); LauncherConfigValidator.ValidateUrl(config, uri, "project image");

@@ -22,7 +22,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
         var layout = ManagedLauncherPathLayout.Current();
         _operations = new OperationRegistry(Path.Combine(layout.StateRoot, "operations"));
         foreach (var path in new[] { layout.ConfigRoot, layout.StateRoot, layout.AppsRoot, layout.LogRoot, layout.CredentialRoot })
-            Directory.CreateDirectory(path);
+            Directory.CreateDirectory(LauncherSlotPaths.Writable(path));
 
         if (OperatingSystem.IsWindows())
             await RunWindowsPipeAsync(stoppingToken);
@@ -111,7 +111,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
     [SupportedOSPlatform("macos")]
     private async Task RunUnixSocketAsync(CancellationToken stoppingToken)
     {
-        var endpoint = ManagedAgentProtocol.ResolveEndpoint();
+        var endpoint = LauncherSlotPaths.Writable(ManagedAgentProtocol.ResolveEndpoint());
         var directory = Path.GetDirectoryName(endpoint);
         if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
         if (File.Exists(endpoint)) File.Delete(endpoint);

@@ -7,6 +7,7 @@ internal static class ManagedAssetReceiver
     internal static async Task<string?> ReceiveAsync(Stream stream, string correlationId, string cacheRoot, CancellationToken token,
         RemoteProjectAsset? expected = null)
     {
+        LauncherSlotPaths.CheckWrite(cacheRoot);
         Directory.CreateDirectory(cacheRoot);
         var scratch = Path.Combine(cacheRoot, Guid.NewGuid().ToString("N") + ".part");
         string? hash = null, extension = null; long total = 0, received = 0;

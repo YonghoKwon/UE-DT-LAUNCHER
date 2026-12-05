@@ -69,9 +69,7 @@ public static class WindowsIntegration
             _ => (null, null)
         };
         if (label is null) return new([], [new("launcher", "launcher-unavailable")]);
-        var launcherDirectory = Directory.GetParent(executable!)!;
-        if (launcherDirectory.Parent is { Name: PortableLauncherUpdate.VersionsDirectory, Parent: { } fixedRoot })
-            executable = Path.Combine(fixedRoot.FullName, fileName!);
+        executable = LauncherSlotPaths.BootstrapExecutable(executable);
         if (!File.Exists(executable)) return new([], [new("launcher", "launcher-unavailable")]);
         if (!SupportsConfigBoundShortcuts(executable!))
             return new([], [new("launcher", "shortcut-launcher-upgrade-required")]);
@@ -97,6 +95,7 @@ public static class WindowsIntegration
                 var path = Path.Combine(folder, linkName);
                 var code = LinkFailure(() =>
                 {
+                    LauncherSlotPaths.CheckWrite(folder);
                     _ = LinkFailure(() => CleanInterruptedLinks(folder, executable));
                     _ = ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!);
                 });
@@ -168,7 +167,12 @@ public static class WindowsIntegration
         {
             var executable = Path.Combine(launcherDirectory, executableName);
             foreach (var folder in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs })
-                _ = LinkFailure(() => CleanInterruptedLinks(Environment.GetFolderPath(folder), executable));
+                _ = LinkFailure(() =>
+                {
+                    var path = Environment.GetFolderPath(folder);
+                    if (!string.IsNullOrWhiteSpace(path)) LauncherSlotPaths.CheckWrite(path);
+                    CleanInterruptedLinks(path, executable);
+                });
         }
         finally { gate.ReleaseMutex(); }
     }
@@ -352,6 +356,7 @@ public static class WindowsIntegration
     }
     internal static string CreateManagedLaunchProfile(ManagedClientPresentation presentation,string root)
     {
+        LauncherSlotPaths.CheckWrite(root);
         presentation.Validate();
         var release=presentation.Selection??throw new InvalidDataException("An exact release is required for managed shortcuts.");
         var value=new {schemaVersion=3,deploymentMode="managed-agent",manifestUrl="",projectId=release.ProjectId,environment=release.Environment,channel=release.Channel,targetPlatform=release.Platform,versionPolicy="exact",requestedVersion=release.Version};
@@ -396,14 +401,14 @@ public static class WindowsIntegration
         {
             var startMenu = Environment.GetFolderPath(Environment.SpecialFolder.StartMenu);
             var folder = Path.Combine(startMenu, "Programs", integration.Publisher);
-            Directory.CreateDirectory(folder);
             CreateLauncherShortcut(Path.Combine(folder, shortcutName + ".lnk"), launcherTargetPath, arguments, integration.IconPath);
             log?.Invoke("Integration", "Start menu shortcut created.", null);
         }
 
         if (integration.RegisterAppEntry)
         {
-            var registrationPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(launcherTargetPath))!, "windows-app-registration.txt");
+            var registrationPath = LauncherSlotPaths.Default(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(launcherTargetPath))!, "windows-app-registration.txt"));
+            LauncherSlotPaths.CheckWrite(registrationPath);
             File.WriteAllText(registrationPath,
                 $"AppName={integration.AppName}{Environment.NewLine}" +
                 $"Publisher={integration.Publisher}{Environment.NewLine}" +
@@ -415,6 +420,7 @@ public static class WindowsIntegration
 
     internal static string CreateLaunchProfile(LauncherConfig config, string version, string root)
     {
+        LauncherSlotPaths.CheckWrite(root);
         ReleaseSidecar.Segment(version);
         var clone = JsonSerializer.SerializeToNode(config, JsonFiles.Options)!.AsObject();
         clone["installDir"] = config.VersionedInstallRoot ?? config.InstallDir;
@@ -451,6 +457,7 @@ public static class WindowsIntegration
     {
         // Never overwrite or delete an existing user/legacy shortcut.
         if (File.Exists(shortcutPath)) return;
+        LauncherSlotPaths.CheckWrite(shortcutPath);
         Directory.CreateDirectory(Path.GetDirectoryName(shortcutPath)!);
         var shellType = Type.GetTypeFromProgID("WScript.Shell") ?? throw new PlatformNotSupportedException("Windows shortcut support is unavailable.");
         dynamic shell = Activator.CreateInstance(shellType)!;
