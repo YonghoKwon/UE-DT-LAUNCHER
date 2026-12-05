@@ -39,8 +39,18 @@ profile_out="$HOME/profile-out/company-enrollment.json"
 1. **운영자 / Linux 서버 Bash**. 운영 계정으로 `mkdir -p -- "$HOME/uedt-upload"`를 실행합니다. 전송 담당자는 승인된 `ue-dt-server-rhel84.tar.gz`를 운영 계정 홈의 `uedt-upload`에 바이너리 모드로 올립니다. 같은 승인 소스의 [번들 준비 도구](../../scripts/prepare-server-bundle.sh)를 LF 줄바꿈 그대로 운영 계정 홈에 전달합니다. 이전 번들의 도구를 사용한다면 그 파일의 승인된 경로를 지정하세요.
 
    ```bash
-   version=1.2.0  # 반입한 버전으로 변경
+   version=1.1.4  # 반입한 버전으로 변경
+   ```
+
+   같은 Bash에서 아래 한 줄로 승인 해시를 입력합니다.
+
+   ```bash
    read -r -p '승인 채널에서 받은 서버 번들 SHA-256: ' expected
+   ```
+
+   입력이 끝나면 같은 Bash에서 번들을 준비합니다.
+
+   ```bash
    bash "$HOME/prepare-server-bundle.sh" "$version" "$expected" &&
      cd -- "$HOME/uedt-bundle/release-$version/ue-dt-server-rhel84" &&
      cp -n dt-setup.conf.example dt-setup.conf
@@ -97,6 +107,11 @@ config=/dt/config-approved/dt-setup-cutover.conf
 
 ```bash
 read -r -p '검증할 이전 정적 URL: ' legacy_url
+```
+
+같은 Bash에서 입력한 URL을 조회합니다.
+
+```bash
 curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$legacy_url"
 ```
 
@@ -183,8 +198,7 @@ fi
 **시스템 관리자 / Linux 서버의 저장소 루트**에서 검증된 self-contained 게시본, 서버 설정, 서명키 원본 및 검토한 nginx 설정을 준비합니다. 아래 인수는 승인된 사전 준비 디렉터리의 예입니다. 제품의 예시 HTTP 설정은 조회·다운로드용 본문 제한이 있으므로 서명 HTTP 업로드를 사용할 배치에는 [릴리스 설정](release.md#선택형-서명-http-업로드)을 먼저 확인하세요.
 
 ```bash
-sudo bash ./scripts/install-server.sh --apply /srv/uedt-input/server /srv/uedt-input/launcher \
-  /srv/uedt-input/config /srv/uedt-input/keys /srv/uedt-input/ue-dt.conf
+sudo bash ./scripts/install-server.sh --apply /srv/uedt-input/server /srv/uedt-input/launcher /srv/uedt-input/config /srv/uedt-input/keys /srv/uedt-input/ue-dt.conf
 ```
 
 생성된 배치와 unit을 확인하고 출력에 따라 관리자가 기동합니다. nginx 구문 및 서비스 상태, 공개 Catalog의 401과 승인 PC의 인증 조회를 확인합니다. 경로 충돌 또는 파일시스템 오류가 나오면 원본·기존 unit을 보존하고 설치 출력의 실패 경로를 검토합니다.

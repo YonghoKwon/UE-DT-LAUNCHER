@@ -7,16 +7,17 @@
 | 기준 → 목표 | `1.1.3` → `1.1.4` |
 | 승인 Release · SHA-256 | 승인된 1.1.4 Release와 별도 승인 기록의 서버 번들 SHA-256을 준비합니다. Release의 `ue-dt-server-rhel84.tar.gz.sha256`과 대조합니다. |
 | 서버 / 운영 계정 | `<비root 운영 계정>@<배포 서버>` |
-| 서버 경로 | 아래 서버 값 블록을 채웁니다. SSH에서 `readlink -f -- "$SITE_ACTIVE"`와 `ls -ld -- "$SITE_UPLOAD" "$SITE_CONFIG" "$SITE_HEAD"`로 현재 경로를 확인합니다. |
+| 서버 경로 | 활성 게시 링크·서버 JSON·저장소 HEAD. 경로를 모르면 [2단계 경로 찾기](#서버-경로-찾기)부터 실행합니다. |
+| 대상 등록 ID | 서버 콘솔 13 또는 `client list`에서 PC1·PC2·Linux의 실제 등록 ID를 확인합니다. 앞의 세 기기를 빠짐없이 지정합니다. |
 | Windows PC1 / PC2 | 각 PC의 등록 사용자와 기존 바로가기를 사용합니다. 아래 Windows 값 블록을 채웁니다. 6단계 첫 블록에서 실제 EXE와 설정을 찾습니다. |
 | Linux | 아래 Linux 값 블록을 채웁니다. `id -un`, `command -v UeDtLauncher`, 기존 시작 스크립트의 `--config` 또는 5단계 검색으로 현재 값을 확인합니다. |
 
-서버 값 · 2단계에서 SSH 접속 직후 같은 Bash에 붙여 넣습니다. 한 줄 반영 도구는 운영자 홈의 `uedt-upload`를 사용합니다. `PC_IDS`는 확인할 등록 ID를 공백으로 구분합니다.
+서버 값 · 2단계에서 SSH에 접속한 같은 Bash에 붙여 넣습니다. 경로를 모르면 먼저 2단계의 경로 찾기를 실행합니다. 한 줄 반영 도구는 운영자 홈의 `uedt-upload`를 사용합니다. `PC_IDS`에 PC1, PC2, Linux의 서로 다른 등록 ID 3개를 공백으로 구분해 넣습니다. 빈 값, 누락 또는 폐기는 확인 실패입니다.
 
 ```bash
 V='1.1.4'
 SHA='<승인된 서버 번들 SHA-256>'
-PC_IDS=''
+PC_IDS='' # 콘솔 13에서 확인한 PC1 PC2 Linux의 실제 등록 ID
 SITE_UPLOAD="$HOME/uedt-upload"
 SITE_ACTIVE='<활성 게시 링크의 절대 경로>'
 SITE_CONFIG='<서버 JSON의 절대 경로>'
@@ -70,7 +71,7 @@ flowchart LR
 
 ## 1. 받을 파일과 FTP 전송
 
-배포 담당자가 승인된 Release에서 여섯 파일을 받아 서버의 `~/uedt-upload`에 동일한 이름으로 바이너리 모드로 전송합니다.
+배포 담당자가 승인된 Release에서 여섯 파일을 받아 서버의 `SITE_UPLOAD`에 동일한 이름으로 바이너리 모드로 전송합니다.
 
 | 파일 | 용도 |
 |---|---|
@@ -92,6 +93,39 @@ ssh '<비root 운영 계정>@<배포 서버>'
 ```
 
 로그인 뒤 운영 계정의 Bash가 열렸는지 확인합니다. 실패하면 SSH 화면의 계정과 인증 메시지를 확인합니다.
+
+### 서버 경로 찾기
+
+현재 경로를 모를 때만 운영 계정의 SSH Bash에서 실행합니다. dt-setup 설치에서는 보통 `/dt`로 바로 찾습니다. 설치 상위 경로가 다르면 아래 `SITE_SEARCH_ROOT`만 먼저 바꿉니다. 활성 링크·서버 JSON·저장소 HEAD를 모두 확인해 같은 설치의 값이 로그에 출력됐는지 봅니다. 승인된 수동 배치는 서비스 관리자의 기동 명령과 `--config`에서 서버 JSON을 확인합니다.
+
+```bash
+SITE_SEARCH_ROOT=/dt
+find_server_paths() (
+    umask 077
+    log=$(mktemp "$HOME/uedt-server-paths.XXXXXXXX.log" 2>/dev/null) || {
+        printf '❌ 서버 경로 · 로그 생성 실패\n'; exit 1;
+    }
+    find -H "$SITE_SEARCH_ROOT" -maxdepth 5 -type l -name dt-current -print0 2>>"$log" |
+        while IFS= read -r -d '' active; do
+            [[ $(basename -- "$(dirname -- "$active")") == publish ]] || continue
+            root=$(dirname -- "$(dirname -- "$active")")
+            config="$root/config/server.json"
+            [[ -x $active/server-linux-x64/UeDtLauncher.DistributionServer &&
+               -x $active/linux-x64/UeDtLauncher && -f $config && -r $config ]] || continue
+            head=$(python3 -c 'import json,os,sys; root=json.load(open(sys.argv[1], encoding="utf-8"))["root"]; print(os.path.join(root,"authority","HEAD")) if os.path.isabs(root) else sys.exit("서버 JSON의 root는 절대 경로여야 합니다.")' "$config" 2>>"$log") || continue
+            [[ -f $head && -r $head ]] || continue
+            printf 'SITE_ACTIVE=%q\nSITE_CONFIG=%q\nSITE_HEAD=%q\n\n' "$active" "$config" "$head"
+        done >>"$log"
+    case $(grep -c '^SITE_ACTIVE=' "$log") in
+        1) printf '✅ 서버 경로 세 가지 확인 · %s\n' "$log" ;;
+        0) printf '❌ 서버 경로 · 활성 게시본·서버 JSON·HEAD를 한 세트로 찾지 못함 · %s\n' "$log"; exit 1 ;;
+        *) printf '❌ 서버 경로 · 여러 설치 후보가 있음 · %s\n' "$log"; exit 1 ;;
+    esac
+)
+find_server_paths
+```
+
+`✅`이면 로그의 세 값을 상단 서버 값 블록에 옮깁니다. 후보가 여러 개면 사용자 서비스의 `systemctl --user status ue-dt-distribution.service`와 설치 인계서에서 활성 설치를 대조합니다. 권한 또는 저장소 오류는 로그를 확인합니다.
 
 맨 위 서버 값 블록을 먼저 실행한 뒤, 같은 Bash에서 아래 확인 블록을 실행합니다. 1.1.3 게시본의 `overview`를 우선 사용합니다. 해당 명령이 없는 게시본에서는 승인 해시를 확인한 번들의 조회 도구를 사용합니다.
 
@@ -115,6 +149,10 @@ overview_report() (
     active=$SITE_ACTIVE
     server="$active/server-linux-x64/UeDtLauncher.DistributionServer"
     overview_read() {
+        if [[ -z ${PC_IDS//[[:space:]]/} ]]; then
+            printf '상단 PC_IDS에 PC1·PC2·Linux의 등록 ID를 지정하세요.\n'
+            return 1
+        fi
         progress 1 0 '활성 서버 확인'
         readlink -f -- "$active" && systemctl --user is-active ue-dt-distribution.service &&
             "$active/linux-x64/UeDtLauncher" --build-info >"$scratch/build.json" || return 1
@@ -139,6 +177,7 @@ overview_report() (
         progress 3 67 '대상 버전과 권한 대조'
         PYTHONIOENCODING=utf-8 python3 - "$scratch/build.json" "$scratch/projects.json" "$scratch/clients.json" "$expected" "$PC_IDS" <<'PY'
 import json
+import re
 import sys
 
 build, projects, clients_report = [json.load(open(path, encoding="utf-8")) for path in sys.argv[1:4]]
@@ -155,10 +194,16 @@ for platform in ("windows-x64", "linux-x64"):
     if track.get("recommendedRelease") != release or track.get("recommendedVersion") != expected:
         errors.append("{} 권장판: {} / 기대 {}".format(platform, track.get("recommendedRelease"), release))
 section = clients_report["clients"]
-clients = {row["clientId"]: row for row in section["data"] if row["revoked"] is False}
+all_clients = {row["clientId"]: row for row in section["data"]}
+clients = {name: row for name, row in all_clients.items() if row["revoked"] is False}
 if section["verdict"] != "정상" or not clients:
     errors.append("등록 PC 확인: " + section["summary"])
-missing = set(sys.argv[5].split()) - clients.keys()
+target_ids = sys.argv[5].split()
+if len(target_ids) != 3 or len(set(target_ids)) != 3 or any(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) is None for name in target_ids):
+    errors.append("PC_IDS에는 PC1·PC2·Linux의 서로 다른 등록 ID 3개가 필요합니다.")
+missing = set(target_ids) - all_clients.keys()
+revoked = (set(target_ids) & all_clients.keys()) - clients.keys()
 def can_update(row):
     return row["hasLauncherTrack"] is True and any(
         (grant["projectId"], grant["environment"], grant["channel"]) == ("ue-dt-launcher", "prod", "stable")
@@ -166,7 +211,9 @@ def can_update(row):
 
 ungranted = {name for name, row in clients.items() if not can_update(row)}
 if missing:
-    errors.append("확인할 PC 누락 또는 폐기: " + ", ".join(sorted(missing)))
+    errors.append("대상 PC 누락: " + ", ".join(sorted(missing)))
+if revoked:
+    errors.append("대상 PC 폐기 또는 활성 상태 미확인: " + ", ".join(sorted(revoked)))
 if ungranted:
     errors.append("런처 트랙 권한 누락: {} · 대상 버전 {}".format(", ".join(sorted(ungranted)), expected))
 if errors:
@@ -187,7 +234,7 @@ PY
 overview_report '1.1.3'
 ```
 
-**정상** · `✅ overview · 서버·양 OS 권장판 1.1.3 · 등록 PC 권한 정상`. 로그에서 활성 경로, 프로젝트와 등록 PC를 확인할 수 있습니다. 폴더별 용량은 별도로 `overview --section disk`를 실행합니다. **실패 시** · 서비스, 전송, 승인 해시와 로그의 오류를 확인합니다. 런처 권한만 누락된 경우 한 줄 반영 미리보기에서 추가 대상을 대조하고 승인합니다.
+**정상** · `✅ overview · 서버·양 OS 권장판 1.1.3 · 등록 PC 권한 정상`. 로그에서 활성 경로, 프로젝트와 등록 PC를 확인할 수 있습니다. 폴더별 용량은 별도로 `overview --section disk`를 실행합니다. **실패 시** · 서비스, 전송, 승인 해시와 로그의 오류를 확인합니다. 대상 등록 ID가 비었거나 누락·폐기이면 콘솔 13에서 실제 대상을 확인한 뒤 다시 조회합니다. 런처 권한만 누락된 경우 한 줄 반영 미리보기에서 추가 대상을 대조하고 승인합니다.
 
 ## 서버 한 줄 반영
 
@@ -218,10 +265,28 @@ overview_report "$V"
 Linux PC의 **설정 파일을 소유한 등록 계정**으로 로그인합니다. 다른 계정은 기존 등록 키를 읽을 수 없습니다. 현재 실행기나 시작 스크립트에서 `--config`를 확인합니다. 상단의 Linux 값 블록을 먼저 실행합니다. 경로를 모르면 같은 Bash에서 아래 명령으로 접근 가능한 후보를 찾습니다.
 
 ```bash
-umask 077; if linux_log=$(mktemp "$HOME/uedt-linux-paths.XXXXXXXX.log" 2>/dev/null); then find "$linux_root" -xdev -type f \( -name UeDtLauncher -o -name launcher.config.json \) -print >"$linux_log" 2>/dev/null; if test -s "$linux_log"; then printf '✅ 경로 후보 · %s\n' "$linux_log"; else printf '❌ 경로 후보 확인 · %s\n' "$linux_log"; fi; else printf '❌ 사용자 홈에 로그를 생성할 수 없습니다.\n'; fi
+find_linux_paths() (
+    umask 077
+    log=$(mktemp "$HOME/uedt-linux-paths.XXXXXXXX.log" 2>/dev/null) || {
+        printf '❌ Linux 경로 · 로그 생성 실패\n'; exit 1;
+    }
+    find "$linux_root" -xdev -type f \
+        \( -name UeDtLauncher -executable -printf '런처 %p\n' -o \
+           -name launcher.config.json -readable -printf '설정 %p\n' \) >"$log" 2>/dev/null || :
+    missing=()
+    grep -q '^런처 ' "$log" || missing+=('런처')
+    grep -q '^설정 ' "$log" || missing+=('설정')
+    if ((${#missing[@]} == 0)); then
+        printf '✅ Linux 런처·설정 경로 후보 · %s\n' "$log"
+    else
+        printf '❌ Linux 경로 누락 · %s · %s\n' "${missing[*]}" "$log"
+        exit 1
+    fi
+)
+find_linux_paths
 ```
 
-**정상**은 로그의 설정 경로와 런처 경로입니다. 런처가 공용 설치본이면 실행기를 확인합니다. 둘 이상의 설정이 나오면 시작 스크립트의 `--config`와 대조합니다. 상단 값에서 계정과 경로를 확인한 뒤 같은 Bash에서 아래 블록을 실행합니다. `run --no-launch`는 DT 앱 설치·갱신을 진행할 수 있고 앱 시작은 생략합니다. 첫 호출이 런처 슬롯을 준비하고 다음 호출이 활성화합니다.
+`✅`이면 로그에서 두 경로를 확인합니다. `❌`에는 찾지 못한 종류가 표시됩니다. 공용 런처는 시작 스크립트의 실행 경로를 확인하고, 검색 루트가 다르면 실제 경로를 직접 지정합니다. 둘 이상의 설정이 나오면 시작 스크립트의 `--config`와 대조합니다. 상단 값에서 계정과 경로를 확인한 뒤 같은 Bash에서 아래 블록을 실행합니다. `run --no-launch`는 DT 앱 설치·갱신을 진행할 수 있고 앱 시작은 생략합니다. 첫 호출이 런처 슬롯을 준비하고 다음 호출이 활성화합니다.
 
 ```bash
 update_state="$(dirname -- "$launcher")/launcher-update-state/general.json"
@@ -342,7 +407,7 @@ PYTHONIOENCODING=utf-8 python3 "$HOME/uedt-bundle/release-$V/ue-dt-server-rhel84
 
 ## 부록 · 수동 재갱신
 
-원복 뒤 같은 1.1.4을 다시 적용할 승인을 받은 서버 운영자가 사용합니다. 직전 원복의 진행 기록을 보존하고 새 키 백업을 만듭니다. 새 SSH 세션이면 2단계 블록으로 `overview_report`를 먼저 정의합니다. 원복 후 권장판이 이미 바뀌었다면 이때의 1.1.3 기준 조회는 ❌를 출력합니다. 아래 세 블록은 같은 Bash에 한 블록씩 붙이며 암호가 필요한 줄은 단독 실행합니다.
+원복 뒤 같은 1.1.4을 다시 적용할 승인을 받은 서버 운영자가 사용합니다. 직전 원복의 진행 기록을 보존하고 새 키 백업을 만듭니다. 새 SSH 세션이면 2단계 블록으로 `overview_report`를 먼저 정의합니다. 원복 후 권장판이 이미 바뀌었다면 이때의 1.1.3 기준 조회는 ❌를 출력합니다. 아래 블록은 같은 Bash에 한 블록씩 붙이며 암호가 필요한 줄은 단독 실행합니다.
 
 ```bash
 umask 077
@@ -372,7 +437,21 @@ if [[ -n ${backup_dir:-} ]] && "$setup" key-backup --output "$backup_dir/signing
 **정상** · 암호를 두 번 입력하고 `✅ 새 키 백업`. **실패 시** · 암호가 같은지와 백업 폴더를 확인합니다.
 
 ```bash
-( set -o pipefail; keys=("${backup_dir:-}"/signing-*.pem); if [[ -n ${backup_dir:-} && ${#keys[@]} == 1 && -f ${keys[0]} && $(readlink -f -- "$SITE_ACTIVE") == "$previous" ]] && ( "$setup" key-verify --backup "${keys[0]}" --config "$conf" --korean-prompts --site-previous "$previous" --site-candidate "$candidate" && "$setup" update --config "$conf" --site-previous "$previous" --site-candidate "$candidate" && "$setup" verify --config "$conf" && systemctl --user is-active ue-dt-distribution.service && [[ $(readlink -f -- "$SITE_ACTIVE") == "$candidate" ]] ) >>"$reapply_log" 2>&1; then overview_report "$V" '서버 재갱신'; else printf '❌ 서버 재갱신 · 준비와 로그 확인 · %s\n' "${reapply_log:-로그 없음}"; exit 1; fi )
+verified_key=''
+verified_key_digest=''
+keys=("${backup_dir:-}"/signing-*.pem)
+```
+
+같은 Bash에서 암호를 묻는 아래 한 줄을 따로 실행합니다.
+
+```bash
+if [[ -n ${backup_dir:-} && ${#keys[@]} == 1 && -f ${keys[0]} && $(readlink -f -- "$SITE_ACTIVE") == "$previous" ]] && verified_key_digest=$(sha256sum -- "${keys[0]}" 2>>"$reapply_log") && "$setup" key-verify --backup "${keys[0]}" --config "$conf" --korean-prompts --site-previous "$previous" --site-candidate "$candidate" >>"$reapply_log" 2>&1 && [[ $(sha256sum -- "${keys[0]}" 2>>"$reapply_log") == "$verified_key_digest" ]]; then verified_key="${keys[0]}"; printf '✅ 키 백업 검증 · %s\n' "$reapply_log"; else verified_key=''; printf '❌ 키 백업 검증 · %s\n' "${reapply_log:-로그 없음}"; fi
+```
+
+`✅ 키 백업 검증` 뒤 같은 Bash에서 재갱신을 실행합니다.
+
+```bash
+( set -o pipefail; if [[ -n ${verified_key:-} && -f $verified_key && $(readlink -f -- "$SITE_ACTIVE") == "$previous" ]] && ( [[ $(sha256sum -- "$verified_key") == "$verified_key_digest" ]] && "$setup" update --config "$conf" --site-previous "$previous" --site-candidate "$candidate" && "$setup" verify --config "$conf" && systemctl --user is-active ue-dt-distribution.service && [[ $(readlink -f -- "$SITE_ACTIVE") == "$candidate" ]] ) >>"$reapply_log" 2>&1; then overview_report "$V" '서버 재갱신'; else printf '❌ 서버 재갱신 · 준비와 로그 확인 · %s\n' "${reapply_log:-로그 없음}"; exit 1; fi )
 ```
 
 **정상** · `✅ 서버 재갱신 · 서버·양 OS 권장판 1.1.4 · 등록 PC 권한 정상`. **실패 시** · 재갱신 로그와 `overview` 로그를 확인합니다. 서버가 이미 1.1.4이면 누락된 OS의 [접수·승격](release.md#검증-후-승격) 또는 [등록 PC 런처 권한](../enrollment.md#기존-pc에-런처-트랙-추가)을 완료한 다음 4단계로 최종 판정합니다. 권한에 버전 제한이 있으면 1.1.4을 허용하는지 확인합니다. 서버 갱신을 다시 시도할 때는 키를 다시 검증합니다.

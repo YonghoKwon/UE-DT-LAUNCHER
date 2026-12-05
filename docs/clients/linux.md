@@ -2,14 +2,14 @@
 
 > **이 PC에 맞게 바꿀 값**
 >
-> 승인한 아카이브·설치기·해시, 사용자 실행 폴더, PC 설정과 등록 프로필의 절대 경로를 준비합니다. 사내 ZIP에는 `launcher-linux-x64.tar.gz`와 설치기가 들어 있습니다. ZIP의 외부 해시와 내부 `launcher-linux-x64.tar.gz.sha256`를 확인한 뒤 내부 tar.gz를 설치기에 전달합니다. 아래 예시의 홈 경로는 사용자에게 쓰기·실행이 허용된 로컬 디스크 경로로 바꿀 수 있습니다.
+> 승인 Release의 `launcher-linux-x64.zip`과 `launcher-linux-x64.zip.sha256`, 사용자 실행 폴더, PC 설정과 등록 프로필의 절대 경로를 준비합니다. ZIP에는 `launcher-linux-x64.tar.gz`와 설치기가 들어 있습니다. ZIP의 외부 해시와 내부 `launcher-linux-x64.tar.gz.sha256`를 확인한 뒤 내부 tar.gz를 설치기에 전달합니다. 아래 예시의 홈 경로는 사용자에게 쓰기·실행이 허용된 로컬 디스크 경로로 바꿀 수 있습니다.
 
 로그인할 계정의 터미널에서 `id -un`, `pwd`, `printf '%s\n' "$HOME"`, `command -v UeDtLauncher`로 사용자와 현재 런처 위치를 확인합니다. 선택한 설치 위치 또는 기존 상위 경로는 `findmnt --target <경로>`와 `df -h <경로>`로 마운트와 여유 공간을 확인합니다.
 
 아래 값은 로그인한 같은 터미널에서 먼저 준비합니다. 런처 설치는 보통 2~5분이며, DT 앱은 파일 수와 전송량에 따라 더 오래 걸립니다. 진행률과 로그가 갱신되는 동안 기다립니다.
 
 ```bash
-archive=./linux-x64.tar.gz
+archive=./launcher-linux-x64.tar.gz
 installer=./install-linux-portable.py
 install_dir="$HOME/uedt/launcher"
 launcher="$install_dir/UeDtLauncher"
@@ -20,7 +20,7 @@ destination="$HOME/uedt/apps-new"
 
 ## 설치와 실행
 
-**Linux 사용자 / x86-64 PC 터미널**. 승인받은 `linux-x64.tar.gz`, `install-linux-portable.py`, 독립된 신뢰 경로의 SHA-256을 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 기본 경로를 사용할 경우 `/dt/uedt/launcher`의 사용자 소유·쓰기 권한을 먼저 확인하세요.
+**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`를 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 기본 경로를 사용할 경우 `/dt/uedt/launcher`의 사용자 소유·쓰기 권한을 먼저 확인하세요.
 
 신규 등록은 서버에서 받은 `company-enrollment.json`을 실행 파일 옆에 둡니다. 새 PC나 새 설정으로 다시 등록하는 경우에는 [PC 등록](../enrollment.md#완전히-새로-등록하는-경우)의 이름과 요청 절차를 사용합니다. 상단 값 블록을 실행한 동일 Bash에서 다음 한 줄로 승인 해시를 입력합니다.
 

@@ -102,7 +102,17 @@ Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 
 .\UeDtLauncher.exe upload check --profile .\upload.profile.json | Out-Host
 .\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.0 --dry-run | Out-Host
 .\UeDtLauncher.exe upload --profile .\upload.profile.json --project-profile .\project.json --zip .\Demo.zip --version 1.2.0 | Out-Host
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```powershell
 $uploadId = Read-Host '출력된 업로드 ID'
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```powershell
 .\UeDtLauncher.exe upload status --profile .\upload.profile.json --upload-id $uploadId --wait | Out-Host
 ```
 
@@ -113,7 +123,17 @@ $uploadId = Read-Host '출력된 업로드 ID'
 args=(--profile ./upload.profile.json --project-profile ./project.json --zip ./Demo.zip --version 1.2.0)
 ./UeDtLauncher upload "${args[@]}" --dry-run
 ./UeDtLauncher upload "${args[@]}"
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 read -r -p '출력된 업로드 ID: ' upload_id
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```bash
 ./UeDtLauncher upload status --profile ./upload.profile.json --upload-id "$upload_id" --wait
 ```
 
@@ -133,7 +153,17 @@ read -r -p '출력된 업로드 ID: ' upload_id
 
 ```bash
 "$server" client-upload grant --client dev-pc --dry-run --config "$config"
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 read -r -p '미리보기 fingerprint: ' fingerprint
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```bash
 "$server" client-upload grant --client dev-pc --confirm "$fingerprint" --config "$config"
 "$server" client-upload list --config "$config"
 ```
@@ -152,6 +182,11 @@ $params = @('--project-profile', '.\project.json', '--version', '1.2.0', '--sour
 
 ```powershell
 $savedWork = Read-Host 'Saved work 경로'
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```powershell
 .\UeDtLauncher.exe publish-package --resume $savedWork --config .\launcher.config.json | Out-Host
 ```
 
@@ -159,6 +194,11 @@ $savedWork = Read-Host 'Saved work 경로'
 
 ```bash
 read -r -p '정확한 incoming 폴더명: ' incoming
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```bash
 "$server" release accept --incoming-name "$incoming" --no-promote --config "$config"
 ```
 
@@ -170,6 +210,11 @@ read -r -p '정확한 incoming 폴더명: ' incoming
 
 ```bash
 read -r -p 'FTP 업로드 ID: ' ftp_id
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```bash
 "$server" release accept --ftp-upload-id "$ftp_id" --reason '개발자 exact 실행 확인' --config "$config"
 ```
 
@@ -178,7 +223,17 @@ read -r -p 'FTP 업로드 ID: ' ftp_id
 ```bash
 track=(--project-id demo --environment prod --channel stable --platform windows-x64)
 "$server" promotion inspect "${track[@]}" --config "$config"
+```
+
+같은 창에서 다음 한 줄을 실행해 입력하거나 암호를 확인합니다.
+
+```bash
 read -r -p '현재 revision: ' revision
+```
+
+입력 후 같은 창에서 계속합니다.
+
+```bash
 "$server" promote "${track[@]}" --version 1.2.0 --expected-revision "$revision" \
   --reason '개발자 exact 실행 확인' --config "$config"
 ```

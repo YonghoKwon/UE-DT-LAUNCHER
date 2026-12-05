@@ -213,6 +213,11 @@ PC는 위 `enroll finish`에서 새 저장 이름을 지정해 보호 설정을 
 
 ```bash
 "$server" client add-launcher-track --dry-run --config "$config"
+```
+
+대상을 확인한 뒤 같은 Bash에서 아래 한 줄만 실행하고 승인합니다.
+
+```bash
 "$server" client add-launcher-track --config "$config"
 ```
 
