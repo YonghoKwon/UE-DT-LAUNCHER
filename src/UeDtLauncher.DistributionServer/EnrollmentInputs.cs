@@ -181,14 +181,14 @@ internal sealed record EnrollmentInputs(List<EnrollmentCandidate> Candidates, Li
         if (bundle.Ipv4Addresses.Any(value => !IPAddress.TryParse(value, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
             ip.ToString() != value || IPAddress.IsLoopback(ip) || ip.GetAddressBytes() is [169, 254, _, _]))
             throw new EnrollmentInputException(["Invalid observed IPv4 address."]);
-        return (bundle, label, Convert.ToHexString(SHA256.HashData(bytes)), identity, modified);
+        return (bundle, label, EnrollmentRejection.RequestDigest(bytes), identity, modified);
     }
 
     internal static async Task<bool> MatchesBundleFileAsync(FileStream stream, string identity, string digest)
     {
         if (MaintenanceStorage.RegularFileIdentity(stream) != identity) return false;
         stream.Position = 0;
-        return Convert.ToHexString(SHA256.HashData(await ReadBoundedAsync(stream, MaxBundleBytes))) == digest;
+        return EnrollmentRejection.RequestDigest(await ReadBoundedAsync(stream, MaxBundleBytes)) == digest;
     }
 
     private static async Task<(byte[] Bytes, string? Identity, DateTime Modified)> ReadBundleFileAsync(string path, bool captureIdentity)

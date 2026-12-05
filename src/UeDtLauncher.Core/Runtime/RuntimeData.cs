@@ -136,8 +136,9 @@ public static class RuntimeDataPolicy
 
     internal static string DefaultRoot()
     {
-        var basePath = OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) :
-            Environment.GetEnvironmentVariable("XDG_DATA_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        if (OperatingSystem.IsWindows()) return Path.Combine(WindowsPortableStorage.LocalDataRoot(), "RuntimeData");
+        var basePath = Environment.GetEnvironmentVariable("XDG_DATA_HOME") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
         if (!Path.IsPathFullyQualified(basePath)) throw new RuntimeDataException();
         return Path.Combine(basePath, "UE-DT Launcher", "RuntimeData");
     }

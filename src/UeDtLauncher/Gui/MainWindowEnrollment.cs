@@ -11,6 +11,8 @@ public sealed partial class MainWindow
     internal Action<string>? BindActivationConfiguration { get; set; }
     private bool CanOpenEnrollment => OperatingSystem.IsWindows() && _configurationError is FileNotFoundException &&
         File.Exists(EnrollmentProfilePath);
+    private bool MissingEnrollmentProfile => _configurationError is FileNotFoundException &&
+        EnrollmentWizard.IsRegistrationProfileMissing(LauncherUpdateStartup.BaseDirectory, ConfigPath);
 
     private Task OpenEnrollmentAsync() => OpenEnrollmentAsync(EnrollmentProfilePath);
 
@@ -28,6 +30,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetLiveSetting(stepStatus, AutomationLiveSetting.Polite);
         var nameLabel = new TextBlock { Text = "PC 이름" };
         var name = Identify(new TextBox { Watermark = "예: lab-pc01", MaxLength = 60 }, "enrollment-pc-name", "PC 이름");
+        var nameGuidance = Muted(EnrollmentWizard.NameGuidance, 13);
         var status = Identify(new SelectableTextBlock { TextWrapping = TextWrapping.Wrap }, "enrollment-status", "등록 상태");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var copyFeedback = Identify(Muted("", 14), "enrollment-copy-feedback", "경로 복사 결과");
@@ -36,8 +39,11 @@ public sealed partial class MainWindow
             "enrollment-request-path", "전달할 등록 요청 파일");
         var prepare = new Button { Content = "등록 요청 만들기", IsEnabled = false };
         var finish = new Button { Content = "전달 후 등록 확인", IsEnabled = false, IsVisible = false };
-        var switchShortcuts = Identify(new Button { Content = "이 설정으로 바로가기 전환", IsVisible = false },
-            "enrollment-switch-shortcuts", "이 설정으로 바로가기 전환");
+        const string resetLabel = "요청 다시 만들기";
+        var reset = Identify(new Button { Content = resetLabel, IsVisible = false }, "enrollment-reset", resetLabel);
+        var publish = Identify(new Button { Content = "공개 요청 파일 만들기", IsVisible = false }, "enrollment-publish", "공개 요청 파일 만들기");
+        const string rejectionLabel = "서버 거절 결과 입력";
+        var rejection = Identify(new Button { Content = rejectionLabel, IsVisible = false }, "enrollment-rejection", rejectionLabel);
         var copyRequest = Identify(SecondaryButton("요청 파일 경로 복사", async (_, _) => await CopyPathAsync(request.Text), 40),
             "enrollment-copy-request-path", "요청 파일 경로 복사");
         var report = Identify(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, IsVisible = false },
@@ -50,8 +56,8 @@ public sealed partial class MainWindow
         var stepList = new WrapPanel { Children = { steps[0], steps[1], steps[2] } };
         foreach (var label in steps) label.Margin = new Thickness(0, 0, 18, 0);
         var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12,
-            Children = { profileSummary, profileDetails, stepList, stepStatus, nameLabel, name, prepare, request,
-                copyRequest, finish, switchShortcuts, status, report, copyReport, copyFeedback } };
+            Children = { profileSummary, profileDetails, stepList, stepStatus, nameLabel, name, nameGuidance, prepare, request,
+                copyRequest, publish, finish, rejection, reset, status, report, copyReport, copyFeedback } };
         dialog.Content = new ScrollViewer { Content = panel };
         var output = ConfigPath;
         var directory = output + ".enrollment";
@@ -60,6 +66,7 @@ public sealed partial class MainWindow
         var busy = false;
         EnrollmentProfile? displayedProfile = null;
         EnrollmentPreparation? displayedRequest = null;
+        string? verifiedRejection = null;
         dialog.Closing += (_, args) => args.Cancel = busy;
 
         void ShowStep(int step)
@@ -128,10 +135,12 @@ public sealed partial class MainWindow
                     if (session.Profile != profile) throw new InvalidDataException("Enrollment profile changed.");
                     name.Text = session.Bundle.ClientId;
                     name.IsReadOnly = true;
-                    var prepared = await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, directory, displayedProfile);
+                    var prepared = await EnrollmentWizard.PrepareAsync(profilePath, session.Bundle.ClientId, directory, displayedProfile,
+                        publishRequest: false);
                     string? previousReport;
                     try { previousReport = await EnrollmentWizard.PreviousFailedReportPathAsync(session, output, prepared.RequestSha256); }
                     finally { ShowRequest(prepared); }
+                    if (session.Confirmed) reset.IsVisible = rejection.IsVisible = false;
                     if (previousReport is not null)
                     {
                         ShowStep(3);
@@ -140,6 +149,8 @@ public sealed partial class MainWindow
                         status.Text = "이전 등록을 확인하지 못했습니다. 관리자의 승인과 사내망 연결을 확인한 뒤 다시 확인하세요.";
                     }
                 }
+                else if (await EnrollmentWizard.ReadInterruptedResetAsync(profile, sessionPath) is { } interrupted)
+                    ShowRequest(interrupted);
                 else prepare.IsEnabled = true;
             }
             catch (CliArgumentException error) { status.Text = error.Message; }
@@ -150,13 +161,24 @@ public sealed partial class MainWindow
         void ShowRequest(EnrollmentPreparation result)
         {
             displayedRequest = result;
+            name.Text = result.ClientName;
             name.IsReadOnly = true;
             prepare.IsEnabled = prepare.IsVisible = false;
-            request.Text = result.RequestPath;
-            request.IsVisible = copyRequest.IsVisible = true;
-            finish.IsEnabled = finish.IsVisible = true;
+            nameGuidance.IsVisible = false;
+            var canDeliver = result.Published && !result.InterruptedReset;
+            request.Text = canDeliver ? result.RequestPath : null;
+            request.IsVisible = copyRequest.IsVisible = canDeliver;
+            finish.IsEnabled = finish.IsVisible = canDeliver;
+            publish.IsVisible = !result.Published && !result.InterruptedReset;
+            rejection.IsVisible = result.Published;
+            reset.IsVisible = true;
             ShowStep(2);
-            status.Text = result.HasObservation
+            status.Text = result.InterruptedReset
+                ? result.Published ? "초기화가 중단됐습니다. 서버 거절 결과를 다시 입력한 뒤 초기화를 마치세요."
+                    : "초안 초기화가 중단됐습니다. 요청 다시 만들기를 눌러 마치세요."
+                : !result.Published
+                ? "PC 이름을 확인한 뒤 공개 요청 파일을 만드세요. 파일을 만들기 전에는 이름을 바꿀 수 있습니다."
+                : result.HasObservation
                 ? "표시된 공개 요청 파일(.enroll.json)을 관리자에게 전달하고 승인을 기다리세요."
                 : "공개 요청 파일(.enroll.json)을 관리자에게 전달하세요. 서버 관측 주소가 없어 관리자가 IP를 확인해야 합니다.";
         }
@@ -173,9 +195,12 @@ public sealed partial class MainWindow
             busy = true;
             try
             {
+                var clientName = name.Text?.Trim() ?? "";
+                name.Text = clientName;
                 if (OperatingSystem.IsWindows() && EnrollmentWizard.IsWindowsUserConfiguration(output, LauncherUpdateStartup.BaseDirectory))
                     WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(output)!);
-                ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, name.Text?.Trim() ?? "", directory, displayedProfile));
+                ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, clientName, directory, displayedProfile,
+                    publishRequest: false));
             }
             catch (CliArgumentException error) { status.Text = error.Message; prepare.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
@@ -183,6 +208,73 @@ public sealed partial class MainWindow
                 status.Text = "요청을 만들 수 없습니다. PC 이름, 기존 등록 키와 폴더 쓰기 권한을 확인하세요.";
                 prepare.IsEnabled = true;
             }
+            finally { busy = false; }
+        };
+        publish.Click += async (_, _) =>
+        {
+            if (busy || displayedRequest is not { Published: false } draft) return;
+            busy = true;
+            try { ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, draft.ClientName, directory, displayedProfile)); }
+            catch (CliArgumentException error) { status.Text = error.Message; }
+            catch (Exception error) when (ExpectedError(error))
+            { status.Text = "공개 요청 파일을 만들 수 없습니다. 폴더 권한을 확인한 뒤 다시 시도하세요."; }
+            finally { busy = false; }
+        };
+        rejection.Click += async (_, _) =>
+        {
+            if (busy || confirmed || displayedProfile is null || displayedRequest is not { } previous) return;
+            busy = true;
+            try
+            {
+                var reason = Identify(new TextBox { Watermark = "관리자가 보내 준 UE-DT-ENROLLMENT-REJECTED 결과 한 줄", MaxLength = 4096 },
+                    "enrollment-rejection-reason", rejectionLabel);
+                if (!await ShowConfirmationAsync(rejectionLabel, reason, "사유 표시", ownerOverride: dialog)) return;
+                verifiedRejection = null;
+                var result = EnrollmentWizard.ReadRejection(displayedProfile, previous.RequestSha256, reason.Text ?? "");
+                verifiedRejection = result.CanReset ? reason.Text : null;
+                status.Text = result.CanReset
+                    ? $"{result.Reason}\n‘{resetLabel}’를 눌러 새 이름을 입력하세요."
+                    : $"{result.Reason}\n먼저 등록 확인을 실행하거나 현재 등록 상태를 관리자에게 확인하세요.";
+            }
+            catch (CliArgumentException error) { status.Text = error.Message; }
+            finally { busy = false; }
+        };
+        reset.Click += async (_, _) =>
+        {
+            if (busy || confirmed || displayedRequest is not { } previous) return;
+            if (previous.Published && verifiedRejection is null)
+            {
+                status.Text = previous.InterruptedReset ? "초기화를 마치려면 서버 거절 결과를 다시 입력하세요."
+                    : "먼저 등록 확인을 실행하세요. 거절됐다면 관리자가 보낸 서버 거절 결과를 입력하세요.";
+                if (previous.InterruptedReset) rejection.Focus();
+                else finish.Focus();
+                return;
+            }
+            busy = true;
+            try
+            {
+                var answer = Identify(new TextBox { MaxLength = 1, Watermark = "y" },
+                    "enrollment-reset-confirmation", "초기화 확인");
+                var confirmation = new StackPanel { Spacing = 10, Children = { Txt(EnrollmentWizard.ResetConfirmation, 14, false), answer } };
+                if (!await ShowConfirmationAsync("등록 요청 초기화", confirmation, "초기화", ownerOverride: dialog) ||
+                    answer.Text != "y") return;
+                await EnrollmentWizard.ResetAsync(profilePath, sessionPath, output, previous.RequestSha256, verifiedRejection);
+                displayedRequest = null;
+                verifiedRejection = null;
+                name.Text = request.Text = copyFeedback.Text = "";
+                name.IsReadOnly = false;
+                nameGuidance.IsVisible = true;
+                request.IsVisible = copyRequest.IsVisible = publish.IsVisible = finish.IsVisible = rejection.IsVisible = reset.IsVisible = false;
+                prepare.IsVisible = prepare.IsEnabled = true;
+                FinishLabel("전달 후 등록 확인");
+                ShowReport(null);
+                ShowStep(1);
+                status.Text = "이전 요청을 초기화했습니다. 새 PC 이름을 입력하세요.";
+                name.Focus();
+            }
+            catch (CliArgumentException error) { status.Text = error.Message; }
+            catch (Exception error) when (ExpectedError(error))
+            { status.Text = "이전 요청을 초기화할 수 없습니다. 파일이 열려 있거나 권한 문제가 있는지 확인하세요."; }
             finally { busy = false; }
         };
         finish.Click += async (_, _) =>
@@ -214,11 +306,11 @@ public sealed partial class MainWindow
                 confirmed = result.Confirmed;
                 if (confirmed)
                 {
+                    reset.IsVisible = rejection.IsVisible = false;
                     if (result.ShortcutNotice is { } notice)
                     {
                         status.Text = notice;
-                        switchShortcuts.IsVisible = result.Shortcuts?.ProfileConflict == true;
-                        FinishLabel(switchShortcuts.IsVisible ? "기존 바로가기 유지" : "계속");
+                        FinishLabel("계속");
                         finish.IsEnabled = true;
                     }
                     else close = true;
@@ -240,17 +332,6 @@ public sealed partial class MainWindow
                 busy = false;
             }
             if (close) dialog.Close();
-        };
-        switchShortcuts.Click += (_, _) =>
-        {
-            var result = EnrollmentWizard.CompleteWindowsShortcuts(output, switchProfile: true);
-            switchShortcuts.IsVisible = false;
-            if (result.Notice is { } notice)
-            {
-                status.Text = notice;
-                FinishLabel("계속");
-            }
-            else dialog.Close();
         };
         await dialog.ShowDialog(PresentationWindow);
         if (confirmed && !_windowClosed)

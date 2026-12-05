@@ -29,6 +29,9 @@ internal static class LauncherUpdateDiagnostics
         {
             PathFailure = error is LauncherUpdatePathException { InnerException: { } cause } path
                 ? new(path.Item, MaskPath(path.Path), cause.GetType().Name, cause.HResult, path.UpdateDirectory)
+                {
+                    DirectoryAccess = (cause as LauncherUpdateDirectoryAccessException)?.Detail
+                }
                 : null
         };
     }
@@ -125,7 +128,10 @@ internal static class LauncherUpdateDiagnostics
         detail.UpdateDirectory is null or "launcher-update-state" or "staging/launcher" or PortableLauncherUpdate.VersionsDirectory &&
         (detail.MaskedPath == "unavailable" || detail.MaskedPath is { Length: 19 } mask &&
             mask.StartsWith("masked-", StringComparison.Ordinal) && mask[7..].All(Uri.IsHexDigit)) &&
-        detail.ErrorType is { Length: > 0 and <= 64 } type && type.All(char.IsAsciiLetter);
+        detail.ErrorType is { Length: > 0 and <= 64 } type && type.All(char.IsAsciiLetter) &&
+        (detail.DirectoryAccess is null || detail.Item == "updateDirectory" &&
+            detail.DirectoryAccess is { Directory.Length: > 0 and <= 32767, Owner.Length: > 0 and <= 256, Account.Length: > 0 and <= 256 } access &&
+            (access is { BlockingWriter: null, BlockingWriterSid: null } || access.HasValidBlockingWriter));
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 

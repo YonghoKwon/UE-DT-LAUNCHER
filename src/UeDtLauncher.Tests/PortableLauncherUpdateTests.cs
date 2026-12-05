@@ -239,6 +239,123 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task WindowsUpdateRejectsAJunctionSubstitutedAtPublication()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var unrelated = Directory.CreateDirectory(Path.Combine(fixture.Root, "unrelated")).FullName;
+        var marker = Path.Combine(unrelated, "preserved.txt");
+        await File.WriteAllTextAsync(marker, "preserve this folder");
+        string? link = null;
+        var detached = Path.Combine(fixture.Root, "original-attempt");
+        var inserted = false;
+        try
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token,
+                client, beforeDirectoryPublish: attempt =>
+                {
+                    link = attempt;
+                    Directory.Move(attempt, detached);
+                    using var process = Process.Start(new ProcessStartInfo("cmd.exe",
+                        $"/d /c mklink /J \"{attempt}\" \"{unrelated}\"") { UseShellExecute = false, CreateNoWindow = true })!;
+                    Assert.True(process.WaitForExit(5000));
+                    Assert.Equal(0, process.ExitCode);
+                    inserted = true;
+                }));
+            Assert.True(inserted);
+            Assert.True(Directory.Exists(detached));
+            Assert.Equal("preserve this folder", await File.ReadAllTextAsync(marker));
+            Assert.True(SafePath.IsReparsePoint(link!));
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)));
+            Assert.Null(fixture.Update.ReadState().Pending);
+        }
+        finally
+        {
+            if (link is not null && SafePath.IsReparsePoint(link)) Directory.Delete(link);
+        }
+    }
+
+    [Fact]
+    public async Task WindowsUpdatePinsValidatedFoldersBeforeOpeningTheUpdateLock()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var versions = Directory.CreateDirectory(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)).FullName;
+        var displaced = versions + ".displaced";
+        var checkedBeforeWrite = false;
+        var reason = await fixture.Update.StageAsync(fixture.Config, Version, deadline.Token, client, phase =>
+        {
+            if (phase != LauncherUpdateReason.UpdateLock) return;
+            var error = Record.Exception(() => Directory.Move(versions, displaced));
+            Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+            Assert.False(Directory.Exists(displaced));
+            checkedBeforeWrite = true;
+        });
+        Assert.True(checkedBeforeWrite);
+        Assert.Equal(LauncherUpdateReason.UpToDate, reason);
+        Directory.Move(versions, displaced);
+        Assert.True(Directory.Exists(displaced));
+    }
+
+    [Theory]
+    [InlineData("S-1-1-0", false)]
+    [InlineData("S-1-5-11", true)]
+    public void WindowsUpdatePermissionFailureNamesTheBlockingWriterAndLogsAnAclRepairExample(string sid, bool inherited)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var staging = Directory.CreateDirectory(Path.Combine(fixture.Root, "staging"));
+        var directory = staging.CreateSubdirectory("launcher");
+        using var identity = WindowsIdentity.GetCurrent();
+        var writer = new SecurityIdentifier(sid);
+        var writerName = writer.Translate(typeof(NTAccount)).Value;
+        var changed = inherited ? staging : directory;
+        var original = changed.GetAccessControl();
+        var unsafeAcl = changed.GetAccessControl();
+        unsafeAcl.AddAccessRule(new FileSystemAccessRule(writer, FileSystemRights.Write,
+            inherited ? InheritanceFlags.ContainerInherit : InheritanceFlags.None,
+            inherited ? PropagationFlags.InheritOnly : PropagationFlags.None, AccessControlType.Allow));
+        var prior = Environment.GetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride);
+        var updater = new PortableLauncherUpdate(directory.FullName, "windows-x64", "general");
+        updater.CheckProtectedPaths(fixture.Config);
+        try
+        {
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, Path.Combine(fixture.Root, "prefs"));
+            changed.SetAccessControl(unsafeAcl);
+            var error = Assert.Throws<LauncherUpdatePathException>(() => updater.CheckProtectedPaths(fixture.Config));
+            const LauncherUpdateReason phase = LauncherUpdateReason.ProtectedPath;
+            var report = LauncherUpdateDiagnostics.Result(phase, error);
+            var access = Assert.IsType<LauncherUpdateDirectoryAccess>(report.PathFailure?.DirectoryAccess);
+            Assert.Equal(directory.FullName, access.Directory);
+            Assert.Equal(identity.Name, access.Account, ignoreCase: true);
+            Assert.Equal(directory.GetAccessControl().GetOwner(typeof(NTAccount))!.Value, access.Owner, ignoreCase: true);
+            Assert.Equal(writerName, access.BlockingWriter);
+            Assert.Equal(sid, access.BlockingWriterSid);
+            Assert.Equal(inherited, access.BlockingWriterInherited);
+            var notice = LauncherUpdateStartup.CheckNotice(report);
+            Assert.Contains(directory.FullName, notice);
+            Assert.Contains(writerName, notice);
+            Assert.Contains($"icacls '{directory.FullName}' /remove:g '*{sid}'", notice);
+            Assert.Equal(inherited, notice.Contains("/inheritance:d", StringComparison.Ordinal));
+            var config = Path.Combine(fixture.Root, "launcher.config.json");
+            LauncherUpdateDiagnostics.Write(fixture.Root, config, report, phase, error, fixture.Config);
+            var saved = LauncherUpdateDiagnostics.Read(fixture.Root, config);
+            Assert.Equal(access, saved.PathFailure?.DirectoryAccess);
+            Assert.Contains(writerName, saved.FormatPathFailure());
+            Assert.Empty(directory.EnumerateFileSystemInfos());
+        }
+        finally
+        {
+            changed.SetAccessControl(original);
+            Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prior);
+        }
+    }
+
+    [Fact]
     public void ProtectedPathDiagnosticsFallBackToPrivateWindowsStorageAndKeepPathsMasked()
     {
         if (!OperatingSystem.IsWindows()) return;

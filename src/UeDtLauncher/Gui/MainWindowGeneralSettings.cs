@@ -84,24 +84,7 @@ public sealed partial class MainWindow
             dialog!.Close();
             ShowReadinessDialog();
         }, tracked: false);
-        var logFolder = EnterpriseButton("로그 폴더 열기", "settings-log-folder", async (_, _) =>
-        {
-            try
-            {
-                var path = UserLogDirectory();
-                var opened = await Task.Run(() =>
-                {
-                    if (!Directory.Exists(path)) return false;
-                    using var folder = Process.Start(new ProcessStartInfo
-                    {
-                        FileName = PortableMaintenance.ExistingFolder(path), UseShellExecute = true
-                    });
-                    return true;
-                });
-                feedback.Text = opened ? "로그 폴더를 열었습니다." : "아직 저장된 로그 폴더가 없습니다.";
-            }
-            catch { feedback.Text = "로그 폴더를 열 수 없습니다."; }
-        }, tracked: false);
+        var logFolder = LogFolderButton("settings-log-folder", () => _configurationError is null ? UserLogDirectory() : null, feedback);
         var reload = EnterpriseButton("설정 다시 읽기", "settings-reload", async (sender, _) =>
         {
             var button = (Button)sender!;
@@ -209,6 +192,26 @@ public sealed partial class MainWindow
         _ = dialog.ShowDialog(PresentationWindow);
         return dialog;
     }
+
+    private Button LogFolderButton(string id, Func<string?> location, TextBlock feedback) =>
+        EnterpriseButton("로그 폴더 열기", id, async (_, _) =>
+        {
+            try
+            {
+                var path = location();
+                var opened = path is not null && await Task.Run(() =>
+                {
+                    if (!Directory.Exists(path)) return false;
+                    using var folder = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = PortableMaintenance.ExistingFolder(path), UseShellExecute = true
+                    });
+                    return true;
+                });
+                feedback.Text = opened ? "로그 폴더를 열었습니다." : "아직 저장된 로그 폴더가 없습니다.";
+            }
+            catch { feedback.Text = "로그 폴더를 열 수 없습니다."; }
+        }, tracked: false);
 
     private Button? LauncherUpdateDiagnosticButton(Func<Window?> dialog, TextBlock feedback)
     {

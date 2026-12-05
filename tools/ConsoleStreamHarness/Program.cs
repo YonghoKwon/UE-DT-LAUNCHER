@@ -167,7 +167,8 @@ internal static class Native
                     state.TotalProcesses > 1 && state.ActiveProcesses == 1)
                 {
                     // Switching the private console code page later can clear its screen buffer.
-                    if (shell is "powershell-query" or "pwsh-query") directScreen = ReadScreen(buffer);
+                    if (shell is "powershell-query" or "pwsh-query" or "powershell-korean" or "pwsh-korean")
+                        directScreen = ReadScreen(buffer);
                     launcherExit.Set();
                     phase = "wait-for-shell";
                 }

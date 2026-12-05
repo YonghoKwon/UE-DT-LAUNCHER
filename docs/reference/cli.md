@@ -13,8 +13,8 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
 | `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정하고 `--layout short\|versioned\|simple`로 구조를 선택합니다. 이미 설치된 배포의 `--move-installed`는 같은 서명 배포를 대상 폴더에 다시 설치하고 검증한 뒤 설정을 전환합니다. 기존 설치와 사용자 데이터는 보관합니다. [Windows](../clients/windows.md#프로젝트-설치-위치) · [Linux](../clients/linux.md#설치-위치-변경) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
-| `doctor`, `diagnostics export` | `doctor --config`는 읽기 전용이며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 두 명령은 `--output`을 받습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
-| `shortcuts create` | Windows에서 현재 사용자·에디션의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정하고, 기존 링크를 다른 등록 설정으로 전환할 때만 `--switch-profile`을 추가합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
+| `doctor`, `diagnostics export` | `doctor --config`는 설정과 설치 상태를 읽으며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 두 명령은 `--output`을 받습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
+| `shortcuts create` | Windows에서 현재 사용자의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정합니다. 같은 이름의 링크가 다른 등록 설정을 열면 기존 링크를 확인하라는 안내를 표시합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
 | `operation status/cancel/resume/discard` | `--id`와 선택한 portable `--config` 또는 관리형 `--endpoint`. 작업 소유자와 선택이 일치해야 합니다. |
 | `runtime inspect/recover` | `--config`, 버전별 설치의 `--version`. recover는 `--dry-run` 또는 실제 정지 확인 후 `--confirm-stopped`. 서비스 선택에는 `--service-selection`. [실행 상태](../troubleshooting.md#실행-상태-수동-확인) |
 | `rollback`, `import-install` | rollback의 `--list`와 `--backup`은 같은 설치의 보관본을 다룹니다. import는 `--destination-root` 미리보기 뒤 `--apply`로 복사합니다. |

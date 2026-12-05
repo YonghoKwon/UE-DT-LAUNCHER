@@ -164,7 +164,8 @@ public sealed class ConsoleStreamsTests : IDisposable
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report));
         AssertConsoleChildExited(json.RootElement, 0, expectLauncherSignal: true);
         var screen = json.RootElement.GetProperty("text").GetString();
-        Assert.Contains("런처 설정을 읽거나 검증할 수 없습니다.", screen);
+        var directScreen = json.RootElement.GetProperty("directScreen").GetString();
+        Assert.Contains("런처 설정을 읽거나 검증할 수 없습니다.", directScreen);
         Assert.True(screen!.Contains("KOREAN_PIPE_FILE_JSON_OK"),
             string.Join('\n', screen.Split('\n').TakeLast(30)));
         Assert.Contains("지원 ID", await File.ReadAllTextAsync(file));

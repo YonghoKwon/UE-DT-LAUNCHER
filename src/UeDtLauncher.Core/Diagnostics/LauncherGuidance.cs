@@ -51,6 +51,8 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
         "signing-key-mismatch" => new("배포 서명 키 ID에 맞는 공개키를 확인할 수 없습니다.", "관리자에게 배포 서명 키 ID와 함께 받은 공개키를 확인해 달라고 요청해 주세요.", "admin"),
         "access-denied" => new("이 PC에 허용되지 않은 배포입니다.", "관리자에게 PC 주소와 선택 배포의 접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
         "integrity-failed" or "signing-keys" => new("업데이트 보안 검증에 실패했습니다.", "검증을 끄지 말고 관리자에게 공개키와 배포 파일 확인을 요청해 주세요.", "admin"),
+        "enrollment-profile-missing" => new("등록 프로필(company-enrollment.json)이 없습니다 — 관리자에게 받아 런처 EXE와 같은 폴더에 두고 다시 실행하세요.",
+            "관리자는 배포 서버의 enrollment-profile 명령으로 등록 프로필을 다시 만들 수 있습니다.", "admin"),
         "configuration-invalid" or "not-configured" => new("런처 설정이 필요합니다. 관리자에게 문의해 주세요.", "관리자가 설정을 확인한 뒤 다시 확인을 눌러 주세요.", "admin"),
         "client-upgrade-required" => new("업데이트 서비스의 상세 진단을 지원하지 않습니다.", "관리자에게 런처와 업데이트 서비스를 함께 갱신해 달라고 요청해 주세요.", "admin"),
         "diagnostic-response-invalid" => new("업데이트 서비스의 진단 응답을 확인할 수 없습니다.", "관리자에게 서비스 점검을 요청한 뒤 진단을 다시 실행해 주세요.", "admin"),

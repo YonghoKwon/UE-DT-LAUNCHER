@@ -26,6 +26,13 @@ public sealed partial class MainWindow
         var copyFeedback = CopyFeedback("readiness-copy-feedback");
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
         var body = new StackPanel { Spacing = 14, Children = { summary, resultBody, support } };
+        var logDirectory = Program.DiagnosisLogDirectory(path, _configurationError is null ? config : null,
+            useEnrollmentLocation: _configurationError is FileNotFoundException && _startupOptions.ConfigSource == LauncherConfigSource.Missing);
+        if (logDirectory is not null)
+        {
+            body.Children.Add(KeyValue("로그 폴더", logDirectory));
+            body.Children.Add(LogFolderButton("readiness-log-folder", () => IsCurrent() ? logDirectory : null, copyFeedback));
+        }
         Expander? connectionDetails = null;
         var copy = Identify(SecondaryButton("지원 ID 복사", async (_, _) =>
         {
@@ -93,7 +100,8 @@ public sealed partial class MainWindow
                 var (result, address) = await _doctor(path, online, target, cancellation.Token);
                 if (cancellation.IsCancellationRequested || currentGeneration != generation) return;
                 if (!IsCurrent()) { ShowSelectionChanged(); return; }
-                var report = DoctorResponse.Validate(result, target);
+                var report = DoctorResponse.Validate(EnrollmentWizard.ExplainMissingProfile(
+                    result, LauncherUpdateStartup.BaseDirectory, path), target);
                 if (report.Target is not null && target != report.Target)
                 { ShowSelectionChanged(); return; }
                 if (target?.DeploymentMode == "portable" && address is not null) ShowConnectionDetails(address);

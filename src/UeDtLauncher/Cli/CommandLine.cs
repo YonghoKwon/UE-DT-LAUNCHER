@@ -146,7 +146,7 @@ public static partial class Program
         output.WriteLine("  " + InstallLocationShowUsage);
         output.WriteLine("  " + InstallLocationSetUsage);
         output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
-        output.WriteLine("  shortcuts create --config <display-config.json> [--switch-profile] (Windows)");
+        output.WriteLine("  shortcuts create --config <display-config.json> (Windows)");
         output.WriteLine("  --cli는 명령이 없으면 run을 사용합니다.");
         output.WriteLine();
         output.WriteLine("점검·복구");
@@ -207,6 +207,7 @@ public static partial class Program
         output.WriteLine("  enroll finish --server-url origin --project-id id --platform windows-x64|linux-x64 --credential-name name --signing-key-id id --public-key pem --output config.json [--storage managed|portable] [--force]");
         output.WriteLine("  enroll prepare --profile company-enrollment.json --name pc-id --output folder");
         output.WriteLine("  enroll finish --profile company-enrollment.json --session folder/enrollment-session.json --output config.json");
+        output.WriteLine("  enroll reset --profile company-enrollment.json --session folder/enrollment-session.json --output config.json [--rejection <서버 거절 결과>]");
         output.WriteLine("    Managed: protected release-public.pem in Agent config. Finish saves <output>.doctor.json.");
         output.WriteLine("  credential repair-permissions --name name --dry-run|--apply [--storage managed|portable]");
         output.WriteLine("  credential <set|status|delete> --name <credential-name>");

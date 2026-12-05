@@ -10,7 +10,8 @@ public static partial class Program
 {
     private static async Task<int> RunEnrollmentAsync(string[] args)
     {
-        if (args.Contains("--profile", StringComparer.OrdinalIgnoreCase) || args.Contains("--session", StringComparer.OrdinalIgnoreCase))
+        if (args.FirstOrDefault() == "reset" || args.Contains("--profile", StringComparer.OrdinalIgnoreCase) ||
+            args.Contains("--session", StringComparer.OrdinalIgnoreCase))
             return await RunEnrollmentWizardAsync(args);
         LauncherBuildInfo.RequireEnrollmentRole("general");
         var action = args.FirstOrDefault();
@@ -95,23 +96,24 @@ public static partial class Program
     }
 
     internal static async Task<int> RunEnrollmentWizardAsync(string[] args, TextWriter? output = null,
-        Func<string, EnrollmentShortcuts>? finishShortcuts = null)
+        Func<string, EnrollmentShortcuts>? finishShortcuts = null, TextReader? input = null)
     {
         output ??= Console.Out;
         var names = args[0] switch
         {
             "prepare" => new[] { "--profile", "--name", "--output" },
-            "finish" => new[] { "--profile", "--session", "--output" },
-            _ => throw new CliArgumentException("enroll prepare --profile 또는 enroll finish --profile --session을 사용하세요.")
+            "finish" or "reset" => new[] { "--profile", "--session", "--output" },
+            _ => throw new CliArgumentException("enroll prepare, enroll finish, enroll reset의 등록 옵션을 확인하세요.")
         };
         var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var index = 1; index < args.Length; index += 2)
         {
-            if (index + 1 >= args.Length || !names.Contains(args[index], StringComparer.OrdinalIgnoreCase) ||
+            if (index + 1 >= args.Length || !(names.Contains(args[index], StringComparer.OrdinalIgnoreCase) ||
+                    args[0] == "reset" && args[index].Equals("--rejection", StringComparison.OrdinalIgnoreCase)) ||
                 string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("--", StringComparison.Ordinal) ||
                 !options.TryAdd(args[index], args[index + 1])) throw new CliArgumentException("등록 옵션에 잘못된 값이나 중복이 있습니다. --help에서 사용법을 확인하세요.");
         }
-        if (options.Count != names.Length)
+        if (!names.All(options.ContainsKey))
             throw new CliArgumentException("등록에 필요한 옵션을 모두 지정하세요. 완료할 때는 승인된 원본 프로필을 --profile에 지정하세요. 옵션은 --help에서 확인하세요.");
         if (args[0] == "prepare")
         {
@@ -119,6 +121,16 @@ public static partial class Program
             output.WriteLine($"이 공개 요청 파일만 관리자에게 전달하세요. {prepared.RequestPath}");
             output.WriteLine($"완료할 때 사용할 세션 파일은 이 PC에 보관하세요. {prepared.SessionPath}");
             if (!prepared.HasObservation) output.WriteLine("등록 요청이 서버에 도달한 주소를 확인하지 못했습니다. 관리자에게 허용 IP 확인을 요청하세요.");
+            return 0;
+        }
+        if (args[0] == "reset")
+        {
+            var digest = await EnrollmentWizard.ReadResetDigestAsync(options["--session"]);
+            output.WriteLine(EnrollmentWizard.ResetConfirmation);
+            if (await (input ?? Console.In).ReadLineAsync() != "y") return 1;
+            await EnrollmentWizard.ResetAsync(options["--profile"], options["--session"], options["--output"], digest,
+                options.GetValueOrDefault("--rejection"));
+            output.WriteLine("이전 요청을 초기화했습니다. enroll prepare에서 새 PC 이름을 지정하세요.");
             return 0;
         }
         var result = await EnrollmentWizard.FinishAsync(options["--profile"], options["--session"], options["--output"],

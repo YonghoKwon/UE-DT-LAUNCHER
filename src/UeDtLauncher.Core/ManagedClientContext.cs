@@ -6,7 +6,9 @@ public static class ManagedClientContext
     public static string UserLogRoot(string displayPath)
     {
         var id=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(displayPath)))).ToLowerInvariant()[..16];
-        return Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),"UE-DT Launcher","ui-logs",id);
+        var root = OperatingSystem.IsWindows() ? WindowsPortableStorage.LocalDataRoot() :
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "UE-DT Launcher");
+        return Path.Combine(root, "ui-logs", id);
     }
     public static LauncherConfig Create(LauncherConfig display)
     {

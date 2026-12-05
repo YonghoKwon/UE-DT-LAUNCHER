@@ -29,7 +29,7 @@ public static class JsonFiles
         CancellationToken cancellationToken = default, bool createDirectory = true) =>
         PublishAsync(path, (stream, token) => stream.WriteAsync(value, token).AsTask(), overwrite, cancellationToken, createDirectory);
 
-    private static async Task PublishAsync(string path, Func<FileStream, CancellationToken, Task> write, bool overwrite,
+    internal static async Task PublishAsync(string path, Func<FileStream, CancellationToken, Task> write, bool overwrite,
         CancellationToken cancellationToken, bool createDirectory = true)
     {
         var fullPath = Path.GetFullPath(path);
