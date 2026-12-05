@@ -253,7 +253,7 @@ public sealed class EnrollmentWizardTests : IDisposable
             Assert.Equal("2 / 3 · 관리자에게 전달", EnrollmentControl<TextBlock>(dialog, "enrollment-step").Text);
             Assert.False(EnrollmentControl<Button>(dialog, "enrollment-copy-report-path").IsVisible);
             Assert.True(EnrollmentControl<Button>(dialog, "enrollment-copy-request-path").IsVisible);
-            Assert.NotEqual(previous.RequestSha256, EnrollmentWizard.Digest(await File.ReadAllBytesAsync(previous.RequestPath)));
+            Assert.NotEqual(previous.RequestSha256, EnrollmentRejection.RequestDigest(await File.ReadAllBytesAsync(previous.RequestPath)));
             Assert.Equal(reportBytes, await File.ReadAllBytesAsync(failed.ReportPath));
             Assert.False(File.Exists(output));
             dialog.Close();
@@ -430,6 +430,57 @@ public sealed class EnrollmentWizardTests : IDisposable
         var next = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01b", directory);
         Assert.NotEqual(first.RequestSha256, next.RequestSha256);
         Assert.Equal("demo-pc01b", (await EnrollmentWizard.ReadSessionAsync(next.SessionPath)).Bundle.ClientId);
+    }
+
+    [Fact]
+    public async Task RealServerRejectionLetsTheClientResetAndSubmitANewName()
+    {
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var existing = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var baseProfile = MakeProfile() with
+        {
+            PublicKeyPem = signer.ExportSubjectPublicKeyInfoPem(),
+            PublicKeySha256 = EnrollmentWizard.Digest(signer.ExportSubjectPublicKeyInfo())
+        };
+        var settings = new DistributionSettings
+        {
+            Root = Directory.CreateDirectory(Path.Combine(root, "store")).FullName,
+            PublicUrl = baseProfile.ServerUrl, AuthenticationMode = "request-signature-v1",
+            SigningKeyId = baseProfile.SigningKeyId, SigningKeyPath = Path.Combine(root, "private.pem"),
+            PolicyPath = Path.Combine(root, "policy.json")
+        };
+        var settingsPath = Path.Combine(root, "server.json");
+        await File.WriteAllTextAsync(settings.SigningKeyPath, signer.ExportPkcs8PrivateKeyPem());
+        await JsonFiles.WriteAsync(settings.PolicyPath, new AccessPolicy());
+        await JsonFiles.WriteAsync(settingsPath, settings);
+        var store = new IntakeStore(settings);
+        new DistributionDeviceKeys(store).Add("lab-pc01", new(1, "lab-pc01-key", existing.ExportSubjectPublicKeyInfoPem()));
+
+        var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
+        var output = Path.Combine(root, "client", "launcher.config.json");
+        var directory = output + ".enrollment";
+        await JsonFiles.WriteAsync(profile, baseProfile);
+        var old = await EnrollmentWizard.PrepareAsync(profile, "lab-pc01", directory);
+        using var response = new StringWriter();
+        using var errors = new StringWriter();
+        Assert.Equal(1, await ClientEnrollment.RunAsync(
+            ["--request", old.RequestPath, "--address", "192.0.2.7", "--grant", "demo:prod:stable", "--dry-run", "--config", settingsPath],
+            response, errors));
+        var receipt = Assert.Single(response.ToString().Split(Environment.NewLine),
+            line => line.StartsWith(EnrollmentRejection.ReceiptPrefix, StringComparison.Ordinal));
+        var result = EnrollmentWizard.ReadRejection(baseProfile, old.RequestSha256, receipt);
+        Assert.Equal(EnrollmentRejection.ExistingKey, result.Reason);
+        Assert.Equal(old.RequestSha256, result.RequestSha256);
+        Assert.True(result.CanReset);
+        Assert.True(EnrollmentWizard.ReadRejection(baseProfile, old.RequestSha256.ToLowerInvariant(), receipt).CanReset);
+        await EnrollmentWizard.ResetAsync(profile, old.SessionPath, output, old.RequestSha256, receipt);
+        Assert.False(File.Exists(old.RequestPath));
+        Assert.False(File.Exists(old.SessionPath));
+        var next = await EnrollmentWizard.PrepareAsync(profile, "lab-pc01b", directory);
+        var options = new EnrollmentOptions(settingsPath, "", "", ["demo:prod:stable"], true, false, next.RequestPath, Address: "192.0.2.7");
+        var confirmation = await ClientEnrollment.RunSingleAsync(settings, options, TextWriter.Null);
+        await ClientEnrollment.RunSingleAsync(settings, options with { DryRun = false, Confirmation = confirmation }, TextWriter.Null);
+        Assert.Contains(new DistributionDeviceKeys(store).List(), key => key.KeyId == "lab-pc01b-key" && key.ClientId == "lab-pc01b");
     }
 
     [Fact]

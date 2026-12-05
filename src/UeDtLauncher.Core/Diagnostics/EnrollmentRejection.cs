@@ -12,6 +12,12 @@ public static class EnrollmentRejection
     public const string DifferentRegistration = "등록 정보가 다릅니다. 새 이름으로 등록을 다시 요청하세요.";
     public const string ReceiptPrefix = "UE-DT-ENROLLMENT-REJECTED ";
 
+    public static string RequestDigest(ReadOnlySpan<byte> request) => Convert.ToHexString(SHA256.HashData(request));
+
+    internal static bool SameRequestDigest(string? left, string? right) =>
+        left is { Length: 64 } && right is { Length: 64 } &&
+        left.All(Uri.IsHexDigit) && string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
     public static string SignedPayload(string json) => "ue-dt/enrollment-rejection/v1\n" + json;
 
     public static byte[] PublicKeyIdentity(string pem)
@@ -51,7 +57,7 @@ public static class EnrollmentRejection
             throw new InvalidDataException("The enrollment receipt has no signature from the expected key.");
         ManifestSignatureVerifier.Verify(SignedPayload(payload), envelope.Signature, publicKeyPem);
         var result = JsonSerializer.Deserialize<EnrollmentRejectionResult>(payload, JsonFiles.Options);
-        if (result is null || result.Origin != origin || result.RequestSha256 != requestSha256 ||
+        if (result is null || result.Origin != origin || !SameRequestDigest(result.RequestSha256, requestSha256) ||
             NameConflictReason(result.Reason) is null || result.ExpiresUtc <= now || result.ExpiresUtc > now.AddMinutes(15))
             throw new InvalidDataException("The enrollment rejection does not match the current request.");
         return result;

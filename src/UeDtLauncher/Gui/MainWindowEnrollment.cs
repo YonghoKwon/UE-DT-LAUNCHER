@@ -161,6 +161,7 @@ public sealed partial class MainWindow
         void ShowRequest(EnrollmentPreparation result)
         {
             displayedRequest = result;
+            name.Text = result.ClientName;
             name.IsReadOnly = true;
             prepare.IsEnabled = prepare.IsVisible = false;
             nameGuidance.IsVisible = false;
@@ -194,9 +195,11 @@ public sealed partial class MainWindow
             busy = true;
             try
             {
+                var clientName = name.Text?.Trim() ?? "";
+                name.Text = clientName;
                 if (OperatingSystem.IsWindows() && EnrollmentWizard.IsWindowsUserConfiguration(output, LauncherUpdateStartup.BaseDirectory))
                     WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(output)!);
-                ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, name.Text?.Trim() ?? "", directory, displayedProfile,
+                ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, clientName, directory, displayedProfile,
                     publishRequest: false));
             }
             catch (CliArgumentException error) { status.Text = error.Message; prepare.IsEnabled = true; }
@@ -209,9 +212,9 @@ public sealed partial class MainWindow
         };
         publish.Click += async (_, _) =>
         {
-            if (busy || displayedRequest is not { Published: false }) return;
+            if (busy || displayedRequest is not { Published: false } draft) return;
             busy = true;
-            try { ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, name.Text!, directory, displayedProfile)); }
+            try { ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, draft.ClientName, directory, displayedProfile)); }
             catch (CliArgumentException error) { status.Text = error.Message; }
             catch (Exception error) when (ExpectedError(error))
             { status.Text = "공개 요청 파일을 만들 수 없습니다. 폴더 권한을 확인한 뒤 다시 시도하세요."; }

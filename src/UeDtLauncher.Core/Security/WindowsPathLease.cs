@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
@@ -71,6 +72,27 @@ internal sealed class WindowsPathLease : IDisposable
         return ReadIdentity(handle);
     }
 
+    internal SafeFileHandle OpenDirectoryForMutation(string path, FileIdentity expected, Action? afterRelease = null)
+    {
+        PinDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        ReleaseDirectory(path);
+        afterRelease?.Invoke();
+        const uint deleteTraverseAndReadAttributes = 0x100A0;
+        var handle = Open(path, readAccess: deleteTraverseAndReadAttributes, share: FileShare.ReadWrite);
+        try
+        {
+            RequireDirectory(handle);
+            if (ReadIdentity(handle) != expected)
+                throw new IOException("The launcher update directory was replaced before publication or cleanup.");
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
     private static void RequireDirectory(SafeFileHandle handle)
     {
         if ((Info(handle).Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
@@ -102,15 +124,29 @@ internal sealed class WindowsPathLease : IDisposable
         return SHA256.HashData(file);
     }
 
-    internal static void DeleteVerifiedFile(FileStream file)
+    internal static void DeleteVerifiedFile(FileStream file) => DeleteVerifiedPath(file.SafeFileHandle);
+
+    internal static void DeleteVerifiedPath(SafeFileHandle handle)
     {
         var disposition = 1;
-        if (!SetFileInformationByHandle(file.SafeFileHandle, 4, ref disposition, sizeof(int))) throw NativeFailure();
+        if (!SetFileInformationByHandle(handle, 4, ref disposition, sizeof(int))) throw NativeFailure();
     }
 
-    internal static void PublishVerifiedFile(FileStream file, string path)
+    internal static void PublishVerifiedFile(FileStream file, string path) => RenameVerifiedPath(file.SafeFileHandle, path);
+
+    internal void RenameIntoPinnedDirectory(SafeFileHandle source, string destination)
     {
-        var destination = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(path));
+        var parent = Path.GetDirectoryName(Path.GetFullPath(destination))!;
+        PinDirectory(parent);
+        var physical = new StringBuilder(32768);
+        var length = GetFinalPathNameByHandle(_directories[parent], physical, (uint)physical.Capacity, 0);
+        if (length == 0 || length >= physical.Capacity) throw NativeFailure();
+        RenameVerifiedPath(source, Path.Combine(physical.ToString(), Path.GetFileName(destination)));
+    }
+
+    private static void RenameVerifiedPath(SafeFileHandle handle, string path)
+    {
+        var destination = Encoding.Unicode.GetBytes(Path.GetFullPath(path));
         var rootOffset = IntPtr.Size;
         var lengthOffset = rootOffset + IntPtr.Size;
         var nameOffset = lengthOffset + sizeof(int);
@@ -123,7 +159,7 @@ internal sealed class WindowsPathLease : IDisposable
             Marshal.WriteInt32(info, lengthOffset, destination.Length);
             Marshal.Copy(destination, 0, IntPtr.Add(info, nameOffset), destination.Length);
             Marshal.WriteInt16(info, nameOffset + destination.Length, 0);
-            if (!SetFileInformationByHandle(file.SafeFileHandle, 3, info, size)) throw NativeFailure();
+            if (!SetFileInformationByHandle(handle, 3, info, size)) throw NativeFailure();
         }
         finally { Marshal.FreeHGlobal(info); }
     }
@@ -171,6 +207,9 @@ internal sealed class WindowsPathLease : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileIdentity info, int size);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint capacity, uint flags);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

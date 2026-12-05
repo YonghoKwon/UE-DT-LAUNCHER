@@ -239,6 +239,45 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task WindowsUpdateRejectsAJunctionSubstitutedAtPublication()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline);
+        var unrelated = Directory.CreateDirectory(Path.Combine(fixture.Root, "unrelated")).FullName;
+        var marker = Path.Combine(unrelated, "preserved.txt");
+        await File.WriteAllTextAsync(marker, "preserve this folder");
+        string? link = null;
+        var detached = Path.Combine(fixture.Root, "original-attempt");
+        var inserted = false;
+        try
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token,
+                client, beforeDirectoryPublish: attempt =>
+                {
+                    link = attempt;
+                    Directory.Move(attempt, detached);
+                    using var process = Process.Start(new ProcessStartInfo("cmd.exe",
+                        $"/d /c mklink /J \"{attempt}\" \"{unrelated}\"") { UseShellExecute = false, CreateNoWindow = true })!;
+                    Assert.True(process.WaitForExit(5000));
+                    Assert.Equal(0, process.ExitCode);
+                    inserted = true;
+                }));
+            Assert.True(inserted);
+            Assert.True(Directory.Exists(detached));
+            Assert.Equal("preserve this folder", await File.ReadAllTextAsync(marker));
+            Assert.True(SafePath.IsReparsePoint(link!));
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)));
+            Assert.Null(fixture.Update.ReadState().Pending);
+        }
+        finally
+        {
+            if (link is not null && SafePath.IsReparsePoint(link)) Directory.Delete(link);
+        }
+    }
+
+    [Fact]
     public async Task WindowsUpdatePinsValidatedFoldersBeforeOpeningTheUpdateLock()
     {
         if (!OperatingSystem.IsWindows()) return;

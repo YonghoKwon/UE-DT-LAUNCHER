@@ -55,7 +55,7 @@ internal sealed record EnrollmentSession(
     public bool Draft { get; init; }
 }
 
-internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, bool HasObservation, string RequestSha256,
+internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, string ClientName, bool HasObservation, string RequestSha256,
     bool Published, bool InterruptedReset = false);
 internal sealed record EnrollmentShortcuts(string? Notice);
 internal sealed record EnrollmentCompletion(bool Confirmed, string ReportPath, DoctorReport Doctor, EnrollmentShortcuts? Shortcuts)
@@ -175,7 +175,8 @@ internal static class EnrollmentWizard
         var requestPath = RequestPath(sessionPath, session.Bundle);
         var requestBytes = JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options);
         if (session.Draft && !publishRequest)
-            return new(requestPath, sessionPath, session.Bundle.Observation is not null, Digest(requestBytes), Published: false);
+            return new(requestPath, sessionPath, session.Bundle.ClientId, session.Bundle.Observation is not null,
+                EnrollmentRejection.RequestDigest(requestBytes), Published: false);
         if (session.Draft)
             await JsonFiles.WriteAsync(sessionPath, session with { Draft = false });
         try { await PublishUnchangedAsync(requestPath, requestBytes); }
@@ -183,7 +184,8 @@ internal static class EnrollmentWizard
         {
             throw new CliArgumentException("출력 폴더의 기존 공개 요청을 확인하세요. 구형 요청이 있는 경우 해당 파일을 보관하고 새 폴더를 --output에 지정해 같은 PC 이름으로 다시 시작하세요.");
         }
-        return new(requestPath, sessionPath, session.Bundle.Observation is not null, Digest(requestBytes), Published: true);
+        return new(requestPath, sessionPath, session.Bundle.ClientId, session.Bundle.Observation is not null,
+            EnrollmentRejection.RequestDigest(requestBytes), Published: true);
     }
 
     private static DevicePublicKey? FindExistingKey(string name, string keyId, ManagedLauncherPathLayout? layout)
@@ -273,7 +275,8 @@ internal static class EnrollmentWizard
         CheckEnrollmentPath(recordPath);
         var snapshot = await ReadBytesAsync(recordPath, MaxInputBytes);
         var session = ReadSessionRecord(snapshot);
-        if (session.Profile != profile || RequestDigest(session) != displayedRequestSha256) throw ChangedRequest();
+        if (session.Profile != profile || !EnrollmentRejection.SameRequestDigest(RequestDigest(session), displayedRequestSha256))
+            throw ChangedRequest();
         var configurationPath = Path.GetFullPath(output);
         var (config, _) = BuildConfiguration(profile, session, configurationPath);
         using var outputLock = LockEnrollment(configurationPath + ".enrollment.lock");
@@ -299,7 +302,8 @@ internal static class EnrollmentWizard
             using var document = JsonDocument.Parse(ownedReport);
             if (!document.RootElement.TryGetProperty("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.False)
                 throw ConfirmedEnrollment();
-            if (document.RootElement.GetProperty("requestSha256").GetString() != displayedRequestSha256) throw ChangedRequest();
+            if (!EnrollmentRejection.SameRequestDigest(document.RootElement.GetProperty("requestSha256").GetString(), displayedRequestSha256))
+                throw ChangedRequest();
         }
 
         var requestBytes = JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options);
@@ -317,7 +321,7 @@ internal static class EnrollmentWizard
         if (!IsMissingFile(sessionPath) || IsMissingFile(ResetPath(sessionPath))) return null;
         var session = await ReadSessionRecordAsync(ResetPath(sessionPath));
         if (session.Profile != profile || session.Confirmed) throw UnverifiedEnrollment();
-        return new(RequestPath(sessionPath, session.Bundle), sessionPath, session.Bundle.Observation is not null,
+        return new(RequestPath(sessionPath, session.Bundle), sessionPath, session.Bundle.ClientId, session.Bundle.Observation is not null,
             RequestDigest(session), Published: !session.Draft, InterruptedReset: true);
     }
 
@@ -400,7 +404,7 @@ internal static class EnrollmentWizard
         if (profile != session.Profile || displayedProfile is not null && profile != displayedProfile)
             throw new CliArgumentException("등록을 시작할 때 사용한 사내 배포 프로필과 일치하지 않습니다. 승인된 원본 프로필을 확인하세요.");
         var requestSha256 = RequestDigest(session);
-        if (displayedRequestSha256 is not null && requestSha256 != displayedRequestSha256)
+        if (displayedRequestSha256 is not null && !EnrollmentRejection.SameRequestDigest(requestSha256, displayedRequestSha256))
             throw ChangedRequest();
         var configurationPath = Path.GetFullPath(output);
         var (config, trustPath) = BuildConfiguration(profile, session, configurationPath);
@@ -452,7 +456,7 @@ internal static class EnrollmentWizard
     }
 
     private static string RequestDigest(EnrollmentSession session) =>
-        Digest(JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options));
+        EnrollmentRejection.RequestDigest(JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options));
 
     private static CliArgumentException ChangedRequest() =>
         new("표시된 등록 요청이 바뀌었습니다. 창을 닫고 다시 열어 요청 파일과 승인 대상을 확인하세요.");
@@ -469,7 +473,7 @@ internal static class EnrollmentWizard
         using var report = JsonDocument.Parse(bytes);
         return report.RootElement.TryGetProperty("confirmed", out var confirmed) && confirmed.ValueKind == JsonValueKind.False &&
             report.RootElement.TryGetProperty("requestSha256", out var request) && request.ValueKind == JsonValueKind.String &&
-            request.GetString() == requestSha256
+            EnrollmentRejection.SameRequestDigest(request.GetString(), requestSha256)
             ? reportPath : null;
     }
 

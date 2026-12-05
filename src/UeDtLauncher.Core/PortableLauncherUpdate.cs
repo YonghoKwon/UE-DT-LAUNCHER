@@ -256,7 +256,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal async Task<LauncherUpdateReason> StageAsync(LauncherConfig config, string runningVersion, CancellationToken token,
         HttpClient? testClient = null, Action<LauncherUpdateReason>? onPhase = null, Action<int>? onProgress = null,
-        string? configPath = null)
+        string? configPath = null, Action<string>? beforeDirectoryPublish = null)
     {
         token.ThrowIfCancellationRequested();
         if (!Eligible(config)) return LauncherUpdateReason.Ineligible;
@@ -357,8 +357,15 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     paths?.PinDirectory(Path.GetDirectoryName(published)!, create: true);
                     Directory.CreateDirectory(Path.GetDirectoryName(published)!);
                     if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(attempt);
-                    ReleaseForDirectoryMutation(paths, attempt, attemptIdentity);
-                    try { Directory.Move(attempt, published); }
+                    // Bind the staged directory before publication so a substituted path is
+                    // rejected independently of whether the destination already exists.
+                    using var source = paths?.OpenDirectoryForMutation(attempt, attemptIdentity!.Value,
+                        () => beforeDirectoryPublish?.Invoke(attempt));
+                    try
+                    {
+                        if (source is null) Directory.Move(attempt, published);
+                        else paths!.RenameIntoPinnedDirectory(source, published);
+                    }
                     catch (IOException) when (Directory.Exists(published)) { }
                     if (OperatingSystem.IsLinux())
                     {
@@ -375,8 +382,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                             throw new IOException("The interrupted launcher update directory was replaced.");
                         foreach (var file in manifest.Files.Select(file => file.Path).Append("manifest.json").Append("manifest.sig"))
                             File.Delete(PathFor("staging", "launcher", slot.Version, Path.GetFileName(attempt), file));
-                        ReleaseForDirectoryMutation(paths, attempt, attemptIdentity);
-                        Directory.Delete(attempt);
+                        DeleteUpdateDirectory(paths, attempt, attemptIdentity);
                     }
                 }
             }
@@ -452,8 +458,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                         File.Delete(PathFor("staging", "launcher", version, attempt, name));
                     if (!Directory.EnumerateFileSystemEntries(checkedAttempt).Any())
                     {
-                        ReleaseForDirectoryMutation(entries, checkedAttempt, identity);
-                        Directory.Delete(checkedAttempt);
+                        DeleteUpdateDirectory(entries, checkedAttempt, identity);
                     }
                 }
                 catch (IOException) { /* Preserve a busy or linked record and account for it. */ }
@@ -462,8 +467,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             }
             if (!Directory.EnumerateFileSystemEntries(checkedVersion).Any())
             {
-                ReleaseForDirectoryMutation(entries, checkedVersion, versionIdentity);
-                Directory.Delete(checkedVersion);
+                DeleteUpdateDirectory(entries, checkedVersion, versionIdentity);
             }
         }
     }
@@ -720,12 +724,15 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         }
     }
 
-    private static void ReleaseForDirectoryMutation(WindowsPathLease? paths, string path, WindowsPathLease.FileIdentity? expected)
+    private static void DeleteUpdateDirectory(WindowsPathLease? paths, string path, WindowsPathLease.FileIdentity? expected)
     {
-        if (paths is null) return;
-        paths.ReleaseDirectory(path);
-        if (WindowsPathLease.ReadDirectoryIdentity(path) != expected)
-            throw new IOException("The launcher update directory was replaced before publication or cleanup.");
+        if (paths is null)
+        {
+            Directory.Delete(path);
+            return;
+        }
+        using var directory = paths.OpenDirectoryForMutation(path, expected!.Value);
+        WindowsPathLease.DeleteVerifiedPath(directory);
     }
 
     internal static void CheckPathSeparation(LauncherConfig config, string? configPath,
