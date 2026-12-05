@@ -30,9 +30,8 @@ public sealed class PortableInstallTopologyTests
         Set(config, prod, Enum.Parse<InstallRootKind>(first), parent);
         Set(config, beta, Enum.Parse<InstallRootKind>(second), child);
 
-        Assert.Throws<InstallPathConflictException>(() => VersionedReleasePaths.Bind(config, prod));
-        Assert.Throws<InstallPathConflictException>(() => VersionedReleasePaths.Bind(config, beta));
-        VersionedReleasePaths.Bind(config, beta, forLocationEdit: true);
+        Assert.Throws<InstallPathConflictException>(() => CheckPlacement(config, prod, Enum.Parse<InstallRootKind>(first), parent));
+        Assert.Throws<InstallPathConflictException>(() => CheckPlacement(config, beta, Enum.Parse<InstallRootKind>(second), child));
         Set(config, beta, Enum.Parse<InstallRootKind>(second), Path.Combine(root, "separate"));
         VersionedReleasePaths.Bind(config, prod);
         VersionedReleasePaths.Bind(config, beta);
@@ -48,7 +47,7 @@ public sealed class PortableInstallTopologyTests
         config.PortableShortInstallRoot = Path.Combine(root, "implicit-short");
         Set(config, beta, InstallRootKind.Simple, config.PortableShortInstallRoot);
         Assert.Throws<InstallPathConflictException>(() => VersionedReleasePaths.Bind(config, prod));
-        Assert.Throws<InstallPathConflictException>(() => VersionedReleasePaths.Bind(config, beta));
+        Assert.Throws<InstallPathConflictException>(() => CheckPlacement(config, beta, InstallRootKind.Simple, config.PortableShortInstallRoot));
 
         config.PortableShortInstallRoot = null;
         config.PortableInstallLocations = new()
@@ -57,7 +56,8 @@ public sealed class PortableInstallTopologyTests
                 new(Path.Combine(root, "legacy"), Guid.NewGuid().ToString("N"))
         };
         Set(config, beta, InstallRootKind.Versioned, Path.Combine(root, "legacy", "nested"));
-        Assert.Throws<InstallPathConflictException>(() => VersionedReleasePaths.Bind(config, prod));
+        Assert.Throws<InstallPathConflictException>(() => CheckPlacement(config, prod, InstallRootKind.Simple, Path.Combine(root, "legacy"),
+            PortableInstallLocations.SimpleKey(prod.ProjectId, prod.Platform)));
         Assert.Throws<InstallPathConflictException>(() => VersionedReleasePaths.Bind(config, beta));
     }
 
@@ -95,7 +95,8 @@ public sealed class PortableInstallTopologyTests
             var layout = config.SimpleLayout!;
             // Simulate the conflict becoming visible after the initial bind.
             var protectedRoot = Path.Combine(previous ? layout.Previous : layout.Root, "versioned");
-            var payload = Path.Combine(Directory.CreateDirectory(protectedRoot).FullName, "game.bin");
+            var actual = Path.Combine(protectedRoot, prod.ProjectId, prod.Environment, prod.Channel, prod.Version, prod.Platform);
+            var payload = Path.Combine(Directory.CreateDirectory(actual).FullName, "game.bin");
             File.WriteAllText(payload, "keep original");
             Set(config, prod, InstallRootKind.Versioned, protectedRoot);
 
@@ -107,6 +108,47 @@ public sealed class PortableInstallTopologyTests
             Assert.False(Directory.Exists(SimpleFolderSwap.Stage(layout.Root, attempt)));
         }
         finally { fixture.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyMovedReleaseDoesNotReserveSiblingInstallations(bool sameProject)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "uedt-legacy-topology-" + Guid.NewGuid().ToString("N"));
+        var config = Configuration(root);
+        var versioned = Track("prod", "stable");
+        var simple = sameProject ? Track("dev", "beta") : Track("prod", "stable") with { ProjectId = "second" };
+        var shared = Path.Combine(root, "apps");
+        var exact = Path.Combine(shared, versioned.ProjectId, versioned.Environment, versioned.Channel, versioned.Version, versioned.Platform);
+        var sibling = Path.Combine(shared, "independent");
+        var simpleKey = sameProject
+            ? PortableInstallLocations.TrackSimpleKey(simple.ProjectId, simple.Environment, simple.Channel, simple.Platform)
+            : PortableInstallLocations.SimpleKey(simple.ProjectId, simple.Platform);
+        PortableInstallLocations.Set(config, versioned.ReleaseId, new(exact, Guid.NewGuid().ToString("N")));
+        PortableInstallLocations.Set(config, simpleKey, new(sibling, Guid.NewGuid().ToString("N")));
+
+        VersionedReleasePaths.Bind(config, versioned);
+        Assert.Equal(exact, config.InstallDir);
+        VersionedReleasePaths.Bind(config, simple);
+        Assert.Equal(sibling, config.InstallDir);
+        CheckPlacement(config, simple, InstallRootKind.Simple, sibling, simpleKey);
+        Assert.Throws<InstallPathConflictException>(() => CheckPlacement(config, simple, InstallRootKind.Simple, Path.GetDirectoryName(exact)!, simpleKey));
+        Assert.Throws<InstallPathConflictException>(() => CheckPlacement(config, simple, InstallRootKind.Simple, Path.Combine(exact, "nested"), simpleKey));
+    }
+
+    private static void CheckPlacement(LauncherConfig config, ReleaseSelection track, InstallRootKind kind, string root, string? ownKey = null)
+    {
+        var key = PortableInstallLocations.ShortKey(track.ProjectId, track.Environment, track.Channel, track.Platform);
+        var directory = kind switch
+        {
+            InstallRootKind.Short => PortableInstallLocations.ShortPath(root, track.ProjectId, track.Environment, track.Channel, track.Platform),
+            InstallRootKind.Versioned => SafePath.ResolveInside(root, track.ReleaseId),
+            _ => root
+        };
+        PortableInstallTopology.Check(config, directory, kind, kind == InstallRootKind.Simple ? null : root, track,
+            ownKey ?? (kind == InstallRootKind.Simple
+                ? PortableInstallLocations.TrackSimpleKey(track.ProjectId, track.Environment, track.Channel, track.Platform) : key));
     }
 
     private static LauncherConfig Configuration(string root) => new()

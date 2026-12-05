@@ -12,24 +12,31 @@ internal static class PortableInstallTopology
         if (config.SelectedRelease is not { } release) return;
         if (simple is null)
         {
-            var relocated = PortableInstallLocations.Find(config, release.ReleaseId, release.Platform);
-            var root = relocated is null ? VersionedReleasePaths.TrackRoot(config, release) ?? config.VersionedInstallRoot
-                : PortableInstallLocations.VersionedRoot(release.ReleaseId, relocated.InstallDirectory);
-            Check(config, config.InstallDir, InstallRootKind.Versioned, root, release, release.ReleaseId);
+            CheckRuntime(config, config.InstallDir, InstallRootKind.Versioned, release, release.ReleaseId, []);
             return;
         }
 
         var kind = simple.IsShort ? InstallRootKind.Short : InstallRootKind.Simple;
-        var basePath = simple.IsShort ? PortableInstallLocations.ShortRoot(simple.Root, release.Environment, release.Channel) : null;
-        Check(config, simple.Root, kind, basePath, release, simple.LocationKey(release),
+        CheckRuntime(config, simple.Root, kind, release, simple.LocationKey(release),
             [simple.Previous, simple.LockPath, .. additionalPaths]);
     }
+
+    private static void CheckRuntime(LauncherConfig config, string directory, InstallRootKind kind,
+        ReleaseSelection release, string ownKey, string[] paths)
+    {
+        if (Applies(config, release))
+            Check(config, directory, kind, null, release, ownKey, paths,
+                RuntimeRoots(config, release, [directory, .. paths]), checkBases: false);
+    }
+
+    private static bool Applies(LauncherConfig config, ReleaseSelection release) =>
+        !config.IsManagedDeployment && PortableInstallLocations.SupportsPlatform(release.Platform) &&
+        !string.IsNullOrWhiteSpace(config.DistributionServerUrl);
 
     internal static void Check(LauncherConfig config, string directory, InstallRootKind kind,
         string? basePath, ReleaseSelection release, string? ownKey, params string[] additionalPaths)
     {
-        if (config.IsManagedDeployment || !PortableInstallLocations.SupportsPlatform(release.Platform) ||
-            string.IsNullOrWhiteSpace(config.DistributionServerUrl)) return;
+        if (!Applies(config, release)) return;
         Check(config, directory, kind, basePath, release, ownKey, additionalPaths, Enumerate(config, release));
     }
 
@@ -51,7 +58,7 @@ internal static class PortableInstallTopology
     }
 
     private static void Check(LauncherConfig config, string directory, InstallRootKind kind, string? basePath,
-        ReleaseSelection release, string? ownKey, string[] additionalPaths, IEnumerable<Root> roots)
+        ReleaseSelection release, string? ownKey, string[] additionalPaths, IEnumerable<Root> roots, bool checkBases = true)
     {
         var trackKey = PortableInstallLocations.ShortKey(release.ProjectId, release.Environment, release.Channel, release.Platform);
         var paths = new[] { directory }.Concat(additionalPaths).ToArray();
@@ -62,13 +69,13 @@ internal static class PortableInstallTopology
                 other.Calculated && sameTrack) continue;
             if (other.Directory is { } owned)
             {
-                var reserved = other.Kind == InstallRootKind.Versioned
-                    ? new[] { owned } : [owned, SimpleInstallLayout.PreviousPath(owned), SingleInstanceLock.LockPathFor(owned)];
+                var reserved = ReservedPaths(other.Kind, owned);
                 foreach (var path in paths)
                     foreach (var protectedPath in reserved)
                         if (Overlaps(path, protectedPath))
                             throw Conflict(path, protectedPath, Same(path, SimpleInstallLayout.PreviousPath(directory)));
             }
+            if (!checkBases) continue;
             if (kind != InstallRootKind.Versioned && other.Base is { } container)
                 foreach (var path in paths)
                     if (SafePath.IsInside(path, container, SafePath.FileSystemComparison) ||
@@ -87,6 +94,69 @@ internal static class PortableInstallTopology
         }
     }
 
+    private static IEnumerable<Root> RuntimeRoots(LauncherConfig config, ReleaseSelection selection, string[] candidates)
+    {
+        foreach (var root in Enumerate(config, selection))
+        {
+            if (root.Directory is not { } directory) continue;
+            if (root.Kind != InstallRootKind.Versioned)
+            {
+                if (!root.Calculated || Directory.Exists(directory) || Directory.Exists(SimpleInstallLayout.PreviousPath(directory)))
+                    yield return root;
+                continue;
+            }
+            if (root.Key?.Split('/').Length == 5)
+            {
+                // A saved move identifies a release folder. Its ancestors can contain
+                // independent installations and are not owned by the moved release.
+                yield return root;
+                continue;
+            }
+            if (!candidates.Any(candidate => Overlaps(candidate, directory)) || !ExistingDirectory(directory)) continue;
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(directory)!, directory);
+            foreach (var version in Directory.EnumerateDirectories(directory))
+            {
+                if (SafePath.IsReparsePoint(version))
+                {
+                    yield return root with { Directory = version };
+                    continue;
+                }
+                var installed = Path.Combine(version, selection.Platform);
+                if (ExistingDirectory(installed)) yield return root with { Directory = installed };
+            }
+        }
+    }
+
+    private static bool ExistingDirectory(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.Directory) != 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    internal static IEnumerable<ProtectedInstallPath> SavedPathsForDirectMove(LauncherConfig config)
+    {
+        foreach (var (key, location) in SavedLocations(config, config.TargetPlatform))
+        {
+            var kind = key.StartsWith("simple/", SafePath.FileSystemComparison) ||
+                       key.StartsWith("short/track/", SafePath.FileSystemComparison)
+                ? InstallRootKind.Simple : InstallRootKind.Versioned;
+            foreach (var path in ReservedPaths(kind, location.InstallDirectory))
+                yield return new("다른 프로젝트에 저장된 설치 위치", path);
+        }
+    }
+
+    private static string[] ReservedPaths(InstallRootKind kind, string directory) => kind == InstallRootKind.Versioned
+        ? [directory] : [directory, SimpleInstallLayout.PreviousPath(directory), SingleInstanceLock.LockPathFor(directory)];
+
+    private static IEnumerable<(string Key, PortableInstallLocationOverride Location)> SavedLocations(LauncherConfig config, string platform)
+    {
+        foreach (var key in config.PortableInstallLocations?.Keys.AsEnumerable() ?? [])
+            if (key.EndsWith("/" + platform, SafePath.FileSystemComparison) &&
+                PortableInstallLocations.Find(config, key, platform) is { } location)
+                yield return (key, location);
+    }
+
     private static IEnumerable<Root> Enumerate(LauncherConfig config, ReleaseSelection selection)
     {
         var versionedBase = config.VersionedInstallRoot;
@@ -98,11 +168,9 @@ internal static class PortableInstallTopology
         if (config.ProjectId is { } configuredProject) projects.Add(configuredProject);
         foreach (var project in config.Projects) projects.Add(project.ProjectId);
         foreach (var project in config.AuthenticatedCatalog?.Projects ?? []) projects.Add(project.ProjectId);
-        foreach (var (key, _) in config.PortableInstallLocations ?? [])
+        foreach (var (key, location) in SavedLocations(config, selection.Platform))
         {
             var parts = key.Split('/');
-            if (parts.Length == 0 || !Same(parts[^1], selection.Platform) ||
-                PortableInstallLocations.Find(config, key, selection.Platform) is not { } location) continue;
             if (parts is ["short", "track", var project, var environment, var channel, _])
             {
                 projects.Add(project);
@@ -112,8 +180,7 @@ internal static class PortableInstallTopology
             else if (parts is [var releaseProject, _, _, _, _])
             {
                 projects.Add(releaseProject);
-                yield return new(InstallRootKind.Versioned, location.InstallDirectory,
-                    PortableInstallLocations.VersionedRoot(key, location.InstallDirectory), key);
+                yield return new(InstallRootKind.Versioned, location.InstallDirectory, null, key);
             }
             else
             {

@@ -22,6 +22,7 @@ internal sealed partial class PortableInstallLocation
         var paths = ReinstallPaths(source, retainedRelease is null ? null : original);
         var target = source.SimpleLayout is { IsShort: true } ? FolderFor(root, shortLayout: true)
             : ResolveDestination(root, source.SimpleLayout is null ? original.SelectedRelease : null).Directory;
+        CheckMoveTopology(original, root, target, source.SimpleLayout);
         if (source.SimpleLayout is not null)
         {
             SimpleInstallLayout.ValidateSeparation(source, target, paths,
@@ -57,6 +58,7 @@ internal sealed partial class PortableInstallLocation
         var simple = source.SimpleLayout;
         var (choice, directory) = ResolveDestination(root, simple is null ? selection : null);
         if (simple is { IsShort: true }) directory = FolderFor(choice, shortLayout: true);
+        CheckMoveTopology(original, choice, directory, simple);
         var key = simple switch
         {
             { IsShort: true } => PortableInstallLocations.ShortKey(_context.ProjectId, _context.Environment, _context.Channel, _context.Platform),
@@ -98,8 +100,21 @@ internal sealed partial class PortableInstallLocation
         .. VersionedPaths(source),
         new("기존 설치 폴더", source.InstallDir),
         new("권장 버전 설치 폴더", unmovedTarget?.InstallDir),
-        new("기존 직전 보관 폴더", source.SimpleLayout?.Previous)
+        new("기존 직전 보관 폴더", source.SimpleLayout?.Previous),
+        .. (source.SelectedRelease is null ? PortableInstallTopology.SavedPathsForDirectMove(source).Concat(
+            source.Projects.Where(project => !string.IsNullOrWhiteSpace(project.InstallPath))
+                .Select(project => new ProtectedInstallPath("프로젝트에 지정된 설치 위치",
+                    LauncherPaths.ResolveConfigRelative(_configPath, project.InstallPath!)))) : [])
     ];
+
+    private static void CheckMoveTopology(LauncherConfig config, string root, string destination, SimpleInstallLayout? simple)
+    {
+        if (config.SelectedRelease is not { } release) return;
+        var kind = simple is null ? InstallRootKind.Versioned : simple.IsShort ? InstallRootKind.Short : InstallRootKind.Simple;
+        PortableInstallTopology.Check(config, destination, kind, simple is { IsShort: true } ? Path.GetFullPath(root) : null,
+            release, simple?.LocationKey(release) ?? release.ReleaseId,
+            simple is null ? [] : [SimpleInstallLayout.PreviousPath(destination), SingleInstanceLock.LockPathFor(destination)]);
+    }
 
     internal async Task ReinstallAsync(ReinstallPlan plan, Action<LauncherProgress> progress, CancellationToken token)
     {
