@@ -287,7 +287,7 @@ public sealed class LauncherShortcutTests
             Path.Combine(root.Path, "desktop"), Path.Combine(root.Path, "programs"));
         Assert.Empty(result.Failures);
         Assert.Equal(2, result.Paths.Count);
-        Assert.All(result.Paths, link => Assert.Equal(executable, ReadShortcut(link).Item1));
+        foreach (var link in result.Paths) Assert.Equal(executable, ReadShortcut(link).Item1);
     }
 
     [Fact]
