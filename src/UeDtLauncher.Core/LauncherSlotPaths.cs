@@ -74,6 +74,13 @@ internal static class LauncherSlotPaths
         }
     }
 
+    internal static void SnapshotChildEnvironment(System.Diagnostics.ProcessStartInfo start)
+    {
+        // On Unix, a ProcessStartInfo without an environment dictionary can inherit the native startup environment.
+        // Materialize the managed values so the child receives the redirects made at our entry point.
+        if (Volatile.Read(ref _launcherEntryCount) != 0) _ = start.Environment;
+    }
+
     internal static void CheckWrite(string path)
     {
         if (Volatile.Read(ref _launcherEntryCount) != 0) Writable(path);

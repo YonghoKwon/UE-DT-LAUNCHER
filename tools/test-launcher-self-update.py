@@ -513,12 +513,14 @@ def main():
                 assert current["active"] == accepted["active"] and current["acceptedAttempt"] == accepted["acceptedAttempt"]
                 assert current["trial"] is None and build() == candidate["general"]
 
-            # Native app-host extraction precedes the managed entry point. Pin it outside the slot
-            # while exercising application-level directories, then separately test child inheritance.
+            # Native app-host extraction and runtime diagnostic sockets can precede Main. Pin
+            # extraction outside the slot and disable the runtime IPC socket in this managed-path
+            # matrix, then separately verify that a managed parent can protect child extraction.
             bundle = root / "native-bundle-extraction"
             bundle.mkdir()
             original_env = env.copy()
             env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(bundle)
+            env["DOTNET_EnableDiagnostics"] = "0"
             protected_env = env.copy()
             directory_overrides = ("UE_DT_UI_PREFERENCES_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                                    "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "LOCALAPPDATA",

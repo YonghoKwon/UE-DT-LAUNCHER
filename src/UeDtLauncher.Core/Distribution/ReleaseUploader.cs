@@ -107,6 +107,7 @@ public sealed class OpenSshProcessRunner : IUploadProcessRunner
         token.ThrowIfCancellationRequested();
         var resolved = FindExecutable(executable) ?? throw new UploadExecutableMissingException();
         var start = new ProcessStartInfo(resolved) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        LauncherSlotPaths.SnapshotChildEnvironment(start);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ?? throw new IOException("OpenSSH process could not start.");
         // Retain stdout only for the bounded status response. Never retain remote stderr.

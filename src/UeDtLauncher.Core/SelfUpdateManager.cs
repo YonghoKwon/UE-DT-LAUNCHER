@@ -41,6 +41,7 @@ public static class SelfUpdateManager
                 ? new ProcessStartInfo { FileName = "cmd.exe", ArgumentList = { "/c", scriptPath }, UseShellExecute = false, CreateNoWindow = true }
                 : new ProcessStartInfo { FileName = "/bin/sh", ArgumentList = { scriptPath }, UseShellExecute = false };
 
+            LauncherSlotPaths.SnapshotChildEnvironment(startInfo);
             Process.Start(startInfo);
             Console.WriteLine("Applying staged launcher self-update; restarting...");
             return true;

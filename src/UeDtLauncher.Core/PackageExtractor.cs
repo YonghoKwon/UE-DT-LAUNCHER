@@ -224,6 +224,7 @@ public static class PackageExtractor
             RedirectStandardError = true,
             StandardOutputEncoding = System.Text.Encoding.UTF8
         };
+        LauncherSlotPaths.SnapshotChildEnvironment(startInfo);
         foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
 
         token.ThrowIfCancellationRequested();
