@@ -20,7 +20,7 @@ destination="$HOME/uedt/apps-new"
 
 ## 설치와 실행
 
-**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`를 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 기본 경로를 사용할 경우 `/dt/uedt/launcher`의 사용자 소유·쓰기 권한을 먼저 확인하세요.
+**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`를 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 설치기의 기본 위치를 사용할 경우 해당 폴더의 사용자 소유·쓰기 권한을 먼저 확인하세요.
 
 신규 등록은 서버에서 받은 `company-enrollment.json`을 실행 파일 옆에 둡니다. 새 PC나 새 설정으로 다시 등록하는 경우에는 [PC 등록](../enrollment.md#완전히-새로-등록하는-경우)의 이름과 요청 절차를 사용합니다. 상단 값 블록을 실행한 동일 Bash에서 다음 한 줄로 승인 해시를 입력합니다.
 

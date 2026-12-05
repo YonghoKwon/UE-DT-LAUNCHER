@@ -74,7 +74,7 @@
 
 ## PC2 합성 폴더 확인
 
-2026-12-06 KST, PR head `644dcaaf07dd8c89a1259215034327903f99c6b9`. 도구를 관리자 권한 없이 실행했다. 소유자는 `BUILTIN\Administrators`였으며 `E:\Streaming\Launcher\UE-DT-Launcher\windows`에서 시험 파일 쓰기에 성공했다. 제공된 폴더는 `Authenticated Users`의 상속된 수정 권한도 포함했다. 실제 런처의 보호 경로 검사에서 `updateDirectory` / `Untrusted write access`로 거부됐다. 위험 구성 거부는 통과했다. 양성 자체 업데이트는 넓은 쓰기 권한을 제거한 폴더 준비가 필요하다. E: 임시 매핑을 해제했고 시험 폴더는 비어 있는 상태로 보존했다.
+2026-12-06 KST, PR head `644dcaaf07dd8c89a1259215034327903f99c6b9`. 도구를 관리자 권한 없이 실행했다. 소유자는 `BUILTIN\Administrators`였으며 PC2 형태의 E: 드라이브 깊은 시험 폴더에서 시험 파일 쓰기에 성공했다. 제공된 폴더는 `Authenticated Users`의 상속된 수정 권한도 포함했다. 실제 런처의 보호 경로 검사에서 `updateDirectory` / `Untrusted write access`로 거부됐다. 위험 구성 거부는 통과했다. 양성 자체 업데이트는 넓은 쓰기 권한을 제거한 폴더 준비가 필요하다. E: 임시 매핑을 해제했고 시험 폴더는 비어 있는 상태로 보존했다.
 
 기존 안내는 문제 폴더·소유자·실행 계정을 표시했다. 후속 수정에서 거부를 일으킨 ACL 항목의 주체 이름을 화면 및 저장 진단에 추가했다. 관리자 PowerShell에 복사할 `icacls` 예시에는 이름과 별개로 실제 SID를 사용한다. 상속된 권한에는 상속 항목을 복사한 뒤 해당 SID의 허용 항목을 제거하는 한 줄을 안내한다.
 
