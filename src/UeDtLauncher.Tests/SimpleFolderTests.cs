@@ -64,8 +64,10 @@ public sealed class SimpleFolderTests
 
     [Theory]
     [InlineData("simple")]
-    [InlineData("local-state")]
+    [InlineData("damaged-simple")]
+    [InlineData("default-state")]
     [InlineData("relocated-state")]
+    [InlineData("damaged-state")]
     public void SwapRechecksLiveContentsImmediatelyBeforeMoveWithoutTopologyReservations(string evidence)
     {
         var fixture = Directory.CreateTempSubdirectory("uedt-swap-guard-");
@@ -91,19 +93,35 @@ public sealed class SimpleFolderTests
                 Assert.False(Directory.Exists(layout.Previous));
                 Directory.CreateDirectory(foreign);
                 File.WriteAllText(foreignPayload, "keep beta");
-                if (evidence == "simple")
+                if (evidence is "simple" or "damaged-simple")
+                {
                     Mark(layout with { Generation = Guid.NewGuid().ToString("N") }, foreign, beta, Guid.NewGuid().ToString("N"));
+                    if (evidence == "damaged-simple") File.WriteAllText(Path.Combine(foreign, SimpleInstallLayout.Metadata, "identity.json"), "{");
+                }
                 else
                 {
-                    var stateDir = evidence == "local-state" ? foreign : SafePath.ResolveInside(config.StateRootDir,
-                        $"{beta.ReleaseId}/loc/{Guid.NewGuid():N}");
+                    var stateDir = SafePath.ResolveInside(config.StateRootDir,
+                        evidence == "default-state" ? beta.ReleaseId : $"{beta.ReleaseId}/loc/{Guid.NewGuid():N}");
                     Directory.CreateDirectory(stateDir);
+                    RuntimeStatePersistence.WriteSnapshot(Path.Combine(stateDir, "runtime-state.json"), new RuntimeRecord
+                    {
+                        InstallationId = RuntimeStore.InstallationId(new LauncherConfig { InstallDir = foreign }),
+                        State = RuntimeState.Quiescent, Origin = "new-install"
+                    });
                     JsonFiles.WriteAsync(Path.Combine(stateDir, "install-state.json"), new InstallState
                     {
                         Version = beta.Version, Environment = beta.Environment, Channel = beta.Channel,
                         Platform = beta.Platform, ManifestSha256 = new string('0', 64)
                     }).GetAwaiter().GetResult();
-                    if (evidence == "relocated-state") File.WriteAllText(Path.Combine(stateDir, "installed-manifest.json"), "{}");
+                    var manifest = Path.Combine(stateDir, "installed-manifest.json");
+                    JsonFiles.WriteAsync(manifest, new LauncherManifest
+                    {
+                        AppId = beta.ProjectId, Channel = beta.Channel, Version = beta.Version, Platform = beta.Platform,
+                        EntryPoint = "game.bin",
+                        Files = [new ManifestFile { Path = "game.bin", Size = new FileInfo(foreignPayload).Length,
+                            Sha256 = Hashing.Sha256FileAsync(foreignPayload).GetAwaiter().GetResult() }]
+                    }).GetAwaiter().GetResult();
+                    if (evidence == "damaged-state") File.WriteAllText(manifest, "{");
                 }
             };
 
@@ -123,9 +141,21 @@ public sealed class SimpleFolderTests
             fixture.Delete(recursive: true);
         }
 
-        static void Mark(SimpleInstallLayout layout, string path, ReleaseSelection release, string attempt) =>
-            layout.MarkStage(new LauncherConfig { InstallDir = path, SelectedRelease = release }, attempt, "{}", new InstallState(),
+        static void Mark(SimpleInstallLayout layout, string path, ReleaseSelection release, string attempt)
+        {
+            Directory.CreateDirectory(path);
+            var payload = Path.Combine(path, "game.bin");
+            if (!File.Exists(payload)) File.WriteAllText(payload, release.Version);
+            var manifest = JsonSerializer.Serialize(new LauncherManifest
+            {
+                AppId = release.ProjectId, Channel = release.Channel, Version = release.Version, Platform = release.Platform,
+                EntryPoint = "game.bin",
+                Files = [new ManifestFile { Path = "game.bin", Size = new FileInfo(payload).Length,
+                    Sha256 = Hashing.Sha256FileAsync(payload).GetAwaiter().GetResult() }]
+            }, JsonFiles.Options);
+            layout.MarkStage(new LauncherConfig { InstallDir = path, SelectedRelease = release }, attempt, manifest, new InstallState(),
                 new Dictionary<string, string>());
+        }
     }
 
     [Theory]
@@ -204,6 +234,12 @@ public sealed class SimpleFolderTests
         var manifests = new Dictionary<string, string>();
         var response = "";
         var requiredBytes = "second signed file"u8.ToArray();
+        var recordNamedContent = "{\"sample\":true}"u8.ToArray();
+        string[] recordPaths = shortLayout && !reselectDefault
+            ? ["Data/install-state.json", "Data/installed-manifest.json", "Data/deeper/cache/install-state.json",
+                "Data/deeper/cache/installed-manifest.json", "Data/sample/.uedt-simple/identity.json",
+                "Data/sample/.uedt-simple/install-state.json", "Data/sample/.uedt-simple/installed-manifest.json"]
+            : [];
         int rejectRequired = 0, v2EntryReads = 0;
         Action? putUnmanagedWorkFile = null;
         IResult Auth(HttpContext context, Func<IResult> reply) =>
@@ -225,6 +261,7 @@ public sealed class SimpleFolderTests
             Interlocked.Exchange(ref putUnmanagedWorkFile, null)?.Invoke();
             return Results.StatusCode((int)HttpStatusCode.Forbidden);
         }));
+        server.MapGet("/files/record-named-content", (HttpContext context) => Auth(context, () => Results.Bytes(recordNamedContent)));
         string Sign(byte[] data) => Convert.ToBase64String(signer.SignData(data, HashAlgorithmName.SHA256));
 
         try
@@ -245,6 +282,11 @@ public sealed class SimpleFolderTests
                     Path = "required.txt", Url = $"{origin}/files/2.0.0/required.txt", Size = requiredBytes.Length,
                     Sha256 = Convert.ToHexString(SHA256.HashData(requiredBytes))
                 });
+                files.AddRange(recordPaths.Select(path => new ManifestFile
+                {
+                    Path = path, Url = $"{origin}/files/record-named-content", Size = recordNamedContent.Length,
+                    Sha256 = Convert.ToHexString(SHA256.HashData(recordNamedContent))
+                }));
                 manifests[version] = JsonSerializer.Serialize(new LauncherManifest
                 {
                     AppId = "demo", Platform = platform, Version = version, EntryPoint = "game.exe",
@@ -330,6 +372,7 @@ public sealed class SimpleFolderTests
             await Install(first);
             var firstPath = Path.Combine(destination, "game.exe");
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+            await AssertRecordContent(destination);
             Assert.Equal(destination, first.InstallDir);
             Assert.NotNull(first.SimpleLayout);
             if (rejectedLength != 0)
@@ -541,6 +584,7 @@ public sealed class SimpleFolderTests
                 };
                 await Assert.ThrowsAsync<IOException>(() => Install(second));
                 Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+                await AssertRecordContent(destination);
                 Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
                 Assert.False(File.Exists(second.SimpleLayout!.JournalPath));
             }
@@ -549,6 +593,8 @@ public sealed class SimpleFolderTests
             SimpleFolderSwap.Fault.Value = null;
             await Install(second);
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(firstPath));
+            await AssertRecordContent(destination);
+            await AssertRecordContent(destination + ".previous");
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(destination + ".previous/game.exe"));
             Assert.Equal("my notes", await File.ReadAllTextAsync(destination + ".previous/operator-note.txt"));
             Assert.False(File.Exists(notes));
@@ -748,6 +794,12 @@ public sealed class SimpleFolderTests
             Environment.SetEnvironmentVariable("UE_DT_AGENT_DATA_ROOT", oldDataRoot);
             await server.StopAsync();
             root.Delete(recursive: true);
+        }
+
+        async Task AssertRecordContent(string folder)
+        {
+            foreach (var path in recordPaths)
+                Assert.Equal(recordNamedContent, await File.ReadAllBytesAsync(SafePath.ResolveInside(folder, path)));
         }
     }
 

@@ -209,7 +209,7 @@ internal static class SimpleFolderSwap
     }
 
     // The contents can change after placement checks, including while a previous folder
-    // is being moved. Never use the selected layout map as evidence of what is on disk.
+    // is being moved. A layout setting alone does not establish what is installed.
     private static void CheckMoveContents(SimpleInstallLayout layout, string source, LauncherConfig? config)
     {
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(source)!, source);
@@ -220,18 +220,21 @@ internal static class SimpleFolderSwap
         }
         catch (FileNotFoundException) { return; }
         catch (DirectoryNotFoundException) { return; }
-        var own = layout.ReadInstallation(source)?.Release;
-        var expected = config?.SelectedRelease ?? own;
-        if (own is not null && !SameTrack(own, expected!)) throw Conflict(source, own);
+        var own = layout.ReadInstallation(source);
+        var expected = config?.SelectedRelease ?? own?.Release;
+        if (own is not null && !SameTrack(own.Release, expected!)) throw Conflict(source, own.Release);
+        var content = new Lazy<Dictionary<string, ManifestFile>?>(() => ReadOwnedManifest(source, own));
 
         var pending = new Stack<DirectoryInfo>();
         pending.Push(new(source));
         while (pending.TryPop(out var directory))
         {
             var atRoot = SafePath.FileSystemComparer.Equals(source, directory.FullName);
-            if (config is not null && FindVersionedState(config.StateRootDir, directory) is { } versioned &&
-                (expected is null || !SameTrack(versioned, expected)))
-                throw Conflict(directory.FullName, versioned);
+            if (config is not null && VersionedRecordAt(config, directory) is { } record)
+            {
+                if (!record.Valid) throw Conflict(directory.FullName);
+                if (expected is null || !SameTrack(record.Release, expected)) throw Conflict(directory.FullName, record.Release);
+            }
             foreach (var entry in directory.EnumerateFileSystemInfos())
             {
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -239,24 +242,60 @@ internal static class SimpleFolderSwap
                 if (SafePath.FileSystemComparer.Equals(entry.Name, SimpleInstallLayout.Metadata))
                 {
                     if (atRoot && own is not null) continue;
-                    ReleaseSelection? release;
-                    try { release = SimpleInstallLayout.ReadInstallation(directory.FullName, expectedGeneration: null)?.Release; }
-                    catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException)
+                    if (entry is not DirectoryInfo metadata) continue;
+                    var records = metadata.EnumerateFileSystemInfos().Where(IsSimpleRecord).ToArray();
+                    if (records.Length == 0 || records.All(IsOwnedContent))
+                    {
+                        pending.Push(metadata);
+                        continue;
+                    }
+                    SimpleInstallLayout.Installation? nested;
+                    try { nested = SimpleInstallLayout.ReadInstallation(directory.FullName, expectedGeneration: null); }
+                    catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or ArgumentException)
                     { throw Conflict(directory.FullName); }
-                    if (release is null || expected is null || !SameTrack(release, expected))
-                        throw Conflict(directory.FullName, release);
+                    if (nested is null || expected is null || !SameTrack(nested.Release, expected))
+                        throw Conflict(directory.FullName, nested?.Release);
+                    if (nested.ManifestSha256 is { } manifestHash && !HashMatches(SimpleInstallLayout.ManifestPath(directory.FullName), manifestHash) ||
+                        nested.StateSha256 is { } stateHash && !HashMatches(SimpleInstallLayout.StatePath(directory.FullName), stateHash))
+                        throw Conflict(directory.FullName);
                     continue;
                 }
                 if (entry is DirectoryInfo child) pending.Push(child);
-                else if (SafePath.FileSystemComparer.Equals(entry.Name, "install-state.json") && IsReleaseState((FileInfo)entry))
-                    throw Conflict(directory.FullName);
             }
         }
+
+        bool IsOwnedContent(FileSystemInfo entry) =>
+            entry is FileInfo && (entry.Attributes & FileAttributes.ReparsePoint) == 0 &&
+            content.Value is { } files && files.TryGetValue(Path.GetRelativePath(source, entry.FullName).Replace('\\', '/'), out var file) &&
+            HashMatches(entry.FullName, file.Sha256);
 
         InstallPathConflictException Conflict(string folder, ReleaseSelection? release = null) => new(
             release is null ? "소유를 확인할 수 없는 설치 기록" : $"{release.ProjectId} ({release.Environment}/{release.Channel}) 설치 위치",
             source, folder, SafePath.FileSystemComparer.Equals(source, layout.Previous), "한쪽 설치 위치를 바꾸세요.");
     }
+
+    private static bool IsSimpleRecord(FileSystemInfo entry) =>
+        SafePath.FileSystemComparer.Equals(entry.Name, "identity.json") ||
+        SafePath.FileSystemComparer.Equals(entry.Name, "install-state.json") ||
+        SafePath.FileSystemComparer.Equals(entry.Name, "installed-manifest.json");
+
+    private static Dictionary<string, ManifestFile>? ReadOwnedManifest(string source, SimpleInstallLayout.Installation? own)
+    {
+        if (own?.ManifestSha256 is not { } hash) return null;
+        var path = SafePath.ResolveInsideChecked(source, $"{SimpleInstallLayout.Metadata}/installed-manifest.json");
+        if (!HashMatches(path, hash)) return null;
+        try
+        {
+            var manifest = JsonFiles.ReadAsync<LauncherManifest>(path).GetAwaiter().GetResult();
+            LauncherEngine.ValidateManifest(manifest);
+            return ManifestBelongsTo(manifest, own.Release)
+                ? manifest.Files.ToDictionary(file => file.Path.Replace('\\', '/'), SafePath.FileSystemComparer) : null;
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or ArgumentException)
+        { return null; }
+    }
+
+    private static bool HashMatches(string path, string hash) => Hashing.Sha256MatchesAsync(path, hash).GetAwaiter().GetResult();
 
     private static bool SameTrack(ReleaseSelection left, ReleaseSelection right) =>
         SafePath.FileSystemComparer.Equals(left.ProjectId, right.ProjectId) &&
@@ -264,7 +303,7 @@ internal static class SimpleFolderSwap
         StringComparer.OrdinalIgnoreCase.Equals(left.Channel, right.Channel) &&
         StringComparer.OrdinalIgnoreCase.Equals(left.Platform, right.Platform);
 
-    private static ReleaseSelection? FindVersionedState(string stateRoot, DirectoryInfo platform)
+    private static (ReleaseSelection Release, bool Valid)? VersionedRecordAt(LauncherConfig config, DirectoryInfo platform)
     {
         if (!KnownValues.Platforms.Contains(platform.Name, SafePath.FileSystemComparer) || platform.Parent is not { } version ||
             version.Parent is not { } channel || !KnownValues.Channels.Contains(channel.Name, SafePath.FileSystemComparer) ||
@@ -274,32 +313,58 @@ internal static class SimpleFolderSwap
         try { release.Validate(); }
         catch (Exception error) when (error is InvalidDataException or ArgumentException) { return null; }
 
-        var state = SafePath.ResolveInsideChecked(stateRoot, release.ReleaseId);
-        if (HasRecords(state)) return release;
+        var state = SafePath.ResolveInsideChecked(config.StateRootDir, release.ReleaseId);
+        var installationId = RuntimeStore.InstallationId(new LauncherConfig { InstallDir = platform.FullName });
+        var registeredState = config.VersionedInstallRoot is not null && SafePath.FileSystemComparer.Equals(
+            VersionedReleasePaths.InstallDirectory(config, release), platform.FullName)
+            ? VersionedReleasePaths.StateDirectory(config, release) : null;
+        if (Inspect(state) is { } direct) return (release, direct);
         var locations = SafePath.ResolveInsideChecked(state, "loc");
-        if (Directory.Exists(locations) && Directory.EnumerateDirectories(locations).Any(path =>
-                Guid.TryParseExact(Path.GetFileName(path), "N", out _) && !SafePath.IsReparsePoint(path) && HasRecords(path)))
-            return release;
+        if (Directory.Exists(locations))
+            foreach (var path in Directory.EnumerateDirectories(locations))
+                if (Guid.TryParseExact(Path.GetFileName(path), "N", out _) && !SafePath.IsReparsePoint(path) && Inspect(path) is { } moved)
+                    return (release, moved);
         return null;
 
-        static bool HasRecords(string directory) => File.Exists(Path.Combine(directory, "install-state.json")) ||
-            File.Exists(Path.Combine(directory, "installed-manifest.json"));
+        // A valid runtime identity ties these records to this physical root. A legacy
+        // record can use the saved root and its exact state generation as the binding.
+        bool? Inspect(string directory)
+        {
+            var statePath = SafePath.ResolveInsideChecked(directory, "install-state.json");
+            var manifestPath = SafePath.ResolveInsideChecked(directory, "installed-manifest.json");
+            if (!File.Exists(statePath) && !File.Exists(manifestPath)) return null;
+            var registered = SafePath.FileSystemComparer.Equals(directory, registeredState);
+            try
+            {
+                using var runtime = RuntimeStatePersistence.ReadSnapshot(SafePath.ResolveInsideChecked(directory, "runtime-state.json"));
+                if (runtime is not null)
+                {
+                    var entry = runtime.RootElement.Deserialize<RuntimeRecord>(JsonFiles.Options);
+                    if (entry is not { SchemaVersion: 1, InstallationId.Length: 64 } || !entry.InstallationId.All(Uri.IsHexDigit))
+                        return false;
+                    if (!string.Equals(entry.InstallationId, installationId, StringComparison.Ordinal)) return registered ? false : null;
+                }
+                else if (!registered) return null;
+
+                using var snapshot = RuntimeStatePersistence.ReadSnapshot(statePath);
+                if (snapshot?.RootElement.Deserialize<InstallState>(JsonFiles.Options) is not { } installed ||
+                    installed.Version != release.Version || !StringComparer.OrdinalIgnoreCase.Equals(installed.Environment, release.Environment) ||
+                    !StringComparer.OrdinalIgnoreCase.Equals(installed.Channel, release.Channel) ||
+                    !StringComparer.OrdinalIgnoreCase.Equals(installed.Platform, release.Platform) ||
+                    installed.ManifestSha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit) ||
+                    !File.Exists(manifestPath) || new FileInfo(manifestPath).Length > config.Security.MaxManifestBytes)
+                    return false;
+                var manifest = JsonFiles.ReadAsync<LauncherManifest>(manifestPath).GetAwaiter().GetResult();
+                LauncherEngine.ValidateManifest(manifest);
+                return ManifestBelongsTo(manifest, release);
+            }
+            catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or ArgumentException)
+            { return false; }
+        }
     }
 
-    private static bool IsReleaseState(FileInfo entry)
-    {
-        // The state/manifest pair also protects older or partially damaged records.
-        if (File.Exists(Path.Combine(entry.DirectoryName!, "installed-manifest.json"))) return true;
-        if (entry.Length > 64 * 1024) return false;
-        try
-        {
-            using var record = RuntimeStatePersistence.ReadSnapshot(entry.FullName);
-            if (record?.RootElement.Deserialize<InstallState>(JsonFiles.Options) is not { } state) return false;
-            return !string.IsNullOrWhiteSpace(state.Version) && state.ManifestSha256 is { Length: 64 } &&
-                KnownValues.Platforms.Contains(state.Platform, StringComparer.OrdinalIgnoreCase) &&
-                KnownValues.Environments.Contains(state.Environment, StringComparer.OrdinalIgnoreCase) &&
-                KnownValues.Channels.Contains(state.Channel, StringComparer.OrdinalIgnoreCase);
-        }
-        catch (JsonException) { return false; }
-    }
+    private static bool ManifestBelongsTo(LauncherManifest manifest, ReleaseSelection release) =>
+        SafePath.FileSystemComparer.Equals(manifest.AppId, release.ProjectId) && manifest.Version == release.Version &&
+        StringComparer.OrdinalIgnoreCase.Equals(manifest.Channel, release.Channel) &&
+        StringComparer.OrdinalIgnoreCase.Equals(manifest.Platform, release.Platform);
 }

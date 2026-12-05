@@ -189,3 +189,11 @@ Windows 집중 회귀 시험 160개 통과. 앞선 실행에서는 버전별 이
 | --- | --- |
 | 버전별 설정으로 바꾼 트랙의 기본 짧은 설치가 다른 트랙의 단순 폴더 안에 남아 있음 | `SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback`의 서명 배포 시나리오에서 단순 폴더 업데이트를 승인한 상태로 시도한다. 기존 두 배포의 파일과 짧은 설치 기록이 그대로이며 보관 폴더가 생기지 않는지 확인한다. |
 | 설정에서 찾을 수 없는 실제 설치가 교체 도중 나타남 | `SwapRechecksLiveContentsImmediatelyBeforeMoveWithoutTopologyReservations`에서 직전 폴더를 임시로 옮긴 직후 다른 트랙의 단순 표식, 폴더 안 릴리스 상태, 또는 별도 이동 세대의 릴리스 상태를 추가한다. 실제 이동을 거부하고 활성·직전·준비 폴더를 보존하는지 확인한다. |
+
+### 이동 검사에서 패키지와 설치 기록 구분
+
+- 폴더 안 일반 파일의 이름은 설치 기록을 판정하는 데 쓰지 않는다. 단순·짧은 설치는 지정된 `.uedt-simple`의 배포 트랙과 세대·시도 ID를 읽는다. 그 위치와 같은 이름의 서명 배포 파일은 설치 시 기록한 매니페스트 해시와 개별 파일 해시가 모두 맞으면 콘텐츠로 처리한다.
+- 버전별 설치는 런처의 상태 디렉터리에서 트랙과 실제 폴더의 설치 ID를 대조한다. 설치 ID가 없는 구형 기록은 저장된 경로와 상태 세대가 일치할 때 확인한다. 확인 대상 기록이 손상되면 이동을 중단하고 원본을 보존한다.
+- `SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback`에 여러 깊이의 `install-state.json`, `installed-manifest.json`과 중첩 `.uedt-simple` 콘텐츠를 서명해 넣고 새 설치·업데이트·교체 중단 복구 후 바이트를 대조한다.
+- `SwapRechecksLiveContentsImmediatelyBeforeMoveWithoutTopologyReservations`의 이동 거부·보존 단언을 유지한다. 이전의 로컬 상태 파일 입력을 실제 기본 상태 디렉터리와 해당 폴더의 설치 ID를 쓰는 입력으로 바꿨다. 별도 이동 세대와 손상된 단순·버전별 기록에서도 이동 거부를 확인한다.
+- 첫 집중 시험에서 기존 교체 fixture의 빈 매니페스트 두 건이 콘텐츠 소유권을 검증할 수 없어 실패했다. 합성 설치에 파일 경로와 해시가 담긴 매니페스트를 기록하도록 보완했다.
