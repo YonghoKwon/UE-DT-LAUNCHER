@@ -8,7 +8,8 @@ public static partial class Program
         string? FailedVersion = null);
     private sealed record OperationSummary(string Id, string Phase);
 
-    private static async Task<int> RunDoctorSummaryAsync(string configPath, string format, string? outputPath)
+    private static async Task<int> RunDoctorSummaryAsync(string configPath, string format, string? outputPath,
+        bool missingConfig, bool useEnrollmentLocation)
     {
         configPath = Path.GetFullPath(configPath);
         var version = LauncherBuildInfo.Version;
@@ -29,10 +30,26 @@ public static partial class Program
             catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
         }
 
-        var output = managed is null ? null : PrepareQueryOutput(outputPath, configPath, display);
+        QueryOutput? output = null;
+        var outputUnavailable = false;
+        if (managed is not null)
+        {
+            try { output = PrepareDoctorOutput(outputPath, configPath, display, format, missingConfig); }
+            catch (Exception error) when (outputPath is not null && error is not CliArgumentException &&
+                LauncherUpdateStartup.Expected(error))
+            {
+                Console.Error.WriteLine("보호 경로를 확인할 수 없어 진단을 파일에 저장하지 못했습니다.");
+                outputUnavailable = true;
+            }
+        }
         if (managed is null && outputPath is not null)
             Console.Error.WriteLine("관리형 여부를 확인할 수 없어 진단을 파일에 저장하지 못했습니다.");
+        var savedReportPath = outputPath is null ? output?.Path : null;
         var update = ReadUpdateSummary(managed);
+        var logDirectory = DiagnosisLogDirectory(configPath, display, useEnrollmentLocation);
+        var registration = display is null && missingConfig &&
+            EnrollmentWizard.IsRegistrationProfileMissing(LauncherUpdateStartup.BaseDirectory, configPath)
+            ? LauncherGuidance.For("enrollment-profile-missing") : null;
         var launcherUpdate = managed == true ? null : await LauncherUpdateDiagnostics.ReadForDoctorAsync(LauncherUpdateStartup.BaseDirectory, configPath);
         if (display is not null && managed == false)
         {
@@ -61,18 +78,23 @@ public static partial class Program
         }
 
         if (format == "json")
-            await WriteQueryJsonAsync(output, new
+            await WriteQueryOutputAsync(output, writer => writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
             {
                 SchemaVersion = 1, Version = version, ConfigPath = configPath, ConfigReadable = display is not null,
+                LogDirectory = logDirectory, SavedReportPath = savedReportPath,
+                RegistrationMessage = registration?.Message, RegistrationNextAction = registration?.NextAction,
                 Managed = managed, Update = update, LauncherUpdate = launcherUpdate, InstallLocation = installLocation,
                 UnfinishedOperations = operations, OperationListIncomplete = operationListIncomplete
-            });
+            }, JsonFiles.Options)), json: true, alsoWriteStandardOutput: outputPath is null);
         else
             await WriteQueryOutputAsync(output, writer =>
             {
                 writer.WriteLine("런처 버전 " + version);
                 writer.WriteLine("설정 경로 " + configPath);
-                if (display is null) writer.WriteLine("이 PC의 런처 설정을 확인해 주세요.");
+                if (display is null) writer.WriteLine(registration?.Message ?? "이 PC의 런처 설정을 확인해 주세요.");
+                if (registration is not null) writer.WriteLine(registration.NextAction);
+                if (logDirectory is not null) writer.WriteLine("로그 폴더 " + logDirectory);
+                if (savedReportPath is not null) writer.WriteLine("저장한 파일 " + savedReportPath);
                 writer.WriteLine("런처 자동 업데이트 " + (update.Status switch
                 {
                     "managed" => "관리자가 진행합니다.",
@@ -101,9 +123,9 @@ public static partial class Program
                         writer.WriteLine($"  {operation.Id} · {OperationPhaseLabel(operation.Phase)}");
                     if (operationListIncomplete) writer.WriteLine("일부 작업 기록을 읽을 수 없습니다.");
                 }
-            });
+            }, alsoWriteStandardOutput: outputPath is null);
 
-        return display is null || managed is null || update.Status == "unavailable" ||
+        return outputUnavailable || display is null || managed is null || update.Status == "unavailable" ||
             managed == false && (installLocation is null || operations is null || operationListIncomplete) ? 1 : 0;
     }
 

@@ -28,6 +28,12 @@ internal sealed class LauncherUpdatePathException(string item, string? path, Exc
     internal string? Path { get; } = path;
     internal string? UpdateDirectory { get; } = updateDirectory;
 }
+internal sealed class LauncherUpdateDirectoryAccessException(string directory, string owner, string account, Exception cause)
+    : UnauthorizedAccessException("Launcher update directory access is unsafe or unavailable.", cause)
+{
+    internal LauncherUpdateDirectoryAccess Detail { get; } = new(directory, owner, account);
+}
+
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,
     LauncherUpdateSlot? Previous = null, LauncherUpdateSlot? Pending = null, LauncherUpdateSlot? Trial = null,
     LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false,
@@ -699,7 +705,10 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Launcher update path contains a link.");
                 if ((attributes & FileAttributes.Directory) != 0)
-                    RuntimeDataPolicy.ValidateDirectory(path, _owner);
+                {
+                    if (OperatingSystem.IsWindows()) WindowsPortableStorage.ValidateUpdateDirectory(path, _owner);
+                    else RuntimeDataPolicy.ValidateDirectory(path, _owner);
+                }
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }

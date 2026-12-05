@@ -43,6 +43,31 @@ public sealed class EnrollmentWizardTests : IDisposable
         AssertShortcutResult(transcript.ToString(), partialFailure);
     }
 
+    [Fact]
+    public async Task ApprovedNewKeyUsesTheExistingCredentialNameAndCannotBeReset()
+    {
+        var output = Path.Combine(root, "launcher.json");
+        var (profile, session, application) = await StartAuthorizedEnrollmentAsync(output + ".enrollment", prepareNewRequest: true);
+        await using var server = application;
+        var before = await EnrollmentWizard.ReadSessionAsync(session);
+        var request = await EnrollmentWizard.PrepareAsync(profile, before.Bundle.ClientId, Path.GetDirectoryName(session)!);
+        Assert.NotNull(before.PendingId);
+        var permanent = DeviceCredentials.PathFor(before.Bundle.ClientId);
+        Assert.False(File.Exists(permanent));
+
+        var result = await EnrollmentWizard.FinishAsync(profile, session, output, finishShortcuts: _ => new(null));
+        Assert.True(result.Confirmed);
+        var config = await JsonFiles.ReadAsync<LauncherConfig>(output);
+        Assert.Equal(before.Bundle.ClientId, config.Security.CredentialName);
+        Assert.True(File.Exists(permanent));
+        Assert.Equal(before.Bundle.KeyId, DeviceCredentials.Read(before.Bundle.ClientId).KeyId);
+        Assert.Equal(permanent, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(permanent)!, "*.keycred")));
+        Assert.True((await EnrollmentWizard.ReadSessionAsync(session)).Confirmed);
+        await Assert.ThrowsAsync<CliArgumentException>(() => EnrollmentWizard.ResetAsync(profile, session, output, request.RequestSha256));
+        Assert.True(File.Exists(permanent));
+        Assert.True(File.Exists(output));
+    }
+
     [AvaloniaFact]
     public async Task GuiWizardShowsPartialShortcutFailureAndContinuesWithTheSavedRegistration()
     {
@@ -238,7 +263,8 @@ public sealed class EnrollmentWizardTests : IDisposable
     private static T EnrollmentControl<T>(Window dialog, string id) where T : Control => Assert.Single(
         dialog.GetLogicalDescendants().OfType<T>(), child => AutomationProperties.GetAutomationId(child) == id);
 
-    private async Task<(string Profile, string Session, WebApplication Application)> StartAuthorizedEnrollmentAsync(string directory, bool authorizeDevice = true)
+    private async Task<(string Profile, string Session, WebApplication Application)> StartAuthorizedEnrollmentAsync(
+        string directory, bool authorizeDevice = true, bool prepareNewRequest = false)
     {
         using var reservation = new TcpListener(IPAddress.Loopback, 0);
         reservation.Start();
@@ -246,7 +272,16 @@ public sealed class EnrollmentWizardTests : IDisposable
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var profile = new EnrollmentProfile(1, origin, "demo", "prod", "stable", LauncherBuildInfo.Profile, "release-1",
             key.ExportSubjectPublicKeyInfoPem(), EnrollmentWizard.Digest(key.ExportSubjectPublicKeyInfo()));
-        var files = await WriteSessionAsync("pc-authorized", profile, directory);
+        (string Profile, string Session) files;
+        if (prepareNewRequest)
+        {
+            reservation.Stop();
+            var profilePath = Path.Combine(directory, EnrollmentWizard.ProfileFileName);
+            await JsonFiles.WriteAsync(profilePath, profile);
+            var prepared = await EnrollmentWizard.PrepareAsync(profilePath, "pc-authorized", directory);
+            files = (profilePath, prepared.SessionPath);
+        }
+        else files = await WriteSessionAsync("pc-authorized", profile, directory);
         var session = await EnrollmentWizard.ReadSessionAsync(files.Session);
         var settings = new DistributionSettings
         {
@@ -330,6 +365,67 @@ public sealed class EnrollmentWizardTests : IDisposable
 
         Assert.False(listener.Pending());
         Assert.False(Directory.Exists(Path.GetDirectoryName(output)));
+    }
+
+    [Fact]
+    public async Task ResetRequiresExactConfirmationAndBindsCleanupToThePendingRequest()
+    {
+        var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
+        var output = Path.Combine(root, "launcher.json");
+        var directory = output + ".enrollment";
+        await JsonFiles.WriteAsync(profile, MakeProfile());
+        var first = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01", directory);
+        var before = await File.ReadAllBytesAsync(first.RequestPath);
+        var keyPath = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(DeviceCredentials.PathFor("fixture"))!, "*.keycred"));
+        var keyBytes = await File.ReadAllBytesAsync(keyPath);
+        string[] command = ["reset", "--profile", profile, "--session", first.SessionPath, "--output", output];
+        using var messages = new StringWriter();
+        Assert.Equal(1, await Program.RunEnrollmentWizardAsync(command, messages, input: new StringReader("yes")));
+        Assert.Equal(before, await File.ReadAllBytesAsync(first.RequestPath));
+        Assert.Equal(keyBytes, await File.ReadAllBytesAsync(keyPath));
+
+        await File.WriteAllTextAsync(first.RequestPath, "another file");
+        await Assert.ThrowsAsync<IOException>(() => Program.RunEnrollmentWizardAsync(command, messages, input: new StringReader("y")));
+        Assert.Equal("another file", await File.ReadAllTextAsync(first.RequestPath));
+        Assert.Equal(keyBytes, await File.ReadAllBytesAsync(keyPath));
+        await File.WriteAllBytesAsync(first.RequestPath, before);
+        Assert.Equal(0, await Program.RunEnrollmentWizardAsync(command, messages, input: new StringReader("y")));
+        Assert.False(File.Exists(first.RequestPath));
+        Assert.False(File.Exists(first.SessionPath));
+        Assert.False(File.Exists(keyPath));
+        Assert.Equal(keyBytes, await File.ReadAllBytesAsync(keyPath + ".abandoned"));
+        var next = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01b", directory);
+        Assert.NotEqual(first.RequestSha256, next.RequestSha256);
+        Assert.Equal("demo-pc01b", (await EnrollmentWizard.ReadSessionAsync(next.SessionPath)).Bundle.ClientId);
+    }
+
+    [Fact]
+    public async Task ResetPreservesPublishedConfigurationAndPreviouslyApprovedSession()
+    {
+        var profile = Path.Combine(root, EnrollmentWizard.ProfileFileName);
+        var output = Path.Combine(root, "launcher.json");
+        await JsonFiles.WriteAsync(profile, MakeProfile());
+        var request = await EnrollmentWizard.PrepareAsync(profile, "demo-pc01", output + ".enrollment");
+        var session = await EnrollmentWizard.ReadSessionAsync(request.SessionPath);
+        await File.WriteAllTextAsync(output, "preserve-existing");
+        await Assert.ThrowsAsync<CliArgumentException>(() => EnrollmentWizard.ResetAsync(profile, request.SessionPath, output, request.RequestSha256));
+        Assert.Equal("preserve-existing", await File.ReadAllTextAsync(output));
+        await JsonFiles.WriteAsync(request.SessionPath, session with { Confirmed = true });
+        var otherOutput = Path.Combine(root, "different-launcher.json");
+        await Assert.ThrowsAsync<CliArgumentException>(() => EnrollmentWizard.ResetAsync(profile, request.SessionPath, otherOutput, request.RequestSha256));
+        Assert.True(File.Exists(request.RequestPath));
+        Assert.True((await EnrollmentWizard.ReadSessionAsync(request.SessionPath)).Confirmed);
+    }
+
+    [Theory]
+    [InlineData(EnrollmentRejection.ExistingName)]
+    [InlineData(EnrollmentRejection.RevokedName)]
+    [InlineData(EnrollmentRejection.ExistingKey)]
+    [InlineData(EnrollmentRejection.DifferentRegistration)]
+    public void WizardShowsTheExactKnownOperatorReason(string reason)
+    {
+        Assert.Equal(reason, EnrollmentRejection.NameConflictReason(" " + reason + " "));
+        Assert.Null(EnrollmentRejection.NameConflictReason("온라인 연결 실패"));
     }
 
     [Fact]

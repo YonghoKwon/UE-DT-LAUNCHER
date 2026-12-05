@@ -120,6 +120,9 @@ public static partial class Program
                     LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
                         startup?.ConfigPath, startup is not null);
                 if (!isTrial && instance is null) return 0;
+                var executableName = Path.GetFileName(Environment.ProcessPath);
+                if (OperatingSystem.IsWindows() && executableName is ("UeDtLauncher.exe" or "UeDtLauncher.Developer.exe"))
+                    WindowsIntegration.CleanInterruptedLauncherShortcuts(LauncherUpdateStartup.BaseDirectory, executableName);
                 return BuildAvaloniaApp()
                     .AfterSetup(builder => ((App)builder.Instance!).GuiInstance = instance)
                     .StartWithClassicDesktopLifetime(GuiArgs(args));

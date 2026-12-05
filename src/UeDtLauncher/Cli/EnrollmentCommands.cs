@@ -10,7 +10,8 @@ public static partial class Program
 {
     private static async Task<int> RunEnrollmentAsync(string[] args)
     {
-        if (args.Contains("--profile", StringComparer.OrdinalIgnoreCase) || args.Contains("--session", StringComparer.OrdinalIgnoreCase))
+        if (args.FirstOrDefault() == "reset" || args.Contains("--profile", StringComparer.OrdinalIgnoreCase) ||
+            args.Contains("--session", StringComparer.OrdinalIgnoreCase))
             return await RunEnrollmentWizardAsync(args);
         LauncherBuildInfo.RequireEnrollmentRole("general");
         var action = args.FirstOrDefault();
@@ -95,14 +96,14 @@ public static partial class Program
     }
 
     internal static async Task<int> RunEnrollmentWizardAsync(string[] args, TextWriter? output = null,
-        Func<string, EnrollmentShortcuts>? finishShortcuts = null)
+        Func<string, EnrollmentShortcuts>? finishShortcuts = null, TextReader? input = null)
     {
         output ??= Console.Out;
         var names = args[0] switch
         {
             "prepare" => new[] { "--profile", "--name", "--output" },
-            "finish" => new[] { "--profile", "--session", "--output" },
-            _ => throw new CliArgumentException("enroll prepare --profile 또는 enroll finish --profile --session을 사용하세요.")
+            "finish" or "reset" => new[] { "--profile", "--session", "--output" },
+            _ => throw new CliArgumentException("enroll prepare, enroll finish, enroll reset의 등록 옵션을 확인하세요.")
         };
         var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var index = 1; index < args.Length; index += 2)
@@ -119,6 +120,15 @@ public static partial class Program
             output.WriteLine($"이 공개 요청 파일만 관리자에게 전달하세요. {prepared.RequestPath}");
             output.WriteLine($"완료할 때 사용할 세션 파일은 이 PC에 보관하세요. {prepared.SessionPath}");
             if (!prepared.HasObservation) output.WriteLine("등록 요청이 서버에 도달한 주소를 확인하지 못했습니다. 관리자에게 허용 IP 확인을 요청하세요.");
+            return 0;
+        }
+        if (args[0] == "reset")
+        {
+            var digest = await EnrollmentWizard.ReadResetDigestAsync(options["--session"]);
+            output.WriteLine(EnrollmentWizard.ResetConfirmation);
+            if (await (input ?? Console.In).ReadLineAsync() != "y") return 1;
+            await EnrollmentWizard.ResetAsync(options["--profile"], options["--session"], options["--output"], digest);
+            output.WriteLine("이전 요청을 초기화했습니다. enroll prepare에서 새 PC 이름을 지정하세요.");
             return 0;
         }
         var result = await EnrollmentWizard.FinishAsync(options["--profile"], options["--session"], options["--output"],

@@ -456,6 +456,8 @@ internal static class LauncherUpdateStartup
         "fallback" or "candidate-rejected" => "런처 새 버전 적용 실패 — 이전 버전 사용 중",
         "ready" => PortableLauncherUpdate.ReadyNotice,
         "cancelled" => "런처 업데이트 확인이 취소됨",
+        "protected-path" when check.PathFailure?.DirectoryAccess is { } access =>
+            "런처 업데이트 확인 실패 · 업데이트 폴더 권한 문제\n" + access.FormatText(),
         _ => "런처 업데이트 확인 실패 · " + (check.Reason switch
         {
             "configuration" => "런처 설정을 확인해 주세요",

@@ -12,6 +12,12 @@ public sealed class CliOutputReviewCollection;
 [Collection("CLI output review")]
 public sealed class CliOutputReviewTests
 {
+    private sealed class TempDirectory : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("cli-output-").FullName;
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
+
     [Fact]
     public async Task UnknownCommandDoesNotEchoArbitraryInput()
     {
@@ -67,13 +73,21 @@ public sealed class CliOutputReviewTests
     public async Task LinuxDoctorJsonRemainsAStandaloneDocumentWithItsOriginalFailureExit()
     {
         if (!OperatingSystem.IsLinux()) return;
-        var (code, output, error) = await CaptureAsync("doctor", "--config",
-            Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"), "--format", "json");
-        Assert.Equal(1, code);
-        Assert.Empty(error);
-        using var document = JsonDocument.Parse(output);
-        Assert.False(document.RootElement.GetProperty("healthy").GetBoolean());
-        Assert.False(string.IsNullOrWhiteSpace(document.RootElement.GetProperty("supportId").GetString()));
+        using var root = new TempDirectory();
+        var lookup = Program.DiagnosticFolderLookup.Value;
+        Program.DiagnosticFolderLookup.Value = (_, _) => root.Path;
+        try
+        {
+            var (code, output, error) = await CaptureAsync("doctor", "--config",
+                Path.Combine(root.Path, "missing", "launcher.json"), "--format", "json");
+            Assert.Equal(1, code);
+            Assert.Empty(error);
+            Assert.Equal(output, await File.ReadAllTextAsync(AssertSavedDoctor(output, root.Path)));
+            using var document = JsonDocument.Parse(output);
+            Assert.False(document.RootElement.GetProperty("healthy").GetBoolean());
+            Assert.False(string.IsNullOrWhiteSpace(document.RootElement.GetProperty("supportId").GetString()));
+        }
+        finally { Program.DiagnosticFolderLookup.Value = lookup; }
     }
 
     [Fact]
@@ -86,6 +100,9 @@ public sealed class CliOutputReviewTests
         var completed = Guid.NewGuid().ToString("N");
         var malformed = Guid.NewGuid().ToString("N");
         const string secret = "secret-marker-summary";
+        using var resultDirectory = new TempDirectory();
+        var priorLookup = Program.DiagnosticFolderLookup.Value;
+        Program.DiagnosticFolderLookup.Value = (_, _) => resultDirectory.Path;
         try
         {
             await JsonFiles.WriteAsync(config, new LauncherConfig
@@ -102,6 +119,8 @@ public sealed class CliOutputReviewTests
             var (code, output, error) = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json");
             Assert.Equal(1, code); // The corrupt record makes the summary incomplete.
             Assert.Empty(error);
+            var saved = AssertSavedDoctor(output, resultDirectory.Path);
+            Assert.Equal(output, await File.ReadAllTextAsync(saved));
             Assert.DoesNotContain(secret, output);
             using var document = JsonDocument.Parse(output);
             var report = document.RootElement;
@@ -115,14 +134,21 @@ public sealed class CliOutputReviewTests
             Assert.Equal(before.Keys.Order(), Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order());
             foreach (var item in before) Assert.Equal(item.Value, await File.ReadAllBytesAsync(item.Key));
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        finally
+        {
+            Program.DiagnosticFolderLookup.Value = priorLookup;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]
     public async Task DoctorSummaryDoesNotInspectManagedState()
     {
         var root = Path.Combine(Path.GetTempPath(), "summary-" + Guid.NewGuid().ToString("N"));
-        var config = Path.Combine(root, "managed.json");
+        var config = Path.Combine(root, "client", "managed.json");
+        var outputPath = Path.Combine(root, "managed-summary.json");
+        var priorLookup = Program.DiagnosticFolderLookup.Value;
+        Program.DiagnosticFolderLookup.Value = (_, _) => root;
         try
         {
             await JsonFiles.WriteAsync(config, new LauncherConfig
@@ -133,13 +159,96 @@ public sealed class CliOutputReviewTests
             var (code, output, error) = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json");
             Assert.Equal(0, code);
             Assert.Empty(error);
+            Assert.Equal(output, await File.ReadAllTextAsync(AssertSavedDoctor(output, root)));
             Assert.DoesNotContain("secret-", output);
             using var document = JsonDocument.Parse(output);
             Assert.Equal("managed", document.RootElement.GetProperty("update").GetProperty("status").GetString());
             Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("installLocation").ValueKind);
             Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("unfinishedOperations").ValueKind);
+            Assert.Equal(ManagedClientContext.UserLogRoot(config), document.RootElement.GetProperty("logDirectory").GetString());
+
+            var explicitOutput = await CaptureAsync("doctor", "--summary", "--config", config, "--format", "json", "--output", outputPath);
+            Assert.Equal(0, explicitOutput.Code);
+            Assert.Empty(explicitOutput.Error);
+            Assert.Contains(outputPath, explicitOutput.Output);
+            var explicitDocument = JsonNode.Parse(await File.ReadAllTextAsync(outputPath))!.AsObject();
+            var defaultDocument = JsonNode.Parse(output)!.AsObject();
+            defaultDocument["savedReportPath"] = null;
+            Assert.True(JsonNode.DeepEquals(explicitDocument, defaultDocument));
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        finally
+        {
+            Program.DiagnosticFolderLookup.Value = priorLookup;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string AssertSavedDoctor(string output, string root)
+    {
+        const string prefix = "저장한 파일 ";
+        string path;
+        if (output.TrimStart().StartsWith('{'))
+            path = JsonNode.Parse(output)!["savedReportPath"]!.GetValue<string>();
+        else
+            path = Assert.Single(Lines(output), line => line.StartsWith(prefix, StringComparison.Ordinal))[prefix.Length..];
+        Assert.StartsWith(Path.Combine(root, "DT Launcher Diagnostics") + Path.DirectorySeparatorChar, path);
+        Assert.True(File.Exists(path));
+        return path;
+    }
+
+    [Fact]
+    public async Task DoctorAndExportUseSafeDefaultAndReportTheActualLogFolder()
+    {
+        using var root = new TempDirectory();
+        var config = Path.Combine(root.Path, "client", "launcher.json");
+        var logs = Path.Combine(Path.GetDirectoryName(config)!, "logs");
+        await JsonFiles.WriteAsync(config, new LauncherConfig { ClientProfile = LauncherBuildInfo.Profile,
+            ManifestUrl = "https://example.test/manifest.json", LogDir = "logs" });
+        var priorLookup = Program.DiagnosticFolderLookup.Value;
+        Program.DiagnosticFolderLookup.Value = (_, _) => root.Path;
+        try
+        {
+            var doctor = await CaptureAsync("doctor", "--config", config);
+            Assert.Empty(doctor.Error);
+            Assert.Equal(doctor.Output, await File.ReadAllTextAsync(AssertSavedDoctor(doctor.Output, root.Path)));
+            using var report = JsonDocument.Parse(doctor.Output);
+            Assert.Equal(logs, report.RootElement.GetProperty("logDirectory").GetString());
+
+            var exported = await CaptureAsync("diagnostics", "export", "--config", config);
+            Assert.Equal(0, exported.Code);
+            var archivePath = AssertSavedDoctor(exported.Output, root.Path);
+            using var archive = System.IO.Compression.ZipFile.OpenRead(archivePath);
+            Assert.NotNull(archive.GetEntry("doctor.json"));
+            var blocked = Path.Combine(Path.GetDirectoryName(config)!, "diagnostics.zip");
+            var refusal = await CaptureAsync("diagnostics", "export", "--config", config, "--output", blocked);
+            Assert.Equal(2, refusal.Code);
+            Assert.Contains("사용자 문서 폴더", refusal.Error);
+            Assert.False(File.Exists(blocked));
+        }
+        finally { Program.DiagnosticFolderLookup.Value = priorLookup; }
+    }
+
+    [Fact]
+    public async Task DoctorShowsHowToRecoverMissingWindowsEnrollmentProfile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        var path = Path.Combine(root.Path, "client", "launcher.config.json");
+        var priorLookup = Program.DiagnosticFolderLookup.Value;
+        Program.DiagnosticFolderLookup.Value = (_, _) => root.Path;
+        try
+        {
+            foreach (var option in new[] { "text", "json" })
+            {
+                var result = await CaptureAsync("doctor", "--config", path, "--format", option);
+                Assert.Equal(1, result.Code);
+                Assert.Contains("company-enrollment.json", result.Output);
+                Assert.Contains("enrollment-profile", result.Output);
+                Assert.Empty(result.Error);
+                Assert.Equal(result.Output, await File.ReadAllTextAsync(AssertSavedDoctor(result.Output, root.Path)));
+            }
+        }
+        finally { Program.DiagnosticFolderLookup.Value = priorLookup; }
     }
 
     [Theory]
@@ -176,7 +285,8 @@ public sealed class CliOutputReviewTests
             foreach (var option in new[] { "--summary", "--online" })
             {
                 var result = await CaptureAsync("doctor", option, "--config", configPath, "--format", "json");
-                Assert.Empty(result.Error);
+                if (option == "--summary") Assert.Contains("진단을 파일에 저장하지 못했습니다", result.Error);
+                else Assert.Empty(result.Error);
                 using var document = JsonDocument.Parse(result.Output);
                 var update = document.RootElement.GetProperty("launcherUpdate").Deserialize<LauncherUpdateCheck>(JsonFiles.Options);
                 Assert.Equal(saved, update);

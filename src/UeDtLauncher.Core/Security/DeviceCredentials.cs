@@ -59,6 +59,26 @@ public static class DeviceCredentials
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
+    internal static void PublishEnrollmentKey(string pendingName, string name, ManagedLauncherPathLayout? layout)
+    {
+        if (CredentialStore.Exists(name, layout))
+            throw new CliArgumentException("이 PC 이름으로 저장된 Bearer 자격이 있습니다. 관리자에게 등록을 확인해 달라고 요청하세요.");
+        var expected = ReadForCurrentSession(pendingName, layout);
+        var path = PathFor(name, layout);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(expected, JsonFiles.Options);
+        try
+        {
+            if (!File.Exists(path))
+            {
+                try { ProtectedCredentialFile.Write(path, bytes, managed: IsManaged(layout), replace: false); return; }
+                catch (IOException) when (File.Exists(path)) { }
+            }
+            if (ReadForCurrentSession(name, layout) != expected)
+                throw new CliArgumentException("이 PC 이름으로 다른 서명키가 저장돼 있습니다. 관리자에게 등록을 확인해 달라고 요청하세요.");
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
     internal static DevicePrivateKey ReadForCurrentSession(string name, ManagedLauncherPathLayout? layout)
     {
         try { return Read(name, layout); }

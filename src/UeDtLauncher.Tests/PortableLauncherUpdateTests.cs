@@ -239,6 +239,34 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public void WindowsUpdatePermissionFailureNamesTheActualDirectoryOwnerAndAccount()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "staging", "launcher"));
+        using var identity = WindowsIdentity.GetCurrent();
+        var original = directory.GetAccessControl();
+        var unsafeAcl = directory.GetAccessControl();
+        var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+        unsafeAcl.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.Write, AccessControlType.Allow));
+        fixture.Update.CheckProtectedPaths(fixture.Config);
+        try
+        {
+            directory.SetAccessControl(unsafeAcl);
+            var error = Assert.Throws<LauncherUpdatePathException>(() => fixture.Update.CheckProtectedPaths(fixture.Config));
+            var report = LauncherUpdateDiagnostics.Result(LauncherUpdateReason.ProtectedPath, error);
+            var access = Assert.IsType<LauncherUpdateDirectoryAccess>(report.PathFailure?.DirectoryAccess);
+            Assert.Equal(directory.FullName, access.Directory);
+            Assert.Equal(identity.Name, access.Account, ignoreCase: true);
+            Assert.Equal(original.GetOwner(typeof(NTAccount))!.Value, access.Owner, ignoreCase: true);
+            Assert.Contains(directory.FullName, LauncherUpdateStartup.CheckNotice(report));
+            Assert.Contains("Everyone", LauncherUpdateStartup.CheckNotice(report));
+            Assert.Empty(directory.EnumerateFileSystemInfos());
+        }
+        finally { directory.SetAccessControl(original); }
+    }
+
+    [Fact]
     public void ProtectedPathDiagnosticsFallBackToPrivateWindowsStorageAndKeepPathsMasked()
     {
         if (!OperatingSystem.IsWindows()) return;

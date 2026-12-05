@@ -275,7 +275,9 @@ public sealed partial class MainWindow : Window
         {
             var error = LauncherUiError.From(failure switch
             {
-                FileNotFoundException => new AgentOperationException("not-configured", Guid.NewGuid().ToString("N"), "Launcher display configuration is missing."),
+                FileNotFoundException => new AgentOperationException(
+                    MissingEnrollmentProfile ? "enrollment-profile-missing" : "not-configured",
+                    Guid.NewGuid().ToString("N"), "Launcher display configuration is missing."),
                 ConfigurationAccessException => failure,
                 _ => new ArgumentException("Invalid launcher configuration.", failure)
             });

@@ -24,8 +24,16 @@ public sealed record LauncherUpdateCheck(DateTimeOffset? CheckedUtc, string Resu
 public sealed record LauncherUpdatePathFailure(string Item, string MaskedPath, string ErrorType, int HResult,
     string? UpdateDirectory)
 {
+    public LauncherUpdateDirectoryAccess? DirectoryAccess { get; init; }
     internal string FormatText() => $"보호 경로 · {Item} · {MaskedPath} · {ErrorType} (0x{HResult:X8})" +
-        (UpdateDirectory is null ? "" : $" · {UpdateDirectory}");
+        (UpdateDirectory is null ? "" : $" · {UpdateDirectory}") +
+        (DirectoryAccess is { } access ? Environment.NewLine + access.FormatText() : "");
+}
+
+public sealed record LauncherUpdateDirectoryAccess(string Directory, string Owner, string Account)
+{
+    internal string FormatText() => $"업데이트 폴더 {Directory}\n소유자 {Owner}\n현재 계정 {Account}\n" +
+        "관리자에게 이 계정의 쓰기 권한과 폴더 소유자를 확인하고, 다른 일반 계정이나 Everyone의 쓰기 권한을 제거해 달라고 요청하세요.";
 }
 
 public sealed record DoctorReport(
@@ -217,31 +225,29 @@ public static class DiagnosticsExporter
         string configPath,
         string outputPath,
         CancellationToken cancellationToken = default,
-        bool agentContext = false)
+        bool agentContext = false,
+        bool createDirectory = true)
     {
         var display=await JsonFiles.ReadAsync<LauncherConfig>(configPath,cancellationToken);
         var config=display.IsManagedDeployment&&!agentContext?ManagedClientContext.Create(display):await LauncherPaths.LoadResolvedAsync(configPath,cancellationToken,readOnly:true);
         var doctor = await LauncherDoctor.RunAsync(configPath, online: false, cancellationToken, agentContext);
         var fullOutput = Path.GetFullPath(outputPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullOutput)!);
-        using var archive = ZipFile.Open(fullOutput, ZipArchiveMode.Create);
-        AddText(archive, "doctor.json", DiagnosticRedactor.Redact(JsonSerializer.Serialize(doctor, JsonFiles.Options)));
-        AddText(archive, "config.sanitized.json", DiagnosticRedactor.Redact(config.IsManagedClientContext?JsonSerializer.Serialize(config,JsonFiles.Options):await File.ReadAllTextAsync(Path.GetFullPath(configPath), cancellationToken)));
-        // Client-side managed bundles include only display config and Agent diagnostics.
-        // Protected state and logs may be exported by the Agent's administrator path.
-        if (!config.IsManagedDeployment || agentContext)
+        await JsonFiles.PublishAsync(fullOutput, async (stream, token) =>
         {
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
+            AddText(archive, "doctor.json", DiagnosticRedactor.Redact(JsonSerializer.Serialize(doctor, JsonFiles.Options)));
+            AddText(archive, "config.sanitized.json", DiagnosticRedactor.Redact(config.IsManagedClientContext
+                ? JsonSerializer.Serialize(config, JsonFiles.Options) : await File.ReadAllTextAsync(Path.GetFullPath(configPath), token)));
+            // Client-side managed bundles include only display config and Agent diagnostics.
+            if (config.IsManagedDeployment && !agentContext) return;
             AddFileIfPresent(archive, config.InstallStatePath, "state/install-state.json");
             AddFileIfPresent(archive, config.InstalledManifestPath, "state/installed-manifest.json");
-        }
-        if ((!config.IsManagedDeployment || agentContext) && Directory.Exists(config.LogDir))
-        {
-            foreach (var log in Directory.EnumerateFiles(config.LogDir, "launcher-*.*")
-                         .OrderByDescending(File.GetLastWriteTimeUtc).Take(8))
+            if (!Directory.Exists(config.LogDir)) return;
+            foreach (var log in Directory.EnumerateFiles(config.LogDir, "launcher-*.*").OrderByDescending(File.GetLastWriteTimeUtc).Take(8))
             {
-                AddText(archive, "logs/" + Path.GetFileName(log), DiagnosticRedactor.Redact(await File.ReadAllTextAsync(log, cancellationToken)));
+                AddText(archive, "logs/" + Path.GetFileName(log), DiagnosticRedactor.Redact(await File.ReadAllTextAsync(log, token)));
             }
-        }
+        }, overwrite: false, cancellationToken, createDirectory);
         return fullOutput;
     }
 

@@ -85,8 +85,13 @@ public sealed class LauncherShortcutTests
 
         var developer = MakeFile("개발자 설치", "UeDtLauncher.Developer.exe");
         var developerLinks = WindowsIntegration.CreateLauncherShortcuts(config, developer, desktop, programs);
-        Assert.Empty(developerLinks.Failures);
+        Assert.Equal(new LauncherShortcutFailure("desktop", "shortcut-conflict"), Assert.Single(developerLinks.Failures));
+        Assert.Equal(differentLink, File.ReadAllBytes(registered.Paths[0]));
         Assert.All(developerLinks.Paths, path => Assert.Equal("DT Launcher (개발자).lnk", Path.GetFileName(path)));
+        var emptyDesktop = Directory.CreateDirectory(Path.Combine(root.Path, "developer-desktop")).FullName;
+        var developerDesktop = WindowsIntegration.CreateLauncherShortcuts(config, developer, emptyDesktop, programs);
+        Assert.Empty(developerDesktop.Failures);
+        Assert.Contains(Path.Combine(emptyDesktop, "DT Launcher.lnk"), developerDesktop.Paths);
 
         string MakeFile(string folder, string name)
         {
@@ -95,6 +100,39 @@ public sealed class LauncherShortcutTests
             if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) File.Copy(ConsoleStreamsTests.Launcher, file);
             else File.WriteAllText(file, "{}");
             return file;
+        }
+    }
+
+    [Fact]
+    public void StartupCleansOnlyOwnedTemporaryLinksForThisLauncher()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory();
+        var executable = Path.Combine(root.Path, "UeDtLauncher.exe");
+        var foreign = Path.Combine(root.Path, "other.exe");
+        var config = Path.Combine(root.Path, "launcher.json");
+        File.Copy(ConsoleStreamsTests.Launcher, executable);
+        File.Copy(ConsoleStreamsTests.Launcher, foreign);
+        var legacy = WriteLink(Guid.NewGuid().ToString("N"), executable, "UE-DT Launcher per-user shortcut");
+        var current = WriteLink(".dt-launcher-" + Guid.NewGuid().ToString("N"), executable, "UE-DT Launcher per-user shortcut");
+        var regular = WriteLink("DT Launcher", executable, "UE-DT Launcher per-user shortcut");
+        var unrelated = WriteLink(Guid.NewGuid().ToString("N"), executable, "Unrelated");
+        var differentTarget = WriteLink(Guid.NewGuid().ToString("N"), foreign, "UE-DT Launcher per-user shortcut");
+
+        WindowsIntegration.CleanInterruptedLinks(root.Path, executable);
+        Assert.False(File.Exists(legacy));
+        Assert.False(File.Exists(current));
+        Assert.True(File.Exists(regular));
+        Assert.True(File.Exists(unrelated));
+        Assert.True(File.Exists(differentTarget));
+
+        string WriteLink(string name, string target, string description)
+        {
+            var path = Path.Combine(root.Path, name + ".lnk");
+            using var link = new WindowsShellLink { TargetPath = target, Description = description,
+                Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(config), WorkingDirectory = root.Path };
+            link.Save(path);
+            return path;
         }
     }
 

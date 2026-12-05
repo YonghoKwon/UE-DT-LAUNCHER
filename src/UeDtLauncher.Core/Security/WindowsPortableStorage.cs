@@ -12,6 +12,47 @@ internal static class WindowsPortableStorage
 {
     private static readonly SecurityIdentifier Administrators = new(WellKnownSidType.BuiltinAdministratorsSid, null);
     private static readonly SecurityIdentifier SystemAccount = new(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier TrustedInstaller = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+
+    internal static void ValidateUpdateDirectory(string path, string owner)
+    {
+        var current = new SecurityIdentifier(owner);
+        var allowed = new HashSet<SecurityIdentifier> { current, Administrators, SystemAccount, TrustedInstaller };
+        SecurityIdentifier? actualOwner = null;
+        const int dangerous = (int)(FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership) | 0x50000000; // GENERIC_WRITE | GENERIC_ALL
+        try
+        {
+            RuntimeDataPolicy.CheckLinks(path);
+            var acl = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            actualOwner = acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (actualOwner is null || !allowed.Contains(actualOwner))
+                throw new UnauthorizedAccessException("Untrusted directory owner.");
+            var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+            if (descriptor.DiscretionaryAcl is null ||
+                descriptor.DiscretionaryAcl.OfType<QualifiedAce>().Any(rule =>
+                    rule.AceQualifier == AceQualifier.AccessAllowed &&
+                    (rule.AccessMask & dangerous) != 0 && !allowed.Contains(rule.SecurityIdentifier)))
+                throw new UnauthorizedAccessException("Untrusted write access.");
+
+            const uint addFileAndSubdirectory = 0x6, shareAll = 7, openExisting = 3, openDirectoryWithoutFollowingLinks = 0x02200000;
+            using var handle = CreateFile(path, addFileAndSubdirectory, shareAll, IntPtr.Zero, openExisting,
+                openDirectoryWithoutFollowingLinks, IntPtr.Zero);
+            if (handle.IsInvalid)
+                throw new UnauthorizedAccessException("Current account cannot write to the directory.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            throw new LauncherUpdateDirectoryAccessException(path, AccountName(actualOwner), AccountName(current), error);
+        }
+    }
+
+    private static string AccountName(SecurityIdentifier? sid)
+    {
+        if (sid is null) return "확인할 수 없음";
+        try { return sid.Translate(typeof(NTAccount)).Value; }
+        catch (IdentityNotMappedException) { return sid.Value; }
+    }
 
     internal static string LocalDataRoot()
     {

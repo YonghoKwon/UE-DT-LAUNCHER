@@ -48,7 +48,11 @@ internal sealed record EnrollmentSession(
     [property: JsonRequired] int SchemaVersion,
     [property: JsonRequired] string Platform,
     [property: JsonRequired] EnrollmentProfile Profile,
-    [property: JsonRequired] DeviceEnrollmentBundle Bundle);
+    [property: JsonRequired] DeviceEnrollmentBundle Bundle)
+{
+    public Guid? PendingId { get; init; }
+    public bool Confirmed { get; init; }
+}
 
 internal sealed record EnrollmentPreparation(string RequestPath, string SessionPath, bool HasObservation, string RequestSha256);
 internal sealed record EnrollmentShortcuts(string? Notice, bool ProfileConflict = false);
@@ -61,7 +65,32 @@ internal static class EnrollmentWizard
 {
     internal const string ProfileFileName = "company-enrollment.json";
     internal const string SessionFileName = "enrollment-session.json";
+    internal const string NameGuidance = "이미 등록된 이름·폐기된 이름은 다시 쓸 수 없습니다. 예를 들어 company-pc01이 있으면 company-pc01b를 쓰세요.";
+    internal const string ResetConfirmation = "관리자가 아직 승인하지 않은 요청만 초기화하세요. 이전 요청을 지우고 새 이름을 쓰려면 y를 입력하세요.";
     private const int MaxInputBytes = 32 * 1024;
+
+    internal static bool IsRegistrationProfileMissing(string launcherDirectory, string configPath) =>
+        OperatingSystem.IsWindows() &&
+        Path.GetFileName(configPath).Equals("launcher.config.json", StringComparison.OrdinalIgnoreCase) &&
+        IsMissingFile(Path.Combine(launcherDirectory, ProfileFileName));
+
+    internal static bool IsMissingFile(string path)
+    {
+        try { _ = File.GetAttributes(path); return false; }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return true; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    internal static DoctorReport ExplainMissingProfile(DoctorReport report, string launcherDirectory, string configPath)
+    {
+        if (!report.Checks.Any(check => check.Name == "config" && !check.Success) ||
+            !IsMissingFile(configPath) || !IsRegistrationProfileMissing(launcherDirectory, configPath)) return report;
+        const string code = "enrollment-profile-missing";
+        var guidance = LauncherGuidance.For(code);
+        return report with { Checks = report.Checks.Select(check => check.Name == "config"
+            ? check with { Code = code, Message = guidance.Message, NextAction = guidance.NextAction, ActionOwner = "admin" }
+            : check).ToArray() };
+    }
 
     [SupportedOSPlatform("windows")]
     internal static string WindowsUserConfiguration(string launcherDirectory)
@@ -93,6 +122,11 @@ internal static class EnrollmentWizard
 
     internal static async Task<EnrollmentProfile> ReadProfileAsync(string path)
     {
+        if (IsMissingFile(path))
+        {
+            var guidance = LauncherGuidance.For("enrollment-profile-missing");
+            throw new CliArgumentException($"{guidance.Message} {guidance.NextAction}");
+        }
         var profile = await ReadAsync<EnrollmentProfile>(path);
         _ = profile.Validate();
         LauncherBuildInfo.RequireEnrollmentRole(profile.Role);
@@ -109,14 +143,26 @@ internal static class EnrollmentWizard
         if (CredentialStore.Exists(name, layout))
             throw new CliArgumentException("이 이름으로 저장된 Bearer 자격이 있습니다. 다른 PC 이름을 입력하세요.");
         var sessionPath = Path.Combine(Path.GetFullPath(directory), SessionFileName);
+        var previousKey = IsMissingFile(sessionPath) ? FindExistingKey(name, keyId, layout) : null;
+        using var sessionLock = LockSession(sessionPath);
+        await FinishResetAsync(sessionPath);
         if (!File.Exists(sessionPath))
         {
-            var key = Program.EnrollmentPublicKey(name, keyId, layout, allowLegacyName: true);
-            var bundle = Program.CreateEnrollmentBundle(name, key.KeyId, key.PublicKeyPem);
-            var observation = await ObserveAsync(profile.Validate(), bundle.ObservationDigest());
-            var sessionCandidate = new EnrollmentSession(1, LauncherBuildInfo.Platform, profile, bundle with { Observation = observation });
-            try { await JsonFiles.WriteAsync(sessionPath, sessionCandidate, overwrite: false); }
-            catch (IOException) when (File.Exists(sessionPath)) { }
+            var pendingId = previousKey is null ? Guid.NewGuid() : (Guid?)null;
+            var pendingName = pendingId is { } id ? PendingName(sessionPath, id) : null;
+            var key = previousKey ?? DeviceCredentials.Generate(pendingName!, keyId, layout);
+            try
+            {
+                var bundle = Program.CreateEnrollmentBundle(name, key.KeyId, key.PublicKeyPem);
+                var observation = await ObserveAsync(profile.Validate(), bundle.ObservationDigest());
+                await JsonFiles.WriteAsync(sessionPath, new EnrollmentSession(1, LauncherBuildInfo.Platform, profile,
+                    bundle with { Observation = observation }) { PendingId = pendingId }, overwrite: false);
+            }
+            catch
+            {
+                if (pendingName is not null && IsMissingFile(sessionPath)) DeviceCredentials.Delete(pendingName, layout);
+                throw;
+            }
         }
 
         var session = await ReadSessionAsync(sessionPath);
@@ -132,6 +178,43 @@ internal static class EnrollmentWizard
         return new(requestPath, sessionPath, session.Bundle.Observation is not null, Digest(requestBytes));
     }
 
+    private static DevicePublicKey? FindExistingKey(string name, string keyId, ManagedLauncherPathLayout? layout)
+    {
+        try { return Program.EnrollmentPublicKey(name, keyId, layout, create: false, allowLegacyName: true); }
+        catch (IOException error) when (DeviceAuthenticationDiagnostics.IsMissing(error)) { return null; }
+    }
+
+    private static string PendingName(string sessionPath, Guid id)
+    {
+        var path = Path.GetFullPath(sessionPath);
+        if (OperatingSystem.IsWindows()) path = path.ToUpperInvariant();
+        return "enroll-" + Digest(Encoding.UTF8.GetBytes(path + "\n" + id.ToString("N")))[..40];
+    }
+
+    private static string CredentialName(EnrollmentSession session, string sessionPath)
+    {
+        if (session.PendingId is not { } id) return session.Bundle.ClientId;
+        var pending = PendingName(sessionPath, id);
+        return session.Confirmed && IsMissingFile(DeviceCredentials.PathFor(pending, DeviceCredentials.StorageLayout("portable")))
+            ? session.Bundle.ClientId : pending;
+    }
+
+    private static SingleInstanceLock LockSession(string sessionPath) => LockEnrollment(sessionPath + ".lock");
+
+    private static SingleInstanceLock LockEnrollment(string lockPath)
+    {
+        CheckEnrollmentPath(lockPath);
+        if (!SingleInstanceLock.TryAcquire(lockPath, out var lease))
+            throw new CliArgumentException("등록 작업이 진행 중이거나 파일에 쓸 수 없습니다. 잠시 뒤 다시 시도하세요.");
+        return lease!;
+    }
+
+    private static void CheckEnrollmentPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(full)!, full);
+    }
+
     internal static string RequestPath(string sessionPath, DeviceEnrollmentBundle bundle)
     {
         var address = bundle.Observation?.Address;
@@ -141,23 +224,112 @@ internal static class EnrollmentWizard
 
     internal static async Task<EnrollmentSession> ReadSessionAsync(string path)
     {
+        var session = await ReadSessionRecordAsync(path);
+        RequireSessionKey(session, path);
+        return session;
+    }
+
+    private static async Task<EnrollmentSession> ReadSessionRecordAsync(string path)
+    {
+        CheckEnrollmentPath(path);
         var session = await ReadAsync<EnrollmentSession>(path);
         if (session.SchemaVersion != 1 || session.Platform != LauncherBuildInfo.Platform || session.Profile is null || session.Bundle is null ||
             session.Bundle.ClientId is null ||
-            (session.Bundle.KeyId != KeyId(session.Bundle.ClientId) && session.Bundle.KeyId != session.Bundle.ClientId))
+            (session.Bundle.KeyId != KeyId(session.Bundle.ClientId) && session.Bundle.KeyId != session.Bundle.ClientId) ||
+            session.PendingId == Guid.Empty)
             throw new InvalidDataException("Invalid enrollment session.");
         _ = session.Profile.Validate();
         LauncherBuildInfo.RequireEnrollmentRole(session.Profile.Role);
-        var pem = Program.EnrollmentPublicKey(session.Bundle.ClientId, session.Bundle.KeyId, DeviceCredentials.StorageLayout("portable"), create: false);
-        if (session.Bundle.PublicKeyPem != pem.PublicKeyPem) throw new InvalidDataException("The session does not match the device key on this PC.");
         return session;
     }
+
+    private static void RequireSessionKey(EnrollmentSession session, string sessionPath)
+    {
+        var pem = Program.EnrollmentPublicKey(CredentialName(session, sessionPath), session.Bundle.KeyId,
+            DeviceCredentials.StorageLayout("portable"), create: false);
+        if (session.Bundle.PublicKeyPem != pem.PublicKeyPem) throw new InvalidDataException("The session does not match the device key on this PC.");
+    }
+
+    internal static async Task ResetAsync(string profilePath, string sessionPath, string output, string displayedRequestSha256)
+    {
+        var profile = await ReadProfileAsync(profilePath);
+        using var sessionLock = LockSession(sessionPath);
+        var resume = IsMissingFile(sessionPath) && !IsMissingFile(ResetPath(sessionPath));
+        var session = await ReadSessionRecordAsync(resume ? ResetPath(sessionPath) : sessionPath);
+        if (session.Profile != profile || RequestDigest(session) != displayedRequestSha256) throw ChangedRequest();
+        var configurationPath = Path.GetFullPath(output);
+        var (config, _) = BuildConfiguration(profile, session, configurationPath);
+        using var outputLock = LockEnrollment(configurationPath + ".enrollment.lock");
+        if (session.Confirmed || !IsMissingFile(configurationPath)) throw ConfirmedEnrollment();
+        if (resume)
+        {
+            await FinishResetAsync(sessionPath);
+            return;
+        }
+        RequireSessionKey(session, sessionPath);
+
+        var owner = Digest(JsonSerializer.SerializeToUtf8Bytes(config, JsonFiles.Options));
+        var reportPath = configurationPath + ".doctor.json";
+        CheckEnrollmentPath(reportPath);
+        var hasReport = !IsMissingFile(reportPath);
+        if (hasReport)
+        {
+            var report = await ReadOwnedReportAsync(reportPath, owner) ?? throw ChangedRequest();
+            using var document = JsonDocument.Parse(report);
+            if (!document.RootElement.TryGetProperty("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.False)
+                throw ConfirmedEnrollment();
+            if (document.RootElement.GetProperty("requestSha256").GetString() != displayedRequestSha256) throw ChangedRequest();
+        }
+
+        var requestPath = RequestPath(sessionPath, session.Bundle);
+        CheckEnrollmentPath(requestPath);
+        var hasRequest = !IsMissingFile(requestPath);
+        if (hasRequest)
+            await RequireSameBytesAsync(requestPath, JsonSerializer.SerializeToUtf8Bytes(session.Bundle, JsonFiles.Options));
+        if (hasReport) File.Delete(reportPath);
+        if (hasRequest) File.Delete(requestPath);
+        File.Move(sessionPath, ResetPath(sessionPath));
+        await FinishResetAsync(sessionPath);
+    }
+
+    private static string ResetPath(string sessionPath) => sessionPath + ".reset";
+
+    internal static async Task<string> ReadResetDigestAsync(string sessionPath) =>
+        RequestDigest(await ReadSessionRecordAsync(IsMissingFile(sessionPath) ? ResetPath(sessionPath) : sessionPath));
+
+    private static async Task FinishResetAsync(string sessionPath)
+    {
+        var resetPath = ResetPath(sessionPath);
+        if (IsMissingFile(resetPath)) return;
+        var session = await ReadSessionRecordAsync(resetPath);
+        if (session.Confirmed || !IsMissingFile(sessionPath)) throw ConfirmedEnrollment();
+        if (session.PendingId is not null)
+        {
+            var layout = DeviceCredentials.StorageLayout("portable");
+            var path = DeviceCredentials.PathFor(CredentialName(session, sessionPath), layout);
+            var recovery = path + ".abandoned";
+            CheckEnrollmentPath(recovery);
+            if (!IsMissingFile(path))
+            {
+                RequireSessionKey(session, sessionPath);
+                // Approval happens outside the launcher. Keep only a private recovery copy
+                // in case approval was already committed but the PC could not verify it.
+                File.Move(path, recovery);
+            }
+            else if (IsMissingFile(recovery)) throw new IOException("The pending enrollment key could not be located.");
+        }
+        File.Delete(resetPath);
+    }
+
+    private static CliArgumentException ConfirmedEnrollment() =>
+        new("등록된 설정 또는 승인 기록이 있습니다. 기존 등록과 키는 유지했습니다.");
 
     internal static async Task<EnrollmentCompletion> FinishAsync(string profilePath, string sessionPath, string output,
         EnrollmentProfile? displayedProfile = null, Func<string, EnrollmentShortcuts>? finishShortcuts = null,
         string? displayedRequestSha256 = null)
     {
         var profile = await ReadProfileAsync(profilePath);
+        using var sessionLock = LockSession(sessionPath);
         var session = await ReadSessionAsync(sessionPath);
         if (profile != session.Profile || displayedProfile is not null && profile != displayedProfile)
             throw new CliArgumentException("등록을 시작할 때 사용한 사내 배포 프로필과 일치하지 않습니다. 승인된 원본 프로필을 확인하세요.");
@@ -170,15 +342,15 @@ internal static class EnrollmentWizard
         var configBytes = JsonSerializer.SerializeToUtf8Bytes(config, JsonFiles.Options);
         var reportPath = configurationPath + ".doctor.json";
         var owner = Digest(configBytes);
-        if (!SingleInstanceLock.TryAcquire(configurationPath + ".enrollment.lock", out var outputLock))
-            throw new CliArgumentException("이 경로에서 등록 완료를 진행 중이거나 잠글 수 없습니다. 작업이 끝난 뒤 다시 시도하거나 다른 출력 경로를 선택하세요.");
-        using var heldOutputLock = outputLock!;
+        using var outputLock = LockEnrollment(configurationPath + ".enrollment.lock");
         if (File.Exists(configurationPath)) await RequireSameBytesAsync(configurationPath, configBytes);
         var priorReport = await ReadOwnedReportAsync(reportPath, owner);
         await PublishUnchangedAsync(trustPath, Encoding.UTF8.GetBytes(profile.PublicKeyPem.Trim() + "\n"));
 
         var candidate = Path.Combine(directory, ".enroll-" + Guid.NewGuid().ToString("N") + ".json");
-        await JsonFiles.WriteBytesAsync(candidate, configBytes, overwrite: false);
+        var credential = CredentialName(session, sessionPath);
+        config.Security.CredentialName = credential;
+        await JsonFiles.WriteAsync(candidate, config, overwrite: false);
         DoctorReport doctor;
         try { doctor = await LauncherDoctor.RunAsync(candidate, online: true); }
         finally { File.Delete(candidate); }
@@ -191,12 +363,22 @@ internal static class EnrollmentWizard
         var currentSession = await ReadSessionAsync(sessionPath);
         if (currentSession.Profile != profile || RequestDigest(currentSession) != requestSha256)
             throw ChangedRequest();
+        if (confirmed && !currentSession.Confirmed)
+            await JsonFiles.WriteAsync(sessionPath, currentSession with { Confirmed = true });
+        var layout = DeviceCredentials.StorageLayout("portable");
+        var publishKey = confirmed && credential != session.Bundle.ClientId;
+        if (publishKey) DeviceCredentials.PublishEnrollmentKey(credential, session.Bundle.ClientId, layout);
         await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, RequestSha256 = requestSha256,
             Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
         EnrollmentShortcuts? shortcuts = null;
         if (confirmed)
         {
             await PublishUnchangedAsync(configurationPath, configBytes);
+            if (publishKey)
+            {
+                try { DeviceCredentials.Delete(credential, layout); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+            }
             if (OperatingSystem.IsWindows())
                 shortcuts = finishShortcuts is null ? CompleteWindowsShortcuts(configurationPath) : finishShortcuts(configurationPath);
         }
