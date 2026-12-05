@@ -6,21 +6,37 @@
 
 PowerShell에서 `Get-PSDrive -PSProvider FileSystem`, `Get-Location`, `[Environment]::GetFolderPath('LocalApplicationData')` 및 `[IO.Path]::GetTempPath()`로 현재 경로를 확인합니다. 이미 설치한 PC는 아래 바로가기 조회로 EXE와 설정을 확인하세요.
 
+스크립트 예시를 실행할 때 아래 값을 먼저 지정하고 같은 PowerShell을 사용합니다. 바로가기 조회 결과에서 `$Launcher`와 `$Config`를 확인해 값을 바꿉니다.
+
+```powershell
+$LinkName = 'DT Launcher.lnk'
+$Launcher = 'E:\Demo\Launcher\UeDtLauncher.exe'
+$Config = 'E:\Demo\UserSetup\launcher.config.json'
+$Destination = 'E:\Demo\Apps'
+$Work = 'E:\Demo\ReleaseStage'
+$ZipName = 'launcher-win-x64.zip'
+$Expected = '<승인된 SHA-256 64자리>'
+$ExeName = Split-Path -Leaf $Launcher
+$LaunchDir = Split-Path -Parent $Launcher
+$ProfileSource = Join-Path $Work 'company-enrollment.json'
+$Target = $Launcher
+```
+
 ## 시작과 바로가기
 
 **사용자 / Windows x64 PC**. 운영자가 준 일반 portable ZIP 또는 관리형 런처를 사용하세요. 회사 관리형 PC의 설치·Agent는 [PC 관리자](managed.md)가 준비합니다. Portable은 승인된 ZIP의 SHA-256을 확인한 뒤 사용자 폴더 또는 관리자가 준비한 공용 실행 폴더에 풉니다. [구형 PowerShell 호환 절차](#구형-powershell에서-zip-확인과-교체)를 사용할 수 있습니다.
+
+일반 런처 준비와 등록 확인은 승인 대기를 제외하고 보통 5~10분 걸립니다. 경로 확인을 먼저 하고 같은 PowerShell에서 조회·진단을 이어갑니다. 설치는 파일 수와 전송량에 따라 달라집니다. 오래 걸려도 진행률과 로그가 갱신되면 작업 중입니다.
 
 창 상단의 **DT Launcher** 아래에 **디지털 트윈 런처**가 표시됩니다. **DT Launcher** 옆과 **설정 → 정보**에서 현재 실행 중인 런처의 버전을 확인합니다. 프로그램 버전은 프로젝트 화면의 **설치된 버전** 및 **권장 버전**에서 확인합니다. 알림 영역과 바로가기에는 모델 단면 아이콘이 표시됩니다.
 
 공용 런처는 관리자가 D: 또는 E: 등 승인된 경로에 EXE와 등록 프로필을 배치하고 사용자에게 읽기·실행 권한을 부여합니다. 각 사용자는 **실제 실행할 Windows 계정**으로 로그인해 등록합니다. 다른 관리자 계정으로 입력한 등록은 그 관리자의 키와 설정을 사용합니다. 표준 사용자는 자신의 이름으로 새 등록을 요청합니다. [등록](../enrollment.md#portable-등록)
 
-탐색기에서 EXE를 직접 열면 실행 파일 옆의 `launcher.config.json`을 사용합니다. 새 portable 등록은 **이 PC 등록**에서 시작합니다. 완료하면 사용자 설정 경로를 담은 **DT Launcher** 바로가기가 바탕화면에 생깁니다. 시작 메뉴에는 에디션에 따라 **DT Launcher** 또는 **DT Launcher (개발자)**가 생깁니다. 공용 EXE를 사용하는 경우 다음 실행은 이 바로가기를 여세요. 다른 설정으로 창이 열려 있으면 알림 영역에서 **완전 종료** 후 원하는 바로가기를 엽니다.
+탐색기에서 EXE를 직접 열면 실행 파일 옆의 `launcher.config.json`을 사용합니다. 새 portable 등록은 서버에서 받은 `company-enrollment.json`을 EXE 옆에 두고 **이 PC 등록**에서 시작합니다. 프로필 재생성, 이름 확인, 완전히 새로 등록하는 경우는 [PC 등록](../enrollment.md#portable-등록)을 따릅니다. 완료하면 바탕화면에는 **DT Launcher**, 시작 메뉴에는 **DT Launcher** 또는 **DT Launcher (개발자)** 바로가기가 생깁니다. 같은 이름이 다른 설정을 가리키면 기존 바로가기를 보존하고 충돌을 알립니다. 이름이 영숫자인 링크가 남아 있으면 대상과 인수를 먼저 확인합니다. 공용 EXE를 사용하는 경우 다음 실행은 이 바로가기를 여세요. 다른 설정으로 창이 열려 있으면 알림 영역에서 **완전 종료** 후 원하는 바로가기를 엽니다.
 
 **현재 경로 확인 · 실제 실행 계정의 PowerShell**. 두 위치에서 `TargetPath`와 `--config` 값을 확인하세요. 링크가 없으면 탐색기에서 EXE 경로를 복사하고, 구성에 사용한 설정 또는 등록 시 생성된 사용자 설정을 확인합니다. 현재 사용자 프로필과 임시 경로도 함께 확인합니다.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$LinkName = 'DT Launcher.lnk'
 # 현재 경로 확인
 $Shell = New-Object -ComObject WScript.Shell
 foreach ($Folder in @([Environment]::GetFolderPath('DesktopDirectory'), [Environment]::GetFolderPath('Programs'))) {
@@ -38,14 +54,11 @@ foreach ($Folder in @([Environment]::GetFolderPath('DesktopDirectory'), [Environ
 **기존 등록 및 바로가기 재생성 · 실제 실행 계정의 PowerShell**. 확인한 절대 경로로 현재 에디션의 링크를 만드세요. 관리형은 관리자가 배포한 화면 설정을 지정합니다.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$Launcher = 'E:\DT\Launcher\UeDtLauncher.exe'
-$Config = 'E:\DT\UserSetup\launcher.config.json'
 # 바로가기 만들기
 & $Launcher shortcuts create --config $Config | Out-Host
 ```
 
-같은 이름의 바로가기가 다른 등록 설정을 열면 등록 화면과 CLI가 기존 링크 확인을 안내합니다. 새 링크 확인 후 런처 설명과 대상·인수가 일치하는 이전 링크를 정리합니다. 쓰기 또는 정리 실패가 표시되면 지원 ID로 대상 폴더 권한을 확인하세요.
+같은 이름의 링크가 다른 설정을 열면 충돌 안내에 따라 링크를 확인합니다. 이름·대상·인수·런처 설명·작업 폴더가 일치하는지를 대조하세요. 실패 시 지원 ID와 로그 폴더를 확인합니다.
 
 ## 설치와 실행
 
@@ -72,7 +85,7 @@ $Config = 'E:\DT\UserSetup\launcher.config.json'
 
 런처는 설치 위치를 선택할 때와 새 버전을 설치할 때 경로 길이를 확인합니다. 한도를 넘으면 설치 또는 설치 준비 경로의 실제 길이와 한도가 표시됩니다. 설치 경로나 단순 폴더의 보관용 이름이 길면 더 짧은 로컬 설치 폴더를 선택하세요. 배포 파일 이름이나 다운로드 준비 경로가 한도를 넘으면 관리자에게 경로를 줄여 달라고 요청하세요.
 
-새 portable 등록은 짧은 구조를 사용합니다. 설치 위치 창에서 **짧은 폴더 선택**, **버전별 폴더 선택**, **단순 폴더 선택**을 사용할 수 있습니다. 프로젝트별 경로를 지정한 기존 직접 Manifest 설정은 해당 경로를 사용합니다. 관리형에는 **업데이트 서비스에서 관리**가 표시됩니다.
+1.1.4 신규 portable 등록은 짧은 구조를 사용합니다. 기존 설치는 원래 위치에서 실행·갱신합니다. 옮겨야 하는 경우에 설치 위치 변경을 사용합니다. 설치 위치 창에서 **짧은 폴더 선택**, **버전별 폴더 선택**, **단순 폴더 선택**을 사용할 수 있습니다. 프로젝트별 경로를 지정한 기존 직접 Manifest 설정은 해당 경로를 사용합니다. 관리형에는 **업데이트 서비스에서 관리**가 표시됩니다.
 
 이미 설치한 Windows portable 배포는 앱을 종료하고 진행 중이거나 복구가 필요한 작업을 정리한 뒤 **설치 위치 → 변경**을 선택하세요. 새 경로와 버전을 확인한 뒤 **다시 설치**를 누르면 설치한 앱과 같은 서명 배포를 받습니다. 더 새 권장 버전을 선택했다면 **업데이트 설치**로 이전 설치를 보관하고 선택한 업데이트를 새 위치에 설치합니다. 이전 버전 자체를 옮길 때는 **이전 버전을 새 위치에 옮기기**를 선택한 뒤 **변경**을 눌러 종류와 경로를 확인합니다.
 
@@ -81,16 +94,20 @@ $Config = 'E:\DT\UserSetup\launcher.config.json'
 **Windows portable 사용자 / 같은 PC의 PowerShell**에서도 설정의 위치를 확인하고 바꿀 수 있습니다. 아래 저장 명령은 첫 설치 전 또는 이미 설치된 경우에 해당하는 한 줄을 선택해 실행하세요.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$launcher = '.\UeDtLauncher.exe'
-$config = '.\launcher.config.json'
-$destination = 'D:\DT Apps'
 Get-Location
 Get-Item -LiteralPath $launcher, $config, $destination
 & $launcher install-location show --config $config | Out-Host
-# 첫 설치 전에 기본 경로 변경
-& $launcher install-location set $destination --config $config --layout versioned | Out-Host
-# 설치 후 앱 종료와 대상 버전 확인을 마친 뒤 새 위치에 다시 설치
+```
+
+첫 설치 전에 아래 한 줄로 짧은 구조를 지정합니다. 버전별 구조를 명시하려면 `short`를 `versioned`로 바꿉니다.
+
+```powershell
+& $launcher install-location set $destination --config $config --layout short | Out-Host
+```
+
+이미 설치했다면 앱 종료와 대상 버전 확인을 마친 뒤 아래 한 줄을 실행합니다.
+
+```powershell
 & $launcher install-location set $destination --config $config --move-installed | Out-Host
 ```
 
@@ -98,15 +115,11 @@ Get-Item -LiteralPath $launcher, $config, $destination
 
 ### 단순 폴더 설치
 
-**등록한 Windows portable 사용자 / 설정**에서 프로젝트를 고르고 **설정 → 일반 → 프로젝트 설치 위치 → 변경**으로 설치 위치 창을 엽니다. **단순 폴더 선택**을 누르고 비어 있는 쓰기 가능한 고정 드라이브의 폴더를 고릅니다. 새 설치 폴더와 직전 보관 폴더는 기존 설치 및 보관 폴더와 분리해야 합니다. 경로가 겹치면 선택 직후 보호 항목의 이름과 선택 폴더 또는 직전 보관 폴더 여부가 표시됩니다. 전체 경로는 같은 창의 **경로 상세 보기**에서 확인할 수 있습니다. 다른 폴더를 고른 뒤 **변경 저장**을 누릅니다. 이후 설치를 실행하면 이 프로젝트와 Windows 플랫폼의 앱 파일이 선택한 폴더에 바로 설치됩니다. **버전별 폴더 선택**으로 돌아가면 선택한 루트 아래의 프로젝트·트랙·버전·OS 구조를 사용합니다.
+**등록한 Windows portable 사용자 / 설정**에서 프로젝트를 고르고 **설정 → 일반 → 프로젝트 설치 위치 → 변경**으로 설치 위치 창을 엽니다. **단순 폴더 선택**을 누르고 비어 있는 쓰기 가능한 고정 드라이브의 폴더를 고릅니다. 새 설치 폴더와 직전 보관 폴더는 기존 설치 및 보관 폴더와 분리해야 합니다. 다른 트랙의 예약 경로나 실제 설치와 겹치면 해당 트랙과 보호 경로가 표시됩니다. 빈 예약도 다른 트랙을 위해 남겨 둡니다. 기존 설정이 충돌하면 설치 위치에서 독립된 폴더를 골라 변경합니다. 전체 경로는 같은 창의 **경로 상세 보기**에서 확인할 수 있습니다. 다른 폴더를 고른 뒤 **변경 저장**을 누릅니다. 이후 설치를 실행하면 이 프로젝트와 Windows 플랫폼의 앱 파일이 선택한 폴더에 바로 설치됩니다. **버전별 폴더 선택**으로 돌아가면 선택한 루트 아래의 프로젝트·트랙·버전·OS 구조를 사용합니다.
 
 PowerShell에서 설정과 경로를 확인하고 단순 폴더를 지정할 수 있습니다. 기존 바로가기의 EXE·설정은 [현재 경로 확인](#시작과-바로가기)에서 확인하세요.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$Launcher = 'D:\DT\Launcher\UeDtLauncher.exe'
-$Config = 'D:\DT\UserSetup\launcher.config.json'
-$Destination = 'D:\DT\Windows'
 Get-Item -LiteralPath $Launcher, $Config, $Destination
 & $Launcher install-location show --config $Config | Out-Host
 & $Launcher install-location set $Destination --layout simple --config $Config | Out-Host
@@ -116,6 +129,8 @@ Get-Item -LiteralPath $Launcher, $Config, $Destination
 
 ## 연결 점검
 
+portable 등록의 기본 폴더는 `%LOCALAPPDATA%\UE-DT Launcher\profiles\<hash>\`입니다. `UE-DT Launcher`에는 공백이 있습니다. 이 폴더의 `launcher.config.json`과 기본 `logs`를 확인합니다. 바로가기의 `--config`가 다른 위치를 가리키면 그 설정이 기준입니다. **연결 진단**의 로그 경로 또는 **로그 폴더 열기**를 사용합니다.
+
 **설정 → 문제 해결 → 연결·준비 상태 점검**에서 현재 설정과 연결을 확인합니다. 목록 조회 실패 화면에서도 **연결 진단**을 열 수 있습니다. Portable에서는 **연결 상세 보기**를 펼쳐 **서버 주소 복사**로 점검에 사용한 스킴·호스트·포트만 복사할 수 있습니다. 관리형 PC의 서버 주소는 업데이트 서비스를 관리하는 담당자에게 확인하세요. 유효한 ID가 있으면 **지원 ID 복사**가 표시됩니다. 창 아래에서 복사 결과를 확인하세요. [문제 해결](../troubleshooting.md)
 
 ## 알림 영역
@@ -124,18 +139,17 @@ Get-Item -LiteralPath $Launcher, $Config, $Destination
 
 설치 중 창을 닫으면 작업은 계속됩니다. **런처 열기** 바로 아래에 **프로젝트 이름 · 다운로드 42%**, **파일 검증 중**, **설치 마무리 중** 등 현재 단계가 표시됩니다. 창이 닫혀 있으면 설치 완료 또는 실패를 Windows 알림으로 한 번 표시합니다. 실패 알림에서 런처로 돌아가 상태를 확인하세요. Windows 설정에서 알림을 숨긴 경우에도 메뉴에서 결과를 확인할 수 있습니다.
 
-작업 중 **완전 종료**를 누르거나, 알림 영역 유지가 꺼진 상태에서 창을 닫으면 종료 여부를 확인합니다. 기본 선택은 **계속 설치**입니다. **설치 중단 후 종료**를 선택하면 안전하게 중단될 때까지 기다립니다. 파일을 적용하거나 백업을 복원 중이면 **작업이 끝나면 종료**를 선택할 수 있습니다. 업데이트 서비스의 결과를 확인하지 못했다는 안내가 나오면 런처를 유지하고 설치 상태를 다시 확인하세요.
+작업 중 **완전 종료**를 누르거나, 알림 영역 유지가 꺼진 상태에서 창을 닫으면 종료 여부를 확인합니다. 기본 선택은 **계속 설치**입니다. **설치 중단 후 종료**를 선택하면 안전하게 중단될 때까지 기다립니다. 파일을 적용하거나 백업을 복원 중이면 **작업이 끝나면 종료**를 선택할 수 있습니다. 30초 뒤에도 기다리는 중이면 현재 정리 또는 적용이 계속되는지 화면을 확인하세요. 업데이트 서비스의 결과를 확인하지 못했다는 안내가 나오면 런처를 유지하고 설치 상태를 다시 확인하세요.
 
 런처 창의 **다운로드 중** 제목 아래에서 받은 양, 네트워크 속도와 예상 남은 시간을 확인할 수 있습니다. 서버 요청 한도로 대기 중이면 런처가 표시한 시간 뒤 자동으로 다시 확인합니다. 검증 실패로 파일을 다시 받으면 진행률에 다시 받은 양이 표시됩니다. 부분 파일 보존을 확인한 경우 **다운로드 일시 정지**와 **다운로드 이어받기**를 순서대로 사용할 수 있습니다. **작업 중단** 후 **다시 다운로드**가 표시되면 받던 파일을 처음부터 받을 수 있습니다. 적용이 끝난 뒤 상태 조회를 다시 하려면 **설치 상태 다시 확인**을 누르세요.
+
+다운로드는 파일 수와 바이트를, 이어서 검증 준비와 적용을 표시합니다. 서버 요청 한도에 걸리면 429 대기와 마지막 이벤트 시점의 남은 시간이 표시됩니다. 재확인까지 로그를 보면서 기다립니다.
 
 ## CLI에서 배포와 설치 상태 확인
 
 **Windows 사용자 / 등록한 PC의 PowerShell**에서 portable 등록 설정 또는 관리형 화면 설정을 사용합니다. 두 명령은 목록과 설치 상태를 조회합니다.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$launcher = '.\UeDtLauncher.exe'
-$config = '.\launcher.config.json'
 Get-Location
 Get-Item -LiteralPath $launcher, $config
 & $launcher --powershell list --config $config | ForEach-Object { ConvertFrom-Json $_ }
@@ -147,7 +161,9 @@ Get-Item -LiteralPath $launcher, $config
 
 ## 런처 업데이트
 
-**Portable 사용자 또는 공용 경로 PC 관리자**. 알림 영역에서 **완전 종료** 후 승인된 ZIP의 동일 에디션 EXE를 [확인하고 교체](#구형-powershell에서-zip-확인과-교체)합니다. 일반용 ZIP은 `launcher-win-x64.zip`입니다. 개발자 ZIP 구성은 [개발자 런처](developer.md)를 확인하세요.
+Windows의 자체 업데이트 폴더는 현재 계정, Administrators, SYSTEM 또는 TrustedInstaller가 소유할 수 있습니다. 현재 계정이 파일·하위 폴더를 만들 수 있어야 하고 일반 공유 그룹에 쓰기를 허용한 폴더는 거부됩니다. 실패하면 화면이나 진단에 나온 실제 폴더·소유자·실행 계정과 조치부터 확인합니다. [회사 업데이트 가이드](../operations/company-update-guide.md#자동-업데이트)
+
+**Portable 사용자 또는 공용 경로 PC 관리자**. 자동 갱신을 먼저 확인합니다. 자동 준비가 되지 않고 활성·대기·시험 슬롯도 없으면 알림 영역에서 **완전 종료**한 뒤 승인된 같은 에디션의 ZIP으로 [직접 교체](../operations/company-update-guide.md#자동-업데이트-실패-시-직접-교체)합니다. 일반용 ZIP은 `launcher-win-x64.zip`입니다. 개발자 ZIP 구성은 [개발자 런처](developer.md)를 확인하세요.
 
 알림 영역의 런처 메뉴 첫 줄이나 **설정 → 정보**에서 현재 버전을 확인합니다. 알림 영역에서 **새 버전 확인**을 누르면 런처 상태 줄에 확인, 받는 중, 최신 버전, 준비 완료 또는 짧은 실패 이유가 표시됩니다. **런처 업데이트 준비됨 — 완전 종료 후 다시 열면 적용**이 표시되면 **완전 종료**하고 같은 바로가기를 다시 엽니다. 다음 시작에서 후보와 배포 권한을 검증한 뒤 적용하면 메뉴 첫 줄에 새 버전과 **업데이트 적용됨**이 표시됩니다. 시작 확인에 실패하면 직전 정상판으로 실행됩니다.
 
@@ -170,11 +186,6 @@ Get-Item -LiteralPath $launcher, $config
 파일은 D: 또는 E: 등 쓸 수 있는 작업 드라이브에 받습니다. 실제 경로는 탐색기 또는 [바로가기 조회](#시작과-바로가기)로 확인합니다. 신뢰할 수 있는 경로로 배포 담당자가 전달한 SHA-256과 일치한 경우에만 빈 작업 폴더에 풉니다.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$Work = 'E:\DT\ReleaseStage'
-$ZipName = 'launcher-win-x64.zip'
-$Expected = '<승인된 SHA-256 64자리>'
-$ExeName = 'UeDtLauncher.exe'
 # ZIP 확인
 $ErrorActionPreference = 'Stop'
 if ($Expected -notmatch '^[0-9a-fA-F]{64}$') { throw '승인된 SHA-256을 입력하세요.' }
@@ -197,9 +208,6 @@ if ($LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인�
 압축 오류가 나면 ZIP을 다시 받아 새 staging에서 시작합니다. 최초 배치에서는 관리자 또는 사용자 폴더 소유자가 다음을 실행합니다. 공용 폴더는 실제 실행 계정에 읽기·실행 권한을 부여하세요.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$LaunchDir = 'E:\DT\Launcher'
-$ProfileSource = 'E:\DT\ReleaseStage\company-enrollment.json'
 $Profile = Join-Path $LaunchDir 'company-enrollment.json'
 $Target = Join-Path $LaunchDir $ExeName
 if (!(Test-Path -LiteralPath $ProfileSource -PathType Leaf)) { throw '승인된 등록 프로필 경로를 확인하세요.' }
@@ -215,8 +223,6 @@ Get-Item -LiteralPath $Target, $Profile
 실제 실행 계정으로 배치 폴더의 EXE를 열고 **이 PC 등록**에서 [PC 등록](../enrollment.md#portable-등록)을 시작합니다. 기존 EXE 교체는 같은 PowerShell에서 아래 명령으로 진행합니다. 해당 에디션의 런처가 종료됐는지 확인하세요. 개발자 ZIP에 일반 EXE도 있는 배포에서는 일반 runtime-host도 같은 승인 절차로 확인합니다.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$Target = 'E:\DT\Launcher\UeDtLauncher.exe'
 # 확인한 EXE 교체
 $ErrorActionPreference = 'Stop'
 if (!(Test-Path -LiteralPath $Target -PathType Leaf)) { throw '기존 실행 파일 경로를 확인하세요.' }
@@ -239,11 +245,12 @@ if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 �
 
 ## PowerShell 출력
 
+1.1.4의 `doctor`는 `--output`을 생략하면 `%LOCALAPPDATA%\DT Launcher Diagnostics`에 저장을 시도합니다. 해당 위치에 쓸 수 없으면 사용자 문서의 동명 폴더를 확인합니다. 텍스트는 `저장한 파일`, JSON은 `savedReportPath`에 저장 위치를 표시합니다. 텍스트와 JSON 결과는 계속 표준 출력으로 읽습니다. 파일을 직접 지정해야 한다면 설정·로그·설치 등 보호 경로 밖의 쓰기 가능한 기존 폴더에 새 파일 이름을 지정합니다. `diagnostics export`의 기본 ZIP도 같은 순서로 저장합니다.
+
+
 **사용자 / 실제 실행 계정의 PowerShell 5.1 또는 7**에서 기존 바로가기의 EXE와 설정을 지정합니다. 아래 블록은 붙여넣어 실행할 수 있습니다. 파이프가 GUI 방식의 EXE 종료를 기다립니다. `--powershell`의 텍스트는 한 줄씩 JSON 문자열로 전달되므로 먼저 풀고 검색합니다. JSON 문서 형식은 전체를 한 번 읽습니다.
 
 ```powershell
-$launcher = 'C:\Launcher\UeDtLauncher.exe'
-$config = 'C:\Launcher\launcher.config.json'
 & {
     & $launcher --powershell install-location show --config $config |
         ForEach-Object { ConvertFrom-Json $_ } | Select-String '설치'

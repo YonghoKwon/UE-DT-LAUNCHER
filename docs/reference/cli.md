@@ -13,8 +13,8 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
 | `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정하고 `--layout short\|versioned\|simple`로 구조를 선택합니다. 이미 설치된 배포의 `--move-installed`는 같은 서명 배포를 대상 폴더에 다시 설치하고 검증한 뒤 설정을 전환합니다. 기존 설치와 사용자 데이터는 보관합니다. [Windows](../clients/windows.md#프로젝트-설치-위치) · [Linux](../clients/linux.md#설치-위치-변경) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
-| `doctor`, `diagnostics export` | `doctor --config`는 설정과 설치 상태를 읽으며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 두 명령은 `--output`을 받습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
-| `shortcuts create` | Windows에서 현재 사용자의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정합니다. 같은 이름의 링크가 다른 등록 설정을 열면 기존 링크를 확인하라는 안내를 표시합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
+| `doctor`, `diagnostics export` | `doctor --config`는 설정과 설치 상태를 읽으며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 기본 저장 위치는 사용자 로컬 앱 데이터 또는 문서의 `DT Launcher Diagnostics`입니다. `--output`으로 보호 폴더 밖의 기존 경로에 새 파일을 지정할 수 있습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
+| `shortcuts create` | Windows에서 현재 사용자·에디션의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정하고, 기존 링크가 다른 등록 설정을 가리키면 충돌 안내를 표시합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
 | `operation status/cancel/resume/discard` | `--id`와 선택한 portable `--config` 또는 관리형 `--endpoint`. 작업 소유자와 선택이 일치해야 합니다. |
 | `runtime inspect/recover` | `--config`, 버전별 설치의 `--version`. recover는 `--dry-run` 또는 실제 정지 확인 후 `--confirm-stopped`. 서비스 선택에는 `--service-selection`. [실행 상태](../troubleshooting.md#실행-상태-수동-확인) |
 | `rollback`, `import-install` | rollback의 `--list`와 `--backup`은 같은 설치의 보관본을 다룹니다. import는 `--destination-root` 미리보기 뒤 `--apply`로 복사합니다. |
@@ -57,7 +57,7 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 |---|---|
 | `sample-config` | `--mode distribution\|managed-client\|legacy-catalog`, `--output`, 기존 파일 교체의 `--force`. managed-client는 `--project-id`와 선택 관련 필드만 생성합니다. [설정 키](configuration.md) |
 | `credential keygen/status/delete/repair-permissions` | `--name`, 생성의 `--key-id`·`--public-out`, 지원 명령의 `--storage managed\|portable`. 권한 복구는 `--dry-run\|--apply`가 필요합니다. |
-| `enroll prepare/finish` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [등록](../enrollment.md) |
+| `enroll prepare/finish/reset` | 마법사는 prepare의 `--profile`·`--name`·`--output`과 finish의 같은 `--profile`·`--session` 사용. 공개된 요청을 reset하려면 `--profile`·`--session`·`--output` 및 `--rejection <서버 거절 결과>`를 지정합니다. 직접 등록은 PC ID와 승인 origin·서명키를 지정합니다. [등록](../enrollment.md) |
 | `prepare-package` | `--project-profile`, `--source`, `--version`, 선택 `--output-dir`, `--build shipping\|development`, `--include-debug-symbols`, `--dry-run`. 기본 동작은 확인 입력 없는 로컬 생성입니다. 기존 `--confirm`도 허용합니다. [패키지 준비](../operations/release.md#패키지-준비) |
 | `release-metadata` | 기존 ZIP, `--entry-point`, `--platform`, `--version` 및 프로젝트 선택. `--payload-root`, `--executable-paths`, `--notes` 또는 `--notes-file` 등 메타데이터 옵션을 지원합니다. |
 | `upload init/project-init/check/status` | 프로필 파일은 `--output`. check/status는 SSH 조회입니다. status의 `--wait` 기본 제한 1,800초/간격 5초. 종료 0 성공, 1 조회 실패, 2 입력 오류, 3 검사 실패·거절, 4 제한시간 초과. |
@@ -76,6 +76,7 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
 | 콘솔 16 현재 상태 | 메인 메뉴에서도 Enter로 선택합니다. 트랙을 선택해 권장판·직전 권장판·버전별 승격 상태와 최근 작업을 조회합니다. |
 | `overview`, 콘솔 18 | 기본은 프로젝트·키·등록 PC·접수 상태를 텍스트로 조회합니다. 폴더별 용량은 `--section disk`로 조회합니다. `--section projects\|keys\|clients\|releases`, `--format text\|json`, `--output <새 파일>`을 지원합니다. [서버 한눈에 보기](../operations/maintenance.md#서버-한눈에-보기) |
+| `enrollment-profile`, 콘솔 19 | `--project-id <ID> --output <새 company-enrollment.json> --config <server.json>`. 콘솔 20은 대기 요청, 21은 이름 확인입니다. [등록 관리](../operations/server.md#등록-프로필과-pc-관리) |
 | `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [PC 등록](../enrollment.md) |
 | `client list/set-address/revoke`, 콘솔 13 | list의 `--json`, 변경의 `--client`와 `--address`, revoke의 `--dry-run\|--confirm`. |
 | `client add-launcher-track`, 콘솔 17 | `--dry-run`으로 미리보기, 대화형 명령에서 `y`로 적용. [기존 PC](../enrollment.md#기존-pc에-런처-트랙-추가) |
