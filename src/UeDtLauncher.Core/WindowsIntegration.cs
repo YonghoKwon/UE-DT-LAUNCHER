@@ -266,6 +266,8 @@ public static class WindowsIntegration
         }
 
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, $"{TemporaryShortcutPrefix}{Guid.NewGuid():N}.lnk");
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User!;
         try
         {
             using (var shortcut = new WindowsShellLink())
@@ -278,6 +280,13 @@ public static class WindowsIntegration
             }
             if (ReadRegisteredLink(temporary, executable, arguments) is not { } staged || !Matches(staged))
                 throw new IOException("The staged launcher shortcut did not round-trip.");
+            var file = new FileInfo(temporary);
+            var security = file.GetAccessControl(AccessControlSections.Owner);
+            if (!owner.Equals(security.GetOwner(typeof(SecurityIdentifier))))
+            {
+                security.SetOwner(owner);
+                file.SetAccessControl(security);
+            }
             if (ReadRegisteredLink(path, executable, arguments) != existing)
                 throw new ShortcutConflictException("shortcut-conflict");
             File.Move(temporary, path, overwrite: existing is not null);
@@ -286,8 +295,7 @@ public static class WindowsIntegration
         }
         finally
         {
-            using var identity = WindowsIdentity.GetCurrent();
-            _ = LinkFailure(() => RemoveOwnedTemporaryLink(temporary, executable, identity.User!));
+            _ = LinkFailure(() => RemoveOwnedTemporaryLink(temporary, executable, owner));
         }
 
         bool Matches((string Target, string Arguments, string Directory) link) =>

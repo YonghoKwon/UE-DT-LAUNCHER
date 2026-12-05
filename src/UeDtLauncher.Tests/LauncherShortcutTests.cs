@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using Xunit;
 
@@ -114,6 +116,8 @@ public sealed class LauncherShortcutTests
         var executable = Path.Combine(root.Path, "UeDtLauncher.exe");
         var foreign = Path.Combine(root.Path, "other.exe");
         var config = Path.Combine(root.Path, "launcher.json");
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User!;
         File.Copy(ConsoleStreamsTests.Launcher, executable);
         File.Copy(ConsoleStreamsTests.Launcher, foreign);
         var legacy = WriteLink(Guid.NewGuid().ToString("N"), executable, "UE-DT Launcher per-user shortcut");
@@ -135,6 +139,14 @@ public sealed class LauncherShortcutTests
             using var link = new WindowsShellLink { TargetPath = target, Description = description,
                 Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(config), WorkingDirectory = root.Path };
             link.Save(path);
+            var file = new FileInfo(path);
+            var security = file.GetAccessControl(AccessControlSections.Owner);
+            if (!owner.Equals(security.GetOwner(typeof(SecurityIdentifier))))
+            {
+                security.SetOwner(owner);
+                file.SetAccessControl(security);
+            }
+            Assert.Equal(owner, file.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)));
             return path;
         }
     }
