@@ -24,10 +24,7 @@ public static class RuntimeIdentities
         // Windows may report the physical image path for a process started through SUBST.
         try
         {
-            using var expectedFile = WindowsPathLease.OpenBoundFile(expected);
-            using var actualFile = WindowsPathLease.OpenBoundFile(actual);
-            return WindowsPathLease.ReadIdentity(expectedFile.SafeFileHandle) ==
-                WindowsPathLease.ReadIdentity(actualFile.SafeFileHandle);
+            return WindowsPathLease.SameLocalFile(expected, actual);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
