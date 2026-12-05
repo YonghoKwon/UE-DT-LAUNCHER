@@ -300,6 +300,7 @@ def prepare(args):
     run('launcher', 'sample-config', '--server-url', f['origin'], '--project-id', 'ma0t10-dt', '--profile', 'developer', '--platform', 'windows-x64',
         '--deployment-mode', 'managed-agent' if args.mode == 'managed' else 'portable', '--credential-name', 'ue-test-device', '--public-key', root/'public.pem', '--output', root/'generated.json')
     config = json.loads((root/'generated.json').read_text(encoding='utf-8-sig'))
+    config.pop('portableShortInstallRoot', None)
     config.update(installDir=str(root/'client/apps'), stateRootDir=str(root/'client/state'), logDir=str(root/'client/logs'),
         versionPolicy='exact', requestedVersion=args.versions[0], launchArguments=[
             '-windowed', '-ResX=1280', '-ResY=720', '-d3d12', f'-UserDir={root}/legacy-user/', f'-abslog={root}/legacy-runtime.log',

@@ -14,8 +14,10 @@ internal sealed record LauncherTrayStatus(IReadOnlyList<TrayProjectStatus> Proje
     internal bool HasUpdate => Projects.Any(project => project.HasUpdate);
     internal DateTimeOffset? LastCheckedAt { get; init; }
     internal bool Checking { get; init; }
+    internal int? RetryAfterSeconds { get; init; }
     internal string LastCheckLabel => LastCheckedAt is not null && CheckFailed ? "최근 확인 시도" : "최근 확인";
-    internal string UpdateLabel => HasUpdate ? "새 버전 있음"
+    internal string UpdateLabel => Checking && RetryAfterSeconds is { } seconds ? $"서버 대기 (429) · 약 {seconds}초"
+        : HasUpdate ? "새 버전 있음"
         : Checking ? "확인 중"
         : CheckFailed || ConnectionFailed ? "확인 필요"
         : LastCheckedAt is null ? "아직 확인하지 않음"
@@ -26,7 +28,7 @@ public sealed partial class MainWindow
 {
     private readonly CancellationTokenSource _trayLifetime = new();
     private HashSet<string> _trayHiddenProjects = new(StringComparer.OrdinalIgnoreCase);
-    private Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>>? _trayCatalogLoader;
+    private Func<LauncherConfig, string, Action<LauncherProgress>, CancellationToken, Task<CatalogSnapshot>>? _trayCatalogLoader;
     private TimeProvider _trayClock = TimeProvider.System;
     private TimeSpan _trayQueryTimeout = TimeSpan.FromSeconds(30);
     private CancellationTokenSource? _trayCheck;
@@ -48,6 +50,11 @@ public sealed partial class MainWindow
     internal Task TrayNoticeSaved => _trayNoticeSave;
 
     internal void EnableTray(Func<LauncherConfig, string, CancellationToken, Task<CatalogSnapshot>> loadCatalog,
+        TimeProvider? clock = null, TimeSpan? queryTimeout = null) =>
+        EnableTrayWithProgress((config, platform, _, token) => loadCatalog(config, platform, token), clock, queryTimeout);
+
+    internal void EnableTrayWithProgress(
+        Func<LauncherConfig, string, Action<LauncherProgress>, CancellationToken, Task<CatalogSnapshot>> loadCatalog,
         TimeProvider? clock = null, TimeSpan? queryTimeout = null)
     {
         _trayCatalogLoader = loadCatalog;
@@ -121,8 +128,8 @@ public sealed partial class MainWindow
 
     private void ShowTrayNotice()
     {
-        const string title = "알림 영역에 계속 실행 중";
-        const string message = "런처는 알림 영역에서 계속 실행됩니다. 종료하려면 아이콘 메뉴의 [종료]를 누르세요.";
+        const string title = "트레이로 내려갑니다";
+        const string message = "런처는 계속 실행됩니다. 종료하려면 트레이 메뉴에서 종료를 누르세요.";
         var close = Identify(PrimaryButton("확인", (_, _) => _trayNotice?.Close(), 40), "tray-notice-close", "확인");
         var notice = AccessibleDialog(null, title, Txt(message, LauncherVisualTokens.FontBody, false), close);
         notice.Closed += (_, _) => _trayNotice = null;
@@ -253,10 +260,10 @@ public sealed partial class MainWindow
         if (!_config.IsManagedDeployment) StartStatusPolling();
         try
         {
-            var (catalogConfig, catalog) = await QueryTrayAsync(context.Managed, async queryToken =>
+            var (catalogConfig, catalog) = await QueryTrayAsync(context.Managed, async (queryToken, honorWait) =>
             {
                 var config = await RunProjectConfig(_selectedProject, context, readOnly: true, token: queryToken);
-                return (config, await loadCatalog(config, context.Platform, queryToken));
+                return (config, await loadCatalog(config, context.Platform, WaitProgress(queryToken, honorWait), queryToken));
             }, token);
             token.ThrowIfCancellationRequested();
             Publish();
@@ -287,13 +294,13 @@ public sealed partial class MainWindow
                     // Standalone catalogs bind by exact version rather than a versioned installation ID.
                     var read = new LauncherUiOperationContext(context.Managed, selection.ProjectId, selection.Environment,
                         selection.Channel, selection.Platform, "exact", selection.Version, usesDistribution ? selection : null);
-                    projects.Add(await ReadTrayProjectAsync(target, read, project.DisplayName, recommendation, token));
+                    projects.Add(await ReadTrayProjectAsync(target, read, project.DisplayName, recommendation, WaitProgress, token));
                     Publish();
                 }
             }
             else if (HasProject)
             {
-                projects.Add(await ReadTrayProjectAsync(_selectedProject, context, _selectedProject.DisplayName, null, token));
+                projects.Add(await ReadTrayProjectAsync(_selectedProject, context, _selectedProject.DisplayName, null, WaitProgress, token));
                 Publish();
             }
             token.ThrowIfCancellationRequested();
@@ -326,6 +333,17 @@ public sealed partial class MainWindow
         bool MatchesTrayContext() => !_windowClosed && ReferenceEquals(_config, capturedConfig) &&
             ConfigPath == path && DisplaySelectionContext() == context;
 
+        Action<LauncherProgress> WaitProgress(CancellationToken queryToken, Func<int, bool> honorWait) => progress =>
+        {
+            if (progress is { Stage: "RateLimitWait", RetryAfterSeconds: { } seconds } && honorWait(seconds))
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_trayCheck, check) && TrayStatus.Checking &&
+                        !token.IsCancellationRequested && !queryToken.IsCancellationRequested && MatchesTrayContext())
+                        SetTrayStatus(TrayStatus with { RetryAfterSeconds = seconds });
+                });
+        };
+
         void Publish()
         {
             if (!token.IsCancellationRequested && MatchesTrayContext())
@@ -334,12 +352,13 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<T> QueryTrayAsync<T>(bool managed, Func<CancellationToken, Task<T>> query, CancellationToken sessionToken)
+    private async Task<T> QueryTrayAsync<T>(bool managed,
+        Func<CancellationToken, Func<int, bool>, Task<T>> query, CancellationToken sessionToken)
     {
         sessionToken.ThrowIfCancellationRequested();
         // A disconnected client cannot cancel a v1 server command. Let the current managed read drain
         // on foreground handoff, and prevent the remainder of the scan from entering the Agent gate.
-        using var deadline = new CancellationTokenSource(_trayQueryTimeout, _trayClock);
+        using var deadline = new TrayQueryDeadline(_trayClock, _trayQueryTimeout);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(
             managed ? _trayLifetime.Token : sessionToken, deadline.Token);
         var request = ReadAsync();
@@ -362,13 +381,64 @@ public sealed partial class MainWindow
             {
                 sessionToken.ThrowIfCancellationRequested();
                 limit.Token.ThrowIfCancellationRequested();
-                try { return await query(limit.Token); }
+                try { return await query(limit.Token, deadline.HonorWait); }
                 catch (AgentOperationException error) when (managed && error.ErrorCode == "busy")
                 {
                     // An earlier request or another client can still be draining the shared Agent gate.
                     using var retry = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, sessionToken);
                     await Task.Delay(TimeSpan.FromMilliseconds(250), _trayClock, retry.Token);
                 }
+            }
+        }
+    }
+
+    private sealed class TrayQueryDeadline : IDisposable
+    {
+        private readonly TimeProvider _clock;
+        private readonly TimeSpan _queryTimeout;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly object _gate = new();
+        private ITimer? _timer;
+        private int _generation;
+        private bool _disposed;
+
+        internal TrayQueryDeadline(TimeProvider clock, TimeSpan queryTimeout)
+        {
+            _clock = clock;
+            _queryTimeout = queryTimeout;
+            Schedule(queryTimeout);
+        }
+
+        internal CancellationToken Token => _stop.Token;
+
+        internal bool HonorWait(int seconds)
+        {
+            lock (_gate)
+            {
+                if (_disposed || _stop.IsCancellationRequested) return false;
+                Schedule(TimeSpan.FromSeconds(seconds) + _queryTimeout);
+                return true;
+            }
+        }
+
+        private void Schedule(TimeSpan duration)
+        {
+            var generation = ++_generation;
+            _timer?.Dispose();
+            _timer = _clock.CreateTimer(_ =>
+            {
+                lock (_gate)
+                    if (!_disposed && generation == _generation) _stop.Cancel();
+            }, null, duration, Timeout.InfiniteTimeSpan);
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                _disposed = true;
+                _timer?.Dispose();
+                _stop.Dispose();
             }
         }
     }
@@ -381,14 +451,15 @@ public sealed partial class MainWindow
     }
 
     private async Task<TrayProjectStatus> ReadTrayProjectAsync(ProjectUiConfig project, LauncherUiOperationContext context,
-        string name, CatalogReleaseOption? recommendation, CancellationToken token)
+        string name, CatalogReleaseOption? recommendation,
+        Func<CancellationToken, Func<int, bool>, Action<LauncherProgress>> waitProgress, CancellationToken token)
     {
         try
         {
-            var result = await QueryTrayAsync(context.Managed, async queryToken =>
+            var result = await QueryTrayAsync(context.Managed, async (queryToken, honorWait) =>
             {
                 var config = await RunProjectConfig(project, context, readOnly: true, token: queryToken);
-                return await _uiBackend.CheckAsync(context, config, _ => { }, queryToken);
+                return await _uiBackend.CheckAsync(context, config, waitProgress(queryToken, honorWait), queryToken);
             }, token);
             context.Validate(result);
             var status = result.Status;
@@ -398,8 +469,9 @@ public sealed partial class MainWindow
             var change = RecommendationChange.Find("latest", recommendation, status);
             if (!IsDeveloper && change is not null && result.Runtime?.State == RuntimeState.Quiescent)
             {
-                var prior = await QueryTrayAsync(context.Managed, queryToken =>
-                    ReadPreviousRecommendationRuntimeAsync(project, context, change, queryToken, readOnly: true), token);
+                var prior = await QueryTrayAsync(context.Managed, (queryToken, honorWait) =>
+                    ReadPreviousRecommendationRuntimeAsync(project, context, change, queryToken, readOnly: true,
+                        progress: waitProgress(queryToken, honorWait)), token);
                 TrackPreviousRuntime(prior.Target, prior.Config ?? _config, prior.Observation, context);
             }
             TrackRuntime(context, result);
@@ -430,6 +502,7 @@ public sealed partial class MainWindow
         status = status with { Projects = status.Projects.Select(PresentTrayRuntime).ToArray() };
         if (status.ConnectionFailed == TrayStatus.ConnectionFailed && status.CheckFailed == TrayStatus.CheckFailed &&
             status.LastCheckedAt == TrayStatus.LastCheckedAt && status.Checking == TrayStatus.Checking &&
+            status.RetryAfterSeconds == TrayStatus.RetryAfterSeconds &&
             status.Projects.SequenceEqual(TrayStatus.Projects))
             return;
         TrayStatus = status;

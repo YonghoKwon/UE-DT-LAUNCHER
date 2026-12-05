@@ -158,6 +158,8 @@ public class LauncherOperationControlTests
             window.Close();
             progress(new("RateLimitWait", "backoff"));
             Assert.Equal("synthetic · 서버 요청 한도 대기 중", row.Header);
+            progress(new("RateLimitWait", "backoff", RetryAfterSeconds: 15));
+            Assert.Equal("synthetic · 서버 대기 (429) · 약 15초", row.Header);
             progress(new("DownloadProgress", "denominator unavailable", 72) { BytesDownloaded = 73 });
             Assert.Equal("synthetic · 다운로드 중", row.Header);
             progress(new("DownloadProgress", "verification") { BytesDownloaded = 100, TotalBytes = 100 });
@@ -265,6 +267,47 @@ public class LauncherOperationControlTests
             fixture.Backend.Terminal.TrySetResult(fixture.Result());
             await operation;
             foreach (var dialog in Dialogs(window).ToArray()) dialog.Close();
+            await window.ExitFromTrayAsync();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TrayExitTimeoutShowsCleanupReasonWithoutClosingTheLauncher()
+    {
+        using var fixture = new Fixture(false, false, tray: true);
+        var clock = new ControlledTimerClock();
+        var window = fixture.Window;
+        window.EnableTray((_, _, _) => throw new InvalidOperationException("Unexpected tray check"), clock);
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        window.Show();
+        var operation = Invoke(window, "RunAsync", false, false, null);
+        try
+        {
+            await fixture.Backend.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.Close();
+            var exit = window.ExitFromTrayAsync();
+            Dispatcher.UIThread.RunJobs();
+            var confirmation = FindDialog(window, "완전 종료 확인");
+            Button(confirmation, "dialog-confirm")!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(fixture.Backend.Token.IsCancellationRequested);
+            Assert.Contains("준비 파일을 정리", window.TrayWorkLabel);
+
+            using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await clock.FireNextAsync(TimeSpan.FromSeconds(30), watchdog.Token);
+            Dispatcher.UIThread.RunJobs();
+            var timeout = FindDialog(window, "종료 대기 시간 초과");
+            Assert.Contains("30초 안에 설치 중단과 파일 정리가 끝나지 않았습니다", window.TrayWorkLabel);
+            Button(timeout, "dialog-confirm")!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            await exit.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(closed);
+        }
+        finally
+        {
+            foreach (var dialog in Dialogs(window).ToArray()) dialog.Close();
+            fixture.Backend.Terminal.TrySetException(new OperationCanceledException(fixture.Backend.Token));
+            await operation;
             await window.ExitFromTrayAsync();
         }
     }

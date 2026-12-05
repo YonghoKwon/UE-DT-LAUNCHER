@@ -157,7 +157,8 @@ internal static class LauncherUiOperations
         }
         return await Task.Run(async ()=>
         {
-            using var http=SecureHttpClientFactory.Create(config);
+            using var http=SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
+                progress(DistributionReadRetry.WaitProgress(seconds))));
             await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
             var document=await ManifestDownloader.DownloadAsync(config,http,cancellationToken:token);
             var status=await ManagedProjectStatusInspector.InspectAsync(config,document.Manifest,token);
@@ -193,7 +194,7 @@ internal static class LauncherUiOperations
         return await Task.Run(async () =>
         {
             using var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
-                progress?.Invoke(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds)))));
+                progress?.Invoke(DistributionReadRetry.WaitProgress(seconds))));
             await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
             if (!config.CatalogAuthenticated || config.SelectedRelease != selection)
                 throw new InvalidDataException("The runtime release is not authorized by the signed catalog.");
@@ -277,7 +278,7 @@ internal static class LauncherUiOperations
         {
             using var configuration = config.PortableConfigGeneration?.OpenCurrent();
             var readRetry = new DistributionReadRetry(seconds =>
-                progress(new("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+                progress(DistributionReadRetry.WaitProgress(seconds)));
             using var http=SecureHttpClientFactory.Create(config, readRetry);
             await CatalogResolver.ResolveAsync(config,http,(s,m,p)=>progress(new(s,m,p)),token);
             var registry=new OperationRegistry(Path.Combine(config.StateRootDir,"operations"));

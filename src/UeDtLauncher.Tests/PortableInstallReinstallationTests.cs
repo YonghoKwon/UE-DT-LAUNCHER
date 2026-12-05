@@ -232,6 +232,8 @@ public sealed class PortableInstallReinstallationTests
                 var historical = JsonSerializer.SerializeToNode(registeredConfig, JsonFiles.Options)!.AsObject();
                 // Published General 1.1.0 uses the same registration factory and omits this later optional field.
                 historical["security"]!.AsObject().Remove("sevenZipExecutablePath");
+                historical.Remove("portableShortInstallRoot");
+                historical["installDir"] = "app";
                 if (longPathFixture)
                 {
                     historical["installDir"] = Path.Combine(root, "a");
@@ -440,6 +442,23 @@ public sealed class PortableInstallReinstallationTests
             var selection = update ? source.SelectedRelease! with { Version = "2.0.0" } : source.SelectedRelease;
             var context = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null, selection);
             var choice = Directory.CreateDirectory(Path.Combine(root, "new location")).FullName;
+            if (!catalog)
+            {
+                var protectedRoot = Directory.CreateDirectory(Path.Combine(root, "other project")).FullName;
+                var nested = Directory.CreateDirectory(Path.Combine(protectedRoot, "empty")).FullName;
+                var direct = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
+                PortableInstallLocations.Set(direct, PortableInstallLocations.LegacyKey("other", platform),
+                    new(protectedRoot, Guid.NewGuid().ToString("N")));
+                await JsonFiles.WriteAsync(configPath, direct);
+                var guarded = await PortableInstallLocation.ReadAsync(configPath, direct, context, CancellationToken.None);
+                var protectedConfig = await File.ReadAllBytesAsync(configPath);
+                Assert.Throws<InstallPathConflictException>(() => guarded.PreflightReinstallFolder(nested, null));
+                await Assert.ThrowsAsync<InstallPathConflictException>(() => guarded.PrepareReinstallAsync(nested, CancellationToken.None));
+                Assert.Equal(protectedConfig, await File.ReadAllBytesAsync(configPath));
+                Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, "game.exe")));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(nested));
+                await File.WriteAllBytesAsync(configPath, originalBytes);
+            }
             var display = await JsonFiles.ReadAsync<LauncherConfig>(configPath);
             var change = await PortableInstallLocation.ReadAsync(configPath, display, context, CancellationToken.None);
             Task<PortableInstallLocation.ReinstallPlan> Prepare() =>

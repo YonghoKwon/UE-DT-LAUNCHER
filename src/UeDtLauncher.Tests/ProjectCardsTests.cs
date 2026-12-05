@@ -823,7 +823,7 @@ public sealed class ProjectCardsTests
         Click(dialog.GetLogicalDescendants().OfType<Button>().Single(control => Id(control) == "recommendation-change"));
         await WaitFor(() => fixture.Backend.RuntimeReads.Count == 2);
         Assert.Equal(0, fixture.Backend.Executions);
-        Assert.Equal("서버 요청 한도에 도달했습니다. 약 60초 뒤 자동으로 다시 확인합니다.", fixture.Find<TextBlock>("operation-status").Text);
+        Assert.Equal("서버 대기 (429) · 약 60초 뒤 다시 확인합니다.", fixture.Find<TextBlock>("operation-status").Text);
         Assert.False(fixture.Find<TextBlock>("download-details").IsVisible);
         Assert.True(fixture.Find<Button>("cancel-operation").IsEnabled);
         if (cancelled) Click(fixture.Find<Button>("cancel-operation"));
@@ -1052,7 +1052,7 @@ public sealed class ProjectCardsTests
             RuntimeReads.Add(context.Selection!);
             if (PreviousCatalog is { } wait)
             {
-                progress?.Invoke(new("RateLimitWait", DistributionReadRetry.WaitMessage(60)));
+                progress?.Invoke(DistributionReadRetry.WaitProgress(60));
                 await wait.Task.WaitAsync(token);
             }
             return PreviousRuntime;

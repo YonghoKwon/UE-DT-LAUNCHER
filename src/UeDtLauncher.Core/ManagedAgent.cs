@@ -139,10 +139,14 @@ public sealed record ManagedAgentProgress(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FileCount = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LauncherPerformanceMetrics? Performance = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? PauseAvailable = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CurrentBytesDownloaded = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CurrentBytesDownloaded = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RetryAfterSeconds = null)
 {
     internal LauncherProgress ToLauncherProgress() => new(Stage, Message, Percent,
-        BytesDownloaded, TotalBytes, FileIndex, FileCount, Performance, PauseAvailable, CurrentBytesDownloaded);
+        BytesDownloaded, TotalBytes, FileIndex, FileCount, Performance, PauseAvailable, CurrentBytesDownloaded,
+        Stage == "RateLimitWait"
+            ? RetryAfterSeconds is >= 0 and <= 86400 ? RetryAfterSeconds : DistributionReadRetry.LegacyWaitSeconds(Message)
+            : null);
 }
 
 public sealed record ManagedProjectStatus(
@@ -210,7 +214,9 @@ public static class ManagedProjectStatusInspector
         if (config.SimpleLayout is not null && installedManifest is not null &&
             (activeSimple is null || activeSimple.Version != installedVersion ||
                 activeSimple.ProjectId != config.SelectedRelease?.ProjectId ||
-                activeSimple.Platform != config.SelectedRelease?.Platform))
+                activeSimple.Platform != config.SelectedRelease?.Platform ||
+                config.SimpleLayout.IsTrackScoped && (activeSimple.Environment != config.SelectedRelease?.Environment ||
+                    activeSimple.Channel != config.SelectedRelease?.Channel)))
             throw new InvalidDataException("단순 폴더의 실제 설치 버전을 확인할 수 없습니다.");
         var sameSimpleRelease = config.SimpleLayout is null || activeSimple == config.SelectedRelease;
         var updateRequired = installedManifest is null || !sameSimpleRelease ||

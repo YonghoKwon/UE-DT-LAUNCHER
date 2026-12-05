@@ -106,7 +106,7 @@ public static partial class Program
         try
         {
             var readRetry = new DistributionReadRetry(seconds =>
-                reporter.Report(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+                reporter.Report(DistributionReadRetry.WaitProgress(seconds)));
             await ResolveCatalogForCliAsync(config, (stage, message, percent) => reporter.Report(new LauncherProgress(stage, message, percent)),
                 readRetry, cancel.Token);
             var id = Get(args, "--operation-id") ?? Guid.NewGuid().ToString("N");
@@ -123,6 +123,13 @@ public static partial class Program
             running = engine;
             try { await engine.RunAsync(operation.Token); operation.Finish(true); }
             catch (OperationCanceledException) { operation.Finish(engine.InstallationCommitted); throw; }
+            catch (InstallPathLengthException error)
+            {
+                operation.Finish(engine.InstallationCommitted, failed: true);
+                fileLogger.Log(LauncherLogLevel.Warning, "InstallPath", $"[{error.SupportId}] {error.Cause}",
+                    operationId: error.SupportId, includeLocalPath: true);
+                throw;
+            }
             catch { operation.Finish(engine.InstallationCommitted, failed: true); throw; }
         }
         finally

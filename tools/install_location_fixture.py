@@ -74,7 +74,7 @@ def prove_install_location(run, general, developer, root, config, platform, env,
 
         run(binary, *before_cut, "--config", config_path)
         result = json.loads(config_path.read_bytes())
-        key = f"simple/{release.parts[0]}/{platform}" if layout == "simple" else release.as_posix()
+        key = f"simple/track/{release.parts[0]}/prod/stable/{platform}" if layout == "simple" else release.as_posix()
         saved = result["portableInstallLocations"][key]
         assert saved == {"installDirectory": str(installed), "generation": generation}
         assert str(installed) in show_from_new_shell(binary, config_path, fixture, env)

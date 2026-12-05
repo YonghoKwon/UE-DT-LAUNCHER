@@ -374,7 +374,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                 if (progress.Count >= 256) progress.RemoveAt(0);
                 var item = new ManagedAgentProgress(value.Stage, DiagnosticRedactor.Redact(value.Message), value.Percent,
                     value.BytesDownloaded, value.TotalBytes, value.FileIndex, value.FileCount, value.Performance,
-                    value.PauseAvailable, value.CurrentBytesDownloaded);
+                    value.PauseAvailable, value.CurrentBytesDownloaded, value.RetryAfterSeconds);
                 progress.Add(item);
                 progressSink?.Invoke(item);
             }
@@ -424,13 +424,14 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     return new() { CorrelationId = request.CorrelationId, Success = true, Runtime = RuntimeStore.Observe(config) };
                 case "catalog":
                     using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
-                        AddProgress(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))))))
+                        AddProgress(DistributionReadRetry.WaitProgress(seconds)))))
                     {
                         var catalog = await CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: cancellationToken);
                         return new ManagedAgentResponse { CorrelationId = request.CorrelationId, Success = true, Catalog = catalog, AgentVersion = AgentVersion() };
                     }
                 case "check":
-                        using (var http = SecureHttpClientFactory.Create(config))
+                        using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>
+                            AddProgress(DistributionReadRetry.WaitProgress(seconds)))))
                         {
                         await CatalogResolver.ResolveAsync(config, http, (stage, message, percent) =>
                             AddProgress(new LauncherProgress(stage, message, percent)), cancellationToken);
@@ -454,7 +455,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     try
                     {
                     var readRetry = new DistributionReadRetry(seconds =>
-                        AddProgress(new LauncherProgress("RateLimitWait", DistributionReadRetry.WaitMessage(seconds))));
+                        AddProgress(DistributionReadRetry.WaitProgress(seconds)));
                     using (var http = SecureHttpClientFactory.Create(config, readRetry))
                     {
                         await CatalogResolver.ResolveAsync(config, http, (stage, message, percent) =>

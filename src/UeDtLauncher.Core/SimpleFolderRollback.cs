@@ -34,13 +34,16 @@ internal static class SimpleFolderRollback
         using var service = RuntimeServiceState.Lock(config);
         InstallPathLength.Check(layout.LockPath, preparation: true, purpose: "설치 잠금 파일");
         using var lease = InstallationMutationLease.AcquireMaintenance(config);
-        _ = SimpleFolderSwap.Recover(layout, log);
+        PortableInstallTopology.CheckBound(config, layout);
+        _ = SimpleFolderSwap.Recover(layout, log, config);
         var preview = Preview(config, layout);
         if (fingerprint is not null && preview?.MetadataFingerprint != fingerprint)
             throw new RollbackPreviewChangedException();
         if (preview is null) return false;
         var previous = layout.ReadInstallation(layout.Previous)!;
         var current = layout.ReadInstallation(layout.Root)!;
+        if (layout.IsTrackScoped)
+            SimpleInstallLayout.RequireExactRelease(previous.Release with { Version = current.Release.Version }, current.Release);
         if (RuntimeServiceState.RequireRelocationSource(config, current.Release.Version) is not null)
             throw new InvalidOperationException("무인 서비스 배포는 기존 버전별 위치에서 관리해 주세요.");
         var approved = await layout.ReviewFilesAsync(config, current, token);
@@ -66,7 +69,7 @@ internal static class SimpleFolderRollback
         if (Preview(config, layout)?.MetadataFingerprint != preview.MetadataFingerprint ||
             layout.Inventory(layout.Root, current, config.Security.MaxManifestFiles).Fingerprint != approved.Fingerprint)
             throw new RollbackPreviewChangedException();
-        SimpleFolderSwap.Apply(layout, Guid.NewGuid().ToString("N"), previous.Stamp, rollback: true, token, log);
+        SimpleFolderSwap.Apply(layout, Guid.NewGuid().ToString("N"), previous.Stamp, rollback: true, token, log, config);
         log?.Invoke($"이전 폴더의 {previous.Release.Version} 버전으로 되돌렸습니다.");
         return true;
     }

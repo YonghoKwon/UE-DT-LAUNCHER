@@ -269,8 +269,12 @@ public static class DetachedSignatureVerifier
         LauncherConfig config,
         HttpClient httpClient,
         CancellationToken cancellationToken = default)
+        => (await ReadVerifiedDocumentAsync(payload, signatureUrl, legacyPublicKeyPath, config, httpClient, cancellationToken)) is not null;
+
+    internal static async Task<string?> ReadVerifiedDocumentAsync(string payload, string? signatureUrl,
+        string? legacyPublicKeyPath, LauncherConfig config, HttpClient httpClient, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(signatureUrl)) return false;
+        if (string.IsNullOrWhiteSpace(signatureUrl)) return null;
         LauncherConfigValidator.ValidateUrl(config, new Uri(signatureUrl, UriKind.Absolute), "signature");
         var signatureDocument = (await SecureHttpClientFactory.GetBoundedStringAsync(
             httpClient,
@@ -278,7 +282,8 @@ public static class DetachedSignatureVerifier
             config.Security.MaxSignatureBytes,
             cancellationToken)).Trim();
 
-        return await VerifyDocumentAsync(payload, signatureDocument, legacyPublicKeyPath, config, cancellationToken);
+        return await VerifyDocumentAsync(payload, signatureDocument, legacyPublicKeyPath, config, cancellationToken)
+            ? signatureDocument : null;
     }
 
     internal static async Task<bool> VerifyDocumentAsync(string payload, string signatureDocument,

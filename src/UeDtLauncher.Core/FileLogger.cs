@@ -49,10 +49,11 @@ public sealed class FileLogger
         string? projectId = null,
         string? version = null,
         double? durationMs = null,
-        Exception? exception = null)
+        Exception? exception = null,
+        bool includeLocalPath = false)
     {
         var safeStage = DiagnosticRedactor.Redact(stage);
-        var safeMessage = DiagnosticRedactor.Redact(message);
+        var safeMessage = includeLocalPath ? DiagnosticRedactor.RedactLocalPath(message) : DiagnosticRedactor.Redact(message);
         var timestamp = DateTimeOffset.UtcNow;
         var record = new StructuredLauncherLog(
             timestamp.ToString("O"),
@@ -153,7 +154,9 @@ public static partial class DiagnosticRedactor
                 else RedactNode(array[i]);
     }
 
-    private static string RedactText(string value)
+    internal static string RedactLocalPath(string value) => RedactText(value, includeLocalPath: true);
+
+    private static string RedactText(string value, bool includeLocalPath = false)
     {
         var result = BearerPattern().Replace(value, "$1<redacted>");
         result = AuthHeaderPattern().Replace(result, "$1<redacted>");
@@ -162,7 +165,7 @@ public static partial class DiagnosticRedactor
         result = SensitiveJsonPattern().Replace(result, "$1\"<redacted>\"");
         result = SensitiveAssignmentPattern().Replace(result, "$1<redacted>");
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrWhiteSpace(profile) && Path.GetPathRoot(profile) != profile)
+        if (!includeLocalPath && !string.IsNullOrWhiteSpace(profile) && Path.GetPathRoot(profile) != profile)
         {
             result = result.Replace(JsonSerializer.Serialize(profile)[1..^1], "<user-profile>", StringComparison.OrdinalIgnoreCase);
             result = result.Replace(profile, "<user-profile>", StringComparison.OrdinalIgnoreCase);

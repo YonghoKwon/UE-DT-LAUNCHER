@@ -13,7 +13,7 @@ public static class RuntimeHost
             var session = JsonSerializer.Deserialize<RuntimeHostSession>(line, JsonFiles.Options) ?? throw new InvalidDataException("Missing runtime session.");
             session.Config.SelectedRelease = session.Selection;
             if (session.AgentEndpoint is null && session.Selection is { } selected &&
-                SimpleInstallLayout.Find(session.Config, selected.ProjectId, selected.Platform) is { } simple)
+                SimpleInstallLayout.Find(session.Config, selected.ProjectId, selected.Platform, selected.Environment, selected.Channel) is { } simple)
             {
                 if (!SafePath.FileSystemComparer.Equals(session.Config.InstallDir, simple.Root))
                     throw new InvalidDataException("Runtime simple folder does not match the launch request.");

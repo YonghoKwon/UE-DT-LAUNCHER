@@ -11,6 +11,7 @@ public sealed class ConsoleProgressReporter
     private long _lastRedrawMs;
     private int _previousWidth;
     private bool _downloadReceived;
+    private int? _reportedFileCount;
 
     public ConsoleProgressReporter() : this(Console.Out, Console.IsOutputRedirected ? null : () => Console.WindowWidth) { }
 
@@ -29,7 +30,11 @@ public sealed class ConsoleProgressReporter
         }
 
         Finish();
-        if (progress.Stage is "Download" or "RateLimitWait" or "Retry") _rate.Reset();
+        if (progress.Stage is "Download" or "RateLimitWait" or "Retry")
+        {
+            _rate.Reset();
+            if (progress.Stage == "Download") _reportedFileCount = null;
+        }
         if (_columns is null)
         {
             _output.WriteLine(FormatPlainLine(progress));
@@ -57,19 +62,29 @@ public sealed class ConsoleProgressReporter
         if (!DownloadDisplay.TryGetCounts(progress, out var received, out var total)) return;
         var now = Environment.TickCount64;
         _rate.Sample(progress.Performance?.NetworkBytes, now);
+        var files = progress.FileIndex is { } fileIndex && progress.FileCount is { } fileCount
+            ? $"파일 {fileIndex}/{fileCount}" : null;
+        var completedFiles = progress.FileCount is not null && progress.FileIndex == progress.FileCount;
+        if (_columns is null && (completedFiles || _reportedFileCount is null || now - _lastRedrawMs >= 1000))
+        {
+            _lastRedrawMs = now;
+            _reportedFileCount = progress.FileIndex ?? 0;
+            _output.WriteLine($"[DownloadProgress] {files} · {DownloadDisplay.Bytes(received)} / {DownloadDisplay.Bytes(total)}");
+        }
         if (received >= total)
         {
-            if (_downloadReceived) return;
+            var firstFullByteCount = !_downloadReceived;
+            if (!firstFullByteCount && !completedFiles) return;
             _downloadReceived = true;
             if (_columns is not null)
             {
                 var finalColumns = _columns();
-                WriteInPlace(FormatProgressLine(received, total, 0, 0, finalColumns), finalColumns);
+                WriteInPlace(FormatProgressLine(received, total, 0, 0, finalColumns, files), finalColumns);
                 Finish();
                 if (progress.FileIndex < progress.FileCount)
                     _output.WriteLine("[Verify] 다운로드한 파일 검증 중");
             }
-            else _output.WriteLine($"[Download] 다운로드 100% · {DownloadDisplay.Bytes(total)}. 파일 검증 후 적용합니다.");
+            else if (firstFullByteCount) _output.WriteLine($"[Download] 다운로드 100% · {DownloadDisplay.Bytes(total)}. 파일 검증 후 적용합니다.");
             return;
         }
 
@@ -77,7 +92,7 @@ public sealed class ConsoleProgressReporter
         if (_columns is null || (_previousWidth > 0 && now - _lastRedrawMs < 100)) return;
         _lastRedrawMs = now;
         var columns = _columns();
-        WriteInPlace(FormatProgressLine(received, total, _rate.BytesPerSecond, _rate.SampleMilliseconds, columns), columns);
+        WriteInPlace(FormatProgressLine(received, total, _rate.BytesPerSecond, _rate.SampleMilliseconds, columns, files), columns);
     }
 
     private void WriteInPlace(string line, int columns)
@@ -91,14 +106,17 @@ public sealed class ConsoleProgressReporter
     }
 
     private static string FormatPlainLine(LauncherProgress progress) =>
-        progress.Percent.HasValue
+        progress.Stage == "RateLimitWait" && progress.RetryAfterSeconds is { } seconds
+            ? $"[RateLimitWait] 서버 대기 (429) · 약 {seconds}초 뒤 다시 확인합니다."
+            : progress.Percent.HasValue
             ? $"[{progress.Stage}] {progress.Message} ({progress.Percent:0}%)"
             : $"[{progress.Stage}] {progress.Message}";
 
-    internal static string FormatProgressLine(long received, long total, double speed, long sampleMilliseconds, int columns)
+    internal static string FormatProgressLine(long received, long total, double speed, long sampleMilliseconds, int columns, string? files = null)
     {
         var percent = DownloadDisplay.Percent(received, total);
         var summary = $"다운로드 {percent.ToString(CultureInfo.InvariantCulture)}% · {DownloadDisplay.Bytes(Math.Min(received, total))} / {DownloadDisplay.Bytes(total)}";
+        if (files is not null) summary += $" · {files}";
         var width = AvailableWidth(columns);
         if (percent < 100)
         {

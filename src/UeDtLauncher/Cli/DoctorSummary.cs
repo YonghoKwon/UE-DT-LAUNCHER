@@ -43,7 +43,8 @@ public static partial class Program
                 KnownValues.ValidateReleaseTuple(display.TargetPlatform, display.Environment, display.Channel);
                 var root = PortableInstallLocation.ConfiguredRoot(display, configPath, project);
                 using var location = new StringWriter();
-                ShowInstallLocation(location, display, project, root, !string.IsNullOrWhiteSpace(display.DistributionServerUrl));
+                ShowInstallLocation(location, display, project, root, !string.IsNullOrWhiteSpace(display.DistributionServerUrl),
+                    SimpleInstallLayout.Find(display, project, display.TargetPlatform, configPath: configPath));
                 installLocation = location.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
             }
             catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }

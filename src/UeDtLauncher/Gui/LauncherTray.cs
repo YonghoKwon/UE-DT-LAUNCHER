@@ -63,7 +63,8 @@ internal sealed class LauncherTray : IDisposable
         RenderWork();
         TrayIcon.SetIcons(app, new TrayIcons { icon });
         _icon.IsVisible = true;
-        window.EnableTray((config, platform, token) => CatalogSnapshotService.LoadAsync(config, platform, token, includeImages: false));
+        window.EnableTrayWithProgress((config, platform, progress, token) =>
+            CatalogSnapshotService.LoadAsync(config, platform, token, includeImages: false, progress: progress));
         if (activate) Activate();
     }
 

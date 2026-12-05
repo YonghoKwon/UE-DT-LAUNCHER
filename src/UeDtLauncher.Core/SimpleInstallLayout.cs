@@ -5,8 +5,10 @@ namespace UeDtLauncher;
 
 internal enum SimpleInstallSourceMatch { Default, SameTrack, ExactIfInstalled, Exact }
 
-internal sealed record SimpleInstallLayout(string Root, string Generation, string StateDirectory)
+internal sealed partial record SimpleInstallLayout(string Root, string Generation, string StateDirectory)
 {
+    internal bool IsShort { get; init; }
+    internal bool IsTrackScoped { get; init; }
     internal const string Metadata = ".uedt-simple";
     internal string Previous => PreviousPath(Root);
     internal string LockPath => SingleInstanceLock.LockPathFor(Root);
@@ -29,19 +31,56 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
             JsonSerializer.SerializeToUtf8Bytes(Entries, JsonFiles.Options)));
     }
 
-    internal static SimpleInstallLayout? Find(LauncherConfig config, string project, string platform)
+    internal static SimpleInstallLayout? Find(LauncherConfig config, string project, string platform,
+        string? environment = null, string? channel = null, string? configPath = null)
     {
-        var key = PortableInstallLocations.SimpleKey(project, platform);
-        if (PortableInstallLocations.Find(config, key, platform) is not { } location) return null;
+        if (config.IsManagedDeployment || !PortableInstallLocations.SupportsPlatform(platform)) return null;
+        environment ??= config.Environment;
+        channel ??= config.Channel;
+        var shortKey = PortableInstallLocations.ShortKey(project, environment, channel, platform);
+        if (PortableInstallLocations.VersionedTrackRoot(config, shortKey) is not null) return null;
+        var key = shortKey;
+        var location = PortableInstallLocations.Find(config, shortKey, platform);
+        var shortLayout = true;
+        var trackScoped = true;
+        if (location is null)
+        {
+            key = PortableInstallLocations.TrackSimpleKey(project, environment, channel, platform);
+            location = PortableInstallLocations.Find(config, key, platform);
+            shortLayout = false;
+        }
+        var stateRoot = configPath is null ? config.StateRootDir : LauncherPaths.ResolveConfigRelative(configPath, config.StateRootDir);
+        if (location is null && !string.IsNullOrWhiteSpace(config.DistributionServerUrl) &&
+            config.PortableShortInstallRoot is { } root)
+        {
+            if (configPath is not null) root = LauncherPaths.ResolveConfigRelative(configPath, root);
+            if (!Path.IsPathFullyQualified(root))
+                throw new InvalidDataException("짧은 설치 구조의 기본 폴더를 확인할 수 없습니다.");
+            var path = PortableInstallLocations.ShortPath(root, project, environment, channel, platform);
+            key = shortKey;
+            location = new(path, PortableInstallLocations.PathIdentity($"{path}\n{stateRoot}\n{config.DistributionServerUrl}"));
+            shortLayout = true;
+        }
+        if (location is null)
+        {
+            key = PortableInstallLocations.SimpleKey(project, platform);
+            location = PortableInstallLocations.Find(config, key, platform);
+            trackScoped = false;
+        }
+        if (location is null) return null;
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl))
             throw new InvalidDataException("단순 폴더는 서명된 배포 서버 설정에서 사용합니다.");
-        var state = SafePath.ResolveInsideChecked(config.StateRootDir, $"{key}/loc/{location.Generation}");
-        return new SimpleInstallLayout(location.InstallDirectory, location.Generation, state);
+        var state = SafePath.ResolveInsideChecked(stateRoot, $"{key}/loc/{location.Generation}");
+        return new SimpleInstallLayout(location.InstallDirectory, location.Generation, state)
+            { IsShort = shortLayout, IsTrackScoped = trackScoped };
     }
 
-    internal void Bind(LauncherConfig config)
+    internal void Bind(LauncherConfig config, bool forLocationEdit)
     {
-        ValidateSeparation(config, Root);
+        var selected = config.SelectedRelease!;
+        if (!forLocationEdit) PortableInstallTopology.CheckBinding(config, this);
+        ValidateSeparation(config, Root, shortBase: forLocationEdit ? config.VersionedInstallRoot : IsShort
+            ? PortableInstallLocations.ShortRoot(Root, selected.Environment, selected.Channel) : null);
         config.InstallDir = Root;
         config.StagingDir = Path.Combine(StateDirectory, "staging");
         config.BackupDir = Path.Combine(StateDirectory, "backups");
@@ -50,14 +89,21 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
         config.AppPidPath = Path.Combine(StateDirectory, "app.pid");
     }
 
+    internal string LocationKey(ReleaseSelection selection) => IsShort
+        ? PortableInstallLocations.ShortKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform)
+        : IsTrackScoped
+            ? PortableInstallLocations.TrackSimpleKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform)
+            : PortableInstallLocations.SimpleKey(selection.ProjectId, selection.Platform);
+
     internal static void ValidateSeparation(LauncherConfig config, string directory,
-        IEnumerable<ProtectedInstallPath>? additionalPaths = null)
+        IEnumerable<ProtectedInstallPath>? additionalPaths = null, string? shortBase = null)
     {
         if (!Path.IsPathFullyQualified(directory) || Path.GetDirectoryName(directory) is null)
             throw new IOException("드라이브 루트 아래의 로컬 폴더를 선택해 주세요.");
         var protectedPaths = new ProtectedInstallPath[]
         {
-            new("버전별 설치 루트", config.VersionedInstallRoot),
+            new("버전별 설치 루트", SafePath.FileSystemComparer.Equals(shortBase, config.VersionedInstallRoot)
+                ? null : config.VersionedInstallRoot),
             new("상태 폴더", config.StateRootDir),
             new("로그 폴더", config.LogDir),
             new("CA 인증서 파일", config.Security.CustomCaCertificatePath),
@@ -124,7 +170,8 @@ internal sealed record SimpleInstallLayout(string Root, string Generation, strin
                 throw new InvalidDataException("단순 폴더의 설치 기록에 예상하지 않은 파일이 있습니다.");
         if (expected.Count != 0) throw new InvalidDataException("단순 폴더의 설치 기록 일부가 없습니다.");
         var installation = JsonFiles.ReadAsync<Installation>(marker).GetAwaiter().GetResult();
-        if (!Guid.TryParseExact(installation.Stamp, "N", out _) || installation.Generation != Generation ||
+        if (!Guid.TryParseExact(installation.Stamp, "N", out _) || !Guid.TryParseExact(installation.Generation, "N", out _) ||
+            installation.Generation != Generation ||
             installation.Release is null || !DateTimeOffset.TryParse(installation.CreatedAtUtc, out _))
             throw new InvalidDataException("단순 폴더의 설치 세대를 확인할 수 없습니다.");
         installation.Release.Validate();

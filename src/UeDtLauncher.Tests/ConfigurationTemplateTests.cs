@@ -27,6 +27,66 @@ public sealed class ConfigurationTemplateTests
     }
 
     [Fact]
+    public void NewPortableConfigurationBindsShortPathsByProjectPlatformAndTrack()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
+        var config = LauncherConfigurationTemplates.Distribution(new(DeploymentMode: "portable", Platform: platform));
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        LauncherPaths.ResolveInPlace(config, Path.Combine(root, "launcher.json"));
+        var stable = new ReleaseSelection("demo", "prod", "stable", platform, "1.0.0");
+        VersionedReleasePaths.Bind(config, stable);
+        Assert.Equal(Path.Combine(root, "app", "demo", platform), config.InstallDir);
+        var stableLock = LauncherPaths.UpdateLockPath(config);
+        VersionedReleasePaths.Bind(config, stable with { Version = "2.0.0" });
+        Assert.Equal(stableLock, LauncherPaths.UpdateLockPath(config));
+        VersionedReleasePaths.Bind(config, stable with { ProjectId = "demo-two" });
+        Assert.Equal(Path.Combine(root, "app", "demo-two", platform), config.InstallDir);
+        VersionedReleasePaths.Bind(config, stable with { Environment = "dev", Channel = "beta" });
+        Assert.Equal(Path.Combine(root, "app", "demo", ".tracks", "dev", "beta", platform), config.InstallDir);
+        Assert.NotEqual(stableLock, LauncherPaths.UpdateLockPath(config));
+
+        var key = PortableInstallLocations.ShortKey(stable.ProjectId, stable.Environment, stable.Channel, platform);
+        config.PortableInstallLayouts = new() { [key] = Path.Combine(root, "versioned") };
+        VersionedReleasePaths.Bind(config, stable);
+        Assert.Null(config.SimpleLayout);
+        Assert.Equal(Path.Combine(root, "versioned", "demo", "prod", "stable", "1.0.0", platform), config.InstallDir);
+        VersionedReleasePaths.Bind(config, stable with { Environment = "dev", Channel = "beta" });
+        Assert.True(config.SimpleLayout!.IsShort);
+
+        var legacySimple = Path.Combine(root, "legacy-simple");
+        var beta = stable with { Environment = "dev", Channel = "beta" };
+        var betaBase = Path.Combine(root, "beta");
+        var betaDirectory = PortableInstallLocations.ShortPath(betaBase, beta.ProjectId, beta.Environment, beta.Channel, platform);
+        var betaSimpleKey = PortableInstallLocations.TrackSimpleKey(beta.ProjectId, beta.Environment, beta.Channel, platform);
+        var betaSimple = Path.Combine(root, "beta-simple");
+        PortableInstallLocations.Set(config, betaSimpleKey, new(betaSimple, Guid.NewGuid().ToString("N")));
+        config.PortableInstallLayouts = null;
+        VersionedReleasePaths.Bind(config, stable);
+        Assert.Equal(Path.Combine(root, "app", "demo", platform), config.InstallDir);
+        VersionedReleasePaths.Bind(config, beta);
+        Assert.Equal(betaSimple, config.InstallDir);
+        Assert.True(config.SimpleLayout!.IsTrackScoped);
+        Assert.False(config.SimpleLayout.IsShort);
+        config.PortableInstallLocations!.Remove(betaSimpleKey);
+        config.PortableInstallLayouts = new() { [key] = Path.Combine(root, "versioned") };
+        PortableInstallLocations.Set(config, PortableInstallLocations.SimpleKey(stable.ProjectId, platform),
+            new(legacySimple, Guid.NewGuid().ToString("N")));
+        PortableInstallLocations.Set(config, PortableInstallLocations.ShortKey(beta.ProjectId, beta.Environment, beta.Channel, platform),
+            new(betaDirectory, Guid.NewGuid().ToString("N")));
+        VersionedReleasePaths.Bind(config, stable);
+        Assert.Null(config.SimpleLayout);
+        Assert.Equal(Path.Combine(root, "versioned", "demo", "prod", "stable", "1.0.0", platform), config.InstallDir);
+        VersionedReleasePaths.Bind(config, beta);
+        Assert.Equal(betaDirectory, config.InstallDir);
+        Assert.True(config.SimpleLayout!.IsShort);
+        config.PortableShortInstallRoot = null;
+        VersionedReleasePaths.Bind(config, stable with { Channel = "dev" });
+        Assert.Equal(legacySimple, config.InstallDir);
+        Assert.False(config.SimpleLayout!.IsShort);
+    }
+
+    [Fact]
     public async Task MissingPublicKeyIsNotHealthy_EvenWithNoKeysToEnumerate()
     {
         var root = Path.Combine(Path.GetTempPath(), "uedt-template-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);

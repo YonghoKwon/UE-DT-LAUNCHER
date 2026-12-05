@@ -166,8 +166,8 @@ public static class CliErrors
     public static string Write(TextWriter output, Exception error, bool details = false, bool server = false, bool multiline = false)
     {
         var code = LauncherFailure.Code(error);
-        var guidance = LauncherGuidance.For(error);
-        var supportId = Guid.NewGuid().ToString("N");
+        var guidance = LauncherGuidance.For(error, includeLocalPath: !server);
+        var supportId = (error as InstallPathLengthException)?.SupportId ?? Guid.NewGuid().ToString("N");
         var cause = guidance.Message;
         var next = guidance.NextAction;
         if (error is CliArgumentException)

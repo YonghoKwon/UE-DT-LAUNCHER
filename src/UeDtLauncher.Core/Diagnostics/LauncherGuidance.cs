@@ -2,14 +2,22 @@ namespace UeDtLauncher;
 
 public sealed record LauncherGuidance(string Message, string NextAction, string Owner)
 {
-    public static LauncherGuidance For(Exception error)
+    public static LauncherGuidance For(Exception error) => For(error, includeLocalPath: false);
+
+    internal static LauncherGuidance For(Exception error, bool includeLocalPath)
     {
         var code = LauncherFailure.Code(error);
-        if (code == "install-path-too-long")
+        if (code is "install-path-too-long" or "install-path-conflict")
         {
             for (Exception? current = error; current is not null; current = current.InnerException)
+            {
                 if (current is InstallPathLengthException length)
-                    return new(DiagnosticRedactor.Redact(length.Cause), length.NextAction, "user");
+                    return new(includeLocalPath ? DiagnosticRedactor.RedactLocalPath(length.Cause) : DiagnosticRedactor.Redact(length.Cause),
+                        length.NextAction, "user");
+                if (current is InstallPathConflictException conflict)
+                    return new(includeLocalPath ? DiagnosticRedactor.RedactLocalPath(conflict.Cause) : DiagnosticRedactor.Redact(conflict.Cause),
+                        conflict.NextAction, "user");
+            }
         }
         var guidance = For(code);
         if (DeviceAuthenticationDiagnostics.IdentityFrom(error) is { } identity)
@@ -33,6 +41,7 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
         "rate-limited" => new("배포 서버의 요청 한도에 도달했습니다.", "잠시 후 다시 시도하고, 반복되면 관리자에게 요청 한도 확인을 요청해 주세요.", "user"),
         "stale-challenge" => new("PC 인증 요청을 갱신한 뒤에도 확인하지 못했습니다.", "관리자에게 PC 시계·서버 재시작·프록시 상태 확인을 요청해 주세요.", "admin"),
         "storage-failed" => new("필요한 파일을 읽거나 저장할 수 없습니다.", "설정 파일의 존재 여부와 저장 공간을 확인하고, 반복되면 관리자에게 문의해 주세요.", "user"),
+        "install-path-conflict" => new("다른 설치와 폴더가 겹칩니다.", "한쪽 설치 위치를 바꾸세요.", "user"),
         "file-access-denied" => new("필요한 파일에 접근할 권한이 없습니다.", "관리자에게 파일 소유자와 접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
         "authentication-failed" or "credential" => new("PC 인증을 확인할 수 없습니다.", "관리자에게 인증키 등록·폐기·접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
         "credential-name-mismatch" => new("이 PC의 저장된 등록 이름과 설정 이름이 다릅니다.", "관리자에게 등록 이름과 런처 설정을 대조해 달라고 요청해 주세요.", "admin"),

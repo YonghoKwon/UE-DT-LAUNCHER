@@ -15,6 +15,9 @@ public sealed partial class MainWindow
     private bool IsSameInstallLocationSelection(LauncherConfig displayed, string path, LauncherUiOperationContext context) =>
         ReferenceEquals(displayed, _config) && ConfigPath == path && context == CaptureUiOperation();
 
+    private static SimpleInstallLayout? FindDisplayedFolderLayout(LauncherConfig displayed, string path, LauncherUiOperationContext context) =>
+        SimpleInstallLayout.Find(displayed, context.ProjectId, context.Platform, context.Environment, context.Channel, path);
+
     private string? InstallLocationBlockReason()
     {
         if (_config.IsManagedDeployment) return "설치 위치는 업데이트 서비스에서 관리합니다. PC 관리자에게 요청해 주세요.";
@@ -53,7 +56,9 @@ public sealed partial class MainWindow
         {
             try
             {
-                path = SimpleInstallLayout.Find(_config, _selectedProject.ProjectId, CurrentPlatform)?.Root ??
+                var context = CaptureUiOperation();
+                path = FindDisplayedFolderLayout(_config, ConfigPath, context)?.Root ??
+                    PortableInstallLocation.ConfiguredTrackRoot(_config, context) ??
                     PortableInstallLocation.ConfiguredRoot(_config, ConfigPath, _selectedProject.ProjectId);
             }
             catch (Exception error) when (error is ArgumentException or IOException or InvalidOperationException)
@@ -106,7 +111,7 @@ public sealed partial class MainWindow
             !_config.IsManagedDeployment && !string.IsNullOrWhiteSpace(_config.DistributionServerUrl))
             panel.Children.Add(SimpleFolderSettings(() => dialog!, feedback, details));
         var simpleConfigured = HasProject && !_config.IsManagedDeployment && _configurationError is null &&
-            SimpleInstallLayout.Find(_config, _selectedProject.ProjectId, CurrentPlatform) is not null;
+            FindDisplayedFolderLayout(_config, ConfigPath, CaptureUiOperation()) is not null;
         if (simpleConfigured && _viewModel.ProjectStatus?.HasBackup == true)
             panel.Children.Add(EnterpriseButton("백업 복원", "install-location-rollback", async (_, _) =>
             {
@@ -187,7 +192,7 @@ public sealed partial class MainWindow
         try
         {
             var displayedContext = displayContext = CaptureUiOperation();
-            var simple = SimpleInstallLayout.Find(displayed, displayedContext.ProjectId, displayedContext.Platform);
+            var simple = FindDisplayedFolderLayout(displayed, path, displayedContext);
             var activeSimple = simple?.ReadInstallation(simple.Root)?.Release;
             bool SelectionMatches() => IsPresentationVisible && IsSameInstallLocationSelection(displayed, path, displayedContext) &&
                 _viewModel.ProjectStatus == expectedStatus;
@@ -198,6 +203,8 @@ public sealed partial class MainWindow
                 ? displayedContext with { Selection = exact, Environment = exact.Environment, Channel = exact.Channel,
                     VersionPolicy = "exact", RequestedVersion = exact.Version }
                 : displayedContext;
+            if (activeSimple is not null && FindDisplayedFolderLayout(displayed, path, context) != simple)
+                throw new InvalidDataException("배포 트랙의 설치 위치가 다릅니다. 해당 트랙에서 위치를 변경해 주세요.");
             var retained = movePrevious || simple is not null ? null : previous;
             installing = simple is not null ? activeSimple is not null : expectedStatus?.IsInstalled == true || previous is not null;
             change = await PortableInstallLocation.ReadAsync(path, displayed, context, token);
@@ -212,7 +219,10 @@ public sealed partial class MainWindow
                 return;
             }
 
-            var original = simple?.Root ?? PortableInstallLocation.ConfiguredRoot(displayed, path, context.ProjectId);
+            var original = simple is { IsShort: true }
+                ? PortableInstallLocations.ShortRoot(simple.Root, context.Environment, context.Channel)
+                : simple?.Root ?? PortableInstallLocation.ConfiguredTrackRoot(displayed, context) ??
+                    PortableInstallLocation.ConfiguredRoot(displayed, path, context.ProjectId);
             if (!installing && SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(original),
                 Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))))
             {
@@ -228,7 +238,7 @@ public sealed partial class MainWindow
             await Task.Run(() =>
             {
                 if (installing) change.PreflightReinstallFolder(folder, retained);
-                else if (changeSimple) change.PreflightSimpleFolder(folder);
+                else if (changeSimple) change.PreflightSimpleFolder(folder, shortLayout: simple!.IsShort);
                 else change.PreflightVersionedFolder(folder);
             }, token);
             var installPlan = installing
@@ -264,7 +274,7 @@ public sealed partial class MainWindow
             }
 
             EnsureSelection();
-            if (changeSimple) await Task.Run(() => change.SetSimpleLayoutAsync(folder, simple: true, token), token);
+            if (changeSimple) await Task.Run(() => change.SetLayoutAsync(folder, simple!.IsShort ? "short" : "simple", token), token);
             else if (installPlan is null) await Task.Run(() => change.Apply(plan!, token), token);
             else
             {
@@ -313,9 +323,10 @@ public sealed partial class MainWindow
             if (started && installing) RecordTrayWorkResult(TrayWorkResult.Failed);
             var uiError = LauncherUiError.From(error);
             var message = error is UnauthorizedAccessException ? "폴더나 설정 파일에 쓸 권한을 확인해 주세요."
-                : error is RuntimeBlockedException or HttpRequestException ? uiError.Message
+                : error is RuntimeBlockedException or HttpRequestException or InstallPathLengthException ? uiError.Message
                 : DiagnosticRedactor.Redact(error.Message);
-            AppendLog($"[{uiError.SupportId}] 설치 위치: {uiError.Code}", true);
+            AppendLog($"[{uiError.SupportId}] 설치 위치: {uiError.Code} · {uiError.Message}", true,
+                includeLocalPath: uiError.Code == "install-path-too-long");
             LocationFeedback(dialog, feedback, $"{message} 지원 ID: {uiError.SupportId}");
             return;
         }

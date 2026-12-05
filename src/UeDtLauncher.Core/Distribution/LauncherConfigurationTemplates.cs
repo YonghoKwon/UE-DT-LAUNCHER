@@ -51,7 +51,9 @@ public static class LauncherConfigurationTemplates
             DistributionServerUrl = RequestSignatures.Origin(origin), CatalogUrl = RequestSignatures.Origin(origin) + "/api/v1/catalog",
             ManifestUrl = "", DeploymentMode = options.DeploymentMode, ProjectId = options.ProjectId,
             ClientProfile = options.Profile, TargetPlatform = platform, RequireSignedManifests = true,
-            InstallDir = apps, StateRootDir = state, LogDir = logs, ServiceMode = null,
+            InstallDir = apps,
+            PortableShortInstallRoot = options.DeploymentMode == "portable" ? apps : null,
+            StateRootDir = state, LogDir = logs, ServiceMode = null,
             Security = new()
             {
                 AuthenticationMode = options.AuthenticationMode, RequireHttps = origin.Scheme == "https", CredentialName = options.CredentialName,

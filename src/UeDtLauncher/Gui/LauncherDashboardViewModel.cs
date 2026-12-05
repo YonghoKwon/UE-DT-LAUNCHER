@@ -199,7 +199,7 @@ public sealed class LauncherDashboardViewModel : INotifyPropertyChanged
         {
             "Catalog" => LauncherWorkflowStage.Catalog,
             "Download" or "DownloadProgress" => LauncherWorkflowStage.Download,
-            "Manifest" or "Plan" => LauncherWorkflowStage.Verify,
+            "Manifest" or "Plan" or "Verify" => LauncherWorkflowStage.Verify,
             "Apply" or "Package" or "Rollback" => LauncherWorkflowStage.Apply,
             "Launch" => LauncherWorkflowStage.Launch,
             _ => WorkflowStage
@@ -229,7 +229,7 @@ public sealed class LauncherDashboardViewModel : INotifyPropertyChanged
         var error=LauncherUiError.From(exception);
         return IsDeveloper && error.Code is not ("authentication-failed" or "credential-name-mismatch" or
             "credential-missing" or "credential-access-denied" or "configuration-access-denied" or "file-access-denied" or
-            "signing-key-mismatch") ? DiagnosticRedactor.Redact(exception.Message) : error.Message;
+            "signing-key-mismatch" or "install-path-conflict") ? DiagnosticRedactor.Redact(exception.Message) : error.Message;
     }
     public event PropertyChangedEventHandler? PropertyChanged;
 

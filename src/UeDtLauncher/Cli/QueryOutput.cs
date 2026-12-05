@@ -19,6 +19,7 @@ public static partial class Program
             throw new CliArgumentException("드라이브의 일반 파일 경로에 결과를 저장하세요.");
         var configDirectory = Path.GetDirectoryName(Path.GetFullPath(configPath))!;
         var protectedPaths = new List<string> { configDirectory, LauncherUpdateStartup.BaseDirectory, RuntimeDataPolicy.DefaultRoot() };
+        var swapRoots = new List<string>();
         if (OperatingSystem.IsLinux())
             protectedPaths.Add(Path.GetDirectoryName(LinuxFileAccess.ResolveRealPath(configPath))!);
         else
@@ -33,7 +34,7 @@ public static partial class Program
             LauncherPaths.RequirePathConfiguration(display);
             if (display.Projects is null || display.Projects.Any(project => project is null))
                 throw new InvalidDataException("Launcher project path configuration is incomplete.");
-            var configured = new[] { display.InstallDir, display.StateRootDir, display.LogDir, display.StagingDir, display.BackupDir,
+            var configured = new[] { display.InstallDir, display.PortableShortInstallRoot, display.StateRootDir, display.LogDir, display.StagingDir, display.BackupDir,
                 display.InstallStatePath, display.InstalledManifestPath, display.AppPidPath, display.RuntimeData?.RootDirectory,
                 display.SelfUpdate?.InstallDir, display.SelfUpdate?.ManifestPublicKeyPath, display.ManifestPublicKeyPath,
                 display.CatalogPublicKeyPath, display.Security.CustomCaCertificatePath }
@@ -42,12 +43,21 @@ public static partial class Program
             protectedPaths.AddRange(configured.Where(p => !string.IsNullOrWhiteSpace(p))
                 .Select(p => LauncherPaths.ResolveConfigRelative(configPath, p!)));
 
+            foreach (var (key, _) in display.PortableInstallLayouts ?? [])
+                if (PortableInstallLocations.VersionedTrackRoot(display, key) is { } root)
+                    protectedPaths.Add(root);
+
             foreach (var (key, _) in display.PortableInstallLocations ?? [])
             {
                 if (PortableInstallLocations.Find(display, key, display.TargetPlatform) is not { } location) continue;
                 protectedPaths.Add(PortableInstallLocations.VersionedRoot(key, location.InstallDirectory) ?? location.InstallDirectory);
-                if (key.StartsWith("simple/", SafePath.FileSystemComparison))
-                    protectedPaths.AddRange([location.InstallDirectory + ".previous", location.InstallDirectory + ".launcher-lock"]);
+                if (key.StartsWith("simple/", SafePath.FileSystemComparison) ||
+                    key.Split('/') is ["short", "track", _, _, _, _])
+                {
+                    protectedPaths.AddRange([SimpleInstallLayout.PreviousPath(location.InstallDirectory),
+                        SingleInstanceLock.LockPathFor(location.InstallDirectory)]);
+                    swapRoots.Add(location.InstallDirectory);
+                }
             }
         }
 
@@ -58,7 +68,8 @@ public static partial class Program
             return new[] { fullProtected, physical }.Any(root =>
                 SafePath.IsInside(root, fullPath, SafePath.FileSystemComparison) ||
                 SafePath.IsInside(fullPath, root, SafePath.FileSystemComparison));
-        }))
+        }) || swapRoots.Any(root => SimpleFolderSwap.IsWorkPath(root, fullPath) ||
+                                  SimpleFolderSwap.IsWorkPath(ResolveProtectedQueryPath(root), fullPath)))
             throw new CliArgumentException("설정, 설치 또는 상태를 보관하는 폴더 밖에 결과를 저장하세요.");
         CheckQueryOutputPath(fullPath);
         return new QueryOutput(fullPath);

@@ -75,7 +75,7 @@ public static class RuntimeDataPolicy
         if (config.SimpleLayout is { } simple)
         {
             var release = plan.ReleaseId.Split('/');
-            if (SimpleInstallLayout.Find(config, release[0], release[4]) != simple ||
+            if (SimpleInstallLayout.Find(config, release[0], release[4], release[1], release[2]) != simple ||
                 !SafePath.FileSystemComparer.Equals(Path.GetFullPath(config.InstallDir), simple.Root) ||
                 (recordedState is null && config.SelectedRelease?.ReleaseId != plan.ReleaseId) ||
                 (recordedState != RuntimeState.Quiescent && simple.ReadInstallation(simple.Root)?.Release.ReleaseId != plan.ReleaseId))
@@ -91,7 +91,8 @@ public static class RuntimeDataPolicy
                 throw new RuntimeDataException();
             return;
         }
-        var root = config.VersionedInstallRoot;
+        var root = config.SelectedRelease is { } selected ? VersionedReleasePaths.TrackRoot(config, selected) : null;
+        root ??= config.VersionedInstallRoot;
         if (root is null)
         {
             // Legacy restore overloads retain the complete install path, but not SelectedRelease.

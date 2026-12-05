@@ -43,9 +43,9 @@ internal static class DownloadDisplay
 
     internal static bool TryGetCounts(LauncherProgress progress, out long received, out long total)
     {
-        total = progress.TotalBytes ?? 0;
+        total = progress.TotalBytes ?? -1;
         received = progress.CurrentBytesDownloaded ?? progress.BytesDownloaded ?? -1;
-        if (received < 0 || total <= 0) return false;
+        if (received < 0 || total < 0) return false;
         received = Math.Min(received, total);
         return true;
     }

@@ -2,11 +2,22 @@ using System.Text;
 
 namespace UeDtLauncher;
 
-internal sealed class InstallPathLengthException(string message, string nextAction)
-    : PathTooLongException(message + " " + nextAction)
+internal sealed class InstallPathLengthException : PathTooLongException
 {
-    internal string Cause => message;
-    internal string NextAction => nextAction;
+    internal InstallPathLengthException(string cause, string nextAction, string fullPath, bool preparation)
+        : base(Describe(cause, fullPath, preparation) + " " + nextAction)
+    {
+        Cause = Describe(cause, fullPath, preparation);
+        NextAction = nextAction;
+        Data["CorrelationId"] = SupportId;
+    }
+
+    internal string Cause { get; }
+    internal string NextAction { get; }
+    internal string SupportId { get; } = Guid.NewGuid().ToString("N");
+
+    private static string Describe(string cause, string path, bool preparation) =>
+        $"{cause} 단계 {(preparation ? "준비" : "설치")}. 전체 경로 {path}";
 }
 
 internal static class InstallPathLength
@@ -22,7 +33,7 @@ internal static class InstallPathLength
     {
         if (!OperatingSystem.IsWindows()) return;
         foreach (var file in files)
-            Check(SafePath.ResolveInside(root, file), preparation: false, fileName: Path.GetFileName(file));
+            Check(SafePath.ResolveInside(root, file), preparation: false, fileName: file);
     }
 
     internal static void Check(string path, bool preparation, string? fileName = null, string? purpose = null)
@@ -36,19 +47,19 @@ internal static class InstallPathLength
         var remedy = purpose is not null || !preparation ? "더 짧은 설치 폴더를 선택해 주세요."
             : "관리자에게 배포 파일 이름이나 준비 폴더 경로를 줄여 달라고 요청해 주세요.";
         if (length > limit)
-            throw new InstallPathLengthException($"{purpose ?? label + " 파일"} 경로가 {length}{unit}로 한도 {limit}{unit}를 넘습니다.{item}", remedy);
+            throw new InstallPathLengthException($"{purpose ?? label + " 파일"} 경로가 {length}{unit}로 한도 {limit}{unit}를 넘습니다.{item}", remedy, path, preparation);
         if (!linux && !preparation)
         {
             var directoryLength = Path.GetDirectoryName(path)!.Length;
             if (directoryLength > MaxWindowsDirectory)
-                throw new InstallPathLengthException($"설치 폴더 경로가 {directoryLength}자로 한도 {MaxWindowsDirectory}자를 넘습니다.{item}", remedy);
+                throw new InstallPathLengthException($"설치 폴더 경로가 {directoryLength}자로 한도 {MaxWindowsDirectory}자를 넘습니다.{item}", remedy, path, preparation);
         }
         foreach (var part in path.Split(Path.DirectorySeparatorChar))
         {
             var componentLength = linux ? Encoding.UTF8.GetByteCount(part) : part.Length;
             if (componentLength > MaxComponent)
                 throw new InstallPathLengthException($"{purpose ?? label + " 경로의 폴더 또는 파일"} 이름이 {componentLength}{unit}로 한도 {MaxComponent}{unit}를 넘습니다.{item}",
-                    purpose is null ? "관리자에게 이름을 줄여 달라고 요청해 주세요." : remedy);
+                    purpose is null ? "관리자에게 이름을 줄여 달라고 요청해 주세요." : remedy, path, preparation);
         }
     }
 }

@@ -34,6 +34,7 @@ public static class LauncherFailure
             if(ex is UnauthorizedAccessException)return "file-access-denied";
             if(ex is OperationCanceledException or TimeoutException)return "timeout";
             if(ex is InstallPathLengthException)return "install-path-too-long";
+            if(ex is InstallPathConflictException)return "install-path-conflict";
             if(ex is IOException)return "storage-failed";
             if(ex is ArgumentException)return "configuration-invalid";
         }

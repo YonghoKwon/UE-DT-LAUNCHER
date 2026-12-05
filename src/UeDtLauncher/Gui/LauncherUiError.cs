@@ -17,7 +17,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
         {
             "rate-limited" or "stale-challenge" or "authentication-failed" or "credential" or
                 "credential-name-mismatch" or "credential-missing" or "credential-access-denied" or
-                "configuration-access-denied" or "signing-key-mismatch" or "install-path-too-long" => GuidedMessage(error),
+                "configuration-access-denied" or "signing-key-mismatch" or "install-path-too-long" or "install-path-conflict" => GuidedMessage(error),
             "no-authorized-release" => "아직 공개된 버전이 없습니다. 담당자가 공개하면 표시됩니다.",
             "server-unavailable" => "서버에 연결할 수 없습니다. 사내망 연결을 확인한 뒤 다시 확인을 누르세요.",
             "disk-full" => "설치할 공간이 부족합니다. 드라이브를 정리한 뒤 다시 시도하세요.",
@@ -45,7 +45,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
 
     private static string GuidedMessage(Exception error)
     {
-        var guidance = LauncherGuidance.For(error);
+        var guidance = LauncherGuidance.For(error, includeLocalPath: true);
         return guidance.Message + " " + guidance.NextAction;
     }
 

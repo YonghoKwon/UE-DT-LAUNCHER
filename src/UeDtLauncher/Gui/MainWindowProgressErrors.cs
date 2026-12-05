@@ -23,8 +23,9 @@ public sealed partial class MainWindow : Window
             _downloadRate.Reset();
             _presentation.DownloadDetails = null;
             _presentation.WaitingForServer = true;
-            SetStatus(p.Message);
-            AppendLog(p.Message);
+            var notice = p.RetryAfterSeconds is { } seconds ? $"서버 대기 (429) · 약 {seconds}초 뒤 다시 확인합니다." : p.Message;
+            SetStatus(notice);
+            AppendLog(notice);
             return;
         }
         var canPause = p.Stage == "DownloadProgress" && p.PauseAvailable == true && !_presentation.Committing;
@@ -37,20 +38,17 @@ public sealed partial class MainWindow : Window
             _downloadRate.Sample(p.Performance?.NetworkBytes, Environment.TickCount64);
             var speed = _downloadRate.BytesPerSecond;
             _presentation.Stage(p.Stage);
-            if (!IsDeveloper && percent == 100)
+            if (percent == 100)
             {
                 _presentation.VerifyingDownloads();
                 SetStatus("다운로드한 파일 검증 중");
             }
-            else if (IsDeveloper)
-                SetStatus($"다운로드 중 · 파일 {p.FileIndex}/{p.FileCount} · {DownloadDisplay.Speed(speed)} · 전체 {percent}%");
             else
-            {
-                var remaining = RemainingDownloadTime(received, total, speed, _downloadRate.SampleMilliseconds);
-                var eta = remaining == "계산 중" ? "남은 시간 계산 중" : $"{remaining} 남음";
-                _presentation.DownloadDetails = $"{DownloadDisplay.Bytes(received)} / {DownloadDisplay.Bytes(total)} · {DownloadDisplay.Speed(speed)} · {eta}";
                 SetStatus("다운로드 중");
-            }
+            var remaining = RemainingDownloadTime(received, total, speed, _downloadRate.SampleMilliseconds);
+            var eta = remaining == "계산 중" ? "남은 시간 계산 중" : $"{remaining} 남음";
+            _presentation.DownloadDetails = $"파일 {p.FileIndex}/{p.FileCount} · {DownloadDisplay.Bytes(received)} / {DownloadDisplay.Bytes(total)} · {DownloadDisplay.Speed(speed)} · {eta}";
+            if (IsDeveloper) SetStatus($"{(percent == 100 ? "파일 검증 중" : "다운로드 중")} · {_presentation.DownloadDetails}");
             Progress(percent, measured: true);
             if (rebuild) Build();
             return;
@@ -139,7 +137,7 @@ public sealed partial class MainWindow : Window
         _viewModel.WorkflowStage = LauncherWorkflowStage.None;
         Build();
         if (_statusText is not null) SetStatus(status);
-        AppendLog($"[{uiError.SupportId}] {uiError.Code}: {FriendlyError(ex)}", true);
+        AppendLog($"[{uiError.SupportId}] {uiError.Code}: {uiError.Message}", true, includeLocalPath: uiError.Code == "install-path-too-long");
         if (IsDeveloper) AppendLog(uiError.Detail, true);
     }
     private string FriendlyError(Exception ex) => _viewModel.FriendlyError(ex);
