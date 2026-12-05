@@ -113,6 +113,7 @@ internal sealed partial class PortableInstallLocation
 
     private static (string Root, string Directory) ResolveDestination(string root, ReleaseSelection? selection)
     {
+        LauncherSlotPaths.WritableTree(root);
         if (!Path.IsPathFullyQualified(root)) throw new IOException("로컬 설치 폴더를 선택해 주세요.");
         var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         return (normalized, selection is null ? normalized : SafePath.ResolveInside(normalized, selection.ReleaseId));
@@ -226,6 +227,7 @@ internal sealed partial class PortableInstallLocation
 
     private void SaveConfiguration(JsonObject updated, Action validate)
     {
+        LauncherSlotPaths.Writable(_physicalConfigPath);
         using var original = OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(_physicalConfigPath, exclusive: true) : null;
         var directory = Path.GetDirectoryName(_physicalConfigPath)!;
         var temporary = Path.Combine(directory, $".uedt-location-{Guid.NewGuid():N}.tmp");

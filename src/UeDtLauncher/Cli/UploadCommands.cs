@@ -67,7 +67,7 @@ public static partial class Program
         try
         {
             result = await new ReleaseUploader(runner ?? new OpenSshProcessRunner()).ExecuteAsync(zip, input.Metadata,
-                profile, uploadId, workRoot ?? Path.Combine(Environment.CurrentDirectory, "upload-work"), dryRun,
+                profile, uploadId, workRoot is null ? LauncherSlotPaths.Default("upload-work") : LauncherSlotPaths.Writable(workRoot), dryRun,
                 progress: value => UploadPresentation.Progress(errors, value), keepWork: Has(args, "--keep-work"));
         }
         catch (ReleaseDocumentSizeException)

@@ -31,7 +31,7 @@ public static partial class Program
         var format = Get(args, "--format") ?? "text";
         if (format is not ("text" or "json"))
             throw new CliArgumentException("--format에 text 또는 json을 지정하세요.");
-        var configPath = Path.GetFullPath(Get(args, "--config") ?? "launcher.config.json");
+        var configPath = Path.GetFullPath(ClientConfigPath(args));
         using var cancel = new ConsoleCancellation();
         var token = cancel.Token;
         var display = await ReadClientDisplayAsync(configPath, token);

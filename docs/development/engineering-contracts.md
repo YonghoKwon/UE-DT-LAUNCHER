@@ -109,6 +109,7 @@
 - 관리형 직접 복원은 ManagedClientContext.Bind로 정확한 선택만 묶는다. VersionedReleasePaths.Bind는 portable에만 적용하며 managed client의 로컬 install root를 요구하지 않는다. 구형 Agent의 ClientPresentation 누락은 보조 기능 갱신 안내이며 권한 우회가 아니다.
 - 적용 완료/조회 필요/결과 불명을 구분한다. 완료 뒤 주/상태/재시도/F6는 조회만 하며 응답 유실을 자동 복원 재적용으로 처리하지 않는다. 설치 변경 성공은 오래된 재개 힌트를 해제한다.
 - Portable 정리는 정확한 선택의 설치 lease→runtime→미완료 journal 검사 후 staging/기존 보관 정책 범위만 처리한다. resume cache·공개/다른 버전 파일을 임시 파일로 삭제하지 않는다. 폴더 열기는 존재 여부를 확인하며 폴더를 생성하지 않는다.
+- Windows runtime 호스트 연결은 OS 프로세스 소유자와 생성 신원, 티켓을 대조한다. 시작 경로와 OS 이미지 경로가 다르면 양쪽의 열린 파일에서 같은 로컬 볼륨 GUID 경로와 파일 ID를 확인한다. 이 비교는 실행 파일 자체의 리파스 지점과 다중 하드링크를 거부한다.
 - GUI 프로필은 화면 정책입니다. Agent의 보호된 운영 설정·credential·서버 권한과 분리합니다. 정확한 선택을 다른 버전으로 몰래 대체하지 않습니다.
 - GUI 설정 탐색은 explicit --config → 실행 파일 옆 화면 설정입니다. 서비스 전용 관리 설정으로 자동 fallback하지 않습니다. 관리형 운영 값은 Agent 설정을 사용합니다. 구성이 없으면 화면 설정 생성/관리자 요청을 안내하며 기존 파일은 자동 이동·수정하지 않습니다.
 - Windows portable 마법사는 실행 계정의 LocalAppData에 같은 SID의 키와 에디션·EXE 경로별 설정을 저장합니다. 공용 EXE는 사용자별 링크의 명시 설정으로 실행합니다. 자동 ACL 복구는 현재 계정이 소유하고 허용된 DACL만 가진 전용 저장소에 한정하며 다른 소유자, 명시적 거부, 링크와 관리형 자격 저장소를 보존합니다.
@@ -158,6 +159,7 @@
 - General/Developer GUI의 obj/bin·assembly를 분리하고 아이콘 리소스 URI는 실제 assembly로 해석한다. 등록 프로필 role과 컴파일 에디션을 대조한다. 개발자 실행 파일은 조회·실행 전에 명시된 등록 설정의 프로필을 확인한다. 기존 역할 정보 없는 설정은 계속 사용하며 서버의 실제 grant를 따른다.
 - 에디션별 portable ZIP에는 해당 실행 파일 한 개를 담고 SHA-256을 기록한다. portable 실행 파일은 자체 runtime-host 진입점을 사용한다. 관리형은 MSI에 동봉한 일반 runtime-host를 사용하며, 자동 업데이트 패키지는 두 에디션 파일을 유지한다.
 - Windows x64 portable GUI와 Linux x64 portable CLI는 배포 프로젝트 `ue-dt-launcher`의 OS별 prod/stable 권장판을 인증·서명·전체 파일 해시 검증 후 자동 준비한다. 다음 시작에서 현재 권한을 조회한다. 후보의 준비 응답과 Windows 창 확인을 검증하고 시도별 확인 표식을 저장한 뒤에만 활성 슬롯을 게시한다. 재시작·빌드 정보도 확인 표식이 일치하는 활성판·이전판만 사용한다. 실패 시 직전 정상판을 시작하고 같은 판 재시도를 차단한다. 설정·credential·설치 상태·기존 self-update 입력과 pending을 보존한다. 관리형 런처는 설치본 경로를 사용하며 Agent·서비스는 자체 교체하지 않는다.
+- 자체 업데이트 슬롯은 서명 대상 파일과 Manifest·서명 파일을 보관한다. 슬롯으로 직접 시작해도 상위 업데이트 기록이 선택한 슬롯이고 서명된 Manifest의 다이제스트와 인벤토리·파일 해시가 맞을 때만 기본 런처를 기준으로 한다. 단순히 `launcher-versions` 아래에 설치한 portable은 EXE 옆 설정을 사용한다. 후보 경로가 불명확하면 해당 후보 내부 쓰기를 거부한다. 작업 디렉터리 기준의 기본 출력·임시 파일은 슬롯 밖의 기본 런처 폴더로 보내고 명시 출력·설치 경로가 슬롯을 가리키면 사용자에게 위치를 바꾸도록 안내한다. 파일 구성이 바뀌어 기본 런처로 돌아가면 온라인 확인 여부와 관계없이 복귀 이유를 표시한다.
 - 일반 MSI는 일반/Agent, 개발자 MSI는 일반/개발자/Agent이며 같은 제품 계열의 동일 버전 중복을 차단한다. RPM developer addon은 exact base version 의존성과 별도 파일 소유권을 가진다. 실제 설치/계정은 별도 인수다.
 - RPM은 고유 실행 폴더·정확한 파일 경로·data-only newc 검사·payload hash/권한 확인을 지킨다. stale wildcard/미검증 publish 생략을 금지한다. stable은 같은 commit functional gate와 signer/fingerprint 검증 후에만 공개하며 실제 인증서/설치 인수와 구분한다.
 - 회사 인수 준비 도구는 미실행 계획만 생성한다. 현재 호스트의 install/service/account/reboot를 수행하지 않는다. Git 없는 mirror의 source 상태를 clean/0으로 보충하지 않으며 출처 hash·사후 copy 대조와 build attestation을 구분한다.

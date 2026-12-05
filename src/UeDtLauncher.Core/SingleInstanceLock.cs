@@ -24,6 +24,7 @@ public sealed class SingleInstanceLock : IDisposable
 
     internal static bool TryAcquire(string lockPath, out SingleInstanceLock? acquired, bool distinguishContention)
     {
+        LauncherSlotPaths.CheckWrite(lockPath);
         try
         {
             var directory = Path.GetDirectoryName(Path.GetFullPath(lockPath));

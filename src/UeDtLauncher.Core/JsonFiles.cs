@@ -32,6 +32,7 @@ public static class JsonFiles
     internal static async Task PublishAsync(string path, Func<FileStream, CancellationToken, Task> write, bool overwrite,
         CancellationToken cancellationToken, bool createDirectory = true)
     {
+        LauncherSlotPaths.CheckWrite(path);
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath);
         if (createDirectory && !string.IsNullOrWhiteSpace(directory))

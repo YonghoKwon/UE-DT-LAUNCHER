@@ -42,6 +42,7 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
         "stale-challenge" => new("PC 인증 요청을 갱신한 뒤에도 확인하지 못했습니다.", "관리자에게 PC 시계·서버 재시작·프록시 상태 확인을 요청해 주세요.", "admin"),
         "storage-failed" => new("필요한 파일을 읽거나 저장할 수 없습니다.", "설정 파일의 존재 여부와 저장 공간을 확인하고, 반복되면 관리자에게 문의해 주세요.", "user"),
         "install-path-conflict" => new("다른 설치와 폴더가 겹칩니다.", "한쪽 설치 위치를 바꾸세요.", "user"),
+        "launcher-slot-write" => new("런처 자체 업데이트 슬롯 안에는 저장할 수 없습니다.", "기본 런처 폴더나 다른 위치를 지정하세요.", "user"),
         "file-access-denied" => new("필요한 파일에 접근할 권한이 없습니다.", "관리자에게 파일 소유자와 접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
         "authentication-failed" or "credential" => new("PC 인증을 확인할 수 없습니다.", "관리자에게 인증키 등록·폐기·접근 권한을 확인해 달라고 요청해 주세요.", "admin"),
         "credential-name-mismatch" => new("이 PC의 저장된 등록 이름과 설정 이름이 다릅니다.", "관리자에게 등록 이름과 런처 설정을 대조해 달라고 요청해 주세요.", "admin"),

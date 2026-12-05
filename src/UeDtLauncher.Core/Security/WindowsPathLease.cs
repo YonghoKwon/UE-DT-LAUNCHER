@@ -138,10 +138,36 @@ internal sealed class WindowsPathLease : IDisposable
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(destination))!;
         PinDirectory(parent);
+        RenameVerifiedPath(source, Path.Combine(FinalPath(_directories[parent], 0), Path.GetFileName(destination)));
+    }
+
+    internal static bool SameLocalFile(string expected, string actual)
+    {
+        using var expectedFile = OpenBoundFile(expected);
+        using var actualFile = OpenBoundFile(actual);
+        // A volume GUID binds the local namespace in addition to the file ID.
+        const uint volumeNameGuid = 1;
+        return ReadIdentity(expectedFile.SafeFileHandle) == ReadIdentity(actualFile.SafeFileHandle) &&
+            SafePath.FileSystemComparer.Equals(FinalPath(expectedFile.SafeFileHandle, volumeNameGuid),
+                FinalPath(actualFile.SafeFileHandle, volumeNameGuid));
+    }
+
+    private static string FinalPath(SafeFileHandle handle, uint volumeName)
+    {
         var physical = new StringBuilder(32768);
-        var length = GetFinalPathNameByHandle(_directories[parent], physical, (uint)physical.Capacity, 0);
+        var length = GetFinalPathNameByHandle(handle, physical, (uint)physical.Capacity, volumeName);
         if (length == 0 || length >= physical.Capacity) throw NativeFailure();
-        RenameVerifiedPath(source, Path.Combine(physical.ToString(), Path.GetFileName(destination)));
+        return physical.ToString();
+    }
+
+    internal static string ResolveExistingPath(string path)
+    {
+        const uint backupSemantics = 0x02000000;
+        using var handle = CreateFile(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, backupSemantics, IntPtr.Zero);
+        if (handle.IsInvalid) throw NativeFailure();
+        var physical = FinalPath(handle, 0);
+        return physical.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + physical[8..] :
+            physical.StartsWith(@"\\?\", StringComparison.Ordinal) ? physical[4..] : physical;
     }
 
     private static void RenameVerifiedPath(SafeFileHandle handle, string path)

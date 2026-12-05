@@ -29,6 +29,7 @@ public static class PublishPackageArchive
     internal static async Task<PublishPackagePlan> PrepareAsync(string source, ReleaseSidecar release, string? destination,
         Detection? detection, CancellationToken token = default)
     {
+        if (destination is not null) LauncherSlotPaths.CheckWrite(destination);
         source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
         var volume = Path.GetPathRoot(source)!;
         _ = SafePath.ResolveInsideChecked(volume, Path.GetRelativePath(volume, source));

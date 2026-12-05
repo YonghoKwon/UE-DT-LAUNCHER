@@ -29,6 +29,7 @@ public sealed class FileLogger
 
     public FileLogger(string logDir, int keepDays = 30)
     {
+        LauncherSlotPaths.CheckWrite(logDir);
         _logDir = Path.GetFullPath(logDir);
         _keepDays = Math.Max(1, keepDays);
         Directory.CreateDirectory(_logDir);
@@ -90,7 +91,7 @@ public sealed class FileLogger
 
     private static void TryAppend(string path, string text)
     {
-        try { File.AppendAllText(path, text); }
+        try { LauncherSlotPaths.CheckWrite(path); File.AppendAllText(path, text); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 

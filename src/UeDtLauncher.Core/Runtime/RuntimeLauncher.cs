@@ -21,10 +21,7 @@ public static class RuntimeLauncher
     internal static string ShortcutExecutable()
     {
         var host = HostExecutable();
-        var slots = Directory.GetParent(Path.GetDirectoryName(host)!);
-        if (slots?.Name != PortableLauncherUpdate.VersionsDirectory || slots.Parent is not { } root)
-            return host;
-        var entry = Path.Combine(root.FullName, Path.GetFileName(host));
+        var entry = LauncherSlotPaths.BootstrapExecutable(host);
         return File.Exists(entry) ? entry : host;
     }
 

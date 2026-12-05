@@ -12,6 +12,9 @@ namespace UeDtLauncher;
 internal static class LauncherUpdateStartup
 {
     private const string SlotArgument = "--launcher-slot-session";
+    private const string SlotFallbackEnvironment = "UE_DT_LAUNCHER_SLOT_INVENTORY_FALLBACK";
+    private const string FallbackNotice = "런처 새 버전 적용 실패 — 이전 버전 사용 중";
+    private const string SlotInventoryFallbackNotice = "런처 새 버전 폴더의 파일 구성이 변경되어 이전 버전을 사용 중입니다.";
     private const string Administrator = "런처 업데이트는 관리자가 진행합니다.";
     private static string? _root;
     private static PortableLauncherUpdate? _update;
@@ -32,6 +35,7 @@ internal static class LauncherUpdateStartup
     private static StageNotice? _stageNotice;
     private static bool _applied;
     private static bool _startupCheckStarted;
+    private static bool _slotInventoryRejected;
     private sealed record TrialProcess(Process Process, NamedPipeServerStream? Channel, LauncherGuiInstance? Receiver) : IDisposable
     {
         public void Dispose()
@@ -43,13 +47,21 @@ internal static class LauncherUpdateStartup
     }
 
     internal static string BaseDirectory => _root ?? AppContext.BaseDirectory;
+
+    internal static string CrashLogDirectory(string directory) =>
+        LauncherSlotPaths.Default(Path.Combine(directory, "logs"));
+
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
 
     internal static string? Notice()
     {
         if (_managed) return Administrator;
-        if (Volatile.Read(ref _stageNotice) is { } status) return status.Text;
+        var status = Volatile.Read(ref _stageNotice);
+        if (_slotInventoryRejected)
+            return status?.Text is { } detail && detail != FallbackNotice
+                ? SlotInventoryFallbackNotice + "\n" + detail : SlotInventoryFallbackNotice;
+        if (status is not null) return status.Text;
         try { return _update?.Notice; }
         catch (Exception error) when (Expected(error)) { return null; }
     }
@@ -70,41 +82,36 @@ internal static class LauncherUpdateStartup
             !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux())) return false;
         var directory = Path.GetDirectoryName(executable)!;
         var dispatch = args.Length >= 3 && args[0] == SlotArgument;
+        var location = LauncherSlotPaths.Find(directory);
+        var fromSlot = location is not null && IsRecordedSlot(location, executable, args, dispatch ? args[1] : null);
         string? pipe = null;
         if (dispatch)
         {
-            var parent = Directory.GetParent(directory);
-            if (parent?.Name != PortableLauncherUpdate.VersionsDirectory ||
-                parent.Parent is null || args[1] is not ("active" or "trial" or "probe") ||
+            if (!fromSlot || args[1] is not ("active" or "trial" or "probe") ||
                 !Guid.TryParseExact(args[2], "N", out _))
             {
                 exit = 2;
                 return true;
             }
-            _root = parent.Parent.FullName;
             if (args[1] == "trial") pipe = args[2];
+            if (args[1] == "active")
+                _slotInventoryRejected = Environment.GetEnvironmentVariable(SlotFallbackEnvironment) == "1";
             args = args[3..];
         }
-        else _root = directory;
+        _root = fromSlot ? location!.Bootstrap : directory;
 
         var gui = Program.StartsGui(args);
         var buildInfo = args.SequenceEqual(["--build-info"]);
         var cli = OperatingSystem.IsLinux() && !gui && Program.StartsClientRun(args);
         var applicable = OperatingSystem.IsWindows() && gui || cli || buildInfo;
-        if (!applicable)
-        {
-            if (!dispatch && string.Equals(Program.CliArgs(args, args.Contains("--cli", StringComparer.OrdinalIgnoreCase))
-                    .FirstOrDefault(), "doctor", StringComparison.OrdinalIgnoreCase))
-                _root = DoctorBootstrapDirectory(executable);
-            return false;
-        }
+        // A damaged or unconfirmed candidate is never allowed to stage updates in its own directory.
+        if (!applicable || fromSlot && buildInfo || location is not null && !fromSlot) return false;
 
         var phase = LauncherUpdateReason.Configuration;
         try
         {
             var update = new PortableLauncherUpdate(_root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
             if (!string.Equals(Path.GetFileName(executable), update.ExecutableName, StringComparison.Ordinal)) return false;
-            if (dispatch && buildInfo) return false;
             var configPath = gui || buildInfo && OperatingSystem.IsWindows()
                 ? LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: _root).ConfigPath
                 : Program.ClientConfigPath(args);
@@ -169,9 +176,10 @@ internal static class LauncherUpdateStartup
                 return true;
             }
 
-            if (dispatch)
+            if (fromSlot)
             {
                 if (gui) HoldSession(update);
+                RecordSlotInventoryFallback(config, cli);
                 return false;
             }
             phase = LauncherUpdateReason.StateRead;
@@ -230,13 +238,18 @@ internal static class LauncherUpdateStartup
             if (cli && update.Notice is { } status) Console.Error.WriteLine(status);
             using var normal = UseKnownSlot(update.ConfirmedSlots(initial), (slot, token) =>
             {
-                update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                try { update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult(); }
+                catch (LauncherUpdateSlotInventoryException) { _slotInventoryRejected = true; throw; }
                 var target = update.Executable(slot);
                 if (!CanDelegateLauncherStart(target, configBoundShortcut)) return null;
                 ReleaseSession();
                 return Start(target, launchArgs, "active");
             });
-            if (normal is null) return false;
+            if (normal is null)
+            {
+                RecordSlotInventoryFallback(config, cli);
+                return false;
+            }
             if (!gui)
             {
                 normal.WaitForExit();
@@ -258,6 +271,43 @@ internal static class LauncherUpdateStartup
             exit = 1;
             return true;
         }
+    }
+
+    private static bool IsRecordedSlot(LauncherSlotPaths.Location location, string executable, string[] args, string? dispatchMode)
+    {
+        try
+        {
+            LauncherConfig? config = null;
+            if (dispatchMode is null && FindSlotConfig(location.Bootstrap, args) is { } configPath)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                config = JsonFiles.ReadAsync<LauncherConfig>(configPath, timeout.Token).GetAwaiter().GetResult();
+                LauncherPaths.ResolveInPlace(config, configPath);
+                if (!PortableLauncherUpdate.Eligible(config)) return false;
+            }
+            return LauncherSlotPaths.MatchesRecordedExecutable(location, executable, dispatchMode is "trial" or "probe", config);
+        }
+        catch (Exception error) when (Expected(error)) { return false; }
+    }
+
+    private static string? FindSlotConfig(string bootstrap, string[] args)
+    {
+        var startup = LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: bootstrap);
+        if (startup.ConfigExists) return startup.ConfigPath;
+        if (startup.ConfigSource != LauncherConfigSource.Explicit && OperatingSystem.IsWindows())
+        {
+            var registered = EnrollmentWizard.WindowsUserConfiguration(bootstrap);
+            if (File.Exists(registered)) return registered;
+        }
+        return null;
+    }
+
+    private static void RecordSlotInventoryFallback(LauncherConfig config, bool cli)
+    {
+        if (!_slotInventoryRejected || _diagnosticConfigPath is not { } path) return;
+        const LauncherUpdateReason reason = LauncherUpdateReason.SlotInventoryFallback;
+        LauncherUpdateDiagnostics.Write(BaseDirectory, path, LauncherUpdateDiagnostics.Result(reason), reason, null, config);
+        if (cli) Console.Error.WriteLine(SlotInventoryFallbackNotice);
     }
 
     private static bool ActivateExistingGui(string? configPath, TimeSpan? wait = null) =>
@@ -347,6 +397,11 @@ internal static class LauncherUpdateStartup
 
     internal static void BeginStaging(bool announceStartupFailure = false)
     {
+        if (_slotInventoryRejected && announceStartupFailure && !_startupCheckStarted)
+        {
+            _startupCheckStarted = true;
+            StartupCheckFailed?.Invoke(SlotInventoryFallbackNotice);
+        }
         if (_managed || _diagnosticConfigPath is null || _staging?.IsCompleted == false) return;
         announceStartupFailure &= !_startupCheckStarted;
         _startupCheckStarted = true;
@@ -368,23 +423,6 @@ internal static class LauncherUpdateStartup
             $"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(value))}')))";
         return $"& {PathArgument(executable)} --powershell doctor --online --config {PathArgument(config)} --format text" +
             " | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Out-Host";
-    }
-
-    internal static string DoctorBootstrapDirectory(string executable)
-    {
-        var directory = Path.GetDirectoryName(executable)!;
-        var slotStore = Directory.GetParent(directory);
-        if (slotStore?.Name != PortableLauncherUpdate.VersionsDirectory || slotStore.Parent is not { } bootstrap)
-            return directory;
-        try
-        {
-            var update = new PortableLauncherUpdate(bootstrap.FullName, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
-            if (update.ConfirmedSlots(update.ReadState()).Any(slot =>
-                    SafePath.FileSystemComparer.Equals(executable, update.Executable(slot))))
-                return bootstrap.FullName;
-        }
-        catch (Exception error) when (Expected(error)) { }
-        return directory;
     }
 
     internal static void EndStaging() =>
@@ -426,8 +464,11 @@ internal static class LauncherUpdateStartup
                 reason = FailureReason(phase, failure, cancellationToken);
             }
         }
+        var recordedReason = _slotInventoryRejected && reason != LauncherUpdateReason.Ready
+            ? LauncherUpdateReason.SlotInventoryFallback : reason;
         var result = LauncherUpdateDiagnostics.Result(reason, error);
-        LauncherUpdateDiagnostics.Write(BaseDirectory, path, result, error is null ? reason : phase, error, _config);
+        var recorded = recordedReason == reason ? result : LauncherUpdateDiagnostics.Result(recordedReason, error);
+        LauncherUpdateDiagnostics.Write(BaseDirectory, path, recorded, error is null ? recordedReason : phase, error, _config);
         var notice = CheckNotice(result);
         SetStageNotice(new(notice));
         if (announceStartupFailure && NeedsStartupNotice(result)) StartupCheckFailed?.Invoke(notice);
@@ -453,7 +494,8 @@ internal static class LauncherUpdateStartup
     internal static string CheckNotice(LauncherUpdateCheck check) => check.Reason switch
     {
         "up-to-date" => "런처 최신 버전 사용 중",
-        "fallback" or "candidate-rejected" => "런처 새 버전 적용 실패 — 이전 버전 사용 중",
+        "slot-inventory-fallback" => SlotInventoryFallbackNotice,
+        "fallback" or "candidate-rejected" => FallbackNotice,
         "ready" => PortableLauncherUpdate.ReadyNotice,
         "cancelled" => "런처 업데이트 확인이 취소됨",
         "protected-path" when check.PathFailure?.DirectoryAccess is { } access =>
@@ -670,6 +712,8 @@ internal static class LauncherUpdateStartup
         start.ArgumentList.Add(SlotArgument);
         start.ArgumentList.Add(mode);
         start.ArgumentList.Add(attempt ?? Guid.NewGuid().ToString("N"));
+        if (mode == "active" && _slotInventoryRejected) start.Environment[SlotFallbackEnvironment] = "1";
+        else start.Environment.Remove(SlotFallbackEnvironment);
         foreach (var arg in args) start.ArgumentList.Add(arg);
         return Process.Start(start) ?? throw new IOException("The launcher slot could not start.");
     }

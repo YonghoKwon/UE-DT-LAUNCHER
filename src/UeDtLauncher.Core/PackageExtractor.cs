@@ -13,6 +13,7 @@ public static class PackageExtractor
     internal static async Task ExtractAsync(string archivePath, string destinationDir, string? format, string? sevenZipPath,
         ZipIntakeLimits limits, Action<string>? log, CancellationToken cancellationToken)
     {
+        LauncherSlotPaths.CheckWriteTree(destinationDir);
         destinationDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDir));
         archivePath = Path.GetFullPath(archivePath);
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(destinationDir)!, destinationDir);

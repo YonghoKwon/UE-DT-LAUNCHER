@@ -191,6 +191,7 @@ public sealed class ReleaseUploader
     public async Task<UploadResult> ExecuteAsync(string zip, ReleaseSidecar metadata, UploadProfile profile,
         string? uploadId, string workRoot, bool dryRun, CancellationToken token = default, Action<UploadProgress>? progress = null, bool keepWork = false)
     {
+        LauncherSlotPaths.CheckWrite(workRoot);
         profile.Validate();
         uploadId ??= AutomaticUploadId(metadata);
         ReleaseSidecar.Segment(uploadId);

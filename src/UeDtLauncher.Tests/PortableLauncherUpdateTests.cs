@@ -826,6 +826,30 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task SlotInventoryFailureKeepsTheSignedSlotIntactAndExplainsFallback()
+    {
+        using var fixture = new Fixture();
+        using var time = new CancellationTokenSource();
+        using var client = fixture.Client(null, time);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", time.Token, client);
+        var slot = Assert.IsType<LauncherUpdateSlot>(fixture.Update.ReadState().Pending);
+        var directory = Path.GetDirectoryName(fixture.Update.Executable(slot))!;
+        var report = Path.Combine(LauncherUpdateStartup.CrashLogDirectory(directory), "crash.json");
+        Assert.False(SafePath.IsInside(directory, report, SafePath.FileSystemComparison));
+        var work = LauncherSlotPaths.Default(Path.Combine(directory, "upload-work"));
+        Assert.Equal(Path.Combine(LauncherSlotPaths.Find(directory)!.Bootstrap, "upload-work"), work);
+        Assert.Throws<LauncherSlotWriteException>(() => LauncherSlotPaths.Writable(Path.Combine(directory, "report.json")));
+        Assert.Throws<LauncherSlotWriteException>(() => LauncherSlotPaths.WritableTree(LauncherSlotPaths.Find(directory)!.Bootstrap));
+        var extra = Directory.CreateDirectory(Path.Combine(directory, "logs"));
+        await Assert.ThrowsAsync<LauncherUpdateSlotInventoryException>(() => fixture.Update.VerifySlotAsync(fixture.Config, slot, default));
+        Assert.True(extra.Exists);
+        var check = LauncherUpdateDiagnostics.Result(LauncherUpdateReason.SlotInventoryFallback);
+        Assert.Equal("fallback", check.Result);
+        Assert.True(LauncherUpdateStartup.NeedsStartupNotice(check));
+        Assert.Contains("파일 구성이 변경", LauncherUpdateStartup.CheckNotice(check));
+    }
+
+    [Fact]
     public async Task UnixSlotWithoutExecutePermissionIsNotOfferedForStart()
     {
         if (OperatingSystem.IsWindows()) return;
@@ -1332,17 +1356,18 @@ public sealed class PortableLauncherUpdateTests
         }
     }
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        public string Root { get; } = Directory.CreateTempSubdirectory("self-update-").FullName;
+        public string Root { get; }
         public LauncherConfig Config { get; }
         public PortableLauncherUpdate Update { get; }
 
         public string PlatformId { get; }
 
-        public Fixture(string platform = Platform)
+        public Fixture(string platform = Platform, string? root = null)
         {
+            Root = root is null ? Directory.CreateTempSubdirectory("self-update-").FullName : Directory.CreateDirectory(root).FullName;
             PlatformId = platform;
             if (OperatingSystem.IsWindows())
             {
