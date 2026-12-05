@@ -48,8 +48,8 @@ internal static class SimpleFolderSwap
     {
         ValidatePaths(layout.Root);
         CheckSwapPaths(config, layout, attempt);
-        var live = layout.ReadInstallation(layout.Root);
-        var previous = layout.ReadInstallation(layout.Previous);
+        var live = ReadSwapInstallation(layout, layout.Root);
+        var previous = ReadSwapInstallation(layout, layout.Previous);
         var journal = new Journal(attempt, incoming, Directory.Exists(layout.Root), live?.Stamp,
             Directory.Exists(layout.Previous), previous?.Stamp, rollback, false);
         Validate(journal);
@@ -66,24 +66,24 @@ internal static class SimpleFolderSwap
         else RequireIdentity(layout, stage, incoming);
 
         token.ThrowIfCancellationRequested();
-        CheckMoveContents(layout, layout.Root, config);
-        CheckMoveContents(layout, layout.Previous, config);
-        if (!rollback) CheckMoveContents(layout, stage, config);
+        CheckMoveContents(layout, layout.Root, journal.Live, config);
+        CheckMoveContents(layout, layout.Previous, journal.Previous, config);
+        if (!rollback) CheckMoveContents(layout, stage, journal.Incoming, config);
         token.ThrowIfCancellationRequested();
         if (File.Exists(layout.JournalPath)) throw new IOException("이전 단순 폴더 교체를 먼저 복구해 주세요.");
         RuntimeStatePersistence.WriteSnapshot(layout.JournalPath, journal);
         try
         {
             CheckSwapPaths(config, layout, attempt);
-            if (rollback) Move(layout, layout.Previous, stage, config);
-            else if (journal.HadPrevious) Move(layout, layout.Previous, retired, config);
+            if (rollback) Move(layout, layout.Previous, stage, journal.Incoming, config);
+            else if (journal.HadPrevious) Move(layout, layout.Previous, retired, journal.Previous, config);
             Fault.Value?.Invoke("previous-displaced");
             CheckSwapPaths(config, layout, attempt);
-            if (journal.HadLive) Move(layout, layout.Root, layout.Previous, config);
+            if (journal.HadLive) Move(layout, layout.Root, layout.Previous, journal.Live, config);
             Fault.Value?.Invoke("live-preserved");
             if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
             CheckSwapPaths(config, layout, attempt);
-            Move(layout, stage, layout.Root, config);
+            Move(layout, stage, layout.Root, journal.Incoming, config);
             Fault.Value?.Invoke("incoming-active");
             RuntimeStatePersistence.WriteSnapshot(layout.JournalPath, journal with { Committed = true });
         }
@@ -118,10 +118,10 @@ internal static class SimpleFolderSwap
             return true;
         }
 
-        if (layout.ReadInstallation(layout.Root)?.Stamp == journal.Incoming)
+        if (ReadSwapInstallation(layout, layout.Root)?.Stamp == journal.Incoming)
         {
             RequireAbsent(stage);
-            Move(layout, layout.Root, stage, config);
+            Move(layout, layout.Root, stage, journal.Incoming, config);
         }
         if (journal.HadLive)
         {
@@ -129,7 +129,7 @@ internal static class SimpleFolderSwap
             {
                 RequireAbsent(layout.Root);
                 RequireIdentity(layout, layout.Previous, journal.Live);
-                Move(layout, layout.Previous, layout.Root, config);
+                Move(layout, layout.Previous, layout.Root, journal.Live, config);
             }
             RequireIdentity(layout, layout.Root, journal.Live);
         }
@@ -142,7 +142,7 @@ internal static class SimpleFolderSwap
                 RequireAbsent(layout.Previous);
                 var hold = journal.Rollback ? stage : retired;
                 RequireIdentity(layout, hold, journal.Previous);
-                Move(layout, hold, layout.Previous, config);
+                Move(layout, hold, layout.Previous, journal.Previous, config);
             }
             RequireIdentity(layout, layout.Previous, journal.Previous);
         }
@@ -161,7 +161,7 @@ internal static class SimpleFolderSwap
     private static void Retire(SimpleInstallLayout layout, Journal journal, string retired, Action<string>? notice, LauncherConfig? config)
     {
         if (!Directory.Exists(retired)) return;
-        CheckMoveContents(layout, retired, config);
+        CheckMoveContents(layout, retired, journal.Previous, config);
         try
         {
             if (layout.ReadInstallation(retired)?.Stamp == journal.Previous && layout.TryRemoveRetired(retired)) return;
@@ -169,7 +169,7 @@ internal static class SimpleFolderSwap
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
             InvalidDataException or InvalidOperationException or System.Text.Json.JsonException) { }
         var preserved = Preserved(layout.Root, journal.Attempt);
-        try { Move(layout, retired, preserved, config); }
+        try { Move(layout, retired, preserved, journal.Previous, config); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { preserved = retired; }
         notice?.Invoke($"직전보다 오래된 폴더에 별도 파일이나 변경된 기록이 있어 보존했습니다. {preserved}");
     }
@@ -188,7 +188,7 @@ internal static class SimpleFolderSwap
 
     private static void RequireIdentity(SimpleInstallLayout layout, string path, string? stamp)
     {
-        if (!Directory.Exists(path) || layout.ReadInstallation(path)?.Stamp != stamp ||
+        if (!Directory.Exists(path) || ReadSwapInstallation(layout, path)?.Stamp != stamp ||
             stamp is null && Directory.EnumerateFileSystemEntries(path).Any())
             throw new IOException("교체할 폴더에 예상한 설치 기록이 없습니다. 기존 파일을 확인해 주세요.");
     }
@@ -200,17 +200,17 @@ internal static class SimpleFolderSwap
             throw new IOException("단순 폴더 교체에 필요한 위치가 이미 사용 중입니다.");
     }
 
-    private static void Move(SimpleInstallLayout layout, string from, string to, LauncherConfig? config)
+    private static void Move(SimpleInstallLayout layout, string from, string to, string? stamp, LauncherConfig? config)
     {
         RequireAbsent(to);
-        CheckMoveContents(layout, from, config);
+        CheckMoveContents(layout, from, stamp, config);
         Directory.Move(from, to);
         if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(to)!);
     }
 
     // The contents can change after placement checks, including while a previous folder
     // is being moved. A layout setting alone does not establish what is installed.
-    private static void CheckMoveContents(SimpleInstallLayout layout, string source, LauncherConfig? config)
+    private static void CheckMoveContents(SimpleInstallLayout layout, string source, string? stamp, LauncherConfig? config)
     {
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(source)!, source);
         try
@@ -220,10 +220,13 @@ internal static class SimpleFolderSwap
         }
         catch (FileNotFoundException) { return; }
         catch (DirectoryNotFoundException) { return; }
-        var own = layout.ReadInstallation(source);
+        var own = ReadSwapInstallation(layout, source);
         var expected = config?.SelectedRelease ?? own?.Release;
-        if (own is not null && !SameTrack(own.Release, expected!)) throw Conflict(source, own.Release);
-        var content = new Lazy<Dictionary<string, ManifestFile>?>(() => ReadOwnedManifest(source, own));
+        if (own?.Stamp != stamp) throw Conflict(layout, source, source);
+        if (own is not null && !SameTrack(own.Release, expected!)) throw Conflict(layout, source, source, own.Release);
+        if (own is not null && (!CanReadRecord(SimpleInstallLayout.ManifestPath(source), own.ManifestSha256) ||
+            !CanReadRecord(SimpleInstallLayout.StatePath(source), own.StateSha256)))
+            throw Conflict(layout, source, source, marker: Path.Combine(source, SimpleInstallLayout.Metadata));
 
         var pending = new Stack<DirectoryInfo>();
         pending.Push(new(source));
@@ -232,70 +235,50 @@ internal static class SimpleFolderSwap
             var atRoot = SafePath.FileSystemComparer.Equals(source, directory.FullName);
             if (config is not null && VersionedRecordAt(config, directory) is { } record)
             {
-                if (!record.Valid) throw Conflict(directory.FullName);
-                if (expected is null || !SameTrack(record.Release, expected)) throw Conflict(directory.FullName, record.Release);
+                if (!record.Valid) throw Conflict(layout, source, directory.FullName);
+                if (expected is null || !SameTrack(record.Release, expected))
+                    throw Conflict(layout, source, directory.FullName, record.Release);
             }
             foreach (var entry in directory.EnumerateFileSystemInfos())
             {
                 if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("교체할 폴더에 링크가 있습니다. 실제 폴더와 파일을 확인해 주세요.");
-                if (SafePath.FileSystemComparer.Equals(entry.Name, SimpleInstallLayout.Metadata))
+                    throw new IOException($"교체할 폴더에 링크가 있습니다. '{entry.FullName}'을 확인해 주세요.");
+                if (entry is not DirectoryInfo child) continue;
+                if (SafePath.FileSystemComparer.Equals(child.Name, SimpleInstallLayout.Metadata) ||
+                    SafePath.FileSystemComparer.Equals(child.Name, BackupManager.MetaDirName))
                 {
-                    if (atRoot && own is not null) continue;
-                    if (entry is not DirectoryInfo metadata) continue;
-                    var records = metadata.EnumerateFileSystemInfos().Where(IsSimpleRecord).ToArray();
-                    if (records.Length == 0 || records.All(IsOwnedContent))
-                    {
-                        pending.Push(metadata);
-                        continue;
-                    }
-                    SimpleInstallLayout.Installation? nested;
-                    try { nested = SimpleInstallLayout.ReadInstallation(directory.FullName, expectedGeneration: null); }
-                    catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or ArgumentException)
-                    { throw Conflict(directory.FullName); }
-                    if (nested is null || expected is null || !SameTrack(nested.Release, expected))
-                        throw Conflict(directory.FullName, nested?.Release);
-                    if (nested.ManifestSha256 is { } manifestHash && !HashMatches(SimpleInstallLayout.ManifestPath(directory.FullName), manifestHash) ||
-                        nested.StateSha256 is { } stateHash && !HashMatches(SimpleInstallLayout.StatePath(directory.FullName), stateHash))
-                        throw Conflict(directory.FullName);
-                    continue;
+                    if (!atRoot || own is null || !SafePath.FileSystemComparer.Equals(child.Name, SimpleInstallLayout.Metadata))
+                        throw Conflict(layout, source, directory.FullName, marker: child.FullName);
                 }
-                if (entry is DirectoryInfo child) pending.Push(child);
+                else pending.Push(child);
             }
         }
-
-        bool IsOwnedContent(FileSystemInfo entry) =>
-            entry is FileInfo && (entry.Attributes & FileAttributes.ReparsePoint) == 0 &&
-            content.Value is { } files && files.TryGetValue(Path.GetRelativePath(source, entry.FullName).Replace('\\', '/'), out var file) &&
-            HashMatches(entry.FullName, file.Sha256);
-
-        InstallPathConflictException Conflict(string folder, ReleaseSelection? release = null) => new(
-            release is null ? "소유를 확인할 수 없는 설치 기록" : $"{release.ProjectId} ({release.Environment}/{release.Channel}) 설치 위치",
-            source, folder, SafePath.FileSystemComparer.Equals(source, layout.Previous), "한쪽 설치 위치를 바꾸세요.");
     }
 
-    private static bool IsSimpleRecord(FileSystemInfo entry) =>
-        SafePath.FileSystemComparer.Equals(entry.Name, "identity.json") ||
-        SafePath.FileSystemComparer.Equals(entry.Name, "install-state.json") ||
-        SafePath.FileSystemComparer.Equals(entry.Name, "installed-manifest.json");
-
-    private static Dictionary<string, ManifestFile>? ReadOwnedManifest(string source, SimpleInstallLayout.Installation? own)
+    private static SimpleInstallLayout.Installation? ReadSwapInstallation(SimpleInstallLayout layout, string source)
     {
-        if (own?.ManifestSha256 is not { } hash) return null;
-        var path = SafePath.ResolveInsideChecked(source, $"{SimpleInstallLayout.Metadata}/installed-manifest.json");
-        if (!HashMatches(path, hash)) return null;
+        try { return layout.ReadInstallation(source); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or
+            InvalidOperationException or ArgumentException)
+        { throw Conflict(layout, source, source, marker: Path.Combine(source, SimpleInstallLayout.Metadata)); }
+    }
+
+    private static bool CanReadRecord(string path, string? hash)
+    {
         try
         {
-            var manifest = JsonFiles.ReadAsync<LauncherManifest>(path).GetAwaiter().GetResult();
-            LauncherEngine.ValidateManifest(manifest);
-            return ManifestBelongsTo(manifest, own.Release)
-                ? manifest.Files.ToDictionary(file => file.Path.Replace('\\', '/'), SafePath.FileSystemComparer) : null;
+            if (hash is not null) return Hashing.Sha256MatchesAsync(path, hash).GetAwaiter().GetResult();
+            using var record = File.OpenRead(path);
+            return true;
         }
-        catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or ArgumentException)
-        { return null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private static bool HashMatches(string path, string hash) => Hashing.Sha256MatchesAsync(path, hash).GetAwaiter().GetResult();
+    private static InstallPathConflictException Conflict(SimpleInstallLayout layout, string source, string folder,
+        ReleaseSelection? release = null, string? marker = null) => new(
+        release is null ? "소유를 확인할 수 없는 설치 기록" : $"{release.ProjectId} ({release.Environment}/{release.Channel}) 설치 위치",
+        source, folder, SafePath.FileSystemComparer.Equals(source, layout.Previous),
+            "한쪽 설치 위치를 바꾸세요.", displayPath: marker ?? folder);
 
     private static bool SameTrack(ReleaseSelection left, ReleaseSelection right) =>
         SafePath.FileSystemComparer.Equals(left.ProjectId, right.ProjectId) &&

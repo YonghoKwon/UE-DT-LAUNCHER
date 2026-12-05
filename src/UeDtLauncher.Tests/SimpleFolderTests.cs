@@ -65,6 +65,11 @@ public sealed class SimpleFolderTests
     [Theory]
     [InlineData("simple")]
     [InlineData("damaged-simple")]
+    [InlineData("empty-marker")]
+    [InlineData("backup-only-marker")]
+    [InlineData("unreadable-marker")]
+    [InlineData("nested-same-track")]
+    [InlineData("backup-directory")]
     [InlineData("default-state")]
     [InlineData("relocated-state")]
     [InlineData("damaged-state")]
@@ -72,6 +77,7 @@ public sealed class SimpleFolderTests
     {
         var fixture = Directory.CreateTempSubdirectory("uedt-swap-guard-");
         var originalFault = SimpleFolderSwap.Fault.Value;
+        FileStream? recordLock = null;
         try
         {
             var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
@@ -87,16 +93,29 @@ public sealed class SimpleFolderTests
 
             var foreign = SafePath.ResolveInside(layout.Root, beta.ReleaseId);
             var foreignPayload = Path.Combine(foreign, "game.bin");
+            var marker = Path.Combine(foreign, evidence == "backup-directory" ? BackupManager.MetaDirName : SimpleInstallLayout.Metadata);
             SimpleFolderSwap.Fault.Value = phase =>
             {
                 if (phase != "previous-displaced") return;
                 Assert.False(Directory.Exists(layout.Previous));
                 Directory.CreateDirectory(foreign);
                 File.WriteAllText(foreignPayload, "keep beta");
-                if (evidence is "simple" or "damaged-simple")
+                if (evidence is "empty-marker" or "backup-only-marker" or "backup-directory")
                 {
-                    Mark(layout with { Generation = Guid.NewGuid().ToString("N") }, foreign, beta, Guid.NewGuid().ToString("N"));
-                    if (evidence == "damaged-simple") File.WriteAllText(Path.Combine(foreign, SimpleInstallLayout.Metadata, "identity.json"), "{");
+                    Directory.CreateDirectory(marker);
+                    if (evidence == "backup-only-marker") File.WriteAllText(Path.Combine(marker, "identity.json.bak"), "old marker");
+                }
+                else if (evidence is "simple" or "damaged-simple" or "unreadable-marker" or "nested-same-track")
+                {
+                    if (evidence == "nested-same-track") Mark(layout, foreign, stable, Guid.NewGuid().ToString("N"));
+                    else Mark(layout with { Generation = Guid.NewGuid().ToString("N") }, foreign, beta, Guid.NewGuid().ToString("N"));
+                    var identity = Path.Combine(marker, "identity.json");
+                    if (evidence == "damaged-simple") File.WriteAllText(identity, "{");
+                    if (evidence == "unreadable-marker")
+                    {
+                        recordLock = File.Open(identity, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                        Assert.ThrowsAny<IOException>(() => File.ReadAllText(identity));
+                    }
                 }
                 else
                 {
@@ -130,6 +149,17 @@ public sealed class SimpleFolderTests
             Assert.Equal(layout.Root, error.Candidate);
             Assert.Equal(foreign, error.ProtectedPath);
             Assert.Equal("keep beta", File.ReadAllText(foreignPayload));
+            if (evidence is not ("default-state" or "relocated-state" or "damaged-state"))
+            {
+                Assert.Contains(marker, error.Message);
+                Assert.Contains(marker, LauncherUiError.From(error).Message);
+                using var cli = new StringWriter();
+                CliErrors.Write(cli, error);
+                Assert.Contains(marker, cli.ToString());
+                Assert.True(Directory.Exists(marker));
+            }
+            if (evidence == "empty-marker") Assert.Empty(Directory.EnumerateFileSystemEntries(marker));
+            if (evidence == "backup-only-marker") Assert.Equal("old marker", File.ReadAllText(Path.Combine(marker, "identity.json.bak")));
             Assert.Equal("1.0.0", layout.ReadInstallation(layout.Root)!.Release.Version);
             Assert.Equal("0.9.0", layout.ReadInstallation(layout.Previous)!.Release.Version);
             Assert.Equal("2.0.0", layout.ReadInstallation(stage)!.Release.Version);
@@ -137,6 +167,7 @@ public sealed class SimpleFolderTests
         }
         finally
         {
+            recordLock?.Dispose();
             SimpleFolderSwap.Fault.Value = originalFault;
             fixture.Delete(recursive: true);
         }
@@ -237,8 +268,9 @@ public sealed class SimpleFolderTests
         var recordNamedContent = "{\"sample\":true}"u8.ToArray();
         string[] recordPaths = shortLayout && !reselectDefault
             ? ["Data/install-state.json", "Data/installed-manifest.json", "Data/deeper/cache/install-state.json",
-                "Data/deeper/cache/installed-manifest.json", "Data/sample/.uedt-simple/identity.json",
-                "Data/sample/.uedt-simple/install-state.json", "Data/sample/.uedt-simple/installed-manifest.json"]
+                "Data/deeper/cache/installed-manifest.json", "Data/sample/config/identity.json",
+                "Data/sample/config/install-state.json", "Data/sample/config/installed-manifest.json",
+                "Data/cache/.uedt-simple", "Data/cache/.uedt-meta"]
             : [];
         int rejectRequired = 0, v2EntryReads = 0;
         Action? putUnmanagedWorkFile = null;

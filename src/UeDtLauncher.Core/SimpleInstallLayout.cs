@@ -154,9 +154,7 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
     internal static string StatePath(string folder) => Path.Combine(folder, Metadata, "install-state.json");
     private static string MarkerPath(string folder) => Path.Combine(folder, Metadata, "identity.json");
 
-    internal Installation? ReadInstallation(string folder) => ReadInstallation(folder, Generation);
-
-    internal static Installation? ReadInstallation(string folder, string? expectedGeneration)
+    internal Installation? ReadInstallation(string folder)
     {
         SafePath.EnsureNoReparsePoints(Path.GetPathRoot(folder)!, folder);
         var metadata = Path.Combine(folder, Metadata);
@@ -173,7 +171,7 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
         if (expected.Count != 0) throw new InvalidDataException("단순 폴더의 설치 기록 일부가 없습니다.");
         var installation = JsonFiles.ReadAsync<Installation>(marker).GetAwaiter().GetResult();
         if (!Guid.TryParseExact(installation.Stamp, "N", out _) || !Guid.TryParseExact(installation.Generation, "N", out _) ||
-            (expectedGeneration is not null && installation.Generation != expectedGeneration) ||
+            installation.Generation != Generation ||
             installation.Release is null || !DateTimeOffset.TryParse(installation.CreatedAtUtc, out _))
             throw new InvalidDataException("단순 폴더의 설치 세대를 확인할 수 없습니다.");
         installation.Release.Validate();

@@ -197,3 +197,9 @@ Windows 집중 회귀 시험 160개 통과. 앞선 실행에서는 버전별 이
 - `SignedInstallUsesTheSameFolderAndPreservesTheOldPayloadAcrossRecoveryAndRollback`에 여러 깊이의 `install-state.json`, `installed-manifest.json`과 중첩 `.uedt-simple` 콘텐츠를 서명해 넣고 새 설치·업데이트·교체 중단 복구 후 바이트를 대조한다.
 - `SwapRechecksLiveContentsImmediatelyBeforeMoveWithoutTopologyReservations`의 이동 거부·보존 단언을 유지한다. 이전의 로컬 상태 파일 입력을 실제 기본 상태 디렉터리와 해당 폴더의 설치 ID를 쓰는 입력으로 바꿨다. 별도 이동 세대와 손상된 단순·버전별 기록에서도 이동 거부를 확인한다.
 - 첫 집중 시험에서 기존 교체 fixture의 빈 매니페스트 두 건이 콘텐츠 소유권을 검증할 수 없어 실패했다. 합성 설치에 파일 경로와 해시가 담긴 매니페스트를 기록하도록 보완했다.
+
+### 손상된 표식 디렉터리 보호
+
+- 이동 직전에는 옮길 폴더 맨 위의 `.uedt-simple`만 허용한다. 현재 트랙과 설치 세대, 교체 기록의 ID가 일치하고 설치 기록을 읽을 수 있어야 한다. 기록에 해시가 있으면 파일 해시도 대조한다. 그 외 `.uedt-simple`과 백업 전용 `.uedt-meta` 디렉터리는 내용을 읽을 수 없거나 내용이 없어도 이동을 거부하고 확인할 경로를 표시한다.
+- `SwapRechecksLiveContentsImmediatelyBeforeMoveWithoutTopologyReservations`에 빈 표식, `.bak`만 있는 표식, 독점 잠금으로 읽을 수 없는 표식, 현재 트랙의 중첩 표식, 백업 표식을 추가했다. 다른 트랙과 손상된 버전별 기록의 거부·원본 보존 단언은 유지한다. 표식 위치가 CLI와 GUI의 오류 문구에 남는지도 확인한다.
+- 정상 패키지 시험은 앞 회차의 중첩 `.uedt-simple` 디렉터리 예시를 일반 콘텐츠 폴더로 바꿨다. 같은 이름의 JSON 파일과 `.uedt-simple`, `.uedt-meta` 이름의 일반 파일을 서명 배포에 포함하고 신규 설치·업데이트·중단 복구의 바이트 일치를 확인한다.
