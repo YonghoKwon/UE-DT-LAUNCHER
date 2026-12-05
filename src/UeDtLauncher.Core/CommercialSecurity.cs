@@ -165,6 +165,7 @@ public static partial class CredentialStore
     public static void Delete(string name, ManagedLauncherPathLayout? layout = null)
     {
         var path = CredentialPath(ValidateName(name), layout);
+        LauncherSlotPaths.CheckWrite(path);
         if (File.Exists(path)) File.Delete(path);
     }
 

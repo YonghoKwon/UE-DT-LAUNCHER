@@ -6,6 +6,12 @@ internal static class LauncherSlotPaths
 {
     internal sealed record Location(string Bootstrap, string Directory);
     private static int _launcherEntryCount;
+    private static readonly string[] EnvironmentDirectories =
+    [
+        "UE_DT_UI_PREFERENCES_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR",
+        "DOTNET_BUNDLE_EXTRACT_BASE_DIR"
+    ];
 
     internal static IDisposable ProtectLauncherWrites()
     {
@@ -16,6 +22,56 @@ internal static class LauncherSlotPaths
     private sealed class Entry : IDisposable
     {
         public void Dispose() => Interlocked.Decrement(ref _launcherEntryCount);
+    }
+
+    internal static IDisposable ProtectEnvironmentDirectories()
+    {
+        var scope = new EnvironmentScope();
+        try
+        {
+            foreach (var name in EnvironmentDirectories)
+            {
+                var value = Environment.GetEnvironmentVariable(name);
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                Location? slot;
+                try { slot = Find(value); }
+                catch (Exception error) when (error is ArgumentException or NotSupportedException) { continue; }
+                if (slot is null) continue;
+
+                // Linux named pipes use the process temp directory and have a short socket path limit.
+                var safe = OperatingSystem.IsLinux() && name is ("TEMP" or "TMP" or "TMPDIR")
+                    ? Writable("/tmp") : Writable(Path.Combine(slot.Bootstrap, "launcher-environment", name));
+                if (!Directory.Exists(safe))
+                {
+                    if (OperatingSystem.IsLinux())
+                        Directory.CreateDirectory(safe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                    else Directory.CreateDirectory(safe);
+                }
+                scope.Set(name, value, safe);
+            }
+            return scope;
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class EnvironmentScope : IDisposable
+    {
+        private readonly Dictionary<string, string> _original = new(StringComparer.Ordinal);
+
+        internal void Set(string name, string original, string value)
+        {
+            _original.Add(name, original);
+            Environment.SetEnvironmentVariable(name, value);
+        }
+
+        public void Dispose()
+        {
+            foreach (var (name, value) in _original) Environment.SetEnvironmentVariable(name, value);
+        }
     }
 
     internal static void CheckWrite(string path)

@@ -21,7 +21,11 @@ internal sealed class WindowsPathLease : IDisposable
             RequireDirectory(held);
             return;
         }
-        if (create && !Directory.Exists(path)) Directory.CreateDirectory(path);
+        if (create && !Directory.Exists(path))
+        {
+            LauncherSlotPaths.CheckWrite(path);
+            Directory.CreateDirectory(path);
+        }
         // Attribute-only handles do not deny renames through Windows share access.
         const uint traverseAndReadAttributes = 0xA0;
         var handle = Open(path, readAccess: traverseAndReadAttributes, share: FileShare.ReadWrite);

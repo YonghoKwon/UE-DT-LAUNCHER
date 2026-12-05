@@ -74,7 +74,7 @@ internal static class WindowsPortableStorage
             Environment.SpecialFolderOption.DoNotVerify);
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
             throw new UnauthorizedAccessException("The current Windows account has no usable LocalAppData path.");
-        return Path.Combine(path, "UE-DT Launcher");
+        return LauncherSlotPaths.Default(Path.Combine(path, "UE-DT Launcher"));
     }
 
     internal static void EnsurePrivateDirectory(string path, bool create = true)
@@ -103,6 +103,7 @@ internal static class WindowsPortableStorage
 
     internal static void RepairOwnedFile(string path, bool requireProtectedAcl)
     {
+        LauncherSlotPaths.CheckWrite(path);
         var directory = Path.GetDirectoryName(path)!;
         // Validate the enclosing namespace and repair the directory even when a file
         // inside it is missing. The caller still verifies the file on the normal path.

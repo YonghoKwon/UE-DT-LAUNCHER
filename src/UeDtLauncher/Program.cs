@@ -32,6 +32,7 @@ public static partial class Program
     public static int Main(string[] args)
     {
         using var slotProtection = LauncherSlotPaths.ProtectLauncherWrites();
+        using var environmentProtection = LauncherSlotPaths.ProtectEnvironmentDirectories();
         // Runtime protocol pipes are never attached to a terminal or routed through GUI/CLI initialization.
         if (args.SequenceEqual(new[] { "runtime-host", "--capability-probe" }))
         { CliErrors.ConfigureRedirectedConsole(); return RuntimeHost.RunProbe(); }
@@ -309,7 +310,7 @@ public static partial class Program
     {
         foreach (var option in new[] { "--output", "--public-out" })
             if (Get(args, option) is { } path) LauncherSlotPaths.Writable(path);
-        foreach (var option in new[] { "--output-dir", "--destination-root", "--server-root", "--resume" })
+        foreach (var option in new[] { "--output-dir", "--destination-root", "--server-root", "--resume", "--cache" })
             if (Get(args, option) is { } path) LauncherSlotPaths.WritableTree(path);
 
         if (command == "generate-signing-key")

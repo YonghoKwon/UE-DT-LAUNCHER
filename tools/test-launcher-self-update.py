@@ -3,6 +3,7 @@
 import argparse
 import base64
 import ctypes
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -511,6 +512,54 @@ def main():
                 current = state()
                 assert current["active"] == accepted["active"] and current["acceptedAttempt"] == accepted["acceptedAttempt"]
                 assert current["trial"] is None and build() == candidate["general"]
+
+            # Native app-host extraction precedes the managed entry point. Pin it outside the slot
+            # while exercising application-level directories, then separately test child inheritance.
+            bundle = root / "native-bundle-extraction"
+            bundle.mkdir()
+            original_env = env.copy()
+            env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(bundle)
+            protected_env = env.copy()
+            directory_overrides = ("UE_DT_UI_PREFERENCES_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+                                   "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE", "LOCALAPPDATA",
+                                   "APPDATA", "TEMP", "TMP", "TMPDIR")
+            try:
+                for key in directory_overrides:
+                    env[key] = str(cwd)
+                    launched = time.time()
+                    start()
+                    if windows:
+                        def fresh_record():
+                            report = json.loads(run(active, "doctor", "--summary", "--config", config, "--format", "json"))
+                            update = report["launcherUpdate"]
+                            return (update["result"] == "up-to-date" and update["checkedUtc"] and
+                                    datetime.fromisoformat(update["checkedUtc"]).timestamp() >= launched)
+                        wait_for(fresh_record)
+                        close_window(active)
+                    assert sorted(path.name for path in cwd.iterdir()) == inventory, key
+                    assert hash_files(cwd.iterdir()) == payload_before, key
+                    assert state()["active"] == accepted["active"] and build() == candidate["general"], key
+                    env.clear()
+                    env.update(protected_env)
+
+                env["UE_DT_AGENT_DATA_ROOT"] = str(cwd)
+                outcome = run(active, "credential", "keygen", "--storage", "portable", "--name", "slot-guard",
+                              "--key-id", "slot-guard", "--public-out", root / "guarded-device.json",
+                              expected=1, capture_result=True)
+                assert "launcher-slot-write" in outcome.stderr and build() == candidate["general"]
+                env.update(protected_env)
+                env["UE_DT_AGENT_ENDPOINT"] = str(cwd / "missing-agent.sock")
+                run(active, "agent", "status", expected=1)
+                assert build() == candidate["general"]
+                env.pop("UE_DT_AGENT_ENDPOINT")
+                env.update(protected_env)
+                child = json.loads(run(args.ci_reject.resolve(), "--probe-protected-bundle-child", launcher, cwd))
+                assert child["version"] == candidate["general"]
+                assert sorted(path.name for path in cwd.iterdir()) == inventory
+                assert hash_files(cwd.iterdir()) == payload_before
+            finally:
+                env.clear()
+                env.update(original_env)
             stop_server(service)
             assert publish_ftp(rejection) == rejected
             service = start_server()

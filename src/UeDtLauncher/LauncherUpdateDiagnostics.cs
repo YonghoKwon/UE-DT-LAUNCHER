@@ -142,6 +142,7 @@ internal static class LauncherUpdateDiagnostics
         var directory = fallback
             ? Path.Combine(root, DirectoryName + "-" + Hash(owner))
             : Path.Combine(Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!, DirectoryName);
+        if (create) LauncherSlotPaths.Writable(directory);
         ProtectedCredentialFile.CheckAncestors(directory);
         if (!create && !Directory.Exists(directory)) return null;
         if (fallback)

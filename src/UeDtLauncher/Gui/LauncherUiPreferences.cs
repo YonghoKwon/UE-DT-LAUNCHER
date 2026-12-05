@@ -21,13 +21,13 @@ public sealed record LauncherUiPreferences(double TextScale = 1, bool HighContra
             {
                 if (!Path.IsPathFullyQualified(directory))
                     throw new IOException("The isolated UI preferences directory must be an absolute path.");
-                return Path.Combine(directory, FileName);
+                return LauncherSlotPaths.Default(Path.Combine(directory, FileName));
             }
 
             if (OperatingSystem.IsWindows()) return Path.Combine(WindowsPortableStorage.LocalDataRoot(), FileName);
             var userConfigDirectory = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME")
                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
-            return Path.Combine(userConfigDirectory, "UE-DT Launcher", FileName);
+            return LauncherSlotPaths.Default(Path.Combine(userConfigDirectory, "UE-DT Launcher", FileName));
         }
     }
     public static LauncherUiPreferences Load(string? path = null)

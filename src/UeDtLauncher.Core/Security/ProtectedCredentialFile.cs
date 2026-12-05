@@ -89,6 +89,7 @@ internal static class ProtectedCredentialFile
     public static string RepairLinux(string path, bool managed, bool apply)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Permission repair is Linux-only.");
+        if (apply) LauncherSlotPaths.CheckWrite(path);
         var owner = LinuxOwner(managed);
         using var parent = OpenDirectory(Path.GetDirectoryName(path)!, managed);
         using var handle = Handle(openat(Fd(parent), Path.GetFileName(path), NoFollow | CloseOnExec, 0));

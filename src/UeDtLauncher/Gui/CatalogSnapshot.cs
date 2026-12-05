@@ -116,7 +116,7 @@ public static class CatalogSnapshotService
         LauncherConfig config, string? profile, CancellationToken token, ManagedAgentClient? agent, string? imageCacheRoot)
     {
         if (asset is null) return null;
-        var cache = imageCacheRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "images");
+        var cache = imageCacheRoot ?? LauncherSlotPaths.Default(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher", "images"));
         var scoped = ProjectAssetCache.IsProjectInfoAsset(asset);
         try
         {

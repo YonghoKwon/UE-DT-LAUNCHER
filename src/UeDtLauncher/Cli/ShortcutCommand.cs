@@ -28,7 +28,7 @@ public static partial class Program
     internal static string? ShortcutDiagnosticRoot()
     {
         var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return string.IsNullOrEmpty(localData) ? null : Path.Combine(localData, "UE-DT Launcher", "diagnostics");
+        return string.IsNullOrEmpty(localData) ? null : LauncherSlotPaths.Default(Path.Combine(localData, "UE-DT Launcher", "diagnostics"));
     }
 
     internal static void WriteShortcutFailures(IReadOnlyList<LauncherShortcutFailure> failures, TextWriter errors, string? logRoot)
