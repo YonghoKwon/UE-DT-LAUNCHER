@@ -78,7 +78,7 @@ public static partial class Program
         var wantsGui = Has(args, "--gui");
         var wantsCli = Has(args, "--cli");
         var isGui = StartsGui(args);
-        CrashReporter.Install(Path.Combine(LauncherUpdateStartup.BaseDirectory, "logs"));
+        CrashReporter.Install(LauncherUpdateStartup.CrashLogDirectory(LauncherUpdateStartup.BaseDirectory));
         if (args.SequenceEqual(new[] { "--build-info" }))
         {
             MachineStdout().WriteLine(JsonSerializer.Serialize(new { version=LauncherBuildInfo.Version, edition=LauncherBuildInfo.Edition.ToString(), platform=LauncherBuildInfo.Platform },JsonFiles.Options));

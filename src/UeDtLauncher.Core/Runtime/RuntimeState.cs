@@ -162,7 +162,7 @@ public static class RuntimeStore
         using var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
         var record = Authenticate(config, ticket);
         if (record.State is not (RuntimeState.LaunchPending or RuntimeState.Running) || record.Requester?.Owner != peer.Owner ||
-            !SafePath.FileSystemComparer.Equals(Path.GetFullPath(expectedHost), peer.Executable) || !RuntimeIdentities.StillMatches(peer))
+            !RuntimeIdentities.MatchesExecutable(expectedHost, peer.Executable) || !RuntimeIdentities.StillMatches(peer))
             throw new UnauthorizedAccessException("Runtime host identity could not be verified.");
         if (record.Host is not null && record.Host != peer) throw new UnauthorizedAccessException("Runtime ticket already belongs to another host.");
         if (Hashing.Sha256FileAsync(config.InstalledManifestPath).GetAwaiter().GetResult() != record.ManifestHash)

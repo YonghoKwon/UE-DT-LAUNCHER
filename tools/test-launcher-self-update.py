@@ -440,6 +440,19 @@ def main():
             gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
             assert build() == candidate["general"] and hash_files(protected) == protected_before
+            active = slot(second)
+            inventory = sorted(path.name for path in active.parent.iterdir())
+            reports = set((portable / "logs").glob("crash-*.json"))
+            run(active, "run", "--config", root / "missing-launcher-config.json", expected=1)
+            assert set((portable / "logs").glob("crash-*.json")) - reports
+            assert sorted(path.name for path in active.parent.iterdir()) == inventory
+            for _ in range(2):
+                start()
+                if windows:
+                    close_window(active)
+                current = state()
+                assert current["active"] == accepted["active"] and current["acceptedAttempt"] == accepted["acceptedAttempt"]
+                assert current["trial"] is None and build() == candidate["general"]
             stop_server(service)
             assert publish_ftp(rejection) == rejected
             service = start_server()

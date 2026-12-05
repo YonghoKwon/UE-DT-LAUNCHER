@@ -34,7 +34,16 @@ public sealed class RuntimeStoreTests : IDisposable
         Assert.Throws<RuntimeBlockedException>(() => InstallationMutationLease.Acquire(config));
         Assert.Throws<UnauthorizedAccessException>(() => RuntimeStore.Attach(config, ticket with { Token=new string('0',64) }, identity, identity.Executable));
         Assert.Throws<UnauthorizedAccessException>(() => RuntimeStore.Attach(config, ticket, identity with { Owner="wrong" }, identity.Executable));
-        _ = RuntimeStore.Attach(config, ticket, identity, identity.Executable);
+        var expectedHost = identity.Executable;
+        if (OperatingSystem.IsWindows())
+        {
+            var copy = Path.Combine(config.InstallDir, "runtime-host-copy.exe");
+            File.Copy(identity.Executable, copy);
+            Assert.Throws<UnauthorizedAccessException>(() => RuntimeStore.Attach(config, ticket, identity, copy));
+            expectedHost = @"\\?\" + identity.Executable;
+            Assert.False(SafePath.FileSystemComparer.Equals(Path.GetFullPath(expectedHost), identity.Executable));
+        }
+        _ = RuntimeStore.Attach(config, ticket, identity, expectedHost);
         Assert.Throws<InvalidOperationException>(() => RuntimeStore.Report(config,ticket,identity,true));
         RuntimeStore.Report(config,ticket,identity,false,123);
         Assert.Equal(RuntimeState.Running, RuntimeStore.Observe(config).State);

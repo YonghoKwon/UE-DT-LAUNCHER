@@ -15,8 +15,10 @@ internal enum LauncherUpdateReason
     FailureHistoryFull, CatalogRequest, CatalogAuthentication, CatalogPolicy, CatalogFreshness,
     NoRecommendation, InvalidVersion, UpToDate, Fallback, CandidateRejected, ManifestUrl, ManifestRequest,
     ManifestVerification, StorageLock, StorageBusy, StorageInventory, StorageLimit, Download,
-    PayloadVerification, SlotPublish, StateWrite, Ready, Cancelled, Timeout, DiskFull
+    PayloadVerification, SlotPublish, StateWrite, Ready, Cancelled, Timeout, DiskFull, SlotInventoryFallback
 }
+internal sealed class LauncherUpdateSlotInventoryException() : IOException("Launcher slot inventory changed.");
+
 internal sealed class LauncherUpdateStorageLimitException : IOException
 {
     internal LauncherUpdateStorageLimitException() : base("Launcher update store limit reached.") { }
@@ -415,7 +417,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         var manifest = ParseManifest(json, slot.Version);
         var expected = manifest.Files.Select(file => file.Path).Append("manifest.json").Append("manifest.sig");
         if (!Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal).SetEquals(expected))
-            throw new InvalidDataException("Launcher slot inventory changed.");
+            throw new LauncherUpdateSlotInventoryException();
         foreach (var file in manifest.Files)
         {
             var source = PathFor(VersionsDirectory, SlotName(slot), file.Path);

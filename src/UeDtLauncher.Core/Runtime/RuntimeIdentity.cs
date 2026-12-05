@@ -14,6 +14,27 @@ public static class RuntimeIdentities
     private const long LinuxX64Fstat = 5;
 
     public static RuntimeIdentity Current() => Read(Environment.ProcessId);
+
+    internal static bool MatchesExecutable(string expected, string actual)
+    {
+        expected = Path.GetFullPath(expected);
+        if (SafePath.FileSystemComparer.Equals(expected, actual)) return true;
+        if (!OperatingSystem.IsWindows()) return false;
+
+        // Windows may report the physical image path for a process started through SUBST.
+        try
+        {
+            using var expectedFile = WindowsPathLease.OpenBoundFile(expected);
+            using var actualFile = WindowsPathLease.OpenBoundFile(actual);
+            return WindowsPathLease.ReadIdentity(expectedFile.SafeFileHandle) ==
+                WindowsPathLease.ReadIdentity(actualFile.SafeFileHandle);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
     public static string DirectoryOwner(string path)
     {
         var directory = new DirectoryInfo(Path.GetFullPath(path));

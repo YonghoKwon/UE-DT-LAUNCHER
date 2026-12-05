@@ -32,6 +32,7 @@ internal static class LauncherUpdateStartup
     private static StageNotice? _stageNotice;
     private static bool _applied;
     private static bool _startupCheckStarted;
+    private static bool _slotInventoryRejected;
     private sealed record TrialProcess(Process Process, NamedPipeServerStream? Channel, LauncherGuiInstance? Receiver) : IDisposable
     {
         public void Dispose()
@@ -43,6 +44,15 @@ internal static class LauncherUpdateStartup
     }
 
     internal static string BaseDirectory => _root ?? AppContext.BaseDirectory;
+
+    internal static string CrashLogDirectory(string directory)
+    {
+        var slotStore = Directory.GetParent(Path.TrimEndingDirectorySeparator(directory));
+        if (slotStore?.Parent is { } bootstrap &&
+            SafePath.FileSystemComparer.Equals(slotStore.Name, PortableLauncherUpdate.VersionsDirectory))
+            directory = bootstrap.FullName;
+        return Path.Combine(directory, "logs");
+    }
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
 
@@ -230,7 +240,8 @@ internal static class LauncherUpdateStartup
             if (cli && update.Notice is { } status) Console.Error.WriteLine(status);
             using var normal = UseKnownSlot(update.ConfirmedSlots(initial), (slot, token) =>
             {
-                update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                try { update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult(); }
+                catch (LauncherUpdateSlotInventoryException) { _slotInventoryRejected = true; throw; }
                 var target = update.Executable(slot);
                 if (!CanDelegateLauncherStart(target, configBoundShortcut)) return null;
                 ReleaseSession();
@@ -426,6 +437,8 @@ internal static class LauncherUpdateStartup
                 reason = FailureReason(phase, failure, cancellationToken);
             }
         }
+        if (reason == LauncherUpdateReason.Fallback && _slotInventoryRejected)
+            reason = LauncherUpdateReason.SlotInventoryFallback;
         var result = LauncherUpdateDiagnostics.Result(reason, error);
         LauncherUpdateDiagnostics.Write(BaseDirectory, path, result, error is null ? reason : phase, error, _config);
         var notice = CheckNotice(result);
@@ -453,6 +466,7 @@ internal static class LauncherUpdateStartup
     internal static string CheckNotice(LauncherUpdateCheck check) => check.Reason switch
     {
         "up-to-date" => "런처 최신 버전 사용 중",
+        "slot-inventory-fallback" => "런처 새 버전 폴더의 파일 구성이 변경되어 이전 버전을 사용 중입니다.",
         "fallback" or "candidate-rejected" => "런처 새 버전 적용 실패 — 이전 버전 사용 중",
         "ready" => PortableLauncherUpdate.ReadyNotice,
         "cancelled" => "런처 업데이트 확인이 취소됨",

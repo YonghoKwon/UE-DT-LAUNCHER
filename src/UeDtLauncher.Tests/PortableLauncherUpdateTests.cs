@@ -826,6 +826,26 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task SlotInventoryFailureKeepsTheSignedSlotIntactAndExplainsFallback()
+    {
+        using var fixture = new Fixture();
+        using var time = new CancellationTokenSource();
+        using var client = fixture.Client(null, time);
+        await fixture.Update.StageAsync(fixture.Config, "1.0.0", time.Token, client);
+        var slot = Assert.IsType<LauncherUpdateSlot>(fixture.Update.ReadState().Pending);
+        var directory = Path.GetDirectoryName(fixture.Update.Executable(slot))!;
+        var report = Path.Combine(LauncherUpdateStartup.CrashLogDirectory(directory), "crash.json");
+        Assert.False(SafePath.IsInside(directory, report, SafePath.FileSystemComparison));
+        var extra = Directory.CreateDirectory(Path.Combine(directory, "logs"));
+        await Assert.ThrowsAsync<LauncherUpdateSlotInventoryException>(() => fixture.Update.VerifySlotAsync(fixture.Config, slot, default));
+        Assert.True(extra.Exists);
+        var check = LauncherUpdateDiagnostics.Result(LauncherUpdateReason.SlotInventoryFallback);
+        Assert.Equal("fallback", check.Result);
+        Assert.True(LauncherUpdateStartup.NeedsStartupNotice(check));
+        Assert.Contains("파일 구성이 변경", LauncherUpdateStartup.CheckNotice(check));
+    }
+
+    [Fact]
     public async Task UnixSlotWithoutExecutePermissionIsNotOfferedForStart()
     {
         if (OperatingSystem.IsWindows()) return;
