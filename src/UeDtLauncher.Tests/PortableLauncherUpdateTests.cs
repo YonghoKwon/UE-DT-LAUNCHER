@@ -382,6 +382,33 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public async Task WindowsFolderRepairWaitReturnsAfterTimeoutAndPreservesCancellationResult()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var operation = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.Equal(WindowsUpdateFolderAction.TimedOut,
+            await WindowsUpdateFolderAction.WaitForElevationAsync(operation.Task, TimeSpan.Zero));
+        Assert.False(operation.Task.IsCompleted);
+        operation.SetResult(WindowsUpdateFolderAction.Cancelled);
+        Assert.Equal(WindowsUpdateFolderAction.Cancelled,
+            await WindowsUpdateFolderAction.WaitForElevationAsync(operation.Task, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void WindowsFolderRepairElevationCommandVerifiesExternalBytesWithoutEmbeddingTheAclCompiler()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var command = WindowsUpdateFolderAction.BuildElevationCommand(@"D:\lab\repair.ps1", new string('A', 64),
+            25000, @"D:\lab\launcher", "S-1-5-21-1-2-3-1001", 123456789);
+        Assert.StartsWith("$source='D:\\lab\\repair.ps1';", command);
+        Assert.Contains("$folder='D:\\lab\\launcher'; $sid='S-1-5-21-1-2-3-1001'; $expiry=123456789", command);
+        Assert.Contains("ComputeHash($payload)", command);
+        Assert.Contains("ComputeHash($stream)", command);
+        Assert.DoesNotContain("Add-Type", command);
+        Assert.True(command.Length < 3500, $"Unexpectedly long UAC command: {command.Length}");
+    }
+
+    [Fact]
     public void WindowsUpdateGrantPolicyExcludesCreatorOwnerAndKeepsEffectiveOrPropagatingUntrustedWrites()
     {
         if (!OperatingSystem.IsWindows()) return;

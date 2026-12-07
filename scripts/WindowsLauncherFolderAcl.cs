@@ -16,7 +16,6 @@ namespace UeDtLauncher
     public static class WindowsLauncherFolderAcl
     {
         private const uint ReadControlAndWriteDac = 0x60000;
-        private const uint MaximumAllowed = 0x02000000;
         private const uint ReadAttributes = 0x80;
         private const uint Traverse = 0x20;
         private const uint DaclInformation = 4;
@@ -38,12 +37,13 @@ namespace UeDtLauncher
             return sid == account || sid == Administrators || sid == SystemAccount || sid == TrustedInstaller;
         }
 
-        public static bool Apply(string folder, string runAsSid, bool prepare, bool confirm = false)
+        public static bool Apply(string folder, string runAsSid, bool prepare, bool confirm = false, long expiry = 0)
         {
             using (var identity = WindowsIdentity.GetCurrent())
                 if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     throw new UnauthorizedAccessException("관리자 PowerShell이나 관리자 권한이 필요합니다.");
 
+            CheckExpiry(expiry);
             var account = new SecurityIdentifier(runAsSid);
             var accountName = ResolveUser(account);
             var path = LocalFolder(folder);
@@ -93,18 +93,25 @@ namespace UeDtLauncher
                     AddTree(Path.Combine(staging, "launcher"), account, handles, plans);
                 }
 
+                CheckExpiry(expiry);
                 if (confirm && MessageBox(IntPtr.Zero, "다음 런처의 업데이트 폴더 권한을 수정하시겠습니까?\n\n" +
                     path + "\n" + accountName + "\n" + account.Value,
                     "런처 업데이트 폴더 권한", 0x10124) != 6) return false;
                 if (confirm && !HasActiveLauncher(path, account))
                     throw new UnauthorizedAccessException("런처 실행이 끝났습니다. 런처를 다시 열어 주세요.");
-                ApplyPlans(plans);
+                ApplyPlans(plans, expiry);
                 return true;
             }
             finally
             {
                 for (var i = handles.Count - 1; i >= 0; i--) handles[i].Dispose();
             }
+        }
+
+        private static void CheckExpiry(long expiry)
+        {
+            if (expiry != 0 && DateTime.UtcNow.Ticks >= expiry)
+                throw new TimeoutException("관리자 확인 시간이 지났습니다.");
         }
 
         private static string ResolveUser(SecurityIdentifier account)
@@ -229,12 +236,11 @@ namespace UeDtLauncher
             List<SafeFileHandle> handles, List<Plan> plans)
         {
             if (plans.Count >= 8192) throw new IOException("업데이트 폴더에 항목이 너무 많습니다.");
-            // MAXIMUM_ALLOWED intentionally disables ACL propagation by SetSecurityInfo.
-            // Each authorized object is changed by handle so other trees need not be opened.
-            var handle = Open(path, directory, directory ? MaximumAllowed : ReadControlAndWriteDac | ReadAttributes);
+            // A running launcher can hold its working directory without delete sharing.
+            // File ACLs require no data access, even while an update lock is held.
+            var handle = Open(path, directory, ReadControlAndWriteDac | ReadAttributes |
+                (directory ? Traverse : 0));
             handles.Add(handle);
-            if (directory)
-                using (Open(path, true, ReadControlAndWriteDac)) { }
             var old = Descriptor(handle);
             if (!IsTrusted(old.Owner, account) || old.DiscretionaryAcl == null)
                 throw new UnauthorizedAccessException("신뢰할 수 있는 소유자와 기존 권한이 필요합니다. " + path);
@@ -281,13 +287,14 @@ namespace UeDtLauncher
             return mask & 0x0FFFFFFF;
         }
 
-        private static void ApplyPlans(List<Plan> plans)
+        private static void ApplyPlans(List<Plan> plans, long expiry)
         {
             var written = 0;
             try
             {
                 foreach (var plan in plans)
                 {
+                    CheckExpiry(expiry);
                     SetDacl(plan.Handle, plan.Replacement, true);
                     written++;
                     var actual = Descriptor(plan.Handle);
@@ -296,6 +303,7 @@ namespace UeDtLauncher
                         !EqualAcl(actual.DiscretionaryAcl, plan.Replacement))
                         throw new IOException("수정 후 권한을 확인할 수 없습니다.");
                 }
+                CheckExpiry(expiry);
             }
             catch
             {
@@ -373,12 +381,16 @@ namespace UeDtLauncher
 
         private static void SetDacl(SafeFileHandle handle, RawAcl acl, bool protect)
         {
-            var bytes = new byte[acl.BinaryLength];
-            acl.GetBinaryForm(bytes, 0);
+            var flags = ControlFlags.DiscretionaryAclPresent;
+            if (protect) flags |= ControlFlags.DiscretionaryAclProtected;
+            var descriptor = new RawSecurityDescriptor(flags, null, null, null, acl);
+            var bytes = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(bytes, 0);
             const uint protectedDacl = 0x80000000, unprotectedDacl = 0x20000000;
-            var result = SetSecurityInfo(handle, 1, DaclInformation | (protect ? protectedDacl : unprotectedDacl),
-                IntPtr.Zero, IntPtr.Zero, bytes, IntPtr.Zero);
-            if (result != 0) throw new Win32Exception((int)result);
+            // Set only this bound filesystem object's DACL. The Win32 ACL helper
+            // can propagate inheritable entries to unapproved children.
+            var result = NtSetSecurityObject(handle, DaclInformation | (protect ? protectedDacl : unprotectedDacl), bytes);
+            if (result != 0) throw new Win32Exception((int)RtlNtStatusToDosError(result));
         }
 
         private static Win32Exception LastError() { return new Win32Exception(Marshal.GetLastWin32Error()); }
@@ -420,9 +432,10 @@ namespace UeDtLauncher
         [DllImport("advapi32.dll")]
         private static extern uint GetSecurityInfo(SafeFileHandle file, int type, uint information, out IntPtr owner,
             out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr descriptor);
-        [DllImport("advapi32.dll")]
-        private static extern uint SetSecurityInfo(SafeFileHandle file, int type, uint information, IntPtr owner,
-            IntPtr group, byte[] dacl, IntPtr sacl);
+        [DllImport("ntdll.dll")]
+        private static extern int NtSetSecurityObject(SafeFileHandle file, uint information, byte[] descriptor);
+        [DllImport("ntdll.dll")]
+        private static extern uint RtlNtStatusToDosError(int status);
         [DllImport("advapi32.dll")]
         private static extern int GetSecurityDescriptorLength(IntPtr descriptor);
         [DllImport("kernel32.dll")]

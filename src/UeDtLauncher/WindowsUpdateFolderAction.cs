@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -13,6 +14,9 @@ internal static class WindowsUpdateFolderAction
     internal const string InstructionsName = "런처 폴더 권한 조치.txt";
     internal const string RunScript = "& \"$([Environment]::SystemDirectory)\\WindowsPowerShell\\v1.0\\powershell.exe\"" +
         " -NoProfile -ExecutionPolicy Bypass -File ";
+    internal const int Cancelled = 2;
+    internal const int TimedOut = 3;
+    private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromSeconds(90);
 
     internal static string RepairInstructions(string root, string account) =>
         "관리자 PowerShell에서 Windows ZIP의 준비 스크립트를 실행하세요.\n" +
@@ -26,64 +30,135 @@ internal static class WindowsUpdateFolderAction
             _ => PathArgument(sid)
         });
 
-    internal static string BuildElevationCommand(string root, string sid) =>
-        $"$folder={PathArgument(root)}; $sid={PathArgument(sid)};\r\n" +
+    internal static string SavedScriptCommand(string? directory) =>
+        RunScript + PathArgument(directory is null ? @".\repair-launcher-folder.ps1" : Path.Combine(directory, ScriptName));
+
+    internal static string BuildElevationCommand(string source, string hash, int size, string root, string sid, long expiry) =>
+        FormattableString.Invariant($"$source={PathArgument(source)}; $hash='{hash}'; $size={size};\r\n$folder={PathArgument(root)}; $sid={PathArgument(sid)}; $expiry={expiry};\r\n") +
         """
-        # Repair only the verified launcher's update folders for this Windows account.
+        # Verify the launcher helper, then run it from a private administrator directory.
         $ErrorActionPreference='Stop'
-        $env:PATH=[Environment]::SystemDirectory
-        $env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')
-        $temp=$null
+        $temp=$null; $target=$null; $private=$false
         try {
+            if ([DateTime]::UtcNow.Ticks -ge $expiry) { throw [TimeoutException]::new() }
             $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
             if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
                 throw '관리자 PowerShell이 필요합니다.'
             }
-            $systemTemp=[IO.Path]::Combine([IO.Directory]::GetParent([Environment]::SystemDirectory).FullName,'Temp')
+            $sha=[Security.Cryptography.SHA256]::Create()
+            $stream=[IO.File]::OpenRead($source)
+            try {
+                if ($stream.Length -ne $size) { throw '조치 파일 크기가 다릅니다.' }
+                $payload=([IO.BinaryReader]::new($stream)).ReadBytes($size)
+            } finally { $stream.Dispose() }
+            if ([BitConverter]::ToString($sha.ComputeHash($payload)).Replace('-','') -cne $hash) { throw '조치 파일 해시가 다릅니다.' }
+            $systemTemp=[IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Temp')
             if (([IO.File]::GetAttributes($systemTemp) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 throw 'Windows 임시 폴더가 링크입니다.'
             }
+            $admin=$identity.User.Value
             $security=[Security.AccessControl.DirectorySecurity]::new()
-            $security.SetOwner($identity.User)
-            $security.SetAccessRuleProtection($true,$false)
-            foreach ($allowed in @($identity.User,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
-                $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($allowed,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-            }
+            $security.SetSecurityDescriptorSddlForm("O:${admin}D:P(A;OICI;FA;;;${admin})(A;OICI;FA;;;SY)")
             $temp=[IO.Path]::Combine($systemTemp,'UeDtLauncher-'+[Guid]::NewGuid().ToString('N'))
-            [IO.Directory]::CreateDirectory($temp,$security) | Out-Null
+            [void][IO.Directory]::CreateDirectory($temp,$security)
             if (([IO.File]::GetAttributes($temp) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
                 [IO.Directory]::GetAccessControl($temp).GetSecurityDescriptorSddlForm('Access,Owner') -ne $security.GetSecurityDescriptorSddlForm('Access,Owner')) {
                 throw '관리자 전용 임시 폴더를 확인할 수 없습니다.'
             }
-            $env:TEMP=$temp
-            $env:TMP=$temp
+            $private=$true
+            $target=[IO.Path]::Combine($temp,'repair.ps1')
+            $writer=[IO.File]::Open($target,'CreateNew','Write','None')
+            try { $writer.Write($payload,0,$payload.Length) } finally { $writer.Dispose() }
+            $stream=[IO.File]::OpenRead($target)
+            try {
+                if ([BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') -cne $hash) {
+                    throw '관리자용 조치 파일 해시가 다릅니다.'
+                }
+                $env:TMP=$env:TEMP=$temp
+                & $target $folder $sid $expiry
+                exit $LASTEXITCODE
+            } finally { $stream.Dispose() }
+        } catch {
+            if ($_.Exception.GetBaseException() -is [TimeoutException]) {
+                Write-Output '❌ 관리자 확인 시간이 지났습니다.'
+                exit 3
+            }
+            Write-Output ('❌ 업데이트 폴더 권한 확인 실패 · ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+',' '))
+            exit 1
+        } finally {
+            if ($private) {
+                try { if ($target) { [IO.File]::Delete($target) }; [IO.Directory]::Delete($temp) } catch { }
+            }
+        }
+        """;
+
+    private static byte[] BuildProtectedScript() => [..Encoding.UTF8.Preamble.ToArray(), ..Encoding.UTF8.GetBytes(
+        """
+        param([string]$folder,[string]$sid,[long]$expiry)
+        $ErrorActionPreference='Stop'
+        $env:PATH=[Environment]::SystemDirectory
+        $env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')
+        try {
+            if ([DateTime]::UtcNow.Ticks -ge $expiry) { throw [TimeoutException]::new() }
             $code=@'
         """ + "\r\n" + ReadResource("WindowsLauncherFolderAcl.cs") + "\r\n" +
         """
         '@
             Add-Type -TypeDefinition $code
-            if (-not [UeDtLauncher.WindowsLauncherFolderAcl]::Apply($folder,$sid,$false,$true)) {
+            if (-not [UeDtLauncher.WindowsLauncherFolderAcl]::Apply($folder,$sid,$false,$true,$expiry)) {
                 Write-Output '❌ 권한 조치를 취소했습니다.'
                 exit 2
             }
             Write-Output '✅ 업데이트 폴더 권한 확인 완료'
             exit 0
         } catch {
+            if ($_.Exception.GetBaseException() -is [TimeoutException]) {
+                Write-Output '❌ 관리자 확인 시간이 지났습니다.'
+                exit 3
+            }
             Write-Output ('❌ 업데이트 폴더 권한 확인 실패 · ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+',' '))
             exit 1
-        } finally {
-            if ($temp -and [IO.Directory]::Exists($temp)) {
-                try { [IO.Directory]::Delete($temp) } catch { }
-            }
         }
-        """;
+        """)];
 
     internal static async Task<int> ElevateAsync(string root, string sid)
+    {
+        var expiry = DateTime.UtcNow.Add(ApprovalTimeout).Ticks;
+        var source = Path.Combine(Path.GetTempPath(), $"launcher-folder-action-{Guid.NewGuid():N}.ps1");
+        var payload = BuildProtectedScript();
+        using (var file = new FileStream(source, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            file.Write(payload);
+        try
+        {
+            var command = BuildElevationCommand(source, Convert.ToHexString(SHA256.HashData(payload)), payload.Length, root, sid, expiry);
+            return await WaitForElevationAsync(Task.Run(() => RunElevationAsync(command)), ApprovalTimeout.Add(TimeSpan.FromSeconds(5)))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            try { File.Delete(source); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    internal static async Task<int> WaitForElevationAsync(Task<int> operation, TimeSpan timeout)
+    {
+        try { return await operation.WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            // ShellExecute may still be waiting for the secure desktop. The command
+            // has its own expiry and cannot begin a repair after the deadline.
+            _ = operation.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return TimedOut;
+        }
+    }
+
+    private static async Task<int> RunElevationAsync(string command)
     {
         var system = Environment.SystemDirectory;
         var executable = Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe");
         RuntimeDataPolicy.CheckLinks(executable);
-        var command = BuildElevationCommand(root, sid);
         if (command.Length > 29000) throw new IOException("관리자 실행에 필요한 경로가 너무 깁니다.");
         var start = new ProcessStartInfo
         {
@@ -100,7 +175,7 @@ internal static class WindowsUpdateFolderAction
             await process.WaitForExitAsync().ConfigureAwait(false);
             return process.ExitCode;
         }
-        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { return 2; }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { return Cancelled; }
     }
 
     private static string PathArgument(string value) => value.All(character => character is >= ' ' and <= '~' and not '\'')

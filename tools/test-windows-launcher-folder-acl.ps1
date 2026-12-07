@@ -30,6 +30,15 @@ $add = $type.GetMethod('Add',$flags)
 $apply = $type.GetMethod('ApplyPlans',$flags)
 $handles = [Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
 $plans = [Activator]::CreateInstance($add.GetParameters()[4].ParameterType)
+$start = [Diagnostics.ProcessStartInfo]::new()
+$start.FileName = Join-Path ([Environment]::SystemDirectory) 'ping.exe'
+$start.Arguments = '-n 30 127.0.0.1'
+$start.WorkingDirectory = $root
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$holder = [Diagnostics.Process]::Start($start)
+$lockPath = Join-Path $state 'general.lock'
+$lock = [IO.File]::Open($lockPath,'CreateNew','ReadWrite','None')
 try {
     # Exercise the actual DACL transaction on caller-owned directories. The
     # public entry point separately requires an elevated administrator.
@@ -37,7 +46,19 @@ try {
         [void]$add.Invoke($null,[object[]]@([string]$path,$true,$account.PSObject.BaseObject,
             $handles.PSObject.BaseObject,$plans.PSObject.BaseObject))
     }
-    [void]$apply.Invoke($null,(,[object]$plans.PSObject.BaseObject))
+    [void]$add.Invoke($null,[object[]]@([string]$lockPath,$false,$account.PSObject.BaseObject,
+        $handles.PSObject.BaseObject,$plans.PSObject.BaseObject))
+    $before = (Get-Acl -LiteralPath $root).Sddl
+    $expired = $false
+    try {
+        [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[DateTime]::UtcNow.AddSeconds(-1).Ticks))
+    } catch {
+        $expired = $_.Exception.GetBaseException() -is [TimeoutException]
+    }
+    if (!$expired -or (Get-Acl -LiteralPath $root).Sddl -ne $before) {
+        throw 'The expired administrator command changed the folder.'
+    }
+    [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[long]0))
     foreach ($path in @($root,$state,$staging)) {
         $actual = Get-Acl -LiteralPath $path
         if (!$actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]) -ne $account) {
@@ -50,9 +71,13 @@ try {
         }
     }
     if ((Get-Acl -LiteralPath $sibling).Sddl -ne $siblingAcl) { throw 'The unrelated staging ACL changed.' }
-    Write-Output 'PASS: Windows PowerShell 5.1 preserved ownership, Users read/execute, and the unrelated staging ACL.'
+    if (!(Get-Acl -LiteralPath $lockPath).AreAccessRulesProtected) { throw 'The held state lock ACL was not updated.' }
+    Write-Output 'PASS: Windows PowerShell 5.1 repaired a working directory in use, preserved ownership and sibling ACL, and stopped expired repair.'
 } finally {
     foreach ($handle in $handles) { $handle.Dispose() }
+    $lock.Dispose()
+    if (!$holder.HasExited) { $holder.Kill(); $holder.WaitForExit() }
+    $holder.Dispose()
 }
 
 $shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
