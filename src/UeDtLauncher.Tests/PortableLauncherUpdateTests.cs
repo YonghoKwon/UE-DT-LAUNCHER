@@ -417,6 +417,7 @@ public sealed class PortableLauncherUpdateTests
 
     [Theory]
     [InlineData("D:\\Lab\r\nRelease.zip")]
+    [InlineData("D:\\Lab\r\n'@\r\nRelease.zip")]
     [InlineData("D:\\Lab\0Release.zip")]
     [InlineData("D:\\Lab\tRelease.zip")]
     [InlineData("D:\\Lab\u2028Release.zip")]
@@ -433,14 +434,21 @@ public sealed class PortableLauncherUpdateTests
     [InlineData(null, false)]
     [InlineData(@"D:\릴리스 폴더\파일 ' ’ ‘ ‚ ‛ $ ; , 묶음.zip", false)]
     [InlineData(@"D:\릴리스 폴더\파일 ' ’ ‘ ‚ ‛ $ ; , 묶음.zip", true)]
+    [InlineData(@"D:\릴리스 폴더\'@ 시작.zip", false)]
+    [InlineData(@"D:\릴리스 폴더\'@ 시작.zip", true)]
     public async Task WindowsFolderRepairBlockParsesAsOneInteractiveCommandInWindowsPowerShell51(string? zipPath, bool fillPlaceholder)
     {
         if (!OperatingSystem.IsWindows()) return;
         var block = WindowsUpdateFolderInstructions.Command(@"D:\Lab '‘’\Launcher", @"LAB\runner", fillPlaceholder ? null : zipPath);
+        var usesHereString = fillPlaceholder || zipPath is null;
         if (fillPlaceholder)
             block = block.Replace("\n<ZIP 전체 경로>\n", $"\n{zipPath}\n", StringComparison.Ordinal);
+        var lines = block.ReplaceLineEndings("\n").Split('\n');
+        if (usesHereString) Assert.Contains("'@", lines);
+        else Assert.DoesNotContain("'@", lines);
         var encodedBlock = Convert.ToBase64String(Encoding.UTF8.GetBytes(block));
         var encodedZip = Convert.ToBase64String(Encoding.UTF8.GetBytes(zipPath ?? "<ZIP 전체 경로>"));
+        var expectedType = usesHereString ? "SingleQuotedHereString" : "SingleQuoted";
         var parser = $$"""
             $ErrorActionPreference = 'Stop'
             if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 2 }
@@ -456,6 +464,7 @@ public sealed class PortableLauncherUpdateTests
             $originalZip = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{encodedZip}}'))
             if ($zipAssignment.Right -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
                 $zipAssignment.Right.Expression -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $zipAssignment.Right.Expression.StringConstantType.ToString() -ne '{{expectedType}}' -or
                 $zipAssignment.Right.Expression.Value -cne $originalZip) { exit 7 }
             $placeholderResult = @(& ($script.GetScriptBlock()))
             if ($placeholderResult.Count -ne 1 -or $placeholderResult[0] -notlike 'FAIL *') { exit 4 }
