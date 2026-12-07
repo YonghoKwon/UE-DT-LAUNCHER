@@ -72,7 +72,8 @@ class StorageFormatTests(unittest.TestCase):
             def deny_entry_is_dir(path):
                 if Path(path) != root:
                     return original_scandir(path)
-                entry = Mock(name=child.name, path=str(child))
+                entry = Mock(path=str(child))
+                entry.name = child.name
                 entry.is_dir.side_effect = PermissionError(13, 'private child denied', str(child))
                 scan = MagicMock()
                 scan.__enter__.return_value = scan
