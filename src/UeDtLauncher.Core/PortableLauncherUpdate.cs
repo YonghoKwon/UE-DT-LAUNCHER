@@ -747,8 +747,16 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         {
             try
             {
-                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Expected a regular launcher update directory.");
+                if ((attributes & FileAttributes.Directory) == 0)
+                {
+                    // A file collision is classified at the existing update operation.
+                    // This scan reports the ACLs of directories and rejects links.
+                    if (area is not null) return false;
+                    throw new IOException("Expected a regular launcher update directory.");
+                }
             }
             catch (FileNotFoundException) when (area is not null) { return false; }
             catch (DirectoryNotFoundException) when (area is not null) { return false; }
