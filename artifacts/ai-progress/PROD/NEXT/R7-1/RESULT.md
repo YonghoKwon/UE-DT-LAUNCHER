@@ -1,6 +1,6 @@
 # R7-1 Windows 런처 업데이트 폴더 권한
 
-- 작업일 2026-12-07. 실기 시작 기준은 `e717499f3c89a126d08a575ae3e33f4bacc3c022`였다. PR #124 머지 뒤 `origin/main` `afaa58ebea834f0a11526b75599db5d1919eb645`에 충돌 없이 리베이스했다.
+- 작업일 2026-12-07. 실기 시작 기준은 `e717499f3c89a126d08a575ae3e33f4bacc3c022`였다. PR #124 머지 뒤 `afaa58ebea834f0a11526b75599db5d1919eb645`에, PR #123 머지 뒤 `origin/main` `5f12d70875491b33a18980b56387c0331e89544b`에 각각 충돌 없이 리베이스했다.
 - [PR #125](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/125). Astra가 검토한 `263fb7f` 이후 사용자 결정에 따라 관리자 조치 안내 방식으로 변경했다. 아래의 초기 실기 GUI는 `7a51279ee1589b8ea8ee5a85c3036ab013d6edd2`에서 게시했다.
 - Windows 시험은 이 PC의 NTFS와 격리된 로컬 합성 배포를 사용한다. 회사 서버, 설치, 릴리스에는 변경을 적용하지 않았다.
 
