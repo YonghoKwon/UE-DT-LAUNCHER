@@ -16,11 +16,14 @@ launcher="$install_dir/UeDtLauncher"
 config="$HOME/uedt/pc/launcher.config.json"
 profile="$install_dir/company-enrollment.json"
 destination="$HOME/uedt/apps-new"
+export TMPDIR=/tmp
 ```
+
+`TMPDIR`는 런처가 시작되기 전에 지정합니다. `launcher-versions` 아래 활성 버전에서 실행할 때도 임시 파일은 슬롯 밖인 `/tmp`에 생성됩니다.
 
 ## 설치와 실행
 
-**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`를 준비합니다. 스크립트는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 설치기의 기본 위치를 사용할 경우 해당 폴더의 사용자 소유·쓰기 권한을 먼저 확인하세요.
+**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`, `run-linux-portable.sh`를 준비합니다. 설치기는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 설치기의 기본 위치를 사용할 경우 해당 폴더의 사용자 소유·쓰기 권한을 먼저 확인하세요.
 
 신규 등록은 서버에서 받은 `company-enrollment.json`을 실행 파일 옆에 둡니다. 새 PC나 새 설정으로 다시 등록하는 경우에는 [PC 등록](../enrollment.md#완전히-새로-등록하는-경우)의 이름과 요청 절차를 사용합니다. 상단 값 블록을 실행한 동일 Bash에서 다음 한 줄로 승인 해시를 입력합니다.
 
@@ -36,7 +39,7 @@ python3 "$installer" --archive "$archive" --sha256 "$sha" \
 스크립트는 승인된 해시, 아카이브 구조·ELF·기동과 지정 설정을 확인하고 런처를 준비합니다. 등록 전이면 표시된 `enroll prepare`와 `enroll finish`를 순서대로 사용하세요. [PC 등록](../enrollment.md#portable-등록)에서 실제 적용·완료 순서를 설명합니다. 이미 등록된 PC는 기존 설정을 지정하고 등록 프로필 인수를 생략할 수 있습니다. 쓰기 권한 문제는 사용자 전용 경로에서 해결하세요. 옵션 `--fix-permissions`는 지원 범위 내에서 설치 폴더 권한을 줄이고, `--allow-shared-dir`는 승인된 공유 폴더를 유지하는 별도 선택입니다. 해시·의존성·소유권 검사가 실패하면 같은 입력을 덮어쓰기 전에 원인을 확인합니다.
 
 ```bash
-"$install_dir/UeDtLauncher" run --config "$config"
+sh ./run-linux-portable.sh "$launcher" run --config "$config"
 ```
 
 `✅ 런처 준비` 또는 `❌ 설치 실패`를 실행 결과와 로그 경로로 기록합니다. 서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. CLI 진행에 파일 수·바이트, 검증 준비·적용, 429 대기가 표시됩니다. 429의 남은 시간은 마지막 이벤트 기준입니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
@@ -129,7 +132,7 @@ Portable을 터미널에서 실행하면 다운로드 백분율은 해당 파일
 운영자가 최초 한 번 교체를 지정했거나 설치기를 다시 실행할 경우 승인된 새 해시를 사용하고 기존 설정 경로를 지정하세요. 이전 작업이 끝났는지 확인합니다. 실패 시 설치기가 기존 실행 파일을 보존하거나 직전 파일을 복구하며, 자체 업데이트 시작 확인 실패 시 직전 정상판을 사용합니다. 현재 빌드를 확인하세요.
 
 ```bash
-"$HOME/uedt/launcher/UeDtLauncher" --build-info
+TMPDIR=/tmp "$HOME/uedt/launcher/UeDtLauncher" --build-info
 ```
 
 RPM 및 OS 서비스로 운영하는 PC는 [관리형](managed.md) 절차를 사용합니다.

@@ -50,11 +50,12 @@ def pack_linux(stage, temporary, output):
         with executable.open("rb") as stream:
             tar.addfile(member, stream)
     write_sidecar(archive)
-    installer = REPO / "scripts/install-linux-portable.py"
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as package:
         package.write(archive, archive.name)
         package.write(temporary / (archive.name + ".sha256"), archive.name + ".sha256")
-        package.writestr(installer.name, installer.read_bytes().replace(b"\r\n", b"\n"))
+        for name in ("install-linux-portable.py", "run-linux-portable.sh"):
+            script = REPO / "scripts" / name
+            package.writestr(name, script.read_bytes().replace(b"\r\n", b"\n"))
     with zipfile.ZipFile(output) as package:
         if package.testzip() is not None:
             raise ValueError("Linux portable ZIP failed CRC validation.")

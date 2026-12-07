@@ -153,7 +153,8 @@ internal sealed partial class AuthorityStore
     private void RequireWritableRoot()
     {
         if (inspectionLease is not null) throw new InvalidOperationException("This authority store was opened for read-only inspection.");
-        if (!CheckRoot()) throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
+        if (!AuthorityDisk.RetryWindowsStartupSharing("authority-commit-root", () => CheckRoot()))
+            throw new AuthorityRootException(AuthorityRootKind.Damaged, "Authority HEAD is missing.");
     }
 
     internal AuthorityCommitResult Commit(Func<AuthoritySnapshot, CommitPlan> makePlan)
@@ -464,7 +465,9 @@ internal sealed partial class AuthorityStore
             foreach (var name in dataDirectories)
             {
                 var directory = DataPath(name);
-                if (!Directory.Exists(directory)) throw new IOException("Authority directory is missing.");
+                // Directory.Exists collapses sharing, access and missing-path errors into false.
+                if (!File.GetAttributes(directory).HasFlag(FileAttributes.Directory))
+                    throw new IOException($"Authority data path must be a directory: {name}.");
                 AuthorityDisk.EnsureSupportedFileSystem(directory);
             }
             var snapshot = ReadSnapshot();

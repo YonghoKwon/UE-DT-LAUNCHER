@@ -117,7 +117,8 @@ def verify_enrollment(installed, config, invoke, root, server):
         prepare = next_command(output, "등록 전 PC: ")
         finish = next_command(output, "등록 승인 뒤: ")
         for command in (prepare, finish):
-            assert command[0] == str(installed) and command[command.index("--profile") + 1] == str(profile)
+            assert command[:3] == ["env", "TMPDIR=/tmp", str(installed)]
+            assert command[command.index("--profile") + 1] == str(profile)
         assert not config.exists() and sha256(profile) == profile_hash
 
         legacy = root / "old-enrollment"
@@ -182,6 +183,7 @@ def test(launcher, old_launcher, root, archive=None, server=None):
     assert not install.exists() and not config.exists()
     first = invoke()
     next_step = next_command(first, "등록 전 PC: ")
+    assert next_step[:3] == ["env", "TMPDIR=/tmp", str(installed)]
     assert next_step[next_step.index("--profile") + 1] == "./company-enrollment.json"
     assert "승인된 사내 등록 프로필을 받으세요" in first and "4294967296" in first
     assert os.access(str(installed), os.X_OK)
@@ -210,6 +212,7 @@ def test(launcher, old_launcher, root, archive=None, server=None):
     config_sha = sha256(config)
     updated = invoke()
     assert "2147483648" in updated and "기존 설정" in updated and "run --config" in updated
+    assert next_command(updated, "등록을 마친 PC: ") == ["env", "TMPDIR=/tmp", str(installed), "run", "--config", str(config)]
     assert "enroll prepare" not in updated and "enroll finish" not in updated
     assert sha256(installed) == sha256(launcher)
     assert sha256(install / (NAME + ".previous")) == old_sha

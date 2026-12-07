@@ -299,8 +299,9 @@ def main():
         else:
             return run(launcher, "run", "--no-launch", capture_result=True)
 
-    def update_diagnostic(binary):
-        result = json.loads(run(binary, "doctor", "--online", "--config", config, "--format", "json"))
+    def update_diagnostic(binary, *, online=False):
+        mode = "--online" if online else "--summary"
+        result = json.loads(run(binary, "doctor", mode, "--config", config, "--format", "json"))
         update = result["launcherUpdate"]
         return update["result"] if update["checkedUtc"] and update["result"] == update["reason"] else None
 
@@ -366,6 +367,10 @@ def main():
         if windows:
             close_window(running)
             assert launches[-1].wait(15) == 0
+        if args.observe_status:
+            # The GUI and doctor share the profile's catalog sequence state. Query
+            # online only after the update producer has finished using that profile.
+            assert update_diagnostic(launcher, online=True) == "ready"
 
     def gate_activate(active_version, rejected=None):
         def observed(snapshot):
@@ -389,15 +394,17 @@ def main():
             # A released bootstrap can still be 1.1.1 after activating this slot.
             # Issue the same direct active-executable query as the GUI's copied command.
             wait_for(lambda: update_diagnostic(active) == "up-to-date")
+        if windows:
+            close_window(active)
+            assert launches[-1].wait(15) == 0
+        if rejected is None:
+            assert update_diagnostic(active, online=True) == "up-to-date"
             report = run(active, "doctor", "--online", "--config", config, "--format", "text")
             assert "런처 업데이트 · " in report and " · up-to-date · up-to-date" in report
             if windows:
                 verify_copied_doctor_command(active)
             if args.observe_status and not windows:
                 assert f"런처 {active_version} 업데이트 적용됨" in result.stderr
-        if windows:
-            close_window(active)
-            assert launches[-1].wait(15) == 0
         confirmed = state()
         assert confirmed["acceptedAttempt"] and confirmed["trial"] is None
         assert build().split("+", 1)[0] == active_version

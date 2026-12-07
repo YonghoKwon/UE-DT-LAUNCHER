@@ -42,4 +42,4 @@ fi
 
 echo ""
 echo "Done. Run:"
-echo "  $OUTPUT/UeDtLauncher"
+printf '  TMPDIR=/tmp %q\n' "$OUTPUT/UeDtLauncher"

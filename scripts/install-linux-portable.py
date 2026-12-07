@@ -145,7 +145,7 @@ def check_elf(path, host, env, held_fds):
 
 def probe_launcher(payload, config, work, host, held_fds):
     extracted = work / "native"
-    env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C",
+    env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "TMPDIR": "/tmp",
            "HOME": str(work), "DOTNET_BUNDLE_EXTRACT_BASE_DIR": str(extracted)}
     check_elf(payload, host, env, held_fds)
     args = [str(payload), "--portable-install-info"]
@@ -440,7 +440,7 @@ def publish_launcher(directory, pinned, payload, inputs, permission):
 
 def print_next_steps(executable, config, configured, info, profile):
     if configured:
-        message("등록을 마친 PC: {} run --config {}".format(shlex.quote(str(executable)), shlex.quote(str(config))))
+        message("등록을 마친 PC: env TMPDIR=/tmp {} run --config {}".format(shlex.quote(str(executable)), shlex.quote(str(config))))
         return
     if info.get("enrollmentWizardVersion") != 1:
         message("등록 전 PC: 관리자에게 등록 마법사를 지원하는 승인 게시본을 요청한 뒤 다시 설치하세요.")
@@ -454,9 +454,9 @@ def print_next_steps(executable, config, configured, info, profile):
                "--name", "lab-pc01", "--output", str(work))
     finish = (str(executable), "enroll", "finish", "--profile", profile,
               "--session", str(work / "enrollment-session.json"), "--output", str(config))
-    message("등록 전 PC: " + " ".join(shlex.quote(arg) for arg in prepare))
+    message("등록 전 PC: env TMPDIR=/tmp " + " ".join(shlex.quote(arg) for arg in prepare))
     message("출력된 공개 요청 파일만 운영자에게 전달하고 승인 뒤 완료 명령을 실행하세요.")
-    message("등록 승인 뒤: " + " ".join(shlex.quote(arg) for arg in finish))
+    message("등록 승인 뒤: env TMPDIR=/tmp " + " ".join(shlex.quote(arg) for arg in finish))
 
 
 def main():
