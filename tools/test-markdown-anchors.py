@@ -60,7 +60,8 @@ class ShellBlockTests(unittest.TestCase):
         self.assertEqual([], list(shell_block_errors(
             '````text\n```bash\nssh remote\necho ready\n```\n````')))
         self.assertEqual([], list(shell_block_errors(
-            '```bash\nread -r value < "$input"\nprintf x | read -r value\nread -u 3 -r value\necho ready\n```')))
+            '```bash\nread -r value < "$input"\nprintf x | read -r value\nprintf x |\n    read -r value\n'
+            'read -u 3 -r value\nsudo -n true\necho ready\n```')))
         self.assertEqual([], list(shell_block_errors(
             "```bash\nsudo tee config <<'EOF'\nvalue=example\nEOF\n```")))
 

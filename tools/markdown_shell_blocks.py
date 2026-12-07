@@ -17,15 +17,19 @@ BASH_PROMPT = re.compile(
 BASH_HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1(?=\s|$)")
 
 
+def bash_tokens(line):
+    lexer = shlex.shlex(line, posix=True, punctuation_chars='|&;<>')
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
 def bash_prompt(line):
     if BASH_PROMPT.search(line):
         return True
     if not re.match(r'^\s*(?:read|sudo)\b', line):
         return False
     try:
-        lexer = shlex.shlex(line, posix=True, punctuation_chars='|&;<>')
-        lexer.whitespace_split = True
-        tokens = list(lexer)
+        tokens = bash_tokens(line)
     except ValueError:
         return True
     first_command = tokens[1:]
@@ -38,6 +42,15 @@ def bash_prompt(line):
     return not any(token in {'<', '<<', '<<<', '<&', '<>'} or re.fullmatch(r'-u[1-9]\d*', token)
                    or (token == '-u' and re.fullmatch(r'[1-9]\d*', next_token))
                    for token, next_token in zip(first_command, first_command[1:] + ['']))
+
+
+def is_piped_bash_read(line, previous):
+    if not re.match(r'^\s*read(?:\s|$)', line):
+        return False
+    try:
+        return bash_tokens(previous.rstrip().removesuffix('\\'))[-1:] in (['|'], ['|&'])
+    except ValueError:
+        return False
 
 
 def bash_command_lines(commands):
@@ -83,6 +96,8 @@ def check_block(language, lines):
     commands = [(number, line) for number, line in lines if line.strip() and not line.lstrip().startswith('#')]
     if prompt is bash_prompt:
         commands = list(bash_command_lines(commands))
-    for number, line in commands:
+    for index, (number, line) in enumerate(commands):
+        if prompt is bash_prompt and index > 0 and is_piped_bash_read(line, commands[index - 1][1]):
+            continue
         if prompt(line) and (len(commands) > 1 or line.rstrip().endswith(('\\', '`'))):
             yield number, 'put the interactive command on its own line in a separate block'
