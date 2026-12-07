@@ -3,9 +3,11 @@ configure_console()
 
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 
 spec = spec_from_file_location('distribution_maintenance', Path(__file__).with_name('test-distribution-maintenance.py'))
@@ -35,12 +37,68 @@ class StorageFormatTests(unittest.TestCase):
                 maintenance.verify_storage_format(root)
 
     def test_enumeration_permission_error_is_reported_without_its_path(self):
-        def deny_walk(path, *, onerror):
-            onerror(PermissionError(13, 'fixture denied', str(path)))
+        with patch.object(maintenance.os, 'scandir', side_effect=PermissionError(13, 'fixture denied', 'private-fixture-root')):
+            with self.assertRaisesRegex(RuntimeError, r'^Maintenance storage format inspection failed: enumeration/denied$'):
+                maintenance.verify_storage_format(Path('private-fixture-root'))
 
-        with patch.object(maintenance.os, 'walk', deny_walk), self.assertRaisesRegex(
-                RuntimeError, r'^Maintenance storage format inspection failed: enumeration/denied$'):
-            maintenance.verify_storage_format(Path('private-fixture-root'))
+    def test_child_with_database_cannot_be_skipped_when_status_access_is_denied(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            child = root / 'authority'
+            child.mkdir()
+            (child / 'bad.db').touch()
+            with self.assertRaisesRegex(RuntimeError, 'unexpected storage format'):
+                maintenance.verify_storage_format(root)
+
+            original_lstat = Path.lstat
+
+            def deny_child_status(path):
+                if path == child:
+                    raise PermissionError(13, 'private child denied', str(path))
+                return original_lstat(path)
+
+            with patch.object(Path, 'lstat', deny_child_status), self.assertRaisesRegex(
+                    RuntimeError, r'^Maintenance storage format inspection failed: status/denied$'):
+                maintenance.verify_storage_format(root)
+
+    def test_child_is_dir_error_does_not_hide_database(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            child = root / 'authority'
+            child.mkdir()
+            (child / 'bad.db').touch()
+            original_scandir = maintenance.os.scandir
+
+            def deny_entry_is_dir(path):
+                if Path(path) != root:
+                    return original_scandir(path)
+                entry = Mock(name=child.name, path=str(child))
+                entry.is_dir.side_effect = PermissionError(13, 'private child denied', str(child))
+                scan = MagicMock()
+                scan.__enter__.return_value = scan
+                scan.__iter__.return_value = [entry]
+                scan.__next__.side_effect = [entry]
+                return scan
+
+            with patch.object(maintenance.os, 'scandir', deny_entry_is_dir), self.assertRaisesRegex(
+                    RuntimeError, r'^Maintenance used an unexpected storage format: authority/file/other$'):
+                maintenance.verify_storage_format(root)
+
+    def test_symbolic_directory_is_not_traversed(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            link = root / 'linked'
+            link.mkdir()
+            (link / 'outside.db').touch()
+            original_lstat = Path.lstat
+
+            def classify_link(path):
+                if path == link:
+                    return SimpleNamespace(st_mode=stat.S_IFLNK)
+                return original_lstat(path)
+
+            with patch.object(Path, 'lstat', classify_link):
+                maintenance.verify_storage_format(root)
 
     def test_upload_status_atomic_residue_is_not_a_database(self):
         with TemporaryDirectory() as directory:

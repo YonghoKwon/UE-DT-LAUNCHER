@@ -1,5 +1,18 @@
-"""Check Markdown examples for hazards when pasted into an interactive shell."""
+"""Check common paste hazards in Markdown shell fences.
 
+PowerShell checks separated catch/finally/elseif/else and Read-Host,
+Get-Credential, runas and ssh prompts. Bash checks leading read and sudo,
+including simple assignment/redirection prefixes, and the SSH, launcher and
+server prompt commands below. Reads account for literal terminal devices,
+input redirections, and simple pipelines. Unquoted here-document operators
+outside comments mark data lines rather than commands.
+
+This line-oriented heuristic does not evaluate expansions, aliases,
+functions, or compound commands, or trace arbitrary file descriptors.
+Use the target shell to validate complex examples.
+"""
+
+import getopt
 import re
 import shlex
 
@@ -14,56 +27,91 @@ BASH_PROMPT = re.compile(
     r"|^\s*(?:\w+=\S+\s+)?\S+\s+(?:run\s+--(?!help\b)|console\s+--config)"
     r"|^\s*\S+\s+client\s+revoke\b(?![^\n]*--dry-run\b)"
 )
-BASH_HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1(?=\s|$)")
+BASH_TOKEN = re.compile(
+    r"""(?P<comment>\#.*)|(?P<operator><<-|&>>|&>|[|&;<>]+)"""
+    r"""|(?P<word>(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\|&;<>\\])+)"""
+    r"""|(?P<incomplete>['"\\].*)"""
+)
+BASH_ASSIGNMENT = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\+?=')
+BASH_LIST_OPERATOR = {';', '|', '||', '&', '&&', '|&'}
+BASH_INPUT_REDIRECTION = {'<', '<<', '<<-', '<<<', '<&', '<>'}
+BASH_TERMINAL = re.compile(r'/dev/(?:tty[a-zA-Z0-9]*|console|pts/\d+)')
+BASH_INHERITED_INPUT = {'/dev/stdin', '/dev/fd/0', '/proc/self/fd/0', '/proc/thread-self/fd/0'}
 
 
 def bash_tokens(line):
-    lexer = shlex.shlex(line, posix=True, punctuation_chars='|&;<>')
-    lexer.whitespace_split = True
-    return list(lexer)
+    return [token for token in BASH_TOKEN.finditer(line) if token.lastgroup != 'comment']
 
 
-def bash_prompt(line):
+def bash_word(token):
+    return shlex.split(token[0], comments=False)[0] if token.lastgroup == 'word' else token[0]
+
+
+def bash_first_command(tokens):
+    words = []
+    inputs = {}
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.lastgroup != 'operator':
+            words.append(token)
+            index += 1
+            continue
+        if token[0] in BASH_LIST_OPERATOR:
+            break
+        fd = '0'
+        if words and words[-1][0].isdigit() and words[-1].end() == token.start():
+            fd = words.pop()[0]
+        operand = tokens[index + 1] if index + 1 < len(tokens) else None
+        if token[0] in BASH_INPUT_REDIRECTION:
+            inputs[fd] = (token[0], bash_word(operand) if operand is not None else '')
+        index += 2
+    while words and BASH_ASSIGNMENT.match(words[0][0]):
+        words.pop(0)
+    return [bash_word(word) for word in words], inputs
+
+
+def bash_prompt(line, previous=''):
     if BASH_PROMPT.search(line):
         return True
-    if not re.match(r'^\s*(?:read|sudo)\b', line):
+    command, inputs = bash_first_command(bash_tokens(line))
+    if not command:
         return False
+    if command[0] == 'sudo':
+        return command[1:2] not in (['-n'], ['--non-interactive'])
+    if command[0] != 'read':
+        return False
+
     try:
-        tokens = bash_tokens(line)
-    except ValueError:
+        options, _ = getopt.getopt(command[1:], 'a:d:ei:n:N:p:rst:u:')
+    except getopt.GetoptError:
+        options = []
+    fd = '0'
+    for option, value in options:
+        if option == '-u' and value.isdigit():
+            fd = value
+    operation, source = inputs.get(fd, ('<&', fd))
+    if operation in {'<', '<>'} and BASH_TERMINAL.fullmatch(source):
         return True
-    first_command = tokens[1:]
-    for index, token in enumerate(first_command):
-        if token in {';', '|', '||', '&', '&&'}:
-            first_command = first_command[:index]
-            break
-    if tokens[0] == 'sudo':
-        return first_command[:1] not in (['-n'], ['--non-interactive'])
-    return not any(token in {'<', '<<', '<<<', '<&', '<>'} or re.fullmatch(r'-u[1-9]\d*', token)
-                   or (token == '-u' and re.fullmatch(r'[1-9]\d*', next_token))
-                   for token, next_token in zip(first_command, first_command[1:] + ['']))
-
-
-def is_piped_bash_read(line, previous):
-    if not re.match(r'^\s*read(?:\s|$)', line):
+    if (operation, source) != ('<&', '0') and not (operation in {'<', '<>'} and source in BASH_INHERITED_INPUT):
         return False
-    try:
-        return bash_tokens(previous.rstrip().removesuffix('\\'))[-1:] in (['|'], ['|&'])
-    except ValueError:
-        return False
+    prior = bash_tokens(previous.rstrip().removesuffix('\\'))
+    return not prior or prior[-1].lastgroup != 'operator' or prior[-1][0] not in {'|', '|&'}
 
 
 def bash_command_lines(commands):
-    delimiter = None
+    delimiters = []
     for number, line in commands:
-        if delimiter is not None:
-            if line.strip() == delimiter:
-                delimiter = None
+        if delimiters:
+            delimiter, strip_tabs = delimiters[0]
+            if (line.lstrip('\t') if strip_tabs else line) == delimiter:
+                delimiters.pop(0)
             continue
         yield number, line
-        heredoc = BASH_HEREDOC.search(line)
-        if heredoc:
-            delimiter = heredoc[2]
+        tokens = bash_tokens(line)
+        for marker, operand in zip(tokens, tokens[1:]):
+            if marker.lastgroup == 'operator' and marker[0] in {'<<', '<<-'} and operand.lastgroup == 'word':
+                delimiters.append((bash_word(operand), marker[0] == '<<-'))
 
 
 def shell_block_errors(body):
@@ -93,11 +141,11 @@ def check_block(language, lines):
     else:
         return
 
-    commands = [(number, line) for number, line in lines if line.strip() and not line.lstrip().startswith('#')]
     if prompt is bash_prompt:
-        commands = list(bash_command_lines(commands))
+        lines = list(bash_command_lines(lines))
+    commands = [(number, line) for number, line in lines if line.strip() and not line.lstrip().startswith('#')]
     for index, (number, line) in enumerate(commands):
-        if prompt is bash_prompt and index > 0 and is_piped_bash_read(line, commands[index - 1][1]):
-            continue
-        if prompt(line) and (len(commands) > 1 or line.rstrip().endswith(('\\', '`'))):
+        previous = commands[index - 1][1] if index > 0 else ''
+        interactive = bash_prompt(line, previous) if prompt is bash_prompt else prompt(line)
+        if interactive and (len(commands) > 1 or line.rstrip().endswith(('\\', '`'))):
             yield number, 'put the interactive command on its own line in a separate block'

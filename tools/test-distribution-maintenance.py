@@ -20,19 +20,24 @@ def verify_storage_format(authority_root):
                   'denied' if isinstance(error, PermissionError) else 'io-error')
         return RuntimeError(f'Maintenance storage format inspection failed: {operation}/{reason}')
 
-    def enumeration_failed(error):
-        raise inspection_failure('enumeration', error) from None
+    directories = [authority_root]
+    while directories:
+        directory = directories.pop()
+        try:
+            with os.scandir(directory) as entries:
+                children = [Path(entry.path) for entry in entries]
+        except OSError as error:
+            raise inspection_failure('enumeration', error) from None
 
-    for directory, folders, files in os.walk(authority_root, onerror=enumeration_failed):
-        for name in folders + files:
-            candidate = Path(directory) / name
-            if not candidate.match('*.db*'):
-                continue
+        for candidate in children:
             try:
                 mode = candidate.lstat().st_mode
             except OSError as error:
                 raise inspection_failure('status', error) from None
-            verify_storage_candidate(authority_root, candidate, mode)
+            if candidate.match('*.db*'):
+                verify_storage_candidate(authority_root, candidate, mode)
+            if stat.S_ISDIR(mode):
+                directories.append(candidate)
 
 
 def verify_storage_candidate(authority_root, candidate, mode):

@@ -45,6 +45,15 @@ class ShellBlockTests(unittest.TestCase):
     def test_prompts_get_their_own_block(self):
         for language, command in [('bash', 'read -r -p "Approval: " value'),
                                   ('bash', 'read -r value'),
+                                  ('bash', 'IFS= read -r value'),
+                                  ('bash', 'IFS+=":" read -r value'),
+                                  ('bash', '2>/dev/null IFS=" " read -r value'),
+                                  ('bash', 'read -r value </dev/tty'),
+                                  ('bash', '0<"/dev/console" read -r value'),
+                                  ('bash', 'read -u 3 -r value 3</dev/pts/7'),
+                                  ('bash', 'read -r value </dev/stdin'),
+                                  ('bash', 'read -r -p "-u3" value'),
+                                  ('bash', 'read -r value 3<"$input"'),
                                   ('bash', 'sudo dnf install example'),
                                   ('bash', '"$setup" key-backup --output signing.pem'),
                                   ('powershell', '$Id = Read-Host "Approval"'),
@@ -64,6 +73,24 @@ class ShellBlockTests(unittest.TestCase):
             'read -u 3 -r value\nsudo -n true\necho ready\n```')))
         self.assertEqual([], list(shell_block_errors(
             "```bash\nsudo tee config <<'EOF'\nvalue=example\nEOF\n```")))
+        self.assertEqual([], list(shell_block_errors(
+            "```bash\nsudo tee config <<- 'EOF'\n\tsudo is data\n\tEOF\n```")))
+        self.assertEqual([], list(shell_block_errors(
+            "```bash\nIFS= read -r -p 'literal < /dev/tty' value < \"$input\"\necho ready\n```")))
+
+    def test_heredoc_markers_in_comments_and_strings_do_not_hide_prompts(self):
+        for line in ('echo ready # <<EOF', 'echo "<<EOF is text"', "echo '<<EOF is text'"):
+            with self.subTest(line=line):
+                self.assertEqual([3], [line_number for line_number, _ in shell_block_errors(
+                    f'```bash\n{line}\nsudo dnf install example\necho done\n```')])
+
+    def test_explicit_terminal_overrides_pipe_input(self):
+        self.assertEqual([3], [line for line, _ in shell_block_errors(
+            '```bash\nprintf x |\n    IFS= read -r value </dev/tty\necho ready\n```')])
+
+    def test_quoted_pipe_is_not_a_read_input(self):
+        self.assertEqual([3], [line for line, _ in shell_block_errors(
+            "```bash\necho '|'\nIFS= read -r value\necho ready\n```")])
 
     def test_pwsh_requires_the_same_continuation_line(self):
         self.assertEqual([3], [line for line, _ in shell_block_errors(
