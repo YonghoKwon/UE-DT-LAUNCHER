@@ -455,7 +455,7 @@ def verify_temp_path(root):
         else:
             env["TMPDIR"] = requested
         result = subprocess.check_output(["sh", str(RUNNER), sys.executable, "-c",
-            "import os; print(os.environ['TMPDIR'])"], cwd=root, env=env, text=True, timeout=10)
+            "import os; print(os.environ['TMPDIR'])"], cwd=root, env=env, encoding="utf-8", timeout=10)
         assert result.rstrip("\n") == expected, (requested, result)
     invalid = subprocess.run(["sh", str(RUNNER), sys.executable, "-c", "raise SystemExit(0)"],
                              cwd=root, env=dict(os.environ, TMPDIR="missing directory"), capture_output=True, timeout=10)
