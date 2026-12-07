@@ -44,8 +44,11 @@ class ShellBlockTests(unittest.TestCase):
 
     def test_prompts_get_their_own_block(self):
         for language, command in [('bash', 'read -r -p "Approval: " value'),
+                                  ('bash', 'read -r value'),
+                                  ('bash', 'sudo dnf install example'),
                                   ('bash', '"$setup" key-backup --output signing.pem'),
-                                  ('powershell', '$Id = Read-Host "Approval"')]:
+                                  ('powershell', '$Id = Read-Host "Approval"'),
+                                  ('powershell', '$Credential = Get-Credential')]:
             with self.subTest(command=command):
                 self.assertEqual([3], [line for line, _ in shell_block_errors(
                     f'~~~{language}\n# setup\n{command}\necho ready\n~~~')])
@@ -56,6 +59,14 @@ class ShellBlockTests(unittest.TestCase):
             '```bash\nwhile IFS= read -r -d "" file; do\n    echo "$file"\ndone\n```')))
         self.assertEqual([], list(shell_block_errors(
             '````text\n```bash\nssh remote\necho ready\n```\n````')))
+        self.assertEqual([], list(shell_block_errors(
+            '```bash\nread -r value < "$input"\nprintf x | read -r value\nread -u 3 -r value\necho ready\n```')))
+        self.assertEqual([], list(shell_block_errors(
+            "```bash\nsudo tee config <<'EOF'\nvalue=example\nEOF\n```")))
+
+    def test_pwsh_requires_the_same_continuation_line(self):
+        self.assertEqual([3], [line for line, _ in shell_block_errors(
+            '```pwsh\ntry { Do-Work }\nfinally { Reset-Work }\n```')])
 
 
 if __name__=='__main__':unittest.main()

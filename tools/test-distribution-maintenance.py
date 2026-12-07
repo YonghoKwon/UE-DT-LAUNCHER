@@ -15,27 +15,43 @@ UPLOAD_STATUS_TEMP = re.compile(r'\.([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json)\.[0
 
 
 def verify_storage_format(authority_root):
-    for candidate in authority_root.rglob('*.db*'):
-        # Match JsonFiles' atomic name for a validated UploadStatusProjection ID.
-        # A nonce starting with db is unrelated to the final document's name.
-        temporary = UPLOAD_STATUS_TEMP.fullmatch(candidate.name)
-        if (candidate.parent == authority_root / 'upload-status' and temporary
-                and not candidate.with_name(temporary[1]).match('*.db*')
-                and stat.S_ISREG(candidate.lstat().st_mode)):
-            continue
-        relative = candidate.relative_to(authority_root)
-        area = relative.parts[0] if len(relative.parts) > 1 and relative.parts[0] in {
-            'authority', 'client-contacts', 'processing', 'public', 'retention', 'upload-status',
-        } else 'root-or-other'
-        try:
-            mode = candidate.lstat().st_mode
-            kind = 'file' if stat.S_ISREG(mode) else 'directory' if stat.S_ISDIR(mode) else 'other'
-        except OSError:
-            kind = 'unavailable'
-        # Report the shape of the match without storing the name or private fixture paths.
-        suffix = candidate.name.lower().partition('.db')[2]
-        shape = 'atomic-json' if temporary else 'atomic-temp' if suffix.endswith('.tmp') else 'other'
-        raise RuntimeError(f'Maintenance used an unexpected storage format: {area}/{kind}/{shape}')
+    def inspection_failure(operation, error):
+        reason = ('missing' if isinstance(error, FileNotFoundError) else
+                  'denied' if isinstance(error, PermissionError) else 'io-error')
+        return RuntimeError(f'Maintenance storage format inspection failed: {operation}/{reason}')
+
+    def enumeration_failed(error):
+        raise inspection_failure('enumeration', error) from None
+
+    for directory, folders, files in os.walk(authority_root, onerror=enumeration_failed):
+        for name in folders + files:
+            candidate = Path(directory) / name
+            if not candidate.match('*.db*'):
+                continue
+            try:
+                mode = candidate.lstat().st_mode
+            except OSError as error:
+                raise inspection_failure('status', error) from None
+            verify_storage_candidate(authority_root, candidate, mode)
+
+
+def verify_storage_candidate(authority_root, candidate, mode):
+    # Match JsonFiles' atomic name for a validated UploadStatusProjection ID.
+    # A nonce starting with db is unrelated to the final document's name.
+    temporary = UPLOAD_STATUS_TEMP.fullmatch(candidate.name)
+    if (candidate.parent == authority_root / 'upload-status' and temporary
+            and not candidate.with_name(temporary[1]).match('*.db*')
+            and stat.S_ISREG(mode)):
+        return
+    relative = candidate.relative_to(authority_root)
+    area = relative.parts[0] if len(relative.parts) > 1 and relative.parts[0] in {
+        'authority', 'client-contacts', 'processing', 'public', 'retention', 'upload-status',
+    } else 'root-or-other'
+    kind = 'file' if stat.S_ISREG(mode) else 'directory' if stat.S_ISDIR(mode) else 'other'
+    # Report the shape of the match without storing the name or private fixture paths.
+    suffix = candidate.name.lower().partition('.db')[2]
+    shape = 'atomic-json' if temporary else 'atomic-temp' if suffix.endswith('.tmp') else 'other'
+    raise RuntimeError(f'Maintenance used an unexpected storage format: {area}/{kind}/{shape}')
 
 
 def main():

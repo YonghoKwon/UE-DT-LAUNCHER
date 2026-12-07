@@ -132,53 +132,63 @@ find_server_paths
 
 `✅`이면 로그의 세 값을 상단 서버 값 블록에 옮깁니다. 후보가 여러 개면 사용자 서비스의 `systemctl --user status ue-dt-distribution.service`와 설치 인계서에서 활성 설치를 대조합니다. 권한 또는 저장소 오류는 로그를 확인합니다.
 
-문서 상단의 서버 값 블록을 실행합니다. 후보 번들의 승인 해시와 내부 해시를 확인한 뒤 점검 도구를 사용합니다.
+같은 Bash에서 서버 값 블록을 실행한 뒤 아래 사전 점검을 붙여 넣습니다. 후보 번들의 승인 해시와 내부 해시를 검증하고, 빠진 값과 경로를 점검한 뒤 기준 버전을 확인합니다. 점검 중 SITE_HEAD가 비어 있으면 서버 설정에서 계산합니다. 등록 상태와 런처 권한 표는 표시된 로그에서 확인합니다. 오래 접속하지 않았거나 기록이 없는 ID는 관리자에게 전달합니다. 기본 대상은 폐기되지 않은 등록 PC 전체입니다. 일부 PC만 검사하려면 PC_IDS에 ID를 공백이나 쉼표로 구분해 넣습니다.
 
 ```bash
-prepare_rollout_check() {
-    local work name log
+prepare_rollout_check() (
+    set -o pipefail
+    umask 077
     name=ue-dt-server-rhel84.tar.gz
-    work=$(umask 077; mktemp -d "$HOME/uedt-check.XXXXXXXX") || { printf '❌ 서버 점검 작업 폴더 생성 실패\n'; return 1; }
-    log="$work/verify.log"
-    if ( [[ $SHA =~ ^[0-9a-fA-F]{64}$ && -d $SITE_UPLOAD && -O $SITE_UPLOAD && ! -L $SITE_UPLOAD &&
-             -f $SITE_UPLOAD/$name && -O $SITE_UPLOAD/$name && ! -L $SITE_UPLOAD/$name ]] &&
-         cp --no-dereference -- "$SITE_UPLOAD/$name" "$work/$name" &&
-         cd -- "$work" && [[ -f $name && ! -L $name ]] &&
-         printf '%s  %s\n' "${SHA,,}" "$name" | sha256sum --strict --check --quiet &&
-         tar --no-same-owner -xzf "$name" &&
-         cd -- ue-dt-server-rhel84 && sha256sum --strict --check --quiet SHA256SUMS ) >"$log" 2>&1; then
-        CHECK_BUNDLE="$work/ue-dt-server-rhel84"
-        server="$CHECK_BUNDLE/server-linux-x64/UeDtLauncher.DistributionServer"
-        printf '✅ 점검 도구 검증 · %s\n' "$log"
-    else
-        printf '❌ 점검 도구 검증 · 승인 해시와 업로드 경로 확인 · %s\n' "$log"
+    home=$(cd -P -- "$HOME" && pwd -P) || return 1
+    safe_check_home() {
+        local mode
+        [[ -d $home && -O $home && ! -L $home && $(realpath -e -- "$home") == "$home" ]] &&
+            mode=$(stat -c %a -- "$home") && (( (8#$mode & 022) == 0 ))
+    }
+    if ! safe_check_home; then
+        printf '❌ 서버 점검 · 운영자 홈 소유권과 쓰기 권한을 확인하세요.\n'
         return 1
     fi
-}
-unset CHECK_BUNDLE server
+    work=$(mktemp -d "$home/uedt-check.XXXXXXXX") || { printf '❌ 서버 점검 작업 폴더 생성 실패\n'; return 1; }
+    log=$(mktemp "$home/uedt-check-log.XXXXXXXX.log") || { printf '❌ 서버 점검 로그 생성 실패 · %s\n' "$work"; return 1; }
+    identity=$(stat -c '%d:%i' -- "$work") || { printf '❌ 점검 작업 폴더 확인 실패 · %s\n' "$work"; return 1; }
+    bundle="$work/ue-dt-server-rhel84"
+    server="$bundle/server-linux-x64/UeDtLauncher.DistributionServer"
+    if ! ( [[ $SHA =~ ^[0-9a-fA-F]{64}$ && -d $SITE_UPLOAD && -O $SITE_UPLOAD && ! -L $SITE_UPLOAD &&
+              -f $SITE_UPLOAD/$name && -O $SITE_UPLOAD/$name && ! -L $SITE_UPLOAD/$name ]] &&
+           cp --no-dereference -- "$SITE_UPLOAD/$name" "$work/$name" &&
+           cd -- "$work" && [[ -f $name && ! -L $name ]] &&
+           printf '%s  %s\n' "${SHA,,}" "$name" | sha256sum --strict --check --quiet &&
+           tar --no-same-owner -xzf "$name" &&
+           cd -- ue-dt-server-rhel84 && sha256sum --strict --check --quiet SHA256SUMS ) >"$log" 2>&1; then
+        printf '❌ 점검 도구 검증 · 작업 폴더 %s · 로그 %s\n' "$work" "$log"
+        return 1
+    fi
+
+    clients=()
+    if [[ -n ${PC_IDS-} ]]; then clients=(--clients "$PC_IDS"); fi
+    if ! ( source "$bundle/tools/uedt-check-env" &&
+           "$server" overview --rollout-check --expect "$BASE" --active "$SITE_ACTIVE" --config "$SITE_CONFIG" "${clients[@]}" &&
+           roster=$(mktemp "$home/uedt-client-report.XXXXXXXX.log") &&
+           printf '등록 상태 로그 · %s\n' "$roster" &&
+           { "$server" client list --config "$SITE_CONFIG" && "$server" client stale --config "$SITE_CONFIG"; } >"$roster" 2>&1 ) 2>&1 | tee -a "$log"; then
+        printf '❌ 서버 사전 점검 · 작업 폴더 %s · 로그 %s\n' "$work" "$log"
+        return 1
+    fi
+
+    if ! safe_check_home ||
+       [[ $work != "$home"/uedt-check.???????? || ! -d $work || ! -O $work || -L $work ||
+          $(realpath -e -- "$work") != "$work" || $(stat -c '%d:%i' -- "$work") != "$identity" ]] ||
+       ! rm -rf --one-file-system -- "$work"; then
+        printf '❌ 작업 폴더 정리 · 작업 폴더 %s · 로그 %s\n' "$work" "$log"
+        return 1
+    fi
+    rm -f -- "$log" || { printf '❌ 점검 로그 정리 · %s\n' "$log"; return 1; }
+)
 prepare_rollout_check
 ```
 
-다음 블록은 빠진 값과 잘못된 경로를 모아 보여 줍니다. SITE_HEAD가 비어 있으면 같은 Bash에 계산한 경로를 채웁니다.
-
-```bash
-source "${CHECK_BUNDLE:?점검 도구 검증을 먼저 실행하세요}/tools/uedt-check-env"
-```
-
-반영 전에는 기준 버전을 점검합니다. 후보 실행 파일은 조회에 사용하고 실제 서비스는 활성 게시 경로로 대조합니다.
-
-```bash
-"$server" overview --rollout-check --expect "$BASE" --active "$SITE_ACTIVE" --config "$SITE_CONFIG"
-```
-
-정상이면 ✅와 로그 경로를 표시합니다. 실패하면 로그에서 서비스, 서버 버전, 두 OS의 권장판과 등록별 권한·인증 자격을 확인합니다. 폐기되지 않은 등록 PC를 모두 점검합니다. 일부 PC만 별도로 확인할 때는 `PC_IDS`에 ID를 공백이나 쉼표로 구분해 적고 조회 명령에 `--clients "$PC_IDS"`를 추가합니다.
-
-```bash
-"$server" client list --config "$SITE_CONFIG"
-"$server" client stale --config "$SITE_CONFIG"
-```
-
-등록 목록은 상태와 런처 권한을 표로 표시합니다. 오래 접속하지 않았거나 기록이 없는 ID는 관리자에게 전달합니다. 같은 주소를 쓰는 후보는 공용 IP나 NAT 사용 여부도 확인합니다.
+성공하면 이번에 만든 점검 폴더를 정리합니다. 실패하면 폴더와 로그 경로를 표시합니다. 로그에서 환경 값, 서버 버전, 양 OS 권장판, 등록 권한을 확인한 뒤 사전 점검을 다시 실행합니다.
 
 ## 서버 한 줄 반영
 
@@ -397,11 +407,26 @@ PC2의 1.1.4 런처가 시작할 때 폴더 권한에 막혔다면, 관리자 `O
 1.1.5가 활성화되면 실제 실행 계정에서 부트스트랩 폴더에 대한 읽기 전용 판정을 확인합니다.
 
 ```powershell
-$Slot = (Read-LauncherSlotState).active
-$Doctor = if ($Slot.version -eq $V) { Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($Slot.manifestHash)\UeDtLauncher.exe" } else { $Launcher }
-$AclDoctorLog = New-LauncherCheckLog 'update-folder-doctor'
-& $Doctor --powershell doctor --update-folder 2>&1 | Out-File -LiteralPath $AclDoctorLog -Encoding utf8
-if ($LASTEXITCODE -eq 0) { "✅ 업데이트 폴더 권한 · $AclDoctorLog" } else { "❌ 업데이트 폴더 권한 · $AclDoctorLog" }
+& {
+    $ErrorActionPreference = 'Stop'
+    $AclDoctorLog = $null
+    try {
+        $Slot = (Read-LauncherSlotState).active
+        $Doctor = if ($Slot.version -eq $V) {
+            Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$V-$($Slot.manifestHash)\UeDtLauncher.exe"
+        } else { $Launcher }
+        if (!(Test-Path -LiteralPath $Doctor -PathType Leaf)) { throw '런처 진단 EXE를 찾을 수 없습니다.' }
+        $AclDoctorLog = New-LauncherCheckLog 'update-folder-doctor'
+        [IO.File]::Open($AclDoctorLog, 'CreateNew', 'Write', 'None').Dispose()
+        $global:LASTEXITCODE = $null
+        & $Doctor --powershell doctor --update-folder 2>&1 |
+            Out-File -LiteralPath $AclDoctorLog -Encoding utf8 -ErrorAction Stop
+        $DoctorExit = $global:LASTEXITCODE
+        if ($null -eq $DoctorExit) { throw '런처 진단 종료 코드를 받지 못했습니다.' }
+        if ($DoctorExit -ne 0) { throw "업데이트 폴더 권한 · 종료 코드 $DoctorExit" }
+        "✅ 업데이트 폴더 권한 · $AclDoctorLog"
+    } catch { Write-LauncherCheckFailure $_ $AclDoctorLog }
+}
 ```
 
 권한을 조치한 뒤에도 자동 업데이트를 준비할 수 없고 활성·대기·시험 슬롯이 비어 있으면 [직접 교체](#자동-업데이트-실패-시-직접-교체)를 사용합니다.
@@ -424,7 +449,7 @@ if ($LASTEXITCODE -eq 0) { "✅ 업데이트 폴더 권한 · $AclDoctorLog" } e
 "$HOME/bin/uedt-clean-logs"
 ```
 
-결과는 ✅와 이동·삭제 개수, 보관 위치를 표시합니다. 기본값은 최근 20개이며 `--keep 30`처럼 바꿀 수 있습니다. 실패하면 운영 계정 홈과 `~/uedt-update-logs/checks`의 권한을 확인합니다. 반영 로그와 키 백업은 별도 경로에 보존됩니다.
+결과는 ✅와 이동·삭제 개수, 보관 위치를 표시합니다. 기본값은 최근 20개이며 `--keep 30`처럼 바꿀 수 있습니다. 실패하면 운영 계정 홈과 `~/uedt-update-logs/checks`의 권한을 확인합니다. 점검용 번들 폴더는 사전 점검이 끝날 때 직접 정리합니다. 이 로그 도구의 정리 범위는 overview와 경로 찾기 로그입니다. 반영 기록, 번들 원본과 키 백업은 별도 경로에 보존됩니다.
 
 ## 서버 원복
 
@@ -526,12 +551,15 @@ try {
         $DoctorExe = Join-Path (Split-Path -Parent $Launcher) "launcher-versions\$($State.active.version)-$($State.active.manifestHash)\UeDtLauncher.exe"
     }
     if (!(Test-Path -LiteralPath $DoctorExe -PathType Leaf)) { throw '실행 중인 런처의 경로를 확인하세요.' }
+    $global:LASTEXITCODE = $null
     $buildJson = & $DoctorExe --build-info 2>> $DoctorLog | Out-String
-    $buildExit = $LASTEXITCODE
+    $buildExit = $global:LASTEXITCODE
+    $global:LASTEXITCODE = $null
     $localJson = & $DoctorExe --powershell doctor --summary --config $Config --format json 2>> $DoctorLog | Out-String
-    $localExit = $LASTEXITCODE
+    $localExit = $global:LASTEXITCODE
+    $global:LASTEXITCODE = $null
     $onlineJson = & $DoctorExe --powershell doctor --online --config $Config --format json 2>> $DoctorLog | Out-String
-    $onlineExit = $LASTEXITCODE
+    $onlineExit = $global:LASTEXITCODE
     "build exit=$buildExit`n$buildJson`nsummary exit=$localExit`n$localJson`nonline exit=$onlineExit`n$onlineJson" |
         Add-Content -LiteralPath $DoctorLog -Encoding utf8 -ErrorAction Stop
     if ($buildExit -ne 0 -or $localExit -ne 0 -or $onlineExit -ne 0) { throw '빌드 정보 또는 doctor 종료 코드를 확인하세요.' }

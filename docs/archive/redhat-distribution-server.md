@@ -16,6 +16,9 @@ RHEL DVD ISO가 있거나 사내 오프라인 yum/dnf 미러가 있으면 그걸
 
 ```bash
 sudo mkdir -p /mnt/rhel8
+```
+
+```bash
 sudo mount -o loop /path/to/rhel-8.x-x86_64-dvd.iso /mnt/rhel8
 ```
 
@@ -41,8 +44,17 @@ Nginx 모듈 확인 및 설치:
 
 ```bash
 sudo dnf clean all
+```
+
+```bash
 sudo dnf module list nginx
+```
+
+```bash
 sudo dnf module enable nginx:1.14 -y
+```
+
+```bash
 sudo dnf install nginx -y
 ```
 
@@ -57,7 +69,13 @@ sudo dnf install nginx -y
 ```bash
 mkdir -p ~/nginx-rpms
 cd ~/nginx-rpms
+```
+
+```bash
 sudo dnf install dnf-plugins-core -y
+```
+
+```bash
 sudo dnf download --resolve --alldeps nginx
 ```
 
@@ -200,10 +218,25 @@ RHEL 8.4에서 `htpasswd` 명령이 없다면 `httpd-tools` 패키지가 필요�
 
 ```bash
 sudo dnf install -y nginx httpd-tools
+```
+
+```bash
 sudo htpasswd -c /etc/nginx/.htpasswd-developer devuser1
+```
+
+```bash
 sudo htpasswd /etc/nginx/.htpasswd-developer devuser2
+```
+
+```bash
 sudo nginx -t
+```
+
+```bash
 sudo systemctl enable --now nginx
+```
+
+```bash
 sudo systemctl reload nginx
 ```
 
@@ -213,8 +246,17 @@ RHEL에서 SELinux가 enforcing이면 Nginx가 `/srv/ue-dt-updates`를 읽지 �
 
 ```bash
 sudo mkdir -p /srv/ue-dt-updates
+```
+
+```bash
 sudo chown -R nginx:nginx /srv/ue-dt-updates
+```
+
+```bash
 sudo semanage fcontext -a -t httpd_sys_content_t '/srv/ue-dt-updates(/.*)?'
+```
+
+```bash
 sudo restorecon -Rv /srv/ue-dt-updates
 ```
 
@@ -228,7 +270,13 @@ sudo dnf install -y policycoreutils-python-utils
 
 ```bash
 sudo firewall-cmd --permanent --add-service=http
+```
+
+```bash
 sudo firewall-cmd --permanent --add-service=https
+```
+
+```bash
 sudo firewall-cmd --reload
 ```
 

@@ -152,6 +152,7 @@ portable 등록의 기본 폴더는 `%LOCALAPPDATA%\UE-DT Launcher\profiles\<has
 ```powershell
 Get-Location
 Get-Item -LiteralPath $launcher, $config
+$global:LASTEXITCODE = $null
 & $launcher --powershell list --config $config | ForEach-Object { ConvertFrom-Json $_ }
 & $launcher --powershell status --config $config | ForEach-Object { ConvertFrom-Json $_ }
 & $launcher --powershell status --config $config --format json | Out-String | ConvertFrom-Json
@@ -240,7 +241,7 @@ Windows Administrators가 소유한 공용 런처 폴더에서도 실제 실행 
             Expand-Archive -LiteralPath $copy -DestinationPath $expanded
             $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
             $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
-            if ($LASTEXITCODE -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
+            if ($global:LASTEXITCODE -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
         } finally {
             Pop-Location
         }
@@ -285,8 +286,9 @@ $Stage = Join-Path $Work ('stage-' + [Guid]::NewGuid().ToString('N'))
 $Candidate = Join-Path $Stage $ExeName
 if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'ZIP에 지정한 에디션의 실행 파일이 없습니다.' }
 Get-ChildItem -LiteralPath $Stage
+$global:LASTEXITCODE = $null
 & $Candidate --build-info | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
+if ($global:LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
 ```
 
 압축 오류가 나면 ZIP을 다시 받아 새 staging에서 시작합니다. 최초 배치에서는 관리자 또는 사용자 폴더 소유자가 다음을 실행합니다. 공용 폴더는 실제 실행 계정에 읽기·실행 권한을 부여하세요.
@@ -317,8 +319,9 @@ $Backup = $Target + '.previous-' + $Stamp
 [IO.File]::Copy($Candidate, $Pending, $false)
 [IO.File]::Replace($Pending, $Target, $Backup)
 $Backup
+$global:LASTEXITCODE = $null
 & $Target --build-info | Out-Host
-if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 읽을 수 없습니다. 아래 원복을 확인하세요.' }
+if ($global:LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 읽을 수 없습니다. 아래 원복을 확인하세요.' }
 ```
 
 교체에 실패하면 EXE 사용 여부, NTFS 볼륨과 쓰기 권한을 확인합니다. 새 EXE에 문제가 있으면 알림 영역에서 종료하고 같은 PowerShell에서 `[IO.File]::Replace($Backup, $Target, ($Target + '.failed-' + $Stamp))`로 방금 확보한 이전 파일을 복원합니다. 일반 실행 계정으로 돌아와 바로가기를 연 뒤 **연결 진단**에서 온라인 조회를 확인하세요. 공용 EXE가 있는 드라이브와 별도로 현재 계정의 LocalAppData·TEMP에도 접근하고 쓸 수 있어야 합니다. C:가 제한된 PC는 관리자가 이 계정에 접근 가능한 프로필·임시 경로를 준비한 후 등록합니다.
@@ -336,11 +339,17 @@ if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 �
 
 ```powershell
 & {
+    $ErrorActionPreference = 'Stop'
+    if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw '런처 EXE를 찾을 수 없습니다.' }
+    $global:LASTEXITCODE = $null
     & $launcher --powershell install-location show --config $config |
         ForEach-Object { ConvertFrom-Json $_ } | Select-String '설치'
-    $locationExit = $LASTEXITCODE
+    $locationExit = $global:LASTEXITCODE
+    if ($null -eq $locationExit) { throw '런처 종료 코드를 받지 못했습니다.' }
+    $global:LASTEXITCODE = $null
     & $launcher --powershell list --config $config --format json | Out-String | ConvertFrom-Json
-    $listExit = $LASTEXITCODE
+    $listExit = $global:LASTEXITCODE
+    if ($null -eq $listExit) { throw '런처 종료 코드를 받지 못했습니다.' }
     "install-location=$locationExit list=$listExit"
 }
 ```
@@ -350,8 +359,10 @@ if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 �
 Windows PowerShell 5.1의 직접 텍스트 파이프는 현재 콘솔의 코드 페이지를 사용합니다. CP949와 UTF-8에서는 아래 절차를 설정 변경 없이 사용할 수 있습니다. 한글을 지원하지 않는 코드 페이지에서는 위의 `--powershell` 예시를 사용하세요. JSON 문서와 `--output` 파일은 UTF-8입니다.
 
 ```powershell
+$global:LASTEXITCODE = $null
 & $launcher list --config $config | Select-String '권장'
-$listExit = $LASTEXITCODE
+$listExit = $global:LASTEXITCODE
+if ($null -eq $listExit) { throw '런처 종료 코드를 받지 못했습니다.' }
 ```
 
 스크립트에서 `ProcessStartInfo`로 자식 프로세스의 stdout·stderr를 UTF-8로 읽을 때는 같은 자식에게 `UE_DT_OUTPUT_ENCODING=utf-8`을 전달하세요. 부모 셸의 코드 페이지를 바꿀 필요는 없습니다.

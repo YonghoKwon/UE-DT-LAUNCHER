@@ -13,7 +13,9 @@ synthetic operator account, and opens no host port.
 $publish = Join-Path $env:TEMP ('uedt-cutover-' + [guid]::NewGuid().ToString('N'))
 $nginx = (Resolve-Path 'packaging/linux/dt-setup/nginx').Path
 $case = (Resolve-Path 'tools/docker/prod-server/enroll/test-observation-cutover.py').Path
+$global:LASTEXITCODE = $null
 dotnet publish src/UeDtLauncher/UeDtLauncher.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o "$publish/linux"
+$global:LASTEXITCODE = $null
 dotnet publish src/UeDtLauncher.DistributionServer -c Release -r linux-x64 --self-contained true -o "$publish/server"
 docker build -f tools/docker/prod-server/dt-setup.Dockerfile -t uedt-observation-rocky .
 docker run --rm --mount "type=volume,target=/fixture" --mount "type=bind,source=$publish,target=/published,readonly" --mount "type=bind,source=$nginx/cutover/ue-dt-updates.conf,target=/fixture-cutover.conf,readonly" --mount "type=bind,source=$nginx/uedt-signed-proxy.inc,target=/etc/nginx/uedt-signed-proxy.inc,readonly" --mount "type=bind,source=$case,target=/test-observation.py,readonly" uedt-observation-rocky python3 /test-observation.py
@@ -45,22 +47,27 @@ $runId = 'd06b' + [Guid]::NewGuid().ToString('N').Substring(0,10)
 New-Item -ItemType Directory -Path $private,$report | Out-Null
 $sha = (git rev-parse HEAD).Trim()
 foreach ($rid in 'linux-x64','win-x64') {
+    $global:LASTEXITCODE = $null
     python tools/publish_runtime_cohort.py --output "$private/$rid" --source-ref $sha --rid $rid
-    if ($LASTEXITCODE -ne 0) { throw "Publish failed for $rid" }
+    if ($global:LASTEXITCODE -ne 0) { throw "Publish failed for $rid" }
 }
 Copy-Item -LiteralPath "$scriptRoot/catalog-proof" -Destination $private -Recurse
 $core = "$private/linux-x64/source/src/UeDtLauncher.Core/bin/Release/net8.0/UeDtLauncher.Core.dll"
+$global:LASTEXITCODE = $null
 dotnet publish "$private/catalog-proof/CatalogProof.csproj" -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true "-p:FixtureCore=$core" -o "$private/catalog-proof-publish"
-if ($LASTEXITCODE -ne 0) { throw 'Catalog proof publish failed' }
+if ($global:LASTEXITCODE -ne 0) { throw 'Catalog proof publish failed' }
 
 try {
+    $global:LASTEXITCODE = $null
     python "$scriptRoot/reproduce.py" start --report $report --private $private --run-id $runId
-    if ($LASTEXITCODE -ne 0) { throw 'Startup failed' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'Startup failed' }
+    $global:LASTEXITCODE = $null
     python "$scriptRoot/reproduce.py" verify --report $report --private $private --run-id $runId
-    if ($LASTEXITCODE -ne 0) { throw 'Verification failed' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'Verification failed' }
 } finally {
+    $global:LASTEXITCODE = $null
     python "$scriptRoot/reproduce.py" cleanup --report $report --private $private --run-id $runId
-    if ($LASTEXITCODE -ne 0) { throw 'Inspect Docker cleanup evidence' }
+    if ($global:LASTEXITCODE -ne 0) { throw 'Inspect Docker cleanup evidence' }
 }
 ```
 

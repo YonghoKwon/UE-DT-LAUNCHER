@@ -76,10 +76,12 @@ $archive = 'D:\DT\approved-company-source.tar'
 
 if (Test-Path -LiteralPath $archive) { throw '새 경로를 지정하세요.' }
 if ($source -notmatch '^[a-fA-F0-9]{40}$') { throw '승인된 전체 SHA를 입력하세요.' }
+$global:LASTEXITCODE = $null
 git ls-tree -r --full-tree "$source"
-if ($LASTEXITCODE) { throw '승인 커밋의 파일 목록을 확인하지 못했습니다.' }
+if ($global:LASTEXITCODE -ne 0) { throw '승인 커밋의 파일 목록을 확인하지 못했습니다.' }
+$global:LASTEXITCODE = $null
 git -c core.autocrlf=false archive --format=tar --output="$archive" "$source"
-if ($LASTEXITCODE) { throw '승인 커밋을 내보내지 못했습니다.' }
+if ($global:LASTEXITCODE -ne 0) { throw '승인 커밋을 내보내지 못했습니다.' }
 ```
 
 실행 비트를 보존하려면 WSL Bash에서 Linux 홈의 새 디렉터리로 풉니다. 출력은 Linux 파일시스템에 둡니다.

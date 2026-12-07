@@ -15,10 +15,14 @@
 | 로컬 Windows 전체 단위 시험 | PASS | 2,363 통과, 실패·건너뜀 0. 별도 쓰기 가능한 보호 NTFS 경로와 격리 PowerShell 7.7.0 사용. `full-windows.log`와 `full-windows.trx`. |
 | 관리자 조치 보호 작업 폴더 회귀 | PASS | 12개. Windows PowerShell 5.1에서 ZIP 문자열과 ACL 경계를 검사하고, 정상 정리 및 열린 파일로 삭제가 막힐 때 경고만 표시되는지 확인. |
 | 문서, 링크, 붙여넣기 검사 | PASS | `python tools/check-documentation.py`, `python tools/test-markdown-anchors.py`, `git diff --check`. 별도 구문 검사에서 공개 현행 문서와 비공개 가이드의 Bash 159개, PowerShell 67개를 실제 파서로 확인. |
-| 회사 값 검사 | PASS | `git grep -Il -F -f <비공개 패턴 파일> HEAD --`와 추가한 줄, 커밋 메시지, PR 본문을 대상으로 `rg -F -f <비공개 패턴 파일> --quiet`. 등록 예시를 합성 이름으로 통일한 뒤 일치 0. |
+| 회사 값 검사 | PASS | `git grep -Il -F -f <비공개 패턴 파일> HEAD --`로 현재 트리, `rg -F -f <비공개 패턴 파일> --quiet`로 PR 추가 줄·커밋 메시지·PR 본문을 검사했습니다. 이 범위의 일치는 0건입니다. |
 | 로컬 릴리스 자산 | PASS | PowerShell 5.1, WSL Ubuntu, .NET 8.0.428에서 아래 후보를 제작. SPDX 파일 14개 검증, `sha256sum --strict --check SHA256SUMS.txt`, ZIP CRC, 두 업데이트 sidecar와 Windows 준비 스크립트 일치 확인. 서버 ELF 33개, 최대 GLIBC 2.17. |
 | 공개 PR CI Windows·Ubuntu 같은 소스 SHA | PASS | [릴리스 소스 `fef25c7`의 CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47757220294). 양쪽 빌드 경고 0, Windows 2,363 통과, Ubuntu 2,356 통과·1 건너뜀. 양쪽 게시본 headless 검증 통과. 문서 커밋의 확인 결과는 [PR 검사](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/126/checks)에 표시합니다. |
 | 회사 설정·장비 및 실제 UE | 미실행 | 회사 반영 승인 후 담당자가 확인합니다. |
+
+## 회사 정보 검사 범위
+
+기준 `main`에서 물려받은 기존 등록 ID는 `bcf70c3`·`e726354`의 `docs/enrollment.md:32`와 `src/UeDtLauncher/Cli/EnrollmentWizard.cs:70`에 있었습니다. `fef25c7`에서 현재 파일의 값을 합성 ID로 교체했습니다. 소유자는 현재 파일에서만 제거하고 공개 이력을 유지하기로 결정했습니다.
 
 ## 리허설
 
@@ -64,6 +68,11 @@ PR #125와 이 후보의 `ZipArgument`는 같습니다. 화면에서 **ZIP 선�
 [PR #123 첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47735563220/attempts/1)과 [PR #125 첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47749207025/attempts/1)의 Windows 작업에서 `offline-maintenance / verify-source-storage-format` 종료} 1을 확인했습니다. 두 작업은 같은 SHA의 재실행에서 통과했습니다. 최초 실패 로그에 감지된 파일의 분류가 없어 원인을 확정할 수 없었습니다. 후속 실패에서는 합성 저장소 영역, 파일 유형, 원자 쓰기 임시 파일 여부의 허용값만 출력합니다. 원본 경로와 파일 이름은 출력하지 않으며 검사 대상, 예외 및 실패 기준은 유지했습니다. `python tools/test-distribution-maintenance-format.py` 3개 통과.
 
 ## 리뷰 점검과 시험 변경
+
+- Astra 후속 리뷰에서 공개·비공개 가이드의 PowerShell 진단을 수정했습니다. 5.1의 실제 종료 코드를 받지 못하거나 EXE·로그 생성·실행이 실패하면 성공을 표시하지 않습니다. `LASTEXITCODE` 참조가 있는 저장소 Markdown과 비공개 가이드의 명령 블록도 대조했습니다.
+- Bash 사전 점검은 그 실행에서 만든 작업 폴더의 실제 경로·소유자·장치·inode를 재확인하고 성공한 작업만 정리합니다. 실패 시 작업 폴더와 별도 로그를 보존합니다. `uedt-clean-logs`의 범위는 기존 점검 로그로 유지합니다.
+- 공개·비공개 파일 각각의 PowerShell 5.1 성공·비영 종료·로그 실패·손상 및 누락 EXE 5건과 WSL Ubuntu Bash 성공·대상 선택·해시·환경·서버 조회·등록 조회 실패 및 작업 폴더 신원 변경 7건을 통과했습니다. 실패에서도 합성 번들 원본·반영 기록·키 백업을 대조했습니다. `review-regression.log`를 비공개 증거로 보관합니다.
+- `read -r`, `sudo`, `Get-Credential`, `pwsh` 실패 예제와 비대화형 입력의 통과 예제를 확인했습니다. 역사 자료의 명령과 순서를 보존하면서 `sudo` 입력 블록을 분리했습니다. Markdown 시험 8개와 저장 형식 시험 5개가 통과했습니다. 파일 열거 및 상태 조회의 `OSError` 분류는 경로 없이 기록하며 어느 경우든 시험을 실패 처리합니다.
 
 | 점검 | 확인 |
 |---|---|
