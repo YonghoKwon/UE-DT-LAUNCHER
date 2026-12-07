@@ -5,7 +5,8 @@ using UeDtLauncher.Distribution;
 using UeDtLauncher.Distribution.Authority;
 
 CliErrors.ConfigureRedirectedConsole();
-var reportingUsage = args.FirstOrDefault() is "overview" or "enrollment-profile";
+var reportingUsage = args.FirstOrDefault() is "overview" or "enrollment-profile" or "client";
+var revocation = args.Length >= 2 && args[0] == "client" && args[1] == "revoke";
 var publishDirectory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
 var crashLogRoot = OperatingSystem.IsLinux() &&
     (publishDirectory == "/dt/publish/dt-current/server-linux-x64" ||
@@ -21,6 +22,7 @@ if (arguments.Contains("--help"))
     Console.WriteLine("cleanup only reports scratch data. For deletion, use retention plan followed by retention apply --plan plan.json --confirm.");
     Console.WriteLine("usage [--capacity-only] reports disk headroom and, by default, logical storage bytes and published release counts.");
     Console.WriteLine(ServerOverview.Help);
+    Console.WriteLine(ServerOverview.RolloutHelp);
     Console.WriteLine(EnrollmentProfileExport.Help);
     Console.WriteLine("promote --project-id id --environment prod --channel stable --platform windows-x64 --version version --expected-revision N --reason text; promotion inspect uses the same track flags without version/revision/reason.");
     Console.WriteLine("client-key add --client id --public-key device-public.json | client-key list | client-key revoke --key-id id; append --config server.json");
@@ -29,7 +31,8 @@ if (arguments.Contains("--help"))
     Console.WriteLine("client add-launcher-track [--dry-run] --config server.json: 등록 PC에 런처 트랙 일괄 추가.");
     Console.WriteLine("client add-launcher-track --plan-json | --confirm <계획 SHA-256>: 업데이트 미리보기와 확인.");
     Console.WriteLine("client-upload list | grant/revoke --client id [--client id] --dry-run or --confirm fingerprint; append --config server.json.");
-    Console.WriteLine("client list [--json] | set-address --client id --address IP/CIDR [--dry-run] | revoke --client id --dry-run or --confirm; append --config server.json.");
+    Console.WriteLine("client list [--json|--details] | stale | set-address --client id --address IP/CIDR [--dry-run]");
+    Console.WriteLine("client revoke --client id[,id...] [--dry-run | --confirm] [--error-details] --config server.json: 폐기하려면 대화형 터미널에서 ID를 다시 입력하세요.");
     Console.WriteLine("token-issue client [--expires-at UTC/offset-ISO] | token-list | token-revoke-id --id management-id; client-key add also accepts --expires-at. No expiry is invented for existing credentials.");
     Console.WriteLine("backup plan/create --output new-dir/verify --backup dir; restore plan/stage --backup dir --target empty-dir/activate --target dir --confirm");
     Console.WriteLine("retention inspect/plan --jobs failed-id or --temporary processing/dir --output plan.json/apply --plan plan.json --confirm; stop serve/watch before apply.");
@@ -58,6 +61,11 @@ var configPath = configIndex >= 0 ? arguments[configIndex + 1] : "/etc/ue-dt-dis
 if (configIndex >= 0) arguments.RemoveRange(configIndex, 2);
 var action = arguments.FirstOrDefault() ?? "list";
 reportingUsage = action is "usage" or "retention-policy" or "client" or "overview" or "enrollment-profile";
+if (action == "overview" && arguments.Contains("--rollout-check"))
+{
+    Environment.ExitCode = await ServerOverview.CheckRolloutAsync(configPath, arguments.Skip(1).ToArray(), Console.Out, Console.Error);
+    return;
+}
 if (action == "retention-policy")
 {
     Environment.ExitCode = await RetentionPolicy.RunAsync(configPath, arguments.Skip(1).ToArray(), Console.Out, Console.Error);
@@ -101,12 +109,19 @@ if (action == "console")
 }
 if (action == "client")
 {
+    if (revocation && arguments.Count(flag => flag == "--error-details") == 1) arguments.Remove("--error-details");
     var command = arguments.ElementAtOrDefault(1);
-    if (command == "list" && (arguments.Count == 2 || arguments.Count == 3 && arguments[2] == "--json"))
+    if (command == "list" && (arguments.Count == 2 || arguments.Count == 3 && arguments[2] is "--json" or "--details"))
     {
         var rows = await ClientEnrollment.ListClientsAsync(settings);
-        if (arguments.Count == 3) Console.WriteLine(JsonSerializer.Serialize(rows, JsonFiles.Options));
-        else ClientEnrollment.WriteClientTable(Console.Out, rows);
+        if (arguments.ElementAtOrDefault(2) == "--json") Console.WriteLine(JsonSerializer.Serialize(rows, JsonFiles.Options));
+        else if (arguments.ElementAtOrDefault(2) == "--details") ClientEnrollment.WriteClientTable(Console.Out, rows);
+        else ClientEnrollment.WriteClientSummary(Console.Out, rows);
+        return;
+    }
+    if (command == "stale" && arguments.Count == 2)
+    {
+        ClientEnrollment.WriteStaleClients(Console.Out, await ClientEnrollment.ListClientsAsync(settings), DateTimeOffset.UtcNow);
         return;
     }
     if (command == "add-launcher-track")
@@ -149,8 +164,14 @@ if (action == "client")
     var confirm = options.ContainsKey("--confirm");
     var address = options.GetValueOrDefault("--address");
     if (options.GetValueOrDefault("--client") is not { } id ||
-        !(command == "set-address" && address is not null && !confirm || command == "revoke" && address is null && dry != confirm))
-        throw new ArgumentException("Use client set-address --client <id> --address <IP/CIDR> [--dry-run], or client revoke --client <id> --dry-run or --confirm.");
+        !(command == "set-address" && address is not null && !confirm || command == "revoke" && address is null && !(dry && confirm)))
+        throw new ArgumentException("client set-address 또는 client revoke --help에서 옵션을 확인하세요.");
+    if (command == "revoke")
+    {
+        Environment.ExitCode = await ClientEnrollment.RevokeClientsAsync(settings, id,
+            new OperationsConsolePrompt(Console.In, Console.Out), Console.Out, dry, !Console.IsInputRedirected, CancellationToken.None);
+        return;
+    }
     Console.WriteLine(JsonSerializer.Serialize(await ClientEnrollment.ChangeClientAsync(settings, command, id, address, dry), JsonFiles.Options));
     return;
 }
@@ -389,6 +410,11 @@ catch (EnrollmentInputException error) when (reportingUsage)
 catch (IntakeOperationException error)
 {
     Console.Error.WriteLine(error.Message);
+    Environment.ExitCode = 1;
+}
+catch (Exception error) when (revocation)
+{
+    ClientEnrollment.WriteRevocationFailure(Console.Error, error, args.Contains("--error-details", StringComparer.Ordinal));
     Environment.ExitCode = 1;
 }
 catch(Exception error)

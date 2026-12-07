@@ -87,6 +87,7 @@ public static class DistributionHttp
         var tokens = new DistributionTokens(store,hooks?.Clock);
         var deviceKeys = new DistributionDeviceKeys(store,hooks?.Clock);
         var assets = new PublishedAssetCache(store.Catalog.ValidateRequestReleasePath);
+        var contacts = new ClientContacts(store.Root);
         var limits = new DistributionRequestLimits(store.Settings,hooks?.Clock);
         var sequences = new CatalogSequenceAllocator(store);
         app.Lifetime.ApplicationStopped.Register(() => app.Logger.LogInformation("DistributionPerformance {Metrics}",
@@ -300,7 +301,10 @@ public static class DistributionHttp
                     context.Items["allowed"] = snapshot.Releases.Where(r => client.AllowsRelease(r.Metadata)).ToList();
                     context.Items["project-information"] = ReadReleaseAuthority(() => store.Catalog.ProjectInformation(authority));
                     if (!ConsumeProof()) return;
-                    await next(); return;
+                    await next();
+                    if (context.Response.StatusCode == 200)
+                        contacts.Record(clientId, context.Request.Headers.UserAgent.ToString());
+                    return;
                 }
                 var path = context.Request.Path.Value ?? "";
                 var authorizationSubrequest = path == "/internal/authorize";

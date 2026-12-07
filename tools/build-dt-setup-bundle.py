@@ -19,11 +19,12 @@ def normalized_scripts(stage):
     packaging = REPO / "packaging/linux/dt-setup"
     for name in ("dt-setup.conf.example", "ue-dt-distribution.service",
                  "nginx/uedt-signed-proxy.inc", "nginx/coexist/ue-dt-updates.conf",
-                 "nginx/cutover/ue-dt-updates.conf", "tools/uedt-intake.sh", "update-site.py"):
+                 "nginx/cutover/ue-dt-updates.conf", "tools/uedt-intake.sh", "update-site.py",
+                 "tools/uedt-check-env", "tools/uedt-clean-logs", "tools/uedt-revoke-pc"):
         dest = stage / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes((packaging / name).read_bytes().replace(b"\r\n", b"\n"))
-        dest.chmod(0o755 if dest.suffix == ".sh" else 0o644)
+        dest.chmod(0o755 if dest.suffix == ".sh" or dest.parent.name == "tools" else 0o644)
     for name in ("dt-setup.sh", "dt-setup.py", "dt-setup-cron.py", "dt_setup_guard.py",
                  "prepare-server-bundle.sh", "prepare-server-store.sh", "server-disk-usage.sh"):
         dest = stage / name

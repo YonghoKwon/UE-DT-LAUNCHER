@@ -4,6 +4,20 @@ namespace UeDtLauncher.Distribution;
 
 public sealed partial class OperationsConsole
 {
+    private async Task ManageStaleClientsAsync(CancellationToken token)
+    {
+        ClientEnrollment.WriteStaleClients(output, await ClientEnrollment.ListClientsAsync(settings), DateTimeOffset.UtcNow);
+        var ids = await PromptAsync("폐기할 ID를 쉼표로 구분해 입력 [Enter 돌아가기]", token);
+        if (!string.IsNullOrWhiteSpace(ids)) await RunRevocationAsync(ids, token);
+    }
+
+    private async Task RunRevocationAsync(string ids, CancellationToken token)
+    {
+        try { await ClientEnrollment.RevokeClientsAsync(settings, ids, prompt, output, false, true, token); }
+        catch (Exception error) when (error is not (EnrollmentInputException or OperationCanceledException))
+        { ClientEnrollment.WriteRevocationFailure(output, error, false); }
+    }
+
     private async Task ManageRegisteredClientAsync(CancellationToken token)
     {
         output.WriteLine("13 등록 PC");
@@ -75,14 +89,19 @@ public sealed partial class OperationsConsole
                     edit = new(selected.Key, action == "2" ? "add-track" : "remove-track", Track: track.Trim());
                     break;
                 case "4":
-                    edit = new(selected.Key, "revoke");
-                    break;
+                    await RunRevocationAsync(selected.Key, token);
+                    return;
                 default:
                     if (!string.IsNullOrWhiteSpace(action)) output.WriteLine("1~4 중 작업을 선택하세요.");
                     return;
             }
         }
 
+        if (edit.Action == "revoke")
+        {
+            await RunRevocationAsync(selected.Key, token);
+            return;
+        }
         ClientEnrollment.ClientPolicyPreview preview;
         try { preview = await ClientEnrollment.PreviewClientEditAsync(settings, edit); }
         catch (ArgumentException) when (edit.Action == "set-address")
@@ -105,11 +124,10 @@ public sealed partial class OperationsConsole
         }
         if (preview.Resumed) output.WriteLine("확인하면 이전에 승인한 변경을 재개합니다.");
         var effect = preview.Resumed ? "이전에 승인한 정책 변경을 이어서 완료합니다."
-            : edit.Action == "revoke" ? "이 PC의 접속을 영구 차단합니다. 같은 이름을 다시 쓸 수 없습니다."
             : "표시된 PC의 주소와 트랙 정책에 미리보기 결과를 적용합니다.";
         if (!await prompt.ConfirmAsync(DescribeClientEdit(edit), edit.ClientId, effect, token)) return;
         await ClientEnrollment.ApplyClientEditAsync(settings, edit, preview.Confirmation);
-        output.WriteLine(edit.Action == "revoke" ? $"등록 PC 폐기 완료 · {edit.ClientId}" : $"등록 PC 정책 변경 완료 · {edit.ClientId}");
+        output.WriteLine($"등록 PC 정책 변경 완료 · {edit.ClientId}");
         await WriteCurrentClientAsync(edit.ClientId);
     }
 
@@ -118,7 +136,6 @@ public sealed partial class OperationsConsole
         "set-address" => $"허용 IP/CIDR 전체 교체 {edit.Address}",
         "add-track" => $"트랙 추가 {edit.Track}",
         "remove-track" => $"트랙 제거 {edit.Track}",
-        "revoke" => "PC 폐기",
         _ => throw new ArgumentException("Invalid registered PC action.")
     };
 

@@ -816,6 +816,56 @@ class SiteUpdate:
         print("로그 · " + clean(self.logs))
         print("원복 · python3 {} rollback --version {} --sha256 {}".format(
             shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))
+        print("로그 도구 · " + clean(self.home / "bin/uedt-clean-logs"))
+        if self.state.get("cleanup_backup"):
+            print("기존 로그 도구 백업 · " + clean(self.state["cleanup_backup"]))
+        print("암호화한 키 백업은 서버 밖의 승인된 저장소에도 보관하세요.")
+        print("키 백업 파일 · " + clean(self.state["key_proof"]["file"]))
+
+    def install_log_cleanup(self):
+        source = self.bundle / "tools/uedt-clean-logs"
+        safe_path(source)
+        destination = self.home / "bin/uedt-clean-logs"
+        safe_path(destination.parent, is_directory=True, create=True)
+        original = safe_path(destination, missing_ok=True)
+        if original is None or digest(source) != digest(destination) or not original.st_mode & stat.S_IXUSR:
+            with pinned_parent(destination, True) as folder:
+                path = Path("/proc/self/fd") / str(folder)
+                temporary = path / (".uedt-clean-logs." + uuid.uuid4().hex)
+                try:
+                    with temporary.open("xb") as stream, source.open("rb") as approved:
+                        shutil.copyfileobj(approved, stream)
+                        os.fchmod(stream.fileno(), 0o700)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    current = safe_path(destination, missing_ok=True)
+                    require((current is None and original is None) or
+                            (current is not None and original is not None and
+                             os.path.samestat(current, original) and current.st_ctime_ns == original.st_ctime_ns),
+                            "로그 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요.")
+                    if original is not None:
+                        name = "uedt-clean-logs.backup." + uuid.uuid4().hex
+                        fd = os.open(destination.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+                        with os.fdopen(fd, "rb") as previous, (path / name).open("xb") as backup:
+                            require(os.path.samestat(os.fstat(previous.fileno()), original), "기존 로그 도구가 바뀌었습니다.")
+                            shutil.copyfileobj(previous, backup)
+                            os.fchmod(backup.fileno(), stat.S_IMODE(original.st_mode) & 0o700)
+                            backup.flush()
+                            os.fsync(backup.fileno())
+                        sync_directory(destination.parent)
+                        self.save(cleanup_backup=str(destination.with_name(name)))
+                    if original is None:
+                        os.link(str(temporary), str(path / destination.name), follow_symlinks=False)
+                    else:
+                        latest = os.stat(destination.name, dir_fd=folder, follow_symlinks=False)
+                        require(os.path.samestat(latest, original) and latest.st_ctime_ns == original.st_ctime_ns,
+                                "로그 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요.")
+                        os.replace(str(temporary), str(path / destination.name))
+                    sync_directory(destination.parent)
+                finally:
+                    if exists(temporary):
+                        temporary.unlink()
+        self.command([sys.executable, destination], "점검 로그 자동 정리에 실패했습니다. 로그 폴더를 확인하세요.")
 
     def apply(self):
         if self.state["completed"] < 4 and not exists(self.stage):
@@ -823,8 +873,10 @@ class SiteUpdate:
             self.step(STEPS[2], self.server_before, show=False)
         self.step(STEPS[3], self.prepare_bundle, show=False)
         if self.state["completed"] == 9:
+            self.begin_changes()
             self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
             self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.summarize(completed=True)))
+            self.step("점검 로그 도구 갱신", self.install_log_cleanup, show=False, progress=False)
             self.show_summary()
             return
         # A pending update must be recovered by dt-setup before the live service can be checked.
@@ -849,6 +901,7 @@ class SiteUpdate:
                     self.step(STEPS[index - 1], operation, index)
                 else:
                     self.step(STEPS[index - 1], lambda: self.with_current_publish(operation), index)
+        self.step("점검 로그 도구 갱신", self.install_log_cleanup, show=False, progress=False)
         self.show_summary()
 
     @staticmethod

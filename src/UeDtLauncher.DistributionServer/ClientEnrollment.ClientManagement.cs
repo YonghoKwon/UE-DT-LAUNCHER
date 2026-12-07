@@ -17,6 +17,7 @@ internal static partial class ClientEnrollment
     {
         internal ClientPolicyEdit Edit => new(ClientId, Action, Address, Track);
         internal bool IsLauncherBatch => Action == LauncherBatchAction;
+        internal bool IsRevokeBatch => Action == RevokeBatchAction;
     }
 
     internal sealed record ClientPolicyEdit(string ClientId, string Action, string? Address = null, string? Track = null);
@@ -28,7 +29,8 @@ internal static partial class ClientEnrollment
 
     internal sealed record ClientRow(string ClientId, string? KeyId, IReadOnlyList<string> Addresses,
         IReadOnlyList<ReleaseGrant> Grants, IReadOnlyList<string> UploadGrants, bool HasUploadPermission,
-        DateTimeOffset? RegisteredAtUtc, string? ExpiresAtUtc, bool Expired, bool KeyRevoked, bool ClientRevoked);
+        DateTimeOffset? RegisteredAtUtc, string? ExpiresAtUtc, bool Expired, bool KeyRevoked, bool ClientRevoked,
+        DateTimeOffset? LastAccessAtUtc = null, string? LauncherVersion = null);
 
     internal static void RequireNoClientPolicyChange(string root)
     {
@@ -44,8 +46,8 @@ internal static partial class ClientEnrollment
         {
             _ = SafePath.ResolveInsideChecked(root, ClientPolicyJournal);
             var pending = await ReadClientPolicyChangeAsync(path);
-            var affected = pending.IsLauncherBatch ? pending.BatchClients!.Contains(client, StringComparer.Ordinal) : pending.ClientId == client;
-            return !affected ? null : pending.Action == "revoke" ? 401 : 503;
+            var affected = pending.BatchClients?.Contains(client, StringComparer.Ordinal) ?? pending.ClientId == client;
+            return !affected ? null : pending.Action is "revoke" or RevokeBatchAction ? 401 : 503;
         }
         catch (IOException) when (!Path.Exists(path)) { return null; } // A completed operation retired the journal.
         catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or
@@ -73,18 +75,24 @@ internal static partial class ClientEnrollment
 
     private static bool ValidJournalEdit(ClientPolicyChange pending)
     {
-        if (!pending.IsLauncherBatch) return pending.BatchClients is null && NormalizePolicyEdit(pending.Edit) == pending.Edit;
+        if (!pending.IsLauncherBatch && !pending.IsRevokeBatch)
+            return pending.BatchClients is null && NormalizePolicyEdit(pending.Edit) == pending.Edit;
         if (pending.BatchClients is not { Length: > 0 } clients || pending.ClientId != clients[0] ||
-            pending.Address is not null || pending.Track != EnrollmentInputs.LauncherTrack || pending.Before == pending.After ||
+            pending.Address is not null ||
+            (pending.IsLauncherBatch ? pending.Track != EnrollmentInputs.LauncherTrack || pending.Before == pending.After
+                : pending.Track is not null || clients.Length > MaxRevocationClients) ||
             !clients.SequenceEqual(clients.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), StringComparer.Ordinal))
             return false;
         foreach (var client in clients) ReleaseSidecar.Segment(client);
         return true;
     }
 
-    private static ClientPolicyEdit SingleClientEdit(ClientPolicyChange pending) => pending.IsLauncherBatch
-        ? throw new EnrollmentInputException(["런처 트랙 일괄 추가가 진행 중입니다. 콘솔 17에서 완료하세요."])
-        : pending.Edit;
+    private static ClientPolicyEdit SingleClientEdit(ClientPolicyChange pending) => pending.Action switch
+    {
+        LauncherBatchAction => throw new EnrollmentInputException(["런처 트랙 일괄 추가가 진행 중입니다. 콘솔 17에서 완료하세요."]),
+        RevokeBatchAction => throw new EnrollmentInputException(["PC 폐기가 진행 중입니다. 같은 ID 목록으로 다시 실행하거나 콘솔 22에서 완료하세요."]),
+        _ => pending.Edit
+    };
 
     internal static async Task<ClientRow[]> ListClientsAsync(DistributionSettings settings)
     {
@@ -115,30 +123,35 @@ internal static partial class ClientEnrollment
 
     internal static async Task<ClientRow[]> ListClientsAsync(DistributionSettings settings,
         (RegisteredDeviceKey[] Keys, CredentialMetadata[] Tokens, HashSet<string> Revoked) inventory,
-        IReadOnlyList<StoredAuthorityEvent> audit, DateTimeOffset now)
+        IReadOnlyList<StoredAuthorityEvent> audit, DateTimeOffset now, AccessPolicy? loadedPolicy = null)
     {
         var (keys, tokens, revoked) = inventory;
-        var policy = ParsePolicy(await ReadPolicyAsync(Path.GetFullPath(settings.PolicyPath)));
+        var policy = loadedPolicy ?? ParsePolicy(await ReadPolicyAsync(Path.GetFullPath(settings.PolicyPath)));
         var clients = policy.Clients.ToDictionary(row => row.Id, StringComparer.Ordinal);
         var dates = audit.Where(row => row.Action == "device-key-added")
             .GroupBy(row => row.Job, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().At, StringComparer.Ordinal);
         var clientKeys = keys.ToLookup(row => row.ClientId, StringComparer.Ordinal);
         var ids = clients.Keys.Concat(keys.Select(row => row.ClientId)).Concat(tokens.Select(row => row.Client))
             .Concat(revoked).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
-        return ids.SelectMany(id => clientKeys[id].OrderBy(key => key.KeyId, StringComparer.Ordinal).DefaultIfEmpty().Select(key =>
+        return ids.SelectMany(id =>
         {
+            var contact = ClientContacts.Read(settings.Root, id);
             var row = clients.GetValueOrDefault(id);
             var inactive = revoked.Contains(id);
             var addresses = inactive ? [] : row?.Addresses ?? [];
             var grants = inactive ? [] : row?.Grants ?? [];
             var upload = inactive ? [] : row?.UploadGrants ?? [];
-            var canUpload = settings.AuthenticationMode == "request-signature-v1" && settings.HttpUploads?.Enabled == true &&
+            return clientKeys[id].OrderBy(key => key.KeyId, StringComparer.Ordinal).DefaultIfEmpty().Select(key =>
+            {
+                var canUpload = settings.AuthenticationMode == "request-signature-v1" && settings.HttpUploads?.Enabled == true &&
                 addresses.Count > 0 && key is not null && DistributionDeviceKeys.IsActive(key, now) &&
                 grants.Any(grant => upload.Contains(CompiledClientAccess.UploadScope(grant.ProjectId, grant.Environment, grant.Channel), StringComparer.Ordinal));
-            return new ClientRow(id, key?.KeyId, addresses, grants, upload, canUpload,
-                key is not null && dates.TryGetValue(key.KeyId, out var date) ? date : null, key?.ExpiresAtUtc,
-                key is not null && CredentialLifecycle.IsExpired(key.ExpiresAtUtc, key.Expired, now), key?.Revoked == true, inactive);
-        })).ToArray();
+                return new ClientRow(id, key?.KeyId, addresses, grants, upload, canUpload,
+                    key is not null && dates.TryGetValue(key.KeyId, out var date) ? date : null, key?.ExpiresAtUtc,
+                    key is not null && CredentialLifecycle.IsExpired(key.ExpiresAtUtc, key.Expired, now), key?.Revoked == true, inactive,
+                    contact?.AtUtc, contact?.LauncherVersion);
+            });
+        }).ToArray();
     }
 
     internal static void WriteClientTable(TextWriter output, IEnumerable<ClientRow> rows)

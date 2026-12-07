@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Source from the guide's Bash session to keep the derived SITE_HEAD.
+_uedt_check_env() {
+    local errors=() field derived= pc
+    for field in V SHA SITE_UPLOAD SITE_ACTIVE SITE_CONFIG; do
+        if [[ -z ${!field-} || ${!field} =~ ^[[:space:]]+$ ]]; then
+            errors+=("$field 값이 비었습니다.")
+        fi
+    done
+    if [[ -n ${V-} && ! $V =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+        errors+=("V에 배포 버전을 입력하세요.")
+    fi
+    if [[ -n ${SHA-} && ! $SHA =~ ^[0-9a-fA-F]{64}$ ]]; then
+        errors+=("SHA에 승인된 SHA-256을 입력하세요.")
+    fi
+    if [[ -n ${PC_IDS-} ]]; then
+        local ids=()
+        IFS=, read -r -a ids <<< "$PC_IDS"
+        if [[ $PC_IDS == *, || $PC_IDS == *$'\n'* ]]; then
+            errors+=("PC_IDS에는 등록 ID를 쉼표로 구분해 입력하세요.")
+        else
+            for pc in "${ids[@]}"; do
+                if [[ ! $pc =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ ]]; then
+                    errors+=("PC_IDS에는 등록 ID를 쉼표로 구분해 입력하세요.")
+                    break
+                fi
+            done
+        fi
+    fi
+    if [[ -n ${SITE_UPLOAD-} && ( $SITE_UPLOAD != /* || ! -d $SITE_UPLOAD || -L $SITE_UPLOAD || ! -O $SITE_UPLOAD ) ]]; then
+        errors+=("SITE_UPLOAD 운영자 소유 업로드 폴더를 확인하세요.")
+    fi
+    if [[ -n ${SITE_ACTIVE-} && ( $SITE_ACTIVE != /* || ! -x $SITE_ACTIVE/server-linux-x64/UeDtLauncher.DistributionServer ||
+        ! -x $SITE_ACTIVE/linux-x64/UeDtLauncher ) ]]; then
+        errors+=("SITE_ACTIVE 활성 게시본과 실행 파일을 확인하세요.")
+    fi
+    if [[ -n ${SITE_CONFIG-} ]]; then
+        if [[ $SITE_CONFIG != /* || ! -f $SITE_CONFIG || ! -r $SITE_CONFIG || -L $SITE_CONFIG ]]; then
+            errors+=("SITE_CONFIG 서버 JSON 경로를 확인하세요.")
+        elif ! derived=$(python3 -c 'import json, os, sys
+with open(sys.argv[1], encoding="utf-8-sig") as stream:
+    root, = [value for key, value in json.load(stream).items() if key.lower() == "root"]
+if not os.path.isabs(root) or "\n" in root or "\r" in root:
+    sys.exit(1)
+print(os.path.normpath(os.path.join(root, "authority", "HEAD")))' "$SITE_CONFIG" 2>/dev/null); then
+            errors+=("SITE_CONFIG 서버 JSON에 저장소 root 절대 경로가 필요합니다.")
+        fi
+    fi
+    if [[ -z ${SITE_HEAD-} && -n $derived ]]; then SITE_HEAD=$derived; fi
+    if [[ -z ${SITE_HEAD-} || $SITE_HEAD != /* || ! -f $SITE_HEAD || ! -r $SITE_HEAD || -L $SITE_HEAD ||
+        ( -n $derived && $SITE_HEAD != "$derived" && ! $SITE_HEAD -ef $derived ) ]]; then
+        errors+=("SITE_HEAD 서버 저장소의 authority/HEAD 경로를 확인하세요.")
+    fi
+    if (( ${#errors[@]} )); then
+        printf '❌ 서버 값 점검\n' >&2
+        printf ' · %s\n' "${errors[@]}" >&2
+        return 1
+    fi
+    printf '✅ 서버 값 점검 · SITE_HEAD=%q\n' "$SITE_HEAD"
+}
+
+if _uedt_check_env; then
+    unset -f _uedt_check_env
+else
+    unset -f _uedt_check_env
+    return 1 2>/dev/null || exit 1
+fi

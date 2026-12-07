@@ -65,7 +65,7 @@ public sealed partial class OperationsConsole
             output.WriteLine("            5 실패 재시도 | 6 승격 | 12 접수 승인·승격");
             output.WriteLine("[상태] 16 현재 상태 | 18 서버 한눈에 보기");
             output.WriteLine("[PC·권한] 8 자격 현황 | 13 등록 PC | 14 신규 PC 등록 | 17 런처 트랙 일괄 추가");
-            output.WriteLine("          19 등록 프로필 저장 | 20 대기 요청 | 21 PC 이름 확인");
+            output.WriteLine("          19 등록 프로필 저장 | 20 대기 요청 | 21 PC 이름 확인 | 22 옛 등록 확인·폐기");
             output.WriteLine("[저장소] 7 저장 공간·정리 | 9 버전 정리 | 10 디스크 사용량");
             output.WriteLine("         11 버전 보관 정책");
             output.WriteLine("[프로젝트] 15 프로젝트 정보");
@@ -96,7 +96,8 @@ public sealed partial class OperationsConsole
                     case "19": await ExportEnrollmentProfileAsync(token); break;
                     case "20": await CleanEnrollmentInboxAsync(token); break;
                     case "21": await CheckEnrollmentNameAsync(token); break;
-                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~21에서 다시 선택하세요. 변경 없음."); break;
+                    case "22": await ManageStaleClientsAsync(token); break;
+                    default: output.WriteLine("잘못된 메뉴 번호입니다. 0~22에서 다시 선택하세요. 변경 없음."); break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }

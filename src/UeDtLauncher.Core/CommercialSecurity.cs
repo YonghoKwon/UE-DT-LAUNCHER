@@ -228,7 +228,9 @@ public static class SecureHttpClientFactory
         var client = new HttpClient(allowUploads ? authentication
             : new DistributionReadRetryHandler(readRetry ?? new(), authentication))
         { Timeout = allowUploads ? timeout : Timeout.InfiniteTimeSpan };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("UE-DT-Launcher/1.0");
+        var version = CatalogTrustManager.CurrentLauncherVersion().Split(['+', '-'], 2)[0];
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("UE-DT-Launcher/" +
+            (Version.TryParse(version, out var build) ? build.ToString() : "1.0"));
         return client;
     }
 

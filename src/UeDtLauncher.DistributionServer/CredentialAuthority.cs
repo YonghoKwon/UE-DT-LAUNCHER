@@ -40,6 +40,9 @@ internal sealed class CredentialAuthority(AuthorityStore store)
     internal void CompleteLauncherTrackBatch(string[] clients, Guid operationId, AuthorityStore.WriterLease writer) =>
         CompleteClientChanges(clients, "add-track", operationId, writer, EnrollmentInputs.LauncherTrack);
 
+    internal void CompleteRevocationBatch(string[] clients, Guid operationId, AuthorityStore.WriterLease writer) =>
+        CompleteClientChanges(clients, "revoke", operationId, writer, null);
+
     private void CompleteClientChanges(string[] clients, string action, Guid operationId, AuthorityStore.WriterLease writer, string? track)
     {
         store.CommitUnderHeldLock(writer, snapshot =>
@@ -65,11 +68,11 @@ internal sealed class CredentialAuthority(AuthorityStore store)
                 events.Add(Event(eventAction, eventId));
             }
             if (action != "revoke" || events.Count == 0) return CommitPlan.Audit(events.ToArray());
-            var client = clients.Single();
+            var affected = clients.ToHashSet(StringComparer.Ordinal);
             for (var i = 0; i < document.DeviceKeys.Count; i++)
-                if (document.DeviceKeys[i].ClientId == client) document.DeviceKeys[i] = document.DeviceKeys[i] with { Revoked = true };
+                if (affected.Contains(document.DeviceKeys[i].ClientId)) document.DeviceKeys[i] = document.DeviceKeys[i] with { Revoked = true };
             for (var i = 0; i < document.Tokens.Count; i++)
-                if (document.Tokens[i].Client == client) document.Tokens[i] = document.Tokens[i] with { Revoked = true };
+                if (affected.Contains(document.Tokens[i].Client)) document.Tokens[i] = document.Tokens[i] with { Revoked = true };
             return new(new Dictionary<AuthorityArea, JsonElement>
             {
                 [AuthorityArea.Auth] = JsonSerializer.SerializeToElement(document, AuthorityDocuments.Json)
