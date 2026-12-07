@@ -365,11 +365,13 @@ def main():
             if not windows:
                 assert "런처 업데이트 준비됨" in result.stderr
         if windows:
+            wait_for(lambda: window_for(running))
+            if args.observe_status:
+                assert update_diagnostic(launcher, online=True) == "ready"
+                assert window_for(running)
             close_window(running)
             assert launches[-1].wait(15) == 0
         if args.observe_status:
-            # The GUI and doctor share the profile's catalog sequence state. Query
-            # online only after the update producer has finished using that profile.
             assert update_diagnostic(launcher, online=True) == "ready"
 
     def gate_activate(active_version, rejected=None):
@@ -395,6 +397,11 @@ def main():
             # Issue the same direct active-executable query as the GUI's copied command.
             wait_for(lambda: update_diagnostic(active) == "up-to-date")
         if windows:
+            if rejected is None:
+                wait_for(lambda: window_for(active))
+                assert update_diagnostic(active, online=True) == "up-to-date"
+                verify_copied_doctor_command(active)
+                assert window_for(active)
             close_window(active)
             assert launches[-1].wait(15) == 0
         if rejected is None:

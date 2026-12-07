@@ -10,6 +10,14 @@ import uuid
 from stream_hash import sha256_stream
 
 
+def is_catalog_trust_state(path):
+    if path.name == "catalog-trust.lock":
+        info = path.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_size == 0, "Unexpected catalog trust lock contents"
+        return True
+    return path.name == "catalog-trust.json"
+
+
 def private_windows_acl(path):
     import ctypes
     from ctypes import wintypes as w

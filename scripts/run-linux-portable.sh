@@ -6,9 +6,6 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
-launcher=$1
-shift
-# The .NET host can create its diagnostic FIFO before the launcher starts.
-# Use the system temporary directory outside launcher-versions.
-export TMPDIR=/tmp
-exec "$launcher" "$@"
+script=$(readlink -f -- "$0")
+# Set up TMPDIR before the .NET host can create a diagnostic FIFO.
+exec python3 "$(dirname -- "$script")/install-linux-portable.py" --run "$@"

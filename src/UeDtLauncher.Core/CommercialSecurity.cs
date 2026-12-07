@@ -341,7 +341,43 @@ public static class CatalogTrustManager
         DistributionCatalog catalog,
         CancellationToken cancellationToken = default)
     {
-        if (config.SchemaVersion < 2 || !config.Security.EnforceCatalogFreshness) return;
+        if (TrustPath(config) is not { } path) return;
+        using var lease = await AcquireAsync(config, path, cancellationToken);
+        await ValidateAndRecordUnderLockAsync(config, catalog, path, cancellationToken);
+    }
+
+    internal static string? TrustPath(LauncherConfig config)
+    {
+        if (config.SchemaVersion < 2 || !config.Security.EnforceCatalogFreshness) return null;
+        // A directory rollback may restore payload metadata, but never an older catalog sequence.
+        return config.SimpleLayout is not null
+            ? SafePath.ResolveInsideChecked(config.StateRootDir,
+                $"{config.ProjectId ?? "default"}/{config.TargetPlatform}/catalog-trust.json")
+            : Path.Combine(
+                Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))
+                ?? throw new InvalidOperationException("Could not resolve catalog trust state directory."),
+                "catalog-trust.json");
+    }
+
+    internal static async Task<SingleInstanceLock> AcquireAsync(LauncherConfig config, string path, CancellationToken cancellationToken)
+    {
+        var lockPath = SafePath.ResolveInsideChecked(Path.GetDirectoryName(path)!, "catalog-trust.lock");
+        var wait = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishContention: true))
+                return lease!;
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= wait)
+                throw new TimeoutException("Timed out waiting for another catalog check using this trust state.");
+            await Task.Delay(25, cancellationToken);
+        }
+    }
+
+    internal static async Task ValidateAndRecordUnderLockAsync(LauncherConfig config, DistributionCatalog catalog, string path,
+        CancellationToken cancellationToken)
+    {
         if (catalog.SchemaVersion != 2) throw new InvalidDataException("schemaVersion 2 client requires catalog schemaVersion 2.");
         if (catalog.Sequence <= 0) throw new InvalidDataException("Catalog sequence must be positive.");
         if (!DateTimeOffset.TryParse(catalog.IssuedAtUtc ?? catalog.GeneratedAt, out var issuedAt))
@@ -359,14 +395,6 @@ public static class CatalogTrustManager
             throw new InvalidOperationException($"Launcher {catalog.MinimumLauncherVersion} or newer is required.");
         }
 
-        // A directory rollback may restore payload metadata, but never an older catalog sequence.
-        var path = config.SimpleLayout is not null
-            ? SafePath.ResolveInsideChecked(config.StateRootDir,
-                $"{config.ProjectId ?? "default"}/{config.TargetPlatform}/catalog-trust.json")
-            : Path.Combine(
-                Path.GetDirectoryName(Path.GetFullPath(config.InstallStatePath))
-                ?? throw new InvalidOperationException("Could not resolve catalog trust state directory."),
-                "catalog-trust.json");
         var state = File.Exists(path)
             ? await JsonFiles.ReadAsync<CatalogTrustState>(path, cancellationToken)
             : new CatalogTrustState();

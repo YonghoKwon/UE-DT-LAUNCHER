@@ -55,6 +55,10 @@ public static class CatalogResolver
         }
 
         LauncherConfigValidator.ValidateUrl(config, new Uri(config.CatalogUrl, UriKind.Absolute), "catalog");
+        // A later request must not publish its sequence while an earlier response for the
+        // same trust file is still in flight. Hold the cross-process lease through verification.
+        var trustPath = CatalogTrustManager.TrustPath(config);
+        using var trustLease = trustPath is null ? null : await CatalogTrustManager.AcquireAsync(config, trustPath, cancellationToken);
         using var response = await httpClient.GetAsync(CatalogRecommendation.RequestUrl(config), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         HttpFailures.EnsureSuccess(response);
         var catalogJson = await SecureHttpClientFactory.ReadBoundedStringAsync(response, config.Security.MaxCatalogBytes, cancellationToken);
@@ -90,7 +94,8 @@ public static class CatalogResolver
         onPhase?.Invoke(CatalogReadPhase.SelectionPolicy);
         CatalogRecommendation.Validate(catalog.SelectionPolicy);
         onPhase?.Invoke(CatalogReadPhase.Freshness);
-        await CatalogTrustManager.ValidateAndRecordAsync(config, catalog, cancellationToken);
+        if (trustPath is not null)
+            await CatalogTrustManager.ValidateAndRecordUnderLockAsync(config, catalog, trustPath, cancellationToken);
         config.CatalogAuthenticated = signatureVerified;
         config.AuthenticatedCatalog = signatureVerified ? catalog : null;
         return catalog;

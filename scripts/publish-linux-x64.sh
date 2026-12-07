@@ -42,4 +42,4 @@ fi
 
 echo ""
 echo "Done. Run:"
-printf '  TMPDIR=/tmp %q\n' "$OUTPUT/UeDtLauncher"
+printf '  sh %q %q\n' "$SCRIPT_DIR/run-linux-portable.sh" "$OUTPUT/UeDtLauncher"
