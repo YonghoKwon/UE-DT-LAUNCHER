@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,6 +10,22 @@ namespace UeDtLauncher.Distribution;
 internal static partial class ServerOverview
 {
     internal const string RolloutHelp = "overview --rollout-check --expect <버전> [--clients 'ID 목록(공백 또는 쉼표)'] [--active <게시 경로>] --config server.json";
+
+    internal static async Task<int> CheckServingPublishAsync(string configPath, string[] args, TextWriter output)
+    {
+        if (args is not ["--service-check", "--active", var publish] || string.IsNullOrWhiteSpace(publish))
+        {
+            output.WriteLine("overview --service-check --active <게시 경로> --config server.json");
+            return 2;
+        }
+        var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
+        var active = ResolveActivePublish(publish);
+        var directory = Path.Combine(active, "server-linux-x64");
+        var failure = await RolloutServiceIdentity.CheckAsync(settings, directory, ReadPublishVersion(directory));
+        if (failure is null && ResolveActivePublish(publish) != active) failure = "활성 게시 경로 변경";
+        output.WriteLine(failure is null ? "✅ 실행 서비스와 활성 게시본 일치" : "❌ " + failure);
+        return failure is null ? 0 : 1;
+    }
 
     internal static async Task<int> CheckRolloutAsync(string configPath, string[] args, TextWriter output, TextWriter error)
     {
@@ -72,8 +87,14 @@ internal static partial class ServerOverview
     private static async Task WriteRolloutReportAsync(DistributionSettings settings, string expected,
         string[]? ids, string? active, TextWriter log, List<string> failures)
     {
-        var service = await ProbeRolloutServiceAsync(settings);
-        log.WriteLine(service is null ? "배포 서비스 | 로컬 Catalog 인증 응답 확인 | 통과" : $"배포 서비스 | {service} | 실패");
+        var publish = active is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(active));
+        var activeTarget = publish is null ? null : ResolveActivePublish(publish);
+        var serverDirectory = activeTarget is null ? AppContext.BaseDirectory : Path.Combine(activeTarget, "server-linux-x64");
+        var build = activeTarget is null
+            ? typeof(ServerOverview).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split(['+', '-'], 2)[0]
+            : ReadPublishVersion(serverDirectory);
+        var service = await RolloutServiceIdentity.CheckAsync(settings, serverDirectory, build);
+        log.WriteLine(service is null ? "배포 서비스 | 실행 서비스와 활성 게시본 일치 | 통과" : $"배포 서비스 | {service} | 실패");
         if (service is not null) failures.Add(service);
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         using var lease = DistributionMaintenanceLease.Acquire(store.Root, false, create: false, openExistingLock: true);
@@ -89,12 +110,6 @@ internal static partial class ServerOverview
             log.WriteLine("권위 Catalog 준비 상태 | 실패");
             failures.Add("Catalog 준비 안 됨");
         }
-        var publish = active is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(active));
-        var activeTarget = publish is null ? null : ResolveActivePublish(publish);
-        var informationalVersion = activeTarget is null
-            ? typeof(ServerOverview).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            : FileVersionInfo.GetVersionInfo(Path.Combine(activeTarget, "server-linux-x64", "UeDtLauncher.DistributionServer.dll")).ProductVersion;
-        var build = informationalVersion?.Split(['+', '-'], 2)[0];
         log.WriteLine($"서버 버전 | {build} | 목표 {expected} | {(build == expected ? "통과" : "실패")}");
         if (build != expected) failures.Add("서버 버전 불일치");
         foreach (var platform in new[] { "windows-x64", "linux-x64" })
@@ -154,29 +169,8 @@ internal static partial class ServerOverview
         }
     }
 
-    private static async Task<string?> ProbeRolloutServiceAsync(DistributionSettings settings)
-    {
-        if (settings.AuthenticationMode is not ("bearer" or "request-signature-v1"))
-            return "지원하지 않는 서버 인증 모드";
-        if (settings.AuthenticationMode == "bearer" &&
-            (!Uri.TryCreate(settings.PublicUrl, UriKind.Absolute, out var origin) || origin.Scheme != "https"))
-            return "Bearer 서버에 HTTPS 공개 주소 필요";
-        if (!Uri.TryCreate(settings.ListenUrl, UriKind.Absolute, out var listen) ||
-            listen.Scheme is not ("http" or "https") || listen.UserInfo.Length != 0 ||
-            !IPAddress.TryParse(listen.Host, out var ip) || !IPAddress.IsLoopback(ip))
-            return "로컬 배포 서비스 주소 오류";
-
-        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
-        { Timeout = TimeSpan.FromSeconds(3) };
-        try
-        {
-            using var response = await client.GetAsync(new Uri(listen, "/api/v1/catalog"), HttpCompletionOption.ResponseHeadersRead);
-            return response.StatusCode == HttpStatusCode.Unauthorized && response.Headers.CacheControl?.NoStore == true
-                ? null : "로컬 Catalog 응답 오류";
-        }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
-        { return "로컬 배포 서비스 응답 없음"; }
-    }
+    private static string? ReadPublishVersion(string directory) =>
+        FileVersionInfo.GetVersionInfo(Path.Combine(directory, "UeDtLauncher.DistributionServer.dll")).ProductVersion?.Split(['+', '-'], 2)[0];
 
     private static bool ValidRolloutDeviceKey(RegisteredDeviceKey key)
     {

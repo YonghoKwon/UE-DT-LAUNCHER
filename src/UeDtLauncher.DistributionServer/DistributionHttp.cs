@@ -96,7 +96,11 @@ public static class DistributionHttp
         {
             using var measurement = DistributionPerformance.MeasureRequest();
             // Catalogs contain client-specific grants and a fresh anti-replay sequence, including errors.
-            if (context.Request.Path == "/api/v1/catalog") context.Response.Headers.CacheControl = "no-store";
+            if (context.Request.Path == "/api/v1/catalog")
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                RolloutServiceIdentity.WriteHeader(context);
+            }
             var uploadPath = context.Request.Path.StartsWithSegments("/releases/_uploads", StringComparison.OrdinalIgnoreCase);
             if (!uploadPath && context.Request.Method is not ("GET" or "HEAD")) { context.Response.StatusCode = 405; return; }
             UploadRoute? upload = null;

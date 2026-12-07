@@ -704,8 +704,15 @@ class SiteUpdate:
 
     def verify_active(self, expected, bundle=None):
         self.setup("verify", "서버 확인에 실패했습니다.", "--quick", bundle=bundle)
+        self.verify_running_publish(expected, bundle)
+
+    def verify_running_publish(self, expected, bundle=None):
         require(active_publish() == expected and document(OPERATOR_STATE)["active"] == expected,
                 "활성 게시본이 예상 경로와 다릅니다.")
+        self.command(self.server((bundle or self.bundle) / SERVER, "overview", "--service-check", "--active", str(CURRENT)),
+                     "실행 중인 서비스와 활성 게시본이 일치하는지 확인하세요.")
+        require(active_publish() == expected and document(OPERATOR_STATE)["active"] == expected,
+                "확인 중 활성 게시본이 바뀌었습니다.")
 
     def copy_pair(self, destination, platform, receipt):
         safe_path(INBOX, is_directory=True)
@@ -880,8 +887,7 @@ class SiteUpdate:
         if self.state["completed"] == 9:
             self.begin_changes()
             self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
-            self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.summarize(completed=True)))
-            self.step("점검 로그 도구 갱신", self.install_log_cleanup, show=False, progress=False)
+            self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.finish_apply(completed=True)))
             self.show_summary()
             return
         # A pending update must be recovered by dt-setup before the live service can be checked.
@@ -897,7 +903,7 @@ class SiteUpdate:
             self.step(STEPS[2], lambda: self.selection(False), 3, progress=False)
             self.step(STEPS[3], self.publish_bundle, 4, progress=False)
         operations = (self.key_backup, self.update_server, lambda: self.install_launchers(promotions),
-                      lambda: self.grant(plan), self.summarize)
+                      lambda: self.grant(plan), self.finish_apply)
         for index, operation in enumerate(operations, 5):
             if index == 9:
                 self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
@@ -906,8 +912,12 @@ class SiteUpdate:
                     self.step(STEPS[index - 1], operation, index)
                 else:
                     self.step(STEPS[index - 1], lambda: self.with_current_publish(operation), index)
-        self.step("점검 로그 도구 갱신", self.install_log_cleanup, show=False, progress=False)
         self.show_summary()
+
+    def finish_apply(self, completed=False):
+        self.summarize(completed)
+        self.install_log_cleanup()
+        self.verify_running_publish(self.state["candidate"])
 
     @staticmethod
     def with_current_publish(operation):

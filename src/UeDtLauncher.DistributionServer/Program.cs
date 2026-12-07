@@ -67,6 +67,11 @@ if (action == "overview" && arguments.Contains("--rollout-check"))
     Environment.ExitCode = await ServerOverview.CheckRolloutAsync(configPath, arguments.Skip(1).ToArray(), Console.Out, Console.Error);
     return;
 }
+if (action == "overview" && arguments.Contains("--service-check"))
+{
+    Environment.ExitCode = await ServerOverview.CheckServingPublishAsync(configPath, arguments.Skip(1).ToArray(), Console.Out);
+    return;
+}
 if (action == "retention-policy")
 {
     Environment.ExitCode = await RetentionPolicy.RunAsync(configPath, arguments.Skip(1).ToArray(), Console.Out, Console.Error);

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -66,11 +67,14 @@ def main(legacy, baseline, candidate, tools):
         def state():
             return digest(store / "authority/HEAD"), digest(policy)
 
+        publish = fixture / "publish"
+        publish.mkdir()
+        shutil.copytree(str(candidate.parent), str(publish / "server-linux-x64"), copy_function=os.link)
+        (publish / "linux-x64").mkdir()
+        (publish / "linux-x64/UeDtLauncher").symlink_to(candidate)
         active = fixture / "active"
-        active.mkdir()
-        (active / "server-linux-x64").symlink_to(candidate.parent)
-        (active / "linux-x64").mkdir()
-        (active / "linux-x64/UeDtLauncher").symlink_to(candidate)
+        active.symlink_to(publish, target_is_directory=True)
+        published_server = publish / "server-linux-x64" / candidate.name
         env = dict(os.environ, SITE_ACTIVE=str(active), SITE_CONFIG=str(config), V="1.1.5", SHA="a" * 64,
                    SITE_UPLOAD=str(fixture))
 
@@ -93,8 +97,8 @@ def main(legacy, baseline, candidate, tools):
         print("PASS 1.1.3 등록 7개, 1.1.4 연속 폐기 및 누락 ID의 기존 보안 검증 문구 재현")
 
         @contextmanager
-        def serving():
-            server = subprocess.Popen([str(candidate), "serve", "--config", str(config)],
+        def serving(binary=candidate):
+            server = subprocess.Popen([str(binary), "serve", "--config", str(config)],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 catalog = listen + "/api/v1/catalog"
@@ -168,6 +172,17 @@ def main(legacy, baseline, candidate, tools):
 
         stopped = run(candidate, *args, "--clients", "pc-keep", ok=False)
         assert "로컬 배포 서비스 응답 없음" in stopped
+        old_publish = baseline.parent.parent
+        active.unlink()
+        active.symlink_to(old_publish, target_is_directory=True)
+        with serving(active / "server-linux-x64" / baseline.name):
+            legacy = run(candidate, "overview", "--service-check", "--active", str(old_publish))
+            assert "✅" in legacy
+            active.unlink()
+            active.symlink_to(publish, target_is_directory=True)
+            mismatch = run(candidate, *args, "--clients", "pc-keep", "--active", str(active), ok=False)
+            assert "게시본 표식을 확인할 수 없습니다" in mismatch
+            assert "서버 버전 | 1.1.5 | 목표 1.1.5 | 통과" in report(mismatch)
         with serving():
             full = run(candidate, *args, ok=False)
             chosen = run(candidate, *args, "--clients", "pc-keep")
@@ -181,6 +196,12 @@ def main(legacy, baseline, candidate, tools):
             assert "관리자 검토 대상" in readable_plan and "폐기" not in readable_plan
             raw_plan = json.loads(run(candidate, "client", "add-launcher-track", "--plan-json"))
             assert any(row["status"] == "폐기됨 · 제외" for row in raw_plan["rows"])
+            wrong_path = run(candidate, *args, "--clients", "pc-keep", "--active", str(active), ok=False)
+            assert "실행 중인 서비스와 활성 게시본이 다릅니다" in wrong_path
+        with serving(active / "server-linux-x64" / candidate.name):
+            matched = run(published_server, *args, "--clients", "pc-keep", "--active", str(active))
+            assert "✅" in matched and "실행 서비스와 활성 게시본 일치" in report(matched)
+        print("PASS 구버전 서비스와 새 링크, 같은 버전의 다른 실행 경로 차단, 일치하는 게시본 통과")
 
         original = policy.read_bytes()
         edited = json.loads(original.decode("ascii"))
