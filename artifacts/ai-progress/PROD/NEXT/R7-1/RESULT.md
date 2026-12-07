@@ -42,6 +42,7 @@ ACE 상속 및 권한의 범위는 [Windows ACE 상속 규칙](https://learn.mic
 ## 검증 상태
 
 - Astra 후속 수정은 Windows 집중 회귀 8개와 PowerShell 5.1 ACL·패키징 시험을 통과했다. 일반 파일에 막힌 업데이트 경로는 doctor에서 `protected-path`로 보고하며 실제 슬롯 게시 오류 단계는 유지했다. 기존 빈 폴더는 허용하고 기존 비어 있지 않은 비런처 폴더는 거부했다. 기한이 지난 조치에서 ACL이 바뀌지 않는지와 부분 실패 후 복원을 검증했다. 관리자 안내 방식은 기존 UAC 실기와 구분하며 새 GUI 실기로 합산하지 않았다.
+- B안 제품 후보 `2c8504b6933a02041d85c3d41e8c61a25d3f9e41`의 [동일 SHA CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47739407625)는 Windows와 Ubuntu 모두 성공했다. 로컬의 실제 Windows CLI에서도 필수 경로 충돌을 종료 코드 1로 보고했으며 원래 파일과 업데이트 상태 영역을 변경하지 않았다. 두 Windows ZIP과 독립 준비 PS1을 같은 로컬 합성 Release 디렉터리에 만들고 `SHA256SUMS.txt`에 세 자산이 포함됨을 확인했다.
 - 초기 Windows 관련 시험은 219개 통과 및 파일 충돌의 실패 단계 회귀 1건이었다. 정규 파일의 충돌은 기존 작업 진입점에서 보고하도록 수정했다.
 - `0c0576f4d7b1202cc51ab8a42b6029738a1dd408`의 Windows .NET SDK 8.0.428 Release 빌드는 경고와 오류가 0개였다. Windows 전체 시험은 2,339개 통과, 실패·건너뜀 0개였다.
 - 해당 전체 시험 이후 실제 NTFS DACL 적용에서 Windows가 동일하게 변환된 CREATOR OWNER ACE를 하나로 합쳤다. 원래 코드는 개수 차이로 재검사를 실패 처리했다. 후속 후보에서 중복을 적용 전에 정리했고, PS 5.1 회귀 시험에서 소유자와 Users 읽기·실행, 조치 범위 밖 staging 분기의 원래 ACL을 확인했다. 같은 후보에서 기존 Windows 패키징 시험 11개도 통과했다.
