@@ -389,6 +389,8 @@ public sealed class PortableLauncherUpdateTests
         Assert.Contains("Release에서 받은 ZIP의 SHA-256을 먼저 확인", instructions);
         Assert.Contains("관리자 Windows PowerShell", instructions);
         Assert.StartsWith("& {", copy);
+        Assert.Contains("ZIP 경로를 아직 지정하지 않았습니다", copy);
+        Assert.Contains("$zip = @'\n<ZIP 전체 경로>\n'@", copy);
         Assert.Contains("$expected = '<Release의 SHA-256 값>'", copy);
         Assert.Contains(@"$folder = 'D:\Lab Folder\Launcher'", copy);
         Assert.Contains(@"$account = 'LAB\runner'", copy);
@@ -410,12 +412,32 @@ public sealed class PortableLauncherUpdateTests
         Assert.Equal(".txt", Path.GetExtension(WindowsUpdateFolderInstructions.FileName));
     }
 
-    [Fact]
-    public async Task WindowsFolderRepairBlockParsesAsOneInteractiveCommandInWindowsPowerShell51()
+    [Theory]
+    [InlineData("D:\\Lab\r\nRelease.zip")]
+    [InlineData("D:\\Lab\0Release.zip")]
+    [InlineData("D:\\Lab\tRelease.zip")]
+    [InlineData("D:\\Lab\u2028Release.zip")]
+    [InlineData("D:\\Lab\u2029Release.zip")]
+    public void WindowsFolderRepairBlockOmitsZipPathsWithUnsafeCharacters(string zipPath)
+    {
+        var block = WindowsUpdateFolderInstructions.Command(@"D:\Launcher", @"LAB\runner", zipPath);
+        Assert.Contains("선택한 경로에 줄바꿈 또는 제어 문자가 있습니다", block);
+        Assert.Contains("$zip = @'\n<ZIP 전체 경로>\n'@", block);
+        Assert.DoesNotContain(zipPath, block);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(@"D:\릴리스 폴더\파일 ' ’ ‘ ‚ ‛ $ ; , 묶음.zip", false)]
+    [InlineData(@"D:\릴리스 폴더\파일 ' ’ ‘ ‚ ‛ $ ; , 묶음.zip", true)]
+    public async Task WindowsFolderRepairBlockParsesAsOneInteractiveCommandInWindowsPowerShell51(string? zipPath, bool fillPlaceholder)
     {
         if (!OperatingSystem.IsWindows()) return;
-        var block = WindowsUpdateFolderInstructions.Command(@"D:\Lab '‘’\Launcher", @"LAB\runner");
+        var block = WindowsUpdateFolderInstructions.Command(@"D:\Lab '‘’\Launcher", @"LAB\runner", fillPlaceholder ? null : zipPath);
+        if (fillPlaceholder)
+            block = block.Replace("\n<ZIP 전체 경로>\n", $"\n{zipPath}\n", StringComparison.Ordinal);
         var encodedBlock = Convert.ToBase64String(Encoding.UTF8.GetBytes(block));
+        var encodedZip = Convert.ToBase64String(Encoding.UTF8.GetBytes(zipPath ?? "<ZIP 전체 경로>"));
         var parser = $$"""
             $ErrorActionPreference = 'Stop'
             if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 2 }
@@ -424,6 +446,14 @@ public sealed class PortableLauncherUpdateTests
             $script = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
             if ($errors.Count -ne 0) { $errors | Out-String | Write-Error }
             if ($script.EndBlock.Statements.Count -ne 1) { exit 3 }
+            $zipAssignment = $script.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$zip'
+            }, $true)
+            $originalZip = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{encodedZip}}'))
+            if ($zipAssignment.Right -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+                $zipAssignment.Right.Expression -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $zipAssignment.Right.Expression.Value -cne $originalZip) { exit 7 }
             $placeholderResult = @(& ($script.GetScriptBlock()))
             if ($placeholderResult.Count -ne 1 -or $placeholderResult[0] -notlike 'FAIL *') { exit 4 }
             $grantAssignment = $script.Find({

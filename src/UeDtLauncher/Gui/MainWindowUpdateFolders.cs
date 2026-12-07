@@ -29,10 +29,10 @@ public sealed partial class MainWindow
         var root = LauncherUpdateStartup.BaseDirectory;
         using var identity = WindowsIdentity.GetCurrent();
         var account = identity.Name;
-        var instructions = WindowsUpdateFolderInstructions.Format(root, account);
+        string? zipPath = null;
         var detail = Txt(LauncherUpdateFolderFailure.Format(LauncherUpdateStartup.FolderFailures), 14, false);
         detail.TextWrapping = TextWrapping.Wrap;
-        var manual = Txt(instructions, 14, false);
+        var manual = Txt(WindowsUpdateFolderInstructions.Format(root, account), 14, false);
         manual.TextWrapping = TextWrapping.Wrap;
         var feedback = CopyFeedback("update-folders-feedback");
         feedback.TextWrapping = TextWrapping.Wrap;
@@ -40,20 +40,39 @@ public sealed partial class MainWindow
             "update-folders-close", "닫기");
         var copy = Identify(SecondaryButton("블록 복사", async (_, _) =>
             await CopySupportTextAsync(_updateFoldersDialog?.Clipboard, feedback,
-                WindowsUpdateFolderInstructions.Command(root, account), "관리자 PowerShell 블록을"),
+                WindowsUpdateFolderInstructions.Command(root, account, zipPath), "관리자 PowerShell 블록을"),
             40), "update-folders-copy", "블록 복사");
         Button save = null!, check = null!;
         Window dialog = null!;
+        var selectZip = Identify(SecondaryButton("ZIP 선택", SelectZip, 40),
+            "update-folders-select-zip", "ZIP 선택");
         save = Identify(SecondaryButton("안내 텍스트 저장", Save, 40),
             "update-folders-save", "안내 텍스트 저장");
         check = Identify(PrimaryButton("다시 확인", async (_, _) => await Recheck(), 40),
             "update-folders-check", "다시 확인");
-        dialog = AccessibleDialog(owner, "관리자 조치 안내", SettingsPanel(detail, manual), feedback, close, copy, save, check);
+        dialog = AccessibleDialog(owner, "관리자 조치 안내", SettingsPanel(detail, manual), feedback, close, selectZip, copy, save, check);
         _updateFoldersDialog = dialog;
         dialog.Closed += (_, _) => _updateFoldersDialog = null;
         dialog.Show(owner);
 
-        string Guidance() => detail.Text + "\n\n" + instructions;
+        string Guidance() => detail.Text + "\n\n" + manual.Text;
+
+        async void SelectZip(object? sender, RoutedEventArgs args)
+        {
+            try
+            {
+                var result = await dialog.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "Release ZIP 선택",
+                    FileTypeFilter = [new FilePickerFileType("ZIP") { Patterns = ["*.zip"] }]
+                });
+                if (result.SingleOrDefault() is not { } file) return;
+                zipPath = file.TryGetLocalPath();
+                manual.Text = WindowsUpdateFolderInstructions.Format(root, account, zipPath);
+            }
+            catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+            { feedback.Text = "ZIP 경로를 가져올 수 없습니다."; }
+        }
 
         async void Save(object? sender, RoutedEventArgs args)
         {
@@ -87,7 +106,7 @@ public sealed partial class MainWindow
                 var (folders, ready) = await LauncherUpdateStartup.RecheckWindowsFoldersAsync();
                 if (folders.Length == 0)
                 {
-                    manual.IsVisible = copy.IsEnabled = false;
+                    manual.IsVisible = selectZip.IsEnabled = copy.IsEnabled = false;
                     detail.Text = $"폴더 {root}";
                     feedback.Text = ready ? "✅ 권한을 확인했습니다. 런처 새 버전을 확인합니다." :
                         "폴더 권한을 확인했습니다. 런처를 다시 열어 업데이트를 확인해 주세요.";
