@@ -12,18 +12,62 @@ from fixture_contract import claim, inside, verify
 
 
 UPLOAD_STATUS_TEMP = re.compile(r'\.([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json)\.[0-9a-f]{32}\.tmp')
+# Windows tags are also used by the synthetic cross-platform format tests.
+JUNCTION_TAG = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
+SYMLINK_TAG = getattr(stat, 'IO_REPARSE_TAG_SYMLINK', 0xA000000C)
 
 
 def verify_storage_format(authority_root):
-    for candidate in authority_root.rglob('*.db*'):
-        # Match JsonFiles' atomic name for a validated UploadStatusProjection ID.
-        # A nonce starting with db is unrelated to the final document's name.
-        temporary = UPLOAD_STATUS_TEMP.fullmatch(candidate.name)
-        if (candidate.parent == authority_root / 'upload-status' and temporary
-                and not candidate.with_name(temporary[1]).match('*.db*')
-                and stat.S_ISREG(candidate.lstat().st_mode)):
-            continue
-        raise RuntimeError('Maintenance used an unexpected storage format')
+    def inspection_failure(operation, error):
+        reason = ('missing' if isinstance(error, FileNotFoundError) else
+                  'denied' if isinstance(error, PermissionError) else 'io-error')
+        return RuntimeError(f'Maintenance storage format inspection failed: {operation}/{reason}')
+
+    pending = [authority_root]
+    while pending:
+        candidate = pending.pop()
+        try:
+            status = candidate.lstat()
+        except OSError as error:
+            raise inspection_failure('status', error) from None
+
+        mode = status.st_mode
+        if stat.S_ISLNK(mode) or getattr(status, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            tag = getattr(status, 'st_reparse_tag', 0)
+            kind = ('junction' if tag == JUNCTION_TAG else
+                    'symbolic-link' if stat.S_ISLNK(mode) or tag == SYMLINK_TAG else
+                    'other-reparse-point')
+            raise RuntimeError(f'Maintenance storage format inspection failed: status/{kind}')
+
+        if candidate != authority_root:
+            if candidate.match('*.db*'):
+                verify_storage_candidate(authority_root, candidate, mode)
+            if not stat.S_ISDIR(mode):
+                continue
+        try:
+            with os.scandir(candidate) as entries:
+                pending.extend(Path(entry.path) for entry in entries)
+        except OSError as error:
+            raise inspection_failure('enumeration', error) from None
+
+
+def verify_storage_candidate(authority_root, candidate, mode):
+    # Match JsonFiles' atomic name for a validated UploadStatusProjection ID.
+    # A nonce starting with db is unrelated to the final document's name.
+    temporary = UPLOAD_STATUS_TEMP.fullmatch(candidate.name)
+    if (candidate.parent == authority_root / 'upload-status' and temporary
+            and not candidate.with_name(temporary[1]).match('*.db*')
+            and stat.S_ISREG(mode)):
+        return
+    relative = candidate.relative_to(authority_root)
+    area = relative.parts[0] if len(relative.parts) > 1 and relative.parts[0] in {
+        'authority', 'client-contacts', 'processing', 'public', 'retention', 'upload-status',
+    } else 'root-or-other'
+    kind = 'file' if stat.S_ISREG(mode) else 'directory' if stat.S_ISDIR(mode) else 'other'
+    # Report the shape of the match without storing the name or private fixture paths.
+    suffix = candidate.name.lower().partition('.db')[2]
+    shape = 'atomic-json' if temporary else 'atomic-temp' if suffix.endswith('.tmp') else 'other'
+    raise RuntimeError(f'Maintenance used an unexpected storage format: {area}/{kind}/{shape}')
 
 
 def main():
@@ -137,7 +181,11 @@ def main():
         if not (authority_root/'authority'/'HEAD').is_file():
             raise RuntimeError('Maintenance authority HEAD was missing')
         phase(f'verify-{name}-storage-format')
-        verify_storage_format(authority_root)
+        try:
+            verify_storage_format(authority_root)
+        except RuntimeError as error:
+            (args.output/'headless-storage-format').write_text(str(error), encoding='ascii')
+            raise
     summary={'schemaVersion':1,'backup_verified':True,'live_exclusion':True,'staged_fence':True,'latest_revocation_preserved':True,
              'private_key_included':False,'source_loss_recovery_tested':False,'stale_retention_plan_rejected':True,'confirmed_temp_cleanup':True,'restored_authenticated_install':restored_authenticated}
     (args.output/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')

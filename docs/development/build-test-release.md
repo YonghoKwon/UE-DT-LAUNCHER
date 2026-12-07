@@ -15,6 +15,15 @@ git diff --check
 
 Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요합니다. PowerShell 7을 시스템에 설치하지 않는 시험에서는 공식 Windows x64 ZIP의 SHA-256을 확인해 격리 위치에 풀고, 테스트 프로세스의 `UE_DT_TEST_POWERSHELL7`에 그 `pwsh.exe` 절대 경로를 지정합니다. 해당 세션의 환경 변수로만 전달하세요. 최초 실행과 재검증 결과를 각각 기록합니다.
 
+### 문서의 셸 붙여넣기 검사
+
+`check-documentation.py`는 명시된 Bash 및 PowerShell 코드 블록의 흔한 붙여넣기 문제를 검사합니다. 목록 안 블록도 여는 코드 울타리의 들여쓰기만큼 걷어 낸 내용으로 분석합니다. 들여쓰기는 4열 탭 정지를 사용하며 셸 본문에 남는 공백과 탭을 보존합니다. [CommonMark 탭과 코드 블록](https://spec.commonmark.org/0.31.2/#fenced-code-blocks)
+
+- Bash에서 명령 앞의 단순 대입과 리디렉션을 처리한 `read`와 `sudo`, SSH 접속, 입력 확인이 있는 런처 실행·서버 콘솔·서명키 작업·반영 명령을 확인합니다. 일반 파일이나 단순 파이프 입력과 `/dev/tty`, `/dev/console`, `/dev/pts/<번호>` 등 터미널 입력을 구별합니다. 실제 here-document 본문은 명령 검사에서 건너뛰고 주석과 인용된 문자열의 `<<` 표기는 본문 시작으로 보지 않습니다.
+- PowerShell에서 `Read-Host`, `Get-Credential`, `runas`, SSH를 독립 블록으로 확인합니다. `catch`, `finally`, `elseif`, `else`는 직전 `}`와 같은 줄에 둡니다. `pwsh`로 표시한 블록에도 같은 규칙을 적용합니다.
+
+이 검사는 줄 단위 휴리스틱입니다. Bash의 `read`·`sudo` 검사는 각 줄의 첫 단순 명령을 대상으로 합니다. 셸 확장, 별칭, 함수·복합 명령 안의 흐름이나 임의의 파일 디스크립터 연결을 해석하지 않습니다. 복잡한 블록과 새 입력 패턴은 대상 셸에서 직접 검증하세요.
+
 공개 CI 빌드는 `main` 대상 PR과 `main` push에서 Windows·Ubuntu 실행을 생성합니다. 두 작업의 동일한 PR 후보를 확인하세요. 회사 저장소에서는 [개발자 PC 검증과 이관](company-release.md)을 따릅니다. 같은 PR에 새 커밋을 푸시하면 이전 실행이 취소됩니다. `main` push마다 별도 실행을 유지합니다. CI는 합성 시험의 Python 의존성을 작업별 가상 환경에 설치합니다. 로컬에서는 Windows/Linux x64의 CPython 3.11 이상 가상 환경에서 `python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-ci.txt`를 실행하세요. 버전을 올릴 때 직접·전이 의존성의 PyPI 휠 SHA-256을 함께 갱신하고 양쪽 OS의 설치를 확인합니다.
 
 ## 게시와 검증 단위

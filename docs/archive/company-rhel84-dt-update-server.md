@@ -84,10 +84,21 @@ nginx_signing.key
 ```bash
 mkdir -p /srv/example-transfer/nginx-org
 cd /srv/example-transfer/nginx-org
+```
 
+```bash
 sudo rpm --import nginx_signing.key
+```
+
+```bash
 rpm -K nginx-1.30.0-1.el8.ngx.x86_64.rpm
+```
+
+```bash
 sudo dnf -y install ./nginx-1.30.0-1.el8.ngx.x86_64.rpm
+```
+
+```bash
 nginx -v
 ```
 
@@ -105,6 +116,9 @@ RHEL 계열 nginx 기본 설정에 기본 `server` 블록이 남아 있으면 `/
 
 ```bash
 sudo cp /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak.$(date +%Y%m%d%H%M%S)
+```
+
+```bash
 sudo tee /etc/nginx/nginx.conf >/dev/null <<'EOF'
 user nginx;
 worker_processes auto;
@@ -175,7 +189,13 @@ EOF
 
 ```bash
 sudo nginx -t
+```
+
+```bash
 sudo systemctl enable --now nginx
+```
+
+```bash
 sudo systemctl status nginx
 ```
 
@@ -183,6 +203,9 @@ sudo systemctl status nginx
 
 ```bash
 sudo firewall-cmd --permanent --add-service=http
+```
+
+```bash
 sudo firewall-cmd --reload
 ```
 
@@ -190,6 +213,9 @@ SELinux가 `Enforcing`인 경우:
 
 ```bash
 sudo semanage fcontext -a -t httpd_sys_content_t "/dt/ue-dt-updates(/.*)?"
+```
+
+```bash
 sudo restorecon -Rv /dt/ue-dt-updates
 ```
 
@@ -201,6 +227,9 @@ sudo restorecon -Rv /dt/ue-dt-updates
 mkdir -p /dt/ue-dt-updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files
 unzip Windows.zip -d /dt/ue-dt-updates/projects/sample-dt/dev/stable/1.0.3/windows-x64/files
 chmod -R 0755 /dt/ue-dt-updates
+```
+
+```bash
 sudo restorecon -Rv /dt/ue-dt-updates
 ```
 

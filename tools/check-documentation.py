@@ -7,6 +7,7 @@ from urllib.parse import unquote
 import re
 import subprocess
 from markdown_anchors import anchors
+from markdown_shell_blocks import shell_block_errors
 
 root = Path(__file__).resolve().parents[1]
 docs = root / "docs"
@@ -91,6 +92,7 @@ errors = []
 links = 0
 for path in files:
     body = path.read_text(encoding="utf-8-sig")
+    errors.extend(f"{path.relative_to(root)}:{line}: {message}" for line, message in shell_block_errors(body))
     for match in re.finditer(r"\]\(([^)\s]+)\)", body):
         link = match.group(1)
         target, separator, fragment = link.partition("#")
@@ -107,4 +109,4 @@ for path in files:
         links += 1
 assert not errors, "\n".join(errors)
 print(f"PASS: {len(managed)} root documents, maintained guides, legacy paths, protected archive evidence, "
-      f"{len(files)} Markdown files, {links} local links")
+      f"{len(files)} Markdown files, {links} local links, interactive shell examples")

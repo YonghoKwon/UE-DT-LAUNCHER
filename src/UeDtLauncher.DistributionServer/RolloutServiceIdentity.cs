@@ -68,7 +68,7 @@ internal static class RolloutServiceIdentity
 
     private static async Task<string?> CheckLegacyAsync(HttpClient client, Uri catalog, IPAddress ip, string executable)
     {
-        const string mismatch = "이전 버전 서비스의 실행 경로가 활성 게시본과 일치하지 않습니다";
+        const string mismatch = "이전 버전 서비스가 활성 게시본에서 실행 중인지 확인할 수 없습니다";
         try
         {
             var before = await ReadLegacyListenerAsync(ip, catalog.Port);

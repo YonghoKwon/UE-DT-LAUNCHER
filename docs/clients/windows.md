@@ -152,6 +152,7 @@ portable 등록의 기본 폴더는 `%LOCALAPPDATA%\UE-DT Launcher\profiles\<has
 ```powershell
 Get-Location
 Get-Item -LiteralPath $launcher, $config
+$global:LASTEXITCODE = $null
 & $launcher --powershell list --config $config | ForEach-Object { ConvertFrom-Json $_ }
 & $launcher --powershell status --config $config | ForEach-Object { ConvertFrom-Json $_ }
 & $launcher --powershell status --config $config --format json | Out-String | ConvertFrom-Json
@@ -161,9 +162,9 @@ Get-Item -LiteralPath $launcher, $config
 
 ## 런처 업데이트
 
-1.1.4부터는 PC2와 같이 Windows Administrators 그룹이 폴더를 소유하고 실제 실행 계정에 쓰기 권한이 있는 구성에서도 자체 업데이트할 수 있습니다. 현재 실행 계정, SYSTEM, TrustedInstaller도 신뢰하는 소유자입니다. 실행 계정은 파일과 하위 폴더를 만들 수 있어야 합니다.
+Windows Administrators가 소유한 공용 런처 폴더에서도 실제 실행 계정에 수정 권한이 있으면 자동 업데이트할 수 있습니다. 실행 계정, SYSTEM, TrustedInstaller도 신뢰하는 소유자입니다. 다른 일반 사용자에게 현재 폴더의 쓰기가 허용되면 업데이트를 중단합니다.
 
-**자체 업데이트 실패 시** · `Authenticated Users`, `Users`, `Everyone` 등 일반 그룹에 쓰기가 열려 있으면 업데이트를 거부합니다. 화면과 진단에 실제 폴더·소유자·실행 계정 및 **업데이트를 막은 쓰기 권한**의 주체가 표시됩니다. 이 주체를 알려 줄 수 있는 경우 해당 허용 권한을 제거하는 관리자 PowerShell용 `icacls` 한 줄도 표시됩니다. 상속된 권한이면 `/inheritance:d`가 포함되어 상속 값을 해당 폴더에 복사한 뒤 그 주체의 허용 권한을 제거합니다. 관리자가 표시된 경로와 대상 권한을 확인해 조치한 뒤 실제 실행 계정에서 다시 확인하세요. [회사 업데이트 가이드](../operations/company-update-guide.md#자동-업데이트)
+실패 화면에는 런처 루트, 버전 폴더, 상태 폴더에서 업데이트를 막는 권한이 표시됩니다. CREATOR OWNER 상속 자리표시자는 차단 대상으로 표시하지 않습니다. **관리자 조치 안내**에서 **블록 복사** 또는 **안내 텍스트 저장**을 선택해 관리자에게 전달합니다. 관리자가 자기 PowerShell 세션에서 조치한 뒤 **다시 확인**을 누릅니다.
 
 **Portable 사용자 또는 공용 경로 PC 관리자**. 자동 갱신을 먼저 확인합니다. 자동 준비가 되지 않고 활성·대기·시험 슬롯도 없으면 알림 영역에서 **완전 종료**한 뒤 승인된 같은 에디션의 ZIP으로 [직접 교체](../operations/company-update-guide.md#자동-업데이트-실패-시-직접-교체)합니다. 일반용 ZIP은 `launcher-win-x64.zip`입니다. 개발자 ZIP 구성은 [개발자 런처](developer.md)를 확인하세요.
 
@@ -181,6 +182,89 @@ Get-Item -LiteralPath $launcher, $config
 
 관리형 업데이트는 [설치본 교체](managed.md#msi-설치와-업데이트)로 수행합니다.
 
+### 서버형 PC에서 관리자 조치
+
+런처 폴더가 공용 드라이브에 있으면 드라이브 최상위 권한을 물려받을 수 있습니다. 실제 실행 계정에서 `whoami`와 바로가기 대상으로 계정과 폴더를 확인합니다. 관리자는 처음 배치하기 전, 또는 기존 폴더가 차단됐을 때 아래 블록을 사용합니다. 승인된 에디션의 Windows ZIP에서 받은 해시를 대조합니다. 신규 폴더의 상위 경로는 관리자가 준비합니다.
+
+**관리자 조치 안내**가 열리면 ZIP을 선택하고 복사하거나 저장한 블록을 사용합니다. 아래는 같은 절차의 입력 예시입니다. 관리자 Windows PowerShell 5.1에서 세 경로·계정 값과 SHA-256을 확인해 실행합니다. 표준 계정의 원격 세션에 UAC 자격 증명 입력이 표시되지 않으면 관리자가 자기 관리자 세션에서 실행합니다.
+
+```powershell
+& {
+    # 이 PC에 맞게 바꿀 값
+    $zip = 'D:\DT\Downloads\launcher-win-x64.zip'
+    $expected = '<Release의 SHA-256 값>'
+    $folder = 'D:\DT\Launcher'
+    $account = 'DEMO-PC\launcher-user'
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    $workCreated = $false
+    try {
+        if ($expected -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'Release ZIP의 SHA-256 값을 입력하세요.' }
+        if ([string]::IsNullOrWhiteSpace($zip) -or $zip -eq '<ZIP 전체 경로>' -or $zip -match '[\p{Cc}\u2028\u2029]') {
+            throw 'Release ZIP 전체 경로를 줄바꿈이나 제어 문자 없이 입력하세요.'
+        }
+        $parent = [Environment]::SystemDirectory
+        for ($dir = [IO.DirectoryInfo]::new($parent); $dir; $dir = $dir.Parent) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Windows 시스템 경로에 링크가 있습니다.' }
+        }
+        $trusted = 'S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+        $parentAcl = [Security.AccessControl.RawSecurityDescriptor]::new((Get-Acl -LiteralPath $parent).GetSecurityDescriptorBinaryForm(), 0)
+        $unsafeGrant = $parentAcl.DiscretionaryAcl | Where-Object {
+            $_ -isnot [Security.AccessControl.QualifiedAce] -or
+            ($_.AceQualifier -eq 'AccessAllowed' -and ([int]$_.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -eq 0 -and
+                ($_.AccessMask -band 0x500D0156) -ne 0 -and $_.SecurityIdentifier.Value -notin $trusted)
+        }
+        if ($null -eq $parentAcl.DiscretionaryAcl -or $parentAcl.Owner.Value -notin $trusted -or $unsafeGrant) {
+            throw 'Windows 시스템 폴더의 권한을 확인해 주세요.'
+        }
+        $work = Join-Path $parent ('UeDtLauncher-repair-' + [Guid]::NewGuid().ToString('N'))
+        if (Test-Path -LiteralPath $work) { throw '작업 폴더가 이미 있습니다.' }
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+        [void][IO.Directory]::CreateDirectory($work, $acl)
+        $workCreated = $true
+        $actual = Get-Acl -LiteralPath $work
+        if ((Get-Item -LiteralPath $work -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            $actual.GetSecurityDescriptorSddlForm('Owner,Access') -cne $acl.GetSecurityDescriptorSddlForm('Owner,Access') -or
+            [IO.Directory]::GetFileSystemEntries($work).Length -ne 0) {
+            throw '관리자 전용 작업 폴더를 확인할 수 없습니다.'
+        }
+        $copy = Join-Path $work 'release.zip'
+        Copy-Item -LiteralPath $zip -Destination $copy
+        if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $expected) {
+            throw '작업 폴더에 복사한 ZIP의 SHA-256이 일치하지 않습니다.'
+        }
+        $expanded = Join-Path $work 'release'
+        $ps = Join-Path $parent 'WindowsPowerShell\v1.0\powershell.exe'
+        Push-Location -LiteralPath $work
+        try {
+            Expand-Archive -LiteralPath $copy -DestinationPath $expanded
+            $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
+            $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
+            if ($global:LASTEXITCODE -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
+        } finally {
+            Pop-Location
+        }
+        try {
+            $cleanup = Get-Item -LiteralPath $work -Force
+            if ($cleanup.FullName -ine $work -or $cleanup.Parent.FullName -ine $parent -or
+                ($cleanup.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw '작업 폴더 경로를 확인할 수 없습니다.'
+            }
+            [IO.Directory]::Delete($cleanup.FullName, $true)
+        } catch {
+            Write-Warning ('보호 작업 폴더 정리 실패 · ' + $work) -WarningAction Continue
+        }
+        Write-Output 'OK'
+    } catch {
+        $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work } else { '' }
+        Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' ') + $retained)
+    }
+}
+```
+
+지정한 런처 폴더의 권한을 조치한 뒤 ZIP과 압축 해제본이 있는 보호 작업 폴더를 지우고 `OK`를 출력합니다. 정리만 실패하면 경고 한 줄과 작업 폴더 경로가 표시됩니다. `FAIL`이면 남은 보호 작업 폴더 경로와 오류를 관리자에게 전달합니다. 완료 후 1.1.5의 **관리자 조치 안내**에서 **다시 확인**을 누릅니다. 1.1.4에서 시작 시 권한 오류가 발생했다면 **완전 종료**하고 실제 실행 계정의 기존 바로가기를 다시 엽니다.
+
 ## 구형 PowerShell에서 ZIP 확인과 교체
 
 **최초 준비는 실행 폴더 쓰기 권한이 있는 사용자 또는 PC 관리자**의 PowerShell에서 진행합니다. `$PSVersionTable.PSVersion`을 확인하고 `Get-Command Get-FileHash,Expand-Archive -ErrorAction SilentlyContinue`로 cmdlet 사용 가능 여부를 확인합니다. 아래 절차는 두 cmdlet 없이 로컬 .NET의 SHA-256 및 ZIP 어셈블리를 사용합니다. `System.IO.Compression.FileSystem`을 불러올 수 없으면 승인된 관리 PC에서 같은 ZIP을 검증하고 풀어 개별 파일의 해시와 함께 전달하세요.
@@ -194,8 +278,7 @@ if ($Expected -notmatch '^[0-9a-fA-F]{64}$') { throw '승인된 SHA-256을 입�
 $Zip = Join-Path $Work $ZipName
 $Sha = [Security.Cryptography.SHA256]::Create()
 $Stream = [IO.File]::OpenRead($Zip)
-try { $Actual = [BitConverter]::ToString($Sha.ComputeHash($Stream)).Replace('-', '') }
-finally { $Stream.Dispose(); $Sha.Dispose() }
+try { $Actual = [BitConverter]::ToString($Sha.ComputeHash($Stream)).Replace('-', '') } finally { $Stream.Dispose(); $Sha.Dispose() }
 if ($Actual -ne $Expected) { throw 'ZIP 해시 불일치. 배포 담당자에게 확인하세요.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Stage = Join-Path $Work ('stage-' + [Guid]::NewGuid().ToString('N'))
@@ -203,8 +286,9 @@ $Stage = Join-Path $Work ('stage-' + [Guid]::NewGuid().ToString('N'))
 $Candidate = Join-Path $Stage $ExeName
 if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'ZIP에 지정한 에디션의 실행 파일이 없습니다.' }
 Get-ChildItem -LiteralPath $Stage
+$global:LASTEXITCODE = $null
 & $Candidate --build-info | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
+if ($global:LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
 ```
 
 압축 오류가 나면 ZIP을 다시 받아 새 staging에서 시작합니다. 최초 배치에서는 관리자 또는 사용자 폴더 소유자가 다음을 실행합니다. 공용 폴더는 실제 실행 계정에 읽기·실행 권한을 부여하세요.
@@ -235,8 +319,9 @@ $Backup = $Target + '.previous-' + $Stamp
 [IO.File]::Copy($Candidate, $Pending, $false)
 [IO.File]::Replace($Pending, $Target, $Backup)
 $Backup
+$global:LASTEXITCODE = $null
 & $Target --build-info | Out-Host
-if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 읽을 수 없습니다. 아래 원복을 확인하세요.' }
+if ($global:LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 읽을 수 없습니다. 아래 원복을 확인하세요.' }
 ```
 
 교체에 실패하면 EXE 사용 여부, NTFS 볼륨과 쓰기 권한을 확인합니다. 새 EXE에 문제가 있으면 알림 영역에서 종료하고 같은 PowerShell에서 `[IO.File]::Replace($Backup, $Target, ($Target + '.failed-' + $Stamp))`로 방금 확보한 이전 파일을 복원합니다. 일반 실행 계정으로 돌아와 바로가기를 연 뒤 **연결 진단**에서 온라인 조회를 확인하세요. 공용 EXE가 있는 드라이브와 별도로 현재 계정의 LocalAppData·TEMP에도 접근하고 쓸 수 있어야 합니다. C:가 제한된 PC는 관리자가 이 계정에 접근 가능한 프로필·임시 경로를 준비한 후 등록합니다.
@@ -254,11 +339,17 @@ if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 �
 
 ```powershell
 & {
+    $ErrorActionPreference = 'Stop'
+    if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) { throw '런처 EXE를 찾을 수 없습니다.' }
+    $global:LASTEXITCODE = $null
     & $launcher --powershell install-location show --config $config |
         ForEach-Object { ConvertFrom-Json $_ } | Select-String '설치'
-    $locationExit = $LASTEXITCODE
+    $locationExit = $global:LASTEXITCODE
+    if ($null -eq $locationExit) { throw '런처 종료 코드를 받지 못했습니다.' }
+    $global:LASTEXITCODE = $null
     & $launcher --powershell list --config $config --format json | Out-String | ConvertFrom-Json
-    $listExit = $LASTEXITCODE
+    $listExit = $global:LASTEXITCODE
+    if ($null -eq $listExit) { throw '런처 종료 코드를 받지 못했습니다.' }
     "install-location=$locationExit list=$listExit"
 }
 ```
@@ -268,8 +359,10 @@ if ($LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 �
 Windows PowerShell 5.1의 직접 텍스트 파이프는 현재 콘솔의 코드 페이지를 사용합니다. CP949와 UTF-8에서는 아래 절차를 설정 변경 없이 사용할 수 있습니다. 한글을 지원하지 않는 코드 페이지에서는 위의 `--powershell` 예시를 사용하세요. JSON 문서와 `--output` 파일은 UTF-8입니다.
 
 ```powershell
+$global:LASTEXITCODE = $null
 & $launcher list --config $config | Select-String '권장'
-$listExit = $LASTEXITCODE
+$listExit = $global:LASTEXITCODE
+if ($null -eq $listExit) { throw '런처 종료 코드를 받지 못했습니다.' }
 ```
 
 스크립트에서 `ProcessStartInfo`로 자식 프로세스의 stdout·stderr를 UTF-8로 읽을 때는 같은 자식에게 `UE_DT_OUTPUT_ENCODING=utf-8`을 전달하세요. 부모 셸의 코드 페이지를 바꿀 필요는 없습니다.

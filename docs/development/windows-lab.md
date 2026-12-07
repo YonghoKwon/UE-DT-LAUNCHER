@@ -18,10 +18,12 @@ Expand-Archive -LiteralPath $SourceZip -DestinationPath $Assets
 Set-Location -LiteralPath "$Assets\UE-DT-LAUNCHER-main"
 dotnet --list-sdks
 
+$global:LASTEXITCODE = $null
 dotnet publish src/UeDtLauncher.DistributionServer -c Release -r win-x64 --self-contained true -o "$Assets\server"
-if ($LASTEXITCODE -ne 0) { throw '서버 게시 실패' }
+if ($global:LASTEXITCODE -ne 0) { throw '서버 게시 실패' }
+$global:LASTEXITCODE = $null
 dotnet publish src/UeDtLauncher -c Release -r win-x64 --self-contained true -o "$Assets\launcher"
-if ($LASTEXITCODE -ne 0) { throw '런처 게시 실패' }
+if ($global:LASTEXITCODE -ne 0) { throw '런처 게시 실패' }
 
 $Lab = Join-Path (Get-Location).Path 'tools\windows-lab\WindowsLab.cmd'
 $Server = Join-Path $Assets 'server\UeDtLauncher.DistributionServer.exe'
@@ -74,8 +76,9 @@ $Client = Join-Path $env:LOCALAPPDATA ('UE-DT-WinLab-Client-' + [Guid]::NewGuid(
 Expand-Archive -LiteralPath .\launcher-win-x64.zip -DestinationPath $Client
 Set-Location -LiteralPath $Client
 $ClientId = 'lab-pc01'
+$global:LASTEXITCODE = $null
 .\UeDtLauncher.exe enroll prepare --name $ClientId --key-id "$ClientId-key" --client $ClientId --output .\enroll --storage portable | Out-Host
-if ($LASTEXITCODE -ne 0) { throw '등록 요청 준비 실패' }
+if ($global:LASTEXITCODE -ne 0) { throw '등록 요청 준비 실패' }
 ```
 
 `lab-pc01.enroll.json`만 개발 PC로 보내세요. 개인키는 생성한 PC에 둡니다. 개발 PC에서는 전달받은 파일을 예시의 `$Assets\enroll` 아래에 두고, 대상 PC가 실제 사용하는 IPv4로 `192.0.2.21`을 바꿉니다.
@@ -114,8 +117,9 @@ $Track = @('--project-id',$Project,'--environment','prod','--channel','stable','
 & $Server list --config $ServerConfig
 $JobId = 'LIST에서-확인한-작업-ID'
 & $Server inspect $JobId --config $ServerConfig
+$global:LASTEXITCODE = $null
 & $Server approve $JobId --config $ServerConfig
-if ($LASTEXITCODE -ne 0) { throw '승인 실패' }
+if ($global:LASTEXITCODE -ne 0) { throw '승인 실패' }
 $current = (& $Server promotion inspect @Track --config $ServerConfig | ConvertFrom-Json)
 & $Server promote @Track --version $Version --expected-revision $current.revision --reason 'Windows lab' --config $ServerConfig
 ```

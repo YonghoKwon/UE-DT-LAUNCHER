@@ -32,7 +32,7 @@
 | 실행 환경 | 런처 형태 | 받는 채널 | 권장 설치 레이아웃 | 안내 문서 |
 | --- | --- | --- | --- | --- |
 | **Linux 스트리밍 서버** | Linux x64 portable CLI 또는 RPM·systemd Agent | `prod/stable` 권장판 | 등록된 portable은 짧은·버전별·단순 폴더(`--layout simple`)<br/>RPM 관리형은 Agent가 설치 경로 관리 | [Linux portable](docs/clients/linux.md) · [관리형 서비스](docs/clients/managed.md#서비스-실행과-예약-점검) |
-| **Windows 스트리밍 서버** | Windows x64 portable CLI·GUI 또는 MSI Agent | `prod/stable` 권장판 | 등록된 portable은 단순 폴더(고정 경로 · `.previous` 복원) 선택 가능<br/>MSI 관리형은 Agent가 설치 경로 관리 | [Windows 런처](docs/clients/windows.md) · [관리형 설치](docs/clients/managed.md) |
+| **Windows 스트리밍 서버** | Windows x64 portable CLI·GUI 또는 MSI Agent | `prod/stable` 권장판 | 등록된 portable은 단순 폴더(고정 경로 · `.previous` 복원) 선택 가능<br/>공용 런처 폴더는 [관리자 권한 준비](docs/clients/windows.md#서버형-pc에서-관리자-조치)<br/>MSI 관리형은 Agent가 설치 경로 관리 | [Windows 런처](docs/clients/windows.md) · [관리형 설치](docs/clients/managed.md) |
 | **Windows 고성능 클라이언트 PC** | 일반 GUI (`General` 에디션), portable 또는 MSI 관리형 | `prod/stable` 권장판 | 신규 portable 등록은 짧은 폴더 기본. 등록된 portable은 **설치 위치**에서 변경 가능 | [Windows 일반 런처](docs/clients/windows.md) |
 | **개발자 PC** | 개발자 GUI (`Developer` 에디션) + Windows·Linux 배포 CLI | 허용된 `stable`·`dev`·`beta` 게시 버전 (`exact` 선택 가능) | 버전별 폴더 (다중 버전 비교 검증) | [개발자 검증](docs/clients/developer.md) · [패키지 배포](docs/operations/release.md) |
 
