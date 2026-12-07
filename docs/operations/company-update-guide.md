@@ -171,7 +171,7 @@ source "${CHECK_BUNDLE:?점검 도구 검증을 먼저 실행하세요}/tools/ue
 "$server" overview --rollout-check --expect "$BASE" --active "$SITE_ACTIVE" --config "$SITE_CONFIG"
 ```
 
-정상이면 ✅와 로그 경로를 표시합니다. 실패하면 로그에서 서비스, 서버 버전, 두 OS의 권장판과 등록별 권한·인증 자격을 확인합니다. 폐기되지 않은 등록 PC를 모두 점검합니다. 일부 PC만 별도로 확인할 때는 --clients에 ID를 공백이나 쉼표로 구분해 넘깁니다.
+정상이면 ✅와 로그 경로를 표시합니다. 실패하면 로그에서 서비스, 서버 버전, 두 OS의 권장판과 등록별 권한·인증 자격을 확인합니다. 폐기되지 않은 등록 PC를 모두 점검합니다. 일부 PC만 별도로 확인할 때는 `PC_IDS`에 ID를 공백이나 쉼표로 구분해 적고 조회 명령에 `--clients "$PC_IDS"`를 추가합니다.
 
 ```bash
 "$server" client list --config "$SITE_CONFIG"
