@@ -1,5 +1,6 @@
 """Published launch denial probes. Only isolated fixture policy/config/keys are changed."""
 import hashlib,json
+from fixture_contract import is_catalog_trust_state
 
 
 def prove_online_launch(run,launcher,server,root,client,config):
@@ -10,7 +11,7 @@ def prove_online_launch(run,launcher,server,root,client,config):
     def protected():
         return {str(p.relative_to(client)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for folder in (client/'apps',client/'state') if folder.exists() for p in folder.rglob('*')
-                if p.is_file() and p.name not in ('update.lock','catalog-trust.json')}
+                if p.is_file() and p.name != 'update.lock' and not is_catalog_trust_state(p, client/'state')}
     def deny(name):
         before=protected();run(launcher,'run','--config',client/'config.json',expected=1)
         if before!=protected():raise RuntimeError('Denied online launch changed protected installation: '+name)

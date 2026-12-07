@@ -45,7 +45,8 @@ public static class CatalogResolver
         HttpClient httpClient,
         Action<string, string, double?>? log = null,
         CancellationToken cancellationToken = default,
-        Action<CatalogReadPhase>? onPhase = null)
+        Action<CatalogReadPhase>? onPhase = null,
+        TimeProvider? timeProvider = null)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -55,9 +56,31 @@ public static class CatalogResolver
         }
 
         LauncherConfigValidator.ValidateUrl(config, new Uri(config.CatalogUrl, UriKind.Absolute), "catalog");
+        // A later request must not publish its sequence while an earlier response for the
+        // same trust file is still in flight. Hold the cross-process lease through verification.
+        var clock = timeProvider ?? TimeProvider.System;
+        var trustPath = CatalogTrustManager.TrustPath(config);
+        using var trustLease = trustPath is null ? null : await CatalogTrustManager.AcquireAsync(config, trustPath, clock, cancellationToken);
+        using var deadline = new CancellationTokenSource(CatalogTrustManager.ReadBudget(config), clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            return await ReadCatalogAsync(config, httpClient, trustPath, log, onPhase, clock, linked.Token);
+        }
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new CatalogTimeoutException("Catalog 연결 또는 조회 시간이 초과됐습니다.", error);
+        }
+    }
+
+    private static async Task<DistributionCatalog> ReadCatalogAsync(LauncherConfig config, HttpClient httpClient,
+        string? trustPath, Action<string, string, double?>? log, Action<CatalogReadPhase>? onPhase, TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        var bodyTimeout = SecureHttpClientFactory.RequestTimeout(config);
         using var response = await httpClient.GetAsync(CatalogRecommendation.RequestUrl(config), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         HttpFailures.EnsureSuccess(response);
-        var catalogJson = await SecureHttpClientFactory.ReadBoundedStringAsync(response, config.Security.MaxCatalogBytes, cancellationToken);
+        var catalogJson = await ReadBodyAsync(response, config.Security.MaxCatalogBytes, bodyTimeout, clock, cancellationToken);
 
         bool signatureVerified;
         onPhase?.Invoke(CatalogReadPhase.Authenticate);
@@ -74,7 +97,17 @@ public static class CatalogResolver
             catalogJson = DistributionEnvelopeVerifier.Verify(envelope, config);
             signatureVerified = true;
         }
-        else signatureVerified = await VerifyCatalogIfConfiguredAsync(catalogJson, config, httpClient, cancellationToken);
+        else if (!string.IsNullOrWhiteSpace(config.CatalogSignatureUrl))
+        {
+            var signatureUri = new Uri(config.CatalogSignatureUrl, UriKind.Absolute);
+            LauncherConfigValidator.ValidateUrl(config, signatureUri, "signature");
+            using var signature = await httpClient.GetAsync(signatureUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            HttpFailures.EnsureSuccess(signature);
+            var document = (await ReadBodyAsync(signature, config.Security.MaxSignatureBytes, bodyTimeout, clock, cancellationToken)).Trim();
+            signatureVerified = await DetachedSignatureVerifier.VerifyDocumentAsync(catalogJson, document,
+                config.CatalogPublicKeyPath, config, cancellationToken);
+        }
+        else signatureVerified = false;
         if (!signatureVerified)
         {
             if (config.RequireSignedManifests)
@@ -90,21 +123,24 @@ public static class CatalogResolver
         onPhase?.Invoke(CatalogReadPhase.SelectionPolicy);
         CatalogRecommendation.Validate(catalog.SelectionPolicy);
         onPhase?.Invoke(CatalogReadPhase.Freshness);
-        await CatalogTrustManager.ValidateAndRecordAsync(config, catalog, cancellationToken);
+        if (trustPath is not null)
+            await CatalogTrustManager.ValidateAndRecordUnderLockAsync(config, catalog, trustPath, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         config.CatalogAuthenticated = signatureVerified;
         config.AuthenticatedCatalog = signatureVerified ? catalog : null;
         return catalog;
     }
 
-    private static async Task<bool> VerifyCatalogIfConfiguredAsync(string catalogJson, LauncherConfig config, HttpClient httpClient, CancellationToken cancellationToken)
+    private static async Task<string> ReadBodyAsync(HttpResponseMessage response, int maxBytes, TimeSpan timeout,
+        TimeProvider clock, CancellationToken cancellationToken)
     {
-        return await DetachedSignatureVerifier.VerifyIfConfiguredAsync(
-            catalogJson,
-            config.CatalogSignatureUrl,
-            config.CatalogPublicKeyPath,
-            config,
-            httpClient,
-            cancellationToken);
+        using var deadline = new CancellationTokenSource(timeout, clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try { return await SecureHttpClientFactory.ReadBoundedStringAsync(response, maxBytes, linked.Token); }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new CatalogTimeoutException("Catalog 응답 본문을 받는 시간이 초과됐습니다.", error);
+        }
     }
 
     internal static DistributionRelease SelectRelease(DistributionCatalog catalog, LauncherConfig config)

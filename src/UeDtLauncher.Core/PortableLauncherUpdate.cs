@@ -624,33 +624,48 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             manifest.Version, "files/" + file.Path);
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
         HttpFailures.EnsureSuccess(response);
-        await using var input = await response.Content.ReadAsStreamAsync(token);
-        var target = Path.Combine(directory, file.Path);
-        await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[64 * 1024];
-        var remaining = file.Size;
-        int read;
-        while ((read = await input.ReadAsync(buffer, token)) != 0)
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var timeout = SecureHttpClientFactory.RequestTimeout(config);
+        try
         {
-            remaining -= read;
-            if (remaining < 0)
+            idle.CancelAfter(timeout);
+            await using var input = await response.Content.ReadAsStreamAsync(idle.Token);
+            idle.CancelAfter(Timeout.InfiniteTimeSpan);
+            var target = Path.Combine(directory, file.Path);
+            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[64 * 1024];
+            var remaining = file.Size;
+            while (true)
+            {
+                // Bound each read, not the size or duration of a progressing payload transfer.
+                idle.CancelAfter(timeout);
+                var read = await input.ReadAsync(buffer, idle.Token);
+                idle.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (read == 0) break;
+                remaining -= read;
+                if (remaining < 0)
+                {
+                    onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
+                    throw new InvalidDataException("Launcher file is larger than its manifest.");
+                }
+                digest.AppendData(buffer, 0, read);
+                await output.WriteAsync(buffer.AsMemory(0, read), token);
+                onBytes?.Invoke(read);
+            }
+            if (remaining != 0 || !HashEquals(digest.GetHashAndReset(), file.Sha256))
             {
                 onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
-                throw new InvalidDataException("Launcher file is larger than its manifest.");
+                throw new CryptographicException("Launcher file hash was not verified.");
             }
-            digest.AppendData(buffer, 0, read);
-            await output.WriteAsync(buffer.AsMemory(0, read), token);
-            onBytes?.Invoke(read);
+            if (!OperatingSystem.IsWindows() && file.Path != BuildFile)
+                File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            output.Flush(true);
         }
-        if (remaining != 0 || !HashEquals(digest.GetHashAndReset(), file.Sha256))
+        catch (OperationCanceledException error) when (idle.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
-            throw new CryptographicException("Launcher file hash was not verified.");
+            throw new TimeoutException("런처 업데이트 파일을 받는 중 서버 응답 시간이 초과됐습니다.", error);
         }
-        if (!OperatingSystem.IsWindows() && file.Path != BuildFile)
-            File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        output.Flush(true);
     }
 
     private static LauncherPayloadBuild ReadBuild(string directory, LauncherUpdateSlot slot)

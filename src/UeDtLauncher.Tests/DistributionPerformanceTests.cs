@@ -237,7 +237,9 @@ public sealed class DistributionPerformanceTests
     [Fact]
     public async Task HttpCatalogAndBackgroundClaimsProgressAndPublicationShareFileAuthority()
     {
-        await using var server = await ServerFixture.CreateAsync();
+        // A denial persists an audit event, and a catalog block reservation also takes
+        // the writer lease. Allow its 30-second wait plus the rest of the HTTP round trip.
+        await using var server = await ServerFixture.CreateAsync(requestTimeout: TimeSpan.FromSeconds(45));
         // The background stores and HTTP server share the root's authority writer lease.
         var stores = new[] { new IntakeStore(server.Store.Settings), new IntakeStore(server.Store.Settings) };
         var uploads = new List<string>();
@@ -486,13 +488,14 @@ public sealed class DistributionPerformanceTests
             var signature = JsonSerializer.Deserialize<DetachedSignatureEnvelope>(envelope.SignatureDocument, JsonFiles.Options)!;
             return key.VerifyData(Convert.FromBase64String(envelope.Payload), Convert.FromBase64String(signature.Signature), HashAlgorithmName.SHA256);
         }
-        private ServerFixture(TemporaryDirectory directory, IntakeStore store, WebApplication app)
+        private ServerFixture(TemporaryDirectory directory, IntakeStore store, WebApplication app, TimeSpan? requestTimeout)
         {
             this.directory = directory; Store = store; this.app = app;
-            http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = TimeSpan.FromSeconds(15) };
+            http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = requestTimeout ?? TimeSpan.FromSeconds(15) };
             foreach (var client in new[] { "a", "b", "all" }) Tokens.Add(client, new DistributionTokens(store).Issue(client));
         }
-        public static async Task<ServerFixture> CreateAsync(Action<DistributionSettings>? configure=null,DistributionHttp.TestHooks? hooks=null)
+        public static async Task<ServerFixture> CreateAsync(Action<DistributionSettings>? configure=null,DistributionHttp.TestHooks? hooks=null,
+            TimeSpan? requestTimeout = null)
         {
             var directory = new TemporaryDirectory();
             var settings = new DistributionSettings
@@ -520,7 +523,7 @@ public sealed class DistributionPerformanceTests
             promotion.Promote(new("demo", "prod", "stable", "windows-x64", "1.0.0"), first.Revision, "test fixture");
             var app = DistributionHttp.CreateApplicationCore(store,hooks);
             await app.StartAsync();
-            return new ServerFixture(directory, store, app);
+            return new ServerFixture(directory, store, app, requestTimeout);
         }
         public async Task<HttpResponseMessage> GetAsync(string path, string? client, HttpMethod? method = null, string? range = null, string? original = null, string? ip = null, CancellationToken token = default)
         {

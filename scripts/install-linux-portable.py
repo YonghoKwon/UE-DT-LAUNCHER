@@ -438,9 +438,43 @@ def publish_launcher(directory, pinned, payload, inputs, permission):
     return "교체 완료" if old is not None else "설치 완료", required, free
 
 
+def inside_launcher_slot(resolved):
+    # Use the same slot name and ownership evidence as the managed path guard.
+    for candidate in (resolved, *resolved.parents):
+        store = candidate.parent
+        if store.name != "launcher-versions" or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}-[0-9a-fA-F]{64}", candidate.name):
+            continue
+        if ((candidate / "launcher-build.json").is_file() or
+                ((candidate / "manifest.json").is_file() and (candidate / "manifest.sig").is_file()) or
+                (store.parent / "launcher-update-state").is_dir()):
+            return True
+    return False
+
+
+def run_launcher(arguments):
+    if not arguments:
+        message("사용법: install-linux-portable.py --run <런처 경로> [런처 인수...]", sys.stderr)
+        return 2
+    env = dict(os.environ)
+    try:
+        requested = env.get("TMPDIR")
+        selected = Path(requested or "/tmp").resolve()
+        if not requested or inside_launcher_slot(selected):
+            selected = Path("/tmp").resolve()
+        if inside_launcher_slot(selected) or not selected.is_dir() or not os.access(str(selected), os.W_OK | os.X_OK):
+            message("슬롯 밖에 쓰기 가능한 임시 폴더를 TMPDIR로 지정하세요.", sys.stderr)
+            return 1
+        env["TMPDIR"] = str(selected)
+        os.execvpe(arguments[0], arguments, env)
+    except (OSError, RuntimeError) as error:
+        message("런처를 시작하지 못했습니다. {}".format(error), sys.stderr)
+        return 1
+
+
 def print_next_steps(executable, config, configured, info, profile):
+    command = ("python3", str(Path(__file__).resolve()), "--run", str(executable))
     if configured:
-        message("등록을 마친 PC: {} run --config {}".format(shlex.quote(str(executable)), shlex.quote(str(config))))
+        message("등록을 마친 PC: " + " ".join(shlex.quote(arg) for arg in (*command, "run", "--config", str(config))))
         return
     if info.get("enrollmentWizardVersion") != 1:
         message("등록 전 PC: 관리자에게 등록 마법사를 지원하는 승인 게시본을 요청한 뒤 다시 설치하세요.")
@@ -450,9 +484,9 @@ def print_next_steps(executable, config, configured, info, profile):
     message("lab-pc01을 운영자와 확인한 PC 이름으로 바꾸고 준비 명령을 실행하세요.")
     profile = str(profile) if profile is not None else "./" + ENROLLMENT_PROFILE
     work = config.with_name(config.name + ".enrollment")
-    prepare = (str(executable), "enroll", "prepare", "--profile", profile,
+    prepare = (*command, "enroll", "prepare", "--profile", profile,
                "--name", "lab-pc01", "--output", str(work))
-    finish = (str(executable), "enroll", "finish", "--profile", profile,
+    finish = (*command, "enroll", "finish", "--profile", profile,
               "--session", str(work / "enrollment-session.json"), "--output", str(config))
     message("등록 전 PC: " + " ".join(shlex.quote(arg) for arg in prepare))
     message("출력된 공개 요청 파일만 운영자에게 전달하고 승인 뒤 완료 명령을 실행하세요.")
@@ -460,7 +494,10 @@ def print_next_steps(executable, config, configured, info, profile):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["--run"]:
+        return run_launcher(sys.argv[2:])
+    parser = argparse.ArgumentParser(description=__doc__,
+        epilog="Use --run <launcher> [args...] to start a portable launcher with a slot-safe TMPDIR.")
     parser.add_argument("--archive", type=Path, required=True, help="approved Linux launcher tar.gz")
     parser.add_argument("--sha256", required=True, help="expected SHA-256 from an independently trusted source")
     parser.add_argument("--install-dir", default=DEFAULT_DIR, help="user-owned launcher directory")

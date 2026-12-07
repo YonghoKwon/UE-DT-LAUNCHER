@@ -5,11 +5,26 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from fixture_contract import claim,seal,verify,inside,private_windows_acl
+from fixture_contract import claim,seal,verify,inside,private_windows_acl,is_catalog_trust_state
 from evidence_contract import Evidence
 
 
 class ContractTests(unittest.TestCase):
+    def test_only_empty_catalog_lock_in_state_is_excluded_from_inventory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state = root / "state"
+            state.mkdir()
+            lock = state / "catalog-trust.lock"
+            lock.touch()
+            self.assertTrue(is_catalog_trust_state(lock, state))
+            payload_lock = root / "catalog-trust.lock"
+            payload_lock.touch()
+            self.assertFalse(is_catalog_trust_state(payload_lock, state))
+            lock.write_bytes(b"unexpected")
+            with self.assertRaises(AssertionError):
+                is_catalog_trust_state(lock, state)
+
     @unittest.skipUnless(os.name=='nt','Actual Windows ACL regression')
     def test_empty_owned_fixture_removes_explicit_extra_access_before_marker(self):
         import subprocess

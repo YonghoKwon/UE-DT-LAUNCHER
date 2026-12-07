@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import os
 import re
+import runpy
 import shutil
 import shlex
 import signal
@@ -24,11 +25,13 @@ import sys
 import tarfile
 import tempfile
 import time
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
 NAME = "UeDtLauncher"
 INSTALLER = str(REPO / "scripts/install-linux-portable.py")
+RUNNER = REPO / "scripts/run-linux-portable.sh"
 
 
 @contextmanager
@@ -117,7 +120,8 @@ def verify_enrollment(installed, config, invoke, root, server):
         prepare = next_command(output, "등록 전 PC: ")
         finish = next_command(output, "등록 승인 뒤: ")
         for command in (prepare, finish):
-            assert command[0] == str(installed) and command[command.index("--profile") + 1] == str(profile)
+            assert command[:4] == ["python3", INSTALLER, "--run", str(installed)]
+            assert command[command.index("--profile") + 1] == str(profile)
         assert not config.exists() and sha256(profile) == profile_hash
 
         legacy = root / "old-enrollment"
@@ -182,6 +186,7 @@ def test(launcher, old_launcher, root, archive=None, server=None):
     assert not install.exists() and not config.exists()
     first = invoke()
     next_step = next_command(first, "등록 전 PC: ")
+    assert next_step[:4] == ["python3", INSTALLER, "--run", str(installed)]
     assert next_step[next_step.index("--profile") + 1] == "./company-enrollment.json"
     assert "승인된 사내 등록 프로필을 받으세요" in first and "4294967296" in first
     assert os.access(str(installed), os.X_OK)
@@ -210,6 +215,7 @@ def test(launcher, old_launcher, root, archive=None, server=None):
     config_sha = sha256(config)
     updated = invoke()
     assert "2147483648" in updated and "기존 설정" in updated and "run --config" in updated
+    assert next_command(updated, "등록을 마친 PC: ") == ["python3", INSTALLER, "--run", str(installed), "run", "--config", str(config)]
     assert "enroll prepare" not in updated and "enroll finish" not in updated
     assert sha256(installed) == sha256(launcher)
     assert sha256(install / (NAME + ".previous")) == old_sha
@@ -425,6 +431,53 @@ sys.exit(module.main())
     assert sha256(private / NAME) == sha256(launcher)
 
 
+def verify_temp_path(root):
+    root = root.resolve()
+    fallback = str(Path("/tmp").resolve())
+    safe = root / "temporary files"
+    safe.mkdir()
+    safe_link = root / "external-alias"
+    safe_link.symlink_to(safe, target_is_directory=True)
+    bootstrap = root / "launcher"
+    (bootstrap / "launcher-update-state").mkdir(parents=True)
+    cases = [(None, fallback), ("", fallback), (str(safe), str(safe)), (str(safe_link), str(safe)),
+             (safe.name, str(safe))]
+    for index, version in enumerate(("1.0.0", "1.0.1", "1.0.2")):
+        slot = bootstrap / "launcher-versions" / (version + "-" + str(index) * 64)
+        nested = slot / "nested"
+        nested.mkdir(parents=True)
+        alias = root / ("slot-alias-" + version)
+        alias.symlink_to(nested, target_is_directory=True)
+        cases.extend([(str(slot), fallback), (str(nested), fallback), (str(alias), fallback), (str(alias / "missing"), fallback)])
+    ordinary = root / "ordinary" / "launcher-versions" / ("1.0.0-" + "a" * 64)
+    ordinary.mkdir(parents=True)
+    cases.append((str(ordinary), str(ordinary)))
+    for requested, expected in cases:
+        env = dict(os.environ)
+        if requested is None:
+            env.pop("TMPDIR", None)
+        else:
+            env["TMPDIR"] = requested
+        result = subprocess.check_output(["sh", str(RUNNER), sys.executable, "-c",
+            "import os; print(os.environ['TMPDIR'])"], cwd=root, env=env, encoding="utf-8", timeout=10)
+        assert result.rstrip("\n") == expected, (requested, result)
+    invalid = subprocess.run(["sh", str(RUNNER), sys.executable, "-c", "raise SystemExit(0)"],
+                             cwd=root, env=dict(os.environ, TMPDIR="missing directory"), capture_output=True, timeout=10)
+    assert invalid.returncode == 1 and b"TMPDIR" in invalid.stderr
+
+    def replace_link_before_exec(executable, arguments, env):
+        safe_link.unlink()
+        safe_link.symlink_to(slot, target_is_directory=True)
+        assert safe_link.resolve() == slot
+        assert env["TMPDIR"] == str(safe.resolve())
+
+    runner = runpy.run_path(INSTALLER)["run_launcher"]
+    with patch.dict(os.environ, {"TMPDIR": str(safe_link)}):
+        with patch("os.execvpe", side_effect=replace_link_before_exec) as launch:
+            runner([str(RUNNER), "--build-info"])
+            launch.assert_called_once()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--launcher", type=Path, required=True)
@@ -434,6 +487,7 @@ def main():
     args = parser.parse_args()
     assert os.geteuid() != 0, "Run the proof as a normal Linux account"
     with tempfile.TemporaryDirectory(prefix="uedt-portable-proof-") as root:
+        verify_temp_path(Path(root))
         test(args.launcher.resolve(strict=True), args.legacy_launcher.resolve(strict=True) if args.legacy_launcher else None,
              Path(root), args.archive.resolve(strict=True) if args.archive else None,
              args.distribution_server.resolve(strict=True) if args.distribution_server else None)

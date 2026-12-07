@@ -476,9 +476,12 @@ internal static class LauncherUpdateStartup
     }
 
     internal static LauncherUpdateReason FailureReason(LauncherUpdateReason phase, Exception failure, CancellationToken lifetime) =>
-        failure is OperationCanceledException
-            ? lifetime.IsCancellationRequested ? LauncherUpdateReason.Cancelled : LauncherUpdateReason.Timeout
-            : phase;
+        failure switch
+        {
+            OperationCanceledException when lifetime.IsCancellationRequested => LauncherUpdateReason.Cancelled,
+            OperationCanceledException or TimeoutException => LauncherUpdateReason.Timeout,
+            _ => phase
+        };
 
     internal static bool NeedsStartupNotice(LauncherUpdateCheck result) => result.Result is "failed" or "fallback";
 
@@ -744,6 +747,6 @@ internal static class LauncherUpdateStartup
     private static extern int GetPeerCredentials(SafePipeHandle socket, int level, int option, out PeerCredentials value, ref uint size);
 
     internal static bool Expected(Exception error) => error is IOException or InvalidDataException or FormatException or UnauthorizedAccessException or
-        ArgumentException or InvalidOperationException or OperationCanceledException or HttpRequestException or
+        ArgumentException or InvalidOperationException or OperationCanceledException or TimeoutException or HttpRequestException or
         CryptographicException or JsonException or System.ComponentModel.Win32Exception or KeyNotFoundException;
 }

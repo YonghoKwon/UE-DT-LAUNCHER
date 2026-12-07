@@ -44,6 +44,7 @@
 - 실제 IP/CIDR + PC 인증키(기존 HTTPS/Bearer는 토큰)를 목록·Manifest·이미지·파일·Range 모두에 적용합니다. 공개 정적 경로 우회를 만들지 않습니다.
 - 요청 서명은 schema 3·별도 .keycred만 사용합니다. 개인키를 GUI에 공유하거나 임의 URL 서명 IPC를 만들지 않습니다. challenge는 monotonic 만료·재시작 무효화, 살아 있는 nonce는 용량 확보를 위해 제거하지 않습니다.
 - Catalog 요청 결속은 실제 성공한 송신 요청과 비교한 후 해석/sequence 저장합니다. nginx 이중 인증과 권한 허용 캐시는 금지합니다. 같은 root의 인증 서버는 하나만 실행합니다.
+- 같은 Catalog 신뢰 파일을 쓰는 프로세스는 요청 전부터 서명·freshness 검증 및 순번 저장까지 `catalog-trust.lock`으로 직렬화합니다. 전송 상한은 429 대기 예산, 허용된 각 시도의 HTTP 시간, 최종 응답 본문 및 검증·저장 시간을 포함합니다. 요청 서명 방식은 challenge 조회와 만료된 challenge 갱신에 필요한 HTTP 시간도 포함합니다. 잠금 대기는 이 상한과 해제 여유를 포함하며 호출자 취소를 따릅니다. 별도로 도착한 오래된 순번은 계속 거부합니다.
 - 기존 HTTPS/Bearer를 유지합니다. 사용자 승인한 schema 3 사내 HTTP는 요청 서명·재사용 차단·Catalog 요청 결속을 모두 요구하며 Bearer/무인증으로 후퇴하지 않습니다. Metadata 서명·해시·경로 검사를 완화하지 않습니다. 개인키·토큰·Authorization·Signature·challenge를 로그나 Git에 넣지 않습니다.
 - token 관리 ID와 비밀을 분리한다. 명시된 만료 이후 최초 latch를 기록하며 무기한 자격은 null을 보존한다. 수명 변경·최초 만료 latch·audit은 함께 HEAD로 게시이며 시계 역행으로 latch를 풀지 않는다. 권한 허용 캐시는 금지한다. 요청 한도는 opt-in, 초과 시 메모리 큐 없이429다.
 - limit 시간/HTTP file barrier는 내부 시험 seam만 사용한다. 정상 동시성·429·슬롯 반환·만료/audit 원자성을 actual HTTP로 검증하고 검사 우회 CLI를 만들지 않는다.

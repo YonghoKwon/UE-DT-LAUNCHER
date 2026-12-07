@@ -4,8 +4,8 @@ namespace UeDtLauncher;
 
 internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProvider? timeProvider = null)
 {
-    private const int MaxRetries = 5;
-    private const int MaxRequestWaitSeconds = 180;
+    internal const int MaxAttempts = 6;
+    internal static readonly TimeSpan RequestWaitBudget = TimeSpan.FromSeconds(180);
     internal static readonly HttpRequestOptionsKey<long> WaitGeneration = new("DistributionReadWaitGeneration");
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly object gate = new();
@@ -45,7 +45,7 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
             if (!windows.TryGetValue(origin, out window!)) windows.Add(origin, window = new());
         }
 
-        var remainingBudget = TimeSpan.FromSeconds(MaxRequestWaitSeconds);
+        var remainingBudget = RequestWaitBudget;
         for (var retry = 0; ; retry++)
         {
             long generation;
@@ -87,7 +87,7 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
             }
 
             token.ThrowIfCancellationRequested();
-            if (retry >= MaxRetries || delay > remainingBudget) throw Exhausted(Seconds(delay));
+            if (retry + 1 >= MaxAttempts || delay > remainingBudget) throw Exhausted(Seconds(delay));
             int announce;
             lock (gate)
             {
