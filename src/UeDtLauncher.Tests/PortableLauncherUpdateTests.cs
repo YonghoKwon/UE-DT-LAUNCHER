@@ -326,7 +326,7 @@ public sealed class PortableLauncherUpdateTests
     [Theory]
     [InlineData("S-1-1-0", false)]
     [InlineData("S-1-5-11", true)]
-    public void WindowsUpdatePermissionFailureNamesTheBlockingWriterAndLogsAnAclRepairExample(string sid, bool inherited)
+    public void WindowsUpdatePermissionFailureNamesTheBlockingWriterAndItsInheritance(string sid, bool inherited)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
@@ -358,15 +358,19 @@ public sealed class PortableLauncherUpdateTests
             Assert.Equal(writerName, access.BlockingWriter);
             Assert.Equal(sid, access.BlockingWriterSid);
             Assert.Equal(inherited, access.BlockingWriterInherited);
-            var notice = LauncherUpdateStartup.CheckNotice(report);
-            Assert.Contains(directory.FullName, notice);
-            Assert.Contains(writerName, notice);
-            Assert.Contains($"icacls '{directory.FullName}' /remove:g '*{sid}'", notice);
-            Assert.Equal(inherited, notice.Contains("/inheritance:d", StringComparison.Ordinal));
+            var folder = Assert.Single(report.PathFailure!.UpdateFolders!);
+            Assert.Equal(directory.FullName, folder.Folder);
+            var grant = Assert.Single(folder.Grants);
+            Assert.Equal(writerName, grant.Account);
+            Assert.Equal(sid, grant.Sid);
+            Assert.Equal(inherited, grant.Inherited);
+            Assert.False(grant.InheritOnly);
+            Assert.Equal((int)FileSystemRights.Write, grant.Mask & (int)FileSystemRights.Write);
             var config = Path.Combine(fixture.Root, "launcher.config.json");
             LauncherUpdateDiagnostics.Write(fixture.Root, config, report, phase, error, fixture.Config);
             var saved = LauncherUpdateDiagnostics.Read(fixture.Root, config);
             Assert.Equal(access, saved.PathFailure?.DirectoryAccess);
+            Assert.Equal(report.FormatPathFailure(), saved.FormatPathFailure());
             Assert.Contains(writerName, saved.FormatPathFailure());
             Assert.Empty(directory.EnumerateFileSystemInfos());
         }
@@ -375,6 +379,215 @@ public sealed class PortableLauncherUpdateTests
             changed.SetAccessControl(original);
             Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prior);
         }
+    }
+
+    [Fact]
+    public void WindowsFolderRepairGuidancePointsToTheVerifiedReleaseScript()
+    {
+        var instructions = WindowsUpdateFolderInstructions.Format(@"D:\Lab Folder\Launcher", @"LAB\runner");
+        var copy = WindowsUpdateFolderInstructions.Command(@"D:\Lab Folder\Launcher", @"LAB\runner");
+        Assert.Contains("Release에서 받은 ZIP의 SHA-256을 먼저 확인", instructions);
+        Assert.Contains("관리자 Windows PowerShell", instructions);
+        Assert.StartsWith("& {", copy);
+        Assert.Contains("ZIP 경로를 아직 지정하지 않았습니다", copy);
+        Assert.Contains("$zip = @'\n<ZIP 전체 경로>\n'@", copy);
+        Assert.Contains("$expected = '<Release의 SHA-256 값>'", copy);
+        Assert.Contains(@"$folder = 'D:\Lab Folder\Launcher'", copy);
+        Assert.Contains(@"$account = 'LAB\runner'", copy);
+        Assert.Contains("'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'", copy);
+        Assert.Contains("$actual.GetSecurityDescriptorSddlForm('Owner,Access') -cne $acl.GetSecurityDescriptorSddlForm('Owner,Access')", copy);
+        Assert.Contains("Copy-Item -LiteralPath $zip -Destination $copy", copy);
+        Assert.Contains("(Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $expected", copy);
+        Assert.Contains("Expand-Archive -LiteralPath $copy -DestinationPath $expanded", copy);
+        Assert.Contains("$prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'", copy);
+        Assert.Contains("-File $prepare -LauncherFolder $folder -RunAsAccount $account", copy);
+        Assert.Contains("# Remove-Item -LiteralPath $work", copy);
+        Assert.True(copy.IndexOf("Copy-Item", StringComparison.Ordinal) <
+            copy.IndexOf("Get-FileHash", StringComparison.Ordinal));
+        Assert.True(copy.IndexOf("Get-FileHash", StringComparison.Ordinal) <
+            copy.IndexOf("Expand-Archive", StringComparison.Ordinal));
+        Assert.True(copy.IndexOf("Expand-Archive", StringComparison.Ordinal) <
+            copy.IndexOf("-File $prepare", StringComparison.Ordinal));
+        Assert.Contains(copy, instructions);
+        Assert.Equal(".txt", Path.GetExtension(WindowsUpdateFolderInstructions.FileName));
+    }
+
+    [Theory]
+    [InlineData("D:\\Lab\r\nRelease.zip")]
+    [InlineData("D:\\Lab\0Release.zip")]
+    [InlineData("D:\\Lab\tRelease.zip")]
+    [InlineData("D:\\Lab\u2028Release.zip")]
+    [InlineData("D:\\Lab\u2029Release.zip")]
+    public void WindowsFolderRepairBlockOmitsZipPathsWithUnsafeCharacters(string zipPath)
+    {
+        var block = WindowsUpdateFolderInstructions.Command(@"D:\Launcher", @"LAB\runner", zipPath);
+        Assert.Contains("선택한 경로에 줄바꿈 또는 제어 문자가 있습니다", block);
+        Assert.Contains("$zip = @'\n<ZIP 전체 경로>\n'@", block);
+        Assert.DoesNotContain(zipPath, block);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(@"D:\릴리스 폴더\파일 ' ’ ‘ ‚ ‛ $ ; , 묶음.zip", false)]
+    [InlineData(@"D:\릴리스 폴더\파일 ' ’ ‘ ‚ ‛ $ ; , 묶음.zip", true)]
+    public async Task WindowsFolderRepairBlockParsesAsOneInteractiveCommandInWindowsPowerShell51(string? zipPath, bool fillPlaceholder)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var block = WindowsUpdateFolderInstructions.Command(@"D:\Lab '‘’\Launcher", @"LAB\runner", fillPlaceholder ? null : zipPath);
+        if (fillPlaceholder)
+            block = block.Replace("\n<ZIP 전체 경로>\n", $"\n{zipPath}\n", StringComparison.Ordinal);
+        var encodedBlock = Convert.ToBase64String(Encoding.UTF8.GetBytes(block));
+        var encodedZip = Convert.ToBase64String(Encoding.UTF8.GetBytes(zipPath ?? "<ZIP 전체 경로>"));
+        var parser = $$"""
+            $ErrorActionPreference = 'Stop'
+            if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 2 }
+            $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{encodedBlock}}'))
+            $tokens = $null; $errors = $null
+            $script = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { $errors | Out-String | Write-Error }
+            if ($script.EndBlock.Statements.Count -ne 1) { exit 3 }
+            $zipAssignment = $script.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$zip'
+            }, $true)
+            $originalZip = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{encodedZip}}'))
+            if ($zipAssignment.Right -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+                $zipAssignment.Right.Expression -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $zipAssignment.Right.Expression.Value -cne $originalZip) { exit 7 }
+            $placeholderResult = @(& ($script.GetScriptBlock()))
+            if ($placeholderResult.Count -ne 1 -or $placeholderResult[0] -notlike 'FAIL *') { exit 4 }
+            $grantAssignment = $script.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$unsafeGrant'
+            }, $true)
+            $grantCheck = [ScriptBlock]::Create($grantAssignment.Extent.Text + [Environment]::NewLine + '[bool]$unsafeGrant')
+            $trusted = 'S-1-5-32-544', 'S-1-5-18'
+            $parentAcl = [Security.AccessControl.RawSecurityDescriptor]::new('O:BAD:P(A;;FA;;;BA)(A;OICIIO;FA;;;CO)(A;;0x1200a9;;;BU)')
+            if (& $grantCheck) { exit 5 }
+            $parentAcl = [Security.AccessControl.RawSecurityDescriptor]::new('O:BAD:P(A;;FA;;;BA)(A;;0x2;;;BU)')
+            if (-not (& $grantCheck)) { exit 6 }
+            Write-Output 'OK'
+            """;
+        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                     Convert.ToBase64String(Encoding.Unicode.GetBytes(parser)) })
+            info.ArgumentList.Add(arg);
+        using var process = Process.Start(info)!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+        var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+        await process.WaitForExitAsync(deadline.Token);
+        Assert.True(process.ExitCode == 0, $"Windows PowerShell exited {process.ExitCode}. {await stderr}");
+        Assert.Equal("OK", (await stdout).Trim());
+    }
+
+    [Fact]
+    public void LauncherDoesNotEmbedAnAdministratorRepairScriptOrElevationHandler()
+    {
+        var launcher = typeof(Program).Assembly;
+        Assert.Null(launcher.GetType("UeDtLauncher.WindowsUpdateFolderAction"));
+        Assert.DoesNotContain("prepare-launcher-folder.ps1", launcher.GetManifestResourceNames());
+        Assert.DoesNotContain("WindowsLauncherFolderAcl.cs", launcher.GetManifestResourceNames());
+    }
+
+    [Fact]
+    public void WindowsUpdateGrantPolicyExcludesCreatorOwnerAndKeepsEffectiveOrPropagatingUntrustedWrites()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var acl = new RawAcl(GenericAcl.AclRevision, 5);
+        var creator = new SecurityIdentifier("S-1-3-0");
+        var users = new SecurityIdentifier("S-1-5-32-545");
+        var everybody = new SecurityIdentifier("S-1-1-0");
+        void Add(SecurityIdentifier principal, AceFlags flags, int mask) =>
+            acl.InsertAce(acl.Count, new CommonAce(flags, AceQualifier.AccessAllowed, mask, principal, false, null));
+
+        Add(creator, AceFlags.InheritOnly | AceFlags.ContainerInherit, 0x10000000);
+        Add(creator, AceFlags.Inherited, 0x2);
+        Assert.Empty(WindowsPortableStorage.BlockingUpdateGrants(acl, identity.User!));
+        Add(users, AceFlags.None, 0x2);
+        Add(users, AceFlags.Inherited, 0x4);
+        Add(everybody, AceFlags.InheritOnly, 0x2);
+        Add(everybody, AceFlags.InheritOnly | AceFlags.ObjectInherit, 0x4);
+
+        var grants = new List<(SecurityIdentifier, int, AceFlags)>();
+        foreach (var ace in WindowsPortableStorage.BlockingUpdateGrants(acl, identity.User!))
+            grants.Add((ace.SecurityIdentifier, ace.AccessMask, ace.AceFlags));
+        Assert.Equal(new[] { (users, 0x2, AceFlags.None), (users, 0x4, AceFlags.Inherited),
+            (everybody, 0x4, AceFlags.InheritOnly | AceFlags.ObjectInherit) }, grants);
+    }
+
+    [Fact]
+    public void WindowsUpdateReportsAllBlockedFoldersAndLinkWithoutWriting()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var version = Directory.CreateDirectory(Path.Combine(fixture.Root, "launcher-versions", "slot"));
+        var state = Directory.CreateDirectory(Path.Combine(fixture.Root, "launcher-update-state"));
+        var staging = Directory.CreateDirectory(Path.Combine(fixture.Root, "staging", "launcher"));
+        var ordinary = new SecurityIdentifier("S-1-5-32-545");
+        var everyone = new SecurityIdentifier("S-1-1-0");
+        var ordinarySid = ordinary.Value;
+        var everyoneSid = everyone.Value;
+        foreach (var (path, mask) in new[] { (version, (FileSystemRights)0x2), (state, (FileSystemRights)0x4) })
+        {
+            var acl = path.GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(ordinary, mask, AccessControlType.Allow));
+            acl.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.WriteAttributes, AccessControlType.Allow));
+            path.SetAccessControl(acl);
+        }
+        var link = Path.Combine(staging.FullName, "link");
+        using (var command = Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Arguments = $"/d /c mklink /j \"{link}\" \"{version.FullName}\"",
+            CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true
+        })!)
+        {
+            command.WaitForExit();
+            Assert.Equal(0, command.ExitCode);
+        }
+        try
+        {
+            var folders = fixture.Update.InspectWindowsUpdateFolders();
+            Assert.Equal(3, folders.Length);
+            foreach (var (path, mask) in new[] { (version, 0x2), (state, 0x4) })
+            {
+                var failure = Assert.Single(folders, folder => folder.Folder == path.FullName);
+                Assert.Contains(failure.Grants, grant => grant.Sid == ordinarySid && (grant.Mask & mask) == mask);
+                Assert.Contains(failure.Grants, grant => grant.Sid == everyoneSid);
+            }
+            Assert.Empty(Assert.Single(folders, folder => folder.Folder == link).Grants);
+            Assert.Empty(state.GetFiles());
+            Assert.Empty(version.GetFiles());
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    [Fact]
+    public async Task WindowsDoctorReportsFilesOccupyingRequiredUpdateFolders()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        fixture.Config.TargetPlatform = LauncherBuildInfo.Platform;
+        fixture.Config.Security.EnforceCatalogFreshness = true;
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        await JsonFiles.WriteAsync(configPath, fixture.Config);
+        var paths = new[] { "launcher-update-state", PortableLauncherUpdate.VersionsDirectory, "staging" }
+            .Select(name => Path.Combine(fixture.Root, name)).ToArray();
+        foreach (var path in paths) File.WriteAllText(path, "blocking file");
+
+        var folders = fixture.Update.InspectWindowsUpdateFolders();
+        Assert.Equal(paths, folders.Select(folder => folder.Folder));
+        Assert.All(folders, folder => Assert.Contains("파일이 있습니다", folder.Problem));
+        var diagnostic = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath);
+        Assert.True(diagnostic.CurrentPathCheck);
+        Assert.Equal("protected-path", diagnostic.Reason);
+        Assert.Equal(paths, diagnostic.PathFailure!.UpdateFolders!.Select(folder => folder.Folder));
+        Assert.All(paths, path => Assert.Equal("blocking file", File.ReadAllText(path)));
     }
 
     [Fact]

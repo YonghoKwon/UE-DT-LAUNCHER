@@ -30,7 +30,9 @@ internal static class LauncherUpdateDiagnostics
             PathFailure = error is LauncherUpdatePathException { InnerException: { } cause } path
                 ? new(path.Item, MaskPath(path.Path), cause.GetType().Name, cause.HResult, path.UpdateDirectory)
                 {
-                    DirectoryAccess = (cause as LauncherUpdateDirectoryAccessException)?.Detail
+                    DirectoryAccess = (cause as LauncherUpdateDirectoryAccessException)?.Detail,
+                    UpdateFolders = path.UpdateFolders ?? (cause is LauncherUpdateDirectoryAccessException access
+                        ? [access.Folder] : null)
                 }
                 : null
         };
@@ -105,14 +107,15 @@ internal static class LauncherUpdateDiagnostics
                     ? LauncherBuildInfo.RequireGuiRegistration : LauncherBuildInfo.RequireClientRegistration);
             if (config.TargetPlatform == LauncherBuildInfo.Platform && PortableLauncherUpdate.Eligible(config))
                 new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile)
-                    .CheckProtectedPaths(config, configPath);
+                    .CheckProtectedPaths(config, configPath, reportFileCollisions: true);
         }
         catch (LauncherUpdatePathException error)
         {
             // Keep the write barrier when a protected namespace cannot be resolved.
             // Doctor can still report the failure by validating the current paths without writing.
             var current = Result(LauncherUpdateReason.ProtectedPath, error);
-            if (current.PathFailure != saved.PathFailure) return current with { CurrentPathCheck = true };
+            if (current.PathFailure?.FormatText() != saved.PathFailure?.FormatText())
+                return current with { CurrentPathCheck = true };
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested && LauncherUpdateStartup.Expected(error)) { }
         return saved;
@@ -129,6 +132,11 @@ internal static class LauncherUpdateDiagnostics
         (detail.MaskedPath == "unavailable" || detail.MaskedPath is { Length: 19 } mask &&
             mask.StartsWith("masked-", StringComparison.Ordinal) && mask[7..].All(Uri.IsHexDigit)) &&
         detail.ErrorType is { Length: > 0 and <= 64 } type && type.All(char.IsAsciiLetter) &&
+        (detail.UpdateFolders is null || detail.Item == "updateDirectory" &&
+            detail.UpdateFolders is { Length: > 0 } && detail.UpdateFolders.All(folder =>
+                folder is { Folder.Length: > 0 and <= 32767, Owner.Length: > 0 and <= 256,
+                    Account.Length: > 0 and <= 256, Problem.Length: > 0 and <= 256, Grants: not null } &&
+                folder.Grants.All(grant => grant is { Account.Length: > 0 and <= 256, Sid.Length: > 4 and <= 184 }))) &&
         (detail.DirectoryAccess is null || detail.Item == "updateDirectory" &&
             detail.DirectoryAccess is { Directory.Length: > 0 and <= 32767, Owner.Length: > 0 and <= 256, Account.Length: > 0 and <= 256 } access &&
             (access is { BlockingWriter: null, BlockingWriterSid: null } || access.HasValidBlockingWriter));

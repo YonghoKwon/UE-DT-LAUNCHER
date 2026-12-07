@@ -13,34 +13,40 @@ internal static class WindowsPortableStorage
     private static readonly SecurityIdentifier Administrators = new(WellKnownSidType.BuiltinAdministratorsSid, null);
     private static readonly SecurityIdentifier SystemAccount = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier TrustedInstaller = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+    private static readonly SecurityIdentifier CreatorOwner = new(WellKnownSidType.CreatorOwnerSid, null);
+    internal const int UpdateWriteMask = (int)(FileSystemRights.Write | FileSystemRights.Delete |
+        FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
+        FileSystemRights.TakeOwnership) | 0x50000000; // GENERIC_WRITE | GENERIC_ALL
 
     internal static void ValidateUpdateDirectory(string path, string owner)
     {
         var current = new SecurityIdentifier(owner);
-        var allowed = new HashSet<SecurityIdentifier> { current, Administrators, SystemAccount, TrustedInstaller };
         SecurityIdentifier? actualOwner = null;
-        QualifiedAce? blockingGrant = null;
-        var inheritedGrant = false;
-        const int dangerous = (int)(FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
-            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership) | 0x50000000; // GENERIC_WRITE | GENERIC_ALL
+        LauncherUpdateWriteGrant[] grants = [];
+        var problem = "폴더에 접근할 수 없거나 링크가 있습니다.";
         try
         {
             RuntimeDataPolicy.CheckLinks(path);
             var acl = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
             actualOwner = acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-            if (actualOwner is null || !allowed.Contains(actualOwner))
-                throw new UnauthorizedAccessException("Untrusted directory owner.");
             var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-            if (descriptor.DiscretionaryAcl is null)
-                throw new UnauthorizedAccessException("Untrusted write access.");
-            blockingGrant = descriptor.DiscretionaryAcl.OfType<QualifiedAce>().FirstOrDefault(rule =>
-                    rule.AceQualifier == AceQualifier.AccessAllowed &&
-                    (rule.AccessMask & dangerous) != 0 && !allowed.Contains(rule.SecurityIdentifier));
-            if (blockingGrant is not null)
+            grants = BlockingUpdateGrants(descriptor.DiscretionaryAcl, current)
+                .Select(rule => new LauncherUpdateWriteGrant(AccountName(rule.SecurityIdentifier),
+                    rule.SecurityIdentifier.Value, rule.AccessMask, rule.IsInherited,
+                    (rule.AceFlags & AceFlags.InheritOnly) != 0)).ToArray();
+            if (actualOwner is null || !TrustedUpdater(actualOwner, current))
             {
-                inheritedGrant = descriptor.DiscretionaryAcl.OfType<QualifiedAce>().Any(rule =>
-                    rule.SecurityIdentifier.Equals(blockingGrant.SecurityIdentifier) &&
-                    rule.AceQualifier == AceQualifier.AccessAllowed && (rule.AccessMask & dangerous) != 0 && rule.IsInherited);
+                problem = "폴더 소유자를 확인해 주세요.";
+                throw new UnauthorizedAccessException("Untrusted directory owner.");
+            }
+            if (descriptor.DiscretionaryAcl is null)
+            {
+                problem = "모든 계정에 접근이 열려 있습니다.";
+                throw new UnauthorizedAccessException("Untrusted write access.");
+            }
+            if (grants.Length > 0)
+            {
+                problem = "다른 계정에 쓰기 권한이 있습니다.";
                 throw new UnauthorizedAccessException("Untrusted write access.");
             }
 
@@ -48,20 +54,36 @@ internal static class WindowsPortableStorage
             using var handle = CreateFile(path, addFileAndSubdirectory, shareAll, IntPtr.Zero, openExisting,
                 openDirectoryWithoutFollowingLinks, IntPtr.Zero);
             if (handle.IsInvalid)
+            {
+                problem = "현재 계정에 파일이나 폴더를 만들 권한이 부족합니다.";
                 throw new UnauthorizedAccessException("Current account cannot write to the directory.");
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
+            var first = grants.FirstOrDefault();
             throw new LauncherUpdateDirectoryAccessException(new(path, AccountName(actualOwner), AccountName(current))
             {
-                BlockingWriter = blockingGrant is null ? null : AccountName(blockingGrant.SecurityIdentifier),
-                BlockingWriterSid = blockingGrant?.SecurityIdentifier.Value,
-                BlockingWriterInherited = inheritedGrant
-            }, error);
+                BlockingWriter = first?.Account,
+                BlockingWriterSid = first?.Sid,
+                BlockingWriterInherited = first?.Inherited == true
+            }, error, new(path, AccountName(actualOwner), AccountName(current), problem, grants));
         }
     }
 
-    private static string AccountName(SecurityIdentifier? sid)
+    internal static IEnumerable<QualifiedAce> BlockingUpdateGrants(RawAcl? acl, SecurityIdentifier current) =>
+        (acl?.OfType<QualifiedAce>() ?? []).Where(rule =>
+            rule.AceQualifier == AceQualifier.AccessAllowed && (rule.AccessMask & UpdateWriteMask) != 0 &&
+            !TrustedUpdater(rule.SecurityIdentifier, current) && !CreatorOwner.Equals(rule.SecurityIdentifier) &&
+            // An inherit-only ACE has no effect here. Its grant can still become effective
+            // on a file or directory the updater creates before the next validation.
+            ((rule.AceFlags & AceFlags.InheritOnly) == 0 ||
+                (rule.AceFlags & (AceFlags.ObjectInherit | AceFlags.ContainerInherit)) != 0));
+
+    internal static bool TrustedUpdater(SecurityIdentifier sid, SecurityIdentifier current) =>
+        sid.Equals(current) || sid.Equals(Administrators) || sid.Equals(SystemAccount) || sid.Equals(TrustedInstaller);
+
+    internal static string AccountName(SecurityIdentifier? sid)
     {
         if (sid is null) return "확인할 수 없음";
         try { return sid.Translate(typeof(NTAccount)).Value; }

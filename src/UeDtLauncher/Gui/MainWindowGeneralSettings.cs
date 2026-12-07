@@ -41,14 +41,17 @@ public sealed partial class MainWindow
             KeyValue("PC 이름", Environment.MachineName),
             KeyValue("지원 ID", LauncherUiError.IsSupportTag(supportId) ? supportId! : "없음"))));
         var updateStatus = Identify(Muted("", LauncherVisualTokens.FontCaption), "launcher-update-status", "런처 업데이트 상태");
+        var updateFolders = UpdateFoldersButton(() => dialog);
         void ShowLauncherUpdate()
         {
             updateStatus.Text = LauncherUpdateStartup.Notice();
             updateStatus.IsVisible = updateStatus.Text is not null;
+            updateFolders.IsVisible = LauncherUpdateStartup.FolderFailures.Length != 0;
         }
         void QueueLauncherUpdate() => Avalonia.Threading.Dispatcher.UIThread.Post(ShowLauncherUpdate);
         ShowLauncherUpdate();
         info.Children.Add(updateStatus);
+        info.Children.Add(updateFolders);
         if (LauncherUpdateDiagnosticButton(() => dialog, feedback) is { } doctor) info.Children.Add(doctor);
         info.Children.Add(EnterpriseButton("지원 정보 복사", "settings-copy-support-info", async (_, _) =>
         {

@@ -33,6 +33,7 @@ internal static class LauncherUpdateStartup
     private static Task? _staging;
     private sealed record StageNotice(string Text, bool Downloading = false);
     private static StageNotice? _stageNotice;
+    private static LauncherUpdateFolderFailure[] _folderFailures = [];
     private static bool _applied;
     private static bool _startupCheckStarted;
     private static bool _slotInventoryRejected;
@@ -53,6 +54,7 @@ internal static class LauncherUpdateStartup
 
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
+    internal static LauncherUpdateFolderFailure[] FolderFailures => Volatile.Read(ref _folderFailures);
 
     internal static string? Notice()
     {
@@ -264,8 +266,11 @@ internal static class LauncherUpdateStartup
                 _startupError = error;
                 _startupReason = phase;
                 if (phase == LauncherUpdateReason.ProtectedPath && _diagnosticConfigPath is { } path)
-                    LauncherUpdateDiagnostics.Write(BaseDirectory, path, LauncherUpdateDiagnostics.Result(phase, error),
-                        phase, error, _config);
+                {
+                    var check = LauncherUpdateDiagnostics.Result(phase, error);
+                    Volatile.Write(ref _folderFailures, check.PathFailure?.UpdateFolders ?? []);
+                    LauncherUpdateDiagnostics.Write(BaseDirectory, path, check, phase, error, _config);
+                }
                 return false;
             }
             exit = 1;
@@ -416,6 +421,27 @@ internal static class LauncherUpdateStartup
         return BuildDoctorCommand(executable, config);
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static async Task<(LauncherUpdateFolderFailure[] Folders, bool Ready)> RecheckWindowsFoldersAsync()
+    {
+        // Finish the prior startup diagnostic before replacing its state.
+        if (_staging is { } staging) await staging.ConfigureAwait(false);
+        if (_managed || _config is not { } config || _diagnosticConfigPath is not { } configPath) return ([], false);
+        var update = new PortableLauncherUpdate(BaseDirectory, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+        var folders = await Task.Run(update.InspectWindowsUpdateFolders).ConfigureAwait(false);
+        Volatile.Write(ref _folderFailures, folders);
+        if (folders.Length != 0) return (folders, false);
+        try
+        {
+            using var paths = update.BindProtectedPaths(config, configPath);
+            if (!HoldSession(update)) return ([], false);
+            _startupError = null;
+            _update = update;
+            return ([], true);
+        }
+        catch (Exception error) when (Expected(error)) { return ([], false); }
+    }
+
     internal static string BuildDoctorCommand(string executable, string config)
     {
         // Only the ASCII Base64 alphabet enters PowerShell's parser. The decoded paths are arguments.
@@ -467,6 +493,7 @@ internal static class LauncherUpdateStartup
         var recordedReason = _slotInventoryRejected && reason != LauncherUpdateReason.Ready
             ? LauncherUpdateReason.SlotInventoryFallback : reason;
         var result = LauncherUpdateDiagnostics.Result(reason, error);
+        Volatile.Write(ref _folderFailures, result.PathFailure?.UpdateFolders ?? []);
         var recorded = recordedReason == reason ? result : LauncherUpdateDiagnostics.Result(recordedReason, error);
         LauncherUpdateDiagnostics.Write(BaseDirectory, path, recorded, error is null ? recordedReason : phase, error, _config);
         var notice = CheckNotice(result);
@@ -501,6 +528,8 @@ internal static class LauncherUpdateStartup
         "fallback" or "candidate-rejected" => FallbackNotice,
         "ready" => PortableLauncherUpdate.ReadyNotice,
         "cancelled" => "런처 업데이트 확인이 취소됨",
+        "protected-path" when check.PathFailure?.UpdateFolders is { Length: > 0 } =>
+            "런처 업데이트 확인 실패 · 업데이트 폴더 권한을 확인해 주세요",
         "protected-path" when check.PathFailure?.DirectoryAccess is { } access =>
             "런처 업데이트 확인 실패 · 업데이트 폴더 권한 문제\n" + access.FormatText(),
         _ => "런처 업데이트 확인 실패 · " + (check.Reason switch

@@ -29,11 +29,14 @@ internal sealed class LauncherUpdatePathException(string item, string? path, Exc
     internal string Item { get; } = item;
     internal string? Path { get; } = path;
     internal string? UpdateDirectory { get; } = updateDirectory;
+    internal LauncherUpdateFolderFailure[]? UpdateFolders { get; init; }
 }
-internal sealed class LauncherUpdateDirectoryAccessException(LauncherUpdateDirectoryAccess detail, Exception cause)
+internal sealed class LauncherUpdateDirectoryAccessException(LauncherUpdateDirectoryAccess detail, Exception cause,
+    LauncherUpdateFolderFailure folder)
     : UnauthorizedAccessException("Launcher update directory access is unsafe or unavailable.", cause)
 {
     internal LauncherUpdateDirectoryAccess Detail { get; } = detail;
+    internal LauncherUpdateFolderFailure Folder { get; } = folder;
 }
 
 internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? Active = null,
@@ -704,14 +707,91 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         return uri.AbsoluteUri;
     }
 
-    internal void CheckProtectedPaths(LauncherConfig config, string? configPath = null)
+    internal void CheckProtectedPaths(LauncherConfig config, string? configPath = null, bool reportFileCollisions = false)
     {
+        if (OperatingSystem.IsWindows()) CheckWindowsUpdateFolders(reportFileCollisions);
         CheckPathSeparation(config, configPath, new[]
         {
             ("launcher-update-state", CheckUpdateDirectory("launcher-update-state")),
             ("staging/launcher", CheckUpdateDirectory("staging", "launcher")),
             (VersionsDirectory, CheckUpdateDirectory(VersionsDirectory))
         });
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal LauncherUpdateFolderFailure[] InspectWindowsUpdateFolders()
+    {
+        try { CheckWindowsUpdateFolders(reportFileCollisions: true); }
+        catch (LauncherUpdatePathException error) when (error.UpdateFolders is not null) { return error.UpdateFolders; }
+        return [];
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private void CheckWindowsUpdateFolders(bool reportFileCollisions = false)
+    {
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var failures = new List<LauncherUpdateFolderFailure>();
+        LauncherUpdatePathException? first = null;
+        if (Inspect(root, null))
+        {
+            InspectTree(Path.Combine(root, "launcher-update-state"), "launcher-update-state");
+            InspectTree(Path.Combine(root, VersionsDirectory), VersionsDirectory);
+            if (Inspect(Path.Combine(root, "staging"), "staging/launcher"))
+                InspectTree(Path.Combine(root, "staging", "launcher"), "staging/launcher");
+        }
+        if (first is not null)
+            throw new LauncherUpdatePathException(first.Item, first.Path, first.InnerException!, first.UpdateDirectory)
+            { UpdateFolders = failures.ToArray() };
+
+        bool Inspect(string path, string? area)
+        {
+            try
+            {
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Expected a regular launcher update directory.");
+                if ((attributes & FileAttributes.Directory) == 0)
+                {
+                    // Keep the update operation's phase for a file collision.
+                    if (area is null || reportFileCollisions)
+                        Report(path, area, new IOException("Expected a launcher update directory, found a file."),
+                            "폴더가 있어야 할 위치에 파일이 있습니다.");
+                    return false;
+                }
+            }
+            catch (FileNotFoundException) when (area is not null) { return false; }
+            catch (DirectoryNotFoundException) when (area is not null) { return false; }
+            catch (Exception error) when (IsPathFailure(error))
+            {
+                Report(path, area, error);
+                return false;
+            }
+            try { WindowsPortableStorage.ValidateUpdateDirectory(path, _owner); }
+            catch (LauncherUpdateDirectoryAccessException error) { Report(path, area, error); }
+            return true;
+        }
+
+        void InspectTree(string start, string area)
+        {
+            var remaining = new Stack<string>();
+            remaining.Push(start);
+            while (remaining.TryPop(out var path))
+            {
+                if (!Inspect(path, area)) continue;
+                try
+                {
+                    foreach (var child in Directory.EnumerateDirectories(path)) remaining.Push(child);
+                }
+                catch (Exception error) when (IsPathFailure(error)) { Report(path, area, error); }
+            }
+        }
+
+        void Report(string path, string? area, Exception error, string problem = "폴더에 접근할 수 없거나 링크가 있습니다.")
+        {
+            first ??= new("updateDirectory", path, error, area);
+            failures.Add(error is LauncherUpdateDirectoryAccessException access ? access.Folder :
+                new(path, "확인할 수 없음", identity.Name, problem, []));
+        }
     }
 
     internal WindowsPathLease? BindProtectedPaths(LauncherConfig config, string? configPath = null)
@@ -726,7 +806,10 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     var path = Path.Combine(root, directory.Replace('/', Path.DirectorySeparatorChar));
                     try { lease.PinExisting(path); }
                     catch (Exception error) when (IsPathFailure(error))
-                    { throw new LauncherUpdatePathException("updateDirectory", path, error, directory); }
+                    {
+                        if (OperatingSystem.IsWindows()) CheckWindowsUpdateFolders();
+                        throw new LauncherUpdatePathException("updateDirectory", path, error, directory);
+                    }
                 }
             }
             CheckProtectedPaths(config, configPath);
