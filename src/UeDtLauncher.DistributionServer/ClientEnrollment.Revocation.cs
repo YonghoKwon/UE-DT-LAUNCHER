@@ -30,14 +30,15 @@ internal static partial class ClientEnrollment
     {
         var active = rows.Where(row => !row.ClientRevoked).GroupBy(row => row.ClientId, StringComparer.Ordinal).ToArray();
         // Shared individual addresses are a hint. A CIDR or a common NAT cannot identify a PC.
-        var byAddress = active.SelectMany(group => group.First().Addresses
-            .Where(address => IPAddress.TryParse(address, out _)).Select(address => (Address: address, Id: group.Key)))
-            .ToLookup(row => row.Address, row => row.Id, StringComparer.Ordinal);
+        var byAddress = active.SelectMany(group => group.First().Addresses.Select(IndividualAddress)
+            .OfType<IPAddress>().Select(address => (Address: address, Id: group.Key)))
+            .ToLookup(row => row.Address, row => row.Id);
         output.WriteLine("ID | 점검 이유 | 마지막 접속 UTC | 런처 버전 | 같은 IP 등록 후보");
         foreach (var group in active)
         {
             var row = group.First();
-            var matches = row.Addresses.SelectMany(address => byAddress[address]).Where(id => id != row.ClientId)
+            var matches = row.Addresses.Select(IndividualAddress).OfType<IPAddress>()
+                .SelectMany(address => byAddress[address]).Where(id => id != row.ClientId)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             if (!IsStale(row, now) && row.LastAccessAtUtc is not null && matches.Length == 0) continue;
             var reason = IsStale(row, now) ? "30일 이상 접속 없음" : row.LastAccessAtUtc is null ? "접속 기록 미확인" : "같은 IP";
@@ -46,6 +47,18 @@ internal static partial class ClientEnrollment
                 HumanText.Safe(string.Join(", ", matches)));
         }
         output.WriteLine("같은 IP는 이름 변경 후보입니다. 사용 중인 PC의 등록 ID를 먼저 확인하세요.");
+    }
+
+    private static IPAddress? IndividualAddress(string value)
+    {
+        if (!IPAddress.TryParse(value, out var address))
+        {
+            if (!IPNetwork.TryParse(value, out var network) ||
+                network.PrefixLength != (network.BaseAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128))
+                return null;
+            address = network.BaseAddress;
+        }
+        return address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
     }
 
     internal static async Task<int> RevokeClientsAsync(DistributionSettings settings, string selection,

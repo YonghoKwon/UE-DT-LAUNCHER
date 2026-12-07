@@ -40,7 +40,7 @@ def main(legacy, baseline, candidate, tools):
                                      "listenUrl": listen,
                                      "publicUrl": "https://updates.example.com"}), encoding="ascii")
         policy.write_text(json.dumps({"clients": [
-            {"id": name, "addresses": ["127.0.0.1"],
+            {"id": name, "addresses": ["127.0.0.1/32" if name == "pc-limited" else "127.0.0.1"],
              "grants": [dict(grant, versions=["1.1.4"])] if name == "pc-limited" else [grant]}
             for name in ids]}), encoding="ascii")
         for key in (signing_key, device_key):
@@ -122,7 +122,8 @@ def main(legacy, baseline, candidate, tools):
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40 * 86400))
         (contact / (hashlib.sha256(b"pc-keep").hexdigest() + ".json")).write_text(
             json.dumps({"atUtc": stamp, "launcherVersion": "1.1.5"}), encoding="ascii")
-        assert "30일 이상" in run(candidate, "client", "stale")
+        stale = run(candidate, "client", "stale")
+        assert any(line.startswith("pc-keep | 30일 이상") and "pc-limited" in line for line in stale.splitlines())
         run(candidate, "client", "revoke", "--client", ids[2], "--confirm", answer=ids[2] + "\n")
         before = state()
         args = ["client", "revoke", "--client", "pc-batch-a,pc-batch-b"]
