@@ -388,7 +388,9 @@ public sealed class PortableLauncherUpdateTests
         var copy = WindowsUpdateFolderInstructions.Command(@"D:\Lab Folder\Launcher", @"LAB\runner");
         Assert.Contains("Release에서 받은 ZIP의 SHA-256을 먼저 확인", instructions);
         Assert.Contains("관리자 Windows PowerShell", instructions);
-        Assert.Equal(@"& '.\prepare-launcher-folder.ps1' -LauncherFolder 'D:\Lab Folder\Launcher' -RunAsAccount 'LAB\runner'", copy);
+        Assert.StartsWith("& \"$([Environment]::SystemDirectory)\\WindowsPowerShell\\v1.0\\powershell.exe\"", copy);
+        Assert.EndsWith(@"-File '.\prepare-launcher-folder.ps1' -LauncherFolder 'D:\Lab Folder\Launcher' -RunAsAccount 'LAB\runner'", copy);
+        Assert.DoesNotContain('\n', copy);
         Assert.Contains(copy, instructions);
         Assert.Equal(".txt", Path.GetExtension(WindowsUpdateFolderInstructions.FileName));
     }

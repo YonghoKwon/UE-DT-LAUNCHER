@@ -15,7 +15,8 @@ internal static class WindowsUpdateFolderInstructions
         "권한 조치가 끝나면 런처에서 [다시 확인]을 누르세요.";
 
     internal static string Command(string root, string account) =>
-        $"& '.\\prepare-launcher-folder.ps1' -LauncherFolder {PathArgument(root)} -RunAsAccount {PathArgument(account)}";
+        "& \"$([Environment]::SystemDirectory)\\WindowsPowerShell\\v1.0\\powershell.exe\"" +
+        $" -NoProfile -ExecutionPolicy Bypass -File '.\\prepare-launcher-folder.ps1' -LauncherFolder {PathArgument(root)} -RunAsAccount {PathArgument(account)}";
 
     private static string PathArgument(string value) => value.All(character => character is >= ' ' and <= '~' and not '\'')
         ? $"'{value}'"

@@ -68,7 +68,7 @@ ACE 상속 및 권한의 범위는 [Windows ACE 상속 규칙](https://learn.mic
 - Windows 초기 준비에서 ZIP에 `prepare-launcher-folder.ps1`이 포함됨을 안내한다. 입력은 `-LauncherFolder <로컬 NTFS 전체 경로> -RunAsAccount <Windows 계정>`이다. 관리자 Windows PowerShell 5.1에서 준비 스크립트를 실행하며 한 줄로 결과를 확인한다.
 - 현장 차단 재진단은 `.\UeDtLauncher.exe doctor --update-folder`를 사용한다. 수정은 화면의 관리자 조치나 관리자가 확인한 스크립트에서 수행한다. PowerShell 파이프 출력은 `--powershell`을 앞에 붙이고 `ForEach-Object { ConvertFrom-Json -InputObject $_ }`로 줄을 읽는다. 자동 판정에는 종료 코드와 조회 결과를 사용한다.
 - 1.1.4는 새 버튼이 생기기 전 버전이다. 1.1.4의 기존 경로 차단과 조치 뒤의 저장·활성화를 각각 기록한다.
-- 원격 세션의 표준 계정 UAC에서 관리자 입력 칸이 표시되지 않은 사례가 있었다. 최종 방식은 원격 여부와 관계없이 [관리자 조치 안내]에서 한 줄을 복사하거나 안내를 텍스트로 저장한다. 관리자는 Release에서 받은 ZIP의 SHA-256을 먼저 대조하고, ZIP을 푼 폴더에서 관리자 PowerShell로 `& '.\prepare-launcher-folder.ps1' -LauncherFolder <런처 폴더> -RunAsAccount <Windows 계정>`을 실행한다. 결과를 확인한 뒤 런처에서 [다시 확인]을 누른다.
+- 원격 세션의 표준 계정 UAC에서 관리자 입력 칸이 표시되지 않은 사례가 있었다. 최종 방식은 원격 여부와 관계없이 [관리자 조치 안내]에서 한 줄을 복사하거나 안내를 텍스트로 저장한다. 관리자는 Release에서 받은 ZIP의 SHA-256을 먼저 대조하고, ZIP을 푼 폴더의 관리자 PowerShell에서 표시된 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\prepare-launcher-folder.ps1' -LauncherFolder <런처 폴더> -RunAsAccount <Windows 계정>` 명령을 실행한다. 명령의 실행 정책 설정은 그 PowerShell 프로세스에만 적용된다. 결과를 확인한 뒤 런처에서 [다시 확인]을 누른다.
 
 ## 정리 대상
 
