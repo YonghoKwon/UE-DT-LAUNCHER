@@ -63,6 +63,9 @@ try {
         }
     } $root
     Write-Output 'PASS: 11 packaging preflight/order/failure/signature-contract cases. Mock cases are not Authenticode evidence.'
+    $windowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+    & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-launcher-folder-acl.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'The Windows launcher folder ACL proof failed.' }
 } finally {
     $env:UE_DT_SIGNING_CERT_THUMBPRINT = $saved; $env:GITHUB_ENV = $savedGithub
     Remove-Module WindowsPackaging -ErrorAction SilentlyContinue

@@ -240,6 +240,7 @@ namespace UeDtLauncher
                 throw new UnauthorizedAccessException("신뢰할 수 있는 소유자와 기존 권한이 필요합니다. " + path);
 
             var acl = new RawAcl(old.DiscretionaryAcl.Revision, old.DiscretionaryAcl.Count + 3);
+            var distinct = new HashSet<GenericAce>();
             foreach (GenericAce entry in old.DiscretionaryAcl)
             {
                 var rule = entry.Copy() as CommonAce;
@@ -254,17 +255,16 @@ namespace UeDtLauncher
                 if (rule.AceQualifier == AceQualifier.AccessAllowed &&
                     (!IsTrusted(rule.SecurityIdentifier, account) || rule.SecurityIdentifier == CreatorOwner))
                     rule.AccessMask = SpecificMask(rule.AccessMask) & ~Write;
-                if (rule.AccessMask != 0) acl.InsertAce(acl.Count, rule);
+                // Explicit and inherited copies can become identical when inheritance
+                // is disabled. NTFS can coalesce them, so plan a single copy.
+                if (rule.AccessMask != 0 && distinct.Add(rule)) acl.InsertAce(acl.Count, rule);
             }
             var inheritance = directory ? AceFlags.ContainerInherit | AceFlags.ObjectInherit : AceFlags.None;
             foreach (var sid in new[] { account, Administrators, SystemAccount })
             {
                 var grant = new CommonAce(inheritance, AceQualifier.AccessAllowed,
                     sid == account ? Modify : (int)FileSystemRights.FullControl, sid, false, null);
-                var present = false;
-                foreach (GenericAce existing in acl)
-                    if (grant.Equals(existing)) { present = true; break; }
-                if (!present) acl.InsertAce(acl.Count, grant);
+                if (distinct.Add(grant)) acl.InsertAce(acl.Count, grant);
             }
             plans.Add(new Plan { Handle = handle, Original = old, Replacement = acl });
         }
