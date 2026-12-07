@@ -8,19 +8,20 @@
 
 ## Windows 개발자 PC에서 릴리스 만들기
 
-빌드 담당자는 승인된 커밋의 깨끗한 Windows x64 checkout과 `global.json`에 명시된 SDK를 사용합니다. 승인된 NuGet 원본에서 의존성과 win-x64·linux-x64 런타임 팩을 복원할 수 있어야 합니다. WSL Ubuntu x64에는 Python 3, Bash, GNU tar, sha256sum과 binutils의 readelf가 필요합니다.
+빌드 담당자는 승인된 커밋의 깨끗한 Windows x64 checkout, Windows Python 3와 `global.json`에 명시된 SDK를 사용합니다. 승인된 NuGet 원본에서 의존성과 win-x64·linux-x64 런타임 팩과 `Microsoft.Sbom.DotNetTool` 4.1.5를 복원할 수 있어야 합니다. WSL에서 Linux 게시본을 실행할 수 있어야 합니다. WSL Ubuntu x64에는 Python 3, Bash, GNU tar, sha256sum과 binutils의 readelf가 필요합니다.
 
 저장소 루트의 Windows PowerShell에서 실행합니다. WSL에 마운트되는 로컬 드라이브의 기존 상위 폴더 아래에 새 출력 경로를 지정합니다.
 
 ```powershell
 # 이 PC에 맞게 바꿀 값
-$version = '1.1.1'
-$output = 'D:\DT\release-1.1.1'
+$version = '1.1.5'
+$output = 'D:\DT\release-1.1.5'
 $wslDistribution = 'Ubuntu'
 
 git rev-parse HEAD
 git status --short
 dotnet --version
+python --version
 wsl.exe --list --quiet
 wsl.exe -d $wslDistribution --exec bash -lc 'uname -m; command -v python3 readelf tar sha256sum'
 Get-Item -LiteralPath (Split-Path -Parent $output)
@@ -30,9 +31,11 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 | 산출물 | 정상 결과 |
 |---|---|
 | `ue-dt-server-rhel84.tar.gz` | 서버와 CLI 다중 파일 게시본, 설치 도구, `ABI.txt`, 내부 `SHA256SUMS`. 번들 제작 중 GLIBC ≤ 2.28 및 내부 해시 검사 |
-| `launcher-win-x64.zip` | 루트의 일반 `UeDtLauncher.exe` 한 개 |
-| `launcher-win-x64-developer.zip` | 루트의 개발자 `UeDtLauncher.Developer.exe` 한 개 |
+| `launcher-win-x64.zip` | 루트의 일반 `UeDtLauncher.exe`, `prepare-launcher-folder.ps1` |
+| `launcher-win-x64-developer.zip` | 루트의 개발자 `UeDtLauncher.Developer.exe`, `prepare-launcher-folder.ps1` |
 | `launcher-linux-x64.zip` | 일반 CLI 한 개를 담은 실행 모드 0755 tar.gz, 내부 해시, portable 설치기 |
+| `ue-dt-launcher-<버전>-windows-x64.zip`, `ue-dt-launcher-<버전>-linux-x64.zip` | 양 에디션의 FTP 자체 업데이트 ZIP과 플랫폼별 `.release.json` |
+| `ue-dt-launcher-<버전>.spdx.json` | 생성하고 검증한 SPDX 2.2 SBOM |
 | `BUILD-INFO.json` | 숫자 버전, 소스 커밋, 실제 SDK, 서버 ABI 및 `unsigned` 분류 |
 | 각 아카이브의 `.sha256`, `SHA256SUMS.txt` | ASCII·LF와 상대 파일명. 통합 목록은 파일명순 |
 
@@ -44,7 +47,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-received=/mnt/d/DT/received-1.1.1
+received=/mnt/d/DT/received-1.1.5
 
 cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```

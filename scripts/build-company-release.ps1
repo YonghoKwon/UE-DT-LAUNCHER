@@ -42,6 +42,7 @@ try {
         @{ Name='server'; Project='src/UeDtLauncher.DistributionServer/UeDtLauncher.DistributionServer.csproj'; Rid='linux-x64'; Single='false'; Edition='General' }
         @{ Name='cli'; Project=$launcher; Rid='linux-x64'; Single='false'; Edition='General' }
         @{ Name='linux'; Project=$launcher; Rid='linux-x64'; Single='true'; Edition='General' }
+        @{ Name='linux-developer'; Project=$launcher; Rid='linux-x64'; Single='true'; Edition='Developer' }
         @{ Name='windows'; Project=$launcher; Rid='win-x64'; Single='true'; Edition='General' }
         @{ Name='windows-developer'; Project=$launcher; Rid='win-x64'; Single='true'; Edition='Developer' }
     )
@@ -61,6 +62,47 @@ try {
         '--server', "$wslStage/publish/server", '--cli', "$wslStage/publish/cli", '--output', "$wslStage/assets") | Out-Host
     Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--exec', 'python3', "$wslRepo/tools/package-company-release.py",
         "$wslStage", $Version, $commit, $sdk) | Out-Host
+
+    Invoke-ReleaseTool python @((Join-Path $repo 'tools/package-launcher-update.py'),
+        '--general', (Join-Path $publish 'windows/UeDtLauncher.exe'),
+        '--developer', (Join-Path $publish 'windows-developer/UeDtLauncher.Developer.exe'),
+        '--output', (Join-Path $staging 'update-windows')) | Out-Host
+    Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--exec', 'python3', "$wslRepo/tools/package-launcher-update.py",
+        '--general', "$wslStage/publish/linux/UeDtLauncher",
+        '--developer', "$wslStage/publish/linux-developer/UeDtLauncher.Developer",
+        '--output', "$wslStage/update-linux") | Out-Host
+    foreach ($platform in @('windows', 'linux')) {
+        $package = "ue-dt-launcher-$Version-$platform-x64"
+        $update = Join-Path $staging "update-$platform"
+        [IO.File]::Move((Join-Path $update "$package.zip"), (Join-Path $assets "$package.zip"))
+        [IO.File]::Move((Join-Path $update 'release.json'), (Join-Path $assets "$package.release.json"))
+    }
+
+    # Generate the SBOM before finalizing the manifest so it inventories the payload, not a stale checksum list.
+    Remove-Item -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')
+    $sbomTools = Join-Path $staging 'sbom-tools'
+    Invoke-ReleaseTool dotnet @('tool', 'install', '--tool-path', $sbomTools,
+        'Microsoft.Sbom.DotNetTool', '--version', '4.1.5') | Out-Host
+    $sbom = Join-Path $sbomTools 'sbom-tool.exe'
+    $sbomReport = Join-Path $staging 'sbom-validation.json'
+    Invoke-ReleaseTool $sbom @('generate', '-b', $assets, '-bc', $repo, '-pn', 'UeDtLauncher', '-pv', $Version,
+        '-ps', 'UE-DT', '-nsb', 'https://ue-dt.local/sbom', '-mi', 'SPDX:2.2') | Out-Host
+    Invoke-ReleaseTool $sbom @('validate', '-b', $assets, '-o', $sbomReport, '-mi', 'SPDX:2.2') | Out-Host
+    if ((Get-Content -Raw -LiteralPath $sbomReport | ConvertFrom-Json).Result -ne 'Success') {
+        throw 'Company release SBOM validation failed.'
+    }
+    $sbomManifest = Join-Path $assets '_manifest/spdx_2.2'
+    [IO.File]::Move((Join-Path $sbomManifest 'manifest.spdx.json'), (Join-Path $assets "ue-dt-launcher-$Version.spdx.json"))
+    # Packaging metadata is generated inside this private staging directory.
+    $manifestRoot = Join-Path $assets '_manifest'
+    $resolvedManifest = (Resolve-Path -LiteralPath $manifestRoot).ProviderPath
+    if ($resolvedManifest -ne $manifestRoot -or (Get-Item -LiteralPath $manifestRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Unexpected SBOM directory identity: $manifestRoot"
+    }
+    Remove-Item -LiteralPath $manifestRoot -Recurse -Force
+    Invoke-ReleaseTool python @((Join-Path $repo 'tools/write-release-checksums.py'), $assets) | Out-Host
+    Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--cd', "$wslStage/assets", '--exec', 'sha256sum',
+        '--strict', '--check', 'SHA256SUMS.txt') | Out-Host
     if ((Invoke-ReleaseTool git @('rev-parse', 'HEAD')).Trim() -ne $commit -or
         (Invoke-ReleaseTool git @('status', '--porcelain', '--untracked-files=all'))) {
         throw 'Source checkout changed during packaging.'

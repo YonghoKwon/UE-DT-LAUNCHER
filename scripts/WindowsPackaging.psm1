@@ -99,6 +99,7 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
         try { $stream.Write($scriptBytes, 0, $scriptBytes.Length) }
         finally { $stream.Dispose() }
     }
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
     try {

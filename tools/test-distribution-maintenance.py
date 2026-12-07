@@ -23,7 +23,19 @@ def verify_storage_format(authority_root):
                 and not candidate.with_name(temporary[1]).match('*.db*')
                 and stat.S_ISREG(candidate.lstat().st_mode)):
             continue
-        raise RuntimeError('Maintenance used an unexpected storage format')
+        relative = candidate.relative_to(authority_root)
+        area = relative.parts[0] if len(relative.parts) > 1 and relative.parts[0] in {
+            'authority', 'client-contacts', 'processing', 'public', 'retention', 'upload-status',
+        } else 'root-or-other'
+        try:
+            mode = candidate.lstat().st_mode
+            kind = 'file' if stat.S_ISREG(mode) else 'directory' if stat.S_ISDIR(mode) else 'other'
+        except OSError:
+            kind = 'unavailable'
+        # Report the shape of the match without storing the name or private fixture paths.
+        suffix = candidate.name.lower().partition('.db')[2]
+        shape = 'atomic-json' if temporary else 'atomic-temp' if suffix.endswith('.tmp') else 'other'
+        raise RuntimeError(f'Maintenance used an unexpected storage format: {area}/{kind}/{shape}')
 
 
 def main():
@@ -137,7 +149,11 @@ def main():
         if not (authority_root/'authority'/'HEAD').is_file():
             raise RuntimeError('Maintenance authority HEAD was missing')
         phase(f'verify-{name}-storage-format')
-        verify_storage_format(authority_root)
+        try:
+            verify_storage_format(authority_root)
+        except RuntimeError as error:
+            (args.output/'headless-storage-format').write_text(str(error), encoding='ascii')
+            raise
     summary={'schemaVersion':1,'backup_verified':True,'live_exclusion':True,'staged_fence':True,'latest_revocation_preserved':True,
              'private_key_included':False,'source_loss_recovery_tested':False,'stale_retention_plan_rejected':True,'confirmed_temp_cleanup':True,'restored_authenticated_install':restored_authenticated}
     (args.output/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')

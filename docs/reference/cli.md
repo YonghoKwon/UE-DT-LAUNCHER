@@ -14,6 +14,7 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정하고 `--layout short\|versioned\|simple`로 구조를 선택합니다. 이미 설치된 배포의 `--move-installed`는 같은 서명 배포를 대상 폴더에 다시 설치하고 검증한 뒤 설정을 전환합니다. 기존 설치와 사용자 데이터는 보관합니다. [Windows](../clients/windows.md#프로젝트-설치-위치) · [Linux](../clients/linux.md#설치-위치-변경) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
 | `doctor`, `diagnostics export` | `doctor --config`는 설정과 설치 상태를 읽으며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 기본 저장 위치는 사용자 로컬 앱 데이터 또는 문서의 `DT Launcher Diagnostics`입니다. `--output`으로 보호 폴더 밖의 기존 경로에 새 파일을 지정할 수 있습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
+| `doctor --update-folder` | Windows portable의 런처 루트와 상태·버전 폴더를 실제 실행 계정에서 읽기 전용으로 검사합니다. 추가 옵션 없이 실행합니다. 권한 문제가 있으면 폴더·차단 권한·관리자 조치만 표시합니다. 종료 0은 통과, 1은 조사 필요, 2는 인수 오류입니다. |
 | `shortcuts create` | Windows에서 현재 사용자·에디션의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정하고, 기존 링크가 다른 등록 설정을 가리키면 충돌 안내를 표시합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
 | `operation status/cancel/resume/discard` | `--id`와 선택한 portable `--config` 또는 관리형 `--endpoint`. 작업 소유자와 선택이 일치해야 합니다. |
 | `runtime inspect/recover` | `--config`, 버전별 설치의 `--version`. recover는 `--dry-run` 또는 실제 정지 확인 후 `--confirm-stopped`. 서비스 선택에는 `--service-selection`. [실행 상태](../troubleshooting.md#실행-상태-수동-확인) |
@@ -76,9 +77,10 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 | `promotion inspect`, `promote`, 콘솔 6 | `--project-id`, 환경·채널·플랫폼 지정. promote는 `--version`, `--expected-revision`, `--reason` 필수. [별도 승격](../operations/release.md#검증-후-승격) |
 | 콘솔 16 현재 상태 | 메인 메뉴에서도 Enter로 선택합니다. 트랙을 선택해 권장판·직전 권장판·버전별 승격 상태와 최근 작업을 조회합니다. |
 | `overview`, 콘솔 18 | 기본은 프로젝트·키·등록 PC·접수 상태를 텍스트로 조회합니다. 폴더별 용량은 `--section disk`로 조회합니다. `--section projects\|keys\|clients\|releases`, `--format text\|json`, `--output <새 파일>`을 지원합니다. [서버 한눈에 보기](../operations/maintenance.md#서버-한눈에-보기) |
+| `overview --rollout-check` | `--expect <버전> --active <실제 게시 링크> --config <서버 JSON>`으로 실행 서비스와 활성 게시본, 서버와 양 OS 권장 버전, 등록 권한·자격을 확인합니다. 기본 대상은 폐기되지 않은 전체 등록이며 `--clients <ID 목록>`으로 범위를 지정할 수 있습니다. 결과 한 줄과 로그 경로를 표시합니다. |
 | `enrollment-profile`, 콘솔 19 | `--project-id <ID> --output <새 company-enrollment.json> --config <server.json>`. 콘솔 20은 대기 요청, 21은 이름 확인입니다. [등록 관리](../operations/server.md#등록-프로필과-pc-관리) |
 | `client-enroll`, 콘솔 14 | 일괄 `--from`·`--address-source observed\|file:<csv>` 또는 단일 `--request`·`--address`·`--dry-run\|--confirm <fingerprint>`. `--grant` 반복 가능, 기본 런처 트랙 제외는 `--no-launcher-track`, 별도 업로드는 `--allow-upload`. [PC 등록](../enrollment.md) |
-| `client list/set-address/revoke`, 콘솔 13 | list의 `--json`, 변경의 `--client`와 `--address`, revoke의 `--dry-run\|--confirm`. |
+| `client list`, `client stale`, `client set-address`, 콘솔 13 | 목록 기본값은 등록 상태·런처 권한·마지막 접속·런처 버전 표입니다. `--details`는 키·주소·권한 상세, `--json`은 자동화용입니다. stale은 미접속·관측 없음·같은 단일 IP 등록을 관리자 검토 후보로 표시합니다. 주소 변경은 `--client`와 `--address`를 사용합니다. |
 | `client add-launcher-track`, 콘솔 17 | `--dry-run`으로 미리보기, 대화형 명령에서 `y`로 적용. [기존 PC](../enrollment.md#기존-pc에-런처-트랙-추가) |
 | `client-key`, `client-upload`, 토큰 명령 | 키 add/list/revoke, upload list/grant/revoke. grant·revoke는 `--client`와 `--dry-run\|--confirm <fingerprint>`. 키·토큰 발급의 `--expires-at`는 UTC/오프셋 형식. [인증 경계](security.md) |
 | `usage`, `retention`, 콘솔 7·10 | 용량만 조회하는 `--capacity-only`, 실패 작업/임시 processing의 `plan`과 별도 `apply --plan --confirm`. |
@@ -87,6 +89,10 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 | `project-info show/set/unset/rollback`, 콘솔 15 | `--project`, set의 `--display-name`, `--hero`, `--thumbnail`, unset의 `--field`. [프로젝트 표시](../operations/project-appearance.md) |
 
 ## 운영 도구
+
+- 검증된 서버 번들의 `tools/uedt-check-env`는 Bash에서 `source`로 실행합니다. 서버 값과 경로 오류를 모아 보고하며 `SITE_HEAD` 값을 설정합니다. `PC_IDS`는 선택 값입니다.
+- 서버 반영이 성공하면 `~/bin/uedt-clean-logs`를 자동 설치하고 점검 로그를 정리합니다. `--keep <개수>` 기본값은 20입니다.
+- Windows ZIP의 `prepare-launcher-folder.ps1`은 `-LauncherFolder <절대 경로> -RunAsAccount <계정>`을 사용합니다. 관리자 PowerShell 5.1의 [보호 작업 폴더 절차](../clients/windows.md#서버형-pc에서-관리자-조치)에서 검증된 ZIP의 스크립트를 실행합니다.
 
 - [회사 한 줄 반영](../operations/company-update-guide.md#서버-한-줄-반영)은 비root 운영 계정에서 시작합니다. 도구는 `release accept --source … --no-promote --expected-release … --approved-sidecar …`에 승인한 런처 ID와 메타데이터 SHA-256을 전달합니다. `--check-published`는 같은 자료가 게시됐으면 성공, 아직 게시되지 않았으면 종료 코드 3, 다른 자료가 같은 ID에 게시됐으면 오류를 반환합니다.
 - 자동 반영은 `client add-launcher-track --plan-json`의 미리보기 fingerprint를 같은 실행의 승인 후 `--confirm`에 전달합니다. 대상이나 권한이 달라지면 다시 미리 봅니다. 서버 선택과 원복에는 `dt-setup.sh --site-previous`와 `--site-candidate`에 기록된 두 게시본 경로를 전달합니다.

@@ -14,6 +14,10 @@ config=/dt/config/server.json
 "$server" usage --config "$config"
 ```
 
+## 서버 점검 로그
+
+서버 반영이 성공하면 점검 로그 정리 도구 `~/bin/uedt-clean-logs`를 설치하고 실행합니다. 반영 점검과 서버 경로 찾기의 최근 로그는 `~/uedt-update-logs/checks`에 모읍니다. [반영 후 정리](company-update-guide.md#8-점검-로그-정리)
+
 ## 서버 한눈에 보기
 
 서버 운영 계정의 Linux Bash에서 다음 명령을 실행합니다. 콘솔에서는 **18 서버 한눈에 보기**에서 Enter로 프로젝트·키·등록 PC·접수 상태를 보고, 1번으로 폴더별 용량을 조회합니다. 2~5번으로 다른 섹션을 개별 조회할 수 있습니다.

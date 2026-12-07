@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,18 @@ def read_phase(fixture, allowed):
     return phase if phase in allowed else 'unavailable'
 
 
+def read_storage_failure(fixture):
+    try:
+        with (fixture/'headless-storage-format').open(encoding='ascii') as marker:
+            failure = marker.read(140)
+    except (OSError, UnicodeError):
+        return ''
+    allowed = (r'Maintenance used an unexpected storage format: '
+               r'(authority|client-contacts|processing|public|retention|upload-status|root-or-other)/'
+               r'(file|directory|other|unavailable)/(atomic-json|atomic-temp|other)')
+    return f' detail={failure}' if re.fullmatch(allowed, failure) else ''
+
+
 def main():
     parser=argparse.ArgumentParser()
     for name in ('launcher','agent','server','output'):parser.add_argument('--'+name,required=True)
@@ -68,7 +81,8 @@ def main():
             evidence_report.finish(name,failure is None,code,failure)
             if failure:
                 phase = f' phase={read_phase(*phase_source)}' if phase_source else ''
-                print(f'Headless check failed: check={name}{phase} reason={failure} exitCode={code}', flush=True)
+                detail = read_storage_failure(phase_source[0]) if phase.endswith('-storage-format') else ''
+                print(f'Headless check failed: check={name}{phase} reason={failure} exitCode={code}{detail}', flush=True)
                 raise RuntimeError('Functional proof failed')
         run('auth-operations-schedule',[sys.executable,str(tools/'test-intranet-auth.py'),'--root',str(fixture),
             *[part for name,path in binaries.items() for part in ('--'+name,path)],'--operation-proof','--credential-proof','--schedule-proof','--service-proof'],

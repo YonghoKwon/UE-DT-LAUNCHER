@@ -3,6 +3,7 @@ from pathlib import Path
 
 from ci_text import configure_console
 from markdown_anchors import anchors
+from markdown_shell_blocks import shell_block_errors
 
 configure_console()
 
@@ -33,5 +34,28 @@ class AnchorTests(unittest.TestCase):
         checklist = path.read_text(encoding="utf-8").partition("### 현재 GUI 수용 체크리스트")[2]
         self.assertIn("| 조합 | PASS | FAIL | NOT_RUN |", checklist)
         self.assertIn("| 사례 | 확인 기준 |", checklist)
+
+class ShellBlockTests(unittest.TestCase):
+    def test_powershell_continuations_stay_with_the_preceding_brace(self):
+        self.assertEqual([4], [line for line, _ in shell_block_errors(
+            '```PowerShell\ntry { Do-Work }\n} catch { Handle-Error }\nfinally { Reset-Work }\n```')])
+        self.assertEqual([], list(shell_block_errors(
+            '```powershell\ntry { Do-Work } catch { Handle-Error } finally { Reset-Work }\n```')))
+
+    def test_prompts_get_their_own_block(self):
+        for language, command in [('bash', 'read -r -p "Approval: " value'),
+                                  ('bash', '"$setup" key-backup --output signing.pem'),
+                                  ('powershell', '$Id = Read-Host "Approval"')]:
+            with self.subTest(command=command):
+                self.assertEqual([3], [line for line, _ in shell_block_errors(
+                    f'~~~{language}\n# setup\n{command}\necho ready\n~~~')])
+                self.assertEqual([], list(shell_block_errors(f'~~~{language}\n{command}\n~~~')))
+
+    def test_examples_with_no_prompt(self):
+        self.assertEqual([], list(shell_block_errors(
+            '```bash\nwhile IFS= read -r -d "" file; do\n    echo "$file"\ndone\n```')))
+        self.assertEqual([], list(shell_block_errors(
+            '````text\n```bash\nssh remote\necho ready\n```\n````')))
+
 
 if __name__=='__main__':unittest.main()
