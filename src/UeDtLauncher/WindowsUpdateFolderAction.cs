@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
 
@@ -17,14 +18,18 @@ internal static class WindowsUpdateFolderAction
         "관리자 PowerShell에서 Windows ZIP의 준비 스크립트를 실행하세요.\n" +
         RunScript + $"'.\\prepare-launcher-folder.ps1' -LauncherFolder {PathArgument(root)} -RunAsAccount {PathArgument(account)}";
 
-    internal static string BoundScript(string root, string sid) => ReadResource("prepare-launcher-folder.ps1")
-        .Replace("__UE_DT_ACL_SOURCE__", Base64(ReadResource("WindowsLauncherFolderAcl.cs")), StringComparison.Ordinal)
-        .Replace("__UE_DT_ACL_FOLDER__", Base64(root), StringComparison.Ordinal)
-        .Replace("__UE_DT_ACL_ACCOUNT__", Base64(sid), StringComparison.Ordinal);
+    internal static string BoundScript(string root, string sid) => Regex.Replace(ReadResource("prepare-launcher-folder.ps1"),
+        "__UE_DT_ACL_SOURCE__|'__UE_DT_ACL_FOLDER__'|'__UE_DT_ACL_ACCOUNT__'", match => match.Value switch
+        {
+            "__UE_DT_ACL_SOURCE__" => ReadResource("WindowsLauncherFolderAcl.cs"),
+            "'__UE_DT_ACL_FOLDER__'" => PathArgument(root),
+            _ => PathArgument(sid)
+        });
 
     internal static string BuildElevationCommand(string root, string sid) =>
         $"$folder={PathArgument(root)}; $sid={PathArgument(sid)};\r\n" +
         """
+        # Repair only the verified launcher's update folders for this Windows account.
         $ErrorActionPreference='Stop'
         $env:PATH=[Environment]::SystemDirectory
         $env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')
@@ -98,10 +103,9 @@ internal static class WindowsUpdateFolderAction
         catch (Win32Exception error) when (error.NativeErrorCode == 1223) { return 2; }
     }
 
-    private static string PathArgument(string value) =>
-        $"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Base64(value)}')))";
-
-    private static string Base64(string value) => Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+    private static string PathArgument(string value) => value.All(character => character is >= ' ' and <= '~' and not '\'')
+        ? $"'{value}'"
+        : $"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(value))}')))";
 
     private static string ReadResource(string name)
     {

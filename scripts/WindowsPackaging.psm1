@@ -85,7 +85,7 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     $archive = Join-Path $OutputDirectory $name
     if (Test-Path -LiteralPath $archive) { throw "Archive already exists: $archive" }
     $scriptName = 'prepare-launcher-folder.ps1'
-    $source = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs')))
+    $source = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs') -Raw -Encoding UTF8
     $script = (Get-Content -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Raw -Encoding UTF8).Replace('__UE_DT_ACL_SOURCE__', $source)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)

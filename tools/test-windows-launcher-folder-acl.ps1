@@ -54,3 +54,10 @@ try {
 } finally {
     foreach ($handle in $handles) { $handle.Dispose() }
 }
+
+$shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+$prepare = Join-Path $repo 'scripts/prepare-launcher-folder.ps1'
+$drive = [IO.Path]::GetPathRoot($root)
+$name = $account.Translate([Security.Principal.NTAccount]).Value
+$null = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $drive -RunAsAccount $name
+if ($LASTEXITCODE -ne 1) { throw 'Preparation did not report failure via its process exit code.' }
