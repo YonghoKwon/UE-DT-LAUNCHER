@@ -372,22 +372,28 @@ public static class CatalogTrustManager
     internal static TimeSpan ReadBudget(LauncherConfig config)
     {
         var http = SecureHttpClientFactory.RequestTimeout(config);
-        var document = DistributionReadRetry.RequestWaitBudget + http + http;
+        var timedRequests = config.Security.AuthenticationMode == "request-signature-v1"
+            ? DeviceSignatureHandler.TimedRequestsPerReadAttempt : 1;
+        var headers = http * (DistributionReadRetry.MaxAttempts * timedRequests);
+        var document = DistributionReadRetry.RequestWaitBudget + headers + http;
         var detached = string.IsNullOrWhiteSpace(config.DistributionServerUrl) &&
             !string.IsNullOrWhiteSpace(config.CatalogSignatureUrl);
-        // Each document can use its full retry wait, header and body budgets.
+        // Reserve the header budget for every permitted send and read only the final body.
         // Reserve one more HTTP interval for signature verification and trust-state I/O.
         var total = document + (detached ? document : TimeSpan.Zero) + http;
         var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
         return total <= maximum ? total : maximum;
     }
 
+    internal static TimeSpan LeaseWaitBudget(LauncherConfig config) =>
+        ReadBudget(config) + TimeSpan.FromSeconds(1);
+
     internal static async Task<SingleInstanceLock> AcquireAsync(LauncherConfig config, string path, TimeProvider clock,
         CancellationToken cancellationToken)
     {
         var lockPath = SafePath.ResolveInsideChecked(Path.GetDirectoryName(path)!, "catalog-trust.lock");
         // Give one preceding read its whole budget, including all eligible 429 waits, and time to release.
-        var wait = ReadBudget(config) + TimeSpan.FromSeconds(1);
+        var wait = LeaseWaitBudget(config);
         var started = clock.GetTimestamp();
         while (true)
         {

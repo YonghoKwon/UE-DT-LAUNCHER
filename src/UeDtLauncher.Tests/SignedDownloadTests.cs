@@ -232,13 +232,99 @@ public class SignedDownloadTests
     }
 
     [Fact]
+    public async Task SlowRateLimitedHeadersLeaveTimeForTheCatalogAndItsWaiter()
+    {
+        using var temp = new TempDirectory();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var clock = new ControlledTimerClock();
+        var start = clock.GetTimestamp();
+        var header = TimeSpan.FromSeconds(9);
+        var retryAfter = TimeSpan.FromSeconds(44);
+        var poll = TimeSpan.FromMilliseconds(25);
+        var sends = 0;
+        var followerSent = false;
+        LauncherConfig Config()
+        {
+            var config = FreshCatalogConfig(temp.Path);
+            config.HttpTimeoutSeconds = 10;
+            return config;
+        }
+        using var first = new HttpClient(new DistributionReadRetryHandler(new(timeProvider: clock),
+            new StubHandler(async (_, token) =>
+            {
+                var attempt = ++sends;
+                await Task.Delay(header, clock, token);
+                return attempt <= 4
+                    ? new(HttpStatusCode.TooManyRequests) { Headers = { RetryAfter = new RetryConditionHeaderValue(retryAfter) } }
+                    : new(HttpStatusCode.OK) { Content = new StringContent(CatalogJson(10)) };
+            }))) { Timeout = Timeout.InfiniteTimeSpan };
+        using var second = new HttpClient(new StubHandler((_, _) =>
+        {
+            Volatile.Write(ref followerSent, true);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(CatalogJson(11)) });
+        }));
+        var initial = CatalogResolver.DownloadCatalogAsync(Config(), first, cancellationToken: watchdog.Token, timeProvider: clock);
+        var following = CatalogResolver.DownloadCatalogAsync(Config(), second, cancellationToken: watchdog.Token, timeProvider: clock);
+        try
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                await AdvanceTimerAsync(header);
+                await AdvanceTimerAsync(retryAfter);
+            }
+            // A real 210-second deadline would already have fired at this point.
+            Assert.Equal(TimeSpan.FromSeconds(212), clock.GetElapsedTime(start));
+            Assert.False(initial.IsCompleted);
+            Assert.False(following.IsCompleted);
+            Assert.False(Volatile.Read(ref followerSent));
+
+            await AdvanceTimerAsync(header);
+            Assert.Equal(10, (await initial.WaitAsync(watchdog.Token)).Sequence);
+            Assert.Equal(TimeSpan.FromSeconds(221), clock.GetElapsedTime(start));
+            while (!following.IsCompleted)
+            {
+                if (clock.HasActiveTimer(poll)) clock.Advance(poll);
+                else await Task.Delay(1, watchdog.Token);
+            }
+            Assert.Equal(11, (await following).Sequence);
+            Assert.Equal(5, sends);
+        }
+        finally { watchdog.Cancel(); }
+
+        async Task AdvanceTimerAsync(TimeSpan duration)
+        {
+            while (!clock.HasActiveTimer(duration))
+            {
+                // Propagate a premature lease deadline immediately.
+                if (initial.IsCompleted) await initial;
+                await Task.Delay(1, watchdog.Token);
+            }
+            clock.Advance(duration);
+        }
+    }
+
+    [Theory]
+    [InlineData("none", false, 260)]
+    [InlineData("bearer", true, 510)]
+    [InlineData("request-signature-v1", false, 440)]
+    public void CatalogHoldAndLeaseWaitBudgetsShareAllPermittedAttempts(string authentication, bool detached, int seconds)
+    {
+        var config = new LauncherConfig { HttpTimeoutSeconds = 10 };
+        config.Security.AuthenticationMode = authentication;
+        if (detached) config.CatalogSignatureUrl = "https://updates.example.com/catalog.sig";
+        if (authentication == "request-signature-v1") config.DistributionServerUrl = "https://updates.example.com";
+        Assert.Equal(TimeSpan.FromSeconds(seconds), CatalogTrustManager.ReadBudget(config));
+        Assert.Equal(TimeSpan.FromSeconds(seconds + 1), CatalogTrustManager.LeaseWaitBudget(config));
+    }
+
+    [Fact]
     public async Task CatalogLeaseWaitTimeoutReportsItsOwnReason()
     {
         using var temp = new TempDirectory();
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var config = FreshCatalogConfig(temp.Path);
         var clock = new ControlledTimerClock();
-        var wait = CatalogTrustManager.ReadBudget(config) + TimeSpan.FromSeconds(1);
+        var wait = CatalogTrustManager.LeaseWaitBudget(config);
         using var advance = new CancellationTokenSource(wait, clock);
         using var held = SingleInstanceLock.Acquire(Path.Combine(temp.Path, "catalog-trust.lock"));
         using var http = new HttpClient(new StubHandler((_, _) => throw new InvalidOperationException("The lease is still held.")));

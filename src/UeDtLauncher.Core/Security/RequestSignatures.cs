@@ -91,6 +91,10 @@ public static partial class RequestSignatures
 internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageHandler inner, DevicePrivateKey? device = null,
     bool allowUploads = false) : DelegatingHandler(inner)
 {
+    private const int MaxAuthenticationAttempts = 2;
+    // Each attempt can fetch a challenge before sending the signed request.
+    internal const int TimedRequestsPerReadAttempt = MaxAuthenticationAttempts * 2;
+
     private readonly DevicePrivateKey credential = device ?? DeviceAuthenticationDiagnostics.ReadCredential(config);
     private readonly SemaphoreSlim challengeGate = new(1, 1);
     private string? cachedChallenge;
@@ -143,7 +147,7 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
             outgoing.Headers.TryAddWithoutValidation("Signature", signed.Signature);
             outgoing.Options.Set(RequestSignatures.ContextKey, context);
             var response = await base.SendAsync(outgoing, token);
-            if (attempt == 0 && response.StatusCode == HttpStatusCode.Unauthorized &&
+            if (attempt + 1 < MaxAuthenticationAttempts && response.StatusCode == HttpStatusCode.Unauthorized &&
                 response.Headers.TryGetValues("X-UE-DT-Auth-Error", out var values) && values.SingleOrDefault() == "stale-challenge")
             {
                 response.Dispose();
