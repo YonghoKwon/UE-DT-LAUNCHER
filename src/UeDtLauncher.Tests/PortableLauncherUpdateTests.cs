@@ -426,6 +426,16 @@ public sealed class PortableLauncherUpdateTests
             if ($script.EndBlock.Statements.Count -ne 1) { exit 3 }
             $placeholderResult = @(& ($script.GetScriptBlock()))
             if ($placeholderResult.Count -ne 1 -or $placeholderResult[0] -notlike 'FAIL *') { exit 4 }
+            $grantAssignment = $script.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$unsafeGrant'
+            }, $true)
+            $grantCheck = [ScriptBlock]::Create($grantAssignment.Extent.Text + [Environment]::NewLine + '[bool]$unsafeGrant')
+            $trusted = 'S-1-5-32-544', 'S-1-5-18'
+            $parentAcl = [Security.AccessControl.RawSecurityDescriptor]::new('O:BAD:P(A;;FA;;;BA)(A;OICIIO;FA;;;CO)(A;;0x1200a9;;;BU)')
+            if (& $grantCheck) { exit 5 }
+            $parentAcl = [Security.AccessControl.RawSecurityDescriptor]::new('O:BAD:P(A;;FA;;;BA)(A;;0x2;;;BU)')
+            if (-not (& $grantCheck)) { exit 6 }
             Write-Output 'OK'
             """;
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))

@@ -34,7 +34,7 @@ internal static class WindowsUpdateFolderInstructions
                 $parentAcl = [Security.AccessControl.RawSecurityDescriptor]::new((Get-Acl -LiteralPath $parent).GetSecurityDescriptorBinaryForm(), 0)
                 $unsafeGrant = $parentAcl.DiscretionaryAcl | Where-Object {
                     $_ -isnot [Security.AccessControl.QualifiedAce] -or
-                    ($_.AceQualifier -eq 'AccessAllowed' -and -not ($_.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) -and
+                    ($_.AceQualifier -eq 'AccessAllowed' -and ([int]$_.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -eq 0 -and
                         ($_.AccessMask -band 0x500D0156) -ne 0 -and $_.SecurityIdentifier.Value -notin $trusted)
                 }
                 if ($null -eq $parentAcl.DiscretionaryAcl -or $parentAcl.Owner.Value -notin $trusted -or $unsafeGrant) {
