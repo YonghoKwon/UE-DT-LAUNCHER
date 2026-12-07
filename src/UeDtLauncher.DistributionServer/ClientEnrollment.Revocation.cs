@@ -46,7 +46,7 @@ internal static partial class ClientEnrollment
                 $"{row.LastAccessAtUtc?.ToUniversalTime().ToString("O") ?? "미확인"} | {row.LauncherVersion ?? "미확인"} | " +
                 HumanText.Safe(string.Join(", ", matches)));
         }
-        output.WriteLine("같은 IP는 이름 변경 후보입니다. 사용 중인 PC의 등록 ID를 먼저 확인하세요.");
+        output.WriteLine("표시된 등록은 관리자 검토 대상입니다. 같은 IP는 등록 정보를 대조할 때 참고하세요.");
     }
 
     private static IPAddress? IndividualAddress(string value)
@@ -147,6 +147,12 @@ internal static partial class ClientEnrollment
                 throw new EnrollmentInputException(["등록 목록에 없는 ID · " + HumanText.Safe(string.Join(", ", missing))]);
             if (previousTargets is not null && rows.Any(row => !row.ClientRevoked && !previousTargets.Contains(row.ClientId, StringComparer.Ordinal)))
                 throw new ClientPolicyPendingException();
+            var inconsistent = policy.Clients.Where(row => requested.Contains(row.Id, StringComparer.Ordinal) &&
+                inventory.Revoked.Contains(row.Id) && previousTargets?.Contains(row.Id, StringComparer.Ordinal) != true &&
+                EditPolicyState(PolicyState(row), new(row.Id, "revoke")).Changed).Select(row => row.Id).ToArray();
+            if (inconsistent.Length > 0)
+                throw new EnrollmentInputException(["폐기 상태와 접근 정책이 일치하지 않습니다. 관리자 검토 대상 · " +
+                    HumanText.Safe(string.Join(", ", inconsistent))]);
             var targets = previousTargets ?? rows.Where(row => !row.ClientRevoked).Select(row => row.ClientId).ToArray();
             var expected = pending is null ? null : RequirePendingPolicy(pending, original);
             var edits = new Dictionary<string, (ClientPolicyEdit, ClientPolicyState)>(StringComparer.Ordinal);

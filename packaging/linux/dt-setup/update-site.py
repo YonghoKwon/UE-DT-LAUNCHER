@@ -209,6 +209,11 @@ def clean(value):
     return "".join(char if char.isprintable() else "\\u{:04x}".format(ord(char)) for char in str(value))
 
 
+def rollout_pc_status(status):
+    # Keep the JSON plan and saved receipts compatible with earlier server builds.
+    return "관리자 검토 대상 · 권한 추가 제외" if status == "폐기됨 · 제외" else status
+
+
 def verify_contents(bundle):
     safe_path(bundle, is_directory=True)
     safe_path(bundle / "SHA256SUMS")
@@ -622,7 +627,7 @@ class SiteUpdate:
         print("남은 작업 · " + " → ".join(STEPS[self.state["completed"]:]))
         print("등록 PC 권한 추가 대상 {}대".format(plan["count"]))
         for row in plan["rows"]:
-            print("  {} · {}".format(clean(row["clientId"]), clean(row["status"])))
+            print("  {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(row["status"]))))
         with open("/dev/tty", "r", encoding="utf-8") as terminal:
             print("이 계획대로 진행할까요? [y/N] ", end="", flush=True)
             require(terminal.readline().strip() in ("y", "Y"), "운영 확인을 취소했습니다.")
@@ -812,7 +817,7 @@ class SiteUpdate:
             status = row["status"]
             if status == "이미 있음" and row["clientId"] in self.granted_clients:
                 status = "런처 권한 추가 확인"
-            print("등록 PC {} · {}".format(clean(row["clientId"]), clean(status)))
+            print("등록 PC {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(status))))
         print("로그 · " + clean(self.logs))
         print("원복 · python3 {} rollback --version {} --sha256 {}".format(
             shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))

@@ -264,7 +264,7 @@ public sealed class ClientEnrollmentTests
         Assert.Equal(before, fixture.Snapshot());
         Assert.Contains("pc-old | 추가", output.ToString());
         Assert.Contains("pc-present | 이미 있음", output.ToString());
-        Assert.Contains("pc-revoked | 폐기됨 · 제외", output.ToString());
+        Assert.Contains("pc-revoked | 관리자 검토 대상 · 권한 추가 제외", output.ToString());
         await Assert.ThrowsAsync<EnrollmentInputException>(() => Batch(new LauncherTrackRaceInput(() =>
             ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-race", null, false))));
         var clients = await ClientEnrollment.ListClientsAsync(fixture.Settings);

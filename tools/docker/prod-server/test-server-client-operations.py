@@ -2,6 +2,7 @@
 """Rehearse registration, revocation, and rollout checks in an isolated Rocky home."""
 
 import hashlib
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -91,9 +92,10 @@ def main(legacy, baseline, candidate, tools):
         assert "ArgumentException" in bad and state() == before
         print("PASS 1.1.3 등록 7개, 1.1.4 연속 폐기 및 누락 ID의 기존 보안 검증 문구 재현")
 
-        contact = store / "client-contacts"
-        with subprocess.Popen([str(candidate), "serve", "--config", str(config)],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+        @contextmanager
+        def serving():
+            server = subprocess.Popen([str(candidate), "serve", "--config", str(config)],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 catalog = listen + "/api/v1/catalog"
                 for attempt in range(60):
@@ -106,24 +108,29 @@ def main(legacy, baseline, candidate, tools):
                     except URLError:
                         assert attempt < 59 and server.poll() is None, "Catalog did not start"
                         time.sleep(.1)
-                assert not contact.exists()
-                headers = {"Authorization": "Bearer " + token, "User-Agent": "UE-DT-Launcher/1.1.5"}
-                with urlopen(Request(catalog, headers=headers), timeout=5) as response:
-                    assert response.status == 200
-                    response.read()
-                for _ in range(50):
-                    if list(contact.glob("*.json")):
-                        break
-                    time.sleep(.02)
-                assert rows(candidate)["pc-batch-a"]["launcherVersion"] == "1.1.5"
+                yield catalog
             finally:
                 server.terminate()
                 server.wait(timeout=10)
+
+        contact = store / "client-contacts"
+        with serving() as catalog:
+            assert not contact.exists()
+            headers = {"Authorization": "Bearer " + token, "User-Agent": "UE-DT-Launcher/1.1.5"}
+            with urlopen(Request(catalog, headers=headers), timeout=5) as response:
+                assert response.status == 200
+                response.read()
+            for _ in range(50):
+                if list(contact.glob("*.json")):
+                    break
+                time.sleep(.02)
+            assert rows(candidate)["pc-batch-a"]["launcherVersion"] == "1.1.5"
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 40 * 86400))
         (contact / (hashlib.sha256(b"pc-keep").hexdigest() + ".json")).write_text(
             json.dumps({"atUtc": stamp, "launcherVersion": "1.1.5"}), encoding="ascii")
         stale = run(candidate, "client", "stale")
         assert any(line.startswith("pc-keep | 30일 이상") and "pc-limited" in line for line in stale.splitlines())
+        assert "관리자 검토 대상" in stale and "폐기" not in stale
         run(candidate, "client", "revoke", "--client", ids[2], "--confirm", answer=ids[2] + "\n")
         before = state()
         args = ["client", "revoke", "--client", "pc-batch-a,pc-batch-b"]
@@ -155,28 +162,76 @@ def main(legacy, baseline, candidate, tools):
             run(candidate, "promote", "--project-id", "ue-dt-launcher", "--environment", "prod", "--channel",
                 "stable", "--platform", platform, "--version", "1.1.5", "--expected-revision", "0", "--reason", "fixture")
         args = ["overview", "--rollout-check", "--expect", "1.1.5"]
-        full = run(candidate, *args, ok=False)
-        chosen = run(candidate, *args, "--clients", "pc-keep")
+
         def report(line):
             return Path(line.strip().split(" · 로그 ")[1]).expanduser().read_text(encoding="utf-8")
-        assert "❌" in full and "pc-limited | 있음 | 아니요" in report(full) and "pc-old-first" not in report(full)
-        assert "✅" in chosen and "pc-limited" not in report(chosen) and "주의: 30일 이상" in report(chosen)
-        old_publish = baseline.parent.parent
-        old = run(candidate, *args, "--clients", "pc-keep", "--active", str(old_publish), ok=False)
-        assert "서버 버전 | 1.1.4 | 목표 1.1.5 | 실패" in report(old)
-        print("PASS 양 OS 권장판, 전체·선택 PC 대상, 버전 제한, 오래된 접속의 비차단 경고")
+
+        stopped = run(candidate, *args, "--clients", "pc-keep", ok=False)
+        assert "로컬 배포 서비스 응답 없음" in stopped
+        with serving():
+            full = run(candidate, *args, ok=False)
+            chosen = run(candidate, *args, "--clients", "pc-keep")
+            assert "❌" in full and "pc-limited | 있음 | 아니요" in report(full) and "pc-old-first" not in report(full)
+            assert "✅" in chosen and "pc-limited" not in report(chosen) and "관리자 검토 대상: 30일 이상" in report(chosen)
+            inactive = report(run(candidate, *args, "--clients", ids[0], ok=False))
+            assert "관리자 검토 대상 · 현재 확인 대상 아님" in inactive and "폐기" not in inactive
+            old = run(candidate, *args, "--clients", "pc-keep", "--active", str(baseline.parent.parent), ok=False)
+            assert "서버 버전 | 1.1.4 | 목표 1.1.5 | 실패" in report(old)
+            readable_plan = run(candidate, "client", "add-launcher-track", "--dry-run")
+            assert "관리자 검토 대상" in readable_plan and "폐기" not in readable_plan
+            raw_plan = json.loads(run(candidate, "client", "add-launcher-track", "--plan-json"))
+            assert any(row["status"] == "폐기됨 · 제외" for row in raw_plan["rows"])
+
+        original = policy.read_bytes()
+        edited = json.loads(original.decode("ascii"))
+        retired = next(client for client in edited["clients"] if client["id"] == ids[0])
+        retired["addresses"] = ["127.0.0.1"]
+        policy.write_text(json.dumps(edited), encoding="ascii")
+        inconsistent = state()
+        rejected = run(candidate, "client", "revoke", "--client", ids[0], "--dry-run", ok=False)
+        assert "접근 정책이 일치하지 않습니다" in rejected and state() == inconsistent
+        policy.write_bytes(original)
+
+        config.write_text(json.dumps(dict(json.loads(config.read_text(encoding="ascii")),
+                                         authenticationMode="request-signature-v1")), encoding="ascii")
+        edited = json.loads(original.decode("ascii"))
+        limited = next(client for client in edited["clients"] if client["id"] == "pc-limited")
+        limited["grants"] = [grant]
+        policy.write_text(json.dumps(edited), encoding="ascii")
+        with serving():
+            both = run(candidate, *args, "--clients", "pc-keep pc-limited")
+            assert "관리자 검토 대상: 접속 이력 미확인" in report(both)
+            addresses = limited["addresses"]
+            limited["addresses"] = []
+            policy.write_text(json.dumps(edited), encoding="ascii")
+            assert "허용 주소 없음" in run(candidate, *args, "--clients", "pc-limited", ok=False)
+            limited["addresses"] = addresses
+            policy.write_text(json.dumps(edited), encoding="ascii")
+            run(candidate, "client-key", "revoke", "--key-id", "pc-limited-key")
+            keyless = run(candidate, *args, "--clients", "pc-limited", ok=False)
+            assert "유효한 서명 키 없음" in keyless and "pc-limited | 있음 | 예" in report(keyless)
 
         console = run(candidate, "console", answer="22\npc-keep\npc-keep\n0\n")
         assert "등록 PC 폐기 완료" in console and rows(candidate)["pc-keep"]["clientRevoked"]
+        run(candidate, "client", "revoke", "--client", "pc-limited", answer="pc-limited\n")
+        with serving():
+            assert "활성 등록 PC 없음" in run(candidate, *args, ok=False)
+        print("PASS 서비스 중단·활성 등록 0대·유효한 키 없음 차단, 접속 이력 경고, 이미 처리한 등록의 정책 불일치 검출")
         check_env = tools / "uedt-check-env"
         invalid = subprocess.run(["bash", str(check_env)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert invalid.returncode == 1
         for field in ("V", "SHA", "SITE_UPLOAD", "SITE_ACTIVE", "SITE_CONFIG", "SITE_HEAD"):
             assert field.encode("ascii") in invalid.stdout
-        populated = subprocess.check_output(["bash", "-uc", 'source "$1" && printf "%s\n" "$SITE_HEAD"', "_", str(check_env)],
-                                            env=env)
-        assert str(store / "authority/HEAD").encode("utf-8") in populated
-        print("PASS 서버 값 일괄 점검, Bash 세션에 SITE_HEAD 자동 지정")
+        compare_match = '[[ $(declare -p BASH_REMATCH) == "$matches" ]]'
+        capture_match = '[[ sample42 =~ ^([a-z]+)([0-9]+)$ ]]; matches=$(declare -p BASH_REMATCH); '
+        verify = capture_match + 'source "$1" && ' + compare_match + ' && [[ $SITE_HEAD == "$2" ]]'
+        for selection in ("pc-a pc-b pc-c", "pc-a,pc-b,pc-c", "pc-a, pc-b pc-c"):
+            subprocess.check_call(["bash", "-uc", verify, "_", str(check_env), str(store / "authority/HEAD")],
+                                  env=dict(env, PC_IDS=selection))
+        rollback_env = (capture_match + 'unset SITE_HEAD; ! source "$1" && [[ ! -v SITE_HEAD ]] && '
+                        + compare_match + ' || exit 1; SITE_HEAD=original; ! source "$1" && [[ $SITE_HEAD == original ]]')
+        subprocess.check_call(["bash", "-uc", rollback_env, "_", str(check_env)], env=dict(env, PC_IDS="pc-a,,pc-b"))
+        print("PASS 서버 값 점검, 구 가이드의 공백, 쉼표와 혼합 입력, 실패 시 SITE_HEAD 및 호출자 BASH_REMATCH 보존")
 
 
 if __name__ == "__main__":

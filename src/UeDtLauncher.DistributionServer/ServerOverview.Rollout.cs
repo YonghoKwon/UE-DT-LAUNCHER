@@ -1,13 +1,16 @@
 using System.Diagnostics;
+using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using UeDtLauncher.Distribution.Authority;
 
 namespace UeDtLauncher.Distribution;
 
 internal static partial class ServerOverview
 {
-    internal const string RolloutHelp = "overview --rollout-check --expect <버전> [--clients id,id...] [--active <게시 경로>] --config server.json";
+    internal const string RolloutHelp = "overview --rollout-check --expect <버전> [--clients 'ID 목록(공백 또는 쉼표)'] [--active <게시 경로>] --config server.json";
 
     internal static async Task<int> CheckRolloutAsync(string configPath, string[] args, TextWriter output, TextWriter error)
     {
@@ -24,7 +27,8 @@ internal static partial class ServerOverview
         if (!options.TryGetValue("--expect", out var expected) ||
             !Version.TryParse(expected, out var parsed) || parsed.Build < 0 || parsed.Revision >= 0 ||
             expected != parsed.ToString()) return BadArguments();
-        var ids = options.GetValueOrDefault("--clients")?.Split(',', StringSplitOptions.TrimEntries);
+        var selection = options.GetValueOrDefault("--clients");
+        var ids = selection is null ? null : Regex.Split(selection.Trim(), @"\s*,\s*|\s+");
         if (ids is not null)
         {
             try { foreach (var id in ids) ReleaseSidecar.Segment(id); }
@@ -32,23 +36,25 @@ internal static partial class ServerOverview
             if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Length) return BadArguments();
         }
         using var log = new StringWriter();
-        bool healthy;
+        var failures = new List<string>();
         try
         {
             var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
-            healthy = await WriteRolloutReportAsync(settings, expected, ids, options.GetValueOrDefault("--active"), log);
+            await WriteRolloutReportAsync(settings, expected, ids, options.GetValueOrDefault("--active"), log, failures);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or
             UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
         {
             log.WriteLine($"조회 실패 · {ex.GetType().Name} · 서버 설정과 저장소, 진행 중인 PC 변경을 확인하세요.");
-            healthy = false;
+            failures.Add("설정·저장소 조회 실패");
         }
         try
         {
             var path = WriteRolloutLog(log.ToString());
-            output.WriteLine($"{(healthy ? "✅" : "❌")} 반영 점검 {expected} · 로그 {path}");
-            return healthy ? 0 : 1;
+            var verdict = failures.Count == 0 ? "✅" : "❌";
+            var reason = failures.Count == 0 ? "" : " · " + string.Join(", ", failures.Distinct(StringComparer.Ordinal));
+            output.WriteLine($"{verdict} 반영 점검 {expected}{reason} · 로그 {path}");
+            return failures.Count == 0 ? 0 : 1;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -63,64 +69,119 @@ internal static partial class ServerOverview
         }
     }
 
-    private static async Task<bool> WriteRolloutReportAsync(DistributionSettings settings, string expected,
-        string[]? ids, string? active, TextWriter log)
+    private static async Task WriteRolloutReportAsync(DistributionSettings settings, string expected,
+        string[]? ids, string? active, TextWriter log, List<string> failures)
     {
+        var service = await ProbeRolloutServiceAsync(settings);
+        log.WriteLine(service is null ? "배포 서비스 | 로컬 Catalog 인증 응답 확인 | 통과" : $"배포 서비스 | {service} | 실패");
+        if (service is not null) failures.Add(service);
         var store = IntakeStore.OpenForEnrollmentValidation(settings);
         using var lease = DistributionMaintenanceLease.Acquire(store.Root, false, create: false, openExistingLock: true);
         ClientEnrollment.RequireNoClientPolicyChange(store.Root);
         var snapshot = store.Authority.ReadSnapshot();
         var audit = snapshot.Store.ReadAudit(snapshot).ToArray();
         var now = DateTimeOffset.UtcNow;
-        var rows = await ClientEnrollment.ListClientsAsync(settings, CredentialAuthority.ClientInventory(snapshot, audit), audit, now);
+        var inventory = CredentialAuthority.ClientInventory(snapshot, audit);
+        var rows = await ClientEnrollment.ListClientsAsync(settings, inventory, audit, now);
         var catalog = store.Catalog.Snapshot(snapshot);
+        if (!catalog.Ready)
+        {
+            log.WriteLine("권위 Catalog 준비 상태 | 실패");
+            failures.Add("Catalog 준비 안 됨");
+        }
         var publish = active is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(active));
         var activeTarget = publish is null ? null : ResolveActivePublish(publish);
         var informationalVersion = activeTarget is null
             ? typeof(ServerOverview).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
             : FileVersionInfo.GetVersionInfo(Path.Combine(activeTarget, "server-linux-x64", "UeDtLauncher.DistributionServer.dll")).ProductVersion;
         var build = informationalVersion?.Split(['+', '-'], 2)[0];
-        var healthy = build == expected;
-        log.WriteLine($"서버 버전 | {build} | 목표 {expected} | {(healthy ? "통과" : "실패")}");
+        log.WriteLine($"서버 버전 | {build} | 목표 {expected} | {(build == expected ? "통과" : "실패")}");
+        if (build != expected) failures.Add("서버 버전 불일치");
         foreach (var platform in new[] { "windows-x64", "linux-x64" })
         {
             var track = EnrollmentInputs.LauncherTrack.Replace(':', '/') + "/" + platform;
             var recommended = ReleasePromotions.Inspect(catalog, track).RecommendedRelease;
             var version = catalog.Releases.FirstOrDefault(release => release.ReleaseId == recommended)?.Metadata.Version;
             log.WriteLine($"{platform} 권장판 | {version ?? "없음"} | {(version == expected ? "통과" : "실패")}");
-            healthy &= version == expected;
+            if (version != expected) failures.Add($"{platform} 권장판 불일치");
         }
         log.WriteLine("ID | 런처 권한 | 목표 버전 허용 | 마지막 접속 UTC | 판정");
         var clients = rows.DistinctBy(row => row.ClientId).ToDictionary(row => row.ClientId, StringComparer.Ordinal);
         var selected = ids ?? clients.Values.Where(row => !row.ClientRevoked).Select(row => row.ClientId).ToArray();
+        if (selected.Length == 0)
+        {
+            log.WriteLine("활성 등록 PC 0대 | 실패");
+            failures.Add("활성 등록 PC 없음");
+        }
+        var keys = inventory.Keys.ToLookup(key => key.ClientId, StringComparer.Ordinal);
+        var tokens = inventory.Tokens.ToLookup(token => token.Client, StringComparer.Ordinal);
         foreach (var id in selected)
         {
             if (!clients.TryGetValue(id, out var row) || row.ClientRevoked)
             {
-                log.WriteLine($"{HumanText.Safe(id)} | 없음 | 아니요 | — | {(row is null ? "미등록" : "폐기")}");
-                healthy = false;
+                log.WriteLine($"{HumanText.Safe(id)} | 없음 | 아니요 | — | {(row is null ? "미등록" : "관리자 검토 대상 · 현재 확인 대상 아님")}");
+                failures.Add("확인할 수 없는 등록 ID");
                 continue;
             }
             var grants = row.Grants.Where(grant => ClientEnrollment.ClientGrantTrack(grant) == EnrollmentInputs.LauncherTrack).ToArray();
             var allowed = grants.Any(grant => grant.Versions.Count == 0 || grant.Versions.Contains(expected, StringComparer.Ordinal));
-            var status = allowed ? "통과" : "실패";
-            if (ClientEnrollment.IsStale(row, now)) status += " · 주의: 30일 이상 접속 없음";
+            var issues = new List<string>();
+            if (!allowed) issues.Add("대상 버전 권한 없음");
+            if (row.Addresses.Count == 0) issues.Add("허용 주소 없음");
+            if (settings.AuthenticationMode == "request-signature-v1" &&
+                !keys[id].Any(key => DistributionDeviceKeys.IsActive(key, now) && ValidRolloutDeviceKey(key)))
+                issues.Add("유효한 서명 키 없음");
+            if (settings.AuthenticationMode == "bearer" &&
+                !tokens[id].Any(token => !token.Revoked && !CredentialLifecycle.IsExpired(token.ExpiresAtUtc, token.Expired, now)))
+                issues.Add("유효한 토큰 없음");
+            var status = issues.Count == 0 ? "통과" : "실패 · " + string.Join(", ", issues);
+            if (ClientEnrollment.IsStale(row, now)) status += " · 관리자 검토 대상: 30일 이상 접속 없음";
+            else if (row.LastAccessAtUtc is null) status += " · 관리자 검토 대상: 접속 이력 미확인";
             log.WriteLine($"{HumanText.Safe(id)} | {(grants.Length > 0 ? "있음" : "없음")} | {(allowed ? "예" : "아니요")} | " +
                 $"{row.LastAccessAtUtc?.ToUniversalTime().ToString("O") ?? "미확인"} | {status}");
-            healthy &= allowed;
+            failures.AddRange(issues);
         }
         ClientEnrollment.RequireNoClientPolicyChange(store.Root);
         if (store.Authority.ReadSnapshot().Head.HeadSha256 != snapshot.Head.HeadSha256)
         {
             log.WriteLine("조회 중 저장소 상태가 바뀌었습니다. 반영 점검을 다시 실행하세요.");
-            healthy = false;
+            failures.Add("저장소 상태 변경");
         }
         if (publish is not null && ResolveActivePublish(publish) != activeTarget)
         {
             log.WriteLine("조회 중 활성 게시 경로가 바뀌었습니다. 반영 점검을 다시 실행하세요.");
-            healthy = false;
+            failures.Add("활성 게시 경로 변경");
         }
-        return healthy;
+    }
+
+    private static async Task<string?> ProbeRolloutServiceAsync(DistributionSettings settings)
+    {
+        if (settings.AuthenticationMode is not ("bearer" or "request-signature-v1"))
+            return "지원하지 않는 서버 인증 모드";
+        if (settings.AuthenticationMode == "bearer" &&
+            (!Uri.TryCreate(settings.PublicUrl, UriKind.Absolute, out var origin) || origin.Scheme != "https"))
+            return "Bearer 서버에 HTTPS 공개 주소 필요";
+        if (!Uri.TryCreate(settings.ListenUrl, UriKind.Absolute, out var listen) ||
+            listen.Scheme is not ("http" or "https") || listen.UserInfo.Length != 0 ||
+            !IPAddress.TryParse(listen.Host, out var ip) || !IPAddress.IsLoopback(ip))
+            return "로컬 배포 서비스 주소 오류";
+
+        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+        { Timeout = TimeSpan.FromSeconds(3) };
+        try
+        {
+            using var response = await client.GetAsync(new Uri(listen, "/api/v1/catalog"), HttpCompletionOption.ResponseHeadersRead);
+            return response.StatusCode == HttpStatusCode.Unauthorized && response.Headers.CacheControl?.NoStore == true
+                ? null : "로컬 Catalog 응답 오류";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        { return "로컬 배포 서비스 응답 없음"; }
+    }
+
+    private static bool ValidRolloutDeviceKey(RegisteredDeviceKey key)
+    {
+        try { DeviceCredentials.ValidatePublic(new(1, key.KeyId, key.PublicKeyPem)); return true; }
+        catch (Exception ex) when (ex is ArgumentException or InvalidDataException or CryptographicException) { return false; }
     }
 
     private static string ResolveActivePublish(string publish)
