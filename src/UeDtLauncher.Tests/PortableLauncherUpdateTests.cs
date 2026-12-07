@@ -388,11 +388,60 @@ public sealed class PortableLauncherUpdateTests
         var copy = WindowsUpdateFolderInstructions.Command(@"D:\Lab Folder\Launcher", @"LAB\runner");
         Assert.Contains("Release에서 받은 ZIP의 SHA-256을 먼저 확인", instructions);
         Assert.Contains("관리자 Windows PowerShell", instructions);
-        Assert.StartsWith("& \"$([Environment]::SystemDirectory)\\WindowsPowerShell\\v1.0\\powershell.exe\"", copy);
-        Assert.EndsWith(@"-File '.\prepare-launcher-folder.ps1' -LauncherFolder 'D:\Lab Folder\Launcher' -RunAsAccount 'LAB\runner'", copy);
-        Assert.DoesNotContain('\n', copy);
+        Assert.StartsWith("& {", copy);
+        Assert.Contains("$expected = '<Release의 SHA-256 값>'", copy);
+        Assert.Contains(@"$folder = 'D:\Lab Folder\Launcher'", copy);
+        Assert.Contains(@"$account = 'LAB\runner'", copy);
+        Assert.Contains("'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'", copy);
+        Assert.Contains("$actual.GetSecurityDescriptorSddlForm('Owner,Access') -cne $acl.GetSecurityDescriptorSddlForm('Owner,Access')", copy);
+        Assert.Contains("Copy-Item -LiteralPath $zip -Destination $copy", copy);
+        Assert.Contains("(Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $expected", copy);
+        Assert.Contains("Expand-Archive -LiteralPath $copy -DestinationPath $expanded", copy);
+        Assert.Contains("$prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'", copy);
+        Assert.Contains("-File $prepare -LauncherFolder $folder -RunAsAccount $account", copy);
+        Assert.Contains("# Remove-Item -LiteralPath $work", copy);
+        Assert.True(copy.IndexOf("Copy-Item", StringComparison.Ordinal) <
+            copy.IndexOf("Get-FileHash", StringComparison.Ordinal));
+        Assert.True(copy.IndexOf("Get-FileHash", StringComparison.Ordinal) <
+            copy.IndexOf("Expand-Archive", StringComparison.Ordinal));
+        Assert.True(copy.IndexOf("Expand-Archive", StringComparison.Ordinal) <
+            copy.IndexOf("-File $prepare", StringComparison.Ordinal));
         Assert.Contains(copy, instructions);
         Assert.Equal(".txt", Path.GetExtension(WindowsUpdateFolderInstructions.FileName));
+    }
+
+    [Fact]
+    public async Task WindowsFolderRepairBlockParsesAsOneInteractiveCommandInWindowsPowerShell51()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var block = WindowsUpdateFolderInstructions.Command(@"D:\Lab '‘’\Launcher", @"LAB\runner");
+        var encodedBlock = Convert.ToBase64String(Encoding.UTF8.GetBytes(block));
+        var parser = $$"""
+            $ErrorActionPreference = 'Stop'
+            if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 2 }
+            $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{encodedBlock}}'))
+            $tokens = $null; $errors = $null
+            $script = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { $errors | Out-String | Write-Error }
+            if ($script.EndBlock.Statements.Count -ne 1) { exit 3 }
+            $placeholderResult = @(& ($script.GetScriptBlock()))
+            if ($placeholderResult.Count -ne 1 -or $placeholderResult[0] -notlike 'FAIL *') { exit 4 }
+            Write-Output 'OK'
+            """;
+        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                     Convert.ToBase64String(Encoding.Unicode.GetBytes(parser)) })
+            info.ArgumentList.Add(arg);
+        using var process = Process.Start(info)!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+        var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+        await process.WaitForExitAsync(deadline.Token);
+        Assert.True(process.ExitCode == 0, $"Windows PowerShell exited {process.ExitCode}. {await stderr}");
+        Assert.Equal("OK", (await stdout).Trim());
     }
 
     [Fact]

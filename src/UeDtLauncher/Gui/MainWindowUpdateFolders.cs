@@ -38,10 +38,10 @@ public sealed partial class MainWindow
         feedback.TextWrapping = TextWrapping.Wrap;
         var close = Identify(SecondaryButton("닫기", (_, _) => _updateFoldersDialog?.Close(), 40),
             "update-folders-close", "닫기");
-        var copy = Identify(SecondaryButton("명령 복사", async (_, _) =>
+        var copy = Identify(SecondaryButton("블록 복사", async (_, _) =>
             await CopySupportTextAsync(_updateFoldersDialog?.Clipboard, feedback,
-                WindowsUpdateFolderInstructions.Command(root, account), "관리자 PowerShell 명령을"),
-            40), "update-folders-copy", "명령 복사");
+                WindowsUpdateFolderInstructions.Command(root, account), "관리자 PowerShell 블록을"),
+            40), "update-folders-copy", "블록 복사");
         Button save = null!, check = null!;
         Window dialog = null!;
         save = Identify(SecondaryButton("안내 텍스트 저장", Save, 40),
