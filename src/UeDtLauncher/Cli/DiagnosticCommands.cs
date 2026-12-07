@@ -10,6 +10,7 @@ public static partial class Program
 
     private static async Task<int> RunDoctorAsync(string[] args)
     {
+        if (Has(args, "--update-folder")) return RunUpdateFolderDoctor(args);
         var summary = Has(args, "--summary");
         if (summary && Has(args, "--online"))
             throw new CliArgumentException("--summary는 로컬 조회입니다. --online을 빼고 실행하세요.");
@@ -56,6 +57,28 @@ public static partial class Program
             }
         });
         return report.Healthy ? 0 : 1;
+    }
+
+    private static int RunUpdateFolderDoctor(string[] args)
+    {
+        if (args.Length != 1)
+            throw new CliArgumentException("doctor --update-folder는 다른 옵션 없이 실행하세요.");
+        if (!OperatingSystem.IsWindows())
+            throw new CliArgumentException("doctor --update-folder는 Windows에서 사용할 수 있습니다.");
+        var root = LauncherUpdateStartup.BaseDirectory;
+        if (LauncherUpdateStartup.IsManagedRoot(root))
+            throw new CliArgumentException("관리형 런처의 업데이트 권한은 관리자에게 문의하세요.");
+        var folders = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile)
+            .InspectWindowsUpdateFolders();
+        var output = Console.Out;
+        output.WriteLine(folders.Length == 0 ? "✅ 업데이트 폴더 권한 확인 완료" :
+            "❌ 업데이트 폴더 권한 확인 실패\n" + LauncherUpdateFolderFailure.Format(folders));
+        if (folders.Length > 0)
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            output.WriteLine(WindowsUpdateFolderAction.RepairInstructions(root, identity.Name));
+        }
+        return folders.Length == 0 ? 0 : 1;
     }
 
     private static async Task<int> RunDiagnosticsAsync(string[] args)

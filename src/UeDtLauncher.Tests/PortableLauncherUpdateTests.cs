@@ -326,7 +326,7 @@ public sealed class PortableLauncherUpdateTests
     [Theory]
     [InlineData("S-1-1-0", false)]
     [InlineData("S-1-5-11", true)]
-    public void WindowsUpdatePermissionFailureNamesTheBlockingWriterAndLogsAnAclRepairExample(string sid, bool inherited)
+    public void WindowsUpdatePermissionFailureNamesTheBlockingWriterAndItsInheritance(string sid, bool inherited)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
@@ -358,15 +358,19 @@ public sealed class PortableLauncherUpdateTests
             Assert.Equal(writerName, access.BlockingWriter);
             Assert.Equal(sid, access.BlockingWriterSid);
             Assert.Equal(inherited, access.BlockingWriterInherited);
-            var notice = LauncherUpdateStartup.CheckNotice(report);
-            Assert.Contains(directory.FullName, notice);
-            Assert.Contains(writerName, notice);
-            Assert.Contains($"icacls '{directory.FullName}' /remove:g '*{sid}'", notice);
-            Assert.Equal(inherited, notice.Contains("/inheritance:d", StringComparison.Ordinal));
+            var folder = Assert.Single(report.PathFailure!.UpdateFolders!);
+            Assert.Equal(directory.FullName, folder.Folder);
+            var grant = Assert.Single(folder.Grants);
+            Assert.Equal(writerName, grant.Account);
+            Assert.Equal(sid, grant.Sid);
+            Assert.Equal(inherited, grant.Inherited);
+            Assert.False(grant.InheritOnly);
+            Assert.Equal((int)FileSystemRights.Write, grant.Mask & (int)FileSystemRights.Write);
             var config = Path.Combine(fixture.Root, "launcher.config.json");
             LauncherUpdateDiagnostics.Write(fixture.Root, config, report, phase, error, fixture.Config);
             var saved = LauncherUpdateDiagnostics.Read(fixture.Root, config);
             Assert.Equal(access, saved.PathFailure?.DirectoryAccess);
+            Assert.Equal(report.FormatPathFailure(), saved.FormatPathFailure());
             Assert.Contains(writerName, saved.FormatPathFailure());
             Assert.Empty(directory.EnumerateFileSystemInfos());
         }
@@ -375,6 +379,80 @@ public sealed class PortableLauncherUpdateTests
             changed.SetAccessControl(original);
             Environment.SetEnvironmentVariable(Gui.LauncherUiPreferences.DirectoryOverride, prior);
         }
+    }
+
+    [Fact]
+    public void WindowsUpdateGrantPolicyExcludesCreatorOwnerAndKeepsEffectiveOrPropagatingUntrustedWrites()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var acl = new RawAcl(GenericAcl.AclRevision, 5);
+        var creator = new SecurityIdentifier("S-1-3-0");
+        var users = new SecurityIdentifier("S-1-5-32-545");
+        var everybody = new SecurityIdentifier("S-1-1-0");
+        void Add(SecurityIdentifier principal, AceFlags flags, int mask) =>
+            acl.InsertAce(acl.Count, new CommonAce(flags, AceQualifier.AccessAllowed, mask, principal, false, null));
+
+        Add(creator, AceFlags.InheritOnly | AceFlags.ContainerInherit, 0x10000000);
+        Add(creator, AceFlags.Inherited, 0x2);
+        Assert.Empty(WindowsPortableStorage.BlockingUpdateGrants(acl, identity.User!));
+        Add(users, AceFlags.None, 0x2);
+        Add(users, AceFlags.Inherited, 0x4);
+        Add(everybody, AceFlags.InheritOnly, 0x2);
+        Add(everybody, AceFlags.InheritOnly | AceFlags.ObjectInherit, 0x4);
+
+        var grants = new List<(SecurityIdentifier, int, AceFlags)>();
+        foreach (var ace in WindowsPortableStorage.BlockingUpdateGrants(acl, identity.User!))
+            grants.Add((ace.SecurityIdentifier, ace.AccessMask, ace.AceFlags));
+        Assert.Equal(new[] { (users, 0x2, AceFlags.None), (users, 0x4, AceFlags.Inherited),
+            (everybody, 0x4, AceFlags.InheritOnly | AceFlags.ObjectInherit) }, grants);
+    }
+
+    [Fact]
+    public void WindowsUpdateReportsAllBlockedFoldersAndLinkWithoutWriting()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var version = Directory.CreateDirectory(Path.Combine(fixture.Root, "launcher-versions", "slot"));
+        var state = Directory.CreateDirectory(Path.Combine(fixture.Root, "launcher-update-state"));
+        var staging = Directory.CreateDirectory(Path.Combine(fixture.Root, "staging", "launcher"));
+        var ordinary = new SecurityIdentifier("S-1-5-32-545");
+        var everyone = new SecurityIdentifier("S-1-1-0");
+        var ordinarySid = ordinary.Value;
+        var everyoneSid = everyone.Value;
+        foreach (var (path, mask) in new[] { (version, (FileSystemRights)0x2), (state, (FileSystemRights)0x4) })
+        {
+            var acl = path.GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(ordinary, mask, AccessControlType.Allow));
+            acl.AddAccessRule(new FileSystemAccessRule(everyone, FileSystemRights.WriteAttributes, AccessControlType.Allow));
+            path.SetAccessControl(acl);
+        }
+        var link = Path.Combine(staging.FullName, "link");
+        using (var command = Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Arguments = $"/d /c mklink /j \"{link}\" \"{version.FullName}\"",
+            CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true
+        })!)
+        {
+            command.WaitForExit();
+            Assert.Equal(0, command.ExitCode);
+        }
+        try
+        {
+            var folders = fixture.Update.InspectWindowsUpdateFolders();
+            Assert.Equal(3, folders.Length);
+            foreach (var (path, mask) in new[] { (version, 0x2), (state, 0x4) })
+            {
+                var failure = Assert.Single(folders, folder => folder.Folder == path.FullName);
+                Assert.Contains(failure.Grants, grant => grant.Sid == ordinarySid && (grant.Mask & mask) == mask);
+                Assert.Contains(failure.Grants, grant => grant.Sid == everyoneSid);
+            }
+            Assert.Empty(Assert.Single(folders, folder => folder.Folder == link).Grants);
+            Assert.Empty(state.GetFiles());
+            Assert.Empty(version.GetFiles());
+        }
+        finally { Directory.Delete(link); }
     }
 
     [Fact]

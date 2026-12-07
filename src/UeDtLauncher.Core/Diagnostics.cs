@@ -25,9 +25,35 @@ public sealed record LauncherUpdatePathFailure(string Item, string MaskedPath, s
     string? UpdateDirectory)
 {
     public LauncherUpdateDirectoryAccess? DirectoryAccess { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LauncherUpdateFolderFailure[]? UpdateFolders { get; init; }
     internal string FormatText() => $"보호 경로 · {Item} · {MaskedPath} · {ErrorType} (0x{HResult:X8})" +
         (UpdateDirectory is null ? "" : $" · {UpdateDirectory}") +
-        (DirectoryAccess is { } access ? Environment.NewLine + access.FormatText() : "");
+        (UpdateFolders is { Length: > 0 } folders ? Environment.NewLine + LauncherUpdateFolderFailure.Format(folders) :
+            DirectoryAccess is { } access ? Environment.NewLine + access.FormatText() : "");
+}
+
+public sealed record LauncherUpdateWriteGrant(string Account, string Sid, int Mask, bool Inherited, bool InheritOnly)
+{
+    private static readonly (int Mask, string Label)[] Rights =
+    [
+        (0x2, "파일 만들기"), (0x4, "폴더 만들기"), (0x110, "속성 쓰기"), (0x10040, "삭제"),
+        (0x40000, "권한 변경"), (0x80000, "소유권 변경"), (0x40000000, "일반 쓰기"), (0x10000000, "모든 권한")
+    ];
+
+    internal string Describe() => string.Join(", ", Rights.Where(right => (right.Mask & Mask) != 0)
+        .Select(right => right.Label));
+}
+
+public sealed record LauncherUpdateFolderFailure(string Folder, string Owner, string Account,
+    string Problem, LauncherUpdateWriteGrant[] Grants)
+{
+    internal static string Format(IEnumerable<LauncherUpdateFolderFailure> folders) =>
+        string.Join("\n\n", folders.Select(folder =>
+            $"폴더 {folder.Folder}\n소유자 {folder.Owner}\n실행 계정 {folder.Account}\n{folder.Problem}" +
+            string.Concat(folder.Grants.Select(grant =>
+                $"\n  {grant.Account} ({grant.Sid}) · {grant.Describe()} (0x{grant.Mask:X8}) · " +
+                (grant.Inherited ? "상속" : "명시") + (grant.InheritOnly ? " · 하위 항목에만 적용" : "")))));
 }
 
 public sealed record LauncherUpdateDirectoryAccess(string Directory, string Owner, string Account)

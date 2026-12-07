@@ -113,7 +113,10 @@ internal sealed class LauncherTray : IDisposable
     private void NotifyStartupFailure(string notice) => Dispatcher.UIThread.Post(() =>
     {
         if (!_disposed && _active)
-            WindowsTrayNotification.TryShowLauncherFailure(notice, _window.TrayNotificationFailureLogger());
+        {
+            if (!_window.TryShowUpdateFolders())
+                WindowsTrayNotification.TryShowLauncherFailure(notice, _window.TrayNotificationFailureLogger());
+        }
     });
 
     private void QueueRender() => Dispatcher.UIThread.Post(() =>

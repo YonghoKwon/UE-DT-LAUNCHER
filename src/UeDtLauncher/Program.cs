@@ -77,6 +77,18 @@ public static partial class Program
         {
             return ShowWindowsStartupFailure(ex, null);
         }
+        if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["doctor", .. var doctor] &&
+            Has(doctor, "--update-folder"))
+        {
+            // The folder-only doctor never writes crash reports or an update receipt.
+            try { return RunUpdateFolderDoctor(doctor); }
+            catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+            {
+                CliErrors.Write(Console.Error, error);
+                return error is CliArgumentException usage ? usage.ExitCode : 1;
+            }
+            finally { Console.Out.Flush(); Console.Error.Flush(); }
+        }
         var wantsGui = Has(args, "--gui");
         var wantsCli = Has(args, "--cli");
         var isGui = StartsGui(args);

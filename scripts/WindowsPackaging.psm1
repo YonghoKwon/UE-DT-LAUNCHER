@@ -84,17 +84,30 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     if ((Split-Path $Executable -Leaf) -cne $entryName) { throw "Expected $entryName for the $Edition archive." }
     $archive = Join-Path $OutputDirectory $name
     if (Test-Path -LiteralPath $archive) { throw "Archive already exists: $archive" }
-    Compress-Archive -LiteralPath $Executable -DestinationPath $archive
+    $scriptName = 'prepare-launcher-folder.ps1'
+    $source = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs')))
+    $script = (Get-Content -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Raw -Encoding UTF8).Replace('__UE_DT_ACL_SOURCE__', $source)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $Executable, $entryName)
+        $writer = [IO.StreamWriter]::new($zip.CreateEntry($scriptName).Open(), [Text.UTF8Encoding]::new($true))
+        try { $writer.Write($script) }
+        finally { $writer.Dispose() }
+    }
+    finally { $zip.Dispose() }
     $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
     try {
-        if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne $entryName) { throw "Wrong $Edition ZIP inventory." }
-        $stream = $zip.Entries[0].Open()
+        if ($zip.Entries.Count -ne 2 -or !$zip.GetEntry($entryName) -or !$zip.GetEntry($scriptName)) { throw "Wrong $Edition ZIP inventory." }
+        $stream = $zip.GetEntry($entryName).Open()
         try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
         finally { $stream.Dispose() }
         if ($actual -cne (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash) {
             throw "Wrong $Edition ZIP executable hash."
         }
+        $reader = [IO.StreamReader]::new($zip.GetEntry($scriptName).Open())
+        try { if ($reader.ReadToEnd() -cne $script) { throw "Wrong $Edition ZIP preparation script." } }
+        finally { $reader.Dispose() }
     }
     finally { $zip.Dispose() }
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()

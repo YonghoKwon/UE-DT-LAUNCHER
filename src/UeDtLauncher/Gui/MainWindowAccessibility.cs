@@ -146,6 +146,11 @@ public sealed partial class MainWindow
             info.Children.Add(doctor);
             info.Children.Add(doctorFeedback);
         }
+        var updateFolders = UpdateFoldersButton(() => dialog);
+        void RefreshUpdateFolders() => Dispatcher.UIThread.Post(() =>
+            updateFolders.IsVisible = LauncherUpdateStartup.FolderFailures.Length != 0);
+        updateFolders.IsVisible = LauncherUpdateStartup.FolderFailures.Length != 0;
+        info.Children.Add(updateFolders);
         body.Children.Add(Identify(ScaleHeader(new Expander
         {
             Header = "정보",
@@ -174,7 +179,11 @@ public sealed partial class MainWindow
             catch(Exception ex){RecordDeveloperHistory("화면 설정", "저장", LauncherHistoryResult.Failed);MarkError(ex,"화면 설정 저장 실패");}
             finally {if(sender is Button sourceButton)sourceButton.IsEnabled=true;}
         },40),"dialog-confirm","화면 설정 적용");
-        dialog=AccessibleDialog("개발자 설정",body,close,apply);dialog.Show(PresentationWindow);return dialog;
+        dialog=AccessibleDialog("개발자 설정",body,close,apply);
+        LauncherUpdateStartup.StatusChanged += RefreshUpdateFolders;
+        dialog.Closed += (_, _) => LauncherUpdateStartup.StatusChanged -= RefreshUpdateFolders;
+        dialog.Show(PresentationWindow);
+        return dialog;
     }
     private void ShowEnterpriseError(string title,string message)
     {

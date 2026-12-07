@@ -17,6 +17,8 @@
     <InternalsVisibleTo Include="LauncherUpdateTrialFixture" />
     <AvaloniaResource Include="Assets/Launcher.ico;Assets/LauncherHeader.png" />
     <AvaloniaResource Include="Assets/Tray/*.ico" />
+    <EmbeddedResource Include="..\..\scripts\WindowsLauncherFolderAcl.cs" LogicalName="WindowsLauncherFolderAcl.cs" />
+    <EmbeddedResource Include="..\..\scripts\prepare-launcher-folder.ps1" LogicalName="prepare-launcher-folder.ps1" />
   </ItemGroup>
 
   <ItemGroup>
