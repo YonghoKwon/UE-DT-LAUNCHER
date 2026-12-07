@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import os
 import re
+import runpy
 import shutil
 import shlex
 import signal
@@ -24,6 +25,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -430,21 +432,23 @@ sys.exit(module.main())
 
 
 def verify_temp_path(root):
+    root = root.resolve()
+    fallback = str(Path("/tmp").resolve())
     safe = root / "temporary files"
     safe.mkdir()
     safe_link = root / "external-alias"
     safe_link.symlink_to(safe, target_is_directory=True)
     bootstrap = root / "launcher"
     (bootstrap / "launcher-update-state").mkdir(parents=True)
-    cases = [(None, "/tmp"), ("", "/tmp"), (str(safe), str(safe)), (str(safe_link), str(safe_link)),
-             (safe.name, safe.name)]
+    cases = [(None, fallback), ("", fallback), (str(safe), str(safe)), (str(safe_link), str(safe)),
+             (safe.name, str(safe))]
     for index, version in enumerate(("1.0.0", "1.0.1", "1.0.2")):
         slot = bootstrap / "launcher-versions" / (version + "-" + str(index) * 64)
         nested = slot / "nested"
         nested.mkdir(parents=True)
         alias = root / ("slot-alias-" + version)
         alias.symlink_to(nested, target_is_directory=True)
-        cases.extend([(str(slot), "/tmp"), (str(nested), "/tmp"), (str(alias), "/tmp"), (str(alias / "missing"), "/tmp")])
+        cases.extend([(str(slot), fallback), (str(nested), fallback), (str(alias), fallback), (str(alias / "missing"), fallback)])
     ordinary = root / "ordinary" / "launcher-versions" / ("1.0.0-" + "a" * 64)
     ordinary.mkdir(parents=True)
     cases.append((str(ordinary), str(ordinary)))
@@ -460,6 +464,18 @@ def verify_temp_path(root):
     invalid = subprocess.run(["sh", str(RUNNER), sys.executable, "-c", "raise SystemExit(0)"],
                              cwd=root, env=dict(os.environ, TMPDIR="missing directory"), capture_output=True, timeout=10)
     assert invalid.returncode == 1 and b"TMPDIR" in invalid.stderr
+
+    def replace_link_before_exec(executable, arguments, env):
+        safe_link.unlink()
+        safe_link.symlink_to(slot, target_is_directory=True)
+        assert safe_link.resolve() == slot
+        assert env["TMPDIR"] == str(safe.resolve())
+
+    runner = runpy.run_path(INSTALLER)["run_launcher"]
+    with patch.dict(os.environ, {"TMPDIR": str(safe_link)}):
+        with patch("os.execvpe", side_effect=replace_link_before_exec) as launch:
+            runner([str(RUNNER), "--build-info"])
+            launch.assert_called_once()
 
 
 def main():

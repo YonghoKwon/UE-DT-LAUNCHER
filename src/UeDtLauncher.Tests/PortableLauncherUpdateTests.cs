@@ -65,6 +65,28 @@ public sealed class PortableLauncherUpdateTests
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)));
     }
 
+    [Fact]
+    public async Task StalledPayloadTimesOutAndReleasesStorageLease()
+    {
+        using var fixture = new Fixture();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var pipe = new System.IO.Pipelines.Pipe();
+        using var client = fixture.Client(null, watchdog, stalledPayload: pipe.Reader.AsStream());
+        var config = fixture.Config;
+        config.HttpTimeoutSeconds = 10;
+        try
+        {
+            var error = await Assert.ThrowsAsync<TimeoutException>(() =>
+                fixture.Update.StageAsync(config, "1.0.0", watchdog.Token, client));
+            Assert.Equal(LauncherUpdateReason.Timeout,
+                LauncherUpdateStartup.FailureReason(LauncherUpdateReason.Download, error, watchdog.Token));
+            Assert.Null(fixture.Update.ReadState().Pending);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)));
+            using var lease = SingleInstanceLock.Acquire(Path.Combine(fixture.Root, "launcher-update-state", "storage.lock"));
+        }
+        finally { await pipe.Writer.CompleteAsync(); }
+    }
+
     [Theory]
     [InlineData("no-recommendation", "no-recommendation", null)]
     [InlineData("catalog-policy", "catalog-policy", null)]
@@ -1407,7 +1429,7 @@ public sealed class PortableLauncherUpdateTests
         }
 
         public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version,
-            byte[]? generalPayload = null)
+            byte[]? generalPayload = null, Stream? stalledPayload = null)
         {
             var releasePath = $"/releases/ue-dt-launcher/prod/stable/{version}/{PlatformId}/";
             var entry = Update.ExecutableName;
@@ -1461,6 +1483,8 @@ public sealed class PortableLauncherUpdateTests
                 var name = path[(path.LastIndexOf('/') + 1)..];
                 if (failure == "download-error")
                     throw new HttpRequestException("Fixture response", null, HttpStatusCode.ServiceUnavailable);
+                if (name == entry && stalledPayload is not null)
+                    return new StreamContent(stalledPayload);
                 if (name == entry && failure == "cancelled-download")
                 {
                     cancel.Cancel();

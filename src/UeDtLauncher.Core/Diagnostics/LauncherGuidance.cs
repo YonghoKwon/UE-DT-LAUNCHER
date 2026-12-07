@@ -20,6 +20,8 @@ public sealed record LauncherGuidance(string Message, string NextAction, string 
             }
         }
         var guidance = For(code);
+        if (error is CatalogTimeoutException catalog)
+            return guidance with { Message = catalog.Message, NextAction = "연결 상태를 확인하고 잠시 뒤 다시 시도해 주세요.", Owner = "user" };
         if (DeviceAuthenticationDiagnostics.IdentityFrom(error) is { } identity)
         {
             if (code == "authentication-failed")

@@ -185,6 +185,8 @@ public static partial class CredentialStore
 
 public static class SecureHttpClientFactory
 {
+    internal static TimeSpan RequestTimeout(LauncherConfig config) => TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+
     public static HttpClient Create(LauncherConfig config) => Create(config, allowUploads: false, null);
 
     internal static HttpClient Create(LauncherConfig config, DistributionReadRetry readRetry) =>
@@ -220,7 +222,7 @@ public static class SecureHttpClientFactory
         var bearer = config.Security.AuthenticationMode == "bearer" ? CredentialStore.Read(config.Security.CredentialName) : null;
         if (config.Security.AuthenticationMode == "bearer" && !string.IsNullOrWhiteSpace(config.Security.CredentialName) && string.IsNullOrWhiteSpace(bearer))
         { handler.Dispose(); throw new InvalidOperationException("Configured Bearer credential is missing; no unauthenticated fallback is allowed."); }
-        var timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+        var timeout = RequestTimeout(config);
         HttpMessageHandler transport = allowUploads ? handler : new DistributionRequestTimeout(timeout, handler);
         HttpMessageHandler authentication = device is not null
             ? new DeviceSignatureHandler(config, transport, device, allowUploads)
@@ -334,6 +336,8 @@ public static class DetachedSignatureVerifier
     }
 }
 
+internal sealed class CatalogTimeoutException(string message, Exception? inner = null) : TimeoutException(message, inner);
+
 public static class CatalogTrustManager
 {
     public static async Task ValidateAndRecordAsync(
@@ -342,8 +346,14 @@ public static class CatalogTrustManager
         CancellationToken cancellationToken = default)
     {
         if (TrustPath(config) is not { } path) return;
-        using var lease = await AcquireAsync(config, path, cancellationToken);
-        await ValidateAndRecordUnderLockAsync(config, catalog, path, cancellationToken);
+        using var lease = await AcquireAsync(config, path, TimeProvider.System, cancellationToken);
+        using var deadline = new CancellationTokenSource(SecureHttpClientFactory.RequestTimeout(config));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try { await ValidateAndRecordUnderLockAsync(config, catalog, path, linked.Token); }
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new CatalogTimeoutException("Catalog 신뢰 기록을 확인하거나 저장하는 시간이 초과됐습니다.", error);
+        }
     }
 
     internal static string? TrustPath(LauncherConfig config)
@@ -359,25 +369,41 @@ public static class CatalogTrustManager
                 "catalog-trust.json");
     }
 
-    internal static async Task<SingleInstanceLock> AcquireAsync(LauncherConfig config, string path, CancellationToken cancellationToken)
+    internal static TimeSpan ReadBudget(LauncherConfig config)
+    {
+        var http = SecureHttpClientFactory.RequestTimeout(config);
+        var document = DistributionReadRetry.RequestWaitBudget + http + http;
+        var detached = string.IsNullOrWhiteSpace(config.DistributionServerUrl) &&
+            !string.IsNullOrWhiteSpace(config.CatalogSignatureUrl);
+        // Each document can use its full retry wait, header and body budgets.
+        // Reserve one more HTTP interval for signature verification and trust-state I/O.
+        var total = document + (detached ? document : TimeSpan.Zero) + http;
+        var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        return total <= maximum ? total : maximum;
+    }
+
+    internal static async Task<SingleInstanceLock> AcquireAsync(LauncherConfig config, string path, TimeProvider clock,
+        CancellationToken cancellationToken)
     {
         var lockPath = SafePath.ResolveInsideChecked(Path.GetDirectoryName(path)!, "catalog-trust.lock");
-        var wait = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        // Give one preceding read its whole budget, including all eligible 429 waits, and time to release.
+        var wait = ReadBudget(config) + TimeSpan.FromSeconds(1);
+        var started = clock.GetTimestamp();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (clock.GetElapsedTime(started) >= wait)
+                throw new CatalogTimeoutException("앞선 Catalog 조회가 끝나기를 기다리다 시간이 초과됐습니다.");
             if (SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishContention: true))
                 return lease!;
-            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= wait)
-                throw new TimeoutException("Timed out waiting for another catalog check using this trust state.");
-            await Task.Delay(25, cancellationToken);
+            await Task.Delay(TimeSpan.FromMilliseconds(25), clock, cancellationToken);
         }
     }
 
     internal static async Task ValidateAndRecordUnderLockAsync(LauncherConfig config, DistributionCatalog catalog, string path,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (catalog.SchemaVersion != 2) throw new InvalidDataException("schemaVersion 2 client requires catalog schemaVersion 2.");
         if (catalog.Sequence <= 0) throw new InvalidDataException("Catalog sequence must be positive.");
         if (!DateTimeOffset.TryParse(catalog.IssuedAtUtc ?? catalog.GeneratedAt, out var issuedAt))
@@ -403,9 +429,11 @@ public static class CatalogTrustManager
             throw new InvalidDataException($"Catalog replay detected: sequence {catalog.Sequence} is older than accepted sequence {highest}.");
         if (catalog.Sequence > highest)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             state.HighestSequenceByCatalog[catalogKey] = catalog.Sequence;
             await JsonFiles.WriteAsync(path, state, cancellationToken);
         }
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     internal static int CompareVersions(string left, string right)

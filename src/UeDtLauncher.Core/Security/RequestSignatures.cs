@@ -169,7 +169,7 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
             if (cachedChallenge is not null && challengeGeneration >= generation &&
                 System.Diagnostics.Stopwatch.GetElapsedTime(acquired) < TimeSpan.FromSeconds(45)) return cachedChallenge;
             using var attempt = readRetry ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
-            attempt?.CancelAfter(TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds)));
+            attempt?.CancelAfter(SecureHttpClientFactory.RequestTimeout(config));
             var attemptToken = attempt?.Token ?? token;
             using var request = new HttpRequestMessage(HttpMethod.Get, config.DistributionServerUrl!.TrimEnd('/') + "/api/v1/auth/challenge?keyId=" + Uri.EscapeDataString(credential.KeyId));
             using var response = await base.SendAsync(request, attemptToken);

@@ -93,5 +93,5 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 - `prepare-server-bundle.sh <버전> <승인된 SHA-256>`는 운영 계정의 `~/uedt-upload`에서 번들을 읽고 해시를 확인한 뒤 `~/uedt-bundle/release-<버전>`에 압축을 풉니다. 기존 폴더가 있으면 멈춥니다. [서버 운영](../operations/server.md#번들-설치와-nginx-전환)
 - `dt-setup.sh`의 `check/install/admin-request/verify/update/rollback`은 비root 운영자 세션에서 사용합니다. `--config` 생략 시 번들의 `dt-setup.conf`를 사용합니다. 키 백업의 `--output`, verify/restore의 `--backup`, 복구 적용의 `--confirm`을 구분합니다. [서버 운영](../operations/server.md) · [서명키](../operations/maintenance.md#배포-서명키)
 - `install-linux-portable.py`는 `--archive`·`--sha256`을 요구하며 `--install-dir`, `--config`, `--enrollment-profile`을 지원합니다. `--fix-permissions`와 `--allow-shared-dir`는 서로 배타적입니다. [설치 순서](../clients/linux.md)
-- `run-linux-portable.sh <런처 경로> [인수...]`와 설치기의 `--run <런처 경로> [인수...]`는 같은 실행 경로를 사용합니다. 유효한 슬롯 밖 `TMPDIR`는 유지하고 값이 비었거나 실제 경로가 슬롯 내부일 때 `/tmp`를 사용합니다. [Linux 시작 예시](../clients/linux.md#설치와-실행)
+- `run-linux-portable.sh <런처 경로> [인수...]`와 설치기의 `--run <런처 경로> [인수...]`는 같은 실행 경로를 사용합니다. 유효한 슬롯 밖 `TMPDIR`는 검사한 실제 절대 경로로 전달합니다. 값이 비었거나 실제 경로가 슬롯 내부일 때 `/tmp`의 실제 경로를 사용합니다. [Linux 시작 예시](../clients/linux.md#설치와-실행)
 - 정적 Manifest/Catalog 호환 명령은 현재 통합 서버의 운영 접수와 별도입니다. [이전 게시 도구 기록](../archive/release-publish-scripts.md)

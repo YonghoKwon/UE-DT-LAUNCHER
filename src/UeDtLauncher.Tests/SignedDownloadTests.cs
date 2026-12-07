@@ -1,4 +1,6 @@
 using System.Net;
+using System.IO.Pipelines;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -132,6 +134,132 @@ public class SignedDownloadTests
 
     private static bool IsSignature(HttpRequestMessage request) =>
         request.RequestUri!.AbsolutePath.EndsWith(".sig", StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("headers", false)]
+    [InlineData("catalog", false)]
+    [InlineData("signature", false)]
+    [InlineData("catalog", true)]
+    public async Task StalledCatalogReleasesLeaseOnDeadlineOrCallerCancellation(string stage, bool cancelCaller)
+    {
+        using var temp = new TempDirectory();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token);
+        var clock = new ControlledTimerClock();
+        var config = FreshCatalogConfig(temp.Path);
+        if (stage == "signature") config.CatalogSignatureUrl = config.CatalogUrl + ".sig";
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pipe = new Pipe();
+        using var client = new HttpClient(new StubHandler(async (request, token) =>
+        {
+            if (stage == "signature" && !IsSignature(request))
+                return new(HttpStatusCode.OK) { Content = new StringContent(CatalogJson(10)) };
+            received.SetResult();
+            if (stage == "headers") await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return new(HttpStatusCode.OK) { Content = new StreamContent(pipe.Reader.AsStream()) };
+        }));
+        var reading = CatalogResolver.DownloadCatalogAsync(config, client, cancellationToken: caller.Token, timeProvider: clock);
+        try
+        {
+            await received.Task.WaitAsync(watchdog.Token);
+            if (cancelCaller)
+            {
+                caller.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
+            }
+            else
+            {
+                var timeout = stage == "headers"
+                    ? CatalogTrustManager.ReadBudget(config) : SecureHttpClientFactory.RequestTimeout(config);
+                await clock.FireNextAsync(timeout, watchdog.Token);
+                var error = await Assert.ThrowsAsync<CatalogTimeoutException>(() => reading);
+                var diagnostic = DoctorPresentation.Failure("catalog-online", error, "client");
+                Assert.Equal("timeout", diagnostic.Code);
+                Assert.Contains(stage == "headers" ? "연결" : "본문", diagnostic.Message);
+            }
+            Assert.False(config.CatalogAuthenticated);
+            Assert.False(File.Exists(Path.Combine(temp.Path, "catalog-trust.json")));
+            using var next = HttpReturning(CatalogJson(11));
+            Assert.Equal(11, (await CatalogResolver.DownloadCatalogAsync(FreshCatalogConfig(temp.Path), next,
+                cancellationToken: watchdog.Token)).Sequence);
+        }
+        finally { await pipe.Writer.CompleteAsync(); }
+    }
+
+    [Fact]
+    public async Task AnotherCatalogCanWaitThroughTheFullRateLimitBudget()
+    {
+        using var temp = new TempDirectory();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var clock = new ControlledTimerClock();
+        var retrying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sends = 0;
+        using var first = new HttpClient(new DistributionReadRetryHandler(new(timeProvider: clock),
+            new StubHandler(async (_, token) =>
+            {
+                if (++sends == 1)
+                    return new(HttpStatusCode.TooManyRequests)
+                    {
+                        Headers = { RetryAfter = new RetryConditionHeaderValue(DistributionReadRetry.RequestWaitBudget) }
+                    };
+                retrying.SetResult();
+                await release.Task.WaitAsync(token);
+                return new(HttpStatusCode.OK) { Content = new StringContent(CatalogJson(10)) };
+            }))) { Timeout = Timeout.InfiniteTimeSpan };
+        using var second = HttpReturning(CatalogJson(11));
+        var initial = CatalogResolver.DownloadCatalogAsync(FreshCatalogConfig(temp.Path), first,
+            cancellationToken: watchdog.Token, timeProvider: clock);
+        var following = CatalogResolver.DownloadCatalogAsync(FreshCatalogConfig(temp.Path), second,
+            cancellationToken: watchdog.Token, timeProvider: clock);
+        try
+        {
+            await clock.FireNextAsync(DistributionReadRetry.RequestWaitBudget, watchdog.Token);
+            await retrying.Task.WaitAsync(watchdog.Token);
+            var poll = TimeSpan.FromMilliseconds(25);
+            await clock.FireNextAsync(poll, watchdog.Token);
+            // Let the waiting operation observe that 180 seconds elapsed while the lease is still held.
+            while (!following.IsCompleted && !clock.HasActiveTimer(poll))
+                await Task.Delay(1, watchdog.Token);
+            Assert.False(following.IsCompleted);
+            release.SetResult();
+            Assert.Equal(10, (await initial).Sequence);
+            await clock.FireNextAsync(poll, watchdog.Token);
+            Assert.Equal(11, (await following).Sequence);
+            Assert.Equal(2, sends);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task CatalogLeaseWaitTimeoutReportsItsOwnReason()
+    {
+        using var temp = new TempDirectory();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var config = FreshCatalogConfig(temp.Path);
+        var clock = new ControlledTimerClock();
+        var wait = CatalogTrustManager.ReadBudget(config) + TimeSpan.FromSeconds(1);
+        using var advance = new CancellationTokenSource(wait, clock);
+        using var held = SingleInstanceLock.Acquire(Path.Combine(temp.Path, "catalog-trust.lock"));
+        using var http = new HttpClient(new StubHandler((_, _) => throw new InvalidOperationException("The lease is still held.")));
+        var pending = CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: watchdog.Token, timeProvider: clock);
+        await clock.FireNextAsync(wait, watchdog.Token);
+        await clock.FireNextAsync(TimeSpan.FromMilliseconds(25), watchdog.Token);
+        var error = await Assert.ThrowsAsync<CatalogTimeoutException>(() => pending);
+        Assert.Contains("기다리다", DoctorPresentation.Failure("catalog-online", error, "client").Message);
+    }
+
+    private static LauncherConfig FreshCatalogConfig(string root) => new()
+    {
+        SchemaVersion = 2, CatalogUrl = "https://updates.example.com/catalog.json",
+        InstallStatePath = Path.Combine(root, "install-state.json"), RequireSignedManifests = false
+    };
+
+    private static string CatalogJson(long sequence) => JsonSerializer.Serialize(new DistributionCatalog
+    {
+        SchemaVersion = 2, Sequence = sequence, IssuedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+        ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O")
+    }, JsonFiles.Options);
 
     private static HttpClient HttpReturning(string json, string? signature = null) =>
         new(new StubHandler((request, _) =>

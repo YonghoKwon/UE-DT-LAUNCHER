@@ -460,11 +460,11 @@ def run_launcher(arguments):
         requested = env.get("TMPDIR")
         selected = Path(requested or "/tmp").resolve()
         if not requested or inside_launcher_slot(selected):
-            env["TMPDIR"] = "/tmp"
             selected = Path("/tmp").resolve()
         if inside_launcher_slot(selected) or not selected.is_dir() or not os.access(str(selected), os.W_OK | os.X_OK):
             message("슬롯 밖에 쓰기 가능한 임시 폴더를 TMPDIR로 지정하세요.", sys.stderr)
             return 1
+        env["TMPDIR"] = str(selected)
         os.execvpe(arguments[0], arguments, env)
     except (OSError, RuntimeError) as error:
         message("런처를 시작하지 못했습니다. {}".format(error), sys.stderr)
