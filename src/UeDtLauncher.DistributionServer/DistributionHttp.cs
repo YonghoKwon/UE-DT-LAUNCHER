@@ -87,6 +87,7 @@ public static class DistributionHttp
         var tokens = new DistributionTokens(store,hooks?.Clock);
         var deviceKeys = new DistributionDeviceKeys(store,hooks?.Clock);
         var assets = new PublishedAssetCache(store.Catalog.ValidateRequestReleasePath);
+        var contacts = new ClientContacts(store.Root);
         var limits = new DistributionRequestLimits(store.Settings,hooks?.Clock);
         var sequences = new CatalogSequenceAllocator(store);
         app.Lifetime.ApplicationStopped.Register(() => app.Logger.LogInformation("DistributionPerformance {Metrics}",
@@ -95,7 +96,11 @@ public static class DistributionHttp
         {
             using var measurement = DistributionPerformance.MeasureRequest();
             // Catalogs contain client-specific grants and a fresh anti-replay sequence, including errors.
-            if (context.Request.Path == "/api/v1/catalog") context.Response.Headers.CacheControl = "no-store";
+            if (context.Request.Path == "/api/v1/catalog")
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                RolloutServiceIdentity.WriteHeader(context);
+            }
             var uploadPath = context.Request.Path.StartsWithSegments("/releases/_uploads", StringComparison.OrdinalIgnoreCase);
             if (!uploadPath && context.Request.Method is not ("GET" or "HEAD")) { context.Response.StatusCode = 405; return; }
             UploadRoute? upload = null;
@@ -300,7 +305,10 @@ public static class DistributionHttp
                     context.Items["allowed"] = snapshot.Releases.Where(r => client.AllowsRelease(r.Metadata)).ToList();
                     context.Items["project-information"] = ReadReleaseAuthority(() => store.Catalog.ProjectInformation(authority));
                     if (!ConsumeProof()) return;
-                    await next(); return;
+                    await next();
+                    if (context.Response.StatusCode == 200)
+                        contacts.Record(clientId, context.Request.Headers.UserAgent.ToString());
+                    return;
                 }
                 var path = context.Request.Path.Value ?? "";
                 var authorizationSubrequest = path == "/internal/authorize";

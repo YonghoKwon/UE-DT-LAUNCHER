@@ -264,7 +264,7 @@ public sealed class ClientEnrollmentTests
         Assert.Equal(before, fixture.Snapshot());
         Assert.Contains("pc-old | 추가", output.ToString());
         Assert.Contains("pc-present | 이미 있음", output.ToString());
-        Assert.Contains("pc-revoked | 폐기됨 · 제외", output.ToString());
+        Assert.Contains("pc-revoked | 관리자 검토 대상 · 권한 추가 제외", output.ToString());
         await Assert.ThrowsAsync<EnrollmentInputException>(() => Batch(new LauncherTrackRaceInput(() =>
             ClientEnrollment.ChangeClientAsync(fixture.Settings, "revoke", "pc-race", null, false))));
         var clients = await ClientEnrollment.ListClientsAsync(fixture.Settings);
@@ -722,6 +722,49 @@ public sealed class ClientEnrollmentTests
         Assert.Single(audit, row => row.Action == "client-address-changed" && row.Job.StartsWith("pc-a/", StringComparison.Ordinal));
         Assert.Single(audit, row => row.Action == "client-revoked" && row.Job.StartsWith("pc-a/", StringComparison.Ordinal));
     }
+    [Fact]
+    public async Task BatchRevokeRequiresExactIdsAndResumesAfterAnAuthorityCommit()
+    {
+        using var fixture = new Fixture();
+        await fixture.InitializeAsync();
+        foreach (var id in new[] { "pc-a", "pc-b", "pc-c" }) await fixture.AddBundleAsync(id, id + "-key");
+        Assert.Equal(0, (await fixture.RunAsync()).Code);
+        new ClientContacts(fixture.Settings.Root).Record("pc-a", "UE-DT-Launcher/1.1.5");
+        using var output = new StringWriter();
+        var before = fixture.Snapshot();
+        Assert.Equal(0, await Revoke("pc-b,pc-a", "", dryRun: true));
+        Assert.Contains("최근 7일", output.ToString());
+        Assert.Contains("1.1.5", output.ToString());
+        Assert.Equal(1, await Revoke("pc-b,pc-a", "y"));
+        await Assert.ThrowsAsync<EnrollmentInputException>(() => Revoke("pc-a,missing", "pc-a,missing"));
+        Assert.Equal(before, fixture.Snapshot());
+        await Assert.ThrowsAsync<IOException>(() => Revoke("pc-b,pc-a", "pc-a,pc-b",
+            stop: () => throw new IOException("interrupted after authority commit")));
+        Assert.Equal(401, await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-a"));
+        Assert.Equal(401, await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-b"));
+        Assert.Null(await ClientEnrollment.PendingClientStatusAsync(fixture.Settings.Root, "pc-c"));
+        Assert.All(fixture.Keys.List().Where(key => key.ClientId != "pc-c"), key => Assert.True(key.Revoked));
+        await Assert.ThrowsAsync<ClientPolicyPendingException>(() => Revoke("pc-c", "pc-c"));
+        Assert.Equal(0, await Revoke("pc-b,pc-a", "pc-a,pc-b"));
+        Assert.Equal(0, await Revoke("pc-b,pc-a", ""));
+        var policy = await JsonFiles.ReadAsync<AccessPolicy>(fixture.Settings.PolicyPath);
+        Assert.All(policy.Clients.Where(row => row.Id != "pc-c"), row =>
+        {
+            Assert.Empty(row.Grants);
+            Assert.Empty(row.Addresses);
+        });
+        Assert.NotEmpty(policy.Clients.Single(row => row.Id == "pc-c").Grants);
+        var store = new IntakeStore(fixture.Settings);
+        Assert.Equal(2, store.Authority.ReadAudit(store.Authority.ReadSnapshot()).Count(row => row.Action == "client-revoked"));
+
+        async Task<int> Revoke(string ids, string answer, bool dryRun = false, Action? stop = null)
+        {
+            using var input = new StringReader(answer + "\n");
+            return await ClientEnrollment.RevokeClientsAsync(fixture.Settings, ids, new OperationsConsolePrompt(input, output),
+                output, dryRun, true, default, stop);
+        }
+    }
+
     [Fact]
     public async Task AllowUploadEnrollmentUsesExistingPolicyAndDoesNotBroadenReadGrants()
     {

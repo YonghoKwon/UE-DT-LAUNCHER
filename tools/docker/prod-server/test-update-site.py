@@ -258,6 +258,13 @@ def main(first_bundle, archive):
         site = work / "update-site.py"
         with tarfile.open(str(approved), "r:gz") as packed:
             site.write_bytes(packed.extractfile(BUNDLE + "/update-site.py").read())
+            has_cleanup = BUNDLE + "/tools/uedt-clean-logs" in packed.getnames()
+        bin_dir = home / "bin"
+        if has_cleanup:
+            bin_dir.mkdir(exist_ok=True)
+            (bin_dir / "uedt-clean-logs").write_text("synthetic user script\n", encoding="ascii")
+            for number in range(23):
+                (home / "uedt-server-paths.fixture{:02d}.log".format(number)).touch()
         args = ["apply", "--version", TARGET, "--sha256", sha, "--archive", str(approved)]
         state_file = home / ("uedt-update-logs/release-" + TARGET) / "state.json"
         wizard = ["python3", "-B", str(site), *args]
@@ -469,11 +476,54 @@ exec /usr/bin/python3 "$@"
         output = terminal_run(entry, approve, True)
         assert transition in output and state()["completed"] == 9
         assert "✅ 반영 후 확인 · " in output and "100%" in output
+        if has_cleanup:
+            key_path = Path(state()["key_proof"]["file"])
+            assert output.strip().splitlines()[-1] == "키 백업 파일 · " + str(key_path)
+            assert "서버 밖의 승인된 저장소" in output
+            old_cleanup = Path(state()["cleanup_backup"])
+            assert str(old_cleanup) in output and old_cleanup.read_text(encoding="ascii") == "synthetic user script\n"
+            assert os.access(str(bin_dir / "uedt-clean-logs"), os.X_OK)
+            assert not list(home.glob("uedt-server-paths.fixture*.log"))
+            assert len(list((home / "uedt-update-logs/checks").glob("uedt-server-paths.*.log"))) == 20
+            assert key_path.is_file() and approved.is_file() and state_file.is_file()
+            print("PASS 적용 중 로그 도구 자동 설치, 기존 도구 백업, 점검 로그 20개 보관, 키 백업 안내")
         assert job_ids() == jobs, "Completed run duplicated an intake job"
         check_overview_guide()
         saved = state_file.read_bytes()
         refreshed = terminal_run(entry, [], True)
         assert "✅ 반영 결과" in refreshed and state_file.read_bytes() == saved
+        if b"--service-check" in site.read_bytes():
+            unit = "ue-dt-distribution.service"
+            dropin = home / ".config/systemd/user" / (unit + ".d")
+            dropin.mkdir(exist_ok=True)
+            override = dropin / "99-site-stale-process-fixture.conf"
+            systemctl = ["systemctl", "--user"]
+            try:
+                with override.open("x", encoding="ascii") as stream:
+                    stream.write("[Service]\nExecStart=\nExecStart={}/server-linux-x64/UeDtLauncher.DistributionServer"
+                                 " serve --config /dt/config/server.json\n".format(previous))
+                subprocess.check_call(systemctl + ["daemon-reload"])
+                subprocess.check_call(systemctl + ["restart", unit])
+                for _ in range(40):
+                    try:
+                        code = subprocess.check_output(["curl", "--noproxy", "*", "-s", "-o", "/dev/null",
+                                                        "-w", "%{http_code}", "http://127.0.0.1:18500/api/v1/catalog"])
+                        if code == b"401":
+                            break
+                    except subprocess.CalledProcessError:
+                        pass
+                    time.sleep(.25)
+                else:
+                    raise AssertionError("Previous server never answered Catalog")
+                assert os.readlink("/dt/publish/dt-current") == state()["candidate"]
+                stale = terminal_run(entry, [], False)
+                assert "실행 중인 서비스와 활성 게시본" in stale and "✅ 반영 결과" not in stale
+                assert state_file.read_bytes() == saved
+            finally:
+                override.unlink()
+                subprocess.check_call(systemctl + ["daemon-reload"])
+                subprocess.check_call(systemctl + ["restart", unit])
+            print("PASS 401을 반환하는 이전 서비스와 새 활성 링크가 함께 있을 때 완료 재조회 차단")
         final_policy = policy_path.read_bytes()
         policy["clients"][0]["grants"] = []
         policy_path.write_text(json.dumps(policy), encoding="utf-8")

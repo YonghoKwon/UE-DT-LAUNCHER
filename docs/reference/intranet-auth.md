@@ -23,4 +23,5 @@
 - [Portable 등록](../enrollment.md#portable-등록)
 
 <a id="등록-pc-조회주소-변경폐기"></a>
-- [주소 변경과 PC 폐기](../enrollment.md#주소-변경과-pc-폐기)
+- [주소 변경](../enrollment.md#주소-변경)
+- [등록 PC 관리 · 관리자용](../operations/client-registration-admin.md)

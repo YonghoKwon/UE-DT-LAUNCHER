@@ -209,6 +209,11 @@ def clean(value):
     return "".join(char if char.isprintable() else "\\u{:04x}".format(ord(char)) for char in str(value))
 
 
+def rollout_pc_status(status):
+    # Keep the JSON plan and saved receipts compatible with earlier server builds.
+    return "관리자 검토 대상 · 권한 추가 제외" if status == "폐기됨 · 제외" else status
+
+
 def verify_contents(bundle):
     safe_path(bundle, is_directory=True)
     safe_path(bundle / "SHA256SUMS")
@@ -622,7 +627,7 @@ class SiteUpdate:
         print("남은 작업 · " + " → ".join(STEPS[self.state["completed"]:]))
         print("등록 PC 권한 추가 대상 {}대".format(plan["count"]))
         for row in plan["rows"]:
-            print("  {} · {}".format(clean(row["clientId"]), clean(row["status"])))
+            print("  {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(row["status"]))))
         with open("/dev/tty", "r", encoding="utf-8") as terminal:
             print("이 계획대로 진행할까요? [y/N] ", end="", flush=True)
             require(terminal.readline().strip() in ("y", "Y"), "운영 확인을 취소했습니다.")
@@ -699,8 +704,15 @@ class SiteUpdate:
 
     def verify_active(self, expected, bundle=None):
         self.setup("verify", "서버 확인에 실패했습니다.", "--quick", bundle=bundle)
+        self.verify_running_publish(expected, bundle)
+
+    def verify_running_publish(self, expected, bundle=None):
         require(active_publish() == expected and document(OPERATOR_STATE)["active"] == expected,
                 "활성 게시본이 예상 경로와 다릅니다.")
+        self.command(self.server((bundle or self.bundle) / SERVER, "overview", "--service-check", "--active", str(CURRENT)),
+                     "실행 중인 서비스와 활성 게시본이 일치하는지 확인하세요.")
+        require(active_publish() == expected and document(OPERATOR_STATE)["active"] == expected,
+                "확인 중 활성 게시본이 바뀌었습니다.")
 
     def copy_pair(self, destination, platform, receipt):
         safe_path(INBOX, is_directory=True)
@@ -812,10 +824,60 @@ class SiteUpdate:
             status = row["status"]
             if status == "이미 있음" and row["clientId"] in self.granted_clients:
                 status = "런처 권한 추가 확인"
-            print("등록 PC {} · {}".format(clean(row["clientId"]), clean(status)))
+            print("등록 PC {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(status))))
         print("로그 · " + clean(self.logs))
         print("원복 · python3 {} rollback --version {} --sha256 {}".format(
             shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))
+        print("로그 도구 · " + clean(self.home / "bin/uedt-clean-logs"))
+        if self.state.get("cleanup_backup"):
+            print("기존 로그 도구 백업 · " + clean(self.state["cleanup_backup"]))
+        print("암호화한 키 백업은 서버 밖의 승인된 저장소에도 보관하세요.")
+        print("키 백업 파일 · " + clean(self.state["key_proof"]["file"]))
+
+    def install_log_cleanup(self):
+        source = self.bundle / "tools/uedt-clean-logs"
+        safe_path(source)
+        destination = self.home / "bin/uedt-clean-logs"
+        safe_path(destination.parent, is_directory=True, create=True)
+        original = safe_path(destination, missing_ok=True)
+        if original is None or digest(source) != digest(destination) or not original.st_mode & stat.S_IXUSR:
+            with pinned_parent(destination, True) as folder:
+                path = Path("/proc/self/fd") / str(folder)
+                temporary = path / (".uedt-clean-logs." + uuid.uuid4().hex)
+                try:
+                    with temporary.open("xb") as stream, source.open("rb") as approved:
+                        shutil.copyfileobj(approved, stream)
+                        os.fchmod(stream.fileno(), 0o700)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    current = safe_path(destination, missing_ok=True)
+                    require((current is None and original is None) or
+                            (current is not None and original is not None and
+                             os.path.samestat(current, original) and current.st_ctime_ns == original.st_ctime_ns),
+                            "로그 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요.")
+                    if original is not None:
+                        name = "uedt-clean-logs.backup." + uuid.uuid4().hex
+                        fd = os.open(destination.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+                        with os.fdopen(fd, "rb") as previous, (path / name).open("xb") as backup:
+                            require(os.path.samestat(os.fstat(previous.fileno()), original), "기존 로그 도구가 바뀌었습니다.")
+                            shutil.copyfileobj(previous, backup)
+                            os.fchmod(backup.fileno(), stat.S_IMODE(original.st_mode) & 0o700)
+                            backup.flush()
+                            os.fsync(backup.fileno())
+                        sync_directory(destination.parent)
+                        self.save(cleanup_backup=str(destination.with_name(name)))
+                    if original is None:
+                        os.link(str(temporary), str(path / destination.name), follow_symlinks=False)
+                    else:
+                        latest = os.stat(destination.name, dir_fd=folder, follow_symlinks=False)
+                        require(os.path.samestat(latest, original) and latest.st_ctime_ns == original.st_ctime_ns,
+                                "로그 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요.")
+                        os.replace(str(temporary), str(path / destination.name))
+                    sync_directory(destination.parent)
+                finally:
+                    if exists(temporary):
+                        temporary.unlink()
+        self.command([sys.executable, destination], "점검 로그 자동 정리에 실패했습니다. 로그 폴더를 확인하세요.")
 
     def apply(self):
         if self.state["completed"] < 4 and not exists(self.stage):
@@ -823,8 +885,9 @@ class SiteUpdate:
             self.step(STEPS[2], self.server_before, show=False)
         self.step(STEPS[3], self.prepare_bundle, show=False)
         if self.state["completed"] == 9:
+            self.begin_changes()
             self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
-            self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.summarize(completed=True)))
+            self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.finish_apply(completed=True)))
             self.show_summary()
             return
         # A pending update must be recovered by dt-setup before the live service can be checked.
@@ -840,7 +903,7 @@ class SiteUpdate:
             self.step(STEPS[2], lambda: self.selection(False), 3, progress=False)
             self.step(STEPS[3], self.publish_bundle, 4, progress=False)
         operations = (self.key_backup, self.update_server, lambda: self.install_launchers(promotions),
-                      lambda: self.grant(plan), self.summarize)
+                      lambda: self.grant(plan), self.finish_apply)
         for index, operation in enumerate(operations, 5):
             if index == 9:
                 self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
@@ -850,6 +913,11 @@ class SiteUpdate:
                 else:
                     self.step(STEPS[index - 1], lambda: self.with_current_publish(operation), index)
         self.show_summary()
+
+    def finish_apply(self, completed=False):
+        self.summarize(completed)
+        self.install_log_cleanup()
+        self.verify_running_publish(self.state["candidate"])
 
     @staticmethod
     def with_current_publish(operation):

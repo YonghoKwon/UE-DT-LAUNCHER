@@ -6,6 +6,7 @@ namespace UeDtLauncher.Distribution;
 internal static partial class ClientEnrollment
 {
     private const string LauncherBatchAction = "add-launcher-track";
+    private const string InactiveLauncherTrackStatus = "폐기됨 · 제외";
 
     internal static async Task<int> AddLauncherTrackAsync(DistributionSettings settings, OperationsConsolePrompt prompt,
         TextWriter output, CancellationToken token, bool dryRun = false, TimeProvider? clock = null,
@@ -30,7 +31,8 @@ internal static partial class ClientEnrollment
         else
         {
             output.WriteLine($"추가할 다운로드·실행 트랙 · {EnrollmentInputs.LauncherTrack}");
-            foreach (var row in rows) output.WriteLine($"{HumanText.Safe(row.Id)} | {row.Status}");
+            foreach (var row in rows)
+                output.WriteLine($"{HumanText.Safe(row.Id)} | {(row.Status == InactiveLauncherTrackStatus ? "관리자 검토 대상 · 권한 추가 제외" : row.Status)}");
             output.WriteLine($"추가 대상 {count}대");
         }
         if (dryRun || count == 0) return 0;
@@ -119,7 +121,7 @@ internal static partial class ClientEnrollment
             var edits = new Dictionary<string, (ClientPolicyEdit, ClientPolicyState)>(StringComparer.Ordinal);
             foreach (var id in ids)
             {
-                if (revoked.Contains(id) || !live.Contains(id)) rows.Add((id, "폐기됨 · 제외"));
+                if (revoked.Contains(id) || !live.Contains(id)) rows.Add((id, InactiveLauncherTrackStatus));
                 else if (!active.Contains(id)) rows.Add((id, "제외(만료)"));
                 else if (!clients.TryGetValue(id, out var client)) rows.Add((id, "권한 정책 없음 · 제외"));
                 else

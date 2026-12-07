@@ -254,7 +254,7 @@ internal static partial class ServerOverview
             var first = group.First();
             return new ClientView(group.Key, first.Addresses, first.Grants,
                 first.Grants.Any(grant => ClientEnrollment.ClientGrantTrack(grant) == EnrollmentInputs.LauncherTrack),
-                first.UploadGrants, group.Any(row => row.HasUploadPermission), first.ClientRevoked, null,
+                first.UploadGrants, group.Any(row => row.HasUploadPermission), first.ClientRevoked, first.LastAccessAtUtc,
                 group.Select(row => new ClientKey(row.KeyId, row.ClientRevoked || row.KeyRevoked ? "revoked" :
                     row.Expired ? "expired" : row.KeyId is null ? "missing" : "valid", row.RegisteredAtUtc, row.ExpiresAtUtc,
                     row.HasUploadPermission)).ToArray());

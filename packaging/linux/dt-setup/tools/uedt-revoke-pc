@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -eu
+if (( $# == 0 )); then
+    printf '사용법: uedt-revoke-pc <ID> [ID ...]\n' >&2
+    exit 2
+fi
+for id do
+    if [[ $id == *,* || $id == -* || -z $id ]]; then
+        printf '등록 ID를 공백으로 구분해 입력하세요.\n' >&2
+        exit 2
+    fi
+done
+IFS=,
+active=${SITE_ACTIVE:-/dt/publish/dt-current}
+exec "$active/server-linux-x64/UeDtLauncher.DistributionServer" client revoke --client "$*" \
+    --config "${SITE_CONFIG:-/dt/config/server.json}"
