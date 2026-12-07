@@ -85,15 +85,25 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     $archive = Join-Path $OutputDirectory $name
     if (Test-Path -LiteralPath $archive) { throw "Archive already exists: $archive" }
     $scriptName = 'prepare-launcher-folder.ps1'
+    $scriptAsset = Join-Path $OutputDirectory $scriptName
     $source = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs') -Raw -Encoding UTF8
     $script = (Get-Content -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Raw -Encoding UTF8).Replace('__UE_DT_ACL_SOURCE__', $source)
+    $encoding = [Text.UTF8Encoding]::new($true)
+    $scriptBytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($script))
+    if (Test-Path -LiteralPath $scriptAsset) {
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($scriptAsset)) -cne [Convert]::ToBase64String($scriptBytes)) {
+            throw 'The existing preparation script differs from the release source.'
+        }
+    } else {
+        $stream = [IO.File]::Open($scriptAsset, 'CreateNew', 'Write', 'None')
+        try { $stream.Write($scriptBytes, 0, $scriptBytes.Length) }
+        finally { $stream.Dispose() }
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
     try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $Executable, $entryName)
-        $writer = [IO.StreamWriter]::new($zip.CreateEntry($scriptName).Open(), [Text.UTF8Encoding]::new($true))
-        try { $writer.Write($script) }
-        finally { $writer.Dispose() }
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $scriptAsset, $scriptName)
     }
     finally { $zip.Dispose() }
     $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
@@ -105,9 +115,12 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
         if ($actual -cne (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash) {
             throw "Wrong $Edition ZIP executable hash."
         }
-        $reader = [IO.StreamReader]::new($zip.GetEntry($scriptName).Open())
-        try { if ($reader.ReadToEnd() -cne $script) { throw "Wrong $Edition ZIP preparation script." } }
-        finally { $reader.Dispose() }
+        $stream = $zip.GetEntry($scriptName).Open()
+        try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        if ($actual -cne (Get-FileHash -LiteralPath $scriptAsset -Algorithm SHA256).Hash) {
+            throw "Wrong $Edition ZIP preparation script hash."
+        }
     }
     finally { $zip.Dispose() }
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()

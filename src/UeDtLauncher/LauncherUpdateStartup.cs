@@ -442,18 +442,6 @@ internal static class LauncherUpdateStartup
         catch (Exception error) when (Expected(error)) { return ([], false); }
     }
 
-    internal static void CheckRepairScope()
-    {
-        if (_managed || _config is not { } config || _diagnosticConfigPath is not { } configPath)
-            throw new InvalidOperationException("Launcher update location is unavailable.");
-        PortableLauncherUpdate.CheckPathSeparation(config, configPath,
-        [
-            ("launcher-update-state", Path.Combine(BaseDirectory, "launcher-update-state")),
-            ("staging/launcher", Path.Combine(BaseDirectory, "staging", "launcher")),
-            (PortableLauncherUpdate.VersionsDirectory, Path.Combine(BaseDirectory, PortableLauncherUpdate.VersionsDirectory))
-        ]);
-    }
-
     internal static string BuildDoctorCommand(string executable, string config)
     {
         // Only the ASCII Base64 alphabet enters PowerShell's parser. The decoded paths are arguments.

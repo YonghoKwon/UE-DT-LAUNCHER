@@ -8,19 +8,11 @@ $success = & {
     param([string]$Folder, [string]$Account)
     $ErrorActionPreference = 'Stop'
     try {
-        $savedFolder = '__UE_DT_ACL_FOLDER__'
-        $savedAccount = '__UE_DT_ACL_ACCOUNT__'
-        $prepare = $savedFolder -eq ('__UE_DT_ACL' + '_FOLDER__')
-        if ($prepare) {
-            if ([string]::IsNullOrWhiteSpace($Folder) -or [string]::IsNullOrWhiteSpace($Account)) {
-                throw 'Use -LauncherFolder and -RunAsAccount.'
-            }
-            $sid = ([Security.Principal.NTAccount]::new($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
-        } else {
-            if ($Folder -or $Account) { throw 'This repair file is bound to one launcher folder and account.' }
-            $Folder = $savedFolder
-            $sid = $savedAccount
+        $expiry = [DateTime]::UtcNow.AddSeconds(90).Ticks
+        if ([string]::IsNullOrWhiteSpace($Folder) -or [string]::IsNullOrWhiteSpace($Account)) {
+            throw 'Use -LauncherFolder and -RunAsAccount.'
         }
+        $sid = ([Security.Principal.NTAccount]::new($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
 $code = @'
 __UE_DT_ACL_SOURCE__
 '@
@@ -28,7 +20,7 @@ __UE_DT_ACL_SOURCE__
             $code = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs') -Raw -Encoding UTF8
         }
         if (-not ('UeDtLauncher.WindowsLauncherFolderAcl' -as [type])) { Add-Type -TypeDefinition $code }
-        [void][UeDtLauncher.WindowsLauncherFolderAcl]::Apply($Folder, $sid, $prepare)
+        [UeDtLauncher.WindowsLauncherFolderAcl]::Apply($Folder, $sid, $expiry)
         Write-Host ("{0} 업데이트 폴더 권한 확인 완료 · {1}" -f [char]0x2705, $Folder)
         return $true
     } catch {

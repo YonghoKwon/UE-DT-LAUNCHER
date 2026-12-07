@@ -7,12 +7,11 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
-using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher
 {
-    // Shared by both Windows PowerShell 5.1 admin entry points.
+    // Used by the Release preparation script on Windows PowerShell 5.1.
     public static class WindowsLauncherFolderAcl
     {
         private const uint ReadControlAndWriteDac = 0x60000;
@@ -40,7 +39,7 @@ namespace UeDtLauncher
             return sid == account || sid == Administrators || sid == SystemAccount || sid == TrustedInstaller;
         }
 
-        public static bool Apply(string folder, string runAsSid, bool prepare, bool confirm = false, long expiry = 0)
+        public static void Apply(string folder, string runAsSid, long expiry)
         {
             using (var identity = WindowsIdentity.GetCurrent())
                 if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
@@ -48,7 +47,7 @@ namespace UeDtLauncher
 
             CheckExpiry(expiry);
             var account = new SecurityIdentifier(runAsSid);
-            var accountName = ResolveUser(account);
+            RequireUser(account);
             var path = LocalFolder(folder);
             var parent = Path.GetDirectoryName(path);
             var handles = new List<SafeFileHandle>();
@@ -56,7 +55,8 @@ namespace UeDtLauncher
             try
             {
                 PinAncestors(parent, handles);
-                if (prepare && Missing(path))
+                CheckExpiry(expiry);
+                if (Missing(path))
                 {
                     var acl = new DirectorySecurity();
                     acl.SetOwner(Administrators);
@@ -69,14 +69,16 @@ namespace UeDtLauncher
                             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
                             PropagationFlags.None, AccessControlType.Allow));
                     }
+                    CheckExpiry(expiry);
                     CreateNewDirectory(path, acl);
-                    return true;
+                    return;
                 }
 
                 Add(path, true, account, handles, plans);
                 var hasLauncher = false;
                 foreach (var exe in Executables)
                 {
+                    CheckExpiry(expiry);
                     var candidate = Path.Combine(path, exe);
                     if (Missing(candidate)) continue;
                     Add(candidate, false, account, handles, plans);
@@ -84,26 +86,22 @@ namespace UeDtLauncher
                     hasLauncher |= version.ProductName == "UE-DT Launcher" && version.CompanyName == "UE-DT" &&
                         version.OriginalFilename == Path.ChangeExtension(exe, ".dll");
                 }
-                if (!prepare && !hasLauncher) throw new IOException("런처 실행 파일이 있는 설치 폴더가 필요합니다.");
-                if (confirm && !HasActiveLauncher(path, account))
-                    throw new UnauthorizedAccessException("이 폴더를 사용하는 실행 계정을 확인할 수 없습니다.");
-                AddTree(Path.Combine(path, "launcher-versions"), account, handles, plans);
-                AddTree(Path.Combine(path, "launcher-update-state"), account, handles, plans);
+                RequireSupportedFolder(path, hasLauncher);
+                if (!hasLauncher)
+                {
+                    ApplyPlans(plans, expiry, () => RequireSupportedFolder(path, false));
+                    return;
+                }
+
+                AddTree(Path.Combine(path, "launcher-versions"), account, handles, plans, expiry);
+                AddTree(Path.Combine(path, "launcher-update-state"), account, handles, plans, expiry);
                 var staging = Path.Combine(path, "staging");
                 if (!Missing(staging))
                 {
                     Add(staging, true, account, handles, plans);
-                    AddTree(Path.Combine(staging, "launcher"), account, handles, plans);
+                    AddTree(Path.Combine(staging, "launcher"), account, handles, plans, expiry);
                 }
-
-                CheckExpiry(expiry);
-                if (confirm && MessageBox(IntPtr.Zero, "다음 런처의 업데이트 폴더 권한을 수정하시겠습니까?\n\n" +
-                    path + "\n" + accountName + "\n" + account.Value,
-                    "런처 업데이트 폴더 권한", 0x10124) != 6) return false;
-                if (confirm && !HasActiveLauncher(path, account))
-                    throw new UnauthorizedAccessException("런처 실행이 끝났습니다. 런처를 다시 열어 주세요.");
                 ApplyPlans(plans, expiry);
-                return true;
             }
             finally
             {
@@ -111,13 +109,21 @@ namespace UeDtLauncher
             }
         }
 
+        private static void RequireSupportedFolder(string path, bool hasLauncher)
+        {
+            if (hasLauncher) return;
+            using (var entries = Directory.EnumerateFileSystemEntries(path).GetEnumerator())
+                if (entries.MoveNext())
+                    throw new IOException("빈 폴더를 선택하거나 기존 폴더의 런처 실행 파일을 확인해 주세요.");
+        }
+
         private static void CheckExpiry(long expiry)
         {
             if (expiry != 0 && DateTime.UtcNow.Ticks >= expiry)
-                throw new TimeoutException("관리자 확인 시간이 지났습니다.");
+                throw new TimeoutException("업데이트 폴더 권한을 확인하는 시간이 지났습니다.");
         }
 
-        private static string ResolveUser(SecurityIdentifier account)
+        private static void RequireUser(SecurityIdentifier account)
         {
             var sid = new byte[account.BinaryLength];
             account.GetBinaryForm(sid, 0);
@@ -129,44 +135,6 @@ namespace UeDtLauncher
             var domain = new StringBuilder((int)domainLength);
             if (!LookupAccountSid(null, sid, name, ref nameLength, domain, ref domainLength, out kind) || kind != 1)
                 throw new ArgumentException("실행할 사용자 계정을 확인할 수 없습니다.");
-            return domain.Length == 0 ? name.ToString() : domain + "\\" + name;
-        }
-
-        private static bool HasActiveLauncher(string root, SecurityIdentifier account)
-        {
-            int session;
-            using (var current = Process.GetCurrentProcess()) session = current.SessionId;
-            foreach (var exe in Executables)
-            {
-                var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe));
-                try
-                {
-                    foreach (var process in processes)
-                    {
-                        int candidateSession;
-                        if (!ProcessIdToSessionId(process.Id, out candidateSession) || candidateSession != session) continue;
-                        using (var handle = OpenProcess(0x1000, false, process.Id))
-                        {
-                            if (handle.IsInvalid) continue;
-                            var image = new StringBuilder(32768);
-                            var length = image.Capacity;
-                            if (!QueryFullProcessImageName(handle, 0, image, ref length)) continue;
-                            var folder = Path.GetDirectoryName(image.ToString());
-                            var versions = Path.GetDirectoryName(folder);
-                            var inRoot = string.Equals(folder, root, StringComparison.OrdinalIgnoreCase);
-                            var inSlot = string.Equals(versions, Path.Combine(root, "launcher-versions"), StringComparison.OrdinalIgnoreCase) &&
-                                Regex.IsMatch(Path.GetFileName(folder), @"\A[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{64}\z");
-                            SafeFileHandle token;
-                            if (!(inRoot || inSlot) || !OpenProcessToken(handle, 8, out token)) continue;
-                            using (token)
-                            using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-                                if (identity.User == account) return true;
-                        }
-                    }
-                }
-                finally { foreach (var process in processes) process.Dispose(); }
-            }
-            return false;
         }
 
         private static string LocalFolder(string value)
@@ -218,8 +186,9 @@ namespace UeDtLauncher
                 handles.Add(Open(ancestor, true, ReadAttributes | Traverse));
         }
 
-        private static void AddTree(string path, SecurityIdentifier account, List<SafeFileHandle> handles, List<Plan> plans)
+        private static void AddTree(string path, SecurityIdentifier account, List<SafeFileHandle> handles, List<Plan> plans, long expiry)
         {
+            CheckExpiry(expiry);
             if (Missing(path)) return;
             Add(path, true, account, handles, plans);
             var pending = new Stack<string>();
@@ -228,6 +197,7 @@ namespace UeDtLauncher
             {
                 foreach (var child in Directory.EnumerateFileSystemEntries(pending.Pop()))
                 {
+                    CheckExpiry(expiry);
                     var directory = (File.GetAttributes(child) & FileAttributes.Directory) != 0;
                     Add(child, directory, account, handles, plans);
                     if (directory) pending.Push(child);
@@ -290,7 +260,7 @@ namespace UeDtLauncher
             return mask & 0x0FFFFFFF;
         }
 
-        private static void ApplyPlans(List<Plan> plans, long expiry)
+        private static void ApplyPlans(List<Plan> plans, long expiry, Action checkScope = null)
         {
             var written = 0;
             try
@@ -298,6 +268,7 @@ namespace UeDtLauncher
                 foreach (var plan in plans)
                 {
                     CheckExpiry(expiry);
+                    if (checkScope != null) checkScope();
                     SetDacl(plan.Handle, plan.Replacement, plan.Original.ControlFlags | ControlFlags.DiscretionaryAclProtected);
                     written++;
                     var actual = Descriptor(plan.Handle);
@@ -307,6 +278,7 @@ namespace UeDtLauncher
                         throw new IOException("수정 후 권한을 확인할 수 없습니다.");
                 }
                 CheckExpiry(expiry);
+                if (checkScope != null) checkScope();
             }
             catch
             {
@@ -442,19 +414,6 @@ namespace UeDtLauncher
         private static extern int GetSecurityDescriptorLength(IntPtr descriptor);
         [DllImport("kernel32.dll")]
         private static extern IntPtr LocalFree(IntPtr memory);
-        [DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = CharSet.Unicode)]
-        private static extern int MessageBox(IntPtr window, string text, string title, uint flags);
-        [DllImport("kernel32.dll")]
-        private static extern SafeFileHandle OpenProcess(uint access, bool inherit, int process);
-        [DllImport("kernel32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool ProcessIdToSessionId(int processId, out int sessionId);
-        [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", CharSet = CharSet.Unicode)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool QueryFullProcessImageName(SafeFileHandle process, uint flags, StringBuilder path, ref int size);
-        [DllImport("advapi32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool OpenProcessToken(SafeFileHandle process, uint access, out SafeFileHandle token);
         [DllImport("advapi32.dll", EntryPoint = "LookupAccountSidW", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool LookupAccountSid(string system, byte[] sid, StringBuilder name, ref uint nameLength,

@@ -76,7 +76,7 @@ public static partial class Program
         if (folders.Length > 0)
         {
             using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-            output.WriteLine(WindowsUpdateFolderAction.RepairInstructions(root, identity.Name));
+            output.WriteLine(WindowsUpdateFolderInstructions.Format(root, identity.Name));
         }
         return folders.Length == 0 ? 0 : 1;
     }

@@ -30,6 +30,16 @@ $type = [UeDtLauncher.WindowsLauncherFolderAcl]
 $flags = [Reflection.BindingFlags]'NonPublic,Static'
 $add = $type.GetMethod('Add',$flags)
 $apply = $type.GetMethod('ApplyPlans',$flags)
+$requireFolder = $type.GetMethod('RequireSupportedFolder',$flags)
+$prepareTarget = [IO.Directory]::CreateDirectory((Join-Path $root 'prepare-target')).FullName
+[void]$requireFolder.Invoke($null,[object[]]@([string]$prepareTarget,$false))
+[IO.File]::WriteAllText((Join-Path $prepareTarget 'unrelated.txt'),'fixture')
+$prepareRejected = $false
+try { [void]$requireFolder.Invoke($null,[object[]]@([string]$prepareTarget,$false)) }
+catch { $prepareRejected = $_.Exception.GetBaseException() -is [IO.IOException] }
+if (!$prepareRejected) { throw 'Prepare accepted a nonempty folder without a launcher.' }
+[void]$requireFolder.Invoke($null,[object[]]@([string]$prepareTarget,$true))
+
 $handles = [Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]]::new()
 $plans = [Activator]::CreateInstance($add.GetParameters()[4].ParameterType)
 $start = [Diagnostics.ProcessStartInfo]::new()
@@ -53,7 +63,7 @@ try {
     $before = (Get-Acl -LiteralPath $root).Sddl
     $expired = $false
     try {
-        [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[DateTime]::UtcNow.AddSeconds(-1).Ticks))
+        [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[DateTime]::UtcNow.AddSeconds(-1).Ticks,$null))
     } catch {
         $expired = $_.Exception.GetBaseException() -is [TimeoutException]
     }
@@ -73,12 +83,12 @@ try {
     $rollback.Add($invalid)
     $beforeState = (Get-Acl -LiteralPath $state).Sddl
     $rolledBack = $false
-    try { [void]$apply.Invoke($null,[object[]]@($rollback.PSObject.BaseObject,[long]0)) }
+    try { [void]$apply.Invoke($null,[object[]]@($rollback.PSObject.BaseObject,[long]0,$null)) }
     catch { $rolledBack = $_.Exception.GetBaseException() -is [ComponentModel.Win32Exception] }
     if (!$rolledBack -or (Get-Acl -LiteralPath $state).Sddl -ne $beforeState) {
         throw 'The first DACL was not restored after a later handle failed.'
     }
-    [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[long]0))
+    [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[long]0,$null))
     foreach ($path in @($root,$state,$staging)) {
         $actual = Get-Acl -LiteralPath $path
         if (!$actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]) -ne $owners[$path]) {

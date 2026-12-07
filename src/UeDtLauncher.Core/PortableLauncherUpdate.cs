@@ -707,9 +707,9 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         return uri.AbsoluteUri;
     }
 
-    internal void CheckProtectedPaths(LauncherConfig config, string? configPath = null)
+    internal void CheckProtectedPaths(LauncherConfig config, string? configPath = null, bool reportFileCollisions = false)
     {
-        if (OperatingSystem.IsWindows()) CheckWindowsUpdateFolders();
+        if (OperatingSystem.IsWindows()) CheckWindowsUpdateFolders(reportFileCollisions);
         CheckPathSeparation(config, configPath, new[]
         {
             ("launcher-update-state", CheckUpdateDirectory("launcher-update-state")),
@@ -721,13 +721,13 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     internal LauncherUpdateFolderFailure[] InspectWindowsUpdateFolders()
     {
-        try { CheckWindowsUpdateFolders(); }
+        try { CheckWindowsUpdateFolders(reportFileCollisions: true); }
         catch (LauncherUpdatePathException error) when (error.UpdateFolders is not null) { return error.UpdateFolders; }
         return [];
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private void CheckWindowsUpdateFolders()
+    private void CheckWindowsUpdateFolders(bool reportFileCollisions = false)
     {
         using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
         var failures = new List<LauncherUpdateFolderFailure>();
@@ -752,10 +752,11 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     throw new IOException("Expected a regular launcher update directory.");
                 if ((attributes & FileAttributes.Directory) == 0)
                 {
-                    // A file collision is classified at the existing update operation.
-                    // This scan reports the ACLs of directories and rejects links.
-                    if (area is not null) return false;
-                    throw new IOException("Expected a regular launcher update directory.");
+                    // Keep the update operation's phase for a file collision.
+                    if (area is null || reportFileCollisions)
+                        Report(path, area, new IOException("Expected a launcher update directory, found a file."),
+                            "폴더가 있어야 할 위치에 파일이 있습니다.");
+                    return false;
                 }
             }
             catch (FileNotFoundException) when (area is not null) { return false; }
@@ -785,11 +786,11 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             }
         }
 
-        void Report(string path, string? area, Exception error)
+        void Report(string path, string? area, Exception error, string problem = "폴더에 접근할 수 없거나 링크가 있습니다.")
         {
             first ??= new("updateDirectory", path, error, area);
             failures.Add(error is LauncherUpdateDirectoryAccessException access ? access.Folder :
-                new(path, "확인할 수 없음", identity.Name, "폴더에 접근할 수 없거나 링크가 있습니다.", []));
+                new(path, "확인할 수 없음", identity.Name, problem, []));
         }
     }
 

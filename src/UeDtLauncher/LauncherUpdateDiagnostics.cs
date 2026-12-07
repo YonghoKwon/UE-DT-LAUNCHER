@@ -107,7 +107,7 @@ internal static class LauncherUpdateDiagnostics
                     ? LauncherBuildInfo.RequireGuiRegistration : LauncherBuildInfo.RequireClientRegistration);
             if (config.TargetPlatform == LauncherBuildInfo.Platform && PortableLauncherUpdate.Eligible(config))
                 new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile)
-                    .CheckProtectedPaths(config, configPath);
+                    .CheckProtectedPaths(config, configPath, reportFileCollisions: true);
         }
         catch (LauncherUpdatePathException error)
         {

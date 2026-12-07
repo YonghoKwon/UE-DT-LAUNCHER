@@ -43,6 +43,15 @@ try {
         if ($actual -ne ($expected -join ',') -or $failed -ne [bool]$failure) { throw "Wrong execution/failure sequence: $actual" }
         if ($failure -and @(Get-ChildItem $artifacts -Filter package-result.json -Recurse).Count -ne 0) { throw 'Failed build published a result.' }
         if (-not $failure -and $result.msi -like '*stale*') { throw 'Stale MSI selected.' }
+        if (-not $failure) {
+            $script = Join-Path $result.artifactDirectory 'prepare-launcher-folder.ps1'
+            $hash = (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant()
+            & python (Join-Path $repo 'tools/write-release-checksums.py') $result.artifactDirectory
+            if ($LASTEXITCODE -ne 0 -or "$hash  prepare-launcher-folder.ps1" -cnotin
+                (Get-Content -LiteralPath (Join-Path $result.artifactDirectory 'SHA256SUMS.txt'))) {
+                throw 'The standalone preparation script is missing from the release checksum manifest.'
+            }
+        }
     }
     # Exercise the real verification gate with replaced OS/tool boundaries, not a production flag.
     $module = Import-Module $modulePath -Force -PassThru
@@ -63,6 +72,11 @@ try {
         }
     } $root
     Write-Output 'PASS: 11 packaging preflight/order/failure/signature-contract cases. Mock cases are not Authenticode evidence.'
+    $launcherSources = Get-ChildItem -Path (Join-Path $repo 'src/UeDtLauncher'), (Join-Path $repo 'src/UeDtLauncher.Core') -Recurse -Filter '*.cs' |
+        Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }
+    if ($launcherSources | Select-String -Pattern '"runas"|\bShellExecute(?:Ex)?[AW]?\s*\(') {
+        throw 'The launcher source contains an elevation entry point.'
+    }
     $windowsPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
     & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-launcher-folder-acl.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'The Windows launcher folder ACL proof failed.' }

@@ -382,30 +382,24 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
-    public async Task WindowsFolderRepairWaitReturnsAfterTimeoutAndPreservesCancellationResult()
+    public void WindowsFolderRepairGuidancePointsToTheVerifiedReleaseScript()
     {
-        if (!OperatingSystem.IsWindows()) return;
-        var operation = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Assert.Equal(WindowsUpdateFolderAction.TimedOut,
-            await WindowsUpdateFolderAction.WaitForElevationAsync(operation.Task, TimeSpan.Zero));
-        Assert.False(operation.Task.IsCompleted);
-        operation.SetResult(WindowsUpdateFolderAction.Cancelled);
-        Assert.Equal(WindowsUpdateFolderAction.Cancelled,
-            await WindowsUpdateFolderAction.WaitForElevationAsync(operation.Task, TimeSpan.Zero));
+        var instructions = WindowsUpdateFolderInstructions.Format(@"D:\Lab Folder\Launcher", @"LAB\runner");
+        var copy = WindowsUpdateFolderInstructions.Command(@"D:\Lab Folder\Launcher", @"LAB\runner");
+        Assert.Contains("Release에서 받은 ZIP의 SHA-256을 먼저 확인", instructions);
+        Assert.Contains("관리자 Windows PowerShell", instructions);
+        Assert.Equal(@"& '.\prepare-launcher-folder.ps1' -LauncherFolder 'D:\Lab Folder\Launcher' -RunAsAccount 'LAB\runner'", copy);
+        Assert.Contains(copy, instructions);
+        Assert.Equal(".txt", Path.GetExtension(WindowsUpdateFolderInstructions.FileName));
     }
 
     [Fact]
-    public void WindowsFolderRepairElevationCommandVerifiesExternalBytesWithoutEmbeddingTheAclCompiler()
+    public void LauncherDoesNotEmbedAnAdministratorRepairScriptOrElevationHandler()
     {
-        if (!OperatingSystem.IsWindows()) return;
-        var command = WindowsUpdateFolderAction.BuildElevationCommand(@"D:\lab\repair.ps1", new string('A', 64),
-            25000, @"D:\lab\launcher", "S-1-5-21-1-2-3-1001", 123456789);
-        Assert.StartsWith("$source='D:\\lab\\repair.ps1';", command);
-        Assert.Contains("$folder='D:\\lab\\launcher'; $sid='S-1-5-21-1-2-3-1001'; $expiry=123456789", command);
-        Assert.Contains("ComputeHash($payload)", command);
-        Assert.Contains("ComputeHash($stream)", command);
-        Assert.DoesNotContain("Add-Type", command);
-        Assert.True(command.Length < 3500, $"Unexpectedly long UAC command: {command.Length}");
+        var launcher = typeof(Program).Assembly;
+        Assert.Null(launcher.GetType("UeDtLauncher.WindowsUpdateFolderAction"));
+        Assert.DoesNotContain("prepare-launcher-folder.ps1", launcher.GetManifestResourceNames());
+        Assert.DoesNotContain("WindowsLauncherFolderAcl.cs", launcher.GetManifestResourceNames());
     }
 
     [Fact]
@@ -480,6 +474,29 @@ public sealed class PortableLauncherUpdateTests
             Assert.Empty(version.GetFiles());
         }
         finally { Directory.Delete(link); }
+    }
+
+    [Fact]
+    public async Task WindowsDoctorReportsFilesOccupyingRequiredUpdateFolders()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        fixture.Config.TargetPlatform = LauncherBuildInfo.Platform;
+        fixture.Config.Security.EnforceCatalogFreshness = true;
+        var configPath = Path.Combine(fixture.Root, "launcher.config.json");
+        await JsonFiles.WriteAsync(configPath, fixture.Config);
+        var paths = new[] { "launcher-update-state", PortableLauncherUpdate.VersionsDirectory, "staging" }
+            .Select(name => Path.Combine(fixture.Root, name)).ToArray();
+        foreach (var path in paths) File.WriteAllText(path, "blocking file");
+
+        var folders = fixture.Update.InspectWindowsUpdateFolders();
+        Assert.Equal(paths, folders.Select(folder => folder.Folder));
+        Assert.All(folders, folder => Assert.Contains("파일이 있습니다", folder.Problem));
+        var diagnostic = await LauncherUpdateDiagnostics.ReadForDoctorAsync(fixture.Root, configPath);
+        Assert.True(diagnostic.CurrentPathCheck);
+        Assert.Equal("protected-path", diagnostic.Reason);
+        Assert.Equal(paths, diagnostic.PathFailure!.UpdateFolders!.Select(folder => folder.Folder));
+        Assert.All(paths, path => Assert.Equal("blocking file", File.ReadAllText(path)));
     }
 
     [Fact]
