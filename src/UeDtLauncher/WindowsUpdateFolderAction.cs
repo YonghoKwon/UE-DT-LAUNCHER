@@ -126,17 +126,21 @@ internal static class WindowsUpdateFolderAction
         var expiry = DateTime.UtcNow.Add(ApprovalTimeout).Ticks;
         var source = Path.Combine(Path.GetTempPath(), $"launcher-folder-action-{Guid.NewGuid():N}.ps1");
         var payload = BuildProtectedScript();
-        using (var file = new FileStream(source, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            file.Write(payload);
+        var created = false;
         try
         {
+            using (var file = new FileStream(source, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                file.Write(payload);
+            }
             var command = BuildElevationCommand(source, Convert.ToHexString(SHA256.HashData(payload)), payload.Length, root, sid, expiry);
             return await WaitForElevationAsync(Task.Run(() => RunElevationAsync(command)), ApprovalTimeout.Add(TimeSpan.FromSeconds(5)))
                 .ConfigureAwait(false);
         }
         finally
         {
-            try { File.Delete(source); }
+            try { if (created) File.Delete(source); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }

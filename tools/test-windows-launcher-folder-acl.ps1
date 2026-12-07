@@ -58,6 +58,24 @@ try {
     if (!$expired -or (Get-Acl -LiteralPath $root).Sddl -ne $before) {
         throw 'The expired administrator command changed the folder.'
     }
+    $rollback = [Activator]::CreateInstance($add.GetParameters()[4].ParameterType)
+    $rollback.Add($plans[1])
+    $invalid = [Activator]::CreateInstance($plans[1].GetType(),$true)
+    $fields = [Reflection.BindingFlags]'NonPublic,Instance'
+    $invalid.GetType().GetField('Handle',$fields).SetValue(
+        $invalid,[Microsoft.Win32.SafeHandles.SafeFileHandle]::new([IntPtr]::Zero,$false))
+    foreach ($name in 'Original','Replacement') {
+        $field = $invalid.GetType().GetField($name,$fields)
+        $field.SetValue($invalid,$field.GetValue($plans[1]))
+    }
+    $rollback.Add($invalid)
+    $beforeState = (Get-Acl -LiteralPath $state).Sddl
+    $rolledBack = $false
+    try { [void]$apply.Invoke($null,[object[]]@($rollback.PSObject.BaseObject,[long]0)) }
+    catch { $rolledBack = $_.Exception.GetBaseException() -is [ComponentModel.Win32Exception] }
+    if (!$rolledBack -or (Get-Acl -LiteralPath $state).Sddl -ne $beforeState) {
+        throw 'The first DACL was not restored after a later handle failed.'
+    }
     [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[long]0))
     foreach ($path in @($root,$state,$staging)) {
         $actual = Get-Acl -LiteralPath $path
@@ -72,7 +90,7 @@ try {
     }
     if ((Get-Acl -LiteralPath $sibling).Sddl -ne $siblingAcl) { throw 'The unrelated staging ACL changed.' }
     if (!(Get-Acl -LiteralPath $lockPath).AreAccessRulesProtected) { throw 'The held state lock ACL was not updated.' }
-    Write-Output 'PASS: Windows PowerShell 5.1 repaired a working directory in use, preserved ownership and sibling ACL, and stopped expired repair.'
+    Write-Output 'PASS: Windows PowerShell 5.1 repaired an in-use folder and lock, preserved sibling ACL, rejected expiration, and restored the DACL on failure.'
 } finally {
     foreach ($handle in $handles) { $handle.Dispose() }
     $lock.Dispose()

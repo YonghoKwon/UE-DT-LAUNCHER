@@ -20,6 +20,9 @@ namespace UeDtLauncher
         private const uint Traverse = 0x20;
         private const uint DaclInformation = 4;
         private const uint OwnerInformation = 1;
+        private const ControlFlags DaclFlags = ControlFlags.DiscretionaryAclProtected |
+            ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired |
+            ControlFlags.DiscretionaryAclDefaulted;
         private const int Modify = (int)(FileSystemRights.Modify | FileSystemRights.Synchronize);
         private const int Write = (int)(FileSystemRights.Write | FileSystemRights.Delete |
             FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
@@ -295,7 +298,7 @@ namespace UeDtLauncher
                 foreach (var plan in plans)
                 {
                     CheckExpiry(expiry);
-                    SetDacl(plan.Handle, plan.Replacement, true);
+                    SetDacl(plan.Handle, plan.Replacement, plan.Original.ControlFlags | ControlFlags.DiscretionaryAclProtected);
                     written++;
                     var actual = Descriptor(plan.Handle);
                     if (actual.Owner != plan.Original.Owner ||
@@ -308,17 +311,14 @@ namespace UeDtLauncher
             catch
             {
                 var restored = true;
-                // With propagation disabled, restore each existing parent before its
-                // children so an unprotected child's original inheritance is available.
-                for (var i = 0; i < written; i++)
+                for (var i = written - 1; i >= 0; i--)
                 {
                     var plan = plans[i];
                     try
                     {
-                        var protectedAcl = (plan.Original.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0;
-                        SetDacl(plan.Handle, plan.Original.DiscretionaryAcl, protectedAcl);
+                        SetDacl(plan.Handle, plan.Original.DiscretionaryAcl, plan.Original.ControlFlags);
                         var actual = Descriptor(plan.Handle);
-                        restored &= protectedAcl == ((actual.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0)
+                        restored &= (actual.ControlFlags & DaclFlags) == (plan.Original.ControlFlags & DaclFlags)
                             && EqualAcl(actual.DiscretionaryAcl, plan.Original.DiscretionaryAcl);
                     }
                     catch (Win32Exception) { restored = false; }
@@ -379,17 +379,19 @@ namespace UeDtLauncher
             finally { LocalFree(descriptor); }
         }
 
-        private static void SetDacl(SafeFileHandle handle, RawAcl acl, bool protect)
+        private static void SetDacl(SafeFileHandle handle, RawAcl acl, ControlFlags control)
         {
-            var flags = ControlFlags.DiscretionaryAclPresent;
-            if (protect) flags |= ControlFlags.DiscretionaryAclProtected;
+            var flags = ControlFlags.DiscretionaryAclPresent | (control & DaclFlags);
+            if ((control & ControlFlags.DiscretionaryAclAutoInherited) != 0)
+                flags |= ControlFlags.DiscretionaryAclAutoInheritRequired;
             var descriptor = new RawSecurityDescriptor(flags, null, null, null, acl);
             var bytes = new byte[descriptor.BinaryLength];
             descriptor.GetBinaryForm(bytes, 0);
             const uint protectedDacl = 0x80000000, unprotectedDacl = 0x20000000;
             // Set only this bound filesystem object's DACL. The Win32 ACL helper
             // can propagate inheritable entries to unapproved children.
-            var result = NtSetSecurityObject(handle, DaclInformation | (protect ? protectedDacl : unprotectedDacl), bytes);
+            var protection = (flags & ControlFlags.DiscretionaryAclProtected) != 0 ? protectedDacl : unprotectedDacl;
+            var result = NtSetSecurityObject(handle, DaclInformation | protection, bytes);
             if (result != 0) throw new Win32Exception((int)RtlNtStatusToDosError(result));
         }
 
