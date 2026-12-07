@@ -1,7 +1,7 @@
 # R7-1 Windows 런처 업데이트 폴더 권한
 
-- 작업일 2026-12-07. 기준 `origin/main` `e717499f3c89a126d08a575ae3e33f4bacc3c022`.
-- [PR #125](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/125). 최종 제품 소스 `6a2c831825bd527d241c1c397ef9c035d257d70b`. 실기 GUI는 `7a51279ee1589b8ea8ee5a85c3036ab013d6edd2`에서 게시했다.
+- 작업일 2026-12-07. 실기 시작 기준은 `e717499f3c89a126d08a575ae3e33f4bacc3c022`였다. PR #124 머지 뒤 `origin/main` `afaa58ebea834f0a11526b75599db5d1919eb645`에 충돌 없이 리베이스했다.
+- [PR #125](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/125). 리베이스된 제품 구현은 `2b382ab` 기준이다. 실기 GUI는 이전 기반의 `7a51279ee1589b8ea8ee5a85c3036ab013d6edd2`에서 게시했다.
 - Windows 시험은 이 PC의 NTFS와 격리된 로컬 합성 배포를 사용한다. 회사 서버, 설치, 릴리스에는 변경을 적용하지 않았다.
 
 ## 구현과 기존 동작
