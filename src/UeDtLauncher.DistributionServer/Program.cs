@@ -60,6 +60,7 @@ if (reportingUsage && configIndex >= 0 && (configIndex + 1 == arguments.Count ||
 var configPath = configIndex >= 0 ? arguments[configIndex + 1] : "/etc/ue-dt-distribution/server.json";
 if (configIndex >= 0) arguments.RemoveRange(configIndex, 2);
 var action = arguments.FirstOrDefault() ?? "list";
+revocation = action == "client" && arguments.ElementAtOrDefault(1) == "revoke";
 reportingUsage = action is "usage" or "retention-policy" or "client" or "overview" or "enrollment-profile";
 if (action == "overview" && arguments.Contains("--rollout-check"))
 {

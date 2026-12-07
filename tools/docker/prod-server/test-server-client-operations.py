@@ -129,6 +129,9 @@ def main(legacy, baseline, candidate, tools):
         args = ["client", "revoke", "--client", "pc-batch-a,pc-batch-b"]
         preview = run(candidate, *args, "--dry-run")
         assert "최근 7일" in preview and "1.1.5" in preview
+        equivalent = run(candidate, "client", "--config", str(config), *args[1:], "--dry-run", "--error-details",
+                         wrapper_env=os.environ)
+        assert equivalent == preview
         assert "대화형" in run(candidate, *args, "--confirm", ok=False)
         run(candidate, *args, answer="y\n", ok=False)
         assert state() == before
