@@ -17,22 +17,33 @@ public sealed class AuthorityReadAndAuditTests(ITestOutputHelper output)
         Committed(store.Commit(snapshot => SetCounters(snapshot, 1)));
         using var ready = new CountdownEvent(9);
         using var start = new ManualResetEventSlim();
+        using var crossedRetention = new ManualResetEventSlim();
         using var stop = new CancellationTokenSource();
         var writer = Worker(() =>
         {
             var count = 0;
-            while (!stop.IsCancellationRequested)
+            try
             {
-                var committed = Committed(store.Commit(snapshot => SetCounters(snapshot, checked((int)snapshot.Generation + 1))));
-                Assert.Equal(++count + 1, committed.Generation);
+                while (!stop.IsCancellationRequested)
+                {
+                    var committed = Committed(store.Commit(snapshot => SetCounters(snapshot, checked((int)snapshot.Generation + 1))));
+                    Assert.Equal(++count + 1, committed.Generation);
+                    if (count == AuthorityStore.PriorGenerationsToKeep + 1)
+                        crossedRetention.Set();
+                }
+                return count;
             }
-            return count;
+            finally { crossedRetention.Set(); }
         });
         var readers = Enumerable.Range(0, 8).Select(_ => Worker(() =>
         {
             var observedNew = 0;
             for (var index = 0; index < 10_000; index++)
             {
+                // Keep half the reads in reserve until the writer has crossed the cleanup window.
+                // The writer keeps committing while those reads run.
+                if (index == 5_000)
+                    Assert.True(crossedRetention.Wait(TimeSpan.FromSeconds(30)), "The writer did not cross the retention window.");
                 var snapshot = store.ReadSnapshot();
                 var catalog = snapshot.Get(AuthorityArea.Catalog).GetProperty("counter").GetInt32();
                 var jobs = snapshot.Get(AuthorityArea.Jobs).GetProperty("counter").GetInt32();
@@ -56,7 +67,7 @@ public sealed class AuthorityReadAndAuditTests(ITestOutputHelper output)
             start.Set();
             commits = await writer.WaitAsync(TimeSpan.FromSeconds(30));
         }
-        Assert.True(commits > AuthorityStore.PriorGenerationsToKeep);
+        Assert.True(commits > AuthorityStore.PriorGenerationsToKeep, $"Only {commits} commits overlapped the reader workload.");
         output.WriteLine($"8 × 10,000 successful reads, zero mixed generations, {commits} concurrent commits.");
 
         Task<int> Worker(Func<int> work) => Task.Factory.StartNew(() =>
