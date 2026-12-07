@@ -34,10 +34,12 @@ def publish_query_cases(run, launcher, server, root, platform):
 
 def query_inventory(root):
     local = root / "client"
+    state_roots = (local / "state", local / "agent" / "state")
     return {str(file.relative_to(root)): sha256(file.read_bytes()).hexdigest()
             for area in (local / "apps", local / "state", local / "images",
                          local / "agent" / "apps", local / "agent" / "state")
-            for file in area.rglob("*") if file.is_file() and not is_catalog_trust_state(file)}
+            for file in area.rglob("*")
+            if file.is_file() and not is_catalog_trust_state(file, *state_roots)}
 
 
 def query(run, launcher, root, command, config, *options, expected=0):

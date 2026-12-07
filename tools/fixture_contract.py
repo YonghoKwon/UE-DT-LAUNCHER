@@ -10,8 +10,8 @@ import uuid
 from stream_hash import sha256_stream
 
 
-def is_catalog_trust_state(path):
-    if path.name == "catalog-trust.lock":
+def is_catalog_trust_state(path, *state_roots):
+    if path.name == "catalog-trust.lock" and any(root in path.parents for root in state_roots):
         info = path.lstat()
         assert stat.S_ISREG(info.st_mode) and info.st_size == 0, "Unexpected catalog trust lock contents"
         return True
