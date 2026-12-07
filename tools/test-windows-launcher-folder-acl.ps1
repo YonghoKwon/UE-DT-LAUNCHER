@@ -14,7 +14,9 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
 $state = [IO.Directory]::CreateDirectory((Join-Path $root 'launcher-update-state')).FullName
 $staging = [IO.Directory]::CreateDirectory((Join-Path $root 'staging')).FullName
 $sibling = [IO.Directory]::CreateDirectory((Join-Path $staging 'project-data')).FullName
+$owners = @{}
 foreach ($path in @($root,$state,$staging)) {
+    $owners[$path] = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier])
     $itemAcl = [IO.Directory]::GetAccessControl($path,[Security.AccessControl.AccessControlSections]::Access)
     $itemAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
         $users,([Security.AccessControl.FileSystemRights]0x200AF),'Allow'))
@@ -79,8 +81,8 @@ try {
     [void]$apply.Invoke($null,[object[]]@($plans.PSObject.BaseObject,[long]0))
     foreach ($path in @($root,$state,$staging)) {
         $actual = Get-Acl -LiteralPath $path
-        if (!$actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]) -ne $account) {
-            throw 'The DACL is not protected or the owner changed.'
+        if (!$actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]) -ne $owners[$path]) {
+            throw "The DACL is not protected or the original owner changed for $(Split-Path $path -Leaf)."
         }
         $rules = @($actual.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) |
             Where-Object { $_.IdentityReference -eq $users })
