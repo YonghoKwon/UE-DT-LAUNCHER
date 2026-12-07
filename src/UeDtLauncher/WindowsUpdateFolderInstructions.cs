@@ -14,6 +14,7 @@ internal static class WindowsUpdateFolderInstructions
         "아래 블록에 Release 페이지 또는 SHA256SUMS.txt의 해시를 넣고 관리자 Windows PowerShell 5.1에 붙여 실행하세요.\n" +
         Command(root, account, zipPath) + "\n" +
         "이 스크립트는 업데이트 폴더의 상속을 끊고, 일반 계정의 쓰기 권한을 제거하며 실행 계정에 수정 권한을 줍니다.\n" +
+        "조치가 성공하면 보호 작업 폴더를 지웁니다. 실패하면 표시된 경로를 관리자에게 전달하세요.\n" +
         "권한 조치가 끝나면 런처에서 [다시 확인]을 누르세요.";
 
     internal static string Command(string root, string account, string? zipPath = null) =>
@@ -26,6 +27,7 @@ internal static class WindowsUpdateFolderInstructions
             $account = {{PathArgument(account)}}
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
+            $workCreated = $false
             try {
                 if ($expected -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'Release ZIP의 SHA-256 값을 입력하세요.' }
                 if ([string]::IsNullOrWhiteSpace($zip) -or $zip -eq '{{ZipPlaceholder}}' -or $zip -match '[\p{Cc}\u2028\u2029]') {
@@ -50,6 +52,7 @@ internal static class WindowsUpdateFolderInstructions
                 $acl = [Security.AccessControl.DirectorySecurity]::new()
                 $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
                 [void][IO.Directory]::CreateDirectory($work, $acl)
+                $workCreated = $true
                 $actual = Get-Acl -LiteralPath $work
                 if ((Get-Item -LiteralPath $work -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
                     $actual.GetSecurityDescriptorSddlForm('Owner,Access') -cne $acl.GetSecurityDescriptorSddlForm('Owner,Access') -or
@@ -72,10 +75,20 @@ internal static class WindowsUpdateFolderInstructions
                 } finally {
                     Pop-Location
                 }
-                # Remove-Item -LiteralPath $work -Recurse -Force  # 필요한 경우에만 주석을 지우세요.
+                try {
+                    $cleanup = Get-Item -LiteralPath $work -Force
+                    if ($cleanup.FullName -ine $work -or $cleanup.Parent.FullName -ine $parent -or
+                        ($cleanup.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw '작업 폴더 경로를 확인할 수 없습니다.'
+                    }
+                    [IO.Directory]::Delete($cleanup.FullName, $true)
+                } catch {
+                    Write-Warning ('보호 작업 폴더 정리 실패 · ' + $work) -WarningAction Continue
+                }
                 Write-Output 'OK'
             } catch {
-                Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' '))
+                $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work } else { '' }
+                Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' ') + $retained)
             }
         }
         """;

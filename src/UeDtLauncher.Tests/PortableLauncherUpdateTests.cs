@@ -401,13 +401,16 @@ public sealed class PortableLauncherUpdateTests
         Assert.Contains("Expand-Archive -LiteralPath $copy -DestinationPath $expanded", copy);
         Assert.Contains("$prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'", copy);
         Assert.Contains("-File $prepare -LauncherFolder $folder -RunAsAccount $account", copy);
-        Assert.Contains("# Remove-Item -LiteralPath $work", copy);
+        Assert.Contains("Write-Warning ('보호 작업 폴더 정리 실패 · ' + $work) -WarningAction Continue", copy);
+        Assert.Contains("if ($workCreated) { ' · 보호 작업 폴더 ' + $work }", copy);
         Assert.True(copy.IndexOf("Copy-Item", StringComparison.Ordinal) <
             copy.IndexOf("Get-FileHash", StringComparison.Ordinal));
         Assert.True(copy.IndexOf("Get-FileHash", StringComparison.Ordinal) <
             copy.IndexOf("Expand-Archive", StringComparison.Ordinal));
         Assert.True(copy.IndexOf("Expand-Archive", StringComparison.Ordinal) <
             copy.IndexOf("-File $prepare", StringComparison.Ordinal));
+        Assert.True(copy.IndexOf("Pop-Location", StringComparison.Ordinal) <
+            copy.IndexOf("[IO.Directory]::Delete($cleanup.FullName, $true)", StringComparison.Ordinal));
         Assert.Contains(copy, instructions);
         Assert.Equal(".txt", Path.GetExtension(WindowsUpdateFolderInstructions.FileName));
     }
@@ -466,6 +469,34 @@ public sealed class PortableLauncherUpdateTests
             if (& $grantCheck) { exit 5 }
             $parentAcl = [Security.AccessControl.RawSecurityDescriptor]::new('O:BAD:P(A;;FA;;;BA)(A;;0x2;;;BU)')
             if (-not (& $grantCheck)) { exit 6 }
+            $cleanupBlock = $script.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.TryStatementAst] -and
+                    $node.Body.Statements[0].Extent.Text.StartsWith('$cleanup = Get-Item')
+            }, $true)
+            $runCleanup = [ScriptBlock]::Create($cleanupBlock.Extent.Text + [Environment]::NewLine + "Write-Output 'OK'")
+            $parent = Join-Path ([IO.Path]::GetTempPath()) ('uedt-repair-test-' + [Guid]::NewGuid().ToString('N'))
+            $work = Join-Path $parent 'work'
+            try {
+                [void][IO.Directory]::CreateDirectory($work)
+                $file = Join-Path $work 'release.zip'
+                [IO.File]::WriteAllText($file, 'fixture')
+                $locked = [IO.File]::Open($file, 'Open', 'ReadWrite', 'None')
+                try {
+                    $WarningPreference = 'Stop'
+                    $result = @(& $runCleanup 3>&1)
+                    if ($result.Count -ne 2 -or $result[0] -isnot [Management.Automation.WarningRecord] -or
+                        !$result[0].Message.EndsWith($work) -or $result[1] -ne 'OK' -or
+                        ![IO.File]::Exists($file)) { exit 8 }
+                } finally {
+                    $locked.Dispose()
+                }
+                if ((& $runCleanup) -ne 'OK' -or [IO.Directory]::Exists($work)) { exit 9 }
+            } finally {
+                if ([IO.File]::Exists((Join-Path $work 'release.zip'))) { [IO.File]::Delete((Join-Path $work 'release.zip')) }
+                if ([IO.Directory]::Exists($work)) { [IO.Directory]::Delete($work) }
+                if ([IO.Directory]::Exists($parent)) { [IO.Directory]::Delete($parent) }
+            }
             Write-Output 'OK'
             """;
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))

@@ -196,6 +196,7 @@ Windows Administrators가 소유한 공용 런처 폴더에서도 실제 실행 
     $account = 'DEMO-PC\launcher-user'
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
+    $workCreated = $false
     try {
         if ($expected -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'Release ZIP의 SHA-256 값을 입력하세요.' }
         if ([string]::IsNullOrWhiteSpace($zip) -or $zip -eq '<ZIP 전체 경로>' -or $zip -match '[\p{Cc}\u2028\u2029]') {
@@ -220,6 +221,7 @@ Windows Administrators가 소유한 공용 런처 폴더에서도 실제 실행 
         $acl = [Security.AccessControl.DirectorySecurity]::new()
         $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
         [void][IO.Directory]::CreateDirectory($work, $acl)
+        $workCreated = $true
         $actual = Get-Acl -LiteralPath $work
         if ((Get-Item -LiteralPath $work -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
             $actual.GetSecurityDescriptorSddlForm('Owner,Access') -cne $acl.GetSecurityDescriptorSddlForm('Owner,Access') -or
@@ -242,15 +244,25 @@ Windows Administrators가 소유한 공용 런처 폴더에서도 실제 실행 
         } finally {
             Pop-Location
         }
-        # Remove-Item -LiteralPath $work -Recurse -Force  # 필요한 경우에만 주석을 지우세요.
+        try {
+            $cleanup = Get-Item -LiteralPath $work -Force
+            if ($cleanup.FullName -ine $work -or $cleanup.Parent.FullName -ine $parent -or
+                ($cleanup.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw '작업 폴더 경로를 확인할 수 없습니다.'
+            }
+            [IO.Directory]::Delete($cleanup.FullName, $true)
+        } catch {
+            Write-Warning ('보호 작업 폴더 정리 실패 · ' + $work) -WarningAction Continue
+        }
         Write-Output 'OK'
     } catch {
-        Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' '))
+        $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work } else { '' }
+        Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' ') + $retained)
     }
 }
 ```
 
-정상이면 `OK`를 출력합니다. `FAIL`이면 출력과 보호 작업 폴더를 확인합니다. 준비 스크립트는 지정된 런처 폴더의 권한을 조치합니다. 완료 후 일반 실행 계정의 런처에서 **다시 확인**을 누릅니다.
+지정한 런처 폴더의 권한을 조치한 뒤 ZIP과 압축 해제본이 있는 보호 작업 폴더를 지우고 `OK`를 출력합니다. 정리만 실패하면 경고 한 줄과 작업 폴더 경로가 표시됩니다. `FAIL`이면 남은 보호 작업 폴더 경로와 오류를 관리자에게 전달합니다. 완료 후 일반 실행 계정의 런처에서 **다시 확인**을 누릅니다.
 
 ## 구형 PowerShell에서 ZIP 확인과 교체
 
