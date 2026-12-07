@@ -17,7 +17,7 @@ import re
 import shlex
 
 
-FENCE = re.compile(r"^\s*(?P<mark>`{3,}|~{3,})\s*(?P<info>\S*)")
+FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>\S*)")
 PS_CONTINUATION = re.compile(r"^\s*(?:catch|finally|elseif|else)\b", re.IGNORECASE)
 PS_PROMPT = re.compile(r"\b(?:Read-Host|Get-Credential)\b|^\s*(?:runas(?:\.exe)?|ssh(?:\.exe)?)\s", re.IGNORECASE)
 BASH_PROMPT = re.compile(
@@ -114,6 +114,23 @@ def bash_command_lines(commands):
                 delimiters.append((bash_word(operand), marker[0] == '<<-'))
 
 
+def remove_fence_indent(line, width):
+    if not width:
+        return line
+    column = 0
+    for index, character in enumerate(line):
+        if character == ' ':
+            column += 1
+        elif character == '\t':
+            column += 4 - column % 4
+        else:
+            return line[index:]
+        if column >= width:
+            # Keep the remainder of a partially consumed tab as spaces.
+            return ' ' * (column - width) + line[index + 1:]
+    return ''
+
+
 def shell_block_errors(body):
     opener = language = None
     lines = []
@@ -124,9 +141,10 @@ def shell_block_errors(body):
                 yield from check_block(language, lines)
                 opener = None
             else:
-                lines.append((number, line))
+                lines.append((number, remove_fence_indent(line, indent)))
         elif fence:
             opener, language = fence['mark'], fence['info'].lower()
+            indent = len(fence['indent'].expandtabs(4))
             lines = []
 
 

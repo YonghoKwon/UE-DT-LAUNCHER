@@ -17,7 +17,7 @@ Windows 테스트 호스트에는 Windows PowerShell과 PowerShell 7이 필요�
 
 ### 문서의 셸 붙여넣기 검사
 
-`check-documentation.py`는 명시된 Bash 및 PowerShell 코드 블록의 흔한 붙여넣기 문제를 검사합니다.
+`check-documentation.py`는 명시된 Bash 및 PowerShell 코드 블록의 흔한 붙여넣기 문제를 검사합니다. 목록 안 블록도 여는 코드 울타리의 들여쓰기만큼 걷어 낸 내용으로 분석합니다. 들여쓰기는 4열 탭 정지를 사용하며 셸 본문에 남는 공백과 탭을 보존합니다. [CommonMark 탭과 코드 블록](https://spec.commonmark.org/0.31.2/#fenced-code-blocks)
 
 - Bash에서 명령 앞의 단순 대입과 리디렉션을 처리한 `read`와 `sudo`, SSH 접속, 입력 확인이 있는 런처 실행·서버 콘솔·서명키 작업·반영 명령을 확인합니다. 일반 파일이나 단순 파이프 입력과 `/dev/tty`, `/dev/console`, `/dev/pts/<번호>` 등 터미널 입력을 구별합니다. 실제 here-document 본문은 명령 검사에서 건너뛰고 주석과 인용된 문자열의 `<<` 표기는 본문 시작으로 보지 않습니다.
 - PowerShell에서 `Read-Host`, `Get-Credential`, `runas`, SSH를 독립 블록으로 확인합니다. `catch`, `finally`, `elseif`, `else`는 직전 `}`와 같은 줄에 둡니다. `pwsh`로 표시한 블록에도 같은 규칙을 적용합니다.

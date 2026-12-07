@@ -12,6 +12,9 @@ from fixture_contract import claim, inside, verify
 
 
 UPLOAD_STATUS_TEMP = re.compile(r'\.([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json)\.[0-9a-f]{32}\.tmp')
+# Windows tags are also used by the synthetic cross-platform format tests.
+JUNCTION_TAG = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
+SYMLINK_TAG = getattr(stat, 'IO_REPARSE_TAG_SYMLINK', 0xA000000C)
 
 
 def verify_storage_format(authority_root):
@@ -20,24 +23,32 @@ def verify_storage_format(authority_root):
                   'denied' if isinstance(error, PermissionError) else 'io-error')
         return RuntimeError(f'Maintenance storage format inspection failed: {operation}/{reason}')
 
-    directories = [authority_root]
-    while directories:
-        directory = directories.pop()
+    pending = [authority_root]
+    while pending:
+        candidate = pending.pop()
         try:
-            with os.scandir(directory) as entries:
-                children = [Path(entry.path) for entry in entries]
+            status = candidate.lstat()
         except OSError as error:
-            raise inspection_failure('enumeration', error) from None
+            raise inspection_failure('status', error) from None
 
-        for candidate in children:
-            try:
-                mode = candidate.lstat().st_mode
-            except OSError as error:
-                raise inspection_failure('status', error) from None
+        mode = status.st_mode
+        if stat.S_ISLNK(mode) or getattr(status, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            tag = getattr(status, 'st_reparse_tag', 0)
+            kind = ('junction' if tag == JUNCTION_TAG else
+                    'symbolic-link' if stat.S_ISLNK(mode) or tag == SYMLINK_TAG else
+                    'other-reparse-point')
+            raise RuntimeError(f'Maintenance storage format inspection failed: status/{kind}')
+
+        if candidate != authority_root:
             if candidate.match('*.db*'):
                 verify_storage_candidate(authority_root, candidate, mode)
-            if stat.S_ISDIR(mode):
-                directories.append(candidate)
+            if not stat.S_ISDIR(mode):
+                continue
+        try:
+            with os.scandir(candidate) as entries:
+                pending.extend(Path(entry.path) for entry in entries)
+        except OSError as error:
+            raise inspection_failure('enumeration', error) from None
 
 
 def verify_storage_candidate(authority_root, candidate, mode):

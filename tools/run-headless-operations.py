@@ -50,7 +50,8 @@ def read_storage_failure(fixture):
     allowed = (r'Maintenance used an unexpected storage format: '
                r'(authority|client-contacts|processing|public|retention|upload-status|root-or-other)/'
                r'(file|directory|other)/(atomic-json|atomic-temp|other)'
-               r'|Maintenance storage format inspection failed: (enumeration|status)/(missing|denied|io-error)')
+               r'|Maintenance storage format inspection failed: (enumeration|status)/(missing|denied|io-error)'
+               r'|Maintenance storage format inspection failed: status/(junction|symbolic-link|other-reparse-point)')
     return f' detail={failure}' if re.fullmatch(allowed, failure) else ''
 
 

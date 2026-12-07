@@ -37,9 +37,10 @@ class StorageFormatTests(unittest.TestCase):
                 maintenance.verify_storage_format(root)
 
     def test_enumeration_permission_error_is_reported_without_its_path(self):
-        with patch.object(maintenance.os, 'scandir', side_effect=PermissionError(13, 'fixture denied', 'private-fixture-root')):
-            with self.assertRaisesRegex(RuntimeError, r'^Maintenance storage format inspection failed: enumeration/denied$'):
-                maintenance.verify_storage_format(Path('private-fixture-root'))
+        with TemporaryDirectory() as directory:
+            with patch.object(maintenance.os, 'scandir', side_effect=PermissionError(13, 'fixture denied', directory)):
+                with self.assertRaisesRegex(RuntimeError, r'^Maintenance storage format inspection failed: enumeration/denied$'):
+                    maintenance.verify_storage_format(Path(directory))
 
     def test_child_with_database_cannot_be_skipped_when_status_access_is_denied(self):
         with TemporaryDirectory() as directory:
@@ -85,21 +86,34 @@ class StorageFormatTests(unittest.TestCase):
                     RuntimeError, r'^Maintenance used an unexpected storage format: authority/file/other$'):
                 maintenance.verify_storage_format(root)
 
-    def test_symbolic_directory_is_not_traversed(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            link = root / 'linked'
-            link.mkdir()
-            (link / 'outside.db').touch()
-            original_lstat = Path.lstat
+    def test_reparse_points_report_the_link_type_without_traversing(self):
+        cases = (
+            ('symbolic-link', SimpleNamespace(st_mode=stat.S_IFLNK)),
+            ('junction', SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                                         st_reparse_tag=maintenance.JUNCTION_TAG)),
+            ('other-reparse-point', SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)),
+        )
+        for kind, status in cases:
+            for linked_root in (False, True):
+                with self.subTest(kind=kind, linked_root=linked_root), TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    link = root if linked_root else root / 'linked'
+                    if not linked_root:
+                        link.mkdir()
+                    (link / 'outside.db').touch()
+                    original_lstat = Path.lstat
 
-            def classify_link(path):
-                if path == link:
-                    return SimpleNamespace(st_mode=stat.S_IFLNK)
-                return original_lstat(path)
+                    def classify_link(path):
+                        return status if path == link else original_lstat(path)
 
-            with patch.object(Path, 'lstat', classify_link):
-                maintenance.verify_storage_format(root)
+                    with patch.object(Path, 'lstat', classify_link), patch.object(
+                            maintenance.os, 'scandir', wraps=maintenance.os.scandir) as scan:
+                        with self.assertRaisesRegex(RuntimeError, rf'^Maintenance storage format inspection failed: status/{kind}$'):
+                            maintenance.verify_storage_format(root)
+                        if linked_root:
+                            scan.assert_not_called()
+                        else:
+                            scan.assert_called_once_with(root)
 
     def test_upload_status_atomic_residue_is_not_a_database(self):
         with TemporaryDirectory() as directory:

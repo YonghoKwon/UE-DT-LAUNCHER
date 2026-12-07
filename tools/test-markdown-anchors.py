@@ -36,6 +36,29 @@ class AnchorTests(unittest.TestCase):
         self.assertIn("| 사례 | 확인 기준 |", checklist)
 
 class ShellBlockTests(unittest.TestCase):
+    def test_heredoc_followed_by_prompt_in_numbered_list(self):
+        block = ("1. Server setup\n\n   ~~~bash\n   cat <<'EOF'\n   value=example\n"
+                 "   EOF\n   sudo dnf install example\n   echo done\n   ~~~")
+        self.assertEqual([7], [line for line, _ in shell_block_errors(block)])
+
+    def test_nested_heredoc_dedent_preserves_tabs_for_dash_heredoc(self):
+        block = ("10. Server setup\n\n \t~~~bash\n   \tcat <<-'EOF'\n \t\tvalue=example\n"
+                 "   \t\tEOF\n \tsudo dnf install example\n   \techo done\n \t~~~")
+        self.assertEqual([7], [line for line, _ in shell_block_errors(block)])
+
+    def test_fence_dedent_preserves_extra_indentation_in_shell_data(self):
+        for excess in ('    ', ' \t'):
+            with self.subTest(excess=excess):
+                block = ("1. Server setup\n\n   ~~~bash\n   cat <<-'EOF'\n"
+                         f"{excess}EOF\n   sudo is data\n   EOF\n   echo done\n   ~~~")
+                self.assertEqual([], list(shell_block_errors(block)))
+
+    def test_indented_pwsh_fences_keep_same_line_continuations(self):
+        block = ('10. Windows setup\n\n \t~~~pwsh\n   \ttry { Do-Work }\n'
+                 ' \tfinally { Reset-Work }\n \t~~~')
+        self.assertEqual([5], [line for line, _ in shell_block_errors(block)])
+        self.assertEqual([], list(shell_block_errors(block.replace('}\n \tfinally', '} finally'))))
+
     def test_powershell_continuations_stay_with_the_preceding_brace(self):
         self.assertEqual([4], [line for line, _ in shell_block_errors(
             '```PowerShell\ntry { Do-Work }\n} catch { Handle-Error }\nfinally { Reset-Work }\n```')])
