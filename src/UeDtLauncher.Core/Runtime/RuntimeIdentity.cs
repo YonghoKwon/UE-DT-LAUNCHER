@@ -95,6 +95,10 @@ public static class RuntimeIdentities
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception) { return false; }
     }
 
+    // A payload can replace its executable with exec() without changing its process lifetime.
+    internal static bool HasSamePayloadStart(RuntimeIdentity identity) =>
+        CapturePayloadStart(identity.Pid).CreationId is { } creationId && creationId == identity.CreationId;
+
     [SupportedOSPlatform("windows")]
     private static RuntimeIdentity ReadWindows(int pid)
     {

@@ -181,7 +181,9 @@ static async Task VerifyCompletedLaunchAsync()
                 throw new InvalidOperationException(
                     $"Expected a terminal response and quiescent runtime. State={state}, code={code}, error={error}, exit={host.ExitCode}, runtime={runtime}.");
             var terminal = message.RootElement.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
-            RuntimeLauncher.ValidateCompletedLaunch(terminal, ticket.AttemptId, null);
+            var warning = RuntimeLauncher.ValidateCompletedLaunch(terminal, ticket.AttemptId, null);
+            if (!terminal.GraceSurvived || warning is not null)
+                throw new InvalidOperationException("Delayed registration must preserve proven grace survival without a launch warning.");
         }
         finally
         {

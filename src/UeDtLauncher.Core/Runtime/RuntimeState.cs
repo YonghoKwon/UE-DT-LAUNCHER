@@ -301,7 +301,7 @@ public static class RuntimeStore
             record.LegacyPayloadIdentityUnresolved != false)
             throw new RuntimeBlockedException(new(RuntimeState.Unknown, "payload-identity-unverified",
                 "프로그램이 실행 중일 수 있어 실행 상태를 복구할 수 없습니다. 관리자에게 문의해 주세요."));
-        if (record?.PayloadIdentity is not null && RuntimeIdentities.StillMatches(record.PayloadIdentity))
+        if (record?.PayloadIdentity is { } payload && RuntimeIdentities.HasSamePayloadStart(payload))
             throw new RuntimeBlockedException(new(RuntimeState.Running,"payload-still-running","실행 중—프로그램을 종료한 뒤 다시 시도해 주세요."));
         if (!config.IsManagedDeployment && record?.Requester is not null && record.Requester.Owner != actor.Owner) throw new UnauthorizedAccessException("Runtime belongs to another owner.");
         // Explicit operator maintenance acknowledgement, NOT OS-proven family termination.
