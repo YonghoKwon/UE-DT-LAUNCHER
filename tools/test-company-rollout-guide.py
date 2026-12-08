@@ -294,11 +294,13 @@ def main():
         single_pc = deepcopy(site_values)
         del single_pc["windowsPc2"]
         del single_pc["transfer"]["windowsPc2Zip"]
+        single_pc["windows"]["config"] = r"C:\DT\profiles\fixture\launcher.config.json"
         write_json(site, single_pc)
         single_stage = base / "single-pc-staging"
         run("--site-values", site, "--private-output", private, "--private-staging", single_stage)
         single_guide = (single_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
         assert "**PC1 값**" in single_guide and "**PC2 값**" not in single_guide
+        assert "`profiles` 아래의 설정을 가리키는 바로가기" in single_guide
         output.unlink()
 
         discovery_site = deepcopy(site_values)
@@ -346,6 +348,7 @@ def main():
             assert ("$Launcher = " + guide.ps(site_values[json_section]["launcher"])) in recovery
             assert ("$Zip = " + guide.ps(site_values["transfer"]["windows{}Zip".format(label.title())])) in recovery
         assert "$ApprovedZipSha256 = '<여기에 입력>'" in public
+        assert "`profiles` 아래의 설정을 가리키는 바로가기" not in public
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)

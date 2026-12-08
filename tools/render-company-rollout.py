@@ -8,7 +8,7 @@ from importlib import import_module
 import json
 import os
 from os import open as open_fd
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shlex
 import stat
@@ -190,7 +190,10 @@ def render(version, tag, commit, records, site=None):
         if site:
             arguments_values["account"] = windows_account(values)
         arguments = arguments.format(**arguments_values)
-        windows_commands.append("### {}\n\n```powershell\n.\\uedt-update.ps1{}\n```".format(label, arguments))
+        block = "### {}\n\n".format(label)
+        if site and label == "PC1" and PureWindowsPath(values["config"]).parent.parent.name.casefold() == "profiles":
+            block += "등록 바로가기가 여러 개이면 `profiles` 아래의 설정을 가리키는 바로가기를 사용하세요.\n\n"
+        windows_commands.append(block + "```powershell\n.\\uedt-update.ps1{}\n```".format(arguments))
     device_values = [
         "서버 운영 계정 `{}`과 Linux 계정 `{}`을 확인하세요.".format(server, linux),
         "Windows {} 계정을 확인하세요.".format(", ".join(
