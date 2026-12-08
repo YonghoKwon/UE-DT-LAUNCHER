@@ -34,6 +34,59 @@ Windows 첫 관리자 준비는 시험 계정을 증거 폴더 소유자로 지�
 
 빈 필드는 `server.previousConfig`, `windows.account`, `windows.launcher`, `windows.config`, `windowsPc2.account`, `windowsPc2.config`입니다. Windows 계정은 컴퓨터/도메인을 포함해야 합니다.
 
+### 확인할 운영 입력
+
+| JSON 필드 | 어느 장비의 어떤 값인지 | 확인 명령과 대응하는 출력 |
+|---|---|---|
+| `server.previousConfig` | 서버에 현재 활성화된 1.1.5 게시본의 승인된 `company-dt-setup.conf` 절대 경로 | 서버 운영 계정으로 **서버 확인** 블록을 실행해 `server.previousConfig=` 뒤의 경로를 읽습니다. 후보 옆 `SHA256SUMS`의 해시가 활성 게시본과 일치해야 합니다. |
+| `windows.account` | PC1 등록 바로가기를 실제 실행하는 `컴퓨터 또는 도메인\사용자` | PC1에서 등록 사용자로 **Windows 확인** 블록을 실행해 `account=` 뒤의 값을 읽습니다. |
+| `windows.launcher` | PC1 등록 바로가기의 기본 일반용 `UeDtLauncher.exe` 절대 경로 | PC1의 `launcher=` 출력 |
+| `windows.config` | PC1 등록 바로가기의 `--config`가 가리키는 설정 JSON 절대 경로 | PC1의 `config=` 출력 |
+| `windowsPc2.account` | PC2 등록 바로가기를 실제 실행하는 `컴퓨터 또는 도메인\사용자` | PC2에서 등록 사용자로 **Windows 확인** 블록을 실행해 `account=` 뒤의 값을 읽습니다. |
+| `windowsPc2.config` | PC2 등록 바로가기의 `--config`가 가리키는 설정 JSON 절대 경로 | PC2의 `config=` 출력 |
+
+**서버 확인.** 운영 계정으로 로그인한 Bash에서 실행합니다. 출력이 0개 또는 2개 이상이면 마지막 승인 번들·설정 기록을 확인하고 정확한 이전 설정을 승인 담당자에게 확인하세요.
+
+```bash
+(
+  set -euo pipefail
+  active=$(readlink -f -- /dt/publish/dt-current)
+  test -d "$active"
+  shopt -s nullglob
+  for conf in "$HOME"/uedt-bundle/release-*/ue-dt-server-rhel84/company-dt-setup.conf; do
+    manifest="${conf%/*}/SHA256SUMS"
+    if [[ -f "$conf" && ! -L "$conf" && -f "$manifest" && ! -L "$manifest" ]]; then
+      checksum=$(sha256sum < "$manifest")
+      if [[ "$active" == "/dt/publish/dt-versions/release-${checksum%% *}" ]]; then
+        printf 'server.previousConfig=%s\n' "$conf"
+      fi
+    fi
+  done
+)
+```
+
+**Windows 확인.** 해당 PC의 등록 사용자로 Windows PowerShell 5.1을 엽니다. 현재 사용하는 등록 바로가기의 전체 `.lnk` 경로를 `$Shortcut`에 넣습니다. 명령은 설정의 파일 경로만 읽습니다. `--config`가 누락되거나 파일이 열리지 않으면 실제 등록 바로가기와 설정 파일을 담당자에게 확인하세요.
+
+```powershell
+$Shortcut = 'C:\Example\DT Launcher.lnk'
+$LinkFile = Get-Item -LiteralPath $Shortcut -ErrorAction Stop
+if ($LinkFile.Extension -ine '.lnk') { throw '등록한 .lnk 파일을 지정하세요.' }
+$Link = (New-Object -ComObject WScript.Shell).CreateShortcut($LinkFile.FullName)
+$Launcher = Get-Item -LiteralPath $Link.TargetPath -ErrorAction Stop
+if ($Launcher.Name -ine 'UeDtLauncher.exe') { throw '일반용 기본 EXE의 바로가기를 확인하세요.' }
+$ArgsFound = [regex]::Matches($Link.Arguments, '(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|(\S+))')
+if ($ArgsFound.Count -ne 1) { throw '바로가기의 --config 값을 하나 확인하세요.' }
+$Config = if ($ArgsFound[0].Groups[1].Success) { $ArgsFound[0].Groups[1].Value } else { $ArgsFound[0].Groups[2].Value }
+if ($Config -notmatch '^[A-Za-z]:[\\/]') { throw '등록 설정의 로컬 절대 경로를 확인하세요.' }
+$ConfigFile = Get-Item -LiteralPath $Config -ErrorAction Stop
+if ($ConfigFile.PSIsContainer) { throw '설정 JSON 파일을 지정하세요.' }
+"account=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+"launcher=$($Launcher.FullName)"
+"config=$($ConfigFile.FullName)"
+```
+
+출력은 비공개 `site-values.json`에만 옮깁니다. Windows 경로의 `\`는 JSON의 `\\`로 기록합니다.
+
 ## 공개 범위 점검과 정리 대상
 
 - `git diff --cached --name-only -z`로 staged 공개 파일을 열거하고 비공개 `audit-public.py`로 운영 계정·호스트·IP·고정 장비 경로를 값 파일과 직전 가이드에서 대조했습니다. 문서·도구 변경 파일 12개, 검사 값 12개, 일치 0개입니다. 공개 자료 안에는 합성 운영 입력만 둡니다.
