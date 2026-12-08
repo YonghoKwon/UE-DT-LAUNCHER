@@ -72,7 +72,7 @@ def load_site_values(path, required, generated=None):
         if len(payload) > 131072:
             raise invalid("siteValues")
         data = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=unique_object)
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
+    except (OSError, ValueError, RecursionError):
         raise invalid("siteValues") from None
     if not isinstance(data, dict) or data.keys() - ({"schemaVersion"} | FIELDS.keys()):
         raise invalid("siteValues")

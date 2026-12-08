@@ -109,7 +109,7 @@ def tag_label(tag, commit, require_tag):
         require(not require_tag, "Create and verify the approved release tag before publishing.")
         return "`{}` (예정 태그)".format(tag)
     peeled = subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=REPO,
-                                     text=True).strip()
+                                     encoding="ascii").strip()
     require(peeled == commit, "The release tag points to a different source commit.")
     return "`{}`".format(tag)
 
@@ -160,8 +160,14 @@ def private_inputs(input_file, output, public, generated):
         return None
     if input_file is None or output is None or not input_file.is_absolute() or not output.is_absolute():
         raise invalid("siteValues")
-    input_file = input_file.resolve()
-    output = output.resolve()
+    try:
+        input_file = input_file.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise invalid("siteValues") from None
+    try:
+        output = output.resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise invalid("privateOutputDirectory") from None
     if (REPO in (input_file, *input_file.parents) or REPO in (output, *output.parents) or
             any(public in (path, *path.parents) for path in (input_file, output)) or output in public.parents or
             input_file == output or output.exists()):
@@ -216,6 +222,8 @@ def main():
             return 0
         if site:
             private = render(args.version, label, args.commit, records, site)
+            if args.private_staging is None:
+                raise invalid("privateOutputDirectory")
             staging = args.private_staging.resolve()
             require(root not in staging.parents and staging != root, "Private staging overlaps release assets.")
             require(staging.is_dir() and not any(staging.iterdir()), "Expected empty private staging.")

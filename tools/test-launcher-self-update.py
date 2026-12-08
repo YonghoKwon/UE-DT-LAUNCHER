@@ -209,7 +209,7 @@ def main():
 
     def run(binary, *values, expected=0, capture_result=False, directory=portable):
         result = subprocess.run([str(binary), *map(str, values)], cwd=directory, env=env,
-                                capture_output=True, timeout=90, encoding="utf-8")
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, encoding="utf-8")
         if result.returncode != expected:
             raise RuntimeError(f"Fixture command failed ({values[0]}): {result.stderr} {result.stdout}")
         return result if capture_result else result.stdout
@@ -481,12 +481,22 @@ def main():
                 assert proc.returncode == 0 and lines[0].startswith("OK active=" + expected + " doctor=ok log="), lines
             else:
                 assert proc.returncode and lines[0].startswith("FAIL stage=" + target + " rc="), lines
+                assert "rc=" + str(proc.returncode) in shlex.split(lines[0]), lines
+            detail = next(part[4:] for part in shlex.split(lines[0]) if part.startswith("log="))
+            if detail != "-":
+                path = Path(detail)
+                assert path.stat().st_mode & 0o777 == 0o600
+                if target == "run1":
+                    log = path.read_text(encoding="utf-8")
+                    assert "run1 rc={}".format(proc.returncode) in log and "run2 rc=" not in log
             print(mode, lines[0])
 
         verify_line("wrong HOME", "account", {"HOME": "/root"})
         original_config = values["linux"]["config"]
         values["linux"]["config"] = ""
         verify_line("empty setting", "values")
+        values["linux"]["config"] = "/etc/hosts"
+        verify_line("foreign config owner", "config")
         values["linux"]["config"] = original_config
         values["linux"]["commit"] = "0" * 40
         verify_line("wrong build", "config")
@@ -775,12 +785,11 @@ def main():
                 launches[-1].wait(15)
             finally:
                 session_lock.chmod(0o600)
-        second, upload = publish_http(args.package_v2.resolve())
-        stop_server(service)
-        approve_http(second, upload)
-        service = start_server()
-        wait_for(server_ready)
         if args.site_zip:
+            stop_server(service)
+            second = publish_ftp(args.package_v2.resolve())
+            service = start_server()
+            wait_for(server_ready)
             verify_line = site_activation(second, args.package_v2.resolve())
             service = start_server()
             wait_for(server_ready)
@@ -790,6 +799,11 @@ def main():
             assert hash_files(protected) == protected_before
             print("PASS site values, first native failure preservation and two-run signed Linux activation")
             return
+        second, upload = publish_http(args.package_v2.resolve())
+        stop_server(service)
+        approve_http(second, upload)
+        service = start_server()
+        wait_for(server_ready)
         start()
         wait_for(lambda: (state().get("pending") or {}).get("version") == second)
         assert build() == baseline

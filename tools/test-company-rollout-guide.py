@@ -10,7 +10,9 @@ import sys
 import tempfile
 import zipfile
 
+from ci_text import configure_console
 
+configure_console()
 guide = import_module("render-company-rollout")
 checksums = import_module("write-release-checksums")
 VERSION = "1.1.6"
@@ -95,6 +97,29 @@ def main():
             asset.write_bytes(original)
         (assets / guide.ARCHIVES[0]).unlink()
         run("--verify-only", rc=1)
+        tag_repo = base / "tags"
+        tag_repo.mkdir()
+
+        def git(*command):
+            return subprocess.check_output(["git", "-c", "user.email=fixture@example.test",
+                                            "-c", "user.name=Fixture", *command], cwd=tag_repo, encoding="utf-8")
+
+        git("init", "--quiet")
+        git("commit", "--quiet", "--allow-empty", "-m", "Synthetic tag")
+        tagged = git("rev-parse", "HEAD").strip()
+        git("tag", "-a", "v1.1.6", "-m", "Synthetic annotated tag")
+        original_repo = guide.REPO
+        try:
+            guide.REPO = tag_repo
+            assert guide.tag_label("v1.1.6", tagged, True) == "`v1.1.6`"
+            try:
+                guide.tag_label("v1.1.6", COMMIT, True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("The wrong peeled commit was accepted.")
+        finally:
+            guide.REPO = original_repo
     print("PASS: public/private guide, quoting, tag gate, asset paths, tampering and missing assets")
 
 

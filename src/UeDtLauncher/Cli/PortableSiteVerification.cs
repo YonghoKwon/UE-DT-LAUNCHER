@@ -23,7 +23,8 @@ public static partial class Program
                 return stage;
             var config = await LoadClientConfigAsync(configPath, readOnly: true);
             LauncherBuildInfo.RequireGuiRegistration(config);
-            if (!PortableLauncherUpdate.Eligible(config)) return stage;
+            if (!PortableLauncherUpdate.Eligible(config) || config.TargetPlatform != LauncherBuildInfo.Platform)
+                return stage;
             if (OperatingSystem.IsWindows())
             {
                 stage = 4;

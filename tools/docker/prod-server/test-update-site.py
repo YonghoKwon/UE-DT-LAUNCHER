@@ -294,13 +294,23 @@ def main(first_bundle, archive):
             root_home = terminal_run(with_values("preflight"), [], False, dict(login_env, HOME="/root"))
             assert "su - " in root_home and not state_file.parent.parent.exists()
             if os.environ.get("UE_DT_SITE_REHEARSAL_VALUES") == "1":
+                contacts = Path("/dt/store/client-contacts")
+                contacts.mkdir(mode=0o700, exist_ok=True)
+                contact_file = hashlib.sha256(b"site-fixture-pc").hexdigest() + ".json"
+                (contacts / contact_file).write_text(
+                    '{"atUtc":"2024-01-01T00:00:00+00:00","launcherVersion":"1.1.4"}\n', encoding="ascii")
                 bad_sha = terminal_run(with_values("preflight", {"sha256": "0" * 64}), [], False, login_env)
                 assert "번들 체크섬이 다릅니다." in bad_sha
-                bad_config = terminal_run(with_values("preflight", {"previousConfig": str(work / "다른 값.conf")}),
+                alternate = work / "다른 설정"
+                alternate.mkdir()
+                shutil.copyfile(values["previousConfig"], str(alternate / "다른 값.conf"))
+                (alternate / "SHA256SUMS").write_text("different active manifest\n", encoding="ascii")
+                bad_config = terminal_run(with_values("preflight", {"previousConfig": str(alternate / "다른 값.conf")}),
                                           [], False, login_env)
                 assert "직전 설정" in bad_config
                 before = terminal_run(with_values("preflight"), [], True, login_env)
-                assert "site-fixture-pc | 사용중 |" in before and before.count("✅") == 1
+                assert "site-fixture-pc | 사용중 |" in before and "1.1.4 · 관리자 검토 대상" in before
+                assert before.count("✅") == 1
                 assert not state_file.exists() and os.readlink("/dt/publish/dt-current") == previous
                 applied = terminal_run(with_values("apply"), approve + passphrases, True, login_env)
                 assert "✅ apply · 로그 " in applied and state_file.is_file()
