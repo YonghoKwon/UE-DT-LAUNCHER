@@ -20,7 +20,7 @@ import zipfile
 
 from ci_text import configure_console
 from evidence_contract import atomic
-from fixture_contract import claim, digest, owner
+from fixture_contract import claim, digest, owner as fixture_owner_sid
 from promotion_fixture_support import promote
 from service_fixture_support import read_runtime
 
@@ -400,7 +400,7 @@ def main():
         blocked = root / "acl fixture"
         blocked.mkdir()
         shutil.copyfile(launcher, blocked / launcher.name)
-        sid = "*" + owner()
+        sid = "*" + fixture_owner_sid()
         subprocess.run(["icacls.exe", str(blocked), "/deny", sid + ":(WD,AD)"], capture_output=True, check=True)
         try:
             result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=expected_commit,
