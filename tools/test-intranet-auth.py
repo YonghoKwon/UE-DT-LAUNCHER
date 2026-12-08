@@ -81,6 +81,7 @@ def main():
     parser.add_argument('--managed-rollback-proof',action='store_true',help='Published real IPC backup restoration with committed outcome')
     parser.add_argument('--client-query-proof',action='store_true',help='Published read-only list/status proof through portable and managed paths')
     parser.add_argument('--install-location-proof', action='store_true', help='Published signed relocation and interrupted move recovery')
+    parser.add_argument('--install-adoption-proof', action='store_true', help='Published Linux signed in-place adoption and overwrite diagnostics')
     args = parser.parse_args()
     publication=None
     if args.prepare_gui:
@@ -93,6 +94,8 @@ def main():
     if args.client_query_proof and (not args.agent or args.prepare_gui):parser.error('--client-query-proof requires console Agent without GUI')
     if args.install_location_proof and (not args.developer_launcher or args.prepare_gui):
         parser.error('--install-location-proof requires a published Developer launcher and CLI mode')
+    if args.install_adoption_proof and (os.name != 'posix' or args.prepare_gui):
+        parser.error('--install-adoption-proof requires Linux CLI mode')
     if args.gui_download_proof and not args.prepare_gui:parser.error('--gui-download-proof requires --prepare-gui')
     if args.operation_proof and (not args.agent or args.prepare_gui):
         parser.error("--operation-proof requires console Agent without GUI")
@@ -361,10 +364,14 @@ http {{
         if args.install_location_proof:
             from install_location_fixture import prove_install_location
             prove_install_location(run, launcher, str(Path(args.developer_launcher).resolve()), root, config, platform, env, port)
+        if args.install_adoption_proof:
+            from install_adoption_fixture import prove_install_adoption
+            prove_install_adoption(run, launcher, root, config, env)
         summary = {"platform": platform, "transport": "HTTP request-signature-v1", "published_processes": True,
                    "versions_installed_and_launched": 2, "repair": True, "nginx": bool(args.nginx), "company_or_unreal_validation": False}
         if args.readiness_proof: summary['readiness_proofs']=readiness_proofs
         if args.install_location_proof: summary['install_location_proof'] = True
+        if args.install_adoption_proof: summary['install_adoption_proof'] = True
         if args.service_proof:
             def release_path(area, version):
                 return client / area / "demo" / "prod" / "stable" / version / platform

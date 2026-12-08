@@ -208,7 +208,8 @@ public sealed class LauncherEngine : IDisposable
         }
     }
 
-    internal async Task<LauncherManifest> RunSimpleUnderServiceLockAsync(SimpleInstallLayout layout, CancellationToken token)
+    internal async Task<LauncherManifest> RunSimpleUnderServiceLockAsync(SimpleInstallLayout layout, CancellationToken token,
+        Action? beforeApply = null)
     {
         _performance = new ClientPerformanceCounters();
         _performanceReported = false;
@@ -295,6 +296,7 @@ public sealed class LauncherEngine : IDisposable
             if (layout.Inventory(stagedConfig.InstallDir, stagedInstallation, _config.Security.MaxManifestFiles).Unmanaged.Length != 0)
                 throw new IOException("준비 폴더에서 별도 파일을 발견했습니다. 파일을 보관한 채 설치를 중단합니다.");
             Log("Apply", "검증한 파일을 적용하고 이전 설치를 보관합니다.", 80);
+            beforeApply?.Invoke();
             var applying = Stopwatch.GetTimestamp();
             try { SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, token, message => Log("Recovery", message), _config); }
             finally { _performance.AddApply(applying); }

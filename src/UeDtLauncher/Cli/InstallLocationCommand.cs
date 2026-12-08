@@ -7,6 +7,7 @@ public static partial class Program
     private static async Task<int> RunInstallLocationAsync(string[] args)
     {
         var action = args.FirstOrDefault();
+        if (action == "adopt") return await RunInstallAdoptAsync(args[1..]);
         if (action is not ("show" or "set"))
             throw new CliArgumentException("install-location show 또는 install-location set <폴더>를 사용하세요.");
         var changeFolder = action == "set";
@@ -122,6 +123,7 @@ public static partial class Program
         bool distribution, SimpleInstallLayout? simple)
     {
         writer.WriteLine("설정의 설치 기본 폴더 " + root);
+        writer.WriteLine("service " + InstallServiceCompatibility(simple is null ? "versioned" : "simple", distribution));
         if (simple is not null)
         {
             writer.WriteLine((simple.IsShort ? "짧은 폴더 " : "단순 폴더 ") + simple.Root);
@@ -150,6 +152,16 @@ public static partial class Program
             return;
         }
         writer.WriteLine("트랙 " + trackPrefix + config.TargetPlatform);
+        var trackRoot = SafePath.ResolveInside(root, trackPrefix.TrimEnd('/'));
+        if (OperatingSystem.IsLinux() && Directory.Exists(trackRoot))
+        {
+            SafePath.EnsureNoReparsePoints(Path.GetPathRoot(trackRoot)!, trackRoot);
+            foreach (var version in Directory.EnumerateDirectories(trackRoot).Order(StringComparer.Ordinal))
+            {
+                var directory = Path.Combine(version, config.TargetPlatform);
+                if (Directory.Exists(directory)) writer.WriteLine("실제 설치 경로 " + directory);
+            }
+        }
         if (config.PortableInstallLocations is null) return;
         foreach (var key in config.PortableInstallLocations.Keys
             .Where(value => value.StartsWith(trackPrefix, SafePath.FileSystemComparison) &&
@@ -160,4 +172,8 @@ public static partial class Program
                 writer.WriteLine($"배포별 설치 경로 {key} · {location.InstallDirectory}");
         }
     }
+
+    private static string InstallServiceCompatibility(string layout, bool distribution = true) =>
+        !distribution ? "배포 서버 등록 필요" :
+        layout == "versioned" ? "지원 (versioned)" : "미지원 (서비스 운영은 versioned를 사용하세요)";
 }

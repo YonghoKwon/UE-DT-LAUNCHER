@@ -48,12 +48,17 @@ public static class LinuxFileAccess
     }
 
     internal static ulong DirectoryDevice(string path)
+        => InspectDirectory(path).Device;
+
+    internal static Identity InspectDirectory(string path)
     {
         // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         using var handle = new SafeFileHandle((IntPtr)open(path, 0x10000 | 0x20000 | 0x80000), ownsHandle: true);
         if (handle.IsInvalid) throw NativeError();
-        return Inspect(handle).Device;
+        return Inspect(handle);
     }
+
+    internal static bool CanWriteDirectory(string path) => access(path, 3) == 0; // W_OK | X_OK
 
     internal static string ResolveRealPath(string path)
     {
@@ -106,6 +111,7 @@ public static class LinuxFileAccess
     private static IOException NativeError() => new("Cannot inspect or preserve Linux file access metadata.", new Win32Exception(Marshal.GetLastPInvokeError()));
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string path, int flags);
+    [DllImport("libc")] private static extern int access(string path, int mode);
     [DllImport("libc", SetLastError = true)] private static extern IntPtr realpath(string path, IntPtr resolved);
     [DllImport("libc")] private static extern void free(IntPtr buffer);
     [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle handle, int operation);

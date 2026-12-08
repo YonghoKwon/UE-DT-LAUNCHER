@@ -1,0 +1,200 @@
+using System.Runtime.Versioning;
+using System.Text.Json;
+using UeDtLauncher.Gui;
+
+namespace UeDtLauncher;
+
+public static partial class Program
+{
+    private static async Task<int> RunInstallAdoptAsync(string[] args)
+    {
+        if (!OperatingSystem.IsLinux()) throw new CliArgumentException("설치 위치 전환은 Linux에서 사용할 수 있습니다.");
+        if (args.Length == 0 || args[0].StartsWith("--", StringComparison.Ordinal))
+            throw new CliArgumentException(InstallLocationAdoptUsage);
+        var (configPath, layout, apply) = ParseAdoptOptions(args, 1, allowApply: true);
+        return await AdoptLinuxAsync(args[0], configPath, layout, apply);
+    }
+
+    private static (string Config, string Layout, bool Apply) ParseAdoptOptions(string[] args, int start, bool allowApply)
+    {
+        string? path = null, layout = null;
+        var apply = false;
+        for (var index = start; index < args.Length; index++)
+        {
+            switch (args[index])
+            {
+                case "--config" when path is null && index + 1 < args.Length && !args[index + 1].StartsWith("--"):
+                    path = args[++index];
+                    break;
+                case "--layout" when allowApply && layout is null && index + 1 < args.Length:
+                    layout = args[++index];
+                    if (layout is not ("simple" or "versioned"))
+                        throw new CliArgumentException("--layout은 simple 또는 versioned를 지정하세요.");
+                    break;
+                case "--apply" when allowApply && !apply:
+                    apply = true;
+                    break;
+                default:
+                    throw new CliArgumentException(allowApply ? InstallLocationAdoptUsage : "doctor --verify-install --config <설정>");
+            }
+        }
+        if (string.IsNullOrWhiteSpace(path)) throw new CliArgumentException("--config에 런처 설정을 지정하세요.");
+        return (Path.GetFullPath(path), layout ?? "simple", apply);
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static async Task<int> AdoptLinuxAsync(string folder, string configPath, string layout, bool apply)
+    {
+        using var cancellation = new ConsoleCancellation();
+        var token = cancellation.Token;
+        FileLogger? logger = null;
+        var root = folder;
+        try
+        {
+            root = LinuxAdoptionPath.Normalize(folder);
+            var (config, display) = await ReadAdoptionConfigAsync(configPath, token);
+            var selection = LocalAdoptionSelection(config);
+            VersionedReleasePaths.Bind(config, selection, forLocationEdit: true);
+            var context = new LauncherUiOperationContext(false, selection.ProjectId, selection.Environment, selection.Channel,
+                selection.Platform, display.VersionPolicy, display.RequestedVersion, null);
+            var relocation = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
+            relocation.CheckAdoptionPreview(config, root, layout, selection);
+            var info = LinuxAdoptionPath.Inspect(root);
+            var candidates = PortableInstallLocation.AdoptionSources(config, selection).Where(candidate =>
+                candidate.SimpleLayout is not null || Directory.Exists(candidate.InstallDir)).ToArray();
+            var running = LinuxAdoptionPath.HasRunningApp(root, candidates.Select(candidate => candidate.InstallDir)) ||
+                candidates.Any(candidate => RuntimeStore.Observe(candidate).State is RuntimeState.Running or RuntimeState.LaunchPending);
+            var nonEmpty = info.Exists && Directory.EnumerateFileSystemEntries(root).Any();
+            var managed = nonEmpty && (candidates.Any(candidate => candidate.InstallDir == root &&
+                (File.Exists(candidate.InstallStatePath) || File.Exists(candidate.InstalledManifestPath))) ||
+                Directory.Exists(Path.Combine(root, SimpleInstallLayout.Metadata)) ||
+                IsAdoptionVersionedTree(config, selection, root));
+            if (!apply)
+            {
+                var current = config.SimpleLayout is { } simple ? simple.IsShort ? "short" : "simple" : "versioned";
+                var currentPaths = candidates.Select(candidate => candidate.InstallDir).Distinct(StringComparer.Ordinal).ToArray();
+                Console.WriteLine("현재 " + current + " · " + (currentPaths.Length == 0
+                    ? InstallDisplayPath(VersionedReleasePaths.TrackRoot(config, selection) ?? config.VersionedInstallRoot!)
+                    : string.Join(", ", currentPaths.Select(InstallDisplayPath))));
+                var state = !info.Exists ? "없음" : !nonEmpty ? "빈 폴더" : managed ? "런처 관리 폴더" : "수동 배포 파일 있음";
+                Console.WriteLine($"대상 {InstallDisplayPath(root)} · {state} · 소유자 UID {info.Owner}" +
+                    (info.Exists ? "" : $" (상위 폴더 {InstallDisplayPath(info.Anchor)})") +
+                    $" · 쓰기 {(info.Writable ? "가능" : "불가")}");
+                Console.WriteLine($"앱 {(running ? "실행 중" : "실행 감지 없음")} · service {InstallServiceCompatibility(layout)}");
+            }
+            if (nonEmpty && !managed)
+            {
+                // Check the entire manual tree before printing commands for the operator.
+                var pending = new Stack<string>();
+                pending.Push(root);
+                while (pending.TryPop(out var directory))
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (SafePath.IsReparsePoint(entry)) throw new IOException("설치 폴더에 링크가 있습니다.");
+                        if (Directory.Exists(entry)) pending.Push(entry);
+                    }
+                var quoted = LinuxAdoptionPath.Quote(root);
+                var backup = LinuxAdoptionPath.Quote(root + ".manual-backup-" + DateTime.Now.ToString("yyyyMMddHHmmssfff",
+                    System.Globalization.CultureInfo.InvariantCulture));
+                Console.WriteLine("앱(스트리밍)을 멈춘 뒤 이 폴더를 비우세요. 다음 중 하나를 실행하세요.");
+                Console.WriteLine($"mv -T --no-clobber -- {quoted} {backup}");
+                Console.WriteLine($"rm -rI --one-file-system -- {quoted}");
+                Console.WriteLine("비운 뒤 같은 명령을 다시 실행하세요.");
+                if (apply) Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log=-");
+                return apply || running ? 1 : 0;
+            }
+            if (running) throw new IOException("앱이 실행 중입니다. 앱(스트리밍)을 멈춘 뒤 다시 실행하세요.");
+            if (!apply) return 0;
+            if (!info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
+            LauncherSlotPaths.Writable(configPath);
+            logger = new FileLogger(config.LogDir);
+            var result = await relocation.AdoptAsync(root, layout, logger, token);
+            Console.WriteLine($"OK path={InstallDisplayPath(result.Path)} version={result.Version} log={InstallDisplayPath(logger.CurrentLogPath)}");
+            return 0;
+        }
+        catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+        {
+            var detail = DiagnosticRedactor.Redact(error.Message);
+            logger?.Log(LauncherLogLevel.Error, "Adopt", detail, exception: error);
+            var message = apply && logger is not null ? "" : " · " + SingleInstallLine(detail);
+            Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log={(logger is null ? "-" : InstallDisplayPath(logger.CurrentLogPath))}{message}");
+            return token.IsCancellationRequested ? 130 : 1;
+        }
+    }
+
+    private static bool IsAdoptionVersionedTree(LauncherConfig config, ReleaseSelection selection, string root)
+    {
+        var track = SafePath.ResolveInsideChecked(root, $"{selection.ProjectId}/{selection.Environment}/{selection.Channel}");
+        if (!Directory.Exists(track)) return false;
+        var target = config.CopyForSimpleWork();
+        var key = PortableInstallLocations.ShortKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform);
+        target.PortableInstallLayouts = new Dictionary<string, string>(config.PortableInstallLayouts ?? [], StringComparer.Ordinal) { [key] = root };
+        foreach (var version in Directory.EnumerateDirectories(track))
+        {
+            var release = selection with { Version = Path.GetFileName(version)! };
+            var directory = VersionedReleasePaths.StateDirectory(target, release);
+            SafePath.EnsureNoReparsePoints("/", directory);
+            if (File.Exists(Path.Combine(directory, "install-state.json"))) return true;
+        }
+        return false;
+    }
+
+    private static async Task<(LauncherConfig Config, LauncherConfig Display)> ReadAdoptionConfigAsync(string path, CancellationToken token)
+    {
+        var display = await ReadClientDisplayAsync(path, token);
+        if (display.IsManagedDeployment || display.TargetPlatform != LauncherBuildInfo.Platform ||
+            string.IsNullOrWhiteSpace(display.DistributionServerUrl))
+            throw new CliArgumentException("Linux 배포 서버에 등록한 portable 런처 설정을 사용하세요.");
+        return (await LoadClientConfigAsync(path, token, readOnly: true), display);
+    }
+
+    private static ReleaseSelection LocalAdoptionSelection(LauncherConfig config)
+    {
+        var project = config.ProjectId ?? "default";
+        var release = new ReleaseSelection(project, config.Environment, config.Channel, config.TargetPlatform,
+            config.RequestedVersion ?? "preview");
+        release.Validate();
+        return release;
+    }
+
+    private static async Task<int> VerifyPortableInstallAsync(string[] args)
+    {
+        if (!OperatingSystem.IsLinux()) throw new CliArgumentException("설치 검증은 Linux에서 사용할 수 있습니다.");
+        if (args.Count(arg => arg == "--verify-install") != 1)
+            throw new CliArgumentException("doctor --verify-install --config <설정>");
+        var (path, _, _) = ParseAdoptOptions(args.Where(arg => arg != "--verify-install").ToArray(), 0, allowApply: false);
+        using var cancellation = new ConsoleCancellation();
+        var token = cancellation.Token;
+        var (config, _) = await ReadAdoptionConfigAsync(path, token);
+        var layout = SimpleInstallLayout.Find(config, config.ProjectId ?? "default", config.TargetPlatform);
+        SimpleInstallLayout.Installation? local = null;
+        if (layout is not null)
+        {
+            try { local = layout.ReadInstallation(layout.Root); }
+            catch (Exception error) when (error is InvalidDataException or JsonException) { }
+        }
+        var selected = LocalAdoptionSelection(config);
+        if (local is not null && (local.Release with { Version = selected.Version }) == selected)
+        {
+            config.VersionPolicy = "exact";
+            config.RequestedVersion = local.Release.Version;
+        }
+        using var http = SecureHttpClientFactory.Create(config);
+        await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
+        if (!config.CatalogAuthenticated || config.SelectedRelease is null)
+            throw new InvalidDataException("검증할 서명 배포를 확인할 수 없습니다.");
+        var signed = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
+        var issues = await PortableInstallAudit.VerifyAsync(config, signed, token);
+        Console.WriteLine($"{(issues.Count == 0 ? "OK" : "FAIL")} path={InstallDisplayPath(config.InstallDir)} version={signed.Manifest.Version}");
+        if (issues.Count == 0) return 0;
+        Console.WriteLine("런처 관리 폴더가 외부에서 바뀌었습니다. 같은 설정으로 run --repair --no-launch를 실행해 다시 설치하세요.");
+        Console.WriteLine("추가 파일이나 표식 누락으로 설치가 멈추면 앱을 멈추고 별도 파일을 보관한 뒤 다시 실행하세요.");
+        foreach (var issue in issues) Console.WriteLine(SingleInstallLine(issue));
+        return 1;
+    }
+
+    private static string InstallDisplayPath(string path) => LinuxAdoptionPath.Quote(SingleInstallLine(path));
+    private static string SingleInstallLine(string value) => string.Concat(value.Select(character =>
+        char.IsControl(character) ? ' ' : character));
+}
