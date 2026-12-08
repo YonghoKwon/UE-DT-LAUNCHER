@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import subprocess
 import time
 import uuid
@@ -150,6 +151,10 @@ def prove_install_adoption(run, launcher, root, config, env, port):
     outcome = adopt(cfg, destination, apply=True)
     assert outcome.startswith("OK ") and "version=1.0.0" in outcome and len(outcome.splitlines()) == 1
     assert "런처 관리 폴더" in adopt(cfg, destination)
+    copied = area / "relocated signed folder"
+    shutil.copytree(destination, copied)
+    moved_preview = adopt(cfg, copied)
+    assert "런처 관리 폴더" in moved_preview and "rm " not in moved_preview and "mv " not in moved_preview
     assert "service 미지원" in run(launcher, "install-location", "show", "--config", cfg)
     run(launcher, "service", "--once", "--config", cfg, expected=1)
     run(launcher, "doctor", "--verify-install", "--config", cfg)

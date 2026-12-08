@@ -67,14 +67,20 @@ public static partial class Program
             var nonEmpty = info.Exists && Directory.EnumerateFileSystemEntries(root).Any();
             var managed = false;
             if (nonEmpty)
-                foreach (var candidate in candidates.Where(candidate => candidate.InstallDir == root ||
+            {
+                var rootCandidates = candidates.Where(candidate => candidate.InstallDir == root ||
                     candidate.SimpleLayout is null &&
-                    (VersionedReleasePaths.TrackRoot(candidate, candidate.SelectedRelease!) ?? candidate.VersionedInstallRoot) == root))
+                    (VersionedReleasePaths.TrackRoot(candidate, candidate.SelectedRelease!) ?? candidate.VersionedInstallRoot) == root).ToList();
+                if (rootCandidates.All(candidate => candidate.SimpleLayout is null) &&
+                    await PortableInstallAudit.ReadSimpleCandidateAsync(config, root, token) is { } detached)
+                    rootCandidates.Add(detached);
+                foreach (var candidate in rootCandidates)
                     if (await PortableInstallAudit.IsManagedAsync(candidate, selection, token))
                     {
                         managed = true;
                         break;
                     }
+            }
             if (!apply)
             {
                 var current = config.SimpleLayout is { } simple ? simple.IsShort ? "short" : "simple" : "versioned";

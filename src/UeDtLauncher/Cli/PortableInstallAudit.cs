@@ -10,6 +10,23 @@ internal static class PortableInstallAudit
 {
     private const int MaxStateBytes = 64 * 1024;
 
+    internal static async Task<LauncherConfig?> ReadSimpleCandidateAsync(LauncherConfig config, string root, CancellationToken token)
+    {
+        try
+        {
+            var marker = await ReadMarkerAsync<SimpleInstallLayout.Installation>(
+                Path.Combine(root, SimpleInstallLayout.Metadata, "identity.json"), 8192, token);
+            if (marker is null || !Guid.TryParseExact(marker.Generation, "N", out _)) return null;
+            var candidate = config.CopyForSimpleWork();
+            candidate.SimpleLayout = new(root, marker.Generation, config.StateRootDir);
+            candidate.InstallDir = root;
+            candidate.InstalledManifestPath = SimpleInstallLayout.ManifestPath(root);
+            candidate.InstallStatePath = SimpleInstallLayout.StatePath(root);
+            return candidate;
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
+    }
+
     internal static async Task<bool> IsManagedAsync(LauncherConfig candidate, ReleaseSelection track, CancellationToken token)
     {
         LauncherManifest? local;
