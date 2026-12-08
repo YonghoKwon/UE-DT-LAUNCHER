@@ -1,6 +1,6 @@
 # R8-1 실행 결과와 활성 런처 조회
 
-작업 기준은 `origin/main` `013d1607cc72b76599ab8a4eab77069f7dc2ae40`다. 제품과 회귀 시험은 `daa171fac7445d3696546503b95412a5d573a8b3`에 있다. 회사 서버, 실제 UE 패키지, Release는 작업 범위에서 제외했다.
+작업 기준은 `origin/main` `013d1607cc72b76599ab8a4eab77069f7dc2ae40`다. 최초 구현은 `daa171fac7445d3696546503b95412a5d573a8b3`, Windows 표준 핸들을 보완한 게시본은 `0831ecf72e8178e5ccf4c1f2955067ae8d75d876`이다. 회사 서버, 실제 UE 패키지, Release는 작업 범위에서 제외했다.
 
 ## 구현
 
@@ -20,13 +20,14 @@
 | 게이트 | 결과와 재현 |
 |---|---|
 | Windows Release | `.NET SDK 8.0.428`의 `dotnet restore UeDtLauncher.sln` 후 `dotnet build UeDtLauncher.sln -c Release --no-restore`. 경고 0, 오류 0. |
-| Windows 전체 시험 | PASS 2,366개, 실패 0개, 건너뜀 0개. `dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build`, 9분 18초. |
-| Windows 게시본 회귀 | 첫 실행에서 즉시 종료 0/42는 통과했다. 래퍼 후손은 런처 CLI가 종료된 뒤에도 호스트에 상속된 호출자 파이프가 남아 stdout 수신이 지연됐다. 호출자 표준 핸들의 상속을 호스트 생성 시에만 막는 수정 후 재검증 중이다. |
+| Windows 전체 시험 | 최초 구현 후보 PASS 2,366개, 실패 0개, 건너뜀 0개. `dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build`, 9분 18초. 후속 표준 핸들 수정은 게시본 집중 회귀로 확인했다. |
+| Windows 게시본 회귀 | `tools/test-launch-observation.py` 3개 통과, 게시 EXE SHA-256 `b902d6b29f9c45642e88e6d78c3d8c1940d3119db851830f92307c99ef386fb3`. 첫 실행에서 즉시 종료 0/42는 통과했다. 래퍼 후손의 호스트에 상속된 호출자 파이프로 stdout 수신이 지연됐다. 상속을 호스트 생성 시에만 막은 뒤 래퍼 후손과 함께 세 사례가 통과했다. |
 | Linux 전체 시험 | PASS 2,359개, 실패 0개, Windows 전용 1개 건너뜀. Linux x64 비root SDK 8.0.428 Release 경고 0, 오류 0. Docker 초기 overlay에서는 권위 저장소 파일시스템 제약에 걸렸다. 첫 볼륨 재실행은 SkiaSharp 의존 파일 누락으로 중단됐다. CI와 같은 글꼴·렌더링 패키지와 로컬 ext 계열 볼륨을 사용한 정식 전체 재실행이 통과했다. |
-| Rocky 8.4 비root | PASS 7개. 후보 게시 파일 SHA-256 `fe8371d8a5173490d6801a1ec44716b6e7887bd5b6b5a21279b0f107feaddc33`. glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, 네트워크 none의 로컬 TLS·SSH. `python3.12 tools/test-launch-observation.py --launcher <게시 런처> --ssh-config <격리 설정>`으로 즉시 종료 0/42, SIGTERM, 래퍼 후손, 긴 실행의 SSH 종료 뒤 생존, 실행 비트 누락, 잘못된 shebang을 검증했다. |
+| Rocky 8.4 비root | PASS 7개. 보완 후보 게시 파일 SHA-256 `9036cf1d527d63897408dc9042060fd33ac89c676ad738228c5a32d12b2a68d7`. glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, 네트워크 none의 로컬 TLS·SSH. `python3.12 tools/test-launch-observation.py --launcher <게시 런처> --ssh-config <격리 설정>`으로 즉시 종료 0/42, SIGTERM, 래퍼 후손, 긴 실행의 SSH 종료 뒤 생존, 실행 비트 누락, 잘못된 shebang을 검증했다. |
 | 구형 고정 실행 파일 | PASS. Rocky 합성 서버의 `tools/test-launcher-self-update.py --company-portable`에서 1.1.4 `e717499f3c89a126d08a575ae3e33f4bacc3c022`가 1.1.6 후보를 준비·적용했다. 기존 기본 EXE의 `--build-info`가 활성 빌드를 표시했다. 같은 설치 상태에서 `ee3ec995` 기본 EXE로 `status` 미지원 오류를 확인한 뒤 1.1.6 기본 EXE로 교체했다. `--active-launcher-path`와 위임된 `doctor --summary`가 활성 경로와 빌드를 표시했고 슬롯 상태 파일의 바이트가 일치했다. |
+| 서명 슬롯 조회·권한 재확인 | PASS. Rocky와 Windows에서 `tools/test-launcher-self-update.py --observe-status`의 대표 회귀를 통과했다. Windows 비상승 세션에서 합성 staging DACL에 추가한 쓰기 권한을 제거하고 PID 60824의 [다시 확인]을 UI 자동화로 눌렀다. 같은 PID에서 후보 준비, 정상 종료 후 다음 시작 시 활성화, 이후 조회의 대기 판본 보존까지 확인했다. 첫 Windows 시도는 진단의 `result`와 `reason`을 잘못 대조했고 다음 시도는 권한 안내 창을 닫아도 본체가 종료된다고 가정했다. 테스트가 두 값을 구분하고 안내 창과 본체를 각각 닫도록 수정했다. Rocky 첫 대표 회귀는 아카이브 빌드에 시험용 종료 액터의 SHA 속성이 빠져 중단됐고, 액터에도 같은 후보 SHA를 넣어 통과했다. |
 | 문서·diff | PASS. `python tools/check-documentation.py`에 문서 83개, 로컬 링크 803개, 대화형 명령 검사 포함. `python tools/test-markdown-anchors.py` 15개와 `git diff --check` 통과. |
-| PR CI | [첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956631166)의 Ubuntu 빠른 시험에서 Python 표준 스트림 초기화와 파일 인코딩 지정 누락을 발견하고 수정했다. [두 번째 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956892772)의 Linux 준비 회귀는 기존 합성 성공 앱이 시작 직후 종료해 실패했다. 합성 성공 앱의 수명을 늘렸고 종료·설치·복구 검증은 보존했다. |
+| PR CI | [첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956631166)의 Ubuntu 빠른 시험에서 Python 표준 스트림 초기화와 파일 인코딩 지정 누락을 발견하고 수정했다. [두 번째 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956892772)의 Linux 준비 회귀는 기존 합성 성공 앱이 시작 직후 종료해 실패했다. 합성 앱의 수명을 늘렸고 종료·설치·복구 검증은 보존했다. 수정 후 Rocky에서 `tools/test-intranet-auth.py --readiness-proof --defer-promotion`을 통과했다. [PR #128 체크](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 최신 head의 Windows·Ubuntu 결과를 확인한다. |
 
 ## 변경된 시험과 검토 항목
 
@@ -41,4 +42,4 @@
 
 구형 고정 실행 파일의 명령 집합은 승인된 새 고정 실행 파일을 준비한 뒤 갱신된다. 현지 결과의 UTC 병기와 포터블 설정 키는 CLI·설정 레퍼런스에 반영했다. 회사 반영 절차의 통합은 R8-4 범위다.
 
-정리 대상은 로컬 시험 전용 임시 게시본·TRX·로그와 `uedt-r81-rocky-proof:local` 이미지다. 런타임·구형 실행 파일 시험 컨테이너는 종료 시 자동 제거했고 서명 키와 권위 저장소를 원격에 올리지 않았다.
+정리 대상은 `%TEMP%/uedt-r81-win`과 `%TEMP%/uedt-r81-linux-validation`의 시험 전용 게시본·TRX·로그, `uedt-r81-rocky-proof:local` 이미지다. 런타임·구형 실행 파일 시험 컨테이너는 종료 시 자동 제거했고 서명 키와 권위 저장소를 원격에 올리지 않았다.

@@ -37,7 +37,7 @@ def wait_for(check, seconds=60):
     raise TimeoutError("Fixture did not reach the expected state")
 
 
-def window_for(executable):
+def window_for(executable, *, main_only=False):
     from ctypes import wintypes
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -48,12 +48,16 @@ def window_for(executable):
     user.IsWindowVisible.argtypes = [wintypes.HWND]
     user.IsWindowEnabled.argtypes = [wintypes.HWND]
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user.GetWindow.restype = wintypes.HWND
     found = []
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     @callback
     def inspect(window, _):
         if not user.IsWindowVisible(window) or not user.IsWindowEnabled(window):
+            return True
+        if main_only and user.GetWindow(window, 4):  # GW_OWNER: skip the update-folder dialog.
             return True
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(window, ctypes.byref(pid))
@@ -73,9 +77,9 @@ def window_for(executable):
     return found[0] if found else None
 
 
-def close_window(executable):
+def close_window(executable, *, main_only=False):
     from ctypes import wintypes
-    window = wait_for(lambda: window_for(executable))
+    window = wait_for(lambda: window_for(executable, main_only=main_only))
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -115,7 +119,7 @@ def reserve_windows_pipe(preferences):
     return lambda: kernel.CloseHandle(handle)
 
 
-def invoke_folder_recheck(pid):
+def invoke_update_folder_button(pid, automation_id):
     script = """
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -123,7 +127,7 @@ $root = [Windows.Automation.AutomationElement]::RootElement
 $byProcess = [Windows.Automation.PropertyCondition]::new(
     [Windows.Automation.AutomationElement]::ProcessIdProperty, __PID__)
 $byId = [Windows.Automation.PropertyCondition]::new(
-    [Windows.Automation.AutomationElement]::AutomationIdProperty, 'update-folders-check')
+    [Windows.Automation.AutomationElement]::AutomationIdProperty, '__AUTOMATION_ID__')
 $deadline = [DateTime]::UtcNow.AddSeconds(20)
 do {
     foreach ($window in $root.FindAll([Windows.Automation.TreeScope]::Children, $byProcess)) {
@@ -136,13 +140,13 @@ do {
     Start-Sleep -Milliseconds 150
 } while ([DateTime]::UtcNow -lt $deadline)
 exit 82
-""".replace("__PID__", str(pid))
+""".replace("__PID__", str(pid)).replace("__AUTOMATION_ID__", automation_id)
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                             capture_output=True, timeout=35)
     if result.returncode:
-        raise RuntimeError(f"Could not invoke the owned launcher's folder recheck ({result.returncode})")
+        raise RuntimeError(f"Could not invoke the owned launcher's {automation_id} button ({result.returncode})")
 
 
 def processes_for(executable):
@@ -486,21 +490,35 @@ def main():
                 staging = portable / "staging" / "launcher"
                 staging.mkdir(parents=True)
                 group = "*S-1-5-32-545"
-                subprocess.run(["icacls", staging, "/grant", group + ":(W)"], check=True, capture_output=True)
+
+                def blocked_folder_reported():
+                    report = json.loads(run(launcher, "doctor", "--summary", "--config", config, "--format", "json"))
+                    update = report["launcherUpdate"]
+                    return update["reason"] == "protected-path" and update["result"] == "failed"
+
+                blocked = None
                 try:
-                    start()
-                    blocked = launches[-1]
-                    wait_for(lambda: update_diagnostic(launcher) == "protected-path")
-                    assert not state().get("pending") and blocked.poll() is None
+                    subprocess.run(["icacls", staging, "/grant", group + ":(W)"], check=True, capture_output=True)
+                    try:
+                        start()
+                        blocked = launches[-1]
+                        wait_for(blocked_folder_reported)
+                        assert not state().get("pending") and blocked.poll() is None
+                    finally:
+                        subprocess.run(["icacls", staging, "/remove:g", group], check=True, capture_output=True)
+                    invoke_update_folder_button(blocked.pid, "update-folders-check")
+                    wait_for(lambda: (state().get("pending") or {}).get("version") == second)
+                    assert blocked.poll() is None and build() == old
+                    assert update_diagnostic(launcher, online=True) == "ready"
+                    invoke_update_folder_button(blocked.pid, "update-folders-close")
+                    close_window(launcher, main_only=True)
+                    assert blocked.wait(15) == 0
+                    assert update_diagnostic(launcher, online=True) == "ready"
+                    print(f"PASS Windows same-PID folder recheck ({blocked.pid})")
                 finally:
-                    subprocess.run(["icacls", staging, "/remove:g", group], check=True, capture_output=True)
-                invoke_folder_recheck(blocked.pid)
-                wait_for(lambda: (state().get("pending") or {}).get("version") == second)
-                assert blocked.poll() is None and build() == old
-                assert update_diagnostic(launcher, online=True) == "ready"
-                close_window(launcher)
-                assert blocked.wait(15) == 0
-                assert update_diagnostic(launcher, online=True) == "ready"
+                    if blocked is not None and blocked.poll() is None:
+                        blocked.terminate()
+                        blocked.wait(15)
             else:
                 gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
