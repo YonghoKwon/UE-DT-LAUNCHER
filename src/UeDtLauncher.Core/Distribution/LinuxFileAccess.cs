@@ -92,6 +92,12 @@ public static class LinuxFileAccess
 
     internal static void PublishEntry(string source, string target) => PublishDirectory(source, target, replaceEmpty: false);
 
+    internal static void ExchangeEntries(string first, string second)
+    {
+        if (renameat2(-100, first, -100, second, 2u) != 0)
+            throw new IOException("두 경로를 원자적으로 교체할 수 없습니다.", new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Account
     {

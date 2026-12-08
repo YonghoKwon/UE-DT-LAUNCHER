@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace UeDtLauncher.Gui;
@@ -12,27 +13,26 @@ internal sealed partial class PortableInstallLocation
         private readonly LauncherConfig target;
         private readonly FileLogger log;
         private readonly AdoptionWork owner;
-        private readonly bool restarting;
         private readonly LinuxFileAccess.Identity? originalRoot;
+        private readonly List<Publication> published = [];
         private string? stateWork;
         private ManifestDocument? signedManifest;
-        private bool publishing;
+        private sealed record Entry(string Relative, LinuxFileAccess.Identity Identity, long Length, DateTime LastWrite);
+        private sealed record Publication(string From, string To, Entry[] Inventory);
         internal bool Complete { get; set; }
 
-        internal AdoptionStage(string root, LauncherConfig target, FileLogger log, AdoptionWork owner, bool restarting)
+        internal AdoptionStage(string root, LauncherConfig target, FileLogger log, AdoptionWork owner)
         {
             this.root = root;
             this.target = target;
             this.log = log;
             this.owner = owner;
-            this.restarting = restarting;
             var destination = LinuxAdoptionPath.Inspect(root);
             originalRoot = destination.Exists ? LinuxFileAccess.InspectDirectory(root) : null;
             var parent = Path.GetDirectoryName(root)!;
             SafePath.EnsureNoReparsePoints("/", parent);
             Directory.CreateDirectory(parent);
-            work = owner.Create(destination.Exists ? root : parent, publishing: restarting);
-            publishing = restarting;
+            work = owner.Create(destination.Exists ? root : parent);
             payload = Path.Combine(work, "payload");
             stateTarget = Path.GetDirectoryName(RuntimeStore.RecordPath(target))!;
         }
@@ -46,7 +46,7 @@ internal sealed partial class PortableInstallLocation
             return Directory.EnumerateFileSystemEntries(root).Any(path => path != work);
         }
 
-        internal async Task PrepareAsync(ManifestDocument signed, CancellationToken token)
+        internal async Task PrepareAsync(ManifestDocument signed, HttpClient http, CancellationToken token)
         {
             signedManifest = signed;
             stateWork = owner.Create(target.StateRootDir);
@@ -55,29 +55,37 @@ internal sealed partial class PortableInstallLocation
             Directory.CreateDirectory(payload);
             var install = target.SimpleLayout is null ? SafePath.ResolveInside(payload, target.SelectedRelease!.ReleaseId) : payload;
             Directory.CreateDirectory(install);
-            var build = target.CopyForSimpleWork();
-            build.SimpleLayout = null;
-            if (target.SimpleLayout is { } destinationLayout && target.PortableInstallLocations is { } locations)
+            var manifest = signed.Manifest;
+            DiskSpace.EnsureAvailable(install, manifest.Files.Sum(file => file.Size), (stage, message) => log.Log(stage, message));
+            AdoptionBoundary.Value?.Invoke("download", install);
+            await BoundedFileWorkers.RunAsync(manifest.Files.Count, target.Performance.DownloadConcurrency, async (index, ct) =>
             {
-                // This stage is private and sits inside the same authorized simple
-                // destination. Keep all other reservations in the detached engine.
-                build.PortableInstallLocations = new Dictionary<string, PortableInstallLocationOverride>(locations, SafePath.FileSystemComparer);
-                build.PortableInstallLocations.Remove(destinationLayout.LocationKey(target.SelectedRelease!));
-            }
-            build.RuntimeData = null;
-            build.InstallDir = install;
-            build.StagingDir = Path.Combine(work, "download");
-            build.SimpleResumeCacheDirectory = Path.Combine(work, "resume-cache");
-            build.BackupDir = Path.Combine(work, "engine", "backups");
-            build.InstallStatePath = Path.Combine(work, "engine", "install-state.json");
-            build.InstalledManifestPath = Path.Combine(work, "engine", "installed-manifest.json");
-            build.AppPidPath = Path.Combine(work, "engine", "app.pid");
-            var files = new Dictionary<string, string>(StringComparer.Ordinal);
-            using var engine = new LauncherEngine(build, progress => { if (progress.Stage == "Download") AdoptionBoundary.Value?.Invoke("download", install); },
-                fileLogger: log, echoToConsole: false);
-            using (var prepared = await engine.PrepareAsync(token))
-                engine.MaterializeSimpleStage(prepared, files, token);
-            var installState = engine.CreateInstallState(signed.Manifest, signed.Json, null, new Dictionary<string, string>(), []);
+                var file = manifest.Files[index];
+                var path = SafePath.ResolveInsideChecked(install, file.Path);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                using var response = await http.GetAsync(LauncherEngine.ResolveDownloadUri(target, manifest, file),
+                    HttpCompletionOption.ResponseHeadersRead, ct);
+                HttpFailures.EnsureSuccess(response);
+                await using var input = await response.Content.ReadAsStreamAsync(ct);
+                await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                var buffer = new byte[81920];
+                long size = 0;
+                int read;
+                while ((read = await input.ReadAsync(buffer, ct)) != 0)
+                {
+                    size = checked(size + read);
+                    if (size > file.Size) throw new InvalidDataException("파일 크기가 서명 Manifest와 일치하지 않습니다.");
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct);
+                }
+                await output.FlushAsync(ct);
+                output.Flush(flushToDisk: true);
+                LauncherEngine.TryMarkExecutable(path, file.Executable);
+            }, token);
+            var installState = new InstallState
+            {
+                Version = manifest.Version, Channel = manifest.Channel, Environment = target.Environment,
+                Platform = manifest.Platform, ManifestSha256 = ResumeCache.Digest(signed.Json)
+            };
             var check = target.CopyForSimpleWork();
             check.InstallDir = install;
             if (target.SimpleLayout is { } simple)
@@ -85,16 +93,16 @@ internal sealed partial class PortableInstallLocation
                 check.SimpleLayout = simple with { Root = install, StateDirectory = state };
                 check.InstalledManifestPath = SimpleInstallLayout.ManifestPath(install);
                 check.InstallStatePath = SimpleInstallLayout.StatePath(install);
-                simple.MarkStage(build, Guid.NewGuid().ToString("N"), signed.Json, installState, files);
+                simple.MarkStage(check, Guid.NewGuid().ToString("N"), signed.Json, installState, new(StringComparer.Ordinal));
             }
             else
             {
                 check.InstalledManifestPath = Path.Combine(state, "installed-manifest.json");
                 check.InstallStatePath = Path.Combine(state, "install-state.json");
-                await JsonFiles.WriteAsync(check.InstalledManifestPath, signed.Manifest, overwrite: false, token);
-                await JsonFiles.WriteAsync(check.InstallStatePath, installState, overwrite: false, token);
+                WriteNew(check.InstalledManifestPath, manifest);
+                WriteNew(check.InstallStatePath, installState);
             }
-            RuntimeStatePersistence.WriteSnapshot(Path.Combine(state, "runtime-state.json"), new RuntimeRecord
+            WriteNew(Path.Combine(state, "runtime-state.json"), new RuntimeRecord
             {
                 InstallationId = RuntimeStore.InstallationId(target), State = RuntimeState.Quiescent, Origin = "new-install"
             });
@@ -113,32 +121,29 @@ internal sealed partial class PortableInstallLocation
         {
             LinuxAdoptionPath.RequireSafeTarget(root);
             LinuxAdoptionPath.Inspect(root);
-            if (!restarting && DestinationHasFiles())
+            AdoptionBoundary.Value?.Invoke("before-publish", root);
+            if (DestinationHasFiles())
                 throw new IOException("설치 폴더에 새 파일이 있습니다. 파일을 보존했습니다.");
-            // The marker authorizes cleanup and identifies an interrupted publication.
-            // No progress or deployment state is reused: a restart prepares every file again.
             owner.MarkPublishing(work);
-            publishing = true;
             if (originalRoot is { } original)
             {
                 var entries = Directory.EnumerateFileSystemEntries(payload)
-                    .OrderByDescending(path => Path.GetFileName(path) == SimpleInstallLayout.Metadata).ToArray();
+                    .Order(StringComparer.Ordinal).ToArray();
                 foreach (var entry in entries)
                 {
                     token.ThrowIfCancellationRequested();
                     RequireIdentity(root, original);
-                    SafePath.EnsureNoReparsePoints("/", entry);
                     var destination = Path.Combine(root, Path.GetFileName(entry));
-                    if (!restarting || !EntryExists(destination)) LinuxFileAccess.PublishEntry(entry, destination);
+                    Move(entry, destination);
                 }
                 RequireIdentity(root, original);
             }
-            else LinuxFileAccess.PublishEntry(payload, root);
+            else Move(payload, root);
 
             var state = Path.Combine(stateWork!, "state");
             SafePath.EnsureNoReparsePoints("/", stateTarget);
             Directory.CreateDirectory(Path.GetDirectoryName(stateTarget)!);
-            if (!restarting || !Directory.Exists(stateTarget)) LinuxFileAccess.PublishEntry(state, stateTarget);
+            Move(state, stateTarget);
             AdoptionBoundary.Value?.Invoke("published", target.InstallDir);
             VerifyPublished(token);
             RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(stateTarget)!);
@@ -150,7 +155,7 @@ internal sealed partial class PortableInstallLocation
         private void VerifyPublished(CancellationToken token)
         {
             if (originalRoot is { } identity) RequireIdentity(root, identity);
-            if (WorkInsideDestination) _ = owner.ValidateTree(work);
+            if (WorkInsideDestination) _ = owner.MayHavePublished(work);
             var findings = PortableInstallAudit.InspectAsync(target, signedManifest!, token,
                 WorkInsideDestination ? work : null).GetAwaiter().GetResult();
             if (RuntimeStore.Read(target) is not { State: RuntimeState.Quiescent, Origin: "new-install" } ||
@@ -165,21 +170,72 @@ internal sealed partial class PortableInstallLocation
 
         public void Dispose()
         {
-            // A failed publication leaves its owner-marked work available for cleanup on
-            // the next attempt. The live installation is never recursively cleaned.
-            if (publishing && !Complete) return;
-            Cleanup(() => owner.Remove(work));
-            if (stateWork is not null) Cleanup(() => owner.Remove(stateWork));
+            if (Complete)
+            {
+                Preserve(() => owner.ParkCompleted(work, Path.GetDirectoryName(root)!));
+                if (stateWork is not null) Preserve(() => owner.ParkCompleted(stateWork, target.StateRootDir));
+                return;
+            }
+            for (var i = published.Count - 1; i >= 0; i--)
+            {
+                var item = published[i];
+                Preserve(() =>
+                {
+                    if (!item.Inventory.SequenceEqual(Inventory(item.To))) return;
+                    LinuxFileAccess.PublishEntry(item.To, item.From);
+                    if (!item.Inventory.SequenceEqual(Inventory(item.From)))
+                        LinuxFileAccess.PublishEntry(item.From, item.To);
+                });
+            }
         }
 
-        private void Cleanup(Action action)
+        private void Preserve(Func<string> action) => Preserve(() => log.Log("Adopt", "작업 파일 보관 위치 " + action()));
+
+        private void Preserve(Action action)
         {
             try { action(); }
             catch (Exception error) when (LauncherUpdateStartup.Expected(error))
-            { log.Log(LauncherLogLevel.Warning, "Adopt", "설치 작업 폴더를 보존했습니다. 작업 폴더의 상태를 확인하세요.", exception: error); }
+            { log.Log(LauncherLogLevel.Warning, "Adopt", "설치 작업 파일을 보존했습니다.", exception: error); }
         }
 
-        private static bool EntryExists(string path) => File.Exists(path) || Directory.Exists(path) || SafePath.IsReparsePoint(path);
+        private void Move(string from, string to)
+        {
+            var item = new Publication(from, to, Inventory(from));
+            SafePath.EnsureNoReparsePoints("/", Path.GetDirectoryName(to)!);
+            LinuxFileAccess.PublishEntry(from, to);
+            published.Add(item);
+            AdoptionBoundary.Value?.Invoke("moved", to);
+        }
+
+        private static Entry[] Inventory(string root)
+        {
+            var items = new List<Entry>();
+            var pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.TryPop(out var path))
+            {
+                SafePath.EnsureNoReparsePoints("/", path);
+                var relative = Path.GetRelativePath(root, path);
+                if (Directory.Exists(path))
+                {
+                    items.Add(new(relative, LinuxFileAccess.InspectDirectory(path), 0, Directory.GetLastWriteTimeUtc(path)));
+                    foreach (var child in Directory.EnumerateFileSystemEntries(path)) pending.Push(child);
+                }
+                else
+                {
+                    using var input = LinuxFileAccess.OpenRegularRead(path);
+                    items.Add(new(relative, LinuxFileAccess.Inspect(input.SafeFileHandle), input.Length, File.GetLastWriteTimeUtc(path)));
+                }
+            }
+            return items.OrderBy(item => item.Relative, StringComparer.Ordinal).ToArray();
+        }
+
+        private static void WriteNew<T>(string path, T value)
+        {
+            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+            JsonSerializer.Serialize(output, value, JsonFiles.Options);
+            output.Flush(flushToDisk: true);
+        }
 
         private static void RequireIdentity(string path, LinuxFileAccess.Identity expected)
         {

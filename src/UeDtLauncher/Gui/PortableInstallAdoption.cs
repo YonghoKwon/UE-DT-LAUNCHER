@@ -7,19 +7,17 @@ namespace UeDtLauncher.Gui;
 internal sealed partial class PortableInstallLocation
 {
     internal static readonly AsyncLocal<Action<string, string>?> AdoptionBoundary = new();
+    internal sealed class AdoptionInterruptedException : IOException { }
 
     [SupportedOSPlatform("linux")]
-    internal async Task<(string Path, string Version)> AdoptAsync(
+    internal async Task<(string Path, string Version, bool Already)> AdoptAsync(
         string root, string layout, FileLogger log, CancellationToken token)
     {
         EnsureUnchanged();
         var source = ReadConfiguration();
-        using var lane = RuntimeServiceState.Lock(source);
-        var work = new AdoptionWork(source.StateRootDir, _physicalConfigPath, root, layout);
-        var stale = AdoptionWork.Paths(source.StateRootDir, _physicalConfigPath, root, layout).ToArray();
-        var restartedPublication = stale.Select(work.ValidateTree).ToArray().Any(published => published);
+        RequireNoInterruptedWork();
         using var http = SecureHttpClientFactory.Create(source);
-        await CatalogResolver.ResolveAsync(source, http, log: null, token, forLocationEdit: true);
+        await CatalogResolver.ResolveAsync(source, http, log: null, token, forLocationEdit: true, readOnly: true);
         if (!source.CatalogAuthenticated || source.SelectedRelease is not { } release || source.Packages.Count != 0)
             throw new InvalidDataException("선택한 서명 파일 배포를 확인할 수 없습니다.");
         var manifest = await ManifestDownloader.DownloadAsync(source, http, cancellationToken: token);
@@ -30,15 +28,18 @@ internal sealed partial class PortableInstallLocation
         var simpleKey = PortableInstallLocations.TrackSimpleKey(release.ProjectId, release.Environment, release.Channel, release.Platform);
         var versioned = layout == "versioned";
         var targetPath = versioned ? ResolveDestination(root, release).Directory : root;
-        var generation = PortableInstallLocations.PathIdentity(JsonSerializer.Serialize(
-            new[] { _physicalConfigPath, root, layout, release.ReleaseId, ResumeCache.Digest(manifest.Json) }));
-        if (restartedPublication && source.InstallDir == targetPath)
+        var sameLocation = source.InstallDir == targetPath &&
+            (versioned ? source.SimpleLayout is null : source.SimpleLayout is { IsShort: false });
+        if (sameLocation)
         {
-            foreach (var stalePath in stale) work.Remove(stalePath);
-            if ((await PortableInstallAudit.VerifyAsync(source, manifest, token)).Count != 0)
+            if ((await PortableInstallAudit.VerifyAsync(source, manifest, token)).Count == 0)
+                return (source.InstallDir, release.Version, true);
+            if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
                 throw new InvalidDataException("게시한 설치가 서명 배포와 일치하지 않습니다. 파일을 보존했습니다.");
-            return (source.InstallDir, release.Version);
         }
+        using var lane = RuntimeServiceState.Lock(source);
+        RequireNoInterruptedWork();
+        var generation = Guid.NewGuid().ToString("N");
         var requiresServiceTransfer = RuntimeServiceState.Read(source);
         if (requiresServiceTransfer is not null)
         {
@@ -50,7 +51,7 @@ internal sealed partial class PortableInstallLocation
 
         var sources = AdoptionSources(source, release).ToArray();
         var paths = VersionedPaths(source).Concat(sources.Where(item =>
-                item.InstallDir != targetPath || File.Exists(item.InstallStatePath))
+                item.InstallDir != targetPath || !sameLocation && File.Exists(item.InstallStatePath))
             .SelectMany(item => new ProtectedInstallPath[]
             {
                 new("기존 설치 폴더", item.InstallDir), new("기존 직전 보관 폴더", item.SimpleLayout?.Previous)
@@ -111,12 +112,10 @@ internal sealed partial class PortableInstallLocation
             }
 
             EnsureUnchanged();
-            // Carry the incomplete-publication indication forward before removing the old
-            // work. No prepared bytes from any old work directory are used.
-            using var stage = new AdoptionStage(root, target, log, work, restartedPublication);
-            foreach (var stalePath in stale) work.Remove(stalePath);
+            var work = new AdoptionWork(source.StateRootDir, _physicalConfigPath, root, layout);
+            using var stage = new AdoptionStage(root, target, log, work);
             CheckEmpty(stage);
-            await stage.PrepareAsync(manifest, token);
+            await stage.PrepareAsync(manifest, http, token);
             var authority = ReadConfiguration();
             await CatalogResolver.ResolveAsync(authority, http, log: null, token, forLocationEdit: true);
             var confirmed = await ManifestDownloader.DownloadAsync(authority, http, cancellationToken: token);
@@ -136,7 +135,7 @@ internal sealed partial class PortableInstallLocation
             }));
             stage.Complete = true;
             log.Log(LauncherLogLevel.Information, "Adopt", "서명된 설치를 확인하고 설정을 전환했습니다.", version: release.Version);
-            return (target.InstallDir, release.Version);
+            return (target.InstallDir, release.Version, false);
         }
         finally
         {
@@ -151,7 +150,7 @@ internal sealed partial class PortableInstallLocation
                 throw new IOException("로컬 고정 드라이브의 폴더를 선택해 주세요.");
             if (!info.Writable)
                 throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
-            if (!restartedPublication && stage.DestinationHasFiles())
+            if (stage.DestinationHasFiles())
                 throw new IOException("설치 폴더에 기존 파일이 있습니다. 앱을 멈추고 폴더를 비운 뒤 다시 실행하세요.");
             if (target.SimpleLayout is { } folder)
             {
@@ -160,6 +159,12 @@ internal sealed partial class PortableInstallLocation
             }
             if (LinuxAdoptionPath.HasRunningApp(root, sources.Select(item => item.InstallDir)))
                 throw new IOException("앱이 실행 중입니다. 앱(스트리밍)을 멈춘 뒤 다시 실행하세요.");
+        }
+
+        void RequireNoInterruptedWork()
+        {
+            if (AdoptionWork.Paths(source.StateRootDir, _physicalConfigPath, root, layout).Any())
+                throw new AdoptionInterruptedException();
         }
     }
 

@@ -236,7 +236,6 @@ internal sealed partial class PortableInstallLocation
             Share = FileShare.None, BufferSize = 4096, Options = FileOptions.WriteThrough };
         if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         var created = false;
-        var keepBackup = false;
         try
         {
             using (var output = new FileStream(temporary, options))
@@ -262,23 +261,15 @@ internal sealed partial class PortableInstallLocation
             }
             catch when (OperatingSystem.IsLinux() && backup is not null)
             {
-                keepBackup = true;
                 PortableConfigGeneration.RequireCurrentLinuxFile(_physicalConfigPath, replacement!);
-                File.Move(backup, _physicalConfigPath, overwrite: true);
+                LinuxFileAccess.ExchangeEntries(backup, _physicalConfigPath);
                 RuntimeStatePersistence.FlushLinuxDirectory(directory);
                 throw;
             }
         }
         finally
         {
-            if (created && File.Exists(temporary)) File.Delete(temporary);
-            if (!keepBackup && backup is not null && File.Exists(backup))
-            {
-                // Backup cleanup must not turn a successfully committed configuration into a failed apply.
-                try { File.Delete(backup); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
+            if (publish is null && created && File.Exists(temporary)) File.Delete(temporary);
         }
     }
 

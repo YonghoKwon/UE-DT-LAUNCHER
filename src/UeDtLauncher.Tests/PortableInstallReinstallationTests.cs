@@ -111,6 +111,8 @@ public sealed class PortableInstallReinstallationTests
     [InlineData("adopt-kill-verify", true, false, true)]
     [InlineData("adopt-kill-before-configuration", true, false, true)]
     [InlineData("adopt-operator-file", true, false, true)]
+    [InlineData("adopt-before-publish-file", true, false, true)]
+    [InlineData("adopt-mid-publish-collision", true, false, true)]
     [InlineData(null, true, true, true)]
     [InlineData(null, true, true, true, "profile")]
     [InlineData(null, true, true, true, "streaming")]
@@ -307,6 +309,7 @@ public sealed class PortableInstallReinstallationTests
             var originalRuntime = await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source));
             if (interruptAt?.StartsWith("adopt-kill-", StringComparison.Ordinal) == true)
             {
+                if (!OperatingSystem.IsLinux()) return;
                 var boundary = interruptAt["adopt-kill-".Length..];
                 var destination = Path.Combine(root, "interrupted-simple");
                 Directory.CreateDirectory(destination);
@@ -329,6 +332,19 @@ public sealed class PortableInstallReinstallationTests
                 Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
                 var previousWork = Assert.Single(Directory.EnumerateDirectories(destination, ".uedt-adopt-*"));
                 Assert.Equal(boundary == "before-configuration", File.Exists(Path.Combine(destination, "game.exe")));
+                var paths = PortableInstallLocation.InterruptedAdoptionPaths(source, configPath, destination, "simple", configuredDestination: false);
+                Assert.NotEmpty(paths);
+                Assert.Equal(1, await Program.MainAsync(launcherArgs));
+                Assert.True(Directory.Exists(previousWork));
+                Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
+                foreach (var path in paths)
+                {
+                    var backup = path != destination && SafePath.IsInside(destination, path, StringComparison.Ordinal)
+                        ? Path.Combine(root, Path.GetFileName(path) + ".operator-backup")
+                        : path + ".operator-backup";
+                    Directory.Move(path, backup);
+                }
+                Directory.CreateDirectory(destination);
                 var downloads = 0;
                 var observer = PortableInstallLocation.AdoptionBoundary.Value;
                 try
@@ -349,6 +365,36 @@ public sealed class PortableInstallReinstallationTests
                 var activatedBytes = await File.ReadAllBytesAsync(configPath);
                 Assert.False(originalBytes.AsSpan().SequenceEqual(activatedBytes));
                 Assert.Equal(0, await Program.MainAsync(["doctor", "--verify-install", "--config", configPath]));
+                return;
+            }
+            if (interruptAt is "adopt-before-publish-file" or "adopt-mid-publish-collision")
+            {
+                var destination = Directory.CreateDirectory(Path.Combine(root, "publication-collision")).FullName;
+                var userFile = Path.Combine(destination, "game.exe");
+                var hook = PortableInstallLocation.AdoptionBoundary.Value;
+                var phaseToChange = interruptAt == "adopt-before-publish-file" ? "before-publish" : "moved";
+                var injected = false;
+                try
+                {
+                    PortableInstallLocation.AdoptionBoundary.Value = (phase, _) =>
+                    {
+                        if (phase != phaseToChange || injected) return;
+                        File.WriteAllText(userFile, "operator data");
+                        injected = true;
+                    };
+                    Assert.Equal(1, await Program.MainAsync(["install-location", "adopt", destination,
+                        "--config", configPath, "--apply"]));
+                }
+                finally { PortableInstallLocation.AdoptionBoundary.Value = hook; }
+                Assert.True(injected);
+                Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
+                Assert.Equal("operator data", await File.ReadAllTextAsync(userFile));
+                Assert.False(Directory.Exists(Path.Combine(destination, ".uedt-simple")));
+                if (phaseToChange == "moved")
+                {
+                    var work = Assert.Single(Directory.EnumerateDirectories(destination, ".uedt-adopt-*"));
+                    Assert.True(Directory.Exists(Path.Combine(work, "payload", ".uedt-simple")));
+                }
                 return;
             }
             if (interruptAt is "adopt-after-publish" or "adopt-operator-file")
@@ -399,9 +445,11 @@ public sealed class PortableInstallReinstallationTests
                         Assert.Equal("operator data", await File.ReadAllTextAsync(installedFile));
                         return;
                     }
-                    Assert.Equal(payload, await File.ReadAllBytesAsync(installedFile));
+                    Assert.False(File.Exists(installedFile));
                     if (layout == "versioned")
                     {
+                        var work = Assert.Single(Directory.EnumerateFileSystemEntries(destination));
+                        Assert.True(LinuxAdoptionPath.IsWorkName(Path.GetFileName(work)));
                         Assert.Equal(identity!.Value.Inode, LinuxFileAccess.InspectDirectory(destination).Inode);
                         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(destination));
                     }

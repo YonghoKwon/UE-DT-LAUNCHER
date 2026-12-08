@@ -27,13 +27,17 @@ public sealed class FileLogger
     private readonly object _gate = new();
     private readonly int _keepDays;
 
-    public FileLogger(string logDir, int keepDays = 30)
+    public FileLogger(string logDir, int keepDays = 30) : this(logDir, keepDays, pruneOldLogs: true) { }
+
+    internal FileLogger(string logDir, bool pruneOldLogs) : this(logDir, 30, pruneOldLogs) { }
+
+    private FileLogger(string logDir, int keepDays, bool pruneOldLogs)
     {
         LauncherSlotPaths.CheckWrite(logDir);
         _logDir = Path.GetFullPath(logDir);
         _keepDays = Math.Max(1, keepDays);
         Directory.CreateDirectory(_logDir);
-        PruneOldLogs();
+        if (pruneOldLogs) PruneOldLogs();
     }
 
     public string CurrentLogPath => ResolveCurrentPath("log");

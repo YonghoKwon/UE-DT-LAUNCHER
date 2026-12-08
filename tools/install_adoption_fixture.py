@@ -59,6 +59,12 @@ def prove_install_adoption(run, launcher, root, config, env, port):
         return run(launcher, "install-location", "adopt", destination, "--config", cfg,
                    "--layout", layout, *(["--apply"] if apply else []), expected=expected)
 
+    def clear_interrupted(cfg, destination, area, *, layout="simple", delete=False):
+        instructions = adopt(cfg, destination, layout=layout, apply=True, expected=1).splitlines()
+        backup, remove, retry = instructions
+        assert backup.startswith("mv ") and remove.startswith("rm ") and "비운 뒤 같은 명령" in retry
+        paste_in_bash(remove if delete else backup, area, env, confirm=delete)
+
     def manual(destination):
         destination.mkdir()
         for directory in ("Engine", "Demo", "Logs"):
@@ -150,9 +156,13 @@ def prove_install_adoption(run, launcher, root, config, env, port):
         fcntl.flock(lock, fcntl.LOCK_SH)
         adopt(cfg, destination, apply=True, expected=1)
     assert cfg.read_bytes() == original and not destination.exists()
-    assert not list(area.rglob(".uedt-adopt-*"))
+    assert list(area.rglob(".uedt-adopt-*"))
+    clear_interrupted(cfg, destination, area)
     outcome = adopt(cfg, destination, apply=True)
     assert outcome.startswith("OK ") and "version=1.0.0" in outcome and len(outcome.splitlines()) == 1
+    adopted_config = cfg.read_bytes()
+    assert "이미 전환됨" in adopt(cfg, destination, apply=True)
+    assert cfg.read_bytes() == adopted_config
     assert "런처 관리 폴더" in adopt(cfg, destination)
     copied = area / "relocated signed folder"
     shutil.copytree(destination, copied)
@@ -164,9 +174,11 @@ def prove_install_adoption(run, launcher, root, config, env, port):
     wrapped_preview = adopt(cfg, wrapper, expected=1)
     assert "하위에 런처 관리 설치 기록" in wrapped_preview and "rm " not in wrapped_preview and "mv " not in wrapped_preview
     preparing = area / "preparing"
-    (preparing / (".uedt-adopt-" + uuid.uuid4().hex)).mkdir(parents=True)
+    prepared_folder = preparing / (".uedt-adopt-" + uuid.uuid4().hex)
+    prepared_folder.mkdir(parents=True)
     preparing_preview = adopt(cfg, preparing, expected=1)
-    assert "설치 전환 준비 폴더" in preparing_preview and "rm " not in preparing_preview and "mv " not in preparing_preview
+    assert str(prepared_folder) in preparing_preview and "rm " in preparing_preview and "mv " in preparing_preview
+    assert prepared_folder.is_dir()
     markers = destination / ".uedt-simple"
     for missing in (("identity.json",), ("installed-manifest.json",), ("identity.json", "installed-manifest.json")):
         original_markers = {name: (markers / name).read_bytes() for name in missing}
@@ -231,9 +243,19 @@ def prove_install_adoption(run, launcher, root, config, env, port):
     with cfg.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
         adopt(cfg, target, layout="versioned", apply=True, expected=1)
-    assert cfg.read_bytes() == cfg_before and not any(target.iterdir())
+    assert cfg.read_bytes() == cfg_before and all(path.name.startswith(".uedt-adopt-") for path in target.iterdir())
     assert target.stat().st_mode & 0o777 == 0o710
+    clear_interrupted(cfg, target, area, layout="versioned")
     assert adopt(cfg, target, layout="versioned", apply=True).startswith("OK ")
+    adopted_config = cfg.read_bytes()
+    assert "이미 전환됨" in adopt(cfg, target, layout="versioned", apply=True)
+    assert cfg.read_bytes() == adopted_config
+    previous_install = area / "versioned-operator-backup"
+    target.rename(previous_install)
+    target.mkdir(mode=0o710)
+    assert adopt(cfg, target, layout="versioned", apply=True).startswith("OK ")
+    assert cfg.read_bytes() != adopted_config
+    assert (previous_install / release / "version.txt").read_bytes() == b"1.0.0"
     assert (target / release / "version.txt").read_bytes() == b"1.0.0"
     assert (retained / "operator.log").read_text(encoding="utf-8") == "keep"
     assert "service 지원 (versioned)" in run(launcher, "install-location", "show", "--config", cfg)
@@ -286,8 +308,9 @@ def prove_install_adoption(run, launcher, root, config, env, port):
         finally:
             proxy.close()
         assert cfg.read_bytes() == previous and collision.read_text(encoding="utf-8") == "operator data"
-        assert [file for file in target.rglob("*") if file.is_file()] == [collision]
-        assert not list(area.rglob(".uedt-adopt-*"))
+        assert [file for file in target.rglob("*") if file.is_file()
+                and not any(part.startswith(".uedt-adopt-") for part in file.relative_to(target).parts)] == [collision]
+        assert list(area.rglob(".uedt-adopt-*"))
 
     crash_fixture = env.get("UE_DT_ADOPT_CRASH_FIXTURE")
     if crash_fixture:
@@ -303,9 +326,8 @@ def prove_install_adoption(run, launcher, root, config, env, port):
             access = subprocess.check_output(["getfacl", "-cp", destination], env=env)
             attributes = destination.stat()
             argv = ["install-location", "adopt", destination, "--config", cfg, "--layout", layout, "--apply"]
-            for phase in ("verify", "before-configuration"):
-                run(crash_fixture, "--kill-adoption-at", phase, *argv, expected=-9)
-                assert cfg.read_bytes() == original
+            run(crash_fixture, "--kill-adoption-at", "verify", *argv, expected=-9)
+            assert cfg.read_bytes() == original
             previous_work, = destination.glob(".uedt-adopt-*")
 
             def check_access():
@@ -315,6 +337,7 @@ def prove_install_adoption(run, launcher, root, config, env, port):
                 assert subprocess.check_output(["getfacl", "-cp", destination], env=env) == access
 
             check_access()
+            clear_interrupted(cfg, destination, area, layout=layout, delete=layout == "simple")
             run(launcher, *argv)
             assert not previous_work.exists()
             check_access()
@@ -337,12 +360,13 @@ def prove_install_adoption(run, launcher, root, config, env, port):
             (installed / "version.txt").write_bytes(b"changed by operator")
             extra = destination / "operator.txt"
             extra.write_bytes(b"preserve me")
-            result = subprocess.run([launcher, *map(str, argv)], env=env, capture_output=True, text=True,
-                                    encoding="utf-8", timeout=30)
-            assert result.returncode == 1 and cfg.read_bytes() == original
-            line, = result.stderr.splitlines()
-            assert line.startswith("FAIL ") and "같은 명령을 다시 실행하세요" in line
+            instructions = run(launcher, *argv, expected=1)
+            assert cfg.read_bytes() == original and len(instructions.splitlines()) == 3
             assert (installed / "version.txt").read_bytes() == b"changed by operator" and extra.read_bytes() == b"preserve me"
+            clear_interrupted(cfg, destination, area, layout=layout)
+            backup, = area.glob("empty.manual-backup-*")
+            assert (backup / "operator.txt").read_bytes() == b"preserve me"
+            run(launcher, *argv)
 
         area, cfg = setup("download-killed")
         destination = area / "empty"
@@ -365,6 +389,7 @@ def prove_install_adoption(run, launcher, root, config, env, port):
                     assert process.wait(timeout=15) == -9
             previous_work, = destination.glob(".uedt-adopt-*")
             assert cfg.read_bytes() == original and (previous_work / ".owner").exists()
+            clear_interrupted(cfg, destination, area, delete=True)
             with (area / "redownload.log").open("wb") as log:
                 with subprocess.Popen(argv, env=blocked, stdout=log, stderr=log) as retry:
                     try:
@@ -415,5 +440,6 @@ def prove_install_adoption(run, launcher, root, config, env, port):
         assert previous_work.is_symlink() and (parked / "payload" / "version.txt").exists()
         previous_work.unlink()
         parked.rename(previous_work)
+        clear_interrupted(cfg, destination, area)
         run(launcher, *argv)
         assert not previous_work.exists()

@@ -1273,7 +1273,7 @@ public sealed class LauncherEngine : IDisposable
         File.Copy(source, backupPath, overwrite: true);
     }
 
-    private static void TryMarkExecutable(string path, bool executable)
+    internal static void TryMarkExecutable(string path, bool executable)
     {
         if (!executable || OperatingSystem.IsWindows()) return;
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())

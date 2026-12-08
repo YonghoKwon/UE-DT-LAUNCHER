@@ -58,17 +58,12 @@ public static partial class Program
             var context = new LauncherUiOperationContext(false, selection.ProjectId, selection.Environment, selection.Channel,
                 selection.Platform, display.VersionPolicy, display.RequestedVersion, null);
             var relocation = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
-            if (PortableInstallLocation.HasAdoptionWork(config, configPath, root, layout))
-            {
-                if (!apply)
-                {
-                    Console.WriteLine("이전 설치 작업이 남아 있습니다. 같은 adopt --apply 명령으로 처음부터 다시 설치하세요.");
-                    return 0;
-                }
-                LauncherSlotPaths.Writable(configPath);
-                logger = new FileLogger(config.LogDir);
-                return await ApplyAsync();
-            }
+            var configuredRoot = config.SimpleLayout?.Root ??
+                (VersionedReleasePaths.TrackRoot(config, selection) ?? config.VersionedInstallRoot);
+            var configuredDestination = configuredRoot is not null && SafePath.IsInside(root, configuredRoot, StringComparison.Ordinal) ||
+                SafePath.IsInside(root, config.InstallDir, StringComparison.Ordinal);
+            var interrupted = PortableInstallLocation.InterruptedAdoptionPaths(config, configPath, root, layout, configuredDestination);
+            if (interrupted.Count != 0) return WriteCleanupGuidance(root, interrupted);
             var info = LinuxAdoptionPath.Inspect(root);
             var candidates = PortableInstallLocation.AdoptionSources(config, selection).Where(candidate =>
                 candidate.SimpleLayout is not null || Directory.Exists(candidate.InstallDir)).ToArray();
@@ -78,8 +73,6 @@ public static partial class Program
             bool? damaged = null;
             if (nonEmpty)
             {
-                var configuredRoot = config.SimpleLayout?.Root ??
-                    (VersionedReleasePaths.TrackRoot(config, selection) ?? config.VersionedInstallRoot);
                 var rootCandidates = candidates.Where(candidate => candidate.InstallDir == root ||
                     candidate.SimpleLayout is null &&
                     (VersionedReleasePaths.TrackRoot(candidate, candidate.SelectedRelease!) ?? candidate.VersionedInstallRoot) == root).ToList();
@@ -118,10 +111,7 @@ public static partial class Program
                         token.ThrowIfCancellationRequested();
                         if (SafePath.IsReparsePoint(entry)) throw new IOException("설치 폴더에 링크가 있습니다.");
                         if (Directory.Exists(entry) && LinuxAdoptionPath.IsWorkName(Path.GetFileName(entry)))
-                        {
-                            Console.WriteLine("설치 전환 준비 폴더가 있습니다. 파일을 보존하고 작업 상태를 확인하세요.");
-                            return 1;
-                        }
+                            return WriteCleanupGuidance(root, [entry]);
                         if (Path.GetFileName(entry) == SimpleInstallLayout.Metadata && directory != root &&
                             await PortableInstallAudit.ReadSimpleCandidateAsync(config, directory, token) is not null)
                         {
@@ -132,21 +122,10 @@ public static partial class Program
                     }
                 LinuxAdoptionPath.RequireSafeTarget(root);
                 LinuxAdoptionPath.RequireNoMount(root);
-                if (PortableInstallLocation.HasAdoptionWork(config, configPath, root, layout))
-                {
-                    Console.WriteLine("이전 설치 작업이 남아 있습니다. 같은 adopt --apply 명령으로 처음부터 다시 설치하세요.");
-                    return apply ? 1 : 0;
-                }
-                var quoted = LinuxAdoptionPath.Quote(root);
-                var backupPath = root + ".manual-backup-" + DateTime.Now.ToString("yyyyMMddHHmmssfff",
-                    System.Globalization.CultureInfo.InvariantCulture);
-                LinuxAdoptionPath.RequireSafeTarget(backupPath);
-                LinuxAdoptionPath.RequireNoMount(backupPath);
-                var backup = LinuxAdoptionPath.Quote(backupPath);
+                var concurrent = PortableInstallLocation.InterruptedAdoptionPaths(config, configPath, root, layout, configuredDestination);
+                if (concurrent.Count != 0) return WriteCleanupGuidance(root, concurrent);
                 Console.WriteLine("앱(스트리밍)을 멈춘 뒤 이 폴더를 비우세요. 다음 중 하나를 실행하세요.");
-                Console.WriteLine($"mv -T --no-clobber -- {quoted} {backup}");
-                Console.WriteLine($"rm -rI --one-file-system --preserve-root=all -- {quoted}");
-                Console.WriteLine("비운 뒤 같은 명령을 다시 실행하세요.");
+                WriteCleanupGuidance(root, [root]);
                 if (apply) Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log=-");
                 return apply || running ? 1 : 0;
             }
@@ -155,19 +134,24 @@ public static partial class Program
                 Console.WriteLine("런처 관리 폴더가 손상되었습니다. 해당 설치의 같은 설정으로 run --repair --no-launch를 실행하세요.");
                 return 1;
             }
-            if (running) throw new IOException("앱이 실행 중입니다. 앱(스트리밍)을 멈춘 뒤 다시 실행하세요.");
+            if (running && !managed) throw new IOException("앱이 실행 중입니다. 앱(스트리밍)을 멈춘 뒤 다시 실행하세요.");
             if (!apply) return 0;
-            if (managed) throw new IOException("이미 런처가 관리하는 설치 폴더입니다.");
-            if (!info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
+            if (managed && !configuredDestination) throw new IOException("이미 런처가 관리하는 설치 폴더입니다.");
+            if (!managed && !info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
             LauncherSlotPaths.Writable(configPath);
-            logger = new FileLogger(config.LogDir);
-            return await ApplyAsync();
-
-            async Task<int> ApplyAsync()
+            logger = new FileLogger(config.LogDir, pruneOldLogs: false);
+            try
             {
-                var result = await relocation.AdoptAsync(root, layout, logger!, token);
-                Console.WriteLine($"OK path={InstallDisplayPath(result.Path)} version={result.Version} log={InstallDisplayPath(logger!.CurrentLogPath)}");
+                var result = await relocation.AdoptAsync(root, layout, logger, token);
+                var status = result.Already ? " · 이미 전환됨" : "";
+                Console.WriteLine($"OK path={InstallDisplayPath(result.Path)} version={result.Version} log={InstallDisplayPath(logger.CurrentLogPath)}{status}");
                 return 0;
+            }
+            catch (PortableInstallLocation.AdoptionInterruptedException)
+            {
+                var concurrent = PortableInstallLocation.InterruptedAdoptionPaths(config, configPath, root, layout, configuredDestination);
+                if (concurrent.Count == 0) throw;
+                return WriteCleanupGuidance(root, concurrent);
             }
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
@@ -178,6 +162,31 @@ public static partial class Program
             Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log={(logger is null ? "-" : InstallDisplayPath(logger.CurrentLogPath))}{message}");
             return token.IsCancellationRequested ? 130 : 1;
         }
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static int WriteCleanupGuidance(string root, IReadOnlyList<string> directories)
+    {
+        var suffix = ".manual-backup-" + DateTime.Now.ToString("yyyyMMddHHmmssfff",
+            System.Globalization.CultureInfo.InvariantCulture);
+        var renames = new List<string>();
+        foreach (var path in directories)
+        {
+            var backup = path != root && SafePath.IsInside(root, path, StringComparison.Ordinal)
+                ? Path.Combine(Path.GetDirectoryName(root)!, Path.GetFileName(path) + suffix)
+                : path + suffix;
+            LinuxAdoptionPath.RequireSafeTarget(path);
+            LinuxAdoptionPath.Inspect(path);
+            LinuxAdoptionPath.RequireSafeTarget(backup);
+            LinuxAdoptionPath.Inspect(backup);
+            if (!Directory.Exists(path)) throw new IOException("안내할 폴더의 실제 경로를 확인할 수 없습니다.");
+            renames.Add($"mv -T --no-clobber -- {LinuxAdoptionPath.Quote(path)} {LinuxAdoptionPath.Quote(backup)}");
+        }
+        Console.WriteLine(string.Join(" && ", renames));
+        Console.WriteLine("rm -rI --one-file-system --preserve-root=all -- " +
+            string.Join(" ", directories.Select(LinuxAdoptionPath.Quote)));
+        Console.WriteLine("비운 뒤 같은 명령을 다시 실행하세요.");
+        return 1;
     }
 
     private static async Task<(LauncherConfig Config, LauncherConfig Display)> ReadAdoptionConfigAsync(string path, CancellationToken token)
