@@ -20,7 +20,7 @@ import zipfile
 
 from ci_text import configure_console
 from evidence_contract import atomic
-from fixture_contract import claim, digest, owner as fixture_owner_sid
+from fixture_contract import claim, digest
 from promotion_fixture_support import promote
 from service_fixture_support import read_runtime
 
@@ -400,8 +400,9 @@ def main():
         blocked = root / "acl fixture"
         blocked.mkdir()
         shutil.copyfile(launcher, blocked / launcher.name)
-        sid = "*" + fixture_owner_sid()
-        subprocess.run(["icacls.exe", str(blocked), "/deny", sid + ":(WD,AD)"], capture_output=True, check=True)
+        # The updater rejects a write grant to the built-in Users group, including in an elevated CI session.
+        users = "*S-1-5-32-545"
+        subprocess.run(["icacls.exe", str(blocked), "/grant", users + ":(WD,AD)"], capture_output=True, check=True)
         try:
             result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=expected_commit,
                                                         UEDT_FIXTURE_LAUNCHER=str(blocked / launcher.name)))
@@ -410,7 +411,7 @@ def main():
                 result.returncode, lines, result.stderr)
             assert b"prepare-launcher-folder.ps1" in result.stderr
         finally:
-            subprocess.run(["icacls.exe", str(blocked), "/remove:d", sid], capture_output=True, check=True)
+            subprocess.run(["icacls.exe", str(blocked), "/remove:g", users], capture_output=True, check=True)
         print("PASS Windows PowerShell 5.1 rollout, online doctor, native rc=2 and ACL guidance")
 
     def slot(version):
