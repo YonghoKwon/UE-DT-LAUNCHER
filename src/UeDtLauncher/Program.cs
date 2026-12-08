@@ -94,6 +94,8 @@ public static partial class Program
             }
             finally { Console.Out.Flush(); Console.Error.Flush(); }
         }
+        if (args is ["--site-verify" or "--site-check-input", .. var site])
+            return VerifyPortableSiteAsync(site, verify: args[0] == "--site-verify").GetAwaiter().GetResult();
         var wantsGui = Has(args, "--gui");
         var wantsCli = Has(args, "--cli");
         var isGui = StartsGui(args);

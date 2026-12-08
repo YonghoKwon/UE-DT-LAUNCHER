@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Exercise the guide publisher's success and fail-closed paths with small assets."""
+
+from importlib import import_module
+import base64
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+guide = import_module("render-company-rollout")
+checksums = import_module("write-release-checksums")
+VERSION = "1.1.6"
+COMMIT = "a" * 40
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def fixture(root):
+    for name in guide.ARCHIVES:
+        (root / name).write_bytes(name.encode("ascii"))
+        (root / (name + ".sha256")).write_bytes(
+            "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
+    write_json(root / "BUILD-INFO.json", dict(version=VERSION, sourceCommit=COMMIT))
+    write_json(root / ("ue-dt-launcher-" + VERSION + ".spdx.json"), dict(spdxVersion="SPDX-2.2"))
+    (root / "prepare-launcher-folder.ps1").write_bytes(b"fixture")
+    for platform in ("linux-x64", "windows-x64"):
+        prefix = "ue-dt-launcher-{}-{}".format(VERSION, platform)
+        package = root / (prefix + ".zip")
+        suffix = ".exe" if platform == "windows-x64" else ""
+        general, developer = "UeDtLauncher" + suffix, "UeDtLauncher.Developer" + suffix
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr(general, b"fixture")
+            archive.writestr(developer, b"fixture")
+            archive.writestr("launcher-build.json", json.dumps(
+                dict(commit=COMMIT, version=VERSION, general=VERSION + "+" + COMMIT, developer=VERSION + "+" + COMMIT)))
+        write_json(root / (prefix + ".release.json"), dict(schemaVersion=1, packageFile=package.name,
+                   packageSize=package.stat().st_size, packageSha256=checksums.digest(package),
+                   projectId="ue-dt-launcher", environment="prod", channel="stable", version=VERSION,
+                   platform=platform, entryPoint=general, executablePaths=[developer]))
+
+
+def main():
+    with tempfile.TemporaryDirectory() as temporary:
+        base = Path(temporary).resolve()
+        assets = base / "assets"
+        assets.mkdir()
+        fixture(assets)
+        args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
+                "--tag", "fixture-company-rollout-unpublished", "--public-output", str(base / "public")]
+
+        def run(*extra, rc=0):
+            result = subprocess.run([*args, *map(str, extra)], capture_output=True)
+            assert result.returncode == rc, result.stderr
+            return result.stderr.decode("utf-8")
+
+        output = assets / guide.GUIDE
+        site = base / "site 값.json"
+        private = base / "private"
+        staging = base / "private-staging"
+        staging.mkdir()
+        site_values = {"schemaVersion": 1,
+            "server": {"account": "serverfixture", "previousVersion": "1.1.5",
+                       "archive": "/home/serverfixture/pack age.tar.gz", "previousConfig": "/approved/직전 값.conf"},
+            "linux": {"account": "linuxfixture", "launcher": "/home/linuxfixture/UeDtLauncher",
+                      "config": "/home/linuxfixture/launcher.config.json"},
+            "windows": {"account": "DEMO\\fixture", "launcher": r"C:\DT\UeDtLauncher.exe",
+                        "config": "C:\\DT\\구성 '’ & $(example).json"}}
+        write_json(site, site_values)
+        run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
+        assert not output.exists() and not any(staging.iterdir())
+        run("--site-values", site, "--private-output", private, "--private-staging", staging)
+        public = output.read_text(encoding="utf-8")
+        private_guide = (staging / guide.GUIDE).read_text(encoding="utf-8")
+        assert "serverfixture" not in public and "serverfixture" in private_guide
+        encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
+        assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
+        checksums.write_manifest(assets)
+        run("--verify-only")
+        run("--verify-only", "--require-tag", rc=1)
+        output.write_text(public.replace("| BUILD-INFO.json |", "| ../BUILD-INFO.json |"), encoding="utf-8")
+        run("--verify-only", rc=1)
+        output.write_text(public, encoding="utf-8", newline="\n")
+        for name in ("BUILD-INFO.json", "launcher-linux-x64.zip.sha256",
+                     "ue-dt-launcher-1.1.6-linux-x64.release.json", guide.SUMS):
+            asset = assets / name
+            original = asset.read_bytes()
+            asset.write_bytes(b"{}")
+            run("--verify-only", rc=1)
+            asset.write_bytes(original)
+        (assets / guide.ARCHIVES[0]).unlink()
+        run("--verify-only", rc=1)
+    print("PASS: public/private guide, quoting, tag gate, asset paths, tampering and missing assets")
+
+
+if __name__ == "__main__":
+    main()

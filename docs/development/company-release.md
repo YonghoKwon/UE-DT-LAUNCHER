@@ -31,17 +31,58 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 | 산출물 | 정상 결과 |
 |---|---|
 | `ue-dt-server-rhel84.tar.gz` | 서버와 CLI 다중 파일 게시본, 설치 도구, `ABI.txt`, 내부 `SHA256SUMS`. 번들 제작 중 GLIBC ≤ 2.28 및 내부 해시 검사 |
-| `launcher-win-x64.zip` | 루트의 일반 `UeDtLauncher.exe`, `prepare-launcher-folder.ps1` |
+| `launcher-win-x64.zip` | 루트의 일반 `UeDtLauncher.exe`, `prepare-launcher-folder.ps1`, `uedt-update.ps1` |
 | `launcher-win-x64-developer.zip` | 루트의 개발자 `UeDtLauncher.Developer.exe`, `prepare-launcher-folder.ps1` |
-| `launcher-linux-x64.zip` | 일반 CLI 한 개를 담은 실행 모드 0755 tar.gz, 내부 해시, portable 설치기 |
+| `launcher-linux-x64.zip` | 일반 CLI 한 개를 담은 실행 모드 0755 tar.gz, 내부 해시, portable 설치기, `uedt-update` |
 | `ue-dt-launcher-<버전>-windows-x64.zip`, `ue-dt-launcher-<버전>-linux-x64.zip` | 양 에디션의 FTP 자체 업데이트 ZIP과 플랫폼별 `.release.json` |
 | `ue-dt-launcher-<버전>.spdx.json` | 생성하고 검증한 SPDX 2.2 SBOM |
 | `BUILD-INFO.json` | 숫자 버전, 소스 커밋, 실제 SDK, 서버 ABI 및 `unsigned` 분류 |
+| `ROLLOUT-GUIDE.md` | 태그, 대상 SHA, 산출물의 크기·해시와 서버·PC 반영 명령 |
 | 각 아카이브의 `.sha256`, `SHA256SUMS.txt` | ASCII·LF와 상대 파일명. 통합 목록은 파일명순 |
 
 오류가 나면 터미널에서 SDK·복원·WSL 마운트·ELF·내부 해시 가운데 실패한 단계를 확인하고 신규 출력 경로로 실행하세요. 릴리스 담당자는 비서명 묶음을 정식 서명 MSI/RPM과 별도 승인·전송 경로로 관리합니다. 정식 서명과 SBOM·패키지 검증은 [공식 릴리스 게이트](build-test-release.md#공식-릴리스-게이트)를 따릅니다.
 
 회사용 portable의 빌드 버전은 `1.1.x+<소스 SHA>`이며 비서명 분류는 `BUILD-INFO.json`에 기록합니다. 자체 업데이트는 인증된 `ue-dt-launcher` 권장판의 서명된 배포 메타데이터와 파일 해시를 확인합니다. 운영자가 다음 숫자 버전을 게시할 때는 [런처 업데이트 발행](../operations/release.md#런처-업데이트-발행)의 에디션별 입력과 검증 순서를 따릅니다.
+
+### 장비 값이 포함된 가이드 만들기
+
+빌드 담당자는 저장소 밖의 비공개 JSON 파일에 장비별 값을 기록합니다. 아래의 합성 계정과 절대 경로를 각 장비 값으로 바꾸세요. `version`, 서버 번들의 `sha256`, PC의 `commit`은 빌드가 채웁니다. 직접 지정한 경우 이번 산출물과 일치해야 합니다. 비밀번호와 등록 키는 기존 보호 저장소에서 관리하세요.
+
+```json
+{
+  "schemaVersion": 1,
+  "server": {
+    "account": "dt2prod",
+    "previousVersion": "1.1.5",
+    "previousConfig": "/home/dt2prod/approved/previous/company-dt-setup.conf",
+    "archive": "/home/dt2prod/approved/ue-dt-server-rhel84.tar.gz"
+  },
+  "linux": {
+    "account": "dt2test",
+    "launcher": "/home/dt2test/DT/UeDtLauncher",
+    "config": "/home/dt2test/DT/launcher.config.json"
+  },
+  "windows": {
+    "account": "DEMO\\dt-user",
+    "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
+    "config": "C:\\DT\\launcher.config.json"
+  }
+}
+```
+
+저장소 루트의 Windows PowerShell에서 승인된 버전과 태그, 공개 출력 폴더와 겹치지 않는 새 비공개 출력 폴더를 지정합니다.
+
+```powershell
+.\scripts\build-company-release.ps1 -Version '1.1.6' -Tag 'v1.1.6' -OutputDirectory 'D:\DT\release-1.1.6' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.6'
+```
+
+비공개 폴더에는 완성 가이드와 서버·Linux의 별도 값 파일이 들어갑니다. 장비마다 그 장비의 값 파일만 전달하세요. 실패하면 표시된 필드와 승인 버전을 확인하세요. 공개 가이드에 예정 태그가 표시되면 게시 담당자가 승인 태그를 받아 대상 커밋을 확인합니다. 게시 직전에 아래를 실행하고 산출물 폴더에서 `sha256sum --strict --check SHA256SUMS.txt`도 실행하세요.
+
+```powershell
+python tools/render-company-rollout.py 'D:\DT\release-1.1.6' '1.1.6' (git rev-parse HEAD) --tag 'v1.1.6' --public-output 'D:\DT\release-1.1.6' --verify-only --require-tag
+```
+
+### 전송 확인
 
 전송 담당자는 다른 디렉터리에 전체 산출물을 복사하고, WSL Bash에서 새 디렉터리 기준으로 해시를 검증합니다. `SHA256SUMS.txt`는 승인된 전송 채널의 원본과도 대조합니다.
 

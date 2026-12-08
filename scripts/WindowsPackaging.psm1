@@ -101,15 +101,39 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     }
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $verifyName = 'uedt-update.ps1'
+    $verifyBytes = if ($Edition -eq 'General') {
+        [byte[]]($encoding.GetPreamble() + $encoding.GetBytes(
+            (Get-Content -LiteralPath (Join-Path $PSScriptRoot $verifyName) -Raw -Encoding UTF8)))
+    }
     $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
     try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $Executable, $entryName)
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $scriptAsset, $scriptName)
+        if ($verifyBytes) {
+            $stream = $zip.CreateEntry($verifyName).Open()
+            try { $stream.Write($verifyBytes, 0, $verifyBytes.Length) }
+            finally { $stream.Dispose() }
+        }
     }
     finally { $zip.Dispose() }
     $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
     try {
-        if ($zip.Entries.Count -ne 2 -or !$zip.GetEntry($entryName) -or !$zip.GetEntry($scriptName)) { throw "Wrong $Edition ZIP inventory." }
+        $expectedCount = if ($verifyBytes) { 3 } else { 2 }
+        if ($zip.Entries.Count -ne $expectedCount -or !$zip.GetEntry($entryName) -or !$zip.GetEntry($scriptName)) { throw "Wrong $Edition ZIP inventory." }
+        if ($verifyBytes) {
+            $stream = $zip.GetEntry($verifyName).Open()
+            $buffer = [IO.MemoryStream]::new()
+            try {
+                $stream.CopyTo($buffer)
+                if ([Convert]::ToBase64String($buffer.ToArray()) -cne [Convert]::ToBase64String($verifyBytes)) {
+                    throw 'Wrong General ZIP verification script.'
+                }
+            } finally {
+                $stream.Dispose()
+                $buffer.Dispose()
+            }
+        }
         $stream = $zip.GetEntry($entryName).Open()
         try { $actual = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
         finally { $stream.Dispose() }

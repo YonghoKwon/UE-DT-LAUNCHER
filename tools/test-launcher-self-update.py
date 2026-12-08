@@ -166,6 +166,7 @@ def main():
     parser.add_argument("--ci-summary", type=Path, help="Write a fixed-field summary for public CI retention.")
     parser.add_argument("--observe-status", action="store_true", help="Assert status from a bootstrap built with update diagnostics.")
     parser.add_argument("--company-portable", action="store_true", help="Verify two company builds on Linux with signed update metadata.")
+    parser.add_argument("--site-zip", type=Path, help="Exercise the Linux rollout entry point from the approved portable ZIP.")
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
@@ -173,6 +174,8 @@ def main():
     args = parser.parse_args()
     if args.observe_status and not args.ci_reject:
         parser.error("--observe-status requires the representative proof mode")
+    if args.site_zip and not args.company_portable:
+        parser.error("--site-zip requires --company-portable")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
     if args.ci_reject:
@@ -450,6 +453,48 @@ def main():
         assert confirmed["acceptedAttempt"] and confirmed["trial"] is None
         assert build().split("+", 1)[0] == active_version
         return confirmed
+
+    def site_activation(expected, package):
+        import pwd
+
+        commands = root / "승인 ZIP"
+        commands.mkdir()
+        with zipfile.ZipFile(args.site_zip) as archive:
+            for name in ("install-linux-portable.py", "site_values.py", "uedt-update",
+                         "launcher-linux-x64.tar.gz", "launcher-linux-x64.tar.gz.sha256"):
+                (commands / name).write_bytes(archive.read(name))
+        metadata = package_fields(package)
+        with zipfile.ZipFile(package / metadata["packageFile"]) as archive:
+            commit = json.loads(archive.read("launcher-build.json"))["commit"]
+        value_file = root / "장비 값.json"
+        values = {"schemaVersion": 1, "linux": dict(account=pwd.getpwuid(os.getuid()).pw_name,
+                  config=str(config), launcher=str(launcher), version=expected, commit=commit)}
+
+        def verify_line(mode, target=None, extra_env=None):
+            write(value_file, values)
+            proc = subprocess.run([sys.executable, str(commands / "uedt-update"), "--apply", "--verify",
+                                  "--site-values", str(value_file)], env=dict(env, **(extra_env or {})),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", timeout=180)
+            lines = proc.stdout.splitlines()
+            assert len(lines) == 1 and not proc.stderr, (proc.returncode, proc.stdout, proc.stderr)
+            if target is None:
+                assert proc.returncode == 0 and lines[0].startswith("OK active=" + expected + " doctor=ok log="), lines
+            else:
+                assert proc.returncode and lines[0].startswith("FAIL stage=" + target + " rc="), lines
+            print(mode, lines[0])
+
+        verify_line("wrong HOME", "account", {"HOME": "/root"})
+        original_config = values["linux"]["config"]
+        values["linux"]["config"] = ""
+        verify_line("empty setting", "values")
+        values["linux"]["config"] = original_config
+        values["linux"]["commit"] = "0" * 40
+        verify_line("wrong build", "config")
+        values["linux"]["commit"] = commit
+        stop_server(service)
+        verify_line("offline first run", "run1")
+        assert not state().get("active")
+        return verify_line
 
     try:
         wait_for(server_ready)
@@ -735,6 +780,16 @@ def main():
         approve_http(second, upload)
         service = start_server()
         wait_for(server_ready)
+        if args.site_zip:
+            verify_line = site_activation(second, args.package_v2.resolve())
+            service = start_server()
+            wait_for(server_ready)
+            verify_line("site update")
+            assert state()["active"]["version"] == second and not state().get("trial") and not state().get("pending")
+            assert launcher.read_bytes() == baseline_executable.read_bytes()
+            assert hash_files(protected) == protected_before
+            print("PASS site values, first native failure preservation and two-run signed Linux activation")
+            return
         start()
         wait_for(lambda: (state().get("pending") or {}).get("version") == second)
         assert build() == baseline

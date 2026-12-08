@@ -66,6 +66,7 @@ jobs:
           python tools/test-ci-text.py
           python tools/check-headless-artifacts.py
           python tools/check-documentation.py
+          python tools/test-company-rollout-guide.py
           python tools/test-markdown-anchors.py
 
       - name: Linux headless rendering prerequisites

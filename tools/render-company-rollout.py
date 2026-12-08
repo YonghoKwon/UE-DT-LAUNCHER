@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Generate and verify the company release guide in the release staging area."""
+
+import argparse
+import base64
+from importlib import import_module
+import json
+from pathlib import Path
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import zipfile
+
+from ci_text import configure_console
+from markdown_shell_blocks import shell_block_errors
+
+configure_console()
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+from site_values import SiteValuesError, invalid, load_site_values, unique_object
+
+
+digest = import_module("write-release-checksums").digest
+GUIDE = "ROLLOUT-GUIDE.md"
+SUMS = "SHA256SUMS.txt"
+SERVER = "ue-dt-server-rhel84.tar.gz"
+ARCHIVES = (SERVER, "launcher-linux-x64.zip", "launcher-win-x64.zip", "launcher-win-x64-developer.zip")
+TABLE = re.compile(r"<!-- assets:begin -->\n(.*?)\n<!-- assets:end -->", re.S)
+ROW = re.compile(r"\| ([A-Za-z0-9._-]+) \| ([1-9][0-9]*) \| ([a-f0-9]{64}) \|")
+HEADER = ["| 파일 | 바이트 | SHA-256 |", "|---|---:|---|"]
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_json(value):
+    return json.loads(value, object_pairs_hook=unique_object)
+
+
+def inventory(root, version, commit):
+    expected = {"BUILD-INFO.json", "prepare-launcher-folder.ps1", "ue-dt-launcher-" + version + ".spdx.json"}
+    expected.update(ARCHIVES)
+    expected.update(name + ".sha256" for name in ARCHIVES)
+    prefixes = {platform: "ue-dt-launcher-{}-{}".format(version, platform)
+                for platform in ("linux-x64", "windows-x64")}
+    expected.update(prefix + ext for prefix in prefixes.values() for ext in (".zip", ".release.json"))
+    paths = {p.name: p for p in root.iterdir() if p.name not in (GUIDE, SUMS)}
+    require(paths.keys() == expected, "Release asset inventory differs from the expected names.")
+    records = {}
+    for name, path in sorted(paths.items()):
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and path.resolve(strict=True) == path and info.st_nlink == 1 and info.st_size > 0,
+                "Expected a nonempty release file: " + name)
+        records[name] = (info.st_size, digest(path))
+    build = read_json(paths["BUILD-INFO.json"].read_bytes())
+    require(build["sourceCommit"] == commit and build["version"] == version, "BUILD-INFO source or version mismatch.")
+    for name in ARCHIVES:
+        checksum = "{}  {}\n".format(records[name][1], name).encode("ascii")
+        require(paths[name + ".sha256"].read_bytes() == checksum, "Archive sidecar mismatch: " + name)
+    for platform, prefix in prefixes.items():
+        name = prefix + ".zip"
+        size, checksum = records[name]
+        sidecar = read_json(paths[prefix + ".release.json"].read_bytes())
+        expected_sidecar = dict(schemaVersion=1, packageFile=name, packageSize=size, packageSha256=checksum,
+                                version=version, platform=platform, projectId="ue-dt-launcher",
+                                environment="prod", channel="stable")
+        require(all(sidecar.get(key) == value for key, value in expected_sidecar.items()),
+                "Release metadata mismatch: " + name)
+        suffix = ".exe" if platform == "windows-x64" else ""
+        general, developer = "UeDtLauncher" + suffix, "UeDtLauncher.Developer" + suffix
+        require(sidecar.get("entryPoint") == general and sidecar.get("executablePaths") == [developer],
+                "Release executable metadata mismatch: " + name)
+        with zipfile.ZipFile(paths[name]) as package:
+            require(sorted(package.namelist()) == sorted([general, developer, "launcher-build.json"]),
+                    "Unexpected update ZIP inventory: " + name)
+            require(package.getinfo("launcher-build.json").file_size <= 4096, "Invalid launcher build descriptor.")
+            descriptor = read_json(package.read("launcher-build.json"))
+        require(descriptor == dict(version=version, commit=commit, general=version + "+" + commit,
+                                    developer=version + "+" + commit), "Launcher build descriptor mismatch: " + name)
+    return records
+
+
+def check_guide(guide, records):
+    tables = TABLE.findall(guide)
+    require(len(tables) == 1 and not re.search(r"\{\{[A-Z_]+\}\}", guide), "Invalid guide table or unresolved field.")
+    rows = tables[0].splitlines()
+    require(rows[:2] == HEADER, "Invalid guide asset headers.")
+    parsed = {}
+    for line in rows[2:]:
+        match = ROW.fullmatch(line)
+        require(match is not None and match[1] not in parsed, "Invalid or duplicate guide asset row.")
+        parsed[match[1]] = (int(match[2]), match[3])
+    require(parsed == records, "Guide asset table does not match the release files.")
+    require(not list(shell_block_errors(guide)), "Guide commands are unsafe to paste.")
+
+
+def tag_label(tag, commit, require_tag):
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", tag) is not None and
+            subprocess.run(["git", "check-ref-format", "refs/tags/" + tag], cwd=REPO).returncode == 0,
+            "Specify a valid release tag.")
+    ref = "refs/tags/" + tag
+    result = subprocess.run(["git", "show-ref", "--verify", "--quiet", ref], cwd=REPO)
+    require(result.returncode in (0, 1), "Unable to check the release tag.")
+    if result.returncode == 1:
+        require(not require_tag, "Create and verify the approved release tag before publishing.")
+        return "`{}` (예정 태그)".format(tag)
+    peeled = subprocess.check_output(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=REPO,
+                                     text=True).strip()
+    require(peeled == commit, "The release tag points to a different source commit.")
+    return "`{}`".format(tag)
+
+
+def ps(value):
+    # PowerShell also treats smart quotes as delimiters. Only Base64 enters the parser.
+    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+    return "([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))".format(encoded)
+
+
+def render(version, tag, commit, records, site=None):
+    server = site["server"]["account"] if site else "dt2prod"
+    linux = site["linux"]["account"] if site else "dt2test"
+    windows = site["windows"]["account"] if site else "DEMO\\dt-user"
+    windows_values = site["windows"] if site else dict(
+        account=windows, launcher=r"C:\DT\Launcher\UeDtLauncher.exe", config=r"C:\DT\launcher.config.json",
+        version=version, commit=commit)
+    windows_args = (" -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
+                    .format(**{key: ps(value) if site else "'" + value + "'"
+                               for key, value in windows_values.items()}))
+    substitutions = {
+        "VERSION": version, "TAG": tag, "COMMIT": commit,
+        "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
+        "SERVER_ACCOUNT": "`" + server + "`", "LINUX_ACCOUNT": "`" + linux + "`",
+        "WINDOWS_ACCOUNT": "`" + windows + "`", "SERVER_LOGIN": "`su - " + shlex.quote(server) + "`",
+        "LINUX_LOGIN": "`su - " + shlex.quote(linux) + "`",
+        "SERVER_ARCHIVE": shlex.quote(site["server"]["archive"]) if site else '"$HOME/approved/ue-dt-server-rhel84.tar.gz"',
+        "SERVER_SHA": records[SERVER][1],
+        "SERVER_FILE": '"$HOME/uedt-server-values.json"', "LINUX_FILE": '"$HOME/uedt-linux-values.json"',
+        "SERVER_VALUES": ("이 가이드와 함께 생성된 `uedt-server-values.json`을 계정 홈에 놓으세요." if site else
+                          "이 장비의 JSON 값 파일을 계정 홈의 `uedt-server-values.json`에 두세요. 스키마 1의 "
+                          "`server`에 `account`, `version`, `sha256`, `archive`, `previousConfig`, "
+                          "`previousVersion`을 적습니다. 경로는 절대 경로를 사용하세요."),
+        "LINUX_VALUES": ("이 가이드와 함께 생성된 `uedt-linux-values.json`을 계정 홈에 놓으세요." if site else
+                         "이 장비의 JSON 값 파일을 계정 홈의 `uedt-linux-values.json`에 두세요. 스키마 1의 "
+                         "`linux`에 `account`, `version`, `commit`, `launcher`, `config`를 적습니다. "
+                         "절대 경로로 기존 기본 런처와 등록 설정을 지정하세요."),
+        "WINDOWS_COMMAND": r".\uedt-update.ps1" + windows_args,
+    }
+    template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
+    guide = re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: substitutions[m[1]], template)
+    check_guide(guide, records)
+    return guide
+
+
+def private_inputs(input_file, output, public, generated):
+    if input_file is None and output is None:
+        return None
+    if input_file is None or output is None or not input_file.is_absolute() or not output.is_absolute():
+        raise invalid("siteValues")
+    input_file = input_file.resolve()
+    output = output.resolve()
+    if (REPO in (input_file, *input_file.parents) or REPO in (output, *output.parents) or
+            any(public in (path, *path.parents) for path in (input_file, output)) or output in public.parents or
+            input_file == output or output.exists()):
+        raise invalid("privateOutputDirectory")
+    return load_site_values(input_file, ("server", "linux", "windows"), generated)
+
+
+def write_new(path, text):
+    with path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("assets", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("commit")
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--public-output", required=True, type=Path)
+    parser.add_argument("--site-values", type=Path)
+    parser.add_argument("--private-output", type=Path)
+    parser.add_argument("--private-staging", type=Path)
+    parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--require-tag", action="store_true")
+    args = parser.parse_args()
+    try:
+        root = args.assets.resolve(strict=True)
+        require(re.fullmatch(r"1\.1\.(0|[1-9][0-9]*)", args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
+                "Invalid release version or commit.")
+        label = tag_label(args.tag, args.commit, args.require_tag)
+        records = inventory(root, args.version, args.commit)
+        generated = {
+            "server": {"version": args.version, "sha256": records[SERVER][1]},
+            "linux": {"version": args.version, "commit": args.commit},
+            "windows": {"version": args.version, "commit": args.commit},
+        }
+        site = private_inputs(args.site_values, args.private_output, args.public_output.resolve(), generated)
+        public = render(args.version, label, args.commit, records)
+        if args.verify_only:
+            require(all((root / name).is_file() and (root / name).resolve(strict=True) == root / name
+                        for name in (GUIDE, SUMS)), "Expected regular guide and checksum files.")
+            existing = (root / GUIDE).read_text(encoding="utf-8")
+            check_guide(existing, records)
+            # A guide generated before its tag existed keeps the truthful 예정 태그 label.
+            allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records))
+            require(existing in allowed, "Guide content differs from the release inputs.")
+            expected_sums = {name: item[1] for name, item in records.items()}
+            expected_sums[GUIDE] = digest(root / GUIDE)
+            require((root / SUMS).read_bytes() == "".join(
+                "{}  {}\n".format(sha, name) for name, sha in sorted(expected_sums.items())).encode("ascii"),
+                "SHA256SUMS does not match the guide and release files.")
+            return 0
+        if site:
+            private = render(args.version, label, args.commit, records, site)
+            staging = args.private_staging.resolve()
+            require(root not in staging.parents and staging != root, "Private staging overlaps release assets.")
+            require(staging.is_dir() and not any(staging.iterdir()), "Expected empty private staging.")
+            write_new(staging / GUIDE, private)
+            check_guide((staging / GUIDE).read_text(encoding="utf-8"), records)
+            for section in ("server", "linux"):
+                write_new(staging / ("uedt-" + section + "-values.json"),
+                          json.dumps({"schemaVersion": 1, section: site[section]}, ensure_ascii=False, indent=2) + "\n")
+        write_new(root / GUIDE, public)
+        check_guide((root / GUIDE).read_text(encoding="utf-8"), inventory(root, args.version, args.commit))
+    except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+        print("Release guide: " + str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
