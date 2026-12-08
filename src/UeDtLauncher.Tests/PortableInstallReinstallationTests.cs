@@ -107,7 +107,9 @@ public sealed class PortableInstallReinstallationTests
     [InlineData("target-installed", true, false, false)]
     [InlineData("before-activation", true, true, false)]
     [InlineData("adopt-after-publish", true, false, true)]
-    [InlineData("adopt-process-killed", true, false, true)]
+    [InlineData("adopt-kill-download", true, false, true)]
+    [InlineData("adopt-kill-verify", true, false, true)]
+    [InlineData("adopt-kill-before-configuration", true, false, true)]
     [InlineData("adopt-operator-file", true, false, true)]
     [InlineData(null, true, true, true)]
     [InlineData(null, true, true, true, "profile")]
@@ -118,7 +120,7 @@ public sealed class PortableInstallReinstallationTests
         bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
-        if (interruptAt is "adopt-after-publish" or "adopt-process-killed" or "adopt-operator-file" && !OperatingSystem.IsLinux()) return;
+        if (interruptAt?.StartsWith("adopt-", StringComparison.Ordinal) == true && !OperatingSystem.IsLinux()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
         var directory = Directory.CreateTempSubdirectory("ulr-");
         var root = directory.FullName;
@@ -303,8 +305,9 @@ public sealed class PortableInstallReinstallationTests
             var originalService = catalog ? null : await File.ReadAllBytesAsync(servicePath);
             var originalBytes = await File.ReadAllBytesAsync(configPath);
             var originalRuntime = await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source));
-            if (interruptAt == "adopt-process-killed")
+            if (interruptAt?.StartsWith("adopt-kill-", StringComparison.Ordinal) == true)
             {
+                var boundary = interruptAt["adopt-kill-".Length..];
                 var destination = Path.Combine(root, "interrupted-simple");
                 Directory.CreateDirectory(destination);
                 var launcherArgs = new[] { "install-location", "adopt", destination, "--config", configPath, "--apply" };
@@ -315,7 +318,8 @@ public sealed class PortableInstallReinstallationTests
                 var executable = Path.Combine(folder.FullName, "tools", "LauncherUpdateTrialFixture", "bin",
                     configuration, "net8.0", "LauncherUpdateTrialFixture");
                 var start = new System.Diagnostics.ProcessStartInfo(executable) { UseShellExecute = false };
-                start.ArgumentList.Add("--kill-adoption-after-publish");
+                start.ArgumentList.Add("--kill-adoption-at");
+                start.ArgumentList.Add(boundary);
                 foreach (var argument in launcherArgs) start.ArgumentList.Add(argument);
                 using var child = System.Diagnostics.Process.Start(start)!;
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -323,17 +327,24 @@ public sealed class PortableInstallReinstallationTests
                 finally { if (!child.HasExited) child.Kill(); }
                 Assert.Equal(137, child.ExitCode);
                 Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
-                Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(destination, "game.exe")));
-                var outputDirectory = Directory.CreateTempSubdirectory("uedt-adoption-report-");
+                var previousWork = Assert.Single(Directory.EnumerateDirectories(destination, ".uedt-adopt-*"));
+                Assert.Equal(boundary == "before-configuration", File.Exists(Path.Combine(destination, "game.exe")));
+                var downloads = 0;
+                var observer = PortableInstallLocation.AdoptionBoundary.Value;
                 try
                 {
-                    var output = Path.Combine(outputDirectory.FullName, "adoption-show.txt");
-                    Assert.Equal(0, await Program.MainAsync(["install-location", "show", "--config", configPath, "--output", output]));
-                    Assert.Contains("전환 미완료", await File.ReadAllTextAsync(output));
+                    PortableInstallLocation.AdoptionBoundary.Value = (phase, _) =>
+                    {
+                        if (phase == "download") downloads++;
+                    };
+                    var retryCode = await Program.MainAsync(launcherArgs);
+                    var logs = retryCode == 0 ? "" : string.Join(Environment.NewLine, Directory.EnumerateFiles(source.LogDir, "*.log")
+                        .SelectMany(path => File.ReadLines(path).TakeLast(12)));
+                    Assert.True(retryCode == 0, logs);
                 }
-                finally { outputDirectory.Delete(recursive: true); }
-                Assert.Equal(1, await Program.MainAsync(["doctor", "--verify-install", "--config", configPath]));
-                Assert.Equal(0, await Program.MainAsync(launcherArgs));
+                finally { PortableInstallLocation.AdoptionBoundary.Value = observer; }
+                Assert.True(downloads > 0);
+                Assert.False(Directory.Exists(previousWork));
                 Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(destination, "game.exe")));
                 var activatedBytes = await File.ReadAllBytesAsync(configPath);
                 Assert.False(originalBytes.AsSpan().SequenceEqual(activatedBytes));
@@ -356,11 +367,12 @@ public sealed class PortableInstallReinstallationTests
                     var published = false;
                     var installedFile = layout == "simple" ? Path.Combine(destination, "game.exe") :
                         SafePath.ResolveInside(destination, source.SelectedRelease!.ReleaseId + "/game.exe");
-                    var hook = PortableInstallLocation.AfterAdoptionPublication.Value;
+                    var hook = PortableInstallLocation.AdoptionBoundary.Value;
                     try
                     {
-                        PortableInstallLocation.AfterAdoptionPublication.Value = () =>
+                        PortableInstallLocation.AdoptionBoundary.Value = (phase, _) =>
                         {
+                            if (phase != (replacePayload ? "published" : "before-configuration")) return;
                             published = File.Exists(installedFile);
                             if (replacePayload)
                             {
@@ -368,12 +380,12 @@ public sealed class PortableInstallReinstallationTests
                                 File.WriteAllText(replacement, "operator data");
                                 File.Move(replacement, installedFile, overwrite: true);
                             }
-                            throw new IOException("Injected configuration publication failure.");
+                            else throw new IOException("Injected configuration publication failure.");
                         };
                         Assert.Equal(1, await Program.MainAsync(["install-location", "adopt", destination,
                             "--config", configPath, "--layout", layout, "--apply"]));
                     }
-                    finally { PortableInstallLocation.AfterAdoptionPublication.Value = hook; }
+                    finally { PortableInstallLocation.AdoptionBoundary.Value = hook; }
                     Assert.True(published);
                     Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
                     Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));
@@ -381,23 +393,18 @@ public sealed class PortableInstallReinstallationTests
                     if (replacePayload)
                     {
                         Assert.Equal("operator data", await File.ReadAllTextAsync(installedFile));
-                        Assert.Equal(1, await Program.MainAsync(["doctor", "--verify-install", "--config", configPath]));
                         Assert.Equal(1, await Program.MainAsync(["install-location", "adopt", destination,
                             "--config", configPath, "--layout", layout, "--apply"]));
-                        var recovered = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
-                        Assert.Null(PortableInstallLocation.PendingAdoption(recovered, configPath));
+                        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
                         Assert.Equal("operator data", await File.ReadAllTextAsync(installedFile));
-                        Assert.Equal(0, await Program.MainAsync(["run", "--repair", "--no-launch", "--config", configPath]));
-                        Assert.Equal(payload, await File.ReadAllBytesAsync(installedFile));
                         return;
                     }
+                    Assert.Equal(payload, await File.ReadAllBytesAsync(installedFile));
                     if (layout == "versioned")
                     {
-                        Assert.Empty(Directory.EnumerateFileSystemEntries(destination));
                         Assert.Equal(identity!.Value.Inode, LinuxFileAccess.InspectDirectory(destination).Inode);
                         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(destination));
                     }
-                    else Assert.False(Directory.Exists(destination));
                 }
                 return;
             }

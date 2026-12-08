@@ -5,8 +5,20 @@ namespace UeDtLauncher;
 
 internal static class LinuxAdoptionPath
 {
-    internal static bool IsWorkName(string name) => name.StartsWith(".uedt-adopt-", StringComparison.Ordinal) &&
-        Guid.TryParseExact(name[".uedt-adopt-".Length..], "N", out _);
+    internal const string WorkPrefix = ".uedt-adopt-";
+    private const string CleanupSuffix = ".cleanup";
+
+    internal static string OriginalWorkPath(string path) => path.EndsWith(CleanupSuffix, StringComparison.Ordinal)
+        ? path[..^CleanupSuffix.Length] : path;
+
+    internal static bool IsWorkName(string name)
+    {
+        if (!name.StartsWith(WorkPrefix, StringComparison.Ordinal)) return false;
+        var suffix = OriginalWorkPath(name)[WorkPrefix.Length..];
+        return Guid.TryParseExact(suffix, "N", out _) ||
+            suffix.Length == 49 && suffix[16] == '-' && suffix[..16].All(Uri.IsHexDigit) &&
+            Guid.TryParseExact(suffix[17..], "N", out _);
+    }
 
     private static readonly string[] SystemTrees =
         ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin", "/sys", "/usr", "/var"];

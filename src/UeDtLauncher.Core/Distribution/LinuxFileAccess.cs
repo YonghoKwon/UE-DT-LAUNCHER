@@ -66,6 +66,7 @@ public static class LinuxFileAccess
     }
 
     internal static bool CanWriteDirectory(string path) => access(path, 3) == 0; // W_OK | X_OK
+    internal static uint EffectiveUserId => geteuid();
 
     internal static string AccountHome()
     {

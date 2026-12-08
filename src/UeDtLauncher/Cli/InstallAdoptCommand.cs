@@ -58,15 +58,13 @@ public static partial class Program
             var context = new LauncherUiOperationContext(false, selection.ProjectId, selection.Environment, selection.Channel,
                 selection.Platform, display.VersionPolicy, display.RequestedVersion, null);
             var relocation = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
-            if (PortableInstallLocation.PendingAdoption(config, configPath) is { } interrupted)
+            if (PortableInstallLocation.HasAdoptionWork(config, configPath, root, layout))
             {
                 if (!apply)
                 {
-                    Console.WriteLine(AdoptionPendingMessage(interrupted));
+                    Console.WriteLine("이전 설치 작업이 남아 있습니다. 같은 adopt --apply 명령으로 처음부터 다시 설치하세요.");
                     return 0;
                 }
-                if (interrupted.Root != root || interrupted.Layout != layout)
-                    throw new IOException(AdoptionPendingMessage(interrupted));
                 LauncherSlotPaths.Writable(configPath);
                 logger = new FileLogger(config.LogDir);
                 return await ApplyAsync();
@@ -134,9 +132,9 @@ public static partial class Program
                     }
                 LinuxAdoptionPath.RequireSafeTarget(root);
                 LinuxAdoptionPath.RequireNoMount(root);
-                if (PortableInstallLocation.PendingAdoption(config, configPath) is { } concurrent)
+                if (PortableInstallLocation.HasAdoptionWork(config, configPath, root, layout))
                 {
-                    Console.WriteLine(AdoptionPendingMessage(concurrent));
+                    Console.WriteLine("이전 설치 작업이 남아 있습니다. 같은 adopt --apply 명령으로 처음부터 다시 설치하세요.");
                     return apply ? 1 : 0;
                 }
                 var quoted = LinuxAdoptionPath.Quote(root);
@@ -168,12 +166,6 @@ public static partial class Program
             async Task<int> ApplyAsync()
             {
                 var result = await relocation.AdoptAsync(root, layout, logger!, token);
-                if (result.Changes.Count != 0)
-                {
-                    foreach (var issue in result.Changes) Console.WriteLine(SingleInstallLine(issue));
-                    Console.WriteLine("같은 설정으로 run --repair --no-launch를 실행해 다시 설치하세요.");
-                    return 1;
-                }
                 Console.WriteLine($"OK path={InstallDisplayPath(result.Path)} version={result.Version} log={InstallDisplayPath(logger!.CurrentLogPath)}");
                 return 0;
             }
@@ -182,7 +174,7 @@ public static partial class Program
         {
             var detail = DiagnosticRedactor.Redact(error.Message);
             logger?.Log(LauncherLogLevel.Error, "Adopt", detail, exception: error);
-            var message = apply && logger is not null ? "" : " · " + SingleInstallLine(detail);
+            var message = " · " + SingleInstallLine(detail) + (apply ? " 같은 명령을 다시 실행하세요." : "");
             Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log={(logger is null ? "-" : InstallDisplayPath(logger.CurrentLogPath))}{message}");
             return token.IsCancellationRequested ? 130 : 1;
         }
@@ -215,11 +207,6 @@ public static partial class Program
         using var cancellation = new ConsoleCancellation();
         var token = cancellation.Token;
         var (config, display) = await ReadAdoptionConfigAsync(path, token);
-        if (PortableInstallLocation.PendingAdoption(config, path) is { } interrupted)
-        {
-            Console.WriteLine(AdoptionPendingMessage(interrupted));
-            return 1;
-        }
         var layout = SimpleInstallLayout.Find(config, config.ProjectId ?? "default", config.TargetPlatform);
         var selected = LocalAdoptionSelection(config);
         var installed = layout is not null
@@ -253,8 +240,6 @@ public static partial class Program
     }
 
     private static string InstallDisplayPath(string path) => LinuxAdoptionPath.Quote(SingleInstallLine(path));
-    private static string AdoptionPendingMessage(PortableInstallLocation.AdoptionIntent pending) =>
-        $"전환 미완료 · {InstallDisplayPath(pending.Root)} · 같은 adopt --layout {pending.Layout} --apply 명령을 다시 실행하세요.";
     private static string SingleInstallLine(string value) => string.Concat(value.Select(character =>
         char.IsControl(character) ? ' ' : character));
 }

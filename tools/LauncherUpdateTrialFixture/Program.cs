@@ -34,18 +34,15 @@ if (args is ["--probe-protected-bundle-child", var bootstrap, var slotDirectory]
 
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
-if (OperatingSystem.IsLinux() && args.Length > 1 && args[0] is "--kill-adoption-after-publish" or "--fail-adoption-after-publish")
+if (OperatingSystem.IsLinux() && args.Length > 2 && args[0] == "--kill-adoption-at")
 {
-    PortableInstallLocation.AfterAdoptionPublication.Value = () =>
+    PortableInstallLocation.AdoptionBoundary.Value = (phase, _) =>
     {
-        if (args[0] == "--kill-adoption-after-publish")
-        {
-            using var process = Process.GetCurrentProcess();
-            process.Kill();
-        }
-        throw new IOException("Injected configuration publication failure.");
+        if (phase != args[1]) return;
+        using var process = Process.GetCurrentProcess();
+        process.Kill();
     };
-    return await UeDtLauncher.Program.MainAsync(args[1..]);
+    return await UeDtLauncher.Program.MainAsync(args[2..]);
 }
 if (args is ["--copy-update-doctor-command", var executable, var config])
 {

@@ -303,15 +303,10 @@ def prove_install_adoption(run, launcher, root, config, env, port):
             access = subprocess.check_output(["getfacl", "-cp", destination], env=env)
             attributes = destination.stat()
             argv = ["install-location", "adopt", destination, "--config", cfg, "--layout", layout, "--apply"]
-            fault = "--kill-adoption-after-publish" if layout == "simple" else "--fail-adoption-after-publish"
-            run(crash_fixture, fault, *argv, expected=-9 if layout == "simple" else 1)
-            assert cfg.read_bytes() == original
-            if layout == "simple":
-                assert (destination / "version.txt").read_bytes() == b"1.0.0"
-                assert "전환 미완료" in run(launcher, "install-location", "show", "--config", cfg)
-                assert "전환 미완료" in run(launcher, "doctor", "--verify-install", "--config", cfg, expected=1)
-            else:
-                assert not any(destination.iterdir())
+            for phase in ("verify", "before-configuration"):
+                run(crash_fixture, "--kill-adoption-at", phase, *argv, expected=-9)
+                assert cfg.read_bytes() == original
+            previous_work, = destination.glob(".uedt-adopt-*")
 
             def check_access():
                 current = destination.stat()
@@ -321,6 +316,7 @@ def prove_install_adoption(run, launcher, root, config, env, port):
 
             check_access()
             run(launcher, *argv)
+            assert not previous_work.exists()
             check_access()
             install = destination if layout == "simple" else destination / release
             child = destination / ".uedt-simple" if layout == "simple" else destination / release.parts[0]
@@ -331,17 +327,93 @@ def prove_install_adoption(run, launcher, root, config, env, port):
             assert b"default:user:65534:r-x" in subprocess.check_output(["getfacl", "-ncp", child], env=env)
             run(launcher, "doctor", "--verify-install", "--config", cfg)
 
-            area, cfg = setup("resume-damage-" + layout)
+            area, cfg = setup("restart-damage-" + layout)
             destination = area / "empty"
             destination.mkdir()
+            original = cfg.read_bytes()
             argv = ["install-location", "adopt", destination, "--config", cfg, "--layout", layout, "--apply"]
-            run(crash_fixture, "--kill-adoption-after-publish", *argv, expected=-9)
+            run(crash_fixture, "--kill-adoption-at", "before-configuration", *argv, expected=-9)
             installed = destination if layout == "simple" else destination / release
             (installed / "version.txt").write_bytes(b"changed by operator")
-            report = run(launcher, *argv, expected=1)
-            assert "해시 변경 · version.txt" in report and "run --repair --no-launch" in report
-            assert "전환 미완료" not in run(launcher, "install-location", "show", "--config", cfg)
-            assert (installed / "version.txt").read_bytes() == b"changed by operator"
-            run(launcher, "run", "--repair", "--no-launch", "--config", cfg)
-            assert (installed / "version.txt").read_bytes() == b"1.0.0"
-            run(launcher, "doctor", "--verify-install", "--config", cfg)
+            extra = destination / "operator.txt"
+            extra.write_bytes(b"preserve me")
+            result = subprocess.run([launcher, *map(str, argv)], env=env, capture_output=True, text=True,
+                                    encoding="utf-8", timeout=30)
+            assert result.returncode == 1 and cfg.read_bytes() == original
+            line, = result.stderr.splitlines()
+            assert line.startswith("FAIL ") and "같은 명령을 다시 실행하세요" in line
+            assert (installed / "version.txt").read_bytes() == b"changed by operator" and extra.read_bytes() == b"preserve me"
+
+        area, cfg = setup("download-killed")
+        destination = area / "empty"
+        destination.mkdir()
+        original = cfg.read_bytes()
+        argv = [launcher, "install-location", "adopt", str(destination), "--config", str(cfg), "--apply"]
+        proxy = DownloadProxy(area, 0, port, bytes_per_second=None, forward_proxy=True)
+        proxy.start()
+        try:
+            address = f"http://127.0.0.1:{proxy.server.server_port}"
+            blocked = dict(env, HTTP_PROXY=address, http_proxy=address, NO_PROXY="", no_proxy="")
+            route = "/releases/" + release.as_posix() + "/files/version.txt"
+            with proxy.hold_file(route) as reached, (area / "killed.log").open("wb") as log:
+                with subprocess.Popen(argv, env=blocked, stdout=log, stderr=log) as process:
+                    try:
+                        assert reached.wait(40) and process.poll() is None
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                    assert process.wait(timeout=15) == -9
+            previous_work, = destination.glob(".uedt-adopt-*")
+            assert cfg.read_bytes() == original and (previous_work / ".owner").exists()
+            with (area / "redownload.log").open("wb") as log:
+                with subprocess.Popen(argv, env=blocked, stdout=log, stderr=log) as retry:
+                    try:
+                        with proxy.hold_file(route) as reached:
+                            assert reached.wait(40)
+                        assert retry.wait(timeout=30) == 0
+                    finally:
+                        if retry.poll() is None:
+                            retry.kill()
+            assert not previous_work.exists() and (destination / "version.txt").read_bytes() == b"1.0.0"
+        finally:
+            proxy.close()
+
+        area, cfg = setup("forged-work")
+        destination = area / "empty"
+        destination.mkdir()
+        original = cfg.read_bytes()
+        argv = ["install-location", "adopt", destination, "--config", cfg, "--apply"]
+        run(crash_fixture, "--kill-adoption-at", "verify", *argv, expected=-9)
+        previous_work, = destination.glob(".uedt-adopt-*")
+        marker = previous_work / ".owner"
+        real_bytes = marker.read_bytes()
+        private_data = previous_work / "payload" / "version.txt"
+        assert private_data.read_bytes() == b"1.0.0"
+        forged = json.loads(real_bytes)
+        forged["proof"] = ("0" if forged["proof"][0] != "0" else "1") + forged["proof"][1:]
+        marker.write_text(json.dumps(forged), encoding="utf-8")
+        run(launcher, *argv, expected=1)
+        assert private_data.read_bytes() == b"1.0.0" and cfg.read_bytes() == original
+
+        marker.unlink()
+        harmless = area / "external-owner.json"
+        harmless.write_bytes(real_bytes)
+        marker.symlink_to(harmless)
+        run(launcher, *argv, expected=1)
+        assert marker.is_symlink() and harmless.read_bytes() == real_bytes and private_data.exists()
+
+        marker.unlink()
+        run(launcher, *argv, expected=1)
+        assert private_data.read_bytes() == b"1.0.0" and cfg.read_bytes() == original
+        marker.write_bytes(real_bytes)
+        marker.chmod(0o600)
+
+        parked = area / "parked-work"
+        previous_work.rename(parked)
+        previous_work.symlink_to(parked, target_is_directory=True)
+        run(launcher, *argv, expected=1)
+        assert previous_work.is_symlink() and (parked / "payload" / "version.txt").exists()
+        previous_work.unlink()
+        parked.rename(previous_work)
+        run(launcher, *argv)
+        assert not previous_work.exists()
