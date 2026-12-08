@@ -78,3 +78,14 @@ Docker .NET SDK 8.0.428 Release 빌드는 경고 0, 오류 0이었다. `Diagnost
 같은 후보로 `tools/test-launcher-self-update.py --company-portable`도 재실행했다. 실제 1.1.5 `013d1607cc72b76599ab8a4eab77069f7dc2ae40`에서 서명 오류와 연결 중단을 거친 뒤 1.1.6 `7445034330048759f1de52d4780c19bd12101292`를 활성화했다. 고정 ELF와 보호 파일 7개의 바이트를 유지했다. 후속 시험 자료는 `%TEMP%/uedt-r81-astra2`에 보관했다.
 
 [첫 2차 수정 CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47968843609)의 Ubuntu는 통과했다. Windows는 기존 실행·서비스 회귀를 통과한 뒤 지연 등록 시험에서 호스트가 `storage-failed`·`LaunchPending`을 반환했다. Windows 레인에서 재현한 뒤 시험 호스트도 제품처럼 세 표준 스트림을 각각 리다이렉트하도록 수정했다. 수정한 Windows 게시본으로 `RuntimeFaultHarness launch-observation-delay`가 3회 연속 통과했다. Windows 레인을 반환했고 [PR 체크](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 수정 head의 CI를 확인한다.
+
+## Astra 3차 수정
+
+2026-12-08 · 리뷰 기준 `a7ed74a7f1cf341bfb7750bb075d16e5ed4989d8` · 제품·시험 후보 `67258fa49128e640ebb7e0dc728003f876f4355d`.
+
+| 지적 | 수정과 회귀 |
+|---|---|
+| 유예 직후 종료가 다음 25ms 조회에 가려짐 | 유예 경계에 근접하면 단조 시계로 기한에 맞춰 최종 생존 조회를 예약한다. 기존 생존 표본 직전 시각 규칙과 종료 응답의 확인 증거는 유지한다. 일반 주기로는 다음 조회에 걸리지 않는 기한 직후 종료를 주입해 시작 성공을 확인했다. 운영체제 지연으로 기한의 생존 표본을 놓치고 종료 시각을 알 수 없으면 기존 미확인 진단을 유지한다. |
+| 회수된 Linux PID의 재사용 | 네이티브 호스트가 회수 전에 PID와 Linux boot ID·starttime 또는 Windows 생성 시각을 잡는다. 지연된 보고를 처리할 때 실제 PID·소유자·생성 시각을 대조한다. 값이 다른 PID 재사용과 생성 시각이 없는 보고는 복구를 막는 신원으로 등록하지 않는다. 일치하는 살아 있는 신원은 기존대로 복구를 차단한다. 새 IPC는 두 값을 한 필드로 보내므로 구형 Agent에 미검증 PID만 전달하지 않는다. |
+
+Docker .NET SDK 8.0.428 Release 빌드 경고 0, 오류 0. `RuntimeStoreTests`, `DiagnosticsTests`, `PreparedUpdateTests`, `RunTimeoutTests` 40개 통과. Rocky 8.4/glibc 2.28 비root에서 게시 후보 ELF SHA-256 `ddd10d3340abc7e9bd5b55024ffcb72a7536d3ed42454988b12c69ae1639b723`으로 `RuntimeFaultHarness launch-observation-delay`와 SSH 종료 후 생존을 포함한 `tools/test-launch-observation.py` 7개가 통과했다. 같은 후보에서 실제 1.1.5 `013d1607cc72b76599ab8a4eab77069f7dc2ae40`를 1.1.6 `67258fa49128e640ebb7e0dc728003f876f4355d`로 활성화했으며 고정 ELF와 보호 파일 7개를 보존했다. 후속 시험 자료는 `%TEMP%/uedt-r81-astra3`에 보관했다. Windows는 [PR CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 검증한다.
