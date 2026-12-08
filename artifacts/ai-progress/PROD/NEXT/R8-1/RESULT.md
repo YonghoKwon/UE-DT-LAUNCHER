@@ -24,9 +24,9 @@
 | Windows 게시본 회귀 | 검증 중. `tools/test-launch-observation.py`, `tools/test-launcher-self-update.py`의 같은 PID 버튼 경로. |
 | Linux 전체 시험 | Docker 초기 overlay에서는 권위 저장소 파일시스템 제약에 걸렸다. 볼륨을 사용한 첫 재실행은 SkiaSharp 시스템 의존 파일 누락으로 중단됐다. CI와 동일한 글꼴·렌더링 전제와 볼륨을 적용해 재검증 중이다. |
 | Rocky 8.4 비root | PASS 7개. 후보 게시 파일 SHA-256 `fe8371d8a5173490d6801a1ec44716b6e7887bd5b6b5a21279b0f107feaddc33`. glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, 네트워크 none의 로컬 TLS·SSH. `python3.12 tools/test-launch-observation.py --launcher <게시 런처> --ssh-config <격리 설정>`으로 즉시 종료 0/42, SIGTERM, 래퍼 후손, 긴 실행의 SSH 종료 뒤 생존, 실행 비트 누락, 잘못된 shebang을 검증했다. |
-| 구형 고정 실행 파일 | 1.1.4 및 `ee3ec995`를 대상으로 로컬 검증 중이다. |
+| 구형 고정 실행 파일 | PASS. Rocky 합성 서버의 `tools/test-launcher-self-update.py --company-portable`에서 1.1.4 `e717499f3c89a126d08a575ae3e33f4bacc3c022`가 1.1.6 후보를 준비·적용했다. 기존 기본 EXE의 `--build-info`가 활성 빌드를 표시했다. 같은 설치 상태에서 `ee3ec995` 기본 EXE로 `status` 미지원 오류를 확인한 뒤 1.1.6 기본 EXE로 교체했다. `--active-launcher-path`와 위임된 `doctor --summary`가 활성 경로와 빌드를 표시했고 슬롯 상태 파일의 바이트가 일치했다. |
 | 문서·diff | PASS. `python tools/check-documentation.py`에 문서 83개, 로컬 링크 803개, 대화형 명령 검사 포함. `python tools/test-markdown-anchors.py` 15개와 `git diff --check` 통과. |
-| PR CI | Windows·Ubuntu 동일 head 확인 대기. |
+| PR CI | [첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956631166)의 Ubuntu 빠른 시험에서 새 Python 도구의 UTF-8 표준 스트림 초기화와 `read_text` 인코딩 지정 누락이 확인됐다. 두 곳을 고쳤고 `python tools/test-ci-text.py` 6개와 headless 산출물 계약이 통과했다. |
 
 ## 변경된 시험과 검토 항목
 
@@ -39,3 +39,5 @@
 검토 항목은 파일시스템별 경로 비교, 확인 기록과 Manifest·파일 해시, 슬롯 링크 및 저장소 경계, 조회 실패 시 기존 슬롯 상태 보존, 자식 stderr와 런처 제어 스트림 분리, 시도별 로그 권한과 마스킹, argv 전달과 Windows PowerShell 스트림, 구형 런처 및 호스트 프로토콜 호환, 위임 종료 코드 전달이다. Linux 관찰 중에는 25ms 간격으로 계열 상태를 확인한다. 서비스는 기존 시작 유예 설정을 사용한다.
 
 구형 고정 실행 파일의 명령 집합은 승인된 새 고정 실행 파일을 준비한 뒤 갱신된다. 현지 결과의 UTC 병기와 포터블 설정 키는 CLI·설정 레퍼런스에 반영했다. 회사 반영 절차의 통합은 R8-4 범위다.
+
+정리 대상은 로컬 시험 전용 임시 게시본·TRX·로그와 `uedt-r81-rocky-proof:local` 이미지다. 런타임·구형 실행 파일 시험 컨테이너는 종료 시 자동 제거했고 서명 키와 권위 저장소를 원격에 올리지 않았다.

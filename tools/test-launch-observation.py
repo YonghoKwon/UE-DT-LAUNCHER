@@ -13,6 +13,9 @@ import time
 
 from service_fixture_support import SERVICE_ENTRY, PAYLOAD_ARGUMENTS, read_runtime, use_fixture_python, wait_runtime
 from signed_legacy_fixture import configure
+from ci_text import configure_console
+
+configure_console()
 
 
 def main():
@@ -95,7 +98,7 @@ def verify_case(launcher, root, platform, name, exit_code, native_code, ssh_conf
         if held:
             assert result.returncode == 0, result.stderr
             assert "OK " in result.stdout and "UTC=" in result.stdout, result.stdout
-            pid = int((app / "pid.txt").read_text())
+            pid = int((app / "pid.txt").read_text(encoding="utf-8"))
             if not windows:
                 assert os.getsid(pid) != os.getsid(0), "App is still in caller's session"
             assert read_runtime(runtime)["state"] == 2, "Payload family stopped before the release signal"
