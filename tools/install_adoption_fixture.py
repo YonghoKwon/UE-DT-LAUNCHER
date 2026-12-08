@@ -7,6 +7,7 @@ from pathlib import Path
 import pty
 import select
 import shutil
+import stat
 import subprocess
 import time
 import uuid
@@ -88,7 +89,9 @@ def prove_install_adoption(run, launcher, root, config, env, port):
             "installDirectory": str(destination), "generation": uuid.uuid4().hex
         }
     })), encoding="utf-8")
-    assert "수동 배포 파일 있음" in adopt(spoof_config, destination)
+    configured_preview = adopt(spoof_config, destination, expected=1)
+    assert "런처 관리 폴더가 손상되었습니다" in configured_preview
+    assert "rm " not in configured_preview and "mv " not in configured_preview
 
     process = subprocess.Popen([str(script)], cwd=area, env=env)
     try:
@@ -155,6 +158,32 @@ def prove_install_adoption(run, launcher, root, config, env, port):
     shutil.copytree(destination, copied)
     moved_preview = adopt(cfg, copied)
     assert "런처 관리 폴더" in moved_preview and "rm " not in moved_preview and "mv " not in moved_preview
+    wrapper = area / "wrapper"
+    wrapper.mkdir()
+    shutil.copytree(destination, wrapper / "managed-subfolder")
+    wrapped_preview = adopt(cfg, wrapper, expected=1)
+    assert "하위에 런처 관리 설치 기록" in wrapped_preview and "rm " not in wrapped_preview and "mv " not in wrapped_preview
+    preparing = area / "preparing"
+    (preparing / (".uedt-adopt-" + uuid.uuid4().hex)).mkdir(parents=True)
+    preparing_preview = adopt(cfg, preparing, expected=1)
+    assert "설치 전환 준비 폴더" in preparing_preview and "rm " not in preparing_preview and "mv " not in preparing_preview
+    markers = destination / ".uedt-simple"
+    for missing in (("identity.json",), ("installed-manifest.json",), ("identity.json", "installed-manifest.json")):
+        original_markers = {name: (markers / name).read_bytes() for name in missing}
+        for name in missing:
+            (markers / name).unlink()
+        for apply in (False, True):
+            damaged_preview = adopt(cfg, destination, apply=apply, expected=1)
+            assert "런처 관리 폴더가 손상되었습니다" in damaged_preview and "run --repair --no-launch" in damaged_preview
+            assert "rm " not in damaged_preview and "mv " not in damaged_preview
+        for name, contents in original_markers.items():
+            (markers / name).write_bytes(contents)
+    for missing in ("identity.json", "installed-manifest.json", "install-state.json"):
+        damaged_copy = area / ("detached-without-" + missing)
+        shutil.copytree(destination, damaged_copy)
+        (damaged_copy / ".uedt-simple" / missing).unlink()
+        output = adopt(cfg, damaged_copy, expected=1)
+        assert "run --repair --no-launch" in output and "rm " not in output and "mv " not in output
     copied_manifest = json.loads((copied / ".uedt-simple" / "installed-manifest.json").read_text(encoding="utf-8"))
     for item in copied_manifest["files"]:
         (copied / item["path"]).write_bytes(b"externally replaced")
@@ -262,10 +291,13 @@ def prove_install_adoption(run, launcher, root, config, env, port):
 
     crash_fixture = env.get("UE_DT_ADOPT_CRASH_FIXTURE")
     if crash_fixture:
+        group = next((gid for gid in os.getgroups() if gid != os.getegid()), os.getegid())
         for layout in ("simple", "versioned"):
             area, cfg = setup("acl-" + layout)
             destination = area / "empty"
             destination.mkdir(mode=0o710)
+            os.chown(destination, -1, group)
+            destination.chmod(0o2710)
             subprocess.run(["setfacl", "-m", "d:u:65534:r-x", destination], check=True, env=env)
             original = cfg.read_bytes()
             access = subprocess.check_output(["getfacl", "-cp", destination], env=env)
@@ -290,4 +322,26 @@ def prove_install_adoption(run, launcher, root, config, env, port):
             check_access()
             run(launcher, *argv)
             check_access()
+            install = destination if layout == "simple" else destination / release
+            child = destination / ".uedt-simple" if layout == "simple" else destination / release.parts[0]
+            file = install / "version.txt"
+            assert file.stat().st_gid == group and child.stat().st_gid == group
+            assert child.stat().st_mode & stat.S_ISGID
+            assert b"user:65534:r-x" in subprocess.check_output(["getfacl", "-ncp", file], env=env)
+            assert b"default:user:65534:r-x" in subprocess.check_output(["getfacl", "-ncp", child], env=env)
+            run(launcher, "doctor", "--verify-install", "--config", cfg)
+
+            area, cfg = setup("resume-damage-" + layout)
+            destination = area / "empty"
+            destination.mkdir()
+            argv = ["install-location", "adopt", destination, "--config", cfg, "--layout", layout, "--apply"]
+            run(crash_fixture, "--kill-adoption-after-publish", *argv, expected=-9)
+            installed = destination if layout == "simple" else destination / release
+            (installed / "version.txt").write_bytes(b"changed by operator")
+            report = run(launcher, *argv, expected=1)
+            assert "해시 변경 · version.txt" in report and "run --repair --no-launch" in report
+            assert "전환 미완료" not in run(launcher, "install-location", "show", "--config", cfg)
+            assert (installed / "version.txt").read_bytes() == b"changed by operator"
+            run(launcher, "run", "--repair", "--no-launch", "--config", cfg)
+            assert (installed / "version.txt").read_bytes() == b"1.0.0"
             run(launcher, "doctor", "--verify-install", "--config", cfg)

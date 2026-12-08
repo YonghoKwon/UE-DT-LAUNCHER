@@ -9,7 +9,8 @@ internal sealed partial class PortableInstallLocation
     internal static readonly AsyncLocal<Action?> AfterAdoptionPublication = new();
 
     [SupportedOSPlatform("linux")]
-    internal async Task<(string Path, string Version)> AdoptAsync(string root, string layout, FileLogger log, CancellationToken token)
+    internal async Task<(string Path, string Version, IReadOnlyList<string> Changes)> AdoptAsync(
+        string root, string layout, FileLogger log, CancellationToken token)
     {
         EnsureUnchanged();
         var source = ReadConfiguration();
@@ -37,9 +38,9 @@ internal sealed partial class PortableInstallLocation
         {
             using var finished = new AdoptionStage(root, source, log, pending);
             finished.Record(receiptPath, _physicalConfigPath, layout, pending!.Generation, pending.SourceConfig, originalDigest, manifest);
-            finished.VerifyPublished(token);
+            var observed = finished.VerifyPublished(token, allowRepairHandoff: true);
             finished.Complete = true;
-            return (source.InstallDir, release.Version);
+            return (source.InstallDir, release.Version, observed);
         }
 
         var updated = (JsonObject)_document.DeepClone();
@@ -138,21 +139,24 @@ internal sealed partial class PortableInstallLocation
             var replacementDigest = PublishedConfigurationDigest(updated);
             if (pending is not null && pending.PublishedConfig != replacementDigest)
                 throw new IOException("전환 미완료 설정이 준비할 당시와 다릅니다. 파일을 보존했습니다.");
+            IReadOnlyList<string> changes = [];
             WithConfigurationSaveLock(() => SaveConfiguration(updated, () =>
             {
                 token.ThrowIfCancellationRequested();
                 foreach (var (item, lease) in leases) lease.Validate(item);
-                CheckEmpty();
+                CheckEmpty(stage);
             }, () =>
             {
                 stage.Record(receiptPath, _physicalConfigPath, layout, generation, originalDigest, replacementDigest, manifest);
-                stage.Publish(token);
+                changes = stage.Publish(token);
                 AfterAdoptionPublication.Value?.Invoke();
                 token.ThrowIfCancellationRequested();
             }));
             stage.Complete = true;
-            log.Log(LauncherLogLevel.Information, "Adopt", "서명된 설치를 확인하고 설정을 전환했습니다.", version: release.Version);
-            return (target.InstallDir, release.Version);
+            log.Log(changes.Count == 0 ? LauncherLogLevel.Information : LauncherLogLevel.Warning, "Adopt",
+                changes.Count == 0 ? "서명된 설치를 확인하고 설정을 전환했습니다." :
+                    "변경된 설치 파일을 보존하고 복구할 위치로 설정을 전환했습니다.", version: release.Version);
+            return (target.InstallDir, release.Version, changes);
         }
         finally
         {
@@ -165,7 +169,7 @@ internal sealed partial class PortableInstallLocation
             CheckEmpty();
         }
 
-        void CheckEmpty()
+        void CheckEmpty(AdoptionStage? stage = null)
         {
             LinuxAdoptionPath.RequireSafeTarget(root);
             var info = LinuxAdoptionPath.Inspect(root);
@@ -173,7 +177,8 @@ internal sealed partial class PortableInstallLocation
                 throw new IOException("로컬 고정 드라이브의 폴더를 선택해 주세요.");
             if (!info.Writable)
                 throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
-            if (pending is null && Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
+            if (pending is null && (stage?.DestinationHasFiles() ??
+                (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())))
                 throw new IOException("설치 폴더에 기존 파일이 있습니다. 앱을 멈추고 폴더를 비운 뒤 다시 실행하세요.");
             if (target.SimpleLayout is { } folder)
             {

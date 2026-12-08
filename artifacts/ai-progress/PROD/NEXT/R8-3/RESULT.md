@@ -73,3 +73,17 @@ Astra 검토 기준은 `232619ace3703357226c9a53e854e709877bc40f`입니다. 위 
 - Rocky 8.4 glibc 2.28 비root UID/GID 10001, loopback. 게시본 시험 종료 0. 런처 SHA-256 `672b574edfe68c9113f16e385bfb56cf422431b76363a49f0ec196bdf87dcc02`, 강제 종료 시험 도구 SHA-256 `3b2096537e810494907c035b7d908cd2893176a94d93bf472ba5668d48e45a90`.
 - Release 빌드 경고·오류 0, 집중 회귀 16개 통과, 실패·제외 0. 최초 강제 종료 시험에서 결과 파일이 보호된 설정 폴더에 놓여 거부됐으며, 별도 시험 출력 경로로 옮겨 재검증했습니다. 문서, Markdown 앵커 15개, Python 구문과 diff 검사를 통과했습니다.
 - 이 수정의 Windows·Ubuntu 전체 결과는 [PR #127 검사](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/127/checks)에서 확인합니다. 작업 전용 Docker 볼륨 `uedt-r83-validation`은 이번 시험 게시본과 로그를 포함해 약 8.8 GiB입니다.
+
+## Astra 3차 수정 검증
+
+검토 기준은 `e78a6b1a568b782f614093db8b24da4ef08dee4f`입니다.
+
+| 항목 | 시험 |
+|---|---|
+| 관리 설치의 불완전한 표식 | 설정이 가리키는 설치에서 `identity.json`만, 설치 Manifest만, 두 파일을 모두 지웠습니다. 미리보기와 적용 두 경로에서 보관·삭제 명령이 나오지 않고 복구 안내가 표시됐습니다. 별도로 복사한 설치의 독립된 서명 근거와 하위 설치·준비 폴더가 있는 경우에도 삭제 안내가 나오지 않았습니다. |
+| 새 항목의 ACL·그룹 상속 | 기존 대상에 기본 ACL을 설정하고 보조 그룹 10002로 setgid를 설정했습니다. 대상 안에서 준비해 게시한 파일의 ACL과 GID, 하위 디렉터리의 기본 ACL·GID·setgid를 확인했습니다. 강제 종료 후 재개와 게시 실패 후 재시도에서도 대상 자체의 inode, ACL, UID/GID, 모드가 같았습니다. |
+| 변경된 파일의 복구 전환 | 강제 종료 후 운영자가 `version.txt`를 바꿨습니다. 단순·버전별 설치의 재개 명령은 변경 경로를 표시하고 파일을 보존한 상태로 설정을 전환했습니다. 같은 설정으로 `run --repair --no-launch`를 실행하자 서명된 내용이 복구되었으며 `doctor --verify-install`이 통과했습니다. |
+
+- Rocky 8.4 비root UID 10001, 기본 GID 10001, 보조 GID 10002, `setfacl 2.2.53`, glibc 2.28, loopback 전용. 게시본 합성 시험 종료 0. 런처 SHA-256 `beb3b3a4ba65a41dba41daf83dac9a212555d64eeb453c313604e3ab18986462`, 강제 종료 시험 도구 SHA-256 `1eeed700f3e8573942b47c91b40a3b295d5ecb6e9ac905cb180c1cb97a2dddce`.
+- Release 빌드 경고·오류 0, 집중 회귀 16개 통과, 실패·제외 0. 문서, Markdown 앵커 15개, Python 구문, `git diff --check`를 통과했습니다.
+- Windows·Ubuntu는 [PR #127 검사](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/127/checks)에서 확인합니다. 시험 게시본과 로그를 포함한 작업 전용 Docker 볼륨 `uedt-r83-validation`은 약 13 GiB입니다.

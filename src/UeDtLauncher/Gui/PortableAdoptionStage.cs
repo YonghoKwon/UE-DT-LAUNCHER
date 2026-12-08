@@ -12,6 +12,7 @@ internal sealed partial class PortableInstallLocation
         private readonly LauncherConfig target;
         private readonly FileLogger log;
         private readonly LinuxFileAccess.Identity workIdentity;
+        private readonly LinuxFileAccess.Identity? originalRoot;
         private readonly List<(string Path, LinuxFileAccess.Identity Identity)> parents = [];
         private string? stateWork, servicePath, receiptPath, configPath;
         private LinuxFileAccess.Identity? serviceIdentity;
@@ -28,8 +29,9 @@ internal sealed partial class PortableInstallLocation
             this.log = log;
             if (existing is null)
             {
-                var anchor = LinuxAdoptionPath.Inspect(root).Anchor;
-                work = CreateWork(anchor == root ? Path.GetDirectoryName(root)! : anchor);
+                var destination = LinuxAdoptionPath.Inspect(root);
+                originalRoot = destination.Exists ? LinuxFileAccess.InspectDirectory(root) : null;
+                work = CreateWork(destination.Anchor);
                 workIdentity = LinuxFileAccess.InspectDirectory(work);
             }
             else
@@ -38,9 +40,11 @@ internal sealed partial class PortableInstallLocation
                 workIdentity = existing.WorkIdentity;
                 stateWork = existing.StateWork;
                 stateWorkIdentity = existing.StateWorkIdentity;
+                originalRoot = existing.ExistingRoot;
                 if (!IsWork(work) || !IsWork(stateWork) ||
                     !SafePath.IsInside(Path.GetDirectoryName(work)!, root, StringComparison.Ordinal) ||
-                    SafePath.IsInside(root, work, StringComparison.Ordinal) ||
+                    WorkInsideDestination && originalRoot is null ||
+                    !WorkInsideDestination && SafePath.IsInside(root, work, StringComparison.Ordinal) ||
                     Path.GetDirectoryName(stateWork) != Path.TrimEndingDirectorySeparator(target.StateRootDir) ||
                     !SameDirectory(work, workIdentity) || !SameDirectory(stateWork, stateWorkIdentity))
                     throw new IOException("전환 미완료 준비 폴더를 확인할 수 없습니다. 해당 폴더는 보존합니다.");
@@ -49,6 +53,17 @@ internal sealed partial class PortableInstallLocation
             }
             payload = Path.Combine(work, "payload");
             stateTarget = Path.GetDirectoryName(RuntimeStore.RecordPath(target))!;
+        }
+
+        private bool WorkInsideDestination => Path.GetDirectoryName(work) == root;
+
+        internal bool DestinationHasFiles()
+        {
+            if (originalRoot is { } identity) RequireIdentity(root, identity);
+            if (!Directory.Exists(root)) return false;
+            if (!WorkInsideDestination) return true; // A different process created an initially absent destination.
+            RequireIdentity(work, workIdentity);
+            return Directory.EnumerateFileSystemEntries(root).Any(path => path != work);
         }
 
         internal async Task PrepareAsync(ManifestDocument signed, CancellationToken token)
@@ -66,6 +81,7 @@ internal sealed partial class PortableInstallLocation
             build.RuntimeData = null;
             build.InstallDir = install;
             build.StagingDir = Path.Combine(work, "download");
+            build.SimpleResumeCacheDirectory = Path.Combine(work, "resume-cache");
             build.BackupDir = Path.Combine(work, "engine", "backups");
             build.InstallStatePath = Path.Combine(work, "engine", "install-state.json");
             build.InstalledManifestPath = Path.Combine(work, "engine", "installed-manifest.json");
@@ -117,22 +133,21 @@ internal sealed partial class PortableInstallLocation
             LinuxAdoptionPath.RequireSafeTarget(root);
             var destination = LinuxAdoptionPath.Inspect(root);
             if (!destination.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
-            var existing = destination.Exists ? LinuxFileAccess.InspectDirectory(root) : (LinuxFileAccess.Identity?)null;
-            if (existing.HasValue && Directory.EnumerateFileSystemEntries(root).Any())
+            if (DestinationHasFiles())
                 throw new IOException("설치 폴더에 새 파일이 있습니다. 파일을 보존했습니다.");
-            var project = target.SimpleLayout is null && existing.HasValue
+            var project = target.SimpleLayout is null && originalRoot.HasValue
                 ? LinuxFileAccess.InspectDirectory(Path.Combine(payload, target.SelectedRelease!.ProjectId))
                 : (LinuxFileAccess.Identity?)null;
             var prepared = new AdoptionIntent(root, layout, target.SelectedRelease!, generation, ResumeCache.Digest(signed.Json),
                 original, replacement, work, workIdentity, stateWork!, stateWorkIdentity,
                 LinuxFileAccess.InspectDirectory(Path.Combine(stateWork!, "state")), LinuxFileAccess.InspectDirectory(payload),
-                existing, project);
+                originalRoot, project);
             JsonFiles.WriteAsync(path, prepared, overwrite: false).GetAwaiter().GetResult();
             receipt = prepared;
             RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(path)!);
         }
 
-        internal void Publish(CancellationToken token)
+        internal IReadOnlyList<string> Publish(CancellationToken token)
         {
             var pending = receipt!;
             LinuxAdoptionPath.RequireSafeTarget(root);
@@ -160,24 +175,33 @@ internal sealed partial class PortableInstallLocation
                 MoveDirectory(payload, root, pending.PayloadIdentity);
                 publishedContents = true;
             }
-            VerifyPublished(token);
+            var changes = VerifyPublished(token, allowRepairHandoff: resuming);
             RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(stateTarget)!);
             RuntimeStatePersistence.FlushLinuxDirectory(root);
             RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(root)!);
+            return changes;
         }
 
-        internal void VerifyPublished(CancellationToken token)
+        internal IReadOnlyList<string> VerifyPublished(CancellationToken token, bool allowRepairHandoff = false)
         {
             var pending = receipt!;
             RequireIdentity(root, pending.ExistingRoot ?? pending.PayloadIdentity);
             RequireIdentity(stateTarget, pending.StateIdentity);
+            if (WorkInsideDestination) RequireIdentity(work, workIdentity);
+            var findings = PortableInstallAudit.InspectAsync(target, signedManifest!, token,
+                WorkInsideDestination ? work : null).GetAwaiter().GetResult();
             if (RuntimeStore.Read(target) is not { State: RuntimeState.Quiescent, Origin: "new-install" } ||
-                PortableInstallAudit.VerifyAsync(target, signedManifest!, token).GetAwaiter().GetResult().Count != 0)
+                findings.Markers.Count != 0)
                 throw new IOException("전환 미완료 설치가 서명 배포와 일치하지 않습니다. 파일을 보존했습니다.");
+            var changes = findings.Files.ToList();
             if (target.SimpleLayout is null)
                 for (var child = target.InstallDir; child != root; child = Path.GetDirectoryName(child)!)
-                    if (Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(child)!).Any(path => path != child))
-                        throw new IOException("설치 경로에 새 파일이 있습니다. 파일을 보존했습니다.");
+                    changes.AddRange(Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(child)!)
+                        .Where(path => path != child && (!WorkInsideDestination || path != work))
+                        .Select(path => "추가 파일 · " + Path.GetRelativePath(root, path)));
+            if (changes.Count != 0 && !allowRepairHandoff)
+                throw new IOException("설치 파일이 서명 배포와 일치하지 않습니다. 파일을 보존했습니다.");
+            return changes;
         }
 
         public void Dispose()
@@ -271,8 +295,7 @@ internal sealed partial class PortableInstallLocation
 
         private static bool IsWork(string path) => Path.IsPathFullyQualified(path) &&
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) == path &&
-            Path.GetFileName(path) is { } name && name.StartsWith(".uedt-adopt-", StringComparison.Ordinal) &&
-            Guid.TryParseExact(name[".uedt-adopt-".Length..], "N", out _);
+            LinuxAdoptionPath.IsWorkName(Path.GetFileName(path));
 
         private void Cleanup(Action action)
         {

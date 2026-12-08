@@ -5,6 +5,9 @@ namespace UeDtLauncher;
 
 internal static class LinuxAdoptionPath
 {
+    internal static bool IsWorkName(string name) => name.StartsWith(".uedt-adopt-", StringComparison.Ordinal) &&
+        Guid.TryParseExact(name[".uedt-adopt-".Length..], "N", out _);
+
     private static readonly string[] SystemTrees =
         ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin", "/sys", "/usr", "/var"];
     private static readonly string[] InfrastructureRoots =

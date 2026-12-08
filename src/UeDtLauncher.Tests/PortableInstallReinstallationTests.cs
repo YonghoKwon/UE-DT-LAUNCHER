@@ -382,6 +382,13 @@ public sealed class PortableInstallReinstallationTests
                     {
                         Assert.Equal("operator data", await File.ReadAllTextAsync(installedFile));
                         Assert.Equal(1, await Program.MainAsync(["doctor", "--verify-install", "--config", configPath]));
+                        Assert.Equal(1, await Program.MainAsync(["install-location", "adopt", destination,
+                            "--config", configPath, "--layout", layout, "--apply"]));
+                        var recovered = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
+                        Assert.Null(PortableInstallLocation.PendingAdoption(recovered, configPath));
+                        Assert.Equal("operator data", await File.ReadAllTextAsync(installedFile));
+                        Assert.Equal(0, await Program.MainAsync(["run", "--repair", "--no-launch", "--config", configPath]));
+                        Assert.Equal(payload, await File.ReadAllBytesAsync(installedFile));
                         return;
                     }
                     if (layout == "versioned")

@@ -9,54 +9,44 @@ namespace UeDtLauncher;
 internal static class PortableInstallAudit
 {
     private const int MaxStateBytes = 64 * 1024;
+    internal sealed record Findings(IReadOnlyList<string> Markers, IReadOnlyList<string> Files);
 
     internal static async Task<LauncherConfig?> ReadSimpleCandidateAsync(LauncherConfig config, string root, CancellationToken token)
     {
         try
         {
-            var marker = await ReadMarkerAsync<SimpleInstallLayout.Installation>(
-                Path.Combine(root, SimpleInstallLayout.Metadata, "identity.json"), 8192, token);
-            if (marker is null || !Guid.TryParseExact(marker.Generation, "N", out _)) return null;
+            var marker = await ReadIdentityAsync(root, token);
+            var manifest = SimpleInstallLayout.ManifestPath(root);
+            var state = SimpleInstallLayout.StatePath(root);
+            if (marker is null && !File.Exists(manifest) && !File.Exists(state)) return null;
             var candidate = config.CopyForSimpleWork();
-            candidate.SimpleLayout = new(root, marker.Generation, config.StateRootDir);
+            candidate.SimpleLayout = new(root, marker?.Generation ?? Guid.Empty.ToString("N"), config.StateRootDir);
             candidate.InstallDir = root;
-            candidate.InstalledManifestPath = SimpleInstallLayout.ManifestPath(root);
-            candidate.InstallStatePath = SimpleInstallLayout.StatePath(root);
+            candidate.InstalledManifestPath = manifest;
+            candidate.InstallStatePath = state;
             return candidate;
         }
         catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
     }
 
-    internal static async Task<bool?> CheckManagedAsync(LauncherConfig candidate, ReleaseSelection track, CancellationToken token)
+    internal static async Task<bool?> CheckManagedAsync(LauncherConfig candidate, ReleaseSelection track, bool configured,
+        CancellationToken token)
     {
-        LauncherManifest? local;
-        ReleaseSelection release;
-        string digest;
-        try
-        {
-            var state = await ReadMarkerAsync<InstallState>(candidate.InstallStatePath, MaxStateBytes, token);
-            local = await ReadMarkerAsync<LauncherManifest>(candidate.InstalledManifestPath, candidate.Security.MaxManifestBytes, token);
-            if (state?.ManifestSha256 is not { Length: 64 } localDigest || local is null || state.Version != local.Version ||
-                state.Environment != track.Environment || state.Channel != track.Channel || state.Platform != track.Platform)
-                return null;
-            digest = localDigest;
-            release = track with { Version = state.Version };
-            release.Validate();
-            if (candidate.SimpleLayout is { } simple)
-            {
-                if (simple.ReadInstallation(simple.Root) is not { } marker || marker.Release != release ||
-                    marker.ManifestSha256 is not { Length: 64 } manifestHash || marker.StateSha256 is not { Length: 64 } stateHash ||
-                    !await Hashing.Sha256MatchesAsync(candidate.InstalledManifestPath, manifestHash, token) ||
-                    !await Hashing.Sha256MatchesAsync(candidate.InstallStatePath, stateHash, token))
-                    return null;
-            }
-            else if (candidate.SelectedRelease != release) return null;
-            if (!IsWellFormed(local) || local.AppId != release.ProjectId ||
-                local.Platform != release.Platform || local.Channel != release.Channel)
-                return null;
-        }
-        catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
-        { return null; }
+        // Evidence is independent: a bad or missing marker must never erase a valid one.
+        var state = await ReadEvidenceAsync<InstallState>(candidate.InstallStatePath, MaxStateBytes, token);
+        var local = await ReadEvidenceAsync<LauncherManifest>(candidate.InstalledManifestPath, candidate.Security.MaxManifestBytes, token);
+        var identity = candidate.SimpleLayout is null ? null : await ReadIdentityAsync(candidate.InstallDir, token);
+        var stateVersion = state is not null && IsDigest(state.ManifestSha256) &&
+            state.Environment == track.Environment && state.Channel == track.Channel && state.Platform == track.Platform ? state.Version : null;
+        var localVersion = local is not null && IsWellFormed(local) && local.AppId == track.ProjectId &&
+            local.Platform == track.Platform && local.Channel == track.Channel ? local.Version : null;
+        var identityVersion = identity is not null && (identity.Release with { Version = track.Version }) == track
+            ? identity.Release.Version : null;
+        var version = identityVersion ?? stateVersion ?? localVersion;
+        if (string.IsNullOrWhiteSpace(version)) return configured ? true : null;
+        var release = track with { Version = version };
+        try { release.Validate(); }
+        catch (ArgumentException) { return configured ? true : null; }
 
         var check = candidate.CopyForSimpleWork();
         check.VersionPolicy = "exact";
@@ -64,13 +54,35 @@ internal static class PortableInstallAudit
         using var http = SecureHttpClientFactory.Create(check);
         await CatalogResolver.ResolveAsync(check, http, log: null, token, forLocationEdit: true, readOnly: true);
         var signed = await ManifestDownloader.DownloadAsync(check, http, cancellationToken: token);
-        if (!check.CatalogAuthenticated || check.SelectedRelease != release || !signed.SignatureVerified ||
-            ResumeCache.Digest(signed.Json) != digest ||
-            JsonSerializer.Serialize(local, JsonFiles.Options) != JsonSerializer.Serialize(signed.Manifest, JsonFiles.Options))
+        var digest = ResumeCache.Digest(signed.Json);
+        var evidence = stateVersion == version && state!.ManifestSha256 == digest ||
+            identityVersion == version && identity!.ManifestSha256!.Equals(digest, StringComparison.OrdinalIgnoreCase) ||
+            localVersion == version && JsonSerializer.Serialize(local, JsonFiles.Options) == JsonSerializer.Serialize(signed.Manifest, JsonFiles.Options);
+        if (!check.CatalogAuthenticated || check.SelectedRelease != release || !signed.SignatureVerified || !evidence)
+        {
+            if (configured) return true;
             throw new InvalidDataException("기존 설치 기록의 서명 배포를 확인할 수 없습니다. 폴더를 먼저 점검해 주세요.");
+        }
         var installed = candidate.CopyForSimpleWork();
         installed.SelectedRelease = release;
         return (await VerifyAsync(installed, signed, token)).Count != 0;
+    }
+
+    private static async Task<SimpleInstallLayout.Installation?> ReadIdentityAsync(string root, CancellationToken token)
+    {
+        var identity = await ReadEvidenceAsync<SimpleInstallLayout.Installation>(
+            Path.Combine(root, SimpleInstallLayout.Metadata, "identity.json"), 8192, token);
+        return identity is not null && identity.Release is not null &&
+            Guid.TryParseExact(identity.Stamp, "N", out _) && Guid.TryParseExact(identity.Generation, "N", out _) &&
+            IsDigest(identity.ManifestSha256) && IsDigest(identity.StateSha256) ? identity : null;
+    }
+
+    private static bool IsDigest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    private static async Task<T?> ReadEvidenceAsync<T>(string path, long maximum, CancellationToken token) where T : class
+    {
+        try { return await ReadMarkerAsync<T>(path, maximum, token); }
+        catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
     }
 
     private static async Task<T?> ReadMarkerAsync<T>(string path, long maximum, CancellationToken token) where T : class
@@ -137,9 +149,17 @@ internal static class PortableInstallAudit
 
     internal static async Task<IReadOnlyList<string>> VerifyAsync(LauncherConfig config, ManifestDocument signed, CancellationToken token)
     {
+        var findings = await InspectAsync(config, signed, token);
+        return [.. findings.Markers, .. findings.Files];
+    }
+
+    internal static async Task<Findings> InspectAsync(LauncherConfig config, ManifestDocument signed,
+        CancellationToken token, string? ownedWork = null)
+    {
         if (!signed.SignatureVerified) throw new InvalidDataException("검증할 배포 서명을 확인할 수 없습니다.");
         var root = config.InstallDir;
         LinuxAdoptionPath.Inspect(root);
+        var markers = new List<string>();
         var problems = new List<string>();
         var manifest = signed.Manifest;
         if (config.SimpleLayout is { } simple)
@@ -147,12 +167,12 @@ internal static class PortableInstallAudit
             try
             {
                 var identity = SafePath.ResolveInsideChecked(root, $"{SimpleInstallLayout.Metadata}/identity.json");
-                if (!File.Exists(identity)) problems.Add("표식 누락 · identity.json");
+                if (!File.Exists(identity)) markers.Add("표식 누락 · identity.json");
                 else if (simple.ReadInstallation(root)?.Release != config.SelectedRelease)
-                    problems.Add("표식 불일치 · identity.json");
+                    markers.Add("표식 불일치 · identity.json");
             }
             catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException)
-            { problems.Add("표식 손상 · identity.json"); }
+            { markers.Add("표식 손상 · identity.json"); }
         }
         await CheckMarkerAsync<InstallState>(config.InstallStatePath, MaxStateBytes, state =>
             state.ManifestSha256 == ResumeCache.Digest(signed.Json) && state.Version == manifest.Version &&
@@ -184,7 +204,7 @@ internal static class PortableInstallAudit
                 problems.Add("실행 비트 변경 · " + entry.Path);
         }
 
-        if (!Directory.Exists(root)) return problems;
+        if (!Directory.Exists(root)) return new(markers, problems);
         var pending = new Stack<string>();
         pending.Push(root);
         while (pending.TryPop(out var directory))
@@ -192,6 +212,7 @@ internal static class PortableInstallAudit
             {
                 token.ThrowIfCancellationRequested();
                 if (SafePath.IsReparsePoint(path)) throw new IOException("설치 폴더에 링크가 있습니다.");
+                if (path == ownedWork) continue;
                 if (config.SimpleLayout is not null && path == Path.Combine(root, SimpleInstallLayout.Metadata)) continue;
                 if (Directory.Exists(path))
                 {
@@ -201,7 +222,7 @@ internal static class PortableInstallAudit
                 else if (expected.Contains(path)) continue;
                 problems.Add("추가 파일 · " + Path.GetRelativePath(root, path));
             }
-        return problems;
+        return new(markers, problems);
 
         async Task CheckMarkerAsync<T>(string path, long maximum, Func<T, bool> matches, Func<T, bool> valid) where T : class
         {
@@ -209,12 +230,12 @@ internal static class PortableInstallAudit
             try
             {
                 var marker = await ReadMarkerAsync<T>(path, maximum, token);
-                if (marker is null) problems.Add("표식 누락 · " + name);
-                else if (!valid(marker)) problems.Add("표식 손상 · " + name);
-                else if (!matches(marker)) problems.Add("표식 불일치 · " + name);
+                if (marker is null) markers.Add("표식 누락 · " + name);
+                else if (!valid(marker)) markers.Add("표식 손상 · " + name);
+                else if (!matches(marker)) markers.Add("표식 불일치 · " + name);
             }
             catch (Exception error) when (error is InvalidDataException or JsonException)
-            { problems.Add("표식 손상 · " + name); }
+            { markers.Add("표식 손상 · " + name); }
         }
     }
 

@@ -71,7 +71,6 @@ public static partial class Program
                 logger = new FileLogger(config.LogDir);
                 return await ApplyAsync();
             }
-            relocation.CheckAdoptionPreview(config, root, layout, selection);
             var info = LinuxAdoptionPath.Inspect(root);
             var candidates = PortableInstallLocation.AdoptionSources(config, selection).Where(candidate =>
                 candidate.SimpleLayout is not null || Directory.Exists(candidate.InstallDir)).ToArray();
@@ -81,16 +80,22 @@ public static partial class Program
             bool? damaged = null;
             if (nonEmpty)
             {
+                var configuredRoot = config.SimpleLayout?.Root ??
+                    (VersionedReleasePaths.TrackRoot(config, selection) ?? config.VersionedInstallRoot);
                 var rootCandidates = candidates.Where(candidate => candidate.InstallDir == root ||
                     candidate.SimpleLayout is null &&
                     (VersionedReleasePaths.TrackRoot(candidate, candidate.SelectedRelease!) ?? candidate.VersionedInstallRoot) == root).ToList();
-                if (rootCandidates.All(candidate => candidate.SimpleLayout is null) &&
-                    await PortableInstallAudit.ReadSimpleCandidateAsync(config, root, token) is { } detached)
-                    rootCandidates.Add(detached);
+                if (rootCandidates.Count == 0 && (configuredRoot is not null && SafePath.IsInside(root, configuredRoot, StringComparison.Ordinal) ||
+                    candidates.Any(candidate => SafePath.IsInside(root, candidate.InstallDir, StringComparison.Ordinal))))
+                    damaged = true;
                 foreach (var candidate in rootCandidates)
-                    if ((damaged = await PortableInstallAudit.CheckManagedAsync(candidate, selection, token)).HasValue) break;
+                    if ((damaged = await PortableInstallAudit.CheckManagedAsync(candidate, selection, configured: true, token)).HasValue) break;
+                if (!damaged.HasValue &&
+                    await PortableInstallAudit.ReadSimpleCandidateAsync(config, root, token) is { } detached)
+                    damaged = await PortableInstallAudit.CheckManagedAsync(detached, selection, configured: false, token) ?? true;
             }
             var managed = damaged.HasValue;
+            if (!managed) relocation.CheckAdoptionPreview(config, root, layout, selection);
             if (!apply)
             {
                 var current = config.SimpleLayout is { } simple ? simple.IsShort ? "short" : "simple" : "versioned";
@@ -114,6 +119,17 @@ public static partial class Program
                     {
                         token.ThrowIfCancellationRequested();
                         if (SafePath.IsReparsePoint(entry)) throw new IOException("설치 폴더에 링크가 있습니다.");
+                        if (Directory.Exists(entry) && LinuxAdoptionPath.IsWorkName(Path.GetFileName(entry)))
+                        {
+                            Console.WriteLine("설치 전환 준비 폴더가 있습니다. 파일을 보존하고 작업 상태를 확인하세요.");
+                            return 1;
+                        }
+                        if (Path.GetFileName(entry) == SimpleInstallLayout.Metadata && directory != root &&
+                            await PortableInstallAudit.ReadSimpleCandidateAsync(config, directory, token) is not null)
+                        {
+                            Console.WriteLine("하위에 런처 관리 설치 기록이 있습니다. 해당 설치의 같은 설정으로 run --repair --no-launch를 실행하세요.");
+                            return 1;
+                        }
                         if (Directory.Exists(entry)) pending.Push(entry);
                     }
                 LinuxAdoptionPath.RequireSafeTarget(root);
@@ -152,6 +168,12 @@ public static partial class Program
             async Task<int> ApplyAsync()
             {
                 var result = await relocation.AdoptAsync(root, layout, logger!, token);
+                if (result.Changes.Count != 0)
+                {
+                    foreach (var issue in result.Changes) Console.WriteLine(SingleInstallLine(issue));
+                    Console.WriteLine("같은 설정으로 run --repair --no-launch를 실행해 다시 설치하세요.");
+                    return 1;
+                }
                 Console.WriteLine($"OK path={InstallDisplayPath(result.Path)} version={result.Version} log={InstallDisplayPath(logger!.CurrentLogPath)}");
                 return 0;
             }
