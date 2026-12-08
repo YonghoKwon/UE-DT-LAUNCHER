@@ -100,3 +100,11 @@ Docker .NET SDK 8.0.428 Release 빌드 경고 0, 오류 0. `RuntimeStoreTests`, 
 | 구형 PID 단독 보고 | 보고를 받자마자 PID와 생성 시각·소유자를 조회해 복구에 사용할 신원을 기록한다. 첫 보고에서 신원을 확인하지 못한 경우를 기록하고, 동일 시도의 재보고로 그 PID를 새 신원에 결속하지 않는다. 테스트에서 호스트가 소실된 상태의 살아 있는 페이로드 및 신원 미확인 페이로드가 각각 복구를 차단함을 확인했다. |
 
 Docker .NET SDK 8.0.428 Release는 경고 0·오류 0이었다. 집중 시험 98개와 Rocky 8.4의 비root 게시본 실행 7개, 네이티브 관찰 회귀, 기존 1.1.5에서 후보 1.1.6 활성화가 통과했다. 로컬 게시 후보는 `a0988c2a73d20a40ebbbf1761219a997663cb77c`, ELF SHA-256은 `6352a14ca2bf55dfce92011776cc6c72e0f7e7eb9fe4321e3d976d41132b84c7`이다. 이후 같은 엔진을 재사용할 때 이전 경고를 초기화했고 최종 head는 [PR CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 검증한다.
+
+## 승인된 5차 수정
+
+2026-12-08 · 리뷰 기준 `f7f83ee2ae955bf307e0c43f236d5546858f87a7` · 코드·시험 `1b0f27cfc41e24aa2672edabaae5639e3ce46430`.
+
+- 복구에서 페이로드의 PID와 생성 시각만 대조한다. Linux에서 PID만 보고한 셸 래퍼를 실제로 `sleep`으로 `exec`하고, 호스트 소실을 주입했다. 같은 PID·생성 시각이면 복구를 차단했고, 생성 시각을 이전 값으로 바꾸면 복구를 허용했다. Windows 시험 분기는 실제 OS 생성 시각과 모의 실행 이미지 변경을 사용한다. Docker 소스 사본에서 예전 전체 신원 비교를 복원하면 Linux 회귀가 복구 차단 단언에서 실패했다.
+- `RuntimeFaultHarness launch-observation-delay`의 지연 등록 종료 응답에 `GraceSurvived`와 경고 없음 단언을 추가했다. Rocky 8.4 비root에서 지연·기한·종료 응답 시험이 통과했다.
+- Docker .NET SDK 8.0.428 Release 집중 시험 43개를 통과했다. 최종 head의 Windows·Ubuntu는 [PR CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 확인한다.
