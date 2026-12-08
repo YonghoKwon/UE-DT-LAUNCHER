@@ -128,7 +128,13 @@ Portable을 터미널에서 실행하면 다운로드 백분율은 해당 파일
 
 ## 런처 업데이트
 
-운영 반영은 승인된 Linux ZIP을 검증·해제한 뒤 등록 사용자로 그 ZIP의 `uedt-update --apply --verify --site-values <절대 JSON 경로>`를 실행합니다. 직접 로그인하거나 `su - <계정>`을 단독으로 실행하세요. 올바른 계정·HOME·작업 위치가 필요합니다. 홈이나 작업 위치를 잘못 넘겨받으면 실패 안내를 확인하고 다시 로그인하세요.
+직접 로그인하거나 `su - <계정>`을 단독으로 실행하세요. 승인된 Linux ZIP을 검증한 뒤 계정 홈의 `uedt-linux-release`에 풉니다. 배포 담당자가 준 값 파일은 같은 홈의 `uedt-linux-values.json`에 두고 실행합니다.
+
+```bash
+"$HOME/uedt-linux-release/uedt-update" --apply --verify --site-values "$HOME/uedt-linux-values.json"
+```
+
+올바른 계정·HOME·작업 위치가 필요합니다. 홈이나 작업 위치를 잘못 넘겨받으면 실패 안내를 확인하고 다시 로그인하세요.
 
 성공 줄은 `OK active=… doctor=ok log=…`, 실패 줄은 `FAIL stage=… rc=… log=…`입니다. 첫 실행이 실패하면 다음 실행을 생략합니다. 두 번 실행한 뒤 승인 ZIP의 검증기로 활성 슬롯과 온라인 진단을 확인합니다. 초기 검사에서 중단하면 `log=-`와 표준 오류를 확인하세요.
 

@@ -24,8 +24,7 @@ FIELDS = {
                 "launcher": PureWindowsPath, "config": PureWindowsPath},
 }
 FIELDS["windowsPc2"] = FIELDS["windows"]
-TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath,
-                   "windowsPc2Zip": PureWindowsPath}
+TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath}
 
 
 def invalid(field):
@@ -92,5 +91,8 @@ def load_site_values(path, required, generated=None):
         if name in data or name in required:
             validate_section(name, data.get(name), FIELDS[name])
     if "transfer" in data:
-        validate_section("transfer", data["transfer"], TRANSFER_FIELDS)
+        transfer_fields = dict(TRANSFER_FIELDS)
+        if "windowsPc2" in data:
+            transfer_fields["windowsPc2Zip"] = PureWindowsPath
+        validate_section("transfer", data["transfer"], transfer_fields)
     return data

@@ -88,7 +88,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 .\scripts\build-company-release.ps1 -Version '1.1.6' -Tag 'company-pilot-20261208-1.1.6' -OutputDirectory 'D:\DT\release-1.1.6' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.6'
 ```
 
-비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 선택 항목 `transfer`는 회사용 문서에 반입 경로를 표시합니다. 각 장비의 명령에는 빌드가 생성한 장비별 값 파일을 사용합니다. 빌드의 마지막 줄에서 생성한 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 실패하면 표시된 필드와 승인 버전을 확인하세요.
+비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`와 `transfer.windowsPc2Zip`을 생략합니다. 회사 가이드의 직접 교체 블록은 `transfer`의 장비별 ZIP 경로와 빌드한 일반용 ZIP의 SHA-256을 사용합니다. 각 장비의 명령에는 빌드가 생성한 장비별 값 파일을 사용합니다. 빌드 마지막 줄의 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 누락이나 불일치가 있으면 표시된 필드와 승인 버전을 확인하세요.
 
 ### GitHub Release 자산 선택
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the guide publisher's success and fail-closed paths with small assets."""
 
-from importlib import import_module
 import base64
+from copy import deepcopy
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -59,7 +60,8 @@ def check_prepare_tools(base, site_values):
     source = base / "tool-fixture.py"
 
     def prepare(version):
-        records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive))}
+        records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive)),
+                   guide.WINDOWS_PORTABLE: (1, "b" * 64)}
         values = dict(site_values)
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)
@@ -174,7 +176,7 @@ def main():
                       "config": "/home/linuxfixture/launcher.config.json"},
             "windows": {"account": "DEMO\\fixture", "launcher": r"C:\DT\UeDtLauncher.exe",
                         "config": "C:\\DT\\구성 '’ & $(example).json"},
-            "windowsPc2": {"account": "DEMO\\fixture-pc2", "launcher": r"C:\DT\UeDtLauncher.exe",
+            "windowsPc2": {"account": "DEMO\\fixture-pc2", "launcher": r"E:\Shared DT\UeDtLauncher.exe",
                            "config": r"C:\DT-pc2\launcher.config.json"},
             "transfer": {"serverInbox": "/example/inbox/<package>",
                          "windowsPc1Zip": r"D:\private-drop\launcher-win-x64.zip",
@@ -210,7 +212,10 @@ def main():
             assert not output.exists() and not path.exists() and not staging.exists()
         for section, field, value in (("server", "archive", "/home/여기에 입력/bundle.tar.gz"),
                                       ("linux", "config", "/home/{{CONFIG}}.json"),
-                                      ("windowsPc2", "config", r"C:\DT\여기에 입력.json")):
+                                      ("windowsPc2", "config", r"C:\DT\여기에 입력.json"),
+                                      ("windows", "launcher", ""),
+                                      ("transfer", "windowsPc1Zip", ""),
+                                      ("transfer", "windowsPc2Zip", "")):
             original = site_values[section][field]
             site_values[section][field] = value
             write_json(site, site_values)
@@ -218,6 +223,23 @@ def main():
                 rc=1, diagnostic=section + "." + field)
             assert not output.exists() and not staging.exists()
             site_values[section][field] = original
+        missing_transfer = deepcopy(site_values)
+        del missing_transfer["transfer"]
+        write_json(site, missing_transfer)
+        run("--site-values", site, "--private-output", private, "--private-staging", staging,
+            rc=1, diagnostic="transfer.windowsPc1Zip")
+        assert not output.exists() and not staging.exists()
+
+        single_pc = deepcopy(site_values)
+        del single_pc["windowsPc2"]
+        del single_pc["transfer"]["windowsPc2Zip"]
+        write_json(site, single_pc)
+        single_stage = base / "single-pc-staging"
+        run("--site-values", site, "--private-output", private, "--private-staging", single_stage)
+        single_guide = (single_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
+        assert "**PC1 값**" in single_guide and "**PC2 값**" not in single_guide
+        output.unlink()
+
         write_json(site, site_values)
         unsafe = base / "wide-staging"
         guide.prepare_private_staging(unsafe)
@@ -240,6 +262,13 @@ def main():
         for device in ("server", "linux"):
             assert "transfer" not in json.loads((staging / ("uedt-" + device + "-values.json")).read_bytes())
         assert "여기에 입력" in public and "여기에 입력" not in private_guide and "fixture-pc2" in private_guide
+        checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
+        recovery = private_guide.split("## 자동 업데이트 실패 시 직접 교체", 1)[1]
+        assert recovery.count("$ApprovedZipSha256 = '{}'".format(checksum)) == 2
+        for json_section, label in (("windows", "PC1"), ("windowsPc2", "PC2")):
+            assert ("$Launcher = " + guide.ps(site_values[json_section]["launcher"])) in recovery
+            assert ("$Zip = " + guide.ps(site_values["transfer"]["windows{}Zip".format(label.title())])) in recovery
+        assert "$ApprovedZipSha256 = '<여기에 입력>'" in public
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)

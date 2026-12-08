@@ -42,6 +42,16 @@ Windows 첫 관리자 준비는 시험 계정을 증거 폴더 소유자로 지�
 - Windows의 `uedt-r84-pc2`, `uedt-r84-proof`, 대화형 교체·복원용 임시 폴더, 시험용 루프백 서버 PID 95220과 해당 등록 런처를 정리 대상에 포함합니다. Windows 레인은 시험 종료 후 반환했습니다.
 - 종료한 격리 Docker 이름과 쓰기 계층 용량은 `uedt-r84-rocky`(853 kB), `uedt-r84-rocky84`(9.91 GB), `uedt-r84-rocky84-retry`(5.78 GB), `uedt-r84-rocky84-final`(5.61 GB), `uedt-r84-rocky84-ftp`(6.88 GB)입니다. 성공 fixture의 XFS `/dt` 사용량은 2,265,747,456바이트였습니다.
 
+## 리뷰 수정과 회귀 검증
+
+| 지적 | 수정과 확인 |
+|---|---|
+| Linux ZIP 명령 경로 | Linux 가이드에서 홈의 압축 해제 폴더를 지정합니다. README·docs·템플릿·도구 문서에서 경로 없는 `uedt-update --…` 실행 예시 0건을 확인했습니다. |
+| Windows 한 대 구성 | `windowsPc2`가 있을 때만 `transfer.windowsPc2Zip`을 검사합니다. PC1만 있는 생성과 PC1·PC2 각각의 ZIP 누락 오류를 시험했습니다. |
+| Windows 직접 교체 값 | 회사용 블록의 각 기본 EXE와 ZIP 경로를 장비 값에서 가져오고, 검증된 일반용 ZIP의 SHA-256을 씁니다. 빈 값은 필드명 오류로 중단합니다. 공개용에서는 입력 자리 표시를 유지합니다. |
+
+가이드 생성 회귀를 Windows Python과 WSL의 Linux 경로에서 통과했습니다. Windows Git 작업 트리를 WSL에서 직접 사용한 첫 시도는 `.git`이 Windows 절대 경로를 참조하여 Git 검사 전에 중단했습니다. 같은 변경 파일을 Linux 임시 작업 폴더에서 실행했습니다. 기준 자산의 회사용 실행 보류본에서 PC2의 알고 있는 경로와 실제 ZIP 해시를 대조했습니다. PC1의 실제 EXE 경로가 필요하며, 해당 블록은 운영 입력 확인 뒤 생성합니다.
+
 ## 릴리스 자산
 
 비공개 작업 결과 폴더 아래 `release-assets-061d011`. 기준 SHA의 자산에는 그 SHA의 공개 가이드가 들어 있습니다. 이 변경의 최종 SHA 자산은 병합 후 깨끗한 소스에서 다시 만듭니다. 별도 `RELEASE-NOTES-1.1.6.md`는 게시할 제목과 본문 초안입니다.

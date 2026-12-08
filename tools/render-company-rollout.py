@@ -28,7 +28,8 @@ from site_values import SiteValuesError, invalid, load_site_values, unique_objec
 digest = import_module("write-release-checksums").digest
 SUMS = "SHA256SUMS.txt"
 SERVER = "ue-dt-server-rhel84.tar.gz"
-ARCHIVES = (SERVER, "launcher-linux-x64.zip", "launcher-win-x64.zip", "launcher-win-x64-developer.zip")
+WINDOWS_PORTABLE = "launcher-win-x64.zip"
+ARCHIVES = (SERVER, "launcher-linux-x64.zip", WINDOWS_PORTABLE, "launcher-win-x64-developer.zip")
 TABLE = re.compile(r"<!-- assets:begin -->\n(.*?)\n<!-- assets:end -->", re.S)
 ROW = re.compile(r"\| ([A-Za-z0-9._-]+) \| ([1-9][0-9]*) \| ([a-f0-9]{64}) \|")
 HEADER = ["| 파일 | 바이트 | SHA-256 |", "|---|---:|---|"]
@@ -129,6 +130,35 @@ def ps(value):
     return "([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))".format(encoded)
 
 
+def render_windows_recovery(version, records, site, devices):
+    heading = "\n## 자동 업데이트 실패 시 직접 교체\n"
+    operations_guide = (REPO / "docs/operations/company-update-guide.md").read_text(encoding="utf-8")
+    _, separator, recovery = operations_guide.partition(heading)
+    before, opening, rest = recovery.partition("\n```powershell\n")
+    _, closing, after = rest.partition("\n```\n")
+    require(separator and opening and closing, "Windows recovery instructions are missing.")
+
+    def values_block(launcher, zip_path, checksum):
+        return ("```powershell\n$V = '{}'\n$Launcher = {}\n$Zip = {}\n$ApprovedZipSha256 = '{}'\n"
+                "$CheckLogDir = Split-Path -Parent $Zip\n```").format(version, launcher, zip_path, checksum)
+
+    if site is None:
+        missing = "<" + PLACEHOLDER + ">"
+        inputs = values_block("'" + missing + "'", "'" + missing + "'", missing)
+    else:
+        blocks = []
+        for label, values in devices:
+            zip_field = "windows{}Zip".format(label.title())
+            zip_path = site.get("transfer", {}).get(zip_field, "")
+            if not zip_path.strip():
+                raise invalid("transfer." + zip_field)
+            blocks.append("**{} 값** · 기본 런처 <code>{}</code>\n\n{}".format(
+                label, escape(values["launcher"]),
+                values_block(ps(values["launcher"]), ps(zip_path), records[WINDOWS_PORTABLE][1])))
+        inputs = "\n\n".join(blocks)
+    return (separator + before).strip() + "\n\n" + inputs + "\n" + after
+
+
 def render(version, tag, commit, records, site=None):
     missing = "<" + PLACEHOLDER + ">"
     if site is not None:
@@ -136,7 +166,7 @@ def render(version, tag, commit, records, site=None):
             if section == "schemaVersion":
                 continue
             for field, value in values.items():
-                if PLACEHOLDER in value or TEMPLATE_FIELD.search(value):
+                if not value.strip() or PLACEHOLDER in value or TEMPLATE_FIELD.search(value):
                     raise invalid(section + "." + field)
     server = site["server"]["account"] if site else missing
     linux = site["linux"]["account"] if site else missing
@@ -149,10 +179,6 @@ def render(version, tag, commit, records, site=None):
         arguments = " -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
         arguments = arguments.format(**{key: ps(value) if site else "'" + value + "'" for key, value in values.items()})
         windows_commands.append("### {}\n\n```powershell\n.\\uedt-update.ps1{}\n```".format(label, arguments))
-    recovery_heading = "\n## 자동 업데이트 실패 시 직접 교체\n"
-    operations_guide = (REPO / "docs/operations/company-update-guide.md").read_text(encoding="utf-8")
-    _, separator, recovery = operations_guide.partition(recovery_heading)
-    require(separator and recovery.strip(), "Windows recovery instructions are missing.")
     device_values = [
         "서버 운영 계정 `{}`과 Linux 계정 `{}`을 확인하세요.".format(server, linux),
         "Windows {} 계정을 확인하세요.".format(", ".join(
@@ -163,13 +189,13 @@ def render(version, tag, commit, records, site=None):
     elif "transfer" in site:
         labels = {"serverInbox": "기존 런처 패키지 경로", "windowsPc1Zip": "PC1의 승인 ZIP", "windowsPc2Zip": "PC2의 승인 ZIP"}
         device_values.append("\n".join("- {} · <code>{}</code>".format(label, escape(site["transfer"][key]))
-                                       for key, label in labels.items()))
+                                       for key, label in labels.items() if key in site["transfer"]))
     substitutions = {
         "TITLE": ("회사 업데이트 가이드 · {} 반영" if site else "UE-DT Launcher {} 반영 가이드").format(version),
         "VERSION": version, "TAG": tag, "COMMIT": commit,
         "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
         "DEVICE_VALUES": "\n\n".join(device_values),
-        "WINDOWS_RECOVERY": (separator + recovery).strip().replace("$V = '1.1.6'", "$V = '{}'".format(version)),
+        "WINDOWS_RECOVERY": render_windows_recovery(version, records, site, devices),
         "SERVER_ACCOUNT": "`" + server + "`", "LINUX_ACCOUNT": "`" + linux + "`",
         "SERVER_LOGIN": "`su - " + shlex.quote(server) + "`",
         "LINUX_LOGIN": "`su - " + shlex.quote(linux) + "`",
