@@ -309,6 +309,9 @@ def main(first_bundle, archive):
                 for log in state_file.parent.parent.rglob("step-*.log"):
                     assert stat.S_IMODE(log.stat().st_mode) == 0o600
                     assert not any(password in log.read_bytes() for password in PASSWORD_INPUTS)
+                terminal_run(["python3", "-B", str(site), "rollback", "--version", TARGET, "--sha256", sha],
+                             [], True, login_env)
+                assert os.readlink("/dt/publish/dt-current") == previous
                 print("PASS fresh login environment + JSON preflight, apply, verify and protected log modes")
                 return
 
