@@ -26,6 +26,7 @@
 | Rocky 8.4 비root | PASS 7개. 보완 후보 게시 파일 SHA-256 `9036cf1d527d63897408dc9042060fd33ac89c676ad738228c5a32d12b2a68d7`. glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, 네트워크 none의 로컬 TLS·SSH. `python3.12 tools/test-launch-observation.py --launcher <게시 런처> --ssh-config <격리 설정>`으로 즉시 종료 0/42, SIGTERM, 래퍼 후손, 긴 실행의 SSH 종료 뒤 생존, 실행 비트 누락, 잘못된 shebang을 검증했다. |
 | 구형 고정 실행 파일 | PASS. Rocky 합성 서버의 `tools/test-launcher-self-update.py --company-portable`에서 1.1.4 `e717499f3c89a126d08a575ae3e33f4bacc3c022`가 1.1.6 후보를 준비·적용했다. 기존 기본 EXE의 `--build-info`가 활성 빌드를 표시했다. 같은 설치 상태에서 `ee3ec995` 기본 EXE로 `status` 미지원 오류를 확인한 뒤 1.1.6 기본 EXE로 교체했다. `--active-launcher-path`와 위임된 `doctor --summary`가 활성 경로와 빌드를 표시했고 슬롯 상태 파일의 바이트가 일치했다. |
 | 서명 슬롯 조회·권한 재확인 | PASS. Rocky와 Windows에서 `tools/test-launcher-self-update.py --observe-status`의 대표 회귀를 통과했다. Windows 비상승 세션에서 합성 staging DACL에 추가한 쓰기 권한을 제거하고 PID 60824의 [다시 확인]을 UI 자동화로 눌렀다. 같은 PID에서 후보 준비, 정상 종료 후 다음 시작 시 활성화, 이후 조회의 대기 판본 보존까지 확인했다. 첫 Windows 시도는 진단의 `result`와 `reason`을 잘못 대조했고 다음 시도는 권한 안내 창을 닫아도 본체가 종료된다고 가정했다. 테스트가 두 값을 구분하고 안내 창과 본체를 각각 닫도록 수정했다. Rocky 첫 대표 회귀는 아카이브 빌드에 시험용 종료 액터의 SHA 속성이 빠져 중단됐고, 액터에도 같은 후보 SHA를 넣어 통과했다. |
+| 서명 HTTPS 배포 | PASS. Rocky 비root loopback의 `bash tools/test-distribution-e2e.sh <서버> <런처> <nginx>`에서 두 버전 설치·실행, 파일 손상 복구, 실행 권한, 다운로드 Range·권한 판정을 검증했다. Windows 작업 트리에서 전달한 첫 스크립트의 CRLF는 격리 시험 사본에서 LF로 변환했다. |
 | 문서·diff | PASS. `python tools/check-documentation.py`에 문서 83개, 로컬 링크 803개, 대화형 명령 검사 포함. `python tools/test-markdown-anchors.py` 15개와 `git diff --check` 통과. |
 | PR CI | [첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956631166)의 Ubuntu 빠른 시험에서 Python 표준 스트림 초기화와 파일 인코딩 지정 누락을 발견하고 수정했다. [두 번째 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956892772)의 Linux 준비 회귀는 기존 합성 성공 앱이 시작 직후 종료해 실패했다. 합성 앱의 수명을 늘렸고 종료·설치·복구 검증은 보존했다. 수정 후 Rocky에서 `tools/test-intranet-auth.py --readiness-proof --defer-promotion`을 통과했다. [PR #128 체크](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 최신 head의 Windows·Ubuntu 결과를 확인한다. |
 
@@ -42,4 +43,4 @@
 
 구형 고정 실행 파일의 명령 집합은 승인된 새 고정 실행 파일을 준비한 뒤 갱신된다. 현지 결과의 UTC 병기와 포터블 설정 키는 CLI·설정 레퍼런스에 반영했다. 회사 반영 절차의 통합은 R8-4 범위다.
 
-정리 대상은 `%TEMP%/uedt-r81-win`과 `%TEMP%/uedt-r81-linux-validation`의 시험 전용 게시본·TRX·로그, `uedt-r81-rocky-proof:local` 이미지다. 런타임·구형 실행 파일 시험 컨테이너는 종료 시 자동 제거했고 서명 키와 권위 저장소를 원격에 올리지 않았다.
+정리 대상은 `%TEMP%/uedt-r81-win` 약 4,579 MiB, `%TEMP%/uedt-r81-linux-validation` 약 1,498 MiB의 시험 전용 게시본·TRX·로그와 `uedt-r81-rocky-proof:local` 이미지 약 453 MiB다. 런타임·구형 실행 파일 시험 컨테이너와 익명 시험 볼륨은 종료 시 자동 제거했고 서명 키와 권위 저장소를 원격에 올리지 않았다.
