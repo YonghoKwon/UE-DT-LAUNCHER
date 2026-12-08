@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Exercise the guide publisher's success and fail-closed paths with small assets."""
 
-from importlib import import_module
 import base64
+from copy import deepcopy
+import hashlib
+from importlib import import_module
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 import zipfile
 
 from ci_text import configure_console
@@ -51,6 +57,57 @@ def fixture(root):
                    platform=platform, entryPoint=general, executablePaths=[developer]))
 
 
+def check_server_discovery(base):
+    tool = guide.REPO / "packaging/linux/dt-setup/update-site.py"
+    module = runpy.run_path(str(tool))
+    update = object.__new__(module["SiteUpdate"])
+    update.stages = base / "stages"
+    update.stages.mkdir(mode=0o700)
+    state = base / "operator-state.json"
+    versions = base / "dt-versions"
+    manifest = b"fixture release manifest\n"
+    active = str(versions / ("release-" + hashlib.sha256(manifest).hexdigest()))
+    write_json(state, {"active": active})
+    update.args = SimpleNamespace(previous_config=None, previous_version="1.1.5", site_values=base / "site.json")
+    update.json_command = lambda *_: {"version": "1.1.5+fixture"}
+    update.command = lambda *_: None
+    saved = {}
+    update.save = lambda **fields: saved.update(fields)
+
+    def make_candidate(name):
+        release = update.stages / name
+        release.mkdir(mode=0o700)
+        bundle = release / module["BUNDLE"]
+        bundle.mkdir(mode=0o700)
+        (bundle / "SHA256SUMS").write_bytes(manifest)
+        config = bundle / module["CONFIG"]
+        config.write_bytes(b"fixture settings\n")
+        return config
+
+    def reject(count):
+        try:
+            update.server_before()
+        except module["UpdateError"] as exc:
+            assert "후보 {}개".format(count) in str(exc)
+        else:
+            raise AssertionError("Discovery accepted an ambiguous or missing configuration.")
+
+    update.log = StringIO()
+    overrides = {"VERSIONS": versions, "OPERATOR_STATE": state, "PENDING": base / "pending",
+                 "active_publish": lambda: active}
+    with patch.dict(update.server_before.__func__.__globals__, overrides):
+        reject(0)
+        first = make_candidate("release-1.1.5")
+        update.server_before()
+        assert saved["previous_config"] == str(first)
+        second = make_candidate("release-other")
+        reject(2)
+        assert str(first) in update.log.getvalue() and str(second) in update.log.getvalue()
+        update.args.previous_config = second
+        update.server_before()
+        assert saved["previous_config"] == str(second)
+
+
 def check_prepare_tools(base, site_values):
     home = base / "운영 홈"
     home.mkdir()
@@ -59,7 +116,8 @@ def check_prepare_tools(base, site_values):
     source = base / "tool-fixture.py"
 
     def prepare(version):
-        records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive))}
+        records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive)),
+                   guide.WINDOWS_PORTABLE: (1, "b" * 64)}
         values = dict(site_values)
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)
@@ -73,6 +131,9 @@ def check_prepare_tools(base, site_values):
         destination = home / ("uedt-tools-" + version + "-" + records[guide.SERVER][1])
         return result, destination
 
+    def preparation_log():
+        return max(home.glob(".uedt-tool-prepare.*.log"), key=lambda path: path.stat().st_mtime_ns).read_text(encoding="utf-8")
+
     source.write_text("approved fixture\n", encoding="utf-8")
     manifest = base / "SHA256SUMS"
     manifest.write_text("".join("{}  {}\n".format(checksums.digest(source), name)
@@ -82,7 +143,7 @@ def check_prepare_tools(base, site_values):
             bundle.add(source, arcname="ue-dt-server-rhel84/" + name)
         bundle.add(manifest, arcname="ue-dt-server-rhel84/SHA256SUMS")
     first, target = prepare(VERSION)
-    assert first.returncode == 0, first.stderr
+    assert first.returncode == 0 and first.stdout.startswith("OK stage=prepare log="), first.stderr
     tool = target / "update-site.py"
     initial = tool.stat().st_ino
     repeat, _ = prepare(VERSION)
@@ -94,7 +155,8 @@ def check_prepare_tools(base, site_values):
         else:
             entry.write_bytes(b"unapproved fixture")
         rejected, _ = prepare(VERSION)
-        assert rejected.returncode and "파일 목록" in rejected.stderr and entry.exists()
+        assert rejected.returncode and rejected.stdout.startswith("FAIL stage=prepare rc=")
+        assert "파일 목록" in preparation_log() and entry.exists()
         if entry.is_dir():
             entry.rmdir()
         else:
@@ -107,7 +169,7 @@ def check_prepare_tools(base, site_values):
     saved_manifest.write_bytes(original)
     tool.write_text("preserve existing\n", encoding="utf-8")
     altered, _ = prepare(VERSION)
-    assert altered.returncode and "기존 도구" in altered.stderr
+    assert altered.returncode and "기존 도구" in preparation_log()
     assert tool.read_text(encoding="utf-8") == "preserve existing\n"
     later, new_target = prepare("1.1.7")
     assert later.returncode == 0 and new_target != target, later.stderr
@@ -149,6 +211,8 @@ def main():
         assets = built / "assets"
         assets.mkdir(parents=True)
         fixture(assets)
+        if os.name != "nt":
+            check_server_discovery(base)
         args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
                 "--tag", "fixture-company-rollout-unpublished", "--public-output", str(base / "public")]
 
@@ -170,8 +234,11 @@ def main():
                       "config": "/home/linuxfixture/launcher.config.json"},
             "windows": {"account": "DEMO\\fixture", "launcher": r"C:\DT\UeDtLauncher.exe",
                         "config": "C:\\DT\\구성 '’ & $(example).json"},
-            "windowsPc2": {"account": "DEMO\\fixture-pc2", "launcher": r"C:\DT\UeDtLauncher.exe",
-                           "config": r"C:\DT-pc2\launcher.config.json"}}
+            "windowsPc2": {"account": "DEMO\\fixture-pc2", "launcher": r"E:\Shared DT\UeDtLauncher.exe",
+                           "config": r"C:\DT-pc2\launcher.config.json"},
+            "transfer": {"serverInbox": "/example/inbox/<package>",
+                         "windowsPc1Zip": r"D:\private-drop\launcher-win-x64.zip",
+                         "windowsPc2Zip": r"E:\private-drop\launcher-win-x64.zip"}}
         write_json(site, site_values)
         run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
         assert not output.exists() and not staging.exists()
@@ -203,7 +270,13 @@ def main():
             assert not output.exists() and not path.exists() and not staging.exists()
         for section, field, value in (("server", "archive", "/home/여기에 입력/bundle.tar.gz"),
                                       ("linux", "config", "/home/{{CONFIG}}.json"),
-                                      ("windowsPc2", "config", r"C:\DT\여기에 입력.json")):
+                                      ("windowsPc2", "config", r"C:\DT\여기에 입력.json"),
+                                      ("windows", "config", ""),
+                                      ("windowsPc2", "config", ""),
+                                      ("windows", "launcher", ""),
+                                      ("windowsPc2", "launcher", ""),
+                                      ("transfer", "windowsPc1Zip", ""),
+                                      ("transfer", "windowsPc2Zip", "")):
             original = site_values[section][field]
             site_values[section][field] = value
             write_json(site, site_values)
@@ -211,6 +284,41 @@ def main():
                 rc=1, diagnostic=section + "." + field)
             assert not output.exists() and not staging.exists()
             site_values[section][field] = original
+        missing_transfer = deepcopy(site_values)
+        del missing_transfer["transfer"]
+        write_json(site, missing_transfer)
+        run("--site-values", site, "--private-output", private, "--private-staging", staging,
+            rc=1, diagnostic="transfer.windowsPc1Zip")
+        assert not output.exists() and not staging.exists()
+
+        single_pc = deepcopy(site_values)
+        del single_pc["windowsPc2"]
+        del single_pc["transfer"]["windowsPc2Zip"]
+        single_pc["windows"]["config"] = r"C:\DT\profiles\fixture\launcher.config.json"
+        write_json(site, single_pc)
+        single_stage = base / "single-pc-staging"
+        run("--site-values", site, "--private-output", private, "--private-staging", single_stage)
+        single_guide = (single_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
+        assert "**PC1 값**" in single_guide and "**PC2 값**" not in single_guide
+        assert "`profiles` 아래의 설정을 가리키는 바로가기" in single_guide
+        output.unlink()
+
+        discovery_site = deepcopy(site_values)
+        discovery_site["server"]["previousConfig"] = ""
+        discovery_site["windows"]["account"] = ""
+        del discovery_site["windowsPc2"]["account"]
+        write_json(site, discovery_site)
+        discovery_stage = base / "discovery-staging"
+        run("--site-values", site, "--private-output", private, "--private-staging", discovery_stage)
+        discovery_guide = (discovery_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
+        assert "Windows 탐색 함수" not in discovery_guide and "여기에 입력" not in discovery_guide
+        assert discovery_guide.count("-Account ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
+        assert discovery_guide.count("$UedtRecoveryDevice = [pscustomobject]@{ Account = ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
+        assert "-Launcher " + guide.ps(discovery_site["windowsPc2"]["launcher"]) in discovery_guide
+        assert "Get-Variable -Name UedtPC" not in discovery_guide
+        assert "previousConfig" not in json.loads((discovery_stage / "uedt-server-values.json").read_bytes())["server"]
+        output.unlink()
+
         write_json(site, site_values)
         unsafe = base / "wide-staging"
         guide.prepare_private_staging(unsafe)
@@ -229,7 +337,18 @@ def main():
         private_name = "COMPANY-UPDATE-1.1.6.md"
         private_guide = (staging / private_name).read_text(encoding="utf-8")
         assert "serverfixture" not in public and "serverfixture" in private_guide
+        assert "/example/inbox/&lt;package&gt;" in private_guide and "private-drop" not in public
+        for device in ("server", "linux"):
+            assert "transfer" not in json.loads((staging / ("uedt-" + device + "-values.json")).read_bytes())
         assert "여기에 입력" in public and "여기에 입력" not in private_guide and "fixture-pc2" in private_guide
+        checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
+        recovery = private_guide.split("## 자동 업데이트 실패 시 직접 교체", 1)[1]
+        assert recovery.count("$ApprovedZipSha256 = '{}'".format(checksum)) == 2
+        for json_section, label in (("windows", "PC1"), ("windowsPc2", "PC2")):
+            assert ("$Launcher = " + guide.ps(site_values[json_section]["launcher"])) in recovery
+            assert ("$Zip = " + guide.ps(site_values["transfer"]["windows{}Zip".format(label.title())])) in recovery
+        assert "$ApprovedZipSha256 = '<여기에 입력>'" in public
+        assert "`profiles` 아래의 설정을 가리키는 바로가기" not in public
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)

@@ -24,6 +24,10 @@ FIELDS = {
                 "launcher": PureWindowsPath, "config": PureWindowsPath},
 }
 FIELDS["windowsPc2"] = FIELDS["windows"]
+TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath}
+OPTIONAL_FIELDS = {"server": ("previousConfig",),
+                   "windows": ("account",),
+                   "windowsPc2": ("account",)}
 
 
 def invalid(field):
@@ -39,12 +43,14 @@ def unique_object(pairs):
     return result
 
 
-def validate_section(name, data):
-    fields = FIELDS[name]
+def validate_section(name, data, fields):
     if not isinstance(data, dict) or data.keys() - fields.keys():
         raise invalid(name)
     for field, rule in fields.items():
         value = data.get(field)
+        if field in OPTIONAL_FIELDS.get(name, ()) and (field not in data or value == ""):
+            data.pop(field, None)
+            continue
         valid = isinstance(value, str) and bool(value.strip()) and len(value) <= 4096
         if valid and isinstance(rule, str):
             valid = re.fullmatch(rule, value) is not None
@@ -75,7 +81,10 @@ def load_site_values(path, required, generated=None):
         data = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=unique_object)
     except (OSError, ValueError, RecursionError):
         raise invalid("siteValues") from None
-    if not isinstance(data, dict) or data.keys() - ({"schemaVersion"} | FIELDS.keys()):
+    allowed = {"schemaVersion"} | FIELDS.keys()
+    if generated is not None:
+        allowed.add("transfer")
+    if not isinstance(data, dict) or data.keys() - allowed:
         raise invalid("siteValues")
     if type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
         raise invalid("schemaVersion")
@@ -86,5 +95,10 @@ def load_site_values(path, required, generated=None):
                     raise invalid(name + "." + field)
     for name in FIELDS:
         if name in data or name in required:
-            validate_section(name, data.get(name))
+            validate_section(name, data.get(name), FIELDS[name])
+    if "transfer" in data:
+        transfer_fields = dict(TRANSFER_FIELDS)
+        if "windowsPc2" in data:
+            transfer_fields["windowsPc2Zip"] = PureWindowsPath
+        validate_section("transfer", data["transfer"], transfer_fields)
     return data

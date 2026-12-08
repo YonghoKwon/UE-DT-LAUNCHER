@@ -41,7 +41,11 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 
 사용자별 runtime 데이터의 기본 루트는 Windows `%LOCALAPPDATA%/UE-DT Launcher/RuntimeData`, Linux `$XDG_DATA_HOME/UE-DT Launcher/RuntimeData`(기본 상위 `~/.local/share`)입니다. 기존 `-UserDir`·`-abslog` 충돌이나 보호 경로 중첩은 시작 전에 거부합니다. [구현 계약](../development/engineering-contracts.md#ue-사용자-데이터)
 
+### 로그와 시각
+
 실행 시도 로그는 Windows의 `%LOCALAPPDATA%` 또는 Linux의 `$XDG_DATA_HOME`(기본 `~/.local/share`) 아래 `UE-DT Launcher/RuntimeAttempts/<attempt>.log`에 저장합니다. 이 로그는 실행 결과, 현지 시각과 UTC, 표준 오류 마지막 16 KiB에서 마스킹한 내용을 담습니다. UE 로그는 위 `RuntimeData` 경로에서 확인하세요.
+
+시간대가 다른 장비의 이벤트는 UTC로 맞춰 확인하세요. 일일 텍스트 로그와 실행 시도 텍스트에는 현지 시각·오프셋과 UTC를 함께 표시합니다. 일일 JSONL을 읽는 자동화는 `timestampUtc`를 사용합니다.
 
 프로젝트별 로컬 `projects[].displayName/heroPath/thumbnailPath/sortOrder/isPinned`은 화면에서 사용합니다. 경로는 화면 설정 파일 기준이며 서버 정보와 릴리스 값이 우선합니다. [표시 설정](../operations/project-appearance.md#로컬-표시-설정)
 

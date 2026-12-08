@@ -3,11 +3,12 @@
 
 import argparse
 import base64
+from html import escape
 from importlib import import_module
 import json
 import os
 from os import open as open_fd
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shlex
 import stat
@@ -21,13 +22,14 @@ from markdown_shell_blocks import shell_block_errors
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
-from site_values import SiteValuesError, invalid, load_site_values, unique_object
+from site_values import OPTIONAL_FIELDS, SiteValuesError, invalid, load_site_values, unique_object
 
 
 digest = import_module("write-release-checksums").digest
 SUMS = "SHA256SUMS.txt"
 SERVER = "ue-dt-server-rhel84.tar.gz"
-ARCHIVES = (SERVER, "launcher-linux-x64.zip", "launcher-win-x64.zip", "launcher-win-x64-developer.zip")
+WINDOWS_PORTABLE = "launcher-win-x64.zip"
+ARCHIVES = (SERVER, "launcher-linux-x64.zip", WINDOWS_PORTABLE, "launcher-win-x64-developer.zip")
 TABLE = re.compile(r"<!-- assets:begin -->\n(.*?)\n<!-- assets:end -->", re.S)
 ROW = re.compile(r"\| ([A-Za-z0-9._-]+) \| ([1-9][0-9]*) \| ([a-f0-9]{64}) \|")
 HEADER = ["| 파일 | 바이트 | SHA-256 |", "|---|---:|---|"]
@@ -128,6 +130,42 @@ def ps(value):
     return "([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))".format(encoded)
 
 
+def windows_account(values):
+    account = values.get("account")
+    return ps(account) if account else "([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+
+
+def render_windows_recovery(version, records, site, devices):
+    heading = "\n## 자동 업데이트 실패 시 직접 교체\n"
+    operations_guide = (REPO / "docs/operations/company-update-guide.md").read_text(encoding="utf-8")
+    _, separator, recovery = operations_guide.partition(heading)
+    before, opening, rest = recovery.partition("\n```powershell\n")
+    _, closing, after = rest.partition("\n```\n")
+    require(separator and opening and closing, "Windows recovery instructions are missing.")
+
+    def values_block(launcher, zip_path, checksum, registration="$null"):
+        return ("```powershell\n$UedtRecoveryDevice = {}\n$V = '{}'\n$Launcher = {}\n$Zip = {}\n$ApprovedZipSha256 = '{}'\n"
+                "$CheckLogDir = Split-Path -Parent $Zip\n```").format(registration, version, launcher, zip_path, checksum)
+
+    if site is None:
+        missing = "<" + PLACEHOLDER + ">"
+        inputs = values_block("'" + missing + "'", "'" + missing + "'", missing)
+    else:
+        blocks = []
+        for label, values in devices:
+            zip_field = "windows{}Zip".format(label.title())
+            zip_path = site.get("transfer", {}).get(zip_field, "")
+            if not zip_path.strip():
+                raise invalid("transfer." + zip_field)
+            registration = "[pscustomobject]@{{ Account = {}; Config = {} }}".format(
+                windows_account(values), ps(values["config"]))
+            blocks.append("**{} 값** · 기본 런처 <code>{}</code>\n\n{}".format(
+                label, escape(values["launcher"]),
+                values_block(ps(values["launcher"]), ps(zip_path), records[WINDOWS_PORTABLE][1], registration)))
+        inputs = "\n\n".join(blocks)
+    return (separator + before).strip() + "\n\n" + inputs + "\n" + after
+
+
 def render(version, tag, commit, records, site=None):
     missing = "<" + PLACEHOLDER + ">"
     if site is not None:
@@ -135,7 +173,9 @@ def render(version, tag, commit, records, site=None):
             if section == "schemaVersion":
                 continue
             for field, value in values.items():
-                if PLACEHOLDER in value or TEMPLATE_FIELD.search(value):
+                if value == "" and field in OPTIONAL_FIELDS.get(section, ()):
+                    continue
+                if not value.strip() or PLACEHOLDER in value or TEMPLATE_FIELD.search(value):
                     raise invalid(section + "." + field)
     server = site["server"]["account"] if site else missing
     linux = site["linux"]["account"] if site else missing
@@ -146,20 +186,31 @@ def render(version, tag, commit, records, site=None):
     windows_commands = []
     for label, values in devices:
         arguments = " -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
-        arguments = arguments.format(**{key: ps(value) if site else "'" + value + "'" for key, value in values.items()})
-        windows_commands.append("### {}\n\n```powershell\n.\\uedt-update.ps1{}\n```".format(label, arguments))
+        arguments_values = {key: ps(value) if site else "'" + value + "'" for key, value in values.items()}
+        if site:
+            arguments_values["account"] = windows_account(values)
+        arguments = arguments.format(**arguments_values)
+        block = "### {}\n\n".format(label)
+        if site and label == "PC1" and PureWindowsPath(values["config"]).parent.parent.name.casefold() == "profiles":
+            block += "등록 바로가기가 여러 개이면 `profiles` 아래의 설정을 가리키는 바로가기를 사용하세요.\n\n"
+        windows_commands.append(block + "```powershell\n.\\uedt-update.ps1{}\n```".format(arguments))
     device_values = [
         "서버 운영 계정 `{}`과 Linux 계정 `{}`을 확인하세요.".format(server, linux),
         "Windows {} 계정을 확인하세요.".format(", ".join(
-            "{} `{}`".format(label, values["account"]) for label, values in devices)),
+            "{} `{}`".format(label, values.get("account") or "현재 등록 계정") for label, values in devices)),
     ]
     if not site:
         device_values.insert(0, "장비별 계정과 절대 경로는 비워 두었습니다. **여기에 입력** 표시를 각 장비 값으로 채우세요.")
+    elif "transfer" in site:
+        labels = {"serverInbox": "기존 런처 패키지 경로", "windowsPc1Zip": "PC1의 승인 ZIP", "windowsPc2Zip": "PC2의 승인 ZIP"}
+        device_values.append("\n".join("- {} · <code>{}</code>".format(label, escape(site["transfer"][key]))
+                                       for key, label in labels.items() if key in site["transfer"]))
     substitutions = {
         "TITLE": ("회사 업데이트 가이드 · {} 반영" if site else "UE-DT Launcher {} 반영 가이드").format(version),
         "VERSION": version, "TAG": tag, "COMMIT": commit,
         "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
         "DEVICE_VALUES": "\n\n".join(device_values),
+        "WINDOWS_RECOVERY": render_windows_recovery(version, records, site, devices),
         "SERVER_ACCOUNT": "`" + server + "`", "LINUX_ACCOUNT": "`" + linux + "`",
         "SERVER_LOGIN": "`su - " + shlex.quote(server) + "`",
         "LINUX_LOGIN": "`su - " + shlex.quote(linux) + "`",
@@ -167,10 +218,12 @@ def render(version, tag, commit, records, site=None):
         "SERVER_SHA": records[SERVER][1],
         "TOOLS_DIR": '"$HOME/uedt-tools-{}-{}"'.format(version, records[SERVER][1]),
         "SERVER_FILE": '"$HOME/uedt-server-values.json"', "LINUX_FILE": '"$HOME/uedt-linux-values.json"',
-        "SERVER_VALUES": ("이 가이드와 함께 생성된 `uedt-server-values.json`을 계정 홈에 놓으세요." if site else
+        "SERVER_VALUES": ("이 가이드와 함께 생성된 `uedt-server-values.json`을 계정 홈에 놓으세요. "
+                          "직전 설정을 비우면 활성 게시본과 매니페스트가 일치하는 승인 설정 하나를 찾습니다. "
+                          "후보가 없거나 여러 개면 실패 줄에 표시된 로그를 확인하세요." if site else
                           "이 장비의 JSON 값 파일을 계정 홈의 `uedt-server-values.json`에 두세요. `schemaVersion`은 1입니다. "
-                          "`server`에 `account`, `version`, `sha256`, `archive`, `previousConfig`, "
-                          "`previousVersion`을 적습니다. 경로는 절대 경로를 사용하세요."),
+                          "`server`에 `account`, `version`, `sha256`, `archive`, `previousVersion`을 적습니다. "
+                          "직전 설정을 명시하려면 `previousConfig`에 절대 경로를 적으세요."),
         "LINUX_VALUES": ("이 가이드와 함께 생성된 `uedt-linux-values.json`을 계정 홈에 놓으세요." if site else
                          "이 장비의 JSON 값 파일을 계정 홈의 `uedt-linux-values.json`에 두세요. `schemaVersion`은 1입니다. "
                          "`linux`에 `account`, `version`, `commit`, `launcher`, `config`를 적습니다. "

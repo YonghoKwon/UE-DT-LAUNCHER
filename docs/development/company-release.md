@@ -14,8 +14,9 @@
 
 ```powershell
 # 이 PC에 맞게 바꿀 값
-$version = '1.1.5'
-$output = 'D:\DT\release-1.1.5'
+$version = '1.1.6'
+$tag = 'company-pilot-20261208-1.1.6'
+$output = 'D:\DT\release-1.1.6'
 $wslDistribution = 'Ubuntu'
 
 git rev-parse HEAD
@@ -25,7 +26,7 @@ python --version
 wsl.exe --list --quiet
 wsl.exe -d $wslDistribution --exec bash -lc 'uname -m; command -v python3 readelf tar sha256sum'
 Get-Item -LiteralPath (Split-Path -Parent $output)
-.\scripts\build-company-release.ps1 -Version $version -OutputDirectory $output -WslDistribution $wslDistribution
+.\scripts\build-company-release.ps1 -Version $version -Tag $tag -OutputDirectory $output -WslDistribution $wslDistribution
 ```
 
 | 산출물 | 정상 결과 |
@@ -38,6 +39,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 | `ue-dt-launcher-<버전>.spdx.json` | 생성하고 검증한 SPDX 2.2 SBOM |
 | `BUILD-INFO.json` | 숫자 버전, 소스 커밋, 실제 SDK, 서버 ABI 및 `unsigned` 분류 |
 | `UPDATE-GUIDE-<버전>.md` | 공개 Release 자산. 태그, 대상 SHA, 산출물의 크기·해시와 장비 입력 위치 |
+| `prepare-launcher-folder.ps1` | Windows 관리자가 승인 ZIP을 검증하고 공용 런처 폴더를 준비하는 독립 도구 |
 | 각 아카이브의 `.sha256`, `SHA256SUMS.txt` | ASCII·LF와 상대 파일명. 통합 목록은 파일명순 |
 
 오류가 나면 터미널에서 SDK·복원·WSL 마운트·ELF·내부 해시 가운데 실패한 단계를 확인하고 신규 출력 경로로 실행하세요. 릴리스 담당자는 비서명 묶음을 정식 서명 MSI/RPM과 별도 승인·전송 경로로 관리합니다. 정식 서명과 SBOM·패키지 검증은 [공식 릴리스 게이트](build-test-release.md#공식-릴리스-게이트)를 따릅니다.
@@ -46,7 +48,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 
 ### 장비 값이 포함된 가이드 만들기
 
-빌드 담당자는 저장소 밖의 비공개 JSON 파일에 장비별 값을 기록합니다. 아래의 합성 계정과 절대 경로를 각 장비 값으로 바꾸세요. `version`, 서버 번들의 `sha256`, PC의 `commit`은 빌드가 채웁니다. 직접 지정한 경우 이번 산출물과 일치해야 합니다. 비밀번호와 등록 키는 기존 보호 저장소에서 관리하세요.
+빌드 담당자는 저장소 밖의 비공개 JSON 파일에 장비별 값을 기록합니다. Windows 각 PC의 `launcher`와 `config`에 등록 바로가기의 기본 EXE와 설정 JSON 절대 경로를 지정합니다. `version`, 서버 번들의 `sha256`, PC의 `commit`은 빌드가 채웁니다. 직접 지정한 경우 이번 산출물과 일치해야 합니다. 비밀번호와 등록 키는 기존 보호 저장소에서 관리하세요. `server.previousConfig`를 비우면 서버는 현재 활성 게시본과 일치하는 직전 설정을 찾습니다. 후보가 여러 개이거나 하나도 없으면 단계 로그를 확인하고 정확한 값을 지정하세요. Windows `account`를 생략하거나 비우면 현재 로그인 계정을 사용하며 지정한 설정의 소유자를 확인합니다.
 
 ```json
 {
@@ -71,6 +73,11 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
     "account": "DEMO\\dt-user2",
     "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
     "config": "C:\\DT\\PC2\\launcher.config.json"
+  },
+  "transfer": {
+    "serverInbox": "/srv/example/inbox/package",
+    "windowsPc1Zip": "D:\\Transfer\\launcher-win-x64.zip",
+    "windowsPc2Zip": "E:\\Transfer\\launcher-win-x64.zip"
   }
 }
 ```
@@ -78,10 +85,10 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 저장소 루트의 Windows PowerShell에서 승인된 버전과 태그, 공개 출력 폴더와 겹치지 않는 새 비공개 출력 폴더를 지정합니다.
 
 ```powershell
-.\scripts\build-company-release.ps1 -Version '1.1.6' -Tag 'v1.1.6' -OutputDirectory 'D:\DT\release-1.1.6' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.6'
+.\scripts\build-company-release.ps1 -Version '1.1.6' -Tag 'company-pilot-20261208-1.1.6' -OutputDirectory 'D:\DT\release-1.1.6' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.6'
 ```
 
-비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 빌드의 마지막 줄에서 생성한 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 실패하면 표시된 필드와 승인 버전을 확인하세요.
+비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`와 `transfer.windowsPc2Zip`을 생략합니다. 회사 가이드의 직접 교체 블록은 `transfer`의 장비별 ZIP 경로와 빌드한 일반용 ZIP의 SHA-256을 사용합니다. 각 장비의 명령에는 빌드가 생성한 장비별 값 파일을 사용합니다. 빌드 마지막 줄의 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 누락이나 불일치가 있으면 표시된 필드와 승인 버전을 확인하세요.
 
 ### GitHub Release 자산 선택
 
@@ -89,7 +96,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 
 ```powershell
 $version = '1.1.6'
-$tag = "v$version"
+$tag = 'company-pilot-20261208-1.1.6'
 $output = 'D:\DT\release-1.1.6'
 $commit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw '승인 커밋을 확인하세요.' }
@@ -110,7 +117,7 @@ if ($LASTEXITCODE -ne 0) { throw '승인된 Release와 자산 상태를 확인�
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-received=/mnt/d/DT/received-1.1.5
+received=/mnt/d/DT/received-1.1.6
 
 cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```
