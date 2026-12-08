@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import runpy
 import shlex
 import shutil
 import stat
@@ -342,9 +343,14 @@ class SiteUpdate:
 
     def command(self, args, reason, capture=False, allowed=(0,), terminal=False):
         print("$ " + " ".join(shlex.quote(str(arg)) for arg in args), file=self.log, flush=True)
+        env = None
+        if sys.flags.isolated:
+            # The verified installer uses sibling modules. Do not pass user Python imports to its interpreter.
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
         result = subprocess.run([str(arg) for arg in args],
                                 stdin=None if terminal else subprocess.DEVNULL,
-                                stdout=subprocess.PIPE if capture else self.log, stderr=self.log)
+                                stdout=subprocess.PIPE if capture else self.log, stderr=self.log, env=env)
         if capture:
             self.log.buffer.write(result.stdout)
             self.log.buffer.flush()
@@ -902,7 +908,7 @@ class SiteUpdate:
                 status = "런처 권한 추가 확인"
             print("등록 PC {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(status))))
         print("로그 · " + clean(self.logs))
-        print("원복 · python3 {} rollback --version {} --sha256 {}".format(
+        print("원복 · python3 -I -B {} rollback --version {} --sha256 {}".format(
             shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))
         print("로그 도구 · " + clean(self.home / "bin/uedt-clean-logs"))
         if self.state.get("cleanup_backup"):
@@ -1033,14 +1039,16 @@ def main():
     parser.add_argument("--previous-config", type=Path, help="직전 반영 설정의 절대 경로")
     args = parser.parse_args()
     if args.site_values is not None or args.operation in ("preflight", "verify") or args.version is None:
-        from site_values import SiteValuesError, load_site_values
-
         if args.operation == "rollback" or any(x is not None for x in
                                                (args.version, args.sha256, args.archive, args.previous_config)):
             parser.error("--site-values와 개별 반영 인수는 함께 지정할 수 없습니다.")
         try:
-            values = load_site_values(args.site_values, ("server",))["server"]
-        except SiteValuesError as error:
+            module = runpy.run_path(str(Path(__file__).resolve().with_name("site_values.py")))
+        except OSError:
+            parser.error("승인 번들의 site_values.py를 확인하세요.")
+        try:
+            values = module["load_site_values"](args.site_values, ("server",))["server"]
+        except module["SiteValuesError"] as error:
             print("❌ " + str(error), file=sys.stderr)
             return 2
         args.version = values["version"]

@@ -204,8 +204,8 @@ def check_destination(directory, create=False):
         raise InstallError("Agent가 있는 관리형 경로입니다. 별도의 portable 디렉터리를 선택하세요.")
 
 
-def require_private_mode(mode, permission):
-    if mode & 0o022 and permission != "shared":
+def require_private_mode(mode, permission, root_sticky_parent=False):
+    if mode & 0o022 and permission != "shared" and not (root_sticky_parent and mode & stat.S_ISVTX):
         raise InstallError("이 폴더는 다른 계정이 쓸 수 있어 안전하지 않습니다. 이 폴더 권한을 0755로 줄일까요? "
                            "--fix-permissions로 적용하거나 --install-dir로 다른 경로를 지정하세요.")
 

@@ -121,15 +121,6 @@ try {
         if (!(Test-Path -LiteralPath $privateParent -PathType Container) -or
             (Test-Path -LiteralPath $privateOutput)) { throw 'PrivateOutputDirectory' }
         $privateStaging = Join-Path $privateParent ('.uedt-private-' + [guid]::NewGuid().ToString('N'))
-        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-        try {
-            $acl = [Security.AccessControl.DirectorySecurity]::new()
-            $acl.SetAccessRuleProtection($true, $false)
-            $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity.User, 'FullControl',
-                'ContainerInherit,ObjectInherit', 'None', 'Allow')
-            $acl.AddAccessRule($rule)
-            [void][IO.Directory]::CreateDirectory($privateStaging, $acl)
-        } finally { $identity.Dispose() }
         Invoke-ReleaseTool python ($render + @('--site-values', $SiteValuesPath,
             '--private-output', $privateOutput, '--private-staging', $privateStaging)) | Out-Host
     } else {

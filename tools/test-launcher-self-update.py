@@ -14,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import threading
 import zipfile
@@ -519,10 +520,10 @@ def main():
         values = {"schemaVersion": 1, "linux": dict(account=pwd.getpwuid(os.getuid()).pw_name,
                   config=str(config), launcher=str(launcher), version=expected, commit=commit)}
 
-        def verify_line(mode, target=None, extra_env=None, diagnostic=None):
+        def verify_line(mode, target=None, extra_env=None, diagnostic=None, extra_args=()):
             write(value_file, values)
             proc = subprocess.run([sys.executable, str(commands / "uedt-update"), "--apply", "--verify",
-                                  "--site-values", str(value_file)], env=dict(env, **(extra_env or {})),
+                                  "--site-values", str(value_file), *extra_args], env=dict(env, **(extra_env or {})),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", timeout=180)
             lines = proc.stdout.splitlines()
             assert len(lines) == 1, (proc.returncode, proc.stdout, proc.stderr)
@@ -570,11 +571,15 @@ def main():
         verify_line("group-writable launcher", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
         fixture_launcher.chmod(0o702)
         verify_line("other-writable launcher", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        verify_line("writable launcher even with shared-directory approval", "launcher",
+                    diagnostic="상위 폴더의 소유자 및 쓰기 권한", extra_args=("--allow-shared-dir",))
         fixture_launcher.chmod(0o700)
         failure_root.chmod(0o720)
-        verify_line("group-writable launcher parent", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        verify_line("group-writable launcher parent", "launcher", diagnostic="이 폴더는 다른 계정이 쓸 수 있어")
         failure_root.chmod(0o702)
-        verify_line("other-writable launcher parent", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        verify_line("other-writable launcher parent", "launcher", diagnostic="이 폴더는 다른 계정이 쓸 수 있어")
+        verify_line("shared direct directory even with approval", "launcher",
+                    diagnostic="이 폴더는 다른 계정이 쓸 수 있어", extra_args=("--allow-shared-dir",))
         failure_root.chmod(0o700)
         assert not fixture_launcher.with_name(fixture_launcher.name + ".once").exists()
         sys.path.insert(0, str(commands))
@@ -594,11 +599,26 @@ def main():
 
             with patch.object(Path, "lstat", foreign_owner):
                 try:
-                    check_launcher(fixture_launcher)
+                    check_launcher(fixture_launcher, allow_shared_dir=True)
                 except ValueError as error:
                     assert str(owned_path) in str(error)
                 else:
                     raise AssertionError("A foreign launcher owner was accepted.")
+        shared_ancestor = root / "shared ancestor"
+        shared_ancestor.mkdir()
+        shared_ancestor.chmod(0o770)
+        private_child = shared_ancestor / "private"
+        private_child.mkdir(mode=0o700)
+        nested_launcher = private_child / fixture_launcher.name
+        shutil.copy2(fixture_launcher, nested_launcher)
+        values["linux"]["launcher"] = str(nested_launcher)
+        verify_line("unapproved shared ancestor", "launcher", diagnostic="이 폴더는 다른 계정이 쓸 수 있어")
+        assert verify_line("approved shared ancestor", "run2", extra_args=("--allow-shared-dir",)) == 47
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            sticky_launcher = Path(directory) / fixture_launcher.name
+            shutil.copy2(fixture_launcher, sticky_launcher)
+            check_launcher(sticky_launcher)
+        values["linux"]["launcher"] = str(fixture_launcher)
         assert verify_line("second run native failure", "run2") == 47
         fixture_launcher.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
         verify_line("zero runs without active slot", "active")

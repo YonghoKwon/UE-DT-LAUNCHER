@@ -5,6 +5,8 @@ import argparse
 import base64
 from importlib import import_module
 import json
+import os
+from os import open as open_fd
 from pathlib import Path
 import re
 import shlex
@@ -201,20 +203,107 @@ def private_inputs(input_file, output, staging, public, build_roots, generated):
         return None, None
     input_file = resolved_private_path(input_file, "siteValues", strict=True)
     output = resolved_private_path(output, "privateOutputDirectory")
-    staging = resolved_private_path(staging, "privateStagingDirectory", strict=True)
+    staging = resolved_private_path(staging, "privateStagingDirectory")
     protected = (REPO.resolve(), public, *build_roots)
     if any(overlaps(input_file, boundary) for boundary in protected):
         raise invalid("siteValues")
     if output.exists() or any(overlaps(output, boundary) for boundary in protected):
         raise invalid("privateOutputDirectory")
-    if (any(overlaps(staging, boundary) for boundary in (*protected, output)) or
-            not staging.is_dir() or any(staging.iterdir())):
+    if any(overlaps(staging, boundary) for boundary in (*protected, output)):
         raise invalid("privateStagingDirectory")
     return load_site_values(input_file, ("server", "linux", "windows"), generated), staging
 
 
-def write_new(path, text):
-    with path.open("x", encoding="utf-8", newline="\n") as stream:
+WINDOWS_PRIVATE_ACL = r"""
+$ErrorActionPreference = 'Stop'
+$path = $env:UEDT_PRIVATE_STAGE
+$current = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$trusted = @($current.Value, 'S-1-5-18', 'S-1-5-32-544')
+function New-PrivateAcl($acl, $inheritance) {
+    $acl.SetOwner($current)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($value in $trusted) {
+        $sid = [Security.Principal.SecurityIdentifier]::new($value)
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', $inheritance, 'None', 'Allow')
+        $acl.AddAccessRule($rule)
+    }
+    $acl
+}
+"""
+
+WINDOWS_PRIVATE_DIRECTORY = WINDOWS_PRIVATE_ACL + r"""
+if (!(Test-Path -LiteralPath $path)) {
+    $acl = New-PrivateAcl ([Security.AccessControl.DirectorySecurity]::new()) 'ContainerInherit,ObjectInherit'
+    [void][IO.Directory]::CreateDirectory($path, $acl)
+}
+$item = Get-Item -LiteralPath $path -Force
+$acl = Get-Acl -LiteralPath $path
+if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    !$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+    exit 1
+}
+$descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+if ($null -eq $descriptor.DiscretionaryAcl) { exit 1 }
+foreach ($ace in $descriptor.DiscretionaryAcl) {
+    if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback -or $ace.IsInherited -or
+        $ace.AceQualifier -ne 'AccessAllowed' -or $ace.SecurityIdentifier.Value -notin $trusted) {
+        exit 1
+    }
+}
+"""
+
+WINDOWS_PRIVATE_FILE = WINDOWS_PRIVATE_ACL + r"""
+$acl = New-PrivateAcl ([Security.AccessControl.FileSecurity]::new()) 'None'
+$file = [IO.FileStream]::new($path, 'CreateNew', 'Write', 'None', 4096, 'None', $acl)
+try {
+    [Console]::OpenStandardInput().CopyTo($file)
+} finally {
+    $file.Dispose()
+}
+"""
+
+
+def run_windows_private(script, path, payload=None):
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                            env=dict(os.environ, UEDT_PRIVATE_STAGE=str(path)),
+                            input=payload, capture_output=True)
+    if result.returncode:
+        raise invalid("privateStagingDirectory")
+
+
+def prepare_private_staging(staging):
+    field = "privateStagingDirectory"
+    if not staging.parent.is_dir():
+        raise invalid(field)
+    try:
+        if os.name == "nt":
+            run_windows_private(WINDOWS_PRIVATE_DIRECTORY, staging)
+        else:
+            staging.mkdir(mode=0o700, exist_ok=True)
+            info = staging.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700):
+                raise invalid(field)
+        if staging.resolve(strict=True) != staging or any(staging.iterdir()):
+            raise invalid(field)
+    except (OSError, RuntimeError):
+        raise invalid(field) from None
+
+
+def write_new(path, text, private=False):
+    if private:
+        if os.name == "nt":
+            run_windows_private(WINDOWS_PRIVATE_FILE, path, text.encode("utf-8"))
+            return
+        fd = open_fd(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+    else:
+        stream = path.open("x", encoding="utf-8", newline="\n")
+    with stream:
+        if private:
+            os.fchmod(stream.fileno(), 0o600)
         stream.write(text)
 
 
@@ -268,12 +357,14 @@ def main():
             return 0
         if site:
             private = render(args.version, label, args.commit, records, site)
+            prepare_private_staging(staging)
             private_name = guide_name(args.version, private=True)
-            write_new(staging / private_name, private)
+            write_new(staging / private_name, private, private=True)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)
             for section in ("server", "linux"):
                 write_new(staging / ("uedt-" + section + "-values.json"),
-                          json.dumps({"schemaVersion": 1, section: site[section]}, ensure_ascii=False, indent=2) + "\n")
+                          json.dumps({"schemaVersion": 1, section: site[section]}, ensure_ascii=False, indent=2) + "\n",
+                          private=True)
         write_new(root / public_name, public)
         check_guide((root / public_name).read_text(encoding="utf-8"), inventory(root, args.version, args.commit))
     except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:

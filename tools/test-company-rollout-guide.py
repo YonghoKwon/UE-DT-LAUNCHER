@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -64,6 +65,8 @@ def check_prepare_tools(base, site_values):
             values[section] = dict(values[section], version=version, commit=COMMIT)
         rendered = guide.render(version, "`fixture`", COMMIT, records, values)
         commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
+        calls = [block for block in commands if block.startswith("python3 ")]
+        assert len(calls) == 4 and all(block.startswith("python3 -I -B ") for block in calls)
         command, = [block for block in commands if 'target="$HOME/uedt-tools-' in block]
         result = subprocess.run(["bash", "-c", command], env=dict(os.environ, HOME=str(home)),
                                 capture_output=True, encoding="utf-8")
@@ -71,15 +74,37 @@ def check_prepare_tools(base, site_values):
         return result, destination
 
     source.write_text("approved fixture\n", encoding="utf-8")
+    manifest = base / "SHA256SUMS"
+    manifest.write_text("".join("{}  {}\n".format(checksums.digest(source), name)
+                                for name in ("update-site.py", "site_values.py")), encoding="ascii")
     with archive.open("wb") as stream, tarfile.TarFile.gzopen(None, mode="w", fileobj=stream) as bundle:
         for name in ("update-site.py", "site_values.py"):
             bundle.add(source, arcname="ue-dt-server-rhel84/" + name)
+        bundle.add(manifest, arcname="ue-dt-server-rhel84/SHA256SUMS")
     first, target = prepare(VERSION)
     assert first.returncode == 0, first.stderr
     tool = target / "update-site.py"
     initial = tool.stat().st_ino
     repeat, _ = prepare(VERSION)
     assert repeat.returncode == 0 and tool.stat().st_ino == initial, repeat.stderr
+    for name in ("argparse.py", ".extra.py", "__pycache__"):
+        entry = target / name
+        if name == "__pycache__":
+            entry.mkdir()
+        else:
+            entry.write_bytes(b"unapproved fixture")
+        rejected, _ = prepare(VERSION)
+        assert rejected.returncode and "파일 목록" in rejected.stderr and entry.exists()
+        if entry.is_dir():
+            entry.rmdir()
+        else:
+            entry.unlink()
+    saved_manifest = target / "SHA256SUMS"
+    original = saved_manifest.read_bytes()
+    saved_manifest.write_bytes(b"replacement manifest")
+    rejected, _ = prepare(VERSION)
+    assert rejected.returncode and saved_manifest.read_bytes() == b"replacement manifest"
+    saved_manifest.write_bytes(original)
     tool.write_text("preserve existing\n", encoding="utf-8")
     altered, _ = prepare(VERSION)
     assert altered.returncode and "기존 도구" in altered.stderr
@@ -92,6 +117,29 @@ def check_prepare_tools(base, site_values):
     linked.symlink_to(new_target, target_is_directory=True)
     rejected, _ = prepare("1.1.8")
     assert rejected.returncode and linked.is_symlink() and (new_target / tool.name).read_bytes() == source.read_bytes()
+
+
+def check_private_permissions(staging):
+    if os.name == "nt":
+        from fixture_contract import owner, private_windows_acl
+        private_windows_acl(staging)
+        script = """
+        $ErrorActionPreference = 'Stop'
+        $trusted = @($env:UEDT_TEST_OWNER, 'S-1-5-18', 'S-1-5-32-544')
+        foreach ($file in (Get-ChildItem -LiteralPath $env:UEDT_TEST_STAGE -File -Force)) {
+            $acl = Get-Acl -LiteralPath $file.FullName
+            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+            if (!$acl.AreAccessRulesProtected -or $null -eq $raw.DiscretionaryAcl) { exit 1 }
+            foreach ($ace in $raw.DiscretionaryAcl) {
+                if ($ace.SecurityIdentifier.Value -notin $trusted) { exit 1 }
+            }
+        }"""
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                       env=dict(os.environ, UEDT_TEST_OWNER=owner(), UEDT_TEST_STAGE=str(staging)),
+                       capture_output=True, check=True)
+    else:
+        assert stat.S_IMODE(staging.stat().st_mode) == 0o700
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in staging.iterdir())
 
 
 def main():
@@ -115,7 +163,6 @@ def main():
         site = base / "site 값.json"
         private = base / "private"
         staging = base / "private-staging"
-        staging.mkdir()
         site_values = {"schemaVersion": 1,
             "server": {"account": "serverfixture", "previousVersion": "1.1.5",
                        "archive": "/home/serverfixture/pack age.tar.gz", "previousConfig": "/approved/직전 값.conf"},
@@ -127,7 +174,7 @@ def main():
                            "config": r"C:\DT-pc2\launcher.config.json"}}
         write_json(site, site_values)
         run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
-        assert not output.exists() and not any(staging.iterdir())
+        assert not output.exists() and not staging.exists()
         public_staging = base / "public" / "empty"
         build_staging = built / "publish" / "empty"
         public_staging.mkdir(parents=True)
@@ -153,7 +200,7 @@ def main():
         for path in (built / "private", assets / "private"):
             run("--site-values", site, "--private-output", path, "--private-staging", staging,
                 rc=1, diagnostic="privateOutputDirectory")
-            assert not output.exists() and not path.exists() and not any(staging.iterdir())
+            assert not output.exists() and not path.exists() and not staging.exists()
         for section, field, value in (("server", "archive", "/home/여기에 입력/bundle.tar.gz"),
                                       ("linux", "config", "/home/{{CONFIG}}.json"),
                                       ("windowsPc2", "config", r"C:\DT\여기에 입력.json")):
@@ -162,10 +209,22 @@ def main():
             write_json(site, site_values)
             run("--site-values", site, "--private-output", private, "--private-staging", staging,
                 rc=1, diagnostic=section + "." + field)
-            assert not output.exists() and not any(staging.iterdir())
+            assert not output.exists() and not staging.exists()
             site_values[section][field] = original
         write_json(site, site_values)
+        unsafe = base / "wide-staging"
+        guide.prepare_private_staging(unsafe)
+        guide.prepare_private_staging(unsafe)
+        if os.name == "nt":
+            subprocess.run(["icacls.exe", str(unsafe), "/grant", "*S-1-1-0:(OI)(CI)RX"],
+                           capture_output=True, check=True)
+        else:
+            unsafe.chmod(0o755)
+        run("--site-values", site, "--private-output", private, "--private-staging", unsafe,
+            rc=1, diagnostic="privateStagingDirectory")
+        assert not output.exists() and not any(unsafe.iterdir())
         run("--site-values", site, "--private-output", private, "--private-staging", staging)
+        check_private_permissions(staging)
         public = output.read_text(encoding="utf-8")
         private_name = "COMPANY-UPDATE-1.1.6.md"
         private_guide = (staging / private_name).read_text(encoding="utf-8")

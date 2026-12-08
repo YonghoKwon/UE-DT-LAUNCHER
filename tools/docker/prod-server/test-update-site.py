@@ -283,11 +283,16 @@ def main(first_bundle, archive):
                           previousVersion=PREVIOUS)
             login_env = {key: os.environ[key] for key in ("HOME", "PATH", "XDG_RUNTIME_DIR",
                          "DBUS_SESSION_BUS_ADDRESS", "LANG") if key in os.environ}
+            shadow = work / "untrusted-pythonpath"
+            shadow.mkdir()
+            (shadow / "site_values.py").write_text("raise RuntimeError('unexpected local import')\n", encoding="ascii")
+            (shadow / "argparse.py").write_text("raise RuntimeError('unexpected PYTHONPATH import')\n", encoding="ascii")
+            login_env["PYTHONPATH"] = str(shadow)
 
             def with_values(operation, overrides=None):
                 value_file.write_text(json.dumps({"schemaVersion": 1, "server": dict(values, **(overrides or {}))}),
                                       encoding="utf-8")
-                return ["python3", "-B", str(site), operation, "--site-values", str(value_file)]
+                return ["python3", "-I", "-B", str(site), operation, "--site-values", str(value_file)]
 
             missing = terminal_run(with_values("preflight", {"archive": ""}), [], False, login_env)
             assert "server.archive" in missing and not state_file.parent.parent.exists()
@@ -328,12 +333,13 @@ def main(first_bundle, archive):
                 assert state_file.read_bytes() == receipt and stage_config.read_bytes() == approved_config
                 applied = terminal_run(with_values("apply"), approve + passphrases, True, login_env)
                 assert "✅ apply · 로그 " in applied and state_file.is_file()
+                assert not (work / "__pycache__").exists() and not (shadow / "__pycache__").exists()
                 verified = terminal_run(with_values("verify"), [], True, login_env)
                 assert len(verified.strip().splitlines()) == 1 and verified.startswith("✅ verify · 로그 ")
                 for log in state_file.parent.parent.rglob("step-*.log"):
                     assert stat.S_IMODE(log.stat().st_mode) == 0o600
                     assert not any(password in log.read_bytes() for password in PASSWORD_INPUTS)
-                terminal_run(["python3", "-B", str(site), "rollback", "--version", TARGET, "--sha256", sha],
+                terminal_run(["python3", "-I", "-B", str(site), "rollback", "--version", TARGET, "--sha256", sha],
                              [], True, login_env)
                 assert os.readlink("/dt/publish/dt-current") == previous
                 print("PASS fresh login environment + JSON preflight, apply, verify and protected log modes")
