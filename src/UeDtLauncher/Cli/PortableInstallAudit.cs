@@ -27,7 +27,7 @@ internal static class PortableInstallAudit
         catch (Exception error) when (error is JsonException or InvalidDataException) { return null; }
     }
 
-    internal static async Task<bool> IsManagedAsync(LauncherConfig candidate, ReleaseSelection track, CancellationToken token)
+    internal static async Task<bool?> CheckManagedAsync(LauncherConfig candidate, ReleaseSelection track, CancellationToken token)
     {
         LauncherManifest? local;
         ReleaseSelection release;
@@ -38,7 +38,7 @@ internal static class PortableInstallAudit
             local = await ReadMarkerAsync<LauncherManifest>(candidate.InstalledManifestPath, candidate.Security.MaxManifestBytes, token);
             if (state?.ManifestSha256 is not { Length: 64 } localDigest || local is null || state.Version != local.Version ||
                 state.Environment != track.Environment || state.Channel != track.Channel || state.Platform != track.Platform)
-                return false;
+                return null;
             digest = localDigest;
             release = track with { Version = state.Version };
             release.Validate();
@@ -48,29 +48,15 @@ internal static class PortableInstallAudit
                     marker.ManifestSha256 is not { Length: 64 } manifestHash || marker.StateSha256 is not { Length: 64 } stateHash ||
                     !await Hashing.Sha256MatchesAsync(candidate.InstalledManifestPath, manifestHash, token) ||
                     !await Hashing.Sha256MatchesAsync(candidate.InstallStatePath, stateHash, token))
-                    return false;
+                    return null;
             }
-            else if (candidate.SelectedRelease != release) return false;
+            else if (candidate.SelectedRelease != release) return null;
             if (!IsWellFormed(local) || local.AppId != release.ProjectId ||
                 local.Platform != release.Platform || local.Channel != release.Channel)
-                return false;
-            var containsPayload = false;
-            foreach (var file in local.Files)
-            {
-                var path = SafePath.ResolveInsideChecked(candidate.InstallDir, file.Path);
-                if (!File.Exists(path)) continue;
-                await using var input = LinuxFileAccess.OpenRegularRead(path);
-                if (input.Length == file.Size && Convert.ToHexString(await SHA256.HashDataAsync(input, token))
-                    .Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    containsPayload = true;
-                    break;
-                }
-            }
-            if (!containsPayload) return false;
+                return null;
         }
         catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
-        { return false; }
+        { return null; }
 
         var check = candidate.CopyForSimpleWork();
         check.VersionPolicy = "exact";
@@ -82,7 +68,9 @@ internal static class PortableInstallAudit
             ResumeCache.Digest(signed.Json) != digest ||
             JsonSerializer.Serialize(local, JsonFiles.Options) != JsonSerializer.Serialize(signed.Manifest, JsonFiles.Options))
             throw new InvalidDataException("기존 설치 기록의 서명 배포를 확인할 수 없습니다. 폴더를 먼저 점검해 주세요.");
-        return true;
+        var installed = candidate.CopyForSimpleWork();
+        installed.SelectedRelease = release;
+        return (await VerifyAsync(installed, signed, token)).Count != 0;
     }
 
     private static async Task<T?> ReadMarkerAsync<T>(string path, long maximum, CancellationToken token) where T : class

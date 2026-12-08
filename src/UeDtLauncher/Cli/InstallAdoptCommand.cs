@@ -58,6 +58,19 @@ public static partial class Program
             var context = new LauncherUiOperationContext(false, selection.ProjectId, selection.Environment, selection.Channel,
                 selection.Platform, display.VersionPolicy, display.RequestedVersion, null);
             var relocation = await PortableInstallLocation.ReadAsync(configPath, display, context, token);
+            if (PortableInstallLocation.PendingAdoption(config, configPath) is { } interrupted)
+            {
+                if (!apply)
+                {
+                    Console.WriteLine(AdoptionPendingMessage(interrupted));
+                    return 0;
+                }
+                if (interrupted.Root != root || interrupted.Layout != layout)
+                    throw new IOException(AdoptionPendingMessage(interrupted));
+                LauncherSlotPaths.Writable(configPath);
+                logger = new FileLogger(config.LogDir);
+                return await ApplyAsync();
+            }
             relocation.CheckAdoptionPreview(config, root, layout, selection);
             var info = LinuxAdoptionPath.Inspect(root);
             var candidates = PortableInstallLocation.AdoptionSources(config, selection).Where(candidate =>
@@ -65,7 +78,7 @@ public static partial class Program
             var running = LinuxAdoptionPath.HasRunningApp(root, candidates.Select(candidate => candidate.InstallDir)) ||
                 candidates.Any(candidate => RuntimeStore.Observe(candidate).State is RuntimeState.Running or RuntimeState.LaunchPending);
             var nonEmpty = info.Exists && Directory.EnumerateFileSystemEntries(root).Any();
-            var managed = false;
+            bool? damaged = null;
             if (nonEmpty)
             {
                 var rootCandidates = candidates.Where(candidate => candidate.InstallDir == root ||
@@ -75,12 +88,9 @@ public static partial class Program
                     await PortableInstallAudit.ReadSimpleCandidateAsync(config, root, token) is { } detached)
                     rootCandidates.Add(detached);
                 foreach (var candidate in rootCandidates)
-                    if (await PortableInstallAudit.IsManagedAsync(candidate, selection, token))
-                    {
-                        managed = true;
-                        break;
-                    }
+                    if ((damaged = await PortableInstallAudit.CheckManagedAsync(candidate, selection, token)).HasValue) break;
             }
+            var managed = damaged.HasValue;
             if (!apply)
             {
                 var current = config.SimpleLayout is { } simple ? simple.IsShort ? "short" : "simple" : "versioned";
@@ -108,6 +118,11 @@ public static partial class Program
                     }
                 LinuxAdoptionPath.RequireSafeTarget(root);
                 LinuxAdoptionPath.RequireNoMount(root);
+                if (PortableInstallLocation.PendingAdoption(config, configPath) is { } concurrent)
+                {
+                    Console.WriteLine(AdoptionPendingMessage(concurrent));
+                    return apply ? 1 : 0;
+                }
                 var quoted = LinuxAdoptionPath.Quote(root);
                 var backupPath = root + ".manual-backup-" + DateTime.Now.ToString("yyyyMMddHHmmssfff",
                     System.Globalization.CultureInfo.InvariantCulture);
@@ -121,15 +136,25 @@ public static partial class Program
                 if (apply) Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log=-");
                 return apply || running ? 1 : 0;
             }
+            if (damaged == true)
+            {
+                Console.WriteLine("런처 관리 폴더가 손상되었습니다. 해당 설치의 같은 설정으로 run --repair --no-launch를 실행하세요.");
+                return 1;
+            }
             if (running) throw new IOException("앱이 실행 중입니다. 앱(스트리밍)을 멈춘 뒤 다시 실행하세요.");
             if (!apply) return 0;
             if (managed) throw new IOException("이미 런처가 관리하는 설치 폴더입니다.");
             if (!info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
             LauncherSlotPaths.Writable(configPath);
             logger = new FileLogger(config.LogDir);
-            var result = await relocation.AdoptAsync(root, layout, logger, token);
-            Console.WriteLine($"OK path={InstallDisplayPath(result.Path)} version={result.Version} log={InstallDisplayPath(logger.CurrentLogPath)}");
-            return 0;
+            return await ApplyAsync();
+
+            async Task<int> ApplyAsync()
+            {
+                var result = await relocation.AdoptAsync(root, layout, logger!, token);
+                Console.WriteLine($"OK path={InstallDisplayPath(result.Path)} version={result.Version} log={InstallDisplayPath(logger!.CurrentLogPath)}");
+                return 0;
+            }
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
         {
@@ -168,6 +193,11 @@ public static partial class Program
         using var cancellation = new ConsoleCancellation();
         var token = cancellation.Token;
         var (config, display) = await ReadAdoptionConfigAsync(path, token);
+        if (PortableInstallLocation.PendingAdoption(config, path) is { } interrupted)
+        {
+            Console.WriteLine(AdoptionPendingMessage(interrupted));
+            return 1;
+        }
         var layout = SimpleInstallLayout.Find(config, config.ProjectId ?? "default", config.TargetPlatform);
         var selected = LocalAdoptionSelection(config);
         var installed = layout is not null
@@ -201,6 +231,8 @@ public static partial class Program
     }
 
     private static string InstallDisplayPath(string path) => LinuxAdoptionPath.Quote(SingleInstallLine(path));
+    private static string AdoptionPendingMessage(PortableInstallLocation.AdoptionIntent pending) =>
+        $"전환 미완료 · {InstallDisplayPath(pending.Root)} · 같은 adopt --layout {pending.Layout} --apply 명령을 다시 실행하세요.";
     private static string SingleInstallLine(string value) => string.Concat(value.Select(character =>
         char.IsControl(character) ? ' ' : character));
 }

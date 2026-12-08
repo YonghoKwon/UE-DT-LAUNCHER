@@ -51,12 +51,24 @@ public static partial class Program
         var simple = SimpleInstallLayout.Find(display, project, display.TargetPlatform, configPath: configPath);
         var currentLayout = simple is null ? "versioned" : simple.IsShort ? "short" : "simple";
         var configuredRoot = PortableInstallLocation.ConfiguredRoot(display, configPath, project);
+        PortableInstallLocation.AdoptionIntent? pending = null;
+        if (OperatingSystem.IsLinux() && distribution)
+        {
+            var resolved = display.CopyForSimpleWork();
+            resolved.StateRootDir = LauncherPaths.ResolveConfigRelative(configPath, display.StateRootDir);
+            pending = PortableInstallLocation.PendingAdoption(resolved, configPath);
+        }
         if (!changeFolder)
         {
             await WriteQueryOutputAsync(PrepareQueryOutput(Get(args, "--output"), configPath, display),
-                writer => ShowInstallLocation(writer, display, project, configuredRoot, distribution, simple));
+                writer =>
+                {
+                    ShowInstallLocation(writer, display, project, configuredRoot, distribution, simple);
+                    if (pending is not null) writer.WriteLine(AdoptionPendingMessage(pending));
+                });
             return 0;
         }
+        if (pending is not null) throw new IOException(AdoptionPendingMessage(pending));
 
         LauncherSlotPaths.Writable(configPath);
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(LauncherSlotPaths.WritableTree(folder!)));

@@ -155,6 +155,12 @@ def prove_install_adoption(run, launcher, root, config, env, port):
     shutil.copytree(destination, copied)
     moved_preview = adopt(cfg, copied)
     assert "런처 관리 폴더" in moved_preview and "rm " not in moved_preview and "mv " not in moved_preview
+    copied_manifest = json.loads((copied / ".uedt-simple" / "installed-manifest.json").read_text(encoding="utf-8"))
+    for item in copied_manifest["files"]:
+        (copied / item["path"]).write_bytes(b"externally replaced")
+    damaged_preview = adopt(cfg, copied, expected=1)
+    assert "런처 관리 폴더가 손상되었습니다" in damaged_preview and "run --repair --no-launch" in damaged_preview
+    assert "rm " not in damaged_preview and "mv " not in damaged_preview
     assert "service 미지원" in run(launcher, "install-location", "show", "--config", cfg)
     run(launcher, "service", "--once", "--config", cfg, expected=1)
     run(launcher, "doctor", "--verify-install", "--config", cfg)
@@ -253,3 +259,35 @@ def prove_install_adoption(run, launcher, root, config, env, port):
         assert cfg.read_bytes() == previous and collision.read_text(encoding="utf-8") == "operator data"
         assert [file for file in target.rglob("*") if file.is_file()] == [collision]
         assert not list(area.rglob(".uedt-adopt-*"))
+
+    crash_fixture = env.get("UE_DT_ADOPT_CRASH_FIXTURE")
+    if crash_fixture:
+        for layout in ("simple", "versioned"):
+            area, cfg = setup("acl-" + layout)
+            destination = area / "empty"
+            destination.mkdir(mode=0o710)
+            subprocess.run(["setfacl", "-m", "d:u:65534:r-x", destination], check=True, env=env)
+            original = cfg.read_bytes()
+            access = subprocess.check_output(["getfacl", "-cp", destination], env=env)
+            attributes = destination.stat()
+            argv = ["install-location", "adopt", destination, "--config", cfg, "--layout", layout, "--apply"]
+            fault = "--kill-adoption-after-publish" if layout == "simple" else "--fail-adoption-after-publish"
+            run(crash_fixture, fault, *argv, expected=-9 if layout == "simple" else 1)
+            assert cfg.read_bytes() == original
+            if layout == "simple":
+                assert (destination / "version.txt").read_bytes() == b"1.0.0"
+                assert "전환 미완료" in run(launcher, "install-location", "show", "--config", cfg)
+                assert "전환 미완료" in run(launcher, "doctor", "--verify-install", "--config", cfg, expected=1)
+            else:
+                assert not any(destination.iterdir())
+
+            def check_access():
+                current = destination.stat()
+                assert (current.st_ino, current.st_uid, current.st_gid, current.st_mode) == (
+                    attributes.st_ino, attributes.st_uid, attributes.st_gid, attributes.st_mode)
+                assert subprocess.check_output(["getfacl", "-cp", destination], env=env) == access
+
+            check_access()
+            run(launcher, *argv)
+            check_access()
+            run(launcher, "doctor", "--verify-install", "--config", cfg)

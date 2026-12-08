@@ -14,19 +14,40 @@ internal sealed partial class PortableInstallLocation
         EnsureUnchanged();
         var source = ReadConfiguration();
         using var lane = RuntimeServiceState.Lock(source);
+        var receiptPath = AdoptionReceiptPath(source, _physicalConfigPath);
+        var pending = ReadAdoptionReceipt(receiptPath);
+        var originalDigest = OriginalConfigurationDigest;
+        var alreadyPublished = pending is not null && pending.PublishedConfig == originalDigest;
+        if (pending is not null)
+        {
+            if (pending.Root != root || pending.Layout != layout || !alreadyPublished && pending.SourceConfig != originalDigest)
+                throw new IOException("전환 미완료 · 먼저 같은 경로와 레이아웃의 adopt 명령으로 다시 시도하세요.");
+            source.VersionPolicy = "exact";
+            source.RequestedVersion = pending.Release.Version;
+        }
         using var http = SecureHttpClientFactory.Create(source);
         await CatalogResolver.ResolveAsync(source, http, log: null, token, forLocationEdit: true);
         if (!source.CatalogAuthenticated || source.SelectedRelease is not { } release || source.Packages.Count != 0)
             throw new InvalidDataException("선택한 서명 파일 배포를 확인할 수 없습니다.");
         var manifest = await ManifestDownloader.DownloadAsync(source, http, cancellationToken: token);
         if (!manifest.SignatureVerified) throw new InvalidDataException("배포 서명을 확인할 수 없습니다.");
+        if (pending is not null && (pending.Release != release || pending.Manifest != ResumeCache.Digest(manifest.Json)))
+            throw new IOException("전환 미완료 설치의 서명 배포가 바뀌었습니다. 파일을 보존했습니다.");
+        if (alreadyPublished)
+        {
+            using var finished = new AdoptionStage(root, source, log, pending);
+            finished.Record(receiptPath, _physicalConfigPath, layout, pending!.Generation, pending.SourceConfig, originalDigest, manifest);
+            finished.VerifyPublished(token);
+            finished.Complete = true;
+            return (source.InstallDir, release.Version);
+        }
 
         var updated = (JsonObject)_document.DeepClone();
         var shortKey = PortableInstallLocations.ShortKey(release.ProjectId, release.Environment, release.Channel, release.Platform);
         var simpleKey = PortableInstallLocations.TrackSimpleKey(release.ProjectId, release.Environment, release.Channel, release.Platform);
         var versioned = layout == "versioned";
         var targetPath = versioned ? ResolveDestination(root, release).Directory : root;
-        var generation = Guid.NewGuid().ToString("N");
+        var generation = pending?.Generation ?? Guid.NewGuid().ToString("N");
         var requiresServiceTransfer = RuntimeServiceState.Read(source);
         if (requiresServiceTransfer is not null)
         {
@@ -92,6 +113,7 @@ internal sealed partial class PortableInstallLocation
         {
             foreach (var item in sources)
             {
+                if (pending is not null && item.InstallDir == target.InstallDir) continue;
                 RequireReinstallIdle(item);
                 RuntimeStore.RequireQuiescent(item);
                 if (LauncherPaths.UpdateLockPath(item) != LauncherPaths.UpdateLockPath(target))
@@ -99,15 +121,23 @@ internal sealed partial class PortableInstallLocation
             }
 
             RecheckEmpty();
-            using var stage = new AdoptionStage(root, target, log);
-            await stage.PrepareAsync(manifest, token);
+            using var stage = new AdoptionStage(root, target, log, pending);
+            if (pending is null) await stage.PrepareAsync(manifest, token);
             var authority = ReadConfiguration();
+            if (pending is not null)
+            {
+                authority.VersionPolicy = "exact";
+                authority.RequestedVersion = release.Version;
+            }
             await CatalogResolver.ResolveAsync(authority, http, log: null, token, forLocationEdit: true);
             var confirmed = await ManifestDownloader.DownloadAsync(authority, http, cancellationToken: token);
             if (!authority.CatalogAuthenticated || authority.SelectedRelease != release ||
                 !confirmed.SignatureVerified || ResumeCache.Digest(confirmed.Json) != target.ExpectedResumeManifestSha256)
                 throw new InvalidDataException("전환 전에 배포 권한이나 서명 배포가 바뀌었습니다.");
             if (previousService is not null) stage.PrepareServiceState(previousService, generation, updated);
+            var replacementDigest = PublishedConfigurationDigest(updated);
+            if (pending is not null && pending.PublishedConfig != replacementDigest)
+                throw new IOException("전환 미완료 설정이 준비할 당시와 다릅니다. 파일을 보존했습니다.");
             WithConfigurationSaveLock(() => SaveConfiguration(updated, () =>
             {
                 token.ThrowIfCancellationRequested();
@@ -115,7 +145,8 @@ internal sealed partial class PortableInstallLocation
                 CheckEmpty();
             }, () =>
             {
-                stage.Publish();
+                stage.Record(receiptPath, _physicalConfigPath, layout, generation, originalDigest, replacementDigest, manifest);
+                stage.Publish(token);
                 AfterAdoptionPublication.Value?.Invoke();
                 token.ThrowIfCancellationRequested();
             }));
@@ -142,7 +173,7 @@ internal sealed partial class PortableInstallLocation
                 throw new IOException("로컬 고정 드라이브의 폴더를 선택해 주세요.");
             if (!info.Writable)
                 throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
-            if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
+            if (pending is null && Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
                 throw new IOException("설치 폴더에 기존 파일이 있습니다. 앱을 멈추고 폴더를 비운 뒤 다시 실행하세요.");
             if (target.SimpleLayout is { } folder)
             {

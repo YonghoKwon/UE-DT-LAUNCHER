@@ -89,6 +89,8 @@ public static class LinuxFileAccess
                 new Win32Exception(Marshal.GetLastPInvokeError()));
     }
 
+    internal static void PublishEntry(string source, string target) => PublishDirectory(source, target, replaceEmpty: false);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Account
     {

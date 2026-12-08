@@ -12,28 +12,48 @@ internal sealed partial class PortableInstallLocation
         private readonly LauncherConfig target;
         private readonly FileLogger log;
         private readonly LinuxFileAccess.Identity workIdentity;
-        private readonly Dictionary<string, string> payloadFiles = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, string> stateFiles = new(StringComparer.Ordinal);
         private readonly List<(string Path, LinuxFileAccess.Identity Identity)> parents = [];
-        private string? stateWork, servicePath, serviceHash, originalEmpty;
-        private LinuxFileAccess.Identity? livePayload, liveState;
+        private string? stateWork, servicePath, receiptPath, configPath;
+        private LinuxFileAccess.Identity? serviceIdentity;
         private LinuxFileAccess.Identity stateWorkIdentity;
+        private AdoptionIntent? receipt;
+        private ManifestDocument? signedManifest;
+        private bool publishedContents, resuming;
         internal bool Complete { get; set; }
 
-        internal AdoptionStage(string root, LauncherConfig target, FileLogger log)
+        internal AdoptionStage(string root, LauncherConfig target, FileLogger log, AdoptionIntent? existing = null)
         {
             this.root = root;
             this.target = target;
             this.log = log;
-            var anchor = LinuxAdoptionPath.Inspect(root).Anchor;
-            work = CreateWork(anchor == root ? Path.GetDirectoryName(root)! : anchor);
-            workIdentity = LinuxFileAccess.InspectDirectory(work);
+            if (existing is null)
+            {
+                var anchor = LinuxAdoptionPath.Inspect(root).Anchor;
+                work = CreateWork(anchor == root ? Path.GetDirectoryName(root)! : anchor);
+                workIdentity = LinuxFileAccess.InspectDirectory(work);
+            }
+            else
+            {
+                work = existing.Work;
+                workIdentity = existing.WorkIdentity;
+                stateWork = existing.StateWork;
+                stateWorkIdentity = existing.StateWorkIdentity;
+                if (!IsWork(work) || !IsWork(stateWork) ||
+                    !SafePath.IsInside(Path.GetDirectoryName(work)!, root, StringComparison.Ordinal) ||
+                    SafePath.IsInside(root, work, StringComparison.Ordinal) ||
+                    Path.GetDirectoryName(stateWork) != Path.TrimEndingDirectorySeparator(target.StateRootDir) ||
+                    !SameDirectory(work, workIdentity) || !SameDirectory(stateWork, stateWorkIdentity))
+                    throw new IOException("전환 미완료 준비 폴더를 확인할 수 없습니다. 해당 폴더는 보존합니다.");
+                receipt = existing;
+                resuming = true;
+            }
             payload = Path.Combine(work, "payload");
             stateTarget = Path.GetDirectoryName(RuntimeStore.RecordPath(target))!;
         }
 
         internal async Task PrepareAsync(ManifestDocument signed, CancellationToken token)
         {
+            signedManifest = signed;
             stateWork = CreateWork(target.StateRootDir);
             stateWorkIdentity = LinuxFileAccess.InspectDirectory(stateWork);
             var state = Path.Combine(stateWork, "state");
@@ -77,74 +97,123 @@ internal sealed partial class PortableInstallLocation
             });
             if ((await PortableInstallAudit.VerifyAsync(check, signed, token)).Count != 0)
                 throw new InvalidDataException("준비한 설치가 서명 배포와 일치하지 않습니다.");
-            foreach (var (relative, hash) in files)
-                payloadFiles.Add(Path.GetRelativePath(payload, SafePath.ResolveInside(install, relative)), hash);
-            foreach (var file in Directory.EnumerateFiles(state))
-                stateFiles.Add(Path.GetFileName(file), await Hashing.Sha256FileAsync(file, token));
         }
 
         internal void PrepareServiceState(ServiceRuntimeSnapshot previous, string generation, JsonObject updated)
         {
             var key = RuntimeServiceState.StageRelocation(target, previous, generation);
             servicePath = RuntimeServiceState.SnapshotPath(target);
-            serviceHash = Hashing.Sha256FileAsync(servicePath).GetAwaiter().GetResult();
+            serviceIdentity = LinuxFileAccess.InspectDirectory(Path.GetDirectoryName(servicePath)!);
             UpdateMap(updated, "portableServiceStateGenerations", key, JsonValue.Create(generation)!);
         }
 
-        internal void Publish()
+        internal void Record(string path, string settings, string layout, string generation, string original, string replacement,
+            ManifestDocument signed)
         {
+            receiptPath = path;
+            configPath = settings;
+            signedManifest = signed;
+            if (receipt is not null) return;
             LinuxAdoptionPath.RequireSafeTarget(root);
             var destination = LinuxAdoptionPath.Inspect(root);
             if (!destination.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
+            var existing = destination.Exists ? LinuxFileAccess.InspectDirectory(root) : (LinuxFileAccess.Identity?)null;
+            if (existing.HasValue && Directory.EnumerateFileSystemEntries(root).Any())
+                throw new IOException("설치 폴더에 새 파일이 있습니다. 파일을 보존했습니다.");
+            var project = target.SimpleLayout is null && existing.HasValue
+                ? LinuxFileAccess.InspectDirectory(Path.Combine(payload, target.SelectedRelease!.ProjectId))
+                : (LinuxFileAccess.Identity?)null;
+            var prepared = new AdoptionIntent(root, layout, target.SelectedRelease!, generation, ResumeCache.Digest(signed.Json),
+                original, replacement, work, workIdentity, stateWork!, stateWorkIdentity,
+                LinuxFileAccess.InspectDirectory(Path.Combine(stateWork!, "state")), LinuxFileAccess.InspectDirectory(payload),
+                existing, project);
+            JsonFiles.WriteAsync(path, prepared, overwrite: false).GetAwaiter().GetResult();
+            receipt = prepared;
+            RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(path)!);
+        }
+
+        internal void Publish(CancellationToken token)
+        {
+            var pending = receipt!;
+            LinuxAdoptionPath.RequireSafeTarget(root);
+            LinuxAdoptionPath.Inspect(root);
             EnsureParents(Path.GetDirectoryName(root)!);
             EnsureParents(Path.GetDirectoryName(stateTarget)!);
-            if (destination.Exists)
-            {
-                using var original = LinuxFileAccess.OpenDirectory(root);
-                var access = LinuxFileAccess.ReadMetadata(original);
-                var empty = Directory.CreateDirectory(Path.Combine(work, "empty")).FullName;
-                using var restore = LinuxFileAccess.OpenDirectory(empty);
-                LinuxFileAccess.PreserveAccess(restore, access);
-                // Keep the prepared payload private until rename; publish with the original folder access.
-                using var candidate = LinuxFileAccess.OpenDirectory(payload);
-                LinuxFileAccess.PreserveAccess(candidate, access);
-                originalEmpty = empty;
-            }
             var state = Path.Combine(stateWork!, "state");
-            var stateIdentity = LinuxFileAccess.InspectDirectory(state);
-            var payloadIdentity = LinuxFileAccess.InspectDirectory(payload);
-            LinuxFileAccess.PublishDirectory(state, stateTarget, replaceEmpty: false);
-            liveState = stateIdentity;
-            LinuxFileAccess.PublishDirectory(payload, root, replaceEmpty: destination.Exists);
-            livePayload = payloadIdentity;
+            MoveDirectory(state, stateTarget, pending.StateIdentity);
+            if (pending.ExistingRoot is { } original)
+            {
+                RequireIdentity(root, original);
+                RequireIdentity(payload, pending.PayloadIdentity);
+                foreach (var entry in Directory.EnumerateFileSystemEntries(payload).ToArray())
+                {
+                    token.ThrowIfCancellationRequested();
+                    RequireIdentity(root, original);
+                    SafePath.EnsureNoReparsePoints("/", entry);
+                    LinuxFileAccess.PublishEntry(entry, Path.Combine(root, Path.GetFileName(entry)));
+                    publishedContents = true;
+                }
+                RequireIdentity(root, original);
+            }
+            else
+            {
+                MoveDirectory(payload, root, pending.PayloadIdentity);
+                publishedContents = true;
+            }
+            VerifyPublished(token);
             RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(stateTarget)!);
+            RuntimeStatePersistence.FlushLinuxDirectory(root);
             RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(root)!);
+        }
+
+        internal void VerifyPublished(CancellationToken token)
+        {
+            var pending = receipt!;
+            RequireIdentity(root, pending.ExistingRoot ?? pending.PayloadIdentity);
+            RequireIdentity(stateTarget, pending.StateIdentity);
+            if (RuntimeStore.Read(target) is not { State: RuntimeState.Quiescent, Origin: "new-install" } ||
+                PortableInstallAudit.VerifyAsync(target, signedManifest!, token).GetAwaiter().GetResult().Count != 0)
+                throw new IOException("전환 미완료 설치가 서명 배포와 일치하지 않습니다. 파일을 보존했습니다.");
+            if (target.SimpleLayout is null)
+                for (var child = target.InstallDir; child != root; child = Path.GetDirectoryName(child)!)
+                    if (Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(child)!).Any(path => path != child))
+                        throw new IOException("설치 경로에 새 파일이 있습니다. 파일을 보존했습니다.");
         }
 
         public void Dispose()
         {
             if (!Complete)
             {
-                Cleanup(() =>
+                if (receipt is { } pending)
                 {
-                    if (livePayload is not { } identity || !SameDirectory(root, identity)) return;
-                    if (!SimpleInstallLayout.RemoveOwnedFiles(root, payloadFiles))
-                        log.Log("Adopt", "설치 도중 추가되거나 바뀐 파일을 기존 위치에 보관했습니다.");
-                    else if (originalEmpty is not null)
-                        LinuxFileAccess.PublishDirectory(originalEmpty, root, replaceEmpty: false);
-                    RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(root)!);
-                });
-                Cleanup(() =>
-                {
-                    if (liveState is { } identity && SameDirectory(stateTarget, identity))
-                        SimpleInstallLayout.RemoveOwnedFiles(stateTarget, stateFiles);
-                });
-                Cleanup(() =>
-                {
-                    if (servicePath is not null && serviceHash is not null)
-                        SimpleInstallLayout.RemoveOwnedFiles(Path.GetDirectoryName(servicePath)!,
-                            new Dictionary<string, string> { [Path.GetFileName(servicePath)] = serviceHash });
-                });
+                    try
+                    {
+                        if (resuming) throw new IOException("전환 재시도를 완료하지 못했습니다.");
+                        using (var current = LinuxFileAccess.OpenRegularRead(configPath!))
+                            if (!Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(current))
+                                .Equals(pending.SourceConfig, StringComparison.OrdinalIgnoreCase))
+                                throw new IOException("설정 파일이 바뀌었습니다.");
+                        if (publishedContents)
+                        {
+                            VerifyPublished(CancellationToken.None);
+                            if (pending.ExistingRoot is null) Quarantine(root, pending.PayloadIdentity);
+                            else if (pending.ProjectIdentity is { } project)
+                                Quarantine(Path.Combine(root, target.SelectedRelease!.ProjectId), project, Path.GetDirectoryName(root)!);
+                            else throw new IOException("기존 폴더에 게시한 파일을 보존합니다.");
+                        }
+                        if (SameDirectory(stateTarget, pending.StateIdentity)) Quarantine(stateTarget, pending.StateIdentity);
+                        RemoveReceipt();
+                    }
+                    catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+                    {
+                        const string message = "전환 미완료 · 파일을 보존했습니다. 같은 adopt --apply 명령을 다시 실행하세요.";
+                        log.Log(LauncherLogLevel.Warning, "Adopt", message, exception: error);
+                        Console.Error.WriteLine(message);
+                        return;
+                    }
+                }
+                if (servicePath is not null && serviceIdentity is { } service)
+                    Cleanup(() => Quarantine(Path.GetDirectoryName(servicePath)!, service));
                 for (var i = parents.Count - 1; i >= 0; i--)
                 {
                     var (path, identity) = parents[i];
@@ -155,10 +224,55 @@ internal sealed partial class PortableInstallLocation
                     });
                 }
             }
+            else
+            {
+                try { RemoveReceipt(); }
+                catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+                {
+                    log.Log(LauncherLogLevel.Warning, "Adopt", "완료 기록을 정리하지 못했습니다. 같은 adopt 명령으로 정리할 수 있습니다.", exception: error);
+                    return;
+                }
+            }
             Cleanup(() => { if (SameDirectory(work, workIdentity)) Directory.Delete(work, recursive: true); });
             if (stateWork is not null)
                 Cleanup(() => { if (SameDirectory(stateWork, stateWorkIdentity)) Directory.Delete(stateWork, recursive: true); });
         }
+
+        private void RemoveReceipt()
+        {
+            if (receiptPath is null) return;
+            File.Delete(receiptPath);
+            RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(receiptPath)!);
+        }
+
+        private void Quarantine(string path, LinuxFileAccess.Identity identity, string? parkingParent = null)
+        {
+            RequireIdentity(path, identity);
+            var parent = Path.GetDirectoryName(path)!;
+            var aside = Path.Combine(parkingParent ?? parent, $".uedt-adopt-retired-{Guid.NewGuid():N}");
+            LinuxFileAccess.PublishEntry(path, aside);
+            RuntimeStatePersistence.FlushLinuxDirectory(parent);
+            if (parkingParent is not null) RuntimeStatePersistence.FlushLinuxDirectory(parkingParent);
+            log.Log("Adopt", "설정 전환에 실패해 게시된 폴더를 보관했습니다. " + aside);
+        }
+
+        private static void MoveDirectory(string from, string to, LinuxFileAccess.Identity identity)
+        {
+            if (SameDirectory(to, identity)) return;
+            RequireIdentity(from, identity);
+            LinuxFileAccess.PublishEntry(from, to);
+        }
+
+        private static void RequireIdentity(string path, LinuxFileAccess.Identity identity)
+        {
+            if (!SameDirectory(path, identity))
+                throw new IOException("전환 미완료 폴더가 바뀌었습니다. 파일을 보존했습니다.");
+        }
+
+        private static bool IsWork(string path) => Path.IsPathFullyQualified(path) &&
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) == path &&
+            Path.GetFileName(path) is { } name && name.StartsWith(".uedt-adopt-", StringComparison.Ordinal) &&
+            Guid.TryParseExact(name[".uedt-adopt-".Length..], "N", out _);
 
         private void Cleanup(Action action)
         {
