@@ -23,6 +23,7 @@ FIELDS = {
                 "version": VERSION, "commit": r"[a-f0-9]{40}",
                 "launcher": PureWindowsPath, "config": PureWindowsPath},
 }
+FIELDS["windowsPc2"] = FIELDS["windows"]
 
 
 def invalid(field):

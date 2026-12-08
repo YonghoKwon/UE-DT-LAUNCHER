@@ -37,7 +37,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 | `ue-dt-launcher-<버전>-windows-x64.zip`, `ue-dt-launcher-<버전>-linux-x64.zip` | 양 에디션의 FTP 자체 업데이트 ZIP과 플랫폼별 `.release.json` |
 | `ue-dt-launcher-<버전>.spdx.json` | 생성하고 검증한 SPDX 2.2 SBOM |
 | `BUILD-INFO.json` | 숫자 버전, 소스 커밋, 실제 SDK, 서버 ABI 및 `unsigned` 분류 |
-| `ROLLOUT-GUIDE.md` | 태그, 대상 SHA, 산출물의 크기·해시와 서버·PC 반영 명령 |
+| `UPDATE-GUIDE-<버전>.md` | 공개 Release 자산. 태그, 대상 SHA, 산출물의 크기·해시와 장비 입력 위치 |
 | 각 아카이브의 `.sha256`, `SHA256SUMS.txt` | ASCII·LF와 상대 파일명. 통합 목록은 파일명순 |
 
 오류가 나면 터미널에서 SDK·복원·WSL 마운트·ELF·내부 해시 가운데 실패한 단계를 확인하고 신규 출력 경로로 실행하세요. 릴리스 담당자는 비서명 묶음을 정식 서명 MSI/RPM과 별도 승인·전송 경로로 관리합니다. 정식 서명과 SBOM·패키지 검증은 [공식 릴리스 게이트](build-test-release.md#공식-릴리스-게이트)를 따릅니다.
@@ -66,6 +66,11 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
     "account": "DEMO\\dt-user",
     "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
     "config": "C:\\DT\\launcher.config.json"
+  },
+  "windowsPc2": {
+    "account": "DEMO\\dt-user2",
+    "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
+    "config": "C:\\DT\\PC2\\launcher.config.json"
   }
 }
 ```
@@ -76,11 +81,26 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 .\scripts\build-company-release.ps1 -Version '1.1.6' -Tag 'v1.1.6' -OutputDirectory 'D:\DT\release-1.1.6' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.6'
 ```
 
-비공개 폴더에는 완성 가이드와 서버·Linux의 별도 값 파일이 들어갑니다. 장비마다 그 장비의 값 파일만 전달하세요. 실패하면 표시된 필드와 승인 버전을 확인하세요. 공개 가이드에 예정 태그가 표시되면 게시 담당자가 승인 태그를 받아 대상 커밋을 확인합니다. 게시 직전에 아래를 실행하고 산출물 폴더에서 `sha256sum --strict --check SHA256SUMS.txt`도 실행하세요.
+비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 빌드의 마지막 줄에서 생성한 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 실패하면 표시된 필드와 승인 버전을 확인하세요.
+
+### GitHub Release 자산 선택
+
+승인된 게시 담당자는 공개 가이드에 예정 태그가 표시되면 승인 태그를 받아 대상 커밋을 확인합니다. 검증된 공개 출력 폴더에서 생성한 목록에는 `UPDATE-GUIDE-<버전>.md`와 `SHA256SUMS.txt`가 포함됩니다. 비공개 가이드와 값 파일은 별도 경로에서 전달합니다.
 
 ```powershell
-python tools/render-company-rollout.py 'D:\DT\release-1.1.6' '1.1.6' (git rev-parse HEAD) --tag 'v1.1.6' --public-output 'D:\DT\release-1.1.6' --verify-only --require-tag
+$version = '1.1.6'
+$tag = "v$version"
+$output = 'D:\DT\release-1.1.6'
+$commit = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw '승인 커밋을 확인하세요.' }
+$names = @(python tools/render-company-rollout.py $output $version $commit --tag $tag --public-output $output --list-release-assets --require-tag)
+if ($LASTEXITCODE -ne 0 -or !$names) { throw '공개 자산 점검에 실패했습니다.' }
+$assets = @($names | ForEach-Object { Join-Path $output $_ })
+gh release upload $tag @assets
+if ($LASTEXITCODE -ne 0) { throw '승인된 Release와 자산 상태를 확인하세요.' }
 ```
+
+게시된 Release의 파일 목록에서 공개 가이드와 해시 목록을 확인합니다. 업로드가 실패했으면 선택 목록과 Release 상태를 확인하세요.
 
 ### 전송 확인
 

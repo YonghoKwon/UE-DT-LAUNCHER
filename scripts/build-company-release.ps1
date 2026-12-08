@@ -17,6 +17,9 @@ if (Test-Path -LiteralPath $output) { throw 'OutputDirectory already exists. Cho
 if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Create the output parent directory first.' }
 $staging = Join-Path $parent ('.uedt-release-' + [guid]::NewGuid().ToString('N'))
 $privateStaging = $null
+$privateOutput = $null
+$publicGuideName = "UPDATE-GUIDE-$Version.md"
+$privateGuideName = "COMPANY-UPDATE-$Version.md"
 if (!$Tag) { $Tag = "v$Version" }
 if ([bool]$SiteValuesPath -ne [bool]$PrivateOutputDirectory) {
     throw 'SiteValuesPath, PrivateOutputDirectory'
@@ -151,7 +154,7 @@ try {
             (Get-Item -LiteralPath $privateStaging).Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'PrivateOutputDirectory'
         }
-        foreach ($file in @('ROLLOUT-GUIDE.md', 'uedt-server-values.json', 'uedt-linux-values.json')) {
+        foreach ($file in @($privateGuideName, 'uedt-server-values.json', 'uedt-linux-values.json')) {
             $path = Join-Path $resolvedPrivate $file
             if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
         }
@@ -165,3 +168,6 @@ try {
         Remove-Item -LiteralPath $staging -Recurse -Force
     }
 }
+$guides = "Public guide $(Join-Path $output $publicGuideName)"
+if ($privateOutput) { $guides += " | Private guide $(Join-Path $privateOutput $privateGuideName)" }
+Write-Host $guides

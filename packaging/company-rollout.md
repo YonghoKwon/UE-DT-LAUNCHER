@@ -1,10 +1,14 @@
-# UE-DT Launcher {{VERSION}} 반영 가이드
+# {{TITLE}}
 
 > ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
 
 태그 {{TAG}} · 대상 커밋 `{{COMMIT}}`
 
-## 파일 확인
+## 이 PC/서버 값
+
+{{DEVICE_VALUES}}
+
+## 1. 받을 파일과 FTP 전송
 
 전송 담당자는 승인 채널의 `SHA256SUMS.txt`를 받아 자산 폴더에서 `sha256sum --strict --check SHA256SUMS.txt`를 실행합니다. 모든 파일이 OK일 때 진행합니다. 실패하면 승인 원본에서 다시 받으세요.
 
@@ -13,8 +17,6 @@
 |---|---:|---|
 {{ASSETS}}
 <!-- assets:end -->
-
-## 서버
 
 운영자는 FTP 바이너리 모드로 서버 번들과 바로 옆의 `.sha256`, 두 OS 자체 업데이트 ZIP과 각각의 `.release.json`을 운영 계정 홈의 `uedt-upload`에 올립니다. 운영 계정 {{SERVER_ACCOUNT}}으로 직접 접속하거나 계정 전환 시 {{SERVER_LOGIN}}을 실행합니다. 홈에서 진행하세요.
 
@@ -26,7 +28,7 @@ mkdir -m 700 -- "$HOME/uedt-tools" && cp -- {{SERVER_ARCHIVE}} "$HOME/uedt-tools
 
 {{SERVER_VALUES}}
 
-### 사전 확인
+## 2. 서버 반영 전 상태 확인
 
 > ⚠️ 새 SSH 접속이면 값 블록부터 실행하거나 값 파일을 지정하세요.
 
@@ -36,7 +38,7 @@ python3 "$HOME/uedt-tools/update-site.py" preflight --site-values {{SERVER_FILE}
 
 등록 상태 표와 ✅ 및 로그 경로를 확인하세요. **관리자 검토 대상**에 나온 ID는 관리자에게 확인을 요청합니다. ❌이면 로그의 실패 단계를 확인하세요.
 
-### 반영
+## 3. 서버 한 줄 반영
 
 > ⚠️ 새 SSH 접속이면 값 블록부터 실행하거나 값 파일을 지정하세요.
 
@@ -46,7 +48,7 @@ python3 "$HOME/uedt-tools/update-site.py" apply --site-values {{SERVER_FILE}}
 
 미리보기에서 버전·SHA·대상을 확인한 뒤 승인하세요. 서명 키 백업 암호는 화면에 입력 요청이 나왔을 때 별도로 두 번 입력하세요. ✅와 로그 경로를 확인하세요. ❌이면 같은 값 파일을 보관하고 로그와 진행 기록을 확인하세요.
 
-### 결과 확인
+## 4. 서버 반영 후 상태 확인
 
 > ⚠️ 새 SSH 접속이면 값 블록부터 실행하거나 값 파일을 지정하세요.
 
@@ -56,7 +58,7 @@ python3 "$HOME/uedt-tools/update-site.py" verify --site-values {{SERVER_FILE}}
 
 ✅와 로그 경로가 나오면 활성 서버·두 OS 권장판·등록 PC 권한 점검을 통과했습니다. ❌이면 실패 단계를 확인하세요.
 
-## Linux 일반용 PC
+## 5. Linux 런처
 
 {{LINUX_ACCOUNT}}으로 직접 로그인하거나 {{LINUX_LOGIN}}을 실행하고 홈을 확인하세요. 승인된 Linux ZIP을 계정 홈의 새 `uedt-linux-release` 폴더에 풉니다.
 
@@ -68,12 +70,50 @@ python3 "$HOME/uedt-tools/update-site.py" verify --site-values {{SERVER_FILE}}
 
 `OK active=… doctor=ok log=…`에서 대상 버전을 확인하세요. `FAIL`이면 단계와 로그를 확인하세요.
 
-## Windows 일반용 PC
+## 6. Windows PC1 → PC2
 
-{{WINDOWS_ACCOUNT}}으로 로그인하고 승인된 일반용 ZIP을 새 폴더에 풀어 Windows PowerShell 5.1을 그 폴더에서 엽니다. 트레이에서 새 판을 준비한 뒤 런처를 완전히 닫고 등록 바로가기로 다시 시작하세요.
+각 PC에서 해당 장비 계정으로 로그인합니다. 승인된 일반용 ZIP을 새 폴더에 풀고 Windows PowerShell 5.1을 그 폴더에서 엽니다. 트레이에서 새 판을 준비한 뒤 런처를 완전히 닫고 등록 바로가기로 다시 시작하세요.
 
-```powershell
-{{WINDOWS_COMMAND}}
+{{WINDOWS_COMMANDS}}
+
+`OK active=… doctor=ok log=…`에서 대상 버전을 확인하고 다음 PC로 이동하세요.
+
+### 자동 업데이트
+
+트레이에서 준비 완료가 표시되면 런처를 완전히 종료한 뒤 등록 바로가기로 다시 시작합니다. 같은 PC의 확인 명령을 실행해 활성판을 확인하세요.
+
+### 서버형 PC의 폴더 권한 점검과 조치
+
+`FAIL stage=acl`이면 관리자에게 승인 ZIP의 `prepare-launcher-folder.ps1` 준비 블록 실행을 요청하세요. 관리자가 준비를 마치면 해당 PC에서 확인 명령을 다시 실행합니다. 그 외 실패는 표시된 단계와 로그를 확인하세요.
+
+## 7. 현장 확인
+
+서버 담당자는 `verify`의 로그 위치를 기록합니다. 각 PC 담당자는 활성판과 온라인 진단 결과를 기록하고 승인된 DT를 실행해 화면과 장시간 동작을 확인합니다. 오류가 있으면 실패 단계·종료 코드·로그 경로를 남기고 다음 장비 진행을 멈추세요.
+
+## 8. 점검 로그 정리
+
+서버 점검 기록의 보관 여부를 확인한 뒤 운영 계정 홈에서 실행합니다.
+
+```bash
+"$HOME/bin/uedt-clean-logs"
 ```
 
-`OK active=… doctor=ok log=…`에서 대상 버전을 확인하세요. `FAIL stage=acl`이면 관리자에게 승인 ZIP의 `prepare-launcher-folder.ps1` 준비 절차를 요청하세요. 그 외 실패는 표시된 단계와 로그를 확인하세요.
+## 서버 원복
+
+운영 책임자가 원복을 승인한 뒤 운영 계정 홈에서 실행합니다. 사용자 서비스가 이전 게시본과 일치하는지 결과 줄과 로그를 확인하세요.
+
+```bash
+python3 "$HOME/uedt-tools/update-site.py" rollback --version '{{VERSION}}' --sha256 '{{SERVER_SHA}}'
+```
+
+## 부록 · 수동 재갱신
+
+승인된 산출물의 해시를 다시 확인한 뒤 같은 값 파일로 반영을 실행합니다. 진행 기록의 버전·해시·직전 설정이 달라졌으면 로그의 실패 단계를 확인하세요.
+
+### Windows 상세 진단
+
+활성판 확인의 로그에서 실패한 단계와 종료 코드를 확인하세요. 등록 바로가기의 설정과 승인 ZIP의 안내를 대조한 뒤 같은 설정으로 다시 실행하세요.
+
+### 자동 업데이트 실패 시 직접 교체
+
+관리자가 승인한 일반용 ZIP을 다시 검증하고 Windows 파일 배치 절차를 따릅니다. 현재 설정과 등록 바로가기, 설치 데이터를 보관한 뒤 같은 PC에서 반영 결과를 확인하세요.

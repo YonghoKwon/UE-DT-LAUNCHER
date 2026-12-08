@@ -23,13 +23,17 @@ from site_values import SiteValuesError, invalid, load_site_values, unique_objec
 
 
 digest = import_module("write-release-checksums").digest
-GUIDE = "ROLLOUT-GUIDE.md"
 SUMS = "SHA256SUMS.txt"
 SERVER = "ue-dt-server-rhel84.tar.gz"
 ARCHIVES = (SERVER, "launcher-linux-x64.zip", "launcher-win-x64.zip", "launcher-win-x64-developer.zip")
 TABLE = re.compile(r"<!-- assets:begin -->\n(.*?)\n<!-- assets:end -->", re.S)
 ROW = re.compile(r"\| ([A-Za-z0-9._-]+) \| ([1-9][0-9]*) \| ([a-f0-9]{64}) \|")
 HEADER = ["| 파일 | 바이트 | SHA-256 |", "|---|---:|---|"]
+
+
+def guide_name(version, private=False):
+    prefix = "COMPANY-UPDATE" if private else "UPDATE-GUIDE"
+    return "{}-{}.md".format(prefix, version)
 
 
 def require(condition, message):
@@ -48,7 +52,7 @@ def inventory(root, version, commit):
     prefixes = {platform: "ue-dt-launcher-{}-{}".format(version, platform)
                 for platform in ("linux-x64", "windows-x64")}
     expected.update(prefix + ext for prefix in prefixes.values() for ext in (".zip", ".release.json"))
-    paths = {p.name: p for p in root.iterdir() if p.name not in (GUIDE, SUMS)}
+    paths = {p.name: p for p in root.iterdir() if p.name not in (guide_name(version), SUMS)}
     require(paths.keys() == expected, "Release asset inventory differs from the expected names.")
     records = {}
     for name, path in sorted(paths.items()):
@@ -121,33 +125,45 @@ def ps(value):
 
 
 def render(version, tag, commit, records, site=None):
-    server = site["server"]["account"] if site else "dt2prod"
-    linux = site["linux"]["account"] if site else "dt2test"
-    windows = site["windows"]["account"] if site else "DEMO\\dt-user"
-    windows_values = site["windows"] if site else dict(
-        account=windows, launcher=r"C:\DT\Launcher\UeDtLauncher.exe", config=r"C:\DT\launcher.config.json",
-        version=version, commit=commit)
-    windows_args = (" -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
-                    .format(**{key: ps(value) if site else "'" + value + "'"
-                               for key, value in windows_values.items()}))
+    missing = "<여기에 입력>"
+    server = site["server"]["account"] if site else missing
+    linux = site["linux"]["account"] if site else missing
+    windows_example = dict(account=missing, launcher=missing, config=missing, version=version, commit=commit)
+    devices = [("PC1", site["windows"] if site else windows_example)]
+    if not site or "windowsPc2" in site:
+        devices.append(("PC2", site["windowsPc2"] if site else windows_example))
+    windows_commands = []
+    for label, values in devices:
+        arguments = " -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
+        arguments = arguments.format(**{key: ps(value) if site else "'" + value + "'" for key, value in values.items()})
+        windows_commands.append("### {}\n\n```powershell\n.\\uedt-update.ps1{}\n```".format(label, arguments))
+    device_values = [
+        "서버 운영 계정 `{}`과 Linux 계정 `{}`을 확인하세요.".format(server, linux),
+        "Windows {} 계정을 확인하세요.".format(", ".join(
+            "{} `{}`".format(label, values["account"]) for label, values in devices)),
+    ]
+    if not site:
+        device_values.insert(0, "장비별 계정과 절대 경로는 비워 두었습니다. **여기에 입력** 표시를 각 장비 값으로 채우세요.")
     substitutions = {
+        "TITLE": ("회사 업데이트 가이드 · {} 반영" if site else "UE-DT Launcher {} 반영 가이드").format(version),
         "VERSION": version, "TAG": tag, "COMMIT": commit,
         "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
+        "DEVICE_VALUES": "\n\n".join(device_values),
         "SERVER_ACCOUNT": "`" + server + "`", "LINUX_ACCOUNT": "`" + linux + "`",
-        "WINDOWS_ACCOUNT": "`" + windows + "`", "SERVER_LOGIN": "`su - " + shlex.quote(server) + "`",
+        "SERVER_LOGIN": "`su - " + shlex.quote(server) + "`",
         "LINUX_LOGIN": "`su - " + shlex.quote(linux) + "`",
-        "SERVER_ARCHIVE": shlex.quote(site["server"]["archive"]) if site else '"$HOME/approved/ue-dt-server-rhel84.tar.gz"',
+        "SERVER_ARCHIVE": shlex.quote(site["server"]["archive"] if site else missing),
         "SERVER_SHA": records[SERVER][1],
         "SERVER_FILE": '"$HOME/uedt-server-values.json"', "LINUX_FILE": '"$HOME/uedt-linux-values.json"',
         "SERVER_VALUES": ("이 가이드와 함께 생성된 `uedt-server-values.json`을 계정 홈에 놓으세요." if site else
-                          "이 장비의 JSON 값 파일을 계정 홈의 `uedt-server-values.json`에 두세요. 스키마 1의 "
+                          "이 장비의 JSON 값 파일을 계정 홈의 `uedt-server-values.json`에 두세요. `schemaVersion`은 1입니다. "
                           "`server`에 `account`, `version`, `sha256`, `archive`, `previousConfig`, "
                           "`previousVersion`을 적습니다. 경로는 절대 경로를 사용하세요."),
         "LINUX_VALUES": ("이 가이드와 함께 생성된 `uedt-linux-values.json`을 계정 홈에 놓으세요." if site else
-                         "이 장비의 JSON 값 파일을 계정 홈의 `uedt-linux-values.json`에 두세요. 스키마 1의 "
+                         "이 장비의 JSON 값 파일을 계정 홈의 `uedt-linux-values.json`에 두세요. `schemaVersion`은 1입니다. "
                          "`linux`에 `account`, `version`, `commit`, `launcher`, `config`를 적습니다. "
                          "절대 경로로 기존 기본 런처와 등록 설정을 지정하세요."),
-        "WINDOWS_COMMAND": r".\uedt-update.ps1" + windows_args,
+        "WINDOWS_COMMANDS": "\n\n".join(windows_commands),
     }
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
     guide = re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: substitutions[m[1]], template)
@@ -192,6 +208,7 @@ def main():
     parser.add_argument("--private-staging", type=Path)
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--require-tag", action="store_true")
+    parser.add_argument("--list-release-assets", action="store_true")
     args = parser.parse_args()
     try:
         root = args.assets.resolve(strict=True)
@@ -203,22 +220,27 @@ def main():
             "server": {"version": args.version, "sha256": records[SERVER][1]},
             "linux": {"version": args.version, "commit": args.commit},
             "windows": {"version": args.version, "commit": args.commit},
+            "windowsPc2": {"version": args.version, "commit": args.commit},
         }
         site = private_inputs(args.site_values, args.private_output, args.public_output.resolve(), generated)
         public = render(args.version, label, args.commit, records)
-        if args.verify_only:
+        public_name = guide_name(args.version)
+        if args.verify_only or args.list_release_assets:
             require(all((root / name).is_file() and (root / name).resolve(strict=True) == root / name
-                        for name in (GUIDE, SUMS)), "Expected regular guide and checksum files.")
-            existing = (root / GUIDE).read_text(encoding="utf-8")
+                        for name in (public_name, SUMS)), "Expected regular guide and checksum files.")
+            existing = (root / public_name).read_text(encoding="utf-8")
             check_guide(existing, records)
             # A guide generated before its tag existed keeps the truthful 예정 태그 label.
             allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records))
             require(existing in allowed, "Guide content differs from the release inputs.")
             expected_sums = {name: item[1] for name, item in records.items()}
-            expected_sums[GUIDE] = digest(root / GUIDE)
+            expected_sums[public_name] = digest(root / public_name)
             require((root / SUMS).read_bytes() == "".join(
                 "{}  {}\n".format(sha, name) for name, sha in sorted(expected_sums.items())).encode("ascii"),
                 "SHA256SUMS does not match the guide and release files.")
+            if args.list_release_assets:
+                for name in sorted([*expected_sums, SUMS]):
+                    print(name)
             return 0
         if site:
             private = render(args.version, label, args.commit, records, site)
@@ -227,13 +249,14 @@ def main():
             staging = args.private_staging.resolve()
             require(root not in staging.parents and staging != root, "Private staging overlaps release assets.")
             require(staging.is_dir() and not any(staging.iterdir()), "Expected empty private staging.")
-            write_new(staging / GUIDE, private)
-            check_guide((staging / GUIDE).read_text(encoding="utf-8"), records)
+            private_name = guide_name(args.version, private=True)
+            write_new(staging / private_name, private)
+            check_guide((staging / private_name).read_text(encoding="utf-8"), records)
             for section in ("server", "linux"):
                 write_new(staging / ("uedt-" + section + "-values.json"),
                           json.dumps({"schemaVersion": 1, section: site[section]}, ensure_ascii=False, indent=2) + "\n")
-        write_new(root / GUIDE, public)
-        check_guide((root / GUIDE).read_text(encoding="utf-8"), inventory(root, args.version, args.commit))
+        write_new(root / public_name, public)
+        check_guide((root / public_name).read_text(encoding="utf-8"), inventory(root, args.version, args.commit))
     except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         print("Release guide: " + str(error), file=sys.stderr)
         return 1
