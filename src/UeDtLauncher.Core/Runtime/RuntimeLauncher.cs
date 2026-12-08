@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace UeDtLauncher;
@@ -9,6 +11,7 @@ public sealed record RuntimeHostSession(LauncherConfig Config, RuntimeLaunchTick
 public static class RuntimeLauncher
 {
     internal static readonly AsyncLocal<Action<string>?> Boundary=new(); // Tests only; no product option activates it.
+    private static readonly object WindowsHostStartGate = new();
     public static string HostExecutable()
     {
         var current = Environment.ProcessPath ?? throw new InvalidOperationException("Published launcher path is unavailable.");
@@ -115,7 +118,7 @@ public static class RuntimeLauncher
         info.ArgumentList.Add("runtime-host");
         SanitizeEnvironment(info);
         Boundary.Value?.Invoke("before-host-start");cancellationToken.ThrowIfCancellationRequested();
-        var process = Process.Start(info) ?? throw new InvalidOperationException("Runtime host did not start; launch state requires inspection.");
+        var process = StartHostProcess(info) ?? throw new InvalidOperationException("Runtime host did not start; launch state requires inspection.");
         try
         {
             // Ticket goes through a private inherited pipe, never the command line or logs.
@@ -157,6 +160,44 @@ public static class RuntimeLauncher
             throw;
         }
     }
+
+    private static Process? StartHostProcess(ProcessStartInfo info)
+    {
+        if (!OperatingSystem.IsWindows()) return Process.Start(info);
+        const uint inherit = 1;
+        lock (WindowsHostStartGate)
+        {
+            // The long-lived host receives its own protocol pipes. Inheriting the
+            // caller's redirected handles as additional handles delays EOF for the caller.
+            var changed = new List<IntPtr>(3);
+            try
+            {
+                foreach (var handle in new[] { -10, -11, -12 }.Select(CliErrors.RedirectedStandardHandle).Distinct())
+                {
+                    if (handle == IntPtr.Zero) continue;
+                    if (!GetHandleInformation(handle, out var flags))
+                        throw new Win32Exception(Marshal.GetLastPInvokeError());
+                    if ((flags & inherit) == 0) continue;
+                    if (!SetHandleInformation(handle, inherit, 0))
+                        throw new Win32Exception(Marshal.GetLastPInvokeError());
+                    changed.Add(handle);
+                }
+                return Process.Start(info);
+            }
+            finally
+            {
+                foreach (var handle in changed) _ = SetHandleInformation(handle, inherit, inherit);
+            }
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetHandleInformation(IntPtr handle, out uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
 
     internal static void SanitizeEnvironment(ProcessStartInfo info)
     {

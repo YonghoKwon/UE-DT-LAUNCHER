@@ -20,13 +20,13 @@
 | 게이트 | 결과와 재현 |
 |---|---|
 | Windows Release | `.NET SDK 8.0.428`의 `dotnet restore UeDtLauncher.sln` 후 `dotnet build UeDtLauncher.sln -c Release --no-restore`. 경고 0, 오류 0. |
-| Windows 전체 시험 | 검증 중. `dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build`. |
-| Windows 게시본 회귀 | 검증 중. `tools/test-launch-observation.py`, `tools/test-launcher-self-update.py`의 같은 PID 버튼 경로. |
-| Linux 전체 시험 | Docker 초기 overlay에서는 권위 저장소 파일시스템 제약에 걸렸다. 볼륨을 사용한 첫 재실행은 SkiaSharp 시스템 의존 파일 누락으로 중단됐다. CI와 동일한 글꼴·렌더링 전제와 볼륨을 적용해 재검증 중이다. |
+| Windows 전체 시험 | PASS 2,366개, 실패 0개, 건너뜀 0개. `dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build`, 9분 18초. |
+| Windows 게시본 회귀 | 첫 실행에서 즉시 종료 0/42는 통과했다. 래퍼 후손은 런처 CLI가 종료된 뒤에도 호스트에 상속된 호출자 파이프가 남아 stdout 수신이 지연됐다. 호출자 표준 핸들의 상속을 호스트 생성 시에만 막는 수정 후 재검증 중이다. |
+| Linux 전체 시험 | PASS 2,359개, 실패 0개, Windows 전용 1개 건너뜀. Linux x64 비root SDK 8.0.428 Release 경고 0, 오류 0. Docker 초기 overlay에서는 권위 저장소 파일시스템 제약에 걸렸다. 첫 볼륨 재실행은 SkiaSharp 의존 파일 누락으로 중단됐다. CI와 같은 글꼴·렌더링 패키지와 로컬 ext 계열 볼륨을 사용한 정식 전체 재실행이 통과했다. |
 | Rocky 8.4 비root | PASS 7개. 후보 게시 파일 SHA-256 `fe8371d8a5173490d6801a1ec44716b6e7887bd5b6b5a21279b0f107feaddc33`. glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, 네트워크 none의 로컬 TLS·SSH. `python3.12 tools/test-launch-observation.py --launcher <게시 런처> --ssh-config <격리 설정>`으로 즉시 종료 0/42, SIGTERM, 래퍼 후손, 긴 실행의 SSH 종료 뒤 생존, 실행 비트 누락, 잘못된 shebang을 검증했다. |
 | 구형 고정 실행 파일 | PASS. Rocky 합성 서버의 `tools/test-launcher-self-update.py --company-portable`에서 1.1.4 `e717499f3c89a126d08a575ae3e33f4bacc3c022`가 1.1.6 후보를 준비·적용했다. 기존 기본 EXE의 `--build-info`가 활성 빌드를 표시했다. 같은 설치 상태에서 `ee3ec995` 기본 EXE로 `status` 미지원 오류를 확인한 뒤 1.1.6 기본 EXE로 교체했다. `--active-launcher-path`와 위임된 `doctor --summary`가 활성 경로와 빌드를 표시했고 슬롯 상태 파일의 바이트가 일치했다. |
 | 문서·diff | PASS. `python tools/check-documentation.py`에 문서 83개, 로컬 링크 803개, 대화형 명령 검사 포함. `python tools/test-markdown-anchors.py` 15개와 `git diff --check` 통과. |
-| PR CI | [첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956631166)의 Ubuntu 빠른 시험에서 새 Python 도구의 UTF-8 표준 스트림 초기화와 `read_text` 인코딩 지정 누락이 확인됐다. 두 곳을 고쳤고 `python tools/test-ci-text.py` 6개와 headless 산출물 계약이 통과했다. |
+| PR CI | [첫 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956631166)의 Ubuntu 빠른 시험에서 Python 표준 스트림 초기화와 파일 인코딩 지정 누락을 발견하고 수정했다. [두 번째 실행](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47956892772)의 Linux 준비 회귀는 기존 합성 성공 앱이 시작 직후 종료해 실패했다. 합성 성공 앱의 수명을 늘렸고 종료·설치·복구 검증은 보존했다. |
 
 ## 변경된 시험과 검토 항목
 
@@ -35,6 +35,7 @@
 | 텍스트·JSONL 마스킹 | 기존 마스킹에 현지 시각과 UTC의 동일 시점 대조 추가. |
 | 게시본 자동 업데이트 | 활성 슬롯이 있는 고정 실행 파일에서 상대 설정 경로, 활성 실행 파일 식별, 여러 조회, 표준 오류와 비영 종료 코드, pending 무변경을 추가. Windows에서는 권한 확인 실패를 만든 뒤 같은 PID에서 다시 확인 버튼으로 후보 준비까지 확인. |
 | 런타임 수명 | 서명 합성 패키지에 조기 종료와 높은 stderr 출력, 마스킹, 래퍼 후손, Linux 시그널과 SSH 생존을 추가. 기존 프로세스 계열·서비스 회귀를 유지. |
+| 준비 회귀 및 HTTPS 배포 | 정상 실행을 기대하는 합성 페이로드의 기본 수명만 늘렸다. 설치·실행 marker·정상 종료·복구 기대값을 유지했다. |
 
 검토 항목은 파일시스템별 경로 비교, 확인 기록과 Manifest·파일 해시, 슬롯 링크 및 저장소 경계, 조회 실패 시 기존 슬롯 상태 보존, 자식 stderr와 런처 제어 스트림 분리, 시도별 로그 권한과 마스킹, argv 전달과 Windows PowerShell 스트림, 구형 런처 및 호스트 프로토콜 호환, 위임 종료 코드 전달이다. Linux 관찰 중에는 25ms 간격으로 계열 상태를 확인한다. 서비스는 기존 시작 유예 설정을 사용한다.
 
