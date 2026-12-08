@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Diagnostics;
 using UeDtLauncher;
 
 // Test-only executable, deliberately absent from solution/installer/release publish graphs.
@@ -14,6 +15,13 @@ if (args is ["launch-observation-payload", var finished])
     Thread.Sleep(1600);
     File.WriteAllText(finished, "finished");
     return;
+}
+if (args is ["launch-deadline-payload", var schedule])
+{
+    if (!SpinWait.SpinUntil(() => File.Exists(schedule), TimeSpan.FromSeconds(10)))
+        throw new TimeoutException("The fixture did not publish its exit schedule.");
+    WaitUntil(long.Parse(File.ReadAllText(schedule), System.Globalization.CultureInfo.InvariantCulture));
+    Environment.Exit(0);
 }
 if (args is ["launch-observation-host", var marker])
 {
@@ -46,6 +54,7 @@ if (args is ["launch-observation-delay"])
     if (firstSample || observedAlive || staleSample.GraceSurvived || !staleSample.ExitObservationLate)
         throw new InvalidOperationException("Delay after an early live query cannot make its sample qualify as a grace survivor.");
 
+    VerifyDeadlineSample();
     await VerifyCompletedLaunchAsync();
     return;
 }
@@ -85,6 +94,42 @@ switch(operation)
     case "service-failure": RuntimeServiceState.RecordFailure(config,"backup"); break;
     case "service-confirm": RuntimeServiceState.ConfirmSelection(config,actor,"1"); break;
     default: throw new ArgumentException("Unknown test operation");
+}
+
+static void VerifyDeadlineSample()
+{
+    var root = Directory.CreateTempSubdirectory("uedt-deadline-");
+    try
+    {
+        var schedule = Path.Combine(root.FullName, "exit-timestamp");
+        var request = new RuntimeHostRequest(Environment.ProcessPath!, root.FullName, ["launch-deadline-payload", schedule]);
+        var grace = TimeSpan.FromSeconds(2);
+        long boundary = 0;
+        var firstSample = true;
+        var result = NativeProcessFamily.Run(request, _ =>
+        {
+            boundary = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
+            var exit = boundary + Stopwatch.Frequency * 12 / 1000;
+            File.WriteAllText(schedule + ".tmp", exit.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            File.Move(schedule + ".tmp", schedule);
+        }, grace, _ => { }, afterLiveSample: () =>
+        {
+            if (!firstSample) return;
+            firstSample = false;
+            // A fixed 25 ms sleep here would pass the injected exit at deadline + 12 ms.
+            WaitUntil(boundary - Stopwatch.Frequency * 5 / 1000);
+        });
+        if (firstSample || result.RootExitCode != 0 || !result.GraceSurvived)
+            throw new InvalidOperationException("The interval between the deadline and the next ordinary poll needs its own sample.");
+        RuntimeLauncher.ValidateCompletedLaunch(result, Guid.NewGuid().ToString("N"), null);
+    }
+    finally { root.Delete(recursive: true); }
+}
+
+static void WaitUntil(long timestamp)
+{
+    while (Stopwatch.GetTimestamp() < timestamp - Stopwatch.Frequency * 30 / 1000) Thread.Sleep(10);
+    while (Stopwatch.GetTimestamp() < timestamp) Thread.SpinWait(32);
 }
 
 static async Task VerifyCompletedLaunchAsync()

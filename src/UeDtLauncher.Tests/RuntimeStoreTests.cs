@@ -53,6 +53,44 @@ public sealed class RuntimeStoreTests : IDisposable
         using var lease = InstallationMutationLease.Acquire(config);
     }
     [Fact]
+    public async Task ReusedPayloadPidDoesNotPreventRecovery()
+    {
+        using (InstallationMutationLease.Acquire(config)) { }
+        Directory.CreateDirectory(config.InstallDir);
+        File.WriteAllText(Path.Combine(config.InstallDir, "game.exe"), "fixture");
+        await JsonFiles.WriteAsync(config.InstalledManifestPath, new LauncherManifest
+        {
+            AppId = "demo", Version = "1", Platform = config.TargetPlatform, EntryPoint = "game.exe",
+            Files = [new() { Path = "game.exe", Size = 7, Sha256 = new string('a', 64) }]
+        });
+        var actor = RuntimeIdentities.Current();
+        var captured = RuntimeIdentities.CapturePayloadStart(actor.Pid);
+        Assert.Equal(actor.CreationId, captured.CreationId);
+
+        foreach (var stamp in new[] { actor.CreationId + "-previous", null, actor.CreationId })
+        {
+            var ticket = RuntimeStore.Begin(config, actor, actor.Executable);
+            RuntimeStore.Attach(config, ticket, actor, actor.Executable);
+            RuntimeStore.Report(config, ticket, actor, completed: false, actor.Pid, stamp);
+            RuntimeStore.Report(config, ticket, actor, completed: true);
+            var record = RuntimeStore.Read(config)!;
+            Assert.Equal(actor.Pid, record.PayloadPid);
+            Assert.Equal(stamp, record.PayloadCreationId);
+            if (stamp == actor.CreationId)
+            {
+                Assert.Equal(actor, record.PayloadIdentity);
+                Assert.Equal("payload-still-running",
+                    Assert.Throws<RuntimeBlockedException>(() => RuntimeStore.Recover(config, actor, true)).Observation.Code);
+            }
+            else
+            {
+                Assert.Null(record.PayloadIdentity);
+                Assert.Equal("quiescent", RuntimeStore.Recover(config, actor, true).Code);
+            }
+        }
+    }
+
+    [Fact]
     public void InterruptedTransactionCannotLaunchBeforeRecovery()
     {
         using (InstallationMutationLease.Acquire(config)) { }

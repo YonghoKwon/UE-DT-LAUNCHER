@@ -75,6 +75,9 @@ public sealed class ManagedAgentRequest
     public List<string> ClientCapabilities { get; set; } = [];
     public RuntimeLaunchTicket? RuntimeTicket { get; set; }
     public int? PayloadPid { get; set; }
+    // A compound field keeps older Agents from trusting a PID whose creation stamp they cannot check.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RuntimePayloadStart? PayloadStart { get; set; }
     public bool ConfirmStopped { get; set; }
     public string? ServiceVersion { get; set; }
     public string? ExpectedBackupId { get; set; }
@@ -385,10 +388,11 @@ public sealed class ManagedAgentClient(string? endpoint = null)
 {
     private readonly string _endpoint = endpoint ?? ManagedAgentProtocol.ResolveEndpoint();
 
-    public async Task<ManagedAgentResponse> SendRuntimeAsync(string command, LauncherConfig config, RuntimeLaunchTicket? ticket = null, int? payloadPid = null, bool confirm = false, CancellationToken cancellationToken = default, string? serviceVersion = null)
+    public async Task<ManagedAgentResponse> SendRuntimeAsync(string command, LauncherConfig config, RuntimeLaunchTicket? ticket = null, int? payloadPid = null, bool confirm = false, CancellationToken cancellationToken = default, string? serviceVersion = null, RuntimePayloadStart? payloadStart = null)
     {
         var request = new ManagedAgentRequest { Command = command, ProjectId = config.ProjectId, Selection = config.SelectedRelease,
-            ClientCapabilities = [ManagedAgentProtocol.RuntimeCapability, RuntimeDataPolicy.Capability], RuntimeTicket = ticket, PayloadPid = payloadPid, ConfirmStopped = confirm, ServiceVersion = serviceVersion };
+            ClientCapabilities = [ManagedAgentProtocol.RuntimeCapability, RuntimeDataPolicy.Capability], RuntimeTicket = ticket, PayloadPid = payloadPid,
+            PayloadStart = payloadStart, ConfirmStopped = confirm, ServiceVersion = serviceVersion };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); timeout.CancelAfter(TimeSpan.FromSeconds(15));
         await using var stream = await ConnectAsync(timeout.Token);
         await ManagedAgentFrameCodec.WriteAsync(stream, request, timeout.Token);

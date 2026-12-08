@@ -22,14 +22,14 @@ public static class RuntimeHost
             NativeProcessFamily.PrepareHost();
             var identity = RuntimeIdentities.Current();
             RuntimeHostRequest launch;
-            async Task<ManagedAgentResponse> Send(string command, int? pid = null)
+            async Task<ManagedAgentResponse> Send(string command, RuntimePayloadStart? payloadStart = null)
             {
                 // Restart/busy is retried without abandoning supervision or killing payloads.
                 while (true)
                 {
                     try
                     {
-                        var result = await new ManagedAgentClient(session.AgentEndpoint).SendRuntimeAsync(command, session.Config, session.Ticket, pid);
+                        var result = await new ManagedAgentClient(session.AgentEndpoint).SendRuntimeAsync(command, session.Config, session.Ticket, payloadStart: payloadStart);
                         if (result.Success) return result;
                         if (result.Status != "busy") throw new InvalidOperationException("Runtime registration/report was rejected.");
                     }
@@ -47,10 +47,10 @@ public static class RuntimeHost
             Task? startedReport = null;
             Task? observedReport = null;
             var familyEnded = 0;
-            async Task ReportStartedAsync(int pid)
+            async Task ReportStartedAsync(RuntimePayloadStart payload)
             {
-                if (session.AgentEndpoint is not null) await Send("launch-started", pid);
-                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, pid);
+                if (session.AgentEndpoint is not null) await Send("launch-started", payload);
+                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, payload.Pid, payload.CreationId);
             }
             async Task PublishObservationAsync(int pid)
             {
@@ -62,14 +62,16 @@ public static class RuntimeHost
             {
                 result = NativeProcessFamily.Run(launch, pid =>
                 {
+                    // Capture before the native wait loop can reap the root and release its PID.
+                    var payload = RuntimeIdentities.CapturePayloadStart(pid);
                     if (grace is null)
                     {
-                        ReportStartedAsync(pid).GetAwaiter().GetResult();
+                        ReportStartedAsync(payload).GetAwaiter().GetResult();
                         Emit(new { state = "started", pid });
                     }
                     // The Agent or runtime-state write can stall while the family stays alive.
                     // Begin native sampling without waiting for that acknowledgement.
-                    else startedReport = Task.Run(() => ReportStartedAsync(pid));
+                    else startedReport = Task.Run(() => ReportStartedAsync(payload));
                 }, TimeSpan.FromSeconds(Math.Clamp(grace ?? 0, 0, 15)), grace is null ? null : pid =>
                 {
                     observedReport = PublishObservationAsync(pid);

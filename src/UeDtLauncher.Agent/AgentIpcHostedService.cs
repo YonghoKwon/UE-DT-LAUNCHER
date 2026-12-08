@@ -422,7 +422,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                         return new() { CorrelationId = request.CorrelationId, Success = true, RuntimeLaunch = launch };
                     }
                     if (request.Command == "launch-spawn-failed") RuntimeStore.ReportSpawnFailure(config, launchTicket, peer!);
-                    else RuntimeStore.Report(config, launchTicket, peer!, request.Command == "launch-complete", request.PayloadPid);
+                    else RuntimeStore.Report(config, launchTicket, peer!, request.Command == "launch-complete",
+                        request.PayloadStart?.Pid ?? request.PayloadPid, request.PayloadStart?.CreationId);
                     return new() { CorrelationId = request.CorrelationId, Success = true, Runtime = RuntimeStore.Observe(config) };
                 case "catalog":
                     using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>

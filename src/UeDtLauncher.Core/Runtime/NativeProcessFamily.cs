@@ -106,7 +106,7 @@ internal static class NativeProcessFamily
                     survived(checked((int)info.ProcessId));
                     survived = null;
                 }
-                Thread.Sleep(25);
+                WaitForNextSample(observed, grace, survived is not null);
             } while (accounting.ActiveProcesses != 0);
             if (!GetExitCodeProcess(process, out var exit)) ThrowWin32("Read payload exit");
             return new(checked((int)info.ProcessId), unchecked((int)exit), checked((int)accounting.TotalProcesses), "windows-job")
@@ -183,7 +183,7 @@ internal static class NativeProcessFamily
                     survived!(pid);
                     survived = null;
                 }
-                else Thread.Sleep(25);
+                else WaitForNextSample(observed, grace, pending: true);
                 continue;
             }
             var error = Marshal.GetLastPInvokeError();
@@ -198,6 +198,22 @@ internal static class NativeProcessFamily
                 };
             throw new IOException("Native descendant lifetime is indeterminate.", new Win32Exception(error));
         }
+    }
+
+    private static void WaitForNextSample(Stopwatch observed, TimeSpan grace, bool pending)
+    {
+        const int pollMilliseconds = 25;
+        var remaining = grace - observed.Elapsed;
+        // Reserve a bounded spin at the deadline instead of relying on the OS timer's sleep granularity.
+        var timerSlack = OperatingSystem.IsWindows() ? 16 : 2;
+        if (!pending || remaining.TotalMilliseconds > pollMilliseconds + timerSlack)
+        {
+            Thread.Sleep(pollMilliseconds);
+            return;
+        }
+        var sleep = (int)remaining.TotalMilliseconds - timerSlack;
+        if (sleep > 0) Thread.Sleep(sleep);
+        while (observed.Elapsed < grace) Thread.SpinWait(32);
     }
 
     private sealed class NativeStrings : IDisposable

@@ -22,6 +22,7 @@ public sealed class RuntimeRecord
     public RuntimeDataPlan? RuntimeData { get; set; }
     public string? Origin { get; set; }
     public int? PayloadPid { get; set; }
+    public string? PayloadCreationId { get; set; }
     public RuntimeIdentity? PayloadIdentity { get; set; }
 }
 public sealed class RuntimeBlockedException(RuntimeObservation observation) : InvalidOperationException(observation.Message)
@@ -92,6 +93,9 @@ public static class RuntimeStore
             throw new InvalidDataException("Incomplete runtime identity.");
         if (value.State == RuntimeState.LaunchPending && value.Origin == "supervised") return;
         if (value.Host is null || (value.PayloadIdentity is not null && !ValidIdentity(value.PayloadIdentity))) throw new InvalidDataException("Missing runtime host.");
+        if (value.PayloadCreationId is { } creation && (value.PayloadPid is not > 0 || creation.Length is 0 or > 100 ||
+            value.PayloadIdentity is { } payload && (payload.Pid != value.PayloadPid || payload.CreationId != creation)))
+            throw new InvalidDataException("Payload creation identity mismatch.");
         if (value.State == RuntimeState.Running && value.Origin == "supervised") return;
         if (value.State == RuntimeState.Quiescent && value.Origin == "supervisor-completed") return;
         throw new InvalidDataException("Inconsistent runtime state.");
@@ -181,7 +185,8 @@ public static class RuntimeStore
         record.State=RuntimeState.Quiescent;record.Origin="launch-aborted";Write(config,record);
     }
 
-    public static void Report(LauncherConfig config, RuntimeLaunchTicket ticket, RuntimeIdentity peer, bool completed, int? payloadPid = null)
+    public static void Report(LauncherConfig config, RuntimeLaunchTicket ticket, RuntimeIdentity peer, bool completed,
+        int? payloadPid = null, string? payloadCreationId = null)
     {
         using var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
         var record = Authenticate(config, ticket);
@@ -189,15 +194,31 @@ public static class RuntimeStore
         if (record.State == RuntimeState.Quiescent && completed) return; // lost ACK: idempotent only for this authenticated host/attempt
         if (record.State is not (RuntimeState.LaunchPending or RuntimeState.Running)) throw new InvalidOperationException("Runtime attempt cannot transition.");
         if (completed && record.State != RuntimeState.Running) throw new InvalidOperationException("Unstarted runtime cannot report completion.");
-        record.State = completed ? RuntimeState.Quiescent : RuntimeState.Running; record.PayloadPid = payloadPid ?? record.PayloadPid;
+        record.State = completed ? RuntimeState.Quiescent : RuntimeState.Running;
         if (!completed && payloadPid.HasValue)
         {
-            try
+            if (payloadPid <= 0 || payloadCreationId is { Length: 0 or > 100 })
+                throw new InvalidDataException("Invalid payload start identity.");
+            if (record.PayloadCreationId is not null &&
+                (record.PayloadPid != payloadPid || record.PayloadCreationId != payloadCreationId))
+                throw new InvalidDataException("Payload start identity changed within the same attempt.");
+            if (record.PayloadIdentity is { } previous &&
+                (previous.Pid != payloadPid || payloadCreationId is not null && previous.CreationId != payloadCreationId))
+                record.PayloadIdentity = null;
+            record.PayloadPid = payloadPid;
+            record.PayloadCreationId = payloadCreationId;
+            if (payloadCreationId is not null && record.PayloadIdentity is null)
             {
-                var payload = RuntimeIdentities.Read(payloadPid.Value);
-                if (payload.Owner == peer.Owner) record.PayloadIdentity = payload;
+                try
+                {
+                    var payload = RuntimeIdentities.Read(payloadPid.Value);
+                    if (payload.Owner == peer.Owner && payload.CreationId == payloadCreationId &&
+                        RuntimeIdentities.CapturePayloadStart(payload.Pid).CreationId == payloadCreationId)
+                        record.PayloadIdentity = payload;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                { /* Fast root exit; the native host still supervises the family. */ }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { /* fast root exit; family remains supervised */ }
         }
         record.Origin = completed ? "supervisor-completed" : "supervised"; Write(config, record);
     }
