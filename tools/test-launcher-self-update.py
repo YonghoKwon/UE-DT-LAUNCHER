@@ -490,6 +490,7 @@ def main():
                     log = path.read_text(encoding="utf-8")
                     assert "run1 rc={}".format(proc.returncode) in log and "run2 rc=" not in log
             print(mode, lines[0])
+            return proc.returncode
 
         verify_line("wrong HOME", "account", {"HOME": "/root"})
         original_config = values["linux"]["config"]
@@ -501,6 +502,23 @@ def main():
         values["linux"]["commit"] = "0" * 40
         verify_line("wrong build", "config")
         values["linux"]["commit"] = commit
+        sidecar = commands / "launcher-linux-x64.tar.gz.sha256"
+        approved_sidecar = sidecar.read_bytes()
+        sidecar.write_bytes(b"0" * 64 + b"  launcher-linux-x64.tar.gz\n")
+        verify_line("tampered ZIP checksum", "verifier")
+        sidecar.write_bytes(approved_sidecar)
+
+        failure_root = root / "runtime failure"
+        failure_root.mkdir()
+        fixture_launcher = failure_root / "UeDtLauncher"
+        fixture_launcher.write_text('#!/bin/sh\nif test -f "$0.once"; then exit 47; fi\ntouch "$0.once"\n',
+                                    encoding="ascii")
+        fixture_launcher.chmod(0o700)
+        values["linux"]["launcher"] = str(fixture_launcher)
+        assert verify_line("second run native failure", "run2") == 47
+        fixture_launcher.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        verify_line("zero runs without active slot", "active")
+        values["linux"]["launcher"] = str(launcher)
         stop_server(service)
         verify_line("offline first run", "run1")
         assert not state().get("active")
@@ -797,6 +815,16 @@ def main():
             assert state()["active"]["version"] == second and not state().get("trial") and not state().get("pending")
             assert launcher.read_bytes() == baseline_executable.read_bytes()
             assert hash_files(protected) == protected_before
+            # Two successful run exits can precede an outage, so the online check must run independently.
+            stop_server(service)
+            saved_launcher = launcher.with_name("original-fixture-launcher")
+            launcher.rename(saved_launcher)
+            try:
+                launcher.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+                launcher.chmod(0o700)
+                assert verify_line("offline doctor after two zero runs", "doctor") == 6
+            finally:
+                saved_launcher.replace(launcher)
             print("PASS site values, first native failure preservation and two-run signed Linux activation")
             return
         second, upload = publish_http(args.package_v2.resolve())

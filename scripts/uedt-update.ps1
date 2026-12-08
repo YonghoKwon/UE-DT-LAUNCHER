@@ -56,6 +56,7 @@ try {
     $stage = 'verify'
     # The redirected console waits for a WinExe and preserves its native exit code.
     $ErrorActionPreference = 'Continue'
+    $LASTEXITCODE = $null
     & $verifier --powershell --site-verify $Launcher $Config $Version $Commit *> $log
     $rc = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'

@@ -2,7 +2,7 @@
 """Apply one approved company update and retain the receipts needed to resume it."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -162,7 +162,7 @@ def safe_path(path, is_directory=False, fix=False, log=None, allow_shared_write=
                 message = "권한 정리 {:04o} → {:04o} · {}".format(mode, required, clean(quoted))
                 if log is not None:
                     print(message, file=log)
-                print(message, file=sys.stderr, flush=True)
+                print(message, flush=True)
                 return os.fstat(fd)
             finally:
                 os.close(fd)
@@ -1100,7 +1100,8 @@ def run_site_values(args):
             with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=str(update.home)) as preview:
                 update.preview_bundle = Path(preview) / BUNDLE
                 if args.operation == "apply":
-                    update.apply()
+                    with redirect_stdout(sys.stderr):
+                        update.apply()
                 else:
                     update.step(args.operation, update.preflight if args.operation == "preflight" else update.verify)
             print("✅ {} · 로그 {}".format(args.operation, clean(str(update.log_dir))))
