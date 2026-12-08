@@ -20,7 +20,7 @@ import zipfile
 
 from ci_text import configure_console
 from evidence_contract import atomic
-from fixture_contract import claim, digest
+from fixture_contract import claim, digest, owner
 from promotion_fixture_support import promote
 from service_fixture_support import read_runtime
 
@@ -167,6 +167,7 @@ def main():
     parser.add_argument("--observe-status", action="store_true", help="Assert status from a bootstrap built with update diagnostics.")
     parser.add_argument("--company-portable", action="store_true", help="Verify two company builds on Linux with signed update metadata.")
     parser.add_argument("--site-zip", type=Path, help="Exercise the Linux rollout entry point from the approved portable ZIP.")
+    parser.add_argument("--site-windows-zip", type=Path, help="Exercise Windows PowerShell 5.1 after real slot activation.")
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
@@ -176,6 +177,8 @@ def main():
         parser.error("--observe-status requires the representative proof mode")
     if args.site_zip and not args.company_portable:
         parser.error("--site-zip requires --company-portable")
+    if args.site_windows_zip and (os.name != "nt" or not args.ci_reject):
+        parser.error("--site-windows-zip requires the Windows representative proof mode")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
     if args.ci_reject:
@@ -342,11 +345,22 @@ def main():
         update = result["launcherUpdate"]
         return update["result"] if update["checkedUtc"] and update["result"] == update["reason"] else None
 
+    def run_windows_powershell(script, variables=None):
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        return subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                              cwd=portable, env=dict(env, **(variables or {})),
+                              capture_output=True, timeout=90, startupinfo=startup,
+                              creationflags=subprocess.CREATE_NEW_CONSOLE)
+
     def verify_copied_doctor_command(active):
         # Use the production command builder and copy routine with a private headless clipboard.
         command = run(args.ci_reject.resolve(), "--copy-update-doctor-command", active, config).strip()
         assert command
-        script = (
+        result = run_windows_powershell(
             "$ErrorActionPreference = 'Stop'\n"
             "if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 91 }\n"
             "[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(949)\n"
@@ -354,18 +368,50 @@ def main():
             "if ([Console]::OutputEncoding.CodePage -ne 949) { exit 92 }\n"
             "exit $LASTEXITCODE\n"
         )
-        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = subprocess.SW_HIDE
-        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                                cwd=portable, env=env, capture_output=True, timeout=90,
-                                startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE)
         report = result.stdout.decode("cp949", errors="replace")
         if result.returncode != 0 or "런처 업데이트 · " not in report or " · up-to-date · up-to-date" not in report:
             raise RuntimeError(f"Copied doctor command failed in PowerShell 5.1 CP949 ({result.returncode}): "
                                f"{report} {result.stderr.decode('cp949', errors='replace')}")
+
+    def verify_windows_site(version, expected_commit):
+        directory = root / "approved ZIP 확인 '’"
+        directory.mkdir()
+        with zipfile.ZipFile(args.site_windows_zip) as archive:
+            for name in ("uedt-update.ps1", "UeDtLauncher.exe"):
+                (directory / name).write_bytes(archive.read(name))
+        script = (
+            "if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 91 }\n"
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+            "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force\n"
+            "$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name\n"
+            "& $env:UEDT_FIXTURE_SCRIPT -Account $account -Launcher $env:UEDT_FIXTURE_LAUNCHER "
+            "-Config $env:UEDT_FIXTURE_CONFIG -Version $env:UEDT_FIXTURE_VERSION -Commit $env:UEDT_FIXTURE_COMMIT\n"
+            "exit $LASTEXITCODE\n"
+        )
+        inputs = dict(UEDT_FIXTURE_SCRIPT=str(directory / "uedt-update.ps1"), UEDT_FIXTURE_LAUNCHER=str(launcher),
+                      UEDT_FIXTURE_CONFIG=str(config), UEDT_FIXTURE_VERSION=version)
+        for sha, rc, prefix in ((expected_commit, 0, "OK active=" + version + " doctor=ok"),
+                                ("0" * 40, 2, "FAIL stage=verify rc=2")):
+            result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=sha))
+            lines = result.stdout.decode("utf-8-sig", errors="replace").splitlines()
+            assert result.returncode == rc and len(lines) == 1 and lines[0].startswith(prefix + " log="), (
+                result.returncode, lines, result.stderr.decode("utf-8", errors="replace"))
+
+        blocked = root / "acl fixture"
+        blocked.mkdir()
+        shutil.copyfile(launcher, blocked / launcher.name)
+        sid = "*" + owner()
+        subprocess.run(["icacls.exe", str(blocked), "/deny", sid + ":(WD,AD)"], capture_output=True, check=True)
+        try:
+            result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=expected_commit,
+                                                        UEDT_FIXTURE_LAUNCHER=str(blocked / launcher.name)))
+            lines = result.stdout.decode("utf-8-sig", errors="replace").splitlines()
+            assert result.returncode == 4 and len(lines) == 1 and lines[0].startswith("FAIL stage=acl rc=4 log="), (
+                result.returncode, lines, result.stderr)
+            assert b"prepare-launcher-folder.ps1" in result.stderr
+        finally:
+            subprocess.run(["icacls.exe", str(blocked), "/remove:d", sid], capture_output=True, check=True)
+        print("PASS Windows PowerShell 5.1 rollout, online doctor, native rc=2 and ACL guidance")
 
     def slot(version):
         return next(versions.glob(version + "-*")) / launcher.name
@@ -596,6 +642,8 @@ def main():
                 gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
             assert build() == candidate["general"] and hash_files(protected) == protected_before
+            if args.site_windows_zip:
+                verify_windows_site(second, commit)
             active = slot(second)
             inventory = sorted(path.name for path in active.parent.iterdir())
             manifest = read_runtime(active.parent / "manifest.json")
