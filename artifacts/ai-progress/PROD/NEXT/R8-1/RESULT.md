@@ -62,3 +62,17 @@ Rocky 8.4/glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, Docker `--network n
 - `tools/test-launcher-self-update.py --company-portable` PASS. 서명 오류와 연결 중단에도 대기판을 유지했고, 서버가 복구된 다음 시작에 `1.1.6+764d7182402b853051219f02e132e9ad652f39df`가 활성화됐다. 고정 1.1.5 ELF와 보호 파일 7개의 바이트가 유지됐다.
 - `tools/test-launch-observation.py --ssh-config <격리 설정>` PASS 7개. 종료 0/42, 시그널, 래퍼 후손, SSH 종료 후 생존, 실행 비트 누락, 잘못된 shebang을 재검증했다. 실제 보호 로그에서 숫자형 `passcode`와 불리언 `signature`가 마스킹되고 일반 숫자 필드가 유지됐다.
 - 후속 시험 임시 자료는 `%TEMP%/uedt-r81-astra`에 보관했다. 격리 컨테이너와 익명 볼륨은 종료 시 자동 제거했다.
+
+## Astra 2차 수정
+
+2026-12-08 · 리뷰 기준 `9652032cac49a095164b761e731771e817a64cb1` · 제품·시험 후보 `7445034330048759f1de52d4780c19bd12101292`.
+
+| 지적 | 수정과 재검증 |
+|---|---|
+| 유예 전 생존 표본으로 시작 성공 | Windows Job과 Linux waitpid의 생존 조회 직전에 단조 시각을 읽는다. 유예 전 표본 직후에 지연을 주입해 시계가 유예를 넘겨도 그 표본이 성공 근거로 쓰이지 않음을 확인했다. |
+| 유예 이후 종료가 시작 실패로 표시 | 시작 등록과 네이티브 생존 관찰을 병행한다. 유예 이후 살아 있음을 확인한 결과를 종료 응답에도 보존한다. 런타임 호스트의 시작 등록 응답을 합성 앱 종료 뒤까지 지연해 첫 응답이 `completed`여도 시작 성공으로 판정되고 런타임 상태가 정지로 기록되는 것을 확인했다. 종료 사실만 늦게 읽었고 유예 이후의 생존 표본이 없으면 확인 시각을 놓친 진단을 반환한다. |
+| 내부 시간 초과가 사용자 취소로 표시 | 콘솔 취소 또는 작업 기록에서 확인된 취소만 `CANCELLED`·130으로 처리한다. HTTP Manifest 요청과 실제 로컬 Agent IPC의 응답을 각각 지연해 `TIMEOUT`·1을 확인했다. 사용자 토큰 취소와 커밋 직후 취소의 130 회귀도 유지했다. |
+
+Docker .NET SDK 8.0.428 Release 빌드는 경고 0, 오류 0이었다. `DiagnosticsTests`, `PreparedUpdateTests`, `RunTimeoutTests` 집중 시험 34개가 통과했다. Rocky 8.4/glibc 2.28 비root의 게시 후보 ELF SHA-256은 `84f824d2bab63112f8a4dca813ddcbe4077e3b6aaa7d1a0e4267b5fc525f6811`이다. `RuntimeFaultHarness launch-observation-delay`와 SSH 종료 후 생존을 포함한 `tools/test-launch-observation.py` 7개가 통과했다. Windows는 PR CI를 사용한다.
+
+같은 후보로 `tools/test-launcher-self-update.py --company-portable`도 재실행했다. 실제 1.1.5 `013d1607cc72b76599ab8a4eab77069f7dc2ae40`에서 서명 오류와 연결 중단을 거친 뒤 1.1.6 `7445034330048759f1de52d4780c19bd12101292`를 활성화했다. 고정 ELF와 보호 파일 7개의 바이트를 유지했다. 후속 시험 자료는 `%TEMP%/uedt-r81-astra2`에 보관했다.
