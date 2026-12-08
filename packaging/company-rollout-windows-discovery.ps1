@@ -42,7 +42,8 @@ function Resolve-UedtRolloutDevice([string]$Account, [string]$Launcher, [string]
         $log = Join-Path $folder 'discovery.log'
         "account=$($identity.Name)" | Set-Content -LiteralPath $log -Encoding utf8 -ErrorAction Stop
         if ($Account -and $identity.Name -ine $Account) { throw '지정된 Windows 사용자로 로그인하세요.' }
-        if ($Launcher) { $Launcher = Get-UedtRolloutFile $Launcher }
+        $Launcher = Get-UedtRolloutFile $Launcher
+        if ((Split-Path -Leaf $Launcher) -ine 'UeDtLauncher.exe') { throw '승인된 일반 런처 EXE를 확인하세요.' }
         if ($Config) { $Config = Get-UedtRolloutFile $Config }
 
         $shell = New-Object -ComObject WScript.Shell -ErrorAction Stop
@@ -50,26 +51,29 @@ function Resolve-UedtRolloutDevice([string]$Account, [string]$Launcher, [string]
             foreach ($shortcut in Get-UedtRolloutShortcuts) {
                 try {
                     $link = $shell.CreateShortcut((Get-UedtRolloutFile $shortcut.FullName))
-                    if (!$link.TargetPath -or (Split-Path -Leaf $link.TargetPath -ErrorAction Stop) -ine 'UeDtLauncher.exe') { continue }
-                    $argsFound = [regex]::Matches($link.Arguments, '(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|(\S+))')
-                    if ($argsFound.Count -ne 1) { throw '바로가기의 --config 값을 하나 확인하세요.' }
-                    $path = if ($argsFound[0].Groups[1].Success) { $argsFound[0].Groups[1].Value } else { $argsFound[0].Groups[2].Value }
-                    $exe = Get-UedtRolloutFile $link.TargetPath
+                    if (!$link.TargetPath -or [IO.Path]::GetFullPath($link.TargetPath) -ine $Launcher) { continue }
+                    if ([string]::IsNullOrWhiteSpace($link.Arguments)) {
+                        $path = Join-Path (Split-Path -Parent $Launcher) 'launcher.config.json'
+                    } else {
+                        $argument = [regex]::Match($link.Arguments.Trim(), '(?i)\A(?:gui|shortcut-gui)\s+--config(?:\s+|=)(?:"([^"]+)"|([^"\s]+))\z')
+                        if (!$argument.Success) { continue }
+                        $path = if ($argument.Groups[1].Success) { $argument.Groups[1].Value } else { $argument.Groups[2].Value }
+                    }
                     $settings = Get-UedtRolloutFile $path
-                    if (($Launcher -and $Launcher -ine $exe) -or ($Config -and $Config -ine $settings)) { continue }
+                    if ($Config -and $Config -ine $settings) { continue }
                     if ((Get-Acl -LiteralPath $settings -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier]) -ne $identity.User) {
                         throw '설정 파일 소유자가 실행 계정과 다릅니다.'
                     }
-                    "shortcut=$($shortcut.FullName) launcher=$exe config=$settings" |
+                    "shortcut=$($shortcut.FullName) launcher=$Launcher config=$settings" |
                         Add-Content -LiteralPath $log -Encoding utf8 -ErrorAction Stop
-                    [pscustomobject]@{ Account = $identity.Name; Launcher = $exe; Config = $settings; Log = $log }
+                    [pscustomobject]@{ Account = $identity.Name; Launcher = $Launcher; Config = $settings; Log = $log }
                 } catch {
                     "rejected shortcut=$($shortcut.FullName) reason=$($_.Exception.Message)" |
                         Add-Content -LiteralPath $log -Encoding utf8 -ErrorAction Stop
                 }
             }
         )
-        $unique = @($candidates | Sort-Object -Property Launcher,Config -Unique)
+        $unique = @($candidates | Sort-Object -Property Config -Unique)
         if ($unique.Count -ne 1) { throw "등록 런처와 설정 후보 $($unique.Count)개. 정확히 한 개가 필요합니다." }
         $unique[0]
     } catch {

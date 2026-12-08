@@ -30,9 +30,9 @@ Windows 첫 관리자 준비는 시험 계정을 증거 폴더 소유자로 지�
 
 ## 비공개 가이드와 확인이 필요한 입력
 
-`site-values.json`은 저장소 밖 보호된 파일로 준비했습니다. 기준 자산과 함께 만들었던 비공개 가이드 실행 보류본은 최종 빌드의 정식 회사 가이드로 갱신합니다. 아래 여섯 필드는 승인한 값을 고정할 때만 필요합니다. 생략하거나 빈 문자열로 두면 현장에서 서버 직전 설정과 Windows 등록 바로가기를 탐색합니다.
+`site-values.json`은 저장소 밖 보호된 파일로 준비했습니다. 기준 자산과 함께 만들었던 비공개 가이드 실행 보류본은 최종 빌드의 정식 회사 가이드로 갱신합니다. PC1·PC2의 기본 EXE 절대 경로는 기존 승인 자료의 고정값을 사용합니다. 선택 입력은 생략하거나 빈 문자열로 두면 현장에서 서버 직전 설정과 Windows 등록 바로가기를 탐색합니다.
 
-빈 필드는 `server.previousConfig`, `windows.account`, `windows.launcher`, `windows.config`, `windowsPc2.account`, `windowsPc2.config`입니다. Windows 계정은 컴퓨터/도메인을 포함해야 합니다.
+선택 필드는 `server.previousConfig`, `windows.account`, `windows.config`, `windowsPc2.account`, `windowsPc2.config`입니다. Windows 계정은 직접 지정할 경우 컴퓨터/도메인을 포함합니다.
 
 ### 확인할 운영 입력
 
@@ -40,9 +40,10 @@ Windows 첫 관리자 준비는 시험 계정을 증거 폴더 소유자로 지�
 |---|---|---|
 | `server.previousConfig` | 서버에 현재 활성화된 1.1.5 게시본의 승인된 `company-dt-setup.conf` 절대 경로 | 서버 운영 계정으로 **서버 확인** 블록을 실행해 `server.previousConfig=` 뒤의 경로를 읽습니다. 후보 옆 `SHA256SUMS`의 해시가 활성 게시본과 일치해야 합니다. |
 | `windows.account` | PC1 등록 바로가기를 실제 실행하는 `컴퓨터 또는 도메인\사용자` | PC1에서 등록 사용자로 **Windows 확인** 블록을 실행해 `account=` 뒤의 값을 읽습니다. |
-| `windows.launcher` | PC1 등록 바로가기의 기본 일반용 `UeDtLauncher.exe` 절대 경로 | PC1의 `launcher=` 출력 |
+| `windows.launcher` | PC1 기본 일반용 `UeDtLauncher.exe`의 승인 절대 경로. 고정 필수값 | PC1의 `launcher=` 출력과 기존 승인 경로를 대조합니다. |
 | `windows.config` | PC1 등록 바로가기의 `--config`가 가리키는 설정 JSON 절대 경로 | PC1의 `config=` 출력 |
 | `windowsPc2.account` | PC2 등록 바로가기를 실제 실행하는 `컴퓨터 또는 도메인\사용자` | PC2에서 등록 사용자로 **Windows 확인** 블록을 실행해 `account=` 뒤의 값을 읽습니다. |
+| `windowsPc2.launcher` | PC2 기본 일반용 `UeDtLauncher.exe`의 승인 절대 경로. 고정 필수값 | PC2의 `launcher=` 출력과 기존 승인 경로를 대조합니다. |
 | `windowsPc2.config` | PC2 등록 바로가기의 `--config`가 가리키는 설정 JSON 절대 경로 | PC2의 `config=` 출력 |
 
 **서버 확인.** 운영 계정으로 로그인한 Bash에서 실행합니다. 출력이 0개 또는 2개 이상이면 마지막 승인 번들·설정 기록을 확인하고 정확한 이전 설정을 승인 담당자에게 확인하세요.
@@ -108,8 +109,8 @@ if ($ConfigFile.PSIsContainer) { throw '설정 JSON 파일을 지정하세요.' 
 ### 선택 입력의 현장 탐색
 
 - 서버는 기존의 매니페스트·활성 게시본 비교를 `--site-values`에서도 사용합니다. 0개와 여러 개는 단일 실패 결과 및 단계 로그로 확인하고, 진행 기록에 저장한 경로·해시는 재개에서도 검증합니다.
-- Windows는 등록 바로가기에서 발견한 서로 다른 일반용 EXE·설정 조합이 하나일 때만 진행합니다. 사용자와 설정 소유자를 대조하고 기존 `uedt-update.ps1`에 넘깁니다. 직접 교체는 같은 콘솔의 장비별 탐색 결과를 재사용하고 교체 직전에 계정과 설정 소유권을 다시 검사합니다.
-- 회귀 시험은 모두 고정한 입력과 일부를 비운 입력의 생성, 서버와 Windows의 0·1·여러 후보, Windows의 같은 등록을 가리키는 중복 바로가기, 고정 경로로 후보를 좁히는 경우, 공개 가이드 자리 표시와 대화형 붙여넣기 검사를 확인합니다.
+- Windows는 장비의 고정 기본 EXE를 가리키는 등록 바로가기에서 서로 다른 설정이 하나일 때 진행합니다. 사용자와 설정 소유자를 대조하고 기존 `uedt-update.ps1`에 넘깁니다. 직접 교체는 현재 가이드의 고정 경로로 다시 탐색하고 교체 직전에 계정과 설정 소유권을 검사합니다.
+- 회귀 시험은 고정·선택 입력의 생성, 고정 EXE 누락 오류, 서버와 Windows의 0·1·여러 후보, 앱 실행 바로가기와 등록 바로가기의 공존, 다른 EXE를 사용하는 등록, 인수 없는 바로가기, 이전 콘솔 값 배제, 공개 가이드 자리 표시와 대화형 붙여넣기 검사를 확인합니다.
 
 ## 릴리스 자산
 

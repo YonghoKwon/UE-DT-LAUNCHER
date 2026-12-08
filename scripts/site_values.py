@@ -26,8 +26,8 @@ FIELDS = {
 FIELDS["windowsPc2"] = FIELDS["windows"]
 TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath}
 OPTIONAL_FIELDS = {"server": ("previousConfig",),
-                   "windows": ("account", "launcher", "config"),
-                   "windowsPc2": ("account", "launcher", "config")}
+                   "windows": ("account", "config"),
+                   "windowsPc2": ("account", "config")}
 
 
 def invalid(field):

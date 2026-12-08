@@ -131,9 +131,8 @@ def ps(value):
 
 
 def device_resolution(label, values):
-    account, launcher, config = (ps(values.get(key, "")) for key in ("account", "launcher", "config"))
-    return ("$Uedt{0} = Resolve-UedtRolloutDevice -Account {1} -Launcher {2} -Config {3}"
-            .format(label, account, launcher, config))
+    return ("$Uedt{0} = $null\n$Uedt{0} = Resolve-UedtRolloutDevice -Account {1} -Launcher {2} -Config {3}"
+            .format(label, ps(values.get("account", "")), ps(values["launcher"]), ps(values.get("config", ""))))
 
 
 def render_windows_recovery(version, records, site, devices):
@@ -145,8 +144,8 @@ def render_windows_recovery(version, records, site, devices):
     require(separator and opening and closing, "Windows recovery instructions are missing.")
 
     def values_block(launcher, zip_path, checksum, setup="$UedtRecoveryDevice = $null"):
-        return ("```powershell\n$V = '{}'\n{}\n$Launcher = {}\n$Zip = {}\n$ApprovedZipSha256 = '{}'\n"
-                "$CheckLogDir = Split-Path -Parent $Zip\n```").format(version, setup, launcher, zip_path, checksum)
+        return ("```powershell\n{}\n$V = '{}'\n$Launcher = {}\n$Zip = {}\n$ApprovedZipSha256 = '{}'\n"
+                "$CheckLogDir = Split-Path -Parent $Zip\n```").format(setup, version, launcher, zip_path, checksum)
 
     if site is None:
         missing = "<" + PLACEHOLDER + ">"
@@ -165,9 +164,8 @@ def render_windows_recovery(version, records, site, devices):
                 detail = "기본 런처 <code>{}</code>".format(escape(values["launcher"]))
             else:
                 context = "$Uedt" + label
-                setup = ("$UedtRecoveryDevice = Get-Variable -Name {0} -ValueOnly -ErrorAction SilentlyContinue\n"
-                         "if (-not $UedtRecoveryDevice) {{ {1}; $UedtRecoveryDevice = {2} }}".format(
-                             context[1:], device_resolution(label, values), context))
+                setup = "$UedtRecoveryDevice = $null\n{}\n$UedtRecoveryDevice = {}".format(
+                    device_resolution(label, values), context)
                 launcher = "$(if ($UedtRecoveryDevice) { $UedtRecoveryDevice.Launcher })"
                 detail = "해당 PC의 등록 바로가기 탐색 결과를 사용합니다. 새 콘솔이면 먼저 Windows 탐색 함수 블록을 실행하세요."
             blocks.append("**{} 값** · {}\n\n{}".format(label, detail,
