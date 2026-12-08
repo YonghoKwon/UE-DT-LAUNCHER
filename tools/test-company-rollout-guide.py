@@ -57,100 +57,6 @@ def fixture(root):
                    platform=platform, entryPoint=general, executablePaths=[developer]))
 
 
-def check_windows_discovery(base):
-    helper = guide.REPO / "packaging/company-rollout-windows-discovery.ps1"
-    test = base / "discovery.ps1"
-    device = {"launcher": str(base / "UeDtLauncher.exe")}
-    recovery = guide.render_windows_recovery(VERSION, {guide.WINDOWS_PORTABLE: (1, "b" * 64)},
-                                              {"transfer": {"windowsPc1Zip": str(base / guide.WINDOWS_PORTABLE)}},
-                                              [("PC1", device)])
-    recovery_values = re.findall(r"```powershell\n(.*?)\n```", recovery, re.S)[0]
-    test.write_text(helper.read_text(encoding="utf-8") + r"""
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
-Set-Location -LiteralPath $root
-function Get-UedtRolloutShortcuts { Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File }
-function Get-UedtShortcutConfig($Verifier, $Launcher, $Link) {
-    if ([string]::IsNullOrWhiteSpace($Link.Arguments) -or $Link.Arguments -in @('gui', '--gui')) {
-        return (Join-Path $root 'launcher.config.json')
-    }
-    if ($Link.Arguments -match '^(?:gui|shortcut-gui) --config "([^"]+)"$') { return $Matches[1] }
-}
-function New-TestShortcut($Name, $Config, $Mode = 'gui', $Target = $expectedLauncher) {
-    'fixture' | Set-Content -LiteralPath $Config -Encoding utf8
-    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = Get-Acl -LiteralPath $Config
-    $acl.SetOwner($owner)
-    Set-Acl -LiteralPath $Config -AclObject $acl
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $root $Name))
-    $link.TargetPath = $Target
-    if ($Mode -eq 'bare-gui') { $link.Arguments = 'gui' }
-    elseif ($Mode -eq 'invalid-shortcut-gui') { $link.Arguments = 'shortcut-gui --config="' + $Config + '"' }
-    elseif ($Mode) { $link.Arguments = $Mode + ' --config "' + $Config + '"' }
-    $link.Save()
-}
-function Assert-FailedDiscovery($Count) {
-    $failure = @(Resolve-UedtRolloutDevice -Launcher $expectedLauncher *>&1)
-    $line = [regex]::Match("$($failure[0])", '^❌ .*로그 (.+)$')
-    if ($failure.Count -ne 1 -or !$line.Success) { throw 'Expected one failure.' }
-    $log = $line.Groups[1].Value
-    if ((Get-Content -LiteralPath $log -Raw -Encoding utf8) -notmatch ('후보 ' + $Count + '개')) {
-        throw 'Candidate count did not match the protected log.'
-    }
-}
-$expectedLauncher = Join-Path $root 'UeDtLauncher.exe'
-$testExecutable = Join-Path ([Environment]::SystemDirectory) 'where.exe'
-Copy-Item -LiteralPath $testExecutable -Destination $expectedLauncher
-Assert-FailedDiscovery 0
-$one = Join-Path $root '등록 one.json'
-$two = Join-Path $root '등록 two.json'
-New-TestShortcut 'DT app.lnk' $two 'run'
-Assert-FailedDiscovery 0
-$otherFolder = Join-Path $root 'other-installation'
-[void][IO.Directory]::CreateDirectory($otherFolder)
-$other = Join-Path $otherFolder 'UeDtLauncher.exe'
-Copy-Item -LiteralPath $testExecutable -Destination $other
-New-TestShortcut 'DT Launcher other.lnk' $two 'gui' $other
-Assert-FailedDiscovery 0
-$default = Join-Path $root 'launcher.config.json'
-New-TestShortcut 'DT Launcher invalid.lnk' $two 'invalid-shortcut-gui'
-New-TestShortcut 'DT Launcher gui only.lnk' $default 'bare-gui'
-if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher).Config -ne $default) {
-    throw 'Bare gui must use the adjacent configuration without counting invalid shortcut-gui.'
-}
-Remove-Item -LiteralPath (Join-Path $root 'DT Launcher gui only.lnk')
-New-TestShortcut 'DT Launcher.lnk' $one 'shortcut-gui'
-$diagnostic = @(Resolve-UedtRolloutDevice -Launcher $expectedLauncher *>&1)
-$found = $diagnostic[0]
-if ($found -is [Management.Automation.InformationRecord]) {
-    $detail = [regex]::Match("$found", '로그 (.+)$')
-    if ($detail.Success) { Get-Content -LiteralPath $detail.Groups[1].Value -Encoding utf8 }
-}
-if ($found.Config -ne $one -or $found.Launcher -ne $expectedLauncher) { throw 'One shortcut did not resolve.' }
-New-TestShortcut 'DT Launcher duplicate.lnk' $one
-if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher).Config -ne $one) { throw 'Equivalent shortcuts must denote the same registration.' }
-$UedtPC1 = [pscustomobject]@{ Account = $found.Account; Launcher = $other; Config = $two }
-$UedtRecoveryDevice = $UedtPC1
-""" + recovery_values + "\n" + r"""
-if ($Launcher -ne $expectedLauncher -or $UedtRecoveryDevice.Config -ne $one) { throw 'Recovery reused stale registration values.' }
-New-TestShortcut 'DT Launcher distinct.lnk' $two
-Assert-FailedDiscovery 2
-if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher -Config ($two.Replace('\', '/'))).Config -ne $two) {
-    throw 'Explicit config must constrain discovery.'
-}
-New-TestShortcut 'DT Launcher default.lnk' $default ''
-Assert-FailedDiscovery 3
-if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher -Config $default).Config -ne $default) {
-    throw 'Argument-free launcher must use the adjacent configuration.'
-}
-""", encoding="utf-8-sig")
-    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    result = subprocess.run([str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test)],
-                            capture_output=True, encoding="utf-8")
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def check_server_discovery(base):
     tool = guide.REPO / "packaging/linux/dt-setup/update-site.py"
     module = runpy.run_path(str(tool))
@@ -305,9 +211,7 @@ def main():
         assets = built / "assets"
         assets.mkdir(parents=True)
         fixture(assets)
-        if os.name == "nt":
-            check_windows_discovery(base)
-        else:
+        if os.name != "nt":
             check_server_discovery(base)
         args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
                 "--tag", "fixture-company-rollout-unpublished", "--public-output", str(base / "public")]
@@ -367,6 +271,8 @@ def main():
         for section, field, value in (("server", "archive", "/home/여기에 입력/bundle.tar.gz"),
                                       ("linux", "config", "/home/{{CONFIG}}.json"),
                                       ("windowsPc2", "config", r"C:\DT\여기에 입력.json"),
+                                      ("windows", "config", ""),
+                                      ("windowsPc2", "config", ""),
                                       ("windows", "launcher", ""),
                                       ("windowsPc2", "launcher", ""),
                                       ("transfer", "windowsPc1Zip", ""),
@@ -397,17 +303,16 @@ def main():
 
         discovery_site = deepcopy(site_values)
         discovery_site["server"]["previousConfig"] = ""
-        discovery_site["windows"] = dict(account=site_values["windows"]["account"],
-                                         launcher=site_values["windows"]["launcher"], config="")
-        discovery_site["windowsPc2"] = dict(launcher=site_values["windowsPc2"]["launcher"])
+        discovery_site["windows"]["account"] = ""
+        del discovery_site["windowsPc2"]["account"]
         write_json(site, discovery_site)
         discovery_stage = base / "discovery-staging"
         run("--site-values", site, "--private-output", private, "--private-staging", discovery_stage)
         discovery_guide = (discovery_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
-        assert "### Windows 탐색 함수" in discovery_guide and "여기에 입력" not in discovery_guide
-        assert "-Account " + guide.ps(discovery_site["windows"]["account"]) in discovery_guide
+        assert "Windows 탐색 함수" not in discovery_guide and "여기에 입력" not in discovery_guide
+        assert discovery_guide.count("-Account ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
+        assert discovery_guide.count("$UedtRecoveryDevice = [pscustomobject]@{ Account = ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
         assert "-Launcher " + guide.ps(discovery_site["windowsPc2"]["launcher"]) in discovery_guide
-        assert "$UedtRecoveryDevice = $UedtPC1" in discovery_guide and "$UedtRecoveryDevice = $UedtPC2" in discovery_guide
         assert "Get-Variable -Name UedtPC" not in discovery_guide
         assert "previousConfig" not in json.loads((discovery_stage / "uedt-server-values.json").read_bytes())["server"]
         output.unlink()

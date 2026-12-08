@@ -43,7 +43,7 @@ public sealed record LauncherStartupOptions(
         catch (Exception error) when (error is UnauthorizedAccessException or IOException) { return true; }
     }
 
-    internal static string? ReadConfigArgument(IReadOnlyList<string> args)
+    private static string? ReadConfigArgument(IReadOnlyList<string> args)
     {
         for (var index = 0; index < args.Count; index++)
         {

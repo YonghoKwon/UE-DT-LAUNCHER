@@ -130,9 +130,9 @@ def ps(value):
     return "([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))".format(encoded)
 
 
-def device_resolution(label, values):
-    return ("$Uedt{0} = $null\n$Uedt{0} = Resolve-UedtRolloutDevice -Account {1} -Launcher {2} -Config {3}"
-            .format(label, ps(values.get("account", "")), ps(values["launcher"]), ps(values.get("config", ""))))
+def windows_account(values):
+    account = values.get("account")
+    return ps(account) if account else "([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
 
 def render_windows_recovery(version, records, site, devices):
@@ -143,9 +143,9 @@ def render_windows_recovery(version, records, site, devices):
     _, closing, after = rest.partition("\n```\n")
     require(separator and opening and closing, "Windows recovery instructions are missing.")
 
-    def values_block(launcher, zip_path, checksum, setup="$UedtRecoveryDevice = $null"):
-        return ("```powershell\n{}\n$V = '{}'\n$Launcher = {}\n$Zip = {}\n$ApprovedZipSha256 = '{}'\n"
-                "$CheckLogDir = Split-Path -Parent $Zip\n```").format(setup, version, launcher, zip_path, checksum)
+    def values_block(launcher, zip_path, checksum, registration="$null"):
+        return ("```powershell\n$UedtRecoveryDevice = {}\n$V = '{}'\n$Launcher = {}\n$Zip = {}\n$ApprovedZipSha256 = '{}'\n"
+                "$CheckLogDir = Split-Path -Parent $Zip\n```").format(registration, version, launcher, zip_path, checksum)
 
     if site is None:
         missing = "<" + PLACEHOLDER + ">"
@@ -157,19 +157,11 @@ def render_windows_recovery(version, records, site, devices):
             zip_path = site.get("transfer", {}).get(zip_field, "")
             if not zip_path.strip():
                 raise invalid("transfer." + zip_field)
-            if all(values.get(key) for key in ("account", "launcher", "config")):
-                launcher = ps(values["launcher"])
-                setup = "$UedtRecoveryDevice = [pscustomobject]@{{ Account = {}; Config = {} }}".format(
-                    ps(values["account"]), ps(values["config"]))
-                detail = "기본 런처 <code>{}</code>".format(escape(values["launcher"]))
-            else:
-                context = "$Uedt" + label
-                setup = "$UedtRecoveryDevice = $null\n{}\n$UedtRecoveryDevice = {}".format(
-                    device_resolution(label, values), context)
-                launcher = "$(if ($UedtRecoveryDevice) { $UedtRecoveryDevice.Launcher })"
-                detail = "해당 PC의 등록 바로가기 탐색 결과를 사용합니다. 새 콘솔이면 먼저 Windows 탐색 함수 블록을 실행하세요."
-            blocks.append("**{} 값** · {}\n\n{}".format(label, detail,
-                          values_block(launcher, ps(zip_path), records[WINDOWS_PORTABLE][1], setup)))
+            registration = "[pscustomobject]@{{ Account = {}; Config = {} }}".format(
+                windows_account(values), ps(values["config"]))
+            blocks.append("**{} 값** · 기본 런처 <code>{}</code>\n\n{}".format(
+                label, escape(values["launcher"]),
+                values_block(ps(values["launcher"]), ps(zip_path), records[WINDOWS_PORTABLE][1], registration)))
         inputs = "\n\n".join(blocks)
     return (separator + before).strip() + "\n\n" + inputs + "\n" + after
 
@@ -192,22 +184,13 @@ def render(version, tag, commit, records, site=None):
     if not site or "windowsPc2" in site:
         devices.append(("PC2", site["windowsPc2"] if site else windows_example))
     windows_commands = []
-    if site and any(not all(values.get(key) for key in ("account", "launcher", "config")) for _, values in devices):
-        discovery = (REPO / "packaging/company-rollout-windows-discovery.ps1").read_text(encoding="utf-8").rstrip()
-        windows_commands.append("### Windows 탐색 함수\n\n계정 또는 등록 경로를 비운 장비는 먼저 이 블록을 붙여넣습니다. "
-                                "같은 콘솔에서 해당 PC 블록을 실행하세요. 후보가 하나로 확인되면 판정을 이어가고, "
-                                "❌가 나오면 표시된 탐색 로그를 확인합니다.\n\n```powershell\n" + discovery + "\n```")
     for label, values in devices:
-        if site and not all(values.get(key) for key in ("account", "launcher", "config")):
-            context = "$Uedt" + label
-            command = ("{}\nif ({}) {{\n    .\\uedt-update.ps1 -Account {}.Account -Launcher {}.Launcher "
-                       "-Config {}.Config -Version '{}' -Commit '{}'\n}}".format(
-                           device_resolution(label, values), context, context, context, context, version, commit))
-        else:
-            arguments = " -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
-            arguments = arguments.format(**{key: ps(value) if site else "'" + value + "'" for key, value in values.items()})
-            command = ".\\uedt-update.ps1" + arguments
-        windows_commands.append("### {}\n\n```powershell\n{}\n```".format(label, command))
+        arguments = " -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
+        arguments_values = {key: ps(value) if site else "'" + value + "'" for key, value in values.items()}
+        if site:
+            arguments_values["account"] = windows_account(values)
+        arguments = arguments.format(**arguments_values)
+        windows_commands.append("### {}\n\n```powershell\n.\\uedt-update.ps1{}\n```".format(label, arguments))
     device_values = [
         "서버 운영 계정 `{}`과 Linux 계정 `{}`을 확인하세요.".format(server, linux),
         "Windows {} 계정을 확인하세요.".format(", ".join(
@@ -233,11 +216,11 @@ def render(version, tag, commit, records, site=None):
         "TOOLS_DIR": '"$HOME/uedt-tools-{}-{}"'.format(version, records[SERVER][1]),
         "SERVER_FILE": '"$HOME/uedt-server-values.json"', "LINUX_FILE": '"$HOME/uedt-linux-values.json"',
         "SERVER_VALUES": ("이 가이드와 함께 생성된 `uedt-server-values.json`을 계정 홈에 놓으세요. "
-                          "직전 설정을 비우면 반영 도구가 활성 게시본과 매니페스트가 일치하는 후보 한 개를 찾습니다. "
-                          "후보가 없거나 여러 개면 결과 줄에 나온 로그를 확인하세요." if site else
+                          "직전 설정을 비우면 활성 게시본과 매니페스트가 일치하는 승인 설정 하나를 찾습니다. "
+                          "후보가 없거나 여러 개면 실패 줄에 표시된 로그를 확인하세요." if site else
                           "이 장비의 JSON 값 파일을 계정 홈의 `uedt-server-values.json`에 두세요. `schemaVersion`은 1입니다. "
                           "`server`에 `account`, `version`, `sha256`, `archive`, `previousVersion`을 적습니다. "
-                          "직전 설정을 지정하려면 `previousConfig`에 절대 경로를 적으세요."),
+                          "직전 설정을 명시하려면 `previousConfig`에 절대 경로를 적으세요."),
         "LINUX_VALUES": ("이 가이드와 함께 생성된 `uedt-linux-values.json`을 계정 홈에 놓으세요." if site else
                          "이 장비의 JSON 값 파일을 계정 홈의 `uedt-linux-values.json`에 두세요. `schemaVersion`은 1입니다. "
                          "`linux`에 `account`, `version`, `commit`, `launcher`, `config`를 적습니다. "
