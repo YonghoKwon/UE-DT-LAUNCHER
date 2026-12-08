@@ -1,13 +1,25 @@
 using System.Diagnostics;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace UeDtLauncher;
 
-public sealed record RuntimeHostSession(LauncherConfig Config, RuntimeLaunchTicket Ticket, string? AgentEndpoint, ReleaseSelection? Selection = null);
+public sealed record RuntimeHostSession(LauncherConfig Config, RuntimeLaunchTicket Ticket, string? AgentEndpoint,
+    ReleaseSelection? Selection = null, int? GraceSeconds = null);
+
+internal sealed record RuntimeLaunchWarning(string AttemptId, string? LogPath)
+{
+    internal const string Title = "시작됨(확인 지연)";
+    internal const string Message = "실행 확인이 늦어 시작 유예 동안의 생존 여부를 확인하지 못했습니다.";
+}
+
+internal sealed record RuntimeLaunchResult(Process Supervisor, RuntimeLaunchWarning? Warning = null);
 
 public static class RuntimeLauncher
 {
     internal static readonly AsyncLocal<Action<string>?> Boundary=new(); // Tests only; no product option activates it.
+    private static readonly object WindowsHostStartGate = new();
     public static string HostExecutable()
     {
         var current = Environment.ProcessPath ?? throw new InvalidOperationException("Published launcher path is unavailable.");
@@ -25,11 +37,11 @@ public static class RuntimeLauncher
         return File.Exists(entry) ? entry : host;
     }
 
-    public static Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default) =>
-        LaunchAsync(config, cancellationToken, null);
+    public static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default) =>
+        (await LaunchWithObservationAsync(config, cancellationToken)).Supervisor;
 
-    internal static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken,
-        DirectManifestLaunchIdentity? expectedDirectManifest)
+    internal static async Task<RuntimeLaunchResult> LaunchWithObservationAsync(LauncherConfig config, CancellationToken cancellationToken,
+        DirectManifestLaunchIdentity? expectedDirectManifest = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         RuntimeLaunchTicket ticket;
@@ -56,7 +68,9 @@ public static class RuntimeLauncher
         {
             var sessionConfig=config.IsManagedDeployment?ManagedClientContext.Create(config):config;
             sessionConfig.SelectedRelease=config.SelectedRelease;
-            var process=await StartHostAsync(new RuntimeHostSession(sessionConfig, ticket, config.IsManagedDeployment ? ManagedAgentProtocol.ResolveEndpoint() : null, config.SelectedRelease), cancellationToken);
+            var process = await StartHostAsync(new RuntimeHostSession(sessionConfig, ticket,
+                config.IsManagedDeployment ? ManagedAgentProtocol.ResolveEndpoint() : null, config.SelectedRelease,
+                Math.Clamp(config.LaunchGraceSeconds, 1, 15)), cancellationToken);
             if(config.IsManagedDeployment)
             {
                 if(config.ManagedPresentation is not { } presentation)config.ManagedIntegrationWarning="바로가기와 설치 폴더 정보를 확인하려면 업데이트 서비스를 갱신해 주세요.";
@@ -100,11 +114,11 @@ public static class RuntimeLauncher
         Boundary.Value?.Invoke("authorized");cancellationToken.ThrowIfCancellationRequested();
         RuntimeServiceState.RequireLaunch(config, true);
         var ticket = RuntimeStore.BeginUnderServiceLock(config, RuntimeIdentities.Current(), HostExecutable());
-        try{return await StartHostAsync(new(config, ticket, null, config.SelectedRelease), cancellationToken);}
+        try{return (await StartHostAsync(new(config, ticket, null, config.SelectedRelease, 0), cancellationToken)).Supervisor;}
         catch(OperationCanceledException){RuntimeStore.AbortBeforeStart(config,ticket,RuntimeIdentities.Current());throw;}
     }
 
-    private static async Task<Process> StartHostAsync(RuntimeHostSession input, CancellationToken cancellationToken)
+    private static async Task<RuntimeLaunchResult> StartHostAsync(RuntimeHostSession input, CancellationToken cancellationToken)
     {
         var ticket = input.Ticket;
         Boundary.Value?.Invoke("ticket-created");
@@ -112,21 +126,93 @@ public static class RuntimeLauncher
         info.ArgumentList.Add("runtime-host");
         SanitizeEnvironment(info);
         Boundary.Value?.Invoke("before-host-start");cancellationToken.ThrowIfCancellationRequested();
-        var process = Process.Start(info) ?? throw new InvalidOperationException("Runtime host did not start; launch state requires inspection.");
-        // Ticket goes through a private inherited pipe, never the command line or logs.
-        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(input, JsonFiles.Options).Replace("\r", "").Replace("\n", ""));
-        process.StandardInput.Close();
-        // Process.Start is the start commitment: cancellation cannot claim the app was never started afterward.
-        var ready = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
-        if (ready is not null)
+        var process = StartHostProcess(info) ?? throw new InvalidOperationException("Runtime host did not start; launch state requires inspection.");
+        try
         {
-            using var result = JsonDocument.Parse(ready);
-            if (result.RootElement.TryGetProperty("code", out var code) && code.GetString() == "runtime-data-unavailable") throw new RuntimeDataException();
+            // Ticket goes through a private inherited pipe, never the command line or logs.
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(input, JsonFiles.Options).Replace("\r", "").Replace("\n", ""));
+            process.StandardInput.Close();
+            // Cancellation cannot undo a committed spawn. The host continues supervising after this reader exits.
+            var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30 + (input.GraceSeconds ?? 0)));
+            while (line is not null)
+            {
+                using var document = JsonDocument.Parse(line);
+                var response = document.RootElement;
+                if (response.TryGetProperty("code", out var code) && code.GetString() == "runtime-data-unavailable")
+                    throw new RuntimeDataException();
+                var log = response.TryGetProperty("logPath", out var path) ? path.GetString() : null;
+                switch (response.GetProperty("state").GetString())
+                {
+                    case "observed":
+                        return new(process);
+                    case "started":
+                        // Older installed hosts acknowledge the spawn before observing the family.
+                        var completion = process.StandardOutput.ReadLineAsync();
+                        try { line = await completion.WaitAsync(TimeSpan.FromSeconds(input.GraceSeconds ?? 0)); }
+                        catch (TimeoutException) when (!process.HasExited) { return new(process); }
+                        continue;
+                    case "spawn-failed":
+                        throw new RuntimeLaunchFailedException("spawn", ticket.AttemptId, null, null, log,
+                            response.GetProperty("nativeError").GetInt32());
+                    case "completed":
+                        var result = response.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
+                        return new(process, ValidateCompletedLaunch(result, ticket.AttemptId, log));
+                }
+                break;
+            }
+            throw new InvalidOperationException("프로그램 실행 상태를 확인하지 못했습니다. 관리자에게 문의해 주세요.");
         }
-        if (ready is null || !ready.Contains("\"state\":\"started\"", StringComparison.Ordinal))
-            throw new InvalidOperationException("실행 상태를 확인할 수 없습니다. 일부 프로그램이 실행됐을 수 있으므로 관리자 점검이 필요합니다.");
-        return process;
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
     }
+
+    internal static RuntimeLaunchWarning? ValidateCompletedLaunch(RuntimeFamilyResult result, string attempt, string? log)
+    {
+        if (result.GraceSurvived) return null;
+        if (result.ExitObservationLate) return new(attempt, log);
+        throw new RuntimeLaunchFailedException("exited", attempt, result.RootExitCode, result.RootSignal, log);
+    }
+
+    private static Process? StartHostProcess(ProcessStartInfo info)
+    {
+        if (!OperatingSystem.IsWindows()) return Process.Start(info);
+        const uint inherit = 1;
+        lock (WindowsHostStartGate)
+        {
+            // The long-lived host receives its own protocol pipes. Inheriting the
+            // caller's redirected handles as additional handles delays EOF for the caller.
+            var changed = new List<IntPtr>(3);
+            try
+            {
+                foreach (var handle in new[] { -10, -11, -12 }.Select(CliErrors.RedirectedStandardHandle).Distinct())
+                {
+                    if (handle == IntPtr.Zero) continue;
+                    if (!GetHandleInformation(handle, out var flags))
+                        throw new Win32Exception(Marshal.GetLastPInvokeError());
+                    if ((flags & inherit) == 0) continue;
+                    if (!SetHandleInformation(handle, inherit, 0))
+                        throw new Win32Exception(Marshal.GetLastPInvokeError());
+                    changed.Add(handle);
+                }
+                return Process.Start(info);
+            }
+            finally
+            {
+                foreach (var handle in changed) _ = SetHandleInformation(handle, inherit, inherit);
+            }
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetHandleInformation(IntPtr handle, out uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
 
     internal static void SanitizeEnvironment(ProcessStartInfo info)
     {

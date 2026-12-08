@@ -61,6 +61,7 @@ public sealed class LauncherEngine : IDisposable
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
+        LaunchWarning = null;
         if (_config.SimpleLayout is { } simple)
         {
             LauncherManifest simpleManifest;
@@ -423,10 +424,12 @@ public sealed class LauncherEngine : IDisposable
         if (_config.LaunchAfterUpdate)
         {
             Log("Launch", "Launching application...", 98);
-            var supervisor = await RuntimeLauncher.LaunchAsync(_config, cancellationToken);
+            var launch = await RuntimeLauncher.LaunchWithObservationAsync(_config, cancellationToken);
+            LaunchWarning = launch.Warning;
+            var supervisor = launch.Supervisor;
             if (SupervisorStarted is { } started) started(supervisor);
             else supervisor.Dispose();
-            Log("Complete", "Application launched.", 100);
+            if (LaunchWarning is null) Log("Complete", "프로그램 시작 확인을 마쳤습니다.", 100);
         }
         else
         {
@@ -435,6 +438,7 @@ public sealed class LauncherEngine : IDisposable
     }
 
     internal Action<System.Diagnostics.Process>? SupervisorStarted { get; set; }
+    internal RuntimeLaunchWarning? LaunchWarning { get; private set; }
 
     private void Log(string stage, string message, double? percent = null) =>
         Report(new LauncherProgress(stage, message, percent, Performance: PerformanceMetrics));

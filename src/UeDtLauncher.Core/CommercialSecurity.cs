@@ -63,6 +63,8 @@ public static class LauncherConfigValidator
     public static void Validate(LauncherConfig config)
     {
         RuntimeDataPolicy.ValidateConfiguration(config);
+        if (config.LaunchGraceSeconds is < 1 or > 15)
+            throw new InvalidOperationException("launchGraceSeconds must be between 1 and 15.");
         if(config.ScheduledCheck is null || (config.ScheduledCheck.Enabled && config.ScheduledCheck.IntervalSeconds is null or <=0))
             throw new InvalidOperationException("Enabled scheduled checks require an explicit interval; default is disabled.");
         if (config.SchemaVersion is < 1 or > 3)

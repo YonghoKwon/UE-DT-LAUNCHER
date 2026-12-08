@@ -293,8 +293,10 @@ public sealed class OperationHandle : IDisposable
     private readonly FileStream ownership;
     private readonly CancellationTokenSource monitorStop = new();
     private readonly Task monitor;
+    private int userCancellationRequested;
     public OperationStatus Status { get; private set; }
     public CancellationToken Token => cancellation.Token;
+    internal bool UserCancellationRequested => Volatile.Read(ref userCancellationRequested) != 0;
     internal OperationHandle(OperationRegistry registry, OperationStatus status, CancellationToken shutdown, FileStream ownership)
     {
         this.registry = registry; Status = status; this.ownership = ownership;
@@ -307,7 +309,10 @@ public sealed class OperationHandle : IDisposable
                 {
                     await Task.Delay(100, monitorStop.Token);
                     if (registry.Inspect(status.Id, new(1, "monitor", "", status.Owner, status.Session, false)).CancellationRequested)
+                    {
+                        Volatile.Write(ref userCancellationRequested, 1);
                         cancellation.Cancel();
+                    }
                 }
             }
             catch (OperationCanceledException) { }
@@ -339,6 +344,7 @@ public sealed class OperationHandle : IDisposable
         {
             if (Status.Phase is "Completed" or "Cancelled" or "Failed") return;
             Update(Status with { Phase = "Cancelling", CancellationRequested = true });
+            Volatile.Write(ref userCancellationRequested, 1);
             cancellation.Cancel();
         }
     }

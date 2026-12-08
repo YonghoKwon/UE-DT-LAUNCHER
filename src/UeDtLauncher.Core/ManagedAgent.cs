@@ -18,7 +18,7 @@ public static class ManagedAgentProtocol
     public static bool RequiresRuntimeCapability(string command) => command.ToLowerInvariant() is "update" or "repair" or "rollback" or "rollback-backup" or "service-run" or "runtime-recover" or "operation-resume" || command.StartsWith("launch-", StringComparison.OrdinalIgnoreCase);
 
     public static readonly IReadOnlySet<string> AllowedCommands = new HashSet<string>(
-        ["status", "catalog", "check", "update", "repair", "rollback", "rollback-preview", "rollback-list", "rollback-backup", "service-run", "diagnostics", "project-asset", "doctor", "launch-begin", "launch-abort", "launch-attach", "launch-started", "launch-complete", "runtime-inspect", "runtime-recover", "operation-status", "operation-cancel", "operation-resume", "operation-discard"],
+        ["status", "catalog", "check", "update", "repair", "rollback", "rollback-preview", "rollback-list", "rollback-backup", "service-run", "diagnostics", "project-asset", "doctor", "launch-begin", "launch-abort", "launch-attach", "launch-started", "launch-complete", "launch-spawn-failed", "runtime-inspect", "runtime-recover", "operation-status", "operation-cancel", "operation-resume", "operation-discard"],
         StringComparer.OrdinalIgnoreCase);
 
     public static string ResolveEndpoint()
@@ -75,6 +75,9 @@ public sealed class ManagedAgentRequest
     public List<string> ClientCapabilities { get; set; } = [];
     public RuntimeLaunchTicket? RuntimeTicket { get; set; }
     public int? PayloadPid { get; set; }
+    // A compound field keeps older Agents from trusting a PID whose creation stamp they cannot check.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RuntimePayloadStart? PayloadStart { get; set; }
     public bool ConfirmStopped { get; set; }
     public string? ServiceVersion { get; set; }
     public string? ExpectedBackupId { get; set; }
@@ -385,10 +388,11 @@ public sealed class ManagedAgentClient(string? endpoint = null)
 {
     private readonly string _endpoint = endpoint ?? ManagedAgentProtocol.ResolveEndpoint();
 
-    public async Task<ManagedAgentResponse> SendRuntimeAsync(string command, LauncherConfig config, RuntimeLaunchTicket? ticket = null, int? payloadPid = null, bool confirm = false, CancellationToken cancellationToken = default, string? serviceVersion = null)
+    public async Task<ManagedAgentResponse> SendRuntimeAsync(string command, LauncherConfig config, RuntimeLaunchTicket? ticket = null, int? payloadPid = null, bool confirm = false, CancellationToken cancellationToken = default, string? serviceVersion = null, RuntimePayloadStart? payloadStart = null)
     {
         var request = new ManagedAgentRequest { Command = command, ProjectId = config.ProjectId, Selection = config.SelectedRelease,
-            ClientCapabilities = [ManagedAgentProtocol.RuntimeCapability, RuntimeDataPolicy.Capability], RuntimeTicket = ticket, PayloadPid = payloadPid, ConfirmStopped = confirm, ServiceVersion = serviceVersion };
+            ClientCapabilities = [ManagedAgentProtocol.RuntimeCapability, RuntimeDataPolicy.Capability], RuntimeTicket = ticket, PayloadPid = payloadPid,
+            PayloadStart = payloadStart, ConfirmStopped = confirm, ServiceVersion = serviceVersion };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken); timeout.CancelAfter(TimeSpan.FromSeconds(15));
         await using var stream = await ConnectAsync(timeout.Token);
         await ManagedAgentFrameCodec.WriteAsync(stream, request, timeout.Token);
@@ -602,6 +606,11 @@ public static class ManagedAppLauncher
 {
     public static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default)
         => await LaunchAsync(config,cancellationToken,RuntimeLauncher.LaunchAsync);
+    internal static Task<RuntimeLaunchResult> LaunchWithObservationAsync(LauncherConfig config, CancellationToken cancellationToken)
+    {
+        if (!config.IsManagedDeployment) throw new InvalidDataException("Managed launch requires a managed client context.");
+        return RuntimeLauncher.LaunchWithObservationAsync(config, cancellationToken);
+    }
     internal static Task<Process> LaunchAsync(LauncherConfig config,CancellationToken cancellationToken,Func<LauncherConfig,CancellationToken,Task<Process>> supervisedLaunch)
     {
         if(!config.IsManagedDeployment)throw new InvalidDataException("Managed launch requires a managed client context.");

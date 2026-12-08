@@ -8,6 +8,7 @@ using Microsoft.Win32.SafeHandles;
 namespace UeDtLauncher;
 
 public sealed record RuntimeIdentity(int Pid, string CreationId, string Executable, string Owner, string Session, bool Administrator);
+public sealed record RuntimePayloadStart(int Pid, string? CreationId);
 
 public static class RuntimeIdentities
 {
@@ -52,19 +53,51 @@ public static class RuntimeIdentities
         if (OperatingSystem.IsWindows()) return ReadWindows(pid);
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         var root = "/proc/" + pid;
+        var fields = ReadLinuxStat(root);
+        var uid = File.ReadLines(root + "/status").Single(line => line.StartsWith("Uid:", StringComparison.Ordinal)).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[2];
+        var image = File.ResolveLinkTarget(root + "/exe", true)?.FullName ?? throw new IOException("Process image unavailable.");
+        return new(pid, LinuxCreationId(fields), Path.GetFullPath(image), uid, fields[3], uid == "0");
+    }
+
+    internal static RuntimePayloadStart CapturePayloadStart(int pid)
+    {
+        string? creationId = null;
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var process = OpenProcess(0x1000, false, pid);
+                if (!process.IsInvalid && GetProcessTimes(process, out var created, out _, out _, out _))
+                    creationId = WindowsCreationId(created);
+            }
+            else if (OperatingSystem.IsLinux())
+                creationId = LinuxCreationId(ReadLinuxStat("/proc/" + pid));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        return new(pid, creationId);
+    }
+
+    private static string[] ReadLinuxStat(string root)
+    {
         var stat = File.ReadAllText(root + "/stat");
         var fields = stat[(stat.LastIndexOf(')') + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (fields.Length < 20) throw new InvalidDataException("Process identity unavailable.");
-        var uid = File.ReadLines(root + "/status").Single(line => line.StartsWith("Uid:", StringComparison.Ordinal)).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[2];
-        var image = File.ResolveLinkTarget(root + "/exe", true)?.FullName ?? throw new IOException("Process image unavailable.");
-        var boot = File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim();
-        return new(pid, boot + ":" + fields[19], Path.GetFullPath(image), uid, fields[3], uid == "0");
+        return fields;
     }
+
+    private static string LinuxCreationId(string[] fields) =>
+        File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim() + ":" + fields[19];
+
+    private static string WindowsCreationId(long created) => created.ToString(System.Globalization.CultureInfo.InvariantCulture);
     public static bool StillMatches(RuntimeIdentity identity)
     {
         try { return Read(identity.Pid) == identity; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception) { return false; }
     }
+
+    // A payload can replace its executable with exec() without changing its process lifetime.
+    internal static bool HasSamePayloadStart(RuntimeIdentity identity) =>
+        CapturePayloadStart(identity.Pid).CreationId is { } creationId && creationId == identity.CreationId;
 
     [SupportedOSPlatform("windows")]
     private static RuntimeIdentity ReadWindows(int pid)
@@ -77,7 +110,7 @@ public static class RuntimeIdentities
         if (!OpenProcessToken(process, 8, out var token)) throw new UnauthorizedAccessException("Cannot inspect process owner.");
         using (token)
         using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-            return new(pid, created.ToString(System.Globalization.CultureInfo.InvariantCulture), Path.GetFullPath(image.ToString()), identity.User!.Value, session.ToString(), IsEnabledAdministrator(token));
+            return new(pid, WindowsCreationId(created), Path.GetFullPath(image.ToString()), identity.User!.Value, session.ToString(), IsEnabledAdministrator(token));
     }
     [SupportedOSPlatform("windows")]
     private static bool IsEnabledAdministrator(SafeAccessTokenHandle token)

@@ -19,7 +19,7 @@ wait_runtime() {
     echo "Runtime did not report supervised completion" >&2
     return 1
 }
-printf '#!/bin/sh\nprintf "UE_DT_FAKE_GAME_OK\\n" > runtime-marker.txt\n' > "$root/game/game.sh"
+printf '#!/bin/sh\nprintf "UE_DT_FAKE_GAME_OK\\n" > runtime-marker.txt\nsleep 5\n' > "$root/game/game.sh"
 chmod +x "$root/game/game.sh"
 "$launcher" generate-signing-key --private-key "$root/sign.pem" --public-key "$root/public.pem" > "$root/key.log"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$root/tls.key" -out "$root/tls.crt" -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1

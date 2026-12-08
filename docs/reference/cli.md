@@ -11,6 +11,7 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `gui`, `--gui`, `--cli` | GUI는 `--config`로 화면 설정을 지정합니다. `--cli` 뒤 기본 명령은 `run`입니다. `--build-info`는 실제 에디션·버전·커밋을 조회합니다. |
 | `list`, `status` | 등록된 portable 또는 관리형 설정의 조회 전용 명령. `--config`, `--format text\|json`. [출력 계약](#클라이언트-조회) |
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
+| `--active-launcher-path [--config <설정>]` | 고정 portable 실행 파일에서 서명·파일 목록·활성 확인 기록을 검증한 뒤 활성 실행 파일의 절대 경로 한 줄을 출력합니다. 확인할 수 없으면 종료 1과 표준 오류를 반환합니다. |
 | `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정하고 `--layout short\|versioned\|simple`로 구조를 선택합니다. 이미 설치된 배포의 `--move-installed`는 같은 서명 배포를 대상 폴더에 다시 설치하고 검증한 뒤 설정을 전환합니다. 기존 설치와 사용자 데이터는 보관합니다. [Windows](../clients/windows.md#프로젝트-설치-위치) · [Linux](../clients/linux.md#설치-위치-변경) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
 | `doctor`, `diagnostics export` | `doctor --config`는 설정과 설치 상태를 읽으며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 기본 저장 위치는 사용자 로컬 앱 데이터 또는 문서의 `DT Launcher Diagnostics`입니다. `--output`으로 보호 폴더 밖의 기존 경로에 새 파일을 지정할 수 있습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
@@ -22,6 +23,12 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `service`, `scheduled-check` | portable service는 `--interval` 또는 `--once`, 관리형은 `--once`. scheduled-check는 명시 설정된 조회 전용 한 회차입니다. [운영 모드](../clients/managed.md#서비스-실행과-예약-점검) |
 
 Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`을 사용합니다. 별도 UTF-8 리더에 텍스트 파이프를 연결하면 런처 자식의 환경에 `UE_DT_OUTPUT_ENCODING=utf-8`을 지정합니다. `--error-details`는 정제된 예외 타입 체인을 표시합니다. [파이프와 저장](../clients/windows.md#powershell-출력)
+
+1.1.6 이상의 고정 portable 실행 파일에서 `list`, `status`, `doctor`, `install-location show`를 호출하면 확인된 활성 슬롯에서 같은 인수와 작업 폴더로 실행합니다. 대기 중인 런처의 시험 시작과 적용은 호출하지 않습니다. 활성 슬롯을 확인할 수 없으면 고정 실행 파일이 조회를 처리합니다. `doctor --update-folder`는 항상 호출한 실행 파일이 처리합니다.
+
+기존 고정 실행 파일의 버전은 `--version`, 검증 후 선택된 빌드는 `--build-info`로 확인하세요. 구형 고정 실행 파일에서 `status`를 지원하지 않으면 승인된 1.1.6 이상 고정 실행 파일을 준비한 뒤 같은 설정으로 조회하세요. 설치 후 `--active-launcher-path`를 실행하면 활성 슬롯의 위치를 확인할 수 있습니다.
+
+`run`은 시작 직후 앱과 후손이 모두 종료되면 앱 종료 코드가 0이어도 종료 1과 `FAIL`을 반환합니다. 런처는 단조 시계로 유예 기한에 맞춰 생존을 조회합니다. 유예 뒤에도 계열이 살아 있음을 확인하면 `OK`를 표시하며, 확인 결과를 받기 전에 계열이 종료되었더라도 이후 종료는 로그에 기록합니다. 운영체제 스케줄 지연 등으로 기한의 생존을 확인하지 못했고 종료만 발견하면 `WARN` 한 줄과 종료 0을 반환합니다. GUI에는 `시작됨(확인 지연)`으로 표시합니다. 시작 전에 사용자가 취소하면 `CANCELLED`와 종료 130을 반환합니다. 내부 요청이 시간 초과되면 `TIMEOUT`과 종료 1을 반환합니다. UE 또는 Pixel Streaming 준비 여부는 해당 앱에서 확인하세요. 경고나 실패 결과의 `attempt`와 `log`로 상세를 찾을 수 있습니다. 로그 쓰기가 차단된 경우 `log=-`가 표시됩니다.
 
 `list`, `status`, `install-location show`, `operation status`, `doctor`의 `--output <파일>`은 표준 출력으로 보낼 결과를 UTF-8 파일에 저장하고 저장 위치를 표준 출력에 표시합니다. 읽을 수 있는 설정이 필요합니다. 작업 상태를 파일에 저장할 때는 `--config`를 지정합니다. 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더에서 새 파일 이름을 사용하세요. 오류 메시지는 표준 오류로 나오고 판정은 종료 코드로 확인합니다.
 

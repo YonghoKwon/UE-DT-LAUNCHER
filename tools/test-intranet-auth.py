@@ -221,7 +221,7 @@ def main():
                 package.write(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe", entry)
             else:
                 service_entry = SERVICE_ENTRY if args.service_proof else ''
-                package.writestr(entry, '#!/bin/sh\n'+service_entry+'sleep "${1:-0}"\nprintf "UE_DT_FAKE_GAME_OK\\n" > runtime-marker.txt\n')
+                package.writestr(entry, '#!/bin/sh\n'+service_entry+'sleep "${1:-5}"\nprintf "UE_DT_FAKE_GAME_OK\\n" > runtime-marker.txt\n')
             if args.service_proof:
                 package.write(PAYLOAD, PAYLOAD_NAME)
             package.writestr("version.txt", version)
@@ -266,7 +266,7 @@ def main():
     # This fixture verifies versioned release paths, including the service selection proof.
     config.pop("portableShortInstallRoot", None)
     config.update(versionPolicy="exact", requestedVersion="1.0.0", installDir=str(client / "apps"), stateRootDir=str(client / "state"),
-                  launchArguments=["/c", "echo UE_DT_FAKE_GAME_OK>runtime-marker.txt"] if os.name == "nt" else [])
+                  launchArguments=["/c", "echo UE_DT_FAKE_GAME_OK>runtime-marker.txt & ping -n 6 127.0.0.1 > nul"] if os.name == "nt" else [])
     if args.gui_download_proof: config['performance']={'resumeCacheBytes':256*1024*1024}
     harness_lock=FixtureHarnessLock(root) if args.prepare_gui else None
     if harness_lock is not None:harness_lock.__enter__()
@@ -358,6 +358,7 @@ http {{
             run(launcher, "run", "--config", client / "config.json", "--repair")
             if target.read_text(encoding='utf-8') != "2.0.0":
                 raise RuntimeError("Repair did not restore the expected contents")
+            wait_runtime(runtime, 15)
         if args.install_location_proof:
             from install_location_fixture import prove_install_location
             prove_install_location(run, launcher, str(Path(args.developer_launcher).resolve()), root, config, platform, env, port)

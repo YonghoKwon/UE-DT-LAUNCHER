@@ -29,7 +29,7 @@ internal sealed record LauncherUiOperationContext(bool Managed, string ProjectId
 internal sealed record LauncherUiOperationResult(LauncherConfig Config, ReleaseSelection? Selection,
     ManagedProjectStatus Status, RuntimeObservation? Runtime,LauncherUiCompletion Completion=LauncherUiCompletion.Checked,
     LauncherUiPostCommitFailure? FollowUpFailure=null, Task? SupervisorExited = null,
-    DirectManifestLaunchIdentity? DirectManifest = null);
+    DirectManifestLaunchIdentity? DirectManifest = null, RuntimeLaunchWarning? LaunchWarning = null);
 internal sealed record LauncherUiPostCommitFailure(string Stage,Exception Error);
 internal enum LauncherUiCompletion{Checked,Completed,CommittedLaunchSkipped,CommittedRefreshRequired}
 internal enum LauncherTroubleshootAction { OfferInstall, Complete, Repair }
@@ -126,8 +126,8 @@ internal static class LauncherUiOperations
             !string.Equals(directManifest.Version, installation.Status.InstalledVersion, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("점검한 배포와 설치 버전이 다릅니다. 상태를 다시 확인해 주세요.");
         // Ticket creation reads and writes the locked runtime state synchronously.
-        var supervisor = await Task.Run(() => RuntimeLauncher.LaunchAsync(config, token, directManifest), token);
-        var supervisorExited = ObserveSupervisorExitAsync(supervisor);
+        var launch = await Task.Run(() => RuntimeLauncher.LaunchWithObservationAsync(config, token, directManifest), token);
+        var supervisorExited = ObserveSupervisorExitAsync(launch.Supervisor);
         var tracked = context with { Selection = config.SelectedRelease };
         try
         {
@@ -140,7 +140,7 @@ internal static class LauncherUiOperations
             runtime = new(RuntimeState.Unknown, "runtime-observation-unavailable", "프로그램 실행 상태를 다시 확인해 주세요.");
         }
         return installation with { Selection = config.SelectedRelease, Runtime = runtime,
-            Completion = LauncherUiCompletion.Completed, SupervisorExited = supervisorExited };
+            Completion = LauncherUiCompletion.Completed, SupervisorExited = supervisorExited, LaunchWarning = launch.Warning };
     }
 
     internal static async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context,
@@ -258,11 +258,17 @@ internal static class LauncherUiOperations
             response.ThrowIfFailed();BindManagedSelection(context,config,response);
             RuntimeObservation? runtime=null;
             Task? supervisorExited = null;
+            RuntimeLaunchWarning? launchWarning = null;
             var committed=response.InstallationCommitted==true || response.Operation?.Phase=="Completed";
             var completed=token.IsCancellationRequested?LauncherUiCompletion.CommittedLaunchSkipped:LauncherUiCompletion.Completed;
             if(launch&&!token.IsCancellationRequested)
             {
-                try{supervisorExited = ObserveSupervisorExitAsync(await ManagedAppLauncher.LaunchAsync(config,token));}
+                try
+                {
+                    var started = await ManagedAppLauncher.LaunchWithObservationAsync(config, token);
+                    supervisorExited = ObserveSupervisorExitAsync(started.Supervisor);
+                    launchWarning = started.Warning;
+                }
                 catch(OperationCanceledException)when(committed){completed=LauncherUiCompletion.CommittedLaunchSkipped;}
                 catch(Exception error)when(committed)
                 {return CommittedFailure(config,response.ProjectStatus,"Launch",error);}
@@ -272,7 +278,7 @@ internal static class LauncherUiOperations
             try {var observed=await client.SendRuntimeAsync("runtime-inspect",config);observed.ThrowIfFailed();runtime=observed.Runtime;}
             catch(Exception)when(committed){return new(config,config.SelectedRelease,response.ProjectStatus!,null,LauncherUiCompletion.CommittedRefreshRequired);}
             return new(config,config.SelectedRelease,response.ProjectStatus ?? throw new InvalidDataException("설치 상태를 확인할 수 없습니다."),
-                runtime,completed, SupervisorExited: supervisorExited);
+                runtime,completed, SupervisorExited: supervisorExited, LaunchWarning: launchWarning);
         }
         return await Task.Run(async ()=>
         {
@@ -311,7 +317,7 @@ internal static class LauncherUiOperations
                             : BackupManager.List(config.BackupDir).Count > 0),
                     RuntimeStore.Observe(config),
                     token.IsCancellationRequested ? LauncherUiCompletion.CommittedLaunchSkipped : LauncherUiCompletion.Completed,
-                    SupervisorExited: supervisorExited);
+                    SupervisorExited: supervisorExited, LaunchWarning: engine.LaunchWarning);
             }
             catch (Exception error) when (engine.InstallationCommitted)
             {

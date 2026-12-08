@@ -71,11 +71,16 @@ public static partial class Program
         }
         try
         {
-            if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit)) return updateExit;
+            if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit, powershell)) return updateExit;
         }
         catch (LauncherConfigActivationException ex) when (OperatingSystem.IsWindows())
         {
             return ShowWindowsStartupFailure(ex, null);
+        }
+        if (args.FirstOrDefault() == "--active-launcher-path")
+        {
+            Console.Error.WriteLine("확인된 활성 런처를 찾지 못했습니다. --active-launcher-path [--config <설정>]을 사용하세요.");
+            return 1;
         }
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["doctor", .. var doctor] &&
             Has(doctor, "--update-folder"))
@@ -184,6 +189,25 @@ public static partial class Program
 
     internal static string ClientConfigPath(string[] args) =>
         Get(CliArgs(args, Has(args, "--cli")), "--config") ?? LauncherSlotPaths.Default("launcher.config.json");
+
+    internal static bool RequestsActiveLauncherPath(string[] args) =>
+        args is ["--active-launcher-path"] ||
+        args is ["--active-launcher-path", "--config", var path] && !string.IsNullOrWhiteSpace(path) &&
+        !path.StartsWith("--", StringComparison.Ordinal);
+
+    internal static string? SlotQuery(string[] args)
+    {
+        if (StartsGui(args) || Has(args, "--gui") || Has(args, "--help") || Has(args, "-h")) return null;
+        var cli = CliArgs(args, Has(args, "--cli"));
+        return cli.FirstOrDefault()?.ToLowerInvariant() switch
+        {
+            "status" => "status",
+            "list" => "list",
+            "doctor" when !Has(cli, "--update-folder") => "doctor",
+            "install-location" when cli.ElementAtOrDefault(1) == "show" => "install-location",
+            _ => null
+        };
+    }
 
     // Returns true when running on Linux with neither X11 (DISPLAY) nor Wayland (WAYLAND_DISPLAY) available.
     internal static bool GuiUnavailable(bool isLinux, string? display, string? wayland)
@@ -309,6 +333,11 @@ public static partial class Program
             var supportId = CliErrors.Write(Console.Error, ex, Has(args, "--error-details"), multiline: OperatingSystem.IsLinux());
             CrashReporter.Report(ex, "cli-arguments:" + supportId);
             return ex.ExitCode;
+        }
+        catch (RuntimeLaunchFailedException ex)
+        {
+            Console.Error.WriteLine(ex.FormatResult());
+            return 1;
         }
         catch (Exception ex)
         {

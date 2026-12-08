@@ -22,7 +22,9 @@ public sealed class RuntimeRecord
     public RuntimeDataPlan? RuntimeData { get; set; }
     public string? Origin { get; set; }
     public int? PayloadPid { get; set; }
+    public string? PayloadCreationId { get; set; }
     public RuntimeIdentity? PayloadIdentity { get; set; }
+    public bool? LegacyPayloadIdentityUnresolved { get; set; }
 }
 public sealed class RuntimeBlockedException(RuntimeObservation observation) : InvalidOperationException(observation.Message)
 {
@@ -92,6 +94,9 @@ public static class RuntimeStore
             throw new InvalidDataException("Incomplete runtime identity.");
         if (value.State == RuntimeState.LaunchPending && value.Origin == "supervised") return;
         if (value.Host is null || (value.PayloadIdentity is not null && !ValidIdentity(value.PayloadIdentity))) throw new InvalidDataException("Missing runtime host.");
+        if (value.PayloadCreationId is { } creation && (value.PayloadPid is not > 0 || creation.Length is 0 or > 100 ||
+            value.PayloadIdentity is { } payload && (payload.Pid != value.PayloadPid || payload.CreationId != creation)))
+            throw new InvalidDataException("Payload creation identity mismatch.");
         if (value.State == RuntimeState.Running && value.Origin == "supervised") return;
         if (value.State == RuntimeState.Quiescent && value.Origin == "supervisor-completed") return;
         throw new InvalidDataException("Inconsistent runtime state.");
@@ -181,25 +186,77 @@ public static class RuntimeStore
         record.State=RuntimeState.Quiescent;record.Origin="launch-aborted";Write(config,record);
     }
 
-    public static void Report(LauncherConfig config, RuntimeLaunchTicket ticket, RuntimeIdentity peer, bool completed, int? payloadPid = null)
+    public static void Report(LauncherConfig config, RuntimeLaunchTicket ticket, RuntimeIdentity peer, bool completed,
+        int? payloadPid = null, string? payloadCreationId = null, bool payloadStartCaptured = false)
     {
+        var legacyPidOnly = !completed && !payloadStartCaptured && payloadCreationId is null && payloadPid is > 0;
+        // Old hosts cannot send a start stamp. Take the snapshot before waiting on the state lock.
+        var legacyPayload = legacyPidOnly ? VerifyPayloadIdentity(payloadPid!.Value, null, peer.Owner) : null;
         using var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
         var record = Authenticate(config, ticket);
         if (record.Host != peer || !RuntimeIdentities.StillMatches(peer)) throw new UnauthorizedAccessException("Runtime report peer mismatch.");
         if (record.State == RuntimeState.Quiescent && completed) return; // lost ACK: idempotent only for this authenticated host/attempt
         if (record.State is not (RuntimeState.LaunchPending or RuntimeState.Running)) throw new InvalidOperationException("Runtime attempt cannot transition.");
         if (completed && record.State != RuntimeState.Running) throw new InvalidOperationException("Unstarted runtime cannot report completion.");
-        record.State = completed ? RuntimeState.Quiescent : RuntimeState.Running; record.PayloadPid = payloadPid ?? record.PayloadPid;
+        record.State = completed ? RuntimeState.Quiescent : RuntimeState.Running;
+        if (completed) record.LegacyPayloadIdentityUnresolved = false;
         if (!completed && payloadPid.HasValue)
         {
-            try
+            if (payloadPid <= 0 || payloadCreationId is { Length: 0 or > 100 })
+                throw new InvalidDataException("Invalid payload start identity.");
+            if (legacyPidOnly)
             {
-                var payload = RuntimeIdentities.Read(payloadPid.Value);
-                if (payload.Owner == peer.Owner) record.PayloadIdentity = payload;
+                if (record.PayloadPid is null)
+                {
+                    record.PayloadPid = payloadPid;
+                    record.PayloadCreationId = legacyPayload?.CreationId;
+                    record.PayloadIdentity = legacyPayload;
+                    record.LegacyPayloadIdentityUnresolved = legacyPayload is null;
+                }
+                else if (record.PayloadPid != payloadPid)
+                    throw new InvalidDataException("Payload PID changed within the same attempt.");
+                // A retry must never bind a PID that could have been reused since the first report.
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { /* fast root exit; family remains supervised */ }
+            else
+            {
+                if (record.PayloadCreationId is not null &&
+                    (record.PayloadPid != payloadPid || record.PayloadCreationId != payloadCreationId))
+                    throw new InvalidDataException("Payload start identity changed within the same attempt.");
+                if (record.PayloadIdentity is { } previous &&
+                    (previous.Pid != payloadPid || payloadCreationId is not null && previous.CreationId != payloadCreationId))
+                    record.PayloadIdentity = null;
+                record.PayloadPid = payloadPid;
+                record.PayloadCreationId = payloadCreationId;
+                record.LegacyPayloadIdentityUnresolved = false;
+                if (payloadCreationId is not null && record.PayloadIdentity is null)
+                    record.PayloadIdentity = VerifyPayloadIdentity(payloadPid.Value, payloadCreationId, peer.Owner);
+            }
         }
         record.Origin = completed ? "supervisor-completed" : "supervised"; Write(config, record);
+    }
+
+    private static RuntimeIdentity? VerifyPayloadIdentity(int pid, string? expectedCreationId, string owner)
+    {
+        try
+        {
+            var payload = RuntimeIdentities.Read(pid);
+            return payload.Owner == owner && (expectedCreationId is null || payload.CreationId == expectedCreationId) &&
+                RuntimeIdentities.CapturePayloadStart(pid).CreationId == payload.CreationId ? payload : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    }
+
+    public static void ReportSpawnFailure(LauncherConfig config, RuntimeLaunchTicket ticket, RuntimeIdentity peer)
+    {
+        using var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
+        var record = Authenticate(config, ticket);
+        if (record.Host != peer || !RuntimeIdentities.StillMatches(peer) || record.PayloadPid is not null)
+            throw new UnauthorizedAccessException("Runtime spawn failure peer or payload mismatch.");
+        if (record.State == RuntimeState.Quiescent && record.Origin == "supervisor-completed") return;
+        if (record.State != RuntimeState.LaunchPending) throw new InvalidOperationException("Launch has already committed.");
+        record.State = RuntimeState.Quiescent;
+        record.Origin = "supervisor-completed";
+        Write(config, record);
     }
     private static RuntimeRecord Authenticate(LauncherConfig config, RuntimeLaunchTicket ticket)
     {
@@ -240,7 +297,11 @@ public static class RuntimeStore
         RuntimeRecord? record = null;
         try { record = Read(config); } catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException) { }
         if (record?.State != RuntimeState.Quiescent && record?.Host is not null && RuntimeIdentities.StillMatches(record.Host)) throw new RuntimeBlockedException(Observe(config));
-        if (record?.PayloadIdentity is not null && RuntimeIdentities.StillMatches(record.PayloadIdentity))
+        if (record is { State: not RuntimeState.Quiescent, PayloadPid: > 0, PayloadIdentity: null, PayloadCreationId: null } &&
+            record.LegacyPayloadIdentityUnresolved != false)
+            throw new RuntimeBlockedException(new(RuntimeState.Unknown, "payload-identity-unverified",
+                "프로그램이 실행 중일 수 있어 실행 상태를 복구할 수 없습니다. 관리자에게 문의해 주세요."));
+        if (record?.PayloadIdentity is { } payload && RuntimeIdentities.HasSamePayloadStart(payload))
             throw new RuntimeBlockedException(new(RuntimeState.Running,"payload-still-running","실행 중—프로그램을 종료한 뒤 다시 시도해 주세요."));
         if (!config.IsManagedDeployment && record?.Requester is not null && record.Requester.Owner != actor.Owner) throw new UnauthorizedAccessException("Runtime belongs to another owner.");
         // Explicit operator maintenance acknowledgement, NOT OS-proven family termination.

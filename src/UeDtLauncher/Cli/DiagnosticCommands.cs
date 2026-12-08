@@ -105,6 +105,8 @@ public static partial class Program
         return 0;
     }
 
+    internal static string QueryDoctorConfigPath(string[] args) => Get(args, "--config") ?? DoctorDefaultConfig();
+
     private static string DoctorDefaultConfig()
     {
         var conventional = LauncherSlotPaths.Default("launcher.config.json");

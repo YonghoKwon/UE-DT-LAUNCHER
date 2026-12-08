@@ -76,7 +76,7 @@ internal static class LauncherUpdateStartup
     internal static bool WantsGui(string[] args) =>
         Program.StartsGui(args.Length >= 3 && args[0] == SlotArgument ? args[3..] : args);
 
-    internal static bool TryEnter(ref string[] args, out int exit)
+    internal static bool TryEnter(ref string[] args, out int exit, bool powershell = false)
     {
         exit = 0;
         var executable = Environment.ProcessPath;
@@ -104,8 +104,10 @@ internal static class LauncherUpdateStartup
 
         var gui = Program.StartsGui(args);
         var buildInfo = args.SequenceEqual(["--build-info"]);
+        var activePath = Program.RequestsActiveLauncherPath(args);
         var cli = OperatingSystem.IsLinux() && !gui && Program.StartsClientRun(args);
-        var applicable = OperatingSystem.IsWindows() && gui || cli || buildInfo;
+        var query = Program.SlotQuery(args);
+        var applicable = OperatingSystem.IsWindows() && gui || cli || buildInfo || activePath || query is not null;
         // A damaged or unconfirmed candidate is never allowed to stage updates in its own directory.
         if (!applicable || fromSlot && buildInfo || location is not null && !fromSlot) return false;
 
@@ -116,8 +118,8 @@ internal static class LauncherUpdateStartup
             if (!string.Equals(Path.GetFileName(executable), update.ExecutableName, StringComparison.Ordinal)) return false;
             var configPath = gui || buildInfo && OperatingSystem.IsWindows()
                 ? LauncherStartupOptions.Discover(Program.GuiArgs(args), baseDirectory: _root).ConfigPath
-                : Program.ClientConfigPath(args);
-            if (!buildInfo) _diagnosticConfigPath = Path.GetFullPath(configPath);
+                : query == "doctor" ? Program.QueryDoctorConfigPath(args) : Program.ClientConfigPath(args);
+            if (!buildInfo && !activePath && query is null) _diagnosticConfigPath = Path.GetFullPath(configPath);
             _managed = IsManagedRoot(_root);
             if (!File.Exists(configPath))
             {
@@ -177,6 +179,18 @@ internal static class LauncherUpdateStartup
                 Program.MachineStdout().Write(output);
                 return true;
             }
+            if (activePath)
+            {
+                var state = update.ReadState();
+                var verifiedPath = UseKnownSlot(update.ConfirmedSlots(state).Where(slot => slot == state.Active), (slot, token) =>
+                {
+                    update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                    return update.Executable(slot);
+                });
+                if (verifiedPath is null) return false;
+                Program.MachineStdout().WriteLine(verifiedPath);
+                return true;
+            }
 
             if (fromSlot)
             {
@@ -186,6 +200,19 @@ internal static class LauncherUpdateStartup
             }
             phase = LauncherUpdateReason.StateRead;
             var initial = update.ReadState();
+            if (query is not null)
+            {
+                var queryArgs = args;
+                using var delegated = UseKnownSlot(update.ConfirmedSlots(initial).Where(slot => slot == initial.Active), (slot, token) =>
+                {
+                    update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
+                    return Start(update.Executable(slot), queryArgs, "active", powershell: powershell);
+                });
+                if (delegated is null) return false;
+                delegated.WaitForExit();
+                exit = delegated.ExitCode;
+                return true;
+            }
             var configBoundShortcut = gui && OperatingSystem.IsWindows();
             var activationConfig = configBoundShortcut ? configPath : null;
             // A slot built before direct-start binding still honors the explicit shortcut entry.
@@ -733,7 +760,8 @@ internal static class LauncherUpdateStartup
         return process.ExitCode;
     }
 
-    private static Process Start(string executable, string[] args, string mode, string? attempt = null, bool redirectOutput = false)
+    private static Process Start(string executable, string[] args, string mode, string? attempt = null,
+        bool redirectOutput = false, bool powershell = false)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -741,6 +769,7 @@ internal static class LauncherUpdateStartup
             RedirectStandardOutput = redirectOutput,
             RedirectStandardError = redirectOutput
         };
+        if (powershell) start.ArgumentList.Add("--powershell");
         start.ArgumentList.Add(SlotArgument);
         start.ArgumentList.Add(mode);
         start.ArgumentList.Add(attempt ?? Guid.NewGuid().ToString("N"));

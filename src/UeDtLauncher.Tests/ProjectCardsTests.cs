@@ -356,6 +356,21 @@ public sealed class ProjectCardsTests
         Assert.Equal("프로그램 A — 실행 중", AutomationProperties.GetName(fixture.Find<Border>("program-card-a")));
     }
 
+    [AvaloniaFact]
+    public async Task MissedLaunchObservationShowsAWarningOnTheProjectCards()
+    {
+        using var fixture = new Fixture();
+        fixture.Backend.LaunchWarning = new RuntimeLaunchWarning(Guid.NewGuid().ToString("N"), null);
+        await fixture.Refresh();
+        Assert.Equal("실행", AutomationProperties.GetName(fixture.Find<Button>("card-action-b")));
+        Click(fixture.Find<Button>("card-action-b"));
+        await WaitFor(() => fixture.Backend.Launches == 1 && !fixture.Model.Running);
+        var notice = fixture.Find<TextBlock>("card-permission-notice");
+        Assert.True(notice.IsEffectivelyVisible);
+        Assert.Contains("시작됨(확인 지연)", notice.Text);
+        Assert.DoesNotContain(fixture.Texts(), line => line.Contains("실행 실패"));
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1008,6 +1023,7 @@ public sealed class ProjectCardsTests
         public ReleaseSelection? ExecutedSelection { get; private set; }
         public bool ExecutedRepair { get; private set; }
         public ReleaseSelection? LaunchedSelection { get; private set; }
+        public RuntimeLaunchWarning? LaunchWarning { get; set; }
         private readonly HashSet<ReleaseSelection> _installed = [];
 
         public async Task<LauncherUiOperationResult> CheckAsync(LauncherUiOperationContext context, LauncherConfig config,
@@ -1095,8 +1111,9 @@ public sealed class ProjectCardsTests
             LaunchedSelection = context.Selection;
             return Task.FromResult(installation with
             {
-                Runtime = new(RuntimeState.Running, "fixture", "fixture"),
-                Completion = LauncherUiCompletion.Completed
+                Runtime = new(LaunchWarning is null ? RuntimeState.Running : RuntimeState.Quiescent, "fixture", "fixture"),
+                Completion = LauncherUiCompletion.Completed,
+                LaunchWarning = LaunchWarning
             });
         }
 

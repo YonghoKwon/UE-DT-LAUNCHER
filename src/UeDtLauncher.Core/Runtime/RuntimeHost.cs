@@ -22,14 +22,14 @@ public static class RuntimeHost
             NativeProcessFamily.PrepareHost();
             var identity = RuntimeIdentities.Current();
             RuntimeHostRequest launch;
-            async Task<ManagedAgentResponse> Send(string command, int? pid = null)
+            async Task<ManagedAgentResponse> Send(string command, RuntimePayloadStart? payloadStart = null)
             {
                 // Restart/busy is retried without abandoning supervision or killing payloads.
                 while (true)
                 {
                     try
                     {
-                        var result = await new ManagedAgentClient(session.AgentEndpoint).SendRuntimeAsync(command, session.Config, session.Ticket, pid);
+                        var result = await new ManagedAgentClient(session.AgentEndpoint).SendRuntimeAsync(command, session.Config, session.Ticket, payloadStart: payloadStart);
                         if (result.Success) return result;
                         if (result.Status != "busy") throw new InvalidOperationException("Runtime registration/report was rejected.");
                     }
@@ -41,15 +41,67 @@ public static class RuntimeHost
                 launch = (await Send("launch-attach")).RuntimeLaunch ?? throw new InvalidDataException("Missing authorized launch.");
             else launch = RuntimeStore.Attach(session.Config, session.Ticket, identity, Environment.ProcessPath!);
             launch = RuntimeDataPolicy.PrepareHost(launch, identity);
-            var result = NativeProcessFamily.Run(launch, pid =>
+            // Legacy callers expect the first acknowledgement immediately after spawn.
+            var grace = session.GraceSeconds;
+            using var stderr = grace is null ? null : new RuntimeStderr();
+            Task? startedReport = null;
+            Task? observedReport = null;
+            var familyEnded = 0;
+            async Task ReportStartedAsync(RuntimePayloadStart payload)
             {
-                if (session.AgentEndpoint is not null) Send("launch-started", pid).GetAwaiter().GetResult();
-                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, pid);
-                Emit(new { state="started", pid });
-            });
+                if (session.AgentEndpoint is not null) await Send("launch-started", payload);
+                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, payload.Pid, payload.CreationId, payloadStartCaptured: true);
+            }
+            async Task PublishObservationAsync(int pid)
+            {
+                await startedReport!;
+                if (Volatile.Read(ref familyEnded) == 0) Emit(new { state = "observed", pid });
+            }
+            RuntimeFamilyResult result;
+            try
+            {
+                result = NativeProcessFamily.Run(launch, pid =>
+                {
+                    // Capture before the native wait loop can reap the root and release its PID.
+                    var payload = RuntimeIdentities.CapturePayloadStart(pid);
+                    if (grace is null)
+                    {
+                        ReportStartedAsync(payload).GetAwaiter().GetResult();
+                        Emit(new { state = "started", pid });
+                    }
+                    // The Agent or runtime-state write can stall while the family stays alive.
+                    // Begin native sampling without waiting for that acknowledgement.
+                    else startedReport = Task.Run(() => ReportStartedAsync(payload));
+                }, TimeSpan.FromSeconds(Math.Clamp(grace ?? 0, 0, 15)), grace is null ? null : pid =>
+                {
+                    observedReport = PublishObservationAsync(pid);
+                }, stderr);
+            }
+            catch (RuntimeSpawnException error)
+            {
+                var nativeError = error.NativeError;
+                var logPath = RuntimeAttemptLog.Write(session.Ticket.AttemptId, $"state=spawn-failed nativeError={nativeError}", "");
+                try
+                {
+                    if (session.AgentEndpoint is not null) await Send("launch-spawn-failed");
+                    else RuntimeStore.ReportSpawnFailure(session.Config, session.Ticket, identity);
+                }
+                finally { Emit(new { state = "spawn-failed", nativeError, logPath }); }
+                return 1;
+            }
+            Volatile.Write(ref familyEnded, 1);
+            if (startedReport is not null) await startedReport;
+            if (observedReport is not null) await observedReport;
+            // Completion carries the live sample's proof even if registration delayed publishing it.
+            var outcome = result.GraceSurvived ? "completed" : result.ExitObservationLate ? "observation-missed" : "early-exit";
+            var observationReason = outcome == "observation-missed" ? " reason=grace-sample-missed" : "";
+            var log = stderr is null ? null : RuntimeAttemptLog.Write(session.Ticket.AttemptId,
+                $"state={outcome}{observationReason} exit={result.RootExitCode} signal={result.RootSignal?.ToString() ?? "-"} " +
+                $"rootPid={result.RootPid} reaped={result.ReapedProcesses}", stderr.Tail());
             if (session.AgentEndpoint is not null) await Send("launch-complete");
             else RuntimeStore.Report(session.Config, session.Ticket, identity, true);
-            Emit(new { state="completed", result }); return 0;
+            Emit(new { state = "completed", result, logPath = log });
+            return 0;
         }
         catch (Exception ex)
         {

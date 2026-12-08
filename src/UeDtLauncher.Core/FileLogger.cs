@@ -67,7 +67,7 @@ public sealed class FileLogger
             DiagnosticRedactor.RedactNullable(version),
             durationMs,
             exception?.GetType().Name);
-        var human = $"{timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{level}] [{safeStage}] {safeMessage}{Environment.NewLine}";
+        var human = $"{Timestamp(timestamp)} [{level}] [{safeStage}] {safeMessage}{Environment.NewLine}";
         var json = JsonSerializer.Serialize(record, JsonFiles.Options) + Environment.NewLine;
         lock (_gate)
         {
@@ -75,6 +75,9 @@ public sealed class FileLogger
             TryAppend(CurrentJsonLogPath, json);
         }
     }
+
+    public static string Timestamp(DateTimeOffset instant) => FormattableString.Invariant(
+        $"{instant.ToLocalTime():O} UTC={instant.ToUniversalTime():O}");
 
     private string ResolveCurrentPath(string extension)
     {
@@ -145,8 +148,10 @@ public static partial class DiagnosticRedactor
         if (node is JsonObject obj)
             foreach (var pair in obj.ToArray())
             {
-                if (pair.Value is JsonValue scalar && scalar.TryGetValue<string>(out var text))
-                    obj[pair.Key] = SensitiveNamePattern().IsMatch(pair.Key) ? "<redacted>" : Redact(text);
+                if (SensitiveNamePattern().IsMatch(pair.Key))
+                    obj[pair.Key] = "<redacted>";
+                else if (pair.Value is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+                    obj[pair.Key] = Redact(text);
                 else RedactNode(pair.Value);
             }
         else if (node is JsonArray array)
@@ -178,13 +183,13 @@ public static partial class DiagnosticRedactor
 
     [GeneratedRegex("(?i)(authorization\\s*[:=]\\s*bearer\\s+|bearer\\s+)[A-Za-z0-9._~+/=-]+")]
     private static partial Regex BearerPattern();
-    [GeneratedRegex("(?i)(https?://)[^/@\\s]+@")]
+    [GeneratedRegex("(?i)((?:https?|wss?)://)[^/@\\s]+@")]
     private static partial Regex UrlUserInfoPattern();
-    [GeneratedRegex("(?i)(\"(?:token|password|passcode|authorization|privateKeyPem|challenge|signature|signature-input)\"\\s*:\\s*)\"(?:\\\\.|[^\"\\\\])*\"")]
+    [GeneratedRegex("(?i)(\"(?:token|password|passcode|authorization|privateKeyPem|challenge|signature|signature-input)\"\\s*:\\s*)(?:\"(?:\\\\.|[^\"\\\\])*\"|(?:-?[0-9]+(?:\\.[0-9]+)?(?:e[+-]?[0-9]+)?|true|false|null)(?![\\w.+-]))")]
     private static partial Regex SensitiveJsonPattern();
     [GeneratedRegex("(?im)((?:authorization|signature(?:-input)?|x-ue-dt-challenge)\\s*[:=]\\s*)[^\\r\\n]+")]
     private static partial Regex AuthHeaderPattern();
-    [GeneratedRegex("-----BEGIN (?<kind>(?:[A-Z0-9]+ )*PRIVATE KEY)-----[\\s\\S]*?-----END \\k<kind>-----")]
+    [GeneratedRegex("-----BEGIN (?<kind>(?:[A-Z0-9]+ )*PRIVATE KEY)-----[\\s\\S]*?(?:-----END \\k<kind>-----|\\z)")]
     private static partial Regex PrivatePemPattern();
     [GeneratedRegex("(?i)(\\b(?:token|password|passcode|privateKeyPem|challenge|authorization)\\s*[:=]\\s*)(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;]+)")]
     private static partial Regex SensitiveAssignmentPattern();

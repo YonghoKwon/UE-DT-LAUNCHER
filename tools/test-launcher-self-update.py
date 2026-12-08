@@ -37,7 +37,7 @@ def wait_for(check, seconds=60):
     raise TimeoutError("Fixture did not reach the expected state")
 
 
-def window_for(executable):
+def window_for(executable, *, main_only=False):
     from ctypes import wintypes
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -48,12 +48,16 @@ def window_for(executable):
     user.IsWindowVisible.argtypes = [wintypes.HWND]
     user.IsWindowEnabled.argtypes = [wintypes.HWND]
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user.GetWindow.restype = wintypes.HWND
     found = []
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     @callback
     def inspect(window, _):
         if not user.IsWindowVisible(window) or not user.IsWindowEnabled(window):
+            return True
+        if main_only and user.GetWindow(window, 4):  # GW_OWNER: skip the update-folder dialog.
             return True
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(window, ctypes.byref(pid))
@@ -73,9 +77,9 @@ def window_for(executable):
     return found[0] if found else None
 
 
-def close_window(executable):
+def close_window(executable, *, main_only=False):
     from ctypes import wintypes
-    window = wait_for(lambda: window_for(executable))
+    window = wait_for(lambda: window_for(executable, main_only=main_only))
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -113,6 +117,36 @@ def reserve_windows_pipe(preferences):
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     return lambda: kernel.CloseHandle(handle)
+
+
+def invoke_update_folder_button(pid, automation_id):
+    script = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [Windows.Automation.AutomationElement]::RootElement
+$byProcess = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ProcessIdProperty, __PID__)
+$byId = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::AutomationIdProperty, '__AUTOMATION_ID__')
+$deadline = [DateTime]::UtcNow.AddSeconds(20)
+do {
+    foreach ($window in $root.FindAll([Windows.Automation.TreeScope]::Children, $byProcess)) {
+        $button = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $byId)
+        if ($null -ne $button -and $button.Current.IsEnabled) {
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            exit 0
+        }
+    }
+    Start-Sleep -Milliseconds 150
+} while ([DateTime]::UtcNow -lt $deadline)
+exit 82
+""".replace("__PID__", str(pid)).replace("__AUTOMATION_ID__", automation_id)
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                            capture_output=True, timeout=35)
+    if result.returncode:
+        raise RuntimeError(f"Could not invoke the owned launcher's {automation_id} button ({result.returncode})")
 
 
 def processes_for(executable):
@@ -452,7 +486,41 @@ def main():
             assert publish_ftp(second_package) == second
             service = start_server()
             wait_for(server_ready)
-            gate_cycle(second, old, launcher)
+            if windows:
+                staging = portable / "staging" / "launcher"
+                staging.mkdir(parents=True)
+                group = "*S-1-5-32-545"
+
+                def blocked_folder_reported():
+                    report = json.loads(run(launcher, "doctor", "--summary", "--config", config, "--format", "json"))
+                    update = report["launcherUpdate"]
+                    return update["reason"] == "protected-path" and update["result"] == "failed"
+
+                blocked = None
+                try:
+                    subprocess.run(["icacls", staging, "/grant", group + ":(W)"], check=True, capture_output=True)
+                    try:
+                        start()
+                        blocked = launches[-1]
+                        wait_for(blocked_folder_reported)
+                        assert not state().get("pending") and blocked.poll() is None
+                    finally:
+                        subprocess.run(["icacls", staging, "/remove:g", group], check=True, capture_output=True)
+                    invoke_update_folder_button(blocked.pid, "update-folders-check")
+                    wait_for(lambda: (state().get("pending") or {}).get("version") == second)
+                    assert blocked.poll() is None and build() == old
+                    assert update_diagnostic(launcher, online=True) == "ready"
+                    invoke_update_folder_button(blocked.pid, "update-folders-close")
+                    close_window(launcher, main_only=True)
+                    assert blocked.wait(15) == 0
+                    assert update_diagnostic(launcher, online=True) == "ready"
+                    print(f"PASS Windows same-PID folder recheck ({blocked.pid})")
+                finally:
+                    if blocked is not None and blocked.poll() is None:
+                        blocked.terminate()
+                        blocked.wait(15)
+            else:
+                gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
             assert build() == candidate["general"] and hash_files(protected) == protected_before
             active = slot(second)
@@ -599,6 +667,22 @@ def main():
             service = start_server()
             wait_for(server_ready)
             gate_cycle(rejected, second + "+" + commit, slot(second))
+            before_queries = state_file.read_bytes()
+            query_directory = root / "query caller's cwd"
+            query_directory.mkdir()
+            relative_config = Path(os.path.relpath(config, query_directory))
+            report = json.loads(run(launcher, "doctor", "--summary", "--config", relative_config,
+                                    "--format", "json", directory=query_directory))
+            assert report["version"] == candidate["general"]
+            assert Path(run(launcher, "--active-launcher-path", "--config", relative_config,
+                            directory=query_directory).strip()) == active
+            for command in (("status", "--format", "json"), ("list", "--format", "json"), ("install-location", "show")):
+                run(launcher, *command, "--config", relative_config, directory=query_directory)
+            invalid = run(launcher, "status", "--format", "invalid", "--config", relative_config,
+                          directory=query_directory, expected=2, capture_result=True)
+            assert not invalid.stdout and invalid.stderr
+            assert state_file.read_bytes() == before_queries and not (prefs / "ci-trial-started").exists()
+            assert run(launcher, "--version").strip() == old
             retained = gate_activate(second, rejected)
             assert (prefs / "ci-trial-started").is_file()
             failure, = retained["failures"]
