@@ -14,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import threading
 import zipfile
@@ -166,6 +167,8 @@ def main():
     parser.add_argument("--ci-summary", type=Path, help="Write a fixed-field summary for public CI retention.")
     parser.add_argument("--observe-status", action="store_true", help="Assert status from a bootstrap built with update diagnostics.")
     parser.add_argument("--company-portable", action="store_true", help="Verify two company builds on Linux with signed update metadata.")
+    parser.add_argument("--site-zip", type=Path, help="Exercise the Linux rollout entry point from the approved portable ZIP.")
+    parser.add_argument("--site-windows-zip", type=Path, help="Exercise Windows PowerShell 5.1 after real slot activation.")
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
@@ -173,6 +176,10 @@ def main():
     args = parser.parse_args()
     if args.observe_status and not args.ci_reject:
         parser.error("--observe-status requires the representative proof mode")
+    if args.site_zip and not args.company_portable:
+        parser.error("--site-zip requires --company-portable")
+    if args.site_windows_zip and (os.name != "nt" or not args.ci_reject):
+        parser.error("--site-windows-zip requires the Windows representative proof mode")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
     if args.ci_reject:
@@ -206,7 +213,7 @@ def main():
 
     def run(binary, *values, expected=0, capture_result=False, directory=portable):
         result = subprocess.run([str(binary), *map(str, values)], cwd=directory, env=env,
-                                capture_output=True, timeout=90, encoding="utf-8")
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, encoding="utf-8")
         if result.returncode != expected:
             raise RuntimeError(f"Fixture command failed ({values[0]}): {result.stderr} {result.stdout}")
         return result if capture_result else result.stdout
@@ -339,11 +346,22 @@ def main():
         update = result["launcherUpdate"]
         return update["result"] if update["checkedUtc"] and update["result"] == update["reason"] else None
 
+    def run_windows_powershell(script, variables=None):
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        return subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                              cwd=portable, env=dict(env, **(variables or {})),
+                              capture_output=True, timeout=90, startupinfo=startup,
+                              creationflags=subprocess.CREATE_NEW_CONSOLE)
+
     def verify_copied_doctor_command(active):
         # Use the production command builder and copy routine with a private headless clipboard.
         command = run(args.ci_reject.resolve(), "--copy-update-doctor-command", active, config).strip()
         assert command
-        script = (
+        result = run_windows_powershell(
             "$ErrorActionPreference = 'Stop'\n"
             "if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 91 }\n"
             "[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(949)\n"
@@ -351,18 +369,51 @@ def main():
             "if ([Console]::OutputEncoding.CodePage -ne 949) { exit 92 }\n"
             "exit $LASTEXITCODE\n"
         )
-        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = subprocess.SW_HIDE
-        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                                cwd=portable, env=env, capture_output=True, timeout=90,
-                                startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE)
         report = result.stdout.decode("cp949", errors="replace")
         if result.returncode != 0 or "런처 업데이트 · " not in report or " · up-to-date · up-to-date" not in report:
             raise RuntimeError(f"Copied doctor command failed in PowerShell 5.1 CP949 ({result.returncode}): "
                                f"{report} {result.stderr.decode('cp949', errors='replace')}")
+
+    def verify_windows_site(version, expected_commit):
+        directory = root / "approved ZIP 확인 '’"
+        directory.mkdir()
+        with zipfile.ZipFile(args.site_windows_zip) as archive:
+            for name in ("uedt-update.ps1", "UeDtLauncher.exe"):
+                (directory / name).write_bytes(archive.read(name))
+        script = (
+            "if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 91 }\n"
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+            "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force\n"
+            "$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name\n"
+            "& $env:UEDT_FIXTURE_SCRIPT -Account $account -Launcher $env:UEDT_FIXTURE_LAUNCHER "
+            "-Config $env:UEDT_FIXTURE_CONFIG -Version $env:UEDT_FIXTURE_VERSION -Commit $env:UEDT_FIXTURE_COMMIT\n"
+            "exit $LASTEXITCODE\n"
+        )
+        inputs = dict(UEDT_FIXTURE_SCRIPT=str(directory / "uedt-update.ps1"), UEDT_FIXTURE_LAUNCHER=str(launcher),
+                      UEDT_FIXTURE_CONFIG=str(config), UEDT_FIXTURE_VERSION=version)
+        for sha, rc, prefix in ((expected_commit, 0, "OK active=" + version + " doctor=ok"),
+                                ("0" * 40, 2, "FAIL stage=verify rc=2")):
+            result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=sha))
+            lines = result.stdout.decode("utf-8-sig", errors="replace").splitlines()
+            assert result.returncode == rc and len(lines) == 1 and lines[0].startswith(prefix + " log="), (
+                result.returncode, lines, result.stderr.decode("utf-8", errors="replace"))
+
+        blocked = root / "acl fixture"
+        blocked.mkdir()
+        shutil.copyfile(launcher, blocked / launcher.name)
+        # The updater rejects a write grant to the built-in Users group, including in an elevated CI session.
+        users = "*S-1-5-32-545"
+        subprocess.run(["icacls.exe", str(blocked), "/grant", users + ":(WD,AD)"], capture_output=True, check=True)
+        try:
+            result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=expected_commit,
+                                                        UEDT_FIXTURE_LAUNCHER=str(blocked / launcher.name)))
+            lines = result.stdout.decode("utf-8-sig", errors="replace").splitlines()
+            assert result.returncode == 4 and len(lines) == 1 and lines[0].startswith("FAIL stage=acl rc=4 log="), (
+                result.returncode, lines, result.stderr)
+            assert b"prepare-launcher-folder.ps1" in result.stderr
+        finally:
+            subprocess.run(["icacls.exe", str(blocked), "/remove:g", users], capture_output=True, check=True)
+        print("PASS Windows PowerShell 5.1 rollout, online doctor, native rc=2 and ACL guidance")
 
     def slot(version):
         return next(versions.glob(version + "-*")) / launcher.name
@@ -451,6 +502,154 @@ def main():
         assert build().split("+", 1)[0] == active_version
         return confirmed
 
+    def site_activation(expected, package):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        import pwd
+        import runpy
+        from unittest.mock import patch
+
+        commands = root / "승인 ZIP"
+        commands.mkdir()
+        with zipfile.ZipFile(args.site_zip) as archive:
+            for name in ("install-linux-portable.py", "site_values.py", "uedt-update",
+                         "launcher-linux-x64.tar.gz", "launcher-linux-x64.tar.gz.sha256"):
+                (commands / name).write_bytes(archive.read(name))
+        metadata = package_fields(package)
+        with zipfile.ZipFile(package / metadata["packageFile"]) as archive:
+            commit = json.loads(archive.read("launcher-build.json"))["commit"]
+        value_file = root / "장비 값.json"
+        values = {"schemaVersion": 1, "linux": dict(account=pwd.getpwuid(os.getuid()).pw_name,
+                  config=str(config), launcher=str(launcher), version=expected, commit=commit)}
+
+        def verify_line(mode, target=None, extra_env=None, diagnostic=None, extra_args=()):
+            write(value_file, values)
+            proc = subprocess.run([sys.executable, str(commands / "uedt-update"), "--apply", "--verify",
+                                  "--site-values", str(value_file), *extra_args], env=dict(env, **(extra_env or {})),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", timeout=180)
+            lines = proc.stdout.splitlines()
+            assert len(lines) == 1, (proc.returncode, proc.stdout, proc.stderr)
+            assert (diagnostic in proc.stderr if diagnostic else not proc.stderr), proc.stderr
+            if target is None:
+                assert proc.returncode == 0 and lines[0].startswith("OK active=" + expected + " doctor=ok log="), lines
+            else:
+                fields = shlex.split(lines[0])
+                assert proc.returncode and fields[:3] == ["FAIL", "stage=" + target, "rc=" + str(proc.returncode)], lines
+                assert len(fields) == 4 and fields[3].startswith("log="), lines
+            detail = next(part[4:] for part in shlex.split(lines[0]) if part.startswith("log="))
+            if detail != "-":
+                path = Path(detail)
+                assert path.stat().st_mode & 0o777 == 0o600
+                if target == "run1":
+                    log = path.read_text(encoding="utf-8")
+                    assert "run1 rc={}".format(proc.returncode) in log and "run2 rc=" not in log
+            print(mode, lines[0])
+            return proc.returncode
+
+        verify_line("wrong HOME", "account", {"HOME": "/root"}, diagnostic="HOME")
+        original_config = values["linux"]["config"]
+        values["linux"]["config"] = ""
+        verify_line("empty setting", "values", diagnostic="linux.config")
+        values["linux"]["config"] = "/etc/hosts"
+        verify_line("foreign config owner", "config", diagnostic="소유권")
+        values["linux"]["config"] = original_config
+        values["linux"]["commit"] = "0" * 40
+        verify_line("wrong build", "config")
+        values["linux"]["commit"] = commit
+        sidecar = commands / "launcher-linux-x64.tar.gz.sha256"
+        approved_sidecar = sidecar.read_bytes()
+        sidecar.write_bytes(b"0" * 64 + b"  launcher-linux-x64.tar.gz\n")
+        verify_line("tampered ZIP checksum", "verifier")
+        sidecar.write_bytes(approved_sidecar)
+
+        failure_root = root / "runtime failure"
+        failure_root.mkdir()
+        fixture_launcher = failure_root / "UeDtLauncher"
+        fixture_launcher.write_text('#!/bin/sh\nif test -f "$0.once"; then exit 47; fi\ntouch "$0.once"\n',
+                                    encoding="ascii")
+        fixture_launcher.chmod(0o700)
+        values["linux"]["launcher"] = str(fixture_launcher)
+        fixture_launcher.chmod(0o720)
+        verify_line("group-writable launcher", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        fixture_launcher.chmod(0o702)
+        verify_line("other-writable launcher", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        verify_line("writable launcher even with shared-directory approval", "launcher",
+                    diagnostic="상위 폴더의 소유자 및 쓰기 권한", extra_args=("--allow-shared-dir",))
+        fixture_launcher.chmod(0o700)
+        failure_root.chmod(0o720)
+        verify_line("group-writable launcher parent", "launcher", diagnostic="이 폴더는 다른 계정이 쓸 수 있어")
+        failure_root.chmod(0o702)
+        verify_line("other-writable launcher parent", "launcher", diagnostic="이 폴더는 다른 계정이 쓸 수 있어")
+        verify_line("shared direct directory even with approval", "launcher",
+                    diagnostic="이 폴더는 다른 계정이 쓸 수 있어", extra_args=("--allow-shared-dir",))
+        failure_root.chmod(0o700)
+        assert not fixture_launcher.with_name(fixture_launcher.name + ".once").exists()
+        sys.path.insert(0, str(commands))
+        try:
+            updater = runpy.run_path(str(commands / "uedt-update"))
+        finally:
+            sys.path.pop(0)
+        check_launcher = updater["launcher_identity"]
+        actual_lstat = Path.lstat
+        for owned_path in (fixture_launcher, failure_root):
+            def foreign_owner(path, *args, **kwargs):
+                info = actual_lstat(path, *args, **kwargs)
+                if path == owned_path:
+                    fields = list(info)
+                    fields[4] = os.getuid() + 1
+                    return os.stat_result(fields)
+                return info
+
+            with patch.object(Path, "lstat", foreign_owner):
+                try:
+                    check_launcher(fixture_launcher)
+                except ValueError as error:
+                    assert str(owned_path) in str(error)
+                else:
+                    raise AssertionError("A foreign launcher owner was accepted.")
+        shared_ancestor = root / "shared ancestor"
+        shared_ancestor.mkdir()
+        shared_ancestor.chmod(0o770)
+        private_child = shared_ancestor / "private"
+        private_child.mkdir(mode=0o700)
+        nested_launcher = private_child / fixture_launcher.name
+        shutil.copy2(fixture_launcher, nested_launcher)
+        values["linux"]["launcher"] = str(nested_launcher)
+        shared_state = private_child / "launcher-update-state"
+        shared_state.mkdir()
+        (shared_state / "general.json").write_bytes(b'{"schema":1}\n')
+        shared_entries = sorted(private_child.rglob("*"))
+        shared_hashes = hash_files(shared_entries)
+        logs = Path.home() / "uedt-update-logs"
+        initial_logs = sorted(logs.iterdir())
+        write(value_file, values)
+        for extra in ([], ["--allow-shared-dir"]):
+            argv = [str(commands / "uedt-update"), "--apply", "--verify", "--site-values", str(value_file), *extra]
+            stdout, stderr = StringIO(), StringIO()
+            with patch.object(sys, "argv", argv), patch.dict(os.environ, env), patch.object(os, "umask"), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("shared launcher started a child process")), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                assert updater["main"]() == 1
+            assert stdout.getvalue() == "FAIL stage=launcher rc=1 log=-\n"
+            assert "쓰기 권한을 정비" in stderr.getvalue() and "런처를 직접 실행" in stderr.getvalue()
+            assert sorted(private_child.rglob("*")) == shared_entries
+            assert hash_files(shared_entries) == shared_hashes and sorted(logs.iterdir()) == initial_logs
+        print("PASS shared ancestor stops without a child process or state change, with or without approval")
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            sticky_launcher = Path(directory) / fixture_launcher.name
+            shutil.copy2(fixture_launcher, sticky_launcher)
+            values["linux"]["launcher"] = str(sticky_launcher)
+            assert verify_line("root sticky ancestor", "run2") == 47
+        values["linux"]["launcher"] = str(fixture_launcher)
+        assert verify_line("second run native failure", "run2") == 47
+        fixture_launcher.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        verify_line("zero runs without active slot", "active")
+        values["linux"]["launcher"] = str(launcher)
+        stop_server(service)
+        verify_line("offline first run", "run1")
+        assert not state().get("active")
+        return verify_line
+
     try:
         wait_for(server_ready)
         run(launcher, "run", "--no-launch")
@@ -523,6 +722,8 @@ def main():
                 gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
             assert build() == candidate["general"] and hash_files(protected) == protected_before
+            if args.site_windows_zip:
+                verify_windows_site(second, commit)
             active = slot(second)
             inventory = sorted(path.name for path in active.parent.iterdir())
             manifest = read_runtime(active.parent / "manifest.json")
@@ -730,6 +931,30 @@ def main():
                 launches[-1].wait(15)
             finally:
                 session_lock.chmod(0o600)
+        if args.site_zip:
+            stop_server(service)
+            second = publish_ftp(args.package_v2.resolve())
+            service = start_server()
+            wait_for(server_ready)
+            verify_line = site_activation(second, args.package_v2.resolve())
+            service = start_server()
+            wait_for(server_ready)
+            verify_line("site update")
+            assert state()["active"]["version"] == second and not state().get("trial") and not state().get("pending")
+            assert launcher.read_bytes() == baseline_executable.read_bytes()
+            assert hash_files(protected) == protected_before
+            # Two successful run exits can precede an outage, so the online check must run independently.
+            stop_server(service)
+            saved_launcher = launcher.with_name("original-fixture-launcher")
+            launcher.rename(saved_launcher)
+            try:
+                launcher.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+                launcher.chmod(0o700)
+                assert verify_line("offline doctor after two zero runs", "doctor") == 6
+            finally:
+                saved_launcher.replace(launcher)
+            print("PASS site values, first native failure preservation and two-run signed Linux activation")
+            return
         second, upload = publish_http(args.package_v2.resolve())
         stop_server(service)
         approve_http(second, upload)

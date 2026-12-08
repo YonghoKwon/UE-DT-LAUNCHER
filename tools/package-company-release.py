@@ -5,6 +5,7 @@ from argparse import ArgumentParser
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -53,9 +54,12 @@ def pack_linux(stage, temporary, output):
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as package:
         package.write(archive, archive.name)
         package.write(temporary / (archive.name + ".sha256"), archive.name + ".sha256")
-        for name in ("install-linux-portable.py", "run-linux-portable.sh"):
+        for name in ("install-linux-portable.py", "run-linux-portable.sh", "site_values.py", "uedt-update"):
             script = REPO / "scripts" / name
-            package.writestr(name, script.read_bytes().replace(b"\r\n", b"\n"))
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | (0o755 if name == "uedt-update" else 0o644)) << 16
+            package.writestr(info, script.read_bytes().replace(b"\r\n", b"\n"))
     with zipfile.ZipFile(output) as package:
         if package.testzip() is not None:
             raise ValueError("Linux portable ZIP failed CRC validation.")

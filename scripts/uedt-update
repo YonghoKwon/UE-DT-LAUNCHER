@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Apply and verify a portable Linux update using a verified release ZIP."""
+
+import argparse
+from importlib import import_module
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+
+from site_values import load_site_values
+
+
+installer = import_module("install-linux-portable")
+
+
+def account_home(expected):
+    user = pwd.getpwuid(os.getuid())
+    if os.getuid() == 0 or os.getuid() != os.geteuid() or user.pw_name != expected:
+        raise ValueError("지정된 비root 계정으로 로그인하세요. su - " + expected)
+    home = Path(user.pw_dir)
+    if os.environ.get("HOME") != str(home):
+        raise ValueError("HOME을 확인하세요. su - " + expected)
+    if not os.access(".", os.R_OK | os.X_OK) or not os.getcwd():
+        raise ValueError("현재 폴더에 접근할 수 없습니다. 계정 홈에서 실행하세요.")
+    if home.resolve() != home or home.stat().st_uid != os.getuid():
+        raise ValueError("계정 홈의 경로와 소유권을 확인하세요.")
+    return home
+
+
+def file_identity(path, owned=False):
+    if path.resolve() != path:
+        raise ValueError("링크가 없는 절대 경로를 지정하세요.")
+    with installer.open_regular(path, require_owner=owned) as stream:
+        info = os.fstat(stream.fileno())
+        if owned and (info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o022):
+            raise ValueError("설정 파일 소유권과 쓰기 권한을 확인하세요.")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def launcher_identity(path):
+    user = os.geteuid()
+    for component in reversed(path.parents):
+        info = component.lstat()
+        direct = component == path.parent
+        root_sticky = not direct and info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+        if stat.S_ISDIR(info.st_mode) and not direct and info.st_mode & 0o022 and not root_sticky:
+            raise ValueError("공유 상위 폴더의 쓰기 권한을 정비하거나 보호된 경로로 옮기세요. "
+                             "설치 관리자가 안전을 확인한 경로에서는 런처를 직접 실행할 수 있습니다. " + str(component))
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, user):
+            raise ValueError("기본 런처와 상위 폴더의 소유자 및 쓰기 권한을 확인하세요. " + str(component))
+        installer.require_private_mode(info.st_mode, None, root_sticky_parent=root_sticky)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, user) or info.st_mode & 0o022:
+        raise ValueError("기본 런처와 상위 폴더의 소유자 및 쓰기 권한을 확인하세요. " + str(path))
+    return file_identity(path)
+
+
+def result(stage, rc, log):
+    print("FAIL stage={} rc={} log={}".format(stage, rc, shlex.quote(str(log)) if log else "-"))
+    return rc
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", required=True, action="store_true")
+    parser.add_argument("--verify", required=True, action="store_true")
+    parser.add_argument("--site-values", type=Path)
+    parser.add_argument("--allow-shared-dir", action="store_true",
+                        help="accepted for compatibility; this command still rejects non-sticky shared ancestors")
+    args = parser.parse_args()
+    log_path = None
+    stage = "values"
+    os.umask(0o077)
+    try:
+        values = load_site_values(args.site_values, ("linux",))["linux"]
+        stage = "account"
+        home = account_home(values["account"])
+        stage = "config"
+        config = Path(values["config"])
+        baseline = file_identity(config, owned=True)
+        stage = "launcher"
+        launcher = Path(values["launcher"])
+        launcher_baseline = launcher_identity(launcher)
+        if launcher.name != installer.LAUNCHER or not os.access(str(launcher), os.X_OK):
+            raise ValueError("General 기본 런처의 실행 경로를 확인하세요.")
+        log_root = home / "uedt-update-logs"
+        log_root.mkdir(mode=0o700, exist_ok=True)
+        info = log_root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("로그 폴더의 경로, 소유권과 0700 권한을 확인하세요.")
+        fd, log_path = tempfile.mkstemp(prefix="linux-", suffix=".log", dir=str(log_root))
+        here = Path(__file__).resolve().parent
+        with os.fdopen(fd, "wb", buffering=0) as log:
+            def call(label, executable, *arguments):
+                if file_identity(config, owned=True) != baseline:
+                    raise ValueError("실행 도중 설정 파일이 변경됐습니다.")
+                if launcher_identity(launcher) != launcher_baseline:
+                    raise ValueError("실행 도중 기본 런처가 변경됐습니다.")
+                command = [sys.executable, str(here / "install-linux-portable.py"), "--run",
+                           str(executable), *arguments]
+                rc = subprocess.call(command, stdout=log, stderr=log)
+                rc = 128 - rc if rc < 0 else rc
+                log.write("{} rc={}\n".format(label, rc).encode("ascii"))
+                return rc
+
+            stage = "verifier"
+            archive = here / "launcher-linux-x64.tar.gz"
+            sidecar = (here / (archive.name + ".sha256")).read_text(encoding="ascii")
+            match = re.fullmatch(r"([a-f0-9]{64})  launcher-linux-x64\.tar\.gz\n", sidecar)
+            if match is None:
+                raise ValueError("승인 ZIP의 내부 체크섬을 확인하세요.")
+            with tempfile.TemporaryDirectory(prefix=".uedt-verifier-", dir=str(home)) as work:
+                verifier = installer.verified_launcher(archive, match[1], Path(work))
+                arguments = (str(launcher), str(config), values["version"], values["commit"])
+                stage = "config"
+                rc = call(stage, verifier, "--site-check-input", *arguments)
+                if rc:
+                    return result(stage, rc, log_path)
+                for stage in ("run1", "run2"):
+                    rc = call(stage, launcher, "run", "--no-launch", "--config", str(config))
+                    if rc:
+                        return result(stage, rc, log_path)
+                stage = "verify"
+                rc = call(stage, verifier, "--site-verify", *arguments)
+                if rc:
+                    return result({3: "config", 5: "active", 6: "doctor"}.get(rc, stage), rc, log_path)
+        print("OK active={} doctor=ok log={}".format(values["version"], shlex.quote(log_path)))
+        return 0
+    except (OSError, RuntimeError, ValueError, KeyError, KeyboardInterrupt, installer.InstallError) as error:
+        detail = str(error)
+        if detail:
+            try:
+                if log_path:
+                    with open(log_path, "a", encoding="utf-8") as log:
+                        print(detail, file=log)
+                else:
+                    print(detail, file=sys.stderr)
+            except OSError:
+                print(detail, file=sys.stderr)
+        return result(stage, 130 if isinstance(error, KeyboardInterrupt) else 1, log_path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

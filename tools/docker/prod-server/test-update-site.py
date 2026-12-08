@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import pwd
 import runpy
 import select
 import shutil
@@ -40,10 +41,10 @@ def digest(path):
     return result.hexdigest()
 
 
-def terminal_run(argv, replies, success):
+def terminal_run(argv, replies, success, env=None):
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvpe(argv[0], argv, dict(os.environ, PYTHONIOENCODING="utf-8"))
+        os.execvpe(argv[0], argv, dict(os.environ if env is None else env, PYTHONIOENCODING="utf-8"))
     output = b""
     seen = 0
     offset = 0
@@ -259,6 +260,9 @@ def main(first_bundle, archive):
         with tarfile.open(str(approved), "r:gz") as packed:
             site.write_bytes(packed.extractfile(BUNDLE + "/update-site.py").read())
             has_cleanup = BUNDLE + "/tools/uedt-clean-logs" in packed.getnames()
+            has_values = BUNDLE + "/site_values.py" in packed.getnames()
+            if has_values:
+                (work / "site_values.py").write_bytes(packed.extractfile(BUNDLE + "/site_values.py").read())
         bin_dir = home / "bin"
         if has_cleanup:
             bin_dir.mkdir(exist_ok=True)
@@ -271,6 +275,75 @@ def main(first_bundle, archive):
         approve = [("이 계획대로 진행할까요?", b"y")]
         passphrases = [("백업 암호: ", PASSPHRASE), ("백업 암호 다시 입력: ", PASSPHRASE),
                        ("백업 암호: ", PASSPHRASE)]
+
+        if has_values:
+            value_file = work / "반영 값.json"
+            values = dict(account=pwd.getpwuid(os.getuid()).pw_name, version=TARGET, sha256=sha,
+                          archive=str(approved), previousConfig=str(safe_old / "company-dt-setup.conf"),
+                          previousVersion=PREVIOUS)
+            login_env = {key: os.environ[key] for key in ("HOME", "PATH", "XDG_RUNTIME_DIR",
+                         "DBUS_SESSION_BUS_ADDRESS", "LANG") if key in os.environ}
+            shadow = work / "untrusted-pythonpath"
+            shadow.mkdir()
+            (shadow / "site_values.py").write_text("raise RuntimeError('unexpected local import')\n", encoding="ascii")
+            (shadow / "argparse.py").write_text("raise RuntimeError('unexpected PYTHONPATH import')\n", encoding="ascii")
+            login_env["PYTHONPATH"] = str(shadow)
+
+            def with_values(operation, overrides=None):
+                value_file.write_text(json.dumps({"schemaVersion": 1, "server": dict(values, **(overrides or {}))}),
+                                      encoding="utf-8")
+                return ["python3", "-I", "-B", str(site), operation, "--site-values", str(value_file)]
+
+            missing = terminal_run(with_values("preflight", {"archive": ""}), [], False, login_env)
+            assert "server.archive" in missing and not state_file.parent.parent.exists()
+            root_home = terminal_run(with_values("preflight"), [], False, dict(login_env, HOME="/root"))
+            assert "su - " in root_home and not state_file.parent.parent.exists()
+            if os.environ.get("UE_DT_SITE_REHEARSAL_VALUES") == "1":
+                contacts = Path("/dt/store/client-contacts")
+                contacts.mkdir(mode=0o700, exist_ok=True)
+                contact_file = hashlib.sha256(b"site-fixture-pc").hexdigest() + ".json"
+                (contacts / contact_file).write_text(
+                    '{"atUtc":"2024-01-01T00:00:00+00:00","launcherVersion":"1.1.4"}\n', encoding="ascii")
+                bad_sha = terminal_run(with_values("preflight", {"sha256": "0" * 64}), [], False, login_env)
+                assert "번들 체크섬이 다릅니다." in bad_sha
+                alternate = work / "다른 설정"
+                alternate.mkdir()
+                shutil.copyfile(values["previousConfig"], str(alternate / "다른 값.conf"))
+                (alternate / "SHA256SUMS").write_text("different active manifest\n", encoding="ascii")
+                bad_config = terminal_run(with_values("preflight", {"previousConfig": str(alternate / "다른 값.conf")}),
+                                          [], False, login_env)
+                assert "직전 설정" in bad_config
+                before = terminal_run(with_values("preflight"), [], True, login_env)
+                assert "site-fixture-pc | 사용중 |" in before and "1.1.4 · 관리자 검토 대상" in before
+                assert before.count("✅") == 1
+                assert not state_file.exists() and os.readlink("/dt/publish/dt-current") == previous
+                mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", MISMATCH)]
+                interrupted = terminal_run(with_values("apply"), mismatch, False, login_env)
+                assert "키 백업 실패" in interrupted and os.readlink("/dt/publish/dt-current") == previous
+                receipt = state_file.read_bytes()
+                assert json.loads(receipt)["completed"] == 4
+                stage_config = home / ("uedt-bundle/release-" + TARGET) / BUNDLE / "company-dt-setup.conf"
+                approved_config = stage_config.read_bytes()
+                checks = [line for log in state_file.parent.glob("step-*.log")
+                          for line in log.read_text(encoding="utf-8").splitlines()
+                          if "dt-setup.sh check --config" in line]
+                assert len(checks) == 2 and checks[0] == checks[1], checks
+                resumed_preflight = terminal_run(with_values("preflight"), [], True, login_env)
+                assert "✅ preflight · 로그 " in resumed_preflight
+                assert state_file.read_bytes() == receipt and stage_config.read_bytes() == approved_config
+                applied = terminal_run(with_values("apply"), approve + passphrases, True, login_env)
+                assert "✅ apply · 로그 " in applied and state_file.is_file()
+                assert not (work / "__pycache__").exists() and not (shadow / "__pycache__").exists()
+                verified = terminal_run(with_values("verify"), [], True, login_env)
+                assert len(verified.strip().splitlines()) == 1 and verified.startswith("✅ verify · 로그 ")
+                for log in state_file.parent.parent.rglob("step-*.log"):
+                    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+                    assert not any(password in log.read_bytes() for password in PASSWORD_INPUTS)
+                terminal_run(["python3", "-I", "-B", str(site), "rollback", "--version", TARGET, "--sha256", sha],
+                             [], True, login_env)
+                assert os.readlink("/dt/publish/dt-current") == previous
+                print("PASS fresh login environment + JSON preflight, apply, verify and protected log modes")
+                return
 
         def state():
             return json.loads(state_file.read_text(encoding="utf-8"))

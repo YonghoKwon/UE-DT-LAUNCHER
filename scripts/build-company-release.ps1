@@ -3,7 +3,10 @@ param(
     # 이 PC에 맞게 바꿀 값. 저장소 밖의 새 출력 디렉터리와 WSL 배포판 이름을 지정합니다.
     [Parameter(Mandatory)][ValidatePattern('^1\.1\.(0|[1-9][0-9]*)$')][string]$Version,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$WslDistribution = 'Ubuntu'
+    [string]$WslDistribution = 'Ubuntu',
+    [string]$Tag,
+    [string]$SiteValuesPath,
+    [string]$PrivateOutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +16,16 @@ $parent = Split-Path -Parent $output
 if (Test-Path -LiteralPath $output) { throw 'OutputDirectory already exists. Choose a new directory.' }
 if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'Create the output parent directory first.' }
 $staging = Join-Path $parent ('.uedt-release-' + [guid]::NewGuid().ToString('N'))
+$privateStaging = $null
+$privateOutput = $null
+$publicGuideName = "UPDATE-GUIDE-$Version.md"
+$privateGuideName = "COMPANY-UPDATE-$Version.md"
+if (!$Tag) { $Tag = "v$Version" }
+if ([bool]$SiteValuesPath -ne [bool]$PrivateOutputDirectory) {
+    throw 'SiteValuesPath, PrivateOutputDirectory'
+}
+if ($SiteValuesPath -and ($SiteValuesPath -notmatch '^[A-Za-z]:[\\/]' -or
+    $PrivateOutputDirectory -notmatch '^[A-Za-z]:[\\/]')) { throw 'SiteValuesPath, PrivateOutputDirectory' }
 
 function Invoke-ReleaseTool([string]$Tool, [string[]]$Arguments) {
     & $Tool @Arguments
@@ -100,6 +113,19 @@ try {
         throw "Unexpected SBOM directory identity: $manifestRoot"
     }
     Remove-Item -LiteralPath $manifestRoot -Recurse -Force
+    $render = @((Join-Path $repo 'tools/render-company-rollout.py'), $assets, $Version, $commit,
+        '--tag', $Tag, '--public-output', $output)
+    if ($SiteValuesPath) {
+        $privateOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PrivateOutputDirectory)
+        $privateParent = Split-Path -Parent $privateOutput
+        if (!(Test-Path -LiteralPath $privateParent -PathType Container) -or
+            (Test-Path -LiteralPath $privateOutput)) { throw 'PrivateOutputDirectory' }
+        $privateStaging = Join-Path $privateParent ('.uedt-private-' + [guid]::NewGuid().ToString('N'))
+        Invoke-ReleaseTool python ($render + @('--site-values', $SiteValuesPath,
+            '--private-output', $privateOutput, '--private-staging', $privateStaging)) | Out-Host
+    } else {
+        Invoke-ReleaseTool python $render | Out-Host
+    }
     Invoke-ReleaseTool python @((Join-Path $repo 'tools/write-release-checksums.py'), $assets) | Out-Host
     Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--cd', "$wslStage/assets", '--exec', 'sha256sum',
         '--strict', '--check', 'SHA256SUMS.txt') | Out-Host
@@ -107,10 +133,24 @@ try {
         (Invoke-ReleaseTool git @('status', '--porcelain', '--untracked-files=all'))) {
         throw 'Source checkout changed during packaging.'
     }
+    Invoke-ReleaseTool python ($render + '--verify-only') | Out-Host
+    if ($privateStaging) { [IO.Directory]::Move($privateStaging, $privateOutput) }
     [IO.Directory]::Move($assets, $output)
     Write-Host "Unsigned company release: $output"
 } finally {
     Pop-Location
+    if ($privateStaging -and (Test-Path -LiteralPath $privateStaging -PathType Container)) {
+        $resolvedPrivate = (Resolve-Path -LiteralPath $privateStaging).ProviderPath
+        if ($resolvedPrivate -ne $privateStaging -or
+            (Get-Item -LiteralPath $privateStaging).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'PrivateOutputDirectory'
+        }
+        foreach ($file in @($privateGuideName, 'uedt-server-values.json', 'uedt-linux-values.json')) {
+            $path = Join-Path $resolvedPrivate $file
+            if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
+        }
+        [IO.Directory]::Delete($resolvedPrivate)
+    }
     if (Test-Path -LiteralPath $staging -PathType Container) {
         $resolved = (Resolve-Path -LiteralPath $staging).ProviderPath
         if ($resolved -ne $staging -or (Get-Item -LiteralPath $staging).Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -119,3 +159,6 @@ try {
         Remove-Item -LiteralPath $staging -Recurse -Force
     }
 }
+$guides = "Public guide $(Join-Path $output $publicGuideName)"
+if ($privateOutput) { $guides += " | Private guide $(Join-Path $privateOutput $privateGuideName)" }
+Write-Host $guides

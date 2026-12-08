@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Exercise the guide publisher's success and fail-closed paths with small assets."""
+
+from importlib import import_module
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+from ci_text import configure_console
+
+configure_console()
+guide = import_module("render-company-rollout")
+checksums = import_module("write-release-checksums")
+VERSION = "1.1.6"
+COMMIT = "a" * 40
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def fixture(root):
+    for name in guide.ARCHIVES:
+        (root / name).write_bytes(name.encode("ascii"))
+        (root / (name + ".sha256")).write_bytes(
+            "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
+    write_json(root / "BUILD-INFO.json", dict(version=VERSION, sourceCommit=COMMIT))
+    write_json(root / ("ue-dt-launcher-" + VERSION + ".spdx.json"), dict(spdxVersion="SPDX-2.2"))
+    (root / "prepare-launcher-folder.ps1").write_bytes(b"fixture")
+    for platform in ("linux-x64", "windows-x64"):
+        prefix = "ue-dt-launcher-{}-{}".format(VERSION, platform)
+        package = root / (prefix + ".zip")
+        suffix = ".exe" if platform == "windows-x64" else ""
+        general, developer = "UeDtLauncher" + suffix, "UeDtLauncher.Developer" + suffix
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr(general, b"fixture")
+            archive.writestr(developer, b"fixture")
+            archive.writestr("launcher-build.json", json.dumps(
+                dict(commit=COMMIT, version=VERSION, general=VERSION + "+" + COMMIT, developer=VERSION + "+" + COMMIT)))
+        write_json(root / (prefix + ".release.json"), dict(schemaVersion=1, packageFile=package.name,
+                   packageSize=package.stat().st_size, packageSha256=checksums.digest(package),
+                   projectId="ue-dt-launcher", environment="prod", channel="stable", version=VERSION,
+                   platform=platform, entryPoint=general, executablePaths=[developer]))
+
+
+def check_prepare_tools(base, site_values):
+    home = base / "운영 홈"
+    home.mkdir()
+    site_values["server"]["archive"] = str(base / "승인 번들.tar.gz")
+    archive = Path(site_values["server"]["archive"])
+    source = base / "tool-fixture.py"
+
+    def prepare(version):
+        records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive))}
+        values = dict(site_values)
+        for section in ("windows", "windowsPc2"):
+            values[section] = dict(values[section], version=version, commit=COMMIT)
+        rendered = guide.render(version, "`fixture`", COMMIT, records, values)
+        commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
+        calls = [block for block in commands if block.startswith("python3 ")]
+        assert len(calls) == 4 and all(block.startswith("python3 -I -B ") for block in calls)
+        command, = [block for block in commands if 'target="$HOME/uedt-tools-' in block]
+        result = subprocess.run(["bash", "-c", command], env=dict(os.environ, HOME=str(home)),
+                                capture_output=True, encoding="utf-8")
+        destination = home / ("uedt-tools-" + version + "-" + records[guide.SERVER][1])
+        return result, destination
+
+    source.write_text("approved fixture\n", encoding="utf-8")
+    manifest = base / "SHA256SUMS"
+    manifest.write_text("".join("{}  {}\n".format(checksums.digest(source), name)
+                                for name in ("update-site.py", "site_values.py")), encoding="ascii")
+    with archive.open("wb") as stream, tarfile.TarFile.gzopen(None, mode="w", fileobj=stream) as bundle:
+        for name in ("update-site.py", "site_values.py"):
+            bundle.add(source, arcname="ue-dt-server-rhel84/" + name)
+        bundle.add(manifest, arcname="ue-dt-server-rhel84/SHA256SUMS")
+    first, target = prepare(VERSION)
+    assert first.returncode == 0, first.stderr
+    tool = target / "update-site.py"
+    initial = tool.stat().st_ino
+    repeat, _ = prepare(VERSION)
+    assert repeat.returncode == 0 and tool.stat().st_ino == initial, repeat.stderr
+    for name in ("argparse.py", ".extra.py", "__pycache__"):
+        entry = target / name
+        if name == "__pycache__":
+            entry.mkdir()
+        else:
+            entry.write_bytes(b"unapproved fixture")
+        rejected, _ = prepare(VERSION)
+        assert rejected.returncode and "파일 목록" in rejected.stderr and entry.exists()
+        if entry.is_dir():
+            entry.rmdir()
+        else:
+            entry.unlink()
+    saved_manifest = target / "SHA256SUMS"
+    original = saved_manifest.read_bytes()
+    saved_manifest.write_bytes(b"replacement manifest")
+    rejected, _ = prepare(VERSION)
+    assert rejected.returncode and saved_manifest.read_bytes() == b"replacement manifest"
+    saved_manifest.write_bytes(original)
+    tool.write_text("preserve existing\n", encoding="utf-8")
+    altered, _ = prepare(VERSION)
+    assert altered.returncode and "기존 도구" in altered.stderr
+    assert tool.read_text(encoding="utf-8") == "preserve existing\n"
+    later, new_target = prepare("1.1.7")
+    assert later.returncode == 0 and new_target != target, later.stderr
+    assert (new_target / tool.name).read_bytes() == source.read_bytes()
+    assert tool.read_text(encoding="utf-8") == "preserve existing\n" and not list(home.glob(".uedt-tools.*"))
+    linked = home / ("uedt-tools-1.1.8-" + checksums.digest(archive))
+    linked.symlink_to(new_target, target_is_directory=True)
+    rejected, _ = prepare("1.1.8")
+    assert rejected.returncode and linked.is_symlink() and (new_target / tool.name).read_bytes() == source.read_bytes()
+
+
+def check_private_permissions(staging):
+    if os.name == "nt":
+        from fixture_contract import owner, private_windows_acl
+        private_windows_acl(staging)
+        script = """
+        $ErrorActionPreference = 'Stop'
+        $trusted = @($env:UEDT_TEST_OWNER, 'S-1-5-18', 'S-1-5-32-544')
+        foreach ($file in (Get-ChildItem -LiteralPath $env:UEDT_TEST_STAGE -File -Force)) {
+            $acl = Get-Acl -LiteralPath $file.FullName
+            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+            if (!$acl.AreAccessRulesProtected -or $null -eq $raw.DiscretionaryAcl) { exit 1 }
+            foreach ($ace in $raw.DiscretionaryAcl) {
+                if ($ace.SecurityIdentifier.Value -notin $trusted) { exit 1 }
+            }
+        }"""
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                       env=dict(os.environ, UEDT_TEST_OWNER=owner(), UEDT_TEST_STAGE=str(staging)),
+                       capture_output=True, check=True)
+    else:
+        assert stat.S_IMODE(staging.stat().st_mode) == 0o700
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in staging.iterdir())
+
+
+def main():
+    with tempfile.TemporaryDirectory() as temporary:
+        base = Path(temporary).resolve()
+        built = base / "build"
+        assets = built / "assets"
+        assets.mkdir(parents=True)
+        fixture(assets)
+        args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
+                "--tag", "fixture-company-rollout-unpublished", "--public-output", str(base / "public")]
+
+        def run(*extra, rc=0, diagnostic=None):
+            result = subprocess.run([*args, *map(str, extra)], capture_output=True)
+            assert result.returncode == rc, result.stderr
+            if diagnostic:
+                assert diagnostic in result.stderr.decode("utf-8"), result.stderr
+            return result.stdout.decode("utf-8")
+
+        output = assets / "UPDATE-GUIDE-1.1.6.md"
+        site = base / "site 값.json"
+        private = base / "private"
+        staging = base / "private-staging"
+        site_values = {"schemaVersion": 1,
+            "server": {"account": "serverfixture", "previousVersion": "1.1.5",
+                       "archive": "/home/serverfixture/pack age.tar.gz", "previousConfig": "/approved/직전 값.conf"},
+            "linux": {"account": "linuxfixture", "launcher": "/home/linuxfixture/UeDtLauncher",
+                      "config": "/home/linuxfixture/launcher.config.json"},
+            "windows": {"account": "DEMO\\fixture", "launcher": r"C:\DT\UeDtLauncher.exe",
+                        "config": "C:\\DT\\구성 '’ & $(example).json"},
+            "windowsPc2": {"account": "DEMO\\fixture-pc2", "launcher": r"C:\DT\UeDtLauncher.exe",
+                           "config": r"C:\DT-pc2\launcher.config.json"}}
+        write_json(site, site_values)
+        run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
+        assert not output.exists() and not staging.exists()
+        public_staging = base / "public" / "empty"
+        build_staging = built / "publish" / "empty"
+        public_staging.mkdir(parents=True)
+        build_staging.mkdir(parents=True)
+        with tempfile.TemporaryDirectory(dir=str(guide.REPO)) as repo_stage:
+            blocked = [public_staging, build_staging, Path(repo_stage)]
+            linked = base / "linked-staging"
+            if os.name == "nt":
+                blocked.append(Path(str(public_staging).swapcase()))
+                subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                "$null = New-Item -ItemType Junction -Path $env:UEDT_TEST_LINK "
+                                "-Target $env:UEDT_TEST_TARGET"],
+                               env=dict(os.environ, UEDT_TEST_LINK=str(linked), UEDT_TEST_TARGET=str(build_staging)),
+                               capture_output=True, check=True)
+            else:
+                linked.symlink_to(build_staging, target_is_directory=True)
+            blocked.append(linked)
+            for path in blocked:
+                run("--site-values", site, "--private-output", private, "--private-staging", path,
+                    rc=1, diagnostic="privateStagingDirectory")
+                assert not output.exists() and not any(path.iterdir())
+        # The public root may be absent during a real build. Keep this fixture's output available for checks.
+        for path in (built / "private", assets / "private"):
+            run("--site-values", site, "--private-output", path, "--private-staging", staging,
+                rc=1, diagnostic="privateOutputDirectory")
+            assert not output.exists() and not path.exists() and not staging.exists()
+        for section, field, value in (("server", "archive", "/home/여기에 입력/bundle.tar.gz"),
+                                      ("linux", "config", "/home/{{CONFIG}}.json"),
+                                      ("windowsPc2", "config", r"C:\DT\여기에 입력.json")):
+            original = site_values[section][field]
+            site_values[section][field] = value
+            write_json(site, site_values)
+            run("--site-values", site, "--private-output", private, "--private-staging", staging,
+                rc=1, diagnostic=section + "." + field)
+            assert not output.exists() and not staging.exists()
+            site_values[section][field] = original
+        write_json(site, site_values)
+        unsafe = base / "wide-staging"
+        guide.prepare_private_staging(unsafe)
+        guide.prepare_private_staging(unsafe)
+        if os.name == "nt":
+            subprocess.run(["icacls.exe", str(unsafe), "/grant", "*S-1-1-0:(OI)(CI)RX"],
+                           capture_output=True, check=True)
+        else:
+            unsafe.chmod(0o755)
+        run("--site-values", site, "--private-output", private, "--private-staging", unsafe,
+            rc=1, diagnostic="privateStagingDirectory")
+        assert not output.exists() and not any(unsafe.iterdir())
+        run("--site-values", site, "--private-output", private, "--private-staging", staging)
+        check_private_permissions(staging)
+        public = output.read_text(encoding="utf-8")
+        private_name = "COMPANY-UPDATE-1.1.6.md"
+        private_guide = (staging / private_name).read_text(encoding="utf-8")
+        assert "serverfixture" not in public and "serverfixture" in private_guide
+        assert "여기에 입력" in public and "여기에 입력" not in private_guide and "fixture-pc2" in private_guide
+        encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
+        assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
+        checksums.write_manifest(assets)
+        run("--verify-only")
+        selected = set(run("--list-release-assets").splitlines())
+        assert selected == {path.name for path in assets.iterdir()}
+        assert output.name in selected and private_name not in selected
+        totals = (assets / guide.SUMS).read_text(encoding="ascii")
+        assert output.name in totals and private_name not in totals
+        (assets / private_name).write_text("private fixture", encoding="utf-8")
+        run("--list-release-assets", rc=1)
+        (assets / private_name).unlink()
+        run("--verify-only", "--require-tag", rc=1)
+        output.write_text(public.replace("| BUILD-INFO.json |", "| ../BUILD-INFO.json |"), encoding="utf-8")
+        run("--verify-only", rc=1)
+        output.write_text(public, encoding="utf-8", newline="\n")
+        for name in ("BUILD-INFO.json", "launcher-linux-x64.zip.sha256",
+                     "ue-dt-launcher-1.1.6-linux-x64.release.json", guide.SUMS):
+            asset = assets / name
+            original = asset.read_bytes()
+            asset.write_bytes(b"{}")
+            run("--verify-only", rc=1)
+            asset.write_bytes(original)
+        (assets / guide.ARCHIVES[0]).unlink()
+        run("--verify-only", rc=1)
+        tag_repo = base / "tags"
+        tag_repo.mkdir()
+
+        def git(*command):
+            return subprocess.check_output(["git", "-c", "user.email=fixture@example.test",
+                                            "-c", "user.name=Fixture", *command], cwd=tag_repo, encoding="utf-8")
+
+        git("init", "--quiet")
+        git("commit", "--quiet", "--allow-empty", "-m", "Synthetic tag")
+        tagged = git("rev-parse", "HEAD").strip()
+        git("tag", "-a", "v1.1.6", "-m", "Synthetic annotated tag")
+        original_repo = guide.REPO
+        try:
+            guide.REPO = tag_repo
+            assert guide.tag_label("v1.1.6", tagged, True) == "`v1.1.6`"
+            try:
+                guide.tag_label("v1.1.6", COMMIT, True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("The wrong peeled commit was accepted.")
+        finally:
+            guide.REPO = original_repo
+        if os.name != "nt":
+            check_prepare_tools(base, site_values)
+    print("PASS: public/private guide, quoting, tag gate, asset paths, tampering and missing assets")
+
+
+if __name__ == "__main__":
+    main()

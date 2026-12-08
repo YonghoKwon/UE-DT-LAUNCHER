@@ -66,6 +66,7 @@ jobs:
           python tools/test-ci-text.py
           python tools/check-headless-artifacts.py
           python tools/check-documentation.py
+          python tools/test-company-rollout-guide.py
           python tools/test-markdown-anchors.py
 
       - name: Linux headless rendering prerequisites
@@ -276,10 +277,17 @@ jobs:
           dotnet publish tools/LauncherUpdateTrialFixture -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true "-p:Description=UE-DT Launcher config-bound-shortcuts-v1" -o "$scratch/actor"
           python tools/package-launcher-update.py --general "$scratch/general/UeDtLauncher$suffix" \
             --developer "$scratch/developer/UeDtLauncher.Developer$suffix" --output "$scratch/replacement"
+          site=()
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export UEDT_SITE_TEST_EXE="$(cygpath -w "$scratch/general/UeDtLauncher.exe")"
+            export UEDT_SITE_TEST_ASSETS="$(cygpath -w "$scratch/site-assets")"
+            pwsh -NoProfile -Command 'Import-Module ./scripts/WindowsPackaging.psm1; mkdir $env:UEDT_SITE_TEST_ASSETS | Out-Null; New-LauncherPortableArchive $env:UEDT_SITE_TEST_EXE $env:UEDT_SITE_TEST_ASSETS General'
+            site=(--site-windows-zip "$scratch/site-assets/launcher-win-x64.zip")
+          fi
           python tools/test-launcher-self-update.py --root "$root" \
             --bootstrap "$scratch/baseline/UeDtLauncher$suffix" --package-v2 "$scratch/replacement" \
             --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" \
-            --ci-reject "$scratch/actor/LauncherUpdateTrialFixture$suffix" --observe-status --ci-summary publish/self-update-summary/summary.json
+            --ci-reject "$scratch/actor/LauncherUpdateTrialFixture$suffix" --observe-status --ci-summary publish/self-update-summary/summary.json "${site[@]}"
 
       - name: Save sanitized launcher self-update summary
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

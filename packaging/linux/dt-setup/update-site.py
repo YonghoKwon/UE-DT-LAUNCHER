@@ -2,7 +2,8 @@
 """Apply one approved company update and retain the receipts needed to resume it."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import runpy
 import shlex
 import shutil
 import stat
@@ -159,9 +161,9 @@ def safe_path(path, is_directory=False, fix=False, log=None, allow_shared_write=
                 except OSError:
                     raise UpdateError("권한을 정리할 수 없습니다. " + quoted + " · 해결: " + command)
                 message = "권한 정리 {:04o} → {:04o} · {}".format(mode, required, clean(quoted))
-                print(message, flush=True)
                 if log is not None:
                     print(message, file=log)
+                print(message, flush=True)
                 return os.fstat(fd)
             finally:
                 os.close(fd)
@@ -279,6 +281,49 @@ class SiteUpdate:
     def check_account(self):
         require(os.getuid() != 0 and os.getuid() == os.geteuid(), "비root 운영 계정으로 실행하세요.")
         safe_path(self.home, is_directory=True)
+        if self.args.site_values is not None:
+            require(self.user.pw_name == self.args.account, "지정된 운영 계정으로 로그인하세요.")
+            require(os.environ.get("HOME") == str(self.home),
+                    "HOME이 계정 홈과 다릅니다. su - {} 로 로그인하세요.".format(self.user.pw_name))
+            require(os.access(".", os.R_OK | os.X_OK) and os.getcwd(),
+                    "현재 폴더에 접근할 수 없습니다. 계정 홈에서 실행하세요.")
+
+    def preflight(self):
+        require(self.state["completed"] < 6 and not exists(PENDING),
+                "진행 중인 설치 기록이 있습니다. 반영 재개 또는 결과 확인을 실행하세요.")
+        if not exists(self.stage):
+            self.upload_permissions()
+            self.server_before()
+        bundle = self.prepare_bundle()
+        current = self.selection(False)
+        self.verify_active(current, bundle)
+        self.preview(bundle)
+        rows = self.json_command(self.server(bundle / SERVER, "client", "list", "--json"),
+                                 "등록 PC 목록을 확인할 수 없습니다.")
+        now = datetime.now(timezone.utc)
+        clients = {}
+        for row in rows:
+            clients.setdefault(row["clientId"], row)
+        print("등록 ID | 상태 | 마지막 접속 UTC | 런처 버전")
+        for client_id, row in sorted(clients.items()):
+            contact = row.get("lastAccessAtUtc")
+            contact_at = datetime.strptime(contact[:19], "%Y-%m-%dT%H:%M:%S").replace(
+                tzinfo=timezone.utc) if contact else None
+            revoked = row["clientRevoked"]
+            review = (not revoked and contact_at is not None and now - contact_at >= timedelta(days=30))
+            print("{} | {} | {} | {}{}".format(clean(client_id), "폐기" if revoked else "사용중",
+                  clean(contact or "미확인"), clean(row.get("launcherVersion") or "미확인"),
+                  " · 관리자 검토 대상" if review else ""))
+
+    def verify(self):
+        require(self.state["completed"] == len(STEPS) and not self.state.get("rollback_started") and
+                not exists(PENDING), "완료한 반영 기록과 설치 상태를 확인하세요.")
+        self.prepare_bundle()
+        self.verify_active(self.state["candidate"])
+        self.summarize(completed=True)
+        self.command(self.server(Path(self.state["candidate"]) / SERVER, "overview", "--rollout-check",
+                                 "--expect", self.args.version, "--active", CURRENT),
+                     "서비스, 권장판 또는 등록 PC 권한 확인에 실패했습니다.")
 
     def begin_changes(self):
         private_directory(self.logs_root, self.log, create=True)
@@ -298,9 +343,14 @@ class SiteUpdate:
 
     def command(self, args, reason, capture=False, allowed=(0,), terminal=False):
         print("$ " + " ".join(shlex.quote(str(arg)) for arg in args), file=self.log, flush=True)
+        env = None
+        if sys.flags.isolated:
+            # The verified installer uses sibling modules. Do not pass user Python imports to its interpreter.
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
         result = subprocess.run([str(arg) for arg in args],
                                 stdin=None if terminal else subprocess.DEVNULL,
-                                stdout=subprocess.PIPE if capture else self.log, stderr=self.log)
+                                stdout=subprocess.PIPE if capture else self.log, stderr=self.log, env=env)
         if capture:
             self.log.buffer.write(result.stdout)
             self.log.buffer.flush()
@@ -314,7 +364,7 @@ class SiteUpdate:
     def setup(self, operation, reason, *args, terminal=False, bundle=None):
         bundle = bundle or self.bundle
         config = bundle / CONFIG
-        if bundle == self.bundle and "config_sha" in self.state:
+        if "config_sha" in self.state:
             safe_path(config)
             require(digest(config) == self.state["config_sha"], "설정 사본이 변경됐습니다.")
         return self.command([bundle / "dt-setup.sh", operation, "--config", config, *args],
@@ -334,6 +384,8 @@ class SiteUpdate:
         return prefix + ".zip", prefix + ".release.json"
 
     def step(self, label, operation, checkpoint=None, show=True, progress=True):
+        if self.args.site_values is not None:
+            show = progress = False
         render = None
         if progress:
             labels = APPLY_PROGRESS if self.args.operation == "apply" else ROLLBACK_PROGRESS
@@ -369,10 +421,13 @@ class SiteUpdate:
                     log_path = self.log_path
                     if Path(log_path).parent != self.logs:
                         self.log.flush()
-                        fd, log_path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
-                        with os.fdopen(fd, "wb") as failure:
-                            with open(self.log_path, "rb") as detail:
-                                shutil.copyfileobj(detail, failure)
+                        if self.args.site_values is None:
+                            fd, log_path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
+                            with os.fdopen(fd, "wb") as failure:
+                                with open(self.log_path, "rb") as detail:
+                                    shutil.copyfileobj(detail, failure)
+                        else:
+                            log_path = self.log_path
                     print("❌ {} · {} · {}".format(label, clean(reason), clean(log_path)), file=sys.stderr)
                     raise SystemExit(1)
             if inline:
@@ -392,7 +447,10 @@ class SiteUpdate:
     def initialize(self):
         for folder in (self.logs_root, self.logs, self.stages, self.stage, self.stage / BUNDLE,
                        self.home / "uedt-key-backup"):
-            private_directory(folder, self.log)
+            if self.args.site_values is not None and self.args.operation != "apply":
+                safe_path(folder, is_directory=True, private=True, missing_ok=True)
+            else:
+                private_directory(folder, self.log)
         if exists(self.state_path):
             safe_path(self.state_path)
             self.state = document(self.state_path)
@@ -404,10 +462,13 @@ class SiteUpdate:
                     "원복을 시작한 반영 기록입니다. 원복 명령을 확인하세요.")
             if (self.args.previous_config is not None and self.state["completed"] >= 3 and
                     str(self.args.previous_config) != self.state["previous_config"]):
-                require(self.state["completed"] == 3 and not exists(self.stage), "진행 기록의 직전 설정과 다릅니다.")
+                require(self.args.site_values is None and self.state["completed"] == 3 and not exists(self.stage),
+                        "진행 기록의 직전 설정과 다릅니다.")
                 self.save(completed=2)
+            if self.args.site_values is not None and "previous_version" in self.state:
+                require(self.state["previous_version"] == self.args.previous_version, "진행 기록의 직전 버전과 다릅니다.")
         else:
-            require(self.args.operation == "apply", "원복에 필요한 진행 기록이 없습니다.")
+            require(self.args.operation in ("apply", "preflight"), "필요한 반영 진행 기록이 없습니다.")
             self.state = {}
             self.save(version=self.args.version, sha256=self.args.sha256, operator=self.user.pw_name,
                       completed=1, launchers={})
@@ -434,6 +495,8 @@ class SiteUpdate:
         build = self.json_command([Path(previous) / LAUNCHER, "--build-info"], "직전 버전을 읽을 수 없습니다.")
         previous_version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
         require(re.fullmatch(VERSION, previous_version), "현재 버전 형식을 확인하세요.")
+        if self.args.site_values is not None:
+            require(previous_version == self.args.previous_version, "현재 서버가 지정한 직전 버전과 다릅니다.")
         if self.args.previous_config is not None:
             selected = self.args.previous_config
             require(self.matches_previous_config(selected, previous),
@@ -495,8 +558,17 @@ class SiteUpdate:
     def prepare_bundle(self):
         archive = self.args.archive
         safe_path(archive)
-        require(digest(archive) == self.args.sha256, "Release와 번들 체크섬이 다릅니다.")
-        extract(archive, self.preview_bundle.parent)
+        snapshot = self.preview_bundle.parent / ARCHIVE
+        with pinned_parent(archive, False) as parent:
+            fd = os.open(archive.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as source, snapshot.open("xb") as target:
+                info = os.fstat(source.fileno())
+                require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and
+                        not info.st_mode & 0o022, "승인 번들의 소유권과 권한을 확인하세요.")
+                shutil.copyfileobj(source, target)
+        require(digest(snapshot) == self.args.sha256, "Release와 번들 체크섬이 다릅니다.")
+        extract(snapshot, self.preview_bundle.parent)
+        snapshot.unlink()
         candidate = verify_contents(self.preview_bundle)
         require(candidate != self.state["previous"], "현재 게시본과 새 번들이 같습니다.")
         build = self.json_command([self.preview_bundle / LAUNCHER, "--build-info"], "새 번들 버전을 읽을 수 없습니다.")
@@ -505,7 +577,11 @@ class SiteUpdate:
         if exists(self.stage):
             require(candidate == self.state.get("candidate"), "승인 번들과 진행 기록의 후보 게시본이 다릅니다.")
             self.check_stage()
-            return
+            if self.args.site_values is not None:
+                previous = self.args.previous_config
+                require(self.matches_previous_config(previous, self.state["previous"]) and
+                        digest(previous) == self.state["previous_config_sha"], "진행 기록의 직전 설정이 변경됐습니다.")
+            return self.bundle
         require(self.state["completed"] < 4, "완료 기록에 필요한 반영 폴더가 없습니다.")
         self.check_upload_sidecar(allow_shared_write=True)
         launchers = self.launcher_inputs(allow_shared_write=True)
@@ -524,8 +600,9 @@ class SiteUpdate:
             original = (json.dumps(config, indent=2) + "\n").encode("utf-8")
         config_digest = hashlib.sha256(original).hexdigest()
         (self.preview_bundle / CONFIG).write_bytes(original)
-        self.setup("check", "새 번들의 설치 사전 점검에 실패했습니다.", bundle=self.preview_bundle)
         self.save(candidate=candidate, config_sha=config_digest, launchers=launchers)
+        self.setup("check", "새 번들의 설치 사전 점검에 실패했습니다.", bundle=self.preview_bundle)
+        return self.preview_bundle
 
     def stage_receipt(self):
         receipts = self.state["launchers"]
@@ -551,6 +628,8 @@ class SiteUpdate:
             require(all(receipt[key] == self.state["launchers"][platform][key] for key in ("zip_sha", "sidecar")),
                     "확인 후 업로드 런처 자료가 변경됐습니다.")
         self.selection(False)
+        require(verify_contents(self.preview_bundle) == self.state["candidate"], "승인한 번들이 변경됐습니다.")
+        self.setup("check", "승인한 번들의 설치 사전 점검에 실패했습니다.", bundle=self.preview_bundle)
         private_directory(self.stages, self.log, create=True)
         with tempfile.TemporaryDirectory(dir=str(self.stages), prefix=".site-") as temp:
             stage = Path(temp) / "stage"
@@ -609,9 +688,9 @@ class SiteUpdate:
         return self.json_command(self.server(binary, "client", "add-launcher-track", "--plan-json"),
                                  "등록 PC 권한을 확인할 수 없습니다.")
 
-    def preview(self):
+    def preview(self, bundle):
         self.selection(self.state.get("update_started", False))
-        binary = self.preview_bundle / SERVER
+        binary = bundle / SERVER
         plan = self.pc_plan(binary)
         promotions = {platform: self.promotion(binary, platform) for platform in PLATFORMS}
         return plan, promotions
@@ -634,6 +713,7 @@ class SiteUpdate:
 
     def key_backup(self):
         self.selection(False)
+        self.check_stage()
         root = self.home / "uedt-key-backup"
         private_directory(root, self.log, create=True)
         if "backup_dir" not in self.state:
@@ -814,6 +894,8 @@ class SiteUpdate:
         self.save(recommended=recommended, pc_result=plan["rows"])
 
     def show_summary(self):
+        if self.args.site_values is not None:
+            return
         if not sys.stdout.isatty():
             print("[{0}/{0}] 100% · {1:.1f}초 · 반영 완료".format(len(APPLY_PROGRESS), time.monotonic() - self.started))
         print("서버 {} → {}".format(self.state["previous_version"], self.args.version))
@@ -826,7 +908,7 @@ class SiteUpdate:
                 status = "런처 권한 추가 확인"
             print("등록 PC {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(status))))
         print("로그 · " + clean(self.logs))
-        print("원복 · python3 {} rollback --version {} --sha256 {}".format(
+        print("원복 · python3 -I -B {} rollback --version {} --sha256 {}".format(
             shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))
         print("로그 도구 · " + clean(self.home / "bin/uedt-clean-logs"))
         if self.state.get("cleanup_backup"):
@@ -883,7 +965,7 @@ class SiteUpdate:
         if self.state["completed"] < 4 and not exists(self.stage):
             self.step(STEPS[1], self.upload_permissions, show=False)
             self.step(STEPS[2], self.server_before, show=False)
-        self.step(STEPS[3], self.prepare_bundle, show=False)
+        bundle = self.step(STEPS[3], self.prepare_bundle, show=False)
         if self.state["completed"] == 9:
             self.begin_changes()
             self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
@@ -892,10 +974,9 @@ class SiteUpdate:
             return
         # A pending update must be recovered by dt-setup before the live service can be checked.
         if not exists(PENDING):
-            setup_bundle = self.bundle if exists(self.stage) else self.preview_bundle
             self.step(BEFORE, lambda: self.verify_active(
-                self.selection(self.state.get("update_started", False)), setup_bundle))
-        plan, promotions = self.step(PREVIEW, self.preview, show=False)
+                self.selection(self.state.get("update_started", False)), bundle))
+        plan, promotions = self.step(PREVIEW, lambda: self.preview(bundle), show=False)
         self.step(APPROVAL, lambda: self.approve(plan, promotions), show=False)
         self.begin_changes()
         if self.state["completed"] < 4:
@@ -950,17 +1031,39 @@ class SiteUpdate:
 
 def main():
     parser = argparse.ArgumentParser(description="회사 서버 반영과 원복")
-    parser.add_argument("operation", choices=("apply", "rollback"))
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--sha256", required=True, type=str.lower)
+    parser.add_argument("operation", choices=("preflight", "apply", "verify", "rollback"))
+    parser.add_argument("--site-values", type=Path)
+    parser.add_argument("--version")
+    parser.add_argument("--sha256", type=str.lower)
     parser.add_argument("--archive", type=Path, help="승인 SHA-256을 확인한 비공개 번들 사본")
     parser.add_argument("--previous-config", type=Path, help="직전 반영 설정의 절대 경로")
     args = parser.parse_args()
-    if (not re.fullmatch(VERSION, args.version) or len(args.version) > 32 or not re.fullmatch(SHA, args.sha256) or
+    if args.site_values is not None or args.operation in ("preflight", "verify") or args.version is None:
+        if args.operation == "rollback" or any(x is not None for x in
+                                               (args.version, args.sha256, args.archive, args.previous_config)):
+            parser.error("--site-values와 개별 반영 인수는 함께 지정할 수 없습니다.")
+        try:
+            module = runpy.run_path(str(Path(__file__).resolve().with_name("site_values.py")))
+        except OSError:
+            parser.error("승인 번들의 site_values.py를 확인하세요.")
+        try:
+            values = module["load_site_values"](args.site_values, ("server",))["server"]
+        except module["SiteValuesError"] as error:
+            print("❌ " + str(error), file=sys.stderr)
+            return 2
+        args.version = values["version"]
+        args.sha256 = values["sha256"]
+        args.archive = Path(values["archive"])
+        args.previous_config = Path(values["previousConfig"])
+        args.previous_version = values["previousVersion"]
+        args.account = values["account"]
+    if (not re.fullmatch(VERSION, args.version) or len(args.version) > 32 or not re.fullmatch(SHA, args.sha256 or "") or
             args.operation == "apply" and (args.archive is None or not args.archive.is_absolute()) or
             args.previous_config is not None and not args.previous_config.is_absolute()):
         parser.error("버전, 승인 SHA-256 및 절대 경로를 확인하세요.")
     os.umask(0o077)
+    if args.site_values is not None:
+        return run_site_values(args)
     try:
         with tempfile.TemporaryDirectory(prefix="uedt-site-preview-", dir="/tmp") as scratch:
             update = SiteUpdate(args, Path(scratch))
@@ -990,6 +1093,36 @@ def main():
         if isinstance(error, OSError) and error.filename:
             reason += " · " + str(error.filename)
         print("❌ {} · {} · {}".format(STEPS[0], clean(reason), clean(path)), file=sys.stderr)
+        return 1
+    return 0
+
+
+def run_site_values(args):
+    log_dir = None
+    try:
+        update = SiteUpdate(args, None)
+        update.check_account()
+        with directory(update.home) as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            private_directory(update.logs_root, None, create=True)
+            log_dir = Path(tempfile.mkdtemp(prefix=args.operation + "-", dir=str(update.logs_root)))
+            update.log_dir = log_dir
+            update.step(STEPS[0], update.initialize)
+            with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=str(update.home)) as preview:
+                update.preview_bundle = Path(preview) / BUNDLE
+                if args.operation == "apply":
+                    with redirect_stdout(sys.stderr):
+                        update.apply()
+                else:
+                    update.step(args.operation, update.preflight if args.operation == "preflight" else update.verify)
+            print("✅ {} · 로그 {}".format(args.operation, clean(str(update.log_dir))))
+    except (UpdateError, OSError, KeyboardInterrupt) as error:
+        message = str(error) if isinstance(error, UpdateError) else "현재 폴더, 권한과 중복 실행을 확인하세요."
+        if log_dir is not None:
+            with (log_dir / "error.log").open("x", encoding="utf-8") as stream:
+                traceback.print_exc(file=stream)
+            message += " · 로그 " + str(log_dir)
+        print("❌ {} · {}".format(args.operation, clean(message)), file=sys.stderr)
         return 1
     return 0
 

@@ -116,6 +116,21 @@ expect_failure() {
     fi
 }
 
+if [[ -f $two/site_values.py ]]; then
+    values="$root/site-values.json"
+    printf '{"schemaVersion":1,"server":{"account":"uedt-fixture","version":"1.1.6","previousVersion":"1.1.5","sha256":"%064d","archive":"/unused","previousConfig":"/unused"}}\n' 0 > "$values"
+    expect_failure python3 -B "$two/update-site.py" preflight --site-values "$values" > "$root/site-root.log" 2>&1
+    grep -q '비root' "$root/site-root.log"
+    mkdir -m 0700 "$root/no-access"
+    (
+        cd "$root/no-access"
+        expect_failure as_user python3 -B "$two/update-site.py" preflight --site-values "$values"
+    ) > "$root/site-cwd.log" 2>&1
+    grep -q '현재 폴더' "$root/site-cwd.log"
+    test ! -e /home/uedt-fixture/uedt-update-logs
+    echo 'PASS site values reject root and inaccessible cwd before logs'
+fi
+
 # Faults affect only the fixture's subprocesses. The production CLI has no test switches.
 bad=$root/shims
 mkdir "$bad"
