@@ -5,14 +5,38 @@ namespace UeDtLauncher;
 
 internal static class LinuxAdoptionPath
 {
+    private static readonly string[] SystemTrees =
+        ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin", "/sys", "/usr", "/var"];
+    private static readonly string[] InfrastructureRoots =
+        ["/home", "/media", "/mnt", "/opt", "/root", "/srv", "/tmp"];
+
+    [SupportedOSPlatform("linux")]
     internal static string Normalize(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path.Any(char.IsControl) ||
             path.Split('/').Any(part => part is "." or ".."))
             throw new CliArgumentException("설치 경로는 . 또는 .. 없는 절대 경로로 지정하세요.");
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (full == "/") throw new CliArgumentException("루트(/) 아래의 설치 폴더를 지정하세요.");
+        RequireSafeTarget(full);
         return LauncherSlotPaths.WritableTree(full);
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void RequireSafeTarget(string path)
+    {
+        if (path == "/" || InfrastructureRoots.Contains(path, StringComparer.Ordinal) ||
+            Path.GetDirectoryName(path) == "/home" ||
+            SystemTrees.Any(root => SafePath.IsInside(root, path, StringComparison.Ordinal)))
+            throw new CliArgumentException("시스템 디렉터리를 설치 전환 대상으로 사용할 수 없습니다.");
+        var homes = new[] { LinuxFileAccess.AccountHome(), Environment.GetEnvironmentVariable("HOME"),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+        foreach (var home in homes.OfType<string>().Where(Path.IsPathFullyQualified).Distinct(StringComparer.Ordinal))
+        {
+            var full = Path.GetFullPath(home);
+            if (SafePath.IsInside(path, full, StringComparison.Ordinal) ||
+                Directory.Exists(full) && SafePath.IsInside(path, LinuxFileAccess.ResolveRealPath(full), StringComparison.Ordinal))
+                throw new CliArgumentException("홈 디렉터리 또는 그 상위 폴더를 설치 전환 대상으로 사용할 수 없습니다.");
+        }
     }
 
     [SupportedOSPlatform("linux")]

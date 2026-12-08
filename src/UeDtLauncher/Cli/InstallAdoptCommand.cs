@@ -65,10 +65,16 @@ public static partial class Program
             var running = LinuxAdoptionPath.HasRunningApp(root, candidates.Select(candidate => candidate.InstallDir)) ||
                 candidates.Any(candidate => RuntimeStore.Observe(candidate).State is RuntimeState.Running or RuntimeState.LaunchPending);
             var nonEmpty = info.Exists && Directory.EnumerateFileSystemEntries(root).Any();
-            var managed = nonEmpty && (candidates.Any(candidate => candidate.InstallDir == root &&
-                (File.Exists(candidate.InstallStatePath) || File.Exists(candidate.InstalledManifestPath))) ||
-                Directory.Exists(Path.Combine(root, SimpleInstallLayout.Metadata)) ||
-                IsAdoptionVersionedTree(config, selection, root));
+            var managed = false;
+            if (nonEmpty)
+                foreach (var candidate in candidates.Where(candidate => candidate.InstallDir == root ||
+                    candidate.SimpleLayout is null &&
+                    (VersionedReleasePaths.TrackRoot(candidate, candidate.SelectedRelease!) ?? candidate.VersionedInstallRoot) == root))
+                    if (await PortableInstallAudit.IsManagedAsync(candidate, selection, token))
+                    {
+                        managed = true;
+                        break;
+                    }
             if (!apply)
             {
                 var current = config.SimpleLayout is { } simple ? simple.IsShort ? "short" : "simple" : "versioned";
@@ -94,18 +100,24 @@ public static partial class Program
                         if (SafePath.IsReparsePoint(entry)) throw new IOException("설치 폴더에 링크가 있습니다.");
                         if (Directory.Exists(entry)) pending.Push(entry);
                     }
+                LinuxAdoptionPath.RequireSafeTarget(root);
+                LinuxAdoptionPath.RequireNoMount(root);
                 var quoted = LinuxAdoptionPath.Quote(root);
-                var backup = LinuxAdoptionPath.Quote(root + ".manual-backup-" + DateTime.Now.ToString("yyyyMMddHHmmssfff",
-                    System.Globalization.CultureInfo.InvariantCulture));
+                var backupPath = root + ".manual-backup-" + DateTime.Now.ToString("yyyyMMddHHmmssfff",
+                    System.Globalization.CultureInfo.InvariantCulture);
+                LinuxAdoptionPath.RequireSafeTarget(backupPath);
+                LinuxAdoptionPath.RequireNoMount(backupPath);
+                var backup = LinuxAdoptionPath.Quote(backupPath);
                 Console.WriteLine("앱(스트리밍)을 멈춘 뒤 이 폴더를 비우세요. 다음 중 하나를 실행하세요.");
                 Console.WriteLine($"mv -T --no-clobber -- {quoted} {backup}");
-                Console.WriteLine($"rm -rI --one-file-system -- {quoted}");
+                Console.WriteLine($"rm -rI --one-file-system --preserve-root=all -- {quoted}");
                 Console.WriteLine("비운 뒤 같은 명령을 다시 실행하세요.");
                 if (apply) Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log=-");
                 return apply || running ? 1 : 0;
             }
             if (running) throw new IOException("앱이 실행 중입니다. 앱(스트리밍)을 멈춘 뒤 다시 실행하세요.");
             if (!apply) return 0;
+            if (managed) throw new IOException("이미 런처가 관리하는 설치 폴더입니다.");
             if (!info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
             LauncherSlotPaths.Writable(configPath);
             logger = new FileLogger(config.LogDir);
@@ -121,23 +133,6 @@ public static partial class Program
             Console.Error.WriteLine($"FAIL path={InstallDisplayPath(root)} version=- log={(logger is null ? "-" : InstallDisplayPath(logger.CurrentLogPath))}{message}");
             return token.IsCancellationRequested ? 130 : 1;
         }
-    }
-
-    private static bool IsAdoptionVersionedTree(LauncherConfig config, ReleaseSelection selection, string root)
-    {
-        var track = SafePath.ResolveInsideChecked(root, $"{selection.ProjectId}/{selection.Environment}/{selection.Channel}");
-        if (!Directory.Exists(track)) return false;
-        var target = config.CopyForSimpleWork();
-        var key = PortableInstallLocations.ShortKey(selection.ProjectId, selection.Environment, selection.Channel, selection.Platform);
-        target.PortableInstallLayouts = new Dictionary<string, string>(config.PortableInstallLayouts ?? [], StringComparer.Ordinal) { [key] = root };
-        foreach (var version in Directory.EnumerateDirectories(track))
-        {
-            var release = selection with { Version = Path.GetFileName(version)! };
-            var directory = VersionedReleasePaths.StateDirectory(target, release);
-            SafePath.EnsureNoReparsePoints("/", directory);
-            if (File.Exists(Path.Combine(directory, "install-state.json"))) return true;
-        }
-        return false;
     }
 
     private static async Task<(LauncherConfig Config, LauncherConfig Display)> ReadAdoptionConfigAsync(string path, CancellationToken token)

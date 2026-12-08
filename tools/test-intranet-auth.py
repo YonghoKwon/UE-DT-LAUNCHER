@@ -366,7 +366,7 @@ http {{
             prove_install_location(run, launcher, str(Path(args.developer_launcher).resolve()), root, config, platform, env, port)
         if args.install_adoption_proof:
             from install_adoption_fixture import prove_install_adoption
-            prove_install_adoption(run, launcher, root, config, env)
+            prove_install_adoption(run, launcher, root, config, env, port)
         summary = {"platform": platform, "transport": "HTTP request-signature-v1", "published_processes": True,
                    "versions_installed_and_launched": 2, "repair": True, "nginx": bool(args.nginx), "company_or_unreal_validation": False}
         if args.readiness_proof: summary['readiness_proofs']=readiness_proofs

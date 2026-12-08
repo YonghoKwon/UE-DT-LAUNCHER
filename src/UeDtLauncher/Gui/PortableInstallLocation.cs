@@ -225,16 +225,18 @@ internal sealed partial class PortableInstallLocation
         }
     }
 
-    private void SaveConfiguration(JsonObject updated, Action validate)
+    private void SaveConfiguration(JsonObject updated, Action validate, Action? publish = null)
     {
         LauncherSlotPaths.Writable(_physicalConfigPath);
         using var original = OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(_physicalConfigPath, exclusive: true) : null;
         var directory = Path.GetDirectoryName(_physicalConfigPath)!;
         var temporary = Path.Combine(directory, $".uedt-location-{Guid.NewGuid():N}.tmp");
+        var backup = publish is null ? null : temporary + ".original";
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write,
             Share = FileShare.None, BufferSize = 4096, Options = FileOptions.WriteThrough };
         if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         var created = false;
+        var keepBackup = false;
         try
         {
             using (var output = new FileStream(temporary, options))
@@ -249,10 +251,35 @@ internal sealed partial class PortableInstallLocation
             validate();
             if (OperatingSystem.IsLinux())
                 PortableConfigGeneration.RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(_configPath), original!);
-            File.Replace(temporary, _physicalConfigPath, destinationBackupFileName: null);
-            if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(directory);
+            using var replacement = OperatingSystem.IsLinux() && publish is not null ? LinuxFileAccess.OpenRegularRead(temporary) : null;
+            publish?.Invoke();
+            if (OperatingSystem.IsLinux() && publish is not null)
+                PortableConfigGeneration.RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(_configPath), original!);
+            File.Replace(temporary, _physicalConfigPath, backup);
+            try
+            {
+                if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(directory);
+            }
+            catch when (OperatingSystem.IsLinux() && backup is not null)
+            {
+                keepBackup = true;
+                PortableConfigGeneration.RequireCurrentLinuxFile(_physicalConfigPath, replacement!);
+                File.Move(backup, _physicalConfigPath, overwrite: true);
+                RuntimeStatePersistence.FlushLinuxDirectory(directory);
+                throw;
+            }
         }
-        finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
+        finally
+        {
+            if (created && File.Exists(temporary)) File.Delete(temporary);
+            if (!keepBackup && backup is not null && File.Exists(backup))
+            {
+                // Backup cleanup must not turn a successfully committed configuration into a failed apply.
+                try { File.Delete(backup); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
     }
 
     private void EnsureUnchanged(FileStream? locked = null)

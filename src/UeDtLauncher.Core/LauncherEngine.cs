@@ -320,7 +320,7 @@ public sealed class LauncherEngine : IDisposable
         }
     }
 
-    private void MaterializeSimpleStage(PreparedLauncherUpdate prepared, Dictionary<string, string> ownedFiles, CancellationToken token)
+    internal void MaterializeSimpleStage(PreparedLauncherUpdate prepared, Dictionary<string, string> ownedFiles, CancellationToken token)
     {
         prepared.Lease.Validate(_config);
         if (Directory.EnumerateFileSystemEntries(_config.InstallDir).Any())
@@ -484,7 +484,7 @@ public sealed class LauncherEngine : IDisposable
         JsonFiles.WriteAsync(_config.InstallStatePath,
             CreateInstallState(manifest, manifestJson, backupRoot, appliedPackageHashes, skippedOptionalPackages), cancellationToken);
 
-    private InstallState CreateInstallState(LauncherManifest manifest, string manifestJson, string? backupRoot,
+    internal InstallState CreateInstallState(LauncherManifest manifest, string manifestJson, string? backupRoot,
         IReadOnlyDictionary<string, string> appliedPackageHashes, IReadOnlyCollection<string> skippedOptionalPackages) =>
         new()
         {

@@ -52,13 +52,50 @@ public static class LinuxFileAccess
 
     internal static Identity InspectDirectory(string path)
     {
-        // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-        using var handle = new SafeFileHandle((IntPtr)open(path, 0x10000 | 0x20000 | 0x80000), ownsHandle: true);
-        if (handle.IsInvalid) throw NativeError();
+        using var handle = OpenDirectory(path);
         return Inspect(handle);
     }
 
+    internal static SafeFileHandle OpenDirectory(string path)
+    {
+        // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var handle = new SafeFileHandle((IntPtr)open(path, 0x10000 | 0x20000 | 0x80000), ownsHandle: true);
+        if (!handle.IsInvalid) return handle;
+        handle.Dispose();
+        throw NativeError();
+    }
+
     internal static bool CanWriteDirectory(string path) => access(path, 3) == 0; // W_OK | X_OK
+
+    internal static string AccountHome()
+    {
+        var buffer = Marshal.AllocHGlobal(64 * 1024);
+        try
+        {
+            if (getpwuid_r(geteuid(), out var account, buffer, 64 * 1024, out var result) != 0 || result == IntPtr.Zero ||
+                Marshal.PtrToStringUTF8(account.Home) is not { } home || !Path.IsPathFullyQualified(home))
+                throw new IOException("실행 계정의 홈 디렉터리를 확인할 수 없습니다.");
+            return home;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    // Linux rename atomically refuses to replace a nonempty directory. For an absent
+    // destination use RENAME_NOREPLACE so a newly created empty folder also survives.
+    internal static void PublishDirectory(string source, string target, bool replaceEmpty)
+    {
+        if (renameat2(-100, source, -100, target, replaceEmpty ? 0u : 1u) != 0)
+            throw new IOException("설치 폴더를 원자적으로 게시할 수 없습니다. 기존 파일을 확인해 주세요.",
+                new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Account
+    {
+        public IntPtr Name, Password;
+        public uint Uid, Gid;
+        public IntPtr Gecos, Home, Shell;
+    }
 
     internal static string ResolveRealPath(string path)
     {
@@ -112,6 +149,9 @@ public static class LinuxFileAccess
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string path, int flags);
     [DllImport("libc")] private static extern int access(string path, int mode);
+    [DllImport("libc")] private static extern uint geteuid();
+    [DllImport("libc")] private static extern int getpwuid_r(uint uid, out Account account, IntPtr buffer, nuint length, out IntPtr result);
+    [DllImport("libc", SetLastError = true)] private static extern int renameat2(int fromDirectory, string source, int toDirectory, string target, uint flags);
     [DllImport("libc", SetLastError = true)] private static extern IntPtr realpath(string path, IntPtr resolved);
     [DllImport("libc")] private static extern void free(IntPtr buffer);
     [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle handle, int operation);

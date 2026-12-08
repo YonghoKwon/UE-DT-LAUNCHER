@@ -17,6 +17,35 @@ namespace UeDtLauncher.Tests;
 [Collection("Device authentication settings")]
 public sealed class PortableInstallReinstallationTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AdoptionPublicationCannotReplaceAFileCreatedAfterTheEmptyCheck(bool preexisting)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var work = Directory.CreateTempSubdirectory("uedt-adoption-rename-");
+        try
+        {
+            var stage = work.CreateSubdirectory("stage");
+            File.WriteAllText(Path.Combine(stage.FullName, "version.txt"), "signed payload");
+            var target = Path.Combine(work.FullName, "target");
+            if (preexisting) Directory.CreateDirectory(target);
+            Assert.False(Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any());
+
+            Directory.CreateDirectory(target);
+            var file = Path.Combine(target, "version.txt");
+            File.WriteAllText(file, "operator data");
+            Assert.Throws<IOException>(() =>
+            {
+                if (OperatingSystem.IsLinux())
+                    LinuxFileAccess.PublishDirectory(stage.FullName, target, replaceEmpty: preexisting);
+            });
+            Assert.Equal("operator data", File.ReadAllText(file));
+            Assert.Equal("signed payload", File.ReadAllText(Path.Combine(stage.FullName, "version.txt")));
+        }
+        finally { work.Delete(recursive: true); }
+    }
+
     [Fact]
     public void RelocationBindsOnlyTheSelectedPortableRelease()
     {
@@ -77,6 +106,7 @@ public sealed class PortableInstallReinstallationTests
     [InlineData("before-activation", false, false, false)]
     [InlineData("target-installed", true, false, false)]
     [InlineData("before-activation", true, true, false)]
+    [InlineData("adopt-after-publish", true, false, true)]
     [InlineData(null, true, true, true)]
     [InlineData(null, true, true, true, "profile")]
     [InlineData(null, true, true, true, "streaming")]
@@ -86,6 +116,7 @@ public sealed class PortableInstallReinstallationTests
         bool update, bool simpleSelection, string? windowsLayout = null, bool verifyLongRelocation = false)
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        if (interruptAt == "adopt-after-publish" && !OperatingSystem.IsLinux()) return;
         var platform = OperatingSystem.IsWindows() ? "windows-x64" : "linux-x64";
         var directory = Directory.CreateTempSubdirectory("ulr-");
         var root = directory.FullName;
@@ -270,6 +301,41 @@ public sealed class PortableInstallReinstallationTests
             var originalService = catalog ? null : await File.ReadAllBytesAsync(servicePath);
             var originalBytes = await File.ReadAllBytesAsync(configPath);
             var originalRuntime = await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source));
+            if (interruptAt == "adopt-after-publish")
+            {
+                if (!OperatingSystem.IsLinux()) return;
+                foreach (var layout in new[] { "simple", "versioned" })
+                {
+                    var destination = Path.Combine(root, "adoption-" + layout);
+                    if (layout == "versioned")
+                        Directory.CreateDirectory(destination, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                    var published = false;
+                    var hook = PortableInstallLocation.AfterAdoptionPublication.Value;
+                    try
+                    {
+                        PortableInstallLocation.AfterAdoptionPublication.Value = () =>
+                        {
+                            published = File.Exists(layout == "simple" ? Path.Combine(destination, "game.exe") :
+                                SafePath.ResolveInside(destination, source.SelectedRelease!.ReleaseId + "/game.exe"));
+                            throw new IOException("Injected configuration publication failure.");
+                        };
+                        Assert.Equal(1, await Program.MainAsync(["install-location", "adopt", destination,
+                            "--config", configPath, "--layout", layout, "--apply"]));
+                    }
+                    finally { PortableInstallLocation.AfterAdoptionPublication.Value = hook; }
+                    Assert.True(published);
+                    Assert.Equal(originalBytes, await File.ReadAllBytesAsync(configPath));
+                    Assert.Equal(originalRuntime, await File.ReadAllBytesAsync(RuntimeStore.RecordPath(source)));
+                    Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(source.InstallDir, "game.exe")));
+                    if (layout == "versioned")
+                    {
+                        Assert.Empty(Directory.EnumerateFileSystemEntries(destination));
+                        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(destination));
+                    }
+                    else Assert.False(Directory.Exists(destination));
+                }
+                return;
+            }
             if (simpleSelection)
             {
                 var oldContext = new LauncherUiOperationContext(false, "demo", "prod", "stable", platform, "latest", null,

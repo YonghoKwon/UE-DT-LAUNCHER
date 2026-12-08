@@ -10,6 +10,8 @@ import subprocess
 import time
 import uuid
 
+from gui_download_proxy import DownloadProxy
+
 
 def paste_in_bash(command, cwd, env, *, confirm=False):
     master, terminal = pty.openpty()
@@ -36,7 +38,7 @@ def paste_in_bash(command, cwd, env, *, confirm=False):
         os.close(master)
 
 
-def prove_install_adoption(run, launcher, root, config, env):
+def prove_install_adoption(run, launcher, root, config, env, port):
     fixture = root / "adopt"
     fixture.mkdir()
     version = "1.0.0"
@@ -68,6 +70,7 @@ def prove_install_adoption(run, launcher, root, config, env):
     original = cfg.read_bytes()
     destination = area / "설치 경로 '$(touch INJECTED)'"
     script = manual(destination)
+    (destination / ".uedt-simple").mkdir()
     before = {item.relative_to(destination): item.stat().st_mtime_ns for item in destination.rglob("*")}
     preview = adopt(cfg, destination)
     assert "수동 배포 파일 있음" in preview and "쓰기 가능" in preview and "소유자 UID" in preview
@@ -75,6 +78,16 @@ def prove_install_adoption(run, launcher, root, config, env):
     assert "비운 뒤 같은 명령" in adopt(cfg, destination, apply=True, expected=1)
     assert cfg.read_bytes() == original and not (area / "state").exists() and not (area / "logs").exists()
     assert before == {item.relative_to(destination): item.stat().st_mtime_ns for item in destination.rglob("*")}
+    (destination / ".uedt-simple" / "identity.json").write_text('{"release":"fabricated"}', encoding="utf-8")
+    spoof = adopt(cfg, destination, apply=True, expected=1)
+    assert "비운 뒤 같은 명령" in spoof and script.exists() and cfg.read_bytes() == original
+    spoof_config = area / "spoof.json"
+    spoof_config.write_text(json.dumps(dict(json.loads(original), portableInstallLocations={
+        "simple/track/demo/prod/stable/linux-x64": {
+            "installDirectory": str(destination), "generation": uuid.uuid4().hex
+        }
+    })), encoding="utf-8")
+    assert "수동 배포 파일 있음" in adopt(spoof_config, destination)
 
     process = subprocess.Popen([str(script)], cwd=area, env=env)
     try:
@@ -104,6 +117,11 @@ def prove_install_adoption(run, launcher, root, config, env):
     assert not other.exists()
     if os.path.ismount("/dev/shm"):
         assert "rm " not in adopt(cfg, Path("/dev/shm"), apply=True, expected=1)
+    home = Path.home()
+    for protected in {home, *home.parents, Path("/usr"), Path("/etc"), Path("/var"), Path("/opt")}:
+        for apply in (False, True):
+            output = adopt(cfg, protected, apply=apply, expected=1)
+            assert "rm " not in output and "mv " not in output
 
     reserved = area / "reserved"
     reserved.mkdir()
@@ -123,15 +141,15 @@ def prove_install_adoption(run, launcher, root, config, env):
         finally:
             readonly.chmod(0o700)
 
-    # Hold a competing reader's flock. Commit reaches the config replacement only
-    # after installation; the original bytes survive and retry reuses the signed target.
+    # Hold a competing reader's flock across configuration publication.
     with cfg.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
         adopt(cfg, destination, apply=True, expected=1)
-    assert cfg.read_bytes() == original and (destination / "version.txt").read_bytes() == b"1.0.0"
-    assert "런처 관리 폴더" in adopt(cfg, destination)
+    assert cfg.read_bytes() == original and not destination.exists()
+    assert not list(area.rglob(".uedt-adopt-*"))
     outcome = adopt(cfg, destination, apply=True)
     assert outcome.startswith("OK ") and "version=1.0.0" in outcome and len(outcome.splitlines()) == 1
+    assert "런처 관리 폴더" in adopt(cfg, destination)
     assert "service 미지원" in run(launcher, "install-location", "show", "--config", cfg)
     run(launcher, "service", "--once", "--config", cfg, expected=1)
     run(launcher, "doctor", "--verify-install", "--config", cfg)
@@ -153,14 +171,28 @@ def prove_install_adoption(run, launcher, root, config, env):
         assert category in diagnosis
     if other_file is not None:
         assert "누락 · " + other_file.relative_to(destination).as_posix() in diagnosis
+    cfg.write_text(json.dumps(dict(json.loads(cfg.read_text(encoding="utf-8")), versionPolicy="exact",
+                                  requestedVersion=version)), encoding="utf-8")
+    for marker in ("identity.json", "install-state.json", "installed-manifest.json"):
+        (destination / ".uedt-simple" / marker).write_text("{broken", encoding="utf-8")
+    damaged = run(launcher, "doctor", "--verify-install", "--config", cfg, expected=1)
+    for marker in ("identity.json", "install-state.json", "installed-manifest.json"):
+        assert "표식 손상 · " + marker in damaged
+    assert "해시 변경 · version.txt" in damaged and "run --repair --no-launch" in damaged
 
     area, cfg = setup("versioned")
     run(launcher, "run", "--config", cfg, "--no-launch")
     retained = area / "original" / release
     (retained / "operator.log").write_text("keep", encoding="utf-8")
     target = area / "empty"
-    target.mkdir()
+    target.mkdir(mode=0o710)
     assert "빈 폴더" in adopt(cfg, target, layout="versioned")
+    cfg_before = cfg.read_bytes()
+    with cfg.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        adopt(cfg, target, layout="versioned", apply=True, expected=1)
+    assert cfg.read_bytes() == cfg_before and not any(target.iterdir())
+    assert target.stat().st_mode & 0o777 == 0o710
     assert adopt(cfg, target, layout="versioned", apply=True).startswith("OK ")
     assert (target / release / "version.txt").read_bytes() == b"1.0.0"
     assert (retained / "operator.log").read_text(encoding="utf-8") == "keep"
@@ -181,3 +213,38 @@ def prove_install_adoption(run, launcher, root, config, env):
     run(launcher, "install-location", "set", short_root, "--layout", "short", "--config", cfg)
     assert "service 미지원" in run(launcher, "install-location", "show", "--config", cfg)
     run(launcher, "service", "--once", "--config", cfg, expected=1)
+
+    for layout in ("simple", "versioned"):
+        area, cfg = setup("race-" + layout)
+        previous = cfg.read_bytes()
+        target = area / "empty"
+        target.mkdir()
+        collision = target / release / "version.txt" if layout == "versioned" else target / "version.txt"
+        proxy = DownloadProxy(area, 0, port, bytes_per_second=None, forward_proxy=True)
+        proxy.start()
+        try:
+            address = f"http://127.0.0.1:{proxy.server.server_port}"
+            blocked = dict(env, HTTP_PROXY=address, http_proxy=address, NO_PROXY="", no_proxy="")
+            with (area / "race.log").open("wb") as log:
+                with proxy.hold_file("/releases/" + release.as_posix() + "/files/version.txt") as reached:
+                    process = subprocess.Popen([launcher, "install-location", "adopt", str(target), "--config",
+                                                str(cfg), "--layout", layout, "--apply"], env=blocked, stdout=log, stderr=log)
+                    try:
+                        assert reached.wait(40) and process.poll() is None
+                        collision.parent.mkdir(parents=True, exist_ok=True)
+                        collision.write_text("operator data", encoding="utf-8")
+                    except BaseException:
+                        process.kill()
+                        process.wait(timeout=15)
+                        raise
+                try:
+                    assert process.wait(timeout=30) == 1
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=15)
+        finally:
+            proxy.close()
+        assert cfg.read_bytes() == previous and collision.read_text(encoding="utf-8") == "operator data"
+        assert [file for file in target.rglob("*") if file.is_file()] == [collision]
+        assert not list(area.rglob(".uedt-adopt-*"))

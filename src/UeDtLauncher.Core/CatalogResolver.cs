@@ -10,7 +10,7 @@ public static class CatalogResolver
         ResolveAsync(config, httpClient, log, cancellationToken, forLocationEdit: false);
 
     internal static async Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log,
-        CancellationToken cancellationToken, bool forLocationEdit)
+        CancellationToken cancellationToken, bool forLocationEdit, bool readOnly = false)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -23,7 +23,7 @@ public static class CatalogResolver
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl)) ValidateClientSelection(config);
 
         log?.Invoke("Catalog", "Downloading release catalog...", 2);
-        var catalog = await DownloadCatalogAsync(config, httpClient, log, cancellationToken);
+        var catalog = await DownloadCatalogAsync(config, httpClient, log, cancellationToken, readOnly: readOnly);
         DistributionRelease release;
         try { release = SelectRelease(catalog, config); }
         catch { config.CatalogAuthenticated = false; throw; }
@@ -46,7 +46,7 @@ public static class CatalogResolver
         Action<string, string, double?>? log = null,
         CancellationToken cancellationToken = default,
         Action<CatalogReadPhase>? onPhase = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null, bool readOnly = false)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -60,12 +60,13 @@ public static class CatalogResolver
         // same trust file is still in flight. Hold the cross-process lease through verification.
         var clock = timeProvider ?? TimeProvider.System;
         var trustPath = CatalogTrustManager.TrustPath(config);
-        using var trustLease = trustPath is null ? null : await CatalogTrustManager.AcquireAsync(config, trustPath, clock, cancellationToken);
+        using var trustLease = trustPath is null || readOnly ? null :
+            await CatalogTrustManager.AcquireAsync(config, trustPath, clock, cancellationToken);
         using var deadline = new CancellationTokenSource(CatalogTrustManager.ReadBudget(config), clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            return await ReadCatalogAsync(config, httpClient, trustPath, log, onPhase, clock, linked.Token);
+            return await ReadCatalogAsync(config, httpClient, trustPath, log, onPhase, clock, linked.Token, readOnly);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -75,7 +76,7 @@ public static class CatalogResolver
 
     private static async Task<DistributionCatalog> ReadCatalogAsync(LauncherConfig config, HttpClient httpClient,
         string? trustPath, Action<string, string, double?>? log, Action<CatalogReadPhase>? onPhase, TimeProvider clock,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool readOnly)
     {
         var bodyTimeout = SecureHttpClientFactory.RequestTimeout(config);
         using var response = await httpClient.GetAsync(CatalogRecommendation.RequestUrl(config), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -124,7 +125,7 @@ public static class CatalogResolver
         CatalogRecommendation.Validate(catalog.SelectionPolicy);
         onPhase?.Invoke(CatalogReadPhase.Freshness);
         if (trustPath is not null)
-            await CatalogTrustManager.ValidateAndRecordUnderLockAsync(config, catalog, trustPath, cancellationToken);
+            await CatalogTrustManager.ValidateAndRecordUnderLockAsync(config, catalog, trustPath, cancellationToken, record: !readOnly);
         cancellationToken.ThrowIfCancellationRequested();
         config.CatalogAuthenticated = signatureVerified;
         config.AuthenticatedCatalog = signatureVerified ? catalog : null;

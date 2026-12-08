@@ -8,6 +8,75 @@ namespace UeDtLauncher;
 [SupportedOSPlatform("linux")]
 internal static class PortableInstallAudit
 {
+    private const int MaxStateBytes = 64 * 1024;
+
+    internal static async Task<bool> IsManagedAsync(LauncherConfig candidate, ReleaseSelection track, CancellationToken token)
+    {
+        LauncherManifest? local;
+        ReleaseSelection release;
+        string digest;
+        try
+        {
+            var state = await ReadMarkerAsync<InstallState>(candidate.InstallStatePath, MaxStateBytes, token);
+            local = await ReadMarkerAsync<LauncherManifest>(candidate.InstalledManifestPath, candidate.Security.MaxManifestBytes, token);
+            if (state?.ManifestSha256 is not { Length: 64 } localDigest || local is null || state.Version != local.Version ||
+                state.Environment != track.Environment || state.Channel != track.Channel || state.Platform != track.Platform)
+                return false;
+            digest = localDigest;
+            release = track with { Version = state.Version };
+            release.Validate();
+            if (candidate.SimpleLayout is { } simple)
+            {
+                if (simple.ReadInstallation(simple.Root) is not { } marker || marker.Release != release ||
+                    marker.ManifestSha256 is not { Length: 64 } manifestHash || marker.StateSha256 is not { Length: 64 } stateHash ||
+                    !await Hashing.Sha256MatchesAsync(candidate.InstalledManifestPath, manifestHash, token) ||
+                    !await Hashing.Sha256MatchesAsync(candidate.InstallStatePath, stateHash, token))
+                    return false;
+            }
+            else if (candidate.SelectedRelease != release) return false;
+            if (!IsWellFormed(local) || local.AppId != release.ProjectId ||
+                local.Platform != release.Platform || local.Channel != release.Channel)
+                return false;
+            var containsPayload = false;
+            foreach (var file in local.Files)
+            {
+                var path = SafePath.ResolveInsideChecked(candidate.InstallDir, file.Path);
+                if (!File.Exists(path)) continue;
+                await using var input = LinuxFileAccess.OpenRegularRead(path);
+                if (input.Length == file.Size && Convert.ToHexString(await SHA256.HashDataAsync(input, token))
+                    .Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    containsPayload = true;
+                    break;
+                }
+            }
+            if (!containsPayload) return false;
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
+        { return false; }
+
+        var check = candidate.CopyForSimpleWork();
+        check.VersionPolicy = "exact";
+        check.RequestedVersion = release.Version;
+        using var http = SecureHttpClientFactory.Create(check);
+        await CatalogResolver.ResolveAsync(check, http, log: null, token, forLocationEdit: true, readOnly: true);
+        var signed = await ManifestDownloader.DownloadAsync(check, http, cancellationToken: token);
+        if (!check.CatalogAuthenticated || check.SelectedRelease != release || !signed.SignatureVerified ||
+            ResumeCache.Digest(signed.Json) != digest ||
+            JsonSerializer.Serialize(local, JsonFiles.Options) != JsonSerializer.Serialize(signed.Manifest, JsonFiles.Options))
+            throw new InvalidDataException("기존 설치 기록의 서명 배포를 확인할 수 없습니다. 폴더를 먼저 점검해 주세요.");
+        return true;
+    }
+
+    private static async Task<T?> ReadMarkerAsync<T>(string path, long maximum, CancellationToken token) where T : class
+    {
+        SafePath.EnsureNoReparsePoints("/", path);
+        if (!File.Exists(path)) return null;
+        await using var input = LinuxFileAccess.OpenRegularRead(path);
+        if (input.Length > maximum) throw new InvalidDataException("설치 표식 크기가 한도를 넘었습니다.");
+        return await JsonSerializer.DeserializeAsync<T>(input, JsonFiles.Options, token)
+            ?? throw new InvalidDataException("설치 표식이 비어 있습니다.");
+    }
     internal static async Task<ReleaseSelection?> FindSimpleInstallationAsync(SimpleInstallLayout layout,
         ReleaseSelection track, CancellationToken token)
     {
@@ -25,7 +94,7 @@ internal static class PortableInstallAudit
         try
         {
             await using var input = LinuxFileAccess.OpenRegularRead(path);
-            if (input.Length > 64 * 1024) return null;
+            if (input.Length > MaxStateBytes) return null;
             var state = await JsonSerializer.DeserializeAsync<InstallState>(input, JsonFiles.Options, token);
             if (state is null || state.Environment != track.Environment || state.Channel != track.Channel ||
                 state.Platform != track.Platform || string.IsNullOrWhiteSpace(state.Version)) return null;
@@ -72,28 +141,20 @@ internal static class PortableInstallAudit
         {
             try
             {
-                if (simple.ReadInstallation(root)?.Release != config.SelectedRelease)
-                    problems.Add("표식 누락 또는 불일치");
+                var identity = SafePath.ResolveInsideChecked(root, $"{SimpleInstallLayout.Metadata}/identity.json");
+                if (!File.Exists(identity)) problems.Add("표식 누락 · identity.json");
+                else if (simple.ReadInstallation(root)?.Release != config.SelectedRelease)
+                    problems.Add("표식 불일치 · identity.json");
             }
-            catch (Exception error) when (error is InvalidDataException or JsonException)
-            { problems.Add("표식 누락 또는 불일치"); }
+            catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException)
+            { problems.Add("표식 손상 · identity.json"); }
         }
-        SafePath.EnsureNoReparsePoints("/", config.InstallStatePath);
-        if (!File.Exists(config.InstallStatePath))
-            problems.Add("표식 누락 · install-state.json");
-        else if ((await JsonFiles.ReadAsync<InstallState>(config.InstallStatePath, token)).ManifestSha256 != ResumeCache.Digest(signed.Json))
-            problems.Add("표식 불일치 · install-state.json");
-        SafePath.EnsureNoReparsePoints("/", config.InstalledManifestPath);
-        if (!File.Exists(config.InstalledManifestPath))
-            problems.Add("표식 누락 · installed-manifest.json");
-        else
-        {
-            await using var file = LinuxFileAccess.OpenRegularRead(config.InstalledManifestPath);
-            if (file.Length > config.Security.MaxManifestBytes ||
-                JsonSerializer.Serialize(await JsonSerializer.DeserializeAsync<LauncherManifest>(file, JsonFiles.Options, token), JsonFiles.Options) !=
-                JsonSerializer.Serialize(manifest, JsonFiles.Options))
-                problems.Add("표식 불일치 · installed-manifest.json");
-        }
+        await CheckMarkerAsync<InstallState>(config.InstallStatePath, MaxStateBytes, state =>
+            state.ManifestSha256 == ResumeCache.Digest(signed.Json) && state.Version == manifest.Version &&
+            state.Environment == config.Environment && state.Channel == manifest.Channel && state.Platform == manifest.Platform,
+            state => !string.IsNullOrWhiteSpace(state.Version) && state.ManifestSha256 is { Length: 64 } digest && digest.All(Uri.IsHexDigit));
+        await CheckMarkerAsync<LauncherManifest>(config.InstalledManifestPath, config.Security.MaxManifestBytes,
+            local => JsonSerializer.Serialize(local, JsonFiles.Options) == JsonSerializer.Serialize(manifest, JsonFiles.Options), IsWellFormed);
 
         var expected = new HashSet<string>(StringComparer.Ordinal);
         var directories = new HashSet<string>(StringComparer.Ordinal);
@@ -136,5 +197,26 @@ internal static class PortableInstallAudit
                 problems.Add("추가 파일 · " + Path.GetRelativePath(root, path));
             }
         return problems;
+
+        async Task CheckMarkerAsync<T>(string path, long maximum, Func<T, bool> matches, Func<T, bool> valid) where T : class
+        {
+            var name = Path.GetFileName(path);
+            try
+            {
+                var marker = await ReadMarkerAsync<T>(path, maximum, token);
+                if (marker is null) problems.Add("표식 누락 · " + name);
+                else if (!valid(marker)) problems.Add("표식 손상 · " + name);
+                else if (!matches(marker)) problems.Add("표식 불일치 · " + name);
+            }
+            catch (Exception error) when (error is InvalidDataException or JsonException)
+            { problems.Add("표식 손상 · " + name); }
+        }
+    }
+
+    private static bool IsWellFormed(LauncherManifest manifest)
+    {
+        if (manifest.Files is null || manifest.Files.Any(file => file is null || string.IsNullOrWhiteSpace(file.Path))) return false;
+        try { LauncherEngine.ValidateManifest(manifest); return true; }
+        catch (InvalidOperationException) { return false; }
     }
 }
