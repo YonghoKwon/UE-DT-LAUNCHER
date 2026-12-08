@@ -503,7 +503,7 @@ def main():
         return confirmed
 
     def site_activation(expected, package):
-        from contextlib import redirect_stdout
+        from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
         import pwd
         import runpy
@@ -543,8 +543,6 @@ def main():
                 if target == "run1":
                     log = path.read_text(encoding="utf-8")
                     assert "run1 rc={}".format(proc.returncode) in log and "run2 rc=" not in log
-                if target == "snapshot":
-                    assert "run1 rc=" not in path.read_text(encoding="utf-8")
             print(mode, lines[0])
             return proc.returncode
 
@@ -588,9 +586,10 @@ def main():
         assert not fixture_launcher.with_name(fixture_launcher.name + ".once").exists()
         sys.path.insert(0, str(commands))
         try:
-            check_launcher = runpy.run_path(str(commands / "uedt-update"))["launcher_identity"]
+            updater = runpy.run_path(str(commands / "uedt-update"))
         finally:
             sys.path.pop(0)
+        check_launcher = updater["launcher_identity"]
         actual_lstat = Path.lstat
         for owned_path in (fixture_launcher, failure_root):
             def foreign_owner(path, *args, **kwargs):
@@ -603,7 +602,7 @@ def main():
 
             with patch.object(Path, "lstat", foreign_owner):
                 try:
-                    check_launcher(fixture_launcher, allow_shared_dir=True)
+                    check_launcher(fixture_launcher)
                 except ValueError as error:
                     assert str(owned_path) in str(error)
                 else:
@@ -616,12 +615,31 @@ def main():
         nested_launcher = private_child / fixture_launcher.name
         shutil.copy2(fixture_launcher, nested_launcher)
         values["linux"]["launcher"] = str(nested_launcher)
-        verify_line("unapproved shared ancestor", "launcher", diagnostic="이 폴더는 다른 계정이 쓸 수 있어")
-        assert verify_line("unsigned shared launcher", "snapshot", extra_args=("--allow-shared-dir",)) == 3
+        shared_state = private_child / "launcher-update-state"
+        shared_state.mkdir()
+        (shared_state / "general.json").write_bytes(b'{"schema":1}\n')
+        shared_entries = sorted(private_child.rglob("*"))
+        shared_hashes = hash_files(shared_entries)
+        logs = Path.home() / "uedt-update-logs"
+        initial_logs = sorted(logs.iterdir())
+        write(value_file, values)
+        for extra in ([], ["--allow-shared-dir"]):
+            argv = [str(commands / "uedt-update"), "--apply", "--verify", "--site-values", str(value_file), *extra]
+            stdout, stderr = StringIO(), StringIO()
+            with patch.object(sys, "argv", argv), patch.dict(os.environ, env), patch.object(os, "umask"), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("shared launcher started a child process")), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                assert updater["main"]() == 1
+            assert stdout.getvalue() == "FAIL stage=launcher rc=1 log=-\n"
+            assert "쓰기 권한을 정비" in stderr.getvalue() and "런처를 직접 실행" in stderr.getvalue()
+            assert sorted(private_child.rglob("*")) == shared_entries
+            assert hash_files(shared_entries) == shared_hashes and sorted(logs.iterdir()) == initial_logs
+        print("PASS shared ancestor stops without a child process or state change, with or without approval")
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             sticky_launcher = Path(directory) / fixture_launcher.name
             shutil.copy2(fixture_launcher, sticky_launcher)
-            check_launcher(sticky_launcher)
+            values["linux"]["launcher"] = str(sticky_launcher)
+            assert verify_line("root sticky ancestor", "run2") == 47
         values["linux"]["launcher"] = str(fixture_launcher)
         assert verify_line("second run native failure", "run2") == 47
         fixture_launcher.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
@@ -630,72 +648,7 @@ def main():
         stop_server(service)
         verify_line("offline first run", "run1")
         assert not state().get("active")
-        def verify_shared_snapshot():
-            for name in ("launcher-update-state", "launcher-versions"):
-                shutil.copytree(str(portable / name), str(private_child / name))
-            source = private_child / slot(expected).relative_to(portable)
-            original_hash = digest(source)
-            values["linux"]["launcher"] = str(nested_launcher)
-            with source.open("r+b") as stream:
-                original = stream.read(1)
-                stream.seek(0)
-                stream.write(bytes([original[0] ^ 1]))
-            try:
-                assert verify_line("shared snapshot hash mismatch", "snapshot", extra_args=("--allow-shared-dir",)) == 3
-            finally:
-                with source.open("r+b") as stream:
-                    stream.write(original)
-
-            moved = root / "original shared ancestor"
-            calls = []
-            relocated_source = moved / source.relative_to(shared_ancestor)
-            run_process, call_process = subprocess.run, subprocess.call
-
-            def replace_after_copy(argv, **options):
-                result = run_process(argv, **options)
-                if "--site-copy-active" in argv and result.returncode == 0:
-                    shared_ancestor.rename(moved)
-                    with relocated_source.open("r+b") as stream:
-                        stream.write(bytes([original[0] ^ 1]))
-                    private_child.mkdir(parents=True)
-                    nested_launcher.write_bytes(b"replacement fixture, not a launcher\n")
-                    nested_launcher.chmod(0o700)
-                return result
-
-            def observe_execution(argv, **options):
-                if "--no-launch" in argv or "doctor" in argv:
-                    executable = Path(argv[3])
-                    assert moved.exists() and private_child not in executable.parents
-                    assert digest(executable) == original_hash
-                    calls.append(executable)
-                return call_process(argv, **options)
-
-            write(value_file, values)
-            argv = [str(commands / "uedt-update"), "--apply", "--verify", "--site-values", str(value_file),
-                    "--allow-shared-dir"]
-            stdout = StringIO()
-            try:
-                with patch.object(sys, "argv", argv), patch.dict(os.environ, env), redirect_stdout(stdout), \
-                        patch.object(subprocess, "run", replace_after_copy), patch.object(subprocess, "call", observe_execution):
-                    sys.path.insert(0, str(commands))
-                    runpy.run_path(argv[0], run_name="__main__")
-            except SystemExit as error:
-                assert error.code == 0, stdout.getvalue()
-            finally:
-                sys.path.pop(0)
-                if moved.exists():
-                    with relocated_source.open("r+b") as stream:
-                        stream.write(original)
-                    nested_launcher.unlink()
-                    private_child.rmdir()
-                    shared_ancestor.rmdir()
-                    moved.rename(shared_ancestor)
-            assert len(calls) == 3 and all(path == calls[0] for path in calls) and not calls[0].exists()
-            assert stdout.getvalue().startswith("OK active=" + expected + " doctor=ok ")
-            values["linux"]["launcher"] = str(launcher)
-            print("PASS shared directory replacement used only the verified private copy for both runs and doctor")
-
-        return verify_line, verify_shared_snapshot
+        return verify_line
 
     try:
         wait_for(server_ready)
@@ -983,14 +936,13 @@ def main():
             second = publish_ftp(args.package_v2.resolve())
             service = start_server()
             wait_for(server_ready)
-            verify_line, verify_shared_snapshot = site_activation(second, args.package_v2.resolve())
+            verify_line = site_activation(second, args.package_v2.resolve())
             service = start_server()
             wait_for(server_ready)
             verify_line("site update")
             assert state()["active"]["version"] == second and not state().get("trial") and not state().get("pending")
             assert launcher.read_bytes() == baseline_executable.read_bytes()
             assert hash_files(protected) == protected_before
-            verify_shared_snapshot()
             # Two successful run exits can precede an outage, so the online check must run independently.
             stop_server(service)
             saved_launcher = launcher.with_name("original-fixture-launcher")

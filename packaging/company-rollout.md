@@ -112,7 +112,10 @@ python3 -I -B {{TOOLS_DIR}}/update-site.py verify --site-values {{SERVER_FILE}}
 
 `OK active=… doctor=ok log=…`에서 대상 버전을 확인하세요. `FAIL`이면 단계와 로그를 확인하세요.
 
-설치 때 승인한 공유 상위 경로를 사용하는 경우 갱신 명령에 `--allow-shared-dir`를 추가합니다. 그 아래에 운영 계정 전용 런처 폴더를 둡니다. 런처 파일이나 직속 폴더에 다른 계정의 쓰기 권한이 있으면 중단합니다.
+- 운영 계정이 보호하는 런처 파일과 전용 직속 폴더를 사용합니다.
+- root 소유 sticky 공유 상위 폴더 아래에서도 위 조건을 적용합니다.
+- 그 밖의 공유 쓰기 상위 폴더에서는 `--allow-shared-dir`를 지정해도 실행 전에 `FAIL stage=launcher rc=1 log=-`가 나옵니다.
+- stderr 안내에 따라 상위 폴더의 쓰기 권한을 정비하거나 보호된 경로로 옮기세요. 설치 관리자가 안전을 확인한 경로에서는 런처를 직접 실행할 수 있습니다.
 
 ## 6. Windows PC1 → PC2
 
