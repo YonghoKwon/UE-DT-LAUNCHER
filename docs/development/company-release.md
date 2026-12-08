@@ -93,6 +93,8 @@ $tag = "v$version"
 $output = 'D:\DT\release-1.1.6'
 $commit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw '승인 커밋을 확인하세요.' }
+git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+if ($LASTEXITCODE -ne 0) { throw '승인된 원격 태그를 확인하세요.' }
 $names = @(python tools/render-company-rollout.py $output $version $commit --tag $tag --public-output $output --list-release-assets --require-tag)
 if ($LASTEXITCODE -ne 0 -or !$names) { throw '공개 자산 점검에 실패했습니다.' }
 $assets = @($names | ForEach-Object { Join-Path $output $_ })
