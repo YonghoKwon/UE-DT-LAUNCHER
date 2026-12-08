@@ -115,6 +115,8 @@ static async Task VerifyCompletedLaunchAsync()
         var start = new System.Diagnostics.ProcessStartInfo(executable)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+            // Match the published launcher's host startup. The host protects all of its control handles.
+            RedirectStandardError = true,
             ArgumentList = { "launch-observation-host", marker }
         };
         using var host = System.Diagnostics.Process.Start(start)!;
@@ -126,9 +128,13 @@ static async Task VerifyCompletedLaunchAsync()
             var line = await host.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(25));
             await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             using var message = JsonDocument.Parse(line ?? "");
-            if (host.ExitCode != 0 || message.RootElement.GetProperty("state").GetString() != "completed" ||
-                RuntimeStore.Observe(config).State != RuntimeState.Quiescent)
-                throw new InvalidOperationException("Delayed registration must yield a terminal response and a quiescent runtime.");
+            var state = message.RootElement.GetProperty("state").GetString();
+            var code = message.RootElement.TryGetProperty("code", out var reason) ? reason.GetString() : null;
+            var error = message.RootElement.TryGetProperty("error", out var kind) ? kind.GetString() : null;
+            var runtime = RuntimeStore.Observe(config).State;
+            if (host.ExitCode != 0 || state != "completed" || runtime != RuntimeState.Quiescent)
+                throw new InvalidOperationException(
+                    $"Expected a terminal response and quiescent runtime. State={state}, code={code}, error={error}, exit={host.ExitCode}, runtime={runtime}.");
             var terminal = message.RootElement.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
             RuntimeLauncher.ValidateCompletedLaunch(terminal, ticket.AttemptId, null);
         }

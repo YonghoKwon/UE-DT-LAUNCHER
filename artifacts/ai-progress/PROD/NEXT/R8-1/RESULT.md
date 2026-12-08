@@ -76,3 +76,5 @@ Rocky 8.4/glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, Docker `--network n
 Docker .NET SDK 8.0.428 Release 빌드는 경고 0, 오류 0이었다. `DiagnosticsTests`, `PreparedUpdateTests`, `RunTimeoutTests` 집중 시험 34개가 통과했다. Rocky 8.4/glibc 2.28 비root의 게시 후보 ELF SHA-256은 `84f824d2bab63112f8a4dca813ddcbe4077e3b6aaa7d1a0e4267b5fc525f6811`이다. `RuntimeFaultHarness launch-observation-delay`와 SSH 종료 후 생존을 포함한 `tools/test-launch-observation.py` 7개가 통과했다. Windows는 PR CI를 사용한다.
 
 같은 후보로 `tools/test-launcher-self-update.py --company-portable`도 재실행했다. 실제 1.1.5 `013d1607cc72b76599ab8a4eab77069f7dc2ae40`에서 서명 오류와 연결 중단을 거친 뒤 1.1.6 `7445034330048759f1de52d4780c19bd12101292`를 활성화했다. 고정 ELF와 보호 파일 7개의 바이트를 유지했다. 후속 시험 자료는 `%TEMP%/uedt-r81-astra2`에 보관했다.
+
+[첫 2차 수정 CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/actions/runs/47968843609)의 Ubuntu는 통과했다. Windows는 기존 실행·서비스 회귀를 통과한 뒤 지연 등록 시험에서 호스트가 `storage-failed`·`LaunchPending`을 반환했다. Windows 레인에서 재현한 뒤 시험 호스트도 제품처럼 세 표준 스트림을 각각 리다이렉트하도록 수정했다. 수정한 Windows 게시본으로 `RuntimeFaultHarness launch-observation-delay`가 3회 연속 통과했다. Windows 레인을 반환했고 [PR 체크](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 수정 head의 CI를 확인한다.
