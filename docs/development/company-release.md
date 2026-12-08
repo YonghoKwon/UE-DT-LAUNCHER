@@ -52,15 +52,15 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 {
   "schemaVersion": 1,
   "server": {
-    "account": "dt2prod",
+    "account": "svc-prod",
     "previousVersion": "1.1.5",
-    "previousConfig": "/home/dt2prod/approved/previous/company-dt-setup.conf",
-    "archive": "/home/dt2prod/approved/ue-dt-server-rhel84.tar.gz"
+    "previousConfig": "/home/svc-prod/approved/previous/company-dt-setup.conf",
+    "archive": "/home/svc-prod/approved/ue-dt-server-rhel84.tar.gz"
   },
   "linux": {
-    "account": "dt2test",
-    "launcher": "/home/dt2test/DT/UeDtLauncher",
-    "config": "/home/dt2test/DT/launcher.config.json"
+    "account": "svc-test",
+    "launcher": "/home/svc-test/DT/UeDtLauncher",
+    "config": "/home/svc-test/DT/launcher.config.json"
   },
   "windows": {
     "account": "DEMO\\dt-user",
