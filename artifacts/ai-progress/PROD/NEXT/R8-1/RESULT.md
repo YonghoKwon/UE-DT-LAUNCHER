@@ -89,3 +89,14 @@ Docker .NET SDK 8.0.428 Release 빌드는 경고 0, 오류 0이었다. `Diagnost
 | 회수된 Linux PID의 재사용 | 네이티브 호스트가 회수 전에 PID와 Linux boot ID·starttime 또는 Windows 생성 시각을 잡는다. 지연된 보고를 처리할 때 실제 PID·소유자·생성 시각을 대조한다. 값이 다른 PID 재사용과 생성 시각이 없는 보고는 복구를 막는 신원으로 등록하지 않는다. 일치하는 살아 있는 신원은 기존대로 복구를 차단한다. 새 IPC는 두 값을 한 필드로 보내므로 구형 Agent에 미검증 PID만 전달하지 않는다. |
 
 Docker .NET SDK 8.0.428 Release 빌드 경고 0, 오류 0. `RuntimeStoreTests`, `DiagnosticsTests`, `PreparedUpdateTests`, `RunTimeoutTests` 40개 통과. Rocky 8.4/glibc 2.28 비root에서 게시 후보 ELF SHA-256 `ddd10d3340abc7e9bd5b55024ffcb72a7536d3ed42454988b12c69ae1639b723`으로 `RuntimeFaultHarness launch-observation-delay`와 SSH 종료 후 생존을 포함한 `tools/test-launch-observation.py` 7개가 통과했다. 같은 후보에서 실제 1.1.5 `013d1607cc72b76599ab8a4eab77069f7dc2ae40`를 1.1.6 `67258fa49128e640ebb7e0dc728003f876f4355d`로 활성화했으며 고정 ELF와 보호 파일 7개를 보존했다. 후속 시험 자료는 `%TEMP%/uedt-r81-astra3`에 보관했다. Windows는 [PR CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 검증한다.
+
+## 승인된 4차 수정
+
+2026-12-08 · 리뷰 기준 `12a882f591e81efcd74d796960d5e4bd6939bf3d`.
+
+| 범위 | 수정과 검증 |
+|---|---|
+| 시작 미확인 | 종료 응답에서 시작 미확인을 경고 결과로 전달한다. CLI 회귀에서 종료 0과 `WARN` 한 줄을, 헤드리스 GUI 회귀에서 `시작됨(확인 지연)` 표시를 확인했다. 시도 로그에는 `state=observation-missed reason=grace-sample-missed`가 기록된다. 게시본에서 실제 조기 종료 0·42가 계속 `FAIL`과 종료 1을 반환함을 확인했다. |
+| 구형 PID 단독 보고 | 보고를 받자마자 PID와 생성 시각·소유자를 조회해 복구에 사용할 신원을 기록한다. 첫 보고에서 신원을 확인하지 못한 경우를 기록하고, 동일 시도의 재보고로 그 PID를 새 신원에 결속하지 않는다. 테스트에서 호스트가 소실된 상태의 살아 있는 페이로드 및 신원 미확인 페이로드가 각각 복구를 차단함을 확인했다. |
+
+Docker .NET SDK 8.0.428 Release는 경고 0·오류 0이었다. 집중 시험 98개와 Rocky 8.4의 비root 게시본 실행 7개, 네이티브 관찰 회귀, 기존 1.1.5에서 후보 1.1.6 활성화가 통과했다. 로컬 게시 후보는 `a0988c2a73d20a40ebbbf1761219a997663cb77c`, ELF SHA-256은 `6352a14ca2bf55dfce92011776cc6c72e0f7e7eb9fe4321e3d976d41132b84c7`이다. 이후 같은 엔진을 재사용할 때 이전 경고를 초기화했고 최종 head는 [PR CI](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/128/checks)에서 검증한다.
