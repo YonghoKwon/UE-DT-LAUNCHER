@@ -72,6 +72,26 @@ public class PreparedUpdateTests
     }
 
     [Fact]
+    public void MissedObservationIsAWarningWhileEarlyExitRemainsAFailure()
+    {
+        var attempt = Guid.NewGuid().ToString("N");
+        var early = new RuntimeFamilyResult(12, 0, 1, "fixture");
+        var warning = RuntimeLauncher.ValidateCompletedLaunch(early with { ExitObservationLate = true }, attempt, "attempt.log");
+        Assert.NotNull(warning);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, Program.WritePortableRunResult(output, error, launchRequested: true, launchObserved: true,
+            userCancelled: false, "launcher.log", warning));
+        Assert.Empty(output.ToString());
+        var line = Assert.Single(error.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+        Assert.StartsWith("WARN ", line);
+        Assert.Contains($"attempt={attempt} log=attempt.log", line);
+        var failed = Assert.Throws<RuntimeLaunchFailedException>(() =>
+            RuntimeLauncher.ValidateCompletedLaunch(early, attempt, "attempt.log"));
+        Assert.StartsWith("FAIL ", failed.FormatResult());
+    }
+
+    [Fact]
     public async Task Commit_AppliesPreviouslyPreparedFilesAndState()
     {
         using var temp = new TempDirectory();

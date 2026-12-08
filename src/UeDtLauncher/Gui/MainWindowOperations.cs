@@ -214,7 +214,19 @@ public sealed partial class MainWindow
             {UpdateRequired:true}=>$"확인이 필요한 파일: 누락 {result.Status.MissingFiles}개, 변경 {result.Status.ChangedFiles}개",
             _=>"설치된 파일이 선택한 배포와 일치합니다."
         };
-        if(!_viewModel.ApplyRuntimeObservation(result.Runtime))
+        var runtimeReady = _viewModel.ApplyRuntimeObservation(result.Runtime);
+        if (result.LaunchWarning is not null)
+        {
+            _installDetail += " " + RuntimeLaunchWarning.Message;
+            _presentation.Retry = null;
+            _presentation.Complete(RuntimeLaunchWarning.Title);
+            if (ShowsProjectCards)
+                _projectListNotice = $"{_selectedProject.DisplayName} · {RuntimeLaunchWarning.Title}";
+            AppendLog(RuntimeLaunchWarning.Message, false);
+            Build();
+            return false;
+        }
+        if(!runtimeReady)
         {
             if(result.Runtime?.State==RuntimeState.Running)
             {_presentation.Retry=null;if(result.Config.ManagedIntegrationWarning is { } warning){_installDetail+=" "+warning;AppendLog(warning,true);}_presentation.Complete("프로그램 실행 중", showCompletion: result.Completion != LauncherUiCompletion.Checked);Build();}

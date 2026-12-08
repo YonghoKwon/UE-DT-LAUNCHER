@@ -8,6 +8,14 @@ namespace UeDtLauncher;
 public sealed record RuntimeHostSession(LauncherConfig Config, RuntimeLaunchTicket Ticket, string? AgentEndpoint,
     ReleaseSelection? Selection = null, int? GraceSeconds = null);
 
+internal sealed record RuntimeLaunchWarning(string AttemptId, string? LogPath)
+{
+    internal const string Title = "시작됨(확인 지연)";
+    internal const string Message = "실행 확인이 늦어 시작 유예 동안의 생존 여부를 확인하지 못했습니다.";
+}
+
+internal sealed record RuntimeLaunchResult(Process Supervisor, RuntimeLaunchWarning? Warning = null);
+
 public static class RuntimeLauncher
 {
     internal static readonly AsyncLocal<Action<string>?> Boundary=new(); // Tests only; no product option activates it.
@@ -29,11 +37,11 @@ public static class RuntimeLauncher
         return File.Exists(entry) ? entry : host;
     }
 
-    public static Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default) =>
-        LaunchAsync(config, cancellationToken, null);
+    public static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default) =>
+        (await LaunchWithObservationAsync(config, cancellationToken)).Supervisor;
 
-    internal static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken,
-        DirectManifestLaunchIdentity? expectedDirectManifest)
+    internal static async Task<RuntimeLaunchResult> LaunchWithObservationAsync(LauncherConfig config, CancellationToken cancellationToken,
+        DirectManifestLaunchIdentity? expectedDirectManifest = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         RuntimeLaunchTicket ticket;
@@ -106,11 +114,11 @@ public static class RuntimeLauncher
         Boundary.Value?.Invoke("authorized");cancellationToken.ThrowIfCancellationRequested();
         RuntimeServiceState.RequireLaunch(config, true);
         var ticket = RuntimeStore.BeginUnderServiceLock(config, RuntimeIdentities.Current(), HostExecutable());
-        try{return await StartHostAsync(new(config, ticket, null, config.SelectedRelease, 0), cancellationToken);}
+        try{return (await StartHostAsync(new(config, ticket, null, config.SelectedRelease, 0), cancellationToken)).Supervisor;}
         catch(OperationCanceledException){RuntimeStore.AbortBeforeStart(config,ticket,RuntimeIdentities.Current());throw;}
     }
 
-    private static async Task<Process> StartHostAsync(RuntimeHostSession input, CancellationToken cancellationToken)
+    private static async Task<RuntimeLaunchResult> StartHostAsync(RuntimeHostSession input, CancellationToken cancellationToken)
     {
         var ticket = input.Ticket;
         Boundary.Value?.Invoke("ticket-created");
@@ -136,20 +144,19 @@ public static class RuntimeLauncher
                 switch (response.GetProperty("state").GetString())
                 {
                     case "observed":
-                        return process;
+                        return new(process);
                     case "started":
                         // Older installed hosts acknowledge the spawn before observing the family.
                         var completion = process.StandardOutput.ReadLineAsync();
                         try { line = await completion.WaitAsync(TimeSpan.FromSeconds(input.GraceSeconds ?? 0)); }
-                        catch (TimeoutException) when (!process.HasExited) { return process; }
+                        catch (TimeoutException) when (!process.HasExited) { return new(process); }
                         continue;
                     case "spawn-failed":
                         throw new RuntimeLaunchFailedException("spawn", ticket.AttemptId, null, null, log,
                             response.GetProperty("nativeError").GetInt32());
                     case "completed":
                         var result = response.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
-                        ValidateCompletedLaunch(result, ticket.AttemptId, log);
-                        return process;
+                        return new(process, ValidateCompletedLaunch(result, ticket.AttemptId, log));
                 }
                 break;
             }
@@ -162,11 +169,11 @@ public static class RuntimeLauncher
         }
     }
 
-    internal static void ValidateCompletedLaunch(RuntimeFamilyResult result, string attempt, string? log)
+    internal static RuntimeLaunchWarning? ValidateCompletedLaunch(RuntimeFamilyResult result, string attempt, string? log)
     {
-        if (!result.GraceSurvived)
-            throw new RuntimeLaunchFailedException(result.ExitObservationLate ? "observation-missed" : "exited",
-                attempt, result.RootExitCode, result.RootSignal, log);
+        if (result.GraceSurvived) return null;
+        if (result.ExitObservationLate) return new(attempt, log);
+        throw new RuntimeLaunchFailedException("exited", attempt, result.RootExitCode, result.RootSignal, log);
     }
 
     private static Process? StartHostProcess(ProcessStartInfo info)

@@ -71,7 +71,7 @@ public sealed class RuntimeStoreTests : IDisposable
         {
             var ticket = RuntimeStore.Begin(config, actor, actor.Executable);
             RuntimeStore.Attach(config, ticket, actor, actor.Executable);
-            RuntimeStore.Report(config, ticket, actor, completed: false, actor.Pid, stamp);
+            RuntimeStore.Report(config, ticket, actor, completed: false, actor.Pid, stamp, payloadStartCaptured: true);
             RuntimeStore.Report(config, ticket, actor, completed: true);
             var record = RuntimeStore.Read(config)!;
             Assert.Equal(actor.Pid, record.PayloadPid);
@@ -87,6 +87,42 @@ public sealed class RuntimeStoreTests : IDisposable
                 Assert.Null(record.PayloadIdentity);
                 Assert.Equal("quiescent", RuntimeStore.Recover(config, actor, true).Code);
             }
+        }
+    }
+
+    [Fact]
+    public async Task LegacyPidReportKeepsRecoveryBlockedWhenTheHostDisappears()
+    {
+        using (InstallationMutationLease.Acquire(config)) { }
+        Directory.CreateDirectory(config.InstallDir);
+        File.WriteAllText(Path.Combine(config.InstallDir, "game.exe"), "fixture");
+        await JsonFiles.WriteAsync(config.InstalledManifestPath, new LauncherManifest
+        {
+            AppId = "demo", Version = "1", Platform = config.TargetPlatform, EntryPoint = "game.exe",
+            Files = [new() { Path = "game.exe", Size = 7, Sha256 = new string('a', 64) }]
+        });
+        var actor = RuntimeIdentities.Current();
+        foreach (var pid in new[] { actor.Pid, int.MaxValue })
+        {
+            RuntimeStore.Initialize(config);
+            var ticket = RuntimeStore.Begin(config, actor, actor.Executable);
+            RuntimeStore.Attach(config, ticket, actor, actor.Executable);
+            RuntimeStore.Report(config, ticket, actor, completed: false, payloadPid: pid);
+            var record = RuntimeStore.Read(config)!;
+            Assert.Equal(pid, record.PayloadPid);
+            if (pid == actor.Pid)
+            {
+                Assert.Equal(actor.CreationId, record.PayloadCreationId);
+                Assert.Equal(actor, record.PayloadIdentity);
+            }
+            else Assert.True(record.LegacyPayloadIdentityUnresolved);
+
+            record.Host = actor with { CreationId = "exited-host" };
+            RuntimeStore.Write(config, record);
+            var blocked = Assert.Throws<RuntimeBlockedException>(() => RuntimeStore.Recover(config, actor, confirm: true));
+            Assert.Equal(pid == actor.Pid ? "payload-still-running" : "payload-identity-unverified", blocked.Observation.Code);
+            // Reset only this fixture's record to exercise a separate legacy report.
+            File.Delete(RuntimeStore.RecordPath(config));
         }
     }
 

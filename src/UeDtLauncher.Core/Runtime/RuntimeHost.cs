@@ -50,7 +50,7 @@ public static class RuntimeHost
             async Task ReportStartedAsync(RuntimePayloadStart payload)
             {
                 if (session.AgentEndpoint is not null) await Send("launch-started", payload);
-                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, payload.Pid, payload.CreationId);
+                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, payload.Pid, payload.CreationId, payloadStartCaptured: true);
             }
             async Task PublishObservationAsync(int pid)
             {
@@ -94,8 +94,9 @@ public static class RuntimeHost
             if (observedReport is not null) await observedReport;
             // Completion carries the live sample's proof even if registration delayed publishing it.
             var outcome = result.GraceSurvived ? "completed" : result.ExitObservationLate ? "observation-missed" : "early-exit";
+            var observationReason = outcome == "observation-missed" ? " reason=grace-sample-missed" : "";
             var log = stderr is null ? null : RuntimeAttemptLog.Write(session.Ticket.AttemptId,
-                $"state={outcome} exit={result.RootExitCode} signal={result.RootSignal?.ToString() ?? "-"} " +
+                $"state={outcome}{observationReason} exit={result.RootExitCode} signal={result.RootSignal?.ToString() ?? "-"} " +
                 $"rootPid={result.RootPid} reaped={result.ReapedProcesses}", stderr.Tail());
             if (session.AgentEndpoint is not null) await Send("launch-complete");
             else RuntimeStore.Report(session.Config, session.Ticket, identity, true);

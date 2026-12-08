@@ -606,6 +606,11 @@ public static class ManagedAppLauncher
 {
     public static async Task<Process> LaunchAsync(LauncherConfig config, CancellationToken cancellationToken = default)
         => await LaunchAsync(config,cancellationToken,RuntimeLauncher.LaunchAsync);
+    internal static Task<RuntimeLaunchResult> LaunchWithObservationAsync(LauncherConfig config, CancellationToken cancellationToken)
+    {
+        if (!config.IsManagedDeployment) throw new InvalidDataException("Managed launch requires a managed client context.");
+        return RuntimeLauncher.LaunchWithObservationAsync(config, cancellationToken);
+    }
     internal static Task<Process> LaunchAsync(LauncherConfig config,CancellationToken cancellationToken,Func<LauncherConfig,CancellationToken,Task<Process>> supervisedLaunch)
     {
         if(!config.IsManagedDeployment)throw new InvalidDataException("Managed launch requires a managed client context.");

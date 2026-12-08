@@ -100,7 +100,9 @@ public static partial class Program
             if (!noLaunch)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                using var supervisor = await ManagedAppLauncher.LaunchAsync(config, cancellationToken);
+                var launch = await ManagedAppLauncher.LaunchWithObservationAsync(config, cancellationToken);
+                using var supervisor = launch.Supervisor;
+                if (launch.Warning is { } warning) return WriteLaunchWarning(Console.Error, warning);
                 Console.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} 프로그램 시작 확인을 마쳤습니다.");
             }
             return 0;
@@ -163,7 +165,7 @@ public static partial class Program
             }
             catch { operation.Finish(engine.InstallationCommitted, failed: true); throw; }
             return WritePortableRunResult(Console.Out, Console.Error, config.LaunchAfterUpdate, launchObserved,
-                UserCancelled(), fileLogger.CurrentLogPath);
+                UserCancelled(), fileLogger.CurrentLogPath, engine.LaunchWarning);
         }
         finally
         {
@@ -188,16 +190,24 @@ public static partial class Program
     }
 
     internal static int WritePortableRunResult(TextWriter output, TextWriter error, bool launchRequested,
-        bool launchObserved, bool userCancelled, string logPath)
+        bool launchObserved, bool userCancelled, string logPath, RuntimeLaunchWarning? launchWarning = null)
     {
         if (launchRequested && !launchObserved)
         {
             if (userCancelled) return WriteRunCancellation(error, logPath);
             throw new InvalidOperationException("프로그램 시작을 확인하지 못했습니다.");
         }
+        if (launchWarning is not null) return WriteLaunchWarning(error, launchWarning);
         output.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} " +
             (launchObserved ? "프로그램 시작 확인을 마쳤습니다." : "업데이트 확인을 마쳤습니다. 프로그램 실행을 건너뛰었습니다.") +
             $" log={logPath}");
+        return 0;
+    }
+
+    private static int WriteLaunchWarning(TextWriter error, RuntimeLaunchWarning warning)
+    {
+        error.WriteLine($"WARN {FileLogger.Timestamp(DateTimeOffset.UtcNow)} {RuntimeLaunchWarning.Message} " +
+            $"attempt={warning.AttemptId} log={warning.LogPath ?? "-"}");
         return 0;
     }
 
