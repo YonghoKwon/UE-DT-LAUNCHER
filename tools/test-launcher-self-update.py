@@ -503,6 +503,8 @@ def main():
         return confirmed
 
     def site_activation(expected, package):
+        from contextlib import redirect_stdout
+        from io import StringIO
         import pwd
         import runpy
         from unittest.mock import patch
@@ -541,6 +543,8 @@ def main():
                 if target == "run1":
                     log = path.read_text(encoding="utf-8")
                     assert "run1 rc={}".format(proc.returncode) in log and "run2 rc=" not in log
+                if target == "snapshot":
+                    assert "run1 rc=" not in path.read_text(encoding="utf-8")
             print(mode, lines[0])
             return proc.returncode
 
@@ -613,7 +617,7 @@ def main():
         shutil.copy2(fixture_launcher, nested_launcher)
         values["linux"]["launcher"] = str(nested_launcher)
         verify_line("unapproved shared ancestor", "launcher", diagnostic="이 폴더는 다른 계정이 쓸 수 있어")
-        assert verify_line("approved shared ancestor", "run2", extra_args=("--allow-shared-dir",)) == 47
+        assert verify_line("unsigned shared launcher", "snapshot", extra_args=("--allow-shared-dir",)) == 3
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             sticky_launcher = Path(directory) / fixture_launcher.name
             shutil.copy2(fixture_launcher, sticky_launcher)
@@ -626,7 +630,72 @@ def main():
         stop_server(service)
         verify_line("offline first run", "run1")
         assert not state().get("active")
-        return verify_line
+        def verify_shared_snapshot():
+            for name in ("launcher-update-state", "launcher-versions"):
+                shutil.copytree(str(portable / name), str(private_child / name))
+            source = private_child / slot(expected).relative_to(portable)
+            original_hash = digest(source)
+            values["linux"]["launcher"] = str(nested_launcher)
+            with source.open("r+b") as stream:
+                original = stream.read(1)
+                stream.seek(0)
+                stream.write(bytes([original[0] ^ 1]))
+            try:
+                assert verify_line("shared snapshot hash mismatch", "snapshot", extra_args=("--allow-shared-dir",)) == 3
+            finally:
+                with source.open("r+b") as stream:
+                    stream.write(original)
+
+            moved = root / "original shared ancestor"
+            calls = []
+            relocated_source = moved / source.relative_to(shared_ancestor)
+            run_process, call_process = subprocess.run, subprocess.call
+
+            def replace_after_copy(argv, **options):
+                result = run_process(argv, **options)
+                if "--site-copy-active" in argv and result.returncode == 0:
+                    shared_ancestor.rename(moved)
+                    with relocated_source.open("r+b") as stream:
+                        stream.write(bytes([original[0] ^ 1]))
+                    private_child.mkdir(parents=True)
+                    nested_launcher.write_bytes(b"replacement fixture, not a launcher\n")
+                    nested_launcher.chmod(0o700)
+                return result
+
+            def observe_execution(argv, **options):
+                if "--no-launch" in argv or "doctor" in argv:
+                    executable = Path(argv[3])
+                    assert moved.exists() and private_child not in executable.parents
+                    assert digest(executable) == original_hash
+                    calls.append(executable)
+                return call_process(argv, **options)
+
+            write(value_file, values)
+            argv = [str(commands / "uedt-update"), "--apply", "--verify", "--site-values", str(value_file),
+                    "--allow-shared-dir"]
+            stdout = StringIO()
+            try:
+                with patch.object(sys, "argv", argv), patch.dict(os.environ, env), redirect_stdout(stdout), \
+                        patch.object(subprocess, "run", replace_after_copy), patch.object(subprocess, "call", observe_execution):
+                    sys.path.insert(0, str(commands))
+                    runpy.run_path(argv[0], run_name="__main__")
+            except SystemExit as error:
+                assert error.code == 0, stdout.getvalue()
+            finally:
+                sys.path.pop(0)
+                if moved.exists():
+                    with relocated_source.open("r+b") as stream:
+                        stream.write(original)
+                    nested_launcher.unlink()
+                    private_child.rmdir()
+                    shared_ancestor.rmdir()
+                    moved.rename(shared_ancestor)
+            assert len(calls) == 3 and all(path == calls[0] for path in calls) and not calls[0].exists()
+            assert stdout.getvalue().startswith("OK active=" + expected + " doctor=ok ")
+            values["linux"]["launcher"] = str(launcher)
+            print("PASS shared directory replacement used only the verified private copy for both runs and doctor")
+
+        return verify_line, verify_shared_snapshot
 
     try:
         wait_for(server_ready)
@@ -914,13 +983,14 @@ def main():
             second = publish_ftp(args.package_v2.resolve())
             service = start_server()
             wait_for(server_ready)
-            verify_line = site_activation(second, args.package_v2.resolve())
+            verify_line, verify_shared_snapshot = site_activation(second, args.package_v2.resolve())
             service = start_server()
             wait_for(server_ready)
             verify_line("site update")
             assert state()["active"]["version"] == second and not state().get("trial") and not state().get("pending")
             assert launcher.read_bytes() == baseline_executable.read_bytes()
             assert hash_files(protected) == protected_before
+            verify_shared_snapshot()
             # Two successful run exits can precede an outage, so the online check must run independently.
             stop_server(service)
             saved_launcher = launcher.with_name("original-fixture-launcher")

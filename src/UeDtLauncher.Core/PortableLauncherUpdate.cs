@@ -95,10 +95,12 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         !string.IsNullOrWhiteSpace(config.Security.CredentialName) &&
         !string.IsNullOrWhiteSpace(config.DistributionServerUrl);
 
-    internal LauncherUpdateState ReadState()
+    internal LauncherUpdateState ReadState() => ReadState(ReadBounded);
+
+    private LauncherUpdateState ReadState(Func<string, long, string> read)
     {
         if (!File.Exists(StatePath)) return new();
-        var state = JsonSerializer.Deserialize<LauncherUpdateState>(ReadBounded(StatePath, 1024 * 1024), JsonFiles.Options);
+        var state = JsonSerializer.Deserialize<LauncherUpdateState>(read(StatePath, 1024 * 1024), JsonFiles.Options);
         if (state is not { Schema: 1 } || state.Failures is { Length: > 1024 } ||
             state.Failures?.Any(failure => failure?.Slot is null || string.IsNullOrWhiteSpace(failure.Reason)) == true)
             throw new InvalidDataException("Launcher update state is invalid.");
@@ -217,14 +219,14 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             new LauncherUpdateHealth(attempt, slot, pid);
     }
 
-    private bool HasConfirmation(LauncherUpdateSlot? slot, string? attempt)
+    private bool HasConfirmation(LauncherUpdateSlot? slot, string? attempt, Func<string, long, string>? read = null)
     {
         if (slot is null || attempt is null) return false;
         try
         {
             var path = HealthPath(attempt, ".confirmed");
             if (!File.Exists(path)) return false;
-            var proof = JsonSerializer.Deserialize<LauncherUpdateHealth>(ReadBounded(path, 4096), JsonFiles.Options);
+            var proof = JsonSerializer.Deserialize<LauncherUpdateHealth>((read ?? ReadBounded)(path, 4096), JsonFiles.Options);
             return proof is { Pid: > 0 } && proof.Attempt == attempt && proof.Slot == slot;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or ArgumentException)
@@ -418,6 +420,61 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         if (Digest(json) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, json, signature, token))
             throw new CryptographicException("Launcher slot signature was not verified.");
         return await VerifySlotInventoryAsync(slot, directory, json, token);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    internal async Task<string> CopyVerifiedActiveAsync(LauncherConfig config, string version,
+        string privateRoot, string commit, CancellationToken token)
+    {
+        var state = ReadState(ReadRegular);
+        if (state.Active is not { } slot || slot.Version != version || state.Pending is not null ||
+            state.Trial is not null || !HasConfirmation(slot, state.AcceptedAttempt, ReadRegular))
+            throw new InvalidDataException("공유 경로의 승인 버전에 서명된 활성 슬롯이 필요합니다.");
+
+        var snapshot = new PortableLauncherUpdate(privateRoot, platform, profile);
+        var destination = snapshot.SlotDirectory(slot);
+        Directory.CreateDirectory(destination, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await CopyFileAsync("manifest.json", config.Security.MaxManifestBytes, token);
+        await CopyFileAsync("manifest.sig", config.Security.MaxSignatureBytes, token);
+        var json = ReadBounded(Path.Combine(destination, "manifest.json"), config.Security.MaxManifestBytes);
+        var signature = ReadBounded(Path.Combine(destination, "manifest.sig"), config.Security.MaxSignatureBytes);
+        if (Origin(config) != slot.Origin || Digest(json) != slot.ManifestHash ||
+            !await VerifyManifestSignatureAsync(config, json, signature, token))
+            throw new CryptographicException("Launcher snapshot manifest signature was not verified.");
+        foreach (var file in ParseManifest(json, slot.Version).Files)
+            await CopyFileAsync(file.Path, file.Size, token);
+        var build = await snapshot.VerifySlotInventoryAsync(slot, destination, json, token);
+        if (build.Commit != commit) throw new InvalidDataException("Launcher snapshot commit differs from the approved build.");
+        return SlotName(slot);
+
+        static string ReadRegular(string path, long maximum)
+        {
+            using var input = LinuxFileAccess.OpenRegularRead(path);
+            return ReadBounded(input, maximum);
+        }
+
+        async Task CopyFileAsync(string name, long maximum, CancellationToken cancellationToken)
+        {
+            var source = PathFor(VersionsDirectory, SlotName(slot), name);
+            await using var input = LinuxFileAccess.OpenRegularRead(source);
+            var length = input.Length;
+            if (length <= 0 || length > maximum) throw new InvalidDataException("Launcher snapshot exceeds its signed size limit.");
+            await using var output = new FileStream(Path.Combine(destination, name), new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite |
+                    (name == General || name == Developer ? UnixFileMode.UserExecute : 0)
+            });
+            var buffer = new byte[64 * 1024];
+            for (var remaining = length; remaining > 0;)
+            {
+                var count = (int)Math.Min(remaining, buffer.Length);
+                await input.ReadExactlyAsync(buffer.AsMemory(0, count), cancellationToken);
+                await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+                remaining -= count;
+            }
+            if (input.ReadByte() != -1) throw new InvalidDataException("Launcher snapshot source grew while copying.");
+        }
     }
 
     // The caller matched an already accepted record (or a verified parent dispatch).
@@ -935,6 +992,11 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     private static string ReadBounded(string path, long maximum)
     {
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        return ReadBounded(input, maximum);
+    }
+
+    private static string ReadBounded(Stream input, long maximum)
+    {
         var length = input.Length;
         if (length < 0 || length > maximum) throw new InvalidDataException("Launcher update document is too large.");
         var bytes = new byte[checked((int)length)];

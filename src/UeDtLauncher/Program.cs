@@ -96,6 +96,8 @@ public static partial class Program
         }
         if (args is ["--site-verify" or "--site-check-input", .. var site])
             return VerifyPortableSiteAsync(site, verify: args[0] == "--site-verify").GetAwaiter().GetResult();
+        if (OperatingSystem.IsLinux() && args is ["--site-copy-active", var destination, .. var snapshot])
+            return VerifyPortableSiteAsync(snapshot, verify: false, snapshotRoot: destination).GetAwaiter().GetResult();
         var wantsGui = Has(args, "--gui");
         var wantsCli = Has(args, "--cli");
         var isGui = StartsGui(args);

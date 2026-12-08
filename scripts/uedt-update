@@ -43,19 +43,27 @@ def file_identity(path, owned=False):
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def launcher_identity(path, allow_shared_dir=False):
+def launcher_parents(path, allow_shared_dir=False):
     user = os.geteuid()
+    shared = False
     for component in reversed(path.parents):
         info = component.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, user):
             raise ValueError("기본 런처와 상위 폴더의 소유자 및 쓰기 권한을 확인하세요. " + str(component))
         direct = component == path.parent
         permission = "shared" if allow_shared_dir and not direct else None
-        installer.require_private_mode(info.st_mode, permission, root_sticky_parent=not direct and info.st_uid == 0)
+        root_sticky = not direct and info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+        installer.require_private_mode(info.st_mode, permission, root_sticky_parent=root_sticky)
+        shared |= bool(info.st_mode & 0o022) and not root_sticky
+    return shared
+
+
+def launcher_identity(path, allow_shared_dir=False):
+    shared = launcher_parents(path, allow_shared_dir)
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, user) or info.st_mode & 0o022:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
         raise ValueError("기본 런처와 상위 폴더의 소유자 및 쓰기 권한을 확인하세요. " + str(path))
-    return file_identity(path)
+    return file_identity(path), shared
 
 
 def result(stage, rc, log):
@@ -84,24 +92,34 @@ def main():
         stage = "launcher"
         launcher = Path(values["launcher"])
         launcher_baseline = launcher_identity(launcher, args.allow_shared_dir)
+        shared = launcher_baseline[1]
         if launcher.name != installer.LAUNCHER or not os.access(str(launcher), os.X_OK):
             raise ValueError("General 기본 런처의 실행 경로를 확인하세요.")
+        here = Path(__file__).resolve().parent
+        runner = here / "install-linux-portable.py"
+        if shared:
+            launcher_identity(runner)
+            launcher_identity(config)
+            launcher_parents(home / "uedt-update-logs")
         log_root = home / "uedt-update-logs"
         log_root.mkdir(mode=0o700, exist_ok=True)
         info = log_root.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise ValueError("로그 폴더의 경로, 소유권과 0700 권한을 확인하세요.")
         fd, log_path = tempfile.mkstemp(prefix="linux-", suffix=".log", dir=str(log_root))
-        here = Path(__file__).resolve().parent
         with os.fdopen(fd, "wb", buffering=0) as log:
+            child_env = None
+
+            def command(executable, *arguments):
+                return [sys.executable, str(runner), "--run", str(executable), *arguments]
+
             def call(label, executable, *arguments):
                 if file_identity(config, owned=True) != baseline:
                     raise ValueError("실행 도중 설정 파일이 변경됐습니다.")
-                if launcher_identity(launcher, args.allow_shared_dir) != launcher_baseline:
+                if not shared and launcher_identity(launcher, args.allow_shared_dir) != launcher_baseline:
                     raise ValueError("실행 도중 기본 런처가 변경됐습니다.")
-                command = [sys.executable, str(here / "install-linux-portable.py"), "--run",
-                           str(executable), *arguments]
-                rc = subprocess.call(command, stdout=log, stderr=log)
+                rc = subprocess.call(command(executable, *arguments), stdout=log, stderr=log,
+                                     cwd=str(home) if shared else None, env=child_env)
                 rc = 128 - rc if rc < 0 else rc
                 log.write("{} rc={}\n".format(label, rc).encode("ascii"))
                 return rc
@@ -115,18 +133,43 @@ def main():
             with tempfile.TemporaryDirectory(prefix=".uedt-verifier-", dir=str(home)) as work:
                 verifier = installer.verified_launcher(archive, match[1], Path(work))
                 arguments = (str(launcher), str(config), values["version"], values["commit"])
-                stage = "config"
-                rc = call(stage, verifier, "--site-check-input", *arguments)
-                if rc:
-                    return result(stage, rc, log_path)
-                for stage in ("run1", "run2"):
-                    rc = call(stage, launcher, "run", "--no-launch", "--config", str(config))
+                if shared:
+                    stage = "snapshot"
+                    snapshot = Path(work) / "snapshot"
+                    snapshot.mkdir(mode=0o700)
+                    child_env = dict(os.environ, DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(Path(work) / "native"))
+                    if file_identity(config, owned=True) != baseline:
+                        raise ValueError("실행 도중 설정 파일이 변경됐습니다.")
+                    copied = subprocess.run(command(verifier, "--site-copy-active", str(snapshot), *arguments),
+                                            stdout=subprocess.PIPE, stderr=log, cwd=str(home), env=child_env)
+                    log.write("snapshot rc={}\n".format(copied.returncode).encode("ascii"))
+                    if copied.returncode:
+                        return result(stage, 128 - copied.returncode if copied.returncode < 0 else copied.returncode, log_path)
+                    slot = copied.stdout.decode("ascii").strip()
+                    if not re.fullmatch(re.escape(values["version"]) + r"-[a-f0-9]{64}", slot):
+                        raise ValueError("검증한 런처 사본의 경로를 확인하세요.")
+                    # No activation state is copied. The reserved slot path prevents this copy from delegating.
+                    executable = snapshot / "launcher-versions" / slot / installer.LAUNCHER
+                else:
+                    stage = "config"
+                    rc = call(stage, verifier, "--site-check-input", *arguments)
                     if rc:
                         return result(stage, rc, log_path)
-                stage = "verify"
-                rc = call(stage, verifier, "--site-verify", *arguments)
-                if rc:
-                    return result({3: "config", 5: "active", 6: "doctor"}.get(rc, stage), rc, log_path)
+                    executable = launcher
+                for stage in ("run1", "run2"):
+                    rc = call(stage, executable, "run", "--no-launch", "--config", str(config))
+                    if rc:
+                        return result(stage, rc, log_path)
+                if shared:
+                    stage = "doctor"
+                    rc = call(stage, executable, "doctor", "--online", "--config", str(config), "--format", "text")
+                    if rc:
+                        return result(stage, rc, log_path)
+                else:
+                    stage = "verify"
+                    rc = call(stage, verifier, "--site-verify", *arguments)
+                    if rc:
+                        return result({3: "config", 5: "active", 6: "doctor"}.get(rc, stage), rc, log_path)
         print("OK active={} doctor=ok log={}".format(values["version"], shlex.quote(log_path)))
         return 0
     except (OSError, RuntimeError, ValueError, KeyError, KeyboardInterrupt, installer.InstallError) as error:
