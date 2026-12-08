@@ -284,10 +284,10 @@ public static partial class Program
 
     internal static async Task<int> MainAsync(string[] args)
     {
-        var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
         try
         {
             CliArguments.Validate(args, ValueOptions);
+            var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
             if (Has(args, "--help") || Has(args, "-h"))
             {
                 if (!(OperatingSystem.IsLinux() || command is "list" or "status" or "install-location") ||
@@ -338,10 +338,6 @@ public static partial class Program
         {
             Console.Error.WriteLine(ex.FormatResult());
             return 1;
-        }
-        catch (OperationCanceledException) when (command == "run")
-        {
-            return WriteRunCancellation(Console.Error);
         }
         catch (Exception ex)
         {

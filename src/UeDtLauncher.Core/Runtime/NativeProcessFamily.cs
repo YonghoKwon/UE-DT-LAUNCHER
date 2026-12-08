@@ -11,6 +11,7 @@ public sealed record RuntimeFamilyResult(int RootPid, int RootExitCode, int Reap
 {
     public int? RootSignal { get; init; }
     public bool ExitObservationLate { get; init; }
+    public bool GraceSurvived { get; init; }
 }
 
 internal sealed class RuntimeSpawnException(int nativeError) : IOException("Native payload spawn failed.")
@@ -31,14 +32,14 @@ internal static class NativeProcessFamily
         if (getsid(0) != getpid() && setsid() < 0) ThrowUnix("Detach runtime session");
     }
     internal static RuntimeFamilyResult Run(RuntimeHostRequest request, Action<int> started,
-        TimeSpan grace = default, Action<int>? survived = null, RuntimeStderr? stderr = null)
+        TimeSpan grace = default, Action<int>? survived = null, RuntimeStderr? stderr = null, Action? afterLiveSample = null)
     {
         if (request.RuntimeData is not null) throw new InvalidDataException("Runtime data must be prepared by the authenticated host.");
         if (!Path.IsPathFullyQualified(request.Executable) || !File.Exists(request.Executable) || !Path.IsPathFullyQualified(request.WorkingDirectory) ||
             !Directory.Exists(request.WorkingDirectory) || request.Arguments is null || request.Arguments.Length > 256 || request.Arguments.Any(a => a is null || a.Contains('\0')))
             throw new InvalidDataException("Invalid runtime host launch specification.");
-        return OperatingSystem.IsWindows() ? RunWindows(request, started, grace, survived, stderr) :
-            OperatingSystem.IsLinux() ? RunLinux(request, started, grace, survived, stderr) : throw new PlatformNotSupportedException();
+        return OperatingSystem.IsWindows() ? RunWindows(request, started, grace, survived, stderr, afterLiveSample) :
+            OperatingSystem.IsLinux() ? RunLinux(request, started, grace, survived, stderr, afterLiveSample) : throw new PlatformNotSupportedException();
     }
 
     internal static string QuoteWindows(string argument)
@@ -55,7 +56,7 @@ internal static class NativeProcessFamily
     }
 
     private static RuntimeFamilyResult RunWindows(RuntimeHostRequest request, Action<int> started, TimeSpan grace,
-        Action<int>? survived, RuntimeStderr? stderr)
+        Action<int>? survived, RuntimeStderr? stderr, Action? afterLiveSample)
     {
         using var job = CreateJobObject(IntPtr.Zero, null);
         if (job.IsInvalid) ThrowWin32("Create job");
@@ -87,17 +88,21 @@ internal static class NativeProcessFamily
             started(checked((int)info.ProcessId));
             JobAccounting accounting;
             var exitObservationLate = false;
+            var graceSurvived = false;
             do
             {
+                // A live sample only proves survival through the start of its query.
+                var elapsed = observed.Elapsed;
                 if (!QueryInformationJobObject(job, 1, out accounting, Marshal.SizeOf<JobAccounting>(), IntPtr.Zero)) ThrowWin32("Query job lifetime");
-                var graceElapsed = observed.Elapsed >= grace;
                 if (accounting.ActiveProcesses == 0)
                 {
                     exitObservationLate = survived is not null && Stopwatch.GetElapsedTime(spawnAttempt) >= grace;
                     break;
                 }
-                if (survived is not null && graceElapsed)
+                afterLiveSample?.Invoke();
+                if (survived is not null && elapsed >= grace)
                 {
+                    graceSurvived = true;
                     survived(checked((int)info.ProcessId));
                     survived = null;
                 }
@@ -105,7 +110,7 @@ internal static class NativeProcessFamily
             } while (accounting.ActiveProcesses != 0);
             if (!GetExitCodeProcess(process, out var exit)) ThrowWin32("Read payload exit");
             return new(checked((int)info.ProcessId), unchecked((int)exit), checked((int)accounting.TotalProcesses), "windows-job")
-            { ExitObservationLate = exitObservationLate };
+            { ExitObservationLate = exitObservationLate, GraceSurvived = graceSurvived };
         }
         catch
         {
@@ -117,7 +122,7 @@ internal static class NativeProcessFamily
     }
 
     private static RuntimeFamilyResult RunLinux(RuntimeHostRequest request, Action<int> started, TimeSpan grace,
-        Action<int>? survived, RuntimeStderr? stderr)
+        Action<int>? survived, RuntimeStderr? stderr, Action? afterLiveSample)
     {
         PrepareHost();
         var previous = Directory.GetCurrentDirectory();
@@ -153,8 +158,10 @@ internal static class NativeProcessFamily
         var reaped = 0;
         int? rootExit = null;
         int? rootSignal = null;
+        var graceSurvived = false;
         while (true)
         {
+            var elapsed = observed.Elapsed;
             var child = waitpid(-1, out var status, survived is null ? 0 : 1); // WNOHANG during observation.
             if (child > 0)
             {
@@ -169,8 +176,10 @@ internal static class NativeProcessFamily
             }
             if (child == 0)
             {
-                if (observed.Elapsed >= grace)
+                afterLiveSample?.Invoke();
+                if (elapsed >= grace)
                 {
+                    graceSurvived = true;
                     survived!(pid);
                     survived = null;
                 }
@@ -184,7 +193,8 @@ internal static class NativeProcessFamily
                 {
                     RootSignal = rootSignal,
                     // A delay returning from spawn also makes the actual exit time uncertain.
-                    ExitObservationLate = survived is not null && Stopwatch.GetElapsedTime(spawnAttempt) >= grace
+                    ExitObservationLate = survived is not null && Stopwatch.GetElapsedTime(spawnAttempt) >= grace,
+                    GraceSurvived = graceSurvived
                 };
             throw new IOException("Native descendant lifetime is indeterminate.", new Win32Exception(error));
         }

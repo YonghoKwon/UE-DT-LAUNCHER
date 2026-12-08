@@ -9,6 +9,25 @@ if (args is ["launch-observation-payload"])
     Thread.Sleep(800);
     return;
 }
+if (args is ["launch-observation-payload", var finished])
+{
+    Thread.Sleep(1600);
+    File.WriteAllText(finished, "finished");
+    return;
+}
+if (args is ["launch-observation-host", var marker])
+{
+    var writes = 0;
+    RuntimeStatePersistence.Boundary.Value = (_, point) =>
+    {
+        if (point != "write" || Interlocked.Increment(ref writes) != 2) return;
+        if (!SpinWait.SpinUntil(() => File.Exists(marker), TimeSpan.FromSeconds(15)))
+            throw new TimeoutException("Payload did not reach its completion marker.");
+        Thread.Sleep(500);
+    };
+    Environment.ExitCode = await RuntimeHost.RunSessionAsync();
+    return;
+}
 if (args is ["launch-observation-delay"])
 {
     var observedAlive = false;
@@ -16,6 +35,18 @@ if (args is ["launch-observation-delay"])
     var result = NativeProcessFamily.Run(request, _ => Thread.Sleep(2400), TimeSpan.FromMilliseconds(450), _ => observedAlive = true);
     if (observedAlive || !result.ExitObservationLate || result.RootExitCode != 0)
         throw new InvalidOperationException("A family already gone at a delayed observation cannot be called alive or classified as an early exit.");
+    var firstSample = true;
+    var staleSample = NativeProcessFamily.Run(request, _ => { }, TimeSpan.FromSeconds(2), _ => observedAlive = true,
+        afterLiveSample: () =>
+        {
+            if (!firstSample) return;
+            firstSample = false;
+            Thread.Sleep(2800);
+        });
+    if (firstSample || observedAlive || staleSample.GraceSurvived || !staleSample.ExitObservationLate)
+        throw new InvalidOperationException("Delay after an early live query cannot make its sample qualify as a grace survivor.");
+
+    await VerifyCompletedLaunchAsync();
     return;
 }
 var root=Path.GetFullPath(args[0]); var operation=args[1]; var boundary=args[2];
@@ -54,4 +85,57 @@ switch(operation)
     case "service-failure": RuntimeServiceState.RecordFailure(config,"backup"); break;
     case "service-confirm": RuntimeServiceState.ConfirmSelection(config,actor,"1"); break;
     default: throw new ArgumentException("Unknown test operation");
+}
+
+static async Task VerifyCompletedLaunchAsync()
+{
+    var root = Directory.CreateTempSubdirectory("uedt-late-ack-");
+    try
+    {
+        var executable = Environment.ProcessPath!;
+        var marker = Path.Combine(root.FullName, "payload-finished");
+        var config = new LauncherConfig
+        {
+            ProjectId = "demo", InstallDir = Path.Combine(root.FullName, "app"), StateRootDir = Path.Combine(root.FullName, "state"),
+            LaunchArguments = ["launch-observation-payload", marker]
+        };
+        LauncherPaths.ResolveInPlace(config, Path.Combine(root.FullName, "config.json"));
+        Directory.CreateDirectory(config.InstallDir);
+        var entry = Path.GetFileName(executable);
+        var payload = Path.Combine(config.InstallDir, entry);
+        File.Copy(executable, payload);
+        if (OperatingSystem.IsLinux()) File.SetUnixFileMode(payload, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await JsonFiles.WriteAsync(config.InstalledManifestPath, new LauncherManifest
+        {
+            AppId = "demo", Version = "1", Platform = config.TargetPlatform, EntryPoint = entry,
+            Files = [new() { Path = entry, Size = new FileInfo(payload).Length, Sha256 = await Hashing.Sha256FileAsync(payload) }]
+        });
+        RuntimeStore.Initialize(config);
+        var ticket = RuntimeStore.Begin(config, RuntimeIdentities.Current(), executable);
+        var start = new System.Diagnostics.ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+            ArgumentList = { "launch-observation-host", marker }
+        };
+        using var host = System.Diagnostics.Process.Start(start)!;
+        try
+        {
+            await host.StandardInput.WriteLineAsync(JsonSerializer.Serialize(
+                new RuntimeHostSession(config, ticket, null, GraceSeconds: 1), JsonFiles.Options).ReplaceLineEndings(""));
+            host.StandardInput.Close();
+            var line = await host.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(25));
+            await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            using var message = JsonDocument.Parse(line ?? "");
+            if (host.ExitCode != 0 || message.RootElement.GetProperty("state").GetString() != "completed" ||
+                RuntimeStore.Observe(config).State != RuntimeState.Quiescent)
+                throw new InvalidOperationException("Delayed registration must yield a terminal response and a quiescent runtime.");
+            var terminal = message.RootElement.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
+            RuntimeLauncher.ValidateCompletedLaunch(terminal, ticket.AttemptId, null);
+        }
+        finally
+        {
+            if (!host.HasExited) host.Kill();
+        }
+    }
+    finally { root.Delete(recursive: true); }
 }

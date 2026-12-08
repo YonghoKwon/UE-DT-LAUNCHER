@@ -148,8 +148,8 @@ public static class RuntimeLauncher
                             response.GetProperty("nativeError").GetInt32());
                     case "completed":
                         var result = response.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
-                        throw new RuntimeLaunchFailedException(result.ExitObservationLate ? "observation-missed" : "exited",
-                            ticket.AttemptId, result.RootExitCode, result.RootSignal, log);
+                        ValidateCompletedLaunch(result, ticket.AttemptId, log);
+                        return process;
                 }
                 break;
             }
@@ -160,6 +160,13 @@ public static class RuntimeLauncher
             process.Dispose();
             throw;
         }
+    }
+
+    internal static void ValidateCompletedLaunch(RuntimeFamilyResult result, string attempt, string? log)
+    {
+        if (!result.GraceSurvived)
+            throw new RuntimeLaunchFailedException(result.ExitObservationLate ? "observation-missed" : "exited",
+                attempt, result.RootExitCode, result.RootSignal, log);
     }
 
     private static Process? StartHostProcess(ProcessStartInfo info)

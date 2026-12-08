@@ -65,7 +65,8 @@ public class PreparedUpdateTests
         Assert.True(cancellation.IsCancellationRequested);
         Assert.False(launchObserved);
         Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(temp.InstallDir, "app.bin")));
-        Assert.Equal(130, Program.WritePortableRunResult(output, error, temp.Config.LaunchAfterUpdate, launchObserved, "launcher.log"));
+        Assert.Equal(130, Program.WritePortableRunResult(output, error, temp.Config.LaunchAfterUpdate, launchObserved,
+            cancellation.IsCancellationRequested, "launcher.log"));
         Assert.Empty(output.ToString());
         Assert.StartsWith("CANCELLED ", error.ToString());
     }

@@ -49,13 +49,17 @@ public static partial class Program
 
     private static async Task<int> RunLauncherAsync(string[] args)
     {
+        using var cancel = new ConsoleCancellation();
+        return await RunWithCancellationAsync(Console.Error, cancel.Token, () => RunLauncherAsync(args, cancel.Token));
+    }
+
+    private static async Task<int> RunLauncherAsync(string[] args, CancellationToken cancellationToken)
+    {
         var configPath = ClientConfigPath(args);
         var repair = Has(args, "--repair");
         var noLaunch = Has(args, "--no-launch");
-        using var cancel = new ConsoleCancellation();
-
-        var display = await ReadClientDisplayAsync(configPath, cancel.Token);
-        var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : await LoadClientConfigAsync(configPath, cancel.Token);
+        var display = await ReadClientDisplayAsync(configPath, cancellationToken);
+        var config = display.IsManagedDeployment ? ManagedClientContext.Create(display) : await LoadClientConfigAsync(configPath, cancellationToken);
         var portableOperations = new OperationRegistry(Path.Combine(config.StateRootDir, "operations"));
         if (Get(args, "--resume-id") is { } resumeId)
         {
@@ -79,7 +83,7 @@ public static partial class Program
                 var catalogResponse = await new ManagedAgentClient().SendStreamingAsync("catalog", config.ProjectId, progress =>
                 {
                     if (progress.Stage == "RateLimitWait") Console.WriteLine(progress.Message);
-                }, cancellationToken: cancel.Token);
+                }, cancellationToken: cancellationToken);
                 catalogResponse.ThrowIfFailed();
                 if (catalogResponse.Catalog is null) throw new InvalidOperationException("업데이트 서비스에서 배포 목록을 가져오지 못했습니다.");
                 var release = CatalogResolver.SelectRelease(catalogResponse.Catalog, config);
@@ -89,14 +93,14 @@ public static partial class Program
             var operationId = Get(args, "--operation-id") ?? Guid.NewGuid().ToString("N");
             Console.WriteLine("Operation ID: " + operationId);
             var managedResponse = await new ManagedAgentClient().SendCancellableAsync(repair ? "repair" : "update", config.ProjectId,
-                progress => Console.WriteLine($"[{progress.Stage}] {progress.Message}"), selection: selection, token: cancel.Token, operationId: operationId);
+                progress => Console.WriteLine($"[{progress.Stage}] {progress.Message}"), selection: selection, token: cancellationToken, operationId: operationId);
             PrintAgentResponse(managedResponse);
             if (!managedResponse.Success) return 1;
             if (selection is not null && managedResponse.SelectedRelease != selection) throw new InvalidDataException("Agent release mismatch.");
             if (!noLaunch)
             {
-                cancel.Token.ThrowIfCancellationRequested();
-                using var supervisor = await ManagedAppLauncher.LaunchAsync(config, cancel.Token);
+                cancellationToken.ThrowIfCancellationRequested();
+                using var supervisor = await ManagedAppLauncher.LaunchAsync(config, cancellationToken);
                 Console.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} 프로그램 시작 확인을 마쳤습니다.");
             }
             return 0;
@@ -113,10 +117,10 @@ public static partial class Program
             var readRetry = new DistributionReadRetry(seconds =>
                 reporter.Report(DistributionReadRetry.WaitProgress(seconds)));
             await ResolveCatalogForCliAsync(config, (stage, message, percent) => reporter.Report(new LauncherProgress(stage, message, percent)),
-                readRetry, cancel.Token);
+                readRetry, cancellationToken);
             var id = Get(args, "--operation-id") ?? Guid.NewGuid().ToString("N");
             Console.WriteLine("Operation ID: " + id);
-            using var operation = portableOperations.Begin(id, RuntimeIdentities.Current(), config.SelectedRelease, cancel.Token, config.RepairMode ? "repair" : "update");
+            using var operation = portableOperations.Begin(id, RuntimeIdentities.Current(), config.SelectedRelease, cancellationToken, config.RepairMode ? "repair" : "update");
             LauncherEngine? running = null;
             using var engine = new LauncherEngine(config, progress =>
             {
@@ -132,11 +136,23 @@ public static partial class Program
                 launchObserved = true;
                 supervisor.Dispose();
             };
-            try { await engine.RunAsync(operation.Token); operation.Finish(true); }
-            catch (OperationCanceledException)
+            bool UserCancelled() => cancellationToken.IsCancellationRequested || operation.UserCancellationRequested;
+            try
+            {
+                await engine.RunAsync(operation.Token);
+                if (config.LaunchAfterUpdate && !launchObserved && !UserCancelled())
+                    throw new InvalidOperationException("프로그램 시작을 확인하지 못했습니다.");
+                operation.Finish(true);
+            }
+            catch (OperationCanceledException) when (UserCancelled())
             {
                 operation.Finish(engine.InstallationCommitted);
                 return WriteRunCancellation(Console.Error, fileLogger.CurrentLogPath);
+            }
+            catch (OperationCanceledException error) when (operation.Token.IsCancellationRequested)
+            {
+                operation.Finish(engine.InstallationCommitted, failed: true);
+                throw new InvalidOperationException("설치 작업의 상태를 확인하지 못했습니다.", error);
             }
             catch (InstallPathLengthException error)
             {
@@ -146,7 +162,8 @@ public static partial class Program
                 throw;
             }
             catch { operation.Finish(engine.InstallationCommitted, failed: true); throw; }
-            return WritePortableRunResult(Console.Out, Console.Error, config.LaunchAfterUpdate, launchObserved, fileLogger.CurrentLogPath);
+            return WritePortableRunResult(Console.Out, Console.Error, config.LaunchAfterUpdate, launchObserved,
+                UserCancelled(), fileLogger.CurrentLogPath);
         }
         finally
         {
@@ -154,10 +171,30 @@ public static partial class Program
         }
     }
 
-    internal static int WritePortableRunResult(TextWriter output, TextWriter error, bool launchRequested,
-        bool launchObserved, string logPath)
+    internal static async Task<int> RunWithCancellationAsync(TextWriter error, CancellationToken userToken,
+        Func<Task<int>> run)
     {
-        if (launchRequested && !launchObserved) return WriteRunCancellation(error, logPath);
+        try { return await run(); }
+        catch (OperationCanceledException) when (userToken.IsCancellationRequested)
+        {
+            return WriteRunCancellation(error);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or
+            AgentConnectionException { InnerException: OperationCanceledException })
+        {
+            error.WriteLine($"TIMEOUT {FileLogger.Timestamp(DateTimeOffset.UtcNow)} 요청 응답 대기 시간이 초과되었습니다.");
+            return 1;
+        }
+    }
+
+    internal static int WritePortableRunResult(TextWriter output, TextWriter error, bool launchRequested,
+        bool launchObserved, bool userCancelled, string logPath)
+    {
+        if (launchRequested && !launchObserved)
+        {
+            if (userCancelled) return WriteRunCancellation(error, logPath);
+            throw new InvalidOperationException("프로그램 시작을 확인하지 못했습니다.");
+        }
         output.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} " +
             (launchObserved ? "프로그램 시작 확인을 마쳤습니다." : "업데이트 확인을 마쳤습니다. 프로그램 실행을 건너뛰었습니다.") +
             $" log={logPath}");

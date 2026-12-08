@@ -44,19 +44,35 @@ public static class RuntimeHost
             // Legacy callers expect the first acknowledgement immediately after spawn.
             var grace = session.GraceSeconds;
             using var stderr = grace is null ? null : new RuntimeStderr();
-            var survived = false;
+            Task? startedReport = null;
+            Task? observedReport = null;
+            var familyEnded = 0;
+            async Task ReportStartedAsync(int pid)
+            {
+                if (session.AgentEndpoint is not null) await Send("launch-started", pid);
+                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, pid);
+            }
+            async Task PublishObservationAsync(int pid)
+            {
+                await startedReport!;
+                if (Volatile.Read(ref familyEnded) == 0) Emit(new { state = "observed", pid });
+            }
             RuntimeFamilyResult result;
             try
             {
                 result = NativeProcessFamily.Run(launch, pid =>
                 {
-                    if (session.AgentEndpoint is not null) Send("launch-started", pid).GetAwaiter().GetResult();
-                    else RuntimeStore.Report(session.Config, session.Ticket, identity, false, pid);
-                    if (grace is null) Emit(new { state = "started", pid });
+                    if (grace is null)
+                    {
+                        ReportStartedAsync(pid).GetAwaiter().GetResult();
+                        Emit(new { state = "started", pid });
+                    }
+                    // The Agent or runtime-state write can stall while the family stays alive.
+                    // Begin native sampling without waiting for that acknowledgement.
+                    else startedReport = Task.Run(() => ReportStartedAsync(pid));
                 }, TimeSpan.FromSeconds(Math.Clamp(grace ?? 0, 0, 15)), grace is null ? null : pid =>
                 {
-                    survived = true;
-                    Emit(new { state = "observed", pid });
+                    observedReport = PublishObservationAsync(pid);
                 }, stderr);
             }
             catch (RuntimeSpawnException error)
@@ -71,8 +87,11 @@ public static class RuntimeHost
                 finally { Emit(new { state = "spawn-failed", nativeError, logPath }); }
                 return 1;
             }
-            // Neither job accounting nor waitpid reports the time the last descendant exited.
-            var outcome = survived ? "completed" : result.ExitObservationLate ? "observation-missed" : "early-exit";
+            Volatile.Write(ref familyEnded, 1);
+            if (startedReport is not null) await startedReport;
+            if (observedReport is not null) await observedReport;
+            // Completion carries the live sample's proof even if registration delayed publishing it.
+            var outcome = result.GraceSurvived ? "completed" : result.ExitObservationLate ? "observation-missed" : "early-exit";
             var log = stderr is null ? null : RuntimeAttemptLog.Write(session.Ticket.AttemptId,
                 $"state={outcome} exit={result.RootExitCode} signal={result.RootSignal?.ToString() ?? "-"} " +
                 $"rootPid={result.RootPid} reaped={result.ReapedProcesses}", stderr.Tail());
