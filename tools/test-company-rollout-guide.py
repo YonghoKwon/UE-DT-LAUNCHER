@@ -73,6 +73,9 @@ def check_prepare_tools(base, site_values):
         destination = home / ("uedt-tools-" + version + "-" + records[guide.SERVER][1])
         return result, destination
 
+    def preparation_log():
+        return max(home.glob(".uedt-tool-prepare.*.log"), key=lambda path: path.stat().st_mtime_ns).read_text(encoding="utf-8")
+
     source.write_text("approved fixture\n", encoding="utf-8")
     manifest = base / "SHA256SUMS"
     manifest.write_text("".join("{}  {}\n".format(checksums.digest(source), name)
@@ -82,7 +85,7 @@ def check_prepare_tools(base, site_values):
             bundle.add(source, arcname="ue-dt-server-rhel84/" + name)
         bundle.add(manifest, arcname="ue-dt-server-rhel84/SHA256SUMS")
     first, target = prepare(VERSION)
-    assert first.returncode == 0, first.stderr
+    assert first.returncode == 0 and first.stdout.startswith("OK stage=prepare log="), first.stderr
     tool = target / "update-site.py"
     initial = tool.stat().st_ino
     repeat, _ = prepare(VERSION)
@@ -94,7 +97,8 @@ def check_prepare_tools(base, site_values):
         else:
             entry.write_bytes(b"unapproved fixture")
         rejected, _ = prepare(VERSION)
-        assert rejected.returncode and "파일 목록" in rejected.stderr and entry.exists()
+        assert rejected.returncode and rejected.stdout.startswith("FAIL stage=prepare rc=")
+        assert "파일 목록" in preparation_log() and entry.exists()
         if entry.is_dir():
             entry.rmdir()
         else:
@@ -107,7 +111,7 @@ def check_prepare_tools(base, site_values):
     saved_manifest.write_bytes(original)
     tool.write_text("preserve existing\n", encoding="utf-8")
     altered, _ = prepare(VERSION)
-    assert altered.returncode and "기존 도구" in altered.stderr
+    assert altered.returncode and "기존 도구" in preparation_log()
     assert tool.read_text(encoding="utf-8") == "preserve existing\n"
     later, new_target = prepare("1.1.7")
     assert later.returncode == 0 and new_target != target, later.stderr

@@ -28,47 +28,61 @@
 
 ```bash
 (
-  set -euo pipefail
+  set +e
   umask 077
-  target={{TOOLS_DIR}}
-  work=$(mktemp -d -- "$HOME/.uedt-tools.XXXXXXXX")
-  trap 'rm -f -- "$work/archive" "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/SHA256SUMS"; if [[ -d "$work/tools" ]]; then rmdir -- "$work/tools"; fi; rmdir -- "$work"' EXIT
-  cp -- {{SERVER_ARCHIVE}} "$work/archive"
-  printf '%s  %s\n' '{{SERVER_SHA}}' "$work/archive" | sha256sum --strict --check
-  mkdir -- "$work/tools"
-  tar -xzf "$work/archive" -C "$work/tools" --no-same-owner --no-same-permissions --strip-components=1 ue-dt-server-rhel84/update-site.py ue-dt-server-rhel84/site_values.py
-  tar -xOzf "$work/archive" ue-dt-server-rhel84/SHA256SUMS |
-    awk '$2 == "update-site.py" || $2 == "site_values.py" { if (seen[$2]++) exit 1; print }
-         END { if (length(seen) != 2) exit 1 }' > "$work/tools/SHA256SUMS"
-  chmod 600 -- "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/SHA256SUMS"
-  (cd -- "$work/tools" && sha256sum --strict --check SHA256SUMS)
-  if [[ ! -e "$target" && ! -L "$target" ]]; then
-    mv -T -n -- "$work/tools" "$target" || [[ -e "$target" || -L "$target" ]]
-  fi
-  if [[ -d "$work/tools" ]]; then
-    if ! [[ -d "$target" && ! -L "$target" && -O "$target" && $(stat -c %a -- "$target") == 700 ]]; then
-      printf '기존 도구 폴더의 소유권과 권한을 확인하세요 · %s\n' "$target" >&2
-      exit 1
+  log=$(mktemp -- "$HOME/.uedt-tool-prepare.XXXXXXXX.log") || {
+    printf 'FAIL stage=prepare rc=1 log=-\n'
+    exit 1
+  }
+  (
+    set -euo pipefail
+    umask 077
+    target={{TOOLS_DIR}}
+    work=$(mktemp -d -- "$HOME/.uedt-tools.XXXXXXXX")
+    trap 'rm -f -- "$work/archive" "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/SHA256SUMS"; if [[ -d "$work/tools" ]]; then rmdir -- "$work/tools"; fi; rmdir -- "$work"' EXIT
+    cp -- {{SERVER_ARCHIVE}} "$work/archive"
+    printf '%s  %s\n' '{{SERVER_SHA}}' "$work/archive" | sha256sum --strict --check
+    mkdir -- "$work/tools"
+    tar -xzf "$work/archive" -C "$work/tools" --no-same-owner --no-same-permissions --strip-components=1 ue-dt-server-rhel84/update-site.py ue-dt-server-rhel84/site_values.py
+    tar -xOzf "$work/archive" ue-dt-server-rhel84/SHA256SUMS |
+      awk '$2 == "update-site.py" || $2 == "site_values.py" { if (seen[$2]++) exit 1; print }
+           END { if (length(seen) != 2) exit 1 }' > "$work/tools/SHA256SUMS"
+    chmod 600 -- "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/SHA256SUMS"
+    (cd -- "$work/tools" && sha256sum --strict --check SHA256SUMS)
+    if [[ ! -e "$target" && ! -L "$target" ]]; then
+      mv -T -n -- "$work/tools" "$target" || [[ -e "$target" || -L "$target" ]]
     fi
-    shopt -s dotglob nullglob
-    entries=("$target"/*)
-    if [[ ${#entries[@]} -ne 3 ]]; then
-      printf '기존 도구 폴더의 파일 목록이 승인본과 다릅니다 · %s\n' "$target" >&2
-      exit 1
-    fi
-    for name in update-site.py site_values.py SHA256SUMS; do
-      if ! [[ -f "$target/$name" && ! -L "$target/$name" && -O "$target/$name" && $(stat -c %a -- "$target/$name") == 600 ]]; then
-        printf '기존 도구 파일의 소유권과 권한을 확인하세요 · %s\n' "$target/$name" >&2
+    if [[ -d "$work/tools" ]]; then
+      if ! [[ -d "$target" && ! -L "$target" && -O "$target" && $(stat -c %a -- "$target") == 700 ]]; then
+        printf '기존 도구 폴더의 소유권과 권한을 확인하세요 · %s\n' "$target" >&2
         exit 1
       fi
-    done
-    if ! cmp -s -- "$work/tools/SHA256SUMS" "$target/SHA256SUMS" ||
-       ! (cd -- "$target" && sha256sum --strict --check SHA256SUMS); then
-      printf '기존 도구가 승인본과 다릅니다 · %s\n' "$target" >&2
-      exit 1
+      shopt -s dotglob nullglob
+      entries=("$target"/*)
+      if [[ ${#entries[@]} -ne 3 ]]; then
+        printf '기존 도구 폴더의 파일 목록이 승인본과 다릅니다 · %s\n' "$target" >&2
+        exit 1
+      fi
+      for name in update-site.py site_values.py SHA256SUMS; do
+        if ! [[ -f "$target/$name" && ! -L "$target/$name" && -O "$target/$name" && $(stat -c %a -- "$target/$name") == 600 ]]; then
+          printf '기존 도구 파일의 소유권과 권한을 확인하세요 · %s\n' "$target/$name" >&2
+          exit 1
+        fi
+      done
+      if ! cmp -s -- "$work/tools/SHA256SUMS" "$target/SHA256SUMS" ||
+         ! (cd -- "$target" && sha256sum --strict --check SHA256SUMS); then
+        printf '기존 도구가 승인본과 다릅니다 · %s\n' "$target" >&2
+        exit 1
+      fi
     fi
+  ) >"$log" 2>&1
+  rc=$?
+  if (( rc == 0 )); then
+    printf 'OK stage=prepare log=%q\n' "$log"
+  else
+    printf 'FAIL stage=prepare rc=%s log=%q\n' "$rc" "$log"
   fi
-  printf '서버 도구 준비 완료 · %s\n' "$target"
+  exit "$rc"
 )
 ```
 
