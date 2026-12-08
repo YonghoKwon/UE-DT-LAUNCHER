@@ -44,3 +44,21 @@
 구형 고정 실행 파일의 명령 집합은 승인된 새 고정 실행 파일을 준비한 뒤 갱신된다. 현지 결과의 UTC 병기와 포터블 설정 키는 CLI·설정 레퍼런스에 반영했다. 회사 반영 절차의 통합은 R8-4 범위다.
 
 정리 대상은 `%TEMP%/uedt-r81-win` 약 4,579 MiB, `%TEMP%/uedt-r81-linux-validation` 약 1,498 MiB의 시험 전용 게시본·TRX·로그와 `uedt-r81-rocky-proof:local` 이미지 약 453 MiB다. 런타임·구형 실행 파일 시험 컨테이너와 익명 시험 볼륨은 종료 시 자동 제거했고 서명 키와 권위 저장소를 원격에 올리지 않았다.
+
+## Astra 검토 후 재검증
+
+2026-12-08 · 리뷰 기준 `0648b0dbf3d6fa069d104024d3e95fc1dfd02f3c` · 보완 코드와 로컬 게시본 `764d7182402b853051219f02e132e9ad652f39df`.
+
+| 지적 | 변경과 검증 |
+|---|---|
+| 지연 관찰로 인한 조기 종료 오판 | 유예 안에 관찰한 계열 종료만 조기 종료로 표시한다. 유예 뒤 첫 종료 확인은 실제 종료 시각을 알 수 없는 결과로 기록한다. 살아 있는 계열을 유예 뒤 관찰하면 기존 시작 성공을 표시한다. `UeDtLauncher.RuntimeFaultHarness launch-observation-delay`에서 유예 450ms, 자식 최소 수명 800ms, 관찰 전 지연 2,400ms를 주입해 살아 있음 또는 조기 종료로 잘못 보고하지 않는 것을 확인했다. |
+| 커밋 직후 취소 출력 | CLI의 성공 출력은 호스트의 시작 확인을 받은 경우에만 실행 성공을 표시한다. 커밋 후 백업 정리 경계에 취소를 주입해 새 파일이 유지되고 stdout에 성공 줄이 생기지 않으며 stderr의 `CANCELLED`와 종료 130을 확인했다. 첫 로컬 시험의 계측 단계는 CLI 진행 이벤트를 보내지 않아 취소 주입이 누락됐고, 실제 커밋 뒤 백업 정리 콜백으로 시험을 수정했다. |
+| JSON 비밀값 마스킹 | 민감 키는 값의 타입을 검사하기 전에 마스킹한다. 숫자·불리언·null·문자열·객체·배열과 혼합 stderr를 회귀로 확인했다. 일반 숫자 필드는 원래 타입과 값을 유지한다. |
+
+Linux x64 Docker에서 `.NET SDK 8.0.428` Release 빌드 경고 0, 오류 0과 `dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~DiagnosticsTests|FullyQualifiedName~PreparedUpdateTests"` 31개 통과를 확인했다. Windows 전체 시험은 이 후속 작업에서 로컬 레인을 사용하지 않고 PR CI로 검증한다.
+
+Rocky 8.4/glibc 2.28, UID 10001, DISPLAY·WAYLAND 미설정, Docker `--network none`의 loopback에서 회사용 portable **배포 파일의 복제본**으로 합성 전환을 확인했다. 시작판은 `1.1.5+013d1607cc72b76599ab8a4eab77069f7dc2ae40`, ZIP SHA-256은 `8d3ac04325b035164dfb87e9b61e395644eb4f629d366c1084123e3965d2ee77`, 기본 ELF SHA-256은 `913ca85c2619741287c86b285a2531a95640b9dec2295582c1ca49ff62eee116`이다. 같은 호스트의 1.1.6 후보 ELF SHA-256은 `0133be6ac87f488e9eced57eba34b96bd7bc0bc7441c77b807306b8944aba1c6`이다.
+
+- `tools/test-launcher-self-update.py --company-portable` PASS. 서명 오류와 연결 중단에도 대기판을 유지했고, 서버가 복구된 다음 시작에 `1.1.6+764d7182402b853051219f02e132e9ad652f39df`가 활성화됐다. 고정 1.1.5 ELF와 보호 파일 7개의 바이트가 유지됐다.
+- `tools/test-launch-observation.py --ssh-config <격리 설정>` PASS 7개. 종료 0/42, 시그널, 래퍼 후손, SSH 종료 후 생존, 실행 비트 누락, 잘못된 shebang을 재검증했다. 실제 보호 로그에서 숫자형 `passcode`와 불리언 `signature`가 마스킹되고 일반 숫자 필드가 유지됐다.
+- 후속 시험 임시 자료는 `%TEMP%/uedt-r81-astra`에 보관했다. 격리 컨테이너와 익명 볼륨은 종료 시 자동 제거했다.
