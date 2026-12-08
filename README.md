@@ -340,6 +340,7 @@ flowchart LR
 | **버전별 폴더** | `<InstallRoot>/apps/<proj>/<env>/<ch>/<ver>/<platform>/` | 여러 버전 병행 보관, 개발자 `exact` 비교 검증, 일반 PC | [Windows 일반](docs/clients/windows.md#설치와-실행) |
 | **단순 폴더 (`--layout simple`)** | 등록된 portable 런처에서 지정 폴더 1개(`D:\DT\Windows` 등)에 설치·교체, 직전 폴더는 `.previous` 보관 | 외부 실행 스크립트가 고정 경로를 쓰는 스트리밍 서버 | [CLI 참조](docs/reference/cli.md) |
 | **Portable 2-슬롯 자체 업데이트** | 새 런처를 별도 슬롯에 사전 준비 후 다음 시작 시 건강 확인(실패 시 직전 슬롯 자동 복귀) | 업데이트 권한이 있는 Windows portable GUI · Linux portable CLI | [Windows 자체 업데이트](docs/clients/windows.md#런처-업데이트) · [Linux 자체 업데이트](docs/clients/linux.md#런처-업데이트) |
+| **반영 확인** | 서버 `update-site preflight → apply → verify`, Linux `uedt-update`, Windows PowerShell 5.1 `uedt-update.ps1` | 기존 운영 서버와 등록한 portable 런처의 버전 전환 | [반영 가이드](docs/operations/company-update-guide.md) |
 
 > [!IMPORTANT]
 > **Windows GUI**에서는 설치·업데이트를 마친 뒤 **실행**을 눌러 UE 앱을 시작합니다. 알림 영역의 **새 버전 확인**은 권장판·런처 업데이트 상태를 표시합니다. **CLI**의 `run`은 기본적으로 필요한 설치·업데이트를 마친 뒤 UE 앱을 실행합니다. 설치·업데이트까지만 하려면 `run --no-launch`를 사용하세요. [Windows 알림 영역](docs/clients/windows.md#알림-영역) · [CLI 명령 참조](docs/reference/cli.md)
@@ -373,6 +374,8 @@ flowchart LR
 
 Windows 런처에서 **지원 정보 복사**로 지원 ID와 발생 시각을 담당자에게 전달하세요. 설치·실행·인증 오류별 확인 순서와 Linux 진단 명령은 [문제 해결](docs/troubleshooting.md)에 정리되어 있습니다.
 
+앱 시작에 실패하거나 시작 확인이 지연되면 화면 또는 CLI가 실행 시도와 로그 위치를 표시합니다. 로그에서 종료 코드, 표준 오류 끝부분, 현지 시각과 UTC를 확인하세요. [실행 결과](docs/reference/cli.md#앱-시작-결과)
+
 ---
 
 ## 개발·검증과 운영 인수
@@ -392,7 +395,7 @@ dotnet test UeDtLauncher.sln -c Release --no-build
 
 ### 개발자 PC 로컬 릴리스 빌드 & 이관
 
-사내 CI가 C#을 지원하지 않는 환경에서도 개발자 PC에서 서버 번들(`dt-setup`), Windows portable 일반·개발자 런처(General·Developer), Linux portable 일반 CLI(General), 상대 경로 `SHA256SUMS.txt`를 일관되게 생성하고 이력 없는 단일 커밋 스냅샷으로 이관할 수 있습니다.
+사내 CI가 C#을 지원하지 않는 환경에서도 개발자 PC에서 서버 번들(`dt-setup`), Windows portable 일반·개발자 런처, Linux portable 런처, 공개 반영 가이드와 `SHA256SUMS.txt`를 생성할 수 있습니다. 장비 값 파일을 지정하면 비공개 출력에 회사용 가이드와 장비별 JSON을 함께 만들며, 빌드 마지막 줄에 가이드 경로가 표시됩니다. 소스는 이력 없는 단일 커밋 스냅샷으로 이관할 수 있습니다.
 
 - **로컬 릴리스 빌드 · 단일 커밋 이관**: [회사 로컬 빌드와 소스 이관](docs/development/company-release.md)
 - **도구 분류(운영 필수 · CI 게이트 · 벤치마크)**: [도구 색인](tools/README.md)

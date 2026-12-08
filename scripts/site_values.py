@@ -24,6 +24,8 @@ FIELDS = {
                 "launcher": PureWindowsPath, "config": PureWindowsPath},
 }
 FIELDS["windowsPc2"] = FIELDS["windows"]
+TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath,
+                   "windowsPc2Zip": PureWindowsPath}
 
 
 def invalid(field):
@@ -39,8 +41,7 @@ def unique_object(pairs):
     return result
 
 
-def validate_section(name, data):
-    fields = FIELDS[name]
+def validate_section(name, data, fields):
     if not isinstance(data, dict) or data.keys() - fields.keys():
         raise invalid(name)
     for field, rule in fields.items():
@@ -75,7 +76,10 @@ def load_site_values(path, required, generated=None):
         data = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=unique_object)
     except (OSError, ValueError, RecursionError):
         raise invalid("siteValues") from None
-    if not isinstance(data, dict) or data.keys() - ({"schemaVersion"} | FIELDS.keys()):
+    allowed = {"schemaVersion"} | FIELDS.keys()
+    if generated is not None:
+        allowed.add("transfer")
+    if not isinstance(data, dict) or data.keys() - allowed:
         raise invalid("siteValues")
     if type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
         raise invalid("schemaVersion")
@@ -86,5 +90,7 @@ def load_site_values(path, required, generated=None):
                     raise invalid(name + "." + field)
     for name in FIELDS:
         if name in data or name in required:
-            validate_section(name, data.get(name))
+            validate_section(name, data.get(name), FIELDS[name])
+    if "transfer" in data:
+        validate_section("transfer", data["transfer"], TRANSFER_FIELDS)
     return data

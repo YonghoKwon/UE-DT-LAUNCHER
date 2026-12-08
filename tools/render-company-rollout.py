@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from html import escape
 from importlib import import_module
 import json
 import os
@@ -148,6 +149,10 @@ def render(version, tag, commit, records, site=None):
         arguments = " -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
         arguments = arguments.format(**{key: ps(value) if site else "'" + value + "'" for key, value in values.items()})
         windows_commands.append("### {}\n\n```powershell\n.\\uedt-update.ps1{}\n```".format(label, arguments))
+    recovery_heading = "\n## 자동 업데이트 실패 시 직접 교체\n"
+    operations_guide = (REPO / "docs/operations/company-update-guide.md").read_text(encoding="utf-8")
+    _, separator, recovery = operations_guide.partition(recovery_heading)
+    require(separator and recovery.strip(), "Windows recovery instructions are missing.")
     device_values = [
         "서버 운영 계정 `{}`과 Linux 계정 `{}`을 확인하세요.".format(server, linux),
         "Windows {} 계정을 확인하세요.".format(", ".join(
@@ -155,11 +160,16 @@ def render(version, tag, commit, records, site=None):
     ]
     if not site:
         device_values.insert(0, "장비별 계정과 절대 경로는 비워 두었습니다. **여기에 입력** 표시를 각 장비 값으로 채우세요.")
+    elif "transfer" in site:
+        labels = {"serverInbox": "기존 런처 패키지 경로", "windowsPc1Zip": "PC1의 승인 ZIP", "windowsPc2Zip": "PC2의 승인 ZIP"}
+        device_values.append("\n".join("- {} · <code>{}</code>".format(label, escape(site["transfer"][key]))
+                                       for key, label in labels.items()))
     substitutions = {
         "TITLE": ("회사 업데이트 가이드 · {} 반영" if site else "UE-DT Launcher {} 반영 가이드").format(version),
         "VERSION": version, "TAG": tag, "COMMIT": commit,
         "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
         "DEVICE_VALUES": "\n\n".join(device_values),
+        "WINDOWS_RECOVERY": (separator + recovery).strip().replace("$V = '1.1.6'", "$V = '{}'".format(version)),
         "SERVER_ACCOUNT": "`" + server + "`", "LINUX_ACCOUNT": "`" + linux + "`",
         "SERVER_LOGIN": "`su - " + shlex.quote(server) + "`",
         "LINUX_LOGIN": "`su - " + shlex.quote(linux) + "`",

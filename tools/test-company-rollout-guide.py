@@ -171,7 +171,10 @@ def main():
             "windows": {"account": "DEMO\\fixture", "launcher": r"C:\DT\UeDtLauncher.exe",
                         "config": "C:\\DT\\구성 '’ & $(example).json"},
             "windowsPc2": {"account": "DEMO\\fixture-pc2", "launcher": r"C:\DT\UeDtLauncher.exe",
-                           "config": r"C:\DT-pc2\launcher.config.json"}}
+                           "config": r"C:\DT-pc2\launcher.config.json"},
+            "transfer": {"serverInbox": "/example/inbox/<package>",
+                         "windowsPc1Zip": r"D:\private-drop\launcher-win-x64.zip",
+                         "windowsPc2Zip": r"E:\private-drop\launcher-win-x64.zip"}}
         write_json(site, site_values)
         run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
         assert not output.exists() and not staging.exists()
@@ -229,6 +232,9 @@ def main():
         private_name = "COMPANY-UPDATE-1.1.6.md"
         private_guide = (staging / private_name).read_text(encoding="utf-8")
         assert "serverfixture" not in public and "serverfixture" in private_guide
+        assert "/example/inbox/&lt;package&gt;" in private_guide and "private-drop" not in public
+        for device in ("server", "linux"):
+            assert "transfer" not in json.loads((staging / ("uedt-" + device + "-values.json")).read_bytes())
         assert "여기에 입력" in public and "여기에 입력" not in private_guide and "fixture-pc2" in private_guide
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
