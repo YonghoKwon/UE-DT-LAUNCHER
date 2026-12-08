@@ -69,6 +69,8 @@ public static partial class Program
             }
             else CliErrors.ConfigureRedirectedConsole();
         }
+        if (OperatingSystem.IsWindows() && args is ["--site-shortcut-config", .. var shortcut])
+            return ReadSiteShortcutConfig(shortcut);
         try
         {
             if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit, powershell)) return updateExit;

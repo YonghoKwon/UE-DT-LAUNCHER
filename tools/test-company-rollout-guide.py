@@ -69,8 +69,13 @@ def check_windows_discovery(base):
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+Set-Location -LiteralPath $root
 function Get-UedtRolloutShortcuts { Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File }
-function New-TestShortcut($Name, $Config, $Mode = 'gui', $Target = $launcher) {
+function Get-UedtShortcutConfig($Verifier, $Launcher, $Link) {
+    if ($Link.Arguments -in @('', 'gui', '--gui')) { return (Join-Path $root 'launcher.config.json') }
+    if ($Link.Arguments -match '^(?:gui|shortcut-gui) --config "([^"]+)"$') { return $Matches[1] }
+}
+function New-TestShortcut($Name, $Config, $Mode = 'gui', $Target = $expectedLauncher) {
     'fixture' | Set-Content -LiteralPath $Config -Encoding utf8
     $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $acl = Get-Acl -LiteralPath $Config
@@ -78,11 +83,13 @@ function New-TestShortcut($Name, $Config, $Mode = 'gui', $Target = $launcher) {
     Set-Acl -LiteralPath $Config -AclObject $acl
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $root $Name))
     $link.TargetPath = $Target
-    if ($Mode) { $link.Arguments = $Mode + ' --config "' + $Config + '"' }
+    if ($Mode -eq 'bare-gui') { $link.Arguments = 'gui' }
+    elseif ($Mode -eq 'invalid-shortcut-gui') { $link.Arguments = 'shortcut-gui --config="' + $Config + '"' }
+    elseif ($Mode) { $link.Arguments = $Mode + ' --config "' + $Config + '"' }
     $link.Save()
 }
 function Assert-FailedDiscovery($Count) {
-    $failure = @(Resolve-UedtRolloutDevice -Launcher $launcher *>&1)
+    $failure = @(Resolve-UedtRolloutDevice -Launcher $expectedLauncher *>&1)
     $line = [regex]::Match("$($failure[0])", '^❌ .*로그 (.+)$')
     if ($failure.Count -ne 1 -or !$line.Success) { throw 'Expected one failure.' }
     $log = $line.Groups[1].Value
@@ -90,8 +97,8 @@ function Assert-FailedDiscovery($Count) {
         throw 'Candidate count did not match the protected log.'
     }
 }
-$launcher = Join-Path $root 'UeDtLauncher.exe'
-'fixture' | Set-Content -LiteralPath $launcher -Encoding utf8
+$expectedLauncher = Join-Path $root 'UeDtLauncher.exe'
+'fixture' | Set-Content -LiteralPath $expectedLauncher -Encoding utf8
 Assert-FailedDiscovery 0
 $one = Join-Path $root '등록 one.json'
 $two = Join-Path $root '등록 two.json'
@@ -103,24 +110,30 @@ $other = Join-Path $otherFolder 'UeDtLauncher.exe'
 'other' | Set-Content -LiteralPath $other -Encoding utf8
 New-TestShortcut 'DT Launcher other.lnk' $two 'gui' $other
 Assert-FailedDiscovery 0
+$default = Join-Path $root 'launcher.config.json'
+New-TestShortcut 'DT Launcher invalid.lnk' $two 'invalid-shortcut-gui'
+New-TestShortcut 'DT Launcher gui only.lnk' $default 'bare-gui'
+if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher).Config -ne $default) {
+    throw 'Bare gui must use the adjacent configuration without counting invalid shortcut-gui.'
+}
+Remove-Item -LiteralPath (Join-Path $root 'DT Launcher gui only.lnk')
 New-TestShortcut 'DT Launcher.lnk' $one 'shortcut-gui'
-$found = Resolve-UedtRolloutDevice -Launcher $launcher
-if ($found.Config -ne $one -or $found.Launcher -ne $launcher) { throw 'One shortcut did not resolve.' }
+$found = Resolve-UedtRolloutDevice -Launcher $expectedLauncher
+if ($found.Config -ne $one -or $found.Launcher -ne $expectedLauncher) { throw 'One shortcut did not resolve.' }
 New-TestShortcut 'DT Launcher duplicate.lnk' $one
-if ((Resolve-UedtRolloutDevice -Launcher $launcher).Config -ne $one) { throw 'Equivalent shortcuts must denote the same registration.' }
+if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher).Config -ne $one) { throw 'Equivalent shortcuts must denote the same registration.' }
 $UedtPC1 = [pscustomobject]@{ Account = $found.Account; Launcher = $other; Config = $two }
 $UedtRecoveryDevice = $UedtPC1
 """ + recovery_values + "\n" + r"""
-if ($Launcher -ne $launcher -or $UedtRecoveryDevice.Config -ne $one) { throw 'Recovery reused stale registration values.' }
+if ($Launcher -ne $expectedLauncher -or $UedtRecoveryDevice.Config -ne $one) { throw 'Recovery reused stale registration values.' }
 New-TestShortcut 'DT Launcher distinct.lnk' $two
 Assert-FailedDiscovery 2
-if ((Resolve-UedtRolloutDevice -Launcher $launcher -Config ($two.Replace('\', '/'))).Config -ne $two) {
+if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher -Config ($two.Replace('\', '/'))).Config -ne $two) {
     throw 'Explicit config must constrain discovery.'
 }
-$default = Join-Path $root 'launcher.config.json'
 New-TestShortcut 'DT Launcher default.lnk' $default ''
 Assert-FailedDiscovery 3
-if ((Resolve-UedtRolloutDevice -Launcher $launcher -Config $default).Config -ne $default) {
+if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher -Config $default).Config -ne $default) {
     throw 'Argument-free launcher must use the adjacent configuration.'
 }
 """, encoding="utf-8-sig")

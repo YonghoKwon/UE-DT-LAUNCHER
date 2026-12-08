@@ -48,4 +48,29 @@ public class ProgramTests
         var args = new[] { "--gui", "extra" };
         Assert.Equal(new[] { "extra" }, Program.GuiArgs(args));
     }
+
+    [Theory]
+    [InlineData("", "launcher.config.json")]
+    [InlineData("gui", "launcher.config.json")]
+    [InlineData("--GUI", "launcher.config.json")]
+    [InlineData("gui --config \"C:\\Device Folder\\registration.json\"", "C:\\Device Folder\\registration.json")]
+    [InlineData("gui --config=\"C:\\Device Folder\\registration.json\"", "C:\\Device Folder\\registration.json")]
+    [InlineData("--gui --config \"C:\\Device Folder\\registration.json\"", "C:\\Device Folder\\registration.json")]
+    [InlineData("--config=relative.json --gui", "relative.json")]
+    [InlineData("shortcut-gui --config \"C:\\Device Folder\\registration.json\"", "C:\\Device Folder\\registration.json")]
+    [InlineData("shortcut-gui --config=\"C:\\Device Folder\\other.json\"", null)]
+    [InlineData("shortcut-gui --config relative.json extra", null)]
+    [InlineData("run --config relative.json", null)]
+    [InlineData("--config=relative.json", null)]
+    [InlineData("gui --cli", null)]
+    [InlineData("--portable-install-info --gui", null)]
+    public void SiteShortcutConfig_UsesGuiEntryAndStartupRules(string arguments, string? expected)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string launcher = @"C:\Launcher";
+        const string working = @"C:\Working";
+        var expectedBase = expected == "launcher.config.json" ? launcher : working;
+        Assert.Equal(expected is null ? null : Path.GetFullPath(expected, expectedBase),
+            Program.SiteShortcutConfig(launcher, working, arguments));
+    }
 }

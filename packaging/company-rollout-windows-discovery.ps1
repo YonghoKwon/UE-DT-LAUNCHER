@@ -24,6 +24,14 @@ function Get-UedtRolloutShortcuts {
     }
 }
 
+function Get-UedtShortcutConfig([string]$Verifier, [string]$Launcher, $Link) {
+    $data = ConvertTo-Json -InputObject @($Launcher, [string]$Link.WorkingDirectory, [string]$Link.Arguments) -Compress
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($data))
+    $result = & $Verifier --powershell --site-shortcut-config $encoded | Out-String
+    if ($LASTEXITCODE -ne 0) { throw '승인 ZIP의 바로가기 확인 도구 또는 인수를 확인하세요.' }
+    (ConvertFrom-Json -InputObject $result -ErrorAction Stop).config
+}
+
 function Resolve-UedtRolloutDevice([string]$Account, [string]$Launcher, [string]$Config) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $log = '-'
@@ -45,6 +53,7 @@ function Resolve-UedtRolloutDevice([string]$Account, [string]$Launcher, [string]
         $Launcher = Get-UedtRolloutFile $Launcher
         if ((Split-Path -Leaf $Launcher) -ine 'UeDtLauncher.exe') { throw '승인된 일반 런처 EXE를 확인하세요.' }
         if ($Config) { $Config = Get-UedtRolloutFile $Config }
+        $Verifier = Get-UedtRolloutFile (Join-Path (Get-Location).Path 'UeDtLauncher.exe')
 
         $shell = New-Object -ComObject WScript.Shell -ErrorAction Stop
         $candidates = @(
@@ -52,13 +61,8 @@ function Resolve-UedtRolloutDevice([string]$Account, [string]$Launcher, [string]
                 try {
                     $link = $shell.CreateShortcut((Get-UedtRolloutFile $shortcut.FullName))
                     if (!$link.TargetPath -or [IO.Path]::GetFullPath($link.TargetPath) -ine $Launcher) { continue }
-                    if ([string]::IsNullOrWhiteSpace($link.Arguments)) {
-                        $path = Join-Path (Split-Path -Parent $Launcher) 'launcher.config.json'
-                    } else {
-                        $argument = [regex]::Match($link.Arguments.Trim(), '(?i)\A(?:gui|shortcut-gui)\s+--config(?:\s+|=)(?:"([^"]+)"|([^"\s]+))\z')
-                        if (!$argument.Success) { continue }
-                        $path = if ($argument.Groups[1].Success) { $argument.Groups[1].Value } else { $argument.Groups[2].Value }
-                    }
+                    $path = Get-UedtShortcutConfig $Verifier $Launcher $link
+                    if (!$path) { continue }
                     $settings = Get-UedtRolloutFile $path
                     if ($Config -and $Config -ine $settings) { continue }
                     if ((Get-Acl -LiteralPath $settings -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier]) -ne $identity.User) {

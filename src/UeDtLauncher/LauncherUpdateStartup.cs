@@ -11,7 +11,7 @@ namespace UeDtLauncher;
 
 internal static class LauncherUpdateStartup
 {
-    private const string SlotArgument = "--launcher-slot-session";
+    internal const string SlotArgument = "--launcher-slot-session";
     private const string SlotFallbackEnvironment = "UE_DT_LAUNCHER_SLOT_INVENTORY_FALLBACK";
     private const string FallbackNotice = "런처 새 버전 적용 실패 — 이전 버전 사용 중";
     private const string SlotInventoryFallbackNotice = "런처 새 버전 폴더의 파일 구성이 변경되어 이전 버전을 사용 중입니다.";
