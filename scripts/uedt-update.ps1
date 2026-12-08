@@ -54,10 +54,11 @@ try {
     $log = Join-Path $directory 'verify.log'
 
     $stage = 'verify'
-    # The redirected console waits for a WinExe and preserves its native exit code.
+    # A pipeline makes Windows PowerShell wait for a WinExe.
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = $null
-    & $verifier --powershell --site-verify $Launcher $Config $Version $Commit *> $log
+    & $verifier --powershell --site-verify $Launcher $Config $Version $Commit 2>&1 |
+        Out-File -LiteralPath $log -Encoding UTF8
     $rc = $global:LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($null -eq $rc) { $rc = 1 }
