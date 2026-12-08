@@ -166,29 +166,34 @@ public static partial class Program
         var (path, _, _) = ParseAdoptOptions(args.Where(arg => arg != "--verify-install").ToArray(), 0, allowApply: false);
         using var cancellation = new ConsoleCancellation();
         var token = cancellation.Token;
-        var (config, _) = await ReadAdoptionConfigAsync(path, token);
+        var (config, display) = await ReadAdoptionConfigAsync(path, token);
         var layout = SimpleInstallLayout.Find(config, config.ProjectId ?? "default", config.TargetPlatform);
-        SimpleInstallLayout.Installation? local = null;
-        if (layout is not null)
-        {
-            try { local = layout.ReadInstallation(layout.Root); }
-            catch (Exception error) when (error is InvalidDataException or JsonException) { }
-        }
         var selected = LocalAdoptionSelection(config);
-        if (local is not null && (local.Release with { Version = selected.Version }) == selected)
+        var installed = layout is not null
+            ? await PortableInstallAudit.FindSimpleInstallationAsync(layout, selected, token)
+            : config.VersionPolicy == "latest" ? PortableInstallAudit.FindVersionedInstallation(config, selected) : null;
+        if (installed is not null)
         {
             config.VersionPolicy = "exact";
-            config.RequestedVersion = local.Release.Version;
+            config.RequestedVersion = installed.Version;
         }
         using var http = SecureHttpClientFactory.Create(config);
         await CatalogResolver.ResolveAsync(config, http, cancellationToken: token);
         if (!config.CatalogAuthenticated || config.SelectedRelease is null)
             throw new InvalidDataException("검증할 서명 배포를 확인할 수 없습니다.");
+        if (!Directory.Exists(config.InstallDir) && !File.Exists(config.InstallStatePath) && !File.Exists(config.InstalledManifestPath))
+        {
+            Console.WriteLine($"FAIL path={InstallDisplayPath(config.InstallDir)} version={config.SelectedRelease.Version} · 설치 기록 없음");
+            return 1;
+        }
         var signed = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
         var issues = await PortableInstallAudit.VerifyAsync(config, signed, token);
         Console.WriteLine($"{(issues.Count == 0 ? "OK" : "FAIL")} path={InstallDisplayPath(config.InstallDir)} version={signed.Manifest.Version}");
         if (issues.Count == 0) return 0;
-        Console.WriteLine("런처 관리 폴더가 외부에서 바뀌었습니다. 같은 설정으로 run --repair --no-launch를 실행해 다시 설치하세요.");
+        Console.WriteLine("런처 관리 폴더가 외부에서 바뀌었습니다.");
+        Console.WriteLine(display.VersionPolicy == "exact" && display.RequestedVersion == signed.Manifest.Version
+            ? "같은 설정으로 run --repair --no-launch를 실행해 다시 설치하세요."
+            : $"설정에서 {signed.Manifest.Version} 버전을 정확히 지정한 뒤 run --repair --no-launch를 실행하세요.");
         Console.WriteLine("추가 파일이나 표식 누락으로 설치가 멈추면 앱을 멈추고 별도 파일을 보관한 뒤 다시 실행하세요.");
         foreach (var issue in issues) Console.WriteLine(SingleInstallLine(issue));
         return 1;

@@ -1,12 +1,66 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
+using UeDtLauncher.Gui;
 
 namespace UeDtLauncher;
 
 [SupportedOSPlatform("linux")]
 internal static class PortableInstallAudit
 {
+    internal static async Task<ReleaseSelection?> FindSimpleInstallationAsync(SimpleInstallLayout layout,
+        ReleaseSelection track, CancellationToken token)
+    {
+        try
+        {
+            if (layout.ReadInstallation(layout.Root)?.Release is { } release &&
+                (release with { Version = track.Version }) == track)
+                return release;
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException) { }
+
+        var path = SimpleInstallLayout.StatePath(layout.Root);
+        SafePath.EnsureNoReparsePoints("/", path);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            await using var input = LinuxFileAccess.OpenRegularRead(path);
+            if (input.Length > 64 * 1024) return null;
+            var state = await JsonSerializer.DeserializeAsync<InstallState>(input, JsonFiles.Options, token);
+            if (state is null || state.Environment != track.Environment || state.Channel != track.Channel ||
+                state.Platform != track.Platform || string.IsNullOrWhiteSpace(state.Version)) return null;
+            var release = track with { Version = state.Version };
+            release.Validate();
+            return release;
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException) { return null; }
+    }
+
+    internal static ReleaseSelection? FindVersionedInstallation(LauncherConfig config, ReleaseSelection track)
+    {
+        var bound = config.CopyForSimpleWork();
+        VersionedReleasePaths.Bind(bound, track, forLocationEdit: true);
+        return PortableInstallLocation.AdoptionSources(bound, track)
+            .Select(candidate => (candidate.SelectedRelease, Evidence: EvidenceAt(candidate)))
+            .Where(candidate => candidate.Evidence.Time.HasValue)
+            .OrderByDescending(candidate => candidate.Evidence.HasMarker)
+            .ThenByDescending(candidate => candidate.Evidence.Time)
+            .ThenBy(candidate => candidate.SelectedRelease!.Version, StringComparer.Ordinal)
+            .Select(candidate => candidate.SelectedRelease)
+            .FirstOrDefault();
+
+        static (bool HasMarker, DateTime? Time) EvidenceAt(LauncherConfig candidate)
+        {
+            SafePath.EnsureNoReparsePoints("/", candidate.InstallStatePath);
+            SafePath.EnsureNoReparsePoints("/", candidate.InstalledManifestPath);
+            if (File.Exists(candidate.InstallStatePath)) return (true, File.GetLastWriteTimeUtc(candidate.InstallStatePath));
+            if (File.Exists(candidate.InstalledManifestPath)) return (true, File.GetLastWriteTimeUtc(candidate.InstalledManifestPath));
+            SafePath.EnsureNoReparsePoints("/", candidate.InstallDir);
+            return Directory.Exists(candidate.InstallDir) && Directory.EnumerateFileSystemEntries(candidate.InstallDir).Any()
+                ? (false, Directory.GetLastWriteTimeUtc(candidate.InstallDir)) : (false, null);
+        }
+    }
+
     internal static async Task<IReadOnlyList<string>> VerifyAsync(LauncherConfig config, ManifestDocument signed, CancellationToken token)
     {
         if (!signed.SignatureVerified) throw new InvalidDataException("검증할 배포 서명을 확인할 수 없습니다.");

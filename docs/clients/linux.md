@@ -106,7 +106,7 @@ uedt install-location adopt "$destination" --config "$config" --apply
 uedt doctor --verify-install --config "$config"
 ```
 
-누락, 해시 변경, 실행 비트 변경, 추가 파일, 표식 누락을 확인합니다. 재설치가 필요하면 앱을 멈추고 같은 설정의 `run --repair --no-launch`를 실행하세요. 별도 파일이 발견되면 보관할 자료를 먼저 확인하세요.
+누락, 해시 변경, 실행 비트 변경, 추가 파일, 표식 누락을 확인합니다. 버전별 폴더에서 권장판을 따르는 설정은 같은 트랙의 최근 설치 기록을 검사합니다. 재설치가 필요하면 앱을 멈추고 확인한 버전을 설정에 정확히 지정한 뒤 `run --repair --no-launch`를 실행하세요. 별도 파일이 발견되면 보관할 자료를 먼저 확인하세요.
 
 ### 단순 폴더 설치
 

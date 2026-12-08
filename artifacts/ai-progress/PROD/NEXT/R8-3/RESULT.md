@@ -15,15 +15,19 @@
 | 게이트 | 결과 | 근거 |
 |---|---|---|
 | Windows 빌드 및 집중 회귀 | PASS | SDK 8.0.428, `dotnet build UeDtLauncher.sln -c Release --no-restore` 경고·오류 0. CLI 출력, 설치 위치·토폴로지·재설치 95/95. |
-| Rocky 8.4 CLI | PASS | `uedt-next02-rocky84:f20bc6f`, glibc 2.28, UID/GID 10001, loopback만 사용한 게시본. `python3.9 -B tools/test-intranet-auth.py --root <합성 경로> --server <게시본> --launcher <게시본> --install-adoption-proof`. 수동 파일 보존, 누락·빈 폴더 전환, 실행·링크 거부, 한글·공백·아포스트로피, 대화형 Bash 보관·삭제, flock 중단 후 원래 설정 및 재시도, 손상 항목, short·simple 서비스 거부를 확인했습니다. |
+| Rocky 8.4 CLI | PASS | 구현 커밋 `5519232b2507c33298723613a4d5bdb9e90213bb`의 코드를 게시한 `uedt-next02-rocky84:f20bc6f`, glibc 2.28, UID/GID 10001, loopback 환경. `python3.9 -B tools/test-intranet-auth.py --root <합성 경로> --server <게시본> --launcher <게시본> --install-adoption-proof` 종료 0. 수동 파일 보존, 누락·빈 폴더 전환, 실행·링크·별도 마운트·예약 경로 거부, 한글·공백·아포스트로피, Bash 보관·삭제, flock 중단 후 원래 설정 및 재시도, 손상 항목 5종, short·simple 서비스 거부를 확인했습니다. |
 | 문서 | PASS | `python tools/check-documentation.py`, `python tools/test-markdown-anchors.py` 15/15 및 `git diff --check`. |
 | Windows 전체 시험 | 대기 | 공유 Windows 레인 필요. |
-| Linux 전체 시험 | 재검증 중 | 첫 Docker 환경의 overlay 권위 저장소 및 Skia 의존성 실패를 유지합니다. ext4·fontconfig 재시도에서 테스트 임시 경로의 보호 권한 실패도 관찰했습니다. |
+| Linux 전체 시험 | PASS | Debian .NET SDK 8.0.428, ext4 Docker 볼륨의 UID 0 소유 mode 0700 임시 경로, fontconfig. 표준 `dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build` 2,359 통과, Windows 전용 1 제외, 실패 0. 최초 overlay·Skia 실패와 ext4·fontconfig 적용 후의 임시 경로 권한 실패 41건은 별도 결과로 보존했습니다. |
 | PR Windows·Ubuntu | 대기 | 동일 head의 CI와 리뷰 응답을 확인합니다. |
 
-Rocky 첫 시도에서 대화형 `rm` 확인 입력을 프롬프트 전에 보낸 시험 장치가 시간 초과했습니다. 입력을 프롬프트에 맞춘 다음, 재시도에서 설정 교체 콜백이 이미 잠긴 설정 경로를 다시 여는 문제를 발견해 수정했습니다. 두 실패와 이후 성공은 별도 합성 로그에 보존합니다.
+Rocky 첫 시도에서 대화형 `rm` 확인 입력을 프롬프트 전에 보낸 시험 장치가 시간 초과했습니다. 입력을 프롬프트에 맞춘 다음, 재시도에서 설정 교체 콜백이 이미 잠긴 설정 경로를 다시 여는 문제를 발견해 수정했습니다. Linux 첫 전체 실행은 도움말 사용법 첫 줄 순서도 검출했으며 도움말 위치를 바로잡았습니다. 실패와 이후 성공은 별도 로그에 보존합니다.
+
+Rocky 시험 런처 SHA-256은 최초 `a48dfb2ce353629041d3a8b9a07791031d9d013dd78480cf32c4ac1a9eb0cbae`, 리뷰 반영 후 `7b5d93b394723dd197fbea63f1871c1149092f95d598678a2a6f88ec09b858e5`입니다. 배포 서버 SHA-256은 `d98cd018e52f401b0e624b6cf17b3e1bbc87a4b0301dcfc242e75f2122800bfe`입니다.
 
 기존 시험 assertion 변경 없음. 기존 인트라넷 증명에 별도 Linux 전환 시나리오를 추가했습니다.
+
+PR 리뷰에서 권장 버전이 실제 설치 버전보다 앞선 경우를 확인했습니다. 진단은 설치 기록을 찾고 같은 트랙의 해당 버전 서명을 확인한 뒤 검사합니다. Rocky 8.4에서 1.0.0 설치와 2.0.0 권장을 동시에 적용하고, 버전별 정상 설치와 단순 폴더 식별 표식 누락이 모두 실제 설치된 1.0.0을 검사하는 것을 확인했습니다.
 
 ## PR 전 점검
 
@@ -36,4 +40,4 @@ Rocky 첫 시도에서 대화형 `rm` 확인 입력을 프롬프트 전에 보�
 | 셸 인용 | 경로를 Bash 단일 인용으로 이스케이프합니다. 보관 명령은 충돌 시 기존 파일을 보존하고 삭제 명령은 확인 입력을 받습니다. |
 | 구 설정·종료 코드 | 기존 `set --move-installed` 동작과 상대 설정 기준을 유지합니다. 적용은 성공 0, 실패 1, Ctrl+C 130을 사용하며 실제 수동 파일 처리 안내는 미리보기로 출력합니다. |
 
-정리 대상은 작업 전용 Docker 볼륨 `uedt-r83-validation`의 게시본, 서명된 Python RPM, 합성 로그입니다. 원시 로그에는 합성 등록 자료가 있어 공개하지 않습니다.
+정리 대상은 작업 전용 Docker 볼륨 `uedt-r83-validation`의 게시본, 서명된 Python RPM, 합성 로그입니다. 리뷰 검증 이후 볼륨은 약 3.1 GiB입니다. 원시 로그에는 합성 등록 자료가 있어 공개하지 않습니다.

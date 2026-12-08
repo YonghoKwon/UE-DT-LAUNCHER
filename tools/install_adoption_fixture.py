@@ -145,7 +145,10 @@ def prove_install_adoption(run, launcher, root, config, env):
                        if file["path"] not in ("version.txt", manifest["entryPoint"])), None)
     if other_file is not None:
         other_file.unlink()
+    cfg.write_text(json.dumps(dict(json.loads(cfg.read_text(encoding="utf-8")), versionPolicy="latest",
+                                  requestedVersion=None)), encoding="utf-8")
     diagnosis = run(launcher, "doctor", "--verify-install", "--config", cfg, expected=1)
+    assert "version=1.0.0" in diagnosis
     for category in ("외부에서 바뀌었습니다", "해시 변경", "실행 비트 변경", "추가 파일", "표식 누락"):
         assert category in diagnosis
     if other_file is not None:
@@ -163,6 +166,14 @@ def prove_install_adoption(run, launcher, root, config, env):
     assert (retained / "operator.log").read_text(encoding="utf-8") == "keep"
     assert "service 지원 (versioned)" in run(launcher, "install-location", "show", "--config", cfg)
     run(launcher, "doctor", "--verify-install", "--config", cfg)
+    latest = json.loads(cfg.read_text(encoding="utf-8"))
+    latest.update(versionPolicy="latest", requestedVersion=None)
+    cfg.write_text(json.dumps(latest), encoding="utf-8")
+    listing = json.loads(run(launcher, "status", "--format", "json", "--config", cfg))
+    assert listing["selectedVersion"] == "2.0.0"
+    diagnosis = run(launcher, "doctor", "--verify-install", "--config", cfg)
+    assert diagnosis.startswith("OK ") and "version=1.0.0" in diagnosis
+    assert not (target / release.parent.parent / "2.0.0").exists()
 
     area, cfg = setup("short")
     short_root = area / "short"

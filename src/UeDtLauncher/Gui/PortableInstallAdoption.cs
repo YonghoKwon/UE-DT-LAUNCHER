@@ -219,7 +219,8 @@ internal sealed partial class PortableInstallLocation
             other.Validate();
             var copy = bound.CopyForSimpleWork();
             VersionedReleasePaths.Bind(copy, other, forLocationEdit: true);
-            if (Directory.Exists(copy.InstallDir) || File.Exists(copy.InstallStatePath)) yield return copy;
+            if (Directory.Exists(copy.InstallDir) || File.Exists(copy.InstallStatePath) || File.Exists(copy.InstalledManifestPath))
+                yield return copy;
         }
     }
 }
