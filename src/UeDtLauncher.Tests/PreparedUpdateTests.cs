@@ -31,6 +31,46 @@ public class PreparedUpdateTests
     }
 
     [Fact]
+    public async Task CancelAfterCommitPreservesInstallAndReportsNoLaunchSuccess()
+    {
+        using var temp = new TempDirectory();
+        using var cancellation = new CancellationTokenSource();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var payload = Encoding.UTF8.GetBytes("new-version");
+        var original = Encoding.UTF8.GetBytes("old");
+        using var http = CreateHttpClient(Manifest("1.0.0", payload), payload);
+        Directory.CreateDirectory(temp.InstallDir);
+        await File.WriteAllBytesAsync(Path.Combine(temp.InstallDir, "app.bin"), original);
+        await JsonFiles.WriteAsync(temp.Config.InstalledManifestPath, Manifest("0.9.0", original));
+        RuntimeTestSupport.Stopped(temp.Config);
+        temp.Config.LaunchAfterUpdate = true;
+        temp.Config.MaxBackupCount = 0;
+        LauncherEngine? current = null;
+        using var engine = new LauncherEngine(temp.Config, progress =>
+        {
+            if (progress.Stage == "Backup" && current!.InstallationCommitted) cancellation.Cancel();
+        }, null, echoToConsole: false, httpClient: http);
+        current = engine;
+        var launchObserved = false;
+        engine.SupervisorStarted = supervisor =>
+        {
+            launchObserved = true;
+            supervisor.Dispose();
+        };
+
+        await engine.RunAsync(cancellation.Token);
+
+        Assert.True(engine.InstallationCommitted);
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.False(launchObserved);
+        Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(temp.InstallDir, "app.bin")));
+        Assert.Equal(130, Program.WritePortableRunResult(output, error, temp.Config.LaunchAfterUpdate, launchObserved, "launcher.log"));
+        Assert.Empty(output.ToString());
+        Assert.StartsWith("CANCELLED ", error.ToString());
+    }
+
+    [Fact]
     public async Task Commit_AppliesPreviouslyPreparedFilesAndState()
     {
         using var temp = new TempDirectory();

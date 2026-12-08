@@ -71,8 +71,10 @@ public static class RuntimeHost
                 finally { Emit(new { state = "spawn-failed", nativeError, logPath }); }
                 return 1;
             }
+            // Neither job accounting nor waitpid reports the time the last descendant exited.
+            var outcome = survived ? "completed" : result.ExitObservationLate ? "observation-missed" : "early-exit";
             var log = stderr is null ? null : RuntimeAttemptLog.Write(session.Ticket.AttemptId,
-                $"state={(survived ? "completed" : "early-exit")} exit={result.RootExitCode} signal={result.RootSignal?.ToString() ?? "-"} " +
+                $"state={outcome} exit={result.RootExitCode} signal={result.RootSignal?.ToString() ?? "-"} " +
                 $"rootPid={result.RootPid} reaped={result.ReapedProcesses}", stderr.Tail());
             if (session.AgentEndpoint is not null) await Send("launch-complete");
             else RuntimeStore.Report(session.Config, session.Ticket, identity, true);

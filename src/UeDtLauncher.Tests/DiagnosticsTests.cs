@@ -36,6 +36,20 @@ public class DiagnosticsTests
     }
 
     [Fact]
+    public void DiagnosticRedactor_MasksSensitiveJsonValuesOfEveryKind()
+    {
+        const string json = """{"passcode":91763,"items":[{"token":false,"password":null,"authorization":{"value":91361},"signature":[48173],"challenge":"sensitive"}],"timestamp":42}""";
+        using var document = JsonDocument.Parse(DiagnosticRedactor.Redact(json));
+        var root = document.RootElement;
+        Assert.Equal("<redacted>", root.GetProperty("passcode").GetString());
+        foreach (var field in root.GetProperty("items")[0].EnumerateObject())
+            Assert.Equal("<redacted>", field.Value.GetString());
+        Assert.Equal(42, root.GetProperty("timestamp").GetInt32());
+        Assert.Equal("""stderr: {"passcode":"<redacted>","signature":"<redacted>","count":42}""",
+            DiagnosticRedactor.Redact("""stderr: {"passcode":-1.6e+5,"signature":false,"count":42}"""));
+    }
+
+    [Fact]
     public void FileLogger_WritesHumanAndStructuredLogsWithoutSecrets()
     {
         using var temp = new TempDirectory();

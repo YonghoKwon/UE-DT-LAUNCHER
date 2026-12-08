@@ -93,8 +93,9 @@ public static partial class Program
             PrintAgentResponse(managedResponse);
             if (!managedResponse.Success) return 1;
             if (selection is not null && managedResponse.SelectedRelease != selection) throw new InvalidDataException("Agent release mismatch.");
-            if (!noLaunch && !cancel.Token.IsCancellationRequested)
+            if (!noLaunch)
             {
+                cancel.Token.ThrowIfCancellationRequested();
                 using var supervisor = await ManagedAppLauncher.LaunchAsync(config, cancel.Token);
                 Console.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} 프로그램 시작 확인을 마쳤습니다.");
             }
@@ -125,8 +126,18 @@ public static partial class Program
                 reporter.Report(progress);
             }, fileLogger, echoToConsole: false, httpClient: null, readRetry);
             running = engine;
+            var launchObserved = false;
+            engine.SupervisorStarted = supervisor =>
+            {
+                launchObserved = true;
+                supervisor.Dispose();
+            };
             try { await engine.RunAsync(operation.Token); operation.Finish(true); }
-            catch (OperationCanceledException) { operation.Finish(engine.InstallationCommitted); throw; }
+            catch (OperationCanceledException)
+            {
+                operation.Finish(engine.InstallationCommitted);
+                return WriteRunCancellation(Console.Error, fileLogger.CurrentLogPath);
+            }
             catch (InstallPathLengthException error)
             {
                 operation.Finish(engine.InstallationCommitted, failed: true);
@@ -135,15 +146,28 @@ public static partial class Program
                 throw;
             }
             catch { operation.Finish(engine.InstallationCommitted, failed: true); throw; }
-            Console.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} " +
-                (config.LaunchAfterUpdate ? "프로그램 시작 확인을 마쳤습니다." : "업데이트 확인을 마쳤습니다. 프로그램 실행을 건너뛰었습니다.") +
-                $" log={fileLogger.CurrentLogPath}");
+            return WritePortableRunResult(Console.Out, Console.Error, config.LaunchAfterUpdate, launchObserved, fileLogger.CurrentLogPath);
         }
         finally
         {
             reporter.Finish(); // close an open in-place bar line even if the run threw mid-download
         }
+    }
+
+    internal static int WritePortableRunResult(TextWriter output, TextWriter error, bool launchRequested,
+        bool launchObserved, string logPath)
+    {
+        if (launchRequested && !launchObserved) return WriteRunCancellation(error, logPath);
+        output.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} " +
+            (launchObserved ? "프로그램 시작 확인을 마쳤습니다." : "업데이트 확인을 마쳤습니다. 프로그램 실행을 건너뛰었습니다.") +
+            $" log={logPath}");
         return 0;
+    }
+
+    private static int WriteRunCancellation(TextWriter error, string? logPath = null)
+    {
+        error.WriteLine($"CANCELLED {FileLogger.Timestamp(DateTimeOffset.UtcNow)} 작업이 취소되었습니다. log={logPath ?? "-"}");
+        return 130;
     }
 
     private static async Task<int> RunOperationAsync(string[] args)

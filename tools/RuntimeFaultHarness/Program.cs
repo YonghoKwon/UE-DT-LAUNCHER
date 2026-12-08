@@ -4,6 +4,20 @@ using UeDtLauncher;
 // Test-only executable, deliberately absent from solution/installer/release publish graphs.
 if (args.FirstOrDefault() == "runtime-data-smoke") { await RuntimeDataSmoke.RunAsync(args.Skip(1).ToArray()); return; }
 if (args.FirstOrDefault() == "runtime-data-payload") { RuntimeDataSmoke.Payload(args); return; }
+if (args is ["launch-observation-payload"])
+{
+    Thread.Sleep(800);
+    return;
+}
+if (args is ["launch-observation-delay"])
+{
+    var observedAlive = false;
+    var request = new RuntimeHostRequest(Environment.ProcessPath!, Directory.GetCurrentDirectory(), ["launch-observation-payload"]);
+    var result = NativeProcessFamily.Run(request, _ => Thread.Sleep(2400), TimeSpan.FromMilliseconds(450), _ => observedAlive = true);
+    if (observedAlive || !result.ExitObservationLate || result.RootExitCode != 0)
+        throw new InvalidOperationException("A family already gone at a delayed observation cannot be called alive or classified as an early exit.");
+    return;
+}
 var root=Path.GetFullPath(args[0]); var operation=args[1]; var boundary=args[2];
 Directory.CreateDirectory(root);
 var configPath=Path.Combine(root,"config.json");

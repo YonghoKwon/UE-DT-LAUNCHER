@@ -148,8 +148,10 @@ public static partial class DiagnosticRedactor
         if (node is JsonObject obj)
             foreach (var pair in obj.ToArray())
             {
-                if (pair.Value is JsonValue scalar && scalar.TryGetValue<string>(out var text))
-                    obj[pair.Key] = SensitiveNamePattern().IsMatch(pair.Key) ? "<redacted>" : Redact(text);
+                if (SensitiveNamePattern().IsMatch(pair.Key))
+                    obj[pair.Key] = "<redacted>";
+                else if (pair.Value is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+                    obj[pair.Key] = Redact(text);
                 else RedactNode(pair.Value);
             }
         else if (node is JsonArray array)
@@ -183,7 +185,7 @@ public static partial class DiagnosticRedactor
     private static partial Regex BearerPattern();
     [GeneratedRegex("(?i)((?:https?|wss?)://)[^/@\\s]+@")]
     private static partial Regex UrlUserInfoPattern();
-    [GeneratedRegex("(?i)(\"(?:token|password|passcode|authorization|privateKeyPem|challenge|signature|signature-input)\"\\s*:\\s*)\"(?:\\\\.|[^\"\\\\])*\"")]
+    [GeneratedRegex("(?i)(\"(?:token|password|passcode|authorization|privateKeyPem|challenge|signature|signature-input)\"\\s*:\\s*)(?:\"(?:\\\\.|[^\"\\\\])*\"|(?:-?[0-9]+(?:\\.[0-9]+)?(?:e[+-]?[0-9]+)?|true|false|null)(?![\\w.+-]))")]
     private static partial Regex SensitiveJsonPattern();
     [GeneratedRegex("(?im)((?:authorization|signature(?:-input)?|x-ue-dt-challenge)\\s*[:=]\\s*)[^\\r\\n]+")]
     private static partial Regex AuthHeaderPattern();

@@ -67,7 +67,7 @@ def verify_case(launcher, root, platform, name, exit_code, native_code, ssh_conf
         script.write_text(
             "import os, signal, sys\n"
             "sys.stderr.write('old-prefix ' + 'x' * 150000 + '\\n')\n"
-            "sys.stderr.write('password=fixture-secret\\nfinal stderr marker\\n')\n"
+            "sys.stderr.write('password=fixture-secret\\n{\"passcode\":91763,\"signature\":false,\"count\":42}\\nfinal stderr marker\\n')\n"
             "sys.stderr.flush()\n" +
             ("os.kill(os.getpid(), signal.SIGTERM)\n" if name == "signal" else f"sys.exit({exit_code or 0})\n"),
             encoding="utf-8")
@@ -121,6 +121,9 @@ def verify_case(launcher, root, platform, name, exit_code, native_code, ssh_conf
             assert f"signal={native_code or '-'}" in evidence
             assert "final stderr marker" in evidence and "old-prefix" not in evidence
             assert "fixture-secret" not in evidence and "<redacted>" in evidence
+            stderr = json.loads(evidence.splitlines()[1].removeprefix("stderr="))
+            fields = json.loads(next(line for line in stderr.splitlines() if line.startswith("{")))
+            assert fields == {"passcode": "<redacted>", "signature": "<redacted>", "count": 42}
         wait_runtime(runtime, 5, log.stem)
     finally:
         if log is not None and log.is_file():

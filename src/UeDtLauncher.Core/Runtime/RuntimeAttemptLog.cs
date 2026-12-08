@@ -107,6 +107,7 @@ internal sealed class RuntimeLaunchFailedException(string reason, string attempt
     string? logPath, int? nativeError = null) : InvalidOperationException(reason switch
     {
         "exited" => "프로그램이 시작 직후 종료되었습니다.",
+        "observation-missed" => "확인이 늦어 프로그램이 언제 종료됐는지 확인하지 못했습니다.",
         "spawn" when OperatingSystem.IsLinux() && nativeError == 13 => "프로그램을 시작할 수 없습니다. 실행 권한과 마운트 설정을 확인하세요.",
         "spawn" when OperatingSystem.IsLinux() && nativeError is 2 or 8 => "프로그램을 시작할 수 없습니다. 실행 파일 형식과 스크립트의 인터프리터 경로를 확인하세요.",
         _ => "프로그램을 시작할 수 없습니다."

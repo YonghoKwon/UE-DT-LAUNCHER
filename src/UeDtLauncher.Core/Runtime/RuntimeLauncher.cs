@@ -148,7 +148,8 @@ public static class RuntimeLauncher
                             response.GetProperty("nativeError").GetInt32());
                     case "completed":
                         var result = response.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
-                        throw new RuntimeLaunchFailedException("exited", ticket.AttemptId, result.RootExitCode, result.RootSignal, log);
+                        throw new RuntimeLaunchFailedException(result.ExitObservationLate ? "observation-missed" : "exited",
+                            ticket.AttemptId, result.RootExitCode, result.RootSignal, log);
                 }
                 break;
             }

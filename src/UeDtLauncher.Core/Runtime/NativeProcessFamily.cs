@@ -10,6 +10,7 @@ public sealed record RuntimeHostRequest(string Executable, string WorkingDirecto
 public sealed record RuntimeFamilyResult(int RootPid, int RootExitCode, int ReapedProcesses, string Mechanism)
 {
     public int? RootSignal { get; init; }
+    public bool ExitObservationLate { get; init; }
 }
 
 internal sealed class RuntimeSpawnException(int nativeError) : IOException("Native payload spawn failed.")
@@ -78,17 +79,24 @@ internal static class NativeProcessFamily
         try
         {
             if (!AssignProcessToJobObject(job, process)) ThrowWin32("Assign payload to job");
+            var spawnAttempt = Stopwatch.GetTimestamp();
             if (ResumeThread(thread) == uint.MaxValue) ThrowWin32("Resume payload");
             resumed = true;
             var observed = Stopwatch.StartNew();
             stderr?.StartDrain();
             started(checked((int)info.ProcessId));
             JobAccounting accounting;
+            var exitObservationLate = false;
             do
             {
                 if (!QueryInformationJobObject(job, 1, out accounting, Marshal.SizeOf<JobAccounting>(), IntPtr.Zero)) ThrowWin32("Query job lifetime");
-                if (accounting.ActiveProcesses == 0) break;
-                if (survived is not null && observed.Elapsed >= grace)
+                var graceElapsed = observed.Elapsed >= grace;
+                if (accounting.ActiveProcesses == 0)
+                {
+                    exitObservationLate = survived is not null && Stopwatch.GetElapsedTime(spawnAttempt) >= grace;
+                    break;
+                }
+                if (survived is not null && graceElapsed)
                 {
                     survived(checked((int)info.ProcessId));
                     survived = null;
@@ -96,7 +104,8 @@ internal static class NativeProcessFamily
                 Thread.Sleep(25);
             } while (accounting.ActiveProcesses != 0);
             if (!GetExitCodeProcess(process, out var exit)) ThrowWin32("Read payload exit");
-            return new(checked((int)info.ProcessId), unchecked((int)exit), checked((int)accounting.TotalProcesses), "windows-job");
+            return new(checked((int)info.ProcessId), unchecked((int)exit), checked((int)accounting.TotalProcesses), "windows-job")
+            { ExitObservationLate = exitObservationLate };
         }
         catch
         {
@@ -116,6 +125,8 @@ internal static class NativeProcessFamily
         using var environment = new NativeStrings(Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>().Select(e => e.Key + "=" + e.Value));
         var saved = new[] { dup(0), dup(1), dup(2) }; var nul = open("/dev/null", 2 | 0x80000);
         var pid = 0;
+        long spawnAttempt;
+        Stopwatch observed;
         try
         {
             if (nul < 0 || saved.Any(fd => fd < 0)) ThrowUnix("Prepare payload streams");
@@ -126,8 +137,10 @@ internal static class NativeProcessFamily
                 (fcntl(stderr.Writer.ToInt32(), 2, 1) != 0 || dup2(stderr.Writer.ToInt32(), 2) < 0))
                 ThrowUnix("Redirect payload stderr");
             // Null attributes/actions use POSIX defaults; no guessed opaque libc structure sizes.
+            spawnAttempt = Stopwatch.GetTimestamp();
             var error = posix_spawn(out pid, request.Executable, IntPtr.Zero, IntPtr.Zero, argv.Pointer, environment.Pointer);
             if (error != 0) throw new RuntimeSpawnException(error);
+            observed = Stopwatch.StartNew();
         }
         finally
         {
@@ -135,7 +148,6 @@ internal static class NativeProcessFamily
             if (nul >= 0) _ = close(nul);
             Directory.SetCurrentDirectory(previous);
         }
-        var observed = Stopwatch.StartNew();
         stderr?.StartDrain();
         started(pid);
         var reaped = 0;
@@ -168,7 +180,12 @@ internal static class NativeProcessFamily
             var error = Marshal.GetLastPInvokeError();
             if (child < 0 && error == 4) continue; // EINTR
             if (child < 0 && error == 10 && rootExit.HasValue)
-                return new RuntimeFamilyResult(pid, rootExit.Value, reaped, "linux-subreaper") { RootSignal = rootSignal };
+                return new RuntimeFamilyResult(pid, rootExit.Value, reaped, "linux-subreaper")
+                {
+                    RootSignal = rootSignal,
+                    // A delay returning from spawn also makes the actual exit time uncertain.
+                    ExitObservationLate = survived is not null && Stopwatch.GetElapsedTime(spawnAttempt) >= grace
+                };
             throw new IOException("Native descendant lifetime is indeterminate.", new Win32Exception(error));
         }
     }
