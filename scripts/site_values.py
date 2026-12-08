@@ -25,6 +25,9 @@ FIELDS = {
 }
 FIELDS["windowsPc2"] = FIELDS["windows"]
 TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath}
+OPTIONAL_FIELDS = {"server": ("previousConfig",),
+                   "windows": ("account", "launcher", "config"),
+                   "windowsPc2": ("account", "launcher", "config")}
 
 
 def invalid(field):
@@ -45,6 +48,9 @@ def validate_section(name, data, fields):
         raise invalid(name)
     for field, rule in fields.items():
         value = data.get(field)
+        if field in OPTIONAL_FIELDS.get(name, ()) and (field not in data or value == ""):
+            data.pop(field, None)
+            continue
         valid = isinstance(value, str) and bool(value.strip()) and len(value) <= 4096
         if valid and isinstance(rule, str):
             valid = re.fullmatch(rule, value) is not None

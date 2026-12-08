@@ -518,12 +518,16 @@ class SiteUpdate:
                     if self.matches_previous_config(conf, previous, allow_missing=True):
                         candidates.append(conf)
                 except (OSError, UpdateError) as error:
+                    if self.args.site_values is not None:
+                        print("직전 설정 후보 검사 실패: {!r} · {}".format(str(conf), error), file=self.log)
+                        raise UpdateError("직전 설정 후보를 확인할 수 없습니다. 로그를 확인하세요.")
                     raise UpdateError("직전 설정 후보를 확인할 수 없습니다. {} · {} · "
                                       "경로를 확인하거나 --previous-config를 지정하세요.".format(conf, error)) from error
         for conf in candidates:
             print("설정 후보: " + repr(str(conf)), file=self.log)
+        explicit_field = "site-values의 server.previousConfig" if self.args.site_values is not None else "--previous-config"
         require(len(candidates) == 1,
-                "직전 설정 후보 {}개입니다. 로그에서 확인하거나 --previous-config로 지정하세요.".format(len(candidates)))
+                "직전 설정 후보 {}개입니다. 로그를 확인하고 {}를 지정하세요.".format(len(candidates), explicit_field))
         selected = candidates[0]
         safe_path(selected)
         self.save(previous=previous, previous_version=previous_version,
@@ -1054,7 +1058,7 @@ def main():
         args.version = values["version"]
         args.sha256 = values["sha256"]
         args.archive = Path(values["archive"])
-        args.previous_config = Path(values["previousConfig"])
+        args.previous_config = Path(values["previousConfig"]) if "previousConfig" in values else None
         args.previous_version = values["previousVersion"]
         args.account = values["account"]
     if (not re.fullmatch(VERSION, args.version) or len(args.version) > 32 or not re.fullmatch(SHA, args.sha256 or "") or

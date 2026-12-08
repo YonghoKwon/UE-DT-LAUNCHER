@@ -27,6 +27,8 @@
 
 생성 가이드의 `python3 -I -B …/update-site.py preflight --site-values "$HOME/uedt-server-values.json"`을 실행합니다. 운영 계정, 승인 번들, 직전 설정과 활성 게시본을 확인합니다. 등록 상태 표의 **관리자 검토 대상**은 관리자에게 전달하세요. 마지막 줄의 ✅와 로그를 확인합니다. ❌이면 먼저 실패 단계를 확인합니다.
 
+`server.previousConfig`를 비워 두면 활성 게시본과 매니페스트가 일치하는 직전 승인 설정 한 개를 찾습니다. 후보 경로는 점검 로그에서 확인합니다. 후보가 없거나 여러 개면 운영 담당자가 승인된 직전 설정의 절대 경로를 지정합니다.
+
 ## 서버 한 줄 반영
 
 > ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
@@ -52,6 +54,8 @@
 ## 6. Windows PC1 → PC2
 
 각 PC의 등록 바로가기에서 런처를 열고 트레이의 **새 버전 확인**을 누릅니다. 준비 완료 후 **완전 종료**하고 같은 바로가기를 다시 엽니다. 승인된 일반용 ZIP을 새 폴더에 풀고 해당 폴더에서 Windows PowerShell 5.1을 엽니다. 생성 가이드의 해당 PC 확인 줄을 실행합니다. [확인 인수와 결과](../clients/windows.md#반영-확인)
+
+회사 가이드에서 Windows 계정이나 경로를 비웠다면 먼저 **Windows 탐색 함수** 블록을 붙여넣으세요. 해당 장비 블록은 사용자·공용 바탕 화면과 시작 메뉴 프로그램 폴더에서 등록 바로가기의 일반용 EXE 및 현재 계정이 소유하는 설정을 확인합니다. 정확히 한 등록만 이어서 검증하며 실패 줄에서 탐색 로그를 찾을 수 있습니다. 직접 교체는 같은 장비의 탐색 결과와 승인 ZIP 해시를 사용합니다.
 
 `FAIL stage=acl`이면 표시된 로그를 관리자에게 전달합니다. 관리자는 [서버형 PC 준비 도구](../clients/windows.md#서버형-pc에서-관리자-조치)로 승인 ZIP과 대상 경로를 확인합니다. 사용자 권한으로 같은 등록 바로가기를 다시 시작하고 확인을 반복하세요. PC1에서 성공한 뒤 PC2를 진행합니다.
 
@@ -79,6 +83,7 @@
 
 ```powershell
 $V = '1.1.6'
+$UedtRecoveryDevice = $null
 $Launcher = 'C:\DT\Launcher\UeDtLauncher.exe'
 $Zip = 'D:\Transfer\launcher-win-x64.zip'
 $ApprovedZipSha256 = ''
@@ -124,6 +129,23 @@ function Assert-LauncherClosed {
     if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }
 }
 function Assert-DirectReplacementAllowed {
+    if ($UedtRecoveryDevice) {
+        $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try {
+            if ($Identity.Name -ine $UedtRecoveryDevice.Account) { throw '등록한 사용자로 로그인하세요.' }
+            $RegisteredConfig = Get-Item -LiteralPath $UedtRecoveryDevice.Config -Force -ErrorAction Stop
+            if ($RegisteredConfig.PSIsContainer) { throw '등록 설정 파일을 확인하세요.' }
+            foreach ($ItemPath in @($UedtRecoveryDevice.Config, $Launcher)) {
+                for ($Entry = Get-Item -LiteralPath $ItemPath -Force -ErrorAction Stop; $Entry;
+                     $Entry = $(if ($Entry -is [IO.FileInfo]) { $Entry.Directory } else { $Entry.Parent })) {
+                    if ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '링크 없는 등록 경로를 사용하세요.' }
+                }
+            }
+            if ((Get-Acl -LiteralPath $RegisteredConfig.FullName -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier]) -ne $Identity.User) {
+                throw '등록 설정 파일 소유자가 실행 계정과 다릅니다.'
+            }
+        } finally { $Identity.Dispose() }
+    }
     $Slots = Read-LauncherSlotState
     if ($Slots.active -or $Slots.pending -or $Slots.trial) { throw '활성·대기·시험 슬롯이 있습니다. 자동 갱신과 슬롯 상태를 확인하세요.' }
 }

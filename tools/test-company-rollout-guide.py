@@ -3,16 +3,21 @@
 
 import base64
 from copy import deepcopy
+import hashlib
 from importlib import import_module
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 import zipfile
 
 from ci_text import configure_console
@@ -50,6 +55,105 @@ def fixture(root):
                    packageSize=package.stat().st_size, packageSha256=checksums.digest(package),
                    projectId="ue-dt-launcher", environment="prod", channel="stable", version=VERSION,
                    platform=platform, entryPoint=general, executablePaths=[developer]))
+
+
+def check_windows_discovery(base):
+    helper = guide.REPO / "packaging/company-rollout-windows-discovery.ps1"
+    test = base / "discovery.ps1"
+    test.write_text(helper.read_text(encoding="utf-8") + r"""
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+function Get-UedtRolloutShortcuts { Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File }
+function New-TestShortcut($Name, $Config) {
+    'fixture' | Set-Content -LiteralPath $Config -Encoding utf8
+    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = Get-Acl -LiteralPath $Config
+    $acl.SetOwner($owner)
+    Set-Acl -LiteralPath $Config -AclObject $acl
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $root $Name))
+    $link.TargetPath = $launcher
+    $link.Arguments = 'gui --config "' + $Config + '"'
+    $link.Save()
+}
+function Assert-FailedDiscovery($Count) {
+    $failure = @(Resolve-UedtRolloutDevice *>&1)
+    $line = [regex]::Match("$($failure[0])", '^❌ .*로그 (.+)$')
+    if ($failure.Count -ne 1 -or !$line.Success) { throw 'Expected one failure.' }
+    $log = $line.Groups[1].Value
+    if ((Get-Content -LiteralPath $log -Raw -Encoding utf8) -notmatch ('후보 ' + $Count + '개')) {
+        throw 'Candidate count did not match the protected log.'
+    }
+}
+Assert-FailedDiscovery 0
+$launcher = Join-Path $root 'UeDtLauncher.exe'
+'fixture' | Set-Content -LiteralPath $launcher -Encoding utf8
+$one = Join-Path $root '등록 one.json'
+New-TestShortcut 'DT Launcher.lnk' $one
+$found = Resolve-UedtRolloutDevice
+if ($found.Config -ne $one -or $found.Launcher -ne $launcher) { throw 'One shortcut did not resolve.' }
+New-TestShortcut 'DT Launcher duplicate.lnk' $one
+if ((Resolve-UedtRolloutDevice).Config -ne $one) { throw 'Equivalent shortcuts must denote the same registration.' }
+$two = Join-Path $root '등록 two.json'
+New-TestShortcut 'DT Launcher distinct.lnk' $two
+Assert-FailedDiscovery 2
+if ((Resolve-UedtRolloutDevice -Config ($two.Replace('\', '/'))).Config -ne $two) { throw 'Explicit config must constrain discovery.' }
+""", encoding="utf-8-sig")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run([str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(test)],
+                            capture_output=True, encoding="utf-8")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def check_server_discovery(base):
+    tool = guide.REPO / "packaging/linux/dt-setup/update-site.py"
+    module = runpy.run_path(str(tool))
+    update = object.__new__(module["SiteUpdate"])
+    update.stages = base / "stages"
+    update.stages.mkdir(mode=0o700)
+    state = base / "operator-state.json"
+    versions = base / "dt-versions"
+    manifest = b"fixture release manifest\n"
+    active = str(versions / ("release-" + hashlib.sha256(manifest).hexdigest()))
+    write_json(state, {"active": active})
+    update.args = SimpleNamespace(previous_config=None, previous_version="1.1.5", site_values=base / "site.json")
+    update.json_command = lambda *_: {"version": "1.1.5+fixture"}
+    update.command = lambda *_: None
+    saved = {}
+    update.save = lambda **fields: saved.update(fields)
+
+    def make_candidate(name):
+        release = update.stages / name
+        release.mkdir(mode=0o700)
+        bundle = release / module["BUNDLE"]
+        bundle.mkdir(mode=0o700)
+        (bundle / "SHA256SUMS").write_bytes(manifest)
+        config = bundle / module["CONFIG"]
+        config.write_bytes(b"fixture settings\n")
+        return config
+
+    def reject(count):
+        try:
+            update.server_before()
+        except module["UpdateError"] as exc:
+            assert "후보 {}개".format(count) in str(exc)
+        else:
+            raise AssertionError("Discovery accepted an ambiguous or missing configuration.")
+
+    update.log = StringIO()
+    overrides = {"VERSIONS": versions, "OPERATOR_STATE": state, "PENDING": base / "pending",
+                 "active_publish": lambda: active}
+    with patch.dict(update.server_before.__func__.__globals__, overrides):
+        reject(0)
+        first = make_candidate("release-1.1.5")
+        update.server_before()
+        assert saved["previous_config"] == str(first)
+        second = make_candidate("release-other")
+        reject(2)
+        assert str(first) in update.log.getvalue() and str(second) in update.log.getvalue()
+        update.args.previous_config = second
+        update.server_before()
+        assert saved["previous_config"] == str(second)
 
 
 def check_prepare_tools(base, site_values):
@@ -155,6 +259,10 @@ def main():
         assets = built / "assets"
         assets.mkdir(parents=True)
         fixture(assets)
+        if os.name == "nt":
+            check_windows_discovery(base)
+        else:
+            check_server_discovery(base)
         args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
                 "--tag", "fixture-company-rollout-unpublished", "--public-output", str(base / "public")]
 
@@ -213,7 +321,7 @@ def main():
         for section, field, value in (("server", "archive", "/home/여기에 입력/bundle.tar.gz"),
                                       ("linux", "config", "/home/{{CONFIG}}.json"),
                                       ("windowsPc2", "config", r"C:\DT\여기에 입력.json"),
-                                      ("windows", "launcher", ""),
+                                      ("windows", "launcher", " "),
                                       ("transfer", "windowsPc1Zip", ""),
                                       ("transfer", "windowsPc2Zip", "")):
             original = site_values[section][field]
@@ -238,6 +346,21 @@ def main():
         run("--site-values", site, "--private-output", private, "--private-staging", single_stage)
         single_guide = (single_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
         assert "**PC1 값**" in single_guide and "**PC2 값**" not in single_guide
+        output.unlink()
+
+        discovery_site = deepcopy(site_values)
+        discovery_site["server"]["previousConfig"] = ""
+        discovery_site["windows"] = dict(account=site_values["windows"]["account"], config="")
+        discovery_site["windowsPc2"] = dict(launcher=site_values["windowsPc2"]["launcher"])
+        write_json(site, discovery_site)
+        discovery_stage = base / "discovery-staging"
+        run("--site-values", site, "--private-output", private, "--private-staging", discovery_stage)
+        discovery_guide = (discovery_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
+        assert "### Windows 탐색 함수" in discovery_guide and "여기에 입력" not in discovery_guide
+        assert "-Account " + guide.ps(discovery_site["windows"]["account"]) in discovery_guide
+        assert "-Launcher " + guide.ps(discovery_site["windowsPc2"]["launcher"]) in discovery_guide
+        assert "$UedtRecoveryDevice = $UedtPC1" in discovery_guide and "$UedtRecoveryDevice = $UedtPC2" in discovery_guide
+        assert "previousConfig" not in json.loads((discovery_stage / "uedt-server-values.json").read_bytes())["server"]
         output.unlink()
 
         write_json(site, site_values)
