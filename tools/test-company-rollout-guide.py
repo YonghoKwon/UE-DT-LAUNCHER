@@ -72,7 +72,9 @@ $root = $PSScriptRoot
 Set-Location -LiteralPath $root
 function Get-UedtRolloutShortcuts { Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File }
 function Get-UedtShortcutConfig($Verifier, $Launcher, $Link) {
-    if ($Link.Arguments -in @('', 'gui', '--gui')) { return (Join-Path $root 'launcher.config.json') }
+    if ([string]::IsNullOrWhiteSpace($Link.Arguments) -or $Link.Arguments -in @('gui', '--gui')) {
+        return (Join-Path $root 'launcher.config.json')
+    }
     if ($Link.Arguments -match '^(?:gui|shortcut-gui) --config "([^"]+)"$') { return $Matches[1] }
 }
 function New-TestShortcut($Name, $Config, $Mode = 'gui', $Target = $expectedLauncher) {
@@ -98,7 +100,8 @@ function Assert-FailedDiscovery($Count) {
     }
 }
 $expectedLauncher = Join-Path $root 'UeDtLauncher.exe'
-'fixture' | Set-Content -LiteralPath $expectedLauncher -Encoding utf8
+$testExecutable = Join-Path ([Environment]::SystemDirectory) 'where.exe'
+Copy-Item -LiteralPath $testExecutable -Destination $expectedLauncher
 Assert-FailedDiscovery 0
 $one = Join-Path $root '등록 one.json'
 $two = Join-Path $root '등록 two.json'
@@ -107,7 +110,7 @@ Assert-FailedDiscovery 0
 $otherFolder = Join-Path $root 'other-installation'
 [void][IO.Directory]::CreateDirectory($otherFolder)
 $other = Join-Path $otherFolder 'UeDtLauncher.exe'
-'other' | Set-Content -LiteralPath $other -Encoding utf8
+Copy-Item -LiteralPath $testExecutable -Destination $other
 New-TestShortcut 'DT Launcher other.lnk' $two 'gui' $other
 Assert-FailedDiscovery 0
 $default = Join-Path $root 'launcher.config.json'
@@ -118,7 +121,12 @@ if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher).Config -ne $default)
 }
 Remove-Item -LiteralPath (Join-Path $root 'DT Launcher gui only.lnk')
 New-TestShortcut 'DT Launcher.lnk' $one 'shortcut-gui'
-$found = Resolve-UedtRolloutDevice -Launcher $expectedLauncher
+$diagnostic = @(Resolve-UedtRolloutDevice -Launcher $expectedLauncher *>&1)
+$found = $diagnostic[0]
+if ($found -is [Management.Automation.InformationRecord]) {
+    $detail = [regex]::Match("$found", '로그 (.+)$')
+    if ($detail.Success) { Get-Content -LiteralPath $detail.Groups[1].Value -Encoding utf8 }
+}
 if ($found.Config -ne $one -or $found.Launcher -ne $expectedLauncher) { throw 'One shortcut did not resolve.' }
 New-TestShortcut 'DT Launcher duplicate.lnk' $one
 if ((Resolve-UedtRolloutDevice -Launcher $expectedLauncher).Config -ne $one) { throw 'Equivalent shortcuts must denote the same registration.' }
