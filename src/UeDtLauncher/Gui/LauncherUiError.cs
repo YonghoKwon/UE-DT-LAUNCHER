@@ -8,6 +8,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
         for(Exception? e=error;e is not null;e=e.InnerException)
         {
             if(e is AgentOperationException a)id=a.CorrelationId;
+            if(e is RuntimeLaunchFailedException launch)id=launch.AttemptId;
             id ??= e.Data["CorrelationId"] as string;
             if (code == "storage-failed" && (e is IOException or AgentOperationException) &&
                 (e.HResult == unchecked((int)0x80070070) || e.HResult == unchecked((int)0x80070027) ||
@@ -31,6 +32,7 @@ public sealed record LauncherUiError(string Code,string Message,string SupportId
             "runtime-blocked"=>(error.GetBaseException() as RuntimeBlockedException)?.Observation.State == RuntimeState.Running
                 ? "실행 중—프로그램을 종료한 뒤 다시 시도해 주세요."
                 : "실행 상태 확인이 필요합니다. 관리자 점검 후 다시 시도해 주세요.",
+            "runtime-launch-failed" => error.GetBaseException().Message,
             "no-backup"=>"복원할 수 있는 백업이 없습니다.",
             "backup-preview-changed"=>"백업 정보가 변경됐습니다. 복원할 백업을 다시 확인해 주세요.",
             "status-refresh-required"=>"파일 작업은 완료됐습니다. 현재 설치 상태를 다시 확인해 주세요.",

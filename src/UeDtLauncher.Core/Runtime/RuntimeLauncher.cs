@@ -3,7 +3,8 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
-public sealed record RuntimeHostSession(LauncherConfig Config, RuntimeLaunchTicket Ticket, string? AgentEndpoint, ReleaseSelection? Selection = null);
+public sealed record RuntimeHostSession(LauncherConfig Config, RuntimeLaunchTicket Ticket, string? AgentEndpoint,
+    ReleaseSelection? Selection = null, int? GraceSeconds = null);
 
 public static class RuntimeLauncher
 {
@@ -56,7 +57,9 @@ public static class RuntimeLauncher
         {
             var sessionConfig=config.IsManagedDeployment?ManagedClientContext.Create(config):config;
             sessionConfig.SelectedRelease=config.SelectedRelease;
-            var process=await StartHostAsync(new RuntimeHostSession(sessionConfig, ticket, config.IsManagedDeployment ? ManagedAgentProtocol.ResolveEndpoint() : null, config.SelectedRelease), cancellationToken);
+            var process = await StartHostAsync(new RuntimeHostSession(sessionConfig, ticket,
+                config.IsManagedDeployment ? ManagedAgentProtocol.ResolveEndpoint() : null, config.SelectedRelease,
+                Math.Clamp(config.LaunchGraceSeconds, 1, 15)), cancellationToken);
             if(config.IsManagedDeployment)
             {
                 if(config.ManagedPresentation is not { } presentation)config.ManagedIntegrationWarning="바로가기와 설치 폴더 정보를 확인하려면 업데이트 서비스를 갱신해 주세요.";
@@ -100,7 +103,7 @@ public static class RuntimeLauncher
         Boundary.Value?.Invoke("authorized");cancellationToken.ThrowIfCancellationRequested();
         RuntimeServiceState.RequireLaunch(config, true);
         var ticket = RuntimeStore.BeginUnderServiceLock(config, RuntimeIdentities.Current(), HostExecutable());
-        try{return await StartHostAsync(new(config, ticket, null, config.SelectedRelease), cancellationToken);}
+        try{return await StartHostAsync(new(config, ticket, null, config.SelectedRelease, 0), cancellationToken);}
         catch(OperationCanceledException){RuntimeStore.AbortBeforeStart(config,ticket,RuntimeIdentities.Current());throw;}
     }
 
@@ -113,19 +116,46 @@ public static class RuntimeLauncher
         SanitizeEnvironment(info);
         Boundary.Value?.Invoke("before-host-start");cancellationToken.ThrowIfCancellationRequested();
         var process = Process.Start(info) ?? throw new InvalidOperationException("Runtime host did not start; launch state requires inspection.");
-        // Ticket goes through a private inherited pipe, never the command line or logs.
-        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(input, JsonFiles.Options).Replace("\r", "").Replace("\n", ""));
-        process.StandardInput.Close();
-        // Process.Start is the start commitment: cancellation cannot claim the app was never started afterward.
-        var ready = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
-        if (ready is not null)
+        try
         {
-            using var result = JsonDocument.Parse(ready);
-            if (result.RootElement.TryGetProperty("code", out var code) && code.GetString() == "runtime-data-unavailable") throw new RuntimeDataException();
+            // Ticket goes through a private inherited pipe, never the command line or logs.
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(input, JsonFiles.Options).Replace("\r", "").Replace("\n", ""));
+            process.StandardInput.Close();
+            // Cancellation cannot undo a committed spawn. The host continues supervising after this reader exits.
+            var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30 + (input.GraceSeconds ?? 0)));
+            while (line is not null)
+            {
+                using var document = JsonDocument.Parse(line);
+                var response = document.RootElement;
+                if (response.TryGetProperty("code", out var code) && code.GetString() == "runtime-data-unavailable")
+                    throw new RuntimeDataException();
+                var log = response.TryGetProperty("logPath", out var path) ? path.GetString() : null;
+                switch (response.GetProperty("state").GetString())
+                {
+                    case "observed":
+                        return process;
+                    case "started":
+                        // Older installed hosts acknowledge the spawn before observing the family.
+                        var completion = process.StandardOutput.ReadLineAsync();
+                        try { line = await completion.WaitAsync(TimeSpan.FromSeconds(input.GraceSeconds ?? 0)); }
+                        catch (TimeoutException) when (!process.HasExited) { return process; }
+                        continue;
+                    case "spawn-failed":
+                        throw new RuntimeLaunchFailedException("spawn", ticket.AttemptId, null, null, log,
+                            response.GetProperty("nativeError").GetInt32());
+                    case "completed":
+                        var result = response.GetProperty("result").Deserialize<RuntimeFamilyResult>()!;
+                        throw new RuntimeLaunchFailedException("exited", ticket.AttemptId, result.RootExitCode, result.RootSignal, log);
+                }
+                break;
+            }
+            throw new InvalidOperationException("프로그램 실행 상태를 확인하지 못했습니다. 관리자에게 문의해 주세요.");
         }
-        if (ready is null || !ready.Contains("\"state\":\"started\"", StringComparison.Ordinal))
-            throw new InvalidOperationException("실행 상태를 확인할 수 없습니다. 일부 프로그램이 실행됐을 수 있으므로 관리자 점검이 필요합니다.");
-        return process;
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
     }
 
     internal static void SanitizeEnvironment(ProcessStartInfo info)

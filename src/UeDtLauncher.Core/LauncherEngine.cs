@@ -426,7 +426,7 @@ public sealed class LauncherEngine : IDisposable
             var supervisor = await RuntimeLauncher.LaunchAsync(_config, cancellationToken);
             if (SupervisorStarted is { } started) started(supervisor);
             else supervisor.Dispose();
-            Log("Complete", "Application launched.", 100);
+            Log("Complete", "프로그램 시작 확인을 마쳤습니다.", 100);
         }
         else
         {

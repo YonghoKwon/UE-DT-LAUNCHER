@@ -18,7 +18,7 @@ public static class ManagedAgentProtocol
     public static bool RequiresRuntimeCapability(string command) => command.ToLowerInvariant() is "update" or "repair" or "rollback" or "rollback-backup" or "service-run" or "runtime-recover" or "operation-resume" || command.StartsWith("launch-", StringComparison.OrdinalIgnoreCase);
 
     public static readonly IReadOnlySet<string> AllowedCommands = new HashSet<string>(
-        ["status", "catalog", "check", "update", "repair", "rollback", "rollback-preview", "rollback-list", "rollback-backup", "service-run", "diagnostics", "project-asset", "doctor", "launch-begin", "launch-abort", "launch-attach", "launch-started", "launch-complete", "runtime-inspect", "runtime-recover", "operation-status", "operation-cancel", "operation-resume", "operation-discard"],
+        ["status", "catalog", "check", "update", "repair", "rollback", "rollback-preview", "rollback-list", "rollback-backup", "service-run", "diagnostics", "project-asset", "doctor", "launch-begin", "launch-abort", "launch-attach", "launch-started", "launch-complete", "launch-spawn-failed", "runtime-inspect", "runtime-recover", "operation-status", "operation-cancel", "operation-resume", "operation-discard"],
         StringComparer.OrdinalIgnoreCase);
 
     public static string ResolveEndpoint()

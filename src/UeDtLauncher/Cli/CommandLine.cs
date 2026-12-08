@@ -154,6 +154,7 @@ public static partial class Program
         output.WriteLine("  status" + QueryOptions);
         output.WriteLine("  " + DoctorUsage);
         output.WriteLine("  doctor --update-folder (Windows)");
+        output.WriteLine("  --version · --build-info · --active-launcher-path [--config <설정>]");
         output.WriteLine("  diagnostics export --config launcher.config.json [--output <diagnostics.zip>]");
         output.WriteLine("  scheduled-check --config <config.json> (one query/status cycle; default disabled, explicit interval required; never installs/starts apps)");
         output.WriteLine("  runtime inspect --config <file> [--version <exact version>]");

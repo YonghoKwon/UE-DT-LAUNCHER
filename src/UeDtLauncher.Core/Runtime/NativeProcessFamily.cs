@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -6,7 +7,15 @@ using Microsoft.Win32.SafeHandles;
 namespace UeDtLauncher;
 
 public sealed record RuntimeHostRequest(string Executable, string WorkingDirectory, string[] Arguments, RuntimeDataPlan? RuntimeData = null);
-public sealed record RuntimeFamilyResult(int RootPid, int RootExitCode, int ReapedProcesses, string Mechanism);
+public sealed record RuntimeFamilyResult(int RootPid, int RootExitCode, int ReapedProcesses, string Mechanism)
+{
+    public int? RootSignal { get; init; }
+}
+
+internal sealed class RuntimeSpawnException(int nativeError) : IOException("Native payload spawn failed.")
+{
+    internal int NativeError { get; } = nativeError;
+}
 
 /// <summary>Dedicated runtime-host only. Never mix this Linux wait loop with managed child-process APIs.</summary>
 internal static class NativeProcessFamily
@@ -20,13 +29,15 @@ internal static class NativeProcessFamily
         if (prctl_get(37, ref enabled, 0, 0, 0) != 0 || enabled != 1) throw new PlatformNotSupportedException("Child subreaper capability is unavailable.");
         if (getsid(0) != getpid() && setsid() < 0) ThrowUnix("Detach runtime session");
     }
-    internal static RuntimeFamilyResult Run(RuntimeHostRequest request, Action<int> started)
+    internal static RuntimeFamilyResult Run(RuntimeHostRequest request, Action<int> started,
+        TimeSpan grace = default, Action<int>? survived = null, RuntimeStderr? stderr = null)
     {
         if (request.RuntimeData is not null) throw new InvalidDataException("Runtime data must be prepared by the authenticated host.");
         if (!Path.IsPathFullyQualified(request.Executable) || !File.Exists(request.Executable) || !Path.IsPathFullyQualified(request.WorkingDirectory) ||
             !Directory.Exists(request.WorkingDirectory) || request.Arguments is null || request.Arguments.Length > 256 || request.Arguments.Any(a => a is null || a.Contains('\0')))
             throw new InvalidDataException("Invalid runtime host launch specification.");
-        return OperatingSystem.IsWindows() ? RunWindows(request, started) : OperatingSystem.IsLinux() ? RunLinux(request, started) : throw new PlatformNotSupportedException();
+        return OperatingSystem.IsWindows() ? RunWindows(request, started, grace, survived, stderr) :
+            OperatingSystem.IsLinux() ? RunLinux(request, started, grace, survived, stderr) : throw new PlatformNotSupportedException();
     }
 
     internal static string QuoteWindows(string argument)
@@ -42,7 +53,8 @@ internal static class NativeProcessFamily
         return output.Append('\\', slashes * 2).Append('"').ToString();
     }
 
-    private static RuntimeFamilyResult RunWindows(RuntimeHostRequest request, Action<int> started)
+    private static RuntimeFamilyResult RunWindows(RuntimeHostRequest request, Action<int> started, TimeSpan grace,
+        Action<int>? survived, RuntimeStderr? stderr)
     {
         using var job = CreateJobObject(IntPtr.Zero, null);
         if (job.IsInvalid) ThrowWin32("Create job");
@@ -55,11 +67,11 @@ internal static class NativeProcessFamily
         var attributes = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), Inherit = 1 };
         using var nul = CreateFile("NUL", 0xc0000000, 3, ref attributes, 3, 0, IntPtr.Zero);
         if (nul.IsInvalid) ThrowWin32("Open null streams");
-        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Flags = 0x100, Input = nul.DangerousGetHandle(), Output = nul.DangerousGetHandle(), Error = nul.DangerousGetHandle() };
+        var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>(), Flags = 0x100, Input = nul.DangerousGetHandle(), Output = nul.DangerousGetHandle(), Error = stderr?.Writer ?? nul.DangerousGetHandle() };
         var command = string.Join(' ', new[] { request.Executable }.Concat(request.Arguments).Select(QuoteWindows));
         if (command.Length >= 32767) throw new InvalidDataException("Runtime command line exceeds platform limit.");
         if (!CreateProcess(request.Executable, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero, true, 0x08000004, IntPtr.Zero, request.WorkingDirectory, ref startup, out var info))
-            ThrowWin32("Create suspended payload");
+            throw new RuntimeSpawnException(Marshal.GetLastPInvokeError());
         using var process = new SafeFileHandle(info.Process, true);
         using var thread = new SafeFileHandle(info.Thread, true);
         var resumed = false;
@@ -68,12 +80,20 @@ internal static class NativeProcessFamily
             if (!AssignProcessToJobObject(job, process)) ThrowWin32("Assign payload to job");
             if (ResumeThread(thread) == uint.MaxValue) ThrowWin32("Resume payload");
             resumed = true;
+            var observed = Stopwatch.StartNew();
+            stderr?.StartDrain();
             started(checked((int)info.ProcessId));
             JobAccounting accounting;
             do
             {
                 if (!QueryInformationJobObject(job, 1, out accounting, Marshal.SizeOf<JobAccounting>(), IntPtr.Zero)) ThrowWin32("Query job lifetime");
-                if (accounting.ActiveProcesses != 0) Thread.Sleep(50);
+                if (accounting.ActiveProcesses == 0) break;
+                if (survived is not null && observed.Elapsed >= grace)
+                {
+                    survived(checked((int)info.ProcessId));
+                    survived = null;
+                }
+                Thread.Sleep(25);
             } while (accounting.ActiveProcesses != 0);
             if (!GetExitCodeProcess(process, out var exit)) ThrowWin32("Read payload exit");
             return new(checked((int)info.ProcessId), unchecked((int)exit), checked((int)accounting.TotalProcesses), "windows-job");
@@ -87,7 +107,8 @@ internal static class NativeProcessFamily
         }
     }
 
-    private static RuntimeFamilyResult RunLinux(RuntimeHostRequest request, Action<int> started)
+    private static RuntimeFamilyResult RunLinux(RuntimeHostRequest request, Action<int> started, TimeSpan grace,
+        Action<int>? survived, RuntimeStderr? stderr)
     {
         PrepareHost();
         var previous = Directory.GetCurrentDirectory();
@@ -101,9 +122,12 @@ internal static class NativeProcessFamily
             foreach (var fd in saved) if (fcntl(fd, 2, 1) != 0) ThrowUnix("Protect host control streams"); // FD_CLOEXEC
             Directory.SetCurrentDirectory(request.WorkingDirectory);
             for (var i = 0; i < 3; i++) if (dup2(nul, i) < 0) ThrowUnix("Isolate payload streams");
+            if (stderr is not null &&
+                (fcntl(stderr.Writer.ToInt32(), 2, 1) != 0 || dup2(stderr.Writer.ToInt32(), 2) < 0))
+                ThrowUnix("Redirect payload stderr");
             // Null attributes/actions use POSIX defaults; no guessed opaque libc structure sizes.
             var error = posix_spawn(out pid, request.Executable, IntPtr.Zero, IntPtr.Zero, argv.Pointer, environment.Pointer);
-            if (error != 0) throw new IOException("Native payload spawn failed.", new Win32Exception(error));
+            if (error != 0) throw new RuntimeSpawnException(error);
         }
         finally
         {
@@ -111,20 +135,40 @@ internal static class NativeProcessFamily
             if (nul >= 0) _ = close(nul);
             Directory.SetCurrentDirectory(previous);
         }
+        var observed = Stopwatch.StartNew();
+        stderr?.StartDrain();
         started(pid);
-        var reaped = 0; int? rootExit = null;
+        var reaped = 0;
+        int? rootExit = null;
+        int? rootSignal = null;
         while (true)
         {
-            var child = waitpid(-1, out var status, 0);
+            var child = waitpid(-1, out var status, survived is null ? 0 : 1); // WNOHANG during observation.
             if (child > 0)
             {
                 reaped++;
-                if (child == pid) rootExit = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f);
+                if (child == pid)
+                {
+                    var signal = status & 0x7f;
+                    rootSignal = signal == 0 ? null : signal;
+                    rootExit = rootSignal is null ? (status >> 8) & 0xff : 128 + signal;
+                }
+                continue;
+            }
+            if (child == 0)
+            {
+                if (observed.Elapsed >= grace)
+                {
+                    survived!(pid);
+                    survived = null;
+                }
+                else Thread.Sleep(25);
                 continue;
             }
             var error = Marshal.GetLastPInvokeError();
             if (child < 0 && error == 4) continue; // EINTR
-            if (child < 0 && error == 10 && rootExit.HasValue) return new(pid, rootExit.Value, reaped, "linux-subreaper");
+            if (child < 0 && error == 10 && rootExit.HasValue)
+                return new RuntimeFamilyResult(pid, rootExit.Value, reaped, "linux-subreaper") { RootSignal = rootSignal };
             throw new IOException("Native descendant lifetime is indeterminate.", new Win32Exception(error));
         }
     }

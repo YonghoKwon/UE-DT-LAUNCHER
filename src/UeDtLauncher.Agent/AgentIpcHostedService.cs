@@ -392,6 +392,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                 case "launch-attach":
                 case "launch-abort":
                 case "launch-started":
+                case "launch-spawn-failed":
                 case "launch-complete":
                 case "runtime-inspect":
                 case "runtime-recover":
@@ -420,7 +421,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                         var launch = RuntimeStore.Attach(config, launchTicket, peer!, expectedHost);
                         return new() { CorrelationId = request.CorrelationId, Success = true, RuntimeLaunch = launch };
                     }
-                    RuntimeStore.Report(config, launchTicket, peer!, request.Command == "launch-complete", request.PayloadPid);
+                    if (request.Command == "launch-spawn-failed") RuntimeStore.ReportSpawnFailure(config, launchTicket, peer!);
+                    else RuntimeStore.Report(config, launchTicket, peer!, request.Command == "launch-complete", request.PayloadPid);
                     return new() { CorrelationId = request.CorrelationId, Success = true, Runtime = RuntimeStore.Observe(config) };
                 case "catalog":
                     using (var http = SecureHttpClientFactory.Create(config, new DistributionReadRetry(seconds =>

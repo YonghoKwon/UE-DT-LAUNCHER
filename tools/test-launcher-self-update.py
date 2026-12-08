@@ -115,6 +115,36 @@ def reserve_windows_pipe(preferences):
     return lambda: kernel.CloseHandle(handle)
 
 
+def invoke_folder_recheck(pid):
+    script = """
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [Windows.Automation.AutomationElement]::RootElement
+$byProcess = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ProcessIdProperty, __PID__)
+$byId = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::AutomationIdProperty, 'update-folders-check')
+$deadline = [DateTime]::UtcNow.AddSeconds(20)
+do {
+    foreach ($window in $root.FindAll([Windows.Automation.TreeScope]::Children, $byProcess)) {
+        $button = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $byId)
+        if ($null -ne $button -and $button.Current.IsEnabled) {
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            exit 0
+        }
+    }
+    Start-Sleep -Milliseconds 150
+} while ([DateTime]::UtcNow -lt $deadline)
+exit 82
+""".replace("__PID__", str(pid))
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                            capture_output=True, timeout=35)
+    if result.returncode:
+        raise RuntimeError(f"Could not invoke the owned launcher's folder recheck ({result.returncode})")
+
+
 def processes_for(executable):
     import psutil
     expected = os.path.normcase(str(executable))
@@ -452,7 +482,27 @@ def main():
             assert publish_ftp(second_package) == second
             service = start_server()
             wait_for(server_ready)
-            gate_cycle(second, old, launcher)
+            if windows:
+                staging = portable / "staging" / "launcher"
+                staging.mkdir(parents=True)
+                group = "*S-1-5-32-545"
+                subprocess.run(["icacls", staging, "/grant", group + ":(W)"], check=True, capture_output=True)
+                try:
+                    start()
+                    blocked = launches[-1]
+                    wait_for(lambda: update_diagnostic(launcher) == "protected-path")
+                    assert not state().get("pending") and blocked.poll() is None
+                finally:
+                    subprocess.run(["icacls", staging, "/remove:g", group], check=True, capture_output=True)
+                invoke_folder_recheck(blocked.pid)
+                wait_for(lambda: (state().get("pending") or {}).get("version") == second)
+                assert blocked.poll() is None and build() == old
+                assert update_diagnostic(launcher, online=True) == "ready"
+                close_window(launcher)
+                assert blocked.wait(15) == 0
+                assert update_diagnostic(launcher, online=True) == "ready"
+            else:
+                gate_cycle(second, old, launcher)
             accepted = gate_activate(second)
             assert build() == candidate["general"] and hash_files(protected) == protected_before
             active = slot(second)
@@ -599,6 +649,22 @@ def main():
             service = start_server()
             wait_for(server_ready)
             gate_cycle(rejected, second + "+" + commit, slot(second))
+            before_queries = state_file.read_bytes()
+            query_directory = root / "query caller's cwd"
+            query_directory.mkdir()
+            relative_config = Path(os.path.relpath(config, query_directory))
+            report = json.loads(run(launcher, "doctor", "--summary", "--config", relative_config,
+                                    "--format", "json", directory=query_directory))
+            assert report["version"] == candidate["general"]
+            assert Path(run(launcher, "--active-launcher-path", "--config", relative_config,
+                            directory=query_directory).strip()) == active
+            for command in (("status", "--format", "json"), ("list", "--format", "json"), ("install-location", "show")):
+                run(launcher, *command, "--config", relative_config, directory=query_directory)
+            invalid = run(launcher, "status", "--format", "invalid", "--config", relative_config,
+                          directory=query_directory, expected=2, capture_result=True)
+            assert not invalid.stdout and invalid.stderr
+            assert state_file.read_bytes() == before_queries and not (prefs / "ci-trial-started").exists()
+            assert run(launcher, "--version").strip() == old
             retained = gate_activate(second, rejected)
             assert (prefs / "ci-trial-started").is_file()
             failure, = retained["failures"]

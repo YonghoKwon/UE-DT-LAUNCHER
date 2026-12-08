@@ -41,15 +41,43 @@ public static class RuntimeHost
                 launch = (await Send("launch-attach")).RuntimeLaunch ?? throw new InvalidDataException("Missing authorized launch.");
             else launch = RuntimeStore.Attach(session.Config, session.Ticket, identity, Environment.ProcessPath!);
             launch = RuntimeDataPolicy.PrepareHost(launch, identity);
-            var result = NativeProcessFamily.Run(launch, pid =>
+            // Legacy callers expect the first acknowledgement immediately after spawn.
+            var grace = session.GraceSeconds;
+            using var stderr = grace is null ? null : new RuntimeStderr();
+            var survived = false;
+            RuntimeFamilyResult result;
+            try
             {
-                if (session.AgentEndpoint is not null) Send("launch-started", pid).GetAwaiter().GetResult();
-                else RuntimeStore.Report(session.Config, session.Ticket, identity, false, pid);
-                Emit(new { state="started", pid });
-            });
+                result = NativeProcessFamily.Run(launch, pid =>
+                {
+                    if (session.AgentEndpoint is not null) Send("launch-started", pid).GetAwaiter().GetResult();
+                    else RuntimeStore.Report(session.Config, session.Ticket, identity, false, pid);
+                    if (grace is null) Emit(new { state = "started", pid });
+                }, TimeSpan.FromSeconds(Math.Clamp(grace ?? 0, 0, 15)), grace is null ? null : pid =>
+                {
+                    survived = true;
+                    Emit(new { state = "observed", pid });
+                }, stderr);
+            }
+            catch (RuntimeSpawnException error)
+            {
+                var nativeError = error.NativeError;
+                var logPath = RuntimeAttemptLog.Write(session.Ticket.AttemptId, $"state=spawn-failed nativeError={nativeError}", "");
+                try
+                {
+                    if (session.AgentEndpoint is not null) await Send("launch-spawn-failed");
+                    else RuntimeStore.ReportSpawnFailure(session.Config, session.Ticket, identity);
+                }
+                finally { Emit(new { state = "spawn-failed", nativeError, logPath }); }
+                return 1;
+            }
+            var log = stderr is null ? null : RuntimeAttemptLog.Write(session.Ticket.AttemptId,
+                $"state={(survived ? "completed" : "early-exit")} exit={result.RootExitCode} signal={result.RootSignal?.ToString() ?? "-"} " +
+                $"rootPid={result.RootPid} reaped={result.ReapedProcesses}", stderr.Tail());
             if (session.AgentEndpoint is not null) await Send("launch-complete");
             else RuntimeStore.Report(session.Config, session.Ticket, identity, true);
-            Emit(new { state="completed", result }); return 0;
+            Emit(new { state = "completed", result, logPath = log });
+            return 0;
         }
         catch (Exception ex)
         {

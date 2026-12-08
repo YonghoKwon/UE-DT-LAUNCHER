@@ -93,7 +93,11 @@ public static partial class Program
             PrintAgentResponse(managedResponse);
             if (!managedResponse.Success) return 1;
             if (selection is not null && managedResponse.SelectedRelease != selection) throw new InvalidDataException("Agent release mismatch.");
-            if (!noLaunch && !cancel.Token.IsCancellationRequested) _ = await ManagedAppLauncher.LaunchAsync(config, cancel.Token);
+            if (!noLaunch && !cancel.Token.IsCancellationRequested)
+            {
+                using var supervisor = await ManagedAppLauncher.LaunchAsync(config, cancel.Token);
+                Console.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} 프로그램 시작 확인을 마쳤습니다.");
+            }
             return 0;
         }
 
@@ -131,6 +135,9 @@ public static partial class Program
                 throw;
             }
             catch { operation.Finish(engine.InstallationCommitted, failed: true); throw; }
+            Console.WriteLine($"OK {FileLogger.Timestamp(DateTimeOffset.UtcNow)} " +
+                (config.LaunchAfterUpdate ? "프로그램 시작 확인을 마쳤습니다." : "업데이트 확인을 마쳤습니다. 프로그램 실행을 건너뛰었습니다.") +
+                $" log={fileLogger.CurrentLogPath}");
         }
         finally
         {

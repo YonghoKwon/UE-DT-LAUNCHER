@@ -26,6 +26,7 @@ public static class LauncherFailure
             if(ex is NoPromotedReleaseException) return "no-promoted-release";
             if(ex is RuntimeDataException) return "runtime-data-unavailable";
             if(ex is RuntimeBlockedException) return "runtime-blocked";
+            if(ex is RuntimeLaunchFailedException) return "runtime-launch-failed";
             if(ex is RollbackPreviewChangedException) return "backup-preview-changed";
             if(ex is AgentConnectionException) return "service-unavailable";
             if(ex is HttpRequestException http) return http.StatusCode switch

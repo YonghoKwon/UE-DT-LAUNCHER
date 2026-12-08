@@ -37,8 +37,11 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 | `performance.resumeCacheBytes` | portable 누락/null은 4 GiB, 0은 비활성. 관리형은 Agent 설정에서 양수 예산을 지정합니다. |
 | `scheduledCheck.enabled/intervalSeconds` | 기본 비활성, 켠 경우 명시 간격 필요. 예약 점검은 조회합니다. |
 | `runtimeData.enabled/adapter/policy/rootDirectory` | schema 3의 선택형 `unreal-engine/per-user-per-release`. 루트는 생략 가능하며 명시할 경우 절대 경로입니다. 실제 실행 사용자별 데이터와 로그를 검증합니다. |
+| `launchGraceSeconds` | portable에서 한 번 실행할 때 프로세스와 후손이 살아 있는지 관찰하는 초 단위 값. 기본 3초, 허용 1~15초. 서비스는 별도의 `serviceMode.startupGraceSeconds`를 사용합니다. |
 
 사용자별 runtime 데이터의 기본 루트는 Windows `%LOCALAPPDATA%/UE-DT Launcher/RuntimeData`, Linux `$XDG_DATA_HOME/UE-DT Launcher/RuntimeData`(기본 상위 `~/.local/share`)입니다. 기존 `-UserDir`·`-abslog` 충돌이나 보호 경로 중첩은 시작 전에 거부합니다. [구현 계약](../development/engineering-contracts.md#ue-사용자-데이터)
+
+런처의 실행 시도 로그는 같은 사용자 데이터 경로 아래 `UE-DT Launcher/RuntimeAttempts/<attempt>.log`에 저장합니다. 이 로그는 실행 결과, 현지 시각과 UTC, 마스킹한 표준 오류 끝부분을 담습니다. 별도의 UE 로그는 위 `RuntimeData` 경로에서 확인하세요.
 
 프로젝트별 로컬 `projects[].displayName/heroPath/thumbnailPath/sortOrder/isPinned`은 화면에서 사용합니다. 경로는 화면 설정 파일 기준이며 서버 정보와 릴리스 값이 우선합니다. [표시 설정](../operations/project-appearance.md#로컬-표시-설정)
 

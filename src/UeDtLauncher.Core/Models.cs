@@ -72,6 +72,7 @@ public sealed class LauncherConfig
     public int MaxBackupCount { get; set; } = 3;
     public ServiceModeConfig? ServiceMode { get; set; }
     public bool LaunchAfterUpdate { get; set; } = true;
+    public int LaunchGraceSeconds { get; set; } = 3;
     public bool RepairMode { get; set; }
     public bool RemoveFilesNotInManifest { get; set; }
     public int MaxRetryCount { get; set; } = 3;

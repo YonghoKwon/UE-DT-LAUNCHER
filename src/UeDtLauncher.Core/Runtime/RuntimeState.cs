@@ -201,6 +201,19 @@ public static class RuntimeStore
         }
         record.Origin = completed ? "supervisor-completed" : "supervised"; Write(config, record);
     }
+
+    public static void ReportSpawnFailure(LauncherConfig config, RuntimeLaunchTicket ticket, RuntimeIdentity peer)
+    {
+        using var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
+        var record = Authenticate(config, ticket);
+        if (record.Host != peer || !RuntimeIdentities.StillMatches(peer) || record.PayloadPid is not null)
+            throw new UnauthorizedAccessException("Runtime spawn failure peer or payload mismatch.");
+        if (record.State == RuntimeState.Quiescent && record.Origin == "supervisor-completed") return;
+        if (record.State != RuntimeState.LaunchPending) throw new InvalidOperationException("Launch has already committed.");
+        record.State = RuntimeState.Quiescent;
+        record.Origin = "supervisor-completed";
+        Write(config, record);
+    }
     private static RuntimeRecord Authenticate(LauncherConfig config, RuntimeLaunchTicket ticket)
     {
         var record = Read(config) ?? throw new InvalidDataException("Runtime attempt is missing.");

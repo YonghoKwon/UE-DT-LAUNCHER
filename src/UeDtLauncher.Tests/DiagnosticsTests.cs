@@ -48,6 +48,11 @@ public class DiagnosticsTests
         Assert.Contains("auth.failed", json);
         Assert.Contains("op-1", json);
         Assert.Contains("Error", human);
+        Assert.Contains(" UTC=", human);
+        using var document = JsonDocument.Parse(json);
+        var utc = DateTimeOffset.Parse(document.RootElement.GetProperty("timestampUtc").GetString()!);
+        Assert.Equal(TimeSpan.Zero, utc.Offset);
+        Assert.StartsWith(FileLogger.Timestamp(utc), human);
         Assert.DoesNotContain("secret-token", human);
         Assert.DoesNotContain("secret-token", json);
     }
