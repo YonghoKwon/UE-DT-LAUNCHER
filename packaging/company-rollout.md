@@ -20,10 +20,38 @@
 
 운영자는 FTP 바이너리 모드로 서버 번들과 바로 옆의 `.sha256`, 두 OS 자체 업데이트 ZIP과 각각의 `.release.json`을 운영 계정 홈의 `uedt-upload`에 올립니다. 운영 계정 {{SERVER_ACCOUNT}}으로 직접 접속하거나 계정 전환 시 {{SERVER_LOGIN}}을 실행합니다. 홈에서 진행하세요.
 
-입력에 사용할 번들은 운영 계정만 쓸 수 있는 승인된 사본에 둡니다. 홈의 새 `uedt-tools` 폴더에 도구를 준비하세요. 출력에서 번들 해시가 OK인지 확인하세요.
+입력에 사용할 번들은 운영 계정만 쓸 수 있는 승인된 사본에 둡니다. 도구는 홈의 버전·번들 해시별 폴더에 준비합니다. 같은 번들을 다시 준비할 때는 기존 파일과 권한이 일치해야 합니다. 다르면 곧바로 중단하며 기존 폴더를 그대로 남깁니다. 운영 책임자가 기존 폴더를 다른 이름으로 보관한 뒤 다시 준비하세요.
 
 ```bash
-mkdir -m 700 -- "$HOME/uedt-tools" && cp -- {{SERVER_ARCHIVE}} "$HOME/uedt-tools/ue-dt-server-rhel84.tar.gz" && (cd -- "$HOME/uedt-tools" && printf '%s  %s\n' '{{SERVER_SHA}}' 'ue-dt-server-rhel84.tar.gz' | sha256sum --strict --check && tar -xzf ue-dt-server-rhel84.tar.gz --strip-components=1 ue-dt-server-rhel84/update-site.py ue-dt-server-rhel84/site_values.py)
+(
+  set -euo pipefail
+  umask 077
+  target={{TOOLS_DIR}}
+  work=$(mktemp -d -- "$HOME/.uedt-tools.XXXXXXXX")
+  trap 'rm -f -- "$work/archive" "$work/tools/update-site.py" "$work/tools/site_values.py"; if [[ -d "$work/tools" ]]; then rmdir -- "$work/tools"; fi; rmdir -- "$work"' EXIT
+  cp -- {{SERVER_ARCHIVE}} "$work/archive"
+  printf '%s  %s\n' '{{SERVER_SHA}}' "$work/archive" | sha256sum --strict --check
+  mkdir -- "$work/tools"
+  tar -xzf "$work/archive" -C "$work/tools" --no-same-owner --no-same-permissions --strip-components=1 ue-dt-server-rhel84/update-site.py ue-dt-server-rhel84/site_values.py
+  chmod 600 -- "$work/tools/update-site.py" "$work/tools/site_values.py"
+  if [[ ! -e "$target" && ! -L "$target" ]]; then
+    mv -T -n -- "$work/tools" "$target" || [[ -e "$target" || -L "$target" ]]
+  fi
+  if [[ -d "$work/tools" ]]; then
+    if ! [[ -d "$target" && ! -L "$target" && -O "$target" && $(stat -c %a -- "$target") == 700 ]]; then
+      printf '기존 도구 폴더의 소유권과 권한을 확인하세요 · %s\n' "$target" >&2
+      exit 1
+    fi
+    for name in update-site.py site_values.py; do
+      if ! [[ -f "$target/$name" && ! -L "$target/$name" && -O "$target/$name" && $(stat -c %a -- "$target/$name") == 600 ]] ||
+         ! cmp -s -- "$work/tools/$name" "$target/$name"; then
+        printf '기존 도구가 승인본과 다릅니다 · %s\n' "$target/$name" >&2
+        exit 1
+      fi
+    done
+  fi
+  printf '서버 도구 준비 완료 · %s\n' "$target"
+)
 ```
 
 {{SERVER_VALUES}}
@@ -33,7 +61,7 @@ mkdir -m 700 -- "$HOME/uedt-tools" && cp -- {{SERVER_ARCHIVE}} "$HOME/uedt-tools
 > ⚠️ 새 SSH 접속이면 값 블록부터 실행하거나 값 파일을 지정하세요.
 
 ```bash
-python3 "$HOME/uedt-tools/update-site.py" preflight --site-values {{SERVER_FILE}}
+python3 {{TOOLS_DIR}}/update-site.py preflight --site-values {{SERVER_FILE}}
 ```
 
 등록 상태 표와 ✅ 및 로그 경로를 확인하세요. **관리자 검토 대상**에 나온 ID는 관리자에게 확인을 요청합니다. ❌이면 로그의 실패 단계를 확인하세요.
@@ -43,7 +71,7 @@ python3 "$HOME/uedt-tools/update-site.py" preflight --site-values {{SERVER_FILE}
 > ⚠️ 새 SSH 접속이면 값 블록부터 실행하거나 값 파일을 지정하세요.
 
 ```bash
-python3 "$HOME/uedt-tools/update-site.py" apply --site-values {{SERVER_FILE}}
+python3 {{TOOLS_DIR}}/update-site.py apply --site-values {{SERVER_FILE}}
 ```
 
 미리보기에서 버전·SHA·대상을 확인한 뒤 승인하세요. 서명 키 백업 암호는 화면에 입력 요청이 나왔을 때 별도로 두 번 입력하세요. ✅와 로그 경로를 확인하세요. ❌이면 같은 값 파일을 보관하고 로그와 진행 기록을 확인하세요.
@@ -53,7 +81,7 @@ python3 "$HOME/uedt-tools/update-site.py" apply --site-values {{SERVER_FILE}}
 > ⚠️ 새 SSH 접속이면 값 블록부터 실행하거나 값 파일을 지정하세요.
 
 ```bash
-python3 "$HOME/uedt-tools/update-site.py" verify --site-values {{SERVER_FILE}}
+python3 {{TOOLS_DIR}}/update-site.py verify --site-values {{SERVER_FILE}}
 ```
 
 ✅와 로그 경로가 나오면 활성 서버·두 OS 권장판·등록 PC 권한 점검을 통과했습니다. ❌이면 실패 단계를 확인하세요.
@@ -103,7 +131,7 @@ python3 "$HOME/uedt-tools/update-site.py" verify --site-values {{SERVER_FILE}}
 운영 책임자가 원복을 승인한 뒤 운영 계정 홈에서 실행합니다. 사용자 서비스가 이전 게시본과 일치하는지 결과 줄과 로그를 확인하세요.
 
 ```bash
-python3 "$HOME/uedt-tools/update-site.py" rollback --version '{{VERSION}}' --sha256 '{{SERVER_SHA}}'
+python3 {{TOOLS_DIR}}/update-site.py rollback --version '{{VERSION}}' --sha256 '{{SERVER_SHA}}'
 ```
 
 ## 부록 · 수동 재갱신

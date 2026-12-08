@@ -503,6 +503,8 @@ def main():
 
     def site_activation(expected, package):
         import pwd
+        import runpy
+        from unittest.mock import patch
 
         commands = root / "승인 ZIP"
         commands.mkdir()
@@ -517,18 +519,20 @@ def main():
         values = {"schemaVersion": 1, "linux": dict(account=pwd.getpwuid(os.getuid()).pw_name,
                   config=str(config), launcher=str(launcher), version=expected, commit=commit)}
 
-        def verify_line(mode, target=None, extra_env=None):
+        def verify_line(mode, target=None, extra_env=None, diagnostic=None):
             write(value_file, values)
             proc = subprocess.run([sys.executable, str(commands / "uedt-update"), "--apply", "--verify",
                                   "--site-values", str(value_file)], env=dict(env, **(extra_env or {})),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", timeout=180)
             lines = proc.stdout.splitlines()
-            assert len(lines) == 1 and not proc.stderr, (proc.returncode, proc.stdout, proc.stderr)
+            assert len(lines) == 1, (proc.returncode, proc.stdout, proc.stderr)
+            assert (diagnostic in proc.stderr if diagnostic else not proc.stderr), proc.stderr
             if target is None:
                 assert proc.returncode == 0 and lines[0].startswith("OK active=" + expected + " doctor=ok log="), lines
             else:
-                assert proc.returncode and lines[0].startswith("FAIL stage=" + target + " rc="), lines
-                assert "rc=" + str(proc.returncode) in shlex.split(lines[0]), lines
+                fields = shlex.split(lines[0])
+                assert proc.returncode and fields[:3] == ["FAIL", "stage=" + target, "rc=" + str(proc.returncode)], lines
+                assert len(fields) == 4 and fields[3].startswith("log="), lines
             detail = next(part[4:] for part in shlex.split(lines[0]) if part.startswith("log="))
             if detail != "-":
                 path = Path(detail)
@@ -539,12 +543,12 @@ def main():
             print(mode, lines[0])
             return proc.returncode
 
-        verify_line("wrong HOME", "account", {"HOME": "/root"})
+        verify_line("wrong HOME", "account", {"HOME": "/root"}, diagnostic="HOME")
         original_config = values["linux"]["config"]
         values["linux"]["config"] = ""
-        verify_line("empty setting", "values")
+        verify_line("empty setting", "values", diagnostic="linux.config")
         values["linux"]["config"] = "/etc/hosts"
-        verify_line("foreign config owner", "config")
+        verify_line("foreign config owner", "config", diagnostic="소유권")
         values["linux"]["config"] = original_config
         values["linux"]["commit"] = "0" * 40
         verify_line("wrong build", "config")
@@ -562,6 +566,39 @@ def main():
                                     encoding="ascii")
         fixture_launcher.chmod(0o700)
         values["linux"]["launcher"] = str(fixture_launcher)
+        fixture_launcher.chmod(0o720)
+        verify_line("group-writable launcher", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        fixture_launcher.chmod(0o702)
+        verify_line("other-writable launcher", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        fixture_launcher.chmod(0o700)
+        failure_root.chmod(0o720)
+        verify_line("group-writable launcher parent", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        failure_root.chmod(0o702)
+        verify_line("other-writable launcher parent", "launcher", diagnostic="상위 폴더의 소유자 및 쓰기 권한")
+        failure_root.chmod(0o700)
+        assert not fixture_launcher.with_name(fixture_launcher.name + ".once").exists()
+        sys.path.insert(0, str(commands))
+        try:
+            check_launcher = runpy.run_path(str(commands / "uedt-update"))["launcher_identity"]
+        finally:
+            sys.path.pop(0)
+        actual_lstat = Path.lstat
+        for owned_path in (fixture_launcher, failure_root):
+            def foreign_owner(path, *args, **kwargs):
+                info = actual_lstat(path, *args, **kwargs)
+                if path == owned_path:
+                    fields = list(info)
+                    fields[4] = os.getuid() + 1
+                    return os.stat_result(fields)
+                return info
+
+            with patch.object(Path, "lstat", foreign_owner):
+                try:
+                    check_launcher(fixture_launcher)
+                except ValueError as error:
+                    assert str(owned_path) in str(error)
+                else:
+                    raise AssertionError("A foreign launcher owner was accepted.")
         assert verify_line("second run native failure", "run2") == 47
         fixture_launcher.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
         verify_line("zero runs without active slot", "active")

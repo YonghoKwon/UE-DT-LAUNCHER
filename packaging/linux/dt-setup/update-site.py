@@ -293,11 +293,11 @@ class SiteUpdate:
         if not exists(self.stage):
             self.upload_permissions()
             self.server_before()
-        self.prepare_bundle()
+        bundle = self.prepare_bundle()
         current = self.selection(False)
-        self.verify_active(current, self.preview_bundle)
-        self.preview()
-        rows = self.json_command(self.server(self.preview_bundle / SERVER, "client", "list", "--json"),
+        self.verify_active(current, bundle)
+        self.preview(bundle)
+        rows = self.json_command(self.server(bundle / SERVER, "client", "list", "--json"),
                                  "등록 PC 목록을 확인할 수 없습니다.")
         now = datetime.now(timezone.utc)
         clients = {}
@@ -358,7 +358,7 @@ class SiteUpdate:
     def setup(self, operation, reason, *args, terminal=False, bundle=None):
         bundle = bundle or self.bundle
         config = bundle / CONFIG
-        if bundle == self.bundle and "config_sha" in self.state:
+        if "config_sha" in self.state:
             safe_path(config)
             require(digest(config) == self.state["config_sha"], "설정 사본이 변경됐습니다.")
         return self.command([bundle / "dt-setup.sh", operation, "--config", config, *args],
@@ -575,7 +575,7 @@ class SiteUpdate:
                 previous = self.args.previous_config
                 require(self.matches_previous_config(previous, self.state["previous"]) and
                         digest(previous) == self.state["previous_config_sha"], "진행 기록의 직전 설정이 변경됐습니다.")
-            return
+            return self.bundle
         require(self.state["completed"] < 4, "완료 기록에 필요한 반영 폴더가 없습니다.")
         self.check_upload_sidecar(allow_shared_write=True)
         launchers = self.launcher_inputs(allow_shared_write=True)
@@ -594,8 +594,9 @@ class SiteUpdate:
             original = (json.dumps(config, indent=2) + "\n").encode("utf-8")
         config_digest = hashlib.sha256(original).hexdigest()
         (self.preview_bundle / CONFIG).write_bytes(original)
-        self.setup("check", "새 번들의 설치 사전 점검에 실패했습니다.", bundle=self.preview_bundle)
         self.save(candidate=candidate, config_sha=config_digest, launchers=launchers)
+        self.setup("check", "새 번들의 설치 사전 점검에 실패했습니다.", bundle=self.preview_bundle)
+        return self.preview_bundle
 
     def stage_receipt(self):
         receipts = self.state["launchers"]
@@ -621,6 +622,8 @@ class SiteUpdate:
             require(all(receipt[key] == self.state["launchers"][platform][key] for key in ("zip_sha", "sidecar")),
                     "확인 후 업로드 런처 자료가 변경됐습니다.")
         self.selection(False)
+        require(verify_contents(self.preview_bundle) == self.state["candidate"], "승인한 번들이 변경됐습니다.")
+        self.setup("check", "승인한 번들의 설치 사전 점검에 실패했습니다.", bundle=self.preview_bundle)
         private_directory(self.stages, self.log, create=True)
         with tempfile.TemporaryDirectory(dir=str(self.stages), prefix=".site-") as temp:
             stage = Path(temp) / "stage"
@@ -679,9 +682,9 @@ class SiteUpdate:
         return self.json_command(self.server(binary, "client", "add-launcher-track", "--plan-json"),
                                  "등록 PC 권한을 확인할 수 없습니다.")
 
-    def preview(self):
+    def preview(self, bundle):
         self.selection(self.state.get("update_started", False))
-        binary = self.preview_bundle / SERVER
+        binary = bundle / SERVER
         plan = self.pc_plan(binary)
         promotions = {platform: self.promotion(binary, platform) for platform in PLATFORMS}
         return plan, promotions
@@ -704,6 +707,7 @@ class SiteUpdate:
 
     def key_backup(self):
         self.selection(False)
+        self.check_stage()
         root = self.home / "uedt-key-backup"
         private_directory(root, self.log, create=True)
         if "backup_dir" not in self.state:
@@ -955,7 +959,7 @@ class SiteUpdate:
         if self.state["completed"] < 4 and not exists(self.stage):
             self.step(STEPS[1], self.upload_permissions, show=False)
             self.step(STEPS[2], self.server_before, show=False)
-        self.step(STEPS[3], self.prepare_bundle, show=False)
+        bundle = self.step(STEPS[3], self.prepare_bundle, show=False)
         if self.state["completed"] == 9:
             self.begin_changes()
             self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
@@ -964,10 +968,9 @@ class SiteUpdate:
             return
         # A pending update must be recovered by dt-setup before the live service can be checked.
         if not exists(PENDING):
-            setup_bundle = self.bundle if exists(self.stage) else self.preview_bundle
             self.step(BEFORE, lambda: self.verify_active(
-                self.selection(self.state.get("update_started", False)), setup_bundle))
-        plan, promotions = self.step(PREVIEW, self.preview, show=False)
+                self.selection(self.state.get("update_started", False)), bundle))
+        plan, promotions = self.step(PREVIEW, lambda: self.preview(bundle), show=False)
         self.step(APPROVAL, lambda: self.approve(plan, promotions), show=False)
         self.begin_changes()
         if self.state["completed"] < 4:

@@ -312,6 +312,20 @@ def main(first_bundle, archive):
                 assert "site-fixture-pc | 사용중 |" in before and "1.1.4 · 관리자 검토 대상" in before
                 assert before.count("✅") == 1
                 assert not state_file.exists() and os.readlink("/dt/publish/dt-current") == previous
+                mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", MISMATCH)]
+                interrupted = terminal_run(with_values("apply"), mismatch, False, login_env)
+                assert "키 백업 실패" in interrupted and os.readlink("/dt/publish/dt-current") == previous
+                receipt = state_file.read_bytes()
+                assert json.loads(receipt)["completed"] == 4
+                stage_config = home / ("uedt-bundle/release-" + TARGET) / BUNDLE / "company-dt-setup.conf"
+                approved_config = stage_config.read_bytes()
+                checks = [line for log in state_file.parent.glob("step-*.log")
+                          for line in log.read_text(encoding="utf-8").splitlines()
+                          if "dt-setup.sh check --config" in line]
+                assert len(checks) == 2 and checks[0] == checks[1], checks
+                resumed_preflight = terminal_run(with_values("preflight"), [], True, login_env)
+                assert "✅ preflight · 로그 " in resumed_preflight
+                assert state_file.read_bytes() == receipt and stage_config.read_bytes() == approved_config
                 applied = terminal_run(with_values("apply"), approve + passphrases, True, login_env)
                 assert "✅ apply · 로그 " in applied and state_file.is_file()
                 verified = terminal_run(with_values("verify"), [], True, login_env)

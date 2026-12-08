@@ -81,7 +81,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 .\scripts\build-company-release.ps1 -Version '1.1.6' -Tag 'v1.1.6' -OutputDirectory 'D:\DT\release-1.1.6' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.6'
 ```
 
-비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 빌드의 마지막 줄에서 생성한 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 실패하면 표시된 필드와 승인 버전을 확인하세요.
+비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 빌드의 마지막 줄에서 생성한 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 실패하면 표시된 필드와 승인 버전을 확인하세요.
 
 ### GitHub Release 자산 선택
 

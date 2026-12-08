@@ -62,3 +62,14 @@
 
 - 분리 시험의 임시 출력과 로그는 전용 `uedt-r8-2-proof-7638799` 아래 약 2,538 MiB입니다. 격리 SDK 경로 `uedt-r8-2-sdk-8.0.428`은 986 MiB입니다. Windows 비관리자 fixture는 공개 문서 폴더의 `uedt-r82-standard-*` 및 시험 계정의 로컬 앱 데이터 아래에 있습니다. 격리 Docker 볼륨 `uedt-r82-proof-7638799` 1,349 MiB, `uedt-r82-proof-17c9c54` 1,670 MiB, `uedt-r82-proof-858a432` 1,670 MiB, `uedt-r82-linux-fixture` 5,746 MiB, `uedt-r82-full-17c9c54` 1,518 MiB는 시험 증거와 함께 보관했습니다. 종료한 systemd 시험 컨테이너 이름은 `uedt-r82-rocky-systemd`, `uedt-r82-rocky-systemd-2`, `uedt-r82-rocky-systemd-3`, `uedt-r82-rocky-systemd-858`, `uedt-r82-rocky-company-systemd`입니다.
 - 역할별 절차 전체 정리는 R8-4에서 합니다. 새 가이드는 장비별 값 파일과 SSH 로그인 확인을 서버의 각 단계 앞에 둡니다.
+
+## Astra 재검토 수정
+
+| 지적 | 검증 |
+|---|---|
+| 회사 가이드 경로와 자리 표시 | `test-company-rollout-guide.py`에서 공개·빌드·저장소 내부 임시 경로, 링크와 Windows 대소문자 별칭, 공개 경로에 쓰려는 최종 출력을 거부했습니다. 회사 값과 Base64로 렌더되는 PC2 경로의 자리 표시가 필드명과 함께 실패하며 공개·비공개 파일을 만들지 않는 것을 확인했습니다. |
+| 기본 런처 권한과 결과 한 줄 | Rocky 8.4의 승인 ZIP 시험에서 기본 파일과 상위 폴더의 그룹·기타 쓰기를 실행 전에 거부했습니다. 다른 소유자 검사는 파일·폴더 각각의 메타데이터를 격리한 사례로 확인했습니다. stdout의 네 필드와 stderr의 입력 설명, 첫 실행 실패 시 두 번째 실행 생략을 각각 확인했습니다. |
+| 승인 번들·설정 재사용 | Rocky 8.4 systemd/XFS에서 승인 전후의 설치 점검이 같은 설정 경로를 사용하는지 로그를 대조했습니다. 키 백업을 중단해 단계 4 기록을 만든 뒤 사전 점검을 다시 실행했습니다. 진행 기록과 설정 사본이 그대로인 상태에서 갱신·확인·원복을 마쳤습니다. |
+| 도구 준비 재실행 | 생성한 Bash 블록을 실행해 최초 준비와 같은 번들 재실행, 다음 버전 병행 준비를 확인했습니다. 기존 파일이 달라지거나 링크가 있으면 보관된 내용을 바꾸지 않고 중단했습니다. |
+
+로컬 Rocky 회귀는 기존 `858a432` C# 게시본에 이번 배포 스크립트를 패키징한 합성 후보로 실행했습니다. Windows·Ubuntu의 최종 head 결과는 [PR 체크](https://github.com/YonghoKwon/UE-DT-LAUNCHER/pull/129/checks)에 기록됩니다.

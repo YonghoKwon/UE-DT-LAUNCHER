@@ -29,6 +29,8 @@ ARCHIVES = (SERVER, "launcher-linux-x64.zip", "launcher-win-x64.zip", "launcher-
 TABLE = re.compile(r"<!-- assets:begin -->\n(.*?)\n<!-- assets:end -->", re.S)
 ROW = re.compile(r"\| ([A-Za-z0-9._-]+) \| ([1-9][0-9]*) \| ([a-f0-9]{64}) \|")
 HEADER = ["| 파일 | 바이트 | SHA-256 |", "|---|---:|---|"]
+PLACEHOLDER = "여기에 입력"
+TEMPLATE_FIELD = re.compile(r"\{\{([A-Z_]+)\}\}")
 
 
 def guide_name(version, private=False):
@@ -125,7 +127,14 @@ def ps(value):
 
 
 def render(version, tag, commit, records, site=None):
-    missing = "<여기에 입력>"
+    missing = "<" + PLACEHOLDER + ">"
+    if site is not None:
+        for section, values in site.items():
+            if section == "schemaVersion":
+                continue
+            for field, value in values.items():
+                if PLACEHOLDER in value or TEMPLATE_FIELD.search(value):
+                    raise invalid(section + "." + field)
     server = site["server"]["account"] if site else missing
     linux = site["linux"]["account"] if site else missing
     windows_example = dict(account=missing, launcher=missing, config=missing, version=version, commit=commit)
@@ -154,6 +163,7 @@ def render(version, tag, commit, records, site=None):
         "LINUX_LOGIN": "`su - " + shlex.quote(linux) + "`",
         "SERVER_ARCHIVE": shlex.quote(site["server"]["archive"] if site else missing),
         "SERVER_SHA": records[SERVER][1],
+        "TOOLS_DIR": '"$HOME/uedt-tools-{}-{}"'.format(version, records[SERVER][1]),
         "SERVER_FILE": '"$HOME/uedt-server-values.json"', "LINUX_FILE": '"$HOME/uedt-linux-values.json"',
         "SERVER_VALUES": ("이 가이드와 함께 생성된 `uedt-server-values.json`을 계정 홈에 놓으세요." if site else
                           "이 장비의 JSON 값 파일을 계정 홈의 `uedt-server-values.json`에 두세요. `schemaVersion`은 1입니다. "
@@ -166,29 +176,41 @@ def render(version, tag, commit, records, site=None):
         "WINDOWS_COMMANDS": "\n\n".join(windows_commands),
     }
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
-    guide = re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: substitutions[m[1]], template)
+    guide = TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template)
+    if site is not None and PLACEHOLDER in guide:
+        raise invalid("companyRolloutTemplate")
     check_guide(guide, records)
     return guide
 
 
-def private_inputs(input_file, output, public, generated):
-    if input_file is None and output is None:
-        return None
-    if input_file is None or output is None or not input_file.is_absolute() or not output.is_absolute():
+def resolved_private_path(path, field, strict=False):
+    if path is None or not path.is_absolute():
+        raise invalid(field)
+    try:
+        return path.resolve(strict=strict)
+    except (OSError, RuntimeError, ValueError):
+        raise invalid(field) from None
+
+
+def overlaps(path, boundary):
+    return path == boundary or boundary in path.parents or path in boundary.parents
+
+
+def private_inputs(input_file, output, staging, public, build_roots, generated):
+    if input_file is None and output is None and staging is None:
+        return None, None
+    input_file = resolved_private_path(input_file, "siteValues", strict=True)
+    output = resolved_private_path(output, "privateOutputDirectory")
+    staging = resolved_private_path(staging, "privateStagingDirectory", strict=True)
+    protected = (REPO.resolve(), public, *build_roots)
+    if any(overlaps(input_file, boundary) for boundary in protected):
         raise invalid("siteValues")
-    try:
-        input_file = input_file.resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):
-        raise invalid("siteValues") from None
-    try:
-        output = output.resolve()
-    except (OSError, RuntimeError, ValueError):
-        raise invalid("privateOutputDirectory") from None
-    if (REPO in (input_file, *input_file.parents) or REPO in (output, *output.parents) or
-            any(public in (path, *path.parents) for path in (input_file, output)) or output in public.parents or
-            input_file == output or output.exists()):
+    if output.exists() or any(overlaps(output, boundary) for boundary in protected):
         raise invalid("privateOutputDirectory")
-    return load_site_values(input_file, ("server", "linux", "windows"), generated)
+    if (any(overlaps(staging, boundary) for boundary in (*protected, output)) or
+            not staging.is_dir() or any(staging.iterdir())):
+        raise invalid("privateStagingDirectory")
+    return load_site_values(input_file, ("server", "linux", "windows"), generated), staging
 
 
 def write_new(path, text):
@@ -222,7 +244,9 @@ def main():
             "windows": {"version": args.version, "commit": args.commit},
             "windowsPc2": {"version": args.version, "commit": args.commit},
         }
-        site = private_inputs(args.site_values, args.private_output, args.public_output.resolve(), generated)
+        site, staging = private_inputs(args.site_values, args.private_output, args.private_staging,
+                                       args.public_output.resolve(),
+                                       (args.assets.absolute().parent.resolve(), root.parent), generated)
         public = render(args.version, label, args.commit, records)
         public_name = guide_name(args.version)
         if args.verify_only or args.list_release_assets:
@@ -244,11 +268,6 @@ def main():
             return 0
         if site:
             private = render(args.version, label, args.commit, records, site)
-            if args.private_staging is None:
-                raise invalid("privateOutputDirectory")
-            staging = args.private_staging.resolve()
-            require(root not in staging.parents and staging != root, "Private staging overlaps release assets.")
-            require(staging.is_dir() and not any(staging.iterdir()), "Expected empty private staging.")
             private_name = guide_name(args.version, private=True)
             write_new(staging / private_name, private)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)

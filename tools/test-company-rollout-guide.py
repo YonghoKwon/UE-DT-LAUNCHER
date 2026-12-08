@@ -4,9 +4,12 @@
 from importlib import import_module
 import base64
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -47,18 +50,65 @@ def fixture(root):
                    platform=platform, entryPoint=general, executablePaths=[developer]))
 
 
+def check_prepare_tools(base, site_values):
+    home = base / "운영 홈"
+    home.mkdir()
+    site_values["server"]["archive"] = str(base / "승인 번들.tar.gz")
+    archive = Path(site_values["server"]["archive"])
+    source = base / "tool-fixture.py"
+
+    def prepare(version):
+        records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive))}
+        values = dict(site_values)
+        for section in ("windows", "windowsPc2"):
+            values[section] = dict(values[section], version=version, commit=COMMIT)
+        rendered = guide.render(version, "`fixture`", COMMIT, records, values)
+        commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
+        command, = [block for block in commands if 'target="$HOME/uedt-tools-' in block]
+        result = subprocess.run(["bash", "-c", command], env=dict(os.environ, HOME=str(home)),
+                                capture_output=True, encoding="utf-8")
+        destination = home / ("uedt-tools-" + version + "-" + records[guide.SERVER][1])
+        return result, destination
+
+    source.write_text("approved fixture\n", encoding="utf-8")
+    with archive.open("wb") as stream, tarfile.TarFile.gzopen(None, mode="w", fileobj=stream) as bundle:
+        for name in ("update-site.py", "site_values.py"):
+            bundle.add(source, arcname="ue-dt-server-rhel84/" + name)
+    first, target = prepare(VERSION)
+    assert first.returncode == 0, first.stderr
+    tool = target / "update-site.py"
+    initial = tool.stat().st_ino
+    repeat, _ = prepare(VERSION)
+    assert repeat.returncode == 0 and tool.stat().st_ino == initial, repeat.stderr
+    tool.write_text("preserve existing\n", encoding="utf-8")
+    altered, _ = prepare(VERSION)
+    assert altered.returncode and "기존 도구" in altered.stderr
+    assert tool.read_text(encoding="utf-8") == "preserve existing\n"
+    later, new_target = prepare("1.1.7")
+    assert later.returncode == 0 and new_target != target, later.stderr
+    assert (new_target / tool.name).read_bytes() == source.read_bytes()
+    assert tool.read_text(encoding="utf-8") == "preserve existing\n" and not list(home.glob(".uedt-tools.*"))
+    linked = home / ("uedt-tools-1.1.8-" + checksums.digest(archive))
+    linked.symlink_to(new_target, target_is_directory=True)
+    rejected, _ = prepare("1.1.8")
+    assert rejected.returncode and linked.is_symlink() and (new_target / tool.name).read_bytes() == source.read_bytes()
+
+
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
-        assets = base / "assets"
-        assets.mkdir()
+        built = base / "build"
+        assets = built / "assets"
+        assets.mkdir(parents=True)
         fixture(assets)
         args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
                 "--tag", "fixture-company-rollout-unpublished", "--public-output", str(base / "public")]
 
-        def run(*extra, rc=0):
+        def run(*extra, rc=0, diagnostic=None):
             result = subprocess.run([*args, *map(str, extra)], capture_output=True)
             assert result.returncode == rc, result.stderr
+            if diagnostic:
+                assert diagnostic in result.stderr.decode("utf-8"), result.stderr
             return result.stdout.decode("utf-8")
 
         output = assets / "UPDATE-GUIDE-1.1.6.md"
@@ -78,6 +128,43 @@ def main():
         write_json(site, site_values)
         run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
         assert not output.exists() and not any(staging.iterdir())
+        public_staging = base / "public" / "empty"
+        build_staging = built / "publish" / "empty"
+        public_staging.mkdir(parents=True)
+        build_staging.mkdir(parents=True)
+        with tempfile.TemporaryDirectory(dir=str(guide.REPO)) as repo_stage:
+            blocked = [public_staging, build_staging, Path(repo_stage)]
+            linked = base / "linked-staging"
+            if os.name == "nt":
+                blocked.append(Path(str(public_staging).swapcase()))
+                subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                "$null = New-Item -ItemType Junction -Path $env:UEDT_TEST_LINK "
+                                "-Target $env:UEDT_TEST_TARGET"],
+                               env=dict(os.environ, UEDT_TEST_LINK=str(linked), UEDT_TEST_TARGET=str(build_staging)),
+                               capture_output=True, check=True)
+            else:
+                linked.symlink_to(build_staging, target_is_directory=True)
+            blocked.append(linked)
+            for path in blocked:
+                run("--site-values", site, "--private-output", private, "--private-staging", path,
+                    rc=1, diagnostic="privateStagingDirectory")
+                assert not output.exists() and not any(path.iterdir())
+        # The public root may be absent during a real build. Keep this fixture's output available for checks.
+        for path in (built / "private", assets / "private"):
+            run("--site-values", site, "--private-output", path, "--private-staging", staging,
+                rc=1, diagnostic="privateOutputDirectory")
+            assert not output.exists() and not path.exists() and not any(staging.iterdir())
+        for section, field, value in (("server", "archive", "/home/여기에 입력/bundle.tar.gz"),
+                                      ("linux", "config", "/home/{{CONFIG}}.json"),
+                                      ("windowsPc2", "config", r"C:\DT\여기에 입력.json")):
+            original = site_values[section][field]
+            site_values[section][field] = value
+            write_json(site, site_values)
+            run("--site-values", site, "--private-output", private, "--private-staging", staging,
+                rc=1, diagnostic=section + "." + field)
+            assert not output.exists() and not any(staging.iterdir())
+            site_values[section][field] = original
+        write_json(site, site_values)
         run("--site-values", site, "--private-output", private, "--private-staging", staging)
         public = output.read_text(encoding="utf-8")
         private_name = "COMPANY-UPDATE-1.1.6.md"
@@ -132,6 +219,8 @@ def main():
                 raise AssertionError("The wrong peeled commit was accepted.")
         finally:
             guide.REPO = original_repo
+        if os.name != "nt":
+            check_prepare_tools(base, site_values)
     print("PASS: public/private guide, quoting, tag gate, asset paths, tampering and missing assets")
 
 
