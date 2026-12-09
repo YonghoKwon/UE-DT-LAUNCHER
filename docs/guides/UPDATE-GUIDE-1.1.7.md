@@ -5448,8 +5448,11 @@ pc_name=$7
   unzip -q launcher-linux-x64.zip
   sha256sum --strict --check launcher-linux-x64.tar.gz.sha256
   read -r sha _ < launcher-linux-x64.tar.gz.sha256
-  mkdir -p -- "${install_dir%/*}" "${config%/*}"
+  data_home=${XDG_DATA_HOME:-$HOME/.local/share}
+  [[ $data_home = /* ]] || { printf '%s\n' 'XDG_DATA_HOME에는 절대 경로를 지정하세요.' >&2; exit 1; }
+  mkdir -p -- "${install_dir%/*}" "$data_home"
   mkdir -- "$install_dir" || exit 1
+  mkdir -p -- "${config%/*}"
   (set -o noclobber; cat -- "$upload/company-enrollment.json" >"$profile") || exit 1
   python3 ./install-linux-portable.py --archive ./launcher-linux-x64.tar.gz --sha256 "$sha" \
     --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile"
