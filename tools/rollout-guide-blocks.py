@@ -354,7 +354,18 @@ __UEDT_REPORTER__
             if (!($report.checks | Where-Object { $_.name -eq 'catalog-online' -and $_.success -eq $true })) {
                 throw "등록한 온라인 Catalog 연결을 확인하지 못했습니다. 진단 출력: $out"
             }
-            "OK installed=$($UedtUpdate.Version) doctor=ok log=$out"
+            $diagnostic = $out
+            $stage = 'active-path'
+            $log = Join-Path $dir 'recheck.err.log'
+            $out = Join-Path $dir 'recheck.stdout'
+            $p = Start-Process -FilePath $active -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+            $rc = $p.ExitCode
+            if ($rc -ne 8 -or (Get-Item -LiteralPath $out).Length -ne 0 -or
+                ([string](Get-Content -Raw -Encoding UTF8 -LiteralPath $log)).Trim() -cne 'launcher-slot-absent') {
+                throw '온라인 점검 중 런처 슬롯 상태가 바뀌었거나 조회에 실패했습니다.'
+            }
+            $rc = 0
+            "OK installed=$($UedtUpdate.Version) doctor=ok log=$diagnostic"
             return
         }
         $p = Start-Process -FilePath $active -ArgumentList "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log

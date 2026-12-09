@@ -113,9 +113,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         return state;
     }
 
-    internal bool HasNoSlotHistory() => !UpdatePathExists(StatePath) &&
-        !HasUpdateEntries(PathFor(VersionsDirectory)) && !HasUpdateEntries(Staging) &&
-        !HasUpdateEntries(StateDirectory, path => !IsSlotIndependentEntry(Path.GetFileName(path)));
+    internal bool HasNoSlotHistory() => !HasUpdateEntries(PathFor(VersionsDirectory)) && !HasUpdateEntries(Staging) &&
+        !HasUpdateEntries(StateDirectory, path => !IsSlotIndependentEntry(Path.GetFileName(path))) &&
+        !UpdatePathExists(StatePath);
 
     private bool IsSlotIndependentEntry(string name)
     {
