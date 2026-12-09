@@ -772,6 +772,14 @@ def main():
             absent = run(fresh_launcher, "--active-launcher-path", "--config", config,
                          expected=8, capture_result=True)
             assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
+            # A first Catalog query can save its trust receipt before any slot ever exists.
+            trust = fresh / "launcher-update-state" / "general"
+            trust.mkdir()
+            (trust / "catalog-trust.lock").touch()
+            (trust / "catalog-trust.json").write_text("{}", encoding="ascii")
+            absent_with_trust = run(fresh_launcher, "--active-launcher-path", "--config", config,
+                                    expected=8, capture_result=True)
+            assert not absent_with_trust.stdout and absent_with_trust.stderr.strip() == "launcher-slot-absent"
             # A real signed slot with its original approval record must fail closed on a damaged file.
             broken = bootstrap / "launcher-versions" / active.parent.name / "launcher-build.json"
             broken.write_bytes(broken.read_bytes() + b"\n")

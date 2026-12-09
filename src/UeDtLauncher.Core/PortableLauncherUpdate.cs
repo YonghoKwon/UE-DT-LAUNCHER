@@ -115,8 +115,18 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
 
     internal bool HasNoSlotHistory() => !UpdatePathExists(StatePath) &&
         !HasUpdateEntries(PathFor(VersionsDirectory)) && !HasUpdateEntries(Staging) &&
-        !HasUpdateEntries(StateDirectory, path => Path.GetFileName(path) is not
-            ("general.lock" or "general.session.lock" or "developer.lock" or "developer.session.lock" or "storage.lock"));
+        !HasUpdateEntries(StateDirectory, path => !IsSlotIndependentEntry(Path.GetFileName(path)));
+
+    private bool IsSlotIndependentEntry(string name)
+    {
+        if (name is "general.lock" or "general.session.lock" or "developer.lock" or "developer.session.lock" or "storage.lock")
+            return !Directory.Exists(PathFor("launcher-update-state", name));
+        if (name is not ("general" or "developer")) return false;
+        var directory = PathFor("launcher-update-state", name);
+        return Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).All(path =>
+            (Path.GetFileName(path) is "catalog-trust.json" or "catalog-trust.lock") &&
+            !Directory.Exists(PathFor("launcher-update-state", name, Path.GetFileName(path))));
+    }
 
     private static bool HasUpdateEntries(string path, Func<string, bool>? relevant = null)
     {
