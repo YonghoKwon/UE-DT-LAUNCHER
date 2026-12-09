@@ -74,8 +74,9 @@ def next_command(output, prefix):
 def terminal_failure(command, root, expected=1):
     home = root / "home"
     home.mkdir(exist_ok=True)
+    # Keep .NET's terminfo keypad escape sequences out of the merged JSON transcript.
     env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
-               XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict")
+               XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict", TERM="dumb")
     master, slave = pty.openpty()
     deadline = time.monotonic() + 60
     try:
@@ -118,6 +119,10 @@ def verify_doctor_failure(launcher, root):
         assert "원인: " + reason in failure, failure
         assert reason in share.read_text(encoding="utf-8")
         assert_secret_absent(secret, share, visible)
+    visible, share = terminal_failure([str(launcher), "doctor", "--verify-install"], root, expected=2)
+    reason = "--config에 런처 설정을 지정하세요."
+    assert ("원인: " + reason).encode() in visible, visible
+    assert reason in share.read_text(encoding="utf-8")
 
 
 @contextmanager
