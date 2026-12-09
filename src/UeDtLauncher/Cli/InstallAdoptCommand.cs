@@ -76,15 +76,15 @@ public static partial class Program
                 ReportAdoptionWorkPaths(root);
                 return 0;
             }
-            var (installed, retained) = await location.AdoptAsync(source, root, versioned, confirmedStopped, path => work = path, token);
-            Console.WriteLine($"OK path={AdoptionDisplayPath(installed.InstallDir)} version={installed.SelectedRelease!.Version} · 보존한 작업 폴더 {AdoptionDisplayPath(work!)} · {AdoptionSingleLine(retained)}");
+            var installed = await location.AdoptAsync(source, root, versioned, confirmedStopped, path => work = path, token);
+            Console.WriteLine($"OK path={AdoptionDisplayPath(installed.InstallDir)} version={installed.SelectedRelease!.Version} · 보존한 작업 폴더 {AdoptionDisplayPath(work!)}");
             return 0;
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
         {
             var detail = AdoptionSingleLine(DiagnosticRedactor.Redact(error.Message));
             var retained = work is null ? "" : $" · 보존한 작업 폴더 {AdoptionDisplayPath(work)}";
-            Console.Error.WriteLine($"FAIL path={AdoptionDisplayPath(root)}{retained} · {detail}");
+            Console.Error.WriteLine($"FAIL path={AdoptionDisplayPath(root)} · {detail}{retained}");
             return token.IsCancellationRequested ? 130 : 1;
         }
     }

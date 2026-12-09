@@ -66,7 +66,7 @@ internal sealed partial class PortableInstallLocation
     }
 
     [SupportedOSPlatform("linux")]
-    internal async Task<(LauncherConfig Config, string Retained)> AdoptAsync(LauncherConfig source, string root, bool versioned, bool confirmedStopped,
+    internal async Task<LauncherConfig> AdoptAsync(LauncherConfig source, string root, bool versioned, bool confirmedStopped,
         Action<string> workCreated, CancellationToken token)
     {
         EnsureUnchanged();
@@ -116,7 +116,6 @@ internal sealed partial class PortableInstallLocation
                 var key = RuntimeServiceState.StageRelocation(target, service, generation);
                 UpdateMap(updated, "portableServiceStateGenerations", key, JsonValue.Create(generation)!);
             }
-            string? retained = null;
             WithConfigurationSaveLock(() =>
             {
                 LauncherSlotPaths.Writable(_physicalConfigPath);
@@ -130,10 +129,10 @@ internal sealed partial class PortableInstallLocation
                 token.ThrowIfCancellationRequested();
                 EnsureUnchanged(original);
                 var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(updated, JsonFiles.Options);
-                retained = journal.Replace(_original, candidateBytes, stage.TargetDirectory, stage.TargetIdentity, original, VerifyOnDisk,
+                journal.Replace(_original, candidateBytes, stage.TargetDirectory, stage.TargetIdentity, original, VerifyOnDisk,
                     LinuxAdoptionStage.TestBoundary.Value);
             });
-            return (target, retained!);
+            return target;
 
             void VerifyOnDisk(byte[] bytes)
             {

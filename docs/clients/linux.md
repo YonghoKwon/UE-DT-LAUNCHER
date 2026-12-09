@@ -133,8 +133,6 @@ uedt install-location adopt "$destination" --config "$config" --layout simple --
 
 설정 교체 뒤 검증을 마치기 전에 런처가 종료되면, 다음에 같은 설정을 읽는 명령에서 원래 설정을 복구합니다. `RECOVERED`와 함께 표시되는 로그 경로에서 복구 기록을 확인하세요. 설정을 다른 작업이 변경해 자동 복구를 완료할 수 없으면 보호된 전환 기록과 원래 설정을 보관하고 경로를 표시합니다.
 
-전환이나 복구가 끝나도 이전 설정 파일은 보존됩니다. 보관본이 더 이상 필요 없으면 출력에 표시된 파일 경로를 확인하세요. 안내에 삭제 명령이 있으면 `rm -i --`로 시작하는 부분만 Bash에 붙여 넣고 삭제할 파일 이름을 확인합니다. 전환 기록과 공유 상태 파일은 이후 설정 조회에 사용하므로 보관하세요. 완료된 설정은 기존 파일 권한으로 조회할 수 있습니다.
-
 ```bash
 uedt install-location show --config "$config"
 uedt doctor --verify-install --config "$config"

@@ -1,17 +1,13 @@
 """Published Linux adoption proof using the signed intranet fixture."""
 
 import fcntl
-import hashlib
 import json
 import os
-from os import open as open_directory_fd
 from pathlib import Path
-import shlex
 import shutil
 import stat
 import subprocess
 import sys
-import time
 
 from gui_download_proxy import DownloadProxy
 
@@ -54,16 +50,6 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     def transition_store(area):
         store, = area.glob(".uedt-config-adoption-*")
         return store
-
-    def transition_status(area):
-        status, = area.glob(".uedt-transition-state-*")
-        return status.read_text(encoding="ascii").splitlines()[-1][0]
-
-    def previous_file(output, path):
-        assert "직접 삭제 명령 rm -i -- " in output
-        command = output.split("직접 삭제 명령 ", 1)[1].splitlines()[0]
-        assert shlex.split(command) == ["rm", "-i", "--", str(path)]
-        assert path.is_file()
 
     area, cfg = setup("simple")
     original = cfg.read_bytes()
@@ -151,9 +137,6 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     assert not destination.exists()
     output = adopt(cfg, destination, apply=True)
     assert output.startswith("OK ") and "version=1.0.0" in output and len(output.splitlines()) == 1
-    original_settings, = transition_store(area).glob("settings-*")
-    previous_file(output, original_settings)
-    assert original_settings.read_bytes() == original and transition_status(area) == "D"
     assert "version=1.0.0" in doctor(cfg)
     assert (destination / "version.txt").read_bytes() == b"1.0.0"
     run(launcher, "run", "--no-launch", "--config", cfg)
@@ -333,44 +316,6 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         results.append(mode)
 
     if crash_fixture:
-        area, cfg = setup("shared-settings")
-        shared_config = json.loads(cfg.read_bytes())
-        shared_config["clientProfile"] = "general"
-        cfg.write_text(json.dumps(shared_config), encoding="utf-8")
-        shared_before = cfg.read_bytes()
-        group = next((gid for gid in os.getgroups() if gid != os.getegid()), os.getegid())
-        os.chown(cfg, -1, group)
-        cfg.chmod(0o640)
-        destination = area / "empty"
-        output = adopt(cfg, destination, apply=True)
-        store = transition_store(area)
-        prior, = store.glob("settings-*")
-        previous_file(output, prior)
-        assert prior.read_bytes() == shared_before and transition_status(area) == "D"
-        assert cfg.stat().st_gid == group and stat.S_IMODE(cfg.stat().st_mode) == 0o640
-        # Hold both adoption locks to distinguish genuine lock-free reads from a lucky schedule.
-        directory_lock = open_directory_fd(store, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            with cfg.open("rb") as settings_lock:
-                fcntl.flock(directory_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(settings_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                calls = ([crash_fixture, "--read-adoption-gui-settings", cfg],
-                         [launcher, "install-location", "show", "--config", cfg])
-                processes = [subprocess.Popen(list(map(str, call)), env=env, stdout=subprocess.PIPE,
-                                              stderr=subprocess.PIPE) for call in calls]
-                try:
-                    outputs = [process.communicate(timeout=15) for process in processes]
-                    assert all(process.returncode == 0 for process in processes), outputs
-                    assert outputs[0][0].strip() == b"demo" and os.fsencode(destination) in outputs[1][0]
-                finally:
-                    for process in processes:
-                        if process.poll() is None:
-                            process.kill()
-                            process.wait(timeout=10)
-        finally:
-            os.close(directory_lock)
-        results.append("completed-gui-cli-lock-free-read")
-
         for layout in ("simple", "versioned"):
             area, cfg = setup("rollback-after-save-" + layout)
             destination = area / "empty"
@@ -385,10 +330,8 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
             assert cfg.read_bytes() == before_config and info(cfg) == before_identity
             assert (install / "version.txt").read_bytes() == b"1.0.0operator data"
             store = transition_store(area)
-            retained, = store.glob("settings-*")
-            previous_file(output, retained)
-            assert retained.read_bytes() != before_config and list(area.glob(".uedt-adopt-*"))
-            assert list(store.glob("recovered-*.log")) and transition_status(area) == "D"
+            assert list(area.glob(".uedt-adopt-*")) and not list(store.glob("settings-*"))
+            assert list(store.glob("recovered-*.log")) and not (store / "transition.json").exists()
             results.append("rollback-after-save-" + layout)
 
         area, cfg = setup("rollback-conflict")
@@ -401,7 +344,7 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         backup, = store.glob("settings-*")
         assert "설정 되돌림 실패" in output and str(store) in output
         assert backup.read_bytes() == original_config and cfg.read_bytes() == b"operator configuration"
-        assert list(store.glob("transition-*.json")) and transition_status(area) == "P"
+        assert (store / "transition.json").exists()
         assert (destination / "version.txt").read_bytes() == b"1.0.0operator data"
         results.append("rollback-conflict-preserved")
 
@@ -416,42 +359,20 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                 run(crash_fixture, "--kill-adoption-at", phase, *arguments(cfg, destination, layout),
                     "--apply", expected=-9)
                 store = transition_store(area)
-                journal, = store.glob("transition-*.json")
+                journal = store / "transition.json"
                 state = json.loads(journal.read_bytes())
                 assert state["phase"] == "pending" and state["originalSha256"] and state["replacementSha256"]
                 assert state["targetDirectory"]["inode"] and state["target"].startswith(str(destination))
                 committed = phase == "before-journal-cleanup"
                 assert bool(list(store.glob("completed-*"))) == committed
-                assert transition_status(area) == "P"
                 after_crash = cfg.read_bytes()
                 assert (after_crash == prior) == (phase == "journal-pending")
 
-                if phase == "journal-pending" and layout == "simple":
-                    lock = open_directory_fd(store, os.O_RDONLY | os.O_DIRECTORY)
-                    try:
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        with subprocess.Popen([launcher, "--portable-install-info", "--config", str(cfg)],
-                                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as reader:
-                            try:
-                                time.sleep(0.65)
-                                assert reader.poll() is None
-                                fcntl.flock(lock, fcntl.LOCK_UN)
-                                stdout, stderr = reader.communicate(timeout=15)
-                                assert reader.returncode == 0 and json.loads(stdout)["schemaVersion"] == 1
-                                result = (stdout + stderr).decode("utf-8")
-                            finally:
-                                if reader.poll() is None:
-                                    reader.kill()
-                                    reader.wait(timeout=10)
-                    finally:
-                        os.close(lock)
-                    results.append("pending-reader-retries-exclusively")
-                elif layout == "simple":
+                if layout == "simple":
                     result = run(launcher, "--portable-install-info", "--config", cfg, include_stderr=True)
                 else:
                     result = run(launcher, "install-location", "show", "--config", cfg, include_stderr=True)
-                assert journal.exists() and transition_status(area) == "D"
-                assert bool(list(store.glob("completed-*"))) == committed
+                assert not journal.exists() and not list(store.glob("completed-*"))
                 if committed:
                     assert cfg.read_bytes() == after_crash and "RECOVERED" not in result
                     doctor(cfg)
@@ -461,11 +382,7 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                     assert len(receipts) == 1 and "RECOVERED" in receipts[0].read_text(encoding="utf-8")
                     recovered = [line for line in result.splitlines() if line.startswith("RECOVERED")]
                     assert len(recovered) == 1 and str(receipts[0]) in recovered[0]
-                retained, = store.glob("settings-*")
-                previous_file(result, retained)
-                key = "originalSha256" if committed else "replacementSha256"
-                assert hashlib.sha256(retained.read_bytes()).hexdigest().upper() == state[key]
-                assert list(area.glob(".uedt-adopt-*"))
+                assert not list(store.glob("settings-*")) and list(area.glob(".uedt-adopt-*"))
                 results.append(phase + "-" + layout)
 
         for mode in ("candidate", "candidate-inode", "cleanup"):
@@ -477,14 +394,12 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                          include_stderr=True)
             store = transition_store(area)
             retained = sorted(store.glob("settings-*"))
+            assert not (store / "transition.json").exists()
             if mode != "cleanup":
-                assert not list(store.glob("transition-*.json"))
                 assert cfg.read_bytes() == prior and "설정이나 전환 파일이 바뀌었습니다" in output
                 assert len(retained) == (1 if mode == "candidate" else 2)
             else:
                 assert output.startswith("OK ") and "설치 전환 작업 파일 보존" in output
-                assert transition_status(area) == "D" and list(store.glob("transition-*.json"))
-                assert "rm -i" not in output
                 assert len(retained) == 2 and all(path.read_bytes() == prior for path in retained)
                 assert info(retained[0]) != info(retained[1])
                 doctor(cfg)
@@ -567,27 +482,3 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
             doctor(cfg)
             results.append("setgid-acl-" + layout)
     return results
-
-
-def prove_shared_settings_read(launcher, cfg, destination):
-    """Run as a group member with no access to the producer's private journal."""
-    store, = cfg.parent.glob(".uedt-config-adoption-*")
-    assert cfg.stat().st_uid != os.geteuid()
-    assert stat.S_IMODE(cfg.stat().st_mode) == 0o640 and os.access(cfg, os.R_OK)
-    assert not os.access(store, os.X_OK)
-    common = ["--config", str(cfg)]
-    show = subprocess.run([launcher, "install-location", "show", *common],
-                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=15)
-    doctor = subprocess.run([launcher, "doctor", "--summary", "--format", "json", *common],
-                            capture_output=True, text=True, encoding="utf-8", check=True, timeout=15)
-    report = json.loads(doctor.stdout)
-    assert destination in show.stdout
-    assert report["configReadable"] and any(destination in line for line in report["installLocation"])
-    return {"show": True, "doctor": True, "readerUid": os.geteuid(), "settingsOwner": cfg.stat().st_uid,
-            "privateJournalAccessible": False}
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("Usage: install_adoption_fixture.py LAUNCHER SHARED_CONFIG EXPECTED_INSTALL_PATH")
-    sys.stdout.write(json.dumps(prove_shared_settings_read(sys.argv[1], Path(sys.argv[2]), sys.argv[3])) + "\n")

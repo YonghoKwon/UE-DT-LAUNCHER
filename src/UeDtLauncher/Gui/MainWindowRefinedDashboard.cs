@@ -219,7 +219,7 @@ public sealed partial class MainWindow : Window
 
     private void LoadConfig() => ApplyDisplayConfig(ReadDisplayConfig(ConfigPath));
 
-    internal static (LauncherConfig Config, Exception? Error) ReadDisplayConfig(string path)
+    private static (LauncherConfig Config, Exception? Error) ReadDisplayConfig(string path)
     {
         try
         {
