@@ -85,6 +85,11 @@ internal static class LogCleanupCommand
     private static int ReportFailure(int code, string reason)
     {
         var safe = DiagnosticRedactor.Redact(reason);
+        if (OperatorTerminalLog.Enabled)
+        {
+            OperatorTerminalLog.WriteFailure(safe);
+            return code;
+        }
         if (Environment.GetEnvironmentVariable("UEDT_OPERATOR_PARENT") == "1")
         {
             Console.Error.WriteLine(safe);

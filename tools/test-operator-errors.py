@@ -20,7 +20,7 @@ SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture
            "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url",
            "fixture-escaped", "fixture-cli-pass", "fixture-wrapped", "fixture-can't split tail",
            "fixture-basic-after-short-token", "fixture-declared-repeat",
-           "FIXTURE-RETRY", "FIXTURE-RETRY with spaces", "FIXTURE-AUTH-ASSIGNMENT")
+           "FIXTURE-RETRY", "FIXTURE-RETRY with spaces", "FIXTURE-AUTH-ASSIGNMENT", "FIXTURE-TAIL")
 SECRET_LINES = [
     "Authorization: Basic " + SECRETS[0],
     'passphrase = "' + SECRETS[1] + '"',
@@ -44,6 +44,15 @@ SECRET_LINES = [
     "Authorization: Basic " + SECRETS[12],
     "passphrase: " + SECRETS[13],
     SECRETS[13],
+    "passphrase=FIXTURE-RETRY operation=verify",
+    "retry FIXTURE-RETRY",
+    'token="FIXTURE-RETRY with spaces" operation=verify',
+    "retry FIXTURE-RETRY with spaces",
+    "Authorization=Basic FIXTURE-AUTH-ASSIGNMENT",
+    "retry FIXTURE-AUTH-ASSIGNMENT",
+    "passphrase: alpha FIXTURE-TAIL",
+    "retry alpha FIXTURE-TAIL",
+    "secret FIXTURE-RETRY operation=verify",
 ]
 
 
@@ -65,23 +74,9 @@ def call(args, rc, stage, env, diagnostic=None, expect_log=None):
     return run.stdout
 
 
-def assignment_fixture(root):
-    detail = root / "assignments.log"
-    original = ("passphrase=FIXTURE-RETRY operation=verify\nretry FIXTURE-RETRY\n"
-                'token="FIXTURE-RETRY with spaces" operation=verify\nretry FIXTURE-RETRY with spaces\n'
-                "authorization=FIXTURE-AUTH-ASSIGNMENT operation=authorize\nretry FIXTURE-AUTH-ASSIGNMENT\n")
-    detail.write_text(original, encoding="utf-8")
-    return detail, original
-
-
 def linux(root, env, detail):
     blocks = import_module("operator-error-blocks")
     helpers = blocks.bash_helpers()
-    assignments, original = assignment_fixture(root)
-    call(["bash", "-c", helpers + '\nuedt_error verify 47 "$1"; exit 47', "_", str(assignments)],
-         47, "verify", env, "operation=verify", expect_log="passphrase=<redacted> operation=verify")
-    assert assignments.read_text(encoding="utf-8") == original
-    assert "authorization=<redacted> operation=authorize" in assignments.with_suffix(".log.share.log").read_text(encoding="utf-8")
     fake = root / "fail.py"
     fake.write_text("import sys\nsys.stderr.buffer.write(open(sys.argv[1], 'rb').read())\nsys.exit(47)\n",
                     encoding="utf-8")
@@ -163,6 +158,15 @@ def linux(root, env, detail):
     assert (new.returncode, new.stdout, new.stderr) == (old.returncode, old.stdout, old.stderr)
     assert new.stdout == payload and json.loads(new.stdout)["name"] == 'quoted"text'
     check_unterminated_prompt(root, runner, env)
+    failure = root / "terminal-failure"
+    failure.write_text("#!/bin/sh\n[ -t 1 ] && [ -t 2 ] || exit 77\n"
+                       "printf '등록 승인 대기\\n'\nprintf '등록 승인 대기\\n' >&9\nexit 1\n", encoding="utf-8")
+    failure.chmod(0o700)
+    visible, share = interactive_bash(
+        'sh "$UEDT_RUNNER_FIXTURE" "$UEDT_FAILURE_FIXTURE" && :',
+        dict(env, UEDT_RUNNER_FIXTURE=runner, UEDT_FAILURE_FIXTURE=str(failure)), "run", 1)
+    assert visible.startswith("등록 승인 대기\n") and "원인: 등록 승인 대기" in visible
+    assert "등록 승인 대기" in share.read_text(encoding="utf-8")
 
     step = root / "site-step.py"
     step.write_text(
@@ -194,7 +198,7 @@ def check_unterminated_prompt(root, runner, env):
     import pty
     import select
     prompt = root / "prompt"
-    prompt.write_text("#!/bin/sh\n[ -t 1 ] || exit 77\nprintf 'answer now> ' >&2\nread -r answer\n[ \"$answer\" = yes ]\n",
+    prompt.write_text("#!/bin/sh\n[ -t 1 ] && [ -t 2 ] || exit 77\nprintf 'answer now> ' >&2\nread -r answer\n[ \"$answer\" = yes ]\n",
                       encoding="ascii")
     prompt.chmod(0o700)
     master, slave = pty.openpty()
@@ -245,8 +249,8 @@ def interactive_bash(block, env, stage, code):
             _, status = os.waitpid(pid, 0)
             assert status == 0 and "SESSION-ALIVE:" + str(code) in final, final
             ending = final.split("===== 끝 =====\n", 1)
-            operator_error(ending[0] + "===== 끝 =====", stage, code)
-            return
+            share = operator_error(ending[0] + "===== 끝 =====", stage, code)
+            return final, share
         if prompt.search(awaiting):
             sections = prompt.split(awaiting)
             output.extend(b"".join(sections[:-1]))
@@ -272,11 +276,6 @@ def windows(root, env, detail):
     windows_env = dict(env, UEDT_ERROR_LOG=str(detail), UEDT_ERROR_HELPER=str(SCRIPTS / "operator-error.ps1"))
     powershell = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     call([*powershell, str(script)], 47, "verify", windows_env, "핵심 오류")
-    assignments, original = assignment_fixture(root)
-    call([*powershell, str(script)], 47, "verify", dict(windows_env, UEDT_ERROR_LOG=str(assignments)),
-         "operation=verify", expect_log="passphrase=<redacted> operation=verify")
-    assert assignments.read_text(encoding="utf-8") == original
-    assert "authorization=<redacted> operation=authorize" in assignments.with_suffix(".log.share.log").read_text(encoding="utf-8")
     # A collision forces the copy to fail. The wrapper still returns the child code.
     shared = detail.with_name(detail.name + ".share.log")
     saved = shared.read_bytes()

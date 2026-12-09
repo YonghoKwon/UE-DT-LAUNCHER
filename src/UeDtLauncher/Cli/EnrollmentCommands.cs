@@ -136,8 +136,10 @@ public static partial class Program
         var result = await EnrollmentWizard.FinishAsync(options["--profile"], options["--session"], options["--output"],
             finishShortcuts: finishShortcuts);
         output.WriteLine($"진단 보고서 {result.ReportPath}");
-        output.WriteLine(result.Confirmed ? "등록을 확인하고 런처 구성을 저장했습니다." :
-            "등록을 확인하지 못했습니다. 진단 보고서와 관리자 등록 상태를 확인한 뒤 같은 enroll finish 명령을 다시 실행하세요.");
+        var message = result.Confirmed ? "등록을 확인하고 런처 구성을 저장했습니다." :
+            "등록을 확인하지 못했습니다. 진단 보고서와 관리자 등록 상태를 확인한 뒤 같은 enroll finish 명령을 다시 실행하세요.";
+        output.WriteLine(message);
+        if (!result.Confirmed) OperatorTerminalLog.WriteFailure(message);
         if (result.ShortcutNotice is not null) output.WriteLine(result.ShortcutNotice);
         return result.Confirmed ? 0 : 1;
     }

@@ -209,12 +209,11 @@ param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
 
 $utf8 = [Text.UTF8Encoding]::new($false)
 $word = '(?:"(?:\\.|[^"\\])*"|''[^'']*''|\\[^\r\n]|[^\s''"\\])+'
-$option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(' + $word + ')'
-$fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
-$field = '(?im)(?=(\b(?:' + $fields + ')\b["'']?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?())'
+$option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|secret|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(' + $word + ')'
+$fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|secret|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
+$field = '(?im)(?=\b(?:' + $fields + ')\b["'']?(?:[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?|[ \t]+)([^\r\n]+))'
 $tokenParser = [regex]::new('\G' + $word)
-$jsonParser = [regex]::new('\G(?:"(?:\\.|[^"\\])*"|[^\s,}\]]+)')
-$authorization = '(?im)\bauthorization\b["'']?[ \t]*:[ \t]*([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)'
+$authorization = '(?im)\bauthorization\b["'']?(?:[ \t]*[:=][ \t]*|[ \t]+)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)'
 $pem = '(?is)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)'
 
 function Normalize-UedtText([string]$Text) {
@@ -230,12 +229,13 @@ function Get-UedtSecretSpellings([string]$Text) {
     $tokens = [Collections.Generic.List[string]]::new()
     foreach ($match in [regex]::Matches($Text, $option)) { $tokens.Add($match.Groups[2].Value) }
     foreach ($match in [regex]::Matches($Text, $field)) {
-        $key = $match.Groups[1].Value
-        $parser = if ($key.EndsWith('"') -or $key.EndsWith("'")) { $jsonParser } else { $tokenParser }
-        $value = $parser.Match($Text, $match.Groups[2].Index)
+        $tail = $match.Groups[1].Value.Trim()
+        if ($tail) { $tail }
+        $value = $tokenParser.Match($tail)
         if ($value.Success) { $tokens.Add($value.Value) }
     }
     foreach ($token in $tokens) {
+        if ($token.StartsWith('"') -and $token.EndsWith('"')) { $token.Substring(1, $token.Length - 2) }
         if ($token -cmatch '^''(?:[^'']|'''')*''$') {
             $raw = $token.Substring(1, $token.Length - 2).Replace("''", "'")
         } else {

@@ -21,9 +21,24 @@ exec bash -c '
         exit 2
     fi
     # Keep the launcher connected to the terminal for in-place progress updates.
-    # The launcher and installer report interactive failures through their own logs.
     if [[ -t 1 ]]; then
-        exec python3 -B "$here/install-linux-portable.py" --run "$@"
+        log=$(mktemp -- /tmp/uedt-terminal.XXXXXXXX.log 2>/dev/null) || log=
+        rc=0
+        if [[ -n $log ]]; then
+            UEDT_OPERATOR_TTY_LOG=1 python3 -B "$here/install-linux-portable.py" --run "$@" 9>>"$log" || rc=$?
+        else
+            python3 -B "$here/install-linux-portable.py" --run "$@" || rc=$?
+        fi
+        if (( rc != 0 )); then
+            if [[ -s $log ]]; then
+                uedt_error run "$rc" "$log"
+            else
+                uedt_error run "$rc" "$log" "런처 실행에 실패했습니다. 화면의 직전 출력을 확인하세요."
+            fi
+        elif [[ -n $log ]]; then
+            rm -f -- "$log" || :
+        fi
+        exit "$rc"
     fi
     uedt_run run python3 -B "$here/install-linux-portable.py" --run "$@"
 ' uedt-run "$(dirname -- "$script")" "$@"

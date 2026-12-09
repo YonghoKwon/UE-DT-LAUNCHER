@@ -188,6 +188,7 @@ public static class CliErrors
             };
         }
         var type = server ? error.GetType().Name + ": " : string.Empty;
+        OperatorTerminalLog.WriteFailure(cause);
         if (multiline)
         {
             output.WriteLine($"ERROR [{code}] {type}{cause}");

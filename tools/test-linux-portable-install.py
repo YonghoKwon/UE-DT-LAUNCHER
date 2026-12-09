@@ -14,6 +14,7 @@ import io
 import json
 from pathlib import Path
 import os
+import pty
 import re
 import runpy
 import shutil
@@ -26,6 +27,8 @@ import tarfile
 import tempfile
 import time
 from unittest.mock import patch
+
+from operator_error_assertions import operator_error
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -146,6 +149,21 @@ def verify_enrollment(installed, config, invoke, root, server):
         assert sha256(key) == original_key and sha256(old_request) == old_hash and sha256(session) == original_session
         assert not config.exists()
         if settings is not None:
+            home = root / "home"
+            env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
+                       XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict")
+            master, slave = pty.openpty()
+            try:
+                with os.fdopen(slave, "rb") as tty:
+                    pending = subprocess.run(["sh", str(RUNNER), str(installed)] + finish[4:], cwd=root,
+                                             env=env, stdin=tty, stdout=tty, stderr=tty, timeout=60)
+                visible = os.read(master, 8192).decode("utf-8")
+            finally:
+                os.close(master)
+            assert pending.returncode == 1 and "등록을 확인하지 못했습니다." in visible, visible
+            share = operator_error(visible, "run", 1)
+            assert "등록을 확인하지 못했습니다." in share.read_text(encoding="utf-8")
+            assert not config.exists()
             args = [str(server), "client-enroll", "--request", str(request), "--address", "127.0.0.1",
                     "--grant", "demo:prod:stable", "--config", str(settings)]
             preview = json.loads(run(args + ["--dry-run"], root))

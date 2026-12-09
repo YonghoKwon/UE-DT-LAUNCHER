@@ -20,20 +20,19 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 JSON_KEY_ESCAPE = re.compile(r"\\u00([2-7][a-fA-F0-9])")
 UNKNOWN = "표시할 세부 원인이 없습니다."
 
-_SECRET_NAME = (r"[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)"
+_SECRET_NAME = (r"[\w.-]*(?:password|passwd|passphrase|passcode|token|secret|private[-_ ]?key|signing[-_ ]?key)"
                 r"(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호")
 _FIELD = re.compile(
-    r"""(?im)(?=(\b(?:%s)\b["']?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?())"""
+    r"""(?im)(?=\b(?:%s)\b["']?(?:[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?|[ \t]+)([^\r\n]+))"""
     % _SECRET_NAME
 )
 _WORD = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\[^\r\n]|[^\s'"\\])+"""
 _TOKEN = re.compile(_WORD)
-_JSON_TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|[^\s,}\]]+''')
 _OPTION = re.compile(
-    r"""(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|"""
+    r"""(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|secret|authorization|private-key|signing-key)|"""
     r"""(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(""" + _WORD + ")"
 )
-_AUTHORIZATION = re.compile(r"""(?im)\bauthorization\b["']?[ \t]*:[ \t]*([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)""")
+_AUTHORIZATION = re.compile(r"""(?im)\bauthorization\b["']?(?:[ \t]*[:=][ \t]*|[ \t]+)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)""")
 _PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:"
                   r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\Z)", re.I)
 
@@ -43,8 +42,9 @@ def secret_spellings(text):
     spellings = set()
     tokens = [match[2] for match in _OPTION.finditer(text)]
     for match in _FIELD.finditer(text):
-        parser = _JSON_TOKEN if match[1].endswith(('"', "'")) else _TOKEN
-        value = parser.match(text, match.start(2))
+        tail = match[1].strip()
+        spellings.add(tail)
+        value = _TOKEN.match(tail)
         if value:
             tokens.append(value[0])
     for token in tokens:
@@ -212,6 +212,12 @@ def report(stage, rc, log=None, reason=None, error=None, detail_log=None, offset
         cause = next(redacted(reason.splitlines(), spellings), UNKNOWN)
     else:
         cause = evidence[0] if evidence else (details[-1] if details else UNKNOWN)
+    if os.environ.get("UEDT_OPERATOR_TTY_LOG") == "1":
+        try:
+            os.write(9, ("\n".join([cause, *(line for line in details if line != cause)]) + "\n").encode("utf-8"))
+        except OSError:
+            pass
+        return rc
     if os.environ.get("UEDT_OPERATOR_PARENT") == "1":
         write_utf8([cause, *(line for line in details if line != cause)])
         return rc
