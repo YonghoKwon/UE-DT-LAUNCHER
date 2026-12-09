@@ -1187,7 +1187,8 @@ public sealed partial class LauncherEngine : IDisposable
                 }
                 selected.Add((package, uri));
             }
-            catch (Exception error) when (!UsesAutomaticTransfer && !package.Required &&
+            catch (Exception error) when (!package.Required &&
+                (!UsesAutomaticTransfer || !IsAutomaticAuthorizationOrSignatureFailure(error)) &&
                 error is InvalidDataException or InvalidOperationException or ArgumentException)
             {
                 SkipOptionalPackage(prepared, package, error);
@@ -1269,7 +1270,8 @@ public sealed partial class LauncherEngine : IDisposable
             {
                 throw;
             }
-            catch (Exception ex) when (!UsesAutomaticTransfer && !package.Required)
+            catch (Exception ex) when (!package.Required &&
+                (!UsesAutomaticTransfer || !IsAutomaticAuthorizationOrSignatureFailure(ex)))
             {
                 SkipOptionalPackage(prepared, package, ex);
             }

@@ -167,6 +167,43 @@ public sealed class AutomaticProjectUpdateTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OptionalZipUnavailableOrOverBudgetDoesNotStopTheUpdate(bool overBudget)
+    {
+        using var fixture = new Fixture();
+        await fixture.InstallAsync("first");
+        await fixture.ConfigureOptionalZipAsync(overBudget);
+
+        Assert.Equal(AutomaticUpdateStatus.Updated, await fixture.UpdateAsync("first"));
+        Assert.Equal("2.0", await File.ReadAllTextAsync(fixture.PayloadPath("first", "2.0")));
+        Assert.Equal(new[] { "optional-zip" }, (await fixture.ReadInstallStateAsync("first", "2.0")).SkippedOptionalPackages);
+        Assert.Equal(overBudget ? 0 : 1, fixture.ZipReads);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequiredFileFailureOrOptionalZipAuthorizationFailureStopsTheCandidate(bool optionalZipDenied)
+    {
+        using var fixture = new Fixture();
+        await fixture.InstallAsync("first");
+        if (optionalZipDenied)
+        {
+            await fixture.ConfigureOptionalZipAsync(overBudget: false);
+            fixture.ZipStatus = HttpStatusCode.Forbidden;
+        }
+        else fixture.PayloadStatus = HttpStatusCode.NotFound;
+
+        Assert.Equal(AutomaticUpdateStatus.Stopped, await fixture.UpdateAsync("first"));
+        Assert.False(File.Exists(fixture.PayloadPath("first", "2.0")));
+        var manifestReads = fixture.ManifestReads;
+        Assert.Equal(AutomaticUpdateStatus.Stopped, await fixture.UpdateAsync("first"));
+        Assert.Equal(manifestReads, fixture.ManifestReads);
+        Assert.Equal("1.0", await File.ReadAllTextAsync(fixture.PayloadPath("first", "1.0")));
+    }
+
+    [Theory]
     [InlineData("manifest")]
     [InlineData("signature")]
     [InlineData("payload")]
@@ -195,6 +232,7 @@ public sealed class AutomaticProjectUpdateTests
         private string ConfigPath => Path.Combine(_root, "launcher.json");
         internal int CatalogReads { get; private set; }
         internal int ManifestReads { get; private set; }
+        internal int ZipReads { get; private set; }
         internal string Recommended { get; set; } = "2.0";
         internal Action? ManifestRead { get; set; }
         internal bool InvalidSignature { get; set; }
@@ -202,6 +240,8 @@ public sealed class AutomaticProjectUpdateTests
         internal bool SignatureTimeout { get; set; }
         internal string? StalledResponse { get; set; }
         internal HttpStatusCode SignatureStatus { get; set; } = HttpStatusCode.OK;
+        internal HttpStatusCode ZipStatus { get; set; } = HttpStatusCode.NotFound;
+        internal HttpStatusCode PayloadStatus { get; set; } = HttpStatusCode.OK;
 
         internal Fixture()
         {
@@ -255,6 +295,25 @@ public sealed class AutomaticProjectUpdateTests
             var config = await JsonFiles.ReadAsync<LauncherConfig>(ConfigPath);
             config.ServiceMode = new();
             await JsonFiles.WriteAsync(ConfigPath, config);
+        }
+
+        internal async Task ConfigureOptionalZipAsync(bool overBudget)
+        {
+            var config = await JsonFiles.ReadAsync<LauncherConfig>(ConfigPath);
+            config.Packages = [new LauncherPackage
+            {
+                Id = "optional-zip", Format = "zip", Url = $"{Origin}/first/2.0/optional.zip",
+                Size = 10, Sha256 = new string('a', 64), Required = false
+            }];
+            if (overBudget) config.Security.MaxTotalDownloadBytes = 10;
+            await JsonFiles.WriteAsync(ConfigPath, config);
+        }
+
+        internal async Task<InstallState> ReadInstallStateAsync(string projectId, string version)
+        {
+            var config = await LoadAsync(projectId);
+            VersionedReleasePaths.Bind(config, Selection(projectId, version));
+            return await JsonFiles.ReadAsync<InstallState>(config.InstallStatePath);
         }
 
         internal async Task<AutomaticUpdateStatus> UpdateAsync(string projectId, Func<bool>? enabled = null,
@@ -331,7 +390,12 @@ public sealed class AutomaticProjectUpdateTests
                         return Reply("signature", fixture.MalformedSignature ? "%%%invalid-base64%%%" :
                             fixture.InvalidSignature ? fixture.Sign("different contents") : fixture.Sign(manifest));
                     case "payload":
-                        return Reply("payload", parts[1]);
+                        return fixture.PayloadStatus == HttpStatusCode.OK
+                            ? Reply("payload", parts[1])
+                            : Task.FromResult(new HttpResponseMessage(fixture.PayloadStatus));
+                    case "optional.zip":
+                        ++fixture.ZipReads;
+                        return Task.FromResult(new HttpResponseMessage(fixture.ZipStatus));
                     default:
                         throw new InvalidOperationException($"Unexpected fixture request {path}");
                 }

@@ -290,17 +290,25 @@ public sealed partial class LauncherEngine
 
     private static bool MayRetryAutomaticUpdate(Exception error, CancellationToken token)
     {
-        if (token.IsCancellationRequested) return false;
+        if (token.IsCancellationRequested || IsAutomaticAuthorizationOrSignatureFailure(error)) return false;
         for (Exception? cause = error; cause is not null; cause = cause.InnerException)
-            if (cause is UnauthorizedAccessException or System.Security.SecurityException or CryptographicException or
-                System.Security.Authentication.AuthenticationException or InvalidDataException or FormatException ||
-                cause is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } ||
-                cause is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+            if (cause is InvalidDataException or FormatException)
                 return false;
         for (Exception? cause = error; cause is not null; cause = cause.InnerException)
             if (cause is CatalogTimeoutException or DistributionBodyTimeoutException or OperationCanceledException or
                 HttpRequestException { StatusCode: null or
                 HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError })
+                return true;
+        return false;
+    }
+
+    private static bool IsAutomaticAuthorizationOrSignatureFailure(Exception error)
+    {
+        for (Exception? cause = error; cause is not null; cause = cause.InnerException)
+            if (cause is UnauthorizedAccessException or System.Security.SecurityException or CryptographicException or
+                System.Security.Authentication.AuthenticationException or DeviceAuthenticationException ||
+                cause is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } ||
+                cause is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
                 return true;
         return false;
     }
