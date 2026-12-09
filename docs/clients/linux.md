@@ -133,6 +133,8 @@ uedt install-location adopt "$destination" --config "$config" --layout simple --
 
 설정 교체 뒤 검증을 마치기 전에 런처가 종료되면, 다음에 같은 설정을 읽는 명령에서 원래 설정을 복구합니다. `RECOVERED`와 함께 표시되는 로그 경로에서 복구 기록을 확인하세요. 설정을 다른 작업이 변경해 자동 복구를 완료할 수 없으면 보호된 전환 기록과 원래 설정을 보관하고 경로를 표시합니다.
 
+같은 계정의 조회는 공유 잠금으로 함께 진행할 수 있습니다. 다른 작업이 설정 전환 또는 복구 중이면 조회는 최대 10초 동안 다시 시도합니다. 대기 시간 초과가 표시되면 그 작업이 끝난 뒤 다시 조회하세요.
+
 ```bash
 uedt install-location show --config "$config"
 uedt doctor --verify-install --config "$config"

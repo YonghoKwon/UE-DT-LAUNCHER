@@ -34,6 +34,25 @@ if (args is ["--probe-protected-bundle-child", var bootstrap, var slotDirectory]
 
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
+if (OperatingSystem.IsLinux() && args is ["--repeat-adoption-show", var settingsPath, var expectedInstall])
+{
+    var originalOutput = Console.Out;
+    using var captured = new StringWriter();
+    Console.SetOut(captured);
+    try
+    {
+        for (var index = 0; index < 100; index++)
+        {
+            if (await UeDtLauncher.Program.MainAsync(["install-location", "show", "--config", settingsPath]) != 0 ||
+                !captured.ToString().Contains(expectedInstall, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Install location read {index + 1} failed.");
+            captured.GetStringBuilder().Clear();
+        }
+    }
+    finally { Console.SetOut(originalOutput); }
+    Console.WriteLine("100 verified CLI reads");
+    return 0;
+}
 if (OperatingSystem.IsLinux() && args.Length > 2 && args[0] == "--kill-adoption-at")
 {
     LinuxAdoptionStage.TestBoundary.Value = phase =>

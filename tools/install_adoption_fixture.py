@@ -3,11 +3,13 @@
 import fcntl
 import json
 import os
+from os import open as open_directory_fd
 from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
+import time
 
 from gui_download_proxy import DownloadProxy
 
@@ -316,6 +318,39 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         results.append(mode)
 
     if crash_fixture:
+        area, cfg = setup("concurrent-completed-queries")
+        destination = area / "empty"
+        adopt(cfg, destination, apply=True)
+        store = transition_store(area)
+        directory_lock = open_directory_fd(store, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # Both readers must work while a third reader holds a shared directory lock.
+            fcntl.flock(directory_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            argv = [crash_fixture, "--repeat-adoption-show", str(cfg), str(destination)]
+            readers = [subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                       for _ in range(2)]
+            try:
+                outputs = [reader.communicate(timeout=35) for reader in readers]
+                assert all(reader.returncode == 0 for reader in readers), outputs
+                assert all(stdout.strip() == b"100 verified CLI reads" for stdout, _ in outputs), outputs
+            finally:
+                for reader in readers:
+                    if reader.poll() is None:
+                        reader.kill()
+                        reader.wait(timeout=10)
+
+            fcntl.flock(directory_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            started = time.monotonic()
+            blocked = subprocess.run([launcher, "install-location", "show", "--config", str(cfg)],
+                                     capture_output=True, text=True, encoding="utf-8", timeout=20, env=env)
+            elapsed = time.monotonic() - started
+            assert blocked.returncode == 1 and 9.5 <= elapsed < 17, (elapsed, blocked.stderr)
+            assert "설정 잠금 대기 시간(10초)" in blocked.stderr, blocked.stderr
+        finally:
+            os.close(directory_lock)
+        assert str(destination) in run(launcher, "install-location", "show", "--config", cfg)
+        results.extend(("completed-200-parallel-cli-reads", "read-lock-timeout"))
+
         for layout in ("simple", "versioned"):
             area, cfg = setup("rollback-after-save-" + layout)
             destination = area / "empty"
@@ -368,7 +403,27 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                 after_crash = cfg.read_bytes()
                 assert (after_crash == prior) == (phase == "journal-pending")
 
-                if layout == "simple":
+                if phase == "journal-pending" and layout == "simple":
+                    lock = open_directory_fd(store, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        with subprocess.Popen([launcher, "--portable-install-info", "--config", str(cfg)], env=env,
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as reader:
+                            try:
+                                time.sleep(0.65)
+                                assert reader.poll() is None
+                                fcntl.flock(lock, fcntl.LOCK_UN)
+                                stdout, stderr = reader.communicate(timeout=15)
+                                assert reader.returncode == 0 and json.loads(stdout)["schemaVersion"] == 1
+                                result = (stdout + stderr).decode("utf-8")
+                            finally:
+                                if reader.poll() is None:
+                                    reader.kill()
+                                    reader.wait(timeout=10)
+                    finally:
+                        os.close(lock)
+                    results.append("pending-recovery-lock-retry")
+                elif layout == "simple":
                     result = run(launcher, "--portable-install-info", "--config", cfg, include_stderr=True)
                 else:
                     result = run(launcher, "install-location", "show", "--config", cfg, include_stderr=True)
@@ -400,6 +455,7 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                 assert len(retained) == (1 if mode == "candidate" else 2)
             else:
                 assert output.startswith("OK ") and "설치 전환 작업 파일 보존" in output
+                assert "설치 폴더를 지우고 다시 설치하세요" in output
                 assert len(retained) == 2 and all(path.read_bytes() == prior for path in retained)
                 assert info(retained[0]) != info(retained[1])
                 doctor(cfg)

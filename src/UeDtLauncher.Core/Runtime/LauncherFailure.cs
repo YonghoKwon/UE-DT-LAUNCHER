@@ -22,6 +22,8 @@ public static class LauncherFailure
             if(ex is DeviceAuthenticationException authentication) return authentication.Code;
             if(ex is SigningKeyMismatchException) return "signing-key-mismatch";
             if(ex is ConfigurationAccessException) return "configuration-access-denied";
+            if(ex is PortableConfigurationReadTimeoutException) return "configuration-lock-timeout";
+            if(ex is PortableAdoptionJournalAccessException) return "adoption-journal-access-denied";
             if(ex is HttpStatusFailureException status) return status.Code;
             if(ex is NoPromotedReleaseException) return "no-promoted-release";
             if(ex is RuntimeDataException) return "runtime-data-unavailable";

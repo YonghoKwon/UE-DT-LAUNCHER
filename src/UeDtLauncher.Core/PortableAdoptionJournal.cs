@@ -7,6 +7,12 @@ using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
 
+internal sealed class PortableAdoptionJournalAccessException(Exception? inner = null)
+    : IOException("현재 계정에서 설치 전환 기록을 읽을 수 없습니다.", inner)
+{
+    internal const string ReinstallAdvice = "문제가 난 설치 폴더의 사용자 파일을 보관한 뒤 운영자가 해당 설치 폴더를 지우고 다시 설치하세요.";
+}
+
 // The directory lock serializes readers/recovery with publication. Both settings inodes
 // are also locked while the provisional settings are visible at the ordinary path.
 [SupportedOSPlatform("linux")]
@@ -36,6 +42,7 @@ internal sealed class PortableAdoptionJournal : IDisposable
     private string AnchoredConfig => Path.Combine(LinuxFileAccess.DirectoryHandlePath(parent), configName);
     private string AnchoredDirectory => LinuxFileAccess.DirectoryHandlePath(directory);
     private string Entry(string name) => Path.Combine(AnchoredDirectory, name);
+    internal bool HasJournal => Exists(Entry(JournalName));
     private static string Swap(Transition state) => "settings-" + state.Id;
     private static string Completed(Transition state) => "completed-" + state.Id;
     internal static string ProtectedDirectory(string physicalPath) => Path.Combine(Path.GetDirectoryName(physicalPath)!,
@@ -47,7 +54,7 @@ internal sealed class PortableAdoptionJournal : IDisposable
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
     }
 
-    internal static PortableAdoptionJournal Open(string logical, string physical, bool create)
+    internal static PortableAdoptionJournal Open(string logical, string physical, bool create, bool exclusive = true)
     {
         var path = ProtectedDirectory(physical);
         LauncherSlotPaths.WritableTree(path);
@@ -60,13 +67,16 @@ internal sealed class PortableAdoptionJournal : IDisposable
                 try { LinuxFileAccess.CreateDirectory(parent, Path.GetFileName(path), 0x1c0); }
                 catch (IOException error) when (error.InnerException is Win32Exception { NativeErrorCode: 17 }) { }
             }
-            var directory = LinuxFileAccess.OpenDirectory(parent, Path.GetFileName(path));
+            SafeFileHandle directory;
+            try { directory = LinuxFileAccess.OpenDirectory(parent, Path.GetFileName(path)); }
+            catch (IOException error) when (!create && error.InnerException is Win32Exception { NativeErrorCode: 13 })
+            { throw new PortableAdoptionJournalAccessException(error); }
             try
             {
                 var identity = LinuxFileAccess.Inspect(directory);
                 if (identity.Uid != LinuxFileAccess.EffectiveUserId || (identity.Mode & 0x3f) != 0)
-                    throw new IOException("설치 전환 기록 폴더의 소유자와 권한을 확인해 주세요.");
-                LinuxFileAccess.LockConfiguration(directory, exclusive: true);
+                    throw new PortableAdoptionJournalAccessException();
+                LinuxFileAccess.LockConfiguration(directory, exclusive);
                 var result = new PortableAdoptionJournal(logical, physical, parent, directory);
                 result.RequireDirectories();
                 return result;
@@ -154,7 +164,7 @@ internal sealed class PortableAdoptionJournal : IDisposable
             }
             catch (Exception restoreError)
             {
-                throw new IOException($"설정 전환 후 검증 실패 · 설정 되돌림 실패 · 작업 기록 {directoryPath} · {restoreError.Message}",
+                    throw new IOException($"설정 전환 후 검증 실패 · 설정 되돌림 실패 · 작업 기록 {directoryPath} · {restoreError.Message} · {PortableAdoptionJournalAccessException.ReinstallAdvice}",
                     new AggregateException(verificationError, restoreError));
             }
             throw new IOException($"설정 전환 검증 실패 · 원래 설정으로 되돌렸습니다. {verificationError.Message}",
@@ -247,7 +257,7 @@ internal sealed class PortableAdoptionJournal : IDisposable
     }
 
     private void ReportRetained(string name) =>
-        Console.Error.WriteLine($"설치 전환 작업 파일 보존 · path={SafeLine(Path.Combine(directoryPath, name))}");
+        Console.Error.WriteLine($"설치 전환 작업 파일 보존 · path={SafeLine(Path.Combine(directoryPath, name))} · 설치에 문제가 있으면 {PortableAdoptionJournalAccessException.ReinstallAdvice}");
 
     private FileStream Publish(string name, byte[] bytes)
     {

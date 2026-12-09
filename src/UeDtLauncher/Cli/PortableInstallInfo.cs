@@ -42,6 +42,17 @@ public static partial class Program
             }, JsonFiles.Options));
             return 0;
         }
+        catch (PortableConfigurationReadTimeoutException error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+        catch (PortableAdoptionJournalAccessException error)
+        {
+            var guidance = LauncherGuidance.For(error);
+            Console.Error.WriteLine($"{guidance.Message} {guidance.NextAction}");
+            return 1;
+        }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             Console.Error.WriteLine("Portable install probe failed. Check the Linux x64 build and the portable configuration.");
