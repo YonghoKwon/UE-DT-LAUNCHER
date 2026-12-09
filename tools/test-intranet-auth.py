@@ -351,8 +351,11 @@ http {{
                 runtime = client / "state" / "demo" / "prod" / "stable" / version / platform / "runtime-state.json"
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
-                    if runtime.exists() and json.loads(runtime.read_text(encoding='utf-8'))["state"] == 0:
-                        break
+                    try:
+                        if read_runtime(runtime)["state"] == 0:
+                            break
+                    except FileNotFoundError:
+                        pass
                     time.sleep(0.05)
                 else:
                     raise RuntimeError("Supervised payload did not complete")

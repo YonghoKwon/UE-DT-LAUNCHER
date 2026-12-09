@@ -20,5 +20,10 @@ exec bash -c '
         uedt_error run 2 - "승인 ZIP의 설치기와 동봉 오류 표시 모듈을 확인하세요."
         exit 2
     fi
+    # Keep the launcher connected to the terminal for in-place progress updates.
+    # The launcher and installer report interactive failures through their own logs.
+    if [[ -t 1 ]]; then
+        exec python3 -B "$here/install-linux-portable.py" --run "$@"
+    fi
     uedt_run run python3 -B "$here/install-linux-portable.py" --run "$@"
 ' uedt-run "$(dirname -- "$script")" "$@"

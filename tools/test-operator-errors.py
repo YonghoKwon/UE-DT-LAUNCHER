@@ -19,7 +19,8 @@ SCRIPTS = REPO / "scripts"
 SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture-signing",
            "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url",
            "fixture-escaped", "fixture-cli-pass", "fixture-wrapped", "fixture-can't split tail",
-           "fixture-basic-after-short-token", "fixture-declared-repeat")
+           "fixture-basic-after-short-token", "fixture-declared-repeat",
+           "FIXTURE-RETRY", "FIXTURE-RETRY with spaces")
 SECRET_LINES = [
     "Authorization: Basic " + SECRETS[0],
     'passphrase = "' + SECRETS[1] + '"',
@@ -64,9 +65,21 @@ def call(args, rc, stage, env, diagnostic=None, expect_log=None):
     return run.stdout
 
 
+def assignment_fixture(root):
+    detail = root / "assignments.log"
+    original = ("passphrase=FIXTURE-RETRY operation=verify\nretry FIXTURE-RETRY\n"
+                'token="FIXTURE-RETRY with spaces" operation=verify\nretry FIXTURE-RETRY with spaces\n')
+    detail.write_text(original, encoding="utf-8")
+    return detail, original
+
+
 def linux(root, env, detail):
     blocks = import_module("operator-error-blocks")
     helpers = blocks.bash_helpers()
+    assignments, original = assignment_fixture(root)
+    call(["bash", "-c", helpers + '\nuedt_error verify 47 "$1"; exit 47', "_", str(assignments)],
+         47, "verify", env, "operation=verify", expect_log="passphrase=<redacted> operation=verify")
+    assert assignments.read_text(encoding="utf-8") == original
     fake = root / "fail.py"
     fake.write_text("import sys\nsys.stderr.buffer.write(open(sys.argv[1], 'rb').read())\nsys.exit(47)\n",
                     encoding="utf-8")
@@ -179,7 +192,8 @@ def check_unterminated_prompt(root, runner, env):
     import pty
     import select
     prompt = root / "prompt"
-    prompt.write_text("#!/bin/sh\nprintf 'answer now> ' >&2\nread -r answer\n[ \"$answer\" = yes ]\n", encoding="ascii")
+    prompt.write_text("#!/bin/sh\n[ -t 1 ] || exit 77\nprintf 'answer now> ' >&2\nread -r answer\n[ \"$answer\" = yes ]\n",
+                      encoding="ascii")
     prompt.chmod(0o700)
     master, slave = pty.openpty()
     with subprocess.Popen(["sh", runner, str(prompt)], stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
@@ -256,6 +270,10 @@ def windows(root, env, detail):
     windows_env = dict(env, UEDT_ERROR_LOG=str(detail), UEDT_ERROR_HELPER=str(SCRIPTS / "operator-error.ps1"))
     powershell = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     call([*powershell, str(script)], 47, "verify", windows_env, "핵심 오류")
+    assignments, original = assignment_fixture(root)
+    call([*powershell, str(script)], 47, "verify", dict(windows_env, UEDT_ERROR_LOG=str(assignments)),
+         "operation=verify", expect_log="passphrase=<redacted> operation=verify")
+    assert assignments.read_text(encoding="utf-8") == original
     # A collision forces the copy to fail. The wrapper still returns the child code.
     shared = detail.with_name(detail.name + ".share.log")
     saved = shared.read_bytes()
