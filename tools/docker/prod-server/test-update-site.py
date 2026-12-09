@@ -196,7 +196,22 @@ def check_pinned_permissions(site, work):
     print("PASS permission repair refused a replaced parent and preserved both modes")
 
 
-def check_quick_capacity(entry, state_file):
+def failed_log(output, label, modern):
+    lines = output.splitlines()
+    if not modern:
+        line = next(line for line in lines if line.startswith("❌ " + label + " ·"))
+        return Path(line.rsplit(" · ", 1)[1])
+    start = lines.index("===== 오류 (이 부분을 복사해서 전달) =====")
+    end = lines.index("===== 끝 =====", start)
+    block = lines[start:end + 1]
+    assert 5 <= len(block) <= 15 and block[1].startswith("단계: " + label + "   종료 코드: "), output
+    assert block[-2].startswith("로그: ") and block[2].startswith("원인: "), output
+    path = Path(block[-2][4:])
+    assert path.is_absolute() and path.is_file(), output
+    return path
+
+
+def check_quick_capacity(entry, state_file, modern):
     config = Path("/dt/config/server.json")
     original = config.read_bytes()
     recorded = state_file.read_bytes()
@@ -205,8 +220,7 @@ def check_quick_capacity(entry, state_file):
         critical["diskWarning"] = {"warnUsedPercent": 0, "criticalUsedPercent": 1}
         config.write_text(json.dumps(critical), encoding="utf-8")
         output = terminal_run(entry, [], False)
-        verdict = next(line for line in output.splitlines() if line.startswith("❌ 반영 후 확인 ·"))
-        log = Path(verdict.rsplit(" · ", 1)[1]).read_text(encoding="utf-8")
+        log = failed_log(output, "반영 후 확인", modern).read_text(encoding="utf-8")
         assert "FAIL Disk /dt" in log and "used-percent-critical" in log
         assert state_file.read_bytes() == recorded
     finally:
@@ -262,8 +276,11 @@ def main(first_bundle, archive):
             site.write_bytes(packed.extractfile(BUNDLE + "/update-site.py").read())
             has_cleanup = BUNDLE + "/tools/uedt-clean-logs" in packed.getnames()
             has_values = BUNDLE + "/site_values.py" in packed.getnames()
+            modern_errors = BUNDLE + "/operator_error.py" in packed.getnames()
             if has_values:
                 (work / "site_values.py").write_bytes(packed.extractfile(BUNDLE + "/site_values.py").read())
+            if modern_errors:
+                (work / "operator_error.py").write_bytes(packed.extractfile(BUNDLE + "/operator_error.py").read())
         bin_dir = home / "bin"
         if has_cleanup:
             bin_dir.mkdir(exist_ok=True)
@@ -321,12 +338,20 @@ def main(first_bundle, archive):
                 for operation in ("preflight", "apply", "verify", "rollback"):
                     for overrides in ({"version": PREVIOUS}, {"sha256": "0" * 64}):
                         stale = terminal_run(with_guide_values(operation, overrides), [], False, login_env)
-                        assert stale.strip() == "값 세팅 블록부터 실행", stale
+                        if modern_errors:
+                            failed_log(stale, "values", True)
+                            assert "원인: 값 세팅 블록부터 실행" in stale, stale
+                        else:
+                            assert stale.strip() == "값 세팅 블록부터 실행", stale
                         assert not state_file.exists()
                 guide_without_file = with_guide_values("verify")
                 value_file.unlink()
                 missing = terminal_run(guide_without_file, [], False, login_env)
-                assert missing.strip() == "값 세팅 블록부터 실행", missing
+                if modern_errors:
+                    failed_log(missing, "values", True)
+                    assert "원인: 값 세팅 블록부터 실행" in missing, missing
+                else:
+                    assert missing.strip() == "값 세팅 블록부터 실행", missing
                 work.chmod(0o702)
                 try:
                     shared = terminal_run(with_guide_values("preflight"), [], False, login_env)
@@ -410,7 +435,8 @@ def main(first_bundle, archive):
             foreign.rename(root_backup)
             foreign_mode = root_backup.stat().st_mode
             denied = terminal_run(wizard, [], False)
-            assert "❌ 운영 계정과 로그" in denied and str(root_backup) in denied and "ls -ld --" in denied
+            failed_log(denied, "운영 계정과 로그", modern_errors)
+            assert str(root_backup) in denied and "ls -ld --" in denied
             assert root_backup.stat().st_mode == foreign_mode and root_backup.stat().st_uid != os.getuid()
             root_backup.rename(foreign)
             target = work / "linked-backup"
@@ -418,7 +444,8 @@ def main(first_bundle, archive):
             target.chmod(0o777)
             root_backup.symlink_to(target, target_is_directory=True)
             denied = terminal_run(wizard, [], False)
-            assert "❌ 운영 계정과 로그" in denied and str(root_backup) in denied and root_backup.is_symlink()
+            failed_log(denied, "운영 계정과 로그", modern_errors)
+            assert str(root_backup) in denied and root_backup.is_symlink()
             assert stat.S_IMODE(target.stat().st_mode) == 0o777
             root_backup.unlink()
             root_backup.mkdir()
@@ -428,7 +455,8 @@ def main(first_bundle, archive):
             package.rename(moved_package)
             package.symlink_to(moved_package)
             denied = terminal_run(entry, [], False)
-            assert "❌ 업로드 확인과 권한 정리" in denied and str(package) in denied and package.is_symlink()
+            failed_log(denied, "업로드 확인과 권한 정리", modern_errors)
+            assert str(package) in denied and package.is_symlink()
             package.unlink()
             moved_package.rename(package)
         if os.environ.get("UE_DT_SITE_REHEARSAL_CLEAN") == "1":
@@ -442,7 +470,7 @@ def main(first_bundle, archive):
                            (root, logs, safe_old.parent, safe_old, root_backup))
             check_overview_guide()
             if os.environ.get("UE_DT_SITE_PERMISSIONS") == "1":
-                check_quick_capacity(entry, state_file)
+                check_quick_capacity(entry, state_file, modern_errors)
             verify_rollback(output, state, previous)
             check_password_logs()
             print("PASS 부트스트랩 한 번 실행으로 9단계 완료")
@@ -450,9 +478,8 @@ def main(first_bundle, archive):
 
         def fail_step(number, label, command, input_lines=()):
             output = terminal_run(command, input_lines, False)
-            assert "❌ " + label + " · " in output, output
             assert (state()["completed"] if state_file.exists() else 0) == (number - 1 if number >= 5 else 0)
-            log_path = Path(next(line for line in output.splitlines() if line.startswith("❌ ")).rsplit(" · ", 1)[1])
+            log_path = failed_log(output, label, modern_errors)
             check_password_logs(log_path)
             print("PASS 단계 {} 실패 및 완료 지점 보존".format(number))
             return output

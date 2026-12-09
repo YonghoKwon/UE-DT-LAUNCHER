@@ -471,10 +471,7 @@ def verify_temp_path(root):
         assert safe_link.resolve() == slot
         assert env["TMPDIR"] == str(safe.resolve())
 
-    # Match direct script execution, which resolves the approved sibling helper
-    # from the installer's directory before other Python modules.
-    with patch.object(sys, "path", [str(Path(INSTALLER).parent)] + sys.path):
-        runner = runpy.run_path(INSTALLER)["run_launcher"]
+    runner = runpy.run_path(INSTALLER)["run_launcher"]
     with patch.dict(os.environ, {"TMPDIR": str(safe_link)}):
         with patch("os.execvpe", side_effect=replace_link_before_exec) as launch:
             runner([str(RUNNER), "--build-info"])

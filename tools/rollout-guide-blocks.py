@@ -237,6 +237,25 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
             version, commit, version, commit))
 
 
+def linux_cleanup(version, commit):
+    return error_blocks.guarded_bash("""(
+{}
+  launcher=${{values%%$'\\n'*}}
+  config=${{values#*$'\\n'}}
+  uedt_run launcher python3 -I -B - "$launcher" "$config" <<'UEDT_PATHS'
+{}UEDT_PATHS
+  rc=$?
+  if (( rc != 0 )); then exit "$rc"; fi
+  active=$(uedt_run active-path "$launcher" --active-launcher-path --config "$config") || exit $?
+  if ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
+          "${{active##*/}}" = "${{launcher##*/}}" ]]; then
+    uedt_error active-path 1 - '검증된 활성 런처 경로를 찾지 못했습니다.'
+    exit 1
+  fi
+  "$active" log clean --config "$config"
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD))
+
+
 WINDOWS_UPDATE = r"""& {
 __UEDT_REPORTER__
     $ErrorActionPreference = 'Stop'

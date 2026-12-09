@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import secrets
 import shlex
 import shutil
@@ -17,7 +18,10 @@ import subprocess
 import sys
 import tarfile
 
-from operator_error import ArgumentParser, exit_code, report
+operator_error = runpy.run_path(str(Path(__file__).resolve().with_name("operator_error.py")))
+ArgumentParser = operator_error["ArgumentParser"]
+exit_code = operator_error["exit_code"]
+report = operator_error["report"]
 
 
 LAUNCHER = "UeDtLauncher"

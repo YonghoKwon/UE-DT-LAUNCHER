@@ -35,6 +35,11 @@ def normalized_scripts(stage):
             if content.count(fallback) != 1:
                 raise ValueError("Operator error helper placeholder differs in " + name)
             content = content.replace(fallback, error_blocks.bash_helpers().encode("utf-8"))
+        if name == "tools/uedt-clean-logs":
+            fallback = b'report = runpy.run_path(str(Path(__file__).resolve().parents[4] / "scripts/operator_error.py"))["report"]'
+            if content.count(fallback) != 1:
+                raise ValueError("Operator error helper placeholder differs in " + name)
+            content = content.replace(fallback, error_blocks.python_helper_library().encode("utf-8"))
         dest.write_bytes(content)
         dest.chmod(0o755 if dest.suffix == ".sh" or dest.parent.name == "tools" else 0o644)
     for name in ("dt-setup.sh", "dt-setup.py", "dt-setup-cron.py", "dt_setup_guard.py", "site_values.py",

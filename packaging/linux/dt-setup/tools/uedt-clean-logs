@@ -2,8 +2,11 @@
 """Compatibility entry point for the installed server's log cleaner."""
 
 import os
+from pathlib import Path
+import runpy
 import sys
 
+report = runpy.run_path(str(Path(__file__).resolve().parents[4] / "scripts/operator_error.py"))["report"]
 
 SERVER = "/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
 CONFIG = "/dt/config/server.json"
@@ -15,10 +18,8 @@ def main():
         return 0
     try:
         os.execv(SERVER, [SERVER, "log", "clean", "--checks-only", "--config", CONFIG] + sys.argv[1:])
-    except OSError:
-        print("설치된 배포 서버와 설정 경로를 확인하세요.", file=sys.stderr)
-        print("FAIL reason=server-path log=-")
-        return 1
+    except OSError as error:
+        return report("log-clean", 1, reason="설치된 배포 서버와 설정 경로를 확인하세요.", error=error)
 
 
 if __name__ == "__main__":

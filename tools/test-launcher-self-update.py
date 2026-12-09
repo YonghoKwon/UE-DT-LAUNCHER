@@ -384,6 +384,7 @@ def main():
         script = (
             "if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 91 }\n"
             "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+            "$ProgressPreference = 'SilentlyContinue'\n"
             "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force\n"
             "$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name\n"
             "& $env:UEDT_FIXTURE_SCRIPT -Account $account -Launcher $env:UEDT_FIXTURE_LAUNCHER "

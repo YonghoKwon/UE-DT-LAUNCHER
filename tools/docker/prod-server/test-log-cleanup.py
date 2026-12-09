@@ -61,9 +61,16 @@ def confirm(command, answer, before_answer=lambda: None):
 def unattended(command, yes):
     result = subprocess.run(command + (["--yes"] if yes else []), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=20)
-    assert len(result.stdout.splitlines()) == 1, result.stdout
     assert result.returncode == (0 if yes else 2), (result.stdout, result.stderr)
-    assert result.stdout.startswith("OK removed=" if yes else "FAIL reason=terminal-required "), result.stdout
+    if yes:
+        assert len(result.stdout.splitlines()) == 1 and result.stdout.startswith("OK removed="), result.stdout
+    else:
+        lines = result.stderr.splitlines()
+        header = lines.index("===== 오류 (이 부분을 복사해서 전달) =====")
+        block = lines[header:]
+        assert not result.stdout and 5 <= len(block) <= 15, (result.stdout, result.stderr)
+        assert block[1] == "단계: log-clean   종료 코드: 2" and "대화형 터미널" in block[2]
+        assert block[-2].startswith("로그: ") and Path(block[-2][4:]).is_file() and block[-1] == "===== 끝 ====="
     return result.stdout
 
 

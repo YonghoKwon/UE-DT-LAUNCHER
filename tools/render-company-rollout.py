@@ -223,6 +223,7 @@ def render(version, tag, commit, records, site=None):
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
         "LINUX_UPDATE": blocks.linux_update(version, commit),
+        "LINUX_CLEANUP": blocks.linux_cleanup(version, commit),
         "WINDOWS_VALUES": "\n\n".join(windows_values),
         "WINDOWS_SETUP_VALUES": "$UedtSetup = " + blocks.powershell_guard("windows-setup-values", r"""
         [pscustomobject]@{

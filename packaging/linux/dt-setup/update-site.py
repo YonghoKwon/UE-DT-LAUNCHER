@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Apply one approved company update and retain the receipts needed to resume it."""
 
-import argparse
 from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import fcntl
@@ -22,6 +21,7 @@ import tempfile
 import time
 import traceback
 import uuid
+from functools import lru_cache
 
 
 ARCHIVE = "ue-dt-server-rhel84.tar.gz"
@@ -53,6 +53,21 @@ ROLLBACK_PROGRESS = (STEPS[0], "서버 원복 사전 점검", "서버 원복과 
 
 class UpdateError(Exception):
     pass
+
+
+class CommandError(UpdateError):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = 128 - code if code < 0 else code
+
+
+@lru_cache(maxsize=1)
+def error_tools():
+    return runpy.run_path(str(Path(__file__).resolve().with_name("operator_error.py")))
+
+
+def report_error(stage, code, log=None, reason=None, error=None):
+    return error_tools()["report"](stage, code, log, reason, error)
 
 
 def require(condition, message):
@@ -368,7 +383,8 @@ class SiteUpdate:
             self.log.buffer.write(result.stdout)
             self.log.buffer.flush()
         print("exit {}".format(result.returncode), file=self.log, flush=True)
-        require(result.returncode in allowed, reason)
+        if result.returncode not in allowed:
+            raise CommandError(reason, result.returncode)
         return result
 
     def json_command(self, args, reason):
@@ -432,17 +448,18 @@ class SiteUpdate:
                         if isinstance(error, OSError) and error.filename:
                             reason += " · " + str(error.filename)
                     log_path = self.log_path
+                    self.log.flush()
                     if Path(log_path).parent != self.logs:
-                        self.log.flush()
                         if self.args.site_values is None:
-                            fd, log_path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
-                            with os.fdopen(fd, "wb") as failure:
-                                with open(self.log_path, "rb") as detail:
+                            try:
+                                fd, retained = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
+                                with os.fdopen(fd, "wb") as failure, open(self.log_path, "rb") as detail:
                                     shutil.copyfileobj(detail, failure)
-                        else:
-                            log_path = self.log_path
-                    print("❌ {} · {} · {}".format(label, clean(reason), clean(log_path)), file=sys.stderr)
-                    raise SystemExit(1)
+                                log_path = retained
+                            except OSError:
+                                pass
+                    rc = error.code if isinstance(error, CommandError) else 130 if isinstance(error, KeyboardInterrupt) else 1
+                    raise SystemExit(report_error(label, rc, log_path, reason, error))
             if inline:
                 render(True, "\n")
             if show:
@@ -1064,7 +1081,7 @@ class SiteUpdate:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="회사 서버 반영과 원복")
+    parser = error_tools()["ArgumentParser"](description="회사 서버 반영과 원복")
     parser.add_argument("operation", choices=("preflight", "apply", "verify", "rollback"))
     parser.add_argument("--site-values", type=Path)
     parser.add_argument("--expect", nargs=2, metavar=("VERSION", "SHA256"),
@@ -1088,11 +1105,10 @@ def main():
         try:
             values = module["load_site_values"](args.site_values, ("server",), private=args.expect is not None)["server"]
         except module["SiteValuesError"] as error:
-            print("값 세팅 블록부터 실행" if args.expect is not None else "❌ " + str(error), file=sys.stderr)
-            return 2
+            reason = "값 세팅 블록부터 실행" if args.expect is not None else str(error)
+            return report_error("values", 2, reason=reason, error=error)
         if args.expect is not None and args.expect != [values["version"], values["sha256"]]:
-            print("값 세팅 블록부터 실행", file=sys.stderr)
-            return 2
+            return report_error("values", 2, reason="값 세팅 블록부터 실행")
         args.version = values["version"]
         args.sha256 = values["sha256"]
         args.archive = Path(values["archive"])
@@ -1127,15 +1143,18 @@ def main():
                         safe_path(preview_path, is_directory=True)
                         update.preview_bundle = preview_path / BUNDLE
                         update.apply()
-    except (UpdateError, OSError, KeyboardInterrupt) as error:
-        fd, path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            traceback.print_exc(file=stream)
+    except (Exception, KeyboardInterrupt) as error:
+        path = None
+        try:
+            fd, path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                traceback.print_exc(file=stream)
+        except OSError:
+            pass
         reason = str(error) if isinstance(error, UpdateError) else "로그 폴더, 실행 권한 또는 중복 실행을 확인하세요."
         if isinstance(error, OSError) and error.filename:
             reason += " · " + str(error.filename)
-        print("❌ {} · {} · {}".format(STEPS[0], clean(reason), clean(path)), file=sys.stderr)
-        return 1
+        return report_error(STEPS[0], 130 if isinstance(error, KeyboardInterrupt) else 1, path, reason, error)
     return 0
 
 
@@ -1162,14 +1181,17 @@ def run_site_values(args):
                 else:
                     update.step(args.operation, update.preflight if args.operation == "preflight" else update.verify)
             print("✅ {} · 로그 {}".format(args.operation, clean(str(update.log_dir))))
-    except (UpdateError, OSError, KeyboardInterrupt) as error:
+    except (Exception, KeyboardInterrupt) as error:
         message = str(error) if isinstance(error, UpdateError) else "현재 폴더, 권한과 중복 실행을 확인하세요."
+        path = None
         if log_dir is not None:
-            with (log_dir / "error.log").open("x", encoding="utf-8") as stream:
-                traceback.print_exc(file=stream)
-            message += " · 로그 " + str(log_dir)
-        print("❌ {} · {}".format(args.operation, clean(message)), file=sys.stderr)
-        return 1
+            try:
+                path = log_dir / "error.log"
+                with path.open("x", encoding="utf-8") as stream:
+                    traceback.print_exc(file=stream)
+            except OSError:
+                pass
+        return report_error(args.operation, 130 if isinstance(error, KeyboardInterrupt) else 1, path, message, error)
     return 0
 
 

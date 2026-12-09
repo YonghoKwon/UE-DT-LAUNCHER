@@ -16,6 +16,10 @@ def bash_helpers():
                          python + "\nUEDT_OPERATOR_ERROR")
 
 
+def python_helper_library():
+    return (SCRIPTS / "operator_error.py").read_text(encoding="utf-8").split('\nif __name__ == "__main__":', 1)[0]
+
+
 def powershell_helper():
     return "$writeUedtError = {\n" + (SCRIPTS / "operator-error.ps1").read_text(encoding="utf-8") + "}"
 

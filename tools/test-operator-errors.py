@@ -79,6 +79,26 @@ def linux(root, env, detail):
     call(["bash", str(bundle / "dt-setup.sh"), "check", "--config", str(root / "absent.conf")],
          1, "check", env, "FileNotFoundError")
     call(["bash", str(bundle / "prepare-server-bundle.sh")], 1, "prepare", env, "승인된 SHA-256")
+    call([sys.executable, "-I", "-B", str(bundle / "update-site.py"), "preflight", "--site-values",
+          str(root / "absent.json"), "--expect", "1.1.7", "a" * 64], 2, "values", env, "값 세팅 블록")
+    call([sys.executable, "-B", str(bundle / "tools/uedt-clean-logs")], 1, "log-clean", env, "설치된 배포 서버")
+    launcher_scripts = root / "portable"
+    launcher_scripts.mkdir()
+    for name in ("uedt-clean-logs", "operator-error.sh", "operator_error.py"):
+        (launcher_scripts / name).write_bytes((SCRIPTS / name).read_bytes().replace(b"\r\n", b"\n"))
+    call(["bash", str(launcher_scripts / "uedt-clean-logs"), str(root / "absent-launcher")],
+         2, "log-clean", env, "활성 Linux 런처")
+
+    step = root / "site-step.py"
+    step.write_text(
+        "import runpy, sys\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
+        "site = runpy.run_path(sys.argv[1])\nlog = Path(sys.argv[2])\n"
+        "update = site['SiteUpdate'](SimpleNamespace(version='1.1.7', operation='apply', site_values=True), log)\n"
+        "update.step('install-check', lambda: update.command([sys.executable, '-c', sys.argv[3]], '외부 명령 오류'))\n",
+        encoding="utf-8")
+    command = "import sys; sys.stderr.write('Authorization: Basic fixture-auth\\n'); sys.exit(47)"
+    call([sys.executable, "-B", str(step), str(bundle / "update-site.py"), str(root), command],
+         47, "install-check", env, "외부 명령 오류")
 
     guide = import_module("rollout-guide-blocks")
     paste = guide.linux_update("1.1.7", "a" * 40)
