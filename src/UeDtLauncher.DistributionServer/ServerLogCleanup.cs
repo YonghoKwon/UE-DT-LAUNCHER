@@ -31,18 +31,24 @@ internal static partial class ServerLogCleanup
     private static LogFileCleanup.Preview Preview(string home, LogCleanupCommand.Options options, string fallback, string store, bool checksOnly)
     {
         var policy = new LauncherLogPaths(protectedRoots: [store, "/dt/publish"], accountHome: home);
-        var inventory = new LogFileCleanup.Inventory(policy.AllowsFile);
+        var inventory = new LogFileCleanup.Inventory(policy.AllowsFile, policy.FindMountNotice);
         var logs = Path.Combine(home, "uedt-update-logs");
+        var mount = policy.FindMountNotice(logs) ?? (checksOnly ? null : policy.FindMountNotice(fallback));
+        if (mount is not null)
+        {
+            inventory.Skip(mount);
+            return inventory.Plan();
+        }
         var receipt = Path.Combine(logs, "log-cleanup");
         if (!policy.AllowsDirectory(receipt)) receipt = null;
         var protectedLogs = !policy.AllowsDirectory(logs);
-        KeepRecent(inventory, inventory.Read(home, CheckName().IsMatch)
+        KeepRecent(inventory, inventory.Read(home, CheckName().IsMatch, checkMount: false)
             .Concat(protectedLogs ? [] : inventory.Read(Path.Combine(logs, "checks"), CheckName().IsMatch)), options.Keep);
         if (receipt is not null) inventory.Add(receipt, LogFileCleanup.ReceiptName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
         if (checksOnly) return inventory.Plan() with { ReceiptDirectory = receipt };
         if (policy.AllowsDirectory(fallback))
             inventory.Add(fallback, LogFileCleanup.IsCrashName, options.Keep, LogFileCleanup.MinimumAge);
-        inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
+        inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge, checkMount: false);
         var releases = new List<(string Path, ReleaseState? State)>();
         if (!protectedLogs && Directory.Exists(logs))
         {
@@ -72,6 +78,11 @@ internal static partial class ServerLogCleanup
             if (!ScratchName().IsMatch(Path.GetFileName(folder)) || !policy.AllowsDirectory(folder)) continue;
             try
             {
+                if (policy.FindMountNotice(folder) is { } scratchMount)
+                {
+                    inventory.Skip(scratchMount);
+                    break;
+                }
                 var snapshot = LogFileCleanup.ReadApprovedScratch(folder, approved);
                 if (snapshot.Entries.All(entry => DateTimeOffset.UtcNow -
                         DateTimeOffset.FromUnixTimeSeconds(entry.Stamp.ModifiedSeconds) >= LogFileCleanup.MinimumAge))
@@ -83,7 +94,7 @@ internal static partial class ServerLogCleanup
         var plan = inventory.Plan();
         return plan with
         {
-            Scratch = scratch.ToArray(), ReceiptDirectory = receipt,
+            Scratch = inventory.MountBlocked ? [] : scratch.ToArray(), ReceiptDirectory = receipt,
             SharedGuard = plan.Items.Any(item => item.Path.StartsWith(Path.Combine(logs, "release-"),
                 StringComparison.Ordinal)) ? "/dt/publish" : null
         };

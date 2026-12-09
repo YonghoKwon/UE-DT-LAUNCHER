@@ -42,9 +42,10 @@ public sealed partial class MainWindow
                     {
                         using var file = WindowsPathLease.OpenBoundFile(path);
                         var disk = JsonSerializer.Deserialize<LauncherConfig>(file, JsonFiles.Options);
-                        return disk is not null && LauncherLogPaths.SameSelection(config, disk, path)
-                            ? LogFileCleanup.Apply(captured with { Refresh = () => Program.PreviewLauncherLogCleanup(disk, path) })
-                                .ToString() : changed;
+                        if (disk is null || !LauncherLogPaths.SameSelection(config, disk, path)) return changed;
+                        var current = Program.PreviewLauncherLogCleanup(disk, path);
+                        return current.Notices?.Contains(LogMountBoundary.Notice) == true ? LogMountBoundary.Notice :
+                            LogFileCleanup.Apply(captured with { Refresh = () => current }).ToString();
                     });
             }
             catch (Exception error) when (LogFileCleanup.Inaccessible(error) || error is JsonException) { feedback.Text = changed; }

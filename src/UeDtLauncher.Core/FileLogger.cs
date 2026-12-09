@@ -130,8 +130,14 @@ public sealed class FileLogger
                 .Select(path => new FileInfo(path)).ToArray();
             if (candidates.All(file => file.LastWriteTime >= cutoff) &&
                 candidates.Sum(file => file.Length) <= MaxDirectoryBytes) return;
-            if (!new LauncherLogPaths(config, configPath).AllowsDirectory(_logDir)) return;
-            var inventory = new LogFileCleanup.Inventory();
+            var scope = new LauncherLogPaths(config, configPath);
+            if (scope.FindMountNotice(_logDir) is { } notice)
+            {
+                Console.Error.WriteLine(notice);
+                return;
+            }
+            if (!scope.AllowsDirectory(_logDir)) return;
+            var inventory = new LogFileCleanup.Inventory(scope.AllowsFile, scope.FindMountNotice);
             var files = inventory.Read(_logDir, LogFileCleanup.IsRotationName);
             var total = candidates.Sum(file => file.Length);
             foreach (var generation in files.GroupBy(file => file.Generation).OrderBy(group => group.Max(file => file.Modified)))
@@ -141,7 +147,13 @@ public sealed class FileLogger
                 inventory.Include(generation);
                 total -= generation.Sum(file => file.Bytes);
             }
-            _ = LogFileCleanup.Apply(inventory.Plan());
+            var plan = inventory.Plan();
+            if (inventory.MountBlocked) Console.Error.WriteLine(LogMountBoundary.Notice);
+            else _ = LogFileCleanup.Apply(plan with
+            {
+                Refresh = () => scope.FindMountNotice(_logDir) is { } changed
+                    ? new([], 0, 0, Notices: [changed]) : plan
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }

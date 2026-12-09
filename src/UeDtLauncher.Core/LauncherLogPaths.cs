@@ -3,6 +3,7 @@ namespace UeDtLauncher;
 internal sealed class LauncherLogPaths
 {
     private readonly string[] _protected;
+    private readonly string[] _installationRoots;
     private readonly Lazy<LogDirectoryIdentity[]> _protectedIdentities;
     private readonly Dictionary<string, LogDirectoryIdentity> _directories = new(SafePath.FileSystemComparer);
     private readonly string _home = GetFolder(Environment.SpecialFolder.UserProfile);
@@ -12,6 +13,8 @@ internal sealed class LauncherLogPaths
         IEnumerable<string>? protectedRoots = null, string? accountHome = null)
     {
         var home = accountHome ?? _home;
+        _installationRoots = ResolvePaths(InstallationPaths(config), configPath).Concat(protectedRoots ?? [])
+            .Where(Path.IsPathFullyQualified).Distinct(SafePath.FileSystemComparer).ToArray();
         _protected = ConfiguredPaths(config, configPath)
             .Append(RuntimeDataPolicy.DefaultRoot())
             .Concat(new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments,
@@ -41,17 +44,24 @@ internal sealed class LauncherLogPaths
     private static IEnumerable<string> ConfiguredPaths(LauncherConfig? config, string? configPath)
     {
         if (config is null) return [];
-        return new[]
+        return ResolvePaths(InstallationPaths(config).Concat(new[]
         {
-            config.InstallDir, config.ConfiguredInstallRoot, config.VersionedInstallRoot, config.StateRootDir,
-            config.StagingDir, config.BackupDir, config.PortableShortInstallRoot, config.SelfUpdate?.InstallDir,
+            config.StateRootDir, config.StagingDir, config.BackupDir,
             config.ProjectAssetsDir, config.RuntimeData?.RootDirectory, config.InstalledManifestPath,
             config.InstallStatePath, config.AppPidPath
-        }.Concat(config.Projects?.Select(project => project?.InstallPath) ?? [])
-            .Concat(config.PortableInstallLocations?.Values.Select(location => location?.InstallDirectory) ?? [])
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => configPath is null ? Path.GetFullPath(path!) : LauncherPaths.ResolveConfigRelative(configPath, path!));
+        }), configPath);
     }
+
+    private static IEnumerable<string?> InstallationPaths(LauncherConfig? config) => config is null ? [] :
+        new[] { config.InstallDir, config.ConfiguredInstallRoot, config.VersionedInstallRoot, config.PortableShortInstallRoot,
+            config.SelfUpdate?.InstallDir }.Concat(config.Projects?.Select(project => project?.InstallPath) ?? [])
+            .Concat(config.PortableInstallLocations?.Values.Select(location => location?.InstallDirectory) ?? []);
+
+    private static IEnumerable<string> ResolvePaths(IEnumerable<string?> paths, string? configPath) => paths
+        .Where(path => !string.IsNullOrWhiteSpace(path))
+        .Select(path => configPath is null ? Path.GetFullPath(path!) : LauncherPaths.ResolveConfigRelative(configPath, path!));
+
+    internal string? FindMountNotice(string directory) => LogMountBoundary.FindNotice(directory, _installationRoots);
 
     internal bool AllowsDirectory(string path, bool dedicated = false) =>
         !IsTopLevel(path) && (dedicated || !HasComponent(path, "RuntimeAttempts")) &&

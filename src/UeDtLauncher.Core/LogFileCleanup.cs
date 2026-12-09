@@ -39,16 +39,18 @@ internal static partial class LogFileCleanup
     internal sealed class Inventory
     {
         private readonly Func<string, bool>? _allowsFile;
+        private readonly Func<string, string?>? _findMountNotice;
         private readonly List<Item> _items = [];
         private readonly HashSet<(string Directory, string Generation)> _blocked = [];
         private readonly HashSet<string> _notices = [];
         private int _kept, _skipped;
 
-        internal Inventory(Func<string, bool>? allowsFile = null) => _allowsFile = allowsFile;
+        internal Inventory(Func<string, bool>? allowsFile = null, Func<string, string?>? findMountNotice = null) =>
+            (_allowsFile, _findMountNotice) = (allowsFile, findMountNotice);
 
-        internal void Add(string directory, Func<string, bool> matches, int keep, TimeSpan age, bool protectToday = false)
+        internal void Add(string directory, Func<string, bool> matches, int keep, TimeSpan age, bool protectToday = false, bool checkMount = true)
         {
-            var items = Read(directory, matches);
+            var items = Read(directory, matches, checkMount);
             var now = DateTimeOffset.UtcNow;
             var generations = items.GroupBy(item => item.Generation)
                 .OrderByDescending(group => group.Max(item => item.Modified));
@@ -61,11 +63,17 @@ internal static partial class LogFileCleanup
             }
         }
 
-        internal List<Item> Read(string directory, Func<string, bool> matches)
+        internal List<Item> Read(string directory, Func<string, bool> matches, bool checkMount = true)
         {
             var items = new List<Item>();
             try
             {
+                if (MountBlocked) return items;
+                if (checkMount && _findMountNotice?.Invoke(directory) is { } notice)
+                {
+                    Skip(notice);
+                    return items;
+                }
                 if (!Directory.Exists(directory)) return items;
                 using var bound = OpenDirectory(directory);
                 foreach (var path in Directory.EnumerateFiles(directory))
@@ -97,7 +105,8 @@ internal static partial class LogFileCleanup
             _skipped++;
             if (notice is not null) _notices.Add(notice);
         }
-        internal Preview Plan(string? guard = null) => new(_items.DistinctBy(item => item.Path, Paths).ToArray(), _kept, _skipped,
+        internal bool MountBlocked => _notices.Contains(LogMountBoundary.Notice);
+        internal Preview Plan(string? guard = null) => new(MountBlocked ? [] : _items.DistinctBy(item => item.Path, Paths).ToArray(), _kept, _skipped,
             guard, Notices: _notices.ToArray());
         internal void Include(IEnumerable<Item> items) => _items.AddRange(items);
         internal bool Blocked(string directory, string generation) => _blocked.Contains((directory, generation));
@@ -112,6 +121,8 @@ internal static partial class LogFileCleanup
         var freed = 0L;
         var skipped = preview.Skipped;
         var refreshed = preview.Refresh?.Invoke();
+        if (refreshed?.Notices?.Contains(LogMountBoundary.Notice) == true)
+            Console.Error.WriteLine(LogMountBoundary.Notice);
         var currentPlan = refreshed?.Items.ToHashSet();
         foreach (var group in preview.Items.GroupBy(item => (Path.GetDirectoryName(item.Path), item.Generation)))
         {

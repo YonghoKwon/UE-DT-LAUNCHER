@@ -19,13 +19,23 @@ public static partial class Program
     {
         var managed = config.IsManagedDeployment;
         var policy = new LauncherLogPaths(config, configPath);
-        var inventory = new LogFileCleanup.Inventory(policy.AllowsFile);
+        var inventory = new LogFileCleanup.Inventory(policy.AllowsFile, policy.FindMountNotice);
         var logs = managed ? ManagedClientContext.UserLogRoot(configPath) :
             LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var configuredLogs = LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
-        if (!LauncherLogPaths.IsDefaultLogDirectory(configuredLogs, configPath) || !policy.AllowsDirectory(logs))
+        if (!LauncherLogPaths.IsDefaultLogDirectory(configuredLogs, configPath))
+        {
+            inventory.Skip("제품 기본 로그 위치가 아닙니다. 지정한 보호 위치의 기록을 보존합니다.");
+            return inventory.Plan();
+        }
+        if (policy.FindMountNotice(logs) is { } mount)
+        {
+            inventory.Skip(mount);
+            return inventory.Plan();
+        }
+        if (!policy.AllowsDirectory(logs))
         {
             inventory.Skip("제품 기본 로그 위치가 아니거나 설치·사용자 보호 위치와 겹칩니다.");
             return inventory.Plan();
@@ -52,7 +62,7 @@ public static partial class Program
         if (OperatingSystem.IsLinux() && Path.IsPathFullyQualified(home))
         {
             AddDedicated(Path.Combine(home, "uedt-update-logs"), LinuxUpdateLogName().IsMatch);
-            inventory.Add(home, LinuxRolloutLogName().IsMatch, keep, LogFileCleanup.MinimumAge);
+            inventory.Add(home, LinuxRolloutLogName().IsMatch, keep, LogFileCleanup.MinimumAge, checkMount: false);
         }
         var updateRoot = OperatingSystem.IsWindows() ? local : Path.Combine(home, "uedt-update-logs");
         if (Path.IsPathFullyQualified(updateRoot))

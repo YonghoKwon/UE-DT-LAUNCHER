@@ -1,11 +1,94 @@
 using System.Security.Cryptography;
+using System.Diagnostics;
 using System.Text;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
 
+[Collection(ProcessAndStorageCollection.Name)]
 public sealed class LogCleanupBoundaryTests
 {
+    [Fact]
+    public void AutomaticRotationPreservesConfiguredStateFileWithRotationName()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-log-state-");
+        try
+        {
+            var logs = Path.Combine(root.FullName, "logs");
+            EnsureLogDirectory(logs);
+            var state = Path.Combine(logs, "launcher-20000101.log");
+            var old = Path.Combine(logs, "launcher-20000102.log");
+            WriteExpiredLog(state);
+            WriteExpiredLog(old);
+            _ = new FileLogger(logs, new LauncherConfig { InstallStatePath = state },
+                Path.Combine(root.FullName, "launcher.json"));
+            Assert.Equal("preserve", File.ReadAllText(state));
+            Assert.False(File.Exists(old));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowsJunctionAtOrBelowDefaultLogsStopsManualAndAutomaticCleanup(bool nested)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-log-junction-");
+        var logs = Path.Combine(root.FullName, "logs");
+        var target = Path.Combine(root.FullName, "target");
+        var junction = nested ? Path.Combine(logs, "nested") : logs;
+        var linked = false;
+        try
+        {
+            EnsureLogDirectory(target);
+            if (nested) EnsureLogDirectory(logs);
+            var path = Path.Combine(nested ? logs : target, "launcher-20000101.log");
+            WriteExpiredLog(path);
+            using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{junction}\" \"{target}\"")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+            })!;
+            var output = process.StandardOutput.ReadToEnd();
+            Assert.True(process.WaitForExit(5000) && process.ExitCode == 0, output);
+            linked = true;
+            var config = new LauncherConfig();
+            var configPath = Path.Combine(root.FullName, "launcher.json");
+            var preview = Program.PreviewLauncherLogCleanup(config, configPath, keep: 1);
+            Assert.Equal(0, preview.Count);
+            Assert.Contains(LogMountBoundary.Notice, preview.Lines());
+            var originalError = Console.Error;
+            using var messages = new StringWriter();
+            try
+            {
+                Console.SetError(messages);
+                _ = new FileLogger(logs, config, configPath);
+                Assert.Contains(LogMountBoundary.Notice, messages.ToString());
+            }
+            finally { Console.SetError(originalError); }
+            Assert.Equal("preserve", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (linked) Directory.Delete(junction);
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static void EnsureLogDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(path);
+        else Directory.CreateDirectory(path);
+    }
+
+    private static void WriteExpiredLog(string path)
+    {
+        using (var file = OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(path) : File.Create(path))
+            file.Write("preserve"u8);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-40));
+    }
+
     [Fact]
     public async Task ManagedServiceCyclePrunesOldAndOverBudgetDefaultLogs()
     {
