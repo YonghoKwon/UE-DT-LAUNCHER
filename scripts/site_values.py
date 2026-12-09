@@ -27,7 +27,8 @@ FIELDS["windowsPc2"] = FIELDS["windows"]
 TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath}
 OPTIONAL_FIELDS = {"server": ("previousConfig",),
                    "windows": ("account",),
-                   "windowsPc2": ("account",)}
+                   "windowsPc2": ("account",),
+                   "transfer": ("linuxStreamingPath", "linuxStreamingGroup")}
 
 
 def invalid(field):
@@ -102,6 +103,7 @@ def load_site_values(path, required, generated=None, private=False):
             validate_section(name, data.get(name), FIELDS[name])
     if "transfer" in data:
         transfer_fields = dict(TRANSFER_FIELDS)
+        transfer_fields.update(linuxStreamingPath=PurePosixPath, linuxStreamingGroup=ACCOUNT)
         if "windowsPc2" in data:
             transfer_fields["windowsPc2Zip"] = PureWindowsPath
         validate_section("transfer", data["transfer"], transfer_fields)

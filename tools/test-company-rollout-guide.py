@@ -296,7 +296,7 @@ def check_server_setup_failures(base, public):
     bundle = home / "uedt-bundle" / ("release-" + VERSION) / "ue-dt-server-rhel84"
     bundle.mkdir(parents=True)
     document = public.split("## 2.", 1)[1].split("## 3.", 1)[0]
-    _, install, verify = re.findall(r"```bash\n(.*?)\n```", document, re.S)
+    _, _, install, verify = re.findall(r"```bash\n(.*?)\n```", document, re.S)
     for rc in (127, 126):
         if rc == 126:
             (bundle / "dt-setup.sh").write_text("#!/bin/sh\nexit 88\n", encoding="ascii")

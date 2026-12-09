@@ -4,7 +4,7 @@
 >
 > 승인된 원본 SHA와 소스 폴더, `1.1.x` 숫자 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
 
-회사 저장소의 C# 검증은 아래 개발자 PC 절차에서 수행합니다. 후보 SHA와 로그·산출물 SHA-256을 비공개 승인 기록에 남기세요.
+회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 아래 개발자 PC에서 수행합니다. 승인된 `main` SHA를 사용하고 로그와 산출물 SHA-256을 비공개 승인 기록에 남기세요. 1.1.7 배포 유형은 company-pilot Pre-release이며 첫 정식 릴리스는 1.2.0입니다.
 
 ## Windows 개발자 PC에서 릴리스 만들기
 
@@ -14,14 +14,17 @@
 
 ```powershell
 # 이 PC에 맞게 바꿀 값
-$version = '1.1.6'
-$tag = 'company-pilot-20261208-1.1.6'
-$output = 'D:\DT\release-1.1.6'
+$version = '1.1.7'
+$tag = 'company-pilot-example-1.1.7'
+$output = 'D:\DT\release-1.1.7'
 $wslDistribution = 'Ubuntu'
 
 git rev-parse HEAD
 git status --short
 dotnet --version
+dotnet restore UeDtLauncher.sln
+dotnet build UeDtLauncher.sln -c Release --no-restore
+dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build
 python --version
 wsl.exe --list --quiet
 wsl.exe -d $wslDistribution --exec bash -lc 'uname -m; command -v python3 readelf tar sha256sum'
@@ -73,6 +76,13 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
     "account": "DEMO\\dt-user2",
     "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
     "config": "C:\\DT\\PC2\\launcher.config.json"
+  },
+  "transfer": {
+    "serverInbox": "/dt/store/ftp-inbox/<package>",
+    "windowsPc1Zip": "D:\\Transfer\\launcher-win-x64.zip",
+    "windowsPc2Zip": "E:\\Transfer\\launcher-win-x64.zip",
+    "linuxStreamingPath": "/srv/uedt-streaming",
+    "linuxStreamingGroup": "demo-stream"
   }
 }
 ```
@@ -90,9 +100,9 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 승인된 게시 담당자는 공개 가이드에 예정 태그가 표시되면 승인 태그를 받아 대상 커밋을 확인합니다. 검증된 공개 출력 폴더에서 생성한 목록에는 `UPDATE-GUIDE-<버전>.md`와 `SHA256SUMS.txt`가 포함됩니다. 회사 가이드는 별도 비공개 경로로 전달합니다.
 
 ```powershell
-$version = '1.1.6'
-$tag = 'company-pilot-20261208-1.1.6'
-$output = 'D:\DT\release-1.1.6'
+$version = '1.1.7'
+$tag = 'company-pilot-example-1.1.7'
+$output = 'D:\DT\release-1.1.7'
 $commit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw '승인 커밋을 확인하세요.' }
 git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
@@ -112,7 +122,7 @@ if ($LASTEXITCODE -ne 0) { throw '승인된 Release와 자산 상태를 확인�
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-received=/mnt/d/DT/received-1.1.6
+received=/mnt/d/DT/received-1.1.7
 
 cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```
