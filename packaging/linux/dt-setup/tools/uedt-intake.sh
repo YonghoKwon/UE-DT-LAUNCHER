@@ -1,37 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+_uedt_error_python="$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator_error.py"
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator-error.sh"
+
+intake() {
 server=/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer
 if [[ $# -ge 2 && $2 == --accept ]]; then
     if [[ ( $# -eq 3 && $3 == --no-promote ) || ( $# -eq 4 && $3 == --reason ) ]]; then
         if [[ ! -x $server ]]; then
             printf '%s\n' '활성 배포 서버가 필요합니다.' '다음 할 일: 활성 게시본을 확인하고 같은 FTP 폴더로 다시 실행하세요.' >&2
-            exit 1
+            return 1
         fi
         source=$1
         shift 2
-        exec "$server" release accept --source "$source" "$@" --config /dt/config/server.json
+        "$server" release accept --source "$source" "$@" --config /dt/config/server.json
+        return
     fi
 fi
 if [[ $# -ne 1 ]]; then
     printf '%s <완료 FTP 폴더> [--accept (--reason <사유> | --no-promote)]\n' "$0" >&2
     printf '%s\n' '다음 할 일: 완료 폴더와 승인·승격 옵션을 확인하세요.' >&2
-    exit 2
+    return 2
 fi
 
 if [[ -x $server ]]; then
-    exec "$server" release intake-ftp --source "$1" --config /dt/config/server.json
+    "$server" release intake-ftp --source "$1" --config /dt/config/server.json
+    return
 fi
 # Preserve the bundled standalone copy workflow used before the service is installed.
 # The managed same-filesystem FTP inbox always needs the active server command.
 case $1 in
     /dt/store/ftp-inbox|/dt/store/ftp-inbox/*)
         printf 'The managed FTP inbox requires the active DistributionServer.\n' >&2
-        exit 1
+        return 1
         ;;
 esac
 
-exec python3 - "$1" <<'PY'
+python3 - "$1" <<'PY'
 import fcntl
 import hashlib
 import json
@@ -142,3 +148,6 @@ try:
 except (OSError, ValueError, KeyError, TypeError) as error:
     sys.exit("Intake failed: {}".format(error))
 PY
+}
+
+uedt_run intake intake "$@"

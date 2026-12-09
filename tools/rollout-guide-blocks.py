@@ -1,6 +1,10 @@
 """Copyable operator blocks used by the public and private rollout guides."""
 
+from importlib import import_module
 import shlex
+
+
+error_blocks = import_module("operator-error-blocks")
 
 
 WRITE_VALUES = """import json, os, pwd, re, sys, tempfile
@@ -118,53 +122,52 @@ def values_block(name, approved, site):
                                config='"$HOME/uedt-launcher/launcher.config.json"')
     target = "uedt-{}-values.json".format(name)
     fields = " ".join('"{}=${}"'.format(key, key) for key in assignments)
-    return "\n".join(["(", "  set -eu", "  umask 077"] +
+    return error_blocks.guarded_bash("\n".join(["(", "  set -u", "  umask 077"] +
                      ["  {}={}".format(key, value) for key, value in assignments.items()] +
-                     ["  python3 -I -B - {} {} {} <<'UEDT_VALUES'".format(name, target, fields),
-                      WRITE_VALUES.rstrip(), "UEDT_VALUES", ")"])
+                     ["  uedt_run {}-values python3 -I -B - {} {} {} <<'UEDT_VALUES'".format(name, name, target, fields),
+                      WRITE_VALUES.rstrip(), "UEDT_VALUES", ")"]))
 
 
-def read_values(name, version, fingerprint, variable):
+def read_values(name, version, fingerprint, variable, show_error=False):
     path = '"$HOME/uedt-{}-values.json"'.format(name)
+    failure = ("uedt_error values 2 - '값 세팅 블록부터 실행'" if show_error
+               else "printf '%s\\n' '값 세팅 블록부터 실행'")
     return """  {}=$(python3 -I -B - {} {} '{}' '{}' <<'UEDT_VALUES'
 {}UEDT_VALUES
-  ) || {{ printf '%s\\n' '값 세팅 블록부터 실행'; exit 2; }}""".format(
-        variable, name, path, version, fingerprint, READ_VALUES)
+  ) || {{ {}; exit 2; }}""".format(variable, name, path, version, fingerprint, READ_VALUES, failure)
 
 
 def linux_update(version, commit):
-    return """(
+    return error_blocks.guarded_bash("""(
   set +e
   set -o pipefail
   umask 077
 {}
   launcher=${{values%%$'\\n'*}}
   config=${{values#*$'\\n'}}
-  if ! python3 -I -B - "$launcher" "$config" <<'UEDT_PATHS'
+  uedt_run launcher python3 -I -B - "$launcher" "$config" <<'UEDT_PATHS'
 {}UEDT_PATHS
-  then
-    printf 'FAIL stage=launcher rc=1 log=-\\n'
-    exit 1
-  fi
+  rc=$?
+  if (( rc != 0 )); then exit "$rc"; fi
   case "${{launcher##*/}}" in
     UeDtLauncher) edition=General ;;
     UeDtLauncher.Developer) edition=Developer ;;
-    *) printf 'FAIL stage=launcher rc=1 log=-\\n'; exit 1 ;;
+    *) uedt_error launcher 1 - '기본 런처 파일 이름을 확인하세요.'; exit 1 ;;
   esac
-  log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ printf 'FAIL stage=log rc=1 log=-\\n'; exit 1; }}
+  log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
   for stage in run1 run2; do
-    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
+    "$launcher" run --no-launch --config "$config" 2>>"$log" | tee -a -- "$log"
     statuses=("${{PIPESTATUS[@]}}")
     rc=${{statuses[0]}}
-    if (( rc != 0 )); then printf 'FAIL stage=%s rc=%s log=%s\\n' "$stage" "$rc" "$log"; exit "$rc"; fi
-    if (( statuses[1] != 0 )); then printf 'FAIL stage=log rc=%s log=%s\\n' "${{statuses[1]}}" "$log"; exit "${{statuses[1]}}"; fi
+    if (( rc != 0 )); then uedt_error "$stage" "$rc" "$log"; exit "$rc"; fi
+    if (( statuses[1] != 0 )); then uedt_error log "${{statuses[1]}}" "$log" '로그 쓰기 권한을 확인하세요.'; exit "${{statuses[1]}}"; fi
   done
   active=$("$launcher" --active-launcher-path --config "$config" 2>>"$log")
   rc=$?
   if (( rc != 0 )) || ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
                            "${{active##*/}}" = "${{launcher##*/}}" ]]; then
     (( rc != 0 )) || rc=1
-    printf 'FAIL stage=active-path rc=%s log=%s\\n' "$rc" "$log"
+    uedt_error active-path "$rc" "$log" '검증된 활성 런처 경로를 찾지 못했습니다.'
     exit "$rc"
   fi
   build=$("$active" --build-info 2>>"$log")
@@ -176,19 +179,25 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
          and build.get("edition") == sys.argv[3] and build.get("platform") == "linux-x64" else 1)
 ' "$build" '{}+{}' "$edition" 2>>"$log"; then
     (( rc != 0 )) || rc=1
-    printf 'FAIL stage=build rc=%s log=%s\\n' "$rc" "$log"
+    uedt_error build "$rc" "$log" '활성 런처의 버전, 커밋 또는 에디션을 확인하세요.'
     exit "$rc"
   fi
-  "$active" update-check --expect '{}' --commit '{}' --config "$config" 2>>"$log"
-)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, version, commit, version, commit)
+  result=$("$active" update-check --expect '{}' --commit '{}' --config "$config" 2>>"$log")
+  rc=$?
+  if (( rc == 0 )); then
+    printf '%s\\n' "$result"
+  elif [[ $result =~ ^FAIL\\ stage=([a-z-]+)\\ rc=$rc\\ log=(/[^[:cntrl:]]+)$ && -f ${{BASH_REMATCH[2]}} ]]; then
+    uedt_error "${{BASH_REMATCH[1]}}" "$rc" "${{BASH_REMATCH[2]}}"
+  else
+    uedt_error verify "$rc" "$log" '활성 런처 업데이트 확인에 실패했습니다.'
+  fi
+  exit "$rc"
+)""".format(read_values("linux", version, commit, "values", show_error=True), LINUX_PATH_GUARD,
+            version, commit, version, commit))
 
 
 WINDOWS_UPDATE = r"""& {
-    if (!$UedtUpdate -or $UedtUpdate.Version -cne '{{VERSION}}' -or $UedtUpdate.Commit -cne '{{COMMIT}}') {
-        $global:LASTEXITCODE = 2
-        '값 세팅 블록부터 실행'
-        return
-    }
+__UEDT_REPORTER__
     $ErrorActionPreference = 'Stop'
     $stage = 'input'
     $rc = 1
@@ -198,6 +207,10 @@ WINDOWS_UPDATE = r"""& {
     $configHandle = $null
     $activeHandle = $null
     try {
+        if (!$UedtUpdate -or $UedtUpdate.Version -cne '{{VERSION}}' -or $UedtUpdate.Commit -cne '{{COMMIT}}') {
+            $rc = 2
+            throw '값 세팅 블록부터 실행하세요.'
+        }
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         if ($identity.Name -ine $UedtUpdate.Account) { throw '등록한 Windows 계정으로 로그인하세요.' }
         $launcherName = Split-Path -Leaf $UedtUpdate.Launcher
@@ -253,18 +266,20 @@ WINDOWS_UPDATE = r"""& {
         $p = Start-Process -FilePath $active -ArgumentList "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
         $rc = $p.ExitCode
         $line = Get-Content -Encoding UTF8 -LiteralPath $out | Select-Object -Last 1
-        if (($rc -eq 0 -and $line -like "OK active=$($UedtUpdate.Version) doctor=ok log=*") -or
-            ($rc -ne 0 -and $line -match ('^FAIL stage=[a-z-]+ rc=' + $rc + ' log='))) {
+        if ($rc -eq 0 -and $line -like "OK active=$($UedtUpdate.Version) doctor=ok log=*") {
             $line
+            return
+        }
+        if ($rc -ne 0 -and $line -match ('^FAIL stage=([a-z-]+) rc=' + $rc + ' log=([A-Za-z]:[\\/][^\p{C}]+)$') -and
+            [IO.File]::Exists($Matches[2])) {
+            & $writeUedtError $Matches[1] $rc $Matches[2]
             return
         }
         throw '업데이트 확인 결과 줄을 찾지 못했습니다.'
     } catch {
         if ($rc -eq 0) { $rc = 1 }
-        if ($log -ne '-') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $_.Exception.Message -ErrorAction SilentlyContinue } else {
-            [Console]::Error.WriteLine($_.Exception.Message)
-        }
-        "FAIL stage=$stage rc=$rc log=$log"
+        if ($log -ne '-') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $_.Exception.Message -ErrorAction SilentlyContinue }
+        & $writeUedtError $stage $rc $log '' $_
     } finally {
         $global:LASTEXITCODE = $rc
         if ($activeHandle) { $activeHandle.Dispose() }
@@ -272,4 +287,4 @@ WINDOWS_UPDATE = r"""& {
         $env:UE_DT_OUTPUT_ENCODING = $oldEncoding
         if ($identity) { $identity.Dispose() }
     }
-}"""
+}""".replace("__UEDT_REPORTER__", error_blocks.powershell_helper())

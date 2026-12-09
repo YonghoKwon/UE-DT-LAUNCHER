@@ -4,6 +4,9 @@
 )
 
 $setExitCode = $PSCommandPath -and $MyInvocation.InvocationName -ne '.'
+$writeUedtError = {
+    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args
+}
 $success = & {
     param([string]$Folder, [string]$Account)
     $ErrorActionPreference = 'Stop'
@@ -24,8 +27,7 @@ __UE_DT_ACL_SOURCE__
         Write-Host ("{0} 업데이트 폴더 권한 확인 완료 · {1}" -f [char]0x2705, $Folder)
         return $true
     } catch {
-        $reason = $_.Exception.GetBaseException().Message -replace '[\r\n]+', ' '
-        Write-Host ("{0} 업데이트 폴더 권한 확인 실패 · {1}" -f [char]0x274C, $reason)
+        & $writeUedtError 'prepare-folder' 1 '-' '' $_
         return $false
     }
 } $LauncherFolder $RunAsAccount
@@ -33,3 +35,4 @@ if ($setExitCode) {
     if ($success) { exit 0 }
     exit 1
 }
+$global:LASTEXITCODE = if ($success) { 0 } else { 1 }

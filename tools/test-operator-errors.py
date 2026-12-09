@@ -1,0 +1,160 @@
+"""Verify bounded error output at the operator-facing script entry points."""
+
+from importlib import import_module
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from operator_error_assertions import operator_error
+
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO / "scripts"
+SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture-signing",
+           "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url")
+SECRET_LINES = [
+    "Authorization: Basic " + SECRETS[0],
+    'passphrase = "' + SECRETS[1] + '"',
+    '{"refreshToken":"' + SECRETS[2] + '"}',
+    "--signing-key '" + SECRETS[3] + "'",
+    "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+    SECRETS[4],
+    SECRETS[5] + " -----END ENCRYPTED PRIVATE KEY-----",
+    "Authorization: request-signature",
+    "  " + SECRETS[6],
+    "https://operator:" + SECRETS[7] + "@example.invalid/",
+]
+
+
+def call(args, rc, stage, env, diagnostic=None):
+    run = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    assert run.returncode == rc, (args, run.returncode, run.stdout, run.stderr)
+    output = run.stderr.decode("utf-8")
+    for secret in SECRETS:
+        assert secret not in output and secret.encode("utf-8") not in run.stdout, secret
+    if diagnostic:
+        assert diagnostic in output, output
+    path = operator_error(output, stage, rc)
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600, path
+    return run.stdout
+
+
+def linux(root, env, detail):
+    blocks = import_module("operator-error-blocks")
+    helpers = blocks.bash_helpers()
+    fake = root / "fail.py"
+    fake.write_text("import sys\nsys.stderr.buffer.write(open(sys.argv[1], 'rb').read())\nsys.exit(47)\n",
+                    encoding="utf-8")
+    call(["bash", "-c", helpers + '\nuedt_run subprocess "$@"', "_", sys.executable, str(fake), str(detail)],
+         47, "subprocess", env, "핵심 오류")
+    call(["bash", "-c", helpers + '\nuedt_run denied "$1"', "_", str(detail)], 126, "denied", env)
+    call([sys.executable, "-B", str(SCRIPTS / "install-linux-portable.py"), "--archive", str(root / "absent.tar.gz"),
+          "--sha256", "0" * 64, "--install-dir", str(root / "launcher")], 1, "install", env)
+    call([sys.executable, "-B", str(SCRIPTS / "uedt-update"), "--apply", "--verify", "--site-values",
+          str(root / "absent.json")], 1, "values", env, "SiteValuesError")
+
+    options = root / "trace.py"
+    options.write_text(
+        "import sys\nsys.path.insert(0, sys.argv[1])\nfrom operator_error import report\n"
+        'try:\n    raise RuntimeError("실패 password: " + sys.argv[2])\n'
+        'except RuntimeError as error:\n    sys.exit(report("exception", 3, error=error))\n', encoding="utf-8")
+    call([sys.executable, "-B", str(options), str(SCRIPTS), SECRETS[1]], 3, "exception", env, "RuntimeError")
+
+    build_bundle = import_module("build-dt-setup-bundle")
+    bundle = root / "bundle"
+    bundle.mkdir()
+    build_bundle.normalized_scripts(bundle)
+    call(["bash", str(bundle / "tools/uedt-intake.sh")], 2, "intake", env, "완료 폴더")
+    call(["bash", str(bundle / "tools/uedt-check-env")], 1, "server-values", env, "SITE_CONFIG")
+    call(["bash", str(bundle / "dt-setup.sh"), "check", "--config", str(root / "absent.conf")],
+         1, "check", env, "FileNotFoundError")
+
+    guide = import_module("rollout-guide-blocks")
+    paste = guide.linux_update("1.1.7", "a" * 40)
+    call(["bash", "-c", paste], 2, "values", dict(env, HOME=str(root)), "값 세팅 블록")
+    interactive_bash(paste, dict(env, HOME=str(root)), "values", 2)
+
+
+def interactive_bash(block, env, stage, code):
+    import errno
+    import pty
+    import re
+    import select
+    import termios
+    import time
+
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execvpe("bash", ["bash", "--noprofile", "--norc", "--noediting", "-i"],
+                   dict(env, PS1="UEDT_READY>", PS2="UEDT_MORE>", PROMPT_COMMAND=""))
+    flags = termios.tcgetattr(terminal)
+    flags[3] &= ~termios.ECHO
+    termios.tcsetattr(terminal, termios.TCSANOW, flags)
+    commands = ("set -e\n" + block + '\n[[ $- == *e* ]]\nprintf "SESSION-ALIVE:%s\\n" "$UEDT_EXIT_CODE"\nexit\n')
+    pending = iter(commands.encode("utf-8").splitlines(keepends=True))
+    output = bytearray()
+    deadline = time.monotonic() + 20
+    prompt = re.compile(rb"UEDT_(?:READY|MORE)>")
+    awaiting = b""
+    while time.monotonic() < deadline:
+        if not select.select([terminal], [], [], 1)[0]:
+            continue
+        try:
+            awaiting += os.read(terminal, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            final = (output + awaiting).decode("utf-8").replace("\r", "")
+            os.close(terminal)
+            _, status = os.waitpid(pid, 0)
+            assert status == 0 and "SESSION-ALIVE:" + str(code) in final, final
+            ending = final.split("===== 끝 =====\n", 1)
+            operator_error(ending[0] + "===== 끝 =====", stage, code)
+            return
+        if prompt.search(awaiting):
+            sections = prompt.split(awaiting)
+            output.extend(b"".join(sections[:-1]))
+            awaiting = sections[-1]
+            command = next(pending, b"")
+            if command:
+                assert os.write(terminal, command) == len(command)
+    os.close(terminal)
+    os.waitpid(pid, 0)
+    raise AssertionError("Interactive Bash did not exit after the pasted failure: " +
+                         (output + awaiting).decode("utf-8", errors="replace"))
+
+
+def windows(root, env, detail):
+    script = root / "error-fixture.ps1"
+    script.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        "$expected = [Console]::OutputEncoding.CodePage\n"
+        "& ([ScriptBlock]::Create((Get-Content -LiteralPath $env:UEDT_ERROR_HELPER -Raw -Encoding UTF8))) "
+        "'verify' 47 $env:UEDT_ERROR_LOG\n"
+        "if ($expected -ne [Console]::OutputEncoding.CodePage) { exit 92 }\n"
+        "exit 47\n", encoding="utf-8-sig")
+    windows_env = dict(env, UEDT_ERROR_LOG=str(detail), UEDT_ERROR_HELPER=str(SCRIPTS / "operator-error.ps1"))
+    powershell = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+    call([*powershell, str(script)], 47, "verify", windows_env, "핵심 오류")
+    # The release ZIP carries the helper inline. The checked-in script loads
+    # the same implementation by its full sibling path.
+    for name in ("operator-error.ps1", "uedt-update.ps1", "prepare-launcher-folder.ps1"):
+        (root / name).write_text((SCRIPTS / name).read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+    call([*powershell, str(root / "uedt-update.ps1")], 2, "input", windows_env, "입력")
+    call([*powershell, str(root / "prepare-launcher-folder.ps1")], 1, "prepare-folder", windows_env, "Use -LauncherFolder")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="uedt-operator-error-test-") as temporary:
+        root = Path(temporary)
+        env = dict(os.environ, TMPDIR=temporary, TEMP=temporary, PYTHONIOENCODING="ascii:strict")
+        detail = root / "fixture.log"
+        lines = ["earlier " + str(index) for index in range(30)] + SECRET_LINES + ["long " + "x" * 300, "핵심 오류"]
+        detail.write_text("\n".join(lines), encoding="utf-8")
+        detail.chmod(0o600)
+        (windows if os.name == "nt" else linux)(root, env, detail)
+        assert detail.read_text(encoding="utf-8") == "\n".join(lines)
+    print("PASS operator error blocks preserve rc and logs, bound console output and hide fixture secrets")

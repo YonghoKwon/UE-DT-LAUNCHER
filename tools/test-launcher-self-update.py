@@ -22,6 +22,7 @@ import zipfile
 from ci_text import configure_console
 from evidence_contract import atomic
 from fixture_contract import claim, digest
+from operator_error_assertions import operator_error
 from promotion_fixture_support import promote
 from service_fixture_support import read_runtime
 
@@ -391,12 +392,16 @@ def main():
         )
         inputs = dict(UEDT_FIXTURE_SCRIPT=str(directory / "uedt-update.ps1"), UEDT_FIXTURE_LAUNCHER=str(launcher),
                       UEDT_FIXTURE_CONFIG=str(config), UEDT_FIXTURE_VERSION=version)
-        for sha, rc, prefix in ((expected_commit, 0, "OK active=" + version + " doctor=ok"),
-                                ("0" * 40, 2, "FAIL stage=verify rc=2")):
+        for sha, rc in ((expected_commit, 0), ("0" * 40, 2)):
             result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=sha))
             lines = result.stdout.decode("utf-8-sig", errors="replace").splitlines()
-            assert result.returncode == rc and len(lines) == 1 and lines[0].startswith(prefix + " log="), (
-                result.returncode, lines, result.stderr.decode("utf-8", errors="replace"))
+            assert result.returncode == rc, (result.returncode, lines, result.stderr)
+            if rc:
+                assert not lines, lines
+                assert operator_error(result.stderr, "verify", rc).name == "verify.log"
+            else:
+                assert not result.stderr and len(lines) == 1 and lines[0].startswith(
+                    "OK active=" + version + " doctor=ok log="), (lines, result.stderr)
 
         blocked = root / "acl fixture"
         blocked.mkdir()
@@ -408,8 +413,8 @@ def main():
             result = run_windows_powershell(script, dict(inputs, UEDT_FIXTURE_COMMIT=expected_commit,
                                                         UEDT_FIXTURE_LAUNCHER=str(blocked / launcher.name)))
             lines = result.stdout.decode("utf-8-sig", errors="replace").splitlines()
-            assert result.returncode == 4 and len(lines) == 1 and lines[0].startswith("FAIL stage=acl rc=4 log="), (
-                result.returncode, lines, result.stderr)
+            assert result.returncode == 4 and not lines, (result.returncode, lines, result.stderr)
+            assert operator_error(result.stderr, "acl", 4).name == "verify.log"
             assert b"prepare-launcher-folder.ps1" in result.stderr
         finally:
             subprocess.run(["icacls.exe", str(blocked), "/remove:g", users], capture_output=True, check=True)
@@ -512,7 +517,7 @@ def main():
         commands = root / "승인 ZIP"
         commands.mkdir()
         with zipfile.ZipFile(args.site_zip) as archive:
-            for name in ("install-linux-portable.py", "site_values.py", "uedt-update",
+            for name in ("install-linux-portable.py", "site_values.py", "operator_error.py", "uedt-update",
                          "launcher-linux-x64.tar.gz", "launcher-linux-x64.tar.gz.sha256"):
                 (commands / name).write_bytes(archive.read(name))
         metadata = package_fields(package)
@@ -528,22 +533,18 @@ def main():
                                   "--site-values", str(value_file), *extra_args], env=dict(env, **(extra_env or {})),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", timeout=180)
             lines = proc.stdout.splitlines()
-            assert len(lines) == 1, (proc.returncode, proc.stdout, proc.stderr)
-            assert (diagnostic in proc.stderr if diagnostic else not proc.stderr), proc.stderr
             if target is None:
-                assert proc.returncode == 0 and lines[0].startswith("OK active=" + expected + " doctor=ok log="), lines
+                assert proc.returncode == 0 and not proc.stderr and len(lines) == 1 and lines[0].startswith(
+                    "OK active=" + expected + " doctor=ok log="), (lines, proc.stderr)
+                path = Path(next(part[4:] for part in shlex.split(lines[0]) if part.startswith("log=")))
             else:
-                fields = shlex.split(lines[0])
-                assert proc.returncode and fields[:3] == ["FAIL", "stage=" + target, "rc=" + str(proc.returncode)], lines
-                assert len(fields) == 4 and fields[3].startswith("log="), lines
-            detail = next(part[4:] for part in shlex.split(lines[0]) if part.startswith("log="))
-            if detail != "-":
-                path = Path(detail)
-                assert path.stat().st_mode & 0o777 == 0o600
-                if target == "run1":
-                    log = path.read_text(encoding="utf-8")
-                    assert "run1 rc={}".format(proc.returncode) in log and "run2 rc=" not in log
-            print(mode, lines[0])
+                assert proc.returncode and not lines and diagnostic in proc.stderr, (lines, proc.stderr)
+                path = operator_error(proc.stderr, target, proc.returncode)
+            assert path.stat().st_mode & 0o777 == 0o600
+            if target == "run1":
+                log = path.read_text(encoding="utf-8")
+                assert "run1 rc={}".format(proc.returncode) in log and "run2 rc=" not in log
+            print(mode, lines[0] if lines else proc.stderr.splitlines()[1])
             return proc.returncode
 
         verify_line("wrong HOME", "account", {"HOME": "/root"}, diagnostic="HOME")
@@ -630,7 +631,8 @@ def main():
                     patch.object(subprocess, "Popen", side_effect=AssertionError("shared launcher started a child process")), \
                     redirect_stdout(stdout), redirect_stderr(stderr):
                 assert updater["main"]() == 1
-            assert stdout.getvalue() == "FAIL stage=launcher rc=1 log=-\n"
+            assert not stdout.getvalue()
+            operator_error(stderr.getvalue(), "launcher", 1)
             assert "chmod g-w -- " + shlex.quote(str(shared_ancestor)) in stderr.getvalue()
             assert sorted(private_child.rglob("*")) == shared_entries
             assert hash_files(shared_entries) == shared_hashes and sorted(logs.iterdir()) == initial_logs

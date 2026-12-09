@@ -54,7 +54,8 @@ def pack_linux(stage, temporary, output):
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as package:
         package.write(archive, archive.name)
         package.write(temporary / (archive.name + ".sha256"), archive.name + ".sha256")
-        for name in ("install-linux-portable.py", "run-linux-portable.sh", "site_values.py", "uedt-update"):
+        for name in ("install-linux-portable.py", "run-linux-portable.sh", "site_values.py",
+                     "operator_error.py", "operator-error.sh", "uedt-update"):
             script = REPO / "scripts" / name
             info = zipfile.ZipInfo(name)
             info.create_system = 3

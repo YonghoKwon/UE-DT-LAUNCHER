@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Source from the guide's Bash session to keep the derived SITE_HEAD.
+_uedt_error_python="$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator_error.py"
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator-error.sh"
+
 _uedt_check_env_validate() (
     local errors=() field derived= head=${SITE_HEAD-}
     local pc='[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}' space='[[:blank:]]'
@@ -44,7 +47,6 @@ print(os.path.normpath(os.path.join(root, "authority", "HEAD")))' "$SITE_CONFIG"
         errors+=("SITE_HEAD 서버 저장소의 authority/HEAD 경로를 확인하세요.")
     fi
     if (( ${#errors[@]} )); then
-        printf '❌ 서버 값 점검\n' >&2
         printf ' · %s\n' "${errors[@]}" >&2
         return 1
     fi
@@ -58,9 +60,11 @@ _uedt_check_env() {
     printf '✅ 서버 값 점검 · SITE_HEAD=%q\n' "$head"
 }
 
-if _uedt_check_env; then
-    unset -f _uedt_check_env _uedt_check_env_validate
-else
-    unset -f _uedt_check_env _uedt_check_env_validate
-    return 1 2>/dev/null || exit 1
+UEDT_EXIT_CODE=0
+uedt_run server-values _uedt_check_env || UEDT_EXIT_CODE=$?
+unset -f _uedt_check_env _uedt_check_env_validate uedt_run uedt_error _uedt_render_error uedt_status uedt_paste
+unset _uedt_error_python
+if (( UEDT_EXIT_CODE != 0 )); then
+    if [[ $- == *i* && $- == *e* ]]; then return 0; fi
+    return "$UEDT_EXIT_CODE" 2>/dev/null || exit "$UEDT_EXIT_CODE"
 fi

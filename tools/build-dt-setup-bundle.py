@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+from importlib import import_module
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 ARCHIVE = "ue-dt-server-rhel84.tar.gz"
+error_blocks = import_module("operator-error-blocks")
 
 
 def normalized_scripts(stage):
@@ -23,9 +25,16 @@ def normalized_scripts(stage):
                  "tools/uedt-check-env", "tools/uedt-clean-logs", "tools/uedt-revoke-pc"):
         dest = stage / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes((packaging / name).read_bytes().replace(b"\r\n", b"\n"))
+        content = (packaging / name).read_bytes().replace(b"\r\n", b"\n")
+        if name in ("tools/uedt-intake.sh", "tools/uedt-check-env"):
+            fallback = error_blocks.BASH_SOURCE_LINE.encode("utf-8")
+            if content.count(fallback) != 1:
+                raise ValueError("Operator error helper placeholder differs in " + name)
+            content = content.replace(fallback, error_blocks.bash_helpers().encode("utf-8"))
+        dest.write_bytes(content)
         dest.chmod(0o755 if dest.suffix == ".sh" or dest.parent.name == "tools" else 0o644)
     for name in ("dt-setup.sh", "dt-setup.py", "dt-setup-cron.py", "dt_setup_guard.py", "site_values.py",
+                 "operator_error.py", "operator-error.sh",
                  "prepare-server-bundle.sh", "prepare-server-store.sh", "server-disk-usage.sh"):
         dest = stage / name
         dest.write_bytes((REPO / "scripts" / name).read_bytes().replace(b"\r\n", b"\n"))

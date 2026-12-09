@@ -87,7 +87,10 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     $scriptName = 'prepare-launcher-folder.ps1'
     $scriptAsset = Join-Path $OutputDirectory $scriptName
     $source = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'WindowsLauncherFolderAcl.cs') -Raw -Encoding UTF8
-    $script = (Get-Content -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Raw -Encoding UTF8).Replace('__UE_DT_ACL_SOURCE__', $source)
+    $errorSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8
+    $errorFallback = "    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path `$PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args"
+    $script = (Get-Content -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Raw -Encoding UTF8).
+        Replace('__UE_DT_ACL_SOURCE__', $source).Replace($errorFallback, $errorSource)
     $encoding = [Text.UTF8Encoding]::new($true)
     $scriptBytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($script))
     if (Test-Path -LiteralPath $scriptAsset) {
@@ -104,7 +107,8 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     $verifyName = 'uedt-update.ps1'
     $verifyBytes = if ($Edition -eq 'General') {
         [byte[]]($encoding.GetPreamble() + $encoding.GetBytes(
-            (Get-Content -LiteralPath (Join-Path $PSScriptRoot $verifyName) -Raw -Encoding UTF8)))
+            (Get-Content -LiteralPath (Join-Path $PSScriptRoot $verifyName) -Raw -Encoding UTF8).
+                Replace($errorFallback, $errorSource)))
     }
     $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
     try {

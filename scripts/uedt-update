@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Apply and verify a portable Linux update using a verified release ZIP."""
 
-import argparse
 from importlib import import_module
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import sys
 import tempfile
 
 from site_values import load_site_values
+from operator_error import ArgumentParser, exit_code, report
 
 
 installer = import_module("install-linux-portable")
@@ -64,13 +64,8 @@ def launcher_identity(path):
     return file_identity(path)
 
 
-def result(stage, rc, log):
-    print("FAIL stage={} rc={} log={}".format(stage, rc, shlex.quote(str(log)) if log else "-"))
-    return rc
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ArgumentParser(description=__doc__)
     parser.add_argument("--apply", required=True, action="store_true")
     parser.add_argument("--verify", required=True, action="store_true")
     parser.add_argument("--site-values", type=Path)
@@ -107,10 +102,11 @@ def main():
                     raise ValueError("실행 도중 기본 런처가 변경됐습니다.")
                 command = [sys.executable, str(here / "install-linux-portable.py"), "--run",
                            str(executable), *arguments]
+                offset = log.tell()
                 rc = subprocess.call(command, stdout=log, stderr=log)
-                rc = 128 - rc if rc < 0 else rc
+                rc = exit_code(rc)
                 log.write("{} rc={}\n".format(label, rc).encode("ascii"))
-                return rc
+                return rc, offset
 
             stage = "verifier"
             archive = here / "launcher-linux-x64.tar.gz"
@@ -122,31 +118,30 @@ def main():
                 verifier = installer.verified_launcher(archive, match[1], Path(work))
                 arguments = (str(launcher), str(config), values["version"], values["commit"])
                 stage = "config"
-                rc = call(stage, verifier, "--site-check-input", *arguments)
+                rc, offset = call(stage, verifier, "--site-check-input", *arguments)
                 if rc:
-                    return result(stage, rc, log_path)
+                    return report(stage, rc, log_path, offset=offset)
                 for stage in ("run1", "run2"):
-                    rc = call(stage, launcher, "run", "--no-launch", "--config", str(config))
+                    rc, offset = call(stage, launcher, "run", "--no-launch", "--config", str(config))
                     if rc:
-                        return result(stage, rc, log_path)
+                        return report(stage, rc, log_path, offset=offset)
                 stage = "verify"
-                rc = call(stage, verifier, "--site-verify", *arguments)
+                rc, offset = call(stage, verifier, "--site-verify", *arguments)
                 if rc:
-                    return result({3: "config", 5: "active", 6: "doctor"}.get(rc, stage), rc, log_path)
+                    return report({3: "config", 5: "active", 6: "doctor"}.get(rc, stage), rc, log_path,
+                                  offset=offset)
         print("OK active={} doctor=ok log={}".format(values["version"], shlex.quote(log_path)))
         return 0
-    except (OSError, RuntimeError, ValueError, KeyError, KeyboardInterrupt, installer.InstallError) as error:
+    except (Exception, KeyboardInterrupt) as error:
         detail = str(error)
         if detail:
             try:
                 if log_path:
                     with open(log_path, "a", encoding="utf-8") as log:
                         print(detail, file=log)
-                else:
-                    print(detail, file=sys.stderr)
             except OSError:
-                print(detail, file=sys.stderr)
-        return result(stage, 130 if isinstance(error, KeyboardInterrupt) else 1, log_path)
+                pass
+        return report(stage, 130 if isinstance(error, KeyboardInterrupt) else 1, log_path, error=error)
 
 
 if __name__ == "__main__":
