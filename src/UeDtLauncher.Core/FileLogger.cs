@@ -27,13 +27,33 @@ public sealed class FileLogger
     private readonly object _gate = new();
     private readonly int _keepDays;
 
-    public FileLogger(string logDir, int keepDays = 30)
+    public FileLogger(string logDir, int keepDays = 30) : this(logDir, null, null, keepDays) { }
+
+    internal FileLogger(string logDir, LauncherConfig? config, string? configPath, int keepDays = 30,
+        string? managedDefault = null, string? registrationDirectory = null)
     {
         LauncherSlotPaths.CheckWrite(logDir);
         _logDir = Path.GetFullPath(logDir);
         _keepDays = Math.Max(1, keepDays);
         Directory.CreateDirectory(_logDir);
-        PruneOldLogs();
+        if (config is null || string.IsNullOrWhiteSpace(configPath)) return;
+        try
+        {
+            if (LauncherLogPaths.IsDefaultLogDirectory(_logDir, configPath, managedDefault))
+            {
+                // The managed UI has its own fixed sink. A managed service, in
+                // contrast, uses the actual configured LogDir and layout default.
+                if (config is { IsManagedDeployment: true })
+                {
+                    if (string.IsNullOrWhiteSpace(config.LogDir)) return;
+                    var configured = LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
+                    if (!LauncherLogPaths.IsDefaultLogDirectory(configured, configPath) &&
+                        !LauncherLogPaths.IsDefaultLogDirectory(configured, configPath, managedDefault)) return;
+                }
+                PruneOldLogs(config, configPath, registrationDirectory);
+            }
+        }
+        catch (Exception error) when (LogFileCleanup.Inaccessible(error)) { }
     }
 
     public string CurrentLogPath => ResolveCurrentPath("log");
@@ -98,24 +118,52 @@ public sealed class FileLogger
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    private void PruneOldLogs()
+    private void PruneOldLogs(LauncherConfig config, string configPath, string? registrationDirectory)
     {
         try
         {
             var cutoff = DateTime.Now.Date.AddDays(-_keepDays);
-            var files = Directory.EnumerateFiles(_logDir, "launcher-*.*")
-                .Select(path => new FileInfo(path))
-                .OrderByDescending(file => file.LastWriteTimeUtc)
-                .ToList();
-            foreach (var file in files.Where(file => file.LastWriteTime < cutoff)) file.Delete();
-            files = files.Where(file => file.Exists).ToList();
-            var total = files.Sum(file => file.Length);
-            foreach (var file in files.OrderBy(file => file.LastWriteTimeUtc))
+            var current = new[] { CurrentLogPath, CurrentJsonLogPath }.Select(Path.GetFileNameWithoutExtension)
+                .ToHashSet(StringComparer.Ordinal);
+            var candidates = Directory.EnumerateFiles(_logDir, "launcher-*.*")
+                .Where(path => LogFileCleanup.IsRotationName(Path.GetFileName(path)))
+                .Select(path => new FileInfo(path)).ToArray();
+            if (candidates.All(file => file.LastWriteTime >= cutoff) &&
+                candidates.Sum(file => file.Length) <= MaxDirectoryBytes) return;
+            var scope = new LauncherLogPaths(config, configPath, registrationDirectory: registrationDirectory);
+            if (scope.ConfigurationNotice is { } unavailable)
             {
-                if (total <= MaxDirectoryBytes) break;
-                total -= file.Length;
-                file.Delete();
+                Console.Error.WriteLine(unavailable);
+                return;
             }
+            if (scope.FindMountNotice(_logDir) is { } notice)
+            {
+                Console.Error.WriteLine(notice);
+                return;
+            }
+            if (!scope.AllowsDirectory(_logDir)) return;
+            var inventory = new LogFileCleanup.Inventory(scope.AllowsFile, scope.FindMountNotice);
+            var files = inventory.Read(_logDir, LogFileCleanup.IsRotationName);
+            var total = candidates.Sum(file => file.Length);
+            foreach (var generation in files.GroupBy(file => file.Generation).OrderBy(group => group.Max(file => file.Modified)))
+            {
+                if (current.Contains(generation.Key) || inventory.Blocked(_logDir, generation.Key)) continue;
+                if (generation.Any(file => file.Modified.LocalDateTime >= cutoff) && total <= MaxDirectoryBytes) continue;
+                inventory.Include(generation);
+                total -= generation.Sum(file => file.Bytes);
+            }
+            var plan = inventory.Plan();
+            if (inventory.MountBlocked) Console.Error.WriteLine(LogMountBoundary.Notice);
+            else _ = LogFileCleanup.Apply(plan with
+            {
+                Refresh = () =>
+                {
+                    var latest = new LauncherLogPaths(config, configPath, registrationDirectory: registrationDirectory);
+                    if (latest.ConfigurationNotice is not null) return LogFileCleanup.SettingsUnavailable();
+                    if (latest.FindMountNotice(_logDir) is { } changed) return new([], 0, 0, Notices: [changed]);
+                    return plan with { Items = latest.AllowsDirectory(_logDir) ? plan.Items.Where(latest.AllowsFile).ToArray() : [] };
+                }
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }

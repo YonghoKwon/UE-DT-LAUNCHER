@@ -587,10 +587,10 @@ exec /usr/bin/python3 "$@"
             old_cleanup = Path(state()["cleanup_backup"])
             assert str(old_cleanup) in output and old_cleanup.read_text(encoding="ascii") == "synthetic user script\n"
             assert os.access(str(bin_dir / "uedt-clean-logs"), os.X_OK)
-            assert not list(home.glob("uedt-server-paths.fixture*.log"))
-            assert len(list((home / "uedt-update-logs/checks").glob("uedt-server-paths.*.log"))) == 20
+            assert len(list(home.glob("uedt-server-paths.fixture*.log"))) == 23
+            assert not list((home / "uedt-update-logs/checks").glob("uedt-server-paths.fixture*.log"))
             assert key_path.is_file() and approved.is_file() and state_file.is_file()
-            print("PASS 적용 중 로그 도구 자동 설치, 기존 도구 백업, 점검 로그 20개 보관, 키 백업 안내")
+            print("PASS 적용 중 로그 도구 설치와 백업, 기존 점검 로그 보존, 키 백업 안내")
         assert job_ids() == jobs, "Completed run duplicated an intake job"
         check_overview_guide()
         saved = state_file.read_bytes()

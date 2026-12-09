@@ -10,6 +10,7 @@
     <InternalsVisibleTo Include="UeDtLauncher" />
     <InternalsVisibleTo Include="UeDtLauncher.Developer" />
     <InternalsVisibleTo Include="UeDtLauncher.Agent" />
+    <InternalsVisibleTo Include="UeDtLauncher.DistributionServer" />
     <InternalsVisibleTo Include="UeDtLauncher.Tests" />
     <InternalsVisibleTo Include="UeDtLauncher.RuntimeFaultHarness" />
     <InternalsVisibleTo Include="LauncherUpdateTrialFixture" />

@@ -471,7 +471,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                             if (value.Stage == "Apply") operation.Phase("Applying");
                             else if (value.Stage == "Download") operation.Phase("Downloading");
                             AddProgress(value);
-                        }, new FileLogger(layout.LogRoot), echoToConsole: false, httpClient: null, readRetry);
+                        }, new FileLogger(layout.LogRoot, config, configPath, managedDefault: layout.LogRoot),
+                        echoToConsole: false, httpClient: null, readRetry);
                         runningEngine = engine;
                         await engine.RunAsync(operation.Token);
                         }
@@ -572,7 +573,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     var legacyRestored=Success(request, identity, "completed", "Rollback completed.", progress,selectedRelease:config.SelectedRelease);
                     legacyRestored.InstallationCommitted=true;return legacyRestored;
                 case "service-run":
-                    var serviceExit = await ServiceRunner.RunOnceAsync(config, cancellationToken);
+                    var serviceExit = await ServiceRunner.RunOnceAsync(config, cancellationToken, configPath, layout.LogRoot);
                     return serviceExit == 0
                         ? Success(request, identity, "completed", "One managed service cycle completed.", progress)
                         : Error(request, "service-failed", "Managed service cycle failed.", identity);

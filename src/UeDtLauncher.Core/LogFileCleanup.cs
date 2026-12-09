@@ -1,0 +1,502 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
+
+namespace UeDtLauncher;
+
+internal static partial class LogFileCleanup
+{
+    internal static readonly TimeSpan MinimumAge = TimeSpan.FromDays(1);
+    private static StringComparer Paths => SafePath.FileSystemComparer;
+
+    internal sealed record Item(string Path, object Directory, object File, WindowsPathLease.FileIdentity FileId,
+        long Bytes, DateTimeOffset Modified, string Generation);
+    internal sealed record Preview(Item[] Items, int Kept, int Skipped, string? Guard = null, Func<Preview>? Refresh = null,
+        string? ReceiptDirectory = null, string[]? Notices = null)
+    {
+        internal int Count => Items.Length;
+
+        internal IEnumerable<string> Lines() => Items.GroupBy(item => Path.GetDirectoryName(item.Path), Paths)
+            .Select(group => $"{Display(group.Key!)} · {group.Count()}개 · {group.Sum(item => item.Bytes)} B")
+            .Concat(Notices ?? [])
+            .Append($"삭제 예정 {Count}개 · {Items.Sum(item => item.Bytes)} B · 보존 {Kept}개 · 건너뜀 {Skipped}개");
+    }
+
+    internal sealed record Result(int Removed, long Freed, int Kept, int Skipped, string? Log = null)
+    {
+        public override string ToString() => FormattableString.Invariant(
+            $"OK removed={Removed} freed={Freed} kept={Kept} skipped={Skipped} log={(Log is null ? "-" : JsonSerializer.Serialize(Log))}");
+    }
+
+    internal static Preview SettingsUnavailable() => new([], 0, 1, Notices: [LogConfigurationProtection.Notice]);
+
+    internal sealed class Inventory
+    {
+        private readonly Func<Item, bool>? _allowsFile;
+        private readonly Func<string, string?>? _findMountNotice;
+        private readonly List<Item> _items = [];
+        private readonly HashSet<(string Directory, string Generation)> _blocked = [];
+        private readonly HashSet<string> _notices = [];
+        private int _kept, _skipped;
+
+        internal Inventory(Func<Item, bool>? allowsFile = null, Func<string, string?>? findMountNotice = null) =>
+            (_allowsFile, _findMountNotice) = (allowsFile, findMountNotice);
+
+        internal void Add(string directory, Func<string, bool> matches, int keep, TimeSpan age, bool protectToday = false, bool checkMount = true)
+        {
+            var items = Read(directory, matches, checkMount);
+            var now = DateTimeOffset.UtcNow;
+            var generations = items.GroupBy(item => item.Generation)
+                .OrderByDescending(group => group.Max(item => item.Modified));
+            foreach (var group in generations)
+            {
+                if (keep-- > 0 || _blocked.Contains((directory, group.Key)) || group.Any(item => now - item.Modified < age ||
+                    protectToday && Path.GetFileName(item.Path).StartsWith($"launcher-{DateTime.Now:yyyyMMdd}", StringComparison.Ordinal)))
+                    _kept += group.Count();
+                else _items.AddRange(group);
+            }
+        }
+
+        internal List<Item> Read(string directory, Func<string, bool> matches, bool checkMount = true)
+        {
+            var items = new List<Item>();
+            try
+            {
+                if (MountBlocked) return items;
+                if (checkMount && _findMountNotice?.Invoke(directory) is { } notice)
+                {
+                    Skip(notice);
+                    return items;
+                }
+                if (!Directory.Exists(directory)) return items;
+                using var bound = OpenDirectory(directory);
+                foreach (var path in Directory.EnumerateFiles(directory))
+                {
+                    var name = Path.GetFileName(path);
+                    if (!IsProductLogName(name) || !matches(name)) continue;
+                    try
+                    {
+                        LauncherSlotPaths.CheckWrite(path);
+                        using var file = bound.Open(path, delete: false);
+                        var item = bound.Read(path, file);
+                        if (_allowsFile is not null && !_allowsFile(item)) throw new UnauthorizedAccessException();
+                        items.Add(item);
+                    }
+                    catch (Exception error) when (Inaccessible(error))
+                    {
+                        _blocked.Add((directory, Generation(path)));
+                        Skip(error is BoundaryException ? $"{Display(directory)} · {error.Message}" :
+                            $"{Display(directory)} · 파일 보호 또는 사용 상태를 확인하세요.");
+                    }
+                }
+            }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception error) when (Inaccessible(error)) { Skip(error is BoundaryException ? error.Message : null); }
+            return items;
+        }
+
+        internal void Keep(int count) => _kept += count;
+        internal void Skip(string? notice = null)
+        {
+            _skipped++;
+            if (notice is not null) _notices.Add(notice);
+        }
+        internal bool MountBlocked => _notices.Contains(LogMountBoundary.Notice);
+        internal Preview Plan(string? guard = null) => new(MountBlocked ? [] : _items.DistinctBy(item => item.Path, Paths).ToArray(), _kept, _skipped,
+            guard, Notices: _notices.ToArray());
+        internal void Include(IEnumerable<Item> items) => _items.AddRange(items);
+        internal bool Blocked(string directory, string generation) => _blocked.Contains((directory, generation));
+    }
+
+    internal static Result Apply(Preview preview, Action<string>? beforeQuarantine = null)
+    {
+        var lockStarted = Stopwatch.GetTimestamp();
+        using var guard = TakeGuard(preview.Guard, lockStarted);
+        var removed = 0;
+        var freed = 0L;
+        var skipped = preview.Skipped;
+        var refreshed = preview.Refresh?.Invoke();
+        if (refreshed is { Count: 0, Notices: { } notices })
+            foreach (var notice in notices) Console.Error.WriteLine(notice);
+        var currentPlan = refreshed?.Items.ToHashSet();
+        foreach (var group in preview.Items.GroupBy(item => (Path.GetDirectoryName(item.Path), item.Generation)))
+        {
+            var entries = group.ToArray();
+            if (entries.Any(item => !IsProductLogName(Path.GetFileName(item.Path)) ||
+                currentPlan is not null && !currentPlan.Contains(item)))
+            {
+                skipped += entries.Length;
+                continue;
+            }
+            try
+            {
+                using var directory = OpenDirectory(Path.GetDirectoryName(entries[0].Path)!);
+                using var files = new FileBatch();
+                foreach (var item in entries)
+                    files.Handles.Add(directory.Open(item.Path, delete: true));
+                if (entries.Where((item, index) => directory.Read(item.Path, files.Handles[index]) != item).Any())
+                {
+                    skipped += entries.Length;
+                    continue;
+                }
+                for (var index = 0; index < entries.Length; index++)
+                    if (directory.Delete(entries[index], files.Handles[index], beforeQuarantine))
+                    {
+                        removed++;
+                        freed += entries[index].Bytes;
+                    }
+                    else skipped++;
+            }
+            catch (Exception error) when (Inaccessible(error)) { skipped += entries.Length; }
+        }
+        var resultSummary = new Result(removed, freed, preview.Kept, skipped);
+        if (preview.ReceiptDirectory is not { } receipt || preview.Count == 0 ||
+            refreshed is not null && !Paths.Equals(receipt, refreshed.ReceiptDirectory)) return resultSummary;
+        var log = Path.Combine(receipt, $"log-clean-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.log");
+        try
+        {
+            if (HasProtectedComponent(receipt)) return resultSummary;
+            if (OperatingSystem.IsLinux())
+            {
+                var ancestor = receipt;
+                while (!Directory.Exists(ancestor)) ancestor = Path.GetDirectoryName(ancestor)!;
+                using var bound = OpenLinuxDirectory(ancestor);
+            }
+            var text = string.Join(Environment.NewLine, preview.Lines().Append(resultSummary.ToString()));
+            var bytes = Encoding.UTF8.GetBytes(text + Environment.NewLine);
+            if (OperatingSystem.IsWindows())
+            {
+                using var file = WindowsPortableStorage.CreatePrivateLog(log);
+                file.Write(bytes);
+            }
+            else ProtectedCredentialFile.Write(log, bytes, managed: false, replace: false);
+            return resultSummary with { Log = log };
+        }
+        catch (Exception error) when (Inaccessible(error))
+        {
+            // Preserve the deletion result even when the receipt could not be written.
+            return resultSummary;
+        }
+    }
+
+    private sealed class FileBatch : IDisposable
+    {
+        internal List<SafeFileHandle> Handles { get; } = [];
+        public void Dispose() { foreach (var file in Handles) file.Dispose(); }
+    }
+
+    private static DirectoryBinding OpenDirectory(string directory) =>
+        HasProtectedComponent(directory) ? throw new BoundaryException("보호 폴더의 로그는 보존합니다.") :
+        OperatingSystem.IsWindows() ? new WindowsDirectory(directory) :
+        OperatingSystem.IsLinux() ? new LinuxDirectory(directory) :
+        throw new PlatformNotSupportedException();
+
+    internal static string? DirectoryBoundaryReason(string directory)
+    {
+        if (!Directory.Exists(directory)) return null;
+        try { using var bound = OpenDirectory(directory); return null; }
+        catch (BoundaryException error) { return error.Message; }
+        catch (Exception error) when (Inaccessible(error)) { return "로그 폴더의 소유권 또는 접근 상태를 확인하세요."; }
+    }
+
+    private abstract class DirectoryBinding : IDisposable
+    {
+        internal abstract SafeFileHandle Open(string path, bool delete);
+        internal abstract Item Read(string path, SafeFileHandle file);
+        internal abstract bool Delete(Item item, SafeFileHandle file, Action<string>? beforeQuarantine);
+        public abstract void Dispose();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private sealed class WindowsDirectory : DirectoryBinding
+    {
+        private readonly WindowsPathLease _lease = new();
+        private readonly WindowsPathLease.FileIdentity _identity;
+        private readonly SecurityIdentifier _user;
+
+        internal WindowsDirectory(string path)
+        {
+            using var user = WindowsIdentity.GetCurrent();
+            _user = user.User ?? throw new UnauthorizedAccessException();
+            try
+            {
+                _lease.PinDirectory(path);
+                WindowsPortableStorage.ValidateUpdateDirectory(path, _user.Value);
+                var acl = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner);
+                if (!_user.Equals(acl.GetOwner(typeof(SecurityIdentifier)))) throw new UnauthorizedAccessException();
+                _identity = WindowsPathLease.ReadDirectoryIdentity(path);
+            }
+            catch { _lease.Dispose(); throw; }
+        }
+
+        internal override SafeFileHandle Open(string path, bool delete) => WindowsPathLease.OpenBoundHandle(path, delete);
+
+        internal override Item Read(string path, SafeFileHandle file)
+        {
+            var acl = new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+            if (descriptor.Owner is null || !_user.Equals(descriptor.Owner) || descriptor.DiscretionaryAcl is null ||
+                WindowsPortableStorage.BlockingUpdateGrants(descriptor.DiscretionaryAcl, _user).Any())
+                throw new UnauthorizedAccessException();
+            var stamp = WindowsPathLease.ReadFileStamp(file);
+            return new(path, _identity, stamp, stamp.Identity, stamp.Length, DateTimeOffset.FromFileTime(stamp.LastWrite), Generation(path));
+        }
+
+        internal override bool Delete(Item item, SafeFileHandle file, Action<string>? beforeQuarantine)
+        {
+            try
+            {
+                if (Read(item.Path, file) != item) return false;
+                WindowsPathLease.DeleteVerifiedPath(file);
+                return true;
+            }
+            catch (Exception error) when (Inaccessible(error)) { return false; }
+        }
+
+        public override void Dispose() => _lease.Dispose();
+    }
+
+    [SupportedOSPlatform("linux")]
+    private sealed class LinuxDirectory : DirectoryBinding
+    {
+        private readonly string _path;
+        private readonly SafeFileHandle _directory;
+        private readonly LinuxFileAccess.Identity _identity;
+        private readonly LogCleanupLinuxLease _lease;
+
+        internal LinuxDirectory(string path)
+        {
+            _path = path;
+            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: true);
+            try
+            {
+                _identity = LinuxFileAccess.Inspect(_directory);
+                _lease = new();
+            }
+            catch { _directory.Dispose(); throw; }
+        }
+
+        internal override SafeFileHandle Open(string path, bool delete)
+        {
+            var file = OpenAt(_directory, Path.GetFileName(path), NonBlocking);
+            try
+            {
+                if (LinuxMountId(file) != LinuxMountId(_directory))
+                    throw new BoundaryException("마운트된 파일은 보존합니다.");
+                _lease.Acquire(file);
+                return file;
+            }
+            catch { file.Dispose(); throw; }
+        }
+
+        internal override Item Read(string path, SafeFileHandle file)
+        {
+            var stamp = LinuxFileAccess.InspectSnapshot(file);
+            if ((stamp.Identity.Mode & 0xf012) != 0x8000 || stamp.Identity.Uid != geteuid() ||
+                stamp.Links != 1 || stamp.Identity.Device != _identity.Device)
+                throw new UnauthorizedAccessException();
+            return new(path, _identity, stamp, new(stamp.Identity.Device, stamp.Identity.Inode, 0),
+                stamp.Size, DateTimeOffset.FromUnixTimeSeconds(stamp.ModifiedSeconds)
+                .AddTicks(stamp.ModifiedNanoseconds / 100), Generation(path));
+        }
+
+        internal override bool Delete(Item item, SafeFileHandle file, Action<string>? beforeQuarantine)
+        {
+            try
+            {
+                using var current = OpenLinuxDirectory(_path, rejectMountedLeaf: true);
+                if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, file) != item ||
+                    !LogCleanupLinuxLease.Held(file)) return false;
+                return MoveAndDelete(_directory, item.Path, file, (LinuxFileAccess.Snapshot)item.File, beforeQuarantine);
+            }
+            catch (Exception error) when (Inaccessible(error)) { return false; }
+        }
+
+        public override void Dispose()
+        {
+            _lease.Dispose();
+            _directory.Dispose();
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static bool MoveAndDelete(SafeFileHandle parent, string path, SafeFileHandle originalHandle,
+        LinuxFileAccess.Snapshot expected, Action<string>? beforeQuarantine)
+    {
+        var name = Path.GetFileName(path);
+        var holdingName = ".uedt-log-clean-" + Guid.NewGuid().ToString("N");
+        if (mkdirat(parent, holdingName, 0x1c0) != 0) return false;
+        try
+        {
+            using var holding = OpenQuarantine(parent, holdingName);
+            beforeQuarantine?.Invoke(path);
+            if (renameat2(parent, name, holding, "entry", 1) != 0) return false; // RENAME_NOREPLACE
+            var deleted = false;
+            try
+            {
+                using var staged = OpenAt(holding, "entry", NonBlocking);
+                var stamp = LinuxFileAccess.InspectSnapshot(staged);
+                // The move changes ctime. Every other field must agree with the approved
+                // snapshot and the descriptor held before the move.
+                if (LinuxMountId(staged) == LinuxMountId(holding) &&
+                    stamp == LinuxFileAccess.InspectSnapshot(originalHandle) &&
+                    stamp with { ChangedSeconds = expected.ChangedSeconds, ChangedNanoseconds = expected.ChangedNanoseconds } == expected &&
+                    LogCleanupLinuxLease.Held(originalHandle))
+                    deleted = unlinkat(holding, "entry", 0) == 0;
+                return deleted;
+            }
+            finally
+            {
+                if (!deleted && renameat2(holding, "entry", parent, name, 1) != 0)
+                    Console.Error.WriteLine("격리 위치에 보존했습니다. " + Display(Path.Combine(Path.GetDirectoryName(path)!, holdingName, "entry")));
+            }
+        }
+        finally { _ = unlinkat(parent, holdingName, 0x200); }
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static SafeFileHandle OpenQuarantine(SafeFileHandle parent, string name)
+    {
+        var holding = OpenAt(parent, name, DirectoryOnly);
+        try
+        {
+            var current = LinuxFileAccess.Inspect(holding);
+            if (current.Uid != geteuid() || (current.Mode & 0xfff) != 0x1c0 ||
+                current.Device != LinuxFileAccess.Inspect(parent).Device || LinuxMountId(holding) != LinuxMountId(parent))
+                throw new BoundaryException("계정 전용 격리 폴더를 확인할 수 없습니다.");
+            return holding;
+        }
+        catch { holding.Dispose(); throw; }
+    }
+
+    private const int DirectoryOnly = 0x10000, NoFollow = 0x20000, CloseOnExec = 0x80000, NonBlocking = 0x800;
+
+    [SupportedOSPlatform("linux")]
+    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false)
+    {
+        var current = OpenAt(null, "/", DirectoryOnly);
+        try
+        {
+            Dictionary<int, LinuxMount>? mounts = null;
+            var uid = geteuid();
+            var device = LinuxFileAccess.Inspect(current).Device;
+            var mount = LinuxMountId(current);
+            var segments = Path.GetFullPath(path).Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (var index = 0; index < segments.Length; index++)
+            {
+                var next = OpenAt(current, segments[index], DirectoryOnly);
+                current.Dispose();
+                current = next;
+                var entry = LinuxFileAccess.Inspect(current);
+                var nextMount = LinuxMountId(current);
+                if (rejectMountedLeaf && index == segments.Length - 1 && entry.Device != device)
+                    throw new BoundaryException("로그 폴더가 별도 마운트라 자동 정리하지 않음");
+                if (nextMount != mount || entry.Device != device)
+                {
+                    mounts ??= ReadLinuxMounts();
+                    if (nextMount == mount || entry.Device == device || !mounts.TryGetValue(nextMount, out var boundary) ||
+                        boundary.Root != "/" || mounts.Values.Count(value => value.Device == boundary.Device) != 1)
+                        throw new BoundaryException("상위 경로의 바인드 마운트 또는 공유 장치를 확인하세요.");
+                    mount = nextMount;
+                    device = entry.Device;
+                }
+                var stickyRoot = entry.Uid == 0 && (entry.Mode & 0x200) != 0;
+                if (entry.Uid != 0 && entry.Uid != uid || (entry.Mode & 0x12) != 0 && !stickyRoot)
+                    throw new UnauthorizedAccessException();
+            }
+            var info = LinuxFileAccess.Inspect(current);
+            if (info.Uid != uid || (info.Mode & 0x12) != 0) throw new UnauthorizedAccessException();
+            return current;
+        }
+        catch { current.Dispose(); throw; }
+    }
+
+    internal sealed class BoundaryException(string message) : IOException(message);
+
+    internal static bool HasProtectedComponent(string path) =>
+        path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part =>
+            part.Equals("Saved", StringComparison.OrdinalIgnoreCase) ||
+            part.Equals("RuntimeData", StringComparison.OrdinalIgnoreCase) ||
+            part.Equals("UserDir", StringComparison.OrdinalIgnoreCase) ||
+            part.Equals("uedt-upload", StringComparison.OrdinalIgnoreCase) ||
+            part.Equals("uedt-bundle", StringComparison.OrdinalIgnoreCase) ||
+            part.StartsWith("uedt-tools-", StringComparison.OrdinalIgnoreCase));
+
+    private sealed record LinuxMount(string Device, string Root);
+
+    private static int LinuxMountId(SafeFileHandle handle)
+    {
+        var prefix = "mnt_id:";
+        var line = File.ReadLines($"/proc/self/fdinfo/{handle.DangerousGetHandle().ToInt64()}")
+            .FirstOrDefault(value => value.StartsWith(prefix, StringComparison.Ordinal));
+        if (line is not null && int.TryParse(line.AsSpan(prefix.Length), out var id)) return id;
+        throw new BoundaryException("마운트 정보를 확인할 수 없는 경로는 보존합니다.");
+    }
+
+    private static Dictionary<int, LinuxMount> ReadLinuxMounts() => File.ReadLines("/proc/self/mountinfo")
+        .Select(line => line.Split(' ', 6)).ToDictionary(parts => int.Parse(parts[0], CultureInfo.InvariantCulture),
+            parts => new LinuxMount(parts[2], parts[3]));
+
+    private static SafeFileHandle OpenAt(SafeFileHandle? directory, string name, int flags)
+    {
+        var fd = openat(directory?.DangerousGetHandle().ToInt32() ?? -100, name, flags | NoFollow | CloseOnExec);
+        if (fd >= 0) return new((IntPtr)fd, true);
+        throw Marshal.GetLastPInvokeError() == 2 ? new FileNotFoundException() : new IOException("Cannot bind log path.",
+            new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
+    private static IDisposable? TakeGuard(string? path, long started)
+    {
+        if (path is null || !OperatingSystem.IsLinux()) return null;
+        var directory = OpenLinuxDirectory(path);
+        try
+        {
+            while (!LinuxFileAccess.TryLockConfiguration(directory, exclusive: true))
+            {
+                var remaining = TimeSpan.FromSeconds(10) - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                    throw new BoundaryException("반영 작업이 로그 경로를 사용 중입니다. 작업이 끝나면 다시 시도하세요.");
+                Thread.Sleep(remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100));
+            }
+            return directory;
+        }
+        catch { directory.Dispose(); throw; }
+    }
+
+    internal static bool Inaccessible(Exception error) => error is IOException or UnauthorizedAccessException or
+        System.Security.SecurityException or ArgumentException or InvalidDataException;
+
+    internal static string Display(string value) => new(value.Select(character => char.IsControl(character) ? '?' : character).ToArray());
+    internal static bool IsWithin(string path, string root) => Paths.Equals(Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(root)) ||
+        path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static string Generation(string path) => IsRotationName(Path.GetFileName(path))
+        ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path);
+
+    internal static bool IsRotationName(string name) => RotationName().IsMatch(name) &&
+        DateOnly.TryParseExact(name.AsSpan(9, 8), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    internal static bool IsCrashName(string name) => CrashName().IsMatch(name) &&
+        DateTime.TryParseExact(name.AsSpan(6, 15), "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    internal static bool IsProductLogName(string name) => IsRotationName(name) || IsCrashName(name);
+
+    [GeneratedRegex(@"\Alauncher-[0-9]{8}(?:-(?:0[1-9]|[1-9][0-9]|overflow))?\.(?:log|jsonl)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex RotationName();
+    [GeneratedRegex(@"\Acrash-[0-9]{8}-[0-9]{6}-[1-9][0-9]*\.json\z", RegexOptions.CultureInvariant)]
+    private static partial Regex CrashName();
+
+    [DllImport("libc", SetLastError = true)] private static extern int openat(int directory, string name, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int unlinkat(SafeFileHandle directory, string name, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int mkdirat(SafeFileHandle directory, string name, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern int renameat2(SafeFileHandle originalDirectory, string original,
+        SafeFileHandle destinationDirectory, string destination, uint flags);
+    [DllImport("libc")] private static extern uint geteuid();
+}

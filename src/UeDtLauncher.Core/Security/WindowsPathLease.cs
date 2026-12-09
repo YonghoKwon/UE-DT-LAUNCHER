@@ -64,7 +64,7 @@ internal sealed class WindowsPathLease : IDisposable
 
     internal static FileIdentity ReadIdentity(SafeFileHandle handle)
     {
-        if (!GetFileInformationByHandleEx(handle, 18, out var id, Marshal.SizeOf<FileIdentity>()))
+        if (!GetFileInformationByHandleEx(handle, 18, out FileIdentity id, Marshal.SizeOf<FileIdentity>()))
             throw NativeFailure();
         return id;
     }
@@ -74,6 +74,21 @@ internal sealed class WindowsPathLease : IDisposable
         using var handle = Open(path, readAccess: 0x80, share: FileShare.ReadWrite);
         RequireDirectory(handle);
         return ReadIdentity(handle);
+    }
+
+    internal static FileIdentity? InspectDirectoryIdentity(string path) => InspectPathIdentity(path, directoryOnly: true);
+
+    internal static FileIdentity? InspectPathIdentity(string path, bool directoryOnly = false)
+    {
+        // Metadata-only probe follows aliases to compare their actual FileId.
+        using var handle = CreateFile(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            if (error is 2 or 3 or 123 or 206 or 267) return null;
+            throw NativeFailure(error);
+        }
+        return !directoryOnly || Info(handle).Attributes.HasFlag(FileAttributes.Directory) ? ReadIdentity(handle) : null;
     }
 
     internal SafeFileHandle OpenDirectoryForMutation(string path, FileIdentity expected, Action? afterRelease = null)
@@ -104,6 +119,9 @@ internal sealed class WindowsPathLease : IDisposable
     }
 
     internal static FileStream OpenBoundFile(string path, bool delete = false, bool setOwner = false, bool write = false)
+        => new(OpenBoundHandle(path, delete, setOwner, write), write ? FileAccess.ReadWrite : FileAccess.Read);
+
+    internal static SafeFileHandle OpenBoundHandle(string path, bool delete, bool setOwner = false, bool write = false)
     {
         const uint genericRead = 0x80000000, genericWrite = 0x40000000, deleteAccess = 0x10000, writeOwner = 0x80000;
         var access = genericRead | (delete ? deleteAccess : 0) | (setOwner ? writeOwner : 0) | (write ? genericWrite : 0);
@@ -113,13 +131,31 @@ internal sealed class WindowsPathLease : IDisposable
             var info = Info(handle);
             if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || info.NumberOfLinks != 1)
                 throw new IOException("Expected a regular, single-link Windows file.");
-            return new FileStream(handle, write ? FileAccess.ReadWrite : FileAccess.Read);
+            return handle;
         }
         catch
         {
             handle.Dispose();
             throw;
         }
+    }
+
+    internal static FileStamp ReadFileStamp(SafeFileHandle file)
+    {
+        var info = Info(file);
+        if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || info.NumberOfLinks != 1 ||
+            !GetFileInformationByHandleEx(file, 0, out BasicInformation times, Marshal.SizeOf<BasicInformation>()))
+            throw NativeFailure();
+        return new(ReadIdentity(file), ((long)info.SizeHigh << 32) | info.SizeLow, times.LastWrite, times.Change);
+    }
+
+    internal readonly record struct FileStamp(FileIdentity Identity, long Length, long LastWrite, long Change);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicInformation
+    {
+        internal long Creation, LastAccess, LastWrite, Change;
+        internal uint Attributes;
     }
 
     internal static byte[] SmallFileHash(FileStream file, int limit)
@@ -237,6 +273,10 @@ internal sealed class WindowsPathLease : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileIdentity info, int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInformation info, int size);
 
     [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint capacity, uint flags);

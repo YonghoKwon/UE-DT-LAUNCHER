@@ -9,6 +9,8 @@ namespace UeDtLauncher;
 public static class LinuxFileAccess
 {
     public readonly record struct Identity(ulong Device, ulong Inode, uint Uid, uint Gid, uint Mode);
+    internal readonly record struct Snapshot(Identity Identity, ulong Links, long Size, long ModifiedSeconds,
+        long ModifiedNanoseconds, long ChangedSeconds, long ChangedNanoseconds);
     public sealed record Metadata(Identity File, byte[]? PosixAcl, byte[]? SecurityLabel)
     {
         public bool HasSameAccess(Metadata other) => File.Uid == other.File.Uid && File.Gid == other.File.Gid &&
@@ -37,9 +39,15 @@ public static class LinuxFileAccess
         catch { handle.Dispose(); throw; }
     }
 
-    public static Identity Inspect(SafeFileHandle handle) => InspectWithLinks(handle).File;
+    public static Identity Inspect(SafeFileHandle handle) => InspectSnapshot(handle).Identity;
 
     internal static (Identity File, ulong Links) InspectWithLinks(SafeFileHandle handle)
+    {
+        var stamp = InspectSnapshot(handle);
+        return (stamp.Identity, stamp.Links);
+    }
+
+    internal static Snapshot InspectSnapshot(SafeFileHandle handle)
     {
         if (RuntimeInformation.ProcessArchitecture != Architecture.X64) throw new PlatformNotSupportedException("Linux file metadata requires x64.");
         // Linux x86-64 struct stat. Use an oversized buffer, as in the credential reader.
@@ -48,9 +56,10 @@ public static class LinuxFileAccess
         {
             // SYS_fstat keeps the Linux x64 stat layout on glibc 2.28, which has no public fstat symbol.
             if (FstatSyscall(LinuxX64Fstat, handle, data) != 0) throw NativeError();
-            var file = new Identity(unchecked((ulong)Marshal.ReadInt64(data, 0)), unchecked((ulong)Marshal.ReadInt64(data, 8)),
+            var identity = new Identity(unchecked((ulong)Marshal.ReadInt64(data, 0)), unchecked((ulong)Marshal.ReadInt64(data, 8)),
                 unchecked((uint)Marshal.ReadInt32(data, 28)), unchecked((uint)Marshal.ReadInt32(data, 32)), unchecked((uint)Marshal.ReadInt32(data, 24)));
-            return (file, unchecked((ulong)Marshal.ReadInt64(data, 16)));
+            return new(identity, unchecked((ulong)Marshal.ReadInt64(data, 16)), Marshal.ReadInt64(data, 48),
+                Marshal.ReadInt64(data, 88), Marshal.ReadInt64(data, 96), Marshal.ReadInt64(data, 104), Marshal.ReadInt64(data, 112));
         }
         finally { Marshal.FreeHGlobal(data); }
     }
@@ -150,6 +159,24 @@ public static class LinuxFileAccess
         public IntPtr Gecos, Home, Shell;
     }
 
+    internal static SafeFileHandle? OpenDirectoryForIdentity(string path, SafeFileHandle? parent = null)
+    {
+        const int pathDirectory = 0x200000 | 0x10000 | 0x80000; // O_PATH | O_DIRECTORY | O_CLOEXEC
+        var fd = parent is null ? open(path, pathDirectory) : openat(parent, path, pathDirectory);
+        if (fd >= 0) return new((IntPtr)fd, ownsHandle: true);
+        if (Marshal.GetLastPInvokeError() is 2 or 20) return null; // Missing or not a directory.
+        throw NativeError();
+    }
+
+    internal static Identity? InspectPathIdentity(string path)
+    {
+        // O_PATH follows the reference without reading it, even for a named pipe.
+        using var handle = new SafeFileHandle((IntPtr)open(path, 0x200000 | 0x80000), ownsHandle: true);
+        if (!handle.IsInvalid) return Inspect(handle);
+        if (Marshal.GetLastPInvokeError() is 2 or 20 or 36) return null;
+        throw NativeError();
+    }
+
     internal static string ResolveRealPath(string path)
     {
         var buffer = realpath(path, IntPtr.Zero);
@@ -161,9 +188,16 @@ public static class LinuxFileAccess
 
     internal static void LockConfiguration(SafeFileHandle handle, bool exclusive)
     {
-        if (flock(handle, (exclusive ? 2 : 1) | 4) != 0) // LOCK_EX/LOCK_SH | LOCK_NB
+        if (!TryLockConfiguration(handle, exclusive))
             throw new IOException("런처 설정을 다른 작업에서 사용 중입니다. 작업이 끝난 뒤 다시 시도해 주세요.",
                 new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
+    internal static bool TryLockConfiguration(SafeFileHandle handle, bool exclusive)
+    {
+        if (flock(handle, (exclusive ? 2 : 1) | 4) == 0) return true; // LOCK_EX/LOCK_SH | LOCK_NB
+        if (Marshal.GetLastPInvokeError() == 11) return false; // EWOULDBLOCK
+        throw NativeError();
     }
 
     public static Metadata ReadMetadata(SafeFileHandle handle) => new(Inspect(handle), ReadAttribute(handle, AccessAcl), ReadAttribute(handle, SelinuxLabel));

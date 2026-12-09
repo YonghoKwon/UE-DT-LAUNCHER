@@ -7,10 +7,10 @@ public static class ServiceRunner
         RunAsync(configPath, intervalSecondsOverride, once, cancellationToken, validateDisplay: null);
 
     internal static async Task<int> RunAsync(string configPath, int? intervalSecondsOverride, bool once,
-        CancellationToken cancellationToken, Action<LauncherConfig>? validateDisplay)
+        CancellationToken cancellationToken, Action<LauncherConfig>? validateDisplay, string? registrationDirectory = null)
     {
         var bootstrap = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken, false, validateDisplay);
-        var logger = new FileLogger(bootstrap.LogDir);
+        var logger = new FileLogger(bootstrap.LogDir, bootstrap, configPath, registrationDirectory: registrationDirectory);
         var interval = TimeSpan.FromSeconds(Math.Max(15, intervalSecondsOverride ?? bootstrap.ServiceMode?.IntervalSeconds ?? 300));
         var exit = 0;
         while (!cancellationToken.IsCancellationRequested)
@@ -28,9 +28,13 @@ public static class ServiceRunner
         return once ? exit : 0;
     }
 
-    public static async Task<int> RunOnceAsync(LauncherConfig config, CancellationToken token)
+    public static Task<int> RunOnceAsync(LauncherConfig config, CancellationToken token) =>
+        RunOnceAsync(config, token, configPath: null, managedLogRoot: null);
+
+    internal static async Task<int> RunOnceAsync(LauncherConfig config, CancellationToken token,
+        string? configPath, string? managedLogRoot)
     {
-        var logger = new FileLogger(config.LogDir);
+        var logger = new FileLogger(config.LogDir, config, configPath, managedDefault: managedLogRoot);
         try { await TickAsync(config, logger, token); return 0; }
         catch (Exception ex) when (ex is not OperationCanceledException)
         { logger.Log("Service", DiagnosticRedactor.Redact(ex.Message)); return 1; }

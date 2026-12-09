@@ -1,106 +1,24 @@
 #!/usr/bin/env python3
-"""Keep only recent server check logs under the operator's home."""
+"""Compatibility entry point for the installed server's log cleaner."""
 
-import argparse
-from contextlib import contextmanager
-import fcntl
 import os
-import pwd
-import re
-import stat
 import sys
 
 
-LOG_NAME = re.compile(r"uedt-(?:overview|server-paths)\.[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)?\.log")
-
-
-@contextmanager
-def open_folder(name, parent=None, create=False):
-    if create:
-        try:
-            os.mkdir(name, 0o700, dir_fd=parent)
-        except FileExistsError:
-            pass
-    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-    try:
-        info = os.fstat(fd)
-        if info.st_uid != os.getuid() or info.st_mode & 0o022:
-            raise OSError("운영자 소유 폴더와 쓰기 권한을 확인하세요.")
-        yield fd
-    finally:
-        os.close(fd)
-
-
-def regular(fd, name, links=1):
-    try:
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
-    if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == links:
-        return info
-    return None
-
-
-def gather(home, checks):
-    moved = 0
-    for name in os.listdir(home):
-        if not LOG_NAME.fullmatch(name):
-            continue
-        original = regular(home, name)
-        if original is not None:
-            try:
-                os.link(name, name, src_dir_fd=home, dst_dir_fd=checks, follow_symlinks=False)
-            except FileExistsError:
-                print("이름이 겹쳐 기존 로그를 보존했습니다 · " + name)
-                continue
-        else:
-            # Resume a move interrupted after the destination was linked.
-            original = regular(home, name, links=2)
-        copy = regular(checks, name, links=2)
-        source = regular(home, name, links=2)
-        if original and copy and source and os.path.samestat(original, copy) and os.path.samestat(copy, source):
-            os.unlink(name, dir_fd=home)
-            moved += 1
-    return moved
-
-
-def prune(checks, keep):
-    candidates = []
-    for name in os.listdir(checks):
-        if LOG_NAME.fullmatch(name):
-            info = regular(checks, name)
-            if info:
-                candidates.append((info.st_mtime_ns, name, info))
-    deleted = 0
-    for _, name, original in sorted(candidates, reverse=True)[keep:]:
-        current = regular(checks, name)
-        if current and os.path.samestat(original, current) and current.st_mtime_ns == original.st_mtime_ns:
-            os.unlink(name, dir_fd=checks)
-            deleted += 1
-    return deleted
+SERVER = "/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
+CONFIG = "/dt/config/server.json"
 
 
 def main():
-    parser = argparse.ArgumentParser(description="overview와 서버 경로 찾기 로그를 모아 최근 로그를 보관합니다.")
-    parser.add_argument("--keep", type=int, default=20, help="보관할 최근 로그 수 (기본 20)")
-    args = parser.parse_args()
-    if args.keep < 1:
-        parser.error("--keep 값은 1 이상이어야 합니다.")
-    if os.getuid() == 0 or os.geteuid() != os.getuid():
-        parser.error("비root 운영 계정으로 실행하세요.")
-    home = pwd.getpwuid(os.getuid()).pw_dir
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print("uedt-clean-logs [--keep N] [--yes] · 서버 점검 기록 보존 안내")
+        return 0
     try:
-        with open_folder(home) as parent, open_folder("uedt-update-logs", parent, create=True) as logs, \
-                open_folder("checks", logs, create=True) as checks:
-            fcntl.flock(checks, fcntl.LOCK_EX)
-            moved = gather(parent, checks)
-            deleted = prune(checks, args.keep)
-    except OSError as error:
-        print("❌ 점검 로그 정리 · " + (error.strerror or str(error)), file=sys.stderr)
+        os.execv(SERVER, [SERVER, "log", "clean", "--checks-only", "--config", CONFIG] + sys.argv[1:])
+    except OSError:
+        print("설치된 배포 서버와 설정 경로를 확인하세요.", file=sys.stderr)
+        print("FAIL reason=server-path log=-")
         return 1
-    print("✅ 점검 로그 정리 · 이동 {}개 · 삭제 {}개 · 최근 {}개 보관 · ~/uedt-update-logs/checks".format(
-        moved, deleted, args.keep))
-    return 0
 
 
 if __name__ == "__main__":

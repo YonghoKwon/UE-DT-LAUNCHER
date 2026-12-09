@@ -293,6 +293,91 @@ public sealed class Prod08CUserExperienceTests
     }
 
     [AvaloniaTheory]
+    [InlineData("install")]
+    [InlineData("log")]
+    [InlineData("empty")]
+    public async Task WindowsSettingsAndTrayShareLogPreviewAndConfirmation(string change)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var logDirectory = ManagedClientContext.UserLogRoot(fixture.ConfigPath);
+        var diskConfig = new LauncherConfig { DeploymentMode = "managed-agent", InstallDir = Path.Combine(fixture.Root, "app") };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, diskConfig);
+        WindowsPortableStorage.EnsurePrivateDirectory(logDirectory);
+        var current = Path.Combine(logDirectory, $"launcher-{DateTime.Now:yyyyMMdd}.log");
+        var oldest = Path.Combine(logDirectory, "launcher-20000101.log");
+        var window = fixture.Show(new(), managed: true);
+        var settings = window.ShowEnterpriseSettings(false);
+        try
+        {
+            WriteFixtureLog(current, "current");
+            for (var index = 1; index <= 21; index++)
+            {
+                var path = Path.Combine(logDirectory, $"launcher-200001{index:00}.log");
+                WriteFixtureLog(path, "fixture");
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(index - 30));
+            }
+
+            Find<TabControl>(settings, "settings-tabs").SelectedIndex = 3;
+            Click(Find<Button>(settings, "settings-log-cleanup"));
+            await WaitFor(() => settings.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
+            var fromSettings = Assert.Single(settings.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
+            Assert.True(Find<Button>(fromSettings, "log-cleanup-confirm").IsEnabled,
+                string.Join(" | ", fromSettings.GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text)));
+            Assert.True(File.Exists(oldest));
+            Click(Find<Button>(fromSettings, "log-cleanup-close"));
+            Assert.True(File.Exists(oldest));
+            await WaitFor(() => window.LogCleanupAvailable);
+            Click(Find<Button>(settings, "settings-log-cleanup"));
+            await WaitFor(() => settings.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
+            var stale = Assert.Single(settings.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
+            Assert.True(Find<Button>(stale, "log-cleanup-confirm").IsEnabled);
+            if (change == "install") diskConfig.InstallDir = logDirectory;
+            else diskConfig.LogDir = change == "empty" ? "" : "other-logs";
+            await JsonFiles.WriteAsync(fixture.ConfigPath, diskConfig);
+            Click(Find<Button>(stale, "log-cleanup-confirm"));
+            var staleResult = Find<TextBlock>(stale, "log-cleanup-result");
+            await WaitFor(() => !string.IsNullOrEmpty(staleResult.Text));
+            Assert.Contains("다시 미리 보세요", staleResult.Text);
+            Assert.True(File.Exists(oldest));
+            diskConfig.InstallDir = Path.Combine(fixture.Root, "app");
+            diskConfig.LogDir = "logs";
+            await JsonFiles.WriteAsync(fixture.ConfigPath, diskConfig);
+            Click(Find<Button>(stale, "log-cleanup-close"));
+            settings.Close();
+            await WaitFor(() => window.LogCleanupAvailable);
+
+            using var icon = new TrayIcon();
+            using var tray = new LauncherTray(Avalonia.Application.Current!, window, icon);
+            Assert.Single(icon.Menu!.Items.OfType<NativeMenuItem>(), item => item.Header == "로그 파일 정리");
+            var cleanup = window.CleanLogsFromTrayAsync();
+            await WaitFor(() => window.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
+            var fromTray = Assert.Single(window.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
+            Click(Find<Button>(fromTray, "log-cleanup-confirm"));
+            var result = Find<TextBlock>(fromTray, "log-cleanup-result");
+            await WaitFor(() => !string.IsNullOrEmpty(result.Text));
+            Assert.StartsWith("OK removed=2 freed=14 kept=20 skipped=0", result.Text);
+            Assert.False(File.Exists(oldest));
+            Assert.True(File.Exists(current));
+            Click(Find<Button>(fromTray, "log-cleanup-close"));
+            await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            settings.Close();
+            await window.ExitFromTrayAsync();
+            Directory.Delete(logDirectory, recursive: true);
+        }
+
+        static void WriteFixtureLog(string path, string text)
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            using var file = WindowsPortableStorage.CreatePrivateLog(path);
+            file.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        }
+    }
+
+    [AvaloniaTheory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task SupportCopyContainsOnlyTheFourFields(bool managed)
@@ -463,7 +548,7 @@ public sealed class Prod08CUserExperienceTests
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "uedt-prod08c-ui-" + Guid.NewGuid().ToString("N"));
         public string PreferencesPath => Path.Combine(Root, "ui-preferences.json");
         public string LogPath => Path.Combine(Root, "logs");
-        private string ConfigPath => Path.Combine(Root, "launcher.json");
+        public string ConfigPath => Path.Combine(Root, "launcher.json");
         public int CheckCount { get; private set; }
 
         public Fixture() => Directory.CreateDirectory(Root);

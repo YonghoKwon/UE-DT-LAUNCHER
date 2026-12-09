@@ -67,6 +67,7 @@ public sealed class LauncherConfig
     public string BackupDir { get; set; } = ".backup";
     public string InstalledManifestPath { get; set; } = "installed-manifest.json";
     public string InstallStatePath { get; set; } = "install-state.json";
+    [JsonIgnore] internal (string ConfigPath, string[] Paths)? OriginalStatePaths { get; set; }
     public string AppPidPath { get; set; } = "app.pid";
     public string LogDir { get; set; } = "logs";
     public int MaxBackupCount { get; set; } = 3;

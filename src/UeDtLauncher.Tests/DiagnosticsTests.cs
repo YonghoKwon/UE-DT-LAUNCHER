@@ -9,6 +9,48 @@ namespace UeDtLauncher.Tests;
 public class DiagnosticsTests
 {
     [Fact]
+    public void LoggerRetainsOldRotationsInsideInstallationAndSavedLogs()
+    {
+        using var temp = new TempDirectory();
+        var app = Path.Combine(temp.Path, "app");
+        var config = new LauncherConfig { InstallDir = app };
+        foreach (var directory in new[] { Path.Combine(app, "logs"), Path.Combine(temp.Path, "Saved", "Logs") })
+        {
+            Directory.CreateDirectory(directory);
+            var old = Path.Combine(directory, "launcher-20000101.log");
+            File.WriteAllText(old, "keep");
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-40));
+            var configPath = Path.Combine(Path.GetDirectoryName(directory)!, "launcher.config.json");
+            File.WriteAllText(configPath, JsonSerializer.Serialize(config, JsonFiles.Options));
+            _ = new FileLogger(directory, config, configPath);
+            Assert.Equal("keep", File.ReadAllText(old));
+        }
+    }
+
+    [Fact]
+    public void LoggerPrunesClosedTodayRotationsOverBudget()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        using var temp = new TempDirectory();
+        var directory = Path.Combine(temp.Path, "logs");
+        if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(directory);
+        else Directory.CreateDirectory(directory);
+        var stem = $"launcher-{DateTime.Now:yyyyMMdd}";
+        for (var index = 0; index < 21; index++)
+        {
+            var suffix = index == 0 ? "" : $"-{index:00}";
+            var path = Path.Combine(directory, stem + suffix + ".log");
+            using var file = OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(path) : File.Create(path);
+            file.SetLength(10L * 1024 * 1024);
+        }
+        var config = new LauncherConfig();
+        var configPath = Path.Combine(temp.Path, "launcher.config.json");
+        File.WriteAllText(configPath, JsonSerializer.Serialize(config, JsonFiles.Options));
+        _ = new FileLogger(directory, config, configPath);
+        Assert.Equal(20, Directory.EnumerateFiles(directory, "launcher-*.log").Count());
+    }
+
+    [Fact]
     public void RequestProofsAndPrivateKeyJsonAreRedacted()
     {
         var input = "Signature: secret-proof\nSignature-Input: secret-input\nX-UE-DT-Challenge: secret-challenge\n" +

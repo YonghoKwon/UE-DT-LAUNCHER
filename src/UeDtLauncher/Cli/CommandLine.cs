@@ -157,6 +157,7 @@ public static partial class Program
         output.WriteLine("  list" + QueryOptions);
         output.WriteLine("  status" + QueryOptions);
         output.WriteLine("  " + DoctorUsage);
+        output.WriteLine("  " + LogCleanupCommand.Help);
         output.WriteLine("  doctor --update-folder (Windows)");
         output.WriteLine("  --version · --build-info · --active-launcher-path [--config <설정>]");
         output.WriteLine("  update-check --expect <버전> --commit <커밋> --config <설정>");

@@ -446,6 +446,11 @@ http {{
             if Path(args.agent).resolve()!=composed_agent.resolve(): shutil.copy2(Path(args.agent).resolve(), composed_agent)
             launcher = str(composed_launcher)
             config["deploymentMode"] = "managed-agent"
+            if args.promotion_proof and not args.prepare_gui:
+                # Use the real Agent update/repair handler with its default log location.
+                # The fixture installs and repairs the same signed synthetic release.
+                from agent_log_cleanup_fixture import prepare_protected_logs
+                protected_agent_logs = prepare_protected_logs(config, private_root, flags)
             if args.operation_proof:
                 # The preceding portable install must leave the cancellation payload uncached.
                 config['performance']={'resumeCacheBytes':256*1024*1024}
@@ -487,6 +492,10 @@ http {{
             if args.readiness_proof:
                 readiness_proofs.append(prove_readiness(run,launcher,client,gui,args.defer_promotion))
             summary["managed_asset_and_doctor"] = True
+            if args.promotion_proof and not args.prepare_gui:
+                from agent_log_cleanup_fixture import prove_agent_log_cleanup
+                prove_agent_log_cleanup(run, launcher, protected_agent_logs, flags)
+                print("PASS Agent update and repair preserve settings references; ordinary expired log is removed")
             if args.client_query_proof:
                 client_query_proof["managed"] = query_managed_installed(run, launcher, root, gui, platform)
                 summary["client_query_proof"] = client_query_proof
