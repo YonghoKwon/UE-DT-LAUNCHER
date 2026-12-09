@@ -58,7 +58,7 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     hide_process = ("import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; "
                     "print('ready',flush=True); time.sleep(30)")
     with subprocess.Popen([sys.executable, "-c", hide_process], cwd=area, env=env,
-                          stdout=subprocess.PIPE, text=True) as unrelated:
+                          stdout=subprocess.PIPE, text=True, encoding="utf-8") as unrelated:
         try:
             assert unrelated.stdout.readline().strip() == "ready"
             assert unrelated.poll() is None
