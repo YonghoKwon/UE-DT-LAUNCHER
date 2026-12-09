@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -104,8 +105,9 @@ internal static partial class LogFileCleanup
 
     internal static Result Apply(Preview preview, Action<string>? beforeQuarantine = null)
     {
-        using var guard = TakeGuard(preview.Guard);
-        using var sharedGuard = TakeGuard(preview.SharedGuard, exclusive: false);
+        var lockStarted = Stopwatch.GetTimestamp();
+        using var guard = TakeGuard(preview.Guard, lockStarted);
+        using var sharedGuard = TakeGuard(preview.SharedGuard, lockStarted, exclusive: false);
         var removed = 0;
         var freed = 0L;
         var skipped = preview.Skipped;
@@ -279,7 +281,7 @@ internal static partial class LogFileCleanup
         internal LinuxDirectory(string path)
         {
             _path = path;
-            _directory = OpenLinuxDirectory(path);
+            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: true);
             try
             {
                 _identity = LinuxFileAccess.Inspect(_directory);
@@ -315,7 +317,7 @@ internal static partial class LogFileCleanup
         {
             try
             {
-                using var current = OpenLinuxDirectory(_path);
+                using var current = OpenLinuxDirectory(_path, rejectMountedLeaf: true);
                 if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, file) != item ||
                     !LogCleanupLinuxLease.Held(file)) return false;
                 return MoveAndDelete(_directory, item.Path, file, (LinuxFileAccess.Snapshot)item.File,
@@ -387,7 +389,7 @@ internal static partial class LogFileCleanup
     private const int DirectoryOnly = 0x10000, NoFollow = 0x20000, CloseOnExec = 0x80000, NonBlocking = 0x800;
 
     [SupportedOSPlatform("linux")]
-    private static SafeFileHandle OpenLinuxDirectory(string path)
+    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false)
     {
         var current = OpenAt(null, "/", DirectoryOnly);
         try
@@ -396,13 +398,16 @@ internal static partial class LogFileCleanup
             var uid = geteuid();
             var device = LinuxFileAccess.Inspect(current).Device;
             var mount = LinuxMountId(current);
-            foreach (var segment in Path.GetFullPath(path).Split('/', StringSplitOptions.RemoveEmptyEntries))
+            var segments = Path.GetFullPath(path).Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (var index = 0; index < segments.Length; index++)
             {
-                var next = OpenAt(current, segment, DirectoryOnly);
+                var next = OpenAt(current, segments[index], DirectoryOnly);
                 current.Dispose();
                 current = next;
                 var entry = LinuxFileAccess.Inspect(current);
                 var nextMount = LinuxMountId(current);
+                if (rejectMountedLeaf && index == segments.Length - 1 && entry.Device != device)
+                    throw new BoundaryException("로그 폴더가 별도 마운트라 자동 정리하지 않음");
                 if (nextMount != mount || entry.Device != device)
                 {
                     mounts ??= ReadLinuxMounts();
@@ -457,11 +462,21 @@ internal static partial class LogFileCleanup
             new Win32Exception(Marshal.GetLastPInvokeError()));
     }
 
-    internal static IDisposable? TakeGuard(string? path, bool exclusive = true)
+    private static IDisposable? TakeGuard(string? path, long started, bool exclusive = true)
     {
         if (path is null || !OperatingSystem.IsLinux()) return null;
         var directory = OpenLinuxDirectory(path);
-        try { LinuxFileAccess.LockConfiguration(directory, exclusive); return directory; }
+        try
+        {
+            while (!LinuxFileAccess.TryLockConfiguration(directory, exclusive))
+            {
+                var remaining = TimeSpan.FromSeconds(10) - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                    throw new BoundaryException("반영 작업이 로그 경로를 사용 중입니다. 작업이 끝나면 다시 시도하세요.");
+                Thread.Sleep(remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100));
+            }
+            return directory;
+        }
         catch { directory.Dispose(); throw; }
     }
 

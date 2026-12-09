@@ -38,12 +38,20 @@ public sealed class FileLogger
         Directory.CreateDirectory(_logDir);
         try
         {
-            var usesDefaultSetting = config is not { IsManagedDeployment: true } ||
-                LauncherLogPaths.IsDefaultLogDirectory(configPath is null ? Path.GetFullPath(config.LogDir) :
-                    LauncherPaths.ResolveConfigRelative(configPath, config.LogDir), configPath);
-            if (usesDefaultSetting && LauncherLogPaths.IsDefaultLogDirectory(_logDir, configPath, managedDefault) &&
-                new LauncherLogPaths(config, configPath).AllowsDirectory(_logDir))
-                PruneOldLogs();
+            if (LauncherLogPaths.IsDefaultLogDirectory(_logDir, configPath, managedDefault))
+            {
+                // The managed UI has its own fixed sink. A managed service, in
+                // contrast, uses the actual configured LogDir and layout default.
+                if (config is { IsManagedDeployment: true })
+                {
+                    if (string.IsNullOrWhiteSpace(config.LogDir)) return;
+                    var configured = configPath is null ? Path.GetFullPath(config.LogDir) :
+                        LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
+                    if (!LauncherLogPaths.IsDefaultLogDirectory(configured, configPath) &&
+                        !LauncherLogPaths.IsDefaultLogDirectory(configured, configPath, managedDefault)) return;
+                }
+                PruneOldLogs(config, configPath);
+            }
         }
         catch (Exception error) when (LogFileCleanup.Inaccessible(error)) { }
     }
@@ -110,7 +118,7 @@ public sealed class FileLogger
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    private void PruneOldLogs()
+    private void PruneOldLogs(LauncherConfig? config, string? configPath)
     {
         try
         {
@@ -122,6 +130,7 @@ public sealed class FileLogger
                 .Select(path => new FileInfo(path)).ToArray();
             if (candidates.All(file => file.LastWriteTime >= cutoff) &&
                 candidates.Sum(file => file.Length) <= MaxDirectoryBytes) return;
+            if (!new LauncherLogPaths(config, configPath).AllowsDirectory(_logDir)) return;
             var inventory = new LogFileCleanup.Inventory();
             var files = inventory.Read(_logDir, LogFileCleanup.IsRotationName);
             var total = candidates.Sum(file => file.Length);

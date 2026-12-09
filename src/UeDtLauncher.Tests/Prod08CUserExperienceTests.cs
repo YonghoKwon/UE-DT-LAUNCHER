@@ -293,9 +293,10 @@ public sealed class Prod08CUserExperienceTests
     }
 
     [AvaloniaTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task WindowsSettingsAndTrayShareLogPreviewAndConfirmation(bool changeLogPath)
+    [InlineData("install")]
+    [InlineData("log")]
+    [InlineData("empty")]
+    public async Task WindowsSettingsAndTrayShareLogPreviewAndConfirmation(string change)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
@@ -331,8 +332,8 @@ public sealed class Prod08CUserExperienceTests
             await WaitFor(() => settings.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
             var stale = Assert.Single(settings.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
             Assert.True(Find<Button>(stale, "log-cleanup-confirm").IsEnabled);
-            if (changeLogPath) diskConfig.LogDir = "other-logs";
-            else diskConfig.InstallDir = logDirectory;
+            if (change == "install") diskConfig.InstallDir = logDirectory;
+            else diskConfig.LogDir = change == "empty" ? "" : "other-logs";
             await JsonFiles.WriteAsync(fixture.ConfigPath, diskConfig);
             Click(Find<Button>(stale, "log-cleanup-confirm"));
             var staleResult = Find<TextBlock>(stale, "log-cleanup-result");

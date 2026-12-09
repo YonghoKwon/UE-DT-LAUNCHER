@@ -16,34 +16,33 @@ internal static partial class ServerLogCleanup
             if (!OperatingSystem.IsLinux() || getuid() == 0 || getuid() != geteuid())
                 throw new UnauthorizedAccessException();
             var home = AccountHome();
-            using var guard = LogFileCleanup.TakeGuard(home);
             var settings = await JsonFiles.ReadAsync<DistributionSettings>(options.Config);
-            LogFileCleanup.Preview Build() => OperatingSystem.IsLinux()
-                ? Preview(home, options, crashFallback, Path.GetFullPath(settings.Root), checksOnly) : throw new PlatformNotSupportedException();
-            return Build() with { Guard = home, Refresh = Build };
+            LogFileCleanup.Preview Build(DistributionSettings config) => OperatingSystem.IsLinux()
+                ? Preview(home, options, crashFallback, Path.GetFullPath(config.Root), checksOnly) : throw new PlatformNotSupportedException();
+            return Build(settings) with
+            {
+                Guard = home,
+                Refresh = () => Build(JsonFiles.ReadAsync<DistributionSettings>(options.Config).GetAwaiter().GetResult())
+            };
         });
     }
 
     [SupportedOSPlatform("linux")]
     private static LogFileCleanup.Preview Preview(string home, LogCleanupCommand.Options options, string fallback, string store, bool checksOnly)
     {
-        var inventory = new LogFileCleanup.Inventory();
+        var policy = new LauncherLogPaths(protectedRoots: [store, "/dt/publish"], accountHome: home);
+        var inventory = new LogFileCleanup.Inventory(policy.AllowsFile);
         var logs = Path.Combine(home, "uedt-update-logs");
-        var physicalStore = Directory.Exists(store) ? LinuxFileAccess.ResolveRealPath(store) : store;
-        bool InsideStore(string path) => LogFileCleanup.IsWithin(path, store) || LogFileCleanup.IsWithin(path, physicalStore);
-        bool OverlapsStore(string path) => InsideStore(path) || LogFileCleanup.IsWithin(store, path) ||
-            LogFileCleanup.IsWithin(physicalStore, path);
         var receipt = Path.Combine(logs, "log-cleanup");
-        if (OverlapsStore(receipt)) receipt = null;
-        var protectedLogs = OverlapsStore(logs);
-        if (!InsideStore(home))
-            KeepRecent(inventory, inventory.Read(home, CheckName().IsMatch)
-                .Concat(protectedLogs ? [] : inventory.Read(Path.Combine(logs, "checks"), CheckName().IsMatch)), options.Keep);
+        if (!policy.AllowsDirectory(receipt)) receipt = null;
+        var protectedLogs = !policy.AllowsDirectory(logs);
+        KeepRecent(inventory, inventory.Read(home, CheckName().IsMatch)
+            .Concat(protectedLogs ? [] : inventory.Read(Path.Combine(logs, "checks"), CheckName().IsMatch)), options.Keep);
         if (receipt is not null) inventory.Add(receipt, LogFileCleanup.ReceiptName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
         if (checksOnly) return inventory.Plan() with { ReceiptDirectory = receipt };
-        if (!OverlapsStore(fallback))
+        if (policy.AllowsDirectory(fallback))
             inventory.Add(fallback, LogFileCleanup.IsCrashName, options.Keep, LogFileCleanup.MinimumAge);
-        if (!InsideStore(home)) inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
+        inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
         var releases = new List<(string Path, ReleaseState? State)>();
         if (!protectedLogs && Directory.Exists(logs))
         {
@@ -70,7 +69,7 @@ internal static partial class ServerLogCleanup
         var scratch = new List<LogFileCleanup.ScratchFolder>();
         foreach (var folder in Directory.EnumerateDirectories(home, ".uedt-site-preview-*"))
         {
-            if (!ScratchName().IsMatch(Path.GetFileName(folder)) || OverlapsStore(folder)) continue;
+            if (!ScratchName().IsMatch(Path.GetFileName(folder)) || !policy.AllowsDirectory(folder)) continue;
             try
             {
                 var snapshot = LogFileCleanup.ReadApprovedScratch(folder, approved);

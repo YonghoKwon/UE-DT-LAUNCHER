@@ -28,9 +28,13 @@ public static class ServiceRunner
         return once ? exit : 0;
     }
 
-    public static async Task<int> RunOnceAsync(LauncherConfig config, CancellationToken token)
+    public static Task<int> RunOnceAsync(LauncherConfig config, CancellationToken token) =>
+        RunOnceAsync(config, token, configPath: null, managedLogRoot: null);
+
+    internal static async Task<int> RunOnceAsync(LauncherConfig config, CancellationToken token,
+        string? configPath, string? managedLogRoot)
     {
-        var logger = new FileLogger(config.LogDir, config, null);
+        var logger = new FileLogger(config.LogDir, config, configPath, managedDefault: managedLogRoot);
         try { await TickAsync(config, logger, token); return 0; }
         catch (Exception ex) when (ex is not OperationCanceledException)
         { logger.Log("Service", DiagnosticRedactor.Redact(ex.Message)); return 1; }

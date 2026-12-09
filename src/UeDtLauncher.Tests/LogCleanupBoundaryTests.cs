@@ -6,6 +6,43 @@ namespace UeDtLauncher.Tests;
 
 public sealed class LogCleanupBoundaryTests
 {
+    [Fact]
+    public async Task ManagedServiceCyclePrunesOldAndOverBudgetDefaultLogs()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-service-log-");
+        try
+        {
+            var logs = Path.Combine(root.FullName, "managed-logs");
+            if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(logs);
+            else Directory.CreateDirectory(logs);
+            var old = Path.Combine(logs, "launcher-20000101.log");
+            using (var file = OpenLog(old)) file.Write("old"u8);
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-40));
+            const long rotationSize = 10L * 1024 * 1024;
+            for (var index = 0; index < 21; index++)
+            {
+                var suffix = index == 0 ? "" : $"-{index:00}";
+                using var file = OpenLog(Path.Combine(logs, $"launcher-{DateTime.Now:yyyyMMdd}{suffix}.log"));
+                file.SetLength(rotationSize);
+            }
+            var config = new LauncherConfig
+            {
+                DeploymentMode = "managed-agent",
+                LogDir = logs,
+                ServiceMode = new() { HealthCheckUrl = "invalid-before-network" }
+            };
+            Assert.Equal(1, await ServiceRunner.RunOnceAsync(config, CancellationToken.None,
+                Path.Combine(root.FullName, "launcher.json"), logs));
+            Assert.False(File.Exists(old));
+            Assert.Equal(20, Directory.EnumerateFiles(logs, "launcher-*.log").Count(path => new FileInfo(path).Length == rotationSize));
+        }
+        finally { root.Delete(recursive: true); }
+
+        static FileStream OpenLog(string path) =>
+            OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(path) : File.Create(path);
+    }
+
     [Theory]
     [InlineData("custom", false)]
     [InlineData("uedt-upload", true)]

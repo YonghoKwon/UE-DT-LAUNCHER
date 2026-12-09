@@ -573,7 +573,7 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                     var legacyRestored=Success(request, identity, "completed", "Rollback completed.", progress,selectedRelease:config.SelectedRelease);
                     legacyRestored.InstallationCommitted=true;return legacyRestored;
                 case "service-run":
-                    var serviceExit = await ServiceRunner.RunOnceAsync(config, cancellationToken);
+                    var serviceExit = await ServiceRunner.RunOnceAsync(config, cancellationToken, configPath, layout.LogRoot);
                     return serviceExit == 0
                         ? Success(request, identity, "completed", "One managed service cycle completed.", progress)
                         : Error(request, "service-failed", "Managed service cycle failed.", identity);

@@ -48,7 +48,12 @@ internal static class LogCleanupCommand
             var options = Parse(args);
             var plan = await preview(options);
             foreach (var line in plan.Lines()) Console.Error.WriteLine(line);
-            if (plan.Count != 0 && !options.Yes)
+            if (plan.Count == 0)
+            {
+                result.WriteLine(new LogFileCleanup.Result(0, 0, plan.Kept, plan.Skipped));
+                return 0;
+            }
+            if (!options.Yes)
             {
                 if (Console.IsInputRedirected)
                 {

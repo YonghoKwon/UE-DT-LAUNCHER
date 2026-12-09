@@ -2,6 +2,7 @@
 """Exercise both published log cleaners as a nonroot Rocky operator."""
 
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -97,6 +98,25 @@ def exercise(command, older, newest, occupied, swapped, link, protected):
     print("PASS {}: PTY decline/confirm, non-TTY rejection, --yes, active writer, link, replacement and protected data".format(command[0]))
 
 
+def check_lock_retry(server, home, directory):
+    old = old_file(directory / "uedt-overview.lockretry.log", days=20)
+    lock = os.open(str(home), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert "removed=0" in confirm(server, b"n")
+        assert old.exists()
+        with subprocess.Popen(server + ["--yes"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True) as apply:
+            time.sleep(0.5)
+            assert apply.poll() is None and old.exists()
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            output, errors = apply.communicate(timeout=10)
+            assert apply.returncode == 0 and "removed=2" in output and not old.exists(), (output, errors)
+    finally:
+        os.close(lock)
+    print("PASS preview ignores the apply lock; approved cleanup waited for and acquired the lock")
+
+
 def main():
     assert os.getuid() != 0
     home = Path.home()
@@ -145,6 +165,7 @@ def main():
     server = [sys.argv[1], "log", "clean", "--config", str(server_config), "--keep", "1"]
     exercise(server, files[1], files[0], files[2], files[3], files[4],
              [audit, state, retained_step, key, binary, approved_state, extra, extra_bundle / names[0]])
+    check_lock_retry(server, home, checks)
     assert not approved.exists()
     assert orphan.exists() and extra_root.exists()
     print("PASS preview scratch: exact approved bundle deleted, unmatched or extra contents preserved")

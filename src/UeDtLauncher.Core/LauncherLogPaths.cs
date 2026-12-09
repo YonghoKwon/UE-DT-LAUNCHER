@@ -3,11 +3,15 @@ namespace UeDtLauncher;
 internal sealed class LauncherLogPaths
 {
     private readonly string[] _protected;
+    private readonly Lazy<LogDirectoryIdentity[]> _protectedIdentities;
+    private readonly Dictionary<string, LogDirectoryIdentity> _directories = new(SafePath.FileSystemComparer);
     private readonly string _home = GetFolder(Environment.SpecialFolder.UserProfile);
     private readonly string _local = GetFolder(Environment.SpecialFolder.LocalApplicationData);
 
-    internal LauncherLogPaths(LauncherConfig? config = null, string? configPath = null)
+    internal LauncherLogPaths(LauncherConfig? config = null, string? configPath = null,
+        IEnumerable<string>? protectedRoots = null, string? accountHome = null)
     {
+        var home = accountHome ?? _home;
         _protected = ConfiguredPaths(config, configPath)
             .Append(RuntimeDataPolicy.DefaultRoot())
             .Concat(new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments,
@@ -15,7 +19,11 @@ internal sealed class LauncherLogPaths
                 .Select(GetFolder))
             .Concat(Path.IsPathFullyQualified(_home) ? new[] { "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos" }
                 .Select(name => Path.Combine(_home, name)) : [])
-            .Where(Path.IsPathFullyQualified).SelectMany(WithPhysicalPath).Distinct(SafePath.FileSystemComparer).ToArray();
+            .Concat(ProtectedHomeDirectories(home))
+            .Concat(protectedRoots ?? [])
+            .Where(Path.IsPathFullyQualified).Distinct(SafePath.FileSystemComparer).ToArray();
+        _protectedIdentities = new(() => _protected.Select(LogDirectoryIdentity.Read)
+            .Where(scope => scope.Directory is not null).ToArray());
     }
 
     internal static bool IsDefaultLogDirectory(string directory, string? configPath, string? managedDefault = null) =>
@@ -25,6 +33,7 @@ internal sealed class LauncherLogPaths
 
     internal static bool SameSelection(LauncherConfig first, LauncherConfig second, string configPath) =>
         first.IsManagedDeployment == second.IsManagedDeployment &&
+        !string.IsNullOrWhiteSpace(first.LogDir) && !string.IsNullOrWhiteSpace(second.LogDir) &&
         SafePath.FileSystemComparer.Equals(LauncherPaths.ResolveConfigRelative(configPath, first.LogDir),
             LauncherPaths.ResolveConfigRelative(configPath, second.LogDir)) &&
         ConfiguredPaths(first, configPath).ToHashSet(SafePath.FileSystemComparer).SetEquals(ConfiguredPaths(second, configPath));
@@ -45,15 +54,18 @@ internal sealed class LauncherLogPaths
     }
 
     internal bool AllowsDirectory(string path, bool dedicated = false) =>
-        WithPhysicalPath(path).All(directory => !IsTopLevel(directory) && (dedicated || !HasComponent(directory, "RuntimeAttempts")) &&
-            AllowsLexicalFile(directory) && !_protected.Any(root => LogFileCleanup.IsWithin(root, directory)));
+        !IsTopLevel(path) && (dedicated || !HasComponent(path, "RuntimeAttempts")) &&
+        !LogFileCleanup.HasProtectedComponent(path) && !_protectedIdentities.Value.Any(Identity(path).Overlaps);
 
     internal bool AllowsFile(string path) =>
-        WithPhysicalPath(Path.GetDirectoryName(path)!).All(directory => AllowsLexicalFile(Path.Combine(directory, Path.GetFileName(path))));
+        !LogFileCleanup.HasProtectedComponent(path) && !_protected.Contains(path, SafePath.FileSystemComparer) &&
+        !_protectedIdentities.Value.Any(Identity(Path.GetDirectoryName(path)!).IsInside);
 
-    private bool AllowsLexicalFile(string path) =>
-        !LogFileCleanup.HasProtectedComponent(path) &&
-        !_protected.Any(root => LogFileCleanup.IsWithin(path, root));
+    private LogDirectoryIdentity Identity(string path)
+    {
+        if (!_directories.TryGetValue(path, out var identity)) _directories.Add(path, identity = LogDirectoryIdentity.Read(path));
+        return identity;
+    }
 
     private bool IsTopLevel(string path) =>
         new[] { _home, _local, Path.GetPathRoot(path), AppContext.BaseDirectory }.Any(root =>
@@ -67,11 +79,12 @@ internal sealed class LauncherLogPaths
     private static string GetFolder(Environment.SpecialFolder folder) =>
         Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
 
-    private static IEnumerable<string> WithPhysicalPath(string path)
+    private static IEnumerable<string> ProtectedHomeDirectories(string home)
     {
-        yield return path;
-        if (!Directory.Exists(path) && !File.Exists(path)) yield break;
-        if (OperatingSystem.IsWindows()) yield return WindowsPathLease.ResolveExistingPath(path);
-        if (OperatingSystem.IsLinux()) yield return LinuxFileAccess.ResolveRealPath(path);
+        if (!Path.IsPathFullyQualified(home)) yield break;
+        yield return Path.Combine(home, "uedt-upload");
+        yield return Path.Combine(home, "uedt-bundle");
+        if (!Directory.Exists(home)) yield break;
+        foreach (var tools in Directory.EnumerateDirectories(home, "uedt-tools-*")) yield return tools;
     }
 }

@@ -159,6 +159,15 @@ public static class LinuxFileAccess
         public IntPtr Gecos, Home, Shell;
     }
 
+    internal static SafeFileHandle? OpenDirectoryForIdentity(string path, SafeFileHandle? parent = null)
+    {
+        const int pathDirectory = 0x200000 | 0x10000 | 0x80000; // O_PATH | O_DIRECTORY | O_CLOEXEC
+        var fd = parent is null ? open(path, pathDirectory) : openat(parent, path, pathDirectory);
+        if (fd >= 0) return new((IntPtr)fd, ownsHandle: true);
+        if (Marshal.GetLastPInvokeError() is 2 or 20) return null; // Missing or not a directory.
+        throw NativeError();
+    }
+
     internal static string ResolveRealPath(string path)
     {
         var buffer = realpath(path, IntPtr.Zero);
@@ -170,9 +179,16 @@ public static class LinuxFileAccess
 
     internal static void LockConfiguration(SafeFileHandle handle, bool exclusive)
     {
-        if (flock(handle, (exclusive ? 2 : 1) | 4) != 0) // LOCK_EX/LOCK_SH | LOCK_NB
+        if (!TryLockConfiguration(handle, exclusive))
             throw new IOException("런처 설정을 다른 작업에서 사용 중입니다. 작업이 끝난 뒤 다시 시도해 주세요.",
                 new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
+    internal static bool TryLockConfiguration(SafeFileHandle handle, bool exclusive)
+    {
+        if (flock(handle, (exclusive ? 2 : 1) | 4) == 0) return true; // LOCK_EX/LOCK_SH | LOCK_NB
+        if (Marshal.GetLastPInvokeError() == 11) return false; // EWOULDBLOCK
+        throw NativeError();
     }
 
     public static Metadata ReadMetadata(SafeFileHandle handle) => new(Inspect(handle), ReadAttribute(handle, AccessAcl), ReadAttribute(handle, SelinuxLabel));
