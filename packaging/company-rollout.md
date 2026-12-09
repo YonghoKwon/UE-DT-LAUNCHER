@@ -35,8 +35,10 @@
 ### 2단계 · 값 세팅과 서버 도구 준비
 
 SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설정을 비우면 활성 게시본과 매니페스트가 일치하는 직전 설정 하나를 찾습니다. 후보 개수가 다르면 로그의 목록을 확인해 지정하세요.
+FTP 반입 위치가 다르면 `ftp_inbox`에 운영자가 지정한 실제 절대 경로를 넣으세요.
 
 ```bash
+ftp_inbox={{FTP_INBOX_VALUE}}
 {{SERVER_VALUES}}
 ```
 
@@ -46,14 +48,17 @@ FTP가 끝나면 두 런처 패키지의 해시를 대조하고 반영 도구가
 # uedt-error stage-launchers guarded
 (
   {{SERVER_READ}}
-  uedt_run stage-launchers env -u BASH_ENV bash -euo pipefail -s <<'UEDT_STAGE'
+  uedt_run stage-launchers env -u BASH_ENV bash -euo pipefail -s -- "${ftp_inbox:-}" <<'UEDT_STAGE'
   umask 077
+  ftp_inbox=$1
+  [[ $ftp_inbox = /* ]] || { printf '%s\n' '값 세팅 블록의 FTP 절대 경로를 확인하세요.' >&2; exit 2; }
   upload="$HOME/uedt-upload"
   [[ -d "$upload" && ! -L "$upload" && -O "$upload" ]] || exit 1
   stage_input() {
     local source=$1 name=$2 sha=$3 target temporary
     target="$upload/$name"
     if [[ ! -e "$target" && ! -L "$target" ]]; then
+      [[ $(realpath -e -- "$ftp_inbox") = "$ftp_inbox" ]] || { printf 'FTP 폴더를 확인하세요 · %s\n' "$ftp_inbox" >&2; return 1; }
       [[ -f "$source" && ! -L "$source" ]] || { printf 'FTP 파일을 확인하세요 · %s\n' "$source" >&2; return 1; }
       temporary=$(mktemp -- "$upload/.stage.XXXXXXXX")
       if ! cp -- "$source" "$temporary" ||
@@ -489,7 +494,7 @@ Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 �
 {{LINUX_CLEANUP}}
 ```
 
-패키징 서버에서는 운영 계정으로 `UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`을, Linux 런처에서는 `UeDtLauncher log clean --config "$config"`를 활성 실행 파일의 위치에서 실행합니다. Windows는 알림 영역 **로그 파일 정리 → 로그 파일 삭제**를 사용합니다. 후보와 용량을 먼저 확인합니다. 제품이 허용한 로그만 대상이며 최근 20개 점검 로그, 상태·저널·키 백업·감사 기록·UE 로그는 보존합니다.
+패키징 서버에서는 운영 계정으로 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`을 실행합니다. Linux 런처는 활성 실행 파일의 폴더에서 `./UeDtLauncher log clean --config "$config"`를 실행하거나 위 확인 블록을 사용하세요. Windows는 알림 영역 **로그 파일 정리 → 로그 파일 삭제**를 사용합니다. 후보와 용량을 먼저 확인합니다. 제품이 허용한 로그만 대상이며 최근 20개 점검 로그, 상태·저널·키 백업·감사 기록·UE 로그는 보존합니다.
 
 ## 8. 3D 앱 패키지 올리기와 등록
 

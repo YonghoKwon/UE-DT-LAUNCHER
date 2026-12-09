@@ -331,11 +331,26 @@ def managed_service_paths(state):
              "User unit differs from the installed file.")
 
 
-def managed_paths(config, state):
+def managed_paths(config, state, bundle=None):
     for path in (BASE / "config", BASE / "keys", BASE / "store", CONTROL):
         owned_directory(path, private=True)
-    for path in (BASE / "publish", BASE / "tools", VERSIONS, LEGACY):
+    for path in (BASE / "publish", VERSIONS, LEGACY):
         owned_directory(path)
+    tools = FTP_HELPER.parent
+    if state and state["active"] and exists(tools) and not os.access(str(tools), os.W_OK):
+        info = tools.lstat()
+        need(stat.S_ISDIR(info.st_mode) and tools.resolve() == tools and
+             info.st_uid in (0, os.getuid()) and not info.st_mode & 0o022 and
+             os.access(str(tools), os.X_OK), "Unsafe read-only tools directory: {}".format(tools))
+        expected = (bundle or bundle_info())[1].get(FTP_BUNDLE_HELPER)
+        need(expected and exists(FTP_HELPER), "Restore an approved FTP helper before updating.")
+        installed_ftp_helper(expected)
+        for path in (RUNNER, GUARD):
+            info = path.lstat()
+            need(stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.getuid()) and not info.st_mode & 0o022,
+                 "Unsafe installed startup file: {}".format(path))
+    else:
+        owned_directory(tools)
     need((not exists(CURRENT) and not (state and state["active"])) or
          (state and state["active"] and previous_value(CURRENT) == state["active"]),
          "Unmanaged active publish link.")
@@ -452,7 +467,7 @@ def check(config, state, bundle, recovery=False):
     def write_access():
         need(os.access(str(BASE), os.W_OK | os.X_OK), "The operator needs write/search access on /dt.")
         if not recovery:
-            managed_paths(config, state)
+            managed_paths(config, state, bundle)
 
     def backend():
         if recovery:
@@ -1175,6 +1190,20 @@ def install(config, state, bundle):
         print("Install complete. Generate the one-time administrator request.")
 
 
+def installed_ftp_helper(expected, allow_previous=True):
+    need(FTP_HELPER.parent.resolve() == FTP_HELPER.parent, "Unexpected FTP helper directory link.")
+    fd = os.open(str(FTP_HELPER), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as installed:
+        info = os.fstat(installed.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+             info.st_uid in (0, os.getuid()) and not info.st_mode & 0o022,
+             "Unsafe FTP helper owner or permissions. Ask the administrator to verify the approved file and its permissions.")
+        current = hashlib.sha256(installed.read(65537)).hexdigest()
+    need(current == expected or allow_previous and current in FTP_PREVIOUS_HELPERS,
+         "Installed FTP helper is unmanaged or changed.")
+    return info, current
+
+
 def prepare_ftp(tx, bundle):
     expected = bundle[1].get(FTP_BUNDLE_HELPER)
     if expected is None:
@@ -1188,14 +1217,7 @@ def prepare_ftp(tx, bundle):
     notice = ("FTP helper admin request: 승인된 FTP 도구를 유지했습니다. 관리자에게 새 번들의 "
               "tools/uedt-intake.sh 검증, 기존 파일 보관 및 원자 교체를 요청하세요. 대상 /dt/tools/uedt-intake.sh")
     if exists(FTP_HELPER):
-        fd = os.open(str(FTP_HELPER), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as installed:
-            info = os.fstat(installed.fileno())
-            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022,
-                 "Installed FTP helper is unmanaged or changed.")
-            current = hashlib.sha256(installed.read(65537)).hexdigest()
-        need(current == expected or tx.data["operation"] == "update" and current in FTP_PREVIOUS_HELPERS,
-             "Installed FTP helper is unmanaged or changed.")
+        info, current = installed_ftp_helper(expected, allow_previous=tx.data["operation"] == "update")
         if current == expected:
             if not os.access(str(FTP_HELPER), os.X_OK):
                 print(notice)
@@ -1232,6 +1254,7 @@ def prepare_ftp(tx, bundle):
             raise
         print(notice)
         return
+    need(ftp_exchange_state(staged, action), "FTP helper identities differ after exchange.")
     tx.move(staged, backup)
 
 

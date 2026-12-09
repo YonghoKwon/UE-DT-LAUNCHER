@@ -224,7 +224,7 @@ def render(version, tag, commit, records, site=None):
     inbox = "$HOME/uedt-upload"
     approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER
     package_root = "/dt" if site else "/srv/uedt-example"
-    transfer_inbox = transfer.get("serverInbox", package_root + "/store/ftp-inbox/<package>")
+    transfer_inbox = transfer.get("serverInbox", "/dt/store/ftp-inbox/<package>")
     if transfer_inbox.count("<package>") != 1 or not transfer_inbox.endswith("/<package>"):
         raise invalid("transfer.serverInbox")
     transfer_root = transfer_inbox.rsplit("/", 1)[0]
@@ -233,8 +233,8 @@ def render(version, tag, commit, records, site=None):
         package = "ue-dt-launcher-{}-{}-x64".format(version, platform)
         for extension in (".zip", ".release.json"):
             name = package + extension
-            update_files.append("  stage_input {} {} {}".format(
-                shlex.quote(transfer_root + "/" + package + "/" + name), name, records[name][1]))
+            update_files.append('  stage_input "$ftp_inbox/{}/{}" {} {}'.format(
+                package, name, name, records[name][1]))
     streaming_path = transfer.get("linuxStreamingPath", "/srv/uedt-streaming")
     streaming_group = transfer.get("linuxStreamingGroup")
     streaming_owner = ("공유 스트리밍 폴더 `{}`는 `{}`(그룹 `{}`)와 root만 사용합니다. "
@@ -251,7 +251,8 @@ def render(version, tag, commit, records, site=None):
                          "계정·경로는 공개 예시입니다. 값 블록에서 실제 장비의 절대 경로를 지정하세요."),
         "SERVER_INBOX": inbox, "APPROVED_ARCHIVE": escape(approved_archive), "SERVER_SHA": server_sha,
         "SERVER_FTP_HOME": escape("/home/" + server + "/uedt-upload") if site else inbox,
-        "TRANSFER_ROOT": escape(transfer_root), "UPDATE_INPUTS": "\n".join(update_files),
+        "TRANSFER_ROOT": escape(transfer_root), "FTP_INBOX_VALUE": shlex.quote(transfer_root),
+        "UPDATE_INPUTS": "\n".join(update_files),
         "WINDOWS_FTP": "\n".join(windows_ftp), "STREAMING_OWNER": streaming_owner,
         "STREAMING_DESTINATION": shlex.quote(streaming_path.rstrip("/") + "/app"),
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records[WINDOWS_PORTABLE][1],

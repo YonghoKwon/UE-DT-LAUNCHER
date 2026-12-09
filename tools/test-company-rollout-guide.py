@@ -612,8 +612,24 @@ def main():
                     subprocess.run(["bash", "-n", "-c", block], check=True)
         if os.name != "nt":
             check_package_failures(base, package_bash_blocks(public.split("## 8.", 1)[1]))
-        assert "/srv/uedt-example/store/ftp-inbox/" in public and "/dt/store/ftp-inbox/" not in public
+        public_packages = public.split("## 8.", 1)[1]
+        assert "/srv/uedt-example/store/ftp-inbox/" in public_packages and "/dt/store/ftp-inbox/" not in public_packages
         assert "/dt/store/ftp-inbox/" in private_guide and "/srv/uedt-example" not in private_guide
+        for document, inbox in ((public, "/dt/store/ftp-inbox"), (private_guide, "/example/inbox")):
+            server = document.split("## 1.", 1)[1].split("## 2.", 1)[0]
+            assert "\nftp_inbox=" + shlex.quote(inbox) + "\n" in server
+            assert server.count('stage_input "$ftp_inbox/') == 4
+            assert 'bash -euo pipefail -s -- "${ftp_inbox:-}"' in server
+            cleanup = document.split("## 7.", 1)[1].split("## 8.", 1)[0]
+            commands = re.findall(r"`([^`\n]* log clean --config [^`\n]*)`", cleanup)
+            assert len(commands) == 2
+            assert all(shlex.split(command)[0].startswith(("/", "./")) for command in commands)
+        build_doc = (guide.REPO / "docs/development/company-release.md").read_text(encoding="utf-8")
+        public_output = re.search(r"(?m)^\$output = '([^']+)'$", build_doc)[1]
+        private_command = next(line for line in build_doc.splitlines() if line.startswith(".\\scripts\\build-company-release.ps1")
+                               and " -SiteValuesPath " in line)
+        pair_output = re.search(r" -OutputDirectory '([^']+)'", private_command)[1]
+        assert guide.PureWindowsPath(public_output) != guide.PureWindowsPath(pair_output)
         setup_chapter = private_guide.split("## 6.", 1)[1].split("## 7.", 1)[0]
         setup_blocks = re.findall(r"^```powershell\n(.*?)\n```$", setup_chapter, re.M | re.S)
         assert len(setup_blocks) == 3 and setup_chapter.count("```") == 6

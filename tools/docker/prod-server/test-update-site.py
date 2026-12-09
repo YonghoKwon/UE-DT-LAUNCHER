@@ -237,9 +237,16 @@ def main(first_bundle, archive):
     previous = os.readlink("/dt/publish/dt-current")
     helper = Path("/dt/tools/uedt-intake.sh")
     previous_helper = digest(helper) if PREVIOUS == "1.1.6" and TARGET == "1.1.7" else None
+    retain_helper = os.environ.get("UE_DT_SITE_FTP_TOOLS_READONLY") == "1"
+    untrusted_helper = os.environ.get("UE_DT_SITE_FTP_UNTRUSTED") == "1"
     if previous_helper:
-        assert previous_helper == digest(first_bundle / "tools/uedt-intake.sh")
-        assert previous_helper == "3537efe513ba37d0147909a01422267500f8e2bdb8dea471320e64060f6d5b32"
+        if untrusted_helper:
+            assert helper.stat().st_uid not in (0, os.getuid()) or helper.stat().st_mode & 0o022
+        else:
+            assert previous_helper == digest(first_bundle / "tools/uedt-intake.sh")
+            assert previous_helper == "3537efe513ba37d0147909a01422267500f8e2bdb8dea471320e64060f6d5b32"
+        if retain_helper:
+            assert not os.access(str(helper.parent), os.W_OK)
     safe_old = home / ("uedt-bundle/release-" + PREVIOUS) / BUNDLE
     safe_old.mkdir(parents=True, mode=0o700)
     shutil.copyfile(str(first_bundle / "SHA256SUMS"), str(safe_old / "SHA256SUMS"))
@@ -392,6 +399,15 @@ def main(first_bundle, archive):
                     assert state_file.read_bytes() == receipt
                 finally:
                     previous_config.write_bytes(original)
+                if untrusted_helper:
+                    with tarfile.open(str(approved), "r:gz") as packed:
+                        assert hashlib.sha256(packed.extractfile(BUNDLE + "/tools/uedt-intake.sh").read()).hexdigest() == previous_helper
+                    terminal_run(with_guide_values("apply"), approve + passphrases, False, login_env)
+                    logs = state_file.parent.glob("step-*.log")
+                    assert any("Unsafe FTP helper owner or permissions" in log.read_text(encoding="utf-8") for log in logs)
+                    assert digest(helper) == previous_helper and os.readlink("/dt/publish/dt-current") == previous
+                    print("PASS current approved bytes with unsafe owner or permissions rejected")
+                    return
                 applied = terminal_run(with_guide_values("apply"), approve + passphrases, True, login_env)
                 assert "✅ apply · 로그 " in applied and state_file.is_file()
                 assert not (work / "__pycache__").exists() and not (shadow / "__pycache__").exists()
@@ -401,11 +417,16 @@ def main(first_bundle, archive):
                     with tarfile.open(str(approved), "r:gz") as packed:
                         expected_helper = packed.extractfile(BUNDLE + "/tools/uedt-intake.sh").read()
                     assert hashlib.sha256(expected_helper).hexdigest() != previous_helper
-                    assert helper.read_bytes() == expected_helper and os.access(str(helper), os.X_OK)
                     backups = [path for path in helper.parent.glob(helper.name + ".previous-*")
                                if digest(path) == previous_helper]
-                    assert len(backups) == 1, backups
-                    print("PASS approved 1.1.6 FTP helper replaced and preserved through apply/verify")
+                    if retain_helper:
+                        assert digest(helper) == previous_helper and not backups
+                        assert applied.count("승인된 FTP 도구를 유지했습니다. 관리자에게") == 1
+                        print("PASS approved FTP helper retained in a read-only tools directory")
+                    else:
+                        assert helper.read_bytes() == expected_helper and os.access(str(helper), os.X_OK)
+                        assert len(backups) == 1, backups
+                        print("PASS approved 1.1.6 FTP helper replaced and preserved through apply/verify")
                 for log in state_file.parent.parent.rglob("step-*.log"):
                     assert stat.S_IMODE(log.stat().st_mode) == 0o600
                     assert not any(password in log.read_bytes() for password in PASSWORD_INPUTS)
