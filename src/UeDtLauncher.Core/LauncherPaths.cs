@@ -61,6 +61,8 @@ public static partial class LauncherPaths
     {
         RequirePathConfiguration(config);
         var fullConfigPath = Path.GetFullPath(configPath);
+        config.OriginalStatePaths ??= (fullConfigPath, [config.StagingDir, config.BackupDir, config.InstalledManifestPath,
+            config.InstallStatePath, config.AppPidPath]);
         config.ConfiguredInstallRoot ??= ResolveConfigRelative(fullConfigPath, config.InstallDir);
         config.InstallDir = installPathOverride is null
             ? config.ConfiguredInstallRoot : ResolveConfigRelative(fullConfigPath, installPathOverride);

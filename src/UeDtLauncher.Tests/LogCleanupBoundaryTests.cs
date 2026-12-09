@@ -30,21 +30,29 @@ public sealed class LogCleanupBoundaryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WindowsJunctionAtOrBelowDefaultLogsStopsManualAndAutomaticCleanup(bool nested)
+    [InlineData("logs")]
+    [InlineData("logs-child")]
+    [InlineData("install-child")]
+    public void WindowsJunctionStopsManualAndAutomaticCleanup(string location)
     {
         if (!OperatingSystem.IsWindows()) return;
         var root = Directory.CreateTempSubdirectory("uedt-log-junction-");
         var logs = Path.Combine(root.FullName, "logs");
-        var target = Path.Combine(root.FullName, "target");
-        var junction = nested ? Path.Combine(logs, "nested") : logs;
+        var install = Path.Combine(root.FullName, "app");
+        var target = location == "install-child" ? logs : Path.Combine(root.FullName, "target");
+        var junction = location switch
+        {
+            "logs-child" => Path.Combine(logs, "nested"),
+            "install-child" => Path.Combine(install, "logs-alias"),
+            _ => logs
+        };
         var linked = false;
         try
         {
             EnsureLogDirectory(target);
-            if (nested) EnsureLogDirectory(logs);
-            var path = Path.Combine(nested ? logs : target, "launcher-20000101.log");
+            if (location == "logs-child") EnsureLogDirectory(logs);
+            if (location == "install-child") Directory.CreateDirectory(install);
+            var path = Path.Combine(location == "logs" ? target : logs, "launcher-20000101.log");
             WriteExpiredLog(path);
             using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{junction}\" \"{target}\"")
             {
@@ -74,6 +82,41 @@ public sealed class LogCleanupBoundaryTests
             if (linked) Directory.Delete(junction);
             root.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task ServiceRunProtectsOriginalAndResolvedInstallationStatePaths()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-service-state-");
+        try
+        {
+            var logs = Path.Combine(root.FullName, "logs");
+            EnsureLogDirectory(logs);
+            var legacy = Path.Combine(logs, "launcher-20000101.log");
+            var expired = Path.Combine(logs, "launcher-20000102.log");
+            WriteExpiredLog(legacy);
+            WriteExpiredLog(expired);
+            var configPath = Path.Combine(root.FullName, "launcher.json");
+            var config = new LauncherConfig
+            {
+                ProjectId = "proof",
+                InstallStatePath = Path.Combine("logs", Path.GetFileName(legacy)),
+                ServiceMode = new() { HealthCheckUrl = "invalid-before-network" }
+            };
+            var projectState = LauncherPaths.For(config, configPath).InstallStatePath;
+            // Exercise the service loader with an already migrated installation.
+            Directory.CreateDirectory(Path.GetDirectoryName(projectState)!);
+            File.WriteAllText(projectState, "normalized state");
+            await JsonFiles.WriteAsync(configPath, config);
+
+            Assert.Equal(1, await ServiceRunner.RunAsync(configPath, intervalSecondsOverride: null, once: true,
+                CancellationToken.None));
+            Assert.Equal("preserve", File.ReadAllText(legacy));
+            Assert.Equal("normalized state", File.ReadAllText(projectState));
+            Assert.False(File.Exists(expired));
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     private static void EnsureLogDirectory(string path)

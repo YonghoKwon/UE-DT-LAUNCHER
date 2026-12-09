@@ -49,7 +49,8 @@ internal sealed class LauncherLogPaths
             config.StateRootDir, config.StagingDir, config.BackupDir,
             config.ProjectAssetsDir, config.RuntimeData?.RootDirectory, config.InstalledManifestPath,
             config.InstallStatePath, config.AppPidPath
-        }), configPath);
+        }), configPath).Concat(config.OriginalStatePaths is { } original
+            ? ResolvePaths(original.Paths, original.ConfigPath) : []);
     }
 
     private static IEnumerable<string?> InstallationPaths(LauncherConfig? config) => config is null ? [] :

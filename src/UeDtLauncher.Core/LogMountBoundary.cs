@@ -10,7 +10,8 @@ internal static partial class LogMountBoundary
     internal static string? FindNotice(string logs, IEnumerable<string> installRoots)
     {
         if (OperatingSystem.IsLinux()) return FindLinuxNotice(logs, installRoots);
-        return OperatingSystem.IsWindows() && HasWindowsReparsePoint(logs) ? Notice : null;
+        return OperatingSystem.IsWindows() && installRoots.Append(logs).Distinct(SafePath.FileSystemComparer)
+            .Any(HasWindowsReparsePoint) ? Notice : null;
     }
 
     [SupportedOSPlatform("linux")]

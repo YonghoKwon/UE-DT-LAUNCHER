@@ -117,6 +117,22 @@ def check_lock_retry(server, home, directory):
     print("PASS preview ignores the apply lock; approved cleanup waited for and acquired the lock")
 
 
+def check_service_state(launcher, home):
+    root = home / "service-proof"
+    legacy = old_file(root / "logs" / "launcher-20000101.log", b"legacy state", days=45)
+    expired = old_file(root / "logs" / "launcher-20000102.log", b"expired", days=44)
+    normalized = old_file(root / ".state" / "proof" / "linux-x64" / "install-state.json", b"normalized state")
+    config = root / "launcher.json"
+    config.write_text(json.dumps({"projectId": "proof", "installStatePath": "logs/launcher-20000101.log",
+                                  "serviceMode": {"healthCheckUrl": "invalid-before-network"}}), encoding="utf8")
+    result = subprocess.run([launcher, "service", "--once", "--config", str(config)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=20)
+    assert result.returncode == 1 and "serviceMode.healthCheckUrl" in result.stdout, result
+    assert legacy.read_bytes() == b"legacy state" and normalized.read_bytes() == b"normalized state"
+    assert not expired.exists()
+    print("PASS resolved service configuration preserves legacy and current install state and prunes ordinary expired logs")
+
+
 def main():
     assert os.getuid() != 0
     home = Path.home()
@@ -189,6 +205,7 @@ def main():
     unrelated = old_file(logs / "launcher-not-a-rotation.log")
     launcher = [sys.argv[2], "log", "clean", "--config", str(launcher_config), "--keep", "1"]
     exercise(launcher, files[1], files[0], files[2], files[3], files[4], [ue, current, unrelated])
+    check_service_state(sys.argv[2], home)
 
 
 if __name__ == "__main__":
