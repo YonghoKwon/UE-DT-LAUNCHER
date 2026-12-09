@@ -103,19 +103,23 @@ public sealed class FileLogger
         try
         {
             var cutoff = DateTime.Now.Date.AddDays(-_keepDays);
-            var files = Directory.EnumerateFiles(_logDir, "launcher-*.*")
-                .Select(path => new FileInfo(path))
-                .OrderByDescending(file => file.LastWriteTimeUtc)
-                .ToList();
-            foreach (var file in files.Where(file => file.LastWriteTime < cutoff)) file.Delete();
-            files = files.Where(file => file.Exists).ToList();
-            var total = files.Sum(file => file.Length);
-            foreach (var file in files.OrderBy(file => file.LastWriteTimeUtc))
+            var today = $"launcher-{DateTime.Now:yyyyMMdd}";
+            var candidates = Directory.EnumerateFiles(_logDir, "launcher-*.*")
+                .Where(path => LogFileCleanup.RotationName().IsMatch(Path.GetFileName(path)))
+                .Select(path => new FileInfo(path)).ToArray();
+            if (candidates.All(file => file.LastWriteTime >= cutoff) &&
+                candidates.Sum(file => file.Length) <= MaxDirectoryBytes) return;
+            var inventory = new LogFileCleanup.Inventory();
+            var files = inventory.Read(_logDir, LogFileCleanup.RotationName().IsMatch);
+            var total = files.Sum(file => file.Bytes);
+            foreach (var generation in files.GroupBy(file => file.Generation).OrderBy(group => group.Max(file => file.Modified)))
             {
-                if (total <= MaxDirectoryBytes) break;
-                total -= file.Length;
-                file.Delete();
+                if (generation.Key.StartsWith(today, StringComparison.Ordinal) || inventory.Blocked(_logDir, generation.Key)) continue;
+                if (generation.Any(file => file.Modified.LocalDateTime >= cutoff) && total <= MaxDirectoryBytes) continue;
+                inventory.Include(generation);
+                total -= generation.Sum(file => file.Bytes);
             }
+            _ = LogFileCleanup.Apply(inventory.Plan());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }

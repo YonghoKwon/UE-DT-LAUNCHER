@@ -105,6 +105,13 @@ public sealed partial class MainWindow
         }, tracked: false);
         reload.IsEnabled = !_running;
         var troubleshooting = SettingsPanel(readiness, logFolder, reload);
+        if (OperatingSystem.IsWindows())
+        {
+            var cleanLogs = EnterpriseButton("로그 파일 정리", "settings-log-cleanup",
+                async (_, _) => await ShowLogCleanupAsync(dialog!), tracked: false, icon: LauncherIconKind.Log);
+            cleanLogs.IsEnabled = LogCleanupAvailable;
+            troubleshooting.Children.Add(cleanLogs);
+        }
         foreach (var (label, id, backups) in new[]
         {
             ("임시 파일 정리", "cache-clear", false),

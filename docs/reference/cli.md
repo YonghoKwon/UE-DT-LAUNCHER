@@ -109,7 +109,8 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 ## 운영 도구
 
 - 검증된 서버 번들의 `tools/uedt-check-env`는 Bash에서 `source`로 실행합니다. 서버 값과 경로 오류를 모아 보고하며 `SITE_HEAD` 값을 설정합니다. `PC_IDS`는 선택 값입니다.
-- 서버 반영이 성공하면 `~/bin/uedt-clean-logs`를 자동 설치하고 점검 로그를 정리합니다. `--keep <개수>` 기본값은 20입니다.
+- 서버와 런처의 `log clean --config <설정>`은 대상 폴더·건수·용량을 표시합니다. 터미널에서 `y`를 입력하면 삭제하며, 무인 실행에는 `--yes`를 지정합니다. `--keep <개수>` 기본값은 20입니다. 결과 줄의 `removed`, `freed`, `kept`, `skipped`로 처리 내역을 확인하세요.
+- 서버 반영은 `~/bin/uedt-clean-logs`를 설치합니다. 운영 계정으로 이 명령을 실행하면 기존 점검 로그에 같은 미리보기와 확인을 적용합니다. [서버 점검 로그](../operations/maintenance.md#서버-점검-로그)
 - Windows ZIP의 `prepare-launcher-folder.ps1`은 `-LauncherFolder <절대 경로> -RunAsAccount <계정>`을 사용합니다. 관리자 PowerShell 5.1의 [보호 작업 폴더 절차](../clients/windows.md#서버형-pc에서-관리자-조치)에서 검증된 ZIP의 스크립트를 실행합니다.
 
 - [회사 한 줄 반영](../operations/company-update-guide.md#서버-한-줄-반영)은 비root 운영 계정에서 시작합니다. 도구는 `release accept --source … --no-promote --expected-release … --approved-sidecar …`에 승인한 런처 ID와 메타데이터 SHA-256을 전달합니다. `--check-published`는 같은 자료가 게시됐으면 성공, 아직 게시되지 않았으면 종료 코드 3, 다른 자료가 같은 ID에 게시됐으면 오류를 반환합니다.

@@ -1,0 +1,184 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace UeDtLauncher.Distribution;
+
+internal static partial class ServerLogCleanup
+{
+    internal static Task<int> RunAsync(string[] args, string crashFallback)
+    {
+        var checksOnly = args is ["clean", "--checks-only", ..];
+        if (checksOnly) args = ["clean", ..args[2..]];
+        return LogCleanupCommand.RunAsync(args, async options =>
+        {
+            if (!OperatingSystem.IsLinux() || getuid() == 0 || getuid() != geteuid())
+                throw new UnauthorizedAccessException();
+            var home = AccountHome();
+            using var guard = LogFileCleanup.TakeGuard(home);
+            var settings = await JsonFiles.ReadAsync<DistributionSettings>(options.Config);
+            LogFileCleanup.Preview Build() => OperatingSystem.IsLinux()
+                ? Preview(home, options, crashFallback, Path.GetFullPath(settings.Root), checksOnly) : throw new PlatformNotSupportedException();
+            return Build() with { Guard = home, Refresh = Build };
+        });
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static LogFileCleanup.Preview Preview(string home, LogCleanupCommand.Options options, string fallback, string store, bool checksOnly)
+    {
+        var inventory = new LogFileCleanup.Inventory();
+        var logs = Path.Combine(home, "uedt-update-logs");
+        var receipt = Path.Combine(logs, "log-cleanup");
+        if (LogFileCleanup.IsWithin(receipt, store) || LogFileCleanup.IsWithin(store, receipt)) receipt = null;
+        var protectedLogs = LogFileCleanup.IsWithin(logs, store) || LogFileCleanup.IsWithin(store, logs);
+        if (!LogFileCleanup.IsWithin(home, store))
+            KeepRecent(inventory, inventory.Read(home, CheckName().IsMatch)
+                .Concat(protectedLogs ? [] : inventory.Read(Path.Combine(logs, "checks"), CheckName().IsMatch)), options.Keep);
+        if (receipt is not null) inventory.Add(receipt, LogFileCleanup.ReceiptName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
+        if (checksOnly) return inventory.Plan() with { ReceiptDirectory = receipt };
+        foreach (var crash in new[] { Path.Combine(Path.GetDirectoryName(options.Config)!, "distribution-logs"), fallback }.Distinct())
+        {
+            if (!LogFileCleanup.IsWithin(crash, store))
+                inventory.Add(crash, LogFileCleanup.CrashName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
+        }
+        inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
+        if (!protectedLogs && Directory.Exists(logs))
+        {
+            var completedChecks = new List<LogFileCleanup.Item>();
+            var releases = new List<(string Path, ReleaseState? State)>();
+            foreach (var directory in Directory.EnumerateDirectories(logs))
+            {
+                var name = Path.GetFileName(directory);
+                if (CheckDirectory().IsMatch(name))
+                    completedChecks.AddRange(inventory.Read(directory, IsCheckStep));
+                if (ReleaseDirectory().IsMatch(name))
+                    releases.Add((directory, ReadState(directory)));
+            }
+            KeepRecent(inventory, completedChecks, options.Keep);
+            AddReleaseLogs(inventory, releases, options.Keep);
+        }
+        var scratch = new List<LogFileCleanup.ScratchFolder>();
+        foreach (var folder in Directory.EnumerateDirectories(home, ".uedt-site-preview-*"))
+        {
+            if (!ScratchName().IsMatch(Path.GetFileName(folder)) || LogFileCleanup.IsWithin(folder, store) ||
+                LogFileCleanup.IsWithin(store, folder)) continue;
+            try
+            {
+                var snapshot = LogFileCleanup.ReadScratch(folder);
+                if (snapshot.Entries.All(entry => DateTimeOffset.UtcNow -
+                        DateTimeOffset.FromUnixTimeSeconds(entry.Stamp.ModifiedSeconds) >= LogFileCleanup.MinimumAge))
+                    scratch.Add(snapshot);
+                else inventory.Keep(snapshot.Entries.Length);
+            }
+            catch (Exception error) when (LogFileCleanup.Inaccessible(error)) { inventory.Skip(); }
+        }
+        var plan = inventory.Plan();
+        return plan with
+        {
+            Scratch = scratch.ToArray(), ReceiptDirectory = receipt,
+            SharedGuard = plan.Items.Any(item => item.Path.StartsWith(Path.Combine(logs, "release-"),
+                StringComparison.Ordinal)) ? "/dt/publish" : null
+        };
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static void AddReleaseLogs(LogFileCleanup.Inventory inventory,
+        List<(string Path, ReleaseState? State)> releases, int keep)
+    {
+        var active = Directory.Exists("/dt/publish/dt-current")
+            ? Directory.ResolveLinkTarget("/dt/publish/dt-current", returnFinalTarget: true)?.FullName : null;
+        var ordered = releases.OrderByDescending(entry => entry.State?.Changed).ToArray();
+        var protectedPublishes = new HashSet<string>(StringComparer.Ordinal);
+        if (active is not null) protectedPublishes.Add(active);
+        foreach (var entry in ordered.Where((entry, index) => index < 2 || entry.State?.Candidate == active))
+        {
+            if (entry.State is null) continue;
+            protectedPublishes.Add(entry.State.Candidate);
+            protectedPublishes.Add(entry.State.Previous);
+        }
+        // Any incomplete history can still be needed by resume or rollback.
+        var pending = new FileInfo("/dt/.dt-setup/pending.json");
+        var safe = active is not null && PublishPath().IsMatch(active) && !pending.Exists && pending.LinkTarget is null &&
+            ordered.All(entry => entry.State is { Complete: true });
+        var historical = new List<LogFileCleanup.Item>();
+        foreach (var entry in ordered)
+        {
+            var steps = inventory.Read(entry.Path, StepName().IsMatch);
+            if (!safe || entry.State is null || protectedPublishes.Contains(entry.State.Candidate))
+                inventory.Keep(steps.Count);
+            else historical.AddRange(steps);
+        }
+        KeepRecent(inventory, historical, keep);
+    }
+
+    private sealed record ReleaseState(string Candidate, string Previous, bool Complete, DateTimeOffset Changed);
+
+    [SupportedOSPlatform("linux")]
+    private static ReleaseState? ReadState(string directory)
+    {
+        var path = Path.Combine(directory, "state.json");
+        try
+        {
+            ProtectedCredentialFile.CheckAncestors(directory);
+            using var file = LinuxFileAccess.OpenRegularRead(path);
+            var stamp = LinuxFileAccess.InspectSnapshot(file.SafeFileHandle);
+            if (file.Length > 1024 * 1024 || stamp.Identity.Uid != geteuid() ||
+                (stamp.Identity.Mode & 0x12) != 0 || stamp.Links != 1) return null;
+            using var document = JsonDocument.Parse(file);
+            var state = document.RootElement;
+            var candidate = state.GetProperty("candidate").GetString();
+            var previous = state.GetProperty("previous").GetString();
+            if (candidate is null || previous is null || !PublishPath().IsMatch(candidate) || !PublishPath().IsMatch(previous) ||
+                state.GetProperty("version").GetString() != Path.GetFileName(directory)[8..]) return null;
+            var complete = state.GetProperty("completed").GetInt32() == 9 &&
+                (!state.TryGetProperty("rollback_started", out var rollback) || !rollback.GetBoolean());
+            return new(candidate, previous, complete, File.GetLastWriteTimeUtc(path));
+        }
+        catch (Exception error) when (LogFileCleanup.Inaccessible(error) || error is JsonException or
+            InvalidOperationException or KeyNotFoundException) { return null; }
+    }
+
+    private static void KeepRecent(LogFileCleanup.Inventory inventory, IEnumerable<LogFileCleanup.Item> items, int keep)
+    {
+        var ordered = items.OrderByDescending(item => item.Modified).ToArray();
+        var old = ordered.Skip(keep).Where(item => DateTimeOffset.UtcNow - item.Modified >= LogFileCleanup.MinimumAge).ToArray();
+        inventory.Include(old);
+        inventory.Keep(ordered.Length - old.Length);
+    }
+
+    private static bool IsCheckStep(string name) => name == "error.log" || StepName().IsMatch(name);
+
+    private static string AccountHome()
+    {
+        var account = getpwuid(getuid());
+        var home = account == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(Marshal.PtrToStructure<Passwd>(account).Home);
+        return home is not null && Path.IsPathFullyQualified(home) ? home : throw new UnauthorizedAccessException();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Passwd
+    {
+        internal IntPtr Name, Password;
+        internal uint UserId, GroupId;
+        internal IntPtr Comment, Home, Shell;
+    }
+
+    [GeneratedRegex(@"\Auedt-(?:overview|server-paths)\.[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)?\.log\z")]
+    private static partial Regex CheckName();
+    [GeneratedRegex(@"\A\.uedt-tool-prepare\.[A-Za-z0-9]{8}\.log\z")]
+    private static partial Regex PrepareName();
+    [GeneratedRegex(@"\A\.uedt-site-preview-[a-z0-9_]{8}\z")]
+    private static partial Regex ScratchName();
+    [GeneratedRegex(@"\A(?:preflight|verify)-[a-z0-9_]{8}\z")]
+    private static partial Regex CheckDirectory();
+    [GeneratedRegex(@"\Arelease-[0-9]+\.[0-9]+\.[0-9]+\z")]
+    private static partial Regex ReleaseDirectory();
+    [GeneratedRegex(@"\Astep-[a-z0-9_]{8}\.log\z")]
+    private static partial Regex StepName();
+    [GeneratedRegex(@"\A/dt/publish/dt-versions/release-[a-f0-9]{64}\z")]
+    private static partial Regex PublishPath();
+    [DllImport("libc")] private static extern uint getuid();
+    [DllImport("libc")] private static extern uint geteuid();
+    [DllImport("libc")] private static extern IntPtr getpwuid(uint uid);
+}

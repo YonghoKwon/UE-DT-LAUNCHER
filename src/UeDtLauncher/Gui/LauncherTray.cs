@@ -37,6 +37,8 @@ internal sealed class LauncherTray : IDisposable
             WindowsTrayNotification.TryShow(project, completed, canLaunch, window.TrayNotificationFailureLogger()));
         var open = new NativeMenuItem("런처 열기");
         var exit = new NativeMenuItem("완전 종료");
+        var cleanLogs = new NativeMenuItem("로그 파일 정리");
+        cleanLogs.Click += async (_, _) => { if (_active) await window.CleanLogsFromTrayAsync(); };
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
         _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
         exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
@@ -54,12 +56,14 @@ internal sealed class LauncherTray : IDisposable
         _menu.Items.Add(_lastCheck);
         _menu.Items.Add(_updates);
         _menu.Items.Add(new NativeMenuItemSeparator());
+        if (OperatingSystem.IsWindows()) _menu.Items.Add(cleanLogs);
         _menu.Items.Add(exit);
         _menu.Opening += (_, _) =>
         {
             open.IsEnabled = exit.IsEnabled = _active;
             _check.IsEnabled = _active && window.TrayCheckAvailable;
             _autoApply.IsChecked = window.AutoApplyLauncherUpdateEnabled;
+            cleanLogs.IsEnabled = _active && window.LogCleanupAvailable;
         };
         _icon.Menu = _menu;
         _icon.Clicked += (_, _) => { if (_active) window.OpenFromTray(); };

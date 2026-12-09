@@ -292,6 +292,61 @@ public sealed class Prod08CUserExperienceTests
         finally { dialog.Close(); window.Close(); }
     }
 
+    [AvaloniaFact]
+    public async Task WindowsSettingsAndTrayShareLogPreviewAndConfirmation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var logDirectory = ManagedClientContext.UserLogRoot(fixture.ConfigPath);
+        WindowsPortableStorage.EnsurePrivateDirectory(logDirectory);
+        var current = Path.Combine(logDirectory, $"launcher-{DateTime.Now:yyyyMMdd}.log");
+        var oldest = Path.Combine(logDirectory, "launcher-20000101.log");
+        var window = fixture.Show(new(), managed: true);
+        var settings = window.ShowEnterpriseSettings(false);
+        try
+        {
+            File.WriteAllText(current, "current");
+            for (var index = 1; index <= 21; index++)
+            {
+                var path = Path.Combine(logDirectory, $"launcher-200001{index:00}.log");
+                File.WriteAllText(path, "fixture");
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(index - 30));
+            }
+
+            Find<TabControl>(settings, "settings-tabs").SelectedIndex = 3;
+            Click(Find<Button>(settings, "settings-log-cleanup"));
+            await WaitFor(() => settings.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
+            var fromSettings = Assert.Single(settings.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
+            Assert.True(Find<Button>(fromSettings, "log-cleanup-confirm").IsEnabled);
+            Assert.True(File.Exists(oldest));
+            Click(Find<Button>(fromSettings, "log-cleanup-close"));
+            Assert.True(File.Exists(oldest));
+            settings.Close();
+            await WaitFor(() => window.LogCleanupAvailable);
+
+            using var icon = new TrayIcon();
+            using var tray = new LauncherTray(Avalonia.Application.Current!, window, icon);
+            Assert.Single(icon.Menu!.Items.OfType<NativeMenuItem>(), item => item.Header == "로그 파일 정리");
+            var cleanup = window.CleanLogsFromTrayAsync();
+            await WaitFor(() => window.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
+            var fromTray = Assert.Single(window.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
+            Click(Find<Button>(fromTray, "log-cleanup-confirm"));
+            var result = Find<TextBlock>(fromTray, "log-cleanup-result");
+            await WaitFor(() => !string.IsNullOrEmpty(result.Text));
+            Assert.StartsWith("OK removed=2 freed=14 kept=20 skipped=0", result.Text);
+            Assert.False(File.Exists(oldest));
+            Assert.True(File.Exists(current));
+            Click(Find<Button>(fromTray, "log-cleanup-close"));
+            await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            settings.Close();
+            await window.ExitFromTrayAsync();
+            Directory.Delete(logDirectory, recursive: true);
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -463,7 +518,7 @@ public sealed class Prod08CUserExperienceTests
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "uedt-prod08c-ui-" + Guid.NewGuid().ToString("N"));
         public string PreferencesPath => Path.Combine(Root, "ui-preferences.json");
         public string LogPath => Path.Combine(Root, "logs");
-        private string ConfigPath => Path.Combine(Root, "launcher.json");
+        public string ConfigPath => Path.Combine(Root, "launcher.json");
         public int CheckCount { get; private set; }
 
         public Fixture() => Directory.CreateDirectory(Root);

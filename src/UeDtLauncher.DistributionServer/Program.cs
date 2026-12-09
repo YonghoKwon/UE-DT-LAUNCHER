@@ -13,6 +13,12 @@ var crashLogRoot = OperatingSystem.IsLinux() &&
      Regex.IsMatch(publishDirectory, @"\A/dt/publish/dt-versions/release-[a-f0-9]{64}/server-linux-x64\z"))
     ? "/dt/config/distribution-logs"
     : null;
+if (args is ["log", .. var clean])
+{
+    Environment.ExitCode = await ServerLogCleanup.RunAsync(clean,
+        crashLogRoot ?? Path.Combine(publishDirectory, "logs"));
+    return;
+}
 try
 {
 var arguments = args.ToList();
@@ -20,6 +26,7 @@ if (arguments.Contains("--help"))
 {
     Console.WriteLine("UeDtLauncher.DistributionServer <serve|watch|ingest directory|list|inspect id|approve id|promote|promotion inspect|promotion migrate --dry-run|--apply|reject id|retry id|token-issue client|token-revoke client|usage|cleanup> --config server.json");
     Console.WriteLine("cleanup only reports scratch data. For deletion, use retention plan followed by retention apply --plan plan.json --confirm.");
+    Console.WriteLine(LogCleanupCommand.Help);
     Console.WriteLine("usage [--capacity-only] reports disk headroom and, by default, logical storage bytes and published release counts.");
     Console.WriteLine(ServerOverview.Help);
     Console.WriteLine(ServerOverview.RolloutHelp);

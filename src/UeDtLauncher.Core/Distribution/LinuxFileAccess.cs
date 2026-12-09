@@ -9,6 +9,8 @@ namespace UeDtLauncher;
 public static class LinuxFileAccess
 {
     public readonly record struct Identity(ulong Device, ulong Inode, uint Uid, uint Gid, uint Mode);
+    internal readonly record struct Snapshot(Identity Identity, ulong Links, long Size, long ModifiedSeconds,
+        long ModifiedNanoseconds, long ChangedSeconds, long ChangedNanoseconds);
     public sealed record Metadata(Identity File, byte[]? PosixAcl, byte[]? SecurityLabel)
     {
         public bool HasSameAccess(Metadata other) => File.Uid == other.File.Uid && File.Gid == other.File.Gid &&
@@ -37,9 +39,15 @@ public static class LinuxFileAccess
         catch { handle.Dispose(); throw; }
     }
 
-    public static Identity Inspect(SafeFileHandle handle) => InspectWithLinks(handle).File;
+    public static Identity Inspect(SafeFileHandle handle) => InspectSnapshot(handle).Identity;
 
     internal static (Identity File, ulong Links) InspectWithLinks(SafeFileHandle handle)
+    {
+        var stamp = InspectSnapshot(handle);
+        return (stamp.Identity, stamp.Links);
+    }
+
+    internal static Snapshot InspectSnapshot(SafeFileHandle handle)
     {
         if (RuntimeInformation.ProcessArchitecture != Architecture.X64) throw new PlatformNotSupportedException("Linux file metadata requires x64.");
         // Linux x86-64 struct stat. Use an oversized buffer, as in the credential reader.
@@ -48,9 +56,10 @@ public static class LinuxFileAccess
         {
             // SYS_fstat keeps the Linux x64 stat layout on glibc 2.28, which has no public fstat symbol.
             if (FstatSyscall(LinuxX64Fstat, handle, data) != 0) throw NativeError();
-            var file = new Identity(unchecked((ulong)Marshal.ReadInt64(data, 0)), unchecked((ulong)Marshal.ReadInt64(data, 8)),
+            var identity = new Identity(unchecked((ulong)Marshal.ReadInt64(data, 0)), unchecked((ulong)Marshal.ReadInt64(data, 8)),
                 unchecked((uint)Marshal.ReadInt32(data, 28)), unchecked((uint)Marshal.ReadInt32(data, 32)), unchecked((uint)Marshal.ReadInt32(data, 24)));
-            return (file, unchecked((ulong)Marshal.ReadInt64(data, 16)));
+            return new(identity, unchecked((ulong)Marshal.ReadInt64(data, 16)), Marshal.ReadInt64(data, 48),
+                Marshal.ReadInt64(data, 88), Marshal.ReadInt64(data, 96), Marshal.ReadInt64(data, 104), Marshal.ReadInt64(data, 112));
         }
         finally { Marshal.FreeHGlobal(data); }
     }

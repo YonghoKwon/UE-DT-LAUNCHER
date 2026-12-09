@@ -993,7 +993,6 @@ class SiteUpdate:
                 finally:
                     if exists(temporary):
                         temporary.unlink()
-        self.command([sys.executable, destination], "점검 로그 자동 정리에 실패했습니다. 로그 폴더를 확인하세요.")
 
     def apply(self):
         if self.state["completed"] < 4 and not exists(self.stage):

@@ -31,9 +31,11 @@ public static partial class Program
             {
                 try
                 {
-                    var directory = Directory.CreateTempSubdirectory("uedt-update-");
-                    logPath = Path.Combine(directory.FullName, "verify.log");
-                    using var log = File.CreateText(logPath);
+                    var directory = CreateUpdateCheckLogDirectory();
+                    logPath = Path.Combine(directory, "verify.log");
+                    var logOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.Read };
+                    if (OperatingSystem.IsLinux()) logOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                    using var log = new StreamWriter(new FileStream(logPath, logOptions));
                     var bootstrap = Path.Combine(slot.Bootstrap, Path.GetFileName(executable));
                     rc = await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log, executable);
                     await log.WriteLineAsync($"update-check rc={rc}");
@@ -51,6 +53,20 @@ public static partial class Program
             ? $"OK active={activeVersion} doctor=ok log={logPath}"
             : $"FAIL stage={stage} rc={rc} log={logPath}");
         return rc;
+    }
+
+    private static string CreateUpdateCheckLogDirectory()
+    {
+        var basePath = OperatingSystem.IsWindows() ? Environment.SpecialFolder.LocalApplicationData : Environment.SpecialFolder.UserProfile;
+        var root = Environment.GetFolderPath(basePath);
+        if (!Path.IsPathFullyQualified(root)) throw new IOException("The update log root is unavailable.");
+        if (!OperatingSystem.IsWindows()) root = Path.Combine(root, "uedt-update-logs");
+        var directory = Path.Combine(root, "uedt-update-" + Guid.NewGuid().ToString("N"));
+        LauncherSlotPaths.CheckWrite(directory);
+        ProtectedCredentialFile.CheckAncestors(directory);
+        if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(directory);
+        else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return directory;
     }
 
     private static async Task<int> VerifyPortableSiteAsync(string[] args, bool verify)
