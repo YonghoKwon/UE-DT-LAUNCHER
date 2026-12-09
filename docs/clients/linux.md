@@ -116,7 +116,7 @@ uedt rollback --backup previous --config "$config"
 ```bash
 config="$HOME/uedt/launcher.config.json"
 destination='/srv/demo/app'
-uedt install-location adopt "$destination" --config "$config" --layout simple
+uedt install-location adopt "$destination" --config "$config" --layout simple --confirm-stopped
 ```
 
 `simple`은 스트리밍 스크립트가 쓰는 고정 경로에 설치합니다. 무인 서비스에는 `versioned`를 선택하고 스크립트나 서비스에서 최종 설치 경로를 확인하세요. `versioned`는 대상 아래에 프로젝트·환경·채널·버전·플랫폼 경로를 만듭니다. 대상의 상위 폴더는 미리 준비하고 실행 계정에 쓰기 권한을 부여하세요.
@@ -124,10 +124,12 @@ uedt install-location adopt "$destination" --config "$config" --layout simple
 수동 파일이 있으면 표시된 `mv` 한 줄로 원래 폴더를 별도 이름에 보관하세요. 경로만 표시되면 링크·마운트·보호 경로나 작업 잔여물을 확인해 직접 보관하세요. 현재 관리 설치가 표시되면 `doctor --verify-install`로 점검합니다.
 
 ```bash
-uedt install-location adopt "$destination" --config "$config" --layout simple --apply
+uedt install-location adopt "$destination" --config "$config" --layout simple --confirm-stopped --apply
 ```
 
-런처는 대상이 비어 있는지 다시 확인합니다. 설정을 저장하기 직전에 설치 경로와 서버가 서명한 배포의 파일을 다시 대조합니다. `OK`에는 설치 경로, 버전, 보존된 작업 폴더가 표시됩니다. 앱이 실행 중이거나 Linux가 프로세스 경로와 명령줄을 숨기면 전환을 보류합니다. 운영자가 앱을 종료하고 런처에서 실행 여부를 확인할 수 있는 환경을 준비한 뒤 다시 진행하세요. 설치가 중단되면 대상과 그 옆에 표시된 작업 경로를 살펴보고 대상이 비어 있을 때 같은 명령을 다시 실행합니다. 런처는 작업 폴더를 처음 만든 위치에 보관합니다.
+`--confirm-stopped`는 호스트에서 스트리밍 서비스나 실행 스크립트가 종료된 것을 운영자가 확인했다는 뜻입니다. 런처는 실행 계정이 읽을 수 있는 프로세스를 점검하며, 앱이 보이면 이 옵션을 붙여도 보류합니다. 숨겨진 프로세스와 다른 PID 네임스페이스의 실행 여부는 호스트에서 확인하세요.
+
+런처는 대상이 비어 있는지 다시 확인하고, 설정 교체 전후에 설치 경로와 서버가 서명한 배포의 전체 파일을 대조합니다. 교체 후 검증에 실패하면 원래 설정으로 되돌리고 `FAIL`을 출력합니다. 되돌림도 실패하면 표시된 작업 파일을 보존하고 설정을 확인하세요. `OK`에는 설치 경로, 버전, 보존된 작업 폴더가 표시됩니다. 설치가 중단되면 대상과 그 옆에 표시된 작업 경로를 살펴보고 대상이 비어 있을 때 같은 명령을 다시 실행합니다.
 
 ```bash
 uedt install-location show --config "$config"

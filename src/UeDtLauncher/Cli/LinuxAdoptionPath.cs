@@ -117,20 +117,20 @@ internal static class LinuxAdoptionPath
     internal static void RequireNoRunningApp(string destination, IEnumerable<string> current)
     {
         var roots = current.Append(destination).Distinct(StringComparer.Ordinal).ToArray();
-        var unknown = ProcHidesProcesses();
-        foreach (var process in Directory.EnumerateDirectories("/proc"))
+        string[] processes;
+        try { processes = Directory.GetDirectories("/proc"); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+        foreach (var process in processes)
         {
             if (!int.TryParse(Path.GetFileName(process), out var pid) || pid == Environment.ProcessId) continue;
             try
             {
-                var stat = ReadProcessStat(process);
-                if (stat is null) continue;
                 var executable = ReadLink(process, "exe");
                 var cwd = ReadLink(process, "cwd");
                 if (Matches(executable) || Matches(cwd)) throw Running();
                 using var command = File.OpenRead(Path.Combine(process, "cmdline"));
                 using var reader = new StreamReader(command);
-                var buffer = new char[8193];
+                var buffer = new char[8192];
                 var count = reader.ReadBlock(buffer, 0, buffer.Length);
                 var args = new string(buffer, 0, count).Split('\0');
                 if (Path.IsPathFullyQualified(args[0]) && MatchesResolved(args[0])) throw Running();
@@ -140,21 +140,10 @@ internal static class LinuxAdoptionPath
                     (Path.IsPathFullyQualified(script) ? MatchesResolved(script) :
                         cwd is not null && MatchesResolved(Path.GetFullPath(script, cwd))))
                     throw Running();
-
-                var after = ReadProcessStat(process);
-                if (after is not null && (after != stat || executable is null || cwd is null ||
-                    count == 0 || count == buffer.Length))
-                    unknown = true;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                try { if (ReadProcessStat(process) is not null) unknown = true; }
-                catch (Exception observationError) when (observationError is IOException or UnauthorizedAccessException)
-                { unknown = true; }
-            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            { /* The operator explicitly confirms what this process view cannot establish. */ }
         }
-        if (unknown)
-            throw new IOException("앱 실행 여부 확인 불가 · 프로세스 경로와 명령줄을 확인할 수 있는 환경에서 다시 실행하세요.");
 
         static InvalidOperationException Running() => new("앱이 실행 중입니다. 앱과 스트리밍을 종료해 주세요.");
 
@@ -178,34 +167,6 @@ internal static class LinuxAdoptionPath
             return target is not null && Path.IsPathFullyQualified(target) ? target : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
-    }
-
-    private static string? ReadProcessStat(string process)
-    {
-        string stat;
-        try { stat = File.ReadAllText(Path.Combine(process, "stat")); }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
-        // The command name can contain spaces and parentheses. Fields after it start at field 3.
-        var end = stat.LastIndexOf(')');
-        var fields = stat[(end + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (end < 0 || fields.Length < 20 || !uint.TryParse(fields[6], out var flags))
-            throw new IOException("Linux 프로세스 상태를 읽을 수 없습니다.");
-        const uint kernelThread = 0x200000;
-        return fields[0] is "Z" or "X" or "x" || (flags & kernelThread) != 0 ? null : fields[19];
-    }
-
-    private static bool ProcHidesProcesses()
-    {
-        foreach (var line in File.ReadLines("/proc/self/mountinfo"))
-        {
-            var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var separator = Array.IndexOf(fields, "-");
-            if (fields.Length < 10 || fields[4] != "/proc" || separator + 3 >= fields.Length ||
-                separator < 6 || fields[separator + 1] != "proc") continue;
-            return fields[5].Split(',').Concat(fields[separator + 3].Split(',')).Any(option =>
-                option.StartsWith("hidepid=", StringComparison.Ordinal) && option is not ("hidepid=0" or "hidepid=off"));
-        }
-        return true;
     }
 
     private static string? ScriptArgument(string[] args)

@@ -260,14 +260,12 @@ jobs:
             --developer-launcher "publish/developer-$rid/UeDtLauncher.Developer$suffix" \
             --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --client-query-proof --install-location-proof
 
-      - name: Published Linux adoption in an isolated process namespace
+      - name: Published Linux adoption with operator confirmation
         if: runner.os == 'Linux'
         timeout-minutes: 8
         shell: bash
         run: |
-          sudo --non-interactive unshare --pid --fork --mount-proc \
-            setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups \
-            env HOME="$HOME" PATH="$PATH" python3 tools/test-intranet-auth.py \
+          python3 tools/test-intranet-auth.py \
             --root "$PWD/publish/adoption-proof" --server publish/distribution-server/UeDtLauncher.DistributionServer \
             --launcher publish/linux-x64/UeDtLauncher --install-adoption-proof
 

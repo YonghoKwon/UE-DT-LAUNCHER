@@ -9,14 +9,15 @@ public static partial class Program
     {
         if (!OperatingSystem.IsLinux()) throw new CliArgumentException("설치 위치 전환은 Linux에서 사용할 수 있습니다.");
         if (args.Length == 0) throw new CliArgumentException(InstallLocationAdoptUsage);
-        var (path, versioned, apply) = ParseAdoptOptions(args[1..], adoption: true);
-        return await AdoptLinuxAsync(args[0], path, versioned, apply);
+        var (path, versioned, apply, confirmedStopped) = ParseAdoptOptions(args[1..], adoption: true);
+        return await AdoptLinuxAsync(args[0], path, versioned, apply, confirmedStopped);
     }
 
-    private static (string Config, bool Versioned, bool Apply) ParseAdoptOptions(string[] args, bool adoption)
+    private static (string Config, bool Versioned, bool Apply, bool ConfirmedStopped) ParseAdoptOptions(string[] args, bool adoption)
     {
         string? config = null, layout = null;
         var apply = false;
+        var confirmedStopped = false;
         for (var index = 0; index < args.Length; index++)
         {
             switch (args[index])
@@ -30,16 +31,20 @@ public static partial class Program
                 case "--apply" when adoption && !apply:
                     apply = true;
                     break;
+                case "--confirm-stopped" when adoption && !confirmedStopped:
+                    confirmedStopped = true;
+                    break;
                 default:
                     throw new CliArgumentException(adoption ? InstallLocationAdoptUsage : VerifyInstallUsage);
             }
         }
         if (string.IsNullOrWhiteSpace(config)) throw new CliArgumentException("--config에 런처 설정을 지정하세요.");
-        return (Path.GetFullPath(config), layout == "versioned", apply);
+        return (Path.GetFullPath(config), layout == "versioned", apply, confirmedStopped);
     }
 
     [SupportedOSPlatform("linux")]
-    private static async Task<int> AdoptLinuxAsync(string folder, string configPath, bool versioned, bool apply)
+    private static async Task<int> AdoptLinuxAsync(string folder, string configPath, bool versioned, bool apply,
+        bool confirmedStopped)
     {
         using var cancellation = new ConsoleCancellation();
         var token = cancellation.Token;
@@ -50,10 +55,12 @@ public static partial class Program
             root = LinuxAdoptionPath.Normalize(folder);
             var info = LinuxAdoptionPath.Inspect(root);
             var (location, source) = await ReadAdoptionAsync(configPath, token);
+            _ = PortableInstallLocation.CheckAdoptionService(source, versioned, preflight: true);
             var sources = PortableInstallLocation.AdoptionInstallations(source).ToArray();
-            if (info.Exists && Directory.EnumerateFileSystemEntries(root).Any())
+            var occupied = info.Exists && Directory.EnumerateFileSystemEntries(root).Any();
+            PortableInstallLocation.RequireAdoptionIdle(root, sources, confirmedStopped, inspectManualFiles: occupied);
+            if (occupied)
             {
-                PortableInstallLocation.RequireAdoptionIdle(root, sources, inspectManualFiles: true);
                 if (sources.Any(candidate => SafePath.IsInside(root, candidate.InstallDir, StringComparison.Ordinal) &&
                     PortableInstallLocation.HasAdoptionEvidence(candidate)))
                     throw new IOException("현재 설치 경로입니다. doctor --verify-install로 설치를 확인해 주세요.");
@@ -61,8 +68,6 @@ public static partial class Program
                 return ReportOccupiedAdoptionFolder(root, apply);
             }
             location.CheckAdoptionTarget(source, root, versioned);
-            PortableInstallLocation.RequireAdoptionIdle(root, sources);
-            if (!versioned) _ = PortableInstallLocation.CheckAdoptionService(source, versioned);
             if (!info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
             if (!apply)
             {
@@ -71,7 +76,7 @@ public static partial class Program
                 ReportAdoptionWorkPaths(root);
                 return 0;
             }
-            var installed = await location.AdoptAsync(source, root, versioned, path => work = path, token);
+            var installed = await location.AdoptAsync(source, root, versioned, confirmedStopped, path => work = path, token);
             Console.WriteLine($"OK path={AdoptionDisplayPath(installed.InstallDir)} version={installed.SelectedRelease!.Version} · 보존한 작업 폴더 {AdoptionDisplayPath(work!)}");
             return 0;
         }
@@ -134,7 +139,7 @@ public static partial class Program
         {
             if (!OperatingSystem.IsLinux()) throw new CliArgumentException("설치 검증은 Linux에서 사용할 수 있습니다.");
             if (args.Count(arg => arg == "--verify-install") != 1) throw new CliArgumentException(VerifyInstallUsage);
-            var (path, _, _) = ParseAdoptOptions(args.Where(arg => arg != "--verify-install").ToArray(), adoption: false);
+            var (path, _, _, _) = ParseAdoptOptions(args.Where(arg => arg != "--verify-install").ToArray(), adoption: false);
             var (_, config) = await ReadAdoptionAsync(path, token);
             var track = config.SelectedRelease!;
             destination = config.InstallDir;

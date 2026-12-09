@@ -135,7 +135,7 @@ internal sealed class LinuxAdoptionStage : IDisposable
         RuntimeStatePersistence.FlushLinuxDirectory(WorkPath);
     }
 
-    internal void Publish(ManifestDocument signed, CancellationToken token)
+    internal void Publish(CancellationToken token)
     {
         RequireEmptyRoot();
         RequireOriginalDirectory(WorkPath, workHandle);
@@ -161,20 +161,18 @@ internal sealed class LinuxAdoptionStage : IDisposable
                 LinuxFileAccess.MoveNoReplace(workHandle, Path.GetFileName(path), state, Path.GetFileName(path));
         }
         RuntimeStore.Initialize(target);
-        RequirePublished(signed, token);
         RuntimeStatePersistence.FlushLinuxDirectory(Payload);
         RuntimeStatePersistence.FlushLinuxDirectory(WorkPath);
         RuntimeStatePersistence.FlushLinuxDirectory(root);
         RuntimeStatePersistence.FlushLinuxDirectory(parent);
     }
 
-    internal void RequirePublished(ManifestDocument signed, CancellationToken token, Action? confirmRuntime = null)
+    internal void RequirePublished(ManifestDocument signed, CancellationToken token)
     {
         CheckDestination();
         if (RuntimeStore.Read(target) is not { State: RuntimeState.Quiescent, Origin: "new-install" })
             throw new IOException("새 설치의 실행 상태를 확인할 수 없습니다.");
         RequireVerifiedAsync(target, signed, token).GetAwaiter().GetResult();
-        confirmRuntime?.Invoke();
         CheckDestination();
 
         void CheckDestination()

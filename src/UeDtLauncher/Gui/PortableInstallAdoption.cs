@@ -66,7 +66,7 @@ internal sealed partial class PortableInstallLocation
     }
 
     [SupportedOSPlatform("linux")]
-    internal async Task<LauncherConfig> AdoptAsync(LauncherConfig source, string root, bool versioned,
+    internal async Task<LauncherConfig> AdoptAsync(LauncherConfig source, string root, bool versioned, bool confirmedStopped,
         Action<string> workCreated, CancellationToken token)
     {
         EnsureUnchanged();
@@ -92,7 +92,7 @@ internal sealed partial class PortableInstallLocation
         var leases = new List<(LauncherConfig Config, InstallationMutationLease Lease)>();
         try
         {
-            RequireAdoptionIdle(root, sources);
+            RequireAdoptionIdle(root, sources, confirmedStopped);
             RequireEmptyAdoptionFolder(root);
             foreach (var item in sources.Append(target).GroupBy(LauncherPaths.UpdateLockPath, StringComparer.Ordinal)
                 .Select(group => group.First()).OrderBy(RuntimeStore.InstallationId, StringComparer.Ordinal))
@@ -119,8 +119,13 @@ internal sealed partial class PortableInstallLocation
             WithConfigurationSaveLock(() => SaveConfiguration(updated, ValidateAndPublish, () =>
             {
                 LinuxAdoptionStage.TestBoundary.Value?.Invoke("before-config-replace");
-                stage.RequirePublished(manifest, token,
-                    () => LinuxAdoptionPath.RequireNoRunningApp(root, sources.Select(item => item.InstallDir)));
+                stage.RequirePublished(manifest, token);
+                token.ThrowIfCancellationRequested();
+            }, afterReplace: () =>
+            {
+                LinuxAdoptionStage.TestBoundary.Value?.Invoke("after-config-replace");
+                LinuxAdoptionPath.RequireNoRunningApp(root, sources.Select(item => item.InstallDir));
+                stage.RequirePublished(manifest, token);
                 token.ThrowIfCancellationRequested();
             }));
             return target;
@@ -129,8 +134,8 @@ internal sealed partial class PortableInstallLocation
             {
                 token.ThrowIfCancellationRequested();
                 foreach (var (config, lease) in leases) lease.Validate(config);
-                RequireAdoptionIdle(root, sources);
-                stage.Publish(manifest, token);
+                RequireAdoptionIdle(root, sources, confirmedStopped);
+                stage.Publish(token);
                 LinuxAdoptionStage.TestBoundary.Value?.Invoke("published");
                 token.ThrowIfCancellationRequested();
             }
@@ -141,10 +146,17 @@ internal sealed partial class PortableInstallLocation
         }
     }
 
-    internal static ServiceRuntimeSnapshot? CheckAdoptionService(LauncherConfig source, bool versioned)
+    internal static ServiceRuntimeSnapshot? CheckAdoptionService(LauncherConfig source, bool versioned, bool preflight = false)
     {
-        if (!versioned && RuntimeServiceState.Read(source) is not null)
+        var service = RuntimeServiceState.Read(source);
+        if (!versioned && service is not null)
             throw new InvalidOperationException("무인 서비스는 versioned 설치 구조를 사용하세요.");
+        if (preflight && source.VersionPolicy == "latest" && service?.Release is { } active &&
+            (active with { Version = source.SelectedRelease!.Version }) == source.SelectedRelease)
+        {
+            source = source.CopyForSimpleWork();
+            VersionedReleasePaths.Bind(source, active, forLocationEdit: true);
+        }
         return RuntimeServiceState.RequireRelocationSource(source, source.SelectedRelease!.Version);
     }
 
@@ -187,10 +199,13 @@ internal sealed partial class PortableInstallLocation
     }
 
     [SupportedOSPlatform("linux")]
-    internal static void RequireAdoptionIdle(string root, IReadOnlyList<LauncherConfig> sources,
+    internal static void RequireAdoptionIdle(string root, IReadOnlyList<LauncherConfig> sources, bool confirmedStopped,
         bool inspectManualFiles = false)
     {
         LinuxAdoptionPath.RequireNoRunningApp(root, sources.Select(item => item.InstallDir));
+        // /proc cannot establish that streaming on a host or in another PID namespace has stopped.
+        if (!confirmedStopped)
+            throw new IOException("앱 실행 여부 확인 불가 · 호스트에서 스트리밍 서비스나 실행 스크립트가 종료됐는지 확인한 뒤 --confirm-stopped를 붙이세요.");
         foreach (var source in sources)
         {
             SafePath.EnsureNoReparsePoints("/", source.InstallDir);

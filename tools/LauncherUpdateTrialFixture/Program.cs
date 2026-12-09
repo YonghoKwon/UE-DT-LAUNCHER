@@ -76,6 +76,28 @@ if (OperatingSystem.IsLinux() && args.Length > 4 && args[0] == "--change-adoptio
     };
     return await UeDtLauncher.Program.MainAsync(args[3..]);
 }
+if (OperatingSystem.IsLinux() && args.Length > 5 && args[0] == "--change-adoption-after-save")
+{
+    var mode = args[1];
+    var installation = args[2];
+    var configuration = args[3];
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (!OperatingSystem.IsLinux() || phase != "after-config-replace") return;
+        using (var input = LinuxFileAccess.OpenRegularRead(configuration))
+        using (var document = JsonDocument.Parse(input))
+            if (document.RootElement.GetProperty("portableInstallLocations").ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException("Expected the replaced configuration at the normal path.");
+        File.AppendAllText(Path.Combine(installation, "version.txt"), "operator data");
+        if (mode == "rollback-conflict")
+        {
+            File.Move(configuration, configuration + ".operator-retained");
+            File.WriteAllText(configuration, "operator configuration");
+        }
+        else if (mode != "payload") throw new ArgumentException("Unknown adoption verification fixture.");
+    };
+    return await UeDtLauncher.Program.MainAsync(args[4..]);
+}
 if (args is ["--copy-update-doctor-command", var executable, var config])
 {
     AppBuilder.Configure<Application>().UseHeadless(new()).SetupWithoutStarting();

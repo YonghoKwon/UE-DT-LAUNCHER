@@ -105,6 +105,13 @@ public static class LinuxFileAccess
                 new Win32Exception(Marshal.GetLastPInvokeError()));
     }
 
+    internal static void ExchangeEntries(SafeFileHandle directory, string first, string second)
+    {
+        if (renameat2(directory, first, directory, second, 2) != 0) // RENAME_EXCHANGE
+            throw new IOException("런처 설정 파일을 원자적으로 교체할 수 없습니다.",
+                new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
     internal static string AccountHome()
     {
         var buffer = Marshal.AllocHGlobal(64 * 1024);

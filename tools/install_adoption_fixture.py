@@ -32,11 +32,12 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                        logDir=str(area / "logs"), launchAfterUpdate=False)), encoding="utf-8")
         return area, cfg
 
-    def arguments(cfg, destination, layout="simple"):
-        return ["install-location", "adopt", destination, "--config", cfg, "--layout", layout]
+    def arguments(cfg, destination, layout="simple", confirmed=True):
+        return ["install-location", "adopt", destination, "--config", cfg, "--layout", layout,
+                *(["--confirm-stopped"] if confirmed else [])]
 
-    def adopt(cfg, destination, *, layout="simple", apply=False, expected=0):
-        return run(launcher, *arguments(cfg, destination, layout), *(["--apply"] if apply else []),
+    def adopt(cfg, destination, *, layout="simple", apply=False, expected=0, confirmed=True):
+        return run(launcher, *arguments(cfg, destination, layout, confirmed), *(["--apply"] if apply else []),
                    expected=expected, include_stderr=True)
 
     def doctor(cfg, expected=0):
@@ -63,15 +64,16 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
             assert unrelated.stdout.readline().strip() == "ready"
             assert unrelated.poll() is None
             for apply in (False, True):
-                output = adopt(cfg, destination, apply=apply, expected=1)
+                output = adopt(cfg, destination, apply=apply, expected=1, confirmed=False)
                 assert output.startswith("FAIL ") and "실행 여부 확인 불가" in output and "\nmv " not in output
+                assert "스트리밍 서비스나 실행 스크립트가 종료됐는지" in output and "--confirm-stopped" in output
+            preview = adopt(cfg, destination)
+            guidance = adopt(cfg, destination, apply=True, expected=1)
             assert cfg.read_bytes() == original and (manual.read_bytes(), info(manual), info(destination)) == before
         finally:
             unrelated.terminate()
             unrelated.wait(timeout=10)
-    results.append("hidden-process-blocked")
-    preview = adopt(cfg, destination)
-    guidance = adopt(cfg, destination, apply=True, expected=1)
+    results.append("hidden-process-requires-operator-confirmation")
     for output in (preview, guidance):
         assert "비운 뒤 같은 명령" in output
         assert sum(line.startswith("mv ") for line in output.splitlines()) == 1
@@ -180,9 +182,16 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     service_original = service_cfg.read_bytes()
     service_target = service_area / "new"
     for apply in (False, True):
-        output = adopt(service_cfg, service_target, apply=apply, expected=1)
+        output = adopt(service_cfg, service_target, apply=apply, expected=1, confirmed=False)
         assert output.startswith("FAIL ") and "무인 서비스는 versioned" in output
     assert service_cfg.read_bytes() == service_original and not service_target.exists()
+    service_target.mkdir()
+    service_manual = service_target / "manual.txt"
+    service_manual.write_bytes(b"operator data")
+    for apply in (False, True):
+        output = adopt(service_cfg, service_target, apply=apply, expected=1)
+        assert output.startswith("FAIL ") and "무인 서비스는 versioned" in output and "\nmv " not in output
+    assert service_cfg.read_bytes() == service_original and service_manual.read_bytes() == b"operator data"
     results.append("simple-service-preview-and-apply")
 
     area, cfg = setup("versioned")
@@ -303,6 +312,34 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         results.append(mode)
 
     if crash_fixture:
+        for layout in ("simple", "versioned"):
+            area, cfg = setup("rollback-after-save-" + layout)
+            destination = area / "empty"
+            destination.mkdir()
+            install = destination if layout == "simple" else destination / release
+            before_config = cfg.read_bytes()
+            before_identity = info(cfg)
+            output = run(crash_fixture, "--change-adoption-after-save", "payload", install, cfg,
+                         *arguments(cfg, destination, layout), "--apply", expected=1, include_stderr=True)
+            assert output.startswith("FAIL ") and len(output.splitlines()) == 1
+            assert "원래 설정으로 되돌렸습니다" in output and "해시 변경" in output
+            assert cfg.read_bytes() == before_config and info(cfg) == before_identity
+            assert (install / "version.txt").read_bytes() == b"1.0.0operator data"
+            assert list(area.glob(".uedt-adopt-*")) and not list(area.glob(".uedt-location-*.tmp"))
+            results.append("rollback-after-save-" + layout)
+
+        area, cfg = setup("rollback-conflict")
+        destination = area / "empty"
+        original_config = cfg.read_bytes()
+        output = run(crash_fixture, "--change-adoption-after-save", "rollback-conflict", destination, cfg,
+                     *arguments(cfg, destination), "--apply", expected=1, include_stderr=True)
+        assert output.startswith("FAIL ") and len(output.splitlines()) == 1
+        backup, = area.glob(".uedt-location-*.tmp")
+        assert "설정 되돌림 실패" in output and str(backup) in output
+        assert backup.read_bytes() == original_config and cfg.read_bytes() == b"operator configuration"
+        assert (destination / "version.txt").read_bytes() == b"1.0.0operator data"
+        results.append("rollback-conflict-preserved")
+
         for mode in ("payload", "parent", "root"):
             area, cfg = setup("last-check-" + mode)
             destination = area / "parent/empty"
