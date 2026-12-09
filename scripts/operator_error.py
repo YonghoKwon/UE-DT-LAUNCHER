@@ -21,11 +21,13 @@ SENSITIVE = re.compile(
 )
 SECRET_OPTION = re.compile(
     r"(?i)--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)\b"
+    r"|(?<!\S)-pass(?:in|out)\b"
 )
 PEM_START = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", re.I)
 PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----", re.I)
 PRIVATE_JSON = re.compile(r"""(?i)["'](?:private[-_]?key(?:pem)?|signing[-_]?key)["']\s*:""")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+JSON_KEY_ESCAPE = re.compile(r"\\u00([2-7][a-fA-F0-9])")
 UNKNOWN = "표시할 세부 원인이 없습니다."
 
 
@@ -41,6 +43,8 @@ def redacted(lines):
     frame = None
     for raw in lines:
         line = ANSI.sub("", raw.rstrip("\r\n"))
+        # Malformed/partially written JSON logs can still escape field names.
+        line = JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), line)
         if private:
             if PEM_END.search(line):
                 private = False
@@ -49,7 +53,8 @@ def redacted(lines):
             yield "<redacted-private-key>"
             private = not PEM_END.search(line)
             continue
-        if continuation and line[:1].isspace():
+        if continuation == "next" or (continuation and line[:1].isspace()):
+            continuation = True
             continue
         continuation = False
         # Structured private-key values can span multiple lines. Suppress the
@@ -59,7 +64,7 @@ def redacted(lines):
             return
         match = SENSITIVE.search(line) or SECRET_OPTION.search(line)
         if match:
-            continuation = True
+            continuation = True if line[match.end():].strip() else "next"
             line = line[:match.start()] + "<redacted>"
         line = re.sub(r"(?i)\bbearer[ \t]+\S+", "Bearer <redacted>", line)
         line = re.sub(r"(?i)((?:https?|wss?|ftp)://)[^/@\s]+@", r"\1<redacted>@", line)

@@ -2,16 +2,20 @@ param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
       [System.Management.Automation.ErrorRecord]$Failure, [string]$DetailLog)
 
 $sensitive = '(?i)\b(?:[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호)\b["'']?[ \t]*[:=].*$'
-$secretOption = '(?i)--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)\b.*$'
+$secretOption = '(?i)(?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)\b|(?<!\S)-pass(?:in|out)\b).*$'
 $privateJson = '(?i)["''](?:private[-_]?key(?:pem)?|signing[-_]?key)["'']\s*:'
 $pemStart = '(?i)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----'
 $pemEnd = '(?i)-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----'
 $utf8 = [Text.UTF8Encoding]::new($false)
 
 function Get-UedtRedacted {
-    begin { $private = $false; $continuation = $false; $opaque = $false }
+    begin { $private = $false; $continuation = $false; $opaque = $false; $maskNext = $false }
     process {
         $line = [string]$_ -replace '\x1b\[[0-?]*[ -/]*[@-~]', ''
+        $line = [regex]::Replace($line, '\\u00([2-7][a-fA-F0-9])', {
+            param($escape)
+            [string][char][Convert]::ToInt32($escape.Groups[1].Value, 16)
+        })
         if ($opaque) {
             # The rest of an incomplete structured private-key value is opaque.
         } elseif ($private) {
@@ -19,13 +23,15 @@ function Get-UedtRedacted {
         } elseif ($line -match $pemStart) {
             '<redacted-private-key>'
             $private = $line -notmatch $pemEnd
-        } elseif ($continuation -and $line -match '^\s') {
+        } elseif ($maskNext -or ($continuation -and $line -match '^\s')) {
+            $maskNext = $false
             # A folded header can occupy more than one continuation line.
         } elseif ($line -match $privateJson) {
             '<redacted-private-key>'
             $opaque = $true
         } else {
             $continuation = $line -match $sensitive -or $line -match $secretOption
+            $maskNext = $continuation -and ($line -match '[:=]\s*$' -or $line -match '(?i)-pass(?:in|out)\s*$')
             $line = $line -replace $sensitive, '<redacted>' -replace $secretOption, '<redacted>'
             $line = $line -replace '(?i)\bbearer[ \t]+\S+', 'Bearer <redacted>'
             $line = $line -replace '(?i)((?:https?|wss?|ftp)://)[^/@\s]+@', '$1<redacted>@'

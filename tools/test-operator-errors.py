@@ -13,7 +13,8 @@ from operator_error_assertions import operator_error
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture-signing",
-           "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url")
+           "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url",
+           "fixture-escaped", "fixture-cli-pass", "fixture-wrapped")
 SECRET_LINES = [
     "Authorization: Basic " + SECRETS[0],
     'passphrase = "' + SECRETS[1] + '"',
@@ -25,6 +26,10 @@ SECRET_LINES = [
     "Authorization: request-signature",
     "  " + SECRETS[6],
     "https://operator:" + SECRETS[7] + "@example.invalid/",
+    r'{"passw\u006frd":"' + SECRETS[8] + '"}',
+    "openssl -passin pass:" + SECRETS[9],
+    "passphrase:",
+    SECRETS[10],
 ]
 
 

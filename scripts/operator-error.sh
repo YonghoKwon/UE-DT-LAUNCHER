@@ -3,9 +3,14 @@ uedt_error() {
     if _uedt_render_error "$@" >&2 2>/dev/null; then
         return 0
     fi
+    local log=${3:-} reason='Python 오류 표시 도구를 실행할 수 없습니다.'
+    if [[ ! -f $log ]]; then
+        log=$(mktemp -- /tmp/uedt-operator-error.XXXXXXXX.log 2>/dev/null) || log=
+        if [[ -n $log ]]; then printf '%s\n' "$reason" >"$log"; fi
+    fi
     printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' \
-        "단계: $1   종료 코드: $2" '원인: Python 오류 표시 도구를 실행할 수 없습니다.' \
-        "로그: ${3:--}" '===== 끝 =====' >&2
+        "단계: $1   종료 코드: $2" "원인: $reason" \
+        "로그: ${log:-기록할 수 없습니다.}" '===== 끝 =====' >&2
 }
 
 _uedt_render_error() {
@@ -15,9 +20,10 @@ _uedt_render_error() {
 uedt_run() {
     local stage=$1 log rc
     shift
-    log=$(mktemp -- "${TMPDIR:-/tmp}/uedt-command.XXXXXXXX.log") || {
-        uedt_error log 1 - '오류 로그 파일을 만들 수 없습니다.'
-        return 1
+    log=$(mktemp -- "${TMPDIR:-/tmp}/uedt-command.XXXXXXXX.log" 2>/dev/null) || {
+        rc=$?
+        uedt_error log "$rc" - '오류 로그 파일을 만들 수 없습니다.'
+        return "$rc"
     }
     if "$@" 2>"$log"; then
         cat -- "$log" >&2
