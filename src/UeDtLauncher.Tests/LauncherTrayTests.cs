@@ -13,6 +13,20 @@ namespace UeDtLauncher.Tests;
 public sealed class LauncherTrayTests
 {
     [Fact]
+    public async Task AutomaticLauncherApplyDefaultsOffAndPreservesLegacyUiPreferences()
+    {
+        using var fixture = new Fixture();
+        File.WriteAllText(fixture.PreferencesPath, """{"textScale":1.25,"keepInTray":true,"trayCheckMinutes":60}""");
+        var legacy = LauncherUiPreferences.Load(fixture.PreferencesPath);
+        Assert.False(legacy.AutoApplyLauncherUpdate);
+        await LauncherUiPreferences.UpdateAsync(fixture.PreferencesPath, value => value with { AutoApplyLauncherUpdate = true });
+        var enabled = LauncherUiPreferences.Load(fixture.PreferencesPath);
+        Assert.Equal(legacy with { AutoApplyLauncherUpdate = true }, enabled);
+        await LauncherUiPreferences.UpdateAsync(fixture.PreferencesPath, value => value with { AutoApplyLauncherUpdate = false });
+        Assert.Equal(legacy, LauncherUiPreferences.Load(fixture.PreferencesPath));
+    }
+
+    [Fact]
     public void LastCheckUsesTheRecordedOutcomeIndependentlyOfAgentConnection()
     {
         var noCheck = new LauncherTrayStatus([], ConnectionFailed: true);

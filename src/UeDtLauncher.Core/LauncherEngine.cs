@@ -927,13 +927,17 @@ public sealed partial class LauncherEngine : IDisposable
         if (actualSize != expectedSize) throw new IOException($"Size mismatch. Expected {expectedSize}, actual {actualSize}.");
     }
 
-    internal static string? ValidateResumeResponse(HttpResponseMessage response, long existingLength, long expectedSize)
+    internal static string? ValidateResumeResponse(HttpResponseMessage response, long existingLength, long expectedSize,
+        bool requireCompleteRange = false)
     {
         if (existingLength <= 0) return null;
         if (response.StatusCode != HttpStatusCode.PartialContent) return "HTTP server did not honor the resume Range request.";
         var range = response.Content.Headers.ContentRange;
         if (range?.From != existingLength) return "HTTP Content-Range start did not match the requested resume offset.";
         if (expectedSize > 0 && range.Length != expectedSize) return "HTTP Content-Range total did not match the manifest size.";
+        if (requireCompleteRange && (range.Unit != "bytes" || range.To != expectedSize - 1 ||
+            response.Content.Headers.ContentLength is { } length && length != expectedSize - existingLength))
+            return "HTTP Content-Range end or response length did not match the requested range.";
         return null;
     }
 

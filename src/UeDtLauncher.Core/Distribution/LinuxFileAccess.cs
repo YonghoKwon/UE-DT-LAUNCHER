@@ -19,15 +19,19 @@ public static class LinuxFileAccess
     private const long LinuxX64Fstat = 5;
     private const string AccessAcl = "system.posix_acl_access", SelinuxLabel = "security.selinux";
 
-    public static FileStream OpenRegularRead(string path)
+    public static FileStream OpenRegularRead(string path) => OpenRegular(path, write: false);
+
+    internal static FileStream OpenRegular(string path, bool write, bool singleLink = false)
     {
         // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK keeps links and FIFOs out of the validation path.
-        var handle = new SafeFileHandle((IntPtr)open(path, 0x20000 | 0x80000 | 0x800), ownsHandle: true);
+        var handle = new SafeFileHandle((IntPtr)open(path, 0x20000 | 0x80000 | 0x800 | (write ? 2 : 0)), ownsHandle: true);
         try
         {
             if (handle.IsInvalid) throw NativeError();
-            if ((Inspect(handle).Mode & TypeMask) != RegularFile) throw new IOException("Expected a regular file.");
-            return new FileStream(handle, FileAccess.Read);
+            var (file, links) = InspectWithLinks(handle);
+            if ((file.Mode & TypeMask) != RegularFile || singleLink && links != 1)
+                throw new IOException("Expected a regular file with no writable hard links.");
+            return new FileStream(handle, write ? FileAccess.ReadWrite : FileAccess.Read);
         }
         catch { handle.Dispose(); throw; }
     }

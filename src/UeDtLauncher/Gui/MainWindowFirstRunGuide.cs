@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         });
 
     private async Task SaveDisplayPreferencesAsync(LauncherUiPreferences openedWith, int scaleIndex, bool highContrast,
-        bool keepInTray, int trayCheckMinutes, bool autoUpdateInstalledPrograms)
+        bool keepInTray, int trayCheckMinutes, bool autoUpdateInstalledPrograms, bool? autoApply)
     {
         var scale = LauncherUiPreferences.SupportedScales[scaleIndex];
         var (value, _) = await LauncherUiPreferences.UpdateAsync(_preferencesPath, latest => latest with
@@ -56,12 +56,15 @@ public sealed partial class MainWindow
             KeepInTray = keepInTray != openedWith.KeepInTray ? keepInTray : latest.KeepInTray,
             TrayCheckMinutes = trayCheckMinutes != openedWith.TrayCheckMinutes ? trayCheckMinutes : latest.TrayCheckMinutes,
             AutoUpdateInstalledPrograms = autoUpdateInstalledPrograms != openedWith.AutoUpdateInstalledPrograms
-                ? autoUpdateInstalledPrograms : latest.AutoUpdateInstalledPrograms
+                ? autoUpdateInstalledPrograms : latest.AutoUpdateInstalledPrograms,
+            AutoApplyLauncherUpdate = autoApply is { } enabled && enabled != openedWith.AutoApplyLauncherUpdate
+                ? enabled : latest.AutoApplyLauncherUpdate
         });
         var intervalChanged = value.TrayCheckMinutes != _preferences.TrayCheckMinutes;
         var autoUpdateChanged = value.AutoUpdateInstalledPrograms != _preferences.AutoUpdateInstalledPrograms;
+        var launcherAutoApplyChanged = value.AutoApplyLauncherUpdate != _preferences.AutoApplyLauncherUpdate;
         _preferences = value with { HasSeenTrayNotice = value.HasSeenTrayNotice || _preferences.HasSeenTrayNotice };
         if (autoUpdateChanged) _lastTrayCheckAt = null;
-        if ((intervalChanged || autoUpdateChanged) && _agentStatusTimer.IsEnabled) StartStatusPolling();
+        if ((intervalChanged || autoUpdateChanged || launcherAutoApplyChanged) && _agentStatusTimer.IsEnabled) StartStatusPolling();
     }
 }

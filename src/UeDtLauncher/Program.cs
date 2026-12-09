@@ -41,6 +41,8 @@ public static partial class Program
 
         if (args.Length > 0 && args[0] == "--portable-install-info")
             return ReadPortableInstallInfo(args);
+        if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] == LauncherUpdateStartup.AutoApplyCommand)
+            return LauncherUpdateStartup.RestartAfterExit(args);
 
         try { return RunEntry(ref args); }
         finally

@@ -43,7 +43,16 @@ public static class RuntimeStore
     }
     internal static RuntimeRecord? Read(LauncherConfig config)
     {
-        using var document = RuntimeStatePersistence.ReadSnapshot(RecordPath(config));
+        var value = ReadRecord(RecordPath(config));
+        if (value is null) return null;
+        if (value.InstallationId != InstallationId(config)) throw new InvalidDataException("Runtime record identity mismatch.");
+        if (value.RuntimeData is { } plan) RuntimeDataPolicy.ValidateBinding(config, plan, value.State);
+        return value;
+    }
+
+    internal static RuntimeRecord? ReadRecord(string path)
+    {
+        using var document = RuntimeStatePersistence.ReadSnapshot(path);
         if (document is null) return null;
         RequireFields(document.RootElement, "schemaVersion", "installationId", "state", "origin");
         if (document.RootElement.TryGetProperty("runtimeData", out var data) && data.ValueKind != JsonValueKind.Null)
@@ -53,9 +62,8 @@ public static class RuntimeStore
                 throw new InvalidDataException("Runtime root selection must be explicit.");
         }
         var value = document.RootElement.Deserialize<RuntimeRecord>(JsonFiles.Options) ?? throw new InvalidDataException("Invalid runtime record.");
-        if (value.SchemaVersion != 1 || value.InstallationId != InstallationId(config) || !Enum.IsDefined(value.State)) throw new InvalidDataException("Runtime record identity mismatch.");
+        if (value.SchemaVersion != 1 || !Enum.IsDefined(value.State)) throw new InvalidDataException("Runtime record identity mismatch.");
         ValidateRecord(value);
-        if (value.RuntimeData is { } plan) RuntimeDataPolicy.ValidateBinding(config, plan, value.State);
         return value;
     }
     internal static void RequireFields(JsonElement value, params string[] required)

@@ -44,7 +44,7 @@ internal sealed record LauncherUpdateState(int Schema = 1, LauncherUpdateSlot? A
     LauncherUpdateFailure[]? Failures = null, string? AcceptedAttempt = null, bool StorageLimited = false,
     string? StorageLimitedVersion = null, string? PreviousAcceptedAttempt = null);
 
-internal sealed class PortableLauncherUpdate(string root, string platform, string profile)
+internal sealed partial class PortableLauncherUpdate(string root, string platform, string profile)
 {
     internal const string Project = "ue-dt-launcher";
     internal const string VersionsDirectory = "launcher-versions";
@@ -133,6 +133,45 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
         Save(rejected);
         return rejected;
     }
+
+    internal sealed record AutoApplyReceipt(string ConfigPath, string Shortcut, int Pid, string CreationId, bool Dispatched = false);
+
+    internal LauncherUpdateSlot? AutoApplyPending(LauncherUpdateState state)
+    {
+        if (state.Trial is not null || state.Pending is not { } pending ||
+            state.Failures?.Any(failure => failure.Slot == pending) == true ||
+            File.Exists(AutoApplyPath(pending)))
+            return null;
+        return pending;
+    }
+
+    internal void RecordAutoApply(LauncherUpdateSlot slot, AutoApplyReceipt receipt)
+    {
+        var path = AutoApplyPath(slot);
+        using var guard = BindWriteParent(path);
+        if (Directory.EnumerateFiles(StateDirectory, profile + "-*.auto-apply.json").Take(1024).Count() >= 1024)
+            throw new IOException("Launcher automatic update attempt history is full.");
+        RuntimeStatePersistence.Write(path, receipt, overwrite: false);
+    }
+
+    internal AutoApplyReceipt? ReadAutoApply(LauncherUpdateSlot slot)
+    {
+        var path = AutoApplyPath(slot);
+        if (!File.Exists(path)) return null;
+        return JsonSerializer.Deserialize<AutoApplyReceipt>(ReadBounded(path, 8192), JsonFiles.Options);
+    }
+
+    internal bool TryDispatchAutoApply(LauncherUpdateSlot slot, AutoApplyReceipt receipt)
+    {
+        if (receipt.Dispatched || ReadAutoApply(slot) != receipt) return false;
+        var path = AutoApplyPath(slot);
+        using var guard = BindWriteParent(path);
+        RuntimeStatePersistence.WriteSnapshot(path, receipt with { Dispatched = true });
+        return true;
+    }
+
+    private string AutoApplyPath(LauncherUpdateSlot slot) =>
+        PathFor("launcher-update-state", profile + "-" + Digest(slot.Origin + "\0" + slot.ManifestHash) + ".auto-apply.json");
 
     internal bool TryLock(out SingleInstanceLock? lease)
     {
@@ -261,7 +300,8 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
 
     internal async Task<LauncherUpdateReason> StageAsync(LauncherConfig config, string runningVersion, CancellationToken token,
         HttpClient? testClient = null, Action<LauncherUpdateReason>? onPhase = null, Action<int>? onProgress = null,
-        string? configPath = null, Action<string>? beforeDirectoryPublish = null)
+        string? configPath = null, Action<string>? beforeDirectoryPublish = null, Func<string, long?>? availableBytes = null,
+        Action<LauncherUpdateSlot>? onReady = null)
     {
         token.ThrowIfCancellationRequested();
         if (!Eligible(config)) return LauncherUpdateReason.Ineligible;
@@ -277,7 +317,8 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             if (state.Trial is not null) return LauncherUpdateReason.TrialInProgress;
             if (state.Failures is { Length: >= 1024 }) return LauncherUpdateReason.FailureHistoryFull;
             onPhase?.Invoke(LauncherUpdateReason.CatalogAuthentication);
-            using var ownedClient = testClient is null ? SecureHttpClientFactory.Create(config) : null;
+            var retry = new DistributionReadRetry();
+            using var ownedClient = testClient is null ? SecureHttpClientFactory.Create(config, retry) : null;
             var client = testClient ?? ownedClient!;
             var release = await RecommendedAsync(config, client, token, onPhase);
             if (state.StorageLimited && !string.Equals(release?.Version, state.StorageLimitedVersion, StringComparison.Ordinal))
@@ -304,6 +345,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             {
                 onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
                 await VerifySlotAsync(config, slot, token);
+                onReady?.Invoke(slot);
                 return LauncherUpdateReason.Ready;
             }
 
@@ -317,7 +359,24 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             if (!Directory.Exists(published))
             {
                 RecoverInterruptedDownloads();
-                var bytes = manifest.Files.Sum(file => file.Size) + Encoding.UTF8.GetByteCount(json) + Encoding.UTF8.GetByteCount(signature);
+                var cacheName = "transfer-" + platform + "-" + profile;
+                var attemptName = ResumeCache.Digest(slot.Origin + "\0" + slot.ManifestHash);
+                var cache = PathFor("staging", "launcher", cacheName);
+                var attempt = PathFor("staging", "launcher", cacheName, attemptName);
+                paths?.PinDirectory(cache, create: true);
+                Directory.CreateDirectory(cache);
+                PruneTransferCache(paths, cacheName, attemptName);
+                paths?.PinDirectory(attempt, create: true);
+                Directory.CreateDirectory(attempt);
+                var attemptIdentity = paths is null ? (WindowsPathLease.FileIdentity?)null : WindowsPathLease.ReadDirectoryIdentity(attempt);
+                var slotParent = Path.GetDirectoryName(published)!;
+                CheckTransferVolume(attempt, attemptIdentity, Directory.Exists(slotParent) ? slotParent : root);
+                string FilePath(string name) => PathFor("staging", "launcher", cacheName, attemptName, name);
+                // A previous process may have stopped between writing the metadata and publishing.
+                File.Delete(FilePath("manifest.json"));
+                File.Delete(FilePath("manifest.sig"));
+                var bytes = manifest.Files.Sum(file => file.Size - CachedLength(FilePath(file.Path), file.Size)) +
+                    Encoding.UTF8.GetByteCount(json) + Encoding.UTF8.GetByteCount(signature);
                 try { CheckStoreBudget(bytes); }
                 catch (LauncherUpdateStorageLimitException)
                 {
@@ -325,11 +384,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     if (!state.StorageLimited) Save(state with { StorageLimited = true, StorageLimitedVersion = slot.Version });
                     return LauncherUpdateReason.StorageLimit;
                 }
-                var attempt = PathFor("staging", "launcher", slot.Version, Guid.NewGuid().ToString("N"));
-                paths?.PinDirectory(Path.GetDirectoryName(attempt)!, create: true);
-                Directory.CreateDirectory(attempt);
-                paths?.PinDirectory(attempt);
-                var attemptIdentity = paths is null ? (WindowsPathLease.FileIdentity?)null : WindowsPathLease.ReadDirectoryIdentity(attempt);
+                if (!HasTransferSpace(attempt, bytes, availableBytes)) return LauncherUpdateReason.DiskFull;
                 try
                 {
                     onPhase?.Invoke(LauncherUpdateReason.Download);
@@ -337,30 +392,35 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     var payloadBytes = manifest.Files.Sum(file => file.Size);
                     long received = 0;
                     var shown = 0;
-                    void ReportBytes(int count)
+                    void ReportBytes(long count)
                     {
-                        received += count;
-                        var percent = (int)(received * 100 / payloadBytes);
-                        if (percent == shown) return;
+                        var percent = (int)((received + count) * 100 / payloadBytes);
+                        if (percent <= shown) return;
                         shown = percent;
                         onProgress?.Invoke(percent);
                     }
                     foreach (var file in manifest.Files)
                     {
                         paths?.PinDirectory(attempt);
-                        await DownloadAsync(config, client, manifest, file, attempt, token, onPhase,
-                            onProgress is null ? null : ReportBytes);
+                        await DownloadAsync(config, client, testClient is null ? null : retry, manifest, file,
+                            FilePath(file.Path), FilePath(file.Path + ValidatorSuffix), token, onPhase,
+                            onProgress is null ? null : ReportBytes, availableBytes);
+                        received += file.Size;
+                        retry.FileCompleted();
                     }
+                    foreach (var file in manifest.Files) File.Delete(FilePath(file.Path + ValidatorSuffix));
                     onPhase?.Invoke(LauncherUpdateReason.SlotPublish);
                     paths?.PinDirectory(attempt);
                     await WriteTextAsync(Path.Combine(attempt, "manifest.json"), json, token);
                     await WriteTextAsync(Path.Combine(attempt, "manifest.sig"), signature, token);
                     onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
+                    VerifySlotNames(attempt, manifest);
                     ReadBuild(attempt, slot);
                     token.ThrowIfCancellationRequested();
                     onPhase?.Invoke(LauncherUpdateReason.SlotPublish);
-                    paths?.PinDirectory(Path.GetDirectoryName(published)!, create: true);
-                    Directory.CreateDirectory(Path.GetDirectoryName(published)!);
+                    paths?.PinDirectory(slotParent, create: true);
+                    Directory.CreateDirectory(slotParent);
+                    CheckTransferVolume(attempt, attemptIdentity, slotParent);
                     if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(attempt);
                     // Bind the staged directory before publication so a substituted path is
                     // rejected independently of whether the destination already exists.
@@ -374,21 +434,15 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                     catch (IOException) when (Directory.Exists(published)) { }
                     if (OperatingSystem.IsLinux())
                     {
-                        RuntimeStatePersistence.FlushLinuxDirectory(Path.GetDirectoryName(published)!);
+                        RuntimeStatePersistence.FlushLinuxDirectory(slotParent);
                         RuntimeStatePersistence.FlushLinuxDirectory(root);
                     }
                 }
-                finally
+                catch (Exception error) when (error is CryptographicException or InvalidDataException)
                 {
-                    if (Directory.Exists(attempt))
-                    {
-                        paths?.PinDirectory(attempt);
-                        if (attemptIdentity is { } expected && WindowsPathLease.ReadDirectoryIdentity(attempt) != expected)
-                            throw new IOException("The interrupted launcher update directory was replaced.");
-                        foreach (var file in manifest.Files.Select(file => file.Path).Append("manifest.json").Append("manifest.sig"))
-                            File.Delete(PathFor("staging", "launcher", slot.Version, Path.GetFileName(attempt), file));
-                        DeleteUpdateDirectory(paths, attempt, attemptIdentity);
-                    }
+                    DeleteTransfer(paths, cacheName, attemptName, attemptIdentity);
+                    Reject(state, slot, "payload-verification");
+                    throw;
                 }
             }
             onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
@@ -396,6 +450,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             token.ThrowIfCancellationRequested();
             onPhase?.Invoke(LauncherUpdateReason.StateWrite);
             Save(state with { Pending = slot, StorageLimited = false, StorageLimitedVersion = null });
+            onReady?.Invoke(slot);
             return LauncherUpdateReason.Ready;
         }
     }
@@ -435,9 +490,7 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
     private async Task<LauncherPayloadBuild> VerifySlotInventoryAsync(LauncherUpdateSlot slot, string directory, string json, CancellationToken token)
     {
         var manifest = ParseManifest(json, slot.Version);
-        var expected = manifest.Files.Select(file => file.Path).Append("manifest.json").Append("manifest.sig");
-        if (!Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal).SetEquals(expected))
-            throw new LauncherUpdateSlotInventoryException();
+        VerifySlotNames(directory, manifest);
         foreach (var file in manifest.Files)
         {
             var source = PathFor(VersionsDirectory, SlotName(slot), file.Path);
@@ -449,6 +502,13 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
                 throw new CryptographicException("Launcher slot file hash was not verified.");
         }
         return ReadBuild(directory, slot);
+    }
+
+    private static void VerifySlotNames(string directory, LauncherManifest manifest)
+    {
+        var expected = manifest.Files.Select(file => file.Path).Append("manifest.json").Append("manifest.sig");
+        if (!Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal).SetEquals(expected))
+            throw new LauncherUpdateSlotInventoryException();
     }
 
     internal string Executable(LauncherUpdateSlot slot) => PathFor(VersionsDirectory, SlotName(slot), ExecutableName);
@@ -617,58 +677,6 @@ internal sealed class PortableLauncherUpdate(string root, string platform, strin
             manifest.Files.Any(file => file.Size <= 0 || file.Size > (file.Path == BuildFile ? 4096 : MaxBinaryBytes)))
             throw new InvalidDataException("Launcher manifest does not match the launcher track or payload.");
         return manifest;
-    }
-
-    private async Task DownloadAsync(LauncherConfig config, HttpClient client, LauncherManifest manifest,
-        ManifestFile file, string directory, CancellationToken token, Action<LauncherUpdateReason>? onPhase, Action<int>? onBytes)
-    {
-        onPhase?.Invoke(LauncherUpdateReason.Download);
-        var url = CheckedReleaseUrl(config, LauncherEngine.ResolveDownloadUri(config, manifest, file).AbsoluteUri,
-            manifest.Version, "files/" + file.Path);
-        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
-        HttpFailures.EnsureSuccess(response);
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var timeout = SecureHttpClientFactory.RequestTimeout(config);
-        try
-        {
-            idle.CancelAfter(timeout);
-            await using var input = await response.Content.ReadAsStreamAsync(idle.Token);
-            idle.CancelAfter(Timeout.InfiniteTimeSpan);
-            var target = Path.Combine(directory, file.Path);
-            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var buffer = new byte[64 * 1024];
-            var remaining = file.Size;
-            while (true)
-            {
-                // Bound each read, not the size or duration of a progressing payload transfer.
-                idle.CancelAfter(timeout);
-                var read = await input.ReadAsync(buffer, idle.Token);
-                idle.CancelAfter(Timeout.InfiniteTimeSpan);
-                if (read == 0) break;
-                remaining -= read;
-                if (remaining < 0)
-                {
-                    onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
-                    throw new InvalidDataException("Launcher file is larger than its manifest.");
-                }
-                digest.AppendData(buffer, 0, read);
-                await output.WriteAsync(buffer.AsMemory(0, read), token);
-                onBytes?.Invoke(read);
-            }
-            if (remaining != 0 || !HashEquals(digest.GetHashAndReset(), file.Sha256))
-            {
-                onPhase?.Invoke(LauncherUpdateReason.PayloadVerification);
-                throw new CryptographicException("Launcher file hash was not verified.");
-            }
-            if (!OperatingSystem.IsWindows() && file.Path != BuildFile)
-                File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            output.Flush(true);
-        }
-        catch (OperationCanceledException error) when (idle.IsCancellationRequested && !token.IsCancellationRequested)
-        {
-            throw new TimeoutException("런처 업데이트 파일을 받는 중 서버 응답 시간이 초과됐습니다.", error);
-        }
     }
 
     private static LauncherPayloadBuild ReadBuild(string directory, LauncherUpdateSlot slot)

@@ -177,7 +177,7 @@ public sealed partial class MainWindow
         try
         {
             if (LauncherUpdateStartup.IsDownloading && !await ShowConfirmationAsync("완전 종료 확인",
-                Txt("런처 업데이트를 받는 중입니다. 종료하면 다음 실행 때 다시 받습니다.", 14, false),
+                Txt("런처 업데이트를 받는 중입니다. 종료하면 다음 실행 때 이어받습니다.", 14, false),
                 "완전 종료", "계속 받기", allowHidden: true)) return;
             if (_trayWork is { } work && !await ConfirmExitDuringTrayWorkAsync(work)) return;
             _exitingFromTray = true;
@@ -197,7 +197,8 @@ public sealed partial class MainWindow
         _agentStatusTimer.Stop();
         _agentStatusTimer.Interval = _config.IsManagedDeployment
             ? TimeSpan.FromSeconds(3)
-            : TimeSpan.FromSeconds(Math.Max(3, TimeUntilTrayCheck().TotalSeconds));
+            : TimeSpan.FromSeconds(Math.Max(3, AutoApplyInTray ? Math.Min(5, TimeUntilTrayCheck().TotalSeconds)
+                : TimeUntilTrayCheck().TotalSeconds));
         _agentStatusTimer.Start();
     }
 
@@ -220,12 +221,13 @@ public sealed partial class MainWindow
         if (TrayStatus.ConnectionFailed)
             SetTrayStatus(TrayStatus with { ConnectionFailed = false });
         await RunTrayCheckIfReadyAsync(automatic: true);
+        await TryAutoApplyLauncherUpdateAsync();
     }
 
     internal Task CheckTrayUpdatesAsync()
     {
         if (!TrayCheckAvailable) return Task.CompletedTask;
-        LauncherUpdateStartup.BeginStaging();
+        LauncherUpdateStartup.BeginStaging(manual: true);
         _trayCheckRequested = true;
         return RunTrayCheckIfReadyAsync(automatic: false);
     }
@@ -521,7 +523,7 @@ public sealed partial class MainWindow
         TrayStatusChanged?.Invoke();
     }
 
-    private (CheckBox Keep, ComboBox Interval) TrayPreferenceControls()
+    private (CheckBox Keep, ComboBox Interval, CheckBox AutoApply) TrayPreferenceControls()
     {
         const string keepLabel = "창을 닫으면 알림 영역에 남기기";
         var keep = Identify(new CheckBox
@@ -535,6 +537,11 @@ public sealed partial class MainWindow
             SelectedIndex = Array.IndexOf(LauncherUiPreferences.TrayCheckIntervals, _preferences.TrayCheckMinutes),
             MinHeight = 40, FontSize = LauncherVisualTokens.FontBody * _preferences.TextScale
         }, "tray-check-interval", "새 버전 자동 확인 주기");
-        return (keep, interval);
+        var autoApply = Identify(new CheckBox
+        {
+            Content = AutoApplyLauncherUpdateLabel, IsChecked = _preferences.AutoApplyLauncherUpdate,
+            IsVisible = CanOfferAutoApplyLauncherUpdate, Foreground = Fg(), FontSize = LauncherVisualTokens.FontBody * _preferences.TextScale
+        }, "auto-apply-launcher-update", AutoApplyLauncherUpdateLabel);
+        return (keep, interval, autoApply);
     }
 }

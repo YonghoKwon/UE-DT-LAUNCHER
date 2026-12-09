@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
@@ -180,6 +181,177 @@ public sealed class PortableLauncherUpdateTests
         fixture.Update.Reject(state, state.Pending!, "candidate-exited");
         Assert.Equal(LauncherUpdateReason.CandidateRejected,
             await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+    }
+
+    [Theory]
+    [InlineData("206")]
+    [InlineData("200")]
+    [InlineData("416")]
+    [InlineData("wrong-range")]
+    [InlineData("wrong-length")]
+    [InlineData("validator-changed")]
+    public async Task InterruptedTransferResumesOrRestartsWithoutPublishingPartialBytes(string scenario)
+    {
+        using var fixture = new Fixture();
+        using var cancel = new CancellationTokenSource();
+        byte[] payload = [1, 2, 3, 4, 5];
+        using var interrupted = fixture.Client(null, cancel, generalPayload: payload, fileResponse: (_, _) =>
+            TransferResponse(HttpStatusCode.OK, new StreamContent(new InterruptAfterPrefix(payload[..2], cancel)), payload.Length));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, interrupted));
+        Assert.Null(fixture.Update.ReadState().Pending);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, PortableLauncherUpdate.VersionsDirectory)));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var offsets = new List<long?>();
+        using var resumed = fixture.Client(null, deadline, generalPayload: payload, fileResponse: (request, name) =>
+        {
+            if (name != fixture.Update.ExecutableName) return null;
+            var offset = request.Headers.Range?.Ranges.Single().From;
+            offsets.Add(offset);
+            if (offset is null || scenario == "200")
+                return TransferResponse(HttpStatusCode.OK, new ByteArrayContent(payload), payload.Length);
+            Assert.Equal("\"release\"", request.Headers.IfRange?.EntityTag?.Tag);
+            if (scenario == "416") return new(HttpStatusCode.RequestedRangeNotSatisfiable);
+            var response = TransferResponse(HttpStatusCode.PartialContent, new ByteArrayContent(payload[2..]),
+                scenario == "wrong-length" ? 2 : 3, scenario == "validator-changed" ? "\"changed\"" : "\"release\"");
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(2, scenario == "wrong-range" ? 3 : 4, 5);
+            return response;
+        });
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, resumed));
+        Assert.Equal(scenario is "206" or "200" ? [2L] : new long?[] { 2, null }, offsets);
+        Assert.Equal(payload, File.ReadAllBytes(fixture.Update.Executable(fixture.Update.ReadState().Pending!)));
+    }
+
+    [Fact]
+    public async Task RateLimitAndBodyFailureShareTheSameAttemptBudget()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        byte[] payload = [1, 2, 3, 4, 5];
+        var requests = 0;
+        using var client = fixture.Client(null, deadline, generalPayload: payload, fileResponse: (_, _) =>
+        {
+            if (++requests == 3)
+                return TransferResponse(HttpStatusCode.OK, new StreamContent(new MemoryStream(payload[..2])), payload.Length);
+            return new(HttpStatusCode.TooManyRequests) { Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) } };
+        });
+        var failure = await Assert.ThrowsAsync<HttpStatusFailureException>(() =>
+            fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        Assert.Equal(HttpStatusCode.TooManyRequests, failure.StatusCode);
+        Assert.Equal(DistributionReadRetry.MaxAttempts, requests);
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TransferFailureDoesNotRetryDeniedOrUnverifiedBytes(bool denied)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var requests = 0;
+        using var client = fixture.Client(null, deadline, fileResponse: (_, _) =>
+        {
+            requests++;
+            return denied ? new(HttpStatusCode.Forbidden) : TransferResponse(HttpStatusCode.OK, new ByteArrayContent([7]), 1);
+        });
+        var error = await Record.ExceptionAsync(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        Assert.Equal(1, requests);
+        if (denied) Assert.Equal(HttpStatusCode.Forbidden, Assert.IsType<HttpRequestException>(error).StatusCode);
+        else
+        {
+            Assert.IsType<CryptographicException>(error);
+            Assert.Equal(LauncherUpdateReason.CandidateRejected,
+                await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+            Assert.Single(fixture.Update.ReadState().Failures!);
+        }
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
+    public async Task InsufficientTransferSpaceLeavesUserInstallationUntouched()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Directory.CreateDirectory(fixture.Config.InstallDir);
+        var userFile = Path.Combine(fixture.Config.InstallDir, "user-data");
+        File.WriteAllText(userFile, "preserved");
+        using var client = fixture.Client(null, deadline, fileResponse: (_, _) => throw new InvalidOperationException("Payload was requested."));
+        var reason = await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client, availableBytes: path =>
+        {
+            Assert.True(SafePath.IsInside(Path.Combine(fixture.Root, "staging"), path, SafePath.FileSystemComparison));
+            return 0;
+        });
+        Assert.Equal(LauncherUpdateReason.DiskFull, reason);
+        Assert.Equal("preserved", File.ReadAllText(userFile));
+        Assert.Null(fixture.Update.ReadState().Pending);
+    }
+
+    [Fact]
+    public async Task AutomaticApplyClaimsAValidatedPendingCandidateOnlyOnce()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = fixture.Client(null, deadline);
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        var state = fixture.Update.ReadState();
+        var pending = Assert.IsType<LauncherUpdateSlot>(fixture.Update.AutoApplyPending(state));
+        Assert.Null(fixture.Update.AutoApplyPending(state with { Trial = pending }));
+        Assert.Null(fixture.Update.AutoApplyPending(state with { Failures = [new(pending, "candidate-exited")] }));
+
+        var receipt = new PortableLauncherUpdate.AutoApplyReceipt("profile.json", "DT Launcher.lnk", 7, "1234");
+        fixture.Update.RecordAutoApply(pending, receipt);
+        var reopened = new PortableLauncherUpdate(fixture.Root, Platform, "general");
+        Assert.Null(reopened.AutoApplyPending(reopened.ReadState()));
+        Assert.True(reopened.TryDispatchAutoApply(pending, receipt));
+        Assert.False(reopened.TryDispatchAutoApply(pending, receipt));
+        Assert.Equal(pending, reopened.ReadState().Pending);
+    }
+
+    [Theory]
+    [InlineData(RuntimeState.LaunchPending, false)]
+    [InlineData(RuntimeState.Running, false)]
+    [InlineData(RuntimeState.Unknown, false)]
+    [InlineData(RuntimeState.Quiescent, true)]
+    public void AutomaticRestartObservesOtherReleaseRuntime(RuntimeState state, bool allowed)
+    {
+        using var fixture = new Fixture();
+        var config = fixture.Config;
+        config.InstallStatePath = Path.Combine(config.StateRootDir, "install-state.json");
+        var directory = Path.Combine(config.StateRootDir, "other-app", "prod", "stable", "1.0.0", Platform);
+        Directory.CreateDirectory(directory);
+        var identity = RuntimeIdentities.Current();
+        var installation = RuntimeStore.InstallationId(config);
+        var runtime = state == RuntimeState.Quiescent
+            ? new RuntimeRecord { InstallationId = installation, State = state, Origin = "new-install" }
+            : new RuntimeRecord
+            {
+                InstallationId = installation, State = state, Origin = "supervised", AttemptId = Guid.NewGuid().ToString("N"),
+                TokenHash = new string('a', 64), ManifestHash = new string('b', 64),
+                Requester = identity, Host = state == RuntimeState.Running ? identity : null, EntryPoint = identity.Executable
+            };
+        var path = Path.Combine(directory, "runtime-state.json");
+        RuntimeStatePersistence.WriteSnapshot(path, runtime);
+        Assert.Equal(allowed, LauncherUpdateStartup.CanRestartWithLocalRuntime(config));
+    }
+
+    private static HttpResponseMessage TransferResponse(HttpStatusCode status, HttpContent content, long length, string tag = "\"release\"")
+    {
+        content.Headers.ContentLength = length;
+        return new(status) { Content = content, Headers = { ETag = new(tag) } };
+    }
+
+    private sealed class InterruptAfterPrefix(byte[] prefix, CancellationTokenSource cancel) : MemoryStream(prefix)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position < Length) return base.ReadAsync(buffer, cancellationToken);
+            cancel.Cancel();
+            return ValueTask.FromCanceled<int>(cancel.Token);
+        }
     }
 
     [Fact]
@@ -1682,7 +1854,8 @@ public sealed class PortableLauncherUpdateTests
         }
 
         public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version,
-            byte[]? generalPayload = null, Stream? stalledPayload = null)
+            byte[]? generalPayload = null, Stream? stalledPayload = null,
+            Func<HttpRequestMessage, string, HttpResponseMessage?>? fileResponse = null)
         {
             var releasePath = $"/releases/ue-dt-launcher/prod/stable/{version}/{PlatformId}/";
             var entry = Update.ExecutableName;
@@ -1724,26 +1897,30 @@ public sealed class PortableLauncherUpdateTests
             });
             var envelope = new DistributionEnvelope(Convert.ToBase64String(Encoding.UTF8.GetBytes(catalog)),
                 Sign(failure == "catalog-signature" ? "wrong catalog" : catalog));
-            return new HttpClient(new MemoryHttp(path =>
+            return new HttpClient(new ResponseHttp(request =>
             {
+                var path = request.RequestUri!.AbsolutePath;
+                static HttpResponseMessage Ok(HttpContent content) => new(HttpStatusCode.OK) { Content = content };
                 if (path == "/api/v1/catalog") return failure == "catalog-denied"
                     ? throw new HttpRequestException("Fixture response", null, HttpStatusCode.Forbidden)
-                    : new StringContent(Json(envelope));
+                    : Ok(new StringContent(Json(envelope)));
                 if (path == releasePath + "manifest.json") return failure == "manifest-missing"
                     ? throw new HttpRequestException("Fixture response", null, HttpStatusCode.NotFound)
-                    : new StringContent(manifest);
-                if (path == releasePath + "manifest.json.sig") return new StringContent(Sign(failure == "manifest-signature" ? "wrong manifest" : manifest));
+                    : Ok(new StringContent(manifest));
+                if (path == releasePath + "manifest.json.sig")
+                    return Ok(new StringContent(Sign(failure == "manifest-signature" ? "wrong manifest" : manifest)));
                 var name = path[(path.LastIndexOf('/') + 1)..];
+                if (fileResponse?.Invoke(request, name) is { } response) return response;
                 if (failure == "download-error")
                     throw new HttpRequestException("Fixture response", null, HttpStatusCode.ServiceUnavailable);
                 if (name == entry && stalledPayload is not null)
-                    return new StreamContent(stalledPayload);
+                    return Ok(new StreamContent(stalledPayload));
                 if (name == entry && failure == "cancelled-download")
                 {
                     cancel.Cancel();
                     cancel.Token.ThrowIfCancellationRequested();
                 }
-                return new ByteArrayContent(name == entry && failure == "file-hash" ? [7] : files[name]);
+                return Ok(new ByteArrayContent(name == entry && failure == "file-hash" ? [7] : files[name]));
             }));
         }
 
@@ -1764,6 +1941,12 @@ public sealed class PortableLauncherUpdateTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = send(request.RequestUri!.AbsolutePath) });
+    }
+
+    private sealed class ResponseHttp(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(send(request));
     }
 
     private sealed class StalledHttp : HttpMessageHandler

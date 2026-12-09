@@ -9,7 +9,7 @@ using UeDtLauncher.Gui;
 
 namespace UeDtLauncher;
 
-internal static class LauncherUpdateStartup
+internal static partial class LauncherUpdateStartup
 {
     private const string SlotArgument = "--launcher-slot-session";
     private const string SlotFallbackEnvironment = "UE_DT_LAUNCHER_SLOT_INVENTORY_FALLBACK";
@@ -31,6 +31,7 @@ internal static class LauncherUpdateStartup
     private static readonly CancellationTokenSource StagingLifetime = new();
     private static readonly TimeSpan StagingShutdownGrace = TimeSpan.FromSeconds(2);
     private static Task? _staging;
+    private static LauncherUpdateSlot? _verifiedForAutoApply;
     private sealed record StageNotice(string Text, bool Downloading = false);
     private static StageNotice? _stageNotice;
     private static LauncherUpdateFolderFailure[] _folderFailures = [];
@@ -427,8 +428,9 @@ internal static class LauncherUpdateStartup
         if (!StagingLifetime.IsCancellationRequested) disconnected();
     }
 
-    internal static void BeginStaging(bool announceStartupFailure = false)
+    internal static void BeginStaging(bool announceStartupFailure = false, bool manual = false)
     {
+        if (_restartScheduled || !manual && !announceStartupFailure && _automaticStagingBlocked) return;
         if (_slotInventoryRejected && announceStartupFailure && !_startupCheckStarted)
         {
             _startupCheckStarted = true;
@@ -437,6 +439,7 @@ internal static class LauncherUpdateStartup
         if (_managed || _diagnosticConfigPath is null || _staging?.IsCompleted == false) return;
         announceStartupFailure &= !_startupCheckStarted;
         _startupCheckStarted = true;
+        Volatile.Write(ref _verifiedForAutoApply, null);
         SetStageNotice(new(CheckingNotice));
         _staging = Task.Run(() => StageAsync(StagingLifetime.Token, announceStartupFailure));
     }
@@ -509,13 +512,16 @@ internal static class LauncherUpdateStartup
                     onPhase: current => phase = current,
                     onProgress: OperatingSystem.IsWindows()
                         ? percent => SetStageNotice(new(DownloadNotice(percent), Downloading: true))
-                        : null, configPath: path).ConfigureAwait(false);
+                        : null, configPath: path, onReady: slot => Volatile.Write(ref _verifiedForAutoApply, slot)).ConfigureAwait(false);
             }
             catch (Exception failure) when (failure is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
             {
                 error = failure;
                 reason = FailureReason(phase, failure, cancellationToken);
             }
+            _automaticStagingBlocked = error is HttpRequestException
+                { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden } ||
+                error is CryptographicException && phase is LauncherUpdateReason.CatalogAuthentication or LauncherUpdateReason.ManifestVerification;
         }
         var recordedReason = _slotInventoryRejected && reason != LauncherUpdateReason.Ready
             ? LauncherUpdateReason.SlotInventoryFallback : reason;

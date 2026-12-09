@@ -20,6 +20,8 @@ internal sealed class LauncherTray : IDisposable
     private readonly NativeMenu _menu = new();
     private readonly NativeMenuItem _version = new() { IsEnabled = false };
     private readonly NativeMenuItem _launcherUpdate = new() { IsEnabled = false };
+    private readonly NativeMenuItem _autoApply = new(MainWindow.AutoApplyLauncherUpdateLabel)
+        { ToggleType = NativeMenuItemToggleType.CheckBox };
     private readonly NativeMenuItem _check = CreateCheckItem();
     private readonly NativeMenuItem _lastCheck = new() { IsEnabled = false };
     private readonly NativeMenuItem _updates = new() { IsEnabled = false };
@@ -38,11 +40,17 @@ internal sealed class LauncherTray : IDisposable
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
         _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
         exit.Click += async (_, _) => { if (_active) await window.ExitFromTrayAsync(); };
+        _autoApply.Click += async (_, _) =>
+        {
+            if (_active) await window.ToggleAutoApplyLauncherUpdateAsync();
+            if (!_disposed) Render();
+        };
         _menu.Items.Add(_version);
         _menu.Items.Add(open);
         _menu.Items.Add(_work);
         _menu.Items.Add(_check);
         _menu.Items.Add(_launcherUpdate);
+        _menu.Items.Add(_autoApply);
         _menu.Items.Add(_lastCheck);
         _menu.Items.Add(_updates);
         _menu.Items.Add(new NativeMenuItemSeparator());
@@ -51,6 +59,7 @@ internal sealed class LauncherTray : IDisposable
         {
             open.IsEnabled = exit.IsEnabled = _active;
             _check.IsEnabled = _active && window.TrayCheckAvailable;
+            _autoApply.IsChecked = window.AutoApplyLauncherUpdateEnabled;
         };
         _icon.Menu = _menu;
         _icon.Clicked += (_, _) => { if (_active) window.OpenFromTray(); };
@@ -80,7 +89,13 @@ internal sealed class LauncherTray : IDisposable
             ? $"{status.LastCheckLabel} · {checkedAt.ToLocalTime():yyyy-MM-dd HH:mm}"
             : $"{status.LastCheckLabel} · 기록 없음";
         _updates.Header = $"3D 프로그램 · {status.UpdateLabel}";
-        RenderLauncherUpdateRows(_version, _launcherUpdate, LauncherUpdateStartup.Notice(), LauncherUpdateStartup.Applied);
+        var launcherNotice = LauncherUpdateStartup.Notice();
+        if (launcherNotice == PortableLauncherUpdate.ReadyNotice && _window.AutoApplyLauncherUpdateEnabled &&
+            _window.CanOfferAutoApplyLauncherUpdate)
+            launcherNotice = "런처 업데이트 준비됨";
+        RenderLauncherUpdateRows(_version, _launcherUpdate, launcherNotice, LauncherUpdateStartup.Applied);
+        _autoApply.IsVisible = _window.CanOfferAutoApplyLauncherUpdate;
+        _autoApply.IsChecked = _window.AutoApplyLauncherUpdateEnabled;
         var edition = LauncherBuildInfo.Edition == LauncherEdition.Developer ? "DT Launcher 개발자" : "DT Launcher";
         (_icon.Icon, _icon.ToolTipText) = status.ConnectionFailed ? (_disconnected, $"{edition} · 서비스 연결 안 됨")
             : status.HasUpdate ? (_update, $"{edition} · 업데이트 있음")

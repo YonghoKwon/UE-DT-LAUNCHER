@@ -62,13 +62,9 @@ public static class WindowsIntegration
         if (string.IsNullOrWhiteSpace(executable)) return new([], [new("launcher", "launcher-unavailable")]);
         executable = Path.GetFullPath(executable);
         var fileName = Path.GetFileName(executable);
-        var (label, legacyLabel) = fileName switch
-        {
-            "UeDtLauncher.exe" => ("DT Launcher", "DT Launcher"),
-            "UeDtLauncher.Developer.exe" => ("DT Launcher (개발자)", "DT Launcher 개발자"),
-            _ => (null, null)
-        };
+        var label = RegisteredShortcutLabel(fileName);
         if (label is null) return new([], [new("launcher", "launcher-unavailable")]);
+        var legacyLabel = fileName == "UeDtLauncher.Developer.exe" ? "DT Launcher 개발자" : label;
         executable = LauncherSlotPaths.BootstrapExecutable(executable);
         if (!File.Exists(executable)) return new([], [new("launcher", "launcher-unavailable")]);
         if (!SupportsConfigBoundShortcuts(executable!))
@@ -143,6 +139,42 @@ public static class WindowsIntegration
 
     private const string ShortcutArgumentPrefix = ShortcutGuiCommand + " --config ";
     private const string RegisteredShortcutDescription = "UE-DT Launcher per-user shortcut";
+
+    [SupportedOSPlatform("windows")]
+    internal static bool WithRegisteredLauncherShortcut(string executable, string configPath, Func<string, bool> use,
+        string? desktop = null, string? programs = null)
+    {
+        if (!File.Exists(executable) || !SupportsConfigBoundShortcuts(executable)) return false;
+        var label = RegisteredShortcutLabel(Path.GetFileName(executable));
+        if (label is null) return false;
+        var arguments = ShortcutArgumentPrefix + NativeProcessFamily.QuoteWindows(configPath);
+        var folders = new[] { (desktop ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DT Launcher"),
+            (programs ?? Environment.GetFolderPath(Environment.SpecialFolder.Programs), label) };
+        foreach (var (directory, name) in folders)
+        {
+            if (string.IsNullOrEmpty(directory)) continue;
+            var path = Path.Combine(directory, name + ".lnk");
+            if (!File.Exists(path)) continue;
+            var matched = false;
+            using var paths = new WindowsPathLease();
+            var failure = LinkFailure(() =>
+            {
+                paths.PinDirectory(directory);
+                matched = ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!);
+            });
+            if (failure is not null || !matched) continue;
+            using var file = WindowsPathLease.OpenBoundFile(path);
+            if (ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!)) return use(path);
+        }
+        return false;
+    }
+
+    private static string? RegisteredShortcutLabel(string executableName) => executableName switch
+    {
+        "UeDtLauncher.exe" => "DT Launcher",
+        "UeDtLauncher.Developer.exe" => "DT Launcher (개발자)",
+        _ => null
+    };
     private const string TemporaryShortcutPrefix = ".dt-launcher-";
 
     [SupportedOSPlatform("windows")]

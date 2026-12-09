@@ -103,17 +103,17 @@ internal sealed class WindowsPathLease : IDisposable
             throw new IOException("Expected a regular Windows directory.");
     }
 
-    internal static FileStream OpenBoundFile(string path, bool delete = false, bool setOwner = false)
+    internal static FileStream OpenBoundFile(string path, bool delete = false, bool setOwner = false, bool write = false)
     {
-        const uint genericRead = 0x80000000, deleteAccess = 0x10000, writeOwner = 0x80000;
-        var access = genericRead | (delete ? deleteAccess : 0) | (setOwner ? writeOwner : 0);
-        var handle = Open(path, readAccess: access, share: FileShare.Read);
+        const uint genericRead = 0x80000000, genericWrite = 0x40000000, deleteAccess = 0x10000, writeOwner = 0x80000;
+        var access = genericRead | (delete ? deleteAccess : 0) | (setOwner ? writeOwner : 0) | (write ? genericWrite : 0);
+        var handle = Open(path, readAccess: access, share: write ? FileShare.None : FileShare.Read);
         try
         {
             var info = Info(handle);
             if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || info.NumberOfLinks != 1)
                 throw new IOException("Expected a regular, single-link Windows file.");
-            return new FileStream(handle, FileAccess.Read);
+            return new FileStream(handle, write ? FileAccess.ReadWrite : FileAccess.Read);
         }
         catch
         {
