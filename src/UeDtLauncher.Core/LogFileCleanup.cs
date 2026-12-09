@@ -288,9 +288,8 @@ internal static partial class LogFileCleanup
             try
             {
                 using var current = OpenLinuxDirectory(_path);
-                using var named = OpenAt(current, Path.GetFileName(item.Path), NonBlocking);
-                if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, named) != item ||
-                    Read(item.Path, file) != item || !LogCleanupLinuxLease.Held(file)) return false;
+                if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, file) != item ||
+                    !LogCleanupLinuxLease.Held(file)) return false;
                 return DeleteMoved(item, file);
             }
             catch (Exception error) when (Inaccessible(error)) { return false; }

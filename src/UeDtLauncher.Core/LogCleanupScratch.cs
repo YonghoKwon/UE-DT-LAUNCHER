@@ -170,7 +170,10 @@ internal static partial class LogFileCleanup
             if (entry.IsDirectory) directories.Add(entry.Path, handle);
             else lease.Acquire(handle);
         }
-        if (actual.Where((entry, index) => !entry.IsDirectory && !LogCleanupLinuxLease.Held(opened.Handles[index])).Any())
+        // Directory change times also detect a child added or replaced during the
+        // admission pass. Recheck the entire staged tree before deleting an entry.
+        if (actual.Where((entry, index) => LinuxFileAccess.InspectSnapshot(opened.Handles[index]) != entry.Stamp ||
+            !entry.IsDirectory && !LogCleanupLinuxLease.Held(opened.Handles[index])).Any())
             return new(0, 0, 0, folder.Entries.Length);
         var removed = 0;
         var freed = 0L;
