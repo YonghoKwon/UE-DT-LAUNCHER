@@ -235,6 +235,11 @@ def main(first_bundle, archive):
         print("PASS /tmp noexec 마운트 확인")
     home = Path.home()
     previous = os.readlink("/dt/publish/dt-current")
+    helper = Path("/dt/tools/uedt-intake.sh")
+    previous_helper = digest(helper) if PREVIOUS == "1.1.6" and TARGET == "1.1.7" else None
+    if previous_helper:
+        assert previous_helper == digest(first_bundle / "tools/uedt-intake.sh")
+        assert previous_helper == "3537efe513ba37d0147909a01422267500f8e2bdb8dea471320e64060f6d5b32"
     safe_old = home / ("uedt-bundle/release-" + PREVIOUS) / BUNDLE
     safe_old.mkdir(parents=True, mode=0o700)
     shutil.copyfile(str(first_bundle / "SHA256SUMS"), str(safe_old / "SHA256SUMS"))
@@ -392,6 +397,15 @@ def main(first_bundle, archive):
                 assert not (work / "__pycache__").exists() and not (shadow / "__pycache__").exists()
                 verified = terminal_run(with_guide_values("verify"), [], True, login_env)
                 assert len(verified.strip().splitlines()) == 1 and verified.startswith("✅ verify · 로그 ")
+                if previous_helper:
+                    with tarfile.open(str(approved), "r:gz") as packed:
+                        expected_helper = packed.extractfile(BUNDLE + "/tools/uedt-intake.sh").read()
+                    assert hashlib.sha256(expected_helper).hexdigest() != previous_helper
+                    assert helper.read_bytes() == expected_helper and os.access(str(helper), os.X_OK)
+                    backups = [path for path in helper.parent.glob(helper.name + ".previous-*")
+                               if digest(path) == previous_helper]
+                    assert len(backups) == 1, backups
+                    print("PASS approved 1.1.6 FTP helper replaced and preserved through apply/verify")
                 for log in state_file.parent.parent.rglob("step-*.log"):
                     assert stat.S_IMODE(log.stat().st_mode) == 0o600
                     assert not any(password in log.read_bytes() for password in PASSWORD_INPUTS)

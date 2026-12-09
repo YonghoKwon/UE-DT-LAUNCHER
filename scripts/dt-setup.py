@@ -3,6 +3,7 @@
 
 import base64
 import contextlib
+import ctypes
 import errno
 import fcntl
 import getpass
@@ -51,6 +52,8 @@ GUARD = BASE / "tools/dt_setup_guard.py"
 FTP_HELPER = BASE / "tools/uedt-intake.sh"
 FTP_INBOX = BASE / "store/ftp-inbox"
 FTP_BUNDLE_HELPER = "tools/uedt-intake.sh"
+# Approved helper bytes from the published 1.1.6 company-pilot server bundle.
+FTP_PREVIOUS_HELPERS = {"3537efe513ba37d0147909a01422267500f8e2bdb8dea471320e64060f6d5b32"}
 CRON_JOB = "@reboot /usr/bin/python3 -B " + str(RUNNER) + " boot # uedt-dt-setup"
 SERVER = "server-linux-x64/UeDtLauncher.DistributionServer"
 LAUNCHER = "linux-x64/UeDtLauncher"
@@ -600,6 +603,28 @@ def rename(source, dest):
         sync_dir(dest.parent)
 
 
+def exchange_ftp_helper(staged):
+    # Linux renameat2(RENAME_EXCHANGE) preserves both inodes and keeps the live name present.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(str(staged)), -100, os.fsencode(str(FTP_HELPER)), 2):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(FTP_HELPER))
+    sync_dir(staged.parent)
+    sync_dir(FTP_HELPER.parent)
+
+
+def ftp_backup(transaction_id):
+    return FTP_HELPER.with_name(FTP_HELPER.name + ".previous-" + transaction_id)
+
+
+def ftp_exchange_state(staged, action):
+    current = (control_identity(FTP_HELPER, stat.S_ISREG), control_identity(staged, stat.S_ISREG))
+    previous, candidate = action["previous"], action["candidate"]
+    need(current in ((previous, candidate), (candidate, previous)),
+         "FTP helper identity changed during update; preserve the transaction for review.")
+    return current[0] == candidate
+
+
 class Transaction:
     def __init__(self, operation, created, site_selection=None):
         self.data = {"id": uuid.uuid4().hex, "operation": operation, "undo": [],
@@ -709,6 +734,7 @@ def validate_journal(data):
     update_guard_pairs = {(str(GUARD), str(stage / "previous-guard.py")),
                           (str(stage / "new-guard.py"), str(GUARD))}
     ftp_helper = (str(stage / "ftp-helper.sh"), str(FTP_HELPER))
+    ftp_backup_pair = (ftp_helper[0], str(ftp_backup(data["id"])))
     directories = {str(BASE / folder) for folder in ("config", "keys", "publish", "tools")}
     directories.update(str(p) for p in (LEGACY, VERSIONS))
     user_directories = {str(p) for p in USER_UNIT_DIRECTORIES}
@@ -721,11 +747,16 @@ def validate_journal(data):
             need(isinstance(source, str) and isinstance(dest, str), "Invalid journal rename paths.")
             publish = source == str(stage / "publish") and version_path(dest)
             allowed = (operation == "install" and ((source, dest) in install_pairs or publish) or
-                       operation == "update" and (publish or (source, dest) in update_guard_pairs) or
+                       operation == "update" and (publish or (source, dest) in update_guard_pairs or
+                                                  (source, dest) == ftp_backup_pair) or
                        operation in ("install", "update") and (source, dest) == ftp_helper or
                        operation == "rollback" and (source, dest) in rollback_pairs)
             need(allowed and inode_record(action.get("inode")) and type(action.get("uid")) is int,
                  "Journal rename is outside the operation's permitted paths.")
+        elif kind == "ftp-exchange":
+            need(operation == "update" and path == str(FTP_HELPER) and action.get("src") == ftp_helper[0] and
+                 inode_record(action.get("previous")) and inode_record(action.get("candidate")) and
+                 action["previous"] != action["candidate"], "Invalid FTP helper exchange journal action.")
         elif kind == "directory":
             user_directory = isinstance(path, str) and path in user_directories and data["mode"] == "systemd"
             need((operation == "install" and isinstance(path, str) and (path in directories or user_directory) or
@@ -841,6 +872,14 @@ def validate_undo_identities(data, state):
                 need(unchanged_rename(source, action) or unchanged_rename(dest, action),
                      "Moved entry identity changed: {}".format(dest))
             affected.update((source, dest))
+        elif kind == "ftp-exchange":
+            staged = Path(action["src"])
+            if staged in affected:
+                need(control_identity(FTP_HELPER, stat.S_ISREG) == action["candidate"],
+                     "Installed FTP helper identity changed.")
+            else:
+                ftp_exchange_state(staged, action)
+            affected.update((FTP_HELPER, staged))
         elif kind in ("link", "file", "directory"):
             path = Path(action["path"])
             if kind == "file" and path == UNIT and action["old"] is not None:
@@ -912,6 +951,10 @@ def undo_action(action, transaction_id):
         else:
             need(unchanged_rename(source, action) and not exists(dest),
                  "Moved entry changed: {}".format(dest))
+    elif kind == "ftp-exchange":
+        staged = Path(action["src"])
+        if ftp_exchange_state(staged, action):
+            exchange_ftp_helper(staged)
     elif kind == "link":
         path = Path(action["path"])
         temp = path.parent / (".dt-setup-link-" + transaction_id)
@@ -1140,11 +1183,27 @@ def prepare_ftp(tx, bundle):
         owned_directory(FTP_INBOX, private=True)
     else:
         tx.directory(FTP_INBOX, 0o700)
+    need(FTP_HELPER.parent.resolve() == FTP_HELPER.parent, "Unexpected FTP helper directory link.")
+    previous = None
+    notice = ("FTP helper admin request: 승인된 FTP 도구를 유지했습니다. 관리자에게 새 번들의 "
+              "tools/uedt-intake.sh 검증, 기존 파일 보관 및 원자 교체를 요청하세요. 대상 /dt/tools/uedt-intake.sh")
     if exists(FTP_HELPER):
-        need(FTP_HELPER.is_file() and not FTP_HELPER.is_symlink() and
-             FTP_HELPER.stat().st_uid == os.getuid() and digest(FTP_HELPER) == expected and
-             os.access(str(FTP_HELPER), os.X_OK), "Installed FTP helper is unmanaged or changed.")
-        return
+        fd = os.open(str(FTP_HELPER), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as installed:
+            info = os.fstat(installed.fileno())
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022,
+                 "Installed FTP helper is unmanaged or changed.")
+            current = hashlib.sha256(installed.read(65537)).hexdigest()
+        need(current == expected or tx.data["operation"] == "update" and current in FTP_PREVIOUS_HELPERS,
+             "Installed FTP helper is unmanaged or changed.")
+        if current == expected:
+            if not os.access(str(FTP_HELPER), os.X_OK):
+                print(notice)
+            return
+        if info.st_uid != os.getuid() or not os.access(str(FTP_HELPER.parent), os.W_OK | os.X_OK):
+            print(notice)
+            return
+        previous = [info.st_dev, info.st_ino]
     source = BUNDLE / FTP_BUNDLE_HELPER
     need(source.is_file() and not source.is_symlink(), "The FTP helper is not a regular bundle entry.")
     with source.open("rb") as original:
@@ -1158,7 +1217,22 @@ def prepare_ftp(tx, bundle):
         stream.flush()
         os.fsync(stream.fileno())
     sync_dir(tx.stage)
-    tx.move(staged, FTP_HELPER)
+    if previous is None:
+        tx.move(staged, FTP_HELPER)
+        return
+    backup = ftp_backup(tx.data["id"])
+    need(not exists(backup), "FTP helper backup path is occupied.")
+    action = tx.record("ftp-exchange", path=str(FTP_HELPER), src=str(staged), previous=previous,
+                       candidate=identity(staged, stat.S_ISREG))
+    need(not ftp_exchange_state(staged, action), "FTP helper exchange was already applied.")
+    try:
+        exchange_ftp_helper(staged)
+    except OSError as error:
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS, errno.EXDEV) or ftp_exchange_state(staged, action):
+            raise
+        print(notice)
+        return
+    tx.move(staged, backup)
 
 
 def stage_update_guard(tx, bundle, installed_digest):

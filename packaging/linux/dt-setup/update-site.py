@@ -390,14 +390,14 @@ class SiteUpdate:
     def json_command(self, args, reason):
         return json.loads(self.command(args, reason, capture=True).stdout.decode("utf-8-sig"))
 
-    def setup(self, operation, reason, *args, terminal=False, bundle=None):
+    def setup(self, operation, reason, *args, terminal=False, bundle=None, capture=False):
         bundle = bundle or self.bundle
         config = bundle / CONFIG
         if "config_sha" in self.state:
             safe_path(config)
             require(digest(config) == self.state["config_sha"], "설정 사본이 변경됐습니다.")
         return self.command([bundle / "dt-setup.sh", operation, "--config", config, *args],
-                            reason, terminal=terminal)
+                            reason, terminal=terminal, capture=capture)
 
     def server(self, binary, *args):
         return [binary, *args, "--config", BASE / "config/server.json"]
@@ -829,8 +829,11 @@ class SiteUpdate:
         require(self.verified_backup == self.backup_receipt(),
                 "이번 실행에서 확인한 키 백업이 필요합니다.")
         self.save(update_started=True)
-        self.setup("update", "서버 갱신에 실패했습니다.", "--site-previous", self.state["previous"],
-                   "--site-candidate", self.state["candidate"])
+        result = self.setup("update", "서버 갱신에 실패했습니다.", "--site-previous", self.state["previous"],
+                            "--site-candidate", self.state["candidate"], capture=True)
+        for line in result.stdout.decode("utf-8", errors="replace").splitlines():
+            if line.startswith("FTP helper admin request: "):
+                print(line.split(": ", 1)[1], flush=True)
         self.verify_active(self.state["candidate"])
 
     def verify_active(self, expected, bundle=None):
@@ -876,6 +879,10 @@ class SiteUpdate:
 
     def install_launchers(self, promotions):
         self.selection(True)
+        # Use the verified helper even if an approved administrator-owned copy was retained.
+        self.check_stage()
+        helper = self.bundle / "tools/uedt-intake.sh"
+        safe_path(helper)
         binary = Path(self.state["candidate"]) / SERVER
         for platform, receipt in self.state["launchers"].items():
             folder = INBOX / receipt["folder"]
@@ -888,7 +895,7 @@ class SiteUpdate:
                 self.copy_pair(folder, platform, receipt)
                 receipt["submitted"] = True
                 self.save()
-                self.command([BASE / "tools/uedt-intake.sh", folder], "FTP 반입에 실패했습니다. " + platform)
+                self.command([helper, folder], "FTP 반입에 실패했습니다. " + platform)
             self.command(args, "런처 접수 또는 게시에 실패했습니다. " + platform)
         for platform, receipt in self.state["launchers"].items():
             expected = self.release_id(platform)
