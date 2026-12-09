@@ -34,6 +34,9 @@ public sealed partial class LauncherEngine
         IReadOnlyList<(LauncherConfig Config, InstallationMutationLease Lease)> Sources, ReleaseSelection? SimpleSource = null);
     private AutomaticUpdate? _automaticUpdate;
     private bool _automaticTransfer;
+    private bool UsesAutomaticTransfer => _automaticUpdate is not null || _automaticTransfer;
+    private TimeSpan AutomaticBodyTimeout => TimeSpan.FromSeconds(Math.Clamp(_config.HttpTimeoutSeconds, 10, 120));
+    private TimeSpan? ManifestBodyTimeout => UsesAutomaticTransfer ? AutomaticBodyTimeout : null;
 
     // A tray observation only makes a project eligible to be checked here. The
     // current registration and installation are verified again under the leases.
@@ -123,7 +126,7 @@ public sealed partial class LauncherEngine
             {
                 return RestoreBudget(AutomaticUpdateStatus.Cancelled, AutomaticUpdateAttemptLimit);
             }
-            catch (Exception error) when (MayRetryAutomaticUpdate(error))
+            catch (Exception error) when (MayRetryAutomaticUpdate(error, token))
             {
                 if (HttpFailures.RetryAfter(error) is { } delay)
                     WriteAutomaticAttempts(attemptPath, count + 1, DateTimeOffset.UtcNow.AddSeconds(delay));
@@ -151,9 +154,11 @@ public sealed partial class LauncherEngine
 
     private async Task ResolveAutomaticRecommendationAsync(LauncherConfig config, CancellationToken token)
     {
-        try { await CatalogResolver.ResolveAsync(config, _httpClient, cancellationToken: token); }
+        try { await CatalogResolver.ResolveAsync(config, _httpClient, log: null, token, forLocationEdit: false, waitForTrust: false); }
         catch (NoPromotedReleaseException)
         { throw new AutomaticUpdateDeferredException(AutomaticUpdateStatus.RecommendationChanged); }
+        catch (CatalogTrustBusyException)
+        { throw new AutomaticUpdateDeferredException(AutomaticUpdateStatus.Transition); }
         if (!config.CatalogAuthenticated)
             throw new CryptographicException("An authenticated recommendation is required for automatic updates.");
         var expected = _automaticUpdate!.Recommendation;
@@ -180,7 +185,8 @@ public sealed partial class LauncherEngine
     {
         var current = _config.CopyForSimpleWork();
         await ResolveAutomaticRecommendationAsync(current, token);
-        var manifest = await ManifestDownloader.DownloadAsync(current, _httpClient, cancellationToken: token);
+        var manifest = await ManifestDownloader.DownloadAsync(current, _httpClient, cancellationToken: token,
+            bodyTimeout: ManifestBodyTimeout);
         RequireAutomaticSignature(manifest);
         if (!string.Equals(manifest.Json, preparedManifest, StringComparison.Ordinal))
             throw new AutomaticUpdateDeferredException(AutomaticUpdateStatus.RecommendationChanged);
@@ -278,16 +284,22 @@ public sealed partial class LauncherEngine
 
     internal static bool IsAutomaticUpdateFailure(Exception error) =>
         error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or
-        HttpRequestException or CryptographicException or JsonException or ArgumentException or TimeoutException;
+        HttpRequestException or CryptographicException or JsonException or ArgumentException or FormatException or
+        NotSupportedException or System.ComponentModel.Win32Exception or System.Security.SecurityException or
+        System.Security.Authentication.AuthenticationException or TimeoutException;
 
-    internal static bool MayRetryAutomaticUpdate(Exception error)
+    private static bool MayRetryAutomaticUpdate(Exception error, CancellationToken token)
     {
+        if (token.IsCancellationRequested) return false;
         for (Exception? cause = error; cause is not null; cause = cause.InnerException)
-            if (cause is UnauthorizedAccessException or CryptographicException or InvalidDataException ||
+            if (cause is UnauthorizedAccessException or System.Security.SecurityException or CryptographicException or
+                System.Security.Authentication.AuthenticationException or InvalidDataException or FormatException ||
+                cause is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } ||
                 cause is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
                 return false;
         for (Exception? cause = error; cause is not null; cause = cause.InnerException)
-            if (cause is CatalogTimeoutException or HttpRequestException { StatusCode: null or
+            if (cause is CatalogTimeoutException or DistributionBodyTimeoutException or OperationCanceledException or
+                HttpRequestException { StatusCode: null or
                 HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError })
                 return true;
         return false;

@@ -11,16 +11,17 @@ internal static class ManifestDownloader
         LauncherConfig config,
         HttpClient httpClient,
         Action<string, string, double?>? log = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? bodyTimeout = null)
     {
         LauncherConfigValidator.ValidateUrl(config, new Uri(config.ManifestUrl, UriKind.Absolute), "manifest");
         var json = await SecureHttpClientFactory.GetBoundedStringAsync(
             httpClient,
             config.ManifestUrl,
             config.Security.MaxManifestBytes,
-            cancellationToken);
+            cancellationToken, bodyTimeout);
         var signature = await DetachedSignatureVerifier.ReadVerifiedDocumentAsync(json, config.ManifestSignatureUrl,
-            config.ManifestPublicKeyPath, config, httpClient, cancellationToken);
+            config.ManifestPublicKeyPath, config, httpClient, cancellationToken, bodyTimeout);
         if (signature is null)
         {
             if (config.RequireSignedManifests)

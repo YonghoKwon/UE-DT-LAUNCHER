@@ -184,7 +184,8 @@ internal sealed class DeviceSignatureHandler(LauncherConfig config, HttpMessageH
             HttpFailures.EnsureSuccess(response);
             var json = await SecureHttpClientFactory.ReadBoundedStringAsync(response, 4096, attemptToken);
             var value = JsonSerializer.Deserialize<AuthChallenge>(json, JsonFiles.Options) ?? throw new InvalidDataException("Invalid challenge response.");
-            if (value.Challenge.Length is < 1 or > 2048 || value.ExpiresInSeconds != 60) throw new InvalidDataException("Unsupported authentication challenge.");
+            if (value.Challenge is not { Length: >= 1 and <= 2048 } || value.ExpiresInSeconds != 60)
+                throw new InvalidDataException("Unsupported authentication challenge.");
             cachedChallenge = value.Challenge; challengeGeneration = generation;
             acquired = System.Diagnostics.Stopwatch.GetTimestamp(); return cachedChallenge;
         }

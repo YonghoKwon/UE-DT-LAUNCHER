@@ -274,11 +274,16 @@ public sealed class SimpleFolderTests
             : [];
         int rejectRequired = 0, v2EntryReads = 0;
         Action? putUnmanagedWorkFile = null;
+        Action? beforeNextSecondManifest = null;
         IResult Auth(HttpContext context, Func<IResult> reply) =>
             context.Request.Headers.Authorization == $"Bearer {secret}" ? reply() : Results.Unauthorized();
         server.MapGet("/api/v1/catalog", (HttpContext context) => Auth(context, () => Results.Text(response, "application/json")));
         server.MapGet("/manifest/{version}", (HttpContext context, string version) =>
-            Auth(context, () => Results.Text(manifests[version], "application/json")));
+            Auth(context, () =>
+            {
+                if (version == "2.0.0") Interlocked.Exchange(ref beforeNextSecondManifest, null)?.Invoke();
+                return Results.Text(manifests[version], "application/json");
+            }));
         server.MapGet("/signature/{version}", (HttpContext context, string version) =>
             Auth(context, () => Results.Text(Sign(Encoding.UTF8.GetBytes(manifests[version])))));
         server.MapGet("/files/{version}/game.exe", (HttpContext context, string version) =>
@@ -831,9 +836,18 @@ public sealed class SimpleFolderTests
             {
                 Recommend("2.0.0", 100);
                 var current = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
+                var release = new ReleaseSelection("demo", "prod", "stable", platform, "2.0.0");
+                var lateNote = Path.Combine(moved, "late-operator-note.txt");
+                beforeNextSecondManifest = () => File.WriteAllText(lateNote, "added while checking");
+                using (var deferred = new LauncherEngine(current.CopyForSimpleWork(), echoToConsole: false))
+                    Assert.Equal(AutomaticUpdateStatus.UserFiles,
+                        await deferred.RunAutomaticUpdateAsync(release, () => true, default));
+                Assert.Equal("added while checking", await File.ReadAllTextAsync(lateNote));
+                Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
+                File.Delete(lateNote);
                 using var automatic = new LauncherEngine(current, echoToConsole: false);
                 Assert.Equal(AutomaticUpdateStatus.Updated,
-                    await automatic.RunAutomaticUpdateAsync(new("demo", "prod", "stable", platform, "2.0.0"), () => true, default));
+                    await automatic.RunAutomaticUpdateAsync(release, () => true, default));
                 Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
                 Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved + ".previous", "game.exe")));
             }

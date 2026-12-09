@@ -10,7 +10,8 @@ namespace UeDtLauncher;
 public sealed partial class LauncherEngine : IDisposable
 {
     private readonly LauncherConfig _config;
-    private readonly HttpClient _httpClient;
+    private readonly Lazy<HttpClient> _http;
+    private HttpClient _httpClient => _http.Value;
     private readonly DistributionReadRetry _readRetry;
     private readonly Action<LauncherProgress>? _progress;
     private readonly FileLogger? _fileLogger;
@@ -37,7 +38,8 @@ public sealed partial class LauncherEngine : IDisposable
         FileLogger? fileLogger,
         bool echoToConsole,
         HttpClient? httpClient,
-        DistributionReadRetry? readRetry = null)
+        DistributionReadRetry? readRetry = null,
+        bool deferHttpClient = false)
     {
         LauncherConfigValidator.Validate(config);
         _config = config;
@@ -49,13 +51,14 @@ public sealed partial class LauncherEngine : IDisposable
         _readRetry = readRetry ?? new();
         _readRetry.ReportWait = seconds =>
             Report(DistributionReadRetry.WaitProgress(seconds) with { Performance = PerformanceMetrics });
-        _httpClient = httpClient ?? SecureHttpClientFactory.Create(config, _readRetry);
-        if (httpClient is not null) _httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+        _http = new(() => httpClient ?? SecureHttpClientFactory.Create(config, _readRetry));
+        if (httpClient is not null) httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
+        if (!deferHttpClient) _ = _httpClient;
     }
 
     public void Dispose()
     {
-        if (_ownsHttpClient) _httpClient.Dispose();
+        if (_ownsHttpClient && _http.IsValueCreated) _httpClient.Dispose();
         _hashSlots.Dispose();
     }
 
@@ -104,7 +107,8 @@ public sealed partial class LauncherEngine : IDisposable
             ManifestDocument? resumedDocument = null;
             if (_config.ExpectedResumeManifestSha256 is not null)
             {
-                resumedDocument = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: cancellationToken);
+                resumedDocument = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: cancellationToken,
+                    bodyTimeout: ManifestBodyTimeout);
                 if (!resumedDocument.SignatureVerified || ResumeCache.Digest(resumedDocument.Json) != _config.ExpectedResumeManifestSha256)
                     throw new InvalidDataException("Authenticated manifest changed; start a new operation instead of resuming.");
             }
@@ -125,7 +129,7 @@ public sealed partial class LauncherEngine : IDisposable
                 _config,
                 _httpClient,
                 (stage, message, percent) => Log(stage, message, percent),
-                cancellationToken);
+                cancellationToken, bodyTimeout: ManifestBodyTimeout);
             RequireAutomaticSignature(manifestDocument);
             var remoteManifest = manifestDocument.Manifest;
             if (!_config.IsManagedDeployment && _ownedSimpleWork is null)
@@ -235,12 +239,17 @@ public sealed partial class LauncherEngine : IDisposable
         PortableInstallTopology.CheckBound(_config, layout);
         _ = SimpleFolderSwap.Recover(layout, message => Log("Recovery", message), _config);
         var live = layout.ReadInstallation(layout.Root);
+        SimpleInstallLayout.FolderInventory? automaticInventory = null;
         if (_automaticUpdate is not null)
         {
             if (live is null || live.Release != _automaticUpdate.SimpleSource)
                 throw new AutomaticUpdateDeferredException(AutomaticUpdateStatus.InstallationChanged);
-            if (layout.Inventory(layout.Root, live, _config.Security.MaxManifestFiles).Unmanaged.Length != 0)
+            automaticInventory = layout.Inventory(layout.Root, live, _config.Security.MaxManifestFiles);
+            if (automaticInventory.Unmanaged.Length != 0)
                 throw new AutomaticUpdateDeferredException(AutomaticUpdateStatus.UserFiles);
+            var workRoot = SafePath.ResolveInsideChecked(layout.StateDirectory, "work");
+            if (Directory.Exists(workRoot) && Directory.EnumerateFileSystemEntries(workRoot).Any())
+                throw new AutomaticUpdateDeferredException(AutomaticUpdateStatus.Transition);
         }
         if (layout.IsTrackScoped && live is not null)
             SimpleInstallLayout.RequireExactRelease(live.Release with { Version = selection.Version }, selection);
@@ -251,7 +260,8 @@ public sealed partial class LauncherEngine : IDisposable
             SimpleInstallLayout.RequireExactRelease(live.Release with { Version = selection.Version }, selection);
         if (live is not null && (live.Release.ProjectId != selection.ProjectId || live.Release.Platform != selection.Platform))
             throw new InvalidDataException("단순 폴더의 설치 기록과 선택한 프로젝트가 일치하지 않습니다.");
-        var manifest = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token);
+        var manifest = await ManifestDownloader.DownloadAsync(_config, _httpClient, cancellationToken: token,
+            bodyTimeout: ManifestBodyTimeout);
         RequireAutomaticSignature(manifest);
         if (!manifest.SignatureVerified) throw new InvalidDataException("단순 폴더의 배포 서명을 확인할 수 없습니다.");
         SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
@@ -259,8 +269,9 @@ public sealed partial class LauncherEngine : IDisposable
         if (_config.ExpectedResumeManifestSha256 is { } resumed && resumed != ManifestSha256)
             throw new InvalidDataException("서명 배포가 바뀌었습니다. 새 작업을 시작해 주세요.");
         InstallPathLength.CheckWindowsFiles(layout.Root, manifest.Manifest.Files.Select(file => file.Path));
-        await layout.RecoverDetachedWorkAsync(_config, selection, manifest, _httpClient,
-            message => Log("Recovery", message), token);
+        if (_automaticUpdate is null)
+            await layout.RecoverDetachedWorkAsync(_config, selection, manifest, _httpClient,
+                message => Log("Recovery", message), token);
         if (!_config.RepairMode && live?.Release == selection &&
             (await TryLoadInstallStateAsync(token))?.ManifestSha256 == ManifestSha256 &&
             await VerifySimplePayloadAsync(layout.Root, manifest.Manifest, token))
@@ -271,7 +282,7 @@ public sealed partial class LauncherEngine : IDisposable
         }
 
         SimpleFolderSwap.ValidatePaths(layout.Root);
-        var approved = await layout.ReviewFilesAsync(_config, live, token);
+        var approved = automaticInventory ?? await layout.ReviewFilesAsync(_config, live, token);
         var attempt = Guid.NewGuid().ToString("N");
         var stagedConfig = layout.CreateDetachedStage(_config, attempt);
         PortableInstallTopology.CheckBound(_config, layout, stagedConfig.InstallDir);
@@ -762,7 +773,7 @@ public sealed partial class LauncherEngine : IDisposable
         Action<long>? onBytes, CancellationToken cancellationToken, bool cached = false)
     {
         Exception? lastError = null;
-        var maxAttempts = Math.Max(1, _config.MaxRetryCount);
+        var maxAttempts = UsesAutomaticTransfer ? 1 : Math.Max(1, _config.MaxRetryCount);
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             try
@@ -786,9 +797,10 @@ public sealed partial class LauncherEngine : IDisposable
             }
             catch (Exception ex)
             {
-                if ((_automaticUpdate is not null || _automaticTransfer) && !MayRetryAutomaticUpdate(ex)) throw;
                 lastError = ex;
-                if (!IsTransientDownloadError(ex))
+                if (!(UsesAutomaticTransfer
+                        ? MayRetryAutomaticUpdate(ex, cancellationToken)
+                        : IsTransientDownloadError(ex)))
                 {
                     throw new InvalidOperationException($"Download failed (not retryable): {file.Path}: {ex.Message}", ex);
                 }
@@ -870,11 +882,15 @@ public sealed partial class LauncherEngine : IDisposable
             }
         }
 
-        await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
+        using var bodyDeadline = UsesAutomaticTransfer ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+        var bodyToken = bodyDeadline?.Token ?? cancellationToken;
+        bodyDeadline?.CancelAfter(AutomaticBodyTimeout);
+        await using (var source = await response.Content.ReadAsStreamAsync(bodyToken))
         // Unbuffer cached writes so a local write error is reported at the scratch boundary, including on cancellation.
         await using (var target = ScratchIo(() => new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create,
             FileAccess.Write, FileShare.None, bufferSize: cached ? 1 : 4096), cached))
         {
+            bodyDeadline?.CancelAfter(Timeout.InfiniteTimeSpan);
             onBytes?.Invoke(existingLength);
             const int transferBufferSize = 81920;
             var buffer = ArrayPool<byte>.Shared.Rent(transferBufferSize);
@@ -883,9 +899,12 @@ public sealed partial class LauncherEngine : IDisposable
                 // The pool can return a larger array. Preserve the transfer chunk size.
                 var chunk = buffer.AsMemory(0, transferBufferSize);
                 var written = existingLength;
-                int read;
-                while ((read = await source.ReadAsync(chunk, cancellationToken)) > 0)
+                while (true)
                 {
+                    bodyDeadline?.CancelAfter(AutomaticBodyTimeout);
+                    var read = await source.ReadAsync(chunk, bodyToken);
+                    bodyDeadline?.CancelAfter(Timeout.InfiniteTimeSpan);
+                    if (read == 0) break;
                     _performance.AddNetworkBytes(read);
                     if (written + read > expectedSize) throw new IOException("File body exceeds the manifest size.");
                     try { await target.WriteAsync(chunk[..read], cancellationToken); }
@@ -1168,7 +1187,8 @@ public sealed partial class LauncherEngine : IDisposable
                 }
                 selected.Add((package, uri));
             }
-            catch (Exception error) when (!package.Required && error is InvalidDataException or InvalidOperationException or ArgumentException)
+            catch (Exception error) when (!UsesAutomaticTransfer && !package.Required &&
+                error is InvalidDataException or InvalidOperationException or ArgumentException)
             {
                 SkipOptionalPackage(prepared, package, error);
             }
@@ -1224,6 +1244,9 @@ public sealed partial class LauncherEngine : IDisposable
                 await DownloadWithRetryAsync(uri, archivePath, file, onBytes: null, cancellationToken);
 
                 var expandedDir = SafePath.ResolveInsideChecked(expandedRoot, package.Id);
+                using var unpackingDeadline = UsesAutomaticTransfer && package.Format?.ToLowerInvariant() is "7z" or "7zip"
+                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+                unpackingDeadline?.CancelAfter(TimeSpan.FromMinutes(10));
                 await PackageExtractor.ExtractAsync(
                     archivePath,
                     expandedDir,
@@ -1231,7 +1254,7 @@ public sealed partial class LauncherEngine : IDisposable
                     _config.Security.SevenZipExecutablePath,
                     new ZipIntakeLimits(MaxZipBytes: _config.Security.MaxSingleFileBytes),
                     message => Log("Package", message),
-                    cancellationToken);
+                    unpackingDeadline?.Token ?? cancellationToken);
 
                 prepared.Files.AddRange(BuildPreparedPackageFiles(
                     package,
@@ -1246,7 +1269,7 @@ public sealed partial class LauncherEngine : IDisposable
             {
                 throw;
             }
-            catch (Exception ex) when (!package.Required)
+            catch (Exception ex) when (!UsesAutomaticTransfer && !package.Required)
             {
                 SkipOptionalPackage(prepared, package, ex);
             }
@@ -1374,13 +1397,14 @@ public sealed partial class LauncherEngine : IDisposable
         if (config.SchemaVersion < 2 && config.Packages.Count == 0) return;
         if (config.SchemaVersion >= 2)
         {
-            if (!string.IsNullOrWhiteSpace(config.ProjectId) && !manifest.AppId.Equals(config.ProjectId, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(config.ProjectId) && !string.Equals(manifest.AppId, config.ProjectId, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Manifest appId '{manifest.AppId}' does not match selected project '{config.ProjectId}'.");
-            if (!manifest.Platform.Equals(config.TargetPlatform, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(manifest.Platform, config.TargetPlatform, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Manifest platform '{manifest.Platform}' does not match selected platform '{config.TargetPlatform}'.");
-            if (!string.IsNullOrWhiteSpace(config.ResolvedReleaseVersion) && !manifest.Version.Equals(config.ResolvedReleaseVersion, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(config.ResolvedReleaseVersion) &&
+                !string.Equals(manifest.Version, config.ResolvedReleaseVersion, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Manifest version '{manifest.Version}' does not match catalog release '{config.ResolvedReleaseVersion}'.");
-            if (!manifest.Channel.Equals(config.Channel, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(manifest.Channel, config.Channel, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Manifest channel '{manifest.Channel}' does not match selected channel '{config.Channel}'.");
             if (manifest.Files.Count > config.Security.MaxManifestFiles)
                 throw new InvalidDataException("Manifest file count exceeds the configured limit.");

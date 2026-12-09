@@ -73,6 +73,24 @@ public sealed class AutomaticProjectUpdateTests
         Assert.False(File.Exists(fixture.PayloadPath("first", "2.0")));
     }
 
+    [Fact]
+    public async Task BusyCatalogTrustLeaseDefersWithoutWaitingUnderInstallationLease()
+    {
+        using var fixture = new Fixture();
+        await fixture.InstallAsync("first");
+        var path = await fixture.CatalogLockPathAsync("first", "2.0");
+        SingleInstanceLock? busy = null;
+        fixture.ManifestRead = () => busy ??= SingleInstanceLock.Acquire(path);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try
+        {
+            Assert.Equal(AutomaticUpdateStatus.Transition, await fixture.UpdateAsync("first", token: deadline.Token));
+            Assert.False(deadline.IsCancellationRequested);
+            Assert.False(File.Exists(fixture.PayloadPath("first", "2.0")));
+        }
+        finally { busy?.Dispose(); }
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.OK)]
     [InlineData(HttpStatusCode.Forbidden)]
@@ -122,6 +140,51 @@ public sealed class AutomaticProjectUpdateTests
         Assert.Equal(1, fixture.ManifestReads);
     }
 
+    [Fact]
+    public async Task RequestTimeoutWithLiveOperationTokenUsesTheBoundedRetryBudget()
+    {
+        using var fixture = new Fixture { SignatureTimeout = true };
+        await fixture.InstallAsync("first");
+        using var operation = new CancellationTokenSource();
+        Assert.Equal(AutomaticUpdateStatus.RetryPending, await fixture.UpdateAsync("first", token: operation.Token));
+        Assert.Equal(AutomaticUpdateStatus.RetryPending, await fixture.UpdateAsync("first", token: operation.Token));
+        Assert.Equal(AutomaticUpdateStatus.Stopped, await fixture.UpdateAsync("first", token: operation.Token));
+        Assert.False(operation.IsCancellationRequested);
+        Assert.Equal(AutomaticUpdateStatus.Stopped, await fixture.UpdateAsync("first", token: operation.Token));
+        Assert.Equal(3, fixture.ManifestReads);
+    }
+
+    [Fact]
+    public async Task MalformedSignatureStopsTheCandidateAcrossProcessLifetimes()
+    {
+        using var fixture = new Fixture { MalformedSignature = true };
+        await fixture.InstallAsync("first");
+        Assert.Equal(AutomaticUpdateStatus.Stopped, await fixture.UpdateAsync("first"));
+        fixture.MalformedSignature = false;
+        Assert.Equal(AutomaticUpdateStatus.Stopped, await fixture.UpdateAsync("first"));
+        Assert.Equal(1, fixture.ManifestReads);
+        Assert.False(File.Exists(fixture.PayloadPath("first", "2.0")));
+    }
+
+    [Theory]
+    [InlineData("manifest")]
+    [InlineData("signature")]
+    [InlineData("payload")]
+    public async Task StalledResponseBodyReleasesTrackAndInstallLeases(string endpoint)
+    {
+        using var fixture = new Fixture { StalledResponse = endpoint };
+        var installed = await fixture.InstallAsync("first");
+        using var operation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Assert.Equal(AutomaticUpdateStatus.RetryPending, await fixture.UpdateAsync("first", token: operation.Token));
+        Assert.False(operation.IsCancellationRequested);
+        using (RuntimeServiceState.Lock(installed))
+        using (InstallationMutationLease.AcquireMaintenance(installed))
+            Assert.Equal("1.0", await File.ReadAllTextAsync(fixture.PayloadPath("first", "1.0")));
+        Assert.False(File.Exists(fixture.PayloadPath("first", "2.0")));
+        fixture.StalledResponse = null;
+        Assert.Equal(AutomaticUpdateStatus.Updated, await fixture.UpdateAsync("first", token: operation.Token));
+    }
+
     private sealed class Fixture : IDisposable
     {
         private const string Origin = "https://update.example.test";
@@ -135,6 +198,9 @@ public sealed class AutomaticProjectUpdateTests
         internal string Recommended { get; set; } = "2.0";
         internal Action? ManifestRead { get; set; }
         internal bool InvalidSignature { get; set; }
+        internal bool MalformedSignature { get; set; }
+        internal bool SignatureTimeout { get; set; }
+        internal string? StalledResponse { get; set; }
         internal HttpStatusCode SignatureStatus { get; set; } = HttpStatusCode.OK;
 
         internal Fixture()
@@ -144,7 +210,7 @@ public sealed class AutomaticProjectUpdateTests
             File.WriteAllText(ConfigPath, JsonSerializer.Serialize(new LauncherConfig
             {
                 SchemaVersion = 3, DistributionServerUrl = Origin, TargetPlatform = Platform,
-                RequireSignedManifests = true, ManifestPublicKeyPath = keyPath,
+                RequireSignedManifests = true, ManifestPublicKeyPath = keyPath, HttpTimeoutSeconds = 10,
                 Security = new() { CredentialName = "fixture", TrustedSigningKeys = [new() { KeyId = KeyId, PublicKeyPath = keyPath }] }
             }, JsonFiles.Options));
         }
@@ -176,6 +242,13 @@ public sealed class AutomaticProjectUpdateTests
 
         internal string PayloadPath(string projectId, string version) =>
             Path.Combine(_root, "app", Selection(projectId, version).ReleaseId.Replace('/', Path.DirectorySeparatorChar), "game.exe");
+
+        internal async Task<string> CatalogLockPathAsync(string projectId, string version)
+        {
+            var config = await LoadAsync(projectId);
+            VersionedReleasePaths.Bind(config, Selection(projectId, version));
+            return Path.Combine(Path.GetDirectoryName(CatalogTrustManager.TrustPath(config))!, "catalog-trust.lock");
+        }
 
         internal async Task ConfigureServiceAsync()
         {
@@ -239,6 +312,8 @@ public sealed class AutomaticProjectUpdateTests
                 }
                 var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
                 var manifest = JsonSerializer.Serialize(Manifest(parts[0], parts[1]), JsonFiles.Options);
+                if (parts[2] == "signature" && fixture.SignatureTimeout)
+                    return Task.FromException<HttpResponseMessage>(new OperationCanceledException());
                 if (parts[2] == "signature" && fixture.SignatureStatus != HttpStatusCode.OK)
                 {
                     var failure = new HttpResponseMessage(fixture.SignatureStatus);
@@ -251,11 +326,12 @@ public sealed class AutomaticProjectUpdateTests
                     case "manifest":
                         ++fixture.ManifestReads;
                         fixture.ManifestRead?.Invoke();
-                        return Ok(manifest);
+                        return Reply("manifest", manifest);
                     case "signature":
-                        return Ok(fixture.InvalidSignature ? fixture.Sign("different contents") : fixture.Sign(manifest));
+                        return Reply("signature", fixture.MalformedSignature ? "%%%invalid-base64%%%" :
+                            fixture.InvalidSignature ? fixture.Sign("different contents") : fixture.Sign(manifest));
                     case "payload":
-                        return Ok(parts[1]);
+                        return Reply("payload", parts[1]);
                     default:
                         throw new InvalidOperationException($"Unexpected fixture request {path}");
                 }
@@ -263,6 +339,33 @@ public sealed class AutomaticProjectUpdateTests
 
             private static Task<HttpResponseMessage> Ok(string content) =>
                 Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+
+            private Task<HttpResponseMessage> Reply(string endpoint, string content) =>
+                fixture.StalledResponse == endpoint && (endpoint == "payload" || fixture.ManifestReads == 2)
+                    ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledBody()) })
+                    : Ok(content);
+        }
+
+        private sealed class StalledBody : Stream
+        {
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() => throw new NotSupportedException();
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token) =>
+                ReadAsync(buffer.AsMemory(offset, count), token).AsTask();
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                return 0;
+            }
         }
 
         public void Dispose()

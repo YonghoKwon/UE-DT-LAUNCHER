@@ -82,7 +82,7 @@ public sealed partial class MainWindow
                     status = await Task.Run(async () =>
                     {
                         using var engine = new LauncherEngine(update.Config.CopyForSimpleWork(), progress, _fileLogger,
-                            echoToConsole: false);
+                            echoToConsole: false, httpClient: null, deferHttpClient: true);
                         return await engine.RunAutomaticUpdateAsync(update.Recommendation,
                             () => LauncherUiPreferences.Load(_preferencesPath).AutoUpdateInstalledPrograms, token);
                     }, token);
