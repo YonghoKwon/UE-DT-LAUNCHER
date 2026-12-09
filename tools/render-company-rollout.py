@@ -353,9 +353,9 @@ if (!(Test-Path -LiteralPath $path)) {
     [void][IO.Directory]::CreateDirectory($path, $acl)
 }
 $item = Get-Item -LiteralPath $path -Force
-$acl = Get-Acl -LiteralPath $path
-if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    !$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
+$acl = $item.GetAccessControl()
+if (!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
     exit 1
 }
 $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
@@ -381,11 +381,8 @@ try {
 
 def run_windows_private(script, path, payload=None):
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    env = dict(os.environ, UEDT_PRIVATE_STAGE=str(path))
-    # The Windows PowerShell child must load its own built-in security module.
-    env.pop("PSModulePath", None)
     result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
-                            env=env,
+                            env=dict(os.environ, UEDT_PRIVATE_STAGE=str(path)),
                             input=payload, capture_output=True)
     if result.returncode:
         raise invalid("privateStagingDirectory")
