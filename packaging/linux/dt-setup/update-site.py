@@ -102,6 +102,13 @@ def pinned_parent(path, for_change):
         for part in (*path.parts[1:-1], None):
             if for_change:
                 info = os.fstat(fd)
+                if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+                    permission = "go-w" if info.st_mode & 0o022 == 0o022 else (
+                        "o-w" if info.st_mode & 0o002 else "g-w")
+                    command = "chmod {} -- {}".format(permission, shlex.quote(str(current)))
+                    raise UpdateError("공유 쓰기 상위 폴더 {} · {}".format(
+                        shlex.quote(str(current)),
+                        command if info.st_uid == os.getuid() else "관리자에게 요청: " + command))
                 require(info.st_uid in (0, os.getuid()) and
                         (not info.st_mode & 0o022 or info.st_mode & stat.S_ISVTX),
                         "상위 폴더 소유자와 쓰기 권한을 확인하세요. {} · 확인: ls -ld -- {}".format(
@@ -253,7 +260,12 @@ def extract(archive, destination):
                     "번들에 안전하지 않은 경로가 있습니다.")
             names.add(item.name)
             item.mode = 0o700 if item.isdir() or item.mode & 0o100 else 0o600
-        tar.extractall(str(destination), members=members)
+        # The inventory above rejects links, traversal and special files and assigns
+        # the approved modes. Keep that contract across tarfile's default change.
+        if hasattr(tarfile, "fully_trusted_filter"):
+            tar.extractall(str(destination), members=members, filter="fully_trusted")
+        else:
+            tar.extractall(str(destination), members=members)
 
 
 class SiteUpdate:
@@ -293,7 +305,8 @@ class SiteUpdate:
                 "진행 중인 설치 기록이 있습니다. 반영 재개 또는 결과 확인을 실행하세요.")
         if not exists(self.stage):
             self.upload_permissions()
-            self.server_before()
+            if self.state["completed"] < 3:
+                self.server_before()
         bundle = self.prepare_bundle()
         current = self.selection(False)
         self.verify_active(current, bundle)
@@ -541,6 +554,30 @@ class SiteUpdate:
                 safe_path(manifest, missing_ok=allow_missing) is not None and
                 str(VERSIONS / ("release-" + digest(manifest))) == expected)
 
+    def recorded_previous_config(self):
+        previous = Path(self.state["previous_config"])
+        with pinned_parent(previous, True) as parent:
+            parent_info = os.fstat(parent)
+            require(parent_info.st_uid == os.getuid() and not parent_info.st_mode & 0o022,
+                    "직전 설정 폴더의 소유권과 권한을 확인하세요.")
+
+            def read_file(name):
+                fd = os.open(name, os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY, dir_fd=parent)
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                            info.st_nlink == 1 and not info.st_mode & 0o022,
+                            "직전 설정과 매니페스트의 소유권과 권한을 확인하세요.")
+                    return stream.read()
+
+            manifest_hash = hashlib.sha256(read_file("SHA256SUMS")).hexdigest()
+            require(str(VERSIONS / ("release-" + manifest_hash)) == self.state["previous"],
+                    "직전 설정의 매니페스트와 활성 게시본이 다릅니다.")
+            original = read_file(previous.name)
+        require(hashlib.sha256(original).hexdigest() == self.state["previous_config_sha"],
+                "진행 기록의 직전 설정이 변경됐습니다.")
+        return original
+
     def launcher_inputs(self, allow_shared_write=False):
         launchers = {}
         for platform in PLATFORMS:
@@ -563,7 +600,7 @@ class SiteUpdate:
         archive = self.args.archive
         safe_path(archive)
         snapshot = self.preview_bundle.parent / ARCHIVE
-        with pinned_parent(archive, False) as parent:
+        with pinned_parent(archive, self.args.site_values is not None) as parent:
             fd = os.open(archive.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             with os.fdopen(fd, "rb") as source, snapshot.open("xb") as target:
                 info = os.fstat(source.fileno())
@@ -582,19 +619,12 @@ class SiteUpdate:
             require(candidate == self.state.get("candidate"), "승인 번들과 진행 기록의 후보 게시본이 다릅니다.")
             self.check_stage()
             if self.args.site_values is not None:
-                previous = self.args.previous_config
-                require(self.matches_previous_config(previous, self.state["previous"]) and
-                        digest(previous) == self.state["previous_config_sha"], "진행 기록의 직전 설정이 변경됐습니다.")
+                self.recorded_previous_config()
             return self.bundle
         require(self.state["completed"] < 4, "완료 기록에 필요한 반영 폴더가 없습니다.")
         self.check_upload_sidecar(allow_shared_write=True)
         launchers = self.launcher_inputs(allow_shared_write=True)
-        previous = Path(self.state["previous_config"])
-        require(self.matches_previous_config(previous, self.state["previous"]),
-                "직전 설정의 매니페스트와 활성 게시본이 다릅니다.")
-        original = previous.read_bytes()
-        require(hashlib.sha256(original).hexdigest() == self.state["previous_config_sha"],
-                "선택한 직전 설정이 변경됐습니다.")
+        original = self.recorded_previous_config()
         config = json.loads("\n".join(line for line in original.decode("utf-8").splitlines()
                                       if not line.lstrip().startswith("#")))
         require(config.get("operatorUser", self.user.pw_name) == self.user.pw_name,
@@ -968,7 +998,8 @@ class SiteUpdate:
     def apply(self):
         if self.state["completed"] < 4 and not exists(self.stage):
             self.step(STEPS[1], self.upload_permissions, show=False)
-            self.step(STEPS[2], self.server_before, show=False)
+            if self.args.site_values is None or self.state["completed"] < 3:
+                self.step(STEPS[2], self.server_before, show=False)
         bundle = self.step(STEPS[3], self.prepare_bundle, show=False)
         if self.state["completed"] == 9:
             self.begin_changes()
@@ -1037,23 +1068,31 @@ def main():
     parser = argparse.ArgumentParser(description="회사 서버 반영과 원복")
     parser.add_argument("operation", choices=("preflight", "apply", "verify", "rollback"))
     parser.add_argument("--site-values", type=Path)
+    parser.add_argument("--expect", nargs=2, metavar=("VERSION", "SHA256"),
+                        help="가이드가 지정한 버전과 번들 SHA-256")
     parser.add_argument("--version")
     parser.add_argument("--sha256", type=str.lower)
     parser.add_argument("--archive", type=Path, help="승인 SHA-256을 확인한 비공개 번들 사본")
     parser.add_argument("--previous-config", type=Path, help="직전 반영 설정의 절대 경로")
     args = parser.parse_args()
+    if args.expect is not None and (args.site_values is None or not re.fullmatch(VERSION, args.expect[0]) or
+                                   not re.fullmatch(SHA, args.expect[1])):
+        parser.error("--expect에는 값 파일과 승인 버전·해시가 필요합니다.")
     if args.site_values is not None or args.operation in ("preflight", "verify") or args.version is None:
-        if args.operation == "rollback" or any(x is not None for x in
-                                               (args.version, args.sha256, args.archive, args.previous_config)):
+        if (args.operation == "rollback" and args.expect is None) or any(
+                x is not None for x in (args.version, args.sha256, args.archive, args.previous_config)):
             parser.error("--site-values와 개별 반영 인수는 함께 지정할 수 없습니다.")
         try:
             module = runpy.run_path(str(Path(__file__).resolve().with_name("site_values.py")))
         except OSError:
             parser.error("승인 번들의 site_values.py를 확인하세요.")
         try:
-            values = module["load_site_values"](args.site_values, ("server",))["server"]
+            values = module["load_site_values"](args.site_values, ("server",), private=args.expect is not None)["server"]
         except module["SiteValuesError"] as error:
-            print("❌ " + str(error), file=sys.stderr)
+            print("값 세팅 블록부터 실행" if args.expect is not None else "❌ " + str(error), file=sys.stderr)
+            return 2
+        if args.expect is not None and args.expect != [values["version"], values["sha256"]]:
+            print("값 세팅 블록부터 실행", file=sys.stderr)
             return 2
         args.version = values["version"]
         args.sha256 = values["sha256"]
@@ -1117,6 +1156,10 @@ def run_site_values(args):
                 if args.operation == "apply":
                     with redirect_stdout(sys.stderr):
                         update.apply()
+                elif args.operation == "rollback":
+                    update.step("서버 원복 사전 점검", update.rollback_preflight)
+                    update.begin_changes()
+                    update.step("서버 원복과 확인", update.rollback)
                 else:
                     update.step(args.operation, update.preflight if args.operation == "preflight" else update.verify)
             print("✅ {} · 로그 {}".format(args.operation, clean(str(update.log_dir))))

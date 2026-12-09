@@ -25,7 +25,7 @@ public static partial class Program
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
         "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release",
-        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location"
+        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "update-check"
     };
 
     [STAThread]
@@ -69,6 +69,8 @@ public static partial class Program
             }
             else CliErrors.ConfigureRedirectedConsole();
         }
+        if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["update-check", .. var updateCheck])
+            return RunUpdateCheckAsync(updateCheck).GetAwaiter().GetResult();
         try
         {
             if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit, powershell)) return updateExit;

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -6,6 +7,7 @@ namespace UeDtLauncher.Distribution;
 
 internal static class EnrollmentProfileExport
 {
+    private const string PublicKeyFile = "release-public.pem";
     internal const string Help = "enrollment-profile --project-id <ID> --output <새 company-enrollment.json> [--role general|developer] [--environment prod|dev] [--channel stable|beta|dev] --config server.json";
 
     internal static async Task RunAsync(DistributionSettings settings, string configPath, string[] args, TextWriter output)
@@ -43,7 +45,7 @@ internal static class EnrollmentProfileExport
 
         var signingPath = Path.GetFullPath(settings.SigningKeyPath);
         using var directory = EnrollmentDirectory.Open(Path.GetDirectoryName(signingPath)!);
-        using var publicFile = directory.OpenFile("release-public.pem");
+        using var publicFile = OpenPublicKey(directory);
         if (OperatingSystem.IsWindows()) _ = MaintenanceStorage.RegularFileIdentity(publicFile);
         var length = publicFile.Length;
         if (length is <= 0 or > 4096)
@@ -76,6 +78,22 @@ internal static class EnrollmentProfileExport
             JsonSerializer.Serialize(profile, JsonFiles.Options) + "\n", token);
         output.WriteLine("등록 프로필 저장 · " + HumanText.Safe(Path.GetFullPath(path)));
         output.WriteLine("서명 공개키 SHA-256 · " + sha);
+    }
+
+    private static FileStream OpenPublicKey(EnrollmentDirectory directory)
+    {
+        try { return directory.OpenFile(PublicKeyFile); }
+        // Linux ENOENT and Windows ERROR_FILE_NOT_FOUND both use 2.
+        catch (IOException error) when (error is FileNotFoundException ||
+                                        error.InnerException is Win32Exception { NativeErrorCode: 2 })
+        {
+            var path = string.Concat(Path.Combine(directory.FullPath, PublicKeyFile)
+                .Select(character => char.IsControl(character) ? ' ' : character));
+            throw new EnrollmentInputException([
+                $"등록용 서명 공개키 파일이 없습니다 · {path}",
+                "현재 서버 서명 키에 대응하는 공개키를 승인본에서 복원한 뒤 등록 프로필을 다시 발급하세요."
+            ]);
+        }
     }
 
     private static EnrollmentInputException InvalidPublicKey() =>

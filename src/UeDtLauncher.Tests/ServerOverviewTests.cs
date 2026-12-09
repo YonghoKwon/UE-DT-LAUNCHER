@@ -238,6 +238,31 @@ public sealed class ServerOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task EnrollmentProfileReportsMissingPublicKeyAndCanRetryAfterRestore()
+    {
+        using var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        await File.WriteAllTextAsync(settings.SigningKeyPath, signing.ExportPkcs8PrivateKeyPem());
+        var publicPath = Path.Combine(root, "keys", "release-public.pem");
+        var outputPath = Path.Combine(root, "company-enrollment.json");
+        using var output = new StringWriter();
+        var args = new[] { "--project-id", "demo", "--output", outputPath };
+
+        var error = await Assert.ThrowsAsync<EnrollmentInputException>(
+            () => EnrollmentProfileExport.RunAsync(settings, configPath, args, output));
+        Assert.Collection(error.Issues,
+            message => Assert.Equal("등록용 서명 공개키 파일이 없습니다 · " + publicPath, message),
+            message => Assert.Contains("공개키를 승인본에서 복원", message));
+        Assert.False(File.Exists(outputPath));
+        Assert.Empty(output.ToString());
+
+        await File.WriteAllTextAsync(publicPath, signing.ExportSubjectPublicKeyInfoPem());
+        await EnrollmentProfileExport.RunAsync(settings, configPath, args, output);
+        using var profile = JsonDocument.Parse(await File.ReadAllTextAsync(outputPath));
+        Assert.Equal("demo", profile.RootElement.GetProperty("projectId").GetString());
+        Assert.Contains("등록 프로필 저장", output.ToString());
+    }
+
+    [Fact]
     public async Task ExportIsUtf8AndRefusesExistingAndProtectedFiles()
     {
         var destination = Path.Combine(root, "status.txt");
