@@ -351,7 +351,7 @@ def main():
             section = document.split("## 5.", 1)[1].split("## 6.", 1)[0]
             assert "Start-Process" in section and "Get-Content -Encoding UTF8" in section
             assert "--active-launcher-path" in section and "update-check --expect" in section
-            assert ".zip" not in section and "launcher-update-state" not in section
+            assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
             assert checksum in document.split("## 6.", 1)[1]
         for json_section in ("windows", "windowsPc2"):
             assert ("Launcher = " + guide.ps(site_values[json_section]["launcher"])) in private_guide

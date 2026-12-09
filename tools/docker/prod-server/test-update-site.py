@@ -5,6 +5,7 @@ import errno
 import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 import pty
 import pwd
@@ -314,6 +315,12 @@ def main(first_bundle, archive):
                                           [], False, login_env)
                 assert "직전 설정" in bad_config
                 previous_config = Path(values.pop("previousConfig"))
+                work.chmod(0o702)
+                try:
+                    shared = terminal_run(with_values("preflight"), [], False, login_env)
+                    assert "공유 쓰기 상위 폴더" in shared and "chmod o-w -- " + shlex.quote(str(work)) in shared
+                finally:
+                    work.chmod(0o700)
                 before = terminal_run(with_values("preflight"), [], True, login_env)
                 assert "site-fixture-pc | 사용중 |" in before and "1.1.4 · 관리자 검토 대상" in before
                 assert before.count("✅") == 1

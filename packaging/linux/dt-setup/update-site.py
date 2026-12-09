@@ -260,7 +260,12 @@ def extract(archive, destination):
                     "번들에 안전하지 않은 경로가 있습니다.")
             names.add(item.name)
             item.mode = 0o700 if item.isdir() or item.mode & 0o100 else 0o600
-        tar.extractall(str(destination), members=members)
+        # The inventory above rejects links, traversal and special files and assigns
+        # the approved modes. Keep that contract across tarfile's default change.
+        if hasattr(tarfile, "fully_trusted_filter"):
+            tar.extractall(str(destination), members=members, filter="fully_trusted")
+        else:
+            tar.extractall(str(destination), members=members)
 
 
 class SiteUpdate:
@@ -595,7 +600,7 @@ class SiteUpdate:
         archive = self.args.archive
         safe_path(archive)
         snapshot = self.preview_bundle.parent / ARCHIVE
-        with pinned_parent(archive, False) as parent:
+        with pinned_parent(archive, self.args.site_values is not None) as parent:
             fd = os.open(archive.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             with os.fdopen(fd, "rb") as source, snapshot.open("xb") as target:
                 info = os.fstat(source.fileno())

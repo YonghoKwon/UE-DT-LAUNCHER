@@ -201,6 +201,9 @@ $UedtUpdate = [pscustomobject]@{{
                                             previousVersion=previous_version), site["server"] if site else None),
         "LINUX_VALUES": blocks.values_block("linux", dict(version=version, commit=commit), site["linux"] if site else None),
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
+        "ROLLBACK": ("if {}; then python3 -I -B {}/update-site.py rollback --version '{}' --sha256 '{}'; "
+                     "else printf '%s\\n' '값 세팅 블록부터 실행'; false; fi").format(
+                         server_check, tools_dir, version, server_sha),
         "LINUX_UPDATE": blocks.linux_update(version, commit),
         "WINDOWS_VALUES": "\n\n".join(windows_values),
         "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),

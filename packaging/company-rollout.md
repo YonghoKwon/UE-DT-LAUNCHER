@@ -119,6 +119,12 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
 
 ✅이면 활성 게시본·실행 서비스·두 OS 권장판·PC 권한 점검을 통과했습니다. 새 SSH 세션이면 값 블록부터 실행하세요.
 
+운영 책임자가 원복을 승인하면 같은 운영 계정에서 다음 한 줄을 단독 실행합니다. 이전 게시본과 실행 서비스가 일치하는지 로그를 확인합니다.
+
+```bash
+{{ROLLBACK}}
+```
+
 ## 2. 패키징 서버 초기 세팅
 
 1. 인프라 관리자는 서버의 Rocky/RHEL 8.4 x86-64, /dt의 로컬 XFS, 비root 운영 계정과 사용자 systemd·linger, 공개 nginx 및 승인된 origin을 준비합니다. 운영 계정 홈과 반입 폴더는 운영 계정만 쓸 수 있게 합니다. 1장의 서버 번들과 해시를 FTP 바이너리로 반입합니다.
@@ -171,7 +177,7 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
 
 | 파일 | 장비 | FTP 계정 | 폴더 |
 |---|---|---|---|
-| Linux 자체 업데이트 ZIP 및 .release.json | 패키징 서버 | {{SERVER_ACCOUNT}} | {{SERVER_INBOX}} · 1장의 파일 |
+| `ue-dt-launcher-{{VERSION}}-linux-x64.zip`, `ue-dt-launcher-{{VERSION}}-linux-x64.release.json` | 패키징 서버 | {{SERVER_ACCOUNT}} | {{SERVER_INBOX}} · 1장의 파일 |
 | 기존 PC에 추가 반입할 파일 없음 | Linux PC | {{LINUX_ACCOUNT}} | 기존 등록 유지 |
 
 ### 2단계 · 값 세팅
@@ -258,7 +264,7 @@ pc_name=demo-linux-pc
 
 | 파일 | 장비 | FTP 계정 | 폴더 |
 |---|---|---|---|
-| Windows 자체 업데이트 ZIP 및 .release.json | 패키징 서버 | {{SERVER_ACCOUNT}} | {{SERVER_INBOX}} · 1장의 파일 |
+| `ue-dt-launcher-{{VERSION}}-windows-x64.zip`, `ue-dt-launcher-{{VERSION}}-windows-x64.release.json` | 패키징 서버 | {{SERVER_ACCOUNT}} | {{SERVER_INBOX}} · 1장의 파일 |
 | 기존 PC에 추가 반입할 파일 없음 | Windows PC | {{WINDOWS_ACCOUNTS}} | 기존 등록 바로가기 사용 |
 
 ### 2단계 · 업데이트 준비와 재시작
