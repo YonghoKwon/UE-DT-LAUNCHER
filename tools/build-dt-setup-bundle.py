@@ -12,6 +12,10 @@ import subprocess
 import tarfile
 import tempfile
 
+from ci_text import configure_console
+
+
+configure_console()
 REPO = Path(__file__).resolve().parents[1]
 ARCHIVE = "ue-dt-server-rhel84.tar.gz"
 error_blocks = import_module("operator-error-blocks")
@@ -117,7 +121,7 @@ def main():
         manifest = "".join("{}  {}\n".format(sha256(path), path.relative_to(stage)) for path in inventory)
         (stage / "SHA256SUMS").write_text(manifest, encoding="ascii")
         archive = root / ARCHIVE
-        with tarfile.open(str(archive), "w:gz") as output:
+        with tarfile.TarFile.gzopen(str(archive), "w") as output:
             output.add(str(stage), arcname=stage.name, filter=archive_owner)
         destination = args.output / ARCHIVE
         with destination.open("xb") as output:

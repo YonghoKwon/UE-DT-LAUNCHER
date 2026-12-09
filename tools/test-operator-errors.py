@@ -7,9 +7,11 @@ import subprocess
 import sys
 import tempfile
 
+from ci_text import configure_console
 from operator_error_assertions import operator_error
 
 
+configure_console()
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture-signing",
