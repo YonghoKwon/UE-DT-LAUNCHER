@@ -82,7 +82,7 @@ public static partial class Program
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
         {
-            var detail = AdoptionSingleLine(DiagnosticRedactor.Redact(error.Message));
+            var detail = AdoptionFailureDetail(error);
             var retained = work is null ? "" : $" · 보존한 작업 폴더 {AdoptionDisplayPath(work)}";
             Console.Error.WriteLine($"FAIL path={AdoptionDisplayPath(root)} · {detail}{retained}");
             return token.IsCancellationRequested ? 130 : 1;
@@ -167,10 +167,21 @@ public static partial class Program
         }
         catch (Exception error) when (error is CliArgumentException || LauncherUpdateStartup.Expected(error))
         {
-            var detail = AdoptionSingleLine(DiagnosticRedactor.Redact(error.Message));
+            var detail = AdoptionFailureDetail(error);
             Console.WriteLine($"FAIL path={(destination is null ? "-" : AdoptionDisplayPath(destination))} version={version ?? "-"} · {detail}");
             return error is CliArgumentException arguments ? arguments.ExitCode : token.IsCancellationRequested ? 130 : 1;
         }
+    }
+
+    private static string AdoptionFailureDetail(Exception error)
+    {
+        var detail = error.Message;
+        if (error is PortableAdoptionJournalAccessException)
+        {
+            var guidance = LauncherGuidance.For(error);
+            detail = $"{guidance.Message} {guidance.NextAction}";
+        }
+        return AdoptionSingleLine(DiagnosticRedactor.Redact(detail));
     }
 
     private static string AdoptionDisplayPath(string path) => LinuxAdoptionPath.Quote(AdoptionSingleLine(path));
