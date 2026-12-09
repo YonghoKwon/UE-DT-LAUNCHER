@@ -430,7 +430,7 @@ internal static partial class LauncherUpdateStartup
 
     internal static void BeginStaging(bool announceStartupFailure = false, bool manual = false)
     {
-        if (_restartScheduled || !manual && !announceStartupFailure && _automaticStagingBlocked) return;
+        if (_restartScheduled) return;
         if (_slotInventoryRejected && announceStartupFailure && !_startupCheckStarted)
         {
             _startupCheckStarted = true;
@@ -441,7 +441,7 @@ internal static partial class LauncherUpdateStartup
         _startupCheckStarted = true;
         Volatile.Write(ref _verifiedForAutoApply, null);
         SetStageNotice(new(CheckingNotice));
-        _staging = Task.Run(() => StageAsync(StagingLifetime.Token, announceStartupFailure));
+        _staging = Task.Run(() => StageAsync(StagingLifetime.Token, announceStartupFailure, retryAuthentication: manual));
     }
 
     internal static string? DiagnosticCommand()
@@ -495,7 +495,8 @@ internal static partial class LauncherUpdateStartup
         catch (Exception error) when (error is TimeoutException || Expected(error)) { }
     }
 
-    internal static async Task StageAsync(CancellationToken cancellationToken, bool announceStartupFailure = false)
+    internal static async Task StageAsync(CancellationToken cancellationToken, bool announceStartupFailure = false,
+        bool retryAuthentication = false)
     {
         if (_managed || _diagnosticConfigPath is not { } path) return;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -512,16 +513,14 @@ internal static partial class LauncherUpdateStartup
                     onPhase: current => phase = current,
                     onProgress: OperatingSystem.IsWindows()
                         ? percent => SetStageNotice(new(DownloadNotice(percent), Downloading: true))
-                        : null, configPath: path, onReady: slot => Volatile.Write(ref _verifiedForAutoApply, slot)).ConfigureAwait(false);
+                        : null, configPath: path, onReady: slot => Volatile.Write(ref _verifiedForAutoApply, slot),
+                    retryAuthentication: retryAuthentication).ConfigureAwait(false);
             }
             catch (Exception failure) when (failure is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
             {
                 error = failure;
                 reason = FailureReason(phase, failure, cancellationToken);
             }
-            _automaticStagingBlocked = error is HttpRequestException
-                { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden } ||
-                error is CryptographicException && phase is LauncherUpdateReason.CatalogAuthentication or LauncherUpdateReason.ManifestVerification;
         }
         var recordedReason = _slotInventoryRejected && reason != LauncherUpdateReason.Ready
             ? LauncherUpdateReason.SlotInventoryFallback : reason;
@@ -573,11 +572,12 @@ internal static partial class LauncherUpdateStartup
             "update-busy" or "storage-busy" or "trial-in-progress" => "다른 업데이트 작업 진행 중",
             "no-recommendation" => "설치할 수 있는 권장 버전 없음",
             "invalid-version" => "버전 정보 오류",
-            "catalog-authentication" => "배포 서버 인증 실패",
+            "catalog-authentication" or "candidate-authentication" => "배포 서버 인증 실패",
             "catalog-policy" or "catalog-freshness" => "배포 목록을 검증하지 못함",
             "catalog-request" or "manifest-request" or "download" => "배포 서버에서 파일을 받지 못함",
             "manifest-url" or "manifest-verification" or "payload-verification" => "새 버전 파일을 검증하지 못함",
             "storage-limit" or "disk-full" => "저장 공간 부족",
+            "disk-space-unknown" => "런처 드라이브의 여유 공간을 확인해 주세요",
             "timeout" => "확인 시간 초과",
             _ => "업데이트 파일이나 상태를 처리하지 못함"
         })
@@ -686,12 +686,8 @@ internal static partial class LauncherUpdateStartup
         LauncherUpdateState state, LauncherUpdateSlot pending, bool configBoundShortcut, CancellationToken token)
     {
         LauncherPayloadBuild build;
-        try { build = update.VerifySlotAsync(config, pending, token).GetAwaiter().GetResult(); }
-        catch (Exception error) when (Expected(error))
-        {
-            update.Reject(state, pending, error is OperationCanceledException ? "startup-timeout" : "startup-verification-failed");
-            return null;
-        }
+        try { build = update.VerifyStagedCandidateAsync(config, state, pending, token).GetAwaiter().GetResult(); }
+        catch (Exception error) when (Expected(error)) { return null; }
         if (CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut)) return build;
         update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason);
         return null;

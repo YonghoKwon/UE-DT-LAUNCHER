@@ -9,7 +9,6 @@ internal static partial class LauncherUpdateStartup
 {
     internal const string AutoApplyCommand = "--launcher-restart-after-exit";
     private static bool _restartScheduled;
-    private static volatile bool _automaticStagingBlocked;
 
     internal static bool CanAutoApply => OperatingSystem.IsWindows() && !_managed && _update is not null && _config is not null;
     internal static bool IsStaging => _staging?.IsCompleted == false;
@@ -34,19 +33,26 @@ internal static partial class LauncherUpdateStartup
                 using var paths = update.BindProtectedPaths(config, configPath);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                return await VerifyAutoApplyCandidateAsync(update, config, pending, timeout.Token).ConfigureAwait(false)
-                    ? pending : null;
+                try
+                {
+                    return await VerifyAutoApplyCandidateAsync(update, config, state, pending, timeout.Token).ConfigureAwait(false)
+                        ? pending : null;
+                }
+                catch (Exception error) when (PortableLauncherUpdate.IsSlotIntegrityFailure(error))
+                {
+                    Volatile.Write(ref _verifiedForAutoApply, null);
+                    if (update.Notice is { } notice) SetStageNotice(new(notice));
+                    return null;
+                }
             }
         }
         catch (Exception error) when (Expected(error)) { return null; }
     }
 
     internal static async Task<bool> VerifyAutoApplyCandidateAsync(PortableLauncherUpdate update, LauncherConfig config,
-        LauncherUpdateSlot pending, CancellationToken token)
+        LauncherUpdateState state, LauncherUpdateSlot pending, CancellationToken token)
     {
-        // Eligibility checks do not make startup rejection decisions.
-        token.ThrowIfCancellationRequested();
-        await update.VerifySlotAsync(config, pending, token).ConfigureAwait(false);
+        await update.VerifyStagedCandidateAsync(config, state, pending, token).ConfigureAwait(false);
         return CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut: true);
     }
 

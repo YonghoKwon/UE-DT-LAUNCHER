@@ -1,18 +1,25 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace UeDtLauncher;
 
-internal sealed class LauncherUpdateDiskSpaceException() : IOException("Not enough space for the launcher update.");
+internal sealed class LauncherUpdateDiskSpaceException(LauncherUpdateReason reason) : IOException("Launcher update space check failed.")
+{
+    internal LauncherUpdateReason Reason { get; } = reason;
+}
 
 internal sealed partial class PortableLauncherUpdate
 {
     private const string ValidatorSuffix = ".validator";
 
-    internal static bool HasTransferSpace(string directory, long bytes, Func<string, long?>? availableBytes = null) =>
-        (availableBytes ?? DiskSpace.AvailableBytes)(directory) is not { } available || available >= bytes + bytes / 10;
+    private static LauncherUpdateReason? TransferSpaceFailure(string directory, long bytes, Func<string, long?>? availableBytes) =>
+        (availableBytes ?? DiskSpace.AvailableBytes)(directory) is not { } available
+            ? LauncherUpdateReason.DiskSpaceUnknown
+            : available < bytes + bytes / 10 ? LauncherUpdateReason.DiskFull : null;
 
     private static void CheckTransferVolume(string cache, WindowsPathLease.FileIdentity? identity, string destination)
     {
@@ -130,8 +137,8 @@ internal sealed partial class PortableLauncherUpdate
             {
                 File.Delete(target);
                 File.Delete(validatorPath);
-                if (!HasTransferSpace(Path.GetDirectoryName(target)!, remaining, availableBytes))
-                    throw new LauncherUpdateDiskSpaceException();
+                if (TransferSpaceFailure(Path.GetDirectoryName(target)!, remaining, availableBytes) is { } spaceFailure)
+                    throw new LauncherUpdateDiskSpaceException(spaceFailure);
                 await WriteTextAsync(validatorPath, validator, token);
             }
 
@@ -200,11 +207,31 @@ internal sealed partial class PortableLauncherUpdate
     }
 
     private static bool IsTransferRetryable(Exception error, string target, CancellationToken token) =>
-        !token.IsCancellationRequested && (error is TransferInterruptedException ||
+        !token.IsCancellationRequested && !IsTransferAuthenticationFailure(error) && (error is TransferInterruptedException ||
             error is TimeoutException && File.Exists(target) && new FileInfo(target).Length > 0 ||
             error is OperationCanceledException ||
             error is HttpRequestException { StatusCode: not HttpStatusCode.TooManyRequests } &&
                 LauncherEngine.IsTransientDownloadError(error));
+
+    private static bool IsTransferAuthenticationFailure(Exception error)
+    {
+        for (Exception? current = error; current is not null; current = current.InnerException)
+            if (current is AuthenticationException || current is HttpRequestException
+                {
+                    HttpRequestError: HttpRequestError.SecureConnectionError
+                } or HttpRequestException
+                {
+                    StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.ProxyAuthenticationRequired
+                })
+                return true;
+        return false;
+    }
+
+    private static bool IsManifestIntegrityFailure(Exception error) =>
+        error is CryptographicException or InvalidDataException or JsonException or FormatException or DecoderFallbackException;
+
+    internal static bool IsSlotIntegrityFailure(Exception error) => IsManifestIntegrityFailure(error) ||
+        error is FileNotFoundException or DirectoryNotFoundException or LauncherUpdateSlotInventoryException;
 
     private sealed class TransferInterruptedException(string message, Exception? inner = null) : IOException(message, inner);
 }

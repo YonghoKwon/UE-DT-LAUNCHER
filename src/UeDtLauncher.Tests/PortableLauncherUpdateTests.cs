@@ -270,8 +270,10 @@ public sealed class PortableLauncherUpdateTests
         Assert.Null(fixture.Update.ReadState().Pending);
     }
 
-    [Fact]
-    public async Task InsufficientTransferSpaceLeavesUserInstallationUntouched()
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(null)]
+    public async Task UnavailableTransferSpaceLeavesUserInstallationUntouched(long? available)
     {
         using var fixture = new Fixture();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -282,9 +284,9 @@ public sealed class PortableLauncherUpdateTests
         var reason = await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client, availableBytes: path =>
         {
             Assert.True(SafePath.IsInside(Path.Combine(fixture.Root, "staging"), path, SafePath.FileSystemComparison));
-            return 0;
+            return available;
         });
-        Assert.Equal(LauncherUpdateReason.DiskFull, reason);
+        Assert.Equal(available is null ? LauncherUpdateReason.DiskSpaceUnknown : LauncherUpdateReason.DiskFull, reason);
         Assert.Equal("preserved", File.ReadAllText(userFile));
         Assert.Null(fixture.Update.ReadState().Pending);
     }
@@ -321,8 +323,82 @@ public sealed class PortableLauncherUpdateTests
             await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
         var before = fixture.Update.ReadState();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            LauncherUpdateStartup.VerifyAutoApplyCandidateAsync(fixture.Update, fixture.Config, before.Pending!, new(true)));
+            LauncherUpdateStartup.VerifyAutoApplyCandidateAsync(fixture.Update, fixture.Config, before, before.Pending!, new(true)));
         Assert.Equal(before, fixture.Update.ReadState());
+    }
+
+    [Theory]
+    [InlineData("hash", true)]
+    [InlineData("missing", true)]
+    [InlineData("extra", true)]
+    [InlineData("hash", false)]
+    public async Task StageRejectsCorruptPublishedCandidateAndKeepsTheActiveSlot(string damage, bool pendingRecorded)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var old = fixture.Client(null, deadline, "1.1.6");
+        Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, old));
+        var active = fixture.Update.ReadState().Pending!;
+        var attempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(fixture.Update.ReadState() with { Trial = active });
+        fixture.WriteCandidateProof(active, attempt);
+        fixture.ConfirmAndCommit(active, attempt);
+        using var candidate = fixture.Client(null, deadline, "1.1.7");
+        Task<LauncherUpdateReason> Stage() => fixture.Update.StageAsync(fixture.Config, "1.1.6", deadline.Token, candidate);
+        Assert.Equal(LauncherUpdateReason.Ready, await Stage());
+        var ready = fixture.Update.ReadState();
+        var pending = ready.Pending!;
+        if (!pendingRecorded) fixture.Update.Save(ready with { Pending = null });
+        var executable = fixture.Update.Executable(pending);
+        switch (damage)
+        {
+            case "hash": File.WriteAllBytes(executable, [9]); break;
+            case "missing": File.Delete(executable); break;
+            case "extra": File.WriteAllText(Path.Combine(Path.GetDirectoryName(executable)!, "unexpected"), "extra"); break;
+        }
+        Assert.NotNull(await Record.ExceptionAsync(Stage));
+        var rejected = fixture.Update.ReadState();
+        Assert.Null(rejected.Pending);
+        Assert.Equal(active, rejected.Active);
+        Assert.Equal(pending, Assert.Single(rejected.Failures!).Slot);
+        Assert.Equal(LauncherUpdateReason.CandidateRejected, await Stage());
+        Assert.True(File.Exists(fixture.Update.Executable(active)));
+    }
+
+    [Fact]
+    public async Task FailedTlsAuthenticationStopsThatCandidateButKeepsCheckingNewRecommendations()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var requests = 0;
+        using var denied = fixture.Client(null, deadline, fileResponse: (_, _) =>
+        {
+            requests++;
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError, "fixture TLS failure",
+                new System.Security.Authentication.AuthenticationException());
+        });
+        await Assert.ThrowsAsync<HttpRequestException>(() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, denied));
+        Assert.Equal(LauncherUpdateReason.CandidateAuthentication,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, denied));
+        Assert.Equal(1, requests);
+        using var healthy = fixture.Client(null, deadline, "2.0.1");
+        Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, healthy));
+        Assert.Equal("2.0.1", fixture.Update.ReadState().Pending?.Version);
+    }
+
+    [Fact]
+    public async Task ManifestSignatureRejectionDoesNotBlockTheNextRecommendedVersion()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var rejected = fixture.Client("manifest-signature", deadline);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+            fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, rejected));
+        Assert.Equal(LauncherUpdateReason.CandidateRejected,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, rejected));
+        Assert.Equal("manifest-verification", Assert.Single(fixture.Update.ReadState().Failures!).Reason);
+        using var healthy = fixture.Client(null, deadline, "2.0.1");
+        Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, healthy));
     }
 
     [Theory]
