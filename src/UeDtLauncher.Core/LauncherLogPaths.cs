@@ -11,7 +11,8 @@ internal sealed class LauncherLogPaths
     private readonly string _local = GetFolder(Environment.SpecialFolder.LocalApplicationData);
 
     internal LauncherLogPaths(LauncherConfig? config = null, string? configPath = null,
-        IEnumerable<string>? protectedRoots = null, string? accountHome = null, string? registrationDirectory = null)
+        IEnumerable<string>? protectedRoots = null, string? accountHome = null, string? registrationDirectory = null,
+        Func<string, string>? resolveRuntimePath = null)
     {
         var home = accountHome ?? _home;
         _installationRoots = ResolvePaths(InstallationPaths(config), configPath).Concat(protectedRoots ?? [])
@@ -28,7 +29,8 @@ internal sealed class LauncherLogPaths
             .Where(Path.IsPathFullyQualified).Distinct(SafePath.FileSystemComparer).ToArray();
         _protectedIdentities = new(() => _protected.Select(LogDirectoryIdentity.Read)
             .Where(scope => scope.Directory is not null).ToArray());
-        _configuration = new(() => LogConfigurationProtection.Read(configPath, registrationDirectory, ConfiguredPaths(config, configPath)));
+        _configuration = new(() => LogConfigurationProtection.Read(configPath, registrationDirectory,
+            ConfiguredPaths(config, configPath), resolveRuntimePath));
     }
 
     internal static bool IsDefaultLogDirectory(string directory, string? configPath, string? managedDefault = null) =>

@@ -33,7 +33,9 @@ internal static class ServerLogCleanup
     private static LogFileCleanup.Preview Preview(string home, LogCleanupCommand.Options options, string crashDirectory,
         string store, bool checksOnly)
     {
-        var policy = new LauncherLogPaths(configPath: options.Config, protectedRoots: [store, "/dt/publish"], accountHome: home);
+        // The live key and policy loaders resolve relative paths against the process working directory.
+        var policy = new LauncherLogPaths(configPath: options.Config, protectedRoots: [store, "/dt/publish"],
+            accountHome: home, resolveRuntimePath: Path.GetFullPath);
         if (policy.ConfigurationNotice is not null) return LogFileCleanup.SettingsUnavailable();
         var inventory = new LogFileCleanup.Inventory(policy.AllowsFile, policy.FindMountNotice);
         if (checksOnly)

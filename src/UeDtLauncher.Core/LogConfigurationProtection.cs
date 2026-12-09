@@ -13,14 +13,14 @@ internal sealed class LogConfigurationProtection
     internal bool Contains(WindowsPathLease.FileIdentity identity) => _identities.Contains(identity);
 
     internal static LogConfigurationProtection? Read(string? configPath, string? registrationDirectory,
-        IEnumerable<string> effectivePaths)
+        IEnumerable<string> effectivePaths, Func<string, string>? resolveRuntimePath = null)
     {
         if (string.IsNullOrWhiteSpace(configPath)) return null;
         try
         {
             var protection = new LogConfigurationProtection();
             var primary = Path.GetFullPath(configPath);
-            protection.AddConfiguration(primary, optional: false);
+            protection.AddConfiguration(primary, optional: false, resolveRuntimePath);
             var paths = new[] { Path.GetDirectoryName(primary)!, AppContext.BaseDirectory, registrationDirectory }
                 .OfType<string>().Select(directory => Path.GetFullPath(Path.Combine(directory, RegistrationFileName)))
                 .Where(path => !SafePath.FileSystemComparer.Equals(path, primary)).Distinct(SafePath.FileSystemComparer);
@@ -34,7 +34,7 @@ internal sealed class LogConfigurationProtection
         }
     }
 
-    private void AddConfiguration(string path, bool optional)
+    private void AddConfiguration(string path, bool optional, Func<string, string>? resolveRuntimePath = null)
     {
         try
         {
@@ -45,7 +45,7 @@ internal sealed class LogConfigurationProtection
             using var reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             using var document = JsonDocument.Parse(reader.ReadToEnd());
             if (document.RootElement.ValueKind != JsonValueKind.Object) throw new JsonException("Expected a configuration object.");
-            Visit(document.RootElement, Path.GetDirectoryName(path)!);
+            Visit(document.RootElement, Path.GetDirectoryName(path)!, resolveRuntimePath);
         }
         catch (Exception error) when (optional && IsMissing(error) && new FileInfo(path).LinkTarget is null) { }
     }
@@ -53,23 +53,30 @@ internal sealed class LogConfigurationProtection
     private static bool IsMissing(Exception error) => error is FileNotFoundException or DirectoryNotFoundException ||
         error.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 2 or 20 };
 
-    private void Visit(JsonElement element, string directory)
+    private void Visit(JsonElement element, string directory, Func<string, string>? resolveRuntimePath)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
-                foreach (var property in element.EnumerateObject()) Visit(property.Value, directory);
+                foreach (var property in element.EnumerateObject()) Visit(property.Value, directory, resolveRuntimePath);
                 break;
             case JsonValueKind.Array:
-                foreach (var value in element.EnumerateArray()) Visit(value, directory);
+                foreach (var value in element.EnumerateArray()) Visit(value, directory, resolveRuntimePath);
                 break;
             case JsonValueKind.String:
-                if (AsPath(element.GetString()!, directory) is { } path) AddPath(path);
+                var reference = element.GetString()!;
+                if (AsPath(reference, directory) is { } path)
+                {
+                    AddPath(path);
+                    if (resolveRuntimePath is not null && AsPath(reference, directory, resolveRuntimePath) is { } runtimePath &&
+                        !SafePath.FileSystemComparer.Equals(path, runtimePath))
+                        AddPath(runtimePath);
+                }
                 break;
         }
     }
 
-    private static string? AsPath(string value, string directory)
+    private static string? AsPath(string value, string directory, Func<string, string>? resolver = null)
     {
         if (string.IsNullOrWhiteSpace(value) || value.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
         if (!Path.IsPathFullyQualified(value) &&
@@ -79,7 +86,7 @@ internal sealed class LogConfigurationProtection
             if (!uri.IsFile) return null;
             value = uri.LocalPath;
         }
-        try { return Path.GetFullPath(value, directory); }
+        try { return resolver is null ? Path.GetFullPath(value, directory) : resolver(value); }
         catch (ArgumentException) { return null; }
         catch (NotSupportedException) { return null; }
     }

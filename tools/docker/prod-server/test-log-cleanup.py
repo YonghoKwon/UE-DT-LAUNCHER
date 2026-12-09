@@ -133,6 +133,30 @@ def check_service_state(launcher, home):
     print("PASS resolved service configuration preserves symlinked legacy and current install state and prunes ordinary expired logs")
 
 
+def check_server_relative_paths(executable, workspace, crashes, retained):
+    other = workspace / "relative-settings"
+    key_name = "crash-20000101-000001-51.json"
+    policy_name = "crash-20000101-000001-52.json"
+    protected = {
+        old_file(folder / name, body, days=40): body
+        for folder in (crashes, other)
+        for name, body in ((key_name, b"fixture signing key"), (policy_name, b"fixture policy"))
+    }
+    for index, (config_dir, working_dir) in enumerate(((other, crashes), (crashes, other))):
+        control = old_file(crashes / "crash-20000101-000001-{}.json".format(53 + index), days=41)
+        config = config_dir / "relative-server.json"
+        config.write_text(json.dumps({"root": str(workspace / "store"), "signingKeyPath": key_name,
+                                      "policyPath": policy_name, "fixtureReferences": [str(path) for path in retained]}),
+                          encoding="utf8")
+        result = subprocess.run([str(Path(executable).resolve()), "log", "clean", "--config", str(config),
+                                 "--keep", "1", "--yes"], cwd=str(working_dir), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, universal_newlines=True, timeout=20)
+        assert result.returncode == 0 and "removed=1" in result.stdout, (result.stdout, result.stderr)
+        assert not control.exists()
+        assert all(path.read_bytes() == body for path, body in protected.items())
+    print("PASS server preserves relative signing keys and policies in both config and process directories")
+
+
 def main():
     assert os.getuid() != 0
     home = Path.home()
@@ -165,6 +189,7 @@ def main():
     check_lock_retry(server, home, crashes)
     assert orphan.exists() and nested.is_file()
     print("PASS server preserves settings, signing key, aliased policy, nested logs and preview scratch")
+    check_server_relative_paths(sys.argv[1], workspace, crashes, [signing_key, policy, server_config])
     check_history = [old_file(home / ("uedt-server-paths.legacy{:02d}.log".format(index)), days=30 + index)
                      for index in range(21)]
     prepare = [old_file(home / (".uedt-tool-prepare.{:08d}.log".format(index)), days=60 + index)
