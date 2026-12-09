@@ -123,7 +123,7 @@ $block = @('===== 오류 (이 부분을 복사해서 전달) =====',
 $previousEncoding = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = $utf8
-    [Console]::Error.WriteLine(($block -join [Environment]::NewLine))
+    [Console]::Error.WriteLine([Environment]::NewLine + ($block -join [Environment]::NewLine))
 } finally { [Console]::OutputEncoding = $previousEncoding }
 }
 function New-LauncherCheckLog($Name) {

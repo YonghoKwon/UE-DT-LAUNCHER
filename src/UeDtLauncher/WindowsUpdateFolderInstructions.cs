@@ -73,7 +73,7 @@ internal static class WindowsUpdateFolderInstructions
                     Expand-Archive -LiteralPath $copy -DestinationPath $expanded
                     $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
                     $global:LASTEXITCODE = $null
-                    & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account
+                    $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
                     if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
                     if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
                 } finally {

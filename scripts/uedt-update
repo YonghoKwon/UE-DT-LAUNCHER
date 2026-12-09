@@ -1,5 +1,22 @@
-#!/usr/bin/env python3
-"""Apply and verify a portable Linux update using a verified release ZIP."""
+#!/bin/sh
+""":"
+exec bash -c '
+    script=$1
+    shift
+    here=$(cd -- "$(dirname -- "$script")" && pwd -P) || exit 1
+    _uedt_error_python=$here/operator_error.py
+    source "$here/operator-error.sh"
+    if ! command -v python3 >/dev/null; then
+        uedt_error launcher-update 127 - "Python 3 실행 경로를 확인하세요."
+        exit 127
+    fi
+    if [[ ! -r $_uedt_error_python || ! -r $here/site_values.py || ! -r $here/install-linux-portable.py ]]; then
+        uedt_error launcher-update 1 - "승인 ZIP의 설치기와 동봉 모듈을 확인하세요."
+        exit 1
+    fi
+    exec python3 -B "$script" "$@"
+' uedt-update "$0" "$@"
+":" """  # Shell entry checks dependencies; Python accepts the bootstrap as its module docstring.
 
 from importlib import import_module
 import os
@@ -65,7 +82,7 @@ def launcher_identity(path):
 
 
 def main():
-    parser = ArgumentParser(description=__doc__)
+    parser = ArgumentParser(description="Apply and verify a portable Linux update using a verified release ZIP.")
     parser.add_argument("--apply", required=True, action="store_true")
     parser.add_argument("--verify", required=True, action="store_true")
     parser.add_argument("--site-values", type=Path)

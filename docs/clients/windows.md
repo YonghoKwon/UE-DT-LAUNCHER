@@ -285,7 +285,7 @@ $block = @('===== 오류 (이 부분을 복사해서 전달) =====',
 $previousEncoding = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = $utf8
-    [Console]::Error.WriteLine(($block -join [Environment]::NewLine))
+    [Console]::Error.WriteLine([Environment]::NewLine + ($block -join [Environment]::NewLine))
 } finally { [Console]::OutputEncoding = $previousEncoding }
 }
 ```
@@ -347,8 +347,10 @@ try {
         try {
             Expand-Archive -LiteralPath $copy -DestinationPath $expanded
             $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
+            $global:LASTEXITCODE = $null
             $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
-            if ($global:LASTEXITCODE -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
+            if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
+            if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
         } finally {
             Pop-Location
         }

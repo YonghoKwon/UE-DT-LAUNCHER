@@ -103,7 +103,7 @@ def linux(root, env, detail):
     call([sys.executable, "-B", str(bundle / "tools/uedt-clean-logs")], 1, "log-clean", env, "설치된 배포 서버")
     launcher_scripts = root / "portable"
     launcher_scripts.mkdir()
-    for name in ("uedt-clean-logs", "operator-error.sh", "operator_error.py", "run-linux-portable.sh"):
+    for name in ("uedt-clean-logs", "operator-error.sh", "operator_error.py", "run-linux-portable.sh", "uedt-update"):
         (launcher_scripts / name).write_bytes((SCRIPTS / name).read_bytes().replace(b"\r\n", b"\n"))
     call(["bash", str(launcher_scripts / "uedt-clean-logs"), str(root / "absent-launcher")],
          2, "log-clean", env, "활성 Linux 런처")
@@ -116,6 +116,10 @@ def linux(root, env, detail):
         (without_python / name).symlink_to(shutil.which(name))
     call(["/bin/sh", runner, str(root / "absent-launcher")], 127, "run",
          dict(env, PATH=str(without_python)), "Python 오류 표시")
+    updater = str(launcher_scripts / "uedt-update")
+    call(["/bin/sh", updater, "--apply", "--verify"], 127, "launcher-update",
+         dict(env, PATH=str(without_python)), "Python 오류 표시")
+    call(["/bin/sh", updater, "--apply", "--verify"], 1, "launcher-update", env, "동봉 모듈")
 
     (launcher_scripts / "install-linux-portable.py").write_bytes((SCRIPTS / "install-linux-portable.py").read_bytes())
     success = root / "success"
