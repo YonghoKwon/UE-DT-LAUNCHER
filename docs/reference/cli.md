@@ -108,7 +108,7 @@ Portable의 설치 위치는 설정의 설치 기본 폴더와 설정으로 확�
 
 ## 운영 도구
 
-- 검증된 서버 번들의 `tools/uedt-check-env`는 Bash에서 `source`로 실행합니다. 서버 값과 경로 오류를 모아 보고하며 `SITE_HEAD` 값을 설정합니다. `PC_IDS`는 선택 값입니다.
+- 검증된 서버 번들의 `tools/uedt-check-env`는 번들 폴더의 Bash에서 `source ./tools/uedt-check-env && :`로 실행합니다. 서버 값과 경로를 점검하고 성공 시 `SITE_HEAD`를 설정합니다. 실패하면 오류 묶음을 표시하며 다음 명령에서 `$?`로 종료 코드를 읽을 수 있습니다. `PC_IDS`는 선택 값입니다.
 - 서버와 런처의 `log clean --config <설정>`은 대상 폴더·건수·용량을 표시합니다. 터미널에서 `y`를 입력하면 삭제하며, 무인 실행에는 `--yes`를 지정합니다. `--keep <개수>` 기본값은 20입니다. 결과 줄의 `removed`, `freed`, `kept`, `skipped`로 처리 내역을 확인하세요.
 - 서버 반영은 기존 점검 기록의 보존을 안내하는 `~/bin/uedt-clean-logs` 호환 명령을 설치합니다. [서버 점검 로그](../operations/maintenance.md#서버-점검-로그)
 - Windows ZIP의 `prepare-launcher-folder.ps1`은 `-LauncherFolder <절대 경로> -RunAsAccount <계정>`을 사용합니다. 관리자 PowerShell 5.1의 [보호 작업 폴더 절차](../clients/windows.md#서버형-pc에서-관리자-조치)에서 검증된 ZIP의 스크립트를 실행합니다.

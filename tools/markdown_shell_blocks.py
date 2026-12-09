@@ -37,7 +37,9 @@ BASH_LIST_OPERATOR = {';', '|', '||', '&', '&&', '|&'}
 BASH_INPUT_REDIRECTION = {'<', '<<', '<<-', '<<<', '<&', '<>'}
 BASH_TERMINAL = re.compile(r'/dev/(?:tty[a-zA-Z0-9]*|console|pts/\d+)')
 BASH_INHERITED_INPUT = {'/dev/stdin', '/dev/fd/0', '/proc/self/fd/0', '/proc/thread-self/fd/0'}
-SUBSHELL_RUN = re.compile(r'^\s*"\$launcher" run --no-launch --config "\$config" 2>&1 \| tee -a -- "\$log"$')
+SUBSHELL_RUN = re.compile(
+    r'^\s*"\$launcher" run --no-launch --config "\$config" (?:2>&1|2>>"\$log") \| tee -a -- "\$log"$'
+)
 
 
 def bash_tokens(line):
@@ -165,10 +167,19 @@ def check_block(language, lines):
     commands = [(number, line) for number, line in lines if line.strip() and not line.lstrip().startswith('#')]
     rollout_subshell = (prompt is bash_prompt and len(commands) > 2
                          and commands[0][1] == '(' and commands[-1][1] == ')')
+    guarded_start = None
+    guarded_end = None
+    if prompt is bash_prompt and len(commands) > 6 and commands[0][1] == '{' and \
+            [line for _, line in commands[-3:]] == [') || UEDT_EXIT_CODE=$?', 'uedt_status "$UEDT_EXIT_CODE"', '} && :']:
+        guarded_end = len(commands) - 3
+        for index in range(guarded_end - 1):
+            if commands[index][1] == 'UEDT_EXIT_CODE=0' and commands[index + 1][1] == '(':
+                guarded_start = index + 1
     for index, (number, line) in enumerate(commands):
         previous = commands[index - 1][1] if index > 0 else ''
         interactive = bash_prompt(line, previous) if prompt is bash_prompt else prompt(line)
-        if rollout_subshell and SUBSHELL_RUN.fullmatch(line):
+        in_guarded_subshell = guarded_start is not None and guarded_start < index < guarded_end
+        if (rollout_subshell or in_guarded_subshell) and SUBSHELL_RUN.fullmatch(line):
             # Bash parses the enclosing subshell before the launcher can read a reply.
             continue
         if interactive and (len(commands) > 1 or line.rstrip().endswith(('\\', '`'))):

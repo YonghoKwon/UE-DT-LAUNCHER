@@ -14,6 +14,8 @@
 
 ## 1. 패키징 서버 업데이트
 
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
+
 ### 1단계 · FTP 바이너리 전송
 
 | 파일 | 장비 | FTP 계정 | 폴더 |
@@ -37,28 +39,31 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
 입력에 사용할 번들은 운영 계정만 쓸 수 있는 승인된 사본에 둡니다. 도구는 홈의 버전·번들 해시별 폴더에 준비합니다. 승인 번들의 해시 목록과 폴더 전체를 대조합니다. 추가 모듈이나 `__pycache__`가 있거나 기존 파일과 권한이 다르면 곧바로 중단하며 기존 폴더를 그대로 남깁니다. 운영 책임자가 기존 폴더를 다른 이름으로 보관한 뒤 다시 준비하세요.
 
 ```bash
+# uedt-error prepare guarded
 (
   set +e
   umask 077
 {{SERVER_READ}}
-  log=$(mktemp -- "$HOME/.uedt-tool-prepare.XXXXXXXX.log") || {
-    printf 'FAIL stage=prepare rc=1 log=-\n'
-    exit 1
+  log=$(mktemp -- "$HOME/.uedt-tool-prepare.XXXXXXXX.log" 2>/dev/null) || {
+    rc=$?
+    uedt_error prepare "$rc" - '도구 준비 로그를 만들 수 없습니다.'
+    exit "$rc"
   }
-  (
-    set -euo pipefail
+  env -u BASH_ENV bash -euo pipefail -s -- "$archive" {{TOOLS_DIR}} >"$log" 2>&1 <<'UEDT_PREPARE'
     umask 077
-    target={{TOOLS_DIR}}
+    archive=$1
+    target=$2
     work=$(mktemp -d -- "$HOME/.uedt-tools.XXXXXXXX")
-    trap 'rm -f -- "$work/archive" "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/SHA256SUMS"; if [[ -d "$work/tools" ]]; then rmdir -- "$work/tools"; fi; rmdir -- "$work"' EXIT
+    trap 'rm -f -- "$work/archive" "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/operator_error.py" "$work/tools/SHA256SUMS"; if [[ -d "$work/tools" ]]; then rmdir -- "$work/tools"; fi; rmdir -- "$work"' EXIT
     cp -- "$archive" "$work/archive"
     printf '%s  %s\n' '{{SERVER_SHA}}' "$work/archive" | sha256sum --strict --check
     mkdir -- "$work/tools"
-    tar -xzf "$work/archive" -C "$work/tools" --no-same-owner --no-same-permissions --strip-components=1 ue-dt-server-rhel84/update-site.py ue-dt-server-rhel84/site_values.py
+    names=(update-site.py site_values.py operator_error.py)
+    tar -xzf "$work/archive" -C "$work/tools" --no-same-owner --no-same-permissions --strip-components=1 "${names[@]/#/ue-dt-server-rhel84/}"
     tar -xOzf "$work/archive" ue-dt-server-rhel84/SHA256SUMS |
-      awk '$2 == "update-site.py" || $2 == "site_values.py" { if (seen[$2]++) exit 1; print }
-           END { if (length(seen) != 2) exit 1 }' > "$work/tools/SHA256SUMS"
-    chmod 600 -- "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/SHA256SUMS"
+      awk '$2 == "update-site.py" || $2 == "site_values.py" || $2 == "operator_error.py" { if (seen[$2]++) exit 1; print }
+           END { if (length(seen) != 3) exit 1 }' > "$work/tools/SHA256SUMS"
+    chmod 600 -- "$work/tools/"{update-site.py,site_values.py,operator_error.py,SHA256SUMS}
     (cd -- "$work/tools" && sha256sum --strict --check SHA256SUMS)
     if [[ ! -e "$target" && ! -L "$target" ]]; then
       mv -T -n -- "$work/tools" "$target" || [[ -e "$target" || -L "$target" ]]
@@ -70,11 +75,11 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
       fi
       shopt -s dotglob nullglob
       entries=("$target"/*)
-      if [[ ${#entries[@]} -ne 3 ]]; then
+      if [[ ${#entries[@]} -ne 4 ]]; then
         printf '기존 도구 폴더의 파일 목록이 승인본과 다릅니다 · %s\n' "$target" >&2
         exit 1
       fi
-      for name in update-site.py site_values.py SHA256SUMS; do
+      for name in "${names[@]}" SHA256SUMS; do
         if ! [[ -f "$target/$name" && ! -L "$target/$name" && -O "$target/$name" && $(stat -c %a -- "$target/$name") == 600 ]]; then
           printf '기존 도구 파일의 소유권과 권한을 확인하세요 · %s\n' "$target/$name" >&2
           exit 1
@@ -86,12 +91,12 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
         exit 1
       fi
     fi
-  ) >"$log" 2>&1
+UEDT_PREPARE
   rc=$?
   if (( rc == 0 )); then
     printf 'OK stage=prepare log=%q\n' "$log"
   else
-    printf 'FAIL stage=prepare rc=%s log=%q\n' "$rc" "$log"
+    uedt_error prepare "$rc" "$log"
   fi
   exit "$rc"
 )
@@ -111,7 +116,7 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
 {{APPLY}}
 ```
 
-이 한 줄만 실행합니다. 버전·해시·대상을 확인하고 진행을 승인합니다. 키 백업 암호는 요청할 때 입력합니다. ✅ 확인 후 암호화한 키 백업을 승인된 외부 저장소에 보관합니다. 중단 후 재시도할 때는 같은 값과 진행 기록을 사용합니다.
+이 블록만 실행합니다. 버전·해시·대상을 확인하고 진행을 승인합니다. 키 백업 암호는 요청할 때 입력합니다. ✅ 확인 후 암호화한 키 백업을 승인된 외부 저장소에 보관합니다. 중단 후 재시도할 때는 같은 값과 진행 기록을 사용합니다.
 
 ### 5단계 · 반영 결과 확인
 
@@ -121,7 +126,7 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
 
 ✅이면 활성 게시본·실행 서비스·두 OS 권장판·PC 권한 점검을 통과했습니다. 새 SSH 세션이면 값 블록부터 실행하세요.
 
-운영 책임자가 원복을 승인하면 같은 운영 계정에서 다음 한 줄을 단독 실행합니다. 이전 게시본과 실행 서비스가 일치하는지 로그를 확인합니다.
+운영 책임자가 원복을 승인하면 같은 운영 계정에서 다음 블록을 단독 실행합니다. 이전 게시본과 실행 서비스가 일치하는지 로그를 확인합니다.
 
 ```bash
 {{ROLLBACK}}
@@ -129,14 +134,18 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
 
 ## 2. 패키징 서버 초기 세팅
 
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
+
 1. 인프라 관리자는 서버의 Rocky/RHEL 8.4 x86-64, /dt의 로컬 XFS, 비root 운영 계정과 사용자 systemd·linger, 공개 nginx 및 승인된 origin을 준비합니다. 운영 계정 홈과 반입 폴더는 운영 계정만 쓸 수 있게 합니다. 1장의 서버 번들과 해시를 FTP 바이너리로 반입합니다.
 2. 운영 계정 Bash에서 다음 블록으로 승인된 번들 사본을 풀고 내부 해시를 확인합니다. 이미 있는 폴더는 보존하고 출력된 경로를 확인합니다.
 
 ```bash
-(
-  set -euo pipefail
+# uedt-error extract
   umask 077
-  [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]]
+  [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]] || {
+    printf '%s\n' '비root 운영 계정의 홈에서 실행하세요.' >&2
+    exit 1
+  }
   archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"
   stage="$HOME/uedt-bundle/release-{{VERSION}}"
   mkdir -p -- "$HOME/uedt-bundle"
@@ -148,32 +157,41 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
   cd -- ue-dt-server-rhel84
   sha256sum --strict --check SHA256SUMS
   cp --no-clobber dt-setup.conf.example company-dt-setup.conf
-)
 ```
 
 3. 풀린 폴더의 company-dt-setup.conf에서 승인된 publicUrl, signingKeyId, operatorUser, legacyProbe와 nginx 공존 모드를 확인합니다. 아래 명령에서 정상 설치와 관리자 인계서 경로를 확인하세요. 공간·포트·권한 오류는 check의 안내대로 조치합니다.
 
 ```bash
+# uedt-error server-setup guarded
 (
-  cd -- "$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84" &&
-  ./dt-setup.sh check --config company-dt-setup.conf &&
-  ./dt-setup.sh install --config company-dt-setup.conf &&
-  ./dt-setup.sh admin-request --config company-dt-setup.conf
+  cd -- "$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84" 2>/dev/null || {
+    uedt_error server-setup 1 - '승인 번들을 먼저 풀어 주세요.'
+    exit 1
+  }
+  uedt_setup ./dt-setup.sh check --config company-dt-setup.conf &&
+  uedt_setup ./dt-setup.sh install --config company-dt-setup.conf &&
+  uedt_setup ./dt-setup.sh admin-request --config company-dt-setup.conf
 )
 ```
 
 4. nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인된 nginx 설정에 반영하고 nginx -t와 reload 결과를 확인합니다. 운영자는 설치 번들의 verify로 공개·loopback 확인 결과를 확인합니다.
 
 ```bash
+# uedt-error server-verify guarded
 (
-  cd -- "$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84" &&
-  ./dt-setup.sh verify --config company-dt-setup.conf
+  cd -- "$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84" 2>/dev/null || {
+    uedt_error server-verify 1 - '승인 번들을 먼저 풀어 주세요.'
+    exit 1
+  }
+  uedt_setup ./dt-setup.sh verify --config company-dt-setup.conf
 )
 ```
 
 5. 서버 콘솔의 등록 프로필 발급에서 승인한 프로젝트·에디션을 선택하고 생성된 company-enrollment.json을 신규 PC 담당자에게 승인 채널로 전달합니다. 기존 DT와 두 OS 런처 트랙은 서명된 ZIP과 .release.json을 운영 절차대로 접수, 승인 및 각각 권장판으로 승격합니다. 등록 요청은 4장과 6장의 승인 절차를 사용합니다.
 
 ## 3. 런처 Linux 업데이트
+
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요. 대화형 Bash에서 실패 직후 `$?`로 원래 종료 코드를 확인합니다.
 
 ### 1단계 · FTP 바이너리 전송
 
@@ -198,40 +216,57 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
 {{LINUX_UPDATE}}
 ```
 
-마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. FAIL이면 표시된 단계와 로그를 확인합니다. 공유 경로 안내가 나오면 표시된 권한 수정 명령을 해당 소유자가 실행하거나 관리자에게 요청한 뒤 다시 확인합니다.
+마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. 공유 경로 안내가 나오면 표시된 권한 수정 명령을 해당 소유자가 실행하거나 관리자에게 요청한 뒤 다시 확인합니다.
 
 ## 4. 런처 Linux 처음 세팅
+
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 1. 전송 담당자는 승인된 launcher-linux-x64.zip과 등록 프로필 company-enrollment.json을 Linux 등록 계정의 홈 uedt-upload에 FTP 바이너리로 반입합니다. x86-64, glibc 2.28 이상, Python 3, unzip, readelf가 필요합니다.
 2. 등록 계정 Bash에서 경로와 운영자가 배정한 고유 PC 이름을 확인합니다. 아래 예시에서 PC 이름을 바꿉니다. 압축을 푼 뒤 실행 파일·내부 해시·등록 프로필을 확인합니다.
 
 ```bash
-upload="$HOME/uedt-upload"
-install_dir="$HOME/uedt-launcher"
-config="$install_dir/launcher.config.json"
-profile="$install_dir/company-enrollment.json"
-launcher="$install_dir/UeDtLauncher"
-request_dir="$HOME/uedt-enrollment"
-pc_name=demo-linux-pc
+{
+{{BASH_ERROR_HELPERS}}
+  UEDT_EXIT_CODE=0
+  if [[ -z ${HOME:-} ]]; then
+    UEDT_EXIT_CODE=2
+    uedt_error linux-values "$UEDT_EXIT_CODE" - '등록 계정의 로그인 홈에서 실행하세요.'
+  else
+    upload="$HOME/uedt-upload"
+    install_dir="$HOME/uedt-launcher"
+    config="$install_dir/launcher.config.json"
+    profile="$install_dir/company-enrollment.json"
+    launcher="$install_dir/UeDtLauncher"
+    request_dir="$HOME/uedt-enrollment"
+    pc_name=demo-linux-pc
+  fi
+  uedt_status "$UEDT_EXIT_CODE"
+} && :
 ```
 
 ```bash
-(
-  set -euo pipefail
+# uedt-error linux-setup upload install_dir profile config launcher request_dir pc_name
   umask 077
   if [[ -z ${upload:-} || -z ${install_dir:-} || -z ${profile:-} || -z ${config:-} ||
         -z ${launcher:-} || -z ${request_dir:-} || -z ${pc_name:-} ]]; then
-    printf '%s\n' '값 세팅 블록부터 실행'
+    printf '%s\n' '값 세팅 블록부터 실행' >&2
     exit 2
   fi
-  [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]]
+  [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]] || {
+    printf '%s\n' '비root 등록 계정의 홈에서 실행하세요.' >&2
+    exit 1
+  }
   for path in "$install_dir" "$config" "$profile" "$request_dir"; do
     if [[ -e "$path" || -L "$path" ]]; then
       printf '기존 경로를 보존하세요 · %s\n' "$path" >&2
       exit 1
     fi
   done
-  [[ -f "$upload/launcher-linux-x64.zip" && -f "$upload/company-enrollment.json" ]]
+  [[ -f "$upload/launcher-linux-x64.zip" && -f "$upload/company-enrollment.json" ]] || {
+    printf '%s\n' '승인 ZIP과 등록 프로필의 실제 경로를 확인하세요.' >&2
+    exit 1
+  }
   work=$(mktemp -d -- "$HOME/uedt-linux-setup.XXXXXXXX")
   cp -- "$upload/launcher-linux-x64.zip" "$work/"
   cd -- "$work"
@@ -243,36 +278,42 @@ pc_name=demo-linux-pc
   (set -o noclobber; cat -- "$upload/company-enrollment.json" >"$profile") || exit 1
   python3 ./install-linux-portable.py --archive ./launcher-linux-x64.tar.gz --sha256 "$sha" \
     --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile"
-)
 ```
 
 3. 이름이 사용자와 맞는지 확인한 뒤 요청을 만듭니다. 표시된 .enroll.json 한 개를 서버 운영자에게 전달합니다.
 
 ```bash
-"$launcher" enroll prepare --profile "$profile" --name "$pc_name" --output "$request_dir"
+# uedt-error enroll-prepare command
+"${launcher:-}" enroll prepare --profile "${profile:-}" --name "${pc_name:-}" --output "${request_dir:-}"
 ```
 
 4. 서버 운영자는 출처와 IP/CIDR를 확인하고 ~/uedt-enroll에 요청을 둡니다. 서버 Bash에서 아래 줄을 단독 실행한 뒤 **14 신규 PC 등록**에서 요청과 승인된 DT 및 런처 트랙을 선택합니다. 공개키 지문과 권한을 확인하고 승인하세요.
 
 ```bash
+# uedt-error enroll-console command
 /dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer console --config /dt/config/server.json
 ```
 
 5. 승인 통보 후 같은 Linux 계정에서 등록을 마치고 온라인 진단 후 승인 DT를 실행합니다. 실패하면 설정·권한·네트워크를 확인한 뒤 해당 단계부터 재시도합니다.
 
 ```bash
-"$launcher" enroll finish --profile "$profile" --session "$request_dir/enrollment-session.json" --output "$config"
+# uedt-error enroll-finish command
+"${launcher:-}" enroll finish --profile "${profile:-}" --session "${request_dir:-}/enrollment-session.json" --output "${config:-}"
 ```
 
 ```bash
-"$launcher" doctor --online --config "$config"
+# uedt-error doctor command
+"${launcher:-}" doctor --online --config "${config:-}"
 ```
 
 ```bash
-"$launcher" run --config "$config"
+# uedt-error run command
+"${launcher:-}" run --config "${config:-}"
 ```
 
 ## 5. 런처 Windows 업데이트
+
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 ### 1단계 · FTP 바이너리 전송
 
@@ -297,22 +338,26 @@ Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 바로�
 {{WINDOWS_UPDATE}}
 ```
 
-마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. 실패하면 로그를 확인하세요. 폴더 권한 오류는 관리자가 승인된 prepare-launcher-folder.ps1에서 대상 폴더를 확인한 뒤 조치합니다. PC1이 성공하면 PC2로 진행합니다.
+마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. 폴더 권한 오류는 관리자가 승인된 prepare-launcher-folder.ps1에서 대상 폴더를 확인한 뒤 조치합니다. PC1이 성공하면 PC2로 진행합니다.
 
 같은 PowerShell의 `$LASTEXITCODE`에서 확인 블록의 종료 코드를 읽을 수 있습니다.
 
 ## 6. 런처 Windows 처음 세팅
 
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
+
 1. 전송 담당자는 승인된 launcher-win-x64.zip과 company-enrollment.json을 등록 사용자만 쓰는 반입 폴더에 FTP 바이너리로 전달합니다. 실제 실행 사용자로 로그인합니다. 공용 경로를 쓸 경우 관리자가 경로와 필요한 상속 권한을 사전에 확인합니다.
 2. PowerShell 5.1에서 반입과 배치 경로를 확인하고 다음 블록을 실행하세요. 새 배치 폴더와 승인 ZIP 해시가 일치할 때만 준비합니다.
 
 ```powershell
-$Upload = Join-Path $env:USERPROFILE 'uedt-upload'
-$Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
+{{WINDOWS_SETUP_VALUES}}
 ```
 
 ```powershell
-& {
+# uedt-error windows-setup
+    if (!$UedtSetup -or !$UedtSetup.Upload -or !$UedtSetup.Install) { throw '값 세팅 블록부터 실행하세요.' }
+    $Upload = $UedtSetup.Upload
+    $Install = $UedtSetup.Install
     $ErrorActionPreference = 'Stop'
     $zip = Join-Path $Upload 'launcher-win-x64.zip'
     $profile = Join-Path $Upload 'company-enrollment.json'
@@ -326,7 +371,6 @@ $Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
     Expand-Archive -LiteralPath $zip -DestinationPath $Install
     Copy-Item -LiteralPath $profile -Destination (Join-Path $Install 'company-enrollment.json')
     Start-Process -FilePath (Join-Path $Install 'UeDtLauncher.exe')
-}
 ```
 
 3. **이 PC 등록**에서 배포 대상과 출처 확인을 진행합니다. 운영자가 배정한 고유 PC 이름으로 요청을 만든 뒤 **공개 요청 파일 만들기**에서 나온 .enroll.json만 운영자에게 전달합니다.
@@ -335,6 +379,7 @@ $Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
 
 ## 7. 주의사항
 
+- 실행 창에서 실패를 보면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 - 승인 채널에서 받은 외부 SHA-256을 먼저 대조하세요. FTP는 바이너리 모드를 사용하세요. 3D 앱 전송 완료 폴더와 권한은 [8장](#8-3d-앱-패키지-올리기와-등록)에서 확인합니다.
 - 서버와 Linux 런처는 비root 계정으로 실행합니다. 전환할 때는 su - 뒤에 승인 계정명을 지정하고 홈인지 확인하세요. SSH를 다시 열면 해당 값 세팅 블록부터 실행합니다.
 - 다른 사용자가 쓰는 상위 폴더는 런처가 거부할 수 있습니다. 표시된 폴더만 권한을 정비하고 링크와 소유자를 확인하세요.
@@ -342,13 +387,22 @@ $Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
 - 서버 점검 로그는 결과 줄에 표시된 경로와 ~/uedt-update-logs에서 확인하세요. Linux는 홈의 uedt-linux-update 로그와 확인 결과의 log 경로, Windows는 LocalAppData의 uedt-update 폴더와 확인 결과의 log 경로를 확인합니다. 실패 단계·종료 코드·로그 경로를 기록합니다.
 - 값 블록, 등록 설정, 키·암호와 현장 로그는 승인된 저장소와 전달 경로에서만 공유하세요. 각 장비에서 승인 DT 실행과 실제 화면·스트리밍·장시간 동작을 확인하세요.
 
+Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 세팅을 실행한 뒤 다음 블록을 실행합니다. 대상과 용량을 읽고 삭제할 때만 `y`를 입력하세요.
+
+```bash
+{{LINUX_CLEANUP}}
+```
+
 ## 8. 3D 앱 패키지 올리기와 등록
+
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 **패키징 서버 / `{{SERVER_ACCOUNT}}`의 비root SSH Bash.** 새 반입마다 이 블록 전체를 실행합니다. 프로젝트 ID, 환경, 채널, 앱 버전, 플랫폼을 개발자가 준비한 `release.json`에 맞추고 이번에만 사용할 FTP 폴더명을 지정합니다. 이후 확인과 복구까지 같은 SSH 세션을 사용합니다. `OK stage=values`의 로그에 적힌 대상과 경로를 확인하세요. 이 절차는 해당 세션의 보호된 홈 폴더에 작업 기록을 남깁니다. 세션이 끊기면 기존 단계 로그와 서버 작업 상태를 운영 책임자와 대조한 뒤 이어갈 방법을 정합니다.
 
-단계 명령은 줄 끝의 `|| :`까지 붙여넣으세요. 실패해도 `set -e`가 켜진 SSH 셸을 유지합니다. 진행 여부는 화면의 `OK` 또는 `FAIL stage=… rc=… log=…`로 판단하세요. 실패 단계의 종료 코드와 서버 표준출력·표준오류는 표시된 결과와 로그에서 확인합니다.
+단계 명령은 줄 끝의 `&& :`까지 붙여넣으세요. `set -e`가 켜진 SSH에서도 실패 후 다음 명령에서 `$?`로 원래 종료 코드를 확인합니다.
 
 ```bash
+{{BASH_ERROR_HELPERS}}
 project=demo-city
 environment=prod
 channel=stable
@@ -370,7 +424,8 @@ uedt_package_step() {
   esac
   package_log=$(mktemp -- "$HOME/uedt-package-$stage.XXXXXXXX.log" 2>/dev/null) || {
     rc=$?
-    printf 'FAIL stage=%s rc=%s log=-\n' "$stage" "$rc"
+    UEDT_EXIT_CODE=$rc
+    uedt_error "$stage" "$rc" - '홈에 작업 로그를 만들 수 없습니다.'
     return "$rc"
   }
   if [[ $stage == values ]]; then
@@ -382,8 +437,9 @@ uedt_package_step() {
   if [[ $rc == 0 ]]; then
     printf 'OK stage=%s log=%s\n' "$stage" "$package_log"
   else
-    printf 'FAIL stage=%s rc=%s log=%s\n' "$stage" "$rc" "$package_log"
+    uedt_error "$stage" "$rc" "$package_log"
   fi
+  UEDT_EXIT_CODE=$rc
   return "$rc"
 }
 
@@ -600,7 +656,7 @@ except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
 PY
 }
 
-uedt_package_step values || :
+uedt_package_step values && :
 ```
 
 ### 1단계 · 개발 PC에서 준비하고 FTP로 전송
@@ -616,27 +672,27 @@ FTP 클라이언트에서 **바이너리**를 선택하고, 패키징 서버에 
 이번 전송 완료 내역에서 폴더명을 확인하고 개발자가 승인 전달한 `release.json`의 `packageSha256`을 준비합니다. 확인 입력은 **`접수 폴더명 SHA-256`**입니다. 폴더명과 64자리 해시를 지금 받은 값으로 입력하세요. 예시 폴더명은 `upload-demo-city-2.4.0-prod-stable-linux-x64`입니다.
 
 ```bash
-read -r -p '접수 폴더명 SHA-256 입력: ' package_intake_confirmation || package_intake_confirmation=
+{ read -r -p '접수 폴더명 SHA-256 입력: ' package_intake_confirmation || { UEDT_EXIT_CODE=$?; package_intake_confirmation=; uedt_error intake "$UEDT_EXIT_CODE" - '입력이 끝났습니다.'; uedt_status "$UEDT_EXIT_CODE"; }; } && :
 ```
 
 ```bash
-uedt_package_step intake || :
+uedt_package_step intake && :
 ```
 
 서버에 접수하기 전에 이번 입력과 값 블록, FTP 폴더의 `release.json` 및 실제 ZIP 해시를 대조합니다. 하나라도 다르면 접수하지 않습니다. `OK stage=intake log=…`이면 로그의 `state: pending`과 마지막 접수 기록의 `uploadId`, `jobId`, `releaseId`, `sha256`을 확인하세요. 다음 단계에서 이 접수 기록을 사용합니다. 소형은 보통 수 초, 큰 ZIP은 해시 검사·복사·압축 검증으로 수 분 이상 걸릴 수 있습니다. 출력은 로그에 저장되므로 프롬프트가 돌아올 때까지 화면이 조용할 수 있습니다. 기다리는 동안 별도 SSH에서 로그나 콘솔 작업 상세를 읽을 수 있습니다.
 
-`FAIL`이면 로그에서 완료 파일 누락·이름·크기·해시·소유자·마운트와 `preservedAt`을 확인합니다. 접수 ID나 작업 ID가 남았으면 같은 내용을 다시 전송하기 전에 콘솔 **2 작업 상세**에서 상태를 확인합니다. 접수 명령을 서버에 보낸 뒤에는 같은 실행의 재접수를 막습니다. FTP 완료 폴더명은 서버 이력에 남습니다.
+접수 오류가 나면 완료 파일 누락·이름·크기·해시·소유자·마운트와 `preservedAt`을 확인합니다. 접수 ID나 작업 ID가 남았으면 같은 내용을 다시 전송하기 전에 콘솔 **2 작업 상세**에서 상태를 확인합니다. 접수 명령을 서버에 보낸 뒤에는 같은 실행의 재접수를 막습니다. FTP 완료 폴더명은 서버 이력에 남습니다.
 
 ### 3단계 · 승인과 정확한 버전 확인
 
 운영 책임자의 게시 승인을 받은 뒤 이번 접수 로그의 `jobId`를 입력합니다. 입력과 기록이 일치하고 서버 스냅샷의 대상과 실제 ZIP 해시도 일치할 때만 이번 `jobId`를 승인합니다.
 
 ```bash
-read -r -p '접수 로그의 jobId: ' package_job || package_job=
+{ read -r -p '접수 로그의 jobId: ' package_job || { UEDT_EXIT_CODE=$?; package_job=; uedt_error approve "$UEDT_EXIT_CODE" - '입력이 끝났습니다.'; uedt_status "$UEDT_EXIT_CODE"; }; } && :
 ```
 
 ```bash
-uedt_package_step approve || :
+uedt_package_step approve && :
 ```
 
 `approve`는 게시만 합니다. `OK stage=approve log=…`의 `releaseId`가 값 블록의 대상과 같은지 확인합니다. 작은 패키지는 수 초, 큰 패키지는 압축 해제와 파일별 Manifest 해시·서명으로 수 분 이상 걸릴 수 있습니다. 시간이 길어지면 작업 상태를 조회합니다. 실패하면 로그의 작업 상태, 디스크 여유, 동일 릴리스 ID의 기존 게시 여부를 확인합니다. 이미 게시된 작업은 기록과 동일한 `releaseId`를 확인하고 이어서 검증합니다.
@@ -646,7 +702,7 @@ uedt_package_step approve || :
 ### 4단계 · 권장판 지정
 
 ```bash
-uedt_package_step preview || :
+uedt_package_step preview && :
 ```
 
 `OK stage=preview log=…`의 `track`, 현재 `recommendedRelease`와 `revision`을 확인하고 기록합니다. 새 트랙의 revision은 `0`입니다. 이 조회 결과를 다음 명령이 자동으로 사용합니다. 그사이 다른 승격이 있었다면 멈춥니다.
@@ -654,22 +710,22 @@ uedt_package_step preview || :
 이 가이드의 확인 질문에 `승격 ` 뒤로 프로젝트/환경/채널/버전/플랫폼을 입력합니다. 위 예시의 전체 입력은 `승격 demo-city/prod/stable/2.4.0/linux-x64`입니다. Enter로 비워 두면 권장판을 바꾸지 않습니다. 서버의 직접 `promote` 명령은 추가 질문 없이 입력한 revision과 현재 revision을 대조합니다.
 
 ```bash
-read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_confirmation || package_confirmation=
+{ read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_confirmation || { UEDT_EXIT_CODE=$?; package_confirmation=; uedt_error promote "$UEDT_EXIT_CODE" - '입력이 끝났습니다.'; uedt_status "$UEDT_EXIT_CODE"; }; } && :
 ```
 
 ```bash
-uedt_package_step promote || :
+uedt_package_step promote && :
 ```
 
-보통 수 초 후 `OK stage=promote log=…`가 나오면 로그의 `recommendedRelease`가 대상인지 확인합니다. `FAIL` 로그에서 확인이 비었거나 revision이 충돌한 것을 확인하면 같은 SSH 세션에서 4단계 조회부터 다시 실행합니다. 현재 권장판을 검토하고 승격 대상을 다시 입력하세요.
+보통 수 초 후 `OK stage=promote log=…`가 나오면 로그의 `recommendedRelease`가 대상인지 확인합니다. 확인이 비었거나 revision이 충돌하면 같은 SSH 세션에서 4단계 조회부터 다시 실행합니다. 현재 권장판을 검토하고 승격 대상을 다시 입력하세요.
 
 ### 5단계 · 서버와 등록 PC에서 확인
 
 ```bash
-uedt_package_step verify || :
+uedt_package_step verify && :
 ```
 
-보통 수 초 후 `OK stage=verify log=…`가 나오면 로그의 `recommendedRelease`와 overview 프로젝트 트랙의 권장 버전을 확인합니다. `FAIL`이면 로그에서 요청 트랙과 현재 권장판을 대조합니다.
+보통 수 초 후 `OK stage=verify log=…`가 나오면 로그의 `recommendedRelease`와 overview 프로젝트 트랙의 권장 버전을 확인합니다. 확인 오류가 나면 요청 트랙과 현재 권장판을 대조합니다.
 
 등록 PC 담당자는 해당 트랙 접근 권한이 있는 {{VERSION}} 런처에서 프로젝트 목록을 새로 읽고 권장 버전이 앱 버전과 일치하는지 확인합니다. 앱을 정상 종료한 상태에서 설치 또는 업데이트하고 실행합니다. 내려받는 시간은 패키지 크기와 전송 속도에 따라 달라집니다. 성공 시 설치·실행 결과와 로그 경로를 기록합니다. 권장판이 보이지 않거나 설치에 실패하면 PC의 프로젝트·환경·채널·플랫폼과 연결 진단의 등록 권한, 설치 결과와 로그 경로를 확인합니다.
 
@@ -678,23 +734,23 @@ uedt_package_step verify || :
 운영 책임자가 복구를 승인하면 같은 SSH 세션에서 아래 조회를 실행합니다. 4단계에서 기록한 이전 `recommendedRelease`가 있어야 하고, 서버의 현재 권장판과 revision은 이번 승격 결과와 일치해야 합니다. 이미 다른 승격이 있었거나 이전 권장판이 없으면 작업을 중단하고 운영 책임자에게 인계합니다.
 
 ```bash
-uedt_package_step rollback-preview || :
+uedt_package_step rollback-preview && :
 ```
 
 `OK stage=rollback-preview log=…`에서 현재 권장판과 **복구 대상**을 확인합니다. 확인 입력은 **`복구 이전-릴리스-ID`**로, 로그의 이전 릴리스 ID 전체를 넣습니다. 예를 들어 이전 버전이 2.3.0이면 `복구 demo-city/prod/stable/2.3.0/linux-x64`입니다.
 
 ```bash
-read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_rollback_confirmation || package_rollback_confirmation=
+{ read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_rollback_confirmation || { UEDT_EXIT_CODE=$?; package_rollback_confirmation=; uedt_error rollback "$UEDT_EXIT_CODE" - '입력이 끝났습니다.'; uedt_status "$UEDT_EXIT_CODE"; }; } && :
 ```
 
 ```bash
-uedt_package_step rollback || :
+uedt_package_step rollback && :
 ```
 
-복구는 현재 revision으로 이전 버전을 다시 승격합니다. 보통 수 초 뒤 `OK stage=rollback log=…`에서 `recommendedRelease`가 이전 릴리스인지 확인하세요. `FAIL`이면 로그에서 revision 변경이나 이전 버전의 보관 여부를 확인하고 운영 책임자에게 인계합니다.
+복구는 현재 revision으로 이전 버전을 다시 승격합니다. 보통 수 초 뒤 `OK stage=rollback log=…`에서 `recommendedRelease`가 이전 릴리스인지 확인하세요. 복구 오류가 나면 revision 변경이나 이전 버전의 보관 여부를 확인하고 운영 책임자에게 인계합니다.
 
 ```bash
-uedt_package_step verify || :
+uedt_package_step verify && :
 ```
 
 `OK stage=verify log=…`의 overview에서 이전 버전이 권장판인지 확인합니다. 등록 PC의 목록을 새로 읽어 같은 이전 버전이 보이는지 확인하세요. 이 작업은 서버 권장판을 바꿉니다. 이미 설치된 PC는 운영 책임자의 안내에 따라 확인합니다.

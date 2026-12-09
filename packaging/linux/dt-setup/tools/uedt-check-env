@@ -44,23 +44,36 @@ print(os.path.normpath(os.path.join(root, "authority", "HEAD")))' "$SITE_CONFIG"
         errors+=("SITE_HEAD 서버 저장소의 authority/HEAD 경로를 확인하세요.")
     fi
     if (( ${#errors[@]} )); then
-        printf '❌ 서버 값 점검\n' >&2
         printf ' · %s\n' "${errors[@]}" >&2
         return 1
     fi
     printf '%s\n' "$head"
 )
 
+_uedt_check_env_head() (
+    _uedt_error_python="$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator_error.py"
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator-error.sh" || :
+    if ! declare -F uedt_run >/dev/null; then
+        local share
+        share=$(mktemp -- /tmp/uedt-missing.XXXXXXXX.share.log 2>/dev/null) || share=-
+        if [[ $share != - ]]; then printf '%s\n' '원인: 도우미 파일 없음' >"$share"; fi
+        printf '%s\n' '===== 오류 =====' '단계: server-values   종료 코드: 127' '원인: 도우미 파일 없음' \
+            "로그: $share" "경로: ${_uedt_error_python%/*}/operator-error.sh" '===== 끝 =====' >&2
+        return 127
+    fi
+    uedt_run server-values _uedt_check_env_validate
+)
+
 _uedt_check_env() {
     local head
-    head=$(_uedt_check_env_validate) || return 1
+    head=$(_uedt_check_env_head) || return $?
     if [[ -z ${SITE_HEAD-} ]]; then SITE_HEAD=$head; fi
     printf '✅ 서버 값 점검 · SITE_HEAD=%q\n' "$head"
 }
 
-if _uedt_check_env; then
-    unset -f _uedt_check_env _uedt_check_env_validate
-else
-    unset -f _uedt_check_env _uedt_check_env_validate
-    return 1 2>/dev/null || exit 1
-fi
+{
+    UEDT_EXIT_CODE=0
+    _uedt_check_env || UEDT_EXIT_CODE=$?
+    unset -f _uedt_check_env _uedt_check_env_head _uedt_check_env_validate
+    (exit "$UEDT_EXIT_CODE")
+} && :

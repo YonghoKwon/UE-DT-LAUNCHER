@@ -196,9 +196,156 @@ Windows portable에서 자동 적용을 사용하려면 **설정 → 일반**에
 
 트레이에서 **새 버전 확인**을 누르고 준비 완료 뒤 **완전 종료**한 다음 같은 바로가기를 엽니다. 등록 사용자의 Windows PowerShell 5.1에 생성 가이드 5장의 해당 PC 값과 확인 블록을 붙여넣습니다. 확인 블록은 기본 런처가 `--active-launcher-path --config`로 검증한 실행 파일을 시작하고, 종료 코드와 UTF-8 출력을 읽습니다.
 
-`OK active=… doctor=ok log=…`이면 서명·파일 해시·활성 슬롯 증거와 온라인 점검을 통과했습니다. `FAIL stage=… rc=… log=…`이면 로그를 확인합니다. 권한 문제는 아래 관리자 단계로 전달하고, `stage=active`이면 바로가기 재시작과 준비 상태를 확인합니다. 기본 EXE를 직접 교체한 경우에는 같은 설정의 빌드 정보와 온라인 진단으로 확인합니다.
+`OK active=… doctor=ok log=…`이면 서명·파일 해시·활성 슬롯 증거와 온라인 점검을 통과했습니다. 오류 묶음이 나오면 표시된 전달용 로그를 확인합니다. 권한 문제는 아래 관리자 단계로 전달하고, `stage=active`이면 바로가기 재시작과 준비 상태를 확인합니다. 기본 EXE를 직접 교체한 경우에는 같은 설정의 빌드 정보와 온라인 진단으로 확인합니다.
 
 ### 서버형 PC에서 관리자 조치
+
+아래 공통 오류 표시 함수를 Windows PowerShell 5.1 세션에 한 번 붙여넣습니다. 이어지는 관리자 조치와 수동 교체 블록에서 같은 함수를 사용합니다.
+
+```powershell
+$writeUedtError = {
+param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
+      [System.Management.Automation.ErrorRecord]$Failure, [string]$DetailLog)
+
+$utf8 = [Text.UTF8Encoding]::new($false)
+$word = '(?:"(?:\\.|[^"\\])*"|''[^'']*''|\\[^\r\n]|[^\s''"\\])+'
+$option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|secret|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(' + $word + ')'
+$fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|secret|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
+$field = '(?im)(?=\b(?:' + $fields + ')\b["'']?(?:[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?|[ \t]+)([^\r\n]+))'
+$tokenParser = [regex]::new('\G' + $word)
+$authorization = '(?im)\bauthorization\b["'']?(?:[ \t]*[:=][ \t]*|[ \t]+)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)'
+$pem = '(?is)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)'
+
+function Normalize-UedtText([string]$Text) {
+    $Text = $Text -replace '\x1b\[[0-?]*[ -/]*[@-~]', ''
+    [regex]::Replace($Text, '\\u00([2-7][a-fA-F0-9])', {
+        param($escape)
+        [string][char][Convert]::ToInt32($escape.Groups[1].Value, 16)
+    })
+}
+
+function Get-UedtSecretSpellings([string]$Text) {
+    $Text = Normalize-UedtText $Text
+    $tokens = [Collections.Generic.List[string]]::new()
+    foreach ($match in [regex]::Matches($Text, $option)) { $tokens.Add($match.Groups[2].Value) }
+    foreach ($match in [regex]::Matches($Text, $field)) {
+        $tail = $match.Groups[1].Value.Trim()
+        if ($tail) { $tail }
+        $value = $tokenParser.Match($tail)
+        if ($value.Success) { $tokens.Add($value.Value) }
+    }
+    foreach ($token in $tokens) {
+        if ($token.StartsWith('"') -and $token.EndsWith('"')) { $token.Substring(1, $token.Length - 2) }
+        if ($token -cmatch '^''(?:[^'']|'''')*''$') {
+            $raw = $token.Substring(1, $token.Length - 2).Replace("''", "'")
+        } else {
+            $fragments = [regex]::Matches($token, '"(?:\\.|[^"\\])*"|''[^'']*''|\\[^\r\n]|[^''"\\]+')
+            $raw = -join $(foreach ($fragment in $fragments) {
+                $word = $fragment.Value
+                if ($word.StartsWith("'") -or $word.StartsWith('"')) {
+                    $word.Substring(1, $word.Length - 2)
+                } elseif ($word.StartsWith('\')) {
+                    $word.Substring(1)
+                } else { $word }
+            })
+        }
+        if ($raw) {
+            $posixQuote = "'" + [char]34 + "'" + [char]34 + "'"
+            $token
+            $raw
+            "'" + $raw.Replace("'", "''") + "'"
+            "'" + $raw.Replace("'", $posixQuote) + "'"
+        }
+    }
+    foreach ($match in [regex]::Matches($Text, $authorization)) {
+        foreach ($entry in ($match.Groups[1].Value -split '\r?\n')) {
+            $value = $entry.Trim()
+            if (!$value) { continue }
+            $value
+            $value -replace '^(?:basic|bearer)\s+', ''
+            if ($value -match '^("(?:\\.|[^"\\])*"|''[^'']*'')') { $Matches[1].Substring(1, $Matches[1].Length - 2) }
+        }
+    }
+    foreach ($pattern in '(?i)\bbearer[ \t]+(\S+)', '(?i)(?:https?|wss?|ftp)://([^/@\s]+)@') {
+        foreach ($match in [regex]::Matches($Text, $pattern)) { $match.Groups[1].Value }
+    }
+    foreach ($match in [regex]::Matches($Text, $pem)) { $match.Value }
+}
+
+function Protect-UedtText([string]$Text, [string]$SecretPattern) {
+    $Text = Normalize-UedtText $Text
+    if ($SecretPattern) { [regex]::Replace($Text, $SecretPattern, '<redacted>') } else { $Text }
+}
+
+function Read-UedtLog([string]$Path) {
+    if (!$Path -or $Path -eq '-') { return }
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (!$item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            [IO.File]::ReadAllText($item.FullName, $utf8)
+        }
+    } catch {}
+}
+
+function Write-UedtPrivateLog([string]$Path, [string]$Text) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity.User, 'FullControl', 'Allow'))
+        $stream = [IO.FileStream]::new($Path, 'CreateNew', 'WriteData', 'None', 4096, 'None', $acl)
+        try {
+            $bytes = $utf8.GetBytes($Text)
+            $stream.Write($bytes, 0, $bytes.Length)
+        } finally { $stream.Dispose() }
+    } finally { $identity.Dispose() }
+}
+
+function Limit-UedtLine([string]$Line) {
+    $Line = ($Line -replace '\p{C}', ' ').Trim()
+    if ($Line.Length -gt 200) { return ($Line.Substring(0, 199) + '…') }
+    $Line
+}
+
+$original = Read-UedtLog $Log
+$details = if ($DetailLog) { Read-UedtLog $DetailLog } else { $original }
+if ($Failure) {
+    $exception = $Failure.Exception.GetBaseException()
+    $exceptionText = '{0}: {1}' -f $exception.GetType().Name, $exception.Message
+    if (!$Reason) { $Reason = $exceptionText }
+    $details = $details + "`n" + $exceptionText
+}
+$seed = @($original, $details, $Reason) -join "`n"
+$pattern = (Get-UedtSecretSpellings $seed | Where-Object { $_ } | Sort-Object Length -Descending |
+    ForEach-Object { [regex]::Escape($_) }) -join '|'
+$lines = @((Protect-UedtText $details $pattern) -split '\r?\n' | ForEach-Object { Limit-UedtLine $_ } |
+    Where-Object { $_ -and $_ -notmatch '^(?:[\w-]+ rc=|exit )-?\d+$' } | Select-Object -Last 10)
+$cause = if ($Reason) { (Protect-UedtText $Reason $pattern) -split '\r?\n' | Select-Object -First 1 } else { $lines | Select-Object -Last 1 }
+if (!$cause) { $cause = '표시할 세부 원인이 없습니다.' }
+$cause = Limit-UedtLine $cause
+
+$share = '전달용 로그를 기록할 수 없습니다.'
+try {
+    if ($null -eq $original) {
+        $Log = Join-Path ([IO.Path]::GetTempPath()) ('uedt-operator-error-' + [guid]::NewGuid().ToString('N') + '.log')
+        $original = (@($cause) + $lines -join [Environment]::NewLine)
+        Write-UedtPrivateLog $Log $original
+    }
+    $path = [IO.Path]::GetFullPath($Log) + '.share.log'
+    Write-UedtPrivateLog $path (Protect-UedtText $original $pattern)
+    $share = $path -replace '\p{C}', ' '
+} catch {}
+
+$block = @('===== 오류 (이 부분을 복사해서 전달) =====',
+    "단계: $Stage   종료 코드: $Code", "원인: $cause") + @($lines | Where-Object { $_ -cne $cause }) +
+    @("로그: $share", '===== 끝 =====')
+$previousEncoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = $utf8
+    [Console]::Error.WriteLine([Environment]::NewLine + ($block -join [Environment]::NewLine))
+} finally { [Console]::OutputEncoding = $previousEncoding }
+}
+```
 
 런처 폴더가 공용 드라이브에 있으면 드라이브 최상위 권한을 물려받을 수 있습니다. 실제 실행 계정에서 `whoami`와 바로가기 대상으로 계정과 폴더를 확인합니다. 관리자는 처음 배치하기 전, 또는 기존 폴더가 차단됐을 때 아래 블록을 사용합니다. 승인된 에디션의 Windows ZIP에서 받은 해시를 대조합니다. 신규 폴더의 상위 경로는 관리자가 준비합니다.
 
@@ -214,6 +361,7 @@ Windows portable에서 자동 적용을 사용하려면 **설정 → 일반**에
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     $workCreated = $false
+    $rc = 1
     try {
         if ($expected -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'Release ZIP의 SHA-256 값을 입력하세요.' }
         if ([string]::IsNullOrWhiteSpace($zip) -or $zip -eq '<ZIP 전체 경로>' -or $zip -match '[\p{Cc}\u2028\u2029]') {
@@ -252,13 +400,22 @@ Windows portable에서 자동 적용을 사용하려면 **설정 → 일반**에
         }
         $expanded = Join-Path $work 'release'
         $ps = Join-Path $parent 'WindowsPowerShell\v1.0\powershell.exe'
+        $oldDelegate = $env:UEDT_PREPARE_DELEGATE
         Push-Location -LiteralPath $work
         try {
             Expand-Archive -LiteralPath $copy -DestinationPath $expanded
             $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
-            $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
-            if ($global:LASTEXITCODE -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
+            $env:UEDT_PREPARE_DELEGATE = '1'
+            $global:LASTEXITCODE = $null
+            $previousErrorPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account > (Join-Path $work 'prepare.stdout') 2> (Join-Path $work 'prepare.stderr.log')
+            } finally { $ErrorActionPreference = $previousErrorPreference }
+            if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
+            if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
         } finally {
+            $env:UEDT_PREPARE_DELEGATE = $oldDelegate
             Pop-Location
         }
         try {
@@ -273,13 +430,23 @@ Windows portable에서 자동 적용을 사용하려면 **설정 → 일반**에
         }
         Write-Output 'OK'
     } catch {
-        $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work } else { '' }
-        Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' ') + $retained)
-    }
+        $retained = if ($workCreated) { '보호 작업 폴더 ' + $work }
+        $nativeLog = if ($workCreated) { Join-Path $work 'prepare.log' }
+        if ($workCreated -and ![IO.File]::Exists($nativeLog)) {
+            $nativeLog = Join-Path $work 'prepare.stderr.log'
+            if ([IO.File]::Exists($nativeLog) -and (Get-Item -LiteralPath $nativeLog).Length -eq 0) {
+                $nativeLog = Join-Path $work 'prepare.stdout'
+            }
+        }
+        if ($nativeLog -and [IO.File]::Exists($nativeLog)) {
+            & $writeUedtError 'prepare-folder' $rc $nativeLog
+        } else { & $writeUedtError 'prepare-folder' $rc '-' '' $_ }
+        if ($retained) { Write-Warning $retained -WarningAction Continue }
+    } finally { $global:LASTEXITCODE = $rc }
 }
 ```
 
-지정한 런처 폴더의 권한을 조치한 뒤 ZIP과 압축 해제본이 있는 보호 작업 폴더를 지우고 `OK`를 출력합니다. 정리만 실패하면 경고 한 줄과 작업 폴더 경로가 표시됩니다. `FAIL`이면 남은 보호 작업 폴더 경로와 오류를 관리자에게 전달합니다. 완료 후 **관리자 조치 안내**에서 **다시 확인**을 누릅니다. 이 버튼을 지원하지 않는 고정 런처는 **완전 종료**하고 실제 실행 계정의 기존 바로가기로 다시 엽니다.
+지정한 런처 폴더의 권한을 조치한 뒤 ZIP과 압축 해제본이 있는 보호 작업 폴더를 지우고 `OK`를 출력합니다. 정리만 실패하면 경고 한 줄과 작업 폴더 경로가 표시됩니다. 실패하면 오류 묶음과 표시된 전달용 로그를 관리자에게 전달합니다. 완료 후 **관리자 조치 안내**에서 **다시 확인**을 누릅니다. 이 버튼을 지원하지 않는 고정 런처는 **완전 종료**하고 실제 실행 계정의 기존 바로가기로 다시 엽니다.
 
 ## 구형 PowerShell에서 ZIP 확인과 교체
 
@@ -288,56 +455,83 @@ Windows portable에서 자동 적용을 사용하려면 **설정 → 일반**에
 파일은 D: 또는 E: 등 쓸 수 있는 작업 드라이브에 받습니다. 실제 경로는 탐색기 또는 [바로가기 조회](#시작과-바로가기)로 확인합니다. 신뢰할 수 있는 경로로 배포 담당자가 전달한 SHA-256과 일치한 경우에만 빈 작업 폴더에 풉니다.
 
 ```powershell
-# ZIP 확인
+$previousPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
-if ($Expected -notmatch '^[0-9a-fA-F]{64}$') { throw '승인된 SHA-256을 입력하세요.' }
-$Zip = Join-Path $Work $ZipName
-$Sha = [Security.Cryptography.SHA256]::Create()
-$Stream = [IO.File]::OpenRead($Zip)
-try { $Actual = [BitConverter]::ToString($Sha.ComputeHash($Stream)).Replace('-', '') } finally { $Stream.Dispose(); $Sha.Dispose() }
-if ($Actual -ne $Expected) { throw 'ZIP 해시 불일치. 배포 담당자에게 확인하세요.' }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$Stage = Join-Path $Work ('stage-' + [Guid]::NewGuid().ToString('N'))
-[IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Stage)
-$Candidate = Join-Path $Stage $ExeName
-if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'ZIP에 지정한 에디션의 실행 파일이 없습니다.' }
-Get-ChildItem -LiteralPath $Stage
-$global:LASTEXITCODE = $null
-& $Candidate --build-info | Out-Host
-if ($global:LASTEXITCODE -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
+$rc = 1
+try {
+    # ZIP 확인
+    if ($Expected -notmatch '^[0-9a-fA-F]{64}$') { throw '승인된 SHA-256을 입력하세요.' }
+    $Zip = Join-Path $Work $ZipName
+    $Sha = [Security.Cryptography.SHA256]::Create()
+    $Stream = [IO.File]::OpenRead($Zip)
+    try { $Actual = [BitConverter]::ToString($Sha.ComputeHash($Stream)).Replace('-', '') } finally { $Stream.Dispose(); $Sha.Dispose() }
+    if ($Actual -ne $Expected) { throw 'ZIP 해시 불일치. 배포 담당자에게 확인하세요.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $Stage = Join-Path $Work ('stage-' + [Guid]::NewGuid().ToString('N'))
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Stage)
+    $Candidate = Join-Path $Stage $ExeName
+    if (!(Test-Path -LiteralPath $Candidate -PathType Leaf)) { throw 'ZIP에 지정한 에디션의 실행 파일이 없습니다.' }
+    Get-ChildItem -LiteralPath $Stage
+    $global:LASTEXITCODE = $null
+    & $Candidate --build-info | Out-Host
+    if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
+    if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw 'staging 실행 파일의 빌드 정보 확인에 실패했습니다.' }
+    $rc = 0
+} catch { & $writeUedtError 'zip-verify' $rc '-' '' $_ } finally {
+    $ErrorActionPreference = $previousPreference
+    $global:LASTEXITCODE = $rc
+}
 ```
 
 압축 오류가 나면 ZIP을 다시 받아 새 staging에서 시작합니다. 최초 배치에서는 관리자 또는 사용자 폴더 소유자가 다음을 실행합니다. 공용 폴더는 실제 실행 계정에 읽기·실행 권한을 부여하세요.
 
 ```powershell
-$Profile = Join-Path $LaunchDir 'company-enrollment.json'
-$Target = Join-Path $LaunchDir $ExeName
-if (!(Test-Path -LiteralPath $ProfileSource -PathType Leaf)) { throw '승인된 등록 프로필 경로를 확인하세요.' }
-[IO.Directory]::CreateDirectory($LaunchDir) | Out-Null
-if ((Test-Path -LiteralPath $Target) -or (Test-Path -LiteralPath $Profile)) {
-    throw '기존 배치를 확인하세요. 기존 EXE는 아래 교체 절차를 사용하세요.'
+$previousPreference = $ErrorActionPreference
+$ErrorActionPreference = 'Stop'
+$rc = 1
+try {
+    $Profile = Join-Path $LaunchDir 'company-enrollment.json'
+    $Target = Join-Path $LaunchDir $ExeName
+    if (!(Test-Path -LiteralPath $ProfileSource -PathType Leaf)) { throw '승인된 등록 프로필 경로를 확인하세요.' }
+    [IO.Directory]::CreateDirectory($LaunchDir) | Out-Null
+    if ((Test-Path -LiteralPath $Target) -or (Test-Path -LiteralPath $Profile)) {
+        throw '기존 배치를 확인하세요. 기존 EXE는 아래 교체 절차를 사용하세요.'
+    }
+    [IO.File]::Copy($Candidate, $Target, $false)
+    [IO.File]::Copy($ProfileSource, $Profile, $false)
+    Get-Item -LiteralPath $Target, $Profile
+    $rc = 0
+} catch { & $writeUedtError 'windows-setup' $rc '-' '' $_ } finally {
+    $ErrorActionPreference = $previousPreference
+    $global:LASTEXITCODE = $rc
 }
-[IO.File]::Copy($Candidate, $Target, $false)
-[IO.File]::Copy($ProfileSource, $Profile, $false)
-Get-Item -LiteralPath $Target, $Profile
 ```
 
 실제 실행 계정으로 배치 폴더의 EXE를 열고 **이 PC 등록**에서 [PC 등록](../enrollment.md#portable-등록)을 시작합니다. 기존 EXE 교체는 같은 PowerShell에서 아래 명령으로 진행합니다. 해당 에디션의 런처가 종료됐는지 확인하세요. 개발자 ZIP에 일반 EXE도 있는 배포에서는 일반 runtime-host도 같은 승인 절차로 확인합니다.
 
 ```powershell
-# 확인한 EXE 교체
+$previousPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
-if (!(Test-Path -LiteralPath $Target -PathType Leaf)) { throw '기존 실행 파일 경로를 확인하세요.' }
-if ((Split-Path -Leaf $Target) -ne $ExeName) { throw '대상 에디션을 확인하세요.' }
-$Stamp = [Guid]::NewGuid().ToString('N')
-$Pending = $Target + '.staged-' + $Stamp
-$Backup = $Target + '.previous-' + $Stamp
-[IO.File]::Copy($Candidate, $Pending, $false)
-[IO.File]::Replace($Pending, $Target, $Backup)
-$Backup
-$global:LASTEXITCODE = $null
-& $Target --build-info | Out-Host
-if ($global:LASTEXITCODE -ne 0) { throw '교체한 실행 파일의 빌드 정보를 읽을 수 없습니다. 아래 원복을 확인하세요.' }
+$rc = 1
+try {
+    # 확인한 EXE 교체
+    if (!(Test-Path -LiteralPath $Target -PathType Leaf)) { throw '기존 실행 파일 경로를 확인하세요.' }
+    if ((Split-Path -Leaf $Target) -ne $ExeName) { throw '대상 에디션을 확인하세요.' }
+    $Stamp = [Guid]::NewGuid().ToString('N')
+    $Pending = $Target + '.staged-' + $Stamp
+    $Backup = $Target + '.previous-' + $Stamp
+    [IO.File]::Copy($Candidate, $Pending, $false)
+    [IO.File]::Replace($Pending, $Target, $Backup)
+    $Backup
+    $global:LASTEXITCODE = $null
+    & $Target --build-info | Out-Host
+    if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
+    if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '교체한 실행 파일의 빌드 정보를 읽을 수 없습니다. 아래 원복을 확인하세요.' }
+    $rc = 0
+} catch { & $writeUedtError 'replace' $rc '-' '' $_ } finally {
+    $ErrorActionPreference = $previousPreference
+    $global:LASTEXITCODE = $rc
+}
 ```
 
 교체에 실패하면 EXE 사용 여부, NTFS 볼륨과 쓰기 권한을 확인합니다. 새 EXE에 문제가 있으면 알림 영역에서 종료하고 같은 PowerShell에서 `[IO.File]::Replace($Backup, $Target, ($Target + '.failed-' + $Stamp))`로 방금 확보한 이전 파일을 복원합니다. 일반 실행 계정으로 돌아와 바로가기를 연 뒤 **연결 진단**에서 온라인 조회를 확인하세요. 공용 EXE가 있는 드라이브와 별도로 현재 계정의 LocalAppData·TEMP에도 접근하고 쓸 수 있어야 합니다. C:가 제한된 PC는 관리자가 이 계정에 접근 가능한 프로필·임시 경로를 준비한 후 등록합니다.

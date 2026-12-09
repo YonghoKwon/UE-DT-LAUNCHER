@@ -22,6 +22,7 @@ from unittest.mock import patch
 import zipfile
 
 from ci_text import configure_console
+from operator_error_assertions import assert_secret_absent, operator_error
 
 configure_console()
 guide = import_module("render-company-rollout")
@@ -36,20 +37,25 @@ def write_json(path, value):
 
 def package_bash_blocks(package):
     blocks = re.findall(r"```bash\n(.*?)\n```", package, re.S)
-    assert len(blocks) == 13 and blocks[0].endswith("\nuedt_package_step values || :")
+    assert len(blocks) == 13 and blocks[0].endswith("\nuedt_package_step values && :")
+    def prompt(message, variable, stage):
+        return ("{{ read -r -p '{}' {} || {{ UEDT_EXIT_CODE=$?; {}=; "
+                "uedt_error {} \"$UEDT_EXIT_CODE\" - '입력이 끝났습니다.'; uedt_status \"$UEDT_EXIT_CODE\"; }}; }} && :").format(
+                    message, variable, variable, stage)
+
     assert blocks[1:] == [
-        "read -r -p '접수 폴더명 SHA-256 입력: ' package_intake_confirmation || package_intake_confirmation=",
-        "uedt_package_step intake || :",
-        "read -r -p '접수 로그의 jobId: ' package_job || package_job=",
-        "uedt_package_step approve || :",
-        "uedt_package_step preview || :",
-        "read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_confirmation || package_confirmation=",
-        "uedt_package_step promote || :",
-        "uedt_package_step verify || :",
-        "uedt_package_step rollback-preview || :",
-        "read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_rollback_confirmation || package_rollback_confirmation=",
-        "uedt_package_step rollback || :",
-        "uedt_package_step verify || :",
+        prompt("접수 폴더명 SHA-256 입력: ", "package_intake_confirmation", "intake"),
+        "uedt_package_step intake && :",
+        prompt("접수 로그의 jobId: ", "package_job", "approve"),
+        "uedt_package_step approve && :",
+        "uedt_package_step preview && :",
+        prompt("확인한 릴리스 ID를 승격 뒤에 입력: ", "package_confirmation", "promote"),
+        "uedt_package_step promote && :",
+        "uedt_package_step verify && :",
+        "uedt_package_step rollback-preview && :",
+        prompt("복구 뒤에 이전 릴리스 ID 입력: ", "package_rollback_confirmation", "rollback"),
+        "uedt_package_step rollback && :",
+        "uedt_package_step verify && :",
     ], "3D package guide block order differs"
     return blocks
 
@@ -145,7 +151,8 @@ def check_prepare_tools(base, site_values):
             values[section] = dict(values[section], version=version, commit=COMMIT)
         rendered = guide.render(version, "`fixture`", COMMIT, records, values)
         commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
-        command, = [block for block in commands if 'target="$HOME/uedt-tools-' in block]
+        command, = [block for block in commands if "<<'UEDT_PREPARE'" in block]
+        assert '"$HOME/uedt-tools-{}-{}"'.format(version, records[guide.SERVER][1]) in command
         # Exercise the approved archive/tool logic under a synthetic HOME. Input
         # guard behavior is tested independently with the invoking account.
         guard = guide.blocks.read_values("server", version, records[guide.SERVER][1], "archive")
@@ -162,9 +169,9 @@ def check_prepare_tools(base, site_values):
     source.write_text("approved fixture\n", encoding="utf-8")
     manifest = base / "SHA256SUMS"
     manifest.write_text("".join("{}  {}\n".format(checksums.digest(source), name)
-                                for name in ("update-site.py", "site_values.py")), encoding="ascii")
+                                for name in ("update-site.py", "site_values.py", "operator_error.py")), encoding="ascii")
     with archive.open("wb") as stream, tarfile.TarFile.gzopen(None, mode="w", fileobj=stream) as bundle:
-        for name in ("update-site.py", "site_values.py"):
+        for name in ("update-site.py", "site_values.py", "operator_error.py"):
             bundle.add(source, arcname="ue-dt-server-rhel84/" + name)
         bundle.add(manifest, arcname="ue-dt-server-rhel84/SHA256SUMS")
     first, target = prepare(VERSION)
@@ -180,7 +187,8 @@ def check_prepare_tools(base, site_values):
         else:
             entry.write_bytes(b"unapproved fixture")
         rejected, _ = prepare(VERSION)
-        assert rejected.returncode and rejected.stdout.startswith("FAIL stage=prepare rc=")
+        assert rejected.returncode and not rejected.stdout
+        assert operator_error(rejected.stderr, "prepare", rejected.returncode).name.startswith(".uedt-tool-prepare.")
         assert "파일 목록" in preparation_log() and entry.exists()
         if entry.is_dir():
             entry.rmdir()
@@ -213,7 +221,8 @@ def check_linux_blocks(base, public):
     setup = public.split("## 4.", 1)[1].split("## 5.", 1)[0]
     values, install, *_ = re.findall(r"```bash\n(.*?)\n```", setup, re.S)
     missing = subprocess.run(["bash", "-c", install], env=env, capture_output=True, encoding="utf-8")
-    assert missing.returncode == 2 and missing.stdout.strip() == "값 세팅 블록부터 실행"
+    assert missing.returncode == 2 and not missing.stdout and "값 세팅 블록부터 실행" in missing.stderr
+    operator_error(missing.stderr, "linux-setup", 2)
     assert not any(home.iterdir())
     installed = home / "uedt-launcher"
     installed.mkdir()
@@ -222,6 +231,7 @@ def check_linux_blocks(base, public):
     existing = subprocess.run(["bash", "-c", values + "\n" + install], env=env,
                               capture_output=True, encoding="utf-8")
     assert existing.returncode and "기존 경로를 보존" in existing.stderr
+    operator_error(existing.stderr, "linux-setup", existing.returncode)
     assert profile.read_text(encoding="utf-8") == "preserve registration"
     assert list(home.iterdir()) == [installed]
 
@@ -253,8 +263,133 @@ def check_linux_blocks(base, public):
                                 env=dict(env, ACTIVE_FIXTURE=str(active), TRIAL_CALLS=str(calls),
                                          BUILD_FIXTURE=json.dumps(info)))
         assert result.returncode == rc, result
-        assert result.stdout.splitlines()[-1].startswith("FAIL stage={} rc={} log=".format(stage, rc)), result
+        operator_error(result.stderr, stage, rc)
         assert calls.read_text(encoding="ascii").splitlines() == expected
+
+    bootstrap.write_text('#!/bin/sh\ncase "$1" in\n  run) printf "run stdout\\n"; printf "run stderr\\n" >&2;;\n'
+                         '  --active-launcher-path) printf "%s\\n" "$ACTIVE_FIXTURE";;\nesac\n', encoding="ascii")
+    active.write_text('#!/bin/sh\ncase "$1" in\n'
+                      '  --build-info) printf "%s\\n" "$BUILD_FIXTURE";;\n'
+                      '  update-check) printf "OK active=1.1.7 doctor=ok log=fixture\\n";;\nesac\n', encoding="ascii")
+    success = subprocess.run(["bash", "-c", block], capture_output=True,
+                             env=dict(env, ACTIVE_FIXTURE=str(active), BUILD_FIXTURE=json.dumps(build)))
+    assert success.returncode == 0 and not success.stderr, success
+    assert success.stdout == b"run stdout\nrun stderr\nrun stdout\nrun stderr\nOK active=1.1.7 doctor=ok log=fixture\n"
+
+    fake = base / "guide-failing-launcher"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
+                    encoding="utf-8")
+    fake.chmod(0o700)
+    for command in (block for block in re.findall(r"```bash\n(.*?)\n```", setup, re.S)
+                    if re.search(r"uedt_run (enroll-prepare|enroll-finish|doctor|run) ", block)):
+        stage = re.search(r"uedt_run (enroll-prepare|enroll-finish|doctor|run) ", command)[1]
+        result = subprocess.run(["bash", "-c", 'launcher=$1\n' + command, "_", str(fake)], env=env,
+                                capture_output=True, encoding="utf-8")
+        assert result.returncode == 47 and result.stderr.startswith(
+            "Authorization: Basic guide-fixture-secret\n입력 파일 없음\n")
+        assert "guide-fixture-secret" not in result.stderr.split("===== 오류", 1)[1]
+        assert "guide-fixture-secret" not in operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
+
+
+def check_server_setup_failures(base, public):
+    home = base / "server-setup-home"
+    bundle = home / "uedt-bundle" / ("release-" + VERSION) / "ue-dt-server-rhel84"
+    bundle.mkdir(parents=True)
+    document = public.split("## 2.", 1)[1].split("## 3.", 1)[0]
+    _, install, verify = re.findall(r"```bash\n(.*?)\n```", document, re.S)
+    for rc in (127, 126):
+        if rc == 126:
+            (bundle / "dt-setup.sh").write_text("#!/bin/sh\nexit 88\n", encoding="ascii")
+        for stage, command in (("check", install), ("verify", verify)):
+            result = subprocess.run(["bash", "-ec", command + '\nprintf "still here: %s\\n" "$?"'],
+                                    env=dict(os.environ, HOME=str(home)), capture_output=True, encoding="utf-8")
+            assert result.returncode == 0 and result.stdout == "still here: {}\n".format(rc), result
+            operator_error(result.stderr, stage, rc)
+
+
+def check_empty_home_pastes(base, guide_text):
+    blocks = re.findall(r"```bash\n(.*?)\n```", guide_text, re.S)
+    assert blocks
+    for block in blocks:
+        # Exercise package input/step syntax without making native server calls.
+        prefix = guide.blocks.error_blocks.bash_helpers() + "\nuedt_package_step() { return 47; }\n"
+        command = block.replace("/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer",
+                                str(base / "missing-server"))
+        result = subprocess.run(["bash", "-ec", prefix + command + '\nprintf "PASTE-END:%s\\n" "$?"'],
+                                stdin=subprocess.DEVNULL, cwd=base, env=dict(os.environ, HOME=""),
+                                capture_output=True, encoding="utf-8", timeout=15)
+        assert result.returncode == 0 and "PASTE-END:" in result.stdout, (block[-300:], result)
+
+
+def check_package_failures(base, blocks):
+    home = base / "package-failure-home"
+    home.mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(home))
+    prefix = blocks[0].rsplit("\nuedt_package_step values && :", 1)[0]
+    shim = """\nuedt_package_run() {
+  printf '%s\\n' 'Authorization: Basic fixture-package-secret' '외부 명령 오류' >&2
+  return 47
+}
+"""
+    for stage in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
+        command = prefix + shim + 'set -e\nuedt_package_step ' + stage + ' && :\nprintf "still here: %s\\n" "$?"'
+        run = subprocess.run(["bash", "-c", command], env=env, capture_output=True, encoding="utf-8")
+        assert run.returncode == 0 and run.stdout == "still here: 47\n", run
+        assert "fixture-package-secret" not in run.stderr and "외부 명령 오류" in run.stderr, run
+        log = operator_error(run.stderr, stage, 47)
+        assert log.parent == home and "fixture-package-secret" not in log.read_text(encoding="utf-8")
+        original = log.with_name(log.name.removesuffix(".share.log"))
+        assert "fixture-package-secret" in original.read_text(encoding="utf-8")
+    eof = subprocess.run(["bash", "-c", prefix + "\nset -e\n" + blocks[1] + '\nprintf "%s\\n" "$?"'],
+                         env=env, input="", capture_output=True, encoding="utf-8")
+    assert eof.returncode == 0 and eof.stdout == "1\n", eof
+    operator_error(eof.stderr, "intake", 1)
+
+
+def check_windows_blocks(base, public):
+    update = public.split("## 5.", 1)[1].split("## 6.", 1)[0]
+    setup = public.split("## 6.", 1)[1].split("## 7.", 1)[0]
+    verify_values, verify = re.findall(r"```powershell\n(.*?)\n```", update, re.S)
+    setup_values, install = re.findall(r"```powershell\n(.*?)\n```", setup, re.S)
+    work = base / "windows-guide-failures"
+    work.mkdir()
+    for body, stage, rc in (
+        (verify_values.replace("Account = ", "Account = '' # "), "windows-values", 2),
+        (verify, "input", 2),
+        ("$env:LOCALAPPDATA = $null\n" + setup_values, "windows-setup-values", 2),
+        (install, "windows-setup", 1),
+    ):
+        script = work / (stage + ".ps1")
+        script.write_text(body + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+        run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                             env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
+        assert run.returncode == rc and not run.stdout, run
+        operator_error(run.stderr, stage, rc)
+    secret = b"r97-WINDOWS-secret-fixture-only"
+    script = work / "rejected-update-values.ps1"
+    script.write_text("$UedtUpdate = @{ Version = '" + VERSION + "'; Commit = '" +
+                      secret.decode("ascii") + "' }\n" + verify + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+    run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
+    assert run.returncode == 2 and not run.stdout, run
+    share = operator_error(run.stderr, "input", 2)
+    assert_secret_absent(secret, share, run.stdout, run.stderr)
+    recovery = (guide.REPO / "docs/clients/windows.md").read_text(encoding="utf-8")
+    recorded = re.findall(r"```powershell\n(.*?)\n```", recovery, re.S)
+    helper, = [block for block in recorded if block.startswith("$writeUedtError = {")]
+    replace, = [block for block in recorded if "# 확인한 EXE 교체" in block]
+    candidate = work / "candidate.cmd"
+    target = work / "launcher.cmd"
+    candidate.write_bytes(b"@exit /b 47\r\n")
+    target.write_bytes(b"@exit /b 0\r\n")
+    script = work / "manual-replacement.ps1"
+    script.write_text(helper + "\n$Candidate = '" + str(candidate).replace("'", "''") +
+                      "'\n$Target = '" + str(target).replace("'", "''") + "'\n$ExeName = 'launcher.cmd'\n" +
+                      replace + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+    run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
+    assert run.returncode == 47, run
+    operator_error(run.stderr, "replace", 47)
 
 
 def check_private_permissions(staging):
@@ -413,6 +548,10 @@ def main():
         server_hash = checksums.digest(assets / guide.SERVER)
         if os.name != "nt" and os.getuid() != 0:
             check_linux_blocks(base, public)
+            check_server_setup_failures(base, public)
+            check_empty_home_pastes(base, public)
+        if os.name == "nt":
+            check_windows_blocks(base, public)
         private_name = "COMPANY-UPDATE-1.1.6.md"
         private_guide = (staging / private_name).read_text(encoding="utf-8")
         empty_server_home = base / "empty server home"
@@ -420,14 +559,17 @@ def main():
         for document in (public, private_guide):
             server_blocks = re.findall(r"```bash\n(.*?)\n```", document.split("## 2.", 1)[0], re.S)
             for operation in ("preflight", "apply", "verify", "rollback"):
-                invocation = 'update-site.py {} --site-values "$HOME/uedt-server-values.json" --expect \'{}\' \'{}\''.format(
-                    operation, VERSION, server_hash)
-                command, = [block for block in server_blocks if invocation in block]
+                command, = [block for block in server_blocks if "stage='{}'".format(operation) in block]
+                assert 'tool="$HOME/uedt-tools-{}-{}"/update-site.py'.format(VERSION, server_hash) in command
+                assert 'values="$HOME/uedt-server-values.json"' in command
+                assert '''python3 -I -B "$tool" "$stage" --site-values "$values" --expect '{}' '{}' '''.strip().format(
+                    VERSION, server_hash) in command
                 if os.name != "nt":
                     missing = subprocess.run(["bash", "-c", command], capture_output=True, encoding="utf-8",
                                              env=dict(os.environ, HOME=str(empty_server_home)))
-                    assert missing.returncode == 2 and missing.stdout == "값 세팅 블록부터 실행\n", missing
-                    assert not missing.stderr and not any(empty_server_home.iterdir()), missing
+                    assert missing.returncode == 2 and not missing.stdout, missing
+                    assert "값 세팅 블록부터 실행" in missing.stderr and not any(empty_server_home.iterdir()), missing
+                    operator_error(missing.stderr, "values", 2)
         assert "serverfixture" not in public and "serverfixture" in private_guide
         assert "/example/inbox/" not in public and "private-drop" not in public and "linuxfixture" not in public
         assert [path.name for path in staging.iterdir()] == [private_name]
@@ -435,6 +577,8 @@ def main():
         checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
         for document in (public, private_guide):
             assert re.findall(r"^## (\d+)\.", document, re.M) == list("12345678")
+            for chapter in re.split(r"^## \d+\. ", document, flags=re.M)[1:]:
+                assert chapter.count("부터 `===== 끝 =====`까지 복사해서 전달하세요.") == 1
             section = document.split("## 5.", 1)[1].split("## 6.", 1)[0]
             assert "Start-Process" in section and "Get-Content -Encoding UTF8" in section
             assert "--active-launcher-path" in section and "update-check --expect" in section
@@ -462,6 +606,8 @@ def main():
             if os.name != "nt":
                 for block in bash:
                     subprocess.run(["bash", "-n", "-c", block], check=True)
+        if os.name != "nt":
+            check_package_failures(base, package_bash_blocks(public.split("## 8.", 1)[1]))
         assert "/srv/uedt-example/store/ftp-inbox/" in public and "/dt/store/ftp-inbox/" not in public
         assert "/dt/store/ftp-inbox/" in private_guide and "/srv/uedt-example" not in private_guide
         for json_section in ("windows", "windowsPc2"):
@@ -516,6 +662,7 @@ def main():
             guide.REPO = original_repo
         if os.name != "nt":
             check_prepare_tools(base, site_values)
+    subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("test-operator-errors.py"))], check=True)
     print("PASS: public/private guide, quoting, tag gate, asset paths, tampering and missing assets")
 
 

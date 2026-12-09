@@ -57,7 +57,14 @@ public static partial class Program
                 writer.WriteLine(safeReport.ToJsonString(JsonFiles.Options));
             }
         });
-        return report.Healthy ? 0 : 1;
+        if (report.Healthy) return 0;
+        if (OperatorTerminalLog.Enabled)
+        {
+            foreach (var check in report.Checks.Where(check => check.State == "failed"))
+                OperatorTerminalLog.WriteFailure(AdoptionSingleLine(DiagnosticRedactor.Redact(
+                    $"{check.Code ?? check.Name}: {check.Message}")));
+        }
+        return 1;
     }
 
     private static int RunUpdateFolderDoctor(string[] args)

@@ -28,6 +28,8 @@ internal static class WindowsUpdateFolderInstructions
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
             $workCreated = $false
+            $rc = 1
+            {{OperatorPowerShell.FailureReporter}}
             try {
                 if ($expected -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'Release ZIP의 SHA-256 값을 입력하세요.' }
                 if ([string]::IsNullOrWhiteSpace($zip) -or $zip -eq '{{ZipPlaceholder}}' -or $zip -match '[\p{Cc}\u2028\u2029]') {
@@ -66,13 +68,22 @@ internal static class WindowsUpdateFolderInstructions
                 }
                 $expanded = Join-Path $work 'release'
                 $ps = Join-Path $parent 'WindowsPowerShell\v1.0\powershell.exe'
+                $oldDelegate = $env:UEDT_PREPARE_DELEGATE
                 Push-Location -LiteralPath $work
                 try {
                     Expand-Archive -LiteralPath $copy -DestinationPath $expanded
                     $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
-                    $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
-                    if ($LASTEXITCODE -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
+                    $env:UEDT_PREPARE_DELEGATE = '1'
+                    $global:LASTEXITCODE = $null
+                    $previousErrorPreference = $ErrorActionPreference
+                    try {
+                        $ErrorActionPreference = 'Continue'
+                        & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account > (Join-Path $work 'prepare.stdout') 2> (Join-Path $work 'prepare.stderr.log')
+                    } finally { $ErrorActionPreference = $previousErrorPreference }
+                    if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
+                    if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
                 } finally {
+                    $env:UEDT_PREPARE_DELEGATE = $oldDelegate
                     Pop-Location
                 }
                 try {
@@ -87,8 +98,20 @@ internal static class WindowsUpdateFolderInstructions
                 }
                 Write-Output 'OK'
             } catch {
-                $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work } else { '' }
-                Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' ') + $retained)
+                $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work }
+                $nativeLog = if ($workCreated) { Join-Path $work 'prepare.log' }
+                if ($workCreated -and ![IO.File]::Exists($nativeLog)) {
+                    $nativeLog = Join-Path $work 'prepare.stderr.log'
+                    if ([IO.File]::Exists($nativeLog) -and (Get-Item -LiteralPath $nativeLog).Length -eq 0) {
+                        $nativeLog = Join-Path $work 'prepare.stdout'
+                    }
+                }
+                if ($nativeLog -and [IO.File]::Exists($nativeLog)) {
+                    & $writeUedtError 'prepare-folder' $rc $nativeLog
+                } else { & $writeUedtError 'prepare-folder' $rc '-' '' $_ }
+                if ($retained) { Write-Warning $retained -WarningAction Continue }
+            } finally {
+                $global:LASTEXITCODE = $rc
             }
         }
         """;

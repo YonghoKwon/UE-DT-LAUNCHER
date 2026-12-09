@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Install an independently SHA-256-verified Linux x64 portable launcher."""
 
-import argparse
 from contextlib import contextmanager
 import gzip
 import hashlib
@@ -10,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import secrets
 import shlex
 import shutil
@@ -17,6 +17,11 @@ import stat
 import subprocess
 import sys
 import tarfile
+
+operator_error = runpy.run_path(str(Path(__file__).resolve().with_name("operator_error.py")))
+ArgumentParser = operator_error["ArgumentParser"]
+exit_code = operator_error["exit_code"]
+report = operator_error["report"]
 
 
 LAUNCHER = "UeDtLauncher"
@@ -453,8 +458,7 @@ def inside_launcher_slot(resolved):
 
 def run_launcher(arguments):
     if not arguments:
-        message("사용법: install-linux-portable.py --run <런처 경로> [런처 인수...]", sys.stderr)
-        return 2
+        return report("run", 2, reason="사용법: install-linux-portable.py --run <런처 경로> [런처 인수...]")
     env = dict(os.environ)
     try:
         requested = env.get("TMPDIR")
@@ -462,13 +466,11 @@ def run_launcher(arguments):
         if not requested or inside_launcher_slot(selected):
             selected = Path("/tmp").resolve()
         if inside_launcher_slot(selected) or not selected.is_dir() or not os.access(str(selected), os.W_OK | os.X_OK):
-            message("슬롯 밖에 쓰기 가능한 임시 폴더를 TMPDIR로 지정하세요.", sys.stderr)
-            return 1
+            return report("run", 1, reason="슬롯 밖에 쓰기 가능한 임시 폴더를 TMPDIR로 지정하세요.")
         env["TMPDIR"] = str(selected)
         os.execvpe(arguments[0], arguments, env)
     except (OSError, RuntimeError) as error:
-        message("런처를 시작하지 못했습니다. {}".format(error), sys.stderr)
-        return 1
+        return report("run", 1, reason="런처를 시작하지 못했습니다.", error=error)
 
 
 def print_next_steps(executable, config, configured, info, profile):
@@ -496,7 +498,7 @@ def print_next_steps(executable, config, configured, info, profile):
 def main():
     if sys.argv[1:2] == ["--run"]:
         return run_launcher(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__,
+    parser = ArgumentParser(description=__doc__,
         epilog="Use --run <launcher> [args...] to start a portable launcher with a slot-safe TMPDIR.")
     parser.add_argument("--archive", type=Path, required=True, help="approved Linux launcher tar.gz")
     parser.add_argument("--sha256", required=True, help="expected SHA-256 from an independently trusted source")
@@ -553,9 +555,11 @@ def main():
             message("이전 베이스 실행 파일: {}".format(directory / PREVIOUS))
         print_next_steps(directory / LAUNCHER, config, configured, info, profile)
         return 0
-    except (InstallError, OSError, ValueError, EOFError, tarfile.TarError, subprocess.SubprocessError) as error:
-        message("portable 설치 실패: {}".format(error), sys.stderr)
-        return 1
+    except (Exception, KeyboardInterrupt) as error:
+        rc = 130 if isinstance(error, KeyboardInterrupt) else 1
+        if isinstance(error, subprocess.CalledProcessError):
+            rc = exit_code(error.returncode)
+        return report("install", rc, error=error)
 
 
 if __name__ == "__main__":

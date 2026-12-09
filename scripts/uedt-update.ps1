@@ -1,18 +1,24 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Account,
-    [Parameter(Mandatory)][string]$Launcher,
-    [Parameter(Mandatory)][string]$Config,
-    [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$Commit
+    [string]$Account,
+    [string]$Launcher,
+    [string]$Config,
+    [string]$Version,
+    [string]$Commit
 )
 
+$writeUedtError = {
+    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args
+}
 $ErrorActionPreference = 'Stop'
-$stage = 'account'
+$stage = 'input'
 $rc = 1
 $log = '-'
 $configHandle = $null
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$identity = $null
+$stderr = $null
+$reason = ''
+$failure = $null
 
 function Get-OrdinaryFile([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path.Contains('"')) { throw '로컬 절대 경로를 지정하세요.' }
@@ -25,6 +31,12 @@ function Get-OrdinaryFile([string]$Path) {
 }
 
 try {
+    if (!$Account -or !$Launcher -or !$Config -or !$Version -or !$Commit) {
+        $rc = 2
+        throw '계정, 런처, 설정 파일, 버전과 커밋 값을 입력하세요.'
+    }
+    $stage = 'account'
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     if ($identity.Name -ine $Account) { throw '지정된 Windows 사용자로 로그인하세요.' }
     $stage = 'config'
     $Config = Get-OrdinaryFile $Config
@@ -77,15 +89,15 @@ try {
         default { 'verify' }
     }
     if ($stage -eq 'acl') {
-        [Console]::Error.WriteLine('승인 ZIP의 prepare-launcher-folder.ps1 관리자 준비 블록을 사용하세요.')
+        $reason = '승인 ZIP의 prepare-launcher-folder.ps1 관리자 준비 블록을 사용하세요.'
     }
 } catch {
+    $failure = $_
     if ($log -ne '-') { Add-Content -LiteralPath $log -Value $_.Exception.Message -ErrorAction SilentlyContinue }
-    else { [Console]::Error.WriteLine($_.Exception.Message) }
     if ($rc -eq 0) { $rc = 1 }
 } finally {
     if ($configHandle) { $configHandle.Dispose() }
-    $identity.Dispose()
+    if ($identity) { $identity.Dispose() }
 }
-Write-Output ('FAIL stage={0} rc={1} log="{2}"' -f $stage, $rc, $log)
+& $writeUedtError $stage $rc $log $reason $failure $stderr
 exit $rc

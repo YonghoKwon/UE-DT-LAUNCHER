@@ -147,6 +147,7 @@ if (args is ["--copy-update-doctor-command", var executable, var config])
     var clipboard = window.Clipboard ?? throw new InvalidOperationException("The fixture clipboard is unavailable.");
     await MainWindow.CopySupportTextAsync(clipboard, new TextBlock(),
         LauncherUpdateStartup.BuildDoctorCommand(executable, config), "업데이트 진단 명령을");
+    CliErrors.ConfigureRedirectedConsole();
     Console.WriteLine(await clipboard.TryGetTextAsync());
     return 0;
 }

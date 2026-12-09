@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run the active Linux launcher's cleanup command with its own terminal prompts.
+set -u
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+_uedt_error_python=$here/operator_error.py
+[[ -r $here/operator-error.sh ]] || { share=$(mktemp -- /tmp/uedt-missing.XXXXXXXX.share.log 2>/dev/null) || share=-; if [[ $share != - ]]; then printf "%s\n" "원인: 도우미 파일 없음" >"$share"; fi; printf '%s\n' '===== 오류 =====' '단계: log-clean   종료 코드: 127' '원인: 도우미 파일 없음' "로그: $share" "경로: $here/operator-error.sh" '===== 끝 =====' >&2; exit 127; }
+source "$here/operator-error.sh"
+
+launcher=${1:-}
+if [[ $launcher != /* || ! -f $launcher || ! -x $launcher ]]; then
+    uedt_error log-clean 2 - '활성 Linux 런처의 실행 가능한 절대 경로를 지정하세요.'
+    exit 2
+fi
+shift
+"$launcher" log clean "$@"
+rc=$?
+if (( rc == 126 || rc == 127 )); then
+    uedt_error log-clean "$rc" - '런처를 시작할 수 없습니다. 실행 권한과 호환성을 확인하세요.'
+fi
+exit "$rc"

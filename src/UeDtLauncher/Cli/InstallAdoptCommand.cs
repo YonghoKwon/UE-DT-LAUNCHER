@@ -161,7 +161,12 @@ public static partial class Program
             var issues = await PortableInstallAudit.VerifyAsync(config, signed, token);
             Console.WriteLine($"{(issues.Count == 0 ? "OK" : "FAIL")} path={AdoptionDisplayPath(destination)} version={version}");
             if (issues.Count == 0) return 0;
-            foreach (var issue in issues) Console.WriteLine(AdoptionSingleLine(issue));
+            foreach (var issue in issues)
+            {
+                var line = AdoptionSingleLine(issue);
+                Console.WriteLine(line);
+                if (OperatorTerminalLog.Enabled) OperatorTerminalLog.WriteFailure(DiagnosticRedactor.Redact(line));
+            }
             Console.WriteLine("앱을 종료하고 추가 파일을 보관한 뒤 표시된 버전의 설치를 점검해 주세요.");
             return 1;
         }
@@ -169,6 +174,7 @@ public static partial class Program
         {
             var detail = AdoptionFailureDetail(error);
             Console.WriteLine($"FAIL path={(destination is null ? "-" : AdoptionDisplayPath(destination))} version={version ?? "-"} · {detail}");
+            OperatorTerminalLog.WriteFailure(detail);
             return error is CliArgumentException arguments ? arguments.ExitCode : token.IsCancellationRequested ? 130 : 1;
         }
     }

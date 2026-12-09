@@ -17,6 +17,7 @@
     <InternalsVisibleTo Include="LauncherUpdateTrialFixture" />
     <AvaloniaResource Include="Assets/Launcher.ico;Assets/LauncherHeader.png" />
     <AvaloniaResource Include="Assets/Tray/*.ico" />
+    <EmbeddedResource Include="../../scripts/operator-error.ps1" LogicalName="UeDtLauncher.OperatorError.ps1" />
   </ItemGroup>
 
   <ItemGroup>

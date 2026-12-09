@@ -57,8 +57,7 @@ internal static class LogCleanupCommand
             {
                 if (Console.IsInputRedirected)
                 {
-                    result.WriteLine("FAIL reason=terminal-required log=-");
-                    return 2;
+                    return ReportFailure(2, "대화형 터미널에서 다시 실행하고 삭제 목록을 확인하세요.");
                 }
                 Console.Error.Write("표시된 로그 파일을 삭제할까요? [y/N] ");
                 Console.Error.Flush();
@@ -74,14 +73,62 @@ internal static class LogCleanupCommand
         catch (Exception error) when (LogFileCleanup.Inaccessible(error) ||
             error is System.Text.Json.JsonException or PlatformNotSupportedException or InvalidOperationException)
         {
-            Console.Error.WriteLine(error switch
+            return ReportFailure(1, error switch
             {
                 ArgumentException => Help,
                 LogFileCleanup.BoundaryException boundary => boundary.Message,
                 _ => "설정, 경로와 쓰기 권한 또는 진행 중인 작업을 확인하세요."
             });
-            result.WriteLine("FAIL reason=log-clean log=-");
-            return 1;
         }
+    }
+
+    private static int ReportFailure(int code, string reason)
+    {
+        var safe = DiagnosticRedactor.Redact(reason);
+        if (OperatorTerminalLog.Enabled)
+        {
+            OperatorTerminalLog.WriteFailure(safe);
+            return code;
+        }
+        if (Environment.GetEnvironmentVariable("UEDT_OPERATOR_PARENT") == "1")
+        {
+            Console.Error.WriteLine(safe);
+            return code;
+        }
+        var line = string.Join(' ', safe.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+        line = string.Concat(line.Where(character => !char.IsControl(character) &&
+            char.GetUnicodeCategory(character) != UnicodeCategory.Format));
+        if (line.Length > 200) line = line[..199] + "…";
+        string? log = null;
+        try
+        {
+            var temp = Path.GetTempPath();
+            var name = $"uedt-log-clean-error-{Guid.NewGuid():N}";
+            var path = OperatingSystem.IsWindows() ? Path.Combine(temp, name, "error.log") : Path.Combine(temp, name + ".log");
+            LauncherSlotPaths.CheckWrite(path);
+            foreach (var destination in new[] { path, path + ".share.log" })
+            {
+                using var stream = OperatingSystem.IsWindows()
+                    ? WindowsPortableStorage.CreatePrivateLog(destination)
+                    : new FileStream(destination, new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                    });
+                using var writer = new StreamWriter(stream);
+                writer.WriteLine(safe);
+            }
+            log = path + ".share.log";
+        }
+        catch (Exception error) when (LogFileCleanup.Inaccessible(error) || error is NotSupportedException)
+        {
+            // The console still reports the original error when no log can be written.
+        }
+        Console.Error.WriteLine("===== 오류 (이 부분을 복사해서 전달) =====");
+        Console.Error.WriteLine($"단계: log-clean   종료 코드: {code}");
+        Console.Error.WriteLine($"원인: {line}");
+        Console.Error.WriteLine($"로그: {log ?? "기록할 수 없습니다."}");
+        Console.Error.WriteLine("===== 끝 =====");
+        return code;
     }
 }

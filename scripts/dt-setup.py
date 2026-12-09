@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Unprivileged installer for the port-80 request-signature deployment."""
 
-import argparse
 import base64
 import contextlib
 import errno
@@ -25,12 +24,16 @@ import tempfile
 import time
 import uuid
 import warnings
+from operator_error import ArgumentParser, exception_lines, exit_code, report
 from dt_setup_guard import (SetupError, UUID, catalog_schemas, identity, need, process_stamp,
                             read_control, recognized_store, version_path)
 
 BASE = Path("/dt")
 DEFAULT_OPERATOR = "uedt-distribution"
-OPERATOR = pwd.getpwuid(os.getuid())
+try:
+    OPERATOR = pwd.getpwuid(os.getuid())
+except KeyError as error:
+    sys.exit(report("account", 1, reason="등록된 비root 운영 계정으로 로그인하세요.", error=error))
 CONTROL = BASE / ".dt-setup"
 STATE = CONTROL / "state.json"
 PENDING = CONTROL / "pending.json"
@@ -411,8 +414,10 @@ def check(config, state, bundle, recovery=False):
             result = operation()
             print("PASS {:<16} {}".format(label, result or ""))
         except (SetupError, OSError, ValueError, subprocess.SubprocessError) as error:
-            failures.append(label)
-            print("FAIL {:<16} {}".format(label, error))
+            reason = next(exception_lines(error))
+            if isinstance(error, SetupError):
+                reason = str(error)
+            failures.append("{} · {}".format(label, reason))
 
     def os_check():
         release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines()
@@ -485,7 +490,9 @@ def check(config, state, bundle, recovery=False):
     row("Backend :18500", backend)
     row("Boot", boot)
     row("Bundle", lambda: bundle[0])
-    return not failures
+    if failures:
+        raise SetupError("\n".join(failures))
+    return True
 
 
 def service_active(mode):
@@ -1299,7 +1306,9 @@ def verify(config, state, quick=False):
     print("{} Disk /dt {:.2f}% used, {} bytes available, largest ZIP {} bytes{}".format(
         levels[status], disk_report["usedPercent"], disk_report["freeBytes"], disk_report["largestZipBytes"],
         " ({})".format(", ".join(disk_report["reasons"])) if disk_report["reasons"] else ""))
-    return status != "critical"
+    if status == "critical":
+        raise SetupError("Disk /dt capacity is critical. " + ", ".join(disk_report["reasons"]))
+    return True
 
 
 def read_key_file(path, modes):
@@ -1545,7 +1554,7 @@ def interrupted(signum, frame):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = ArgumentParser()
     parser.add_argument("operation", choices=("check", "install", "admin-request", "verify",
                                               "update", "rollback", "key-backup", "key-verify", "key-restore"))
     parser.add_argument("--config", type=Path, default=BUNDLE / "dt-setup.conf")
@@ -1656,9 +1665,11 @@ def run(args, key_command):
                 managed_paths(config, state)
                 rollback(state, site_selection)
         return 0
-    except (SetupError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        print("FAIL {}".format(error), file=sys.stderr)
-        return 1
+    except (Exception, KeyboardInterrupt) as error:
+        rc = 130 if isinstance(error, KeyboardInterrupt) else 1
+        if isinstance(error, subprocess.CalledProcessError):
+            rc = exit_code(error.returncode)
+        return report(args.operation, rc, error=error)
 
 
 if __name__ == "__main__":
