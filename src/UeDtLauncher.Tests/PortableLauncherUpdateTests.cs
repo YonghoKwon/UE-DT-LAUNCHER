@@ -190,12 +190,22 @@ public sealed class PortableLauncherUpdateTests
     [InlineData("wrong-range")]
     [InlineData("wrong-length")]
     [InlineData("validator-changed")]
+    [InlineData("signed-206")]
+    [InlineData("signed-validator-changed")]
     public async Task InterruptedTransferResumesOrRestartsWithoutPublishingPartialBytes(string scenario)
     {
         using var fixture = new Fixture();
+        using var requestKey = scenario.StartsWith("signed-", StringComparison.Ordinal)
+            ? ECDsa.Create(ECCurve.NamedCurves.nistP256) : null;
+        if (requestKey is not null)
+        {
+            scenario = scenario["signed-".Length..];
+            fixture.Config.SchemaVersion = 3;
+            fixture.Config.Security.AuthenticationMode = "request-signature-v1";
+        }
         using var cancel = new CancellationTokenSource();
         byte[] payload = [1, 2, 3, 4, 5];
-        using var interrupted = fixture.Client(null, cancel, generalPayload: payload, fileResponse: (_, _) =>
+        using var interrupted = fixture.Client(null, cancel, generalPayload: payload, requestKey: requestKey, fileResponse: (_, _) =>
             TransferResponse(HttpStatusCode.OK, new StreamContent(new InterruptAfterPrefix(payload[..2], cancel)), payload.Length));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             fixture.Update.StageAsync(fixture.Config, "1.0.0", cancel.Token, interrupted));
@@ -204,14 +214,14 @@ public sealed class PortableLauncherUpdateTests
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var offsets = new List<long?>();
-        using var resumed = fixture.Client(null, deadline, generalPayload: payload, fileResponse: (request, name) =>
+        using var resumed = fixture.Client(null, deadline, generalPayload: payload, requestKey: requestKey, fileResponse: (request, name) =>
         {
             if (name != fixture.Update.ExecutableName) return null;
             var offset = request.Headers.Range?.Ranges.Single().From;
             offsets.Add(offset);
             if (offset is null || scenario == "200")
                 return TransferResponse(HttpStatusCode.OK, new ByteArrayContent(payload), payload.Length);
-            Assert.Equal("\"release\"", request.Headers.IfRange?.EntityTag?.Tag);
+            Assert.Null(request.Headers.IfRange);
             if (scenario == "416") return new(HttpStatusCode.RequestedRangeNotSatisfiable);
             var response = TransferResponse(HttpStatusCode.PartialContent, new ByteArrayContent(payload[2..]),
                 scenario == "wrong-length" ? 2 : 3, scenario == "validator-changed" ? "\"changed\"" : "\"release\"");
@@ -399,6 +409,74 @@ public sealed class PortableLauncherUpdateTests
         Assert.Equal("manifest-verification", Assert.Single(fixture.Update.ReadState().Failures!).Reason);
         using var healthy = fixture.Client(null, deadline, "2.0.1");
         Assert.Equal(LauncherUpdateReason.Ready, await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, healthy));
+    }
+
+    [Theory]
+    [InlineData("manifest-sha")]
+    [InlineData("manifest-duplicate")]
+    public async Task SignedMalformedManifestRejectsTheCandidateBeforeDownloading(string problem)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = fixture.Client(problem, deadline,
+            fileResponse: (_, _) => throw new InvalidOperationException("Unexpected payload request."));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        Assert.Equal(LauncherUpdateReason.CandidateRejected,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        Assert.Equal("manifest-verification", Assert.Single(fixture.Update.ReadState().Failures!).Reason);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task UnavailableLocalManifestKeyLeavesTheCandidateEligibleAfterRestoringTheKey(bool alreadyPending, bool malformed)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        fixture.Config.SchemaVersion = 3;
+        var catalogKey = fixture.Config.Security.TrustedSigningKeys[0];
+        var manifestKey = new TrustedSigningKey { KeyId = "manifest", PublicKeyPath = Path.Combine(fixture.Root, "manifest.pem") };
+        fixture.Config.Security.TrustedSigningKeys.Add(manifestKey);
+        using var client = fixture.Client(null, deadline, signingKeyId: manifestKey.KeyId);
+        Task<LauncherUpdateReason> Stage() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client);
+        if (alreadyPending)
+        {
+            File.Copy(catalogKey.PublicKeyPath, manifestKey.PublicKeyPath);
+            Assert.Equal(LauncherUpdateReason.Ready, await Stage());
+            File.Delete(manifestKey.PublicKeyPath);
+        }
+        if (malformed) File.WriteAllText(manifestKey.PublicKeyPath, "replaceable local key");
+        var state = fixture.Update.ReadState();
+        var unavailable = await Assert.ThrowsAsync<SigningKeyMismatchException>(Stage);
+        Assert.True(unavailable.LocalKeyUnavailable);
+        if (state.Pending is { } pending)
+        {
+            unavailable = await Assert.ThrowsAsync<SigningKeyMismatchException>(() =>
+                LauncherUpdateStartup.VerifyAutoApplyCandidateAsync(fixture.Update, fixture.Config, state, pending, deadline.Token));
+            Assert.True(unavailable.LocalKeyUnavailable);
+        }
+        Assert.Equal(state, fixture.Update.ReadState());
+        File.Copy(catalogKey.PublicKeyPath, manifestKey.PublicKeyPath, overwrite: true);
+        Assert.Equal(LauncherUpdateReason.Ready, await Stage());
+    }
+
+    [Fact]
+    public async Task AutoApplyRejectsASignedCandidateThatCannotUseTheRegisteredShortcut()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = fixture.Client(null, deadline, generalPayload: [1, 2, 3]);
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        var state = fixture.Update.ReadState();
+        Assert.False(await LauncherUpdateStartup.VerifyAutoApplyCandidateAsync(fixture.Update, fixture.Config,
+            state, state.Pending!, deadline.Token));
+        var rejected = fixture.Update.ReadState();
+        Assert.Null(rejected.Pending);
+        Assert.Null(fixture.Update.AutoApplyPending(rejected));
+        Assert.Equal(PortableLauncherUpdate.ShortcutIncompatibleReason, Assert.Single(rejected.Failures!).Reason);
     }
 
     [Theory]
@@ -1945,7 +2023,8 @@ public sealed class PortableLauncherUpdateTests
 
         public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version,
             byte[]? generalPayload = null, Stream? stalledPayload = null,
-            Func<HttpRequestMessage, string, HttpResponseMessage?>? fileResponse = null)
+            Func<HttpRequestMessage, string, HttpResponseMessage?>? fileResponse = null,
+            ECDsa? requestKey = null, string signingKeyId = "fixture")
         {
             var releasePath = $"/releases/ue-dt-launcher/prod/stable/{version}/{PlatformId}/";
             var entry = Update.ExecutableName;
@@ -1958,14 +2037,17 @@ public sealed class PortableLauncherUpdateTests
                 [entry] = generalPayload ?? [1], [developer] = [2],
                 [descriptor] = JsonSerializer.SerializeToUtf8Bytes(new LauncherPayloadBuild(version, commit, info, info), JsonFiles.Options)
             };
+            var manifestFiles = files.Select(file => new ManifestFile
+            {
+                Path = file.Key, Size = file.Value.Length,
+                Sha256 = failure == "manifest-sha" ? "invalid" : Convert.ToHexString(SHA256.HashData(file.Value))
+            }).ToList();
+            if (failure == "manifest-duplicate") manifestFiles.Add(manifestFiles[0]);
             var manifest = Json(new LauncherManifest
             {
                 AppId = PortableLauncherUpdate.Project, Platform = PlatformId, Version = version, EntryPoint = entry,
                 BaseUrl = Origin + releasePath + "files",
-                Files = files.Select(file => new ManifestFile
-                {
-                    Path = file.Key, Size = file.Value.Length, Sha256 = Convert.ToHexString(SHA256.HashData(file.Value))
-                }).ToList()
+                Files = manifestFiles
             });
             var catalog = Json(new DistributionCatalog
             {
@@ -1987,18 +2069,36 @@ public sealed class PortableLauncherUpdateTests
             });
             var envelope = new DistributionEnvelope(Convert.ToBase64String(Encoding.UTF8.GetBytes(catalog)),
                 Sign(failure == "catalog-signature" ? "wrong catalog" : catalog));
-            return new HttpClient(new ResponseHttp(request =>
+            var transport = new ResponseHttp(request =>
             {
                 var path = request.RequestUri!.AbsolutePath;
-                static HttpResponseMessage Ok(HttpContent content) => new(HttpStatusCode.OK) { Content = content };
+                HttpResponseMessage Ok(HttpContent content) => new(HttpStatusCode.OK) { Content = content, RequestMessage = request };
+                var responseEnvelope = envelope;
+                const string challenge = "portable-update-fixture";
+                if (requestKey is not null)
+                {
+                    if (path == "/api/v1/auth/challenge") return Ok(new StringContent(Json(new AuthChallenge(challenge))));
+                    Assert.DoesNotContain(request.Headers, header => header.Key.StartsWith("If-", StringComparison.OrdinalIgnoreCase));
+                    var range = request.Headers.Range?.ToString();
+                    var proof = RequestSignatures.Parse(request.Headers.GetValues("Signature-Input").Single(),
+                        request.Method.Method, RequestSignatures.Target(request.RequestUri), range is not null);
+                    Assert.True(RequestSignatures.Verify(proof, request.Headers.GetValues(RequestSignatures.ChallengeHeader).Single(),
+                        range, request.Headers.GetValues("Signature").Single(), requestKey.ExportSubjectPublicKeyInfoPem()));
+                    if (path == "/api/v1/catalog")
+                    {
+                        var hash = ResumeCache.Digest(catalog);
+                        var binding = Sign(Encoding.UTF8.GetString(RequestSignatures.BindingBytes(proof, hash)));
+                        responseEnvelope = envelope with { RequestBinding = new(proof.KeyId, proof.Nonce, proof.Method, proof.TargetUri, hash, binding) };
+                    }
+                }
                 if (path == "/api/v1/catalog") return failure == "catalog-denied"
                     ? throw new HttpRequestException("Fixture response", null, HttpStatusCode.Forbidden)
-                    : Ok(new StringContent(Json(envelope)));
+                    : Ok(new StringContent(Json(responseEnvelope)));
                 if (path == releasePath + "manifest.json") return failure == "manifest-missing"
                     ? throw new HttpRequestException("Fixture response", null, HttpStatusCode.NotFound)
                     : Ok(new StringContent(manifest));
                 if (path == releasePath + "manifest.json.sig")
-                    return Ok(new StringContent(Sign(failure == "manifest-signature" ? "wrong manifest" : manifest)));
+                    return Ok(new StringContent(Sign(failure == "manifest-signature" ? "wrong manifest" : manifest, signingKeyId)));
                 var name = path[(path.LastIndexOf('/') + 1)..];
                 if (fileResponse?.Invoke(request, name) is { } response) return response;
                 if (failure == "download-error")
@@ -2011,12 +2111,14 @@ public sealed class PortableLauncherUpdateTests
                     cancel.Token.ThrowIfCancellationRequested();
                 }
                 return Ok(new ByteArrayContent(name == entry && failure == "file-hash" ? [7] : files[name]));
-            }));
+            });
+            return new HttpClient(requestKey is null ? transport :
+                new DeviceSignatureHandler(Config, transport, new(1, "portable-fixture", requestKey.ExportPkcs8PrivateKeyPem())));
         }
 
-        internal string Sign(string value) => Json(new DetachedSignatureEnvelope
+        internal string Sign(string value, string keyId = "fixture") => Json(new DetachedSignatureEnvelope
         {
-            KeyId = "fixture", Signature = Convert.ToBase64String(_key.SignData(Encoding.UTF8.GetBytes(value), HashAlgorithmName.SHA256))
+            KeyId = keyId, Signature = Convert.ToBase64String(_key.SignData(Encoding.UTF8.GetBytes(value), HashAlgorithmName.SHA256))
         });
         private static string Json<T>(T value) => JsonSerializer.Serialize(value, JsonFiles.Options);
 

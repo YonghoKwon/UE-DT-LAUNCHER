@@ -107,9 +107,9 @@ internal sealed partial class PortableLauncherUpdate
             request.Headers.AcceptEncoding.ParseAdd("identity");
             if (offset > 0)
             {
+                // The existing signed request profile covers Range. Compare the server's
+                // validator before appending instead of sending a conditional request header.
                 request.Headers.Range = new RangeHeaderValue(offset, null);
-                if (savedValidator!.Length > 0 && !savedValidator.StartsWith("W/", StringComparison.Ordinal))
-                    request.Headers.IfRange = RangeConditionHeaderValue.Parse(savedValidator);
             }
 
             Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellation) =>
@@ -228,10 +228,11 @@ internal sealed partial class PortableLauncherUpdate
     }
 
     private static bool IsManifestIntegrityFailure(Exception error) =>
+        error is not SigningKeyMismatchException { LocalKeyUnavailable: true } &&
         error is CryptographicException or InvalidDataException or JsonException or FormatException or DecoderFallbackException;
 
     internal static bool IsSlotIntegrityFailure(Exception error) => IsManifestIntegrityFailure(error) ||
-        error is FileNotFoundException or DirectoryNotFoundException or LauncherUpdateSlotInventoryException;
+        error is LauncherUpdateSlotInventoryException;
 
     private sealed class TransferInterruptedException(string message, Exception? inner = null) : IOException(message, inner);
 }

@@ -471,8 +471,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
                 catch (Exception error) when (IsManifestIntegrityFailure(error) || error is LauncherUpdateSlotInventoryException)
                 {
                     token.ThrowIfCancellationRequested();
-                    DeleteTransfer(paths, cacheName, attemptName, attemptIdentity);
                     Reject(state, slot, "payload-verification");
+                    try { DeleteTransfer(paths, cacheName, attemptName, attemptIdentity); }
+                    catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
                     throw;
                 }
             }
@@ -553,15 +554,20 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
 
     private void VerifySlotFiles(string directory)
     {
-        var expected = new HashSet<string>([General, Developer, BuildFile, "manifest.json", "manifest.sig"], StringComparer.Ordinal);
-        foreach (var file in Directory.EnumerateFileSystemEntries(directory))
+        try
         {
-            if (!expected.Remove(Path.GetFileName(file)) ||
-                (File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            var expected = new HashSet<string>([General, Developer, BuildFile, "manifest.json", "manifest.sig"], StringComparer.Ordinal);
+            foreach (var file in Directory.EnumerateFileSystemEntries(directory))
+            {
+                if (!expected.Remove(Path.GetFileName(file)) ||
+                    (File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    throw new LauncherUpdateSlotInventoryException();
+            }
+            if (expected.Count != 0)
                 throw new LauncherUpdateSlotInventoryException();
         }
-        if (expected.Count != 0)
-            throw new LauncherUpdateSlotInventoryException();
+        catch (IOException error) when (DeviceAuthenticationDiagnostics.IsMissing(error))
+        { throw new LauncherUpdateSlotInventoryException(); }
     }
 
     internal string Executable(LauncherUpdateSlot slot) => PathFor(VersionsDirectory, SlotName(slot), ExecutableName);
@@ -724,7 +730,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
             ?? throw new InvalidDataException("Launcher manifest was empty.");
         if (manifest.Files is null || manifest.Files.Any(file => file is null))
             throw new InvalidDataException("Launcher manifest file inventory is missing.");
-        LauncherEngine.ValidateManifest(manifest);
+        try { LauncherEngine.ValidateManifest(manifest); }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        { throw new InvalidDataException("Launcher manifest file metadata is invalid.", error); }
         if (manifest.AppId != Project || manifest.Version != version || manifest.Channel != "stable" ||
             manifest.Platform != platform || manifest.EntryPoint != General || manifest.Files.Count != 3 ||
             !manifest.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal).SetEquals([General, Developer, BuildFile]) ||

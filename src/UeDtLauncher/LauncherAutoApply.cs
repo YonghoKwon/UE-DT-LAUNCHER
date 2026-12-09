@@ -35,15 +35,13 @@ internal static partial class LauncherUpdateStartup
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
                 try
                 {
-                    return await VerifyAutoApplyCandidateAsync(update, config, state, pending, timeout.Token).ConfigureAwait(false)
-                        ? pending : null;
+                    if (await VerifyAutoApplyCandidateAsync(update, config, state, pending, timeout.Token).ConfigureAwait(false))
+                        return pending;
                 }
-                catch (Exception error) when (PortableLauncherUpdate.IsSlotIntegrityFailure(error))
-                {
-                    Volatile.Write(ref _verifiedForAutoApply, null);
-                    if (update.Notice is { } notice) SetStageNotice(new(notice));
-                    return null;
-                }
+                catch (Exception error) when (PortableLauncherUpdate.IsSlotIntegrityFailure(error)) { }
+                Volatile.Write(ref _verifiedForAutoApply, null);
+                if (update.Notice is { } notice) SetStageNotice(new(notice));
+                return null;
             }
         }
         catch (Exception error) when (Expected(error)) { return null; }
@@ -53,7 +51,10 @@ internal static partial class LauncherUpdateStartup
         LauncherUpdateState state, LauncherUpdateSlot pending, CancellationToken token)
     {
         await update.VerifyStagedCandidateAsync(config, state, pending, token).ConfigureAwait(false);
-        return CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut: true);
+        if (CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut: true)) return true;
+        token.ThrowIfCancellationRequested();
+        update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason);
+        return false;
     }
 
     [SupportedOSPlatform("windows")]
