@@ -41,6 +41,91 @@ $CheckLogDir = Split-Path -Parent $Zip
 같은 PowerShell에서 아래 블록으로 EXE를 검증하고 교체합니다. 현재 기본 EXE는 백업 파일에 보존됩니다. 원복이 승인되면 이어지는 복원 블록을 같은 PowerShell에서 실행합니다.
 
 ```powershell
+$writeUedtError = {
+param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
+      [System.Management.Automation.ErrorRecord]$Failure, [string]$DetailLog)
+
+$utf8 = [Text.UTF8Encoding]::new($false)
+function Protect-UedtText([string]$Text) {
+    $fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
+    $Text = $Text -replace '\x1b\[[0-?]*[ -/]*[@-~]', ''
+    $Text = [regex]::Replace($Text, '\\u00([2-7][a-fA-F0-9])', {
+        param($escape)
+        [string][char][Convert]::ToInt32($escape.Groups[1].Value, 16)
+    })
+    $Text = $Text -replace '(?is)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)', '<redacted-private-key>'
+    $option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(?:"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|[^\s]+)'
+    $Text = $Text -replace $option, '$1<redacted>'
+    $Text = $Text -replace ('(?im)(\b(?:' + $fields + ')\b["'']?[ \t]*[:=])[ \t]*(?:\r?\n[ \t]*)?[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*'), '$1 <redacted>'
+    $Text = $Text -replace '(?i)\bbearer[ \t]+\S+', 'Bearer <redacted>'
+    $Text -replace '(?i)((?:https?|wss?|ftp)://)[^/@\s]+@', '$1<redacted>@'
+}
+
+function Read-UedtLog([string]$Path) {
+    if (!$Path -or $Path -eq '-') { return }
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (!$item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            [IO.File]::ReadAllText($item.FullName, $utf8)
+        }
+    } catch {}
+}
+
+function Write-UedtPrivateLog([string]$Path, [string]$Text) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity.User, 'FullControl', 'Allow'))
+        $stream = [IO.FileStream]::new($Path, 'CreateNew', 'WriteData', 'None', 4096, 'None', $acl)
+        try {
+            $bytes = $utf8.GetBytes($Text)
+            $stream.Write($bytes, 0, $bytes.Length)
+        } finally { $stream.Dispose() }
+    } finally { $identity.Dispose() }
+}
+
+function Limit-UedtLine([string]$Line) {
+    $Line = ($Line -replace '\p{C}', ' ').Trim()
+    if ($Line.Length -gt 200) { return ($Line.Substring(0, 199) + '…') }
+    $Line
+}
+
+$original = Read-UedtLog $Log
+$details = if ($DetailLog) { Read-UedtLog $DetailLog } else { $original }
+if ($Failure) {
+    $exception = $Failure.Exception.GetBaseException()
+    $exceptionText = '{0}: {1}' -f $exception.GetType().Name, $exception.Message
+    if (!$Reason) { $Reason = $exceptionText }
+    $details = $details + "`n" + $exceptionText
+}
+$lines = @((Protect-UedtText $details) -split '\r?\n' | ForEach-Object { Limit-UedtLine $_ } |
+    Where-Object { $_ -and $_ -notmatch '^(?:[\w-]+ rc=|exit )-?\d+$' } | Select-Object -Last 10)
+$cause = if ($Reason) { (Protect-UedtText $Reason) -split '\r?\n' | Select-Object -First 1 } else { $lines | Select-Object -Last 1 }
+if (!$cause) { $cause = '표시할 세부 원인이 없습니다.' }
+$cause = Limit-UedtLine $cause
+
+$share = '전달용 로그를 기록할 수 없습니다.'
+try {
+    if ($null -eq $original) {
+        $Log = Join-Path ([IO.Path]::GetTempPath()) ('uedt-operator-error-' + [guid]::NewGuid().ToString('N') + '.log')
+        $original = (@($cause) + $lines -join [Environment]::NewLine)
+        Write-UedtPrivateLog $Log $original
+    }
+    $path = [IO.Path]::GetFullPath($Log) + '.share.log'
+    Write-UedtPrivateLog $path (Protect-UedtText $original)
+    $share = $path -replace '\p{C}', ' '
+} catch {}
+
+$block = @('===== 오류 (이 부분을 복사해서 전달) =====',
+    "단계: $Stage   종료 코드: $Code", "원인: $cause") + @($lines | Where-Object { $_ -cne $cause }) +
+    @("로그: $share", '===== 끝 =====')
+$previousEncoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = $utf8
+    [Console]::Error.WriteLine(($block -join [Environment]::NewLine))
+} finally { [Console]::OutputEncoding = $previousEncoding }
+}
 function New-LauncherCheckLog($Name) {
     Join-Path $CheckLogDir ($Name + '-' + [guid]::NewGuid().ToString('N') + '.log') -ErrorAction Stop
 }
@@ -56,10 +141,13 @@ function Read-LauncherSlotState {
     }
     $State
 }
-function Write-LauncherCheckFailure($Failure, $Log) {
-    if ($Log) { $Failure | Out-String | Add-Content -LiteralPath $Log -Encoding utf8 -ErrorAction SilentlyContinue }
-    $Message = ($Failure.Exception.Message -split '[\r\n]+')[0]
-    if ($Log) { "❌ $Message · $Log" } else { "❌ $Message" }
+function Write-LauncherCheckFailure($Failure, $Log, $Stage) {
+    $rc = if ($Failure.Exception.Data.Contains('UedtExitCode')) { [int]$Failure.Exception.Data['UedtExitCode'] } else { 1 }
+    $detail = $Failure.Exception.Data['UedtDetailLog']
+    try {
+        if ($Log) { $Failure | Out-String | Add-Content -LiteralPath $Log -Encoding utf8 -ErrorAction SilentlyContinue }
+        & $writeUedtError $Stage $rc $Log '' $Failure $detail
+    } finally { $global:LASTEXITCODE = $rc }
 }
 ```
 
@@ -70,7 +158,12 @@ function Read-LauncherBuild($Exe, $Name) {
     $Out = Join-Path $Work "$Name.json"
     $Err = Join-Path $Work "$Name.err.log"
     $Process = Start-Process -FilePath $Exe -ArgumentList '--build-info' -Wait -PassThru -RedirectStandardOutput $Out -RedirectStandardError $Err
-    if ($Process.ExitCode -ne 0) { throw "$Name --build-info 실패. $Err" }
+    if ($Process.ExitCode -ne 0) {
+        $failure = [InvalidOperationException]::new("$Name --build-info 실패.")
+        $failure.Data['UedtExitCode'] = $Process.ExitCode
+        $failure.Data['UedtDetailLog'] = $Err
+        throw $failure
+    }
     Get-Content -Raw -LiteralPath $Out -Encoding UTF8 | ConvertFrom-Json
 }
 function Assert-LauncherClosed {
@@ -146,12 +239,13 @@ try {
             "✅ $V EXE 교체 · 백업 $Backup · $ReplaceLog"
         }
         $VerifiedDirectHash = $CandidateHash
+    $global:LASTEXITCODE = 0
     } finally {
         $env:TEMP = $OldTemp
         $env:TMP = $OldTmp
         $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $OldBundle
     }
-} catch { Write-LauncherCheckFailure $_ $ReplaceLog } finally { $ErrorActionPreference = $PreviousErrorAction }
+} catch { Write-LauncherCheckFailure $_ $ReplaceLog replace } finally { $ErrorActionPreference = $PreviousErrorAction }
 ```
 
 **정상**은 `✅ EXE 교체`와 `UeDtLauncher.exe.<이전버전>.bak`, 또는 기본 EXE와 후보의 해시가 같을 때의 `✅ 이미 최신`입니다. 이미 최신이면 기본 EXE를 그대로 두고 백업도 만들지 않습니다. 기존 바로가기로 다시 실행하고 **설정 → 정보**에서 버전을 확인한 뒤 활성판 확인 또는 같은 설정의 온라인 진단을 같은 PowerShell에서 실행합니다. 이미 실행 중이라고 나오면 트레이로 돌아가 종료합니다. 해시·쓰기 권한 오류는 ZIP과 실제 사용자 경로를 확인합니다. 교체한 EXE의 시작이나 연결이 실패하고 복구가 승인되면 완전히 종료한 후 아래를 같은 PowerShell에서 실행합니다. 이전 파일을 복구하고 교체했던 파일도 보존합니다.
@@ -175,7 +269,8 @@ try {
         Add-Content -LiteralPath $RestoreLog -Encoding utf8
     if ($AfterCurrent -ne $BeforeBackup -or $AfterSaved -ne $BeforeCurrent) { throw '복원 후 두 EXE의 해시를 확인하세요.' }
     "✅ 이전 EXE 복원 · $RestoreLog"
-} catch { Write-LauncherCheckFailure $_ $RestoreLog }
+    $global:LASTEXITCODE = 0
+} catch { Write-LauncherCheckFailure $_ $RestoreLog restore }
 ```
 
 복원 후 같은 바로가기로 시작해 **설정 → 정보**와 **연결 진단**을 확인합니다. 자동 업데이트 슬롯은 이 EXE 복원과 별개입니다. 이전 버전으로 돌아가지 않거나 다시 목표 버전이 준비되면 배포 운영자가 4단계의 권장판과 진단 로그를 확인합니다.

@@ -252,7 +252,7 @@ def linux_cleanup(version, commit):
     uedt_error active-path 1 - '검증된 활성 런처 경로를 찾지 못했습니다.'
     exit 1
   fi
-  "$active" log clean --config "$config"
+  uedt_run log-clean "$active" log clean --config "$config"
 )""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD))
 
 

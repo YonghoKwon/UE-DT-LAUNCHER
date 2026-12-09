@@ -862,7 +862,7 @@ public sealed class PortableLauncherUpdateTests
                 $zipAssignment.Right.Expression.StringConstantType.ToString() -ne '{{expectedType}}' -or
                 $zipAssignment.Right.Expression.Value -cne $originalZip) { exit 7 }
             $placeholderResult = @(& ($script.GetScriptBlock()))
-            if ($placeholderResult.Count -ne 1 -or $placeholderResult[0] -notlike 'FAIL *') { exit 4 }
+            if ($placeholderResult.Count -ne 0 -or $global:LASTEXITCODE -ne 1) { exit 4 }
             $grantAssignment = $script.Find({
                 param($node)
                 $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$unsafeGrant'
@@ -907,16 +907,25 @@ public sealed class PortableLauncherUpdateTests
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                     Convert.ToBase64String(Encoding.Unicode.GetBytes(parser)) })
-            info.ArgumentList.Add(arg);
-        using var process = Process.Start(info)!;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
-        var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
-        await process.WaitForExitAsync(deadline.Token);
-        Assert.True(process.ExitCode == 0, $"Windows PowerShell exited {process.ExitCode}. {await stderr}");
-        Assert.Equal("OK", (await stdout).Trim());
+        var harness = Path.Combine(Path.GetTempPath(), $"uedt-ps51-{Guid.NewGuid():N}.ps1");
+        try
+        {
+            File.WriteAllText(harness, parser, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", harness })
+                info.ArgumentList.Add(arg);
+            info.StandardErrorEncoding = Encoding.UTF8;
+            using var process = Process.Start(info)!;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+            await process.WaitForExitAsync(deadline.Token);
+            var diagnostic = await stderr;
+            Assert.True(process.ExitCode == 0, $"Windows PowerShell exited {process.ExitCode}. {diagnostic}");
+            Assert.Contains("단계: prepare-folder   종료 코드: 1", diagnostic);
+            Assert.Contains(".share.log", diagnostic);
+            Assert.Equal("OK", (await stdout).Trim());
+        }
+        finally { File.Delete(harness); }
     }
 
     [Fact]

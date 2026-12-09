@@ -37,25 +37,25 @@ def write_json(path, value):
 
 def package_bash_blocks(package):
     blocks = re.findall(r"```bash\n(.*?)\n```", package, re.S)
-    assert len(blocks) == 13 and blocks[0].endswith("\nuedt_package_step values || :")
+    assert len(blocks) == 13 and blocks[0].endswith("\nuedt_package_step values && :")
     def prompt(message, variable, stage):
-        return ("read -r -p '{}' {} || {{ UEDT_EXIT_CODE=$?; {}=; "
-                "uedt_error {} \"$UEDT_EXIT_CODE\" - '입력이 끝났습니다.'; }}").format(
+        return ("{{ read -r -p '{}' {} || {{ UEDT_EXIT_CODE=$?; {}=; "
+                "uedt_error {} \"$UEDT_EXIT_CODE\" - '입력이 끝났습니다.'; uedt_status \"$UEDT_EXIT_CODE\"; }}; }} && :").format(
                     message, variable, variable, stage)
 
     assert blocks[1:] == [
         prompt("접수 폴더명 SHA-256 입력: ", "package_intake_confirmation", "intake"),
-        "uedt_package_step intake || :",
+        "uedt_package_step intake && :",
         prompt("접수 로그의 jobId: ", "package_job", "approve"),
-        "uedt_package_step approve || :",
-        "uedt_package_step preview || :",
+        "uedt_package_step approve && :",
+        "uedt_package_step preview && :",
         prompt("확인한 릴리스 ID를 승격 뒤에 입력: ", "package_confirmation", "promote"),
-        "uedt_package_step promote || :",
-        "uedt_package_step verify || :",
-        "uedt_package_step rollback-preview || :",
+        "uedt_package_step promote && :",
+        "uedt_package_step verify && :",
+        "uedt_package_step rollback-preview && :",
         prompt("복구 뒤에 이전 릴리스 ID 입력: ", "package_rollback_confirmation", "rollback"),
-        "uedt_package_step rollback || :",
-        "uedt_package_step verify || :",
+        "uedt_package_step rollback && :",
+        "uedt_package_step verify && :",
     ], "3D package guide block order differs"
     return blocks
 
@@ -275,28 +275,32 @@ def check_linux_blocks(base, public):
         stage = re.search(r"uedt_run (enroll-prepare|enroll-finish|doctor|run) ", command)[1]
         result = subprocess.run(["bash", "-c", 'launcher=$1\n' + command, "_", str(fake)], env=env,
                                 capture_output=True, encoding="utf-8")
-        assert result.returncode == 47 and "입력 파일 없음" in result.stderr and "guide-fixture-secret" not in result.stderr
-        assert "guide-fixture-secret" in operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
+        assert result.returncode == 47 and result.stderr.startswith(
+            "Authorization: Basic guide-fixture-secret\n입력 파일 없음\n")
+        assert "guide-fixture-secret" not in result.stderr.split("===== 오류", 1)[1]
+        assert "guide-fixture-secret" not in operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
 
 
 def check_package_failures(base, blocks):
     home = base / "package-failure-home"
     home.mkdir(exist_ok=True)
     env = dict(os.environ, HOME=str(home))
-    prefix = blocks[0].rsplit("\nuedt_package_step values || :", 1)[0]
+    prefix = blocks[0].rsplit("\nuedt_package_step values && :", 1)[0]
     shim = """\nuedt_package_run() {
   printf '%s\\n' 'Authorization: Basic fixture-package-secret' '외부 명령 오류' >&2
   return 47
 }
 """
     for stage in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
-        command = prefix + shim + 'set -e\nuedt_package_step ' + stage + ' || :\nprintf "still here: %s\\n" "$UEDT_EXIT_CODE"'
+        command = prefix + shim + 'set -e\nuedt_package_step ' + stage + ' && :\nprintf "still here: %s\\n" "$?"'
         run = subprocess.run(["bash", "-c", command], env=env, capture_output=True, encoding="utf-8")
         assert run.returncode == 0 and run.stdout == "still here: 47\n", run
         assert "fixture-package-secret" not in run.stderr and "외부 명령 오류" in run.stderr, run
         log = operator_error(run.stderr, stage, 47)
-        assert log.parent == home and "fixture-package-secret" in log.read_text(encoding="utf-8")
-    eof = subprocess.run(["bash", "-c", prefix + "\nset -e\n" + blocks[1] + '\nprintf "%s\\n" "$UEDT_EXIT_CODE"'],
+        assert log.parent == home and "fixture-package-secret" not in log.read_text(encoding="utf-8")
+        original = log.with_name(log.name.removesuffix(".share.log"))
+        assert "fixture-package-secret" in original.read_text(encoding="utf-8")
+    eof = subprocess.run(["bash", "-c", prefix + "\nset -e\n" + blocks[1] + '\nprintf "%s\\n" "$?"'],
                          env=env, input="", capture_output=True, encoding="utf-8")
     assert eof.returncode == 0 and eof.stdout == "1\n", eof
     operator_error(eof.stderr, "intake", 1)

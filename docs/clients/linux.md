@@ -17,6 +17,8 @@ config="$HOME/uedt/pc/launcher.config.json"
 profile="$install_dir/company-enrollment.json"
 destination="$HOME/uedt/apps-new"
 runner="$(pwd)/run-linux-portable.sh"
+_uedt_error_python="$(pwd)/operator_error.py"
+source ./operator-error.sh
 uedt() { sh "$runner" "$launcher" "$@"; }
 ```
 
@@ -24,23 +26,23 @@ uedt() { sh "$runner" "$launcher" "$@"; }
 
 ## 설치와 실행
 
-**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`, `run-linux-portable.sh`를 준비합니다. 설치기는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 설치기의 기본 위치를 사용할 경우 해당 폴더의 사용자 소유·쓰기 권한을 먼저 확인하세요.
+**Linux 사용자 / x86-64 PC 터미널**. 승인된 외부 해시와 대조한 `launcher-linux-x64.zip`을 풀어 `launcher-linux-x64.tar.gz`, `launcher-linux-x64.tar.gz.sha256`, `install-linux-portable.py`, `run-linux-portable.sh`, `operator-error.sh`, `operator_error.py`를 같은 폴더에 준비합니다. 설치기는 Python 3, glibc 2.28 이상과 ELF 검사용 `readelf`를 요구합니다. 아래 예시는 홈의 사용자 전용 디렉터리를 사용합니다. 설치기의 기본 위치를 사용할 경우 해당 폴더의 사용자 소유·쓰기 권한을 먼저 확인하세요.
 
 신규 등록은 서버에서 받은 `company-enrollment.json`을 실행 파일 옆에 둡니다. 새 PC나 새 설정으로 다시 등록하는 경우에는 [PC 등록](../enrollment.md#완전히-새로-등록하는-경우)의 이름과 요청 절차를 사용합니다. 상단 값 블록을 실행한 동일 Bash에서 다음 한 줄로 승인 해시를 입력합니다.
 
 ```bash
-read -r -p '승인된 내부 tar.gz의 SHA-256: ' sha
+{ read -r -p '승인된 내부 tar.gz의 SHA-256: ' sha || { rc=$?; uedt_error install "$rc" - '입력이 끝났습니다.'; (exit "$rc"); }; } && :
 ```
 
 ```bash
-python3 "$installer" --archive "$archive" --sha256 "$sha" \
-  --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile"
+uedt_python install "$installer" --archive "$archive" --sha256 "$sha" \
+  --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile" && :
 ```
 
 스크립트는 승인된 해시, 아카이브 구조·ELF·기동과 지정 설정을 확인하고 런처를 준비합니다. 등록 전이면 표시된 `enroll prepare`와 `enroll finish`를 순서대로 사용하세요. [PC 등록](../enrollment.md#portable-등록)에서 실제 적용·완료 순서를 설명합니다. 이미 등록된 PC는 기존 설정을 지정하고 등록 프로필 인수를 생략할 수 있습니다. 쓰기 권한 문제는 사용자 전용 경로에서 해결하세요. 옵션 `--fix-permissions`는 지원 범위 내에서 설치 폴더 권한을 줄이고, `--allow-shared-dir`는 승인된 공유 폴더를 유지하는 별도 선택입니다. 해시·의존성·소유권 검사가 실패하면 같은 입력을 덮어쓰기 전에 원인을 확인합니다.
 
 ```bash
-uedt run --config "$config"
+uedt run --config "$config" && :
 ```
 
 `✅ 런처 준비` 또는 `❌ 설치 실패`를 실행 결과와 로그 경로로 기록합니다. 서명된 Catalog와 권장 버전을 조회한 뒤 설치를 준비하고 프로그램을 실행합니다. 설치까지만 확인하려면 `--no-launch`를 추가합니다. CLI 진행에 파일 수·바이트, 검증 준비·적용, 429 대기가 표시됩니다. 429의 남은 시간은 마지막 이벤트 기준입니다. 계속된 429, 권장 버전 미지정, 실행 권한 오류는 [문제 해결](../troubleshooting.md)을 참고하세요.
@@ -167,7 +169,7 @@ Portable을 터미널에서 실행하면 다운로드 백분율은 해당 파일
 
 등록 계정으로 로그인한 뒤 생성 가이드 3장의 값 세팅 블록과 괄호로 묶인 업데이트 블록을 순서대로 실행합니다. 두 번째 실행은 첫 실행이 성공했을 때 진행합니다. 기본 런처의 `--active-launcher-path --config`가 확인한 실행 파일에서 `update-check`를 호출합니다. [운영 반영 순서](../operations/company-update-guide.md#linux와-windows-런처-확인)
 
-성공 줄은 `OK active=… doctor=ok log=…`, 실패 줄은 `FAIL stage=… rc=… log=…`입니다. 그룹 또는 다른 사용자가 쓸 수 있는 상위 폴더는 root 소유의 sticky 공유 조상을 제외하면 차단합니다. 자신의 폴더는 안내된 권한 수정 명령을 실행하고, 다른 소유자의 폴더는 관리자에게 안내를 전달하세요.
+성공하면 `OK active=… doctor=ok log=…`가 나옵니다. 실패하면 오류 묶음과 표시된 전달용 로그를 전달하세요. 그룹 또는 다른 사용자가 쓸 수 있는 상위 폴더는 root 소유의 sticky 공유 조상을 제외하면 차단합니다. 자신의 폴더는 안내된 권한 수정 명령을 실행하고, 다른 소유자의 폴더는 관리자에게 안내를 전달하세요.
 
 같은 사용자·경로에서 `run`을 정상 완료하면, 권한 있는 PC는 새 런처를 검증해 준비하고 다음 시작에서 확인 후 적용합니다. 터미널의 표준 오류에 준비 완료와 적용 결과가 나타납니다. 확인에 실패하면 같은 설정으로 `uedt doctor --online --config "$config" --format text`를 실행해 마지막 확인 시각과 이유를 확인하세요.
 

@@ -194,6 +194,10 @@ def render(version, tag, commit, records, site=None):
     uedt_error prepare 1 - '승인 번들의 도구 준비 블록부터 실행하세요.'
     exit 1
   fi
+  if ! [[ -r "${{tool%/*}}/site_values.py" && -r "${{tool%/*}}/operator_error.py" ]]; then
+    uedt_error prepare 1 - '동봉 모듈을 확인하고 도구 준비 블록을 다시 실행하세요.'
+    exit 1
+  fi
   if ! command -v python3 >/dev/null; then
     uedt_error "$stage" 127 - '서버에 Python 3를 준비하세요.'
     exit 127

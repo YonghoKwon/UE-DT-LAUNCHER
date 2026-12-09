@@ -3,6 +3,7 @@
 from importlib import import_module
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,8 +31,9 @@ SECRET_LINES = [
     "https://operator:" + SECRETS[7] + "@example.invalid/",
     r'{"passw\u006frd":"' + SECRETS[8] + '"}',
     "openssl -passin pass:" + SECRETS[9],
-    "passphrase:",
+    "--token",
     SECRETS[10],
+    "--password 'fixture-pass with spaces' token=fixture-token",
 ]
 
 
@@ -39,11 +41,13 @@ def call(args, rc, stage, env, diagnostic=None):
     run = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
     assert run.returncode == rc, (args, run.returncode, run.stdout, run.stderr)
     output = run.stderr.decode("utf-8")
-    for secret in SECRETS:
-        assert secret not in output and secret.encode("utf-8") not in run.stdout, secret
+    block = output.split("===== 오류 (이 부분을 복사해서 전달) =====", 1)[-1]
     if diagnostic:
         assert diagnostic in output, output
     path = operator_error(output, stage, rc)
+    shared = path.read_text(encoding="utf-8")
+    for secret in SECRETS:
+        assert secret not in block and secret not in shared, secret
     if os.name != "nt":
         assert path.stat().st_mode & 0o777 == 0o600, path
     return run.stdout
@@ -60,8 +64,10 @@ def linux(root, env, detail):
     protected_env = dict(env, TMPDIR=str(protected_tmp))
     call([sys.executable, "-B", str(SCRIPTS / "install-linux-portable.py"), "--run"],
          2, "run", protected_env, "사용법")
-    call(["bash", "-c", helpers + '\nuedt_run subprocess "$@"', "_", sys.executable, str(fake), str(detail)],
+    call(["bash", "-c", helpers + '\n"$1" "$2" "$3"; rc=$?; uedt_error subprocess "$rc" "$3"; exit "$rc"',
+          "_", sys.executable, str(fake), str(detail)],
          47, "subprocess", protected_env, "핵심 오류")
+    assert "<redacted>" in detail.with_name(detail.name + ".share.log").read_text(encoding="utf-8")
     assert not any(protected_tmp.iterdir()), "Error reporting modified the launcher slot"
     call(["bash", "-c", helpers + '\nuedt_run denied "$1"', "_", str(detail)], 126, "denied", env)
     call([sys.executable, "-B", str(SCRIPTS / "install-linux-portable.py"), "--archive", str(root / "absent.tar.gz"),
@@ -84,16 +90,44 @@ def linux(root, env, detail):
     call(["bash", str(bundle / "tools/uedt-check-env")], 1, "server-values", env, "SITE_CONFIG")
     call(["bash", str(bundle / "dt-setup.sh"), "check", "--config", str(root / "absent.conf")],
          1, "check", env, "FileNotFoundError")
+    helper_path = bundle / "operator_error.py"
+    parked = helper_path.with_suffix(".fixture")
+    helper_path.rename(str(parked))
+    try:
+        call(["bash", str(bundle / "dt-setup.sh"), "verify"], 1, "verify", env, "Python 오류 표시")
+    finally:
+        parked.rename(str(helper_path))
     call(["bash", str(bundle / "prepare-server-bundle.sh")], 1, "prepare", env, "승인된 SHA-256")
     call([sys.executable, "-I", "-B", str(bundle / "update-site.py"), "preflight", "--site-values",
           str(root / "absent.json"), "--expect", "1.1.7", "a" * 64], 2, "values", env, "값 세팅 블록")
     call([sys.executable, "-B", str(bundle / "tools/uedt-clean-logs")], 1, "log-clean", env, "설치된 배포 서버")
     launcher_scripts = root / "portable"
     launcher_scripts.mkdir()
-    for name in ("uedt-clean-logs", "operator-error.sh", "operator_error.py"):
+    for name in ("uedt-clean-logs", "operator-error.sh", "operator_error.py", "run-linux-portable.sh"):
         (launcher_scripts / name).write_bytes((SCRIPTS / name).read_bytes().replace(b"\r\n", b"\n"))
     call(["bash", str(launcher_scripts / "uedt-clean-logs"), str(root / "absent-launcher")],
          2, "log-clean", env, "활성 Linux 런처")
+    runner = str(launcher_scripts / "run-linux-portable.sh")
+    call(["sh", runner], 2, "run", env, "사용법")
+    call(["sh", runner, str(root / "absent-launcher")], 2, "run", env, "설치기와 동봉")
+    without_python = root / "no-python"
+    without_python.mkdir()
+    for name in ("bash", "dirname", "mktemp", "readlink"):
+        (without_python / name).symlink_to(shutil.which(name))
+    call(["/bin/sh", runner, str(root / "absent-launcher")], 127, "run",
+         dict(env, PATH=str(without_python)), "Python 오류 표시")
+
+    (launcher_scripts / "install-linux-portable.py").write_bytes((SCRIPTS / "install-linux-portable.py").read_bytes())
+    success = root / "success"
+    payload = b'{"name":"quoted\\u0022text"}\n'
+    success.write_bytes(b"#!/bin/sh\nprintf '%s\\n' '" + payload.rstrip() + b"'\nprintf 'note\\n' >&2\n")
+    success.chmod(0o700)
+    old = subprocess.run([str(success)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    new = subprocess.run(["sh", runner, str(success)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    import json
+    assert (new.returncode, new.stdout, new.stderr) == (old.returncode, old.stdout, old.stderr)
+    assert new.stdout == payload and json.loads(new.stdout)["name"] == 'quoted"text'
+    check_unterminated_prompt(root, runner, env)
 
     step = root / "site-step.py"
     step.write_text(
@@ -110,6 +144,28 @@ def linux(root, env, detail):
     paste = guide.linux_update("1.1.7", "a" * 40)
     call(["bash", "-c", paste], 2, "values", dict(env, HOME=str(root)), "값 세팅 블록")
     interactive_bash(paste, dict(env, HOME=str(root)), "values", 2)
+    interactive_bash('source "$UEDT_CHECK_FIXTURE" && :', dict(env, UEDT_CHECK_FIXTURE=str(bundle / "tools/uedt-check-env")),
+                     "server-values", 1)
+
+
+def check_unterminated_prompt(root, runner, env):
+    import pty
+    import select
+    prompt = root / "prompt"
+    prompt.write_text("#!/bin/sh\nprintf 'answer now> ' >&2\nread -r answer\n[ \"$answer\" = yes ]\n", encoding="ascii")
+    prompt.chmod(0o700)
+    master, slave = pty.openpty()
+    with subprocess.Popen(["sh", runner, str(prompt)], stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
+        os.close(slave)
+        try:
+            assert select.select([master], [], [], 5)[0], "Prompt was delayed"
+            assert b"answer now> " in os.read(master, 1024)
+            os.write(master, b"yes\n")
+            assert proc.wait(timeout=5) == 0
+        finally:
+            os.close(master)
+            if proc.poll() is None:
+                proc.kill()
 
 
 def interactive_bash(block, env, stage, code):
@@ -127,7 +183,7 @@ def interactive_bash(block, env, stage, code):
     flags = termios.tcgetattr(terminal)
     flags[3] &= ~termios.ECHO
     termios.tcsetattr(terminal, termios.TCSANOW, flags)
-    commands = ("set -e\n" + block + '\n[[ $- == *e* ]]\nprintf "SESSION-ALIVE:%s\\n" "$UEDT_EXIT_CODE"\nexit\n')
+    commands = ("set -e\n" + block + '\nobserved=$?\n[[ $- == *e* ]]\nprintf "SESSION-ALIVE:%s\\n" "$observed"\nexit\n')
     pending = iter(commands.encode("utf-8").splitlines(keepends=True))
     output = bytearray()
     deadline = time.monotonic() + 20
@@ -173,6 +229,13 @@ def windows(root, env, detail):
     windows_env = dict(env, UEDT_ERROR_LOG=str(detail), UEDT_ERROR_HELPER=str(SCRIPTS / "operator-error.ps1"))
     powershell = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     call([*powershell, str(script)], 47, "verify", windows_env, "핵심 오류")
+    # A collision forces the copy to fail. The wrapper still returns the child code.
+    shared = detail.with_name(detail.name + ".share.log")
+    saved = shared.read_bytes()
+    blocked = subprocess.run([*powershell, str(script)], env=windows_env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    assert blocked.returncode == 47 and "전달용 로그를 기록할 수 없습니다." in blocked.stderr.decode("utf-8")
+    assert shared.read_bytes() == saved
     # The release ZIP carries the helper inline. The checked-in script loads
     # the same implementation by its full sibling path.
     for name in ("operator-error.ps1", "uedt-update.ps1", "prepare-launcher-folder.ps1"):

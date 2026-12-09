@@ -63,7 +63,7 @@ profile_out="$HOME/profile-out/company-enrollment.json"
 2. **운영자 / 같은 폴더**. 사용자 systemd 배치에서는 관리자에게 사용자 bus와 linger 상태를 확인합니다. 지원되는 crond 예비안은 부팅 방식과 로그를 별도로 인수합니다. `check`에서 디스크 사용률 70%부터 경고하고 85%에서 중단합니다. 권한, 설치 공간, XFS, 포트, 무결성 오류를 해소한 뒤 실행하세요.
 
    ```bash
-   ./dt-setup.sh check && ./dt-setup.sh install && ./dt-setup.sh admin-request
+   { ./dt-setup.sh check && ./dt-setup.sh install && ./dt-setup.sh admin-request; } && :
    ```
 
    정상 설치는 이전 정적 자료를 보존하고 백엔드 Catalog의 미인증 401을 확인합니다. `admin-request`가 출력한 인계서를 nginx 담당자에게 전달합니다.
@@ -76,7 +76,7 @@ profile_out="$HOME/profile-out/company-enrollment.json"
 4. **운영자 / 설치 번들 폴더**. 공개 origin 및 loopback Catalog 미인증 401, 서명 challenge, 정적 경로가 모드에 맞는지 확인합니다. 이후 [PC 등록](../enrollment.md)을 진행합니다. 콘솔의 등록 요청 받은 편지함은 운영 계정의 `~/uedt-enroll`이며, 서버 JSON의 `consoleEnrollmentInbox`에서 지정할 수 있습니다.
 
    ```bash
-   ./dt-setup.sh verify
+   ./dt-setup.sh verify && :
    ```
 
    사용자 unit은 `journalctl --user -u ue-dt-distribution.service`, crond는 `/dt/.dt-setup/cron.log`로 확인합니다. 설치 도구로 배치한 서버 CLI의 crash 보고서는 `/dt/config/distribution-logs/`에 저장됩니다. 재부팅·실제 PC 인증·Range는 [운영 인수](operational-acceptance.md)에서 기록합니다.
@@ -98,9 +98,9 @@ profile_out="$HOME/profile-out/company-enrollment.json"
 ```bash
 # 이 PC에 맞게 바꿀 값
 config=/dt/config-approved/dt-setup-cutover.conf
-./dt-setup.sh admin-request --config "$config"
+./dt-setup.sh admin-request --config "$config" && :
 # nginx 담당자가 적용 및 reload를 완료한 뒤 실행
-./dt-setup.sh verify --config "$config"
+./dt-setup.sh verify --config "$config" && :
 ```
 
 전환 후 동일한 클라이언트 위치에서 이전 정적 URL마다 응답 코드를 기록합니다. 아래 명령은 본문과 자격을 출력하지 않습니다. 등록 PC의 서명 경로는 [Windows의 연결 진단](../clients/windows.md#연결-점검)이나 [Linux의 목록 조회](../clients/linux.md#허용-배포와-설치-상태-조회) 후 승인된 설치 입력으로 확인합니다.
@@ -127,7 +127,7 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$leg
 config=/dt/config-approved/dt-setup.conf
 ./dt-setup.sh check --config "$config" &&
   ./dt-setup.sh update --config "$config" &&
-  ./dt-setup.sh verify --config "$config"
+  ./dt-setup.sh verify --config "$config" && :
 ```
 
 정상 결과는 `/dt/publish/dt-current`가 새 서버·CLI 쌍을 가리키고 공개·내부 조회가 통과하는 상태입니다. 각 명령은 상세 출력 뒤에 `dt-setup check · 성공`처럼 결과를 한 줄로 표시합니다. 실패하면 앞선 상세 결과에서 원인을 확인하세요. 시작 또는 loopback 확인 실패 시 설치기가 직전 게시본과 서비스를 복구합니다. 설치 journal이 남았다면 기록을 보존하고 현재 설치에 사용한 번들의 `install`로 정상화한 뒤 새 작업을 다시 판단합니다.
@@ -136,7 +136,7 @@ config=/dt/config-approved/dt-setup.conf
 
 ```bash
 ./dt-setup.sh rollback --config "$config" &&
-  ./dt-setup.sh verify --config "$config"
+  ./dt-setup.sh verify --config "$config" && :
 ```
 
 위 연결 명령은 **게시본 업데이트 원복**에서 사용합니다. 첫 설치 원복의 성공 판정은 이전 서비스·정적 경로 복귀입니다. 형식이 맞지 않는 후보는 서비스 중지 전에 거부됩니다. 오류가 나면 더 오래된 바이너리를 직접 가리키기 전에 활성 서버의 형식과 journal을 확인합니다.

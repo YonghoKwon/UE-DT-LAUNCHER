@@ -413,7 +413,7 @@ def main():
             assert result.returncode == rc, (result.returncode, lines, result.stderr)
             if rc:
                 assert not lines, lines
-                assert operator_error(result.stderr, "verify", rc).name == "verify.log"
+                assert operator_error(result.stderr, "verify", rc).name == "verify.log.share.log"
             else:
                 assert not result.stderr and len(lines) == 1 and lines[0].startswith(
                     "OK active=" + version + " doctor=ok log="), (lines, result.stderr)
@@ -429,7 +429,7 @@ def main():
                                                         UEDT_FIXTURE_LAUNCHER=str(blocked / launcher.name)))
             lines = result.stdout.decode("utf-8-sig", errors="replace").splitlines()
             assert result.returncode == 4 and not lines, (result.returncode, lines, result.stderr)
-            assert operator_error(result.stderr, "acl", 4).name == "verify.log"
+            assert operator_error(result.stderr, "acl", 4).name == "verify.log.share.log"
             assert b"prepare-launcher-folder.ps1" in result.stderr
         finally:
             subprocess.run(["icacls.exe", str(blocked), "/remove:g", users], capture_output=True, check=True)

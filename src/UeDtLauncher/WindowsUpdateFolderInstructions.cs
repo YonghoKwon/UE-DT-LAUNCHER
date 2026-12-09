@@ -28,6 +28,8 @@ internal static class WindowsUpdateFolderInstructions
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
             $workCreated = $false
+            $rc = 1
+            {{OperatorPowerShell.FailureReporter}}
             try {
                 if ($expected -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'Release ZIP의 SHA-256 값을 입력하세요.' }
                 if ([string]::IsNullOrWhiteSpace($zip) -or $zip -eq '{{ZipPlaceholder}}' -or $zip -match '[\p{Cc}\u2028\u2029]') {
@@ -70,8 +72,10 @@ internal static class WindowsUpdateFolderInstructions
                 try {
                     Expand-Archive -LiteralPath $copy -DestinationPath $expanded
                     $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
-                    $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
-                    if ($LASTEXITCODE -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
+                    $global:LASTEXITCODE = $null
+                    & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account
+                    if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
+                    if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
                 } finally {
                     Pop-Location
                 }
@@ -87,8 +91,10 @@ internal static class WindowsUpdateFolderInstructions
                 }
                 Write-Output 'OK'
             } catch {
-                $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work } else { '' }
-                Write-Output ('FAIL ' + ($_.Exception.GetBaseException().Message -replace '[\r\n]+', ' ') + $retained)
+                $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work }
+                & $writeUedtError 'prepare-folder' $rc '-' $retained $_
+            } finally {
+                $global:LASTEXITCODE = $rc
             }
         }
         """;

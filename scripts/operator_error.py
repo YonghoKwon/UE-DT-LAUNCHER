@@ -5,6 +5,7 @@ from collections import deque
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -15,20 +16,32 @@ import unicodedata
 # Match the sensitive fields in DiagnosticRedactor and the backup tools'
 # passphrase/signing-key vocabulary. Drop the rest of an assignment line:
 # child processes may print malformed JSON or unquoted values containing spaces.
-SENSITIVE = re.compile(
-    r"""(?i)\b(?:[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?"""
-    r"""|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호)\b["']?[ \t]*[:=]"""
-)
-SECRET_OPTION = re.compile(
-    r"(?i)--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)\b"
-    r"|(?<!\S)-pass(?:in|out)\b"
-)
-PEM_START = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", re.I)
-PEM_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----", re.I)
-PRIVATE_JSON = re.compile(r"""(?i)["'](?:private[-_]?key(?:pem)?|signing[-_]?key)["']\s*:""")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 JSON_KEY_ESCAPE = re.compile(r"\\u00([2-7][a-fA-F0-9])")
 UNKNOWN = "표시할 세부 원인이 없습니다."
+
+_SECRET_NAME = (r"[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)"
+                r"(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호")
+_FIELD = re.compile(
+    r"""(?im)(\b(?:%s)\b["']?[ \t]*[:=])[ \t]*(?:\r?\n[ \t]*)?[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*"""
+    % _SECRET_NAME
+)
+_OPTION = re.compile(
+    r"""(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|"""
+    r"""(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+)"""
+)
+_PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:"
+                  r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\Z)", re.I)
+
+
+def mask_text(value):
+    value = ANSI.sub("", value)
+    value = JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), value)
+    value = _PEM.sub("<redacted-private-key>", value)
+    value = _OPTION.sub(r"\1<redacted>", value)
+    value = _FIELD.sub(r"\1 <redacted>", value)
+    value = re.sub(r"(?i)\bbearer[ \t]+\S+", "Bearer <redacted>", value)
+    return re.sub(r"(?i)((?:https?|wss?|ftp)://)[^/@\s]+@", r"\1<redacted>@", value)
 
 
 def readable(line):
@@ -37,37 +50,9 @@ def readable(line):
 
 
 def redacted(lines):
-    private = False
-    continuation = False
     in_traceback = False
     frame = None
-    for raw in lines:
-        line = ANSI.sub("", raw.rstrip("\r\n"))
-        # Malformed/partially written JSON logs can still escape field names.
-        line = JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), line)
-        if private:
-            if PEM_END.search(line):
-                private = False
-            continue
-        if PEM_START.search(line):
-            yield "<redacted-private-key>"
-            private = not PEM_END.search(line)
-            continue
-        if continuation == "next" or (continuation and line[:1].isspace()):
-            continuation = True
-            continue
-        continuation = False
-        # Structured private-key values can span multiple lines. Suppress the
-        # remaining details instead of guessing where an incomplete value ends.
-        if PRIVATE_JSON.search(line):
-            yield "<redacted-private-key>"
-            return
-        match = SENSITIVE.search(line) or SECRET_OPTION.search(line)
-        if match:
-            continuation = True if line[match.end():].strip() else "next"
-            line = line[:match.start()] + "<redacted>"
-        line = re.sub(r"(?i)\bbearer[ \t]+\S+", "Bearer <redacted>", line)
-        line = re.sub(r"(?i)((?:https?|wss?|ftp)://)[^/@\s]+@", r"\1<redacted>@", line)
+    for line in mask_text("\n".join(line.rstrip("\r\n") for line in lines)).splitlines():
         if line.startswith("Traceback (most recent call last):"):
             in_traceback = True
             frame = None
@@ -114,7 +99,7 @@ def exception_lines(error):
 
 
 def write_utf8(lines):
-    text = "\n".join(lines) + "\n"
+    text = "\n" + "\n".join(lines) + "\n"
     if hasattr(sys.stderr, "buffer"):
         sys.stderr.flush()
         sys.stderr.buffer.write(text.encode("utf-8", errors="replace"))
@@ -137,36 +122,61 @@ def failure_log(lines):
         return None
 
 
+def read_log(path):
+    if not path or path == "-":
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as source:
+            if stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return source.read()
+    except OSError:
+        pass
+    return None
+
+
+def share_log(log, text):
+    if not log:
+        return None
+    try:
+        path = os.path.abspath(log) + ".share.log"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as stream:
+            stream.write(mask_text(text))
+        return path
+    except OSError:
+        return None
+
+
 def report(stage, rc, log=None, reason=None, error=None, detail_log=None, offset=0):
     evidence = []
     if error is not None:
         evidence = list(redacted(exception_lines(error)))
     details = deque(maxlen=10)
-    source = detail_log or log
-    if source and source != "-":
-        try:
-            with open(source, encoding="utf-8", errors="replace") as stream:
-                stream.seek(offset)
-                for line in redacted(stream):
-                    if not re.fullmatch(r"(?:[\w-]+ rc=|exit )-?\d+", line) and not line.startswith(
-                            ("===== ", "단계: ", "로그: ")):
-                        details.append(short(line))
-        except OSError:
-            pass
+    original = read_log(log)
+    source = read_log(detail_log) if detail_log else original
+    if source:
+        tail = source.encode("utf-8")[offset:].decode("utf-8", errors="replace")
+        for line in redacted(tail.splitlines()):
+            if not re.fullmatch(r"(?:[\w-]+ rc=|exit )-?\d+", line) and not line.startswith(
+                    ("===== ", "단계: ", "로그: ")):
+                details.append(short(line))
     if evidence:
         details.extend(map(short, evidence))
     if reason:
         cause = next(redacted(reason.splitlines()), UNKNOWN)
     else:
         cause = evidence[0] if evidence else (details[-1] if details else UNKNOWN)
-    if not log or log == "-" or not os.path.isfile(log):
+    if original is None:
         log = failure_log([stage, cause, *details])
+        original = read_log(log)
+    share = share_log(log, original) if original is not None else None
     write_utf8([
         "===== 오류 (이 부분을 복사해서 전달) =====",
         "단계: {}   종료 코드: {}".format(stage, rc),
         "원인: " + short(cause),
         *(line for line in details if line != short(cause)),
-        "로그: " + (readable(os.path.abspath(log)) if log else "기록할 수 없습니다."),
+        "로그: " + (readable(share) if share else "전달용 로그를 기록할 수 없습니다."),
         "===== 끝 =====",
     ])
     return rc

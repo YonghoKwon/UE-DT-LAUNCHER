@@ -477,8 +477,24 @@ internal static partial class LauncherUpdateStartup
         // Only the ASCII Base64 alphabet enters PowerShell's parser. The decoded paths are arguments.
         static string PathArgument(string value) =>
             $"([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(value))}')))";
-        return $"& {PathArgument(executable)} --powershell doctor --online --config {PathArgument(config)} --format text" +
-            " | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Out-Host";
+        return $$"""
+        & {
+            {{OperatorPowerShell.FailureReporter}}
+            $exe = {{PathArgument(executable)}}
+            $rc = 127
+            try {
+                if (![IO.File]::Exists($exe)) { throw '업데이트 진단 실행 파일을 찾을 수 없습니다.' }
+                $global:LASTEXITCODE = $null
+                & $exe --powershell doctor --online --config {{PathArgument(config)}} --format text |
+                    ForEach-Object { ConvertFrom-Json -InputObject $_ } | Out-Host
+                if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
+                if ($rc -ne 0) { & $writeUedtError 'doctor' $rc '-' '온라인 진단의 실행 결과를 확인하세요.' }
+            } catch {
+                if ($null -ne $global:LASTEXITCODE -and [IO.File]::Exists($exe)) { $rc = $global:LASTEXITCODE }
+                & $writeUedtError 'doctor' $rc '-' '' $_
+            } finally { $global:LASTEXITCODE = $rc }
+        }
+        """;
     }
 
     internal static void EndStaging() =>

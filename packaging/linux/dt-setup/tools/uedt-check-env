@@ -60,11 +60,10 @@ _uedt_check_env() {
     printf '✅ 서버 값 점검 · SITE_HEAD=%q\n' "$head"
 }
 
-UEDT_EXIT_CODE=0
-uedt_run server-values _uedt_check_env || UEDT_EXIT_CODE=$?
-unset -f _uedt_check_env _uedt_check_env_validate uedt_run uedt_error _uedt_render_error uedt_status uedt_paste
-unset _uedt_error_python
-if (( UEDT_EXIT_CODE != 0 )); then
-    if [[ $- == *i* && $- == *e* ]]; then return 0; fi
-    return "$UEDT_EXIT_CODE" 2>/dev/null || exit "$UEDT_EXIT_CODE"
-fi
+{
+    UEDT_EXIT_CODE=0
+    uedt_run server-values _uedt_check_env || UEDT_EXIT_CODE=$?
+    unset -f _uedt_check_env _uedt_check_env_validate uedt_run uedt_error _uedt_render_error uedt_status uedt_setup
+    unset _uedt_error_python
+    (exit "$UEDT_EXIT_CODE")
+} && :

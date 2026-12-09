@@ -96,15 +96,19 @@ internal static class LogCleanupCommand
             var name = $"uedt-log-clean-error-{Guid.NewGuid():N}";
             var path = OperatingSystem.IsWindows() ? Path.Combine(temp, name, "error.log") : Path.Combine(temp, name + ".log");
             LauncherSlotPaths.CheckWrite(path);
-            using var stream = OperatingSystem.IsWindows()
-                ? WindowsPortableStorage.CreatePrivateLog(path)
-                : new FileStream(path, new FileStreamOptions
-                {
-                    Mode = FileMode.CreateNew, Access = FileAccess.Write,
-                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
-                });
-            using (var writer = new StreamWriter(stream)) writer.WriteLine(safe);
-            log = path;
+            foreach (var destination in new[] { path, path + ".share.log" })
+            {
+                using var stream = OperatingSystem.IsWindows()
+                    ? WindowsPortableStorage.CreatePrivateLog(destination)
+                    : new FileStream(destination, new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                    });
+                using var writer = new StreamWriter(stream);
+                writer.WriteLine(safe);
+            }
+            log = path + ".share.log";
         }
         catch (Exception error) when (LogFileCleanup.Inaccessible(error) || error is NotSupportedException)
         {

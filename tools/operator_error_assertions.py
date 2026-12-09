@@ -20,5 +20,5 @@ def operator_error(output, stage, rc):
     assert len(block[2][len("원인: "):]) <= 200 and all(len(line) <= 200 for line in block[3:-2]), output
     assert block[-2].startswith("로그: "), output
     path = Path(block[-2][len("로그: "):])
-    assert path.is_absolute() and path.is_file(), output
+    assert path.is_absolute() and path.name.endswith(".share.log") and path.is_file(), output
     return path
