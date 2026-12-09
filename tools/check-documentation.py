@@ -64,6 +64,7 @@ assert (archive / "validation/intranet-auth-load-results.json").is_file()
 files = sorted(root / name for name in managed)
 files += sorted(docs.rglob("*.md"))
 files += sorted((root / "tools").rglob("*.md"))
+files.append(root / "packaging/company-rollout.md")
 
 
 @lru_cache(maxsize=None)

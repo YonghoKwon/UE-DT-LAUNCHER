@@ -17,6 +17,7 @@ import sys
 import zipfile
 
 from ci_text import configure_console
+from markdown_anchors import anchors
 from markdown_shell_blocks import shell_block_errors
 
 configure_console()
@@ -107,7 +108,9 @@ def check_guide(guide, records):
         parsed[match[1]] = (int(match[2]), match[3])
     require(parsed == records, "Guide asset table does not match the release files.")
     require(not re.search(r"<\s*여기에 입력\s*>", guide), "Guide contains an unresolved operator input.")
-    require(re.findall(r"^## ([1-7])\.", guide, re.M) == list("1234567"), "Guide chapter order differs.")
+    require(re.findall(r"^## (\d+)\.", guide, re.M) == list("12345678"), "Guide chapter order differs.")
+    targets = set(re.findall(r"\]\(#([^\s)]+)\)", guide))
+    require(targets <= anchors(guide), "Guide contains an unresolved chapter link.")
     issues = list(shell_block_errors(guide))
     require(not issues, "Guide commands are unsafe to paste: " + repr(issues))
 
@@ -184,6 +187,7 @@ $UedtUpdate = [pscustomobject]@{{
 
     inbox = "$HOME/uedt-upload"
     approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER
+    package_root = "/dt" if site else "/srv/uedt-example"
     windows_accounts = " / ".join(escape(values.get("account") or "등록 사용자") if values else "등록 사용자"
                                   for _, values in devices)
     substitutions = {
@@ -205,6 +209,7 @@ $UedtUpdate = [pscustomobject]@{{
         "LINUX_UPDATE": blocks.linux_update(version, commit),
         "WINDOWS_VALUES": "\n\n".join(windows_values),
         "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),
+        "PACKAGE_ROOT": package_root,
     }
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
     guide = TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template)
