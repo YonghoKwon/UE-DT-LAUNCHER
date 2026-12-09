@@ -9397,6 +9397,7 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath $Install
     Copy-Item -LiteralPath $profile -Destination (Join-Path $Install 'company-enrollment.json')
     Start-Process -FilePath (Join-Path $Install 'UeDtLauncher.exe')
+    Write-Output ('OK stage=windows-setup install={0}' -f $Install)
     } catch {
         $global:LASTEXITCODE = 1
         & $writeUedtError 'windows-setup' 1 '-' '' $_

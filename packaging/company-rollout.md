@@ -463,6 +463,7 @@ Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 바로�
     Expand-Archive -LiteralPath $zip -DestinationPath $Install
     Copy-Item -LiteralPath $profile -Destination (Join-Path $Install 'company-enrollment.json')
     Start-Process -FilePath (Join-Path $Install 'UeDtLauncher.exe')
+    Write-Output ('OK stage=windows-setup install={0}' -f $Install)
 ```
 
 3. **이 PC 등록**에서 배포 대상과 출처 확인을 진행합니다. 운영자가 배정한 고유 PC 이름으로 요청을 만든 뒤 **공개 요청 파일 만들기**에서 나온 .enroll.json만 운영자에게 전달합니다.
