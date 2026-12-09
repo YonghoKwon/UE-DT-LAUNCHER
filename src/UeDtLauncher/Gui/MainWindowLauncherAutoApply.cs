@@ -45,7 +45,7 @@ public sealed partial class MainWindow
         _checkingLauncherAutoApply = true;
         try
         {
-            var pending = await Task.Run(() => LauncherUpdateStartup.VerifyAutoApply(configPath, token), token);
+            var pending = await Task.Run(() => LauncherUpdateStartup.VerifyAutoApplyAsync(configPath, token), token);
             if (pending is null || !IsIdleForLauncherUpdate() || !SafePath.FileSystemComparer.Equals(ConfigPath, configPath) ||
                 !LauncherUpdateStartup.ScheduleAutoApply(configPath, pending)) return;
             _exitingFromTray = true;

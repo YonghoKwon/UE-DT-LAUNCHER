@@ -311,6 +311,20 @@ public sealed class PortableLauncherUpdateTests
         Assert.Equal(pending, reopened.ReadState().Pending);
     }
 
+    [Fact]
+    public async Task CancelledAutoApplyVerificationPreservesPendingForTheNextStart()
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var client = fixture.Client(null, deadline);
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        var before = fixture.Update.ReadState();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            LauncherUpdateStartup.VerifyAutoApplyCandidateAsync(fixture.Update, fixture.Config, before.Pending!, new(true)));
+        Assert.Equal(before, fixture.Update.ReadState());
+    }
+
     [Theory]
     [InlineData(RuntimeState.LaunchPending, false)]
     [InlineData(RuntimeState.Running, false)]

@@ -14,7 +14,7 @@ internal static partial class LauncherUpdateStartup
     internal static bool CanAutoApply => OperatingSystem.IsWindows() && !_managed && _update is not null && _config is not null;
     internal static bool IsStaging => _staging?.IsCompleted == false;
 
-    internal static LauncherUpdateSlot? VerifyAutoApply(string configPath, CancellationToken token)
+    internal static async Task<LauncherUpdateSlot?> VerifyAutoApplyAsync(string configPath, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!OperatingSystem.IsWindows() || !CanAutoApply || IsStaging || _restartScheduled ||
@@ -34,14 +34,20 @@ internal static partial class LauncherUpdateStartup
                 using var paths = update.BindProtectedPaths(config, configPath);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                if (VerifyPendingCandidate(update, config, state, pending, configBoundShortcut: true, timeout.Token) is not null)
-                    return pending;
-                Volatile.Write(ref _verifiedForAutoApply, null);
-                if (update.Notice is { } notice) SetStageNotice(new(notice));
-                return null;
+                return await VerifyAutoApplyCandidateAsync(update, config, pending, timeout.Token).ConfigureAwait(false)
+                    ? pending : null;
             }
         }
         catch (Exception error) when (Expected(error)) { return null; }
+    }
+
+    internal static async Task<bool> VerifyAutoApplyCandidateAsync(PortableLauncherUpdate update, LauncherConfig config,
+        LauncherUpdateSlot pending, CancellationToken token)
+    {
+        // Eligibility checks do not make startup rejection decisions.
+        token.ThrowIfCancellationRequested();
+        await update.VerifySlotAsync(config, pending, token).ConfigureAwait(false);
+        return CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut: true);
     }
 
     [SupportedOSPlatform("windows")]
