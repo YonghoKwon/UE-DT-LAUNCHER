@@ -46,7 +46,7 @@ assert {p.name for p in (docs / "development").iterdir() if p.is_file()} == {
 }
 assert all(p.is_file() for folder in ("clients", "operations", "development") for p in (docs / folder).iterdir())
 assert all((docs / name).is_file() for name in ("README.md", "getting-started.md", "enrollment.md", "troubleshooting.md"))
-assert {p.name for p in (docs / "guides").iterdir()} == {"windows-test-server.md"}
+assert {p.name for p in (docs / "guides").iterdir()} == {"windows-test-server.md", "UPDATE-GUIDE-1.1.7.md"}
 images = root / "docs/images"
 lab_images = images / "windows-test-server"
 screenshots = tuple(p for p in images.iterdir() if p != lab_images) + tuple(lab_images.iterdir())
@@ -94,7 +94,8 @@ links = 0
 for path in files:
     body = path.read_text(encoding="utf-8-sig")
     errors.extend(f"{path.relative_to(root)}:{line}: {message}" for line, message in shell_block_errors(body))
-    for match in re.finditer(r"\]\(([^)\s]+)\)", body):
+    prose = re.sub(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", "", body, flags=re.M | re.S)
+    for match in re.finditer(r"\]\(([^)\s]+)\)", prose):
         link = match.group(1)
         target, separator, fragment = link.partition("#")
         if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):

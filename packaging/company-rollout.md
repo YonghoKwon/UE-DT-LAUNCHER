@@ -212,7 +212,7 @@ UEDT_EXTRACT
 )
 ```
 
-3. 풀린 폴더의 company-dt-setup.conf에서 승인된 publicUrl, signingKeyId, operatorUser, legacyProbe와 nginx 공존 모드를 확인합니다. 아래 명령에서 정상 설치와 관리자 인계서 경로를 확인하세요. 공간·포트·권한 오류는 check의 안내대로 조치합니다.
+3. 풀린 폴더의 `company-dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, `operatorUser`와 `legacyProbe`를 지정합니다. 정적 배포가 없고 지정한 점검 URL이 404인 새 서버는 `nginxMode`를 `cutover`로 지정합니다. 기존 정적 배포를 병행할 때는 `coexist`와 기존 점검 URL을 사용합니다. 아래 명령에서 정상 설치와 관리자 인계서 경로를 확인하세요. 공간·포트·권한 오류는 check의 안내대로 조치합니다.
 
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
 

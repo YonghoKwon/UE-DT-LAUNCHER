@@ -146,6 +146,10 @@ def check_prepare_tools(base, site_values):
         records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive)),
                    "launcher-linux-x64.zip": (1, "c" * 64),
                    guide.WINDOWS_PORTABLE: (1, "b" * 64)}
+        for platform in ("linux", "windows"):
+            package = "ue-dt-launcher-{}-{}-x64".format(version, platform)
+            records[package + ".zip"] = (1, "d" * 64)
+            records[package + ".release.json"] = (1, "e" * 64)
         values = dict(site_values)
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)

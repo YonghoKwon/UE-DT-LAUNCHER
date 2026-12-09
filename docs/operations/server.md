@@ -59,7 +59,7 @@ profile_out="$HOME/profile-out/company-enrollment.json"
    도구는 아카이브와 내부 `SHA256SUMS`를 검증하고 작업 경로를 출력합니다. `~/uedt-bundle/release-<버전>`이 이미 있으면 멈춥니다. 실패한 폴더는 보존하고 반입 해시와 작업 기록을 확인한 뒤 운영자가 기존 폴더를 다른 곳으로 옮기거나 검증된 작업 폴더를 사용할지 판단합니다.
    운영 계정 홈과 `uedt-upload`, `uedt-bundle`은 운영 계정이 소유하고 그룹·기타 쓰기를 막아야 합니다. 권한 오류가 나면 출력된 경로와 수정 명령을 확인하세요. 예를 들어 `chmod go-w -- "$HOME/uedt-upload"`로 공유 쓰기를 해제한 뒤 다시 실행합니다.
 
-   `dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, 기존 정적 파일의 `legacyProbe`와 운영 계정 `operatorUser`를 지정합니다. `coexist`는 기존 정적 경로를 유지합니다. 운영 승인을 받은 `cutover`는 그 경로에 404를 반환합니다. 여기서 사용하는 HTTP는 평문이며 PC 요청 서명과 메타데이터 서명을 사용합니다.
+   `dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, `legacyProbe`와 운영 계정 `operatorUser`를 지정합니다. 정적 배포가 없는 새 서버에서는 `cutover`와 404가 반환되는 점검 경로를 사용합니다. 기존 정적 배포를 유지할 때는 `coexist`와 현재 200을 반환하는 정적 점검 경로를 지정합니다. 여기서 사용하는 HTTP는 평문이며 PC 요청 서명과 메타데이터 서명을 사용합니다.
 2. **운영자 / 같은 폴더**. 사용자 systemd 배치에서는 관리자에게 사용자 bus와 linger 상태를 확인합니다. 지원되는 crond 예비안은 부팅 방식과 로그를 별도로 인수합니다. `check`에서 디스크 사용률 70%부터 경고하고 85%에서 중단합니다. 권한, 설치 공간, XFS, 포트, 무결성 오류를 해소한 뒤 실행하세요.
 
    ```bash
