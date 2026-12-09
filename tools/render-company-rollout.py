@@ -381,8 +381,11 @@ try {
 
 def run_windows_private(script, path, payload=None):
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    env = dict(os.environ, UEDT_PRIVATE_STAGE=str(path))
+    # The Windows PowerShell child must load its own built-in security module.
+    env.pop("PSModulePath", None)
     result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
-                            env=dict(os.environ, UEDT_PRIVATE_STAGE=str(path)),
+                            env=env,
                             input=payload, capture_output=True)
     if result.returncode:
         raise invalid("privateStagingDirectory")
