@@ -414,12 +414,27 @@ def main():
         assert all("여기에 입력" not in document for document in (public, private_guide)) and "fixture-pc2" in private_guide
         checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
         for document in (public, private_guide):
-            assert re.findall(r"^## ([1-7])\.", document, re.M) == list("1234567")
+            assert re.findall(r"^## (\d+)\.", document, re.M) == list("12345678")
             section = document.split("## 5.", 1)[1].split("## 6.", 1)[0]
             assert "Start-Process" in section and "Get-Content -Encoding UTF8" in section
             assert "--active-launcher-path" in section and "update-check --expect" in section
             assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
-            assert checksum in document.split("## 6.", 1)[1]
+            assert checksum in document.split("## 6.", 1)[1].split("## 7.", 1)[0]
+            package = document.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
+            bash = re.findall(r"```bash\n(.*?)\n```", package, re.S)
+            assert len(bash) == 9 and all("\n" not in block for block in bash[1:])
+            assert [block.split()[1] for block in bash[1:] if block.startswith("uedt_package_step ")] == [
+                "intake", "approve", "preview", "promote", "verify"]
+            assert "release intake-ftp --source" in bash[0] and 'approve "$package_job"' in bash[0]
+            assert 'promote "${package_track[@]}"' in bash[0] and "--expected-revision" in bash[0]
+            assert "overview --section projects --format json" in bash[0]
+            assert all(block.startswith("read -r -p ") for block in (bash[2], bash[5], bash[6]))
+            assert "chmod go-w" in package and "client revoke" not in package
+            if os.name != "nt":
+                for block in bash:
+                    subprocess.run(["bash", "-n", "-c", block], check=True)
+        assert "/srv/uedt-example/store/ftp-inbox/" in public and "/dt/store/ftp-inbox/" not in public
+        assert "/dt/store/ftp-inbox/" in private_guide and "/srv/uedt-example" not in private_guide
         for json_section in ("windows", "windowsPc2"):
             assert ("Launcher = " + guide.ps(site_values[json_section]["launcher"])) in private_guide
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
