@@ -169,9 +169,9 @@ def check_block(language, lines):
                          and commands[0][1] == '(' and commands[-1][1] == ')')
     guarded_start = None
     guarded_end = None
-    if prompt is bash_prompt and len(commands) > 4 and commands[-2][1] == ') || UEDT_EXIT_CODE=$?' and \
-            commands[-1][1] == 'uedt_status "$UEDT_EXIT_CODE"':
-        guarded_end = len(commands) - 2
+    if prompt is bash_prompt and len(commands) > 6 and commands[0][1] == '{' and \
+            [line for _, line in commands[-3:]] == [') || UEDT_EXIT_CODE=$?', 'uedt_status "$UEDT_EXIT_CODE"', '}']:
+        guarded_end = len(commands) - 3
         for index in range(guarded_end - 1):
             if commands[index][1] == 'UEDT_EXIT_CODE=0' and commands[index + 1][1] == '(':
                 guarded_start = index + 1

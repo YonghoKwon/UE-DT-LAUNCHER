@@ -1,10 +1,49 @@
 """Copyable operator blocks used by the public and private rollout guides."""
 
 from importlib import import_module
+import re
 import shlex
 
 
 error_blocks = import_module("operator-error-blocks")
+
+
+def powershell_guard(stage, body, rc=1):
+    return """& {
+%s
+    $ErrorActionPreference = 'Stop'
+    $global:LASTEXITCODE = 0
+    try {
+%s
+    } catch {
+        $global:LASTEXITCODE = %s
+        & $writeUedtError '%s' %s '-' '' $_
+    }
+}""" % (error_blocks.powershell_helper(), body.rstrip(), rc, stage, rc)
+
+
+def guard_template_blocks(guide):
+    markers = re.compile(r"^```(bash|powershell)\n# uedt-error ([a-z-]+)([^\n]*)\n(.*?)^```$", re.M | re.S)
+
+    def wrap(match):
+        language, stage, declaration, body = match.groups()
+        if language == "powershell":
+            script = powershell_guard(stage, body)
+        elif declaration.strip() == "guarded":
+            script = error_blocks.guarded_bash(body.rstrip())
+        elif declaration.strip() == "command":
+            script = error_blocks.guarded_bash("(\n  uedt_run {} {}\n)".format(stage, body.strip()))
+        else:
+            variables = declaration.split()
+            args = " ".join('"${' + name + '-}"' for name in variables)
+            declarations = "".join("{}=${}\n".format(name, index)
+                                   for index, name in enumerate(variables, 1))
+            script = error_blocks.guarded_bash(
+                "(\n  uedt_run {} env -u BASH_ENV bash -euo pipefail -s -- {} <<'UEDT_ACTION'\n"
+                "{}{}UEDT_ACTION\n)".format(stage, args, declarations, body))
+        return "```{}\n{}\n```".format(language, script)
+
+    return markers.sub(wrap, guide)
 
 
 WRITE_VALUES = """import json, os, pwd, re, sys, tempfile
@@ -128,13 +167,12 @@ def values_block(name, approved, site):
                       WRITE_VALUES.rstrip(), "UEDT_VALUES", ")"]))
 
 
-def read_values(name, version, fingerprint, variable, show_error=False):
+def read_values(name, version, fingerprint, variable):
     path = '"$HOME/uedt-{}-values.json"'.format(name)
-    failure = ("uedt_error values 2 - '값 세팅 블록부터 실행'" if show_error
-               else "printf '%s\\n' '값 세팅 블록부터 실행'")
     return """  {}=$(python3 -I -B - {} {} '{}' '{}' <<'UEDT_VALUES'
 {}UEDT_VALUES
-  ) || {{ {}; exit 2; }}""".format(variable, name, path, version, fingerprint, READ_VALUES, failure)
+  ) || {{ uedt_error values 2 - '값 세팅 블록부터 실행'; exit 2; }}""".format(
+        variable, name, path, version, fingerprint, READ_VALUES)
 
 
 def linux_update(version, commit):
@@ -186,13 +224,16 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
   rc=$?
   if (( rc == 0 )); then
     printf '%s\\n' "$result"
-  elif [[ $result =~ ^FAIL\\ stage=([a-z-]+)\\ rc=$rc\\ log=(/[^[:cntrl:]]+)$ && -f ${{BASH_REMATCH[2]}} ]]; then
-    uedt_error "${{BASH_REMATCH[1]}}" "$rc" "${{BASH_REMATCH[2]}}"
   else
-    uedt_error verify "$rc" "$log" '활성 런처 업데이트 확인에 실패했습니다.'
+    stage=verify
+    if [[ $result =~ ^FAIL\\ stage=([a-z-]+)\\ rc=$rc\\ log=([^[:cntrl:]]+)$ ]]; then
+      stage=${{BASH_REMATCH[1]}}
+      if [[ ${{BASH_REMATCH[2]}} == /* && -f ${{BASH_REMATCH[2]}} ]]; then log=${{BASH_REMATCH[2]}}; fi
+    fi
+    uedt_error "$stage" "$rc" "$log"
   fi
   exit "$rc"
-)""".format(read_values("linux", version, commit, "values", show_error=True), LINUX_PATH_GUARD,
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD,
             version, commit, version, commit))
 
 
@@ -270,9 +311,11 @@ __UEDT_REPORTER__
             $line
             return
         }
-        if ($rc -ne 0 -and $line -match ('^FAIL stage=([a-z-]+) rc=' + $rc + ' log=([A-Za-z]:[\\/][^\p{C}]+)$') -and
-            [IO.File]::Exists($Matches[2])) {
-            & $writeUedtError $Matches[1] $rc $Matches[2]
+        if ($rc -ne 0 -and $line -match ('^FAIL stage=([a-z-]+) rc=' + $rc + ' log=([^\p{C}]+)$')) {
+            $stage = $Matches[1]
+            $nativeLog = $Matches[2]
+            if ($nativeLog -match '^[A-Za-z]:[\\/]' -and [IO.File]::Exists($nativeLog)) { $log = $nativeLog }
+            & $writeUedtError $stage $rc $log
             return
         }
         throw '업데이트 확인 결과 줄을 찾지 못했습니다.'

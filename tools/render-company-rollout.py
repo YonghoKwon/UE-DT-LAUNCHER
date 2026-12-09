@@ -162,17 +162,19 @@ def render(version, tag, commit, records, site=None):
         account = windows_account(values or {})
         launcher = ps(values["launcher"]) if values else "(Join-Path $env:LOCALAPPDATA 'DT Launcher\\UeDtLauncher.exe')"
         config = ps(values["config"]) if values else "(Join-Path $env:LOCALAPPDATA 'DT Launcher\\launcher.config.json')"
-        windows_values.append("""**{} 값 세팅**
-
-```powershell
-$UedtUpdate = [pscustomobject]@{{
-    Account = {}
-    Launcher = {}
-    Config = {}
-    Version = '{}'
-    Commit = '{}'
-}}
-```""".format(label, account, launcher, config, version, commit))
+        script = """        $values = [pscustomobject]@{{
+            Account = {}
+            Launcher = {}
+            Config = {}
+            Version = '{}'
+            Commit = '{}'
+        }}
+        if (!$values.Account -or !$values.Launcher -or !$values.Config) {{
+            throw '계정, 기본 런처와 등록 설정 경로를 입력하세요.'
+        }}
+        $values""".format(account, launcher, config, version, commit)
+        windows_values.append("**{} 값 세팅**\n\n```powershell\n$UedtUpdate = {}\n```".format(
+            label, blocks.powershell_guard("windows-values", script, rc=2)))
     previous = version.rsplit(".", 1)
     previous_version = previous[0] + "." + str(max(0, int(previous[1]) - 1))
     server_sha = records[SERVER][1]
@@ -180,10 +182,24 @@ $UedtUpdate = [pscustomobject]@{{
     server_file = '"$HOME/uedt-server-values.json"'
 
     def server_step(operation):
-        return ("( if [[ -f {values} && ! -L {values} ]]; then "
-                "python3 -I -B {tools}/update-site.py {operation} --site-values {values} --expect '{version}' '{sha}'; "
-                "else printf '%s\\n' '값 세팅 블록부터 실행'; exit 2; fi )").format(
-                    values=server_file, tools=tools_dir, operation=operation, version=version, sha=server_sha)
+        return blocks.error_blocks.guarded_bash("""(
+  stage='{operation}'
+  tool={tools}/update-site.py
+  values={values}
+  if ! [[ -f "$values" && ! -L "$values" ]]; then
+    uedt_error values 2 - '값 세팅 블록부터 실행'
+    exit 2
+  fi
+  if ! [[ -f "$tool" && ! -L "$tool" ]]; then
+    uedt_error prepare 1 - '승인 번들의 도구 준비 블록부터 실행하세요.'
+    exit 1
+  fi
+  if ! command -v python3 >/dev/null; then
+    uedt_error "$stage" 127 - '서버에 Python 3를 준비하세요.'
+    exit 127
+  fi
+  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '{version}' '{sha}'
+)""".format(values=server_file, tools=tools_dir, operation=operation, version=version, sha=server_sha))
 
     inbox = "$HOME/uedt-upload"
     approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER
@@ -208,11 +224,17 @@ $UedtUpdate = [pscustomobject]@{{
         "ROLLBACK": server_step("rollback"),
         "LINUX_UPDATE": blocks.linux_update(version, commit),
         "WINDOWS_VALUES": "\n\n".join(windows_values),
+        "WINDOWS_SETUP_VALUES": "$UedtSetup = " + blocks.powershell_guard("windows-setup-values", r"""
+        [pscustomobject]@{
+            Upload = Join-Path $env:USERPROFILE 'uedt-upload'
+            Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
+        }""", rc=2),
         "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),
         "PACKAGE_ROOT": package_root,
+        "BASH_ERROR_HELPERS": blocks.error_blocks.bash_helpers(),
     }
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
-    guide = TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template)
+    guide = blocks.guard_template_blocks(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template))
     if site is not None and PLACEHOLDER in guide:
         raise invalid("companyRolloutTemplate")
     check_guide(guide, records)

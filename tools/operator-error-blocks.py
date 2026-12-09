@@ -21,5 +21,6 @@ def powershell_helper():
 
 
 def guarded_bash(block):
-    return "\n".join((bash_helpers(), "UEDT_EXIT_CODE=0", block + " || UEDT_EXIT_CODE=$?",
-                      'uedt_status "$UEDT_EXIT_CODE"'))
+    # Parse the whole paste before any command can read from the terminal.
+    return "\n".join(("{", bash_helpers(), "UEDT_EXIT_CODE=0", block + " || UEDT_EXIT_CODE=$?",
+                      'uedt_status "$UEDT_EXIT_CODE"', "}"))

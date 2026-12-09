@@ -58,6 +58,7 @@ if ($Failure) {
     $evidence = @(('{0}: {1}' -f $exception.GetType().Name, $exception.Message) -split '\r?\n' | Get-UedtRedacted)
     if ($Failure.InvocationInfo.ScriptLineNumber -gt 0) {
         $scriptName = [IO.Path]::GetFileName($Failure.InvocationInfo.ScriptName)
+        if (!$scriptName) { $scriptName = '붙여넣기 블록' }
         $details += '{0}:{1}' -f $scriptName, $Failure.InvocationInfo.ScriptLineNumber
     }
     $details += $evidence
