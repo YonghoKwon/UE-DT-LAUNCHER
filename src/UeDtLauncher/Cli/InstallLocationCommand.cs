@@ -7,6 +7,7 @@ public static partial class Program
     private static async Task<int> RunInstallLocationAsync(string[] args)
     {
         var action = args.FirstOrDefault();
+        if (action == "adopt") return await RunInstallAdoptAsync(args[1..]);
         if (action is not ("show" or "set"))
             throw new CliArgumentException("install-location show 또는 install-location set <폴더>를 사용하세요.");
         var changeFolder = action == "set";

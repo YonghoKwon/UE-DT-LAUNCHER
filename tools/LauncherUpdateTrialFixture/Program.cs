@@ -34,6 +34,16 @@ if (args is ["--probe-protected-bundle-child", var bootstrap, var slotDirectory]
 
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
+if (OperatingSystem.IsLinux() && args.Length > 2 && args[0] == "--kill-adoption-at")
+{
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (phase != args[1]) return;
+        using var process = Process.GetCurrentProcess();
+        process.Kill();
+    };
+    return await UeDtLauncher.Program.MainAsync(args[2..]);
+}
 if (args is ["--copy-update-doctor-command", var executable, var config])
 {
     AppBuilder.Configure<Application>().UseHeadless(new()).SetupWithoutStarting();

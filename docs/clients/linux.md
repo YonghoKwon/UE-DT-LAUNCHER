@@ -109,6 +109,33 @@ uedt rollback --backup previous --config "$config"
 
 이후 `install-location show`와 실제 실행 대상 버전을 확인하세요.
 
+### 수동 배포 폴더를 런처 관리로 전환
+
+배포 서버에 등록한 Linux portable 런처의 실행 계정으로 진행합니다. 앱과 스트리밍을 정상 종료하세요. 터미널의 작업 폴더는 전환 대상 밖에 둡니다.
+
+```bash
+config="$HOME/uedt/launcher.config.json"
+destination='/srv/demo/app'
+uedt install-location adopt "$destination" --config "$config" --layout simple
+```
+
+`simple`은 스트리밍 스크립트가 쓰는 고정 경로에 설치합니다. 무인 서비스에는 `versioned`를 선택하고 스크립트나 서비스에서 최종 설치 경로를 확인하세요. `versioned`는 대상 아래에 프로젝트·환경·채널·버전·플랫폼 경로를 만듭니다. 대상의 상위 폴더는 미리 준비하고 실행 계정에 쓰기 권한을 부여하세요.
+
+수동 파일이 있으면 표시된 `mv` 한 줄로 원래 폴더를 별도 이름에 보관하세요. 경로만 표시되면 링크·마운트·보호 경로나 작업 잔여물을 확인해 직접 보관하세요. 현재 관리 설치가 표시되면 `doctor --verify-install`로 점검합니다.
+
+```bash
+uedt install-location adopt "$destination" --config "$config" --layout simple --apply
+```
+
+런처는 대상이 비어 있는지 다시 확인하고, 서버가 서명한 배포와 설치 파일을 검증한 뒤 설정을 저장합니다. `OK`에는 설치 경로와 버전이 표시됩니다. 실행 중이거나 종료 여부를 알 수 없으면 상태를 확인한 뒤 다시 진행하세요. 설치가 중단되면 대상과 표시된 작업 경로를 살펴보고 파일을 보관한 뒤, 대상이 비어 있을 때 같은 명령을 다시 실행합니다. 작업 폴더와 사용자 파일은 런처가 지우지 않습니다.
+
+```bash
+uedt install-location show --config "$config"
+uedt doctor --verify-install --config "$config"
+```
+
+`doctor --verify-install`은 서버에 연결해 해당 트랙의 실제 설치 버전과 서명, 설치 표식, 파일을 검사합니다. `FAIL`이면 표시된 버전과 문제 파일을 확인하세요. 스트리밍 스크립트가 `show`의 설치 경로를 사용하는지 확인하고 앱을 실행합니다.
+
 ## 명령 도움말과 오류 확인
 
 **Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.

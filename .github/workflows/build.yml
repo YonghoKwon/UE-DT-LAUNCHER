@@ -254,11 +254,13 @@ jobs:
             rid=linux-x64; suffix=; py=python3
             root="$PWD/publish"
           fi
+          adoption=()
+          if [ "$RUNNER_OS" = "Linux" ]; then adoption+=(--install-adoption-proof); fi
           "$py" tools/test-intranet-auth.py --root "$root/client-query-proof" \
             --server "publish/distribution-server/UeDtLauncher.DistributionServer$suffix" \
             --launcher "publish/$rid/UeDtLauncher$suffix" \
             --developer-launcher "publish/developer-$rid/UeDtLauncher.Developer$suffix" \
-            --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --client-query-proof --install-location-proof
+            --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --client-query-proof --install-location-proof "${adoption[@]}"
 
       - name: Published portable launcher self-update
         timeout-minutes: 12

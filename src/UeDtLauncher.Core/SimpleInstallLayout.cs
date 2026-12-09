@@ -179,10 +179,10 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
     }
 
     internal void MarkStage(LauncherConfig staged, string attempt, string signedManifest, InstallState state,
-        Dictionary<string, string> ownedFiles)
+        Dictionary<string, string> ownedFiles, string? trustedRoot = null)
     {
         var directory = Path.Combine(staged.InstallDir, Metadata);
-        SimpleFolderSwap.RequireAbsent(directory);
+        SimpleFolderSwap.RequireAbsent(directory, trustedRoot);
         Directory.CreateDirectory(directory);
         var manifestFile = WriteMetadata("installed-manifest.json", System.Text.Encoding.UTF8.GetBytes(signedManifest));
         var stateFile = WriteMetadata("install-state.json", JsonSerializer.SerializeToUtf8Bytes(state, JsonFiles.Options));

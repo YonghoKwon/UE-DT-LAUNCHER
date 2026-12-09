@@ -1,0 +1,205 @@
+using System.Runtime.Versioning;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace UeDtLauncher.Gui;
+
+internal sealed partial class PortableInstallLocation
+{
+    [SupportedOSPlatform("linux")]
+    internal LauncherConfig ReadAdoptionSource(ReleaseSelection track)
+    {
+        EnsureUnchanged();
+        var raw = _document.Deserialize<LauncherConfig>(JsonFiles.Options)!;
+        if ((raw.ProjectId ?? "default") != _context.ProjectId || raw.Environment != _context.Environment ||
+            raw.Channel != _context.Channel || raw.TargetPlatform != _context.Platform ||
+            raw.VersionPolicy != _context.VersionPolicy || raw.RequestedVersion != _context.RequestedVersion)
+            throw new IOException("선택한 배포 설정이 바뀌었습니다. 다시 확인해 주세요.");
+        var source = ReadConfiguration();
+        VersionedReleasePaths.Bind(source, track, forLocationEdit: true);
+        return source;
+    }
+
+    internal static IEnumerable<LauncherConfig> AdoptionInstallations(LauncherConfig source)
+    {
+        var track = source.SelectedRelease!;
+        yield return source;
+        if (source.SimpleLayout is not null) yield break;
+        var root = VersionedReleasePaths.TrackRoot(source, track) ?? source.VersionedInstallRoot!;
+        var directory = SafePath.ResolveInsideChecked(root, $"{track.ProjectId}/{track.Environment}/{track.Channel}");
+        SafePath.EnsureNoReparsePoints("/", directory);
+        var onDisk = Directory.Exists(directory) ? Directory.EnumerateDirectories(directory).Select(Path.GetFileName) : [];
+        var saved = source.PortableInstallLocations?.Keys.Select(key => key.Split('/'))
+            .Where(parts => parts.Length == 5 && parts[0] == track.ProjectId && parts[1] == track.Environment &&
+                parts[2] == track.Channel && parts[4] == track.Platform).Select(parts => parts[3]) ?? [];
+        foreach (var version in onDisk.Concat(saved).Distinct(StringComparer.Ordinal))
+        {
+            if (version is null || version == track.Version) continue;
+            var selection = track with { Version = version };
+            selection.Validate();
+            var other = source.CopyForSimpleWork();
+            VersionedReleasePaths.Bind(other, selection, forLocationEdit: true);
+            if (Directory.Exists(other.InstallDir) || File.Exists(other.InstallStatePath) || File.Exists(other.InstalledManifestPath))
+                yield return other;
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal void CheckAdoptionTarget(LauncherConfig source, string root, bool versioned)
+    {
+        var paths = VersionedPaths(source).Concat(new ProtectedInstallPath[]
+        {
+            new("실행 파일", Environment.ProcessPath), new("사용자 데이터 폴더", source.RuntimeData?.RootDirectory),
+            new("CA 인증서", source.Security.CustomCaCertificatePath)
+        }).Concat(source.Security.TrustedSigningKeys.Select(key => new ProtectedInstallPath("배포 서명 공개 키", key.PublicKeyPath)));
+        ProtectedInstallPath.Check(root, previous: false, paths);
+        var release = source.SelectedRelease!;
+        if (versioned)
+            PortableInstallTopology.Check(source, root, InstallRootKind.Versioned, root, release, release.ReleaseId);
+        else
+        {
+            CheckFolderTopology(source, root, shortLayout: false);
+            SimpleInstallLayout.ValidateSeparation(source, root, paths);
+            SimpleFolderSwap.ValidatePaths(root);
+            SimpleFolderSwap.RequireAbsent(SimpleInstallLayout.PreviousPath(root));
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal async Task<LauncherConfig> AdoptAsync(LauncherConfig source, string root, bool versioned,
+        Action<string> workCreated, CancellationToken token)
+    {
+        EnsureUnchanged();
+        var parent = Path.GetDirectoryName(root)!;
+        if (!Directory.Exists(parent)) throw new IOException("설치 폴더의 상위 폴더를 먼저 준비해 주세요.");
+        RequireEmptyAdoptionFolder(root);
+        using var http = SecureHttpClientFactory.Create(source);
+        var track = source.SelectedRelease!;
+        await ResolveAdoptionReleaseAsync(source, http, token);
+        var release = source.SelectedRelease!;
+        if ((release with { Version = track.Version }) != track)
+            throw new InvalidDataException("인증된 배포 트랙이 선택한 설정과 다릅니다.");
+        CheckAdoptionTarget(source, root, versioned);
+        var manifest = await ManifestDownloader.DownloadAsync(source, http, cancellationToken: token);
+        if (!manifest.SignatureVerified) throw new InvalidDataException("배포 서명을 확인할 수 없습니다.");
+        if (!versioned) SimpleInstallLayout.RejectMetadataPaths(manifest.Manifest);
+
+        var generation = Guid.NewGuid().ToString("N");
+        var (updated, target) = BuildAdoptionConfiguration(source, root, versioned, generation);
+        using var lane = RuntimeServiceState.Lock(source);
+        var service = RuntimeServiceState.Read(source);
+        if (service is not null && !versioned)
+            throw new InvalidOperationException("무인 서비스는 versioned 설치 구조를 사용하세요.");
+        service = RuntimeServiceState.RequireRelocationSource(source, release.Version);
+        var sources = AdoptionInstallations(source).ToArray();
+        var leases = new List<(LauncherConfig Config, InstallationMutationLease Lease)>();
+        try
+        {
+            RequireAdoptionIdle(root, sources);
+            RequireEmptyAdoptionFolder(root);
+            foreach (var item in sources.Append(target).GroupBy(LauncherPaths.UpdateLockPath, StringComparer.Ordinal)
+                .Select(group => group.First()).OrderBy(RuntimeStore.InstallationId, StringComparer.Ordinal))
+            {
+                SafePath.EnsureNoReparsePoints("/", LauncherPaths.UpdateLockPath(item));
+                leases.Add((item, InstallationMutationLease.AcquireMaintenance(item)));
+            }
+
+            using var stage = new LinuxAdoptionStage(root, target, generation);
+            workCreated(stage.WorkPath);
+            await stage.PrepareAsync(manifest, http, token);
+            var confirmed = ReadConfiguration();
+            await ResolveAdoptionReleaseAsync(confirmed, http, token);
+            if (confirmed.SelectedRelease != release)
+                throw new InvalidDataException("선택된 배포가 바뀌었습니다. 다시 확인해 주세요.");
+            var current = await ManifestDownloader.DownloadAsync(confirmed, http, cancellationToken: token);
+            if (!current.SignatureVerified || ResumeCache.Digest(current.Json) != ResumeCache.Digest(manifest.Json))
+                throw new InvalidDataException("서명된 배포가 바뀌었습니다. 다시 확인해 주세요.");
+
+            if (service is not null)
+            {
+                var key = RuntimeServiceState.StageRelocation(target, service, generation);
+                UpdateMap(updated, "portableServiceStateGenerations", key, JsonValue.Create(generation)!);
+            }
+            WithConfigurationSaveLock(() => SaveConfiguration(updated, ValidateAndPublish));
+            return target;
+
+            void ValidateAndPublish()
+            {
+                token.ThrowIfCancellationRequested();
+                stage.ParkWork();
+                workCreated(stage.WorkPath);
+                foreach (var (config, lease) in leases) lease.Validate(config);
+                RequireAdoptionIdle(root, sources);
+                stage.Publish(manifest, token);
+                LinuxAdoptionStage.TestBoundary.Value?.Invoke("published");
+                if (LinuxAdoptionPath.HasRunningApp(root, sources.Select(item => item.InstallDir)))
+                    throw new IOException("앱이 실행 중입니다. 앱과 스트리밍을 종료해 주세요.");
+                token.ThrowIfCancellationRequested();
+            }
+        }
+        finally
+        {
+            for (var index = leases.Count - 1; index >= 0; index--) leases[index].Lease.Dispose();
+        }
+    }
+
+    private (JsonObject Document, LauncherConfig Target) BuildAdoptionConfiguration(
+        LauncherConfig source, string root, bool versioned, string generation)
+    {
+        var release = source.SelectedRelease!;
+        var track = PortableInstallLocations.ShortKey(release.ProjectId, release.Environment, release.Channel, release.Platform);
+        var simple = PortableInstallLocations.TrackSimpleKey(release.ProjectId, release.Environment, release.Channel, release.Platform);
+        var updated = (JsonObject)_document.DeepClone();
+        RemoveMapEntry(updated, "portableInstallLocations", track);
+        RemoveMapEntry(updated, "portableInstallLocations", simple);
+        if (versioned)
+            UpdateMap(updated, "portableInstallLayouts", track, JsonValue.Create(root)!);
+        else
+            RemoveMapEntry(updated, "portableInstallLayouts", track);
+
+        var directory = versioned ? SafePath.ResolveInside(root, release.ReleaseId) : root;
+        var key = versioned ? release.ReleaseId : simple;
+        UpdateMap(updated, "portableInstallLocations", key, JsonSerializer.SerializeToNode(
+            new PortableInstallLocationOverride(directory, generation), JsonFiles.Options)!);
+        var target = updated.Deserialize<LauncherConfig>(JsonFiles.Options)!;
+        _context.Pin(target);
+        LauncherPaths.ResolveValidatedInPlace(target, _configPath, readOnly: true);
+        target.ManifestUrl = source.ManifestUrl;
+        target.ManifestSignatureUrl = source.ManifestSignatureUrl;
+        target.ResolvedReleaseVersion = release.Version;
+        target.CatalogAuthenticated = true;
+        target.AuthenticatedCatalog = source.AuthenticatedCatalog;
+        VersionedReleasePaths.Bind(target, release);
+        if (target.InstallDir != directory) throw new InvalidDataException("설치 경로가 선택한 폴더와 다릅니다.");
+        return (updated, target);
+    }
+
+    internal static async Task ResolveAdoptionReleaseAsync(LauncherConfig config, HttpClient http, CancellationToken token)
+    {
+        await CatalogResolver.ResolveAsync(config, http, log: null, token, forLocationEdit: true);
+        if (!config.CatalogAuthenticated || config.SelectedRelease is null || config.Packages.Count != 0)
+            throw new InvalidDataException("서명된 파일 배포를 확인할 수 없습니다.");
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static void RequireAdoptionIdle(string root, IReadOnlyList<LauncherConfig> sources)
+    {
+        if (LinuxAdoptionPath.HasRunningApp(root, sources.Select(item => item.InstallDir)))
+            throw new IOException("앱이 실행 중입니다. 앱과 스트리밍을 종료해 주세요.");
+        foreach (var source in sources)
+        {
+            SafePath.EnsureNoReparsePoints("/", source.InstallDir);
+            RuntimeStore.RequireQuiescent(source);
+            RequireReinstallIdle(source);
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static void RequireEmptyAdoptionFolder(string root)
+    {
+        var info = LinuxAdoptionPath.Inspect(root);
+        if (info.Exists && Directory.EnumerateFileSystemEntries(root).Any())
+            throw new IOException("설치 폴더에 파일이 있습니다. 파일을 보존했습니다.");
+        if (!info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
+    }
+}

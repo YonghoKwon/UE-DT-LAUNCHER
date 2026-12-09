@@ -51,11 +51,65 @@ public static class LinuxFileAccess
     }
 
     internal static ulong DirectoryDevice(string path)
+        => InspectDirectory(path).Device;
+
+    internal static Identity InspectDirectory(string path)
     {
-        // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-        using var handle = new SafeFileHandle((IntPtr)open(path, 0x10000 | 0x20000 | 0x80000), ownsHandle: true);
-        if (handle.IsInvalid) throw NativeError();
-        return Inspect(handle).Device;
+        using var handle = OpenDirectory(path);
+        return Inspect(handle);
+    }
+
+    internal static SafeFileHandle OpenDirectory(string path)
+        => OpenDirectoryHandle((IntPtr)open(path, DirectoryOpenFlags));
+
+    internal static SafeFileHandle OpenDirectory(SafeFileHandle parent, string name)
+        => OpenDirectoryHandle((IntPtr)openat(parent, name, DirectoryOpenFlags));
+
+    // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+    private const int DirectoryOpenFlags = 0x10000 | 0x20000 | 0x80000;
+
+    private static SafeFileHandle OpenDirectoryHandle(IntPtr descriptor)
+    {
+        var handle = new SafeFileHandle(descriptor, ownsHandle: true);
+        if (!handle.IsInvalid) return handle;
+        handle.Dispose();
+        throw NativeError();
+    }
+
+    internal static bool CanWriteDirectory(string path) => access(path, 3) == 0; // W_OK | X_OK
+    internal static uint EffectiveUserId => geteuid();
+
+    internal static void CreateDirectory(SafeFileHandle parent, string name, uint mode)
+    {
+        if (mkdirat(parent, name, mode) != 0) throw NativeError();
+    }
+
+    internal static void MoveNoReplace(SafeFileHandle source, string name, SafeFileHandle destination, string newName)
+    {
+        if (renameat2(source, name, destination, newName, 1) != 0) // RENAME_NOREPLACE
+            throw new IOException("설치 파일을 옮기지 못했습니다. 기존 파일은 보존했습니다.",
+                new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
+    internal static string AccountHome()
+    {
+        var buffer = Marshal.AllocHGlobal(64 * 1024);
+        try
+        {
+            if (getpwuid_r(EffectiveUserId, out var account, buffer, 64 * 1024, out var result) != 0 || result == IntPtr.Zero ||
+                Marshal.PtrToStringUTF8(account.Home) is not { } home || !Path.IsPathFullyQualified(home))
+                throw new IOException("실행 계정의 홈 경로를 확인할 수 없습니다.");
+            return home;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Account
+    {
+        public IntPtr Name, Password;
+        public uint Uid, Gid;
+        public IntPtr Gecos, Home, Shell;
     }
 
     internal static string ResolveRealPath(string path)
@@ -109,6 +163,13 @@ public static class LinuxFileAccess
     private static IOException NativeError() => new("Cannot inspect or preserve Linux file access metadata.", new Win32Exception(Marshal.GetLastPInvokeError()));
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string path, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int openat(SafeFileHandle directory, string name, int flags);
+    [DllImport("libc")] private static extern int access(string path, int mode);
+    [DllImport("libc", SetLastError = true)] private static extern int mkdirat(SafeFileHandle parent, string name, uint mode);
+    [DllImport("libc")] private static extern uint geteuid();
+    [DllImport("libc")] private static extern int getpwuid_r(uint uid, out Account account, IntPtr buffer, nuint size, out IntPtr result);
+    [DllImport("libc", SetLastError = true)] private static extern int renameat2(SafeFileHandle source, string name,
+        SafeFileHandle destination, string newName, uint flags);
     [DllImport("libc", SetLastError = true)] private static extern IntPtr realpath(string path, IntPtr resolved);
     [DllImport("libc")] private static extern void free(IntPtr buffer);
     [DllImport("libc", SetLastError = true)] private static extern int flock(SafeFileHandle handle, int operation);
