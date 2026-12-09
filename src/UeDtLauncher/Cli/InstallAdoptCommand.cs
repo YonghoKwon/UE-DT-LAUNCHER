@@ -51,28 +51,28 @@ public static partial class Program
             var info = LinuxAdoptionPath.Inspect(root);
             var (location, source) = await ReadAdoptionAsync(configPath, token);
             var sources = PortableInstallLocation.AdoptionInstallations(source).ToArray();
-            if (LinuxAdoptionPath.HasRunningApp(root, sources.Select(candidate => candidate.InstallDir)))
-                throw new IOException("앱이 실행 중입니다. 앱과 스트리밍을 종료해 주세요.");
             if (info.Exists && Directory.EnumerateFileSystemEntries(root).Any())
             {
+                PortableInstallLocation.RequireAdoptionIdle(root, sources, inspectManualFiles: true);
                 if (sources.Any(candidate => SafePath.IsInside(root, candidate.InstallDir, StringComparison.Ordinal) &&
-                    (Directory.Exists(candidate.InstallDir) || File.Exists(candidate.InstallStatePath) || File.Exists(candidate.InstalledManifestPath))))
+                    PortableInstallLocation.HasAdoptionEvidence(candidate)))
                     throw new IOException("현재 설치 경로입니다. doctor --verify-install로 설치를 확인해 주세요.");
                 location.CheckAdoptionTarget(source, root, versioned);
-                PortableInstallLocation.RequireAdoptionIdle(root, sources);
                 return ReportOccupiedAdoptionFolder(root, apply);
             }
             location.CheckAdoptionTarget(source, root, versioned);
             PortableInstallLocation.RequireAdoptionIdle(root, sources);
+            if (!versioned) _ = PortableInstallLocation.CheckAdoptionService(source, versioned);
             if (!info.Writable) throw new UnauthorizedAccessException("설치 폴더에 쓸 권한이 없습니다.");
             if (!apply)
             {
                 var layout = versioned ? "versioned · 서비스 지원" : "simple · 고정 경로 · 서비스 미지원";
                 Console.WriteLine($"OK path={AdoptionDisplayPath(root)} · {layout} · {(info.Exists ? "빈 폴더" : "새 폴더")} · 설치하려면 --apply를 추가하세요.");
+                ReportAdoptionWorkPaths(root);
                 return 0;
             }
             var installed = await location.AdoptAsync(source, root, versioned, path => work = path, token);
-            Console.WriteLine($"OK path={AdoptionDisplayPath(installed.InstallDir)} version={installed.SelectedRelease!.Version}");
+            Console.WriteLine($"OK path={AdoptionDisplayPath(installed.InstallDir)} version={installed.SelectedRelease!.Version} · 보존한 작업 폴더 {AdoptionDisplayPath(work!)}");
             return 0;
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
@@ -88,11 +88,11 @@ public static partial class Program
     private static int ReportOccupiedAdoptionFolder(string root, bool apply)
     {
         Console.WriteLine($"{(apply ? "FAIL" : "OK")} path={AdoptionDisplayPath(root)} · 수동 배포 또는 중단된 작업 파일이 있습니다. 보관하고 폴더를 비운 뒤 같은 명령을 다시 실행하세요.");
-        foreach (var work in LinuxAdoptionPath.WorkPaths(root).Take(4))
-            Console.WriteLine($"작업 경로 {AdoptionDisplayPath(work)}");
+        ReportAdoptionWorkPaths(root);
         try
         {
             LinuxAdoptionPath.RequireNoLinksOrReservedEntries(root);
+            if (!LinuxAdoptionPath.Inspect(root).Exists) return apply ? 1 : 0;
             var backup = root + ".manual-backup-" + Guid.NewGuid().ToString("N")[..12];
             LinuxAdoptionPath.RequireSafeTarget(backup);
             if (!LinuxAdoptionPath.Inspect(backup).Exists && LinuxFileAccess.CanWriteDirectory(Path.GetDirectoryName(root)!))
@@ -100,6 +100,12 @@ public static partial class Program
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { /* Report the path only when a command cannot be verified. */ }
         return apply ? 1 : 0;
+    }
+
+    private static void ReportAdoptionWorkPaths(string root)
+    {
+        foreach (var work in LinuxAdoptionPath.WorkPaths(root).Take(4))
+            Console.WriteLine($"작업 경로 {AdoptionDisplayPath(work)}");
     }
 
     [SupportedOSPlatform("linux")]
@@ -121,30 +127,45 @@ public static partial class Program
 
     private static async Task<int> VerifyPortableInstallAsync(string[] args)
     {
-        if (!OperatingSystem.IsLinux()) throw new CliArgumentException("설치 검증은 Linux에서 사용할 수 있습니다.");
-        if (args.Count(arg => arg == "--verify-install") != 1) throw new CliArgumentException(VerifyInstallUsage);
-        var (path, _, _) = ParseAdoptOptions(args.Where(arg => arg != "--verify-install").ToArray(), adoption: false);
         using var cancellation = new ConsoleCancellation();
         var token = cancellation.Token;
-        var (_, config) = await ReadAdoptionAsync(path, token);
-        var track = config.SelectedRelease!;
-        var installed = config.SimpleLayout is { } simple
-            ? await PortableInstallAudit.FindSimpleInstallationAsync(simple, track, token)
-            : config.VersionPolicy == "latest" ? PortableInstallAudit.FindVersionedInstallation(config, track) : null;
-        if (installed is not null)
+        string? destination = null, version = null;
+        try
         {
-            config.VersionPolicy = "exact";
-            config.RequestedVersion = installed.Version;
+            if (!OperatingSystem.IsLinux()) throw new CliArgumentException("설치 검증은 Linux에서 사용할 수 있습니다.");
+            if (args.Count(arg => arg == "--verify-install") != 1) throw new CliArgumentException(VerifyInstallUsage);
+            var (path, _, _) = ParseAdoptOptions(args.Where(arg => arg != "--verify-install").ToArray(), adoption: false);
+            var (_, config) = await ReadAdoptionAsync(path, token);
+            var track = config.SelectedRelease!;
+            destination = config.InstallDir;
+            version = config.VersionPolicy == "exact" ? track.Version : null;
+            var installed = config.SimpleLayout is { } simple
+                ? await PortableInstallAudit.FindSimpleInstallationAsync(simple, track, token)
+                : config.VersionPolicy == "latest" ? PortableInstallAudit.FindVersionedInstallation(config, track) : null;
+            if (installed is not null)
+            {
+                config.VersionPolicy = "exact";
+                config.RequestedVersion = version = installed.Version;
+                if (config.SimpleLayout is null) destination = VersionedReleasePaths.InstallDirectory(config, installed);
+            }
+            using var http = SecureHttpClientFactory.Create(config);
+            await PortableInstallLocation.ResolveAdoptionReleaseAsync(config, http, token);
+            destination = config.InstallDir;
+            version = config.SelectedRelease!.Version;
+            var signed = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
+            var issues = await PortableInstallAudit.VerifyAsync(config, signed, token);
+            Console.WriteLine($"{(issues.Count == 0 ? "OK" : "FAIL")} path={AdoptionDisplayPath(destination)} version={version}");
+            if (issues.Count == 0) return 0;
+            foreach (var issue in issues) Console.WriteLine(AdoptionSingleLine(issue));
+            Console.WriteLine("앱을 종료하고 추가 파일을 보관한 뒤 표시된 버전의 설치를 점검해 주세요.");
+            return 1;
         }
-        using var http = SecureHttpClientFactory.Create(config);
-        await PortableInstallLocation.ResolveAdoptionReleaseAsync(config, http, token);
-        var signed = await ManifestDownloader.DownloadAsync(config, http, cancellationToken: token);
-        var issues = await PortableInstallAudit.VerifyAsync(config, signed, token);
-        Console.WriteLine($"{(issues.Count == 0 ? "OK" : "FAIL")} path={AdoptionDisplayPath(config.InstallDir)} version={signed.Manifest.Version}");
-        if (issues.Count == 0) return 0;
-        foreach (var issue in issues) Console.WriteLine(AdoptionSingleLine(issue));
-        Console.WriteLine("앱을 종료하고 추가 파일을 보관한 뒤 표시된 버전의 설치를 점검해 주세요.");
-        return 1;
+        catch (Exception error) when (error is CliArgumentException || LauncherUpdateStartup.Expected(error))
+        {
+            var detail = AdoptionSingleLine(DiagnosticRedactor.Redact(error.Message));
+            Console.WriteLine($"FAIL path={(destination is null ? "-" : AdoptionDisplayPath(destination))} version={version ?? "-"} · {detail}");
+            return error is CliArgumentException arguments ? arguments.ExitCode : token.IsCancellationRequested ? 130 : 1;
+        }
     }
 
     private static string AdoptionDisplayPath(string path) => LinuxAdoptionPath.Quote(AdoptionSingleLine(path));

@@ -225,7 +225,7 @@ internal sealed partial class PortableInstallLocation
         }
     }
 
-    private void SaveConfiguration(JsonObject updated, Action validate)
+    private void SaveConfiguration(JsonObject updated, Action validate, Action? beforeReplace = null)
     {
         LauncherSlotPaths.Writable(_physicalConfigPath);
         using var original = OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(_physicalConfigPath, exclusive: true) : null;
@@ -247,6 +247,11 @@ internal sealed partial class PortableInstallLocation
             }
             EnsureUnchanged(original);
             validate();
+            if (beforeReplace is not null)
+            {
+                beforeReplace();
+                EnsureUnchanged(original);
+            }
             if (OperatingSystem.IsLinux())
                 PortableConfigGeneration.RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(_configPath), original!);
             File.Replace(temporary, _physicalConfigPath, destinationBackupFileName: null);
@@ -262,6 +267,7 @@ internal sealed partial class PortableInstallLocation
             throw new InvalidOperationException("설정 링크 대상이 바뀌었습니다. 다시 읽은 뒤 작업해 주세요.");
         EnsureConfigFile(_physicalConfigPath);
         // Another managed open would request a shared flock against our exclusive Linux handle.
+        if (locked is not null) locked.Position = 0;
         var matches = locked is null
             ? File.ReadAllBytes(_physicalConfigPath).AsSpan().SequenceEqual(_original)
             : SHA256.HashData(locked).AsSpan().SequenceEqual(SHA256.HashData(_original));

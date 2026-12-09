@@ -87,7 +87,9 @@ internal static class PortableInstallAudit
             {
                 var identity = SafePath.ResolveInsideChecked(root, $"{SimpleInstallLayout.Metadata}/identity.json");
                 if (!File.Exists(identity)) markers.Add("표식 누락 · identity.json");
-                else if (simple.ReadInstallation(root)?.Release != config.SelectedRelease)
+                else if (simple.ReadInstallation(root) is not { } record || record.Release != config.SelectedRelease ||
+                    !await MatchesMarkerHashAsync(config.InstalledManifestPath, config.Security.MaxManifestBytes, record.ManifestSha256, token) ||
+                    !await MatchesMarkerHashAsync(config.InstallStatePath, MaxStateBytes, record.StateSha256, token))
                     markers.Add("표식 불일치 · identity.json");
             }
             catch (Exception error) when (error is InvalidDataException or JsonException or ArgumentException)
@@ -136,7 +138,7 @@ internal static class PortableInstallAudit
                     foreach (var metadata in Directory.EnumerateFileSystemEntries(path))
                         if (Path.GetFileName(metadata) is not ("identity.json" or "install-state.json" or "installed-manifest.json") ||
                             SafePath.IsReparsePoint(metadata))
-                            problems.Add("?? ?? ? " + Path.GetRelativePath(root, metadata));
+                            problems.Add("추가 표식 · " + Path.GetRelativePath(root, metadata));
                     continue;
                 }
                 if (Directory.Exists(path))
@@ -162,6 +164,15 @@ internal static class PortableInstallAudit
             catch (Exception error) when (error is InvalidDataException or JsonException)
             { markers.Add("표식 손상 · " + name); }
         }
+    }
+
+    private static async Task<bool> MatchesMarkerHashAsync(string path, long maximum, string? expected, CancellationToken token)
+    {
+        if (expected is not { Length: 64 }) return false;
+        SafePath.EnsureNoReparsePoints("/", path);
+        await using var input = LinuxFileAccess.OpenRegularRead(path);
+        return input.Length <= maximum &&
+            Convert.ToHexString(await SHA256.HashDataAsync(input, token)).Equals(expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsWellFormed(LauncherManifest manifest)

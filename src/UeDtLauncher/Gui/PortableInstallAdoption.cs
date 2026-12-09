@@ -87,10 +87,7 @@ internal sealed partial class PortableInstallLocation
         var generation = Guid.NewGuid().ToString("N");
         var (updated, target) = BuildAdoptionConfiguration(source, root, versioned, generation);
         using var lane = RuntimeServiceState.Lock(source);
-        var service = RuntimeServiceState.Read(source);
-        if (service is not null && !versioned)
-            throw new InvalidOperationException("무인 서비스는 versioned 설치 구조를 사용하세요.");
-        service = RuntimeServiceState.RequireRelocationSource(source, release.Version);
+        var service = CheckAdoptionService(source, versioned);
         var sources = AdoptionInstallations(source).ToArray();
         var leases = new List<(LauncherConfig Config, InstallationMutationLease Lease)>();
         try
@@ -104,8 +101,7 @@ internal sealed partial class PortableInstallLocation
                 leases.Add((item, InstallationMutationLease.AcquireMaintenance(item)));
             }
 
-            using var stage = new LinuxAdoptionStage(root, target, generation);
-            workCreated(stage.WorkPath);
+            using var stage = new LinuxAdoptionStage(root, target, generation, workCreated);
             await stage.PrepareAsync(manifest, http, token);
             var confirmed = ReadConfiguration();
             await ResolveAdoptionReleaseAsync(confirmed, http, token);
@@ -120,20 +116,22 @@ internal sealed partial class PortableInstallLocation
                 var key = RuntimeServiceState.StageRelocation(target, service, generation);
                 UpdateMap(updated, "portableServiceStateGenerations", key, JsonValue.Create(generation)!);
             }
-            WithConfigurationSaveLock(() => SaveConfiguration(updated, ValidateAndPublish));
+            WithConfigurationSaveLock(() => SaveConfiguration(updated, ValidateAndPublish, () =>
+            {
+                LinuxAdoptionStage.TestBoundary.Value?.Invoke("before-config-replace");
+                stage.RequirePublished(manifest, token,
+                    () => LinuxAdoptionPath.RequireNoRunningApp(root, sources.Select(item => item.InstallDir)));
+                token.ThrowIfCancellationRequested();
+            }));
             return target;
 
             void ValidateAndPublish()
             {
                 token.ThrowIfCancellationRequested();
-                stage.ParkWork();
-                workCreated(stage.WorkPath);
                 foreach (var (config, lease) in leases) lease.Validate(config);
                 RequireAdoptionIdle(root, sources);
                 stage.Publish(manifest, token);
                 LinuxAdoptionStage.TestBoundary.Value?.Invoke("published");
-                if (LinuxAdoptionPath.HasRunningApp(root, sources.Select(item => item.InstallDir)))
-                    throw new IOException("앱이 실행 중입니다. 앱과 스트리밍을 종료해 주세요.");
                 token.ThrowIfCancellationRequested();
             }
         }
@@ -141,6 +139,13 @@ internal sealed partial class PortableInstallLocation
         {
             for (var index = leases.Count - 1; index >= 0; index--) leases[index].Lease.Dispose();
         }
+    }
+
+    internal static ServiceRuntimeSnapshot? CheckAdoptionService(LauncherConfig source, bool versioned)
+    {
+        if (!versioned && RuntimeServiceState.Read(source) is not null)
+            throw new InvalidOperationException("무인 서비스는 versioned 설치 구조를 사용하세요.");
+        return RuntimeServiceState.RequireRelocationSource(source, source.SelectedRelease!.Version);
     }
 
     private (JsonObject Document, LauncherConfig Target) BuildAdoptionConfiguration(
@@ -182,16 +187,34 @@ internal sealed partial class PortableInstallLocation
     }
 
     [SupportedOSPlatform("linux")]
-    internal static void RequireAdoptionIdle(string root, IReadOnlyList<LauncherConfig> sources)
+    internal static void RequireAdoptionIdle(string root, IReadOnlyList<LauncherConfig> sources,
+        bool inspectManualFiles = false)
     {
-        if (LinuxAdoptionPath.HasRunningApp(root, sources.Select(item => item.InstallDir)))
-            throw new IOException("앱이 실행 중입니다. 앱과 스트리밍을 종료해 주세요.");
+        LinuxAdoptionPath.RequireNoRunningApp(root, sources.Select(item => item.InstallDir));
         foreach (var source in sources)
         {
             SafePath.EnsureNoReparsePoints("/", source.InstallDir);
-            RuntimeStore.RequireQuiescent(source);
+            // RuntimeStore treats a nonempty legacy directory as unknown. Files alone
+            // in the manual target are allowed only for read-only operator guidance.
+            if (!inspectManualFiles || !SafePath.IsInside(root, source.InstallDir, StringComparison.Ordinal) ||
+                HasAdoptionEvidence(source))
+                RuntimeStore.RequireQuiescent(source);
             RequireReinstallIdle(source);
         }
+    }
+
+    internal static bool HasAdoptionEvidence(LauncherConfig config)
+    {
+        foreach (var path in new[] { config.InstalledManifestPath, config.InstallStatePath,
+            RuntimeStore.RecordPath(config), config.AppPidPath, config.SimpleLayout?.JournalPath,
+            config.SimpleLayout is null ? null : Path.Combine(config.InstallDir, SimpleInstallLayout.Metadata, "identity.json"),
+            UpdateTransactionManager.JournalPath(config) })
+        {
+            if (path is null) continue;
+            SafePath.EnsureNoReparsePoints("/", path);
+            if (ExistingAttributes(path).HasValue) return true;
+        }
+        return false;
     }
 
     [SupportedOSPlatform("linux")]

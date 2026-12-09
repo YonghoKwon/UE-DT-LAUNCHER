@@ -54,7 +54,7 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     manual.write_text("#!/bin/bash\nwhile :; do sleep 1; done\n", encoding="utf-8")
     manual.chmod(0o755)
     before = manual.read_bytes(), info(manual), info(destination)
-    # Some same-account processes hide exe and cwd independently of the target installation.
+    # A live process can hide exe and cwd even when its command line is readable.
     hide_process = ("import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; "
                     "print('ready',flush=True); time.sleep(30)")
     with subprocess.Popen([sys.executable, "-c", hide_process], cwd=area, env=env,
@@ -62,11 +62,15 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         try:
             assert unrelated.stdout.readline().strip() == "ready"
             assert unrelated.poll() is None
-            preview = adopt(cfg, destination)
+            for apply in (False, True):
+                output = adopt(cfg, destination, apply=apply, expected=1)
+                assert output.startswith("FAIL ") and "실행 여부 확인 불가" in output and "\nmv " not in output
+            assert cfg.read_bytes() == original and (manual.read_bytes(), info(manual), info(destination)) == before
         finally:
             unrelated.terminate()
             unrelated.wait(timeout=10)
-    results.append("unrelated-hidden-process")
+    results.append("hidden-process-blocked")
+    preview = adopt(cfg, destination)
     guidance = adopt(cfg, destination, apply=True, expected=1)
     for output in (preview, guidance):
         assert "비운 뒤 같은 명령" in output
@@ -133,6 +137,28 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     run(launcher, "service", "--once", "--config", cfg, expected=1)
     results.append("backup-then-adopt-simple")
 
+    same_area, same_cfg = setup("manual-at-configured-path")
+    same_path = same_area / "fixed"
+    same_path.mkdir()
+    raw_file = same_path / "manual.txt"
+    raw_file.write_bytes(b"operator")
+    settings = json.loads(same_cfg.read_bytes())
+    settings["portableInstallLocations"] = {
+        "simple/track/demo/prod/stable/linux-x64": {
+            "installDirectory": str(same_path), "generation": "1" * 32
+        }
+    }
+    same_cfg.write_text(json.dumps(settings), encoding="utf-8")
+    original_same = same_cfg.read_bytes()
+    guidance = adopt(same_cfg, same_path, apply=True, expected=1)
+    assert same_cfg.read_bytes() == original_same and raw_file.read_bytes() == b"operator"
+    paste_in_bash(next(line for line in guidance.splitlines() if line.startswith("mv ")), same_area, env)
+    backup_same, = same_area.glob("fixed.manual-backup-*")
+    adopt(same_cfg, same_path, apply=True)
+    doctor(same_cfg)
+    assert (backup_same / raw_file.name).read_bytes() == b"operator"
+    results.append("manual-at-configured-path")
+
     # An Unknown runtime record on the current installation defers a path change.
     runtime, = (area / "state" / "simple").rglob("runtime-state.json")
     saved_runtime = runtime.read_bytes()
@@ -143,6 +169,21 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     assert not proposed.exists() and cfg.read_bytes() == configured
     runtime.write_bytes(saved_runtime)
     results.append("unknown-runtime")
+
+    service_area, service_cfg = setup("service-preview")
+    service_path = service_area / "state/service/demo/prod/stable/linux-x64/service-state.json"
+    service_path.parent.mkdir(parents=True)
+    service_path.write_text(json.dumps({
+        "schemaVersion": 2, "installationId": "a" * 64, "version": version,
+        "phase": 0, "generation": "b" * 32
+    }), encoding="utf-8")
+    service_original = service_cfg.read_bytes()
+    service_target = service_area / "new"
+    for apply in (False, True):
+        output = adopt(service_cfg, service_target, apply=apply, expected=1)
+        assert output.startswith("FAIL ") and "무인 서비스는 versioned" in output
+    assert service_cfg.read_bytes() == service_original and not service_target.exists()
+    results.append("simple-service-preview-and-apply")
 
     area, cfg = setup("versioned")
     run(launcher, "run", "--config", cfg, "--no-launch")
@@ -167,6 +208,17 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     assert (fixed / "version.txt").read_bytes() == (destination / release / "version.txt").read_bytes() == b"1.0.0"
     results.append("versioned-to-simple-and-actual-version")
 
+    identity = fixed / ".uedt-simple" / "identity.json"
+    original_identity = identity.read_bytes()
+    for field in ("manifestSha256", "stateSha256"):
+        marker = json.loads(original_identity)
+        marker[field] = "0" * 64
+        identity.write_text(json.dumps(marker), encoding="utf-8")
+        output = doctor(cfg, expected=1)
+        assert output.startswith("FAIL ") and "표식 불일치 · identity.json" in output
+    identity.write_bytes(original_identity)
+    results.append("identity-marker-hashes")
+
     manifest = json.loads((fixed / ".uedt-simple" / "installed-manifest.json").read_text(encoding="utf-8"))
     (fixed / manifest["entryPoint"]).chmod(0o600)
     (fixed / "version.txt").write_bytes(b"damaged")
@@ -190,11 +242,13 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         output = adopt(cfg, area / "target", apply=True, expected=1)
         assert cfg.read_bytes() == before and not (area / "target").exists()
         assert "signature" in output.lower() or "서명" in output
+        audit = doctor(cfg, expected=1)
+        assert audit.startswith("FAIL path=") and f"version={version}" in audit and len(audit.splitlines()) == 1
     finally:
         path.write_bytes(signed)
     results.append("forged-server-signature")
 
-    for mode in ("collision", "download-killed"):
+    for mode in ("work-stays", "collision", "download-killed"):
         area, cfg = setup(mode)
         destination = area / "empty"
         destination.mkdir()
@@ -210,31 +264,67 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                                            env=blocked, stdout=log, stderr=log)
                 try:
                     assert reached.wait(40) and process.poll() is None
+                    work, = area.glob(".uedt-adopt-*")
+                    work_identity = info(work)
                     if mode == "collision":
                         (destination / "operator.txt").write_bytes(b"preserve")
-                    else:
+                    elif mode == "download-killed":
                         process.kill()
                         assert process.wait(timeout=15) == -9
                 except BaseException:
                     process.kill()
                     process.wait(timeout=15)
                     raise
-            if mode == "collision":
+            if mode != "download-killed":
                 try:
-                    assert process.wait(timeout=30) == 1
-                    assert (destination / "operator.txt").read_bytes() == b"preserve"
+                    assert process.wait(timeout=30) == (1 if mode == "collision" else 0)
+                    if mode == "collision":
+                        assert (destination / "operator.txt").read_bytes() == b"preserve"
                 finally:
                     if process.poll() is None:
                         process.kill()
                         process.wait(timeout=15)
         finally:
             proxy.close()
-        assert cfg.read_bytes() == before and list(area.rglob(".uedt-adopt-*"))
-        adopt(cfg, destination, apply=True, expected=1)
-        assert cfg.read_bytes() == before and list(area.rglob(".uedt-adopt-*"))
+        assert info(work) == work_identity
+        if mode == "work-stays":
+            assert cfg.read_bytes() != before and str(work) in (area / "process.log").read_text(encoding="utf-8")
+            doctor(cfg)
+        else:
+            assert cfg.read_bytes() == before
+            if mode == "collision":
+                adopt(cfg, destination, apply=True, expected=1)
+                assert cfg.read_bytes() == before
+            else:
+                assert str(work) in adopt(cfg, destination)
+                adopt(cfg, destination, apply=True)
+                doctor(cfg)
+            assert info(work) == work_identity
         results.append(mode)
 
     if crash_fixture:
+        for mode in ("payload", "parent", "root"):
+            area, cfg = setup("last-check-" + mode)
+            destination = area / "parent/empty"
+            destination.mkdir(parents=True)
+            prior_config = cfg.read_bytes()
+            prior_root = info(destination)
+            output = run(crash_fixture, "--change-adoption-before-save", mode, destination,
+                         *arguments(cfg, destination), "--apply", expected=1, include_stderr=True)
+            assert output.startswith("FAIL ") and cfg.read_bytes() == prior_config
+            assert (info(destination) != prior_root) == (mode == "root")
+            if mode == "payload":
+                assert (destination / "version.txt").read_bytes() == b"1.0.0operator data"
+                assert "해시 변경" in output
+            else:
+                assert (destination / "version.txt").read_bytes() == b"1.0.0"
+                if mode == "parent":
+                    assert list((area / "parent-relocated").glob(".uedt-adopt-*"))
+                else:
+                    assert info(destination.with_name(destination.name + "-relocated")) == prior_root
+                assert "설치 폴더가 바뀌었습니다" in output
+            results.append("last-check-" + mode)
+
         for phase in ("verified", "published"):
             for layout in ("simple", "versioned"):
                 area, cfg = setup(phase + "-" + layout)
@@ -275,10 +365,10 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
                 original = cfg.read_bytes()
                 adopt(cfg, destination, layout=layout, apply=True, expected=1)
                 assert cfg.read_bytes() == original
-            # The failure kept its work directory. Explicitly park it to retry on the same inode.
-            work, = destination.glob(".uedt-adopt-*")
-            work.rename(area / "retained-work")
+            work, = area.glob(".uedt-adopt-*")
+            work_identity = info(work)
             adopt(cfg, destination, layout=layout, apply=True)
+            assert info(work) == work_identity
             assert (info(destination), subprocess.check_output(["getfacl", "-ncp", destination], env=env)) == root_state
             assert subprocess.check_output(["getfacl", "-ncp", cfg], env=env) == config_acl
             install = destination if layout == "simple" else destination / release

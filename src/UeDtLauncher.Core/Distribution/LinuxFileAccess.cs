@@ -17,7 +17,8 @@ public static class LinuxFileAccess
 
     private const uint TypeMask = 0xf000, RegularFile = 0x8000;
     private const long LinuxX64Fstat = 5;
-    private const string AccessAcl = "system.posix_acl_access", SelinuxLabel = "security.selinux";
+    private const string AccessAcl = "system.posix_acl_access", DefaultAcl = "system.posix_acl_default",
+        SelinuxLabel = "security.selinux";
 
     public static FileStream OpenRegularRead(string path)
     {
@@ -82,6 +83,19 @@ public static class LinuxFileAccess
     internal static void CreateDirectory(SafeFileHandle parent, string name, uint mode)
     {
         if (mkdirat(parent, name, mode) != 0) throw NativeError();
+    }
+
+    internal static void SetDirectoryInheritance(SafeFileHandle work, SafeFileHandle destination)
+    {
+        const uint privateMode = 0x1c0, setgid = 0x400, unchangedOwner = uint.MaxValue;
+        var source = Inspect(destination);
+        var mode = privateMode | (source.Mode & setgid);
+        if ((source.Mode & setgid) != 0 && Inspect(work).Gid != source.Gid &&
+            fchown(work, unchangedOwner, source.Gid) != 0)
+            throw NativeError();
+        if (fchmod(work, mode) != 0) throw NativeError();
+        MatchAttribute(work, DefaultAcl, ReadAttribute(destination, DefaultAcl));
+        if ((Inspect(work).Mode & 0xfff) != mode) throw NativeError();
     }
 
     internal static void MoveNoReplace(SafeFileHandle source, string name, SafeFileHandle destination, string newName)

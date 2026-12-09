@@ -44,6 +44,38 @@ if (OperatingSystem.IsLinux() && args.Length > 2 && args[0] == "--kill-adoption-
     };
     return await UeDtLauncher.Program.MainAsync(args[2..]);
 }
+if (OperatingSystem.IsLinux() && args.Length > 4 && args[0] == "--change-adoption-before-save")
+{
+    var mode = args[1];
+    var destination = args[2];
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (phase != "before-config-replace") return;
+        if (mode == "payload")
+            File.AppendAllText(Path.Combine(destination, "version.txt"), "operator data");
+        else if (mode == "root")
+        {
+            var old = destination + "-relocated";
+            Directory.Move(destination, old);
+            Directory.CreateDirectory(destination);
+            foreach (var path in Directory.EnumerateFileSystemEntries(old))
+            {
+                var moved = Path.Combine(destination, Path.GetFileName(path));
+                if (Directory.Exists(path)) Directory.Move(path, moved);
+                else File.Move(path, moved);
+            }
+        }
+        else if (mode == "parent")
+        {
+            var parent = Path.GetDirectoryName(destination)!;
+            Directory.Move(parent, parent + "-relocated");
+            Directory.CreateDirectory(parent);
+            Directory.Move(Path.Combine(parent + "-relocated", Path.GetFileName(destination)), destination);
+        }
+        else throw new ArgumentException("Unknown adoption race fixture.");
+    };
+    return await UeDtLauncher.Program.MainAsync(args[3..]);
+}
 if (args is ["--copy-update-doctor-command", var executable, var config])
 {
     AppBuilder.Configure<Application>().UseHeadless(new()).SetupWithoutStarting();

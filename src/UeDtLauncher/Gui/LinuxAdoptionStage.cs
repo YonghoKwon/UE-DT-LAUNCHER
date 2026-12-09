@@ -10,19 +10,20 @@ internal sealed class LinuxAdoptionStage : IDisposable
 {
     internal static readonly AsyncLocal<Action<string>?> TestBoundary = new();
     private readonly LauncherConfig target;
-    private readonly string root, parent, name;
+    private readonly string root, parent;
     private readonly SafeFileHandle rootHandle, parentHandle, workHandle;
+    private SafeFileHandle? publishedInstall;
 
-    internal string WorkPath { get; private set; }
+    internal string WorkPath { get; }
     private string Payload => Path.Combine(WorkPath, "payload");
 
-    internal LinuxAdoptionStage(string root, LauncherConfig target, string generation)
+    internal LinuxAdoptionStage(string root, LauncherConfig target, string generation, Action<string> workCreated)
     {
         this.root = root;
         this.target = target;
         parent = Path.GetDirectoryName(root)!;
-        name = LinuxAdoptionPath.WorkNamePrefix(root) + generation;
-        WorkPath = Path.Combine(root, name);
+        var name = LinuxAdoptionPath.WorkNamePrefix(root) + generation;
+        WorkPath = Path.Combine(parent, name);
         SafePath.EnsureNoReparsePoints("/", parent);
         parentHandle = LinuxFileAccess.OpenDirectory(parent);
         try
@@ -34,14 +35,17 @@ internal sealed class LinuxAdoptionStage : IDisposable
             {
                 LinuxFileAccess.LockConfiguration(rootHandle, exclusive: true);
                 RequireEmptyRoot();
-                LinuxFileAccess.CreateDirectory(rootHandle, name, 0x1c0);
-                workHandle = LinuxFileAccess.OpenDirectory(rootHandle, name);
-                var identity = LinuxFileAccess.Inspect(workHandle);
-                if (identity.Uid != LinuxFileAccess.EffectiveUserId || (identity.Mode & 0x3f) != 0)
+                LinuxFileAccess.CreateDirectory(parentHandle, name, 0x1c0);
+                workCreated(WorkPath);
+                workHandle = LinuxFileAccess.OpenDirectory(parentHandle, name);
+                try
                 {
-                    workHandle.Dispose();
-                    throw new IOException("런처의 비공개 작업 폴더를 확인할 수 없습니다.");
+                    var identity = LinuxFileAccess.Inspect(workHandle);
+                    if (identity.Uid != LinuxFileAccess.EffectiveUserId || (identity.Mode & 0x3f) != 0)
+                        throw new IOException("런처의 비공개 작업 폴더를 확인할 수 없습니다.");
+                    LinuxFileAccess.SetDirectoryInheritance(workHandle, rootHandle);
                 }
+                catch { workHandle.Dispose(); throw; }
             }
             catch { rootHandle.Dispose(); throw; }
         }
@@ -131,18 +135,6 @@ internal sealed class LinuxAdoptionStage : IDisposable
         RuntimeStatePersistence.FlushLinuxDirectory(WorkPath);
     }
 
-    internal void ParkWork()
-    {
-        RequireOriginalDirectory(root, rootHandle);
-        RequireOriginalDirectory(parent, parentHandle);
-        RequireOriginalDirectory(WorkPath, workHandle);
-        LinuxAdoptionPath.RequireNoMount(root);
-        LinuxFileAccess.MoveNoReplace(rootHandle, name, parentHandle, name);
-        WorkPath = Path.Combine(parent, name);
-        RuntimeStatePersistence.FlushLinuxDirectory(root);
-        RuntimeStatePersistence.FlushLinuxDirectory(parent);
-    }
-
     internal void Publish(ManifestDocument signed, CancellationToken token)
     {
         RequireEmptyRoot();
@@ -150,11 +142,14 @@ internal sealed class LinuxAdoptionStage : IDisposable
         SafePath.EnsureNoReparsePoints("/", Payload);
         LinuxAdoptionPath.RequireNoMount(WorkPath);
         using var payload = LinuxFileAccess.OpenDirectory(workHandle, "payload");
+        if (target.SimpleLayout is null)
+            publishedInstall = LinuxFileAccess.OpenDirectory(payload, target.SelectedRelease!.ReleaseId);
         var entries = Directory.EnumerateFileSystemEntries(Payload).Select(Path.GetFileName).ToArray();
         foreach (var entry in entries)
         {
             token.ThrowIfCancellationRequested();
-            RequireOriginalDirectory(root, rootHandle);
+            RequireOriginalRoot();
+            RequireOriginalDirectory(WorkPath, workHandle);
             LinuxFileAccess.MoveNoReplace(payload, entry!, rootHandle, entry!);
         }
         if (target.SimpleLayout is null)
@@ -164,27 +159,48 @@ internal sealed class LinuxAdoptionStage : IDisposable
             using var state = LinuxFileAccess.OpenDirectory(directory);
             foreach (var path in new[] { target.InstalledManifestPath, target.InstallStatePath })
                 LinuxFileAccess.MoveNoReplace(workHandle, Path.GetFileName(path), state, Path.GetFileName(path));
-            for (var child = target.InstallDir; child != root; child = Path.GetDirectoryName(child)!)
-                if (Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(child)!).Any(path => path != child))
-                    throw new IOException("설치 폴더에 새 파일이 있습니다. 파일을 보존했습니다.");
         }
         RuntimeStore.Initialize(target);
-        if (RuntimeStore.Read(target) is not { State: RuntimeState.Quiescent, Origin: "new-install" })
-            throw new IOException("새 설치의 실행 상태를 확인할 수 없습니다.");
-        RequireVerifiedAsync(target, signed, token).GetAwaiter().GetResult();
-        RequireOriginalDirectory(root, rootHandle);
+        RequirePublished(signed, token);
         RuntimeStatePersistence.FlushLinuxDirectory(Payload);
         RuntimeStatePersistence.FlushLinuxDirectory(WorkPath);
         RuntimeStatePersistence.FlushLinuxDirectory(root);
         RuntimeStatePersistence.FlushLinuxDirectory(parent);
     }
 
+    internal void RequirePublished(ManifestDocument signed, CancellationToken token, Action? confirmRuntime = null)
+    {
+        CheckDestination();
+        if (RuntimeStore.Read(target) is not { State: RuntimeState.Quiescent, Origin: "new-install" })
+            throw new IOException("새 설치의 실행 상태를 확인할 수 없습니다.");
+        RequireVerifiedAsync(target, signed, token).GetAwaiter().GetResult();
+        confirmRuntime?.Invoke();
+        CheckDestination();
+
+        void CheckDestination()
+        {
+            RequireOriginalRoot();
+            RequireOriginalDirectory(target.InstallDir, publishedInstall ?? rootHandle);
+            RequireOriginalDirectory(WorkPath, workHandle);
+            LinuxAdoptionPath.RequireNoMount(root);
+            for (var child = target.InstallDir; child != root; child = Path.GetDirectoryName(child)!)
+                if (Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(child)!).Any(path => path != child))
+                    throw new IOException("설치 폴더에 새 파일이 있습니다. 파일을 보존했습니다.");
+        }
+    }
+
     private void RequireEmptyRoot()
     {
-        RequireOriginalDirectory(root, rootHandle);
+        RequireOriginalRoot();
         LinuxAdoptionPath.RequireNoMount(root);
         if (Directory.EnumerateFileSystemEntries(root).Any())
             throw new IOException("설치 폴더에 파일이 있습니다. 파일을 보존했습니다.");
+    }
+
+    private void RequireOriginalRoot()
+    {
+        RequireOriginalDirectory(parent, parentHandle);
+        RequireOriginalDirectory(root, rootHandle);
     }
 
     private static async Task RequireVerifiedAsync(LauncherConfig config, ManifestDocument signed, CancellationToken token)
@@ -212,6 +228,7 @@ internal sealed class LinuxAdoptionStage : IDisposable
 
     public void Dispose()
     {
+        publishedInstall?.Dispose();
         workHandle.Dispose();
         rootHandle.Dispose();
         parentHandle.Dispose();
