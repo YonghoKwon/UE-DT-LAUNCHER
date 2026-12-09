@@ -38,7 +38,10 @@ public sealed class FileLogger
         Directory.CreateDirectory(_logDir);
         try
         {
-            if (LauncherLogPaths.IsDefaultLogDirectory(_logDir, configPath, managedDefault) &&
+            var usesDefaultSetting = config is not { IsManagedDeployment: true } ||
+                LauncherLogPaths.IsDefaultLogDirectory(configPath is null ? Path.GetFullPath(config.LogDir) :
+                    LauncherPaths.ResolveConfigRelative(configPath, config.LogDir), configPath);
+            if (usesDefaultSetting && LauncherLogPaths.IsDefaultLogDirectory(_logDir, configPath, managedDefault) &&
                 new LauncherLogPaths(config, configPath).AllowsDirectory(_logDir))
                 PruneOldLogs();
         }

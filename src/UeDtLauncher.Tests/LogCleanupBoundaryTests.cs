@@ -39,8 +39,10 @@ public sealed class LogCleanupBoundaryTests
         finally { root.Delete(recursive: true); }
     }
 
-    [Fact]
-    public void LateScratchChildReplacementWithSameSizeAndMtimeIsPreserved()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LateScratchChildReplacementWithSameSizeAndMtimeIsPreserved(bool replaceDirectory)
     {
         if (!OperatingSystem.IsLinux()) return;
         var root = Directory.CreateTempSubdirectory("uedt-clean-race-");
@@ -61,21 +63,38 @@ public sealed class LogCleanupBoundaryTests
             var manifestHash = Convert.ToHexString(SHA256.HashData(manifest)).ToLowerInvariant();
             var approved = LogFileCleanup.ReadApprovedScratch(scratch, new Dictionary<string, string?> { [manifestHash] = null });
             var parked = Path.Combine(root.FullName, "approved-child");
+            var victim = replaceDirectory ? "linux-x64" : "update-site.py";
             var raced = false;
             var result = LogFileCleanup.Apply(new([], 0, 0, Scratch: [approved]), path =>
             {
-                if (raced || !path.EndsWith("/update-site.py", StringComparison.Ordinal)) return;
+                if (raced || Path.GetFileName(path) != victim) return;
                 var mtime = File.GetLastWriteTimeUtc(path);
-                File.Move(path, parked);
-                File.WriteAllText(path, "new");
+                if (replaceDirectory)
+                {
+                    Directory.Move(path, parked);
+                    Directory.CreateDirectory(path);
+                }
+                else
+                {
+                    File.Move(path, parked);
+                    File.WriteAllText(path, "new");
+                }
                 File.SetLastWriteTimeUtc(path, mtime);
                 raced = true;
             });
             Assert.True(raced);
-            Assert.Equal(0, result.Removed);
             Assert.True(result.Skipped > 0);
-            Assert.Equal("old", File.ReadAllText(parked));
-            Assert.Equal("new", File.ReadAllText(Path.Combine(bundle, "update-site.py")));
+            if (replaceDirectory)
+            {
+                Assert.Empty(Directory.EnumerateFileSystemEntries(parked));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(bundle, victim)));
+            }
+            else
+            {
+                Assert.Equal(0, result.Removed);
+                Assert.Equal("old", File.ReadAllText(parked));
+                Assert.Equal("new", File.ReadAllText(Path.Combine(bundle, victim)));
+            }
         }
         finally { root.Delete(recursive: true); }
     }

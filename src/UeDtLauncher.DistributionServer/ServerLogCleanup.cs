@@ -29,17 +29,21 @@ internal static partial class ServerLogCleanup
     {
         var inventory = new LogFileCleanup.Inventory();
         var logs = Path.Combine(home, "uedt-update-logs");
+        var physicalStore = Directory.Exists(store) ? LinuxFileAccess.ResolveRealPath(store) : store;
+        bool InsideStore(string path) => LogFileCleanup.IsWithin(path, store) || LogFileCleanup.IsWithin(path, physicalStore);
+        bool OverlapsStore(string path) => InsideStore(path) || LogFileCleanup.IsWithin(store, path) ||
+            LogFileCleanup.IsWithin(physicalStore, path);
         var receipt = Path.Combine(logs, "log-cleanup");
-        if (LogFileCleanup.IsWithin(receipt, store) || LogFileCleanup.IsWithin(store, receipt)) receipt = null;
-        var protectedLogs = LogFileCleanup.IsWithin(logs, store) || LogFileCleanup.IsWithin(store, logs);
-        if (!LogFileCleanup.IsWithin(home, store))
+        if (OverlapsStore(receipt)) receipt = null;
+        var protectedLogs = OverlapsStore(logs);
+        if (!InsideStore(home))
             KeepRecent(inventory, inventory.Read(home, CheckName().IsMatch)
                 .Concat(protectedLogs ? [] : inventory.Read(Path.Combine(logs, "checks"), CheckName().IsMatch)), options.Keep);
         if (receipt is not null) inventory.Add(receipt, LogFileCleanup.ReceiptName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
         if (checksOnly) return inventory.Plan() with { ReceiptDirectory = receipt };
-        if (!LogFileCleanup.IsWithin(fallback, store) && !LogFileCleanup.IsWithin(store, fallback))
+        if (!OverlapsStore(fallback))
             inventory.Add(fallback, LogFileCleanup.IsCrashName, options.Keep, LogFileCleanup.MinimumAge);
-        inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
+        if (!InsideStore(home)) inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
         var releases = new List<(string Path, ReleaseState? State)>();
         if (!protectedLogs && Directory.Exists(logs))
         {
@@ -66,8 +70,7 @@ internal static partial class ServerLogCleanup
         var scratch = new List<LogFileCleanup.ScratchFolder>();
         foreach (var folder in Directory.EnumerateDirectories(home, ".uedt-site-preview-*"))
         {
-            if (!ScratchName().IsMatch(Path.GetFileName(folder)) || LogFileCleanup.IsWithin(folder, store) ||
-                LogFileCleanup.IsWithin(store, folder)) continue;
+            if (!ScratchName().IsMatch(Path.GetFileName(folder)) || OverlapsStore(folder)) continue;
             try
             {
                 var snapshot = LogFileCleanup.ReadApprovedScratch(folder, approved);

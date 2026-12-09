@@ -45,13 +45,15 @@ def mount_case(root, source, proof, launcher):
 def main():
     assert os.geteuid() == 0
     user = pwd.getpwnam(sys.argv[1])
-    with tempfile.TemporaryDirectory(prefix="uedt-mount-test-") as root_name, +            tempfile.TemporaryDirectory(prefix="uedt-mount-test-", dir="/dev/shm") as other_device:
+    with tempfile.TemporaryDirectory(prefix="uedt-mount-test-") as root_name:
         root = Path(root_name)
         root.chmod(0o755)
-        Path(other_device).chmod(0o755)
         mount_case(root, root / "same-device", user, sys.argv[2])
-        assert root.stat().st_dev != Path(other_device).stat().st_dev
-        mount_case(root, Path(other_device) / "other-device", user, sys.argv[2])
+        with tempfile.TemporaryDirectory(prefix="uedt-mount-test-", dir="/dev/shm") as other_device:
+            other = Path(other_device)
+            other.chmod(0o755)
+            assert root.stat().st_dev != other.stat().st_dev
+            mount_case(root, other / "other-device", user, sys.argv[2])
 
 
 if __name__ == "__main__":
