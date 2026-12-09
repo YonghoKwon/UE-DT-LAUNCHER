@@ -9,6 +9,7 @@ import shlex
 from pathlib import Path
 import pty
 import pwd
+import re
 import runpy
 import select
 import shutil
@@ -103,6 +104,32 @@ def launcher_pair(upload, platform):
         "payloadRoot": ".", "entryPoint": entry
     }) + "\n", encoding="ascii")
     return metadata
+
+
+def stage_public_guide_launchers(upload, guide_path):
+    chapter = guide_path.read_text(encoding="utf-8").split("## 1.", 1)[1].split("## 2.", 1)[0]
+    values, stage, *_ = re.findall(r"^\x60\x60\x60bash\n(.*?)\n\x60\x60\x60$", chapter, re.M | re.S)
+    results = []
+    for platform in ("windows-x64", "linux-x64"):
+        package = "ue-dt-launcher-{}-{}".format(TARGET, platform)
+        folder = Path("/dt/store/ftp-inbox") / package
+        folder.mkdir(mode=0o700)
+        for suffix in (".zip", ".release.json"):
+            name = package + suffix
+            shutil.copyfile(str(guide_path.parent / name), str(folder / name))
+        results.append(upload / (package + ".release.json"))
+
+    assert values.startswith("ftp_inbox=/dt/store/ftp-inbox\n")
+    env = dict(os.environ, TERM="dumb", PS1="R98-GUIDE> ", PS2="MORE> ")
+    paste = (values + "\n" + stage + "\nexit $?").encode("utf-8")
+    output = terminal_run(["bash", "--noprofile", "--norc", "-i"],
+                          [("R98-GUIDE> ", b"stty -echo"), ("R98-GUIDE> ", paste)], True, env)
+    assert "OK values=" in output, output
+    for metadata in results:
+        for name in (metadata.name, metadata.name.replace(".release.json", ".zip")):
+            assert digest(upload / name) == digest(guide_path.parent / name), name
+    print("PASS unedited public chapter 1 paste staged FTP files from the default server directory")
+    return results
 
 
 def inject(site, failure, args):
@@ -258,8 +285,12 @@ def main(first_bundle, archive):
     sha = digest(bundle)
     sidecar = bundle.with_name(ARCHIVE + ".sha256")
     sidecar.write_text(sha + "  " + ARCHIVE + "\n", encoding="ascii")
-    windows = launcher_pair(upload, "windows-x64")
-    linux = launcher_pair(upload, "linux-x64")
+    public_guide = os.environ.get("UE_DT_SITE_PUBLIC_GUIDE")
+    if public_guide:
+        windows, linux = stage_public_guide_launchers(upload, Path(public_guide))
+    else:
+        windows = launcher_pair(upload, "windows-x64")
+        linux = launcher_pair(upload, "linux-x64")
     for item in [upload, *upload.iterdir()]:
         item.chmod(item.stat().st_mode | 0o022)
 
