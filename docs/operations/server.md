@@ -145,6 +145,8 @@ config=/dt/config-approved/dt-setup.conf
 
 **1. 등록 프로필 재생성 · 운영자 Bash · 약 1분.** 앞의 서버 값 블록을 실행합니다. 출력 폴더를 준비하고 새 파일 이름을 사용합니다. 일반 프로필의 기본은 `general` 및 `prod/stable`입니다. 개발자용은 `--role developer --environment dev --channel beta`처럼 승인된 초기 트랙을 전달합니다. 같은 작업은 콘솔 **19 등록 프로필 저장**에서 할 수 있습니다. 성공한 프로필은 승인 채널로 실제 PC 사용자에게 전달합니다.
 
+로그에 등록용 서명 공개키 누락이 표시되면 안내된 `release-public.pem` 경로에 현재 서버 서명 키와 짝을 이루는 승인 공개키를 복원한 뒤 다시 발급하세요.
+
 ```bash
 umask 077
 if log=$(mktemp "$HOME/uedt-enrollment-profile.XXXXXXXX.log"); then
