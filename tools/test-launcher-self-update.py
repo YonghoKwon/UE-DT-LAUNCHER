@@ -765,6 +765,21 @@ def main():
             assert refusal_log.is_absolute() and refusal_log.is_file()
             refusal_detail = refusal_log.read_text(encoding="utf-8")
             assert "확인된 활성 슬롯에서 실행하세요." in refusal_detail and "update-check rc=5" in refusal_detail
+            fresh = root / "fresh-active-query"
+            fresh.mkdir()
+            fresh_launcher = fresh / launcher.name
+            shutil.copy2(active, fresh_launcher)
+            absent = run(fresh_launcher, "--active-launcher-path", "--config", config,
+                         expected=8, capture_result=True)
+            assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
+            # A real signed slot with its original approval record must fail closed on a damaged file.
+            broken = bootstrap / "launcher-versions" / active.parent.name / "launcher-build.json"
+            broken.write_bytes(broken.read_bytes() + b"\n")
+            corrupted = run(bootstrap / launcher.name, "--active-launcher-path", "--config", config,
+                            expected=1, capture_result=True)
+            assert not corrupted.stdout and "launcher-slot-absent" not in corrupted.stderr
+            assert "Launcher slot file hash was not verified" in corrupted.stderr, corrupted.stderr
+            print("PASS pristine launcher reports absent, damaged signed slot fails with its cause")
             if not windows:
                 for path in (config, launcher):
                     hardlink = path.with_name(path.name + ".linked")

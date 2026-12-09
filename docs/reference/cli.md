@@ -30,6 +30,8 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 
 기존 고정 실행 파일의 버전은 `--version`, 검증 후 선택된 빌드는 `--build-info`로 확인하세요. 구형 고정 실행 파일에서 `status`를 지원하지 않으면 승인된 1.1.6 이상 고정 실행 파일을 준비한 뒤 같은 설정으로 조회하세요. 설치 후 `--active-launcher-path`를 실행하면 활성 슬롯의 위치를 확인할 수 있습니다.
 
+1.1.7부터 설치된 슬롯이나 갱신 이력이 없으면 `--active-launcher-path`는 종료 코드 8과 표준 오류 `launcher-slot-absent`를 반환합니다. 조회나 활성 슬롯 검증에 실패하면 해당 오류를 표시합니다.
+
 `update-check --expect <버전> --commit <전체 SHA> --config <설정>`은 검증된 활성 portable 실행 파일로 실행합니다. 성공하면 `OK active=… doctor=ok log=…` 한 줄을 출력합니다. 실패하면 종료 코드와 오류 묶음의 조치를 확인하세요. Windows PowerShell 5.1 및 Linux Bash용 확인 명령은 [반영 가이드](../operations/company-update-guide.md#linux와-windows-런처-확인)에 있습니다.
 
 `list`, `status`, `install-location show`, `operation status`, `doctor`의 `--output <파일>`은 표준 출력으로 보낼 결과를 UTF-8 파일에 저장하고 저장 위치를 표준 출력에 표시합니다. 읽을 수 있는 설정이 필요합니다. 작업 상태를 파일에 저장할 때는 `--config`를 지정합니다. 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더에서 새 파일 이름을 사용하세요. 오류 메시지는 표준 오류로 나오고 판정은 종료 코드로 확인합니다.

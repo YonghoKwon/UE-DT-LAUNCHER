@@ -246,11 +246,24 @@ def linux_cleanup(version, commit):
 {}UEDT_PATHS
   rc=$?
   if (( rc != 0 )); then exit "$rc"; fi
-  # A new install is the bootstrap itself until its first signed slot update.
-  active=$("$launcher" --active-launcher-path --config "$config" 2>/dev/null) || active="$launcher"
+  log=$(mktemp -- "${{TMPDIR:-/tmp}}/uedt-active.XXXXXXXX.log") || {{
+    uedt_error active-path 1 - '활성 런처의 조회 로그를 만들 수 없습니다.'
+    exit 1
+  }}
+  if active=$("$launcher" --active-launcher-path --config "$config" 2>"$log"); then
+    :
+  else
+    rc=$?
+    if [[ $rc == 8 && -z "$active" && $(<"$log") == launcher-slot-absent ]]; then
+      active="$launcher"
+    else
+      uedt_error active-path "$rc" "$log"
+      exit "$rc"
+    fi
+  fi
   if ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
           "${{active##*/}}" = "${{launcher##*/}}" ]]; then
-    uedt_error active-path 1 - '검증된 활성 런처 경로를 찾지 못했습니다.'
+    uedt_error active-path 1 "$log" '검증된 활성 런처 경로를 찾지 못했습니다.'
     exit 1
   fi
   uedt_run log-clean "$active" log clean --config "$config"
@@ -307,7 +320,8 @@ __UEDT_REPORTER__
         $p = Start-Process -FilePath $UedtUpdate.Launcher -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
         $rc = $p.ExitCode
         $active = Get-Content -Encoding UTF8 -LiteralPath $out
-        if ($rc -ne 0 -and $UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $UedtUpdate.Launcher -and
+        if ($rc -eq 8 -and !$active -and (Get-Content -Raw -Encoding UTF8 -LiteralPath $log).Trim() -ceq 'launcher-slot-absent' -and
+            $UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $UedtUpdate.Launcher -and
             $UedtFreshLauncher.Version -ceq $UedtUpdate.Version -and $UedtFreshLauncher.Commit -ceq $UedtUpdate.Commit) {
             $active = $UedtUpdate.Launcher
             $fresh = $true

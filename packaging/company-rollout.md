@@ -437,7 +437,7 @@ layout=simple
 
 ### 3단계 · 값 세팅과 확인
 
-Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 공개본은 등록이 만든 시작 메뉴 또는 바탕화면의 DT Launcher 바로가기를 읽습니다. 바로가기가 여러 개면 값 블록 앞에 `$UedtShortcut`으로 실제로 다시 시작한 `.lnk` 파일의 절대 경로를 지정하세요.
+Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 공개본과 6장에서 같은 PowerShell 창으로 이어가는 신규 설치는 등록이 만든 시작 메뉴 또는 바탕화면의 DT Launcher 바로가기를 읽습니다. 회사본에서 기존 PC의 업데이트를 확인할 때는 지정된 실행 파일과 설정 경로를 사용합니다. 바로가기가 여러 개면 값 블록 앞에 `$UedtShortcut`으로 실제로 다시 시작한 `.lnk` 파일의 절대 경로를 지정하세요.
 
 {{WINDOWS_VALUES}}
 

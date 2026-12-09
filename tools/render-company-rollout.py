@@ -172,12 +172,8 @@ def render(version, tag, commit, records, site=None):
             Version = '{}'
             Commit = '{}'
         }}
-        if (!$values.Account -or !$values.Launcher -or !$values.Config) {{
-            throw '계정, 기본 런처와 등록 설정 경로를 입력하세요.'
-        }}
-        $values""".format(account, launcher, config, version, commit)
-        if not values:
-            script = r"""        $shortcutPath = $UedtShortcut
+""".format(account, launcher, config, version, commit)
+        discovery = r"""        $shortcutPath = $UedtShortcut
         if (!$shortcutPath) {
             $shortcutPath = @('Programs', 'DesktopDirectory' | ForEach-Object {
                 Join-Path ([Environment]::GetFolderPath($_)) 'DT Launcher.lnk'
@@ -194,7 +190,23 @@ def render(version, tag, commit, records, site=None):
             !(Test-Path -LiteralPath $configPath -PathType Leaf)) {
             throw '바로가기 대상과 등록 설정 파일의 경로를 확인하세요.'
         }
-""" + script
+"""
+        if values:
+            script += "\n        if ($UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $values.Launcher) {\n"
+            script += "".join("    " + line for line in discovery.splitlines(keepends=True))
+            script += """            if ($link.TargetPath -ine $UedtFreshLauncher.Path) {
+                throw '6장에서 배치한 런처의 등록 바로가기를 선택하세요.'
+            }
+            $values.Launcher = $link.TargetPath
+            $values.Config = $configPath
+        }
+"""
+        else:
+            script = discovery + script
+        script += """        if (!$values.Account -or !$values.Launcher -or !$values.Config) {
+            throw '계정, 기본 런처와 등록 설정 경로를 입력하세요.'
+        }
+        $values"""
         windows_values.append("**{} 값 세팅**\n\n```powershell\n$UedtUpdate = {}\n```".format(
             label, blocks.powershell_guard("windows-values", script, rc=2)))
         zip_path = transfer.get("windowsPc{}Zip".format(label[-1]))

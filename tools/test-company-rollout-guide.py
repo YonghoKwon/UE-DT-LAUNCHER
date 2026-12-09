@@ -280,6 +280,20 @@ def check_linux_blocks(base, public):
     assert success.returncode == 0 and not success.stderr, success
     assert success.stdout == b"run stdout\nrun stderr\nrun stdout\nrun stderr\nOK active=1.1.7 doctor=ok log=fixture\n"
 
+    cleanup = guide.blocks.linux_cleanup(version, COMMIT).replace(
+        input_guard, "values=" + shlex.quote(str(bootstrap) + "\n" + str(profile)))
+    bootstrap.write_text('#!/bin/sh\ncase "$1" in\n'
+                         '  --active-launcher-path) printf "%s\\n" "$LOOKUP_REASON" >&2; exit "$LOOKUP_RC";;\n'
+                         '  log) printf "OK cleanup %s\\n" "$4";;\nesac\n', encoding="ascii")
+    fresh = subprocess.run(["bash", "-c", cleanup], capture_output=True, encoding="utf-8",
+                           env=dict(env, LOOKUP_RC="8", LOOKUP_REASON="launcher-slot-absent"))
+    assert fresh.returncode == 0 and fresh.stdout == "OK cleanup " + str(profile) + "\n", fresh
+    for rc in (1, 8):
+        broken = subprocess.run(["bash", "-c", cleanup], capture_output=True, encoding="utf-8",
+                                env=dict(env, LOOKUP_RC=str(rc), LOOKUP_REASON="slot checksum mismatch"))
+        assert broken.returncode == rc and not broken.stdout and "slot checksum mismatch" in broken.stderr, broken
+        operator_error(broken.stderr, "active-path", rc)
+
     fake = base / "guide-failing-launcher"
     fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
                     encoding="utf-8")
@@ -527,7 +541,7 @@ def main():
         single_pc = deepcopy(site_values)
         del single_pc["windowsPc2"]
         del single_pc["transfer"]["windowsPc2Zip"]
-        single_pc["windows"]["config"] = r"C:\DT\profiles\fixture\launcher.config.json"
+        single_pc["windows"]["config"] = r"C:\DT\existing\launcher.config.json"
         write_json(site, single_pc)
         single_stage = base / "single-pc-staging"
         run("--site-values", site, "--private-output", private, "--private-staging", single_stage)

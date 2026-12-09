@@ -113,6 +113,24 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         return state;
     }
 
+    internal bool HasNoSlotHistory() => !UpdatePathExists(StatePath) &&
+        !HasUpdateEntries(PathFor(VersionsDirectory)) && !HasUpdateEntries(Staging) &&
+        !HasUpdateEntries(StateDirectory, path => Path.GetFileName(path) is not
+            ("general.lock" or "general.session.lock" or "developer.lock" or "developer.session.lock" or "storage.lock"));
+
+    private static bool HasUpdateEntries(string path, Func<string, bool>? relevant = null)
+    {
+        if (!UpdatePathExists(path)) return false;
+        return Directory.EnumerateFileSystemEntries(path).Any(relevant ?? (_ => true));
+    }
+
+    private static bool UpdatePathExists(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
     internal void Save(LauncherUpdateState state)
     {
         var path = StatePath;
