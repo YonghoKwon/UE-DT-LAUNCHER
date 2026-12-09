@@ -18,7 +18,7 @@ config=/dt/config/server.json
 
 서버 반영이 성공하면 `~/bin/uedt-clean-logs` 호환 명령을 설치합니다. 호환 명령은 홈과 `~/uedt-update-logs/checks`에 남은 점검 기록의 보존을 안내합니다.
 
-설치된 배포 서버에서 사용하는 전체 명령은 `UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`입니다. 기본 crash 폴더 바로 아래의 제품 crash 파일을 미리 보고 `y`로 승인합니다. 최근 20개와 설정이 가리키는 파일을 보존합니다. 삭제를 승인하면 반영 작업의 잠금이 풀릴 때까지 최대 10초 기다립니다. 점검·단계 기록과 미리보기 작업 폴더, 감사 및 키 백업은 보존합니다.
+설치된 배포 서버에서 사용하는 전체 명령은 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`입니다. 기본 crash 폴더 바로 아래의 제품 crash 파일을 미리 보고 `y`로 승인합니다. 최근 20개와 설정이 가리키는 파일을 보존합니다. 삭제를 승인하면 반영 작업의 잠금이 풀릴 때까지 최대 10초 기다립니다. 점검·단계 기록과 미리보기 작업 폴더, 감사 및 키 백업은 보존합니다.
 
 ## 서버 한눈에 보기
 

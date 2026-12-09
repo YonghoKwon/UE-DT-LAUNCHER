@@ -4,29 +4,47 @@
 >
 > 승인된 원본 SHA와 소스 폴더, `1.1.x` 숫자 버전, 승인된 SDK·NuGet 원본·CA, WSL 배포판, 새 출력과 전송 확인 폴더, 새 이관 폴더를 확인합니다. Windows 저장소 루트에서 `git rev-parse --show-toplevel`, `git status --short`, `Get-PSDrive -PSProvider FileSystem`, `wsl.exe --list --verbose`로 현재 위치와 개발 환경을 찾습니다.
 
-회사 저장소의 C# 검증은 아래 개발자 PC 절차에서 수행합니다. 후보 SHA와 로그·산출물 SHA-256을 비공개 승인 기록에 남기세요.
+회사 CI에서 실행할 수 없는 C# 빌드와 테스트는 아래 개발자 PC에서 수행합니다. 승인된 `main` SHA를 사용하고 로그와 산출물 SHA-256을 비공개 승인 기록에 남기세요. 1.1.7 배포 유형은 company-pilot Pre-release이며 첫 정식 릴리스는 1.2.0입니다.
 
 ## Windows 개발자 PC에서 릴리스 만들기
 
 빌드 담당자는 승인된 커밋의 깨끗한 Windows x64 checkout, Windows Python 3와 `global.json`에 명시된 SDK를 사용합니다. 승인된 NuGet 원본에서 의존성과 win-x64·linux-x64 런타임 팩과 `Microsoft.Sbom.DotNetTool` 4.1.5를 복원할 수 있어야 합니다. WSL에서 Linux 게시본을 실행할 수 있어야 합니다. WSL Ubuntu x64에는 Python 3, Bash, GNU tar, sha256sum과 binutils의 readelf가 필요합니다.
 
-저장소 루트의 Windows PowerShell에서 실행합니다. WSL에 마운트되는 로컬 드라이브의 기존 상위 폴더 아래에 새 출력 경로를 지정합니다.
+저장소 루트의 Windows용 PowerShell 7에서 실행합니다. 전체 시험은 Windows PowerShell 5.1도 사용합니다. 공개본과 회사본이 모두 필요하면 [장비 값](#장비-값이-포함된-가이드-만들기)을 먼저 준비하고 이 블록을 한 번 실행하세요. WSL에 마운트되는 로컬 드라이브의 기존 상위 폴더 아래에 새 출력 경로를 지정합니다.
 
 ```powershell
-# 이 PC에 맞게 바꿀 값
-$version = '1.1.6'
-$tag = 'company-pilot-20261208-1.1.6'
-$output = 'D:\DT\release-1.1.6'
-$wslDistribution = 'Ubuntu'
+. {
+    # 이 PC에 맞게 바꿀 값. 공개본만 만들 때는 $company에 @{}를 지정합니다.
+    $version = '1.1.7'
+    $tag = 'company-pilot-example-1.1.7'
+    $output = 'D:\DT\release-1.1.7'
+    $wslDistribution = 'Ubuntu'
+    $company = @{
+        SiteValuesPath = 'D:\Private\site-values.json'
+        PrivateOutputDirectory = 'D:\Private\rollout-1.1.7'
+    }
 
-git rev-parse HEAD
-git status --short
-dotnet --version
-python --version
-wsl.exe --list --quiet
-wsl.exe -d $wslDistribution --exec bash -lc 'uname -m; command -v python3 readelf tar sha256sum'
-Get-Item -LiteralPath (Split-Path -Parent $output)
-.\scripts\build-company-release.ps1 -Version $version -Tag $tag -OutputDirectory $output -WslDistribution $wslDistribution
+    if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7에서 실행하세요.' }
+    $env:UE_DT_TEST_POWERSHELL7 = Join-Path $PSHOME 'pwsh.exe'
+    $commit = git rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw '승인 커밋을 확인하세요.' }
+    $dirty = git status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $dirty) { throw '승인된 깨끗한 checkout으로 실행하세요.' }
+    dotnet --version
+    if ($LASTEXITCODE -ne 0) { throw 'global.json과 SDK를 확인하세요.' }
+    dotnet restore UeDtLauncher.sln
+    if ($LASTEXITCODE -ne 0) { throw 'restore가 실패했습니다.' }
+    dotnet build UeDtLauncher.sln -c Release --no-restore
+    if ($LASTEXITCODE -ne 0) { throw 'build가 실패했습니다.' }
+    dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build
+    if ($LASTEXITCODE -ne 0) { throw 'test가 실패했습니다.' }
+    python --version
+    if ($LASTEXITCODE -ne 0) { throw 'Windows Python을 확인하세요.' }
+    wsl.exe -d $wslDistribution --exec bash -lc 'uname -m; command -v python3 readelf tar sha256sum'
+    if ($LASTEXITCODE -ne 0) { throw 'WSL 배포판과 도구를 확인하세요.' }
+    Get-Item -LiteralPath (Split-Path -Parent $output) -ErrorAction Stop
+    .\scripts\build-company-release.ps1 -Version $version -Tag $tag -OutputDirectory $output -WslDistribution $wslDistribution @company
+}
 ```
 
 | 산출물 | 정상 결과 |
@@ -73,28 +91,27 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
     "account": "DEMO\\dt-user2",
     "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
     "config": "C:\\DT\\PC2\\launcher.config.json"
+  },
+  "transfer": {
+    "serverInbox": "/dt/store/ftp-inbox/<package>",
+    "windowsPc1Zip": "D:\\Transfer\\launcher-win-x64.zip",
+    "windowsPc2Zip": "E:\\Transfer\\launcher-win-x64.zip",
+    "linuxStreamingPath": "/srv/uedt-streaming",
+    "linuxStreamingGroup": "demo-stream"
   }
 }
 ```
 
-저장소 루트의 Windows PowerShell에서 승인된 버전과 태그, 공개 출력 폴더와 겹치지 않는 새 비공개 출력 폴더를 지정합니다.
-
-```powershell
-.\scripts\build-company-release.ps1 -Version '1.1.7' -Tag 'company-pilot-example-1.1.7' -OutputDirectory 'D:\DT\release-1.1.7' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.7'
-```
+위 빌드 블록의 `$company`에 이 파일과 공개 출력과 겹치지 않는 새 비공개 폴더를 지정합니다. 한 번의 조립에서 만든 두 가이드의 번들 해시는 실제 공개 자산과 대조됩니다.
 
 비공개 폴더에는 `COMPANY-UPDATE-<버전>.md` 한 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 운영자는 회사 가이드의 값 세팅 블록을 장비에서 실행합니다. 서버·Linux 블록이 홈에 0600 값 파일을 만들고 Windows 값은 현재 PowerShell 세션에 유지합니다.
 
 ### GitHub Release 자산 선택
 
-승인된 게시 담당자는 공개 가이드에 예정 태그가 표시되면 승인 태그를 받아 대상 커밋을 확인합니다. 검증된 공개 출력 폴더에서 생성한 목록에는 `UPDATE-GUIDE-<버전>.md`와 `SHA256SUMS.txt`가 포함됩니다. 회사 가이드는 별도 비공개 경로로 전달합니다.
+승인된 게시 담당자는 공개 가이드에 예정 태그가 표시되면 승인 태그를 받아 대상 커밋을 확인합니다. 위에서 회사 가이드를 함께 만든 빌드의 `$output`을 이어서 사용합니다. 새 세션에서는 그 실행의 버전, 태그, 공개 출력 폴더를 복원합니다. `UPDATE-GUIDE-<버전>.md`와 `SHA256SUMS.txt`가 공개 목록에 들어가며 회사 가이드는 비공개 경로로 전달합니다.
 
 ```powershell
-$version = '1.1.6'
-$tag = 'company-pilot-20261208-1.1.6'
-$output = 'D:\DT\release-1.1.6'
-$commit = git rev-parse HEAD
-if ($LASTEXITCODE -ne 0) { throw '승인 커밋을 확인하세요.' }
+$commit = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $output 'BUILD-INFO.json') -ErrorAction Stop | ConvertFrom-Json).sourceCommit
 git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
 if ($LASTEXITCODE -ne 0) { throw '승인된 원격 태그를 확인하세요.' }
 $names = @(python tools/render-company-rollout.py $output $version $commit --tag $tag --public-output $output --list-release-assets --require-tag)
@@ -112,7 +129,7 @@ if ($LASTEXITCODE -ne 0) { throw '승인된 Release와 자산 상태를 확인�
 
 ```bash
 # 이 PC에 맞게 바꿀 값
-received=/mnt/d/DT/received-1.1.6
+received=/mnt/d/DT/received-1.1.7
 
 cd -- "$received" && sha256sum --strict -c SHA256SUMS.txt
 ```

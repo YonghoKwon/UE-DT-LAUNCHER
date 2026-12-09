@@ -121,11 +121,10 @@ try {
         if (!(Test-Path -LiteralPath $privateParent -PathType Container) -or
             (Test-Path -LiteralPath $privateOutput)) { throw 'PrivateOutputDirectory' }
         $privateStaging = Join-Path $privateParent ('.uedt-private-' + [guid]::NewGuid().ToString('N'))
-        Invoke-ReleaseTool python ($render + @('--site-values', $SiteValuesPath,
-            '--private-output', $privateOutput, '--private-staging', $privateStaging)) | Out-Host
-    } else {
-        Invoke-ReleaseTool python $render | Out-Host
+        $render += @('--site-values', $SiteValuesPath,
+            '--private-output', $privateOutput, '--private-staging', $privateStaging)
     }
+    Invoke-ReleaseTool python $render | Out-Host
     Invoke-ReleaseTool python @((Join-Path $repo 'tools/write-release-checksums.py'), $assets) | Out-Host
     Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--cd', "$wslStage/assets", '--exec', 'sha256sum',
         '--strict', '--check', 'SHA256SUMS.txt') | Out-Host

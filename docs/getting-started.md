@@ -13,9 +13,11 @@
 | 서버 운영자 / Linux 서버 Bash | 승인 번들·해시·설치 설정으로 [서버 설치](operations/server.md#번들-설치와-nginx-전환) | 설치 검사와 공개 Catalog의 미인증 401 확인. 실패하면 preflight와 nginx 인계 결과 확인 |
 | PC 관리자와 사용자 / Windows 또는 Linux | [PC 등록](enrollment.md), [Windows portable](clients/windows.md), [Linux portable](clients/linux.md) 또는 [관리형](clients/managed.md) 중 승인된 구성을 준비 | 등록한 키·트랙으로 서명된 Catalog 조회. 관리형은 Agent 상태까지 확인 |
 
+승인 자산과 함께 받은 [반영 가이드](operations/company-update-guide.md)의 2·4·6장으로 새 서버와 portable PC를 준비합니다. Linux에서 수동으로 배포한 앱은 4장의 전환 절차로 넘겨받습니다.
+
 ## B. 새 버전 배포
 
-회사 배포 서버와 이미 등록된 PC의 런처 자체를 갱신할 때는 [회사 업데이트 가이드](operations/company-update-guide.md)를 따릅니다. 아래는 UE 프로젝트의 새 버전을 배포하는 순서입니다.
+서버와 이미 등록된 PC의 런처 자체는 [반영 가이드](operations/company-update-guide.md) 1·3·5장을 사용합니다. 각 PC의 활성 빌드와 온라인 연결은 해당 장비에서 한 줄로 확인합니다. UE 프로젝트의 새 버전을 올릴 때는 가이드 8장과 아래 순서를 사용합니다.
 
 | 담당·실행 위치 | 입력과 조치 | 정상 결과 또는 다음 확인 |
 |---|---|---|

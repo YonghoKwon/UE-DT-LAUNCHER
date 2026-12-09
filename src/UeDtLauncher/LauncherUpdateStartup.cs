@@ -183,13 +183,17 @@ internal static partial class LauncherUpdateStartup
             if (activePath)
             {
                 var state = update.ReadState();
-                var verifiedPath = UseKnownSlot(update.ConfirmedSlots(state).Where(slot => slot == state.Active), (slot, token) =>
+                if (state.Active is null && update.HasNoSlotHistory())
                 {
-                    update.VerifySlotAsync(config, slot, token).GetAwaiter().GetResult();
-                    return update.Executable(slot);
-                });
-                if (verifiedPath is null) return false;
-                Program.MachineStdout().WriteLine(verifiedPath);
+                    Console.Error.WriteLine("launcher-slot-absent");
+                    exit = 8;
+                    return true;
+                }
+                var slot = update.ConfirmedSlots(state).FirstOrDefault(candidate => candidate == state.Active)
+                    ?? throw new InvalidDataException("활성 슬롯의 상태 또는 승인 기록을 확인할 수 없습니다.");
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                update.VerifySlotAsync(config, slot, deadline.Token).GetAwaiter().GetResult();
+                Program.MachineStdout().WriteLine(update.Executable(slot));
                 return true;
             }
 
@@ -289,6 +293,14 @@ internal static partial class LauncherUpdateStartup
         }
         catch (Exception error) when (error is not PortableConfigurationReadTimeoutException && Expected(error))
         {
+            if (activePath)
+            {
+                if (error is CryptographicException or InvalidDataException)
+                    Console.Error.WriteLine(DiagnosticRedactor.Redact(error.Message));
+                CliErrors.Write(Console.Error, error);
+                exit = 1;
+                return true;
+            }
             if (!dispatch)
             {
                 _startupError = error;

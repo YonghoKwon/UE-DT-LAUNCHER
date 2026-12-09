@@ -246,10 +246,24 @@ def linux_cleanup(version, commit):
 {}UEDT_PATHS
   rc=$?
   if (( rc != 0 )); then exit "$rc"; fi
-  active=$(uedt_run active-path "$launcher" --active-launcher-path --config "$config") || exit $?
+  log=$(mktemp -- "${{TMPDIR:-/tmp}}/uedt-active.XXXXXXXX.log") || {{
+    uedt_error active-path 1 - '활성 런처의 조회 로그를 만들 수 없습니다.'
+    exit 1
+  }}
+  if active=$("$launcher" --active-launcher-path --config "$config" 2>"$log"); then
+    :
+  else
+    rc=$?
+    if [[ $rc == 8 && -z "$active" && $(<"$log") == launcher-slot-absent ]]; then
+      active="$launcher"
+    else
+      uedt_error active-path "$rc" "$log"
+      exit "$rc"
+    fi
+  fi
   if ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
           "${{active##*/}}" = "${{launcher##*/}}" ]]; then
-    uedt_error active-path 1 - '검증된 활성 런처 경로를 찾지 못했습니다.'
+    uedt_error active-path 1 "$log" '검증된 활성 런처 경로를 찾지 못했습니다.'
     exit 1
   fi
   uedt_run log-clean "$active" log clean --config "$config"
@@ -266,6 +280,7 @@ __UEDT_REPORTER__
     $identity = $null
     $configHandle = $null
     $activeHandle = $null
+    $fresh = $false
     try {
         if (!$UedtUpdate -or $UedtUpdate.Version -cne '{{VERSION}}' -or $UedtUpdate.Commit -cne '{{COMMIT}}') {
             $rc = 2
@@ -305,10 +320,18 @@ __UEDT_REPORTER__
         $p = Start-Process -FilePath $UedtUpdate.Launcher -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
         $rc = $p.ExitCode
         $active = Get-Content -Encoding UTF8 -LiteralPath $out
-        if ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
+        if ($rc -eq 8 -and !$active -and (Get-Content -Raw -Encoding UTF8 -LiteralPath $log).Trim() -ceq 'launcher-slot-absent' -and
+            $UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $UedtUpdate.Launcher -and
+            $UedtFreshLauncher.Version -ceq $UedtUpdate.Version -and $UedtFreshLauncher.Commit -ceq $UedtUpdate.Commit) {
+            $active = $UedtUpdate.Launcher
+            $fresh = $true
+        } elseif ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
             (Split-Path -Leaf $active) -cne $launcherName -or
             !(Test-Path -LiteralPath $active -PathType Leaf)) { throw '검증된 활성 런처를 찾지 못했습니다.' }
         $activeHandle = [IO.File]::Open($active, 'Open', 'Read', 'Read')
+        if ($fresh -and (Get-FileHash -LiteralPath $active -Algorithm SHA256).Hash -ine $UedtFreshLauncher.Sha256) {
+            throw '신규 배치 후 기본 런처 해시가 달라졌습니다.'
+        }
         $stage = 'build'
         $log = Join-Path $dir 'build.err.log'
         $out = Join-Path $dir 'build.stdout'
@@ -323,6 +346,28 @@ __UEDT_REPORTER__
         $stage = 'verify'
         $log = Join-Path $dir 'verify.err.log'
         $out = Join-Path $dir 'verify.stdout'
+        if ($fresh) {
+            $p = Start-Process -FilePath $active -ArgumentList "doctor --online --config $cfg --format json" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+            $rc = $p.ExitCode
+            if ($rc -ne 0) { throw "신규 설치의 온라인 진단에 실패했습니다. 진단 출력: $out" }
+            $report = Get-Content -Raw -Encoding UTF8 -LiteralPath $out | ConvertFrom-Json
+            if (!($report.checks | Where-Object { $_.name -eq 'catalog-online' -and $_.success -eq $true })) {
+                throw "등록한 온라인 Catalog 연결을 확인하지 못했습니다. 진단 출력: $out"
+            }
+            $diagnostic = $out
+            $stage = 'active-path'
+            $log = Join-Path $dir 'recheck.err.log'
+            $out = Join-Path $dir 'recheck.stdout'
+            $p = Start-Process -FilePath $active -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+            $rc = $p.ExitCode
+            if ($rc -ne 8 -or (Get-Item -LiteralPath $out).Length -ne 0 -or
+                ([string](Get-Content -Raw -Encoding UTF8 -LiteralPath $log)).Trim() -cne 'launcher-slot-absent') {
+                throw '온라인 점검 중 런처 슬롯 상태가 바뀌었거나 조회에 실패했습니다.'
+            }
+            $rc = 0
+            "OK installed=$($UedtUpdate.Version) doctor=ok log=$diagnostic"
+            return
+        }
         $p = Start-Process -FilePath $active -ArgumentList "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
         $rc = $p.ExitCode
         $line = Get-Content -Encoding UTF8 -LiteralPath $out | Select-Object -Last 1

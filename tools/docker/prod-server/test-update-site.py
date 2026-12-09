@@ -9,6 +9,7 @@ import shlex
 from pathlib import Path
 import pty
 import pwd
+import re
 import runpy
 import select
 import shutil
@@ -103,6 +104,32 @@ def launcher_pair(upload, platform):
         "payloadRoot": ".", "entryPoint": entry
     }) + "\n", encoding="ascii")
     return metadata
+
+
+def stage_public_guide_launchers(upload, guide_path):
+    chapter = guide_path.read_text(encoding="utf-8").split("## 1.", 1)[1].split("## 2.", 1)[0]
+    values, stage, *_ = re.findall(r"^\x60\x60\x60bash\n(.*?)\n\x60\x60\x60$", chapter, re.M | re.S)
+    results = []
+    for platform in ("windows-x64", "linux-x64"):
+        package = "ue-dt-launcher-{}-{}".format(TARGET, platform)
+        folder = Path("/dt/store/ftp-inbox") / package
+        folder.mkdir(mode=0o700)
+        for suffix in (".zip", ".release.json"):
+            name = package + suffix
+            shutil.copyfile(str(guide_path.parent / name), str(folder / name))
+        results.append(upload / (package + ".release.json"))
+
+    assert values.startswith("ftp_inbox=/dt/store/ftp-inbox\n")
+    env = dict(os.environ, TERM="dumb", PS1="R98-GUIDE> ", PS2="MORE> ")
+    paste = (values + "\n" + stage + "\nexit $?").encode("utf-8")
+    output = terminal_run(["bash", "--noprofile", "--norc", "-i"],
+                          [("R98-GUIDE> ", b"stty -echo"), ("R98-GUIDE> ", paste)], True, env)
+    assert "OK values=" in output, output
+    for metadata in results:
+        for name in (metadata.name, metadata.name.replace(".release.json", ".zip")):
+            assert digest(upload / name) == digest(guide_path.parent / name), name
+    print("PASS unedited public chapter 1 paste staged FTP files from the default server directory")
+    return results
 
 
 def inject(site, failure, args):
@@ -235,6 +262,18 @@ def main(first_bundle, archive):
         print("PASS /tmp noexec 마운트 확인")
     home = Path.home()
     previous = os.readlink("/dt/publish/dt-current")
+    helper = Path("/dt/tools/uedt-intake.sh")
+    previous_helper = digest(helper) if PREVIOUS == "1.1.6" and TARGET == "1.1.7" else None
+    retain_helper = os.environ.get("UE_DT_SITE_FTP_TOOLS_READONLY") == "1"
+    untrusted_helper = os.environ.get("UE_DT_SITE_FTP_UNTRUSTED") == "1"
+    if previous_helper:
+        if untrusted_helper:
+            assert helper.stat().st_uid not in (0, os.getuid()) or helper.stat().st_mode & 0o022
+        else:
+            assert previous_helper == digest(first_bundle / "tools/uedt-intake.sh")
+            assert previous_helper == "3537efe513ba37d0147909a01422267500f8e2bdb8dea471320e64060f6d5b32"
+        if retain_helper:
+            assert not os.access(str(helper.parent), os.W_OK)
     safe_old = home / ("uedt-bundle/release-" + PREVIOUS) / BUNDLE
     safe_old.mkdir(parents=True, mode=0o700)
     shutil.copyfile(str(first_bundle / "SHA256SUMS"), str(safe_old / "SHA256SUMS"))
@@ -246,8 +285,12 @@ def main(first_bundle, archive):
     sha = digest(bundle)
     sidecar = bundle.with_name(ARCHIVE + ".sha256")
     sidecar.write_text(sha + "  " + ARCHIVE + "\n", encoding="ascii")
-    windows = launcher_pair(upload, "windows-x64")
-    linux = launcher_pair(upload, "linux-x64")
+    public_guide = os.environ.get("UE_DT_SITE_PUBLIC_GUIDE")
+    if public_guide:
+        windows, linux = stage_public_guide_launchers(upload, Path(public_guide))
+    else:
+        windows = launcher_pair(upload, "windows-x64")
+        linux = launcher_pair(upload, "linux-x64")
     for item in [upload, *upload.iterdir()]:
         item.chmod(item.stat().st_mode | 0o022)
 
@@ -387,11 +430,34 @@ def main(first_bundle, archive):
                     assert state_file.read_bytes() == receipt
                 finally:
                     previous_config.write_bytes(original)
+                if untrusted_helper:
+                    with tarfile.open(str(approved), "r:gz") as packed:
+                        assert hashlib.sha256(packed.extractfile(BUNDLE + "/tools/uedt-intake.sh").read()).hexdigest() == previous_helper
+                    terminal_run(with_guide_values("apply"), approve + passphrases, False, login_env)
+                    logs = state_file.parent.glob("step-*.log")
+                    assert any("Unsafe FTP helper owner or permissions" in log.read_text(encoding="utf-8") for log in logs)
+                    assert digest(helper) == previous_helper and os.readlink("/dt/publish/dt-current") == previous
+                    print("PASS current approved bytes with unsafe owner or permissions rejected")
+                    return
                 applied = terminal_run(with_guide_values("apply"), approve + passphrases, True, login_env)
                 assert "✅ apply · 로그 " in applied and state_file.is_file()
                 assert not (work / "__pycache__").exists() and not (shadow / "__pycache__").exists()
                 verified = terminal_run(with_guide_values("verify"), [], True, login_env)
                 assert len(verified.strip().splitlines()) == 1 and verified.startswith("✅ verify · 로그 ")
+                if previous_helper:
+                    with tarfile.open(str(approved), "r:gz") as packed:
+                        expected_helper = packed.extractfile(BUNDLE + "/tools/uedt-intake.sh").read()
+                    assert hashlib.sha256(expected_helper).hexdigest() != previous_helper
+                    backups = [path for path in helper.parent.glob(helper.name + ".previous-*")
+                               if digest(path) == previous_helper]
+                    if retain_helper:
+                        assert digest(helper) == previous_helper and not backups
+                        assert applied.count("승인된 FTP 도구를 유지했습니다. 관리자에게") == 1
+                        print("PASS approved FTP helper retained in a read-only tools directory")
+                    else:
+                        assert helper.read_bytes() == expected_helper and os.access(str(helper), os.X_OK)
+                        assert len(backups) == 1, backups
+                        print("PASS approved 1.1.6 FTP helper replaced and preserved through apply/verify")
                 for log in state_file.parent.parent.rglob("step-*.log"):
                     assert stat.S_IMODE(log.stat().st_mode) == 0o600
                     assert not any(password in log.read_bytes() for password in PASSWORD_INPUTS)

@@ -8,7 +8,7 @@ from importlib import import_module
 import json
 import os
 from os import open as open_fd
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
 import stat
@@ -157,11 +157,14 @@ def render(version, tag, commit, records, site=None):
     devices = [("PC1", site["windows"] if site else None)]
     if site and "windowsPc2" in site:
         devices.append(("PC2", site["windowsPc2"]))
+    transfer = site.get("transfer", {}) if site else {}
     windows_values = []
+    windows_setup = []
+    windows_ftp = []
     for label, values in devices:
         account = windows_account(values or {})
-        launcher = ps(values["launcher"]) if values else "(Join-Path $env:LOCALAPPDATA 'DT Launcher\\UeDtLauncher.exe')"
-        config = ps(values["config"]) if values else "(Join-Path $env:LOCALAPPDATA 'DT Launcher\\launcher.config.json')"
+        launcher = ps(values["launcher"]) if values else "$link.TargetPath"
+        config = ps(values["config"]) if values else "$configPath"
         script = """        $values = [pscustomobject]@{{
             Account = {}
             Launcher = {}
@@ -169,12 +172,56 @@ def render(version, tag, commit, records, site=None):
             Version = '{}'
             Commit = '{}'
         }}
-        if (!$values.Account -or !$values.Launcher -or !$values.Config) {{
+""".format(account, launcher, config, version, commit)
+        discovery = r"""        $shortcutPath = $UedtShortcut
+        if (!$shortcutPath) {
+            $shortcutPath = @('Programs', 'DesktopDirectory' | ForEach-Object {
+                Join-Path ([Environment]::GetFolderPath($_)) 'DT Launcher.lnk'
+            } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1)[0]
+        }
+        if (!$shortcutPath -or !(Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
+            throw '등록에 사용한 DT Launcher 바로가기 경로를 $UedtShortcut에 지정하세요.'
+        }
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+        $argument = [regex]::Match($link.Arguments, '^(?:shortcut-gui|gui|--gui) --config (?:"([^"]+)"|(\S+))$')
+        if (!$argument.Success) { throw '등록 바로가기의 --config 인수를 확인하세요.' }
+        $configPath = $argument.Groups[1].Value + $argument.Groups[2].Value
+        if (!(Test-Path -LiteralPath $link.TargetPath -PathType Leaf) -or
+            !(Test-Path -LiteralPath $configPath -PathType Leaf)) {
+            throw '바로가기 대상과 등록 설정 파일의 경로를 확인하세요.'
+        }
+"""
+        if values:
+            script += "\n        if ($UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $values.Launcher) {\n"
+            script += "".join("    " + line for line in discovery.splitlines(keepends=True))
+            script += """            if ($link.TargetPath -ine $UedtFreshLauncher.Path) {
+                throw '6장에서 배치한 런처의 등록 바로가기를 선택하세요.'
+            }
+            $values.Launcher = $link.TargetPath
+            $values.Config = $configPath
+        }
+"""
+        else:
+            script = discovery + script
+        script += """        if (!$values.Account -or !$values.Launcher -or !$values.Config) {
             throw '계정, 기본 런처와 등록 설정 경로를 입력하세요.'
-        }}
-        $values""".format(account, launcher, config, version, commit)
+        }
+        $values"""
         windows_values.append("**{} 값 세팅**\n\n```powershell\n$UedtUpdate = {}\n```".format(
             label, blocks.powershell_guard("windows-values", script, rc=2)))
+        zip_path = transfer.get("windowsPc{}Zip".format(label[-1]))
+        upload = (ps(str(PureWindowsPath(zip_path).parent)) if zip_path else
+                  "(Join-Path $env:USERPROFILE 'uedt-upload')")
+        install = (ps(str(PureWindowsPath(values["launcher"]).parent)) if values else
+                   "(Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\\portable')")
+        windows_ftp.append("- {} · `{}`".format(label, escape(zip_path or r"%USERPROFILE%\uedt-upload\launcher-win-x64.zip")))
+        setup = """        [pscustomobject]@{{
+            Upload = {}
+            Install = {}
+        }}""".format(upload, install)
+        setup_block = "```powershell\n$UedtSetup = {}\n```".format(
+            blocks.powershell_guard("windows-setup-values", setup, rc=2))
+        windows_setup.append("**{} 값 세팅**\n\n{}".format(label, setup_block) if site else setup_block)
     previous = version.rsplit(".", 1)
     previous_version = previous[0] + "." + str(max(0, int(previous[1]) - 1))
     server_sha = records[SERVER][1]
@@ -207,7 +254,22 @@ def render(version, tag, commit, records, site=None):
 
     inbox = "$HOME/uedt-upload"
     approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER
-    package_root = "/dt" if site else "/srv/uedt-example"
+    transfer_inbox = transfer.get("serverInbox", "/dt/store/ftp-inbox/<package>")
+    if transfer_inbox.count("<package>") != 1 or not transfer_inbox.endswith("/<package>"):
+        raise invalid("transfer.serverInbox")
+    transfer_root = transfer_inbox.rsplit("/", 1)[0]
+    update_files = []
+    for platform in ("linux", "windows"):
+        package = "ue-dt-launcher-{}-{}-x64".format(version, platform)
+        for extension in (".zip", ".release.json"):
+            name = package + extension
+            update_files.append('  stage_input "$ftp_inbox/{}/{}" {} {}'.format(
+                package, name, name, records[name][1]))
+    streaming_path = transfer.get("linuxStreamingPath", "/srv/uedt-streaming")
+    streaming_group = transfer.get("linuxStreamingGroup")
+    streaming_owner = ("공유 스트리밍 폴더 `{}`는 `{}`(그룹 `{}`)와 root만 사용합니다. "
+                       "상위 폴더의 소유자와 권한은 관리자가 준비합니다.".format(
+                           escape(streaming_path), linux, streaming_group) if streaming_group else "")
     windows_accounts = " / ".join(escape(values.get("account") or "등록 사용자") if values else "등록 사용자"
                                   for _, values in devices)
     substitutions = {
@@ -218,6 +280,11 @@ def render(version, tag, commit, records, site=None):
         "EXAMPLE_NOTE": ("등록에 사용한 계정으로 해당 장비의 블록을 실행하세요." if site else
                          "계정·경로는 공개 예시입니다. 값 블록에서 실제 장비의 절대 경로를 지정하세요."),
         "SERVER_INBOX": inbox, "APPROVED_ARCHIVE": escape(approved_archive), "SERVER_SHA": server_sha,
+        "SERVER_FTP_HOME": escape("/home/" + server + "/uedt-upload") if site else inbox,
+        "TRANSFER_ROOT": escape(transfer_root), "FTP_INBOX_VALUE": shlex.quote(transfer_root),
+        "UPDATE_INPUTS": "\n".join(update_files),
+        "WINDOWS_FTP": "\n".join(windows_ftp), "STREAMING_OWNER": streaming_owner,
+        "STREAMING_DESTINATION": shlex.quote(streaming_path.rstrip("/") + "/app"),
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records[WINDOWS_PORTABLE][1],
         "TOOLS_DIR": tools_dir,
         "SERVER_READ": blocks.read_values("server", version, server_sha, "archive"),
@@ -229,13 +296,12 @@ def render(version, tag, commit, records, site=None):
         "LINUX_UPDATE": blocks.linux_update(version, commit),
         "LINUX_CLEANUP": blocks.linux_cleanup(version, commit),
         "WINDOWS_VALUES": "\n\n".join(windows_values),
-        "WINDOWS_SETUP_VALUES": "$UedtSetup = " + blocks.powershell_guard("windows-setup-values", r"""
-        [pscustomobject]@{
-            Upload = Join-Path $env:USERPROFILE 'uedt-upload'
-            Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
-        }""", rc=2),
+        "WINDOWS_SETUP_VALUES": "\n\n".join(windows_setup),
         "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),
-        "PACKAGE_ROOT": package_root,
+        "LINUX_INSTALL_DIR": shlex.quote(str(PurePosixPath(site["linux"]["launcher"]).parent)) if site else '"$HOME/uedt-launcher"',
+        "LINUX_CONFIG": shlex.quote(site["linux"]["config"]) if site else '"$install_dir/launcher.config.json"',
+        "LINUX_LAUNCHER": shlex.quote(site["linux"]["launcher"]) if site else '"$install_dir/UeDtLauncher"',
+        "PACKAGE_ACCOUNT": shlex.quote(server) if site else '"$(id -un)"',
         "BASH_ERROR_HELPERS": blocks.error_blocks.bash_helpers(),
     }
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
@@ -299,9 +365,9 @@ if (!(Test-Path -LiteralPath $path)) {
     [void][IO.Directory]::CreateDirectory($path, $acl)
 }
 $item = Get-Item -LiteralPath $path -Force
-$acl = Get-Acl -LiteralPath $path
-if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    !$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
+$acl = $item.GetAccessControl()
+if (!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
     exit 1
 }
 $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
@@ -399,6 +465,7 @@ def main():
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
         public = render(args.version, label, args.commit, records)
         public_name = guide_name(args.version)
+        private_name = guide_name(args.version, private=True)
         if args.verify_only or args.list_release_assets:
             require(all((root / name).is_file() and (root / name).resolve(strict=True) == root / name
                         for name in (public_name, SUMS)), "Expected regular guide and checksum files.")
@@ -412,6 +479,11 @@ def main():
             require((root / SUMS).read_bytes() == "".join(
                 "{}  {}\n".format(sha, name) for name, sha in sorted(expected_sums.items())).encode("ascii"),
                 "SHA256SUMS does not match the guide and release files.")
+            if site:
+                private_path = staging / private_name
+                require(private_path.is_file() and private_path.resolve(strict=True) == private_path and
+                        private_path.read_text(encoding="utf-8") == render(args.version, label, args.commit, records, site),
+                        "Company guide content differs from the release inputs.")
             if args.list_release_assets:
                 for name in sorted([*expected_sums, SUMS]):
                     print(name)
@@ -419,7 +491,6 @@ def main():
         if site:
             private = render(args.version, label, args.commit, records, site)
             prepare_private_staging(staging)
-            private_name = guide_name(args.version, private=True)
             write_new(staging / private_name, private, private=True)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)
         write_new(root / public_name, public)

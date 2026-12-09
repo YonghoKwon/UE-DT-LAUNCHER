@@ -59,7 +59,7 @@ profile_out="$HOME/profile-out/company-enrollment.json"
    도구는 아카이브와 내부 `SHA256SUMS`를 검증하고 작업 경로를 출력합니다. `~/uedt-bundle/release-<버전>`이 이미 있으면 멈춥니다. 실패한 폴더는 보존하고 반입 해시와 작업 기록을 확인한 뒤 운영자가 기존 폴더를 다른 곳으로 옮기거나 검증된 작업 폴더를 사용할지 판단합니다.
    운영 계정 홈과 `uedt-upload`, `uedt-bundle`은 운영 계정이 소유하고 그룹·기타 쓰기를 막아야 합니다. 권한 오류가 나면 출력된 경로와 수정 명령을 확인하세요. 예를 들어 `chmod go-w -- "$HOME/uedt-upload"`로 공유 쓰기를 해제한 뒤 다시 실행합니다.
 
-   `dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, 기존 정적 파일의 `legacyProbe`와 운영 계정 `operatorUser`를 지정합니다. `coexist`는 기존 정적 경로를 유지합니다. 운영 승인을 받은 `cutover`는 그 경로에 404를 반환합니다. 여기서 사용하는 HTTP는 평문이며 PC 요청 서명과 메타데이터 서명을 사용합니다.
+   `dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, `legacyProbe`와 운영 계정 `operatorUser`를 지정합니다. 정적 배포가 없는 새 서버에서는 `cutover`와 404가 반환되는 점검 경로를 사용합니다. 기존 정적 배포를 유지할 때는 `coexist`와 현재 200을 반환하는 정적 점검 경로를 지정합니다. 여기서 사용하는 HTTP는 평문이며 PC 요청 서명과 메타데이터 서명을 사용합니다.
 2. **운영자 / 같은 폴더**. 사용자 systemd 배치에서는 관리자에게 사용자 bus와 linger 상태를 확인합니다. 지원되는 crond 예비안은 부팅 방식과 로그를 별도로 인수합니다. `check`에서 디스크 사용률 70%부터 경고하고 85%에서 중단합니다. 권한, 설치 공간, XFS, 포트, 무결성 오류를 해소한 뒤 실행하세요.
 
    ```bash
@@ -116,6 +116,8 @@ curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' "$leg
 ```
 
 ## 업데이트와 원복
+
+업데이트는 승인된 이전 FTP 접수 도구를 검증하고 새 도구로 원자 교체한 뒤 기존 파일을 `/dt/tools/uedt-intake.sh.previous-<작업 ID>`에 보관합니다. **관리자 요청**이 표시되면 기존 승인 파일을 유지한 상태입니다. 관리자는 승인 번들의 내부 해시를 확인하고 기존 도구를 보관한 뒤 같은 볼륨에서 새 `tools/uedt-intake.sh`를 배치해 운영 계정이 실행할 수 있는지 확인합니다. 승인 이력과 일치하지 않는 파일이 있으면 기존 경로를 보존하고 출처를 확인하세요.
 
 **운영자 / Linux 서버 Bash**에서 승인된 변경 시간에 실행합니다. [번들 설치의 첫 단계](#번들-설치와-nginx-전환)에서 반입과 압축 해제를 마치고 새 버전 폴더로 이동합니다. 기존 설치 설정 파일을 지정하세요. 갱신 전 [오프라인 백업](maintenance.md#오프라인-백업과-복원)과 키 백업을 확인합니다. [권위 형식 호환](project-appearance.md#업데이트와-원복-호환)과 이전 서버의 지원 형식도 확인합니다.
 

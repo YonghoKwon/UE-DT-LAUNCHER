@@ -146,6 +146,10 @@ def check_prepare_tools(base, site_values):
         records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive)),
                    "launcher-linux-x64.zip": (1, "c" * 64),
                    guide.WINDOWS_PORTABLE: (1, "b" * 64)}
+        for platform in ("linux", "windows"):
+            package = "ue-dt-launcher-{}-{}-x64".format(version, platform)
+            records[package + ".zip"] = (1, "d" * 64)
+            records[package + ".release.json"] = (1, "e" * 64)
         values = dict(site_values)
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)
@@ -276,6 +280,20 @@ def check_linux_blocks(base, public):
     assert success.returncode == 0 and not success.stderr, success
     assert success.stdout == b"run stdout\nrun stderr\nrun stdout\nrun stderr\nOK active=1.1.7 doctor=ok log=fixture\n"
 
+    cleanup = guide.blocks.linux_cleanup(version, COMMIT).replace(
+        input_guard, "values=" + shlex.quote(str(bootstrap) + "\n" + str(profile)))
+    bootstrap.write_text('#!/bin/sh\ncase "$1" in\n'
+                         '  --active-launcher-path) printf "%s\\n" "$LOOKUP_REASON" >&2; exit "$LOOKUP_RC";;\n'
+                         '  log) printf "OK cleanup %s\\n" "$4";;\nesac\n', encoding="ascii")
+    fresh = subprocess.run(["bash", "-c", cleanup], capture_output=True, encoding="utf-8",
+                           env=dict(env, LOOKUP_RC="8", LOOKUP_REASON="launcher-slot-absent"))
+    assert fresh.returncode == 0 and fresh.stdout == "OK cleanup " + str(profile) + "\n", fresh
+    for rc in (1, 8):
+        broken = subprocess.run(["bash", "-c", cleanup], capture_output=True, encoding="utf-8",
+                                env=dict(env, LOOKUP_RC=str(rc), LOOKUP_REASON="slot checksum mismatch"))
+        assert broken.returncode == rc and not broken.stdout and "slot checksum mismatch" in broken.stderr, broken
+        operator_error(broken.stderr, "active-path", rc)
+
     fake = base / "guide-failing-launcher"
     fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
                     encoding="utf-8")
@@ -296,7 +314,7 @@ def check_server_setup_failures(base, public):
     bundle = home / "uedt-bundle" / ("release-" + VERSION) / "ue-dt-server-rhel84"
     bundle.mkdir(parents=True)
     document = public.split("## 2.", 1)[1].split("## 3.", 1)[0]
-    _, install, verify = re.findall(r"```bash\n(.*?)\n```", document, re.S)
+    _, _, install, verify = re.findall(r"```bash\n(.*?)\n```", document, re.S)
     for rc in (127, 126):
         if rc == 126:
             (bundle / "dt-setup.sh").write_text("#!/bin/sh\nexit 88\n", encoding="ascii")
@@ -353,6 +371,23 @@ def check_windows_blocks(base, public):
     setup_values, install = re.findall(r"```powershell\n(.*?)\n```", setup, re.S)
     work = base / "windows-guide-failures"
     work.mkdir()
+    launcher = work / "UE-DT Launcher" / "portable" / "UeDtLauncher.exe"
+    configuration = work / "UE-DT Launcher" / "profiles" / "fixture" / "launcher.config.json"
+    for item in (launcher, configuration):
+        item.parent.mkdir(parents=True)
+        item.write_text("fixture", encoding="ascii")
+    discovery = """$UedtShortcut = Join-Path $PWD 'DT Launcher.lnk'
+$shell = New-Object -ComObject WScript.Shell
+$link = $shell.CreateShortcut($UedtShortcut)
+$link.TargetPath = Join-Path $PWD 'UE-DT Launcher\\portable\\UeDtLauncher.exe'
+$configPath = Join-Path $PWD 'UE-DT Launcher\\profiles\\fixture\\launcher.config.json'
+$link.Arguments = 'shortcut-gui --config "' + $configPath + '"'
+$link.Save()
+""" + verify_values + "\nif ($LASTEXITCODE -ne 0 -or $UedtUpdate.Config -ne $configPath -or $UedtUpdate.Launcher -ne $link.TargetPath) { exit 1 }\n"
+    discovery_script = work / "shortcut-discovery.ps1"
+    discovery_script.write_text(discovery, encoding="utf-8-sig")
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(discovery_script)],
+                   cwd=work, capture_output=True, check=True)
     for body, stage, rc in (
         (verify_values.replace("Account = ", "Account = '' # "), "windows-values", 2),
         (verify, "input", 2),
@@ -506,7 +541,7 @@ def main():
         single_pc = deepcopy(site_values)
         del single_pc["windowsPc2"]
         del single_pc["transfer"]["windowsPc2Zip"]
-        single_pc["windows"]["config"] = r"C:\DT\profiles\fixture\launcher.config.json"
+        single_pc["windows"]["config"] = r"C:\DT\existing\launcher.config.json"
         write_json(site, single_pc)
         single_stage = base / "single-pc-staging"
         run("--site-values", site, "--private-output", private, "--private-staging", single_stage)
@@ -608,14 +643,50 @@ def main():
                     subprocess.run(["bash", "-n", "-c", block], check=True)
         if os.name != "nt":
             check_package_failures(base, package_bash_blocks(public.split("## 8.", 1)[1]))
-        assert "/srv/uedt-example/store/ftp-inbox/" in public and "/dt/store/ftp-inbox/" not in public
-        assert "/dt/store/ftp-inbox/" in private_guide and "/srv/uedt-example" not in private_guide
-        for json_section in ("windows", "windowsPc2"):
+        for document, inbox in ((public, "/dt/store/ftp-inbox"), (private_guide, "/example/inbox")):
+            server = document.split("## 1.", 1)[1].split("## 2.", 1)[0]
+            assert "\nftp_inbox=" + shlex.quote(inbox) + "\n" in server
+            assert server.count('stage_input "$ftp_inbox/') == 4
+            assert 'bash -euo pipefail -s -- "${ftp_inbox:-}"' in server
+            initial = document.split("## 2.", 1)[1].split("## 3.", 1)[0]
+            assert 'server_setup_archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"' in initial
+            assert "previousConfig" not in initial and "uedt-server-values.json" not in initial
+            packages = document.split("## 8.", 1)[1]
+            assert "package_root='/dt'" in packages and 'package_inbox="$package_root/store/ftp-inbox"' in packages
+            assert 'directory = ftp / folder' in packages and '`package_inbox/package_folder`' in packages
+            assert "/srv/uedt-example" not in packages
+            cleanup = document.split("## 7.", 1)[1].split("## 8.", 1)[0]
+            command, = re.findall(r"`([^`\n]* log clean --config [^`\n]*)`", cleanup)
+            assert shlex.split(command)[0].startswith("/")
+            assert 'uedt_run log-clean "$active" log clean --config "$config"' in cleanup
+            assert 'uedt-linux-values.json' in cleanup
+        linux_initial = private_guide.split("## 4.", 1)[1].split("## 5.", 1)[0]
+        assert "launcher=" + shlex.quote(site_values["linux"]["launcher"]) in linux_initial
+        assert "config=" + shlex.quote(site_values["linux"]["config"]) in linux_initial
+        build_doc = (guide.REPO / "docs/development/company-release.md").read_text(encoding="utf-8")
+        assert len(re.findall(r"(?m)^\s*\$output = '", build_doc)) == 1
+        assert build_doc.count(".\\scripts\\build-company-release.ps1") == 1
+        assert "-OutputDirectory $output -WslDistribution $wslDistribution @company" in build_doc
+        assert "--public-output $output --list-release-assets" in build_doc
+        for operation in ("restore", "build", "test"):
+            assert re.search(r"dotnet " + operation + r" [^\n]+\n\s*if \(\$LASTEXITCODE -ne 0\)", build_doc)
+        setup_chapter = private_guide.split("## 6.", 1)[1].split("## 7.", 1)[0]
+        setup_blocks = re.findall(r"^```powershell\n(.*?)\n```$", setup_chapter, re.M | re.S)
+        assert len(setup_blocks) == 3 and setup_chapter.count("```") == 6
+        assert all("```" not in block for block in setup_blocks)
+        for index, json_section in enumerate(("windows", "windowsPc2"), 1):
             assert ("Launcher = " + guide.ps(site_values[json_section]["launcher"])) in private_guide
+            path = site_values["transfer"]["windowsPc{}Zip".format(index)]
+            assert path in setup_chapter and guide.ps(str(guide.PureWindowsPath(path).parent)) in setup_blocks[index - 1]
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)
         run("--verify-only")
+        paired_args = ("--verify-only", "--site-values", site, "--private-output", private, "--private-staging", staging)
+        run(*paired_args)
+        (staging / private_name).write_text(private_guide.replace(server_hash, "0" * 64), encoding="utf-8")
+        run(*paired_args, rc=1, diagnostic="Company guide content differs")
+        (staging / private_name).write_text(private_guide, encoding="utf-8")
         selected = set(run("--list-release-assets").splitlines())
         assert selected == {path.name for path in assets.iterdir()}
         assert output.name in selected and private_name not in selected

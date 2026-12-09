@@ -340,7 +340,9 @@ flowchart LR
 | **버전별 폴더** | `<InstallRoot>/apps/<proj>/<env>/<ch>/<ver>/<platform>/` | 여러 버전 병행 보관, 개발자 `exact` 비교 검증, 일반 PC | [Windows 일반](docs/clients/windows.md#설치와-실행) |
 | **단순 폴더 (`--layout simple`)** | 등록된 portable 런처에서 지정 폴더 1개(`D:\DT\Windows` 등)에 설치·교체, 직전 폴더는 `.previous` 보관 | 외부 실행 스크립트가 고정 경로를 쓰는 스트리밍 서버 | [CLI 참조](docs/reference/cli.md) |
 | **Portable 2-슬롯 자체 업데이트** | 새 런처를 별도 슬롯에 사전 준비 후 다음 시작 시 건강 확인(실패 시 직전 슬롯 자동 복귀) | 업데이트 권한이 있는 Windows portable GUI · Linux portable CLI | [Windows 자체 업데이트](docs/clients/windows.md#런처-업데이트) · [Linux 자체 업데이트](docs/clients/linux.md#런처-업데이트) |
-| **반영 확인** | 서버 `update-site preflight → apply → verify`, Linux `uedt-update`, Windows PowerShell 5.1 `uedt-update.ps1` | 기존 운영 서버와 등록한 portable 런처의 버전 전환 | [반영 가이드](docs/operations/company-update-guide.md) |
+| **반영 확인** | 서버 `update-site preflight → apply → verify`, 등록 PC에서 `update-check`로 승인 버전·커밋과 온라인 연결을 한 줄로 확인 | 기존 운영 서버와 등록한 portable 런처의 버전 전환 | [반영 가이드](docs/operations/company-update-guide.md) |
+| **Windows 자동 갱신** | 런처 재시작과 기존 DT 프로그램 갱신을 각각 켤 수 있음. 기본값은 둘 다 꺼짐 | 등록한 Windows portable | [알림 영역](docs/clients/windows.md#알림-영역) |
+| **Linux 수동 배포 전환** | 고정 또는 버전별 위치로 옮겨 서버 서명과 전체 파일을 대조하고 중단 후 전환 기록으로 복구 | 기존 수동 배포 폴더를 등록한 Linux portable로 인계 | [수동 배포 폴더 전환](docs/clients/linux.md#수동-배포-폴더를-런처-관리로-전환) |
 
 > [!IMPORTANT]
 > **Windows GUI**에서는 설치·업데이트를 마친 뒤 **실행**을 눌러 UE 앱을 시작합니다. 알림 영역의 **새 버전 확인**은 권장판·런처 업데이트 상태를 표시합니다. **CLI**의 `run`은 기본적으로 필요한 설치·업데이트를 마친 뒤 UE 앱을 실행합니다. 설치·업데이트까지만 하려면 `run --no-launch`를 사용하세요. [Windows 알림 영역](docs/clients/windows.md#알림-영역) · [CLI 명령 참조](docs/reference/cli.md)
