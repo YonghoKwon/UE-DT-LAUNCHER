@@ -774,7 +774,7 @@ def main():
             assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
             # A first Catalog query can save its trust receipt before any slot ever exists.
             trust = fresh / "launcher-update-state" / "general"
-            trust.mkdir()
+            trust.mkdir(parents=True)
             (trust / "catalog-trust.lock").touch()
             (trust / "catalog-trust.json").write_text("{}", encoding="ascii")
             absent_with_trust = run(fresh_launcher, "--active-launcher-path", "--config", config,
