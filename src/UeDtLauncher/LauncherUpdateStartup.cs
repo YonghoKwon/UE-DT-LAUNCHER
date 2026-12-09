@@ -686,9 +686,13 @@ internal static partial class LauncherUpdateStartup
         LauncherUpdateState state, LauncherUpdateSlot pending, bool configBoundShortcut, CancellationToken token)
     {
         LauncherPayloadBuild build;
-        try { build = update.VerifyStagedCandidateAsync(config, state, pending, token).GetAwaiter().GetResult(); }
+        try
+        {
+            build = update.VerifyStagedCandidateAsync(config, state, pending, token).GetAwaiter().GetResult();
+            if (!configBoundShortcut || WindowsIntegration.ReadConfigBoundShortcutSupport(update.Executable(pending))) return build;
+            token.ThrowIfCancellationRequested();
+        }
         catch (Exception error) when (Expected(error)) { return null; }
-        if (CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut)) return build;
         update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason);
         return null;
     }

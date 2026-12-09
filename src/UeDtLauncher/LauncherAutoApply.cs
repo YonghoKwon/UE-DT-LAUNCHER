@@ -48,10 +48,11 @@ internal static partial class LauncherUpdateStartup
     }
 
     internal static async Task<bool> VerifyAutoApplyCandidateAsync(PortableLauncherUpdate update, LauncherConfig config,
-        LauncherUpdateState state, LauncherUpdateSlot pending, CancellationToken token)
+        LauncherUpdateState state, LauncherUpdateSlot pending, CancellationToken token, Action? beforeShortcutCheck = null)
     {
         await update.VerifyStagedCandidateAsync(config, state, pending, token).ConfigureAwait(false);
-        if (CanDelegateLauncherStart(update.Executable(pending), configBoundShortcut: true)) return true;
+        beforeShortcutCheck?.Invoke();
+        if (WindowsIntegration.ReadConfigBoundShortcutSupport(update.Executable(pending))) return true;
         token.ThrowIfCancellationRequested();
         update.Reject(state, pending, PortableLauncherUpdate.ShortcutIncompatibleReason);
         return false;

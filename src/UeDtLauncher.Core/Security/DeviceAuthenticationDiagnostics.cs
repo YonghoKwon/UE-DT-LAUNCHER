@@ -96,13 +96,27 @@ internal static class DeviceAuthenticationDiagnostics
 
     internal static ECDsa OpenPublicationKey(TrustedSigningKey trusted)
     {
+        try { return ImportPublicationKey(File.ReadAllText(trusted.PublicKeyPath)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw new SigningKeyMismatchException(localKeyUnavailable: true); }
+    }
+
+    internal static async Task<ECDsa> OpenPublicationKeyAsync(string path, CancellationToken token)
+    {
+        try { return ImportPublicationKey(await File.ReadAllTextAsync(path, token).ConfigureAwait(false)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw new SigningKeyMismatchException(localKeyUnavailable: true); }
+    }
+
+    private static ECDsa ImportPublicationKey(string pem)
+    {
         var key = ECDsa.Create();
         try
         {
-            key.ImportFromPem(File.ReadAllText(trusted.PublicKeyPath));
+            key.ImportFromPem(pem);
             return key;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or CryptographicException)
+        catch (Exception ex) when (ex is ArgumentException or CryptographicException)
         {
             key.Dispose();
             throw new SigningKeyMismatchException(localKeyUnavailable: true);

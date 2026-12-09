@@ -428,28 +428,34 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task UnavailableLocalManifestKeyLeavesTheCandidateEligibleAfterRestoringTheKey(bool alreadyPending, bool malformed)
+    [InlineData(3, true, false, false)]
+    [InlineData(3, false, false, false)]
+    [InlineData(3, true, true, false)]
+    [InlineData(2, false, false, false)]
+    [InlineData(2, true, true, false)]
+    [InlineData(2, true, true, true)]
+    public async Task UnavailableLocalManifestKeyLeavesTheCandidateEligibleAfterRestoringTheKey(
+        int schema, bool alreadyPending, bool malformed, bool legacySignature)
     {
         using var fixture = new Fixture();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        fixture.Config.SchemaVersion = 3;
+        fixture.Config.SchemaVersion = schema;
         var catalogKey = fixture.Config.Security.TrustedSigningKeys[0];
         var manifestKey = new TrustedSigningKey { KeyId = "manifest", PublicKeyPath = Path.Combine(fixture.Root, "manifest.pem") };
         fixture.Config.Security.TrustedSigningKeys.Add(manifestKey);
-        using var client = fixture.Client(null, deadline, signingKeyId: manifestKey.KeyId);
-        Task<LauncherUpdateReason> Stage() => fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client);
+        if (legacySignature) fixture.Config.ManifestPublicKeyPath = manifestKey.PublicKeyPath;
+        using var client = fixture.Client(null, deadline, signingKeyId: manifestKey.KeyId, legacySignature: legacySignature);
+        Task<LauncherUpdateReason> Stage(bool manual = false) =>
+            fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client, retryAuthentication: manual);
         if (alreadyPending)
         {
             File.Copy(catalogKey.PublicKeyPath, manifestKey.PublicKeyPath);
             Assert.Equal(LauncherUpdateReason.Ready, await Stage());
             File.Delete(manifestKey.PublicKeyPath);
         }
-        if (malformed) File.WriteAllText(manifestKey.PublicKeyPath, "replaceable local key");
+        if (malformed) File.WriteAllText(manifestKey.PublicKeyPath, "-----BEGIN PUBLIC KEY-----\nAQIDBA==\n-----END PUBLIC KEY-----\n");
         var state = fixture.Update.ReadState();
-        var unavailable = await Assert.ThrowsAsync<SigningKeyMismatchException>(Stage);
+        var unavailable = await Assert.ThrowsAsync<SigningKeyMismatchException>(() => Stage());
         Assert.True(unavailable.LocalKeyUnavailable);
         if (state.Pending is { } pending)
         {
@@ -459,7 +465,56 @@ public sealed class PortableLauncherUpdateTests
         }
         Assert.Equal(state, fixture.Update.ReadState());
         File.Copy(catalogKey.PublicKeyPath, manifestKey.PublicKeyPath, overwrite: true);
-        Assert.Equal(LauncherUpdateReason.Ready, await Stage());
+        Assert.Equal(LauncherUpdateReason.Ready, await Stage(manual: true));
+        var ready = fixture.Update.ReadState();
+        var restored = Assert.IsType<LauncherUpdateSlot>(ready.Pending);
+        if (state.Pending is not null) Assert.Equal(state.Pending, restored);
+        Assert.NotNull(LauncherUpdateStartup.VerifyPendingCandidate(fixture.Update, fixture.Config, ready, restored,
+            configBoundShortcut: false, deadline.Token));
+        var attempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(ready with { Trial = restored });
+        fixture.WriteCandidateProof(restored, attempt);
+        fixture.ConfirmAndCommit(restored, attempt);
+        Assert.Equal(restored, fixture.Update.ReadState().Active);
+    }
+
+    [Fact]
+    public async Task ExclusiveLockDuringPublishedExeShortcutProbeDefersTheSameCandidate()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var source = Environment.GetEnvironmentVariable("UE_DT_TEST_PUBLISHED_SHORTCUT_LAUNCHER") ?? ConsoleStreamsTests.Launcher;
+        var payload = await File.ReadAllBytesAsync(source, deadline.Token);
+        using var client = fixture.Client(null, deadline, generalPayload: payload);
+        Assert.Equal(LauncherUpdateReason.Ready,
+            await fixture.Update.StageAsync(fixture.Config, "1.0.0", deadline.Token, client));
+        var before = fixture.Update.ReadState();
+        var pending = Assert.IsType<LauncherUpdateSlot>(before.Pending);
+        var executable = fixture.Update.Executable(pending);
+        Assert.True(WindowsIntegration.SupportsConfigBoundShortcuts(executable));
+        FileStream? exclusive = null;
+        try
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => LauncherUpdateStartup.VerifyAutoApplyCandidateAsync(
+                fixture.Update, fixture.Config, before, pending, deadline.Token,
+                () => exclusive = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.None)));
+            Assert.NotNull(exclusive);
+            Assert.Equal(before, fixture.Update.ReadState());
+            Assert.Null(LauncherUpdateStartup.VerifyPendingCandidate(fixture.Update, fixture.Config, before, pending,
+                configBoundShortcut: true, deadline.Token));
+            Assert.Equal(before, fixture.Update.ReadState());
+        }
+        finally { exclusive?.Dispose(); }
+        Assert.True(await LauncherUpdateStartup.VerifyAutoApplyCandidateAsync(fixture.Update, fixture.Config,
+            before, pending, deadline.Token));
+        Assert.NotNull(LauncherUpdateStartup.VerifyPendingCandidate(fixture.Update, fixture.Config, before, pending,
+            configBoundShortcut: true, deadline.Token));
+        var attempt = Guid.NewGuid().ToString("N");
+        fixture.Update.Save(before with { Trial = pending });
+        fixture.WriteCandidateProof(pending, attempt);
+        fixture.ConfirmAndCommit(pending, attempt);
+        Assert.Equal(pending, fixture.Update.ReadState().Active);
     }
 
     [Fact]
@@ -2024,7 +2079,7 @@ public sealed class PortableLauncherUpdateTests
         public HttpClient Client(string? failure, CancellationTokenSource cancel, string version = Version,
             byte[]? generalPayload = null, Stream? stalledPayload = null,
             Func<HttpRequestMessage, string, HttpResponseMessage?>? fileResponse = null,
-            ECDsa? requestKey = null, string signingKeyId = "fixture")
+            ECDsa? requestKey = null, string signingKeyId = "fixture", bool legacySignature = false)
         {
             var releasePath = $"/releases/ue-dt-launcher/prod/stable/{version}/{PlatformId}/";
             var entry = Update.ExecutableName;
@@ -2098,7 +2153,9 @@ public sealed class PortableLauncherUpdateTests
                     ? throw new HttpRequestException("Fixture response", null, HttpStatusCode.NotFound)
                     : Ok(new StringContent(manifest));
                 if (path == releasePath + "manifest.json.sig")
-                    return Ok(new StringContent(Sign(failure == "manifest-signature" ? "wrong manifest" : manifest, signingKeyId)));
+                    return Ok(new StringContent(legacySignature
+                        ? Convert.ToBase64String(_key.SignData(Encoding.UTF8.GetBytes(manifest), HashAlgorithmName.SHA256))
+                        : Sign(failure == "manifest-signature" ? "wrong manifest" : manifest, signingKeyId)));
                 var name = path[(path.LastIndexOf('/') + 1)..];
                 if (fileResponse?.Invoke(request, name) is { } response) return response;
                 if (failure == "download-error")
