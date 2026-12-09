@@ -757,7 +757,12 @@ def main():
             shutil.copy2(active, bootstrap / launcher.name)
             rejected_bootstrap = run(bootstrap / launcher.name, "update-check", "--expect", second,
                                      "--commit", commit, "--config", config, expected=5, directory=bootstrap)
-            assert rejected_bootstrap.strip() == "FAIL stage=active rc=5 log=-"
+            prefix = "FAIL stage=active rc=5 log="
+            assert rejected_bootstrap.startswith(prefix) and len(rejected_bootstrap.splitlines()) == 1
+            refusal_log = Path(rejected_bootstrap.removeprefix(prefix).strip())
+            assert refusal_log.is_absolute() and refusal_log.is_file()
+            refusal_detail = refusal_log.read_text(encoding="utf-8")
+            assert "확인된 활성 슬롯에서 실행하세요." in refusal_detail and "update-check rc=5" in refusal_detail
             if not windows:
                 for path in (config, launcher):
                     hardlink = path.with_name(path.name + ".linked")
