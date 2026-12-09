@@ -14,6 +14,7 @@ from pathlib import Path
 import socket
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -81,6 +82,8 @@ def main():
     parser.add_argument('--managed-rollback-proof',action='store_true',help='Published real IPC backup restoration with committed outcome')
     parser.add_argument('--client-query-proof',action='store_true',help='Published read-only list/status proof through portable and managed paths')
     parser.add_argument('--install-location-proof', action='store_true', help='Published signed relocation and interrupted move recovery')
+    parser.add_argument('--install-adoption-proof', action='store_true', help='Published Linux manual install adoption and signed audit')
+    parser.add_argument('--adoption-crash-fixture', help='Linux test actor for SIGKILL at adoption commit boundaries')
     args = parser.parse_args()
     publication=None
     if args.prepare_gui:
@@ -93,6 +96,10 @@ def main():
     if args.client_query_proof and (not args.agent or args.prepare_gui):parser.error('--client-query-proof requires console Agent without GUI')
     if args.install_location_proof and (not args.developer_launcher or args.prepare_gui):
         parser.error('--install-location-proof requires a published Developer launcher and CLI mode')
+    if args.install_adoption_proof and (not sys.platform.startswith('linux') or args.prepare_gui):
+        parser.error('--install-adoption-proof requires Linux CLI mode')
+    if args.adoption_crash_fixture and not args.install_adoption_proof:
+        parser.error('--adoption-crash-fixture requires --install-adoption-proof')
     if args.gui_download_proof and not args.prepare_gui:parser.error('--gui-download-proof requires --prepare-gui')
     if args.operation_proof and (not args.agent or args.prepare_gui):
         parser.error("--operation-proof requires console Agent without GUI")
@@ -143,7 +150,7 @@ def main():
     counter = 0
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
-    def run(binary, *arguments, expected=0, environment=None):
+    def run(binary, *arguments, expected=0, environment=None, include_stderr=False):
         nonlocal counter
         counter += 1
         sensitive = arguments[:2] in (("credential","set"),("credential","keygen")) or arguments[:1]==("token-issue",)
@@ -165,10 +172,13 @@ def main():
             preparation.update(complete=True,success=False,failureType='process-failed')
             preparation['commands'].append({'index':counter,'name':name,'exitCode':result.returncode,'result':'failed'})
             atomic(root/'preparation-status.json',preparation)
-            raise RuntimeError(f"Command {counter} failed ({result.returncode}); inspect isolated log")
+            synthetic_detail = next((line[:600] for line in result.stderr.splitlines()
+                                     if line.startswith("FAIL path=")), "") if include_stderr and not sensitive else ""
+            detail = f": {synthetic_detail}" if synthetic_detail else ""
+            raise RuntimeError(f"Command {counter} failed ({result.returncode}); inspect isolated log{detail}")
         preparation['commands'].append({'index':counter,'name':name,'exitCode':result.returncode,'result':'passed'})
         atomic(root/'preparation-status.json',preparation)
-        return result.stdout
+        return result.stdout + result.stderr if include_stderr else result.stdout
 
     def write(path, value):
         path.write_text(json.dumps(value, indent=2), encoding="utf-8")
@@ -362,10 +372,14 @@ http {{
         if args.install_location_proof:
             from install_location_fixture import prove_install_location
             prove_install_location(run, launcher, str(Path(args.developer_launcher).resolve()), root, config, platform, env, port)
+        if args.install_adoption_proof:
+            from install_adoption_fixture import prove_install_adoption
+            adoption_cases = prove_install_adoption(run, launcher, root, config, env, port, args.adoption_crash_fixture)
         summary = {"platform": platform, "transport": "HTTP request-signature-v1", "published_processes": True,
                    "versions_installed_and_launched": 2, "repair": True, "nginx": bool(args.nginx), "company_or_unreal_validation": False}
         if args.readiness_proof: summary['readiness_proofs']=readiness_proofs
         if args.install_location_proof: summary['install_location_proof'] = True
+        if args.install_adoption_proof: summary['install_adoption_cases'] = adoption_cases
         if args.service_proof:
             def release_path(area, version):
                 return client / area / "demo" / "prod" / "stable" / version / platform

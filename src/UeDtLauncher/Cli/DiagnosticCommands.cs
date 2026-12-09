@@ -10,6 +10,7 @@ public static partial class Program
 
     private static async Task<int> RunDoctorAsync(string[] args)
     {
+        if (Has(args, "--verify-install")) return await VerifyPortableInstallAsync(args);
         if (Has(args, "--update-folder")) return RunUpdateFolderDoctor(args);
         var summary = Has(args, "--summary");
         if (summary && Has(args, "--online"))

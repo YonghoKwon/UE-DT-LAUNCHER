@@ -287,7 +287,7 @@ internal static partial class LauncherUpdateStartup
             }
             return true;
         }
-        catch (Exception error) when (Expected(error))
+        catch (Exception error) when (error is not PortableConfigurationReadTimeoutException && Expected(error))
         {
             if (!dispatch)
             {
@@ -320,7 +320,7 @@ internal static partial class LauncherUpdateStartup
             }
             return LauncherSlotPaths.MatchesRecordedExecutable(location, executable, dispatchMode is "trial" or "probe", config);
         }
-        catch (Exception error) when (Expected(error)) { return false; }
+        catch (Exception error) when (error is not PortableConfigurationReadTimeoutException && Expected(error)) { return false; }
     }
 
     private static string? FindSlotConfig(string bootstrap, string[] args)

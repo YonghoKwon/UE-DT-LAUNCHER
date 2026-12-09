@@ -193,9 +193,9 @@ internal static class SimpleFolderSwap
             throw new IOException("교체할 폴더에 예상한 설치 기록이 없습니다. 기존 파일을 확인해 주세요.");
     }
 
-    internal static void RequireAbsent(string path)
+    internal static void RequireAbsent(string path, string? trustedRoot = null)
     {
-        SafePath.EnsureNoReparsePoints(Path.GetPathRoot(path)!, path);
+        SafePath.EnsureNoReparsePoints(trustedRoot ?? Path.GetPathRoot(path)!, path);
         if (Directory.Exists(path) || File.Exists(path))
             throw new IOException("단순 폴더 교체에 필요한 위치가 이미 사용 중입니다.");
     }

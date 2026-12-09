@@ -22,7 +22,8 @@ public static partial class Program
             display = await ReadClientDisplayAsync(configPath);
             if (display.TargetPlatform != LauncherBuildInfo.Platform) display = null;
         }
-        catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
+        catch (Exception error) when (error is not PortableConfigurationReadTimeoutException &&
+            LauncherUpdateStartup.Expected(error)) { }
         bool? managed = display?.IsManagedDeployment == true ? true : null;
         if (managed is null)
         {

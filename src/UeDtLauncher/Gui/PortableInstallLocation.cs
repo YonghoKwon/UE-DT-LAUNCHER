@@ -66,9 +66,12 @@ internal sealed partial class PortableInstallLocation
         LauncherUiOperationContext context, CancellationToken token)
     {
         var path = Path.GetFullPath(configPath);
-        var physical = OperatingSystem.IsLinux() ? LinuxFileAccess.ResolveRealPath(path) : path;
+        await using var input = PortableConfigGeneration.OpenForRead(path, out var linuxTarget);
+        var physical = linuxTarget ?? path;
         EnsureConfigFile(physical);
-        var original = await File.ReadAllBytesAsync(physical, token);
+        using var buffer = new MemoryStream();
+        await input.CopyToAsync(buffer, token);
+        var original = buffer.ToArray();
         var offset = original.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
         var document = JsonNode.Parse(original.AsSpan(offset)) as JsonObject
             ?? throw new InvalidDataException("런처 설정을 확인해 주세요.");
@@ -250,9 +253,14 @@ internal sealed partial class PortableInstallLocation
             if (OperatingSystem.IsLinux())
                 PortableConfigGeneration.RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(_configPath), original!);
             File.Replace(temporary, _physicalConfigPath, destinationBackupFileName: null);
+            created = false;
             if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(directory);
         }
-        finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
+        catch (Exception error) when (created && LauncherUpdateStartup.Expected(error))
+        {
+            Console.Error.WriteLine($"설정 작업 파일 보존 · path={temporary.ReplaceLineEndings(" ")}");
+            throw;
+        }
     }
 
     private void EnsureUnchanged(FileStream? locked = null)
@@ -262,6 +270,7 @@ internal sealed partial class PortableInstallLocation
             throw new InvalidOperationException("설정 링크 대상이 바뀌었습니다. 다시 읽은 뒤 작업해 주세요.");
         EnsureConfigFile(_physicalConfigPath);
         // Another managed open would request a shared flock against our exclusive Linux handle.
+        if (locked is not null) locked.Position = 0;
         var matches = locked is null
             ? File.ReadAllBytes(_physicalConfigPath).AsSpan().SequenceEqual(_original)
             : SHA256.HashData(locked).AsSpan().SequenceEqual(SHA256.HashData(_original));

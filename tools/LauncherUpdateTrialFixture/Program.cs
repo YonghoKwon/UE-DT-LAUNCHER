@@ -34,6 +34,112 @@ if (args is ["--probe-protected-bundle-child", var bootstrap, var slotDirectory]
 
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
+if (OperatingSystem.IsLinux() && args is ["--repeat-adoption-show", var settingsPath, var expectedInstall])
+{
+    var originalOutput = Console.Out;
+    using var captured = new StringWriter();
+    Console.SetOut(captured);
+    try
+    {
+        for (var index = 0; index < 100; index++)
+        {
+            if (await UeDtLauncher.Program.MainAsync(["install-location", "show", "--config", settingsPath]) != 0 ||
+                !captured.ToString().Contains(expectedInstall, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Install location read {index + 1} failed.");
+            captured.GetStringBuilder().Clear();
+        }
+    }
+    finally { Console.SetOut(originalOutput); }
+    Console.WriteLine("100 verified CLI reads");
+    return 0;
+}
+if (OperatingSystem.IsLinux() && args.Length > 2 && args[0] == "--kill-adoption-at")
+{
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (phase != args[1]) return;
+        using var process = Process.GetCurrentProcess();
+        process.Kill();
+    };
+    return await UeDtLauncher.Program.MainAsync(args[2..]);
+}
+if (OperatingSystem.IsLinux() && args.Length > 4 && args[0] == "--change-adoption-before-save")
+{
+    var mode = args[1];
+    var destination = args[2];
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (phase != "before-config-replace") return;
+        if (mode == "payload")
+            File.AppendAllText(Path.Combine(destination, "version.txt"), "operator data");
+        else if (mode == "root")
+        {
+            var old = destination + "-relocated";
+            Directory.Move(destination, old);
+            Directory.CreateDirectory(destination);
+            foreach (var path in Directory.EnumerateFileSystemEntries(old))
+            {
+                var moved = Path.Combine(destination, Path.GetFileName(path));
+                if (Directory.Exists(path)) Directory.Move(path, moved);
+                else File.Move(path, moved);
+            }
+        }
+        else if (mode == "parent")
+        {
+            var parent = Path.GetDirectoryName(destination)!;
+            Directory.Move(parent, parent + "-relocated");
+            Directory.CreateDirectory(parent);
+            Directory.Move(Path.Combine(parent + "-relocated", Path.GetFileName(destination)), destination);
+        }
+        else throw new ArgumentException("Unknown adoption race fixture.");
+    };
+    return await UeDtLauncher.Program.MainAsync(args[3..]);
+}
+if (OperatingSystem.IsLinux() && args.Length > 5 && args[0] == "--change-adoption-after-save")
+{
+    var mode = args[1];
+    var installation = args[2];
+    var configuration = args[3];
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (!OperatingSystem.IsLinux() || phase != "after-config-replace") return;
+        using (var input = LinuxFileAccess.OpenRegularRead(configuration))
+        using (var document = JsonDocument.Parse(input))
+            if (document.RootElement.GetProperty("portableInstallLocations").ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException("Expected the replaced configuration at the normal path.");
+        File.AppendAllText(Path.Combine(installation, "version.txt"), "operator data");
+        if (mode == "rollback-conflict")
+        {
+            File.Move(configuration, configuration + ".operator-retained");
+            File.WriteAllText(configuration, "operator configuration");
+        }
+        else if (mode != "payload") throw new ArgumentException("Unknown adoption verification fixture.");
+    };
+    return await UeDtLauncher.Program.MainAsync(args[4..]);
+}
+if (OperatingSystem.IsLinux() && args.Length > 4 && args[0] == "--change-adoption-settings-artifact")
+{
+    var mode = args[1];
+    var configuration = args[2];
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (!OperatingSystem.IsLinux() ||
+            phase != (mode == "cleanup" ? "before-journal-cleanup" : "candidate-written")) return;
+        var directory = PortableAdoptionJournal.ProtectedDirectory(configuration);
+        var artifact = Directory.EnumerateFiles(directory, "settings-*").Single();
+        if (mode == "candidate") File.AppendAllText(artifact, "\n ");
+        else if (mode is "candidate-inode" or "cleanup")
+        {
+            var retained = artifact + ".operator-retained";
+            File.Move(artifact, retained);
+            using var source = LinuxFileAccess.OpenRegularRead(retained);
+            using var destination = File.Open(artifact, FileMode.CreateNew);
+            source.CopyTo(destination);
+        }
+        else throw new ArgumentException("Unknown adoption settings fixture.");
+    };
+    return await UeDtLauncher.Program.MainAsync(args[3..]);
+}
 if (args is ["--copy-update-doctor-command", var executable, var config])
 {
     AppBuilder.Configure<Application>().UseHeadless(new()).SetupWithoutStarting();

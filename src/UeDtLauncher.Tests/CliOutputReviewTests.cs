@@ -70,6 +70,35 @@ public sealed class CliOutputReviewTests
     }
 
     [Fact]
+    public async Task LinuxAdoptionAndInstallDoctorShowJournalAccessGuidanceOnOneFailureLine()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var root = new TempDirectory();
+        var configPath = Path.Combine(root.Path, "launcher.json");
+        await File.WriteAllTextAsync(configPath, "{}");
+        var journal = Directory.CreateDirectory(
+            PortableAdoptionJournal.ProtectedDirectory(LinuxFileAccess.ResolveRealPath(configPath)));
+        // A non-private directory triggers the same access error even on root test hosts.
+        File.SetUnixFileMode(journal.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite |
+            UnixFileMode.UserExecute | UnixFileMode.GroupExecute);
+
+        var (adoptCode, adoptOutput, adoptError) = await CaptureAsync("install-location", "adopt",
+            Path.Combine(root.Path, "target"), "--config", configPath);
+        var (doctorCode, doctorOutput, doctorError) = await CaptureAsync("doctor", "--verify-install", "--config", configPath);
+
+        Assert.Equal(1, adoptCode);
+        Assert.Equal(1, doctorCode);
+        Assert.Empty(adoptOutput);
+        Assert.Empty(doctorError);
+        foreach (var failure in new[] { Assert.Single(Lines(adoptError)), Assert.Single(Lines(doctorOutput)) })
+        {
+            Assert.StartsWith("FAIL path=", failure);
+            Assert.Contains("전환한 계정으로 다시 확인하세요. 계속 안 되면", failure);
+            Assert.Contains("사용자 파일을 보관한 뒤 운영자가 해당 설치 폴더를 지우고 다시 설치하세요.", failure);
+        }
+    }
+
+    [Fact]
     public async Task LinuxDoctorJsonRemainsAStandaloneDocumentWithItsOriginalFailureExit()
     {
         if (!OperatingSystem.IsLinux()) return;

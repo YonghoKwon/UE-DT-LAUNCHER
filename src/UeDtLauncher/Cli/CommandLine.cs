@@ -98,6 +98,8 @@ public static partial class Program
     private const string QueryOptions = " [--config launcher.config.json] [--format text|json] [--output <파일>]";
     private const string InstallLocationShowUsage = "install-location show [--config launcher.config.json] [--output <파일>]";
     private const string InstallLocationSetUsage = "install-location set <폴더> [--config launcher.config.json] [--move-installed] [--layout short|versioned|simple]";
+    private const string InstallLocationAdoptUsage = "install-location adopt <절대 경로> --config <설정> [--layout simple|versioned] [--confirm-stopped] [--apply]";
+    private const string VerifyInstallUsage = "doctor --verify-install --config <설정>";
 
     private static bool PrintCommandHelp(string command, TextWriter output)
     {
@@ -112,6 +114,7 @@ public static partial class Program
                 return true;
             case "doctor":
                 output.WriteLine("사용법: UeDtLauncher " + DoctorUsage);
+                if (OperatingSystem.IsLinux()) output.WriteLine("        UeDtLauncher " + VerifyInstallUsage);
                 output.WriteLine("설정과 준비 상태를 점검합니다. --online을 붙이면 서버 연결도 점검합니다.");
                 output.WriteLine("--summary는 이 PC의 버전, 업데이트 결과, 설치 위치, 미완료 작업을 보여 줍니다.");
                 output.WriteLine("기본 출력은 JSON이며 --summary는 기본으로 텍스트를 표시합니다.");
@@ -127,6 +130,7 @@ public static partial class Program
             case "install-location":
                 output.WriteLine("사용법: UeDtLauncher " + InstallLocationShowUsage);
                 output.WriteLine("        UeDtLauncher " + InstallLocationSetUsage);
+                if (OperatingSystem.IsLinux()) output.WriteLine("        UeDtLauncher " + InstallLocationAdoptUsage);
                 output.WriteLine("portable 설치 위치를 조회하거나 바꿉니다. 기존 설치는 --move-installed로 새 위치에 다시 설치한 뒤 전환합니다.");
                 return true;
             default:

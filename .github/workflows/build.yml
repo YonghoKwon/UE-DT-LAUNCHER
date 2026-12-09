@@ -260,6 +260,15 @@ jobs:
             --developer-launcher "publish/developer-$rid/UeDtLauncher.Developer$suffix" \
             --agent "publish/agent-$rid/UeDtLauncher.Agent$suffix" --client-query-proof --install-location-proof
 
+      - name: Published Linux adoption with operator confirmation
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          python3 tools/test-intranet-auth.py \
+            --root "$PWD/publish/adoption-proof" --server publish/distribution-server/UeDtLauncher.DistributionServer \
+            --launcher publish/linux-x64/UeDtLauncher --install-adoption-proof
+
       - name: Published portable launcher self-update
         timeout-minutes: 12
         shell: bash

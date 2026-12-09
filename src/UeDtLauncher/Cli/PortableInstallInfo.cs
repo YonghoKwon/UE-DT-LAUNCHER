@@ -14,7 +14,7 @@ public static partial class Program
             LauncherConfig config = new();
             if (args is [_, "--config", var path])
             {
-                using var input = File.OpenRead(path);
+                using var input = PortableConfigGeneration.OpenForRead(path);
                 if (input.Length > maxConfigBytes) throw new InvalidDataException("Configuration exceeds the probe limit.");
                 var bytes = new byte[checked((int)input.Length)];
                 input.ReadExactly(bytes);
@@ -41,6 +41,17 @@ public static partial class Program
                 resumeCacheSource = config.Performance.ResumeCacheBytes is null ? "default" : "configured"
             }, JsonFiles.Options));
             return 0;
+        }
+        catch (PortableConfigurationReadTimeoutException error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+        catch (PortableAdoptionJournalAccessException error)
+        {
+            var guidance = LauncherGuidance.For(error);
+            Console.Error.WriteLine($"{guidance.Message} {guidance.NextAction}");
+            return 1;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException)
         {

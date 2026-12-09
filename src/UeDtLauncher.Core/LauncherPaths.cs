@@ -27,8 +27,10 @@ public static partial class LauncherPaths
         LauncherConfig config;
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
-            var linuxTarget = OperatingSystem.IsLinux() ? LinuxFileAccess.ResolveRealPath(fullConfigPath) : null;
-            var original = await File.ReadAllBytesAsync(linuxTarget ?? fullConfigPath, cancellationToken);
+            await using var input = PortableConfigGeneration.OpenForRead(fullConfigPath, out var linuxTarget);
+            using var buffer = new MemoryStream();
+            await input.CopyToAsync(buffer, cancellationToken);
+            var original = buffer.ToArray();
             await using var stream = new MemoryStream(original, writable: false);
             config = await JsonSerializer.DeserializeAsync<LauncherConfig>(stream, JsonFiles.Options, cancellationToken)
                 ?? throw new InvalidDataException("런처 설정을 읽을 수 없습니다.");

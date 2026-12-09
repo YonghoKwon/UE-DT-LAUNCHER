@@ -13,9 +13,11 @@ Windows는 PowerShell에서 `UeDtLauncher.exe`, Linux는 사용자 터미널에�
 | `run` | `--config`, `--no-launch`, `--repair`, portable 작업의 `--operation-id`(32자리 16진수). 설치와 시작 결과를 확인합니다. [Linux 실행](../clients/linux.md#설치와-실행) |
 | `--active-launcher-path [--config <설정>]` | 고정 portable 실행 파일에서 서명·파일 목록·활성 확인 기록을 검증한 뒤 활성 실행 파일의 절대 경로 한 줄을 출력합니다. 확인할 수 없으면 종료 1과 표준 오류를 반환합니다. |
 | `install-location show`, `install-location set <폴더>` | Windows·Linux portable 전용. `--config`로 설정을 지정하고 `--layout short\|versioned\|simple`로 구조를 선택합니다. 이미 설치된 배포의 `--move-installed`는 같은 서명 배포를 대상 폴더에 다시 설치하고 검증한 뒤 설정을 전환합니다. 기존 설치와 사용자 데이터는 보관합니다. [Windows](../clients/windows.md#프로젝트-설치-위치) · [Linux](../clients/linux.md#설치-위치-변경) |
+| `install-location adopt <절대 경로> --config <설정> [--layout simple\|versioned] [--confirm-stopped] [--apply]` | Linux portable 전용. 기본값 `simple`은 고정 경로를 사용합니다. 호스트에서 스트리밍 종료를 확인한 뒤 `--confirm-stopped`를 붙여 대상을 점검합니다. 대상이 비어 있으면 `--apply`로 설치하고 설정 교체 전후에 검증합니다. [수동 배포 전환](../clients/linux.md#수동-배포-폴더를-런처-관리로-전환) |
 | `agent status/check/update/repair` | `--endpoint`, `--project`, exact 선택의 `--version`과 `--environment`·`--channel`·`--platform`. 관리형 운영 상태는 Agent가 확인합니다. [관리형 점검](../clients/managed.md#보호-설정과-연결-확인) |
 | `doctor`, `diagnostics export` | `doctor --config`는 설정과 설치 상태를 읽으며 `--online` 또는 `--summary`, `--format json\|text`를 지원합니다. 기본 저장 위치는 사용자 로컬 앱 데이터 또는 문서의 `DT Launcher Diagnostics`입니다. `--output`으로 보호 폴더 밖의 기존 경로에 새 파일을 지정할 수 있습니다. [로컬 진단 요약](#로컬-진단-요약) · [증상별 확인](../troubleshooting.md) |
 | `doctor --update-folder` | Windows portable의 런처 루트와 상태·버전 폴더를 실제 실행 계정에서 읽기 전용으로 검사합니다. 추가 옵션 없이 실행합니다. 권한 문제가 있으면 폴더·차단 권한·관리자 조치만 표시합니다. 종료 0은 통과, 1은 조사 필요, 2는 인수 오류입니다. |
+| `doctor --verify-install --config <설정>` | Linux portable의 실제 설치 버전과 서버의 서명된 배포를 대조합니다. 설치 표식과 파일 해시·실행 비트·추가 파일을 검사합니다. |
 | `shortcuts create` | Windows에서 현재 사용자·에디션의 고정 이름 바로가기를 만듭니다. `--config`로 표시용 또는 portable 설정을 지정하고, 기존 링크가 다른 등록 설정을 가리키면 충돌 안내를 표시합니다. [바로가기](../clients/windows.md#시작과-바로가기) |
 | `operation status/cancel/resume/discard` | `--id`와 선택한 portable `--config` 또는 관리형 `--endpoint`. 작업 소유자와 선택이 일치해야 합니다. |
 | `runtime inspect/recover` | `--config`, 버전별 설치의 `--version`. recover는 `--dry-run` 또는 실제 정지 확인 후 `--confirm-stopped`. 서비스 선택에는 `--service-selection`. [실행 상태](../troubleshooting.md#실행-상태-수동-확인) |

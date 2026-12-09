@@ -77,6 +77,11 @@ public static partial class Program
         {
             if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit, powershell)) return updateExit;
         }
+        catch (PortableConfigurationReadTimeoutException error)
+        {
+            CliErrors.Write(Console.Error, error, multiline: OperatingSystem.IsLinux());
+            return 1;
+        }
         catch (LauncherConfigActivationException ex) when (OperatingSystem.IsWindows())
         {
             return ShowWindowsStartupFailure(ex, null);

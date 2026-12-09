@@ -14,7 +14,8 @@ public static class JsonFiles
 
     public static async Task<T> ReadAsync<T>(string path, CancellationToken cancellationToken = default)
     {
-        await using var stream = File.OpenRead(path);
+        await using var stream = typeof(T) == typeof(LauncherConfig)
+            ? PortableConfigGeneration.OpenForRead(path) : File.OpenRead(path);
         var value = await JsonSerializer.DeserializeAsync<T>(stream, Options, cancellationToken);
         return value ?? throw new InvalidOperationException($"Failed to parse JSON file: {path}");
     }
