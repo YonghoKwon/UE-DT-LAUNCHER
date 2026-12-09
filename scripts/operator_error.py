@@ -1,7 +1,6 @@
 """Bounded, redacted diagnostics for interactive operators (Python 3.6+)."""
 
 import argparse
-import codecs
 from collections import deque
 import os
 from pathlib import Path
@@ -37,51 +36,38 @@ def readable(line):
                    else "\\u{:04x}".format(ord(char)) for char in line)
 
 
-class OutputRedactor:
-    def __init__(self):
-        self.private = False
-        self.continuation = False
-        self.opaque = False
-
-    def line(self, raw):
-        line = ANSI.sub("", raw.rstrip("\r\n"))
-        # Malformed/partially written JSON logs can still escape field names.
-        line = JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), line)
-        if self.opaque:
-            return None
-        if self.private:
-            if PEM_END.search(line):
-                self.private = False
-            return None
-        if PEM_START.search(line):
-            self.private = not PEM_END.search(line)
-            return "<redacted-private-key>"
-        if self.continuation == "next" or (self.continuation and line[:1].isspace()):
-            self.continuation = True
-            return None
-        self.continuation = False
-        # Structured private-key values can span multiple lines. Suppress the
-        # remaining details instead of guessing where an incomplete value ends.
-        if PRIVATE_JSON.search(line):
-            self.opaque = True
-            return "<redacted-private-key>"
-        match = SENSITIVE.search(line) or SECRET_OPTION.search(line)
-        if match:
-            self.continuation = True if line[match.end():].strip() else "next"
-            line = line[:match.start()] + "<redacted>"
-        line = re.sub(r"(?i)\bbearer[ \t]+\S+", "Bearer <redacted>", line)
-        line = re.sub(r"(?i)((?:https?|wss?|ftp)://)[^/@\s]+@", r"\1<redacted>@", line)
-        return line
-
-
 def redacted(lines):
-    output = OutputRedactor()
+    private = False
+    continuation = False
     in_traceback = False
     frame = None
     for raw in lines:
-        line = output.line(raw)
-        if line is None:
+        line = ANSI.sub("", raw.rstrip("\r\n"))
+        # Malformed/partially written JSON logs can still escape field names.
+        line = JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), line)
+        if private:
+            if PEM_END.search(line):
+                private = False
             continue
+        if PEM_START.search(line):
+            yield "<redacted-private-key>"
+            private = not PEM_END.search(line)
+            continue
+        if continuation == "next" or (continuation and line[:1].isspace()):
+            continuation = True
+            continue
+        continuation = False
+        # Structured private-key values can span multiple lines. Suppress the
+        # remaining details instead of guessing where an incomplete value ends.
+        if PRIVATE_JSON.search(line):
+            yield "<redacted-private-key>"
+            return
+        match = SENSITIVE.search(line) or SECRET_OPTION.search(line)
+        if match:
+            continuation = True if line[match.end():].strip() else "next"
+            line = line[:match.start()] + "<redacted>"
+        line = re.sub(r"(?i)\bbearer[ \t]+\S+", "Bearer <redacted>", line)
+        line = re.sub(r"(?i)((?:https?|wss?|ftp)://)[^/@\s]+@", r"\1<redacted>@", line)
         if line.startswith("Traceback (most recent call last):"):
             in_traceback = True
             frame = None
@@ -98,59 +84,6 @@ def redacted(lines):
         line = readable(line).strip()
         if line:
             yield line
-
-
-def masked_text(text):
-    output = OutputRedactor()
-    pieces = []
-    for raw in text.splitlines(keepends=True):
-        line = output.line(raw)
-        if line is not None:
-            pieces.append(line + raw[len(raw.rstrip("\r\n")):])
-    return "".join(pieces)
-
-
-def filter_output(source, log, visible=None, prompt_only=False):
-    """Keep ordinary line endings and the launcher's non-newline confirmation prompt."""
-    output = OutputRedactor()
-    decode = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    pending = ""
-    context = deque(maxlen=15)
-    prompt = "계속 설치하려면 y를 입력하세요 [y/N] "
-    while True:
-        chunk = source.read1(8192)
-        pending += decode.decode(chunk, final=not chunk)
-        while "\n" in pending:
-            raw, pending = pending.split("\n", 1)
-            line = output.line(raw)
-            if line is not None:
-                encoded = (line + ("\r\n" if raw.endswith("\r") else "\n")).encode("utf-8")
-                log.write(encoded)
-                if visible is not None:
-                    if prompt_only:
-                        context.append(encoded)
-                    else:
-                        visible.write(encoded)
-                        visible.flush()
-        if pending == prompt and visible is not None and not (output.private or output.opaque or output.continuation):
-            encoded = pending.encode("utf-8")
-            log.write(encoded)
-            for previous in context:
-                visible.write(previous)
-            context.clear()
-            visible.write(encoded)
-            visible.flush()
-            pending = ""
-        if not chunk:
-            if pending:
-                line = output.line(pending)
-                if line is not None:
-                    encoded = line.encode("utf-8")
-                    log.write(encoded)
-                    if visible is not None and not prompt_only:
-                        visible.write(encoded)
-                        visible.flush()
-            return
 
 
 def short(line):
@@ -245,9 +178,5 @@ class ArgumentParser(argparse.ArgumentParser):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--filter":
-        with os.fdopen(3, "rb") as source, open(sys.argv[2], "ab", buffering=0) as log:
-            filter_output(source, log, sys.stdout.buffer if sys.argv[3] == "live" else None)
-    else:
-        sys.stderr = sys.stdout
-        report(sys.argv[1], int(sys.argv[2]), *sys.argv[3:])
+    sys.stderr = sys.stdout
+    report(sys.argv[1], int(sys.argv[2]), *sys.argv[3:])

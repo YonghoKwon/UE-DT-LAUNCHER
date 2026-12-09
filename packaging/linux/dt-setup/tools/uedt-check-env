@@ -55,14 +55,14 @@ print(os.path.normpath(os.path.join(root, "authority", "HEAD")))' "$SITE_CONFIG"
 
 _uedt_check_env() {
     local head
-    head=$(uedt_run server-values _uedt_check_env_validate) || return $?
+    head=$(_uedt_check_env_validate) || return 1
     if [[ -z ${SITE_HEAD-} ]]; then SITE_HEAD=$head; fi
     printf '✅ 서버 값 점검 · SITE_HEAD=%q\n' "$head"
 }
 
 UEDT_EXIT_CODE=0
-_uedt_check_env || UEDT_EXIT_CODE=$?
-unset -f _uedt_check_env _uedt_check_env_validate uedt_run uedt_error _uedt_render_error uedt_record uedt_capture uedt_setup uedt_status
+uedt_run server-values _uedt_check_env || UEDT_EXIT_CODE=$?
+unset -f _uedt_check_env _uedt_check_env_validate uedt_run uedt_error _uedt_render_error uedt_status uedt_paste
 unset _uedt_error_python
 if (( UEDT_EXIT_CODE != 0 )); then
     if [[ $- == *i* && $- == *e* ]]; then return 0; fi

@@ -37,7 +37,7 @@ def write_json(path, value):
 
 def package_bash_blocks(package):
     blocks = re.findall(r"```bash\n(.*?)\n```", package, re.S)
-    assert len(blocks) == 13 and blocks[0].endswith("\nuedt_package_step values && :")
+    assert len(blocks) == 13 and blocks[0].endswith("\nuedt_package_step values || :")
     def prompt(message, variable, stage):
         return ("read -r -p '{}' {} || {{ UEDT_EXIT_CODE=$?; {}=; "
                 "uedt_error {} \"$UEDT_EXIT_CODE\" - '입력이 끝났습니다.'; }}").format(
@@ -45,17 +45,17 @@ def package_bash_blocks(package):
 
     assert blocks[1:] == [
         prompt("접수 폴더명 SHA-256 입력: ", "package_intake_confirmation", "intake"),
-        "uedt_package_step intake && :",
+        "uedt_package_step intake || :",
         prompt("접수 로그의 jobId: ", "package_job", "approve"),
-        "uedt_package_step approve && :",
-        "uedt_package_step preview && :",
+        "uedt_package_step approve || :",
+        "uedt_package_step preview || :",
         prompt("확인한 릴리스 ID를 승격 뒤에 입력: ", "package_confirmation", "promote"),
-        "uedt_package_step promote && :",
-        "uedt_package_step verify && :",
-        "uedt_package_step rollback-preview && :",
+        "uedt_package_step promote || :",
+        "uedt_package_step verify || :",
+        "uedt_package_step rollback-preview || :",
         prompt("복구 뒤에 이전 릴리스 ID 입력: ", "package_rollback_confirmation", "rollback"),
-        "uedt_package_step rollback && :",
-        "uedt_package_step verify && :",
+        "uedt_package_step rollback || :",
+        "uedt_package_step verify || :",
     ], "3D package guide block order differs"
     return blocks
 
@@ -236,9 +236,7 @@ def check_linux_blocks(base, public):
     assert list(home.iterdir()) == [installed]
 
     bootstrap = installed / "UeDtLauncher"
-    bootstrap.write_text('#!/bin/sh\ncase "$1" in\n  run)\n'
-                         '    if [ "${FAIL_RUN:-}" = 1 ]; then printf "%s\\n" "token=run-fixture-secret"; exit 47; fi\n'
-                         '    exit 0;;\n'
+    bootstrap.write_text('#!/bin/sh\ncase "$1" in\n  run) exit 0;;\n'
                          '  --active-launcher-path) printf "%s\\n" "$ACTIVE_FIXTURE";;\nesac\n', encoding="ascii")
     bootstrap.chmod(0o700)
     slot = home / "slot"
@@ -268,15 +266,8 @@ def check_linux_blocks(base, public):
         operator_error(result.stderr, stage, rc)
         assert calls.read_text(encoding="ascii").splitlines() == expected
 
-    failed_run = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8",
-                                env=dict(env, FAIL_RUN="1", ACTIVE_FIXTURE=str(active)))
-    assert failed_run.returncode == 47 and "run-fixture-secret" not in failed_run.stdout + failed_run.stderr
-    safe_log = operator_error(failed_run.stderr, "run1", 47).read_text(encoding="utf-8")
-    assert "run-fixture-secret" not in safe_log and "<redacted>" in safe_log
-
     fake = base / "guide-failing-launcher"
-    fake.write_text("#!/bin/sh\nprintf '%s\\n' 'token=guide-fixture-secret'\n"
-                    "printf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
                     encoding="utf-8")
     fake.chmod(0o700)
     for command in (block for block in re.findall(r"```bash\n(.*?)\n```", setup, re.S)
@@ -284,46 +275,27 @@ def check_linux_blocks(base, public):
         stage = re.search(r"uedt_run (enroll-prepare|enroll-finish|doctor|run) ", command)[1]
         result = subprocess.run(["bash", "-c", 'launcher=$1\n' + command, "_", str(fake)], env=env,
                                 capture_output=True, encoding="utf-8")
-        assert result.returncode == 47 and "입력 파일 없음" in result.stderr
-        assert "guide-fixture-secret" not in result.stdout + result.stderr
-        log = operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
-        assert "guide-fixture-secret" not in log and "<redacted>" in log
-
-
-def check_initial_server_blocks(base, public):
-    home = base / "server-setup-home"
-    bundle = home / "uedt-bundle" / ("release-" + VERSION) / guide.SERVER.removesuffix(".tar.gz")
-    bundle.mkdir(parents=True)
-    document = public.split("## 2.", 1)[1].split("## 3.", 1)[0]
-    _, install, verify = re.findall(r"```bash\n(.*?)\n```", document, re.S)
-    for rc in (127, 126):
-        if rc == 126:
-            (bundle / "dt-setup.sh").write_text("#!/bin/sh\nexit 88\n", encoding="ascii")
-        for stage, command in (("check", install), ("verify", verify)):
-            result = subprocess.run(["bash", "-ec", command + '\nprintf "still here: %s\\n" "$?"'],
-                                    env=dict(os.environ, HOME=str(home)), capture_output=True, encoding="utf-8")
-            assert result.returncode == 0 and result.stdout == "still here: {}\n".format(rc), result
-            operator_error(result.stderr, stage, rc)
+        assert result.returncode == 47 and "입력 파일 없음" in result.stderr and "guide-fixture-secret" not in result.stderr
+        assert "guide-fixture-secret" in operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
 
 
 def check_package_failures(base, blocks):
     home = base / "package-failure-home"
     home.mkdir(exist_ok=True)
     env = dict(os.environ, HOME=str(home))
-    prefix = blocks[0].rsplit("\nuedt_package_step values && :", 1)[0]
+    prefix = blocks[0].rsplit("\nuedt_package_step values || :", 1)[0]
     shim = """\nuedt_package_run() {
   printf '%s\\n' 'Authorization: Basic fixture-package-secret' '외부 명령 오류' >&2
   return 47
 }
 """
     for stage in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
-        command = prefix + shim + 'set -e\nuedt_package_step ' + stage + ' && :\nprintf "still here: %s/%s\\n" "$?" "$UEDT_EXIT_CODE"'
+        command = prefix + shim + 'set -e\nuedt_package_step ' + stage + ' || :\nprintf "still here: %s\\n" "$UEDT_EXIT_CODE"'
         run = subprocess.run(["bash", "-c", command], env=env, capture_output=True, encoding="utf-8")
-        assert run.returncode == 0 and run.stdout == "still here: 47/47\n", run
+        assert run.returncode == 0 and run.stdout == "still here: 47\n", run
         assert "fixture-package-secret" not in run.stderr and "외부 명령 오류" in run.stderr, run
         log = operator_error(run.stderr, stage, 47)
-        detail = log.read_text(encoding="utf-8")
-        assert log.parent == home and "fixture-package-secret" not in detail and "<redacted>" in detail
+        assert log.parent == home and "fixture-package-secret" in log.read_text(encoding="utf-8")
     eof = subprocess.run(["bash", "-c", prefix + "\nset -e\n" + blocks[1] + '\nprintf "%s\\n" "$UEDT_EXIT_CODE"'],
                          env=env, input="", capture_output=True, encoding="utf-8")
     assert eof.returncode == 0 and eof.stdout == "1\n", eof
@@ -507,7 +479,6 @@ def main():
         server_hash = checksums.digest(assets / guide.SERVER)
         if os.name != "nt" and os.getuid() != 0:
             check_linux_blocks(base, public)
-            check_initial_server_blocks(base, public)
         if os.name == "nt":
             check_windows_blocks(base, public)
         private_name = "COMPANY-UPDATE-1.1.6.md"
@@ -538,8 +509,7 @@ def main():
             for chapter in re.split(r"^## \d+\. ", document, flags=re.M)[1:]:
                 assert chapter.count("부터 `===== 끝 =====`까지 복사해서 전달하세요.") == 1
             section = document.split("## 5.", 1)[1].split("## 6.", 1)[0]
-            assert "WaitForExit()" in section and "StandardOutput.ReadToEndAsync()" in section
-            assert "StandardError.ReadToEndAsync()" in section and "WriteAllLines" in section
+            assert "Start-Process" in section and "Get-Content -Encoding UTF8" in section
             assert "--active-launcher-path" in section and "update-check --expect" in section
             assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
             assert checksum in document.split("## 6.", 1)[1].split("## 7.", 1)[0]

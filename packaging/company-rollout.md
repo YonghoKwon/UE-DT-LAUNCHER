@@ -49,7 +49,7 @@ SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설�
     uedt_error prepare "$rc" - '도구 준비 로그를 만들 수 없습니다.'
     exit "$rc"
   }
-  uedt_record "$log" quiet env -u BASH_ENV bash -euo pipefail -s -- "$archive" {{TOOLS_DIR}} <<'UEDT_PREPARE'
+  env -u BASH_ENV bash -euo pipefail -s -- "$archive" {{TOOLS_DIR}} >"$log" 2>&1 <<'UEDT_PREPARE'
     umask 077
     archive=$1
     target=$2
@@ -168,9 +168,9 @@ UEDT_PREPARE
     uedt_error server-setup 1 - '승인 번들을 먼저 풀어 주세요.'
     exit 1
   }
-  uedt_setup ./dt-setup.sh check --config company-dt-setup.conf &&
-  uedt_setup ./dt-setup.sh install --config company-dt-setup.conf &&
-  uedt_setup ./dt-setup.sh admin-request --config company-dt-setup.conf
+  ./dt-setup.sh check --config company-dt-setup.conf &&
+  ./dt-setup.sh install --config company-dt-setup.conf &&
+  ./dt-setup.sh admin-request --config company-dt-setup.conf
 )
 ```
 
@@ -183,7 +183,7 @@ UEDT_PREPARE
     uedt_error server-verify 1 - '승인 번들을 먼저 풀어 주세요.'
     exit 1
   }
-  uedt_setup ./dt-setup.sh verify --config company-dt-setup.conf
+  ./dt-setup.sh verify --config company-dt-setup.conf
 )
 ```
 
@@ -191,7 +191,7 @@ UEDT_PREPARE
 
 ## 3. 런처 Linux 업데이트
 
-실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요. Bash에서는 다음 명령에서 `$?`로 종료 코드를 확인할 수 있습니다.
+실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요. 대화형 Bash에서 `set -e`를 켠 경우 원래 종료 코드는 `$UEDT_EXIT_CODE`에 남습니다.
 
 ### 1단계 · FTP 바이너리 전송
 
@@ -242,7 +242,7 @@ UEDT_PREPARE
     pc_name=demo-linux-pc
   fi
   uedt_status "$UEDT_EXIT_CODE"
-} && :
+}
 ```
 
 ```bash
@@ -399,7 +399,7 @@ Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 �
 
 **패키징 서버 / `{{SERVER_ACCOUNT}}`의 비root SSH Bash.** 새 반입마다 이 블록 전체를 실행합니다. 프로젝트 ID, 환경, 채널, 앱 버전, 플랫폼을 개발자가 준비한 `release.json`에 맞추고 이번에만 사용할 FTP 폴더명을 지정합니다. 이후 확인과 복구까지 같은 SSH 세션을 사용합니다. `OK stage=values`의 로그에 적힌 대상과 경로를 확인하세요. 이 절차는 해당 세션의 보호된 홈 폴더에 작업 기록을 남깁니다. 세션이 끊기면 기존 단계 로그와 서버 작업 상태를 운영 책임자와 대조한 뒤 이어갈 방법을 정합니다.
 
-단계 명령은 줄 끝의 `&& :`까지 붙여넣으세요. `set -e`가 켜진 SSH에서도 실패 후 다음 명령을 입력할 수 있습니다. 다음 명령에서 `$?`로 종료 코드를 확인합니다.
+단계 명령은 줄 끝의 `|| :`까지 붙여넣으세요. `set -e`가 켜진 SSH에서도 실패 후 다음 명령을 입력할 수 있습니다. 원래 종료 코드는 `$UEDT_EXIT_CODE`에서 확인합니다.
 
 ```bash
 {{BASH_ERROR_HELPERS}}
@@ -432,7 +432,7 @@ uedt_package_step() {
     package_run=$(mktemp -d -- "$HOME/.uedt-package.XXXXXXXX" 2>>"$package_log") || rc=$?
   fi
   if [[ $rc == 0 ]]; then
-    uedt_record "$package_log" quiet uedt_package_run "$stage" "$answer" || rc=$?
+    uedt_package_run "$stage" "$answer" >"$package_log" 2>&1 || rc=$?
   fi
   if [[ $rc == 0 ]]; then
     printf 'OK stage=%s log=%s\n' "$stage" "$package_log"
@@ -656,7 +656,7 @@ except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
 PY
 }
 
-uedt_package_step values && :
+uedt_package_step values || :
 ```
 
 ### 1단계 · 개발 PC에서 준비하고 FTP로 전송
@@ -676,7 +676,7 @@ read -r -p '접수 폴더명 SHA-256 입력: ' package_intake_confirmation || { 
 ```
 
 ```bash
-uedt_package_step intake && :
+uedt_package_step intake || :
 ```
 
 서버에 접수하기 전에 이번 입력과 값 블록, FTP 폴더의 `release.json` 및 실제 ZIP 해시를 대조합니다. 하나라도 다르면 접수하지 않습니다. `OK stage=intake log=…`이면 로그의 `state: pending`과 마지막 접수 기록의 `uploadId`, `jobId`, `releaseId`, `sha256`을 확인하세요. 다음 단계에서 이 접수 기록을 사용합니다. 소형은 보통 수 초, 큰 ZIP은 해시 검사·복사·압축 검증으로 수 분 이상 걸릴 수 있습니다. 출력은 로그에 저장되므로 프롬프트가 돌아올 때까지 화면이 조용할 수 있습니다. 기다리는 동안 별도 SSH에서 로그나 콘솔 작업 상세를 읽을 수 있습니다.
@@ -692,7 +692,7 @@ read -r -p '접수 로그의 jobId: ' package_job || { UEDT_EXIT_CODE=$?; packag
 ```
 
 ```bash
-uedt_package_step approve && :
+uedt_package_step approve || :
 ```
 
 `approve`는 게시만 합니다. `OK stage=approve log=…`의 `releaseId`가 값 블록의 대상과 같은지 확인합니다. 작은 패키지는 수 초, 큰 패키지는 압축 해제와 파일별 Manifest 해시·서명으로 수 분 이상 걸릴 수 있습니다. 시간이 길어지면 작업 상태를 조회합니다. 실패하면 로그의 작업 상태, 디스크 여유, 동일 릴리스 ID의 기존 게시 여부를 확인합니다. 이미 게시된 작업은 기록과 동일한 `releaseId`를 확인하고 이어서 검증합니다.
@@ -702,7 +702,7 @@ uedt_package_step approve && :
 ### 4단계 · 권장판 지정
 
 ```bash
-uedt_package_step preview && :
+uedt_package_step preview || :
 ```
 
 `OK stage=preview log=…`의 `track`, 현재 `recommendedRelease`와 `revision`을 확인하고 기록합니다. 새 트랙의 revision은 `0`입니다. 이 조회 결과를 다음 명령이 자동으로 사용합니다. 그사이 다른 승격이 있었다면 멈춥니다.
@@ -714,7 +714,7 @@ read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_confirmati
 ```
 
 ```bash
-uedt_package_step promote && :
+uedt_package_step promote || :
 ```
 
 보통 수 초 후 `OK stage=promote log=…`가 나오면 로그의 `recommendedRelease`가 대상인지 확인합니다. 확인이 비었거나 revision이 충돌하면 같은 SSH 세션에서 4단계 조회부터 다시 실행합니다. 현재 권장판을 검토하고 승격 대상을 다시 입력하세요.
@@ -722,7 +722,7 @@ uedt_package_step promote && :
 ### 5단계 · 서버와 등록 PC에서 확인
 
 ```bash
-uedt_package_step verify && :
+uedt_package_step verify || :
 ```
 
 보통 수 초 후 `OK stage=verify log=…`가 나오면 로그의 `recommendedRelease`와 overview 프로젝트 트랙의 권장 버전을 확인합니다. 확인 오류가 나면 요청 트랙과 현재 권장판을 대조합니다.
@@ -734,7 +734,7 @@ uedt_package_step verify && :
 운영 책임자가 복구를 승인하면 같은 SSH 세션에서 아래 조회를 실행합니다. 4단계에서 기록한 이전 `recommendedRelease`가 있어야 하고, 서버의 현재 권장판과 revision은 이번 승격 결과와 일치해야 합니다. 이미 다른 승격이 있었거나 이전 권장판이 없으면 작업을 중단하고 운영 책임자에게 인계합니다.
 
 ```bash
-uedt_package_step rollback-preview && :
+uedt_package_step rollback-preview || :
 ```
 
 `OK stage=rollback-preview log=…`에서 현재 권장판과 **복구 대상**을 확인합니다. 확인 입력은 **`복구 이전-릴리스-ID`**로, 로그의 이전 릴리스 ID 전체를 넣습니다. 예를 들어 이전 버전이 2.3.0이면 `복구 demo-city/prod/stable/2.3.0/linux-x64`입니다.
@@ -744,13 +744,13 @@ read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_rollback_confirm
 ```
 
 ```bash
-uedt_package_step rollback && :
+uedt_package_step rollback || :
 ```
 
 복구는 현재 revision으로 이전 버전을 다시 승격합니다. 보통 수 초 뒤 `OK stage=rollback log=…`에서 `recommendedRelease`가 이전 릴리스인지 확인하세요. 복구 오류가 나면 revision 변경이나 이전 버전의 보관 여부를 확인하고 운영 책임자에게 인계합니다.
 
 ```bash
-uedt_package_step verify && :
+uedt_package_step verify || :
 ```
 
 `OK stage=verify log=…`의 overview에서 이전 버전이 권장판인지 확인합니다. 등록 PC의 목록을 새로 읽어 같은 이전 버전이 보이는지 확인하세요. 이 작업은 서버 권장판을 바꿉니다. 이미 설치된 PC는 운영 책임자의 안내에 따라 확인합니다.

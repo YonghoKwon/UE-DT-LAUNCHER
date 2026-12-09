@@ -1,5 +1,5 @@
 param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
-      [System.Management.Automation.ErrorRecord]$Failure, [string]$DetailLog, [object]$InputData)
+      [System.Management.Automation.ErrorRecord]$Failure, [string]$DetailLog)
 
 $sensitive = '(?i)\b(?:[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호)\b["'']?[ \t]*[:=].*$'
 $secretOption = '(?i)(?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)\b|(?<!\S)-pass(?:in|out)\b).*$'
@@ -44,32 +44,6 @@ function Get-UedtRedacted {
 function Limit-UedtLine([string]$Line) {
     if ($Line.Length -gt 200) { return ($Line.Substring(0, 199) + '…') }
     $Line
-}
-
-if ($Stage -eq 'mask') {
-    ([string]$InputData -split '\r?\n') | Get-UedtRedacted
-    return
-}
-if ($Stage -eq 'capture') {
-    $info = [Diagnostics.ProcessStartInfo]::new($InputData.Executable, $InputData.Arguments)
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $info.StandardOutputEncoding = $utf8
-    $info.StandardErrorEncoding = $utf8
-    $process = [Diagnostics.Process]::Start($info)
-    try {
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
-        $process.WaitForExit()
-        $stdoutText = $stdoutTask.GetAwaiter().GetResult()
-        $stderrText = $stderrTask.GetAwaiter().GetResult()
-        [IO.File]::WriteAllLines($InputData.Stdout, [string[]]@($stdoutText -split '\r?\n' | Get-UedtRedacted), $utf8)
-        [IO.File]::WriteAllLines($InputData.Stderr, [string[]]@($stderrText -split '\r?\n' | Get-UedtRedacted), $utf8)
-        [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdoutText }
-    } finally { $process.Dispose() }
-    return
 }
 
 $source = if ($DetailLog) { $DetailLog } else { $Log }
