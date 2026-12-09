@@ -233,6 +233,20 @@ def main():
 
     baseline_executable = args.bootstrap.resolve()
     shutil.copy2(args.old.resolve() if args.old else baseline_executable, launcher)
+    if args.ci_reject:
+        # The temp directory already exists and inherits its ACL, like the user's
+        # normal Windows temp directory. The reporter must create its own private location.
+        reports = root / "diagnostic-temp"
+        reports.mkdir()
+        diagnostic_env = dict(env, TEMP=str(reports), TMP=str(reports), TMPDIR=str(reports),
+                              UE_DT_OUTPUT_ENCODING="utf-8")
+        for executable in (launcher, server):
+            failed = subprocess.run([str(executable), "log", "clean", "--keep", "0"], cwd=portable,
+                                    env=diagnostic_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=30, encoding="utf-8")
+            assert failed.returncode == 1 and not failed.stdout, failed
+            log = operator_error(failed.stderr, "log-clean", 1)
+            assert reports in log.parents and "log clean --config" in log.read_text(encoding="utf-8"), log
     old = build()
     if args.old and not old.split("+", 1)[-1].startswith("ee3ec99"):
         raise ValueError("Migration requires an ee3ec99 publish.")
