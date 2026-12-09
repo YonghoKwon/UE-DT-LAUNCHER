@@ -34,6 +34,26 @@ def write_json(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
+def package_bash_blocks(package):
+    blocks = re.findall(r"```bash\n(.*?)\n```", package, re.S)
+    assert len(blocks) == 13 and blocks[0].endswith("\nuedt_package_step values || :")
+    assert blocks[1:] == [
+        "read -r -p '접수 폴더명 SHA-256 입력: ' package_intake_confirmation || package_intake_confirmation=",
+        "uedt_package_step intake || :",
+        "read -r -p '접수 로그의 jobId: ' package_job || package_job=",
+        "uedt_package_step approve || :",
+        "uedt_package_step preview || :",
+        "read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_confirmation || package_confirmation=",
+        "uedt_package_step promote || :",
+        "uedt_package_step verify || :",
+        "uedt_package_step rollback-preview || :",
+        "read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_rollback_confirmation || package_rollback_confirmation=",
+        "uedt_package_step rollback || :",
+        "uedt_package_step verify || :",
+    ], "3D package guide block order differs"
+    return blocks
+
+
 def fixture(root):
     for name in guide.ARCHIVES:
         (root / name).write_bytes(name.encode("ascii"))
@@ -421,12 +441,17 @@ def main():
             assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
             assert checksum in document.split("## 6.", 1)[1].split("## 7.", 1)[0]
             package = document.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
-            bash = re.findall(r"```bash\n(.*?)\n```", package, re.S)
-            assert len(bash) == 13 and all("\n" not in block for block in bash[1:])
-            assert [block.split()[1] for block in bash[1:] if block.startswith("uedt_package_step ")] == [
-                "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback", "verify"]
-            assert [block.split()[-1] for block in bash[1:] if block.startswith("read -r -p ")] == [
-                "package_intake_confirmation", "package_job", "package_confirmation", "package_rollback_confirmation"]
+            bash = package_bash_blocks(package)
+            approval_blocks = "```bash\n{}\n```\n\n```bash\n{}\n```"
+            swapped = package.replace(approval_blocks.format(bash[3], bash[4]),
+                                      approval_blocks.format(bash[4], bash[3]), 1)
+            assert swapped != package
+            try:
+                package_bash_blocks(swapped)
+            except AssertionError as error:
+                assert str(error) == "3D package guide block order differs"
+            else:
+                raise AssertionError("Guide accepted approval before the job ID prompt")
             python = bash[0].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
             compile(python, "3D FTP guide", "exec")
             assert 'command("release", "intake-ftp", "--source",' in python
