@@ -126,7 +126,6 @@ uedt rollback --backup previous --config "$config"
 배포 서버에 등록한 Linux portable 런처의 실행 계정으로 진행합니다. 앱과 스트리밍을 정상 종료하세요. 터미널의 작업 폴더는 전환 대상 밖에 둡니다.
 
 ```bash
-config="$HOME/uedt/launcher.config.json"
 destination='/srv/demo/app'
 uedt install-location adopt "$destination" --config "$config" --layout simple --confirm-stopped
 ```

@@ -357,6 +357,23 @@ def check_windows_blocks(base, public):
     setup_values, install = re.findall(r"```powershell\n(.*?)\n```", setup, re.S)
     work = base / "windows-guide-failures"
     work.mkdir()
+    launcher = work / "UE-DT Launcher" / "portable" / "UeDtLauncher.exe"
+    configuration = work / "UE-DT Launcher" / "profiles" / "fixture" / "launcher.config.json"
+    for item in (launcher, configuration):
+        item.parent.mkdir(parents=True)
+        item.write_text("fixture", encoding="ascii")
+    discovery = """$UedtShortcut = Join-Path $PWD 'DT Launcher.lnk'
+$shell = New-Object -ComObject WScript.Shell
+$link = $shell.CreateShortcut($UedtShortcut)
+$link.TargetPath = Join-Path $PWD 'UE-DT Launcher\\portable\\UeDtLauncher.exe'
+$configPath = Join-Path $PWD 'UE-DT Launcher\\profiles\\fixture\\launcher.config.json'
+$link.Arguments = 'shortcut-gui --config "' + $configPath + '"'
+$link.Save()
+""" + verify_values + "\nif ($LASTEXITCODE -ne 0 -or $UedtUpdate.Config -ne $configPath -or $UedtUpdate.Launcher -ne $link.TargetPath) { exit 1 }\n"
+    discovery_script = work / "shortcut-discovery.ps1"
+    discovery_script.write_text(discovery, encoding="utf-8-sig")
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(discovery_script)],
+                   cwd=work, capture_output=True, check=True)
     for body, stage, rc in (
         (verify_values.replace("Account = ", "Account = '' # "), "windows-values", 2),
         (verify, "input", 2),
@@ -612,24 +629,33 @@ def main():
                     subprocess.run(["bash", "-n", "-c", block], check=True)
         if os.name != "nt":
             check_package_failures(base, package_bash_blocks(public.split("## 8.", 1)[1]))
-        public_packages = public.split("## 8.", 1)[1]
-        assert "/srv/uedt-example/store/ftp-inbox/" in public_packages and "/dt/store/ftp-inbox/" not in public_packages
-        assert "/dt/store/ftp-inbox/" in private_guide and "/srv/uedt-example" not in private_guide
         for document, inbox in ((public, "/dt/store/ftp-inbox"), (private_guide, "/example/inbox")):
             server = document.split("## 1.", 1)[1].split("## 2.", 1)[0]
             assert "\nftp_inbox=" + shlex.quote(inbox) + "\n" in server
             assert server.count('stage_input "$ftp_inbox/') == 4
             assert 'bash -euo pipefail -s -- "${ftp_inbox:-}"' in server
+            initial = document.split("## 2.", 1)[1].split("## 3.", 1)[0]
+            assert 'server_setup_archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"' in initial
+            assert "previousConfig" not in initial and "uedt-server-values.json" not in initial
+            packages = document.split("## 8.", 1)[1]
+            assert "package_root='/dt'" in packages and 'package_inbox="$package_root/store/ftp-inbox"' in packages
+            assert 'directory = ftp / folder' in packages and '`package_inbox/package_folder`' in packages
+            assert "/srv/uedt-example" not in packages
             cleanup = document.split("## 7.", 1)[1].split("## 8.", 1)[0]
-            commands = re.findall(r"`([^`\n]* log clean --config [^`\n]*)`", cleanup)
-            assert len(commands) == 2
-            assert all(shlex.split(command)[0].startswith(("/", "./")) for command in commands)
+            command, = re.findall(r"`([^`\n]* log clean --config [^`\n]*)`", cleanup)
+            assert shlex.split(command)[0].startswith("/")
+            assert 'uedt_run log-clean "$active" log clean --config "$config"' in cleanup
+            assert 'uedt-linux-values.json' in cleanup
+        linux_initial = private_guide.split("## 4.", 1)[1].split("## 5.", 1)[0]
+        assert "launcher=" + shlex.quote(site_values["linux"]["launcher"]) in linux_initial
+        assert "config=" + shlex.quote(site_values["linux"]["config"]) in linux_initial
         build_doc = (guide.REPO / "docs/development/company-release.md").read_text(encoding="utf-8")
-        public_output = re.search(r"(?m)^\$output = '([^']+)'$", build_doc)[1]
-        private_command = next(line for line in build_doc.splitlines() if line.startswith(".\\scripts\\build-company-release.ps1")
-                               and " -SiteValuesPath " in line)
-        pair_output = re.search(r" -OutputDirectory '([^']+)'", private_command)[1]
-        assert guide.PureWindowsPath(public_output) != guide.PureWindowsPath(pair_output)
+        assert len(re.findall(r"(?m)^\s*\$output = '", build_doc)) == 1
+        assert build_doc.count(".\\scripts\\build-company-release.ps1") == 1
+        assert "-OutputDirectory $output -WslDistribution $wslDistribution @company" in build_doc
+        assert "--public-output $output --list-release-assets" in build_doc
+        for operation in ("restore", "build", "test"):
+            assert re.search(r"dotnet " + operation + r" [^\n]+\n\s*if \(\$LASTEXITCODE -ne 0\)", build_doc)
         setup_chapter = private_guide.split("## 6.", 1)[1].split("## 7.", 1)[0]
         setup_blocks = re.findall(r"^```powershell\n(.*?)\n```$", setup_chapter, re.M | re.S)
         assert len(setup_blocks) == 3 and setup_chapter.count("```") == 6
@@ -642,6 +668,11 @@ def main():
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)
         run("--verify-only")
+        paired_args = ("--verify-only", "--site-values", site, "--private-output", private, "--private-staging", staging)
+        run(*paired_args)
+        (staging / private_name).write_text(private_guide.replace(server_hash, "0" * 64), encoding="utf-8")
+        run(*paired_args, rc=1, diagnostic="Company guide content differs")
+        (staging / private_name).write_text(private_guide, encoding="utf-8")
         selected = set(run("--list-release-assets").splitlines())
         assert selected == {path.name for path in assets.iterdir()}
         assert output.name in selected and private_name not in selected

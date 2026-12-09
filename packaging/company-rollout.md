@@ -189,20 +189,27 @@ UEDT_PREPARE
 2. 운영 계정의 로그인 Bash에서 다음 값 블록을 실행합니다. 다음 블록으로 승인된 번들 사본을 풀고 내부 해시를 확인합니다. 이미 있는 폴더는 보존하고 출력된 경로를 확인합니다.
 
 ```bash
-{{SERVER_VALUES}}
+server_setup_archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"
 ```
 
 ```bash
 # uedt-error extract guarded
 (
-  {{SERVER_READ}}
-  uedt_run extract env -u BASH_ENV bash -euo pipefail -s -- "$archive" <<'UEDT_EXTRACT'
+  uedt_run extract env -u BASH_ENV bash -euo pipefail -s -- "${server_setup_archive:-}" <<'UEDT_EXTRACT'
   umask 077
   [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]] || {
     printf '%s\n' '비root 운영 계정의 홈에서 실행하세요.' >&2
     exit 1
   }
   archive=$1
+  if [[ $archive != /* ]]; then
+    printf '%s\n' '신규 설치 값 세팅 블록에서 번들 절대 경로를 지정하세요.' >&2
+    exit 2
+  fi
+  [[ -f "$archive" && ! -L "$archive" && -O "$archive" ]] || {
+    printf '%s\n' 'FTP 반입 폴더의 승인 번들과 운영 계정 소유권을 확인하세요.' >&2
+    exit 1
+  }
   stage="$HOME/uedt-bundle/release-{{VERSION}}"
   mkdir -p -- "$HOME/uedt-bundle"
   mkdir -- "$stage"
@@ -298,10 +305,10 @@ UEDT_EXTRACT
     uedt_error linux-values "$UEDT_EXIT_CODE" - '등록 계정의 로그인 홈에서 실행하세요.'
   else
     upload="$HOME/uedt-upload"
-    install_dir="$HOME/uedt-launcher"
-    config="$install_dir/launcher.config.json"
+    install_dir={{LINUX_INSTALL_DIR}}
+    config={{LINUX_CONFIG}}
     profile="$install_dir/company-enrollment.json"
-    launcher="$install_dir/UeDtLauncher"
+    launcher={{LINUX_LAUNCHER}}
     request_dir="$HOME/uedt-enrollment"
     pc_name=demo-linux-pc
   fi
@@ -327,6 +334,10 @@ UEDT_EXTRACT
       exit 1
     fi
   done
+  [[ "$launcher" = "$install_dir/UeDtLauncher" ]] || {
+    printf '%s\n' '신규 Linux 설치의 실행 파일 이름은 UeDtLauncher입니다.' >&2
+    exit 1
+  }
   [[ -f "$upload/launcher-linux-x64.zip" && -f "$upload/company-enrollment.json" ]] || {
     printf '%s\n' '승인 ZIP과 등록 프로필의 실제 경로를 확인하세요.' >&2
     exit 1
@@ -338,6 +349,7 @@ UEDT_EXTRACT
   unzip -q launcher-linux-x64.zip
   sha256sum --strict --check launcher-linux-x64.tar.gz.sha256
   read -r sha _ < launcher-linux-x64.tar.gz.sha256
+  mkdir -p -- "${install_dir%/*}" "${config%/*}"
   mkdir -- "$install_dir" || exit 1
   (set -o noclobber; cat -- "$upload/company-enrollment.json" >"$profile") || exit 1
   python3 ./install-linux-portable.py --archive ./launcher-linux-x64.tar.gz --sha256 "$sha" \
@@ -422,7 +434,7 @@ layout=simple
 
 ### 3단계 · 값 세팅과 확인
 
-Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 바로가기가 여러 개면 실제로 다시 시작한 바로가기의 기본 EXE와 등록 설정을 사용합니다.
+Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 공개본은 등록이 만든 시작 메뉴 또는 바탕화면의 DT Launcher 바로가기를 읽습니다. 바로가기가 여러 개면 값 블록 앞에 `$UedtShortcut`으로 실제로 다시 시작한 `.lnk` 파일의 절대 경로를 지정하세요.
 
 {{WINDOWS_VALUES}}
 
@@ -494,7 +506,7 @@ Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 �
 {{LINUX_CLEANUP}}
 ```
 
-패키징 서버에서는 운영 계정으로 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`을 실행합니다. Linux 런처는 활성 실행 파일의 폴더에서 `./UeDtLauncher log clean --config "$config"`를 실행하거나 위 확인 블록을 사용하세요. Windows는 알림 영역 **로그 파일 정리 → 로그 파일 삭제**를 사용합니다. 후보와 용량을 먼저 확인합니다. 제품이 허용한 로그만 대상이며 최근 20개 점검 로그, 상태·저널·키 백업·감사 기록·UE 로그는 보존합니다.
+패키징 서버에서는 운영 계정으로 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`을 실행합니다. 위 Linux 블록은 방금 저장한 값에서 설정 경로를 다시 읽고 검증된 활성 실행 파일로 정리합니다. Windows는 알림 영역 **로그 파일 정리 → 로그 파일 삭제**를 사용합니다. 후보와 용량을 먼저 확인합니다. 제품이 허용한 로그만 대상이며 최근 20개 점검 로그, 상태·저널·키 백업·감사 기록·UE 로그는 보존합니다.
 
 ## 8. 3D 앱 패키지 올리기와 등록
 
@@ -514,8 +526,9 @@ channel=stable
 app_version=2.4.0
 platform=linux-x64
 package_folder="upload-${project}-${app_version}-${environment}-${channel}-${platform}"
-package_root='{{PACKAGE_ROOT}}'
-package_account='{{SERVER_ACCOUNT}}'
+package_root='/dt'
+package_inbox="$package_root/store/ftp-inbox"
+package_account={{PACKAGE_ACCOUNT}}
 package_run=
 unset package_intake_confirmation package_job package_confirmation package_rollback_confirmation
 
@@ -550,7 +563,7 @@ uedt_package_step() {
 
 uedt_package_run() {
   python3 - "$1" "$2" "$package_run" "$$" "$package_account" "$package_root" \
-    "$project" "$environment" "$channel" "$app_version" "$platform" "$package_folder" <<'PY'
+    "$project" "$environment" "$channel" "$app_version" "$platform" "$package_folder" "$package_inbox" <<'PY'
 import hashlib
 import json
 import os
@@ -561,7 +574,7 @@ import stat
 import subprocess
 import sys
 
-stage, answer, run, shell, account, root, project, env, channel, version, platform, folder = sys.argv[1:]
+stage, answer, run, shell, account, root, project, env, channel, version, platform, folder, inbox = sys.argv[1:]
 fields = ("projectId", "environment", "channel", "version", "platform")
 target = [project, env, channel, version, platform]
 release = "/".join(target)
@@ -569,9 +582,10 @@ track = "/".join([project, env, channel, platform])
 flags = ["--project-id", project, "--environment", env, "--channel", channel, "--platform", platform]
 base = Path(root)
 store = base / "store"
+ftp = Path(inbox)
 server = base / "publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
 config = base / "config/server.json"
-inputs = [shell, account, root, folder, target]
+inputs = [shell, account, root, folder, target, inbox]
 state_file = Path(run) / "state.json"
 
 def require(condition, message):
@@ -673,10 +687,11 @@ def run_stage():
         require(not state_file.exists(), "값 블록 전체를 다시 붙여넣으세요.")
         require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value) for value in target + [folder])
                 and platform in ("linux-x64", "windows-x64"), "대상 값과 FTP 폴더 이름을 확인하세요.")
-        require(Path(document(config)["root"]) == store, "서버 설정의 저장소가 FTP 경로와 다릅니다.")
+        require(Path(document(config)["root"]) == ftp.parent == store and ftp.name == "ftp-inbox",
+                "서버 설정의 저장소가 FTP 경로와 다릅니다.")
         state = {"inputs": inputs, "intakeStarted": False}
         save(state)
-        print(release + " " + str(store / "ftp-inbox" / folder))
+        print(release + " " + str(ftp / folder))
         return
     protected(state_file, stat.S_ISREG)
     state = document(state_file)
@@ -687,7 +702,7 @@ def run_stage():
         match = re.fullmatch(r"접수 " + re.escape(folder) + r" ([0-9A-Fa-f]{64})", answer)
         require(match is not None, "이번 FTP 완료 폴더와 승인한 ZIP의 SHA-256을 새로 입력하세요.")
         digest = match[1].lower()
-        directory = store / "ftp-inbox" / folder
+        directory = ftp / folder
         metadata_digest = package_metadata(directory, digest, verify_zip=True)
         require(len(list(directory.iterdir())) == 2, "완료 폴더에 ZIP과 release.json 두 파일만 두세요.")
         state["intakeStarted"] = True
@@ -768,7 +783,7 @@ uedt_package_step values && :
 
 UE 패키징을 끝낸 개발자가 Developer 런처의 `prepare-package`로 패키징 폴더 또는 ZIP과 프로젝트 프로필을 검사하고 반입물을 만듭니다. Linux 개발 PC 예시는 `./UeDtLauncher.Developer prepare-package --project-profile ./project.json --source ./DemoCity/Linux --version 2.4.0`입니다. Windows PowerShell에서는 개발자 EXE를 호출하고 출력에 `| Out-Host`를 붙입니다. `--project-profile`에는 승인 프로필, `--source`에는 완성한 UE 패키지, `--version`에는 앱 버전을 지정합니다. 생성 위치는 명령 출력에서 확인합니다. 생성된 `package.zip`(또는 `release.json`의 `packageFile`에 적힌 ZIP)과 외부 `release.json`을 그대로 사용합니다. 메타데이터에 있는 프로젝트·환경·채널·버전·플랫폼과 ZIP 이름·크기·SHA-256을 확인합니다. 일반 운영용 Shipping 예시는 `prod/stable`입니다.
 
-FTP 클라이언트에서 **바이너리**를 선택하고, 패키징 서버에 `{{SERVER_ACCOUNT}}`로 접속해 **`{{PACKAGE_ROOT}}/store/ftp-inbox/` 바로 아래의 새 `package_folder`**에 두 파일만 올립니다. 전송 내역에서 두 파일 모두 완료인지 확인하고 전송을 닫습니다. 실패하면 전송 로그에서 파일 이름·크기와 대상 경로를 확인합니다. [1장 FTP 표](#1-패키징-서버-업데이트)의 제품 업데이트 반입물은 그 장의 폴더를 사용합니다.
+FTP 클라이언트에서 **바이너리**를 선택하고 패키징 서버에 `{{SERVER_ACCOUNT}}`로 접속합니다. 값 세팅 결과의 로그에 적힌 `package_inbox/package_folder`에 두 파일만 올립니다. 기본 설치에서는 `/dt/store/ftp-inbox/` 아래입니다. 전송 내역에서 두 파일 모두 완료인지 확인하고 전송을 닫습니다. 실패하면 전송 로그에서 파일 이름·크기와 대상 경로를 확인합니다. [1장 FTP 표](#1-패키징-서버-업데이트)의 제품 업데이트 반입물은 그 장의 폴더를 사용합니다.
 
 운영자는 완료 폴더가 자기 소유이고 inbox와 incoming이 같은 로컬 마운트인지 확인합니다. 1장의 도구 준비와 마찬가지로 완료된 반입물에 다른 계정의 쓰기 권한을 남기지 않습니다. `stat` 또는 `namei`로 확인하고, 그룹·기타 쓰기가 열린 경우 소유자가 링크가 아닌 완료 폴더와 두 파일에만 `chmod go-w`를 적용합니다. 상위 폴더나 다른 소유자의 파일은 운영 관리자에게 확인을 요청합니다. [7장 주의사항](#7-주의사항)
 
