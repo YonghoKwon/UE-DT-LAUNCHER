@@ -217,7 +217,19 @@ pc_name=demo-linux-pc
 (
   set -euo pipefail
   umask 077
+  if [[ -z ${upload:-} || -z ${install_dir:-} || -z ${profile:-} || -z ${config:-} ||
+        -z ${launcher:-} || -z ${request_dir:-} || -z ${pc_name:-} ]]; then
+    printf '%s\n' '값 세팅 블록부터 실행'
+    exit 2
+  fi
   [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]]
+  for path in "$install_dir" "$config" "$profile" "$request_dir"; do
+    if [[ -e "$path" || -L "$path" ]]; then
+      printf '기존 경로를 보존하세요 · %s\n' "$path" >&2
+      exit 1
+    fi
+  done
+  [[ -f "$upload/launcher-linux-x64.zip" && -f "$upload/company-enrollment.json" ]]
   work=$(mktemp -d -- "$HOME/uedt-linux-setup.XXXXXXXX")
   cp -- "$upload/launcher-linux-x64.zip" "$work/"
   cd -- "$work"
@@ -225,8 +237,8 @@ pc_name=demo-linux-pc
   unzip -q launcher-linux-x64.zip
   sha256sum --strict --check launcher-linux-x64.tar.gz.sha256
   read -r sha _ < launcher-linux-x64.tar.gz.sha256
-  test ! -e "$install_dir" && mkdir -- "$install_dir"
-  cp -- "$upload/company-enrollment.json" "$profile"
+  mkdir -- "$install_dir" || exit 1
+  (set -o noclobber; cat -- "$upload/company-enrollment.json" >"$profile") || exit 1
   python3 ./install-linux-portable.py --archive ./launcher-linux-x64.tar.gz --sha256 "$sha" \
     --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile"
 )
@@ -284,6 +296,8 @@ Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 바로�
 ```
 
 마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. 실패하면 로그를 확인하세요. 폴더 권한 오류는 관리자가 승인된 prepare-launcher-folder.ps1에서 대상 폴더를 확인한 뒤 조치합니다. PC1이 성공하면 PC2로 진행합니다.
+
+같은 PowerShell의 `$LASTEXITCODE`에서 확인 블록의 종료 코드를 읽을 수 있습니다.
 
 ## 6. 런처 Windows 처음 세팅
 

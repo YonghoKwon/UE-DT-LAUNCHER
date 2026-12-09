@@ -146,6 +146,11 @@ def linux_update(version, commit):
     printf 'FAIL stage=launcher rc=1 log=-\\n'
     exit 1
   fi
+  case "${{launcher##*/}}" in
+    UeDtLauncher) edition=General ;;
+    UeDtLauncher.Developer) edition=Developer ;;
+    *) printf 'FAIL stage=launcher rc=1 log=-\\n'; exit 1 ;;
+  esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ printf 'FAIL stage=log rc=1 log=-\\n'; exit 1; }}
   for stage in run1 run2; do
     "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
@@ -156,18 +161,31 @@ def linux_update(version, commit):
   done
   active=$("$launcher" --active-launcher-path --config "$config" 2>>"$log")
   rc=$?
-  if (( rc == 0 )) && [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" ]]; then
-    "$active" update-check --expect '{}' --commit '{}' --config "$config" 2>>"$log"
-    exit $?
+  if (( rc != 0 )) || ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
+                           "${{active##*/}}" = "${{launcher##*/}}" ]]; then
+    (( rc != 0 )) || rc=1
+    printf 'FAIL stage=active-path rc=%s log=%s\\n' "$rc" "$log"
+    exit "$rc"
   fi
-  (( rc != 0 )) || rc=1
-  printf 'FAIL stage=active-path rc=%s log=%s\\n' "$rc" "$log"
-  exit "$rc"
-)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, version, commit)
+  build=$("$active" --build-info 2>>"$log")
+  rc=$?
+  printf '%s\\n' "$build" >>"$log"
+  if (( rc != 0 )) || ! python3 -I -B -c 'import json, sys
+build = json.loads(sys.argv[1])
+sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
+         and build.get("edition") == sys.argv[3] and build.get("platform") == "linux-x64" else 1)
+' "$build" '{}+{}' "$edition" 2>>"$log"; then
+    (( rc != 0 )) || rc=1
+    printf 'FAIL stage=build rc=%s log=%s\\n' "$rc" "$log"
+    exit "$rc"
+  fi
+  "$active" update-check --expect '{}' --commit '{}' --config "$config" 2>>"$log"
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, version, commit, version, commit)
 
 
 WINDOWS_UPDATE = r"""& {
     if (!$UedtUpdate -or $UedtUpdate.Version -cne '{{VERSION}}' -or $UedtUpdate.Commit -cne '{{COMMIT}}') {
+        $global:LASTEXITCODE = 2
         '값 세팅 블록부터 실행'
         return
     }
@@ -176,10 +194,18 @@ WINDOWS_UPDATE = r"""& {
     $rc = 1
     $log = '-'
     $oldEncoding = $env:UE_DT_OUTPUT_ENCODING
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $identity = $null
     $configHandle = $null
+    $activeHandle = $null
     try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         if ($identity.Name -ine $UedtUpdate.Account) { throw '등록한 Windows 계정으로 로그인하세요.' }
+        $launcherName = Split-Path -Leaf $UedtUpdate.Launcher
+        $edition = switch -CaseSensitive ($launcherName) {
+            'UeDtLauncher.exe' { 'General' }
+            'UeDtLauncher.Developer.exe' { 'Developer' }
+            default { throw '기본 런처 파일 이름을 확인하세요.' }
+        }
         foreach ($path in @($UedtUpdate.Launcher, $UedtUpdate.Config)) {
             if ($path -notmatch '^[A-Za-z]:[\\/]' -or $path -match '["\p{Cc}]') { throw '실제 로컬 절대 경로를 지정하세요.' }
             $file = Get-Item -LiteralPath $path -Force
@@ -207,7 +233,20 @@ WINDOWS_UPDATE = r"""& {
         $rc = $p.ExitCode
         $active = Get-Content -Encoding UTF8 -LiteralPath $out
         if ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
+            (Split-Path -Leaf $active) -cne $launcherName -or
             !(Test-Path -LiteralPath $active -PathType Leaf)) { throw '검증된 활성 런처를 찾지 못했습니다.' }
+        $activeHandle = [IO.File]::Open($active, 'Open', 'Read', 'Read')
+        $stage = 'build'
+        $log = Join-Path $dir 'build.err.log'
+        $out = Join-Path $dir 'build.stdout'
+        $p = Start-Process -FilePath $active -ArgumentList '--build-info' -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+        $rc = $p.ExitCode
+        if ($rc -ne 0) { throw '활성 런처의 빌드 정보를 읽을 수 없습니다.' }
+        $build = Get-Content -Raw -Encoding UTF8 -LiteralPath $out | ConvertFrom-Json
+        if ($build.version -cne "$($UedtUpdate.Version)+$($UedtUpdate.Commit)" -or
+            $build.edition -cne $edition -or $build.platform -cne 'windows-x64') {
+            throw '활성 런처의 버전, 커밋 또는 에디션이 승인본과 다릅니다.'
+        }
         $stage = 'verify'
         $log = Join-Path $dir 'verify.err.log'
         $out = Join-Path $dir 'verify.stdout'
@@ -227,8 +266,10 @@ WINDOWS_UPDATE = r"""& {
         }
         "FAIL stage=$stage rc=$rc log=$log"
     } finally {
+        $global:LASTEXITCODE = $rc
+        if ($activeHandle) { $activeHandle.Dispose() }
         if ($configHandle) { $configHandle.Dispose() }
         $env:UE_DT_OUTPUT_ENCODING = $oldEncoding
-        $identity.Dispose()
+        if ($identity) { $identity.Dispose() }
     }
 }"""

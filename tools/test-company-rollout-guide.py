@@ -186,6 +186,57 @@ def check_prepare_tools(base, site_values):
     assert rejected.returncode and linked.is_symlink() and (new_target / tool.name).read_bytes() == source.read_bytes()
 
 
+def check_linux_blocks(base, public):
+    home = base / "linux guide home"
+    home.mkdir(mode=0o700)
+    env = dict(os.environ, HOME=str(home))
+    setup = public.split("## 4.", 1)[1].split("## 5.", 1)[0]
+    values, install, *_ = re.findall(r"```bash\n(.*?)\n```", setup, re.S)
+    missing = subprocess.run(["bash", "-c", install], env=env, capture_output=True, encoding="utf-8")
+    assert missing.returncode == 2 and missing.stdout.strip() == "값 세팅 블록부터 실행"
+    assert not any(home.iterdir())
+    installed = home / "uedt-launcher"
+    installed.mkdir()
+    profile = installed / "company-enrollment.json"
+    profile.write_text("preserve registration", encoding="utf-8")
+    existing = subprocess.run(["bash", "-c", values + "\n" + install], env=env,
+                              capture_output=True, encoding="utf-8")
+    assert existing.returncode and "기존 경로를 보존" in existing.stderr
+    assert profile.read_text(encoding="utf-8") == "preserve registration"
+    assert list(home.iterdir()) == [installed]
+
+    bootstrap = installed / "UeDtLauncher"
+    bootstrap.write_text('#!/bin/sh\ncase "$1" in\n  run) exit 0;;\n'
+                         '  --active-launcher-path) printf "%s\\n" "$ACTIVE_FIXTURE";;\nesac\n', encoding="ascii")
+    bootstrap.chmod(0o700)
+    slot = home / "slot"
+    slot.mkdir()
+    active = slot / bootstrap.name
+    active.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >>"$TRIAL_CALLS"\n'
+                      'case "$1" in\n  --build-info) printf "%s\\n" "$BUILD_FIXTURE";;\n'
+                      '  update-check) printf "FAIL stage=doctor rc=6 log=fixture\\n"; exit 6;;\nesac\n', encoding="ascii")
+    active.chmod(0o700)
+    calls = home / "candidate-calls.txt"
+    version = "1.1.7"
+    block = guide.blocks.linux_update(version, COMMIT)
+    input_guard = guide.blocks.read_values("linux", version, COMMIT, "values")
+    block = block.replace(input_guard, "values=" + shlex.quote(str(bootstrap) + "\n" + str(profile)))
+    build = {"version": version + "+" + COMMIT, "edition": "General", "platform": "linux-x64"}
+    for info, rc, stage, expected in [
+        (dict(build, version="1.1.6+" + COMMIT), 1, "build", ["--build-info"]),
+        (dict(build, version=version + "+" + "b" * 40), 1, "build", ["--build-info"]),
+        (dict(build, edition="Developer"), 1, "build", ["--build-info"]),
+        (build, 6, "doctor", ["--build-info", "update-check"]),
+    ]:
+        calls.write_text("", encoding="ascii")
+        result = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8",
+                                env=dict(env, ACTIVE_FIXTURE=str(active), TRIAL_CALLS=str(calls),
+                                         BUILD_FIXTURE=json.dumps(info)))
+        assert result.returncode == rc, result
+        assert result.stdout.splitlines()[-1].startswith("FAIL stage={} rc={} log=".format(stage, rc)), result
+        assert calls.read_text(encoding="ascii").splitlines() == expected
+
+
 def check_private_permissions(staging):
     if os.name == "nt":
         from fixture_contract import owner, private_windows_acl
@@ -339,6 +390,12 @@ def main():
         run("--site-values", site, "--private-output", private, "--private-staging", staging)
         check_private_permissions(staging)
         public = output.read_text(encoding="utf-8")
+        server_hash = checksums.digest(assets / guide.SERVER)
+        for operation in ("preflight", "apply", "verify", "rollback"):
+            assert ('update-site.py {} --site-values "$HOME/uedt-server-values.json" --expect \'{}\' \'{}\''.format(
+                operation, VERSION, server_hash)) in public
+        if os.name != "nt" and os.getuid() != 0:
+            check_linux_blocks(base, public)
         private_name = "COMPANY-UPDATE-1.1.6.md"
         private_guide = (staging / private_name).read_text(encoding="utf-8")
         assert "serverfixture" not in public and "serverfixture" in private_guide

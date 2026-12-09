@@ -733,6 +733,24 @@ def main():
             assert check_log.is_file() and "update-check rc=0" in check_log.read_text(encoding="utf-8")
             wrong = run(active, "update-check", "--expect", second, "--commit", "0" * 40, "--config", config, expected=2)
             assert wrong.strip() == "FAIL stage=input rc=2 log=-"
+            bootstrap = root / "same-build-bootstrap"
+            bootstrap.mkdir()
+            shutil.copytree(portable / "launcher-versions", bootstrap / "launcher-versions")
+            shutil.copytree(portable / "launcher-update-state", bootstrap / "launcher-update-state")
+            shutil.copy2(active, bootstrap / launcher.name)
+            rejected_bootstrap = run(bootstrap / launcher.name, "update-check", "--expect", second,
+                                     "--commit", commit, "--config", config, expected=5, directory=bootstrap)
+            assert rejected_bootstrap.strip() == "FAIL stage=active rc=5 log=-"
+            if not windows:
+                for path in (config, launcher):
+                    hardlink = path.with_name(path.name + ".linked")
+                    os.link(path, hardlink)
+                    try:
+                        rejected_link = run(active, "update-check", "--expect", second,
+                                            "--commit", commit, "--config", config, expected=4)
+                        assert rejected_link.startswith("FAIL stage=path rc=4 log=")
+                    finally:
+                        hardlink.unlink()
             inventory = sorted(path.name for path in active.parent.iterdir())
             manifest = read_runtime(active.parent / "manifest.json")
             assert set(inventory) == {file["path"] for file in manifest["files"]} | {"manifest.json", "manifest.sig"}

@@ -175,12 +175,9 @@ $UedtUpdate = [pscustomobject]@{{
     server_sha = records[SERVER][1]
     tools_dir = '"$HOME/uedt-tools-{}-{}"'.format(version, server_sha)
     server_file = '"$HOME/uedt-server-values.json"'
-    server_check = '[[ -f {0} && ! -L {0} && -O {0} && $(stat -c %a -- {0}) = 600 ]]'.format(server_file)
-
     def server_step(operation):
-        return ("if {}; then python3 -I -B {}/update-site.py {} --site-values {}; "
-                "else printf '%s\\n' '값 세팅 블록부터 실행'; false; fi").format(
-                    server_check, tools_dir, operation, server_file)
+        return "python3 -I -B {}/update-site.py {} --site-values {} --expect '{}' '{}'".format(
+            tools_dir, operation, server_file, version, server_sha)
 
     inbox = "$HOME/uedt-upload"
     approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER
@@ -201,9 +198,7 @@ $UedtUpdate = [pscustomobject]@{{
                                             previousVersion=previous_version), site["server"] if site else None),
         "LINUX_VALUES": blocks.values_block("linux", dict(version=version, commit=commit), site["linux"] if site else None),
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
-        "ROLLBACK": ("if {}; then python3 -I -B {}/update-site.py rollback --version '{}' --sha256 '{}'; "
-                     "else printf '%s\\n' '값 세팅 블록부터 실행'; false; fi").format(
-                         server_check, tools_dir, version, server_sha),
+        "ROLLBACK": server_step("rollback"),
         "LINUX_UPDATE": blocks.linux_update(version, commit),
         "WINDOWS_VALUES": "\n\n".join(windows_values),
         "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),

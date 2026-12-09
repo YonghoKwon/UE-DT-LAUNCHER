@@ -32,7 +32,9 @@ public static class LinuxFileAccess
         catch { handle.Dispose(); throw; }
     }
 
-    public static Identity Inspect(SafeFileHandle handle)
+    public static Identity Inspect(SafeFileHandle handle) => InspectWithLinks(handle).File;
+
+    internal static (Identity File, ulong Links) InspectWithLinks(SafeFileHandle handle)
     {
         if (RuntimeInformation.ProcessArchitecture != Architecture.X64) throw new PlatformNotSupportedException("Linux file metadata requires x64.");
         // Linux x86-64 struct stat. Use an oversized buffer, as in the credential reader.
@@ -41,8 +43,9 @@ public static class LinuxFileAccess
         {
             // SYS_fstat keeps the Linux x64 stat layout on glibc 2.28, which has no public fstat symbol.
             if (FstatSyscall(LinuxX64Fstat, handle, data) != 0) throw NativeError();
-            return new(unchecked((ulong)Marshal.ReadInt64(data, 0)), unchecked((ulong)Marshal.ReadInt64(data, 8)),
+            var file = new Identity(unchecked((ulong)Marshal.ReadInt64(data, 0)), unchecked((ulong)Marshal.ReadInt64(data, 8)),
                 unchecked((uint)Marshal.ReadInt32(data, 28)), unchecked((uint)Marshal.ReadInt32(data, 32)), unchecked((uint)Marshal.ReadInt32(data, 24)));
+            return (file, unchecked((ulong)Marshal.ReadInt64(data, 16)));
         }
         finally { Marshal.FreeHGlobal(data); }
     }

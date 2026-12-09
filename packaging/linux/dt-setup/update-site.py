@@ -1068,23 +1068,31 @@ def main():
     parser = argparse.ArgumentParser(description="회사 서버 반영과 원복")
     parser.add_argument("operation", choices=("preflight", "apply", "verify", "rollback"))
     parser.add_argument("--site-values", type=Path)
+    parser.add_argument("--expect", nargs=2, metavar=("VERSION", "SHA256"),
+                        help="가이드가 지정한 버전과 번들 SHA-256")
     parser.add_argument("--version")
     parser.add_argument("--sha256", type=str.lower)
     parser.add_argument("--archive", type=Path, help="승인 SHA-256을 확인한 비공개 번들 사본")
     parser.add_argument("--previous-config", type=Path, help="직전 반영 설정의 절대 경로")
     args = parser.parse_args()
+    if args.expect is not None and (args.site_values is None or not re.fullmatch(VERSION, args.expect[0]) or
+                                   not re.fullmatch(SHA, args.expect[1])):
+        parser.error("--expect에는 값 파일과 승인 버전·해시가 필요합니다.")
     if args.site_values is not None or args.operation in ("preflight", "verify") or args.version is None:
-        if args.operation == "rollback" or any(x is not None for x in
-                                               (args.version, args.sha256, args.archive, args.previous_config)):
+        if (args.operation == "rollback" and args.expect is None) or any(
+                x is not None for x in (args.version, args.sha256, args.archive, args.previous_config)):
             parser.error("--site-values와 개별 반영 인수는 함께 지정할 수 없습니다.")
         try:
             module = runpy.run_path(str(Path(__file__).resolve().with_name("site_values.py")))
         except OSError:
             parser.error("승인 번들의 site_values.py를 확인하세요.")
         try:
-            values = module["load_site_values"](args.site_values, ("server",))["server"]
+            values = module["load_site_values"](args.site_values, ("server",), private=args.expect is not None)["server"]
         except module["SiteValuesError"] as error:
-            print("❌ " + str(error), file=sys.stderr)
+            print("값 세팅 블록부터 실행" if args.expect is not None else "❌ " + str(error), file=sys.stderr)
+            return 2
+        if args.expect is not None and args.expect != [values["version"], values["sha256"]]:
+            print("값 세팅 블록부터 실행", file=sys.stderr)
             return 2
         args.version = values["version"]
         args.sha256 = values["sha256"]
@@ -1148,6 +1156,10 @@ def run_site_values(args):
                 if args.operation == "apply":
                     with redirect_stdout(sys.stderr):
                         update.apply()
+                elif args.operation == "rollback":
+                    update.step("서버 원복 사전 점검", update.rollback_preflight)
+                    update.begin_changes()
+                    update.step("서버 원복과 확인", update.rollback)
                 else:
                     update.step(args.operation, update.preflight if args.operation == "preflight" else update.verify)
             print("✅ {} · 로그 {}".format(args.operation, clean(str(update.log_dir))))

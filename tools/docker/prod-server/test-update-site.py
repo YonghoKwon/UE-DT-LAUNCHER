@@ -295,6 +295,9 @@ def main(first_bundle, archive):
                                       encoding="utf-8")
                 return ["python3", "-I", "-B", str(site), operation, "--site-values", str(value_file)]
 
+            def with_guide_values(operation, overrides=None):
+                return with_values(operation, overrides) + ["--expect", TARGET, sha]
+
             missing = terminal_run(with_values("preflight", {"archive": ""}), [], False, login_env)
             assert "server.archive" in missing and not state_file.parent.parent.exists()
             root_home = terminal_run(with_values("preflight"), [], False, dict(login_env, HOME="/root"))
@@ -315,18 +318,27 @@ def main(first_bundle, archive):
                                           [], False, login_env)
                 assert "직전 설정" in bad_config
                 previous_config = Path(values.pop("previousConfig"))
+                for operation in ("preflight", "apply", "verify", "rollback"):
+                    for overrides in ({"version": PREVIOUS}, {"sha256": "0" * 64}):
+                        stale = terminal_run(with_guide_values(operation, overrides), [], False, login_env)
+                        assert stale.strip() == "값 세팅 블록부터 실행", stale
+                        assert not state_file.exists()
+                guide_without_file = with_guide_values("verify")
+                value_file.unlink()
+                missing = terminal_run(guide_without_file, [], False, login_env)
+                assert missing.strip() == "값 세팅 블록부터 실행", missing
                 work.chmod(0o702)
                 try:
-                    shared = terminal_run(with_values("preflight"), [], False, login_env)
+                    shared = terminal_run(with_guide_values("preflight"), [], False, login_env)
                     assert "공유 쓰기 상위 폴더" in shared and "chmod o-w -- " + shlex.quote(str(work)) in shared
                 finally:
                     work.chmod(0o700)
-                before = terminal_run(with_values("preflight"), [], True, login_env)
+                before = terminal_run(with_guide_values("preflight"), [], True, login_env)
                 assert "site-fixture-pc | 사용중 |" in before and "1.1.4 · 관리자 검토 대상" in before
                 assert before.count("✅") == 1
                 assert not state_file.exists() and os.readlink("/dt/publish/dt-current") == previous
                 mismatch = approve + [passphrases[0], ("백업 암호 다시 입력: ", MISMATCH)]
-                interrupted = terminal_run(with_values("apply"), mismatch, False, login_env)
+                interrupted = terminal_run(with_guide_values("apply"), mismatch, False, login_env)
                 assert "키 백업 실패" in interrupted and os.readlink("/dt/publish/dt-current") == previous
                 receipt = state_file.read_bytes()
                 assert json.loads(receipt)["completed"] == 4
@@ -336,7 +348,7 @@ def main(first_bundle, archive):
                           for line in log.read_text(encoding="utf-8").splitlines()
                           if "dt-setup.sh check --config" in line]
                 assert len(checks) == 2 and checks[0] == checks[1], checks
-                resumed_preflight = terminal_run(with_values("preflight"), [], True, login_env)
+                resumed_preflight = terminal_run(with_guide_values("preflight"), [], True, login_env)
                 assert "✅ preflight · 로그 " in resumed_preflight
                 assert state_file.read_bytes() == receipt and stage_config.read_bytes() == approved_config
                 different = terminal_run(with_values("preflight", {"previousConfig": str(alternate / "다른 값.conf")}),
@@ -350,16 +362,16 @@ def main(first_bundle, archive):
                     assert state_file.read_bytes() == receipt
                 finally:
                     previous_config.write_bytes(original)
-                applied = terminal_run(with_values("apply"), approve + passphrases, True, login_env)
+                applied = terminal_run(with_guide_values("apply"), approve + passphrases, True, login_env)
                 assert "✅ apply · 로그 " in applied and state_file.is_file()
                 assert not (work / "__pycache__").exists() and not (shadow / "__pycache__").exists()
-                verified = terminal_run(with_values("verify"), [], True, login_env)
+                verified = terminal_run(with_guide_values("verify"), [], True, login_env)
                 assert len(verified.strip().splitlines()) == 1 and verified.startswith("✅ verify · 로그 ")
                 for log in state_file.parent.parent.rglob("step-*.log"):
                     assert stat.S_IMODE(log.stat().st_mode) == 0o600
                     assert not any(password in log.read_bytes() for password in PASSWORD_INPUTS)
-                terminal_run(["python3", "-I", "-B", str(site), "rollback", "--version", TARGET, "--sha256", sha],
-                             [], True, login_env)
+                rolled_back = terminal_run(with_guide_values("rollback"), [], True, login_env)
+                assert rolled_back.startswith("✅ rollback · 로그 "), rolled_back
                 assert os.readlink("/dt/publish/dt-current") == previous
                 print("PASS fresh login environment + JSON preflight, apply, verify and protected log modes")
                 return

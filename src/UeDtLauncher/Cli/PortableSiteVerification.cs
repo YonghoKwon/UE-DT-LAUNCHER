@@ -1,5 +1,6 @@
-using System.Text.RegularExpressions;
+using System.Globalization;
 using System.Runtime.Versioning;
+using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
 
@@ -25,24 +26,24 @@ public static partial class Program
             Path.IsPathFullyQualified(configPath) && MatchesUpdateBuild(version, commit) &&
             Environment.ProcessPath is { } executable)
         {
-            try
+            rc = 5;
+            if (LauncherSlotPaths.Find(Path.GetDirectoryName(executable)!) is { } slot)
             {
-                rc = 7;
-                var directory = Directory.CreateTempSubdirectory("uedt-update-");
-                logPath = Path.Combine(directory.FullName, "verify.log");
-                using var log = File.CreateText(logPath);
-                var executableDirectory = Path.GetDirectoryName(executable)!;
-                var slot = LauncherSlotPaths.Find(executableDirectory);
-                var bootstrap = Path.Combine(slot?.Bootstrap ?? executableDirectory, Path.GetFileName(executable));
-                rc = await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log,
-                    slot is null ? null : executable, checkLinuxPaths: true);
-                await log.WriteLineAsync($"update-check rc={rc}");
-                if (rc == 0) activeVersion = version;
-            }
-            catch (Exception error) when (LauncherUpdateStartup.Expected(error))
-            {
-                rc = 7;
-                CliErrors.Write(Console.Error, error);
+                try
+                {
+                    var directory = Directory.CreateTempSubdirectory("uedt-update-");
+                    logPath = Path.Combine(directory.FullName, "verify.log");
+                    using var log = File.CreateText(logPath);
+                    var bootstrap = Path.Combine(slot.Bootstrap, Path.GetFileName(executable));
+                    rc = await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log, executable);
+                    await log.WriteLineAsync($"update-check rc={rc}");
+                    if (rc == 0) activeVersion = version;
+                }
+                catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+                {
+                    rc = 7;
+                    CliErrors.Write(Console.Error, error);
+                }
             }
         }
         var stage = rc switch { 2 => "input", 3 => "config", 4 => "path", 5 => "active", 6 => "doctor", _ => "log" };
@@ -65,7 +66,7 @@ public static partial class Program
     }
 
     private static async Task<int> CheckPortableSiteAsync(string bootstrap, string configPath, string version,
-        string commit, bool verify, TextWriter diagnostics, string? invokedSlot = null, bool checkLinuxPaths = false)
+        string commit, bool verify, TextWriter diagnostics, string? invokedSlot = null)
     {
         var stage = 3;
         try
@@ -75,7 +76,7 @@ public static partial class Program
             if (!string.Equals(Path.GetFileName(bootstrap), update.ExecutableName, StringComparison.Ordinal) ||
                 !File.Exists(bootstrap) || LauncherSlotPaths.Find(root) is not null || LauncherUpdateStartup.IsManagedRoot(root))
                 return stage;
-            if (checkLinuxPaths && OperatingSystem.IsLinux())
+            if (invokedSlot is not null && OperatingSystem.IsLinux())
             {
                 stage = 4;
                 CheckLinuxUpdatePath(bootstrap, configPath);
@@ -95,7 +96,7 @@ public static partial class Program
                     return stage;
                 }
             }
-            if (checkLinuxPaths) stage = 4;
+            if (invokedSlot is not null) stage = 4;
             using var paths = update.BindProtectedPaths(config, configPath);
             if (!verify) return 0;
             stage = 5;
@@ -141,12 +142,10 @@ public static partial class Program
     private static void CheckLinuxUpdatePath(string bootstrap, string configPath)
     {
         var owner = RuntimeIdentities.Current().Owner;
-        foreach (var path in new[] { bootstrap, configPath })
+        var uid = uint.Parse(owner, CultureInfo.InvariantCulture);
+        foreach (var (path, allowRoot) in new[] { (bootstrap, true), (configPath, false) })
         {
             var file = new FileInfo(path);
-            if (!file.Exists || file.LinkTarget is not null ||
-                (File.GetUnixFileMode(file.FullName) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
-                throw new UnauthorizedAccessException("설정과 런처 파일의 권한을 확인하세요.");
             var folder = file.Directory!;
             for (var entry = folder; entry is not null; entry = entry.Parent)
             {
@@ -163,6 +162,11 @@ public static partial class Program
                 if (actual != owner && actual != "0")
                     throw new UnauthorizedAccessException($"업데이트 폴더의 소유자를 확인하세요 · {entry.FullName}");
             }
+            using var stream = LinuxFileAccess.OpenRegularRead(file.FullName);
+            var (identity, links) = LinuxFileAccess.InspectWithLinks(stream.SafeFileHandle);
+            if (links != 1 || (identity.Uid != uid && !(allowRoot && identity.Uid == 0)) ||
+                ((UnixFileMode)identity.Mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+                throw new UnauthorizedAccessException($"설정과 런처 파일의 소유권과 권한을 확인하세요 · {file.FullName}");
         }
     }
 
