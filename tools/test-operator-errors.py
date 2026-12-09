@@ -3,6 +3,7 @@
 from importlib import import_module
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,10 +91,19 @@ def linux(root, env, detail):
     call([sys.executable, "-B", str(bundle / "tools/uedt-clean-logs")], 1, "log-clean", env, "설치된 배포 서버")
     launcher_scripts = root / "portable"
     launcher_scripts.mkdir()
-    for name in ("uedt-clean-logs", "operator-error.sh", "operator_error.py"):
+    for name in ("uedt-clean-logs", "operator-error.sh", "operator_error.py", "run-linux-portable.sh"):
         (launcher_scripts / name).write_bytes((SCRIPTS / name).read_bytes().replace(b"\r\n", b"\n"))
     call(["bash", str(launcher_scripts / "uedt-clean-logs"), str(root / "absent-launcher")],
          2, "log-clean", env, "활성 Linux 런처")
+    runner = str(launcher_scripts / "run-linux-portable.sh")
+    call(["sh", runner], 2, "run", env, "사용법")
+    call(["sh", runner, str(root / "absent-launcher")], 2, "run", env, "install-linux-portable.py")
+    no_python = root / "no-python"
+    no_python.mkdir()
+    for name in ("bash", "dirname", "mktemp", "readlink"):
+        (no_python / name).symlink_to(shutil.which(name))
+    call(["/bin/sh", runner, str(root / "absent-launcher")], 127, "run", dict(env, PATH=str(no_python)),
+         "Python 오류 표시")
 
     step = root / "site-step.py"
     step.write_text(
@@ -110,6 +120,13 @@ def linux(root, env, detail):
     paste = guide.linux_update("1.1.7", "a" * 40)
     call(["bash", "-c", paste], 2, "values", dict(env, HOME=str(root)), "값 세팅 블록")
     interactive_bash(paste, dict(env, HOME=str(root)), "values", 2)
+    package = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8").split("## 8.", 1)[1]
+    definitions = package.split("```bash\n", 1)[1].split("\nuedt_package_step values && :", 1)[0]
+    definitions = definitions.replace("{{BASH_ERROR_HELPERS}}", helpers).replace("{{PACKAGE_ROOT}}", "/srv/fixture")
+    definitions = definitions.replace("{{SERVER_ACCOUNT}}", "fixture")
+    command = next(line for line in package.splitlines() if line.startswith("uedt_package_step intake "))
+    reply = definitions + "\nuedt_package_run() { printf 'Authorization: fixture-auth\\n외부 오류\\n' >&2; return 47; }\n" + command
+    interactive_bash(reply, dict(env, HOME=str(root)), "intake", 47)
 
 
 def interactive_bash(block, env, stage, code):
@@ -127,7 +144,8 @@ def interactive_bash(block, env, stage, code):
     flags = termios.tcgetattr(terminal)
     flags[3] &= ~termios.ECHO
     termios.tcsetattr(terminal, termios.TCSANOW, flags)
-    commands = ("set -e\n" + block + '\n[[ $- == *e* ]]\nprintf "SESSION-ALIVE:%s\\n" "$UEDT_EXIT_CODE"\nexit\n')
+    commands = ("set -e\n" + block + '\nobserved=$?\n[[ $- == *e* ]]\n'
+                'printf "SESSION-ALIVE:%s:%s\\n" "$observed" "$UEDT_EXIT_CODE"\nexit\n')
     pending = iter(commands.encode("utf-8").splitlines(keepends=True))
     output = bytearray()
     deadline = time.monotonic() + 20
@@ -144,7 +162,7 @@ def interactive_bash(block, env, stage, code):
             final = (output + awaiting).decode("utf-8").replace("\r", "")
             os.close(terminal)
             _, status = os.waitpid(pid, 0)
-            assert status == 0 and "SESSION-ALIVE:" + str(code) in final, final
+            assert status == 0 and "SESSION-ALIVE:{}:{}".format(code, code) in final, final
             ending = final.split("===== 끝 =====\n", 1)
             operator_error(ending[0] + "===== 끝 =====", stage, code)
             return
@@ -179,6 +197,23 @@ def windows(root, env, detail):
         (root / name).write_text((SCRIPTS / name).read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
     call([*powershell, str(root / "uedt-update.ps1")], 2, "input", windows_env, "입력")
     call([*powershell, str(root / "prepare-launcher-folder.ps1")], 1, "prepare-folder", windows_env, "Use -LauncherFolder")
+
+    import base64
+    source = ('[Console]::Out.WriteLine("Authorization: Basic fixture-auth"); '
+              '[Console]::Error.WriteLine("token=fixture-token"); exit 47')
+    encoded = base64.b64encode(source.encode("utf-16le")).decode("ascii")
+    script.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        "$helper = [ScriptBlock]::Create((Get-Content -LiteralPath $env:UEDT_ERROR_HELPER -Raw -Encoding UTF8))\n"
+        "$process = & $helper 'capture' 0 '' '' $null '' @{\n"
+        "    Executable = (Join-Path $PSHOME powershell.exe); Arguments = '-NoProfile -EncodedCommand " + encoded + "'\n"
+        "    Stdout = (Join-Path $env:TEMP 'capture.stdout'); Stderr = (Join-Path $env:TEMP 'capture.stderr')\n"
+        "}\nexit $process.ExitCode\n", encoding="utf-8-sig")
+    result = subprocess.run([*powershell, str(script)], env=windows_env, capture_output=True, timeout=30)
+    assert result.returncode == 47 and not result.stdout and not result.stderr, result
+    for name, secret in (("capture.stdout", SECRETS[0]), ("capture.stderr", SECRETS[2])):
+        masked = (root / name).read_text(encoding="utf-8")
+        assert secret not in masked and "<redacted>" in masked, masked
 
 
 if __name__ == "__main__":

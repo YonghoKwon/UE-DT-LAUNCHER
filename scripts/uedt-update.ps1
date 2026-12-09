@@ -72,7 +72,9 @@ try {
     $previousEncoding = $env:UE_DT_OUTPUT_ENCODING
     try {
         $env:UE_DT_OUTPUT_ENCODING = 'utf-8'
-        $process = Start-Process -FilePath $verifier -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $process = & $writeUedtError 'capture' 0 '' '' $null '' @{
+            Executable = $verifier; Arguments = $arguments; Stdout = $stdout; Stderr = $stderr
+        }
         $rc = $process.ExitCode
     } finally { $env:UE_DT_OUTPUT_ENCODING = $previousEncoding }
     Get-Content -LiteralPath $stdout, $stderr -Encoding UTF8 | Set-Content -LiteralPath $log -Encoding UTF8
@@ -93,7 +95,10 @@ try {
     }
 } catch {
     $failure = $_
-    if ($log -ne '-') { Add-Content -LiteralPath $log -Value $_.Exception.Message -ErrorAction SilentlyContinue }
+    if ($log -ne '-') {
+        & $writeUedtError 'mask' 0 '' '' $null '' $_.Exception.Message |
+            Add-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue
+    }
     if ($rc -eq 0) { $rc = 1 }
 } finally {
     if ($configHandle) { $configHandle.Dispose() }

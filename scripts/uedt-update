@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from site_values import load_site_values
-from operator_error import ArgumentParser, exit_code, report
+from operator_error import ArgumentParser, exit_code, filter_output, masked_text, report
 
 
 installer = import_module("install-linux-portable")
@@ -103,7 +103,10 @@ def main():
                 command = [sys.executable, str(here / "install-linux-portable.py"), "--run",
                            str(executable), *arguments]
                 offset = log.tell()
-                rc = subprocess.call(command, stdout=log, stderr=log)
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+                    filter_output(process.stdout, log, sys.stdout.buffer if sys.stdin.isatty() else None,
+                                  prompt_only=True)
+                    rc = process.wait()
                 rc = exit_code(rc)
                 log.write("{} rc={}\n".format(label, rc).encode("ascii"))
                 return rc, offset
@@ -138,7 +141,7 @@ def main():
             try:
                 if log_path:
                     with open(log_path, "a", encoding="utf-8") as log:
-                        print(detail, file=log)
+                        print(masked_text(detail), file=log)
             except OSError:
                 pass
         return report(stage, 130 if isinstance(error, KeyboardInterrupt) else 1, log_path, error=error)

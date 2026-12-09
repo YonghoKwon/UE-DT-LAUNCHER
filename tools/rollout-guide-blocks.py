@@ -194,13 +194,11 @@ def linux_update(version, commit):
   esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
   for stage in run1 run2; do
-    "$launcher" run --no-launch --config "$config" 2>>"$log" | tee -a -- "$log"
-    statuses=("${{PIPESTATUS[@]}}")
-    rc=${{statuses[0]}}
+    uedt_record "$log" live "$launcher" run --no-launch --config "$config"
+    rc=$?
     if (( rc != 0 )); then uedt_error "$stage" "$rc" "$log"; exit "$rc"; fi
-    if (( statuses[1] != 0 )); then uedt_error log "${{statuses[1]}}" "$log" '로그 쓰기 권한을 확인하세요.'; exit "${{statuses[1]}}"; fi
   done
-  active=$("$launcher" --active-launcher-path --config "$config" 2>>"$log")
+  active=$(uedt_capture "$log" quiet "$launcher" --active-launcher-path --config "$config")
   rc=$?
   if (( rc != 0 )) || ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
                            "${{active##*/}}" = "${{launcher##*/}}" ]]; then
@@ -208,19 +206,18 @@ def linux_update(version, commit):
     uedt_error active-path "$rc" "$log" '검증된 활성 런처 경로를 찾지 못했습니다.'
     exit "$rc"
   fi
-  build=$("$active" --build-info 2>>"$log")
+  build=$(uedt_capture "$log" quiet "$active" --build-info)
   rc=$?
-  printf '%s\\n' "$build" >>"$log"
   if (( rc != 0 )) || ! python3 -I -B -c 'import json, sys
 build = json.loads(sys.argv[1])
 sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
          and build.get("edition") == sys.argv[3] and build.get("platform") == "linux-x64" else 1)
-' "$build" '{}+{}' "$edition" 2>>"$log"; then
+' "$build" '{}+{}' "$edition" 2>/dev/null; then
     (( rc != 0 )) || rc=1
     uedt_error build "$rc" "$log" '활성 런처의 버전, 커밋 또는 에디션을 확인하세요.'
     exit "$rc"
   fi
-  result=$("$active" update-check --expect '{}' --commit '{}' --config "$config" 2>>"$log")
+  result=$(uedt_capture "$log" quiet "$active" update-check --expect '{}' --commit '{}' --config "$config")
   rc=$?
   if (( rc == 0 )); then
     printf '%s\\n' "$result"
@@ -302,20 +299,24 @@ __UEDT_REPORTER__
         $env:UE_DT_OUTPUT_ENCODING = 'utf-8'
         $cfg = '"' + $UedtUpdate.Config + '"'
         $stage = 'active-path'
-        $p = Start-Process -FilePath $UedtUpdate.Launcher -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+        $p = & $writeUedtError 'capture' 0 '' '' $null '' @{
+            Executable = $UedtUpdate.Launcher; Arguments = "--active-launcher-path --config $cfg"; Stdout = $out; Stderr = $log
+        }
         $rc = $p.ExitCode
-        $active = Get-Content -Encoding UTF8 -LiteralPath $out
-        if ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
+        $active = $p.Output.TrimEnd("`r", "`n")
+        if ($rc -ne 0 -or $active -match '[\r\n]' -or $active -notmatch '^[A-Za-z]:[\\/]' -or
             (Split-Path -Leaf $active) -cne $launcherName -or
             !(Test-Path -LiteralPath $active -PathType Leaf)) { throw '검증된 활성 런처를 찾지 못했습니다.' }
         $activeHandle = [IO.File]::Open($active, 'Open', 'Read', 'Read')
         $stage = 'build'
         $log = Join-Path $dir 'build.err.log'
         $out = Join-Path $dir 'build.stdout'
-        $p = Start-Process -FilePath $active -ArgumentList '--build-info' -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+        $p = & $writeUedtError 'capture' 0 '' '' $null '' @{
+            Executable = $active; Arguments = '--build-info'; Stdout = $out; Stderr = $log
+        }
         $rc = $p.ExitCode
         if ($rc -ne 0) { throw '활성 런처의 빌드 정보를 읽을 수 없습니다.' }
-        $build = Get-Content -Raw -Encoding UTF8 -LiteralPath $out | ConvertFrom-Json
+        $build = $p.Output | ConvertFrom-Json
         if ($build.version -cne "$($UedtUpdate.Version)+$($UedtUpdate.Commit)" -or
             $build.edition -cne $edition -or $build.platform -cne 'windows-x64') {
             throw '활성 런처의 버전, 커밋 또는 에디션이 승인본과 다릅니다.'
@@ -323,9 +324,12 @@ __UEDT_REPORTER__
         $stage = 'verify'
         $log = Join-Path $dir 'verify.err.log'
         $out = Join-Path $dir 'verify.stdout'
-        $p = Start-Process -FilePath $active -ArgumentList "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+        $p = & $writeUedtError 'capture' 0 '' '' $null '' @{
+            Executable = $active; Arguments = "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg"
+            Stdout = $out; Stderr = $log
+        }
         $rc = $p.ExitCode
-        $line = Get-Content -Encoding UTF8 -LiteralPath $out | Select-Object -Last 1
+        $line = $p.Output.TrimEnd("`r", "`n") -split '\r?\n' | Select-Object -Last 1
         if ($rc -eq 0 -and $line -like "OK active=$($UedtUpdate.Version) doctor=ok log=*") {
             $line
             return
@@ -340,7 +344,10 @@ __UEDT_REPORTER__
         throw '업데이트 확인 결과 줄을 찾지 못했습니다.'
     } catch {
         if ($rc -eq 0) { $rc = 1 }
-        if ($log -ne '-') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $_.Exception.Message -ErrorAction SilentlyContinue }
+        if ($log -ne '-') {
+            & $writeUedtError 'mask' 0 '' '' $null '' $_.Exception.Message |
+                Add-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue
+        }
         & $writeUedtError $stage $rc $log '' $_
     } finally {
         $global:LASTEXITCODE = $rc

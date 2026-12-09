@@ -70,6 +70,10 @@ def report_error(stage, code, log=None, reason=None, error=None):
     return error_tools()["report"](stage, code, log, reason, error)
 
 
+def printable_output(text):
+    return error_tools()["masked_text"](text)
+
+
 def require(condition, message):
     if not condition:
         raise UpdateError(message)
@@ -370,18 +374,22 @@ class SiteUpdate:
             atomic_json(self.state_path, self.state)
 
     def command(self, args, reason, capture=False, allowed=(0,), terminal=False):
-        print("$ " + " ".join(shlex.quote(str(arg)) for arg in args), file=self.log, flush=True)
+        print(printable_output("$ " + " ".join(shlex.quote(str(arg)) for arg in args)), file=self.log, flush=True)
         env = None
         if sys.flags.isolated:
             # The verified installer uses sibling modules. Do not pass user Python imports to its interpreter.
             env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
             env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
-        result = subprocess.run([str(arg) for arg in args],
-                                stdin=None if terminal else subprocess.DEVNULL,
-                                stdout=subprocess.PIPE if capture else self.log, stderr=self.log, env=env)
         if capture:
-            self.log.buffer.write(result.stdout)
-            self.log.buffer.flush()
+            result = subprocess.run([str(arg) for arg in args], stdin=None if terminal else subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            for stream in (result.stdout, result.stderr):
+                self.log.write(printable_output(stream.decode("utf-8", errors="replace")))
+        else:
+            with subprocess.Popen([str(arg) for arg in args], stdin=None if terminal else subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as process:
+                error_tools()["filter_output"](process.stdout, self.log.buffer)
+                result = subprocess.CompletedProcess(args, process.wait())
         print("exit {}".format(result.returncode), file=self.log, flush=True)
         if result.returncode not in allowed:
             raise CommandError(reason, result.returncode)
@@ -438,7 +446,7 @@ class SiteUpdate:
                 except (Exception, KeyboardInterrupt) as error:
                     if inline:
                         render(False, "\n")
-                    traceback.print_exc(file=self.log)
+                    self.log.write(printable_output(traceback.format_exc()))
                     if isinstance(error, UpdateError):
                         reason = error.args[0]
                     elif isinstance(error, KeyboardInterrupt):
@@ -1148,7 +1156,7 @@ def main():
         try:
             fd, path = tempfile.mkstemp(prefix="uedt-update-error-", suffix=".log")
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                traceback.print_exc(file=stream)
+                stream.write(printable_output(traceback.format_exc()))
         except OSError:
             pass
         reason = str(error) if isinstance(error, UpdateError) else "로그 폴더, 실행 권한 또는 중복 실행을 확인하세요."
@@ -1188,7 +1196,7 @@ def run_site_values(args):
             try:
                 path = log_dir / "error.log"
                 with path.open("x", encoding="utf-8") as stream:
-                    traceback.print_exc(file=stream)
+                    stream.write(printable_output(traceback.format_exc()))
             except OSError:
                 pass
         return report_error(args.operation, 130 if isinstance(error, KeyboardInterrupt) else 1, path, message, error)
