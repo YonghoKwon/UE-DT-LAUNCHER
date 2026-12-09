@@ -471,7 +471,8 @@ internal sealed class AgentIpcHostedService(ILogger<AgentIpcHostedService> logge
                             if (value.Stage == "Apply") operation.Phase("Applying");
                             else if (value.Stage == "Download") operation.Phase("Downloading");
                             AddProgress(value);
-                        }, new FileLogger(layout.LogRoot), echoToConsole: false, httpClient: null, readRetry);
+                        }, new FileLogger(layout.LogRoot, null, null, managedDefault: layout.LogRoot),
+                        echoToConsole: false, httpClient: null, readRetry);
                         runningEngine = engine;
                         await engine.RunAsync(operation.Token);
                         }

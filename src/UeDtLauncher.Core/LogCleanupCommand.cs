@@ -69,7 +69,12 @@ internal static class LogCleanupCommand
         catch (Exception error) when (LogFileCleanup.Inaccessible(error) ||
             error is System.Text.Json.JsonException or PlatformNotSupportedException or InvalidOperationException)
         {
-            Console.Error.WriteLine(error is ArgumentException ? Help : "설정, 경로와 쓰기 권한 또는 진행 중인 작업을 확인하세요.");
+            Console.Error.WriteLine(error switch
+            {
+                ArgumentException => Help,
+                LogFileCleanup.BoundaryException boundary => boundary.Message,
+                _ => "설정, 경로와 쓰기 권한 또는 진행 중인 작업을 확인하세요."
+            });
             result.WriteLine("FAIL reason=log-clean log=-");
             return 1;
         }

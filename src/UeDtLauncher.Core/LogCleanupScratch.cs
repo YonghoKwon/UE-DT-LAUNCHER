@@ -15,6 +15,7 @@ internal static partial class LogFileCleanup
     [SupportedOSPlatform("linux")]
     internal static ScratchFolder ReadApprovedScratch(string root, IReadOnlyDictionary<string, string?> approved)
     {
+        if (HasProtectedComponent(root)) throw new BoundaryException("보호 위치의 미리보기 폴더는 보존합니다.");
         var folder = ReadScratch(root);
         if (folder.Entries.Length == 1) return folder;
         var bundle = Path.Combine(root, "ue-dt-server-rhel84");
@@ -111,7 +112,7 @@ internal static partial class LogFileCleanup
         return File.ReadLines("/proc/self/mountinfo").Any(line => line.Split(' ', 6).ElementAtOrDefault(4) == encoded);
     }
 
-    private static Result DeleteScratch(ScratchFolder folder)
+    private static Result DeleteScratch(ScratchFolder folder, Action<string>? beforeQuarantine)
     {
         if (!OperatingSystem.IsLinux()) return new(0, 0, 0, folder.Entries.Length);
         var parent = Path.GetDirectoryName(folder.Path)!;
@@ -125,19 +126,20 @@ internal static partial class LogFileCleanup
             if (mkdirat(origin, holdingName, 0x1c0) != 0) return new(0, 0, 0, folder.Entries.Length);
             try
             {
-                using var holding = OpenAt(origin, holdingName, DirectoryOnly);
+                using var holding = OpenQuarantine(origin, holdingName);
                 if (renameat2(origin, name, holding, name, 1) != 0) return new(0, 0, 0, folder.Entries.Length);
                 var staged = Path.Combine(parent, holdingName, name);
                 var removedRoot = false;
+                var retainedChild = false;
                 try
                 {
-                    var result = DeleteStagedScratch(folder, staged, holding);
+                    var result = DeleteStagedScratch(folder, staged, holding, beforeQuarantine, () => retainedChild = true);
                     removedRoot = result.Removed == folder.Entries.Length;
                     return result;
                 }
                 finally
                 {
-                    if (!removedRoot && renameat2(holding, name, origin, name, 1) != 0)
+                    if (!removedRoot && (retainedChild || renameat2(holding, name, origin, name, 1) != 0))
                         Console.Error.WriteLine("보관한 폴더를 확인하세요. " + Display(staged));
                 }
             }
@@ -147,7 +149,8 @@ internal static partial class LogFileCleanup
     }
 
     [SupportedOSPlatform("linux")]
-    private static Result DeleteStagedScratch(ScratchFolder folder, string staged, SafeFileHandle holding)
+    private static Result DeleteStagedScratch(ScratchFolder folder, string staged, SafeFileHandle holding,
+        Action<string>? beforeQuarantine, Action retained)
     {
         var actual = ReadScratch(staged).Entries;
         if (actual.Length != folder.Entries.Length) return new(0, 0, 0, folder.Entries.Length);
@@ -181,8 +184,15 @@ internal static partial class LogFileCleanup
         {
             var entry = actual[index];
             var parent = index == 0 ? holding : directories[Path.GetDirectoryName(entry.Path)!];
-            if (!entry.IsDirectory && !LogCleanupLinuxLease.Held(opened.Handles[index])) break;
-            if (unlinkat(parent, Path.GetFileName(entry.Path), entry.IsDirectory ? 0x200 : 0) != 0) break;
+            var handle = opened.Handles[index];
+            // Removing an approved child changes its parent's directory metadata.
+            // The retained descriptor still supplies the approved directory identity.
+            var expected = entry.IsDirectory ? LinuxFileAccess.InspectSnapshot(handle) : entry.Stamp;
+            try
+            {
+                if (!MoveAndDelete(parent, entry.Path, handle, expected, entry.IsDirectory, beforeQuarantine, retained)) break;
+            }
+            catch (Exception error) when (Inaccessible(error)) { break; }
             removed++;
             if (!entry.IsDirectory) freed += entry.Stamp.Size;
         }

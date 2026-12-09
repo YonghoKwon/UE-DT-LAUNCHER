@@ -129,7 +129,8 @@ public sealed partial class MainWindow : Window
         {
             var path = UserLogDirectory();
             var configPath = ConfigPath;
-            var logger = await Task.Run(() => new FileLogger(path, config, configPath));
+            var logger = await Task.Run(() => new FileLogger(path, config, configPath,
+                managedDefault: config.IsManagedDeployment ? ManagedClientContext.UserLogRoot(configPath) : null));
             if (ReferenceEquals(_config, config))
             {
                 _fileLogger = logger;

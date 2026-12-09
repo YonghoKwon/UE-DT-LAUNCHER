@@ -41,7 +41,7 @@ public class DiagnosticsTests
             using var file = OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(path) : File.Create(path);
             file.SetLength(10L * 1024 * 1024);
         }
-        _ = new FileLogger(directory);
+        _ = new FileLogger(directory, new LauncherConfig(), Path.Combine(temp.Path, "launcher.config.json"));
         Assert.Equal(20, Directory.EnumerateFiles(directory, "launcher-*.log").Count());
     }
 

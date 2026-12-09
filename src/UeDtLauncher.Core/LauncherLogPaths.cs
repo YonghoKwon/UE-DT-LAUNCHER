@@ -8,16 +8,7 @@ internal sealed class LauncherLogPaths
 
     internal LauncherLogPaths(LauncherConfig? config = null, string? configPath = null)
     {
-        var configured = config is null ? [] : new[]
-        {
-            config.InstallDir, config.ConfiguredInstallRoot, config.VersionedInstallRoot, config.StateRootDir,
-            config.StagingDir, config.BackupDir, config.PortableShortInstallRoot, config.SelfUpdate?.InstallDir,
-            config.ProjectAssetsDir, config.RuntimeData?.RootDirectory, config.InstalledManifestPath,
-            config.InstallStatePath, config.AppPidPath
-        }.Concat(config.Projects?.Select(project => project?.InstallPath) ?? [])
-            .Concat(config.PortableInstallLocations?.Values.Select(location => location?.InstallDirectory) ?? []);
-        _protected = configured.Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => configPath is null ? Path.GetFullPath(path!) : LauncherPaths.ResolveConfigRelative(configPath, path!))
+        _protected = ConfiguredPaths(config, configPath)
             .Append(RuntimeDataPolicy.DefaultRoot())
             .Concat(new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments,
                 Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.MyMusic, Environment.SpecialFolder.MyVideos }
@@ -25,6 +16,32 @@ internal sealed class LauncherLogPaths
             .Concat(Path.IsPathFullyQualified(_home) ? new[] { "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos" }
                 .Select(name => Path.Combine(_home, name)) : [])
             .Where(Path.IsPathFullyQualified).SelectMany(WithPhysicalPath).Distinct(SafePath.FileSystemComparer).ToArray();
+    }
+
+    internal static bool IsDefaultLogDirectory(string directory, string? configPath, string? managedDefault = null) =>
+        SafePath.FileSystemComparer.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
+            Path.TrimEndingDirectorySeparator(managedDefault ?? (configPath is null ? Path.GetFullPath("logs") :
+                LauncherPaths.ResolveConfigRelative(configPath, "logs"))));
+
+    internal static bool SameSelection(LauncherConfig first, LauncherConfig second, string configPath) =>
+        first.IsManagedDeployment == second.IsManagedDeployment &&
+        SafePath.FileSystemComparer.Equals(LauncherPaths.ResolveConfigRelative(configPath, first.LogDir),
+            LauncherPaths.ResolveConfigRelative(configPath, second.LogDir)) &&
+        ConfiguredPaths(first, configPath).ToHashSet(SafePath.FileSystemComparer).SetEquals(ConfiguredPaths(second, configPath));
+
+    private static IEnumerable<string> ConfiguredPaths(LauncherConfig? config, string? configPath)
+    {
+        if (config is null) return [];
+        return new[]
+        {
+            config.InstallDir, config.ConfiguredInstallRoot, config.VersionedInstallRoot, config.StateRootDir,
+            config.StagingDir, config.BackupDir, config.PortableShortInstallRoot, config.SelfUpdate?.InstallDir,
+            config.ProjectAssetsDir, config.RuntimeData?.RootDirectory, config.InstalledManifestPath,
+            config.InstallStatePath, config.AppPidPath
+        }.Concat(config.Projects?.Select(project => project?.InstallPath) ?? [])
+            .Concat(config.PortableInstallLocations?.Values.Select(location => location?.InstallDirectory) ?? [])
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => configPath is null ? Path.GetFullPath(path!) : LauncherPaths.ResolveConfigRelative(configPath, path!));
     }
 
     internal bool AllowsDirectory(string path, bool dedicated = false) =>
@@ -35,7 +52,7 @@ internal sealed class LauncherLogPaths
         WithPhysicalPath(Path.GetDirectoryName(path)!).All(directory => AllowsLexicalFile(Path.Combine(directory, Path.GetFileName(path))));
 
     private bool AllowsLexicalFile(string path) =>
-        !HasComponent(path, "Saved") && !HasComponent(path, "RuntimeData") && !HasComponent(path, "UserDir") &&
+        !LogFileCleanup.HasProtectedComponent(path) &&
         !_protected.Any(root => LogFileCleanup.IsWithin(path, root));
 
     private bool IsTopLevel(string path) =>

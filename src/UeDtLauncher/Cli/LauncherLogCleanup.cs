@@ -18,15 +18,24 @@ public static partial class Program
     internal static LogFileCleanup.Preview PreviewLauncherLogCleanup(LauncherConfig config, string configPath, int keep = 20)
     {
         var managed = config.IsManagedDeployment;
-        var policy = new LauncherLogPaths(managed ? null : config, configPath);
+        var policy = new LauncherLogPaths(config, configPath);
         var inventory = new LogFileCleanup.Inventory(policy.AllowsFile);
         var logs = managed ? ManagedClientContext.UserLogRoot(configPath) :
             LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (policy.AllowsDirectory(logs))
-            inventory.Add(logs, LogFileCleanup.IsRotationName, keep, LogFileCleanup.MinimumAge, protectToday: true);
-        else inventory.Skip();
+        var configuredLogs = LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
+        if (!LauncherLogPaths.IsDefaultLogDirectory(configuredLogs, configPath) || !policy.AllowsDirectory(logs))
+        {
+            inventory.Skip("제품 기본 로그 위치가 아니거나 설치·사용자 보호 위치와 겹칩니다.");
+            return inventory.Plan();
+        }
+        if (LogFileCleanup.DirectoryBoundaryReason(logs) is { } reason)
+        {
+            inventory.Skip(reason);
+            return inventory.Plan();
+        }
+        inventory.Add(logs, LogFileCleanup.IsRotationName, keep, LogFileCleanup.MinimumAge, protectToday: true);
         var receipt = managed ? Path.Combine(logs, "log-cleanup") : Path.IsPathFullyQualified(local)
             ? Path.Combine(local, "UE-DT Launcher", "log-cleanup", LauncherBuildInfo.Profile) : null;
         if (receipt is not null && !policy.AllowsDirectory(receipt)) receipt = null;
@@ -52,7 +61,7 @@ public static partial class Program
             foreach (var folder in Directory.Exists(updateRoot) ? Directory.EnumerateDirectories(updateRoot, "uedt-update-*") : [])
             {
                 if (!UpdateFolderName().IsMatch(Path.GetFileName(folder))) continue;
-                if (!policy.AllowsDirectory(folder, dedicated: true)) { inventory.Skip(); continue; }
+                if (!policy.AllowsDirectory(folder, dedicated: true)) { inventory.Skip("반영 로그 폴더가 보호 위치와 겹칩니다."); continue; }
                 var capture = inventory.Read(folder, name => name == "verify.log" || OperatingSystem.IsWindows() &&
                     name is "active.err.log" or "active.stdout" or "build.err.log" or "build.stdout" or "verify.err.log" or "verify.stdout");
                 if (capture.Count > 0) verification.Add(capture);
@@ -68,7 +77,7 @@ public static partial class Program
         void AddDedicated(string path, Func<string, bool> matches)
         {
             if (policy.AllowsDirectory(path, dedicated: true)) inventory.Add(path, matches, keep, LogFileCleanup.MinimumAge);
-            else inventory.Skip();
+            else inventory.Skip("로그 폴더가 보호 위치와 겹칩니다.");
         }
     }
 

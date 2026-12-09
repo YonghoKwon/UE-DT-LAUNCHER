@@ -1,0 +1,123 @@
+using System.Security.Cryptography;
+using System.Text;
+using Xunit;
+
+namespace UeDtLauncher.Tests;
+
+public sealed class LogCleanupBoundaryTests
+{
+    [Theory]
+    [InlineData("custom", false)]
+    [InlineData("uedt-upload", true)]
+    [InlineData("uedt-bundle", true)]
+    [InlineData("uedt-tools-proof", true)]
+    public void CustomOrProtectedLogsArePreservedByPreviewAndAutomaticRotation(string name, bool isDefault)
+    {
+        var root = Directory.CreateTempSubdirectory("uedt-clean-boundary-");
+        try
+        {
+            var configPath = Path.Combine(isDefault ? Path.Combine(root.FullName, name) : root.FullName, "launcher.json");
+            var config = new LauncherConfig { LogDir = isDefault ? "logs" : name };
+            var logs = LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
+            if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(logs);
+            else Directory.CreateDirectory(logs);
+            var old = Path.Combine(logs, "launcher-20000101.log");
+            var latest = Path.Combine(logs, "launcher-20000102.log");
+            foreach (var path in new[] { old, latest })
+            {
+                using (var file = OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(path) : File.Create(path))
+                    file.Write("keep"u8);
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(path == old ? -50 : -40));
+            }
+            var preview = Program.PreviewLauncherLogCleanup(config, configPath, keep: 1);
+            Assert.Equal(0, preview.Count);
+            Assert.Contains(preview.Lines(), line => line.Contains("보호 위치", StringComparison.Ordinal));
+            _ = new FileLogger(logs, config, configPath);
+            Assert.Equal("keep", File.ReadAllText(old));
+            Assert.Equal("keep", File.ReadAllText(latest));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void LateScratchChildReplacementWithSameSizeAndMtimeIsPreserved()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-clean-race-");
+        try
+        {
+            var scratch = Path.Combine(root.FullName, ".uedt-site-preview-fixture");
+            var bundle = Path.Combine(scratch, "ue-dt-server-rhel84");
+            string[] names = ["dt-setup.sh", "update-site.py", "server-linux-x64/UeDtLauncher.DistributionServer", "linux-x64/UeDtLauncher"];
+            var digest = Convert.ToHexString(SHA256.HashData("old"u8)).ToLowerInvariant();
+            foreach (var name in names)
+            {
+                var path = Path.Combine(bundle, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, "old");
+            }
+            var manifest = Encoding.ASCII.GetBytes(string.Join('\n', names.Select(name => $"{digest}  {name}")) + "\n");
+            File.WriteAllBytes(Path.Combine(bundle, "SHA256SUMS"), manifest);
+            var manifestHash = Convert.ToHexString(SHA256.HashData(manifest)).ToLowerInvariant();
+            var approved = LogFileCleanup.ReadApprovedScratch(scratch, new Dictionary<string, string?> { [manifestHash] = null });
+            var parked = Path.Combine(root.FullName, "approved-child");
+            var raced = false;
+            var result = LogFileCleanup.Apply(new([], 0, 0, Scratch: [approved]), path =>
+            {
+                if (raced || !path.EndsWith("/update-site.py", StringComparison.Ordinal)) return;
+                var mtime = File.GetLastWriteTimeUtc(path);
+                File.Move(path, parked);
+                File.WriteAllText(path, "new");
+                File.SetLastWriteTimeUtc(path, mtime);
+                raced = true;
+            });
+            Assert.True(raced);
+            Assert.Equal(0, result.Removed);
+            Assert.True(result.Skipped > 0);
+            Assert.Equal("old", File.ReadAllText(parked));
+            Assert.Equal("new", File.ReadAllText(Path.Combine(bundle, "update-site.py")));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ApprovedLogReplacedBeforeDeletionIsPreserved()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-clean-file-race-");
+        try
+        {
+            var logs = Path.Combine(root.FullName, "logs");
+            if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(logs);
+            else Directory.CreateDirectory(logs);
+            var path = Path.Combine(logs, "launcher-20000101.log");
+            WriteLog(path, "old");
+            var originalTime = File.GetLastWriteTimeUtc(path);
+            var inventory = new LogFileCleanup.Inventory();
+            inventory.Add(logs, LogFileCleanup.IsRotationName, 0, TimeSpan.Zero);
+            var preview = inventory.Plan();
+            Assert.Single(preview.Items);
+            var original = Path.Combine(root.FullName, "approved");
+            void Replace(string _)
+            {
+                File.Move(path, original);
+                WriteLog(path, "new");
+                File.SetLastWriteTimeUtc(path, originalTime);
+            }
+
+            if (OperatingSystem.IsWindows()) Replace(path);
+            var result = LogFileCleanup.Apply(preview, OperatingSystem.IsLinux() ? Replace : null);
+            Assert.Equal(0, result.Removed);
+            Assert.Equal(1, result.Skipped);
+            Assert.Equal("old", File.ReadAllText(original));
+            Assert.Equal("new", File.ReadAllText(path));
+        }
+        finally { root.Delete(recursive: true); }
+
+        static void WriteLog(string path, string text)
+        {
+            using var file = OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(path) : File.Create(path);
+            file.Write(Encoding.ASCII.GetBytes(text));
+        }
+    }
+}

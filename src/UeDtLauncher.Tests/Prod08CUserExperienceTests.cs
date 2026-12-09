@@ -292,12 +292,16 @@ public sealed class Prod08CUserExperienceTests
         finally { dialog.Close(); window.Close(); }
     }
 
-    [AvaloniaFact]
-    public async Task WindowsSettingsAndTrayShareLogPreviewAndConfirmation()
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WindowsSettingsAndTrayShareLogPreviewAndConfirmation(bool changeLogPath)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
         var logDirectory = ManagedClientContext.UserLogRoot(fixture.ConfigPath);
+        var diskConfig = new LauncherConfig { DeploymentMode = "managed-agent", InstallDir = Path.Combine(fixture.Root, "app") };
+        await JsonFiles.WriteAsync(fixture.ConfigPath, diskConfig);
         WindowsPortableStorage.EnsurePrivateDirectory(logDirectory);
         var current = Path.Combine(logDirectory, $"launcher-{DateTime.Now:yyyyMMdd}.log");
         var oldest = Path.Combine(logDirectory, "launcher-20000101.log");
@@ -322,6 +326,23 @@ public sealed class Prod08CUserExperienceTests
             Assert.True(File.Exists(oldest));
             Click(Find<Button>(fromSettings, "log-cleanup-close"));
             Assert.True(File.Exists(oldest));
+            await WaitFor(() => window.LogCleanupAvailable);
+            Click(Find<Button>(settings, "settings-log-cleanup"));
+            await WaitFor(() => settings.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
+            var stale = Assert.Single(settings.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
+            Assert.True(Find<Button>(stale, "log-cleanup-confirm").IsEnabled);
+            if (changeLogPath) diskConfig.LogDir = "other-logs";
+            else diskConfig.InstallDir = logDirectory;
+            await JsonFiles.WriteAsync(fixture.ConfigPath, diskConfig);
+            Click(Find<Button>(stale, "log-cleanup-confirm"));
+            var staleResult = Find<TextBlock>(stale, "log-cleanup-result");
+            await WaitFor(() => !string.IsNullOrEmpty(staleResult.Text));
+            Assert.Contains("다시 미리 보세요", staleResult.Text);
+            Assert.True(File.Exists(oldest));
+            diskConfig.InstallDir = Path.Combine(fixture.Root, "app");
+            diskConfig.LogDir = "logs";
+            await JsonFiles.WriteAsync(fixture.ConfigPath, diskConfig);
+            Click(Find<Button>(stale, "log-cleanup-close"));
             settings.Close();
             await WaitFor(() => window.LogCleanupAvailable);
 

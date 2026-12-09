@@ -29,7 +29,8 @@ public sealed class FileLogger
 
     public FileLogger(string logDir, int keepDays = 30) : this(logDir, null, null, keepDays) { }
 
-    internal FileLogger(string logDir, LauncherConfig? config, string? configPath, int keepDays = 30)
+    internal FileLogger(string logDir, LauncherConfig? config, string? configPath, int keepDays = 30,
+        string? managedDefault = null)
     {
         LauncherSlotPaths.CheckWrite(logDir);
         _logDir = Path.GetFullPath(logDir);
@@ -37,7 +38,8 @@ public sealed class FileLogger
         Directory.CreateDirectory(_logDir);
         try
         {
-            if (new LauncherLogPaths(config is { IsManagedDeployment: true } ? null : config, configPath).AllowsDirectory(_logDir))
+            if (LauncherLogPaths.IsDefaultLogDirectory(_logDir, configPath, managedDefault) &&
+                new LauncherLogPaths(config, configPath).AllowsDirectory(_logDir))
                 PruneOldLogs();
         }
         catch (Exception error) when (LogFileCleanup.Inaccessible(error)) { }
