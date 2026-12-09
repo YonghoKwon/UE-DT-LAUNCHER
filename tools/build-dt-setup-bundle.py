@@ -41,7 +41,13 @@ def normalized_scripts(stage):
                  "operator_error.py", "operator-error.sh",
                  "prepare-server-bundle.sh", "prepare-server-store.sh", "server-disk-usage.sh"):
         dest = stage / name
-        dest.write_bytes((REPO / "scripts" / name).read_bytes().replace(b"\r\n", b"\n"))
+        content = (REPO / "scripts" / name).read_bytes().replace(b"\r\n", b"\n")
+        if name == "prepare-server-bundle.sh":
+            fallback = b'source "$(dirname -- "${BASH_SOURCE[0]}")/operator-error.sh"'
+            if content.count(fallback) != 1:
+                raise ValueError("Operator error helper placeholder differs in " + name)
+            content = content.replace(fallback, error_blocks.bash_helpers().encode("utf-8"))
+        dest.write_bytes(content)
         dest.chmod(0o755)
 
 

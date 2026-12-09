@@ -78,6 +78,7 @@ def linux(root, env, detail):
     call(["bash", str(bundle / "tools/uedt-check-env")], 1, "server-values", env, "SITE_CONFIG")
     call(["bash", str(bundle / "dt-setup.sh"), "check", "--config", str(root / "absent.conf")],
          1, "check", env, "FileNotFoundError")
+    call(["bash", str(bundle / "prepare-server-bundle.sh")], 1, "prepare", env, "승인된 SHA-256")
 
     guide = import_module("rollout-guide-blocks")
     paste = guide.linux_update("1.1.7", "a" * 40)
