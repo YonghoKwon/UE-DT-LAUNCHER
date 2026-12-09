@@ -24,7 +24,7 @@ UNKNOWN = "표시할 세부 원인이 없습니다."
 _SECRET_NAME = (r"[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)"
                 r"(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호")
 _FIELD = re.compile(
-    r"""(?im)(\b(?:%s)\b["']?[ \t]*[:=])[ \t]*(?:\r?\n[ \t]*)?[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*"""
+    r"""(?im)(?=(\b(?:%s)\b["']?[ \t]*[:=])[ \t]*(?:\r?\n[ \t]*)?([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*))"""
     % _SECRET_NAME
 )
 _OPTION = re.compile(
@@ -36,6 +36,7 @@ _PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:"
 
 
 def secret_spellings(text):
+    text = normalized(text)
     spellings = set()
     for match in _OPTION.finditer(text):
         token = match[2]
@@ -48,22 +49,35 @@ def secret_spellings(text):
                 raw = token
         if raw:
             spellings.update((token, raw, shlex.quote(raw), "'" + raw.replace("'", "''") + "'"))
+    for match in _FIELD.finditer(text):
+        for entry in match[2].splitlines():
+            value = entry.strip()
+            spellings.add(value)
+            # Capture the credential separately from its authorization scheme.
+            if re.match(r"(?i)authorization\b", match[1]):
+                spellings.add(re.sub(r"(?i)^(?:basic|bearer)\s+", "", value))
+            quoted = re.match(r"""^("(?:\\.|[^"\\])*"|'[^']*')""", value)
+            if quoted:
+                spellings.add(quoted[1][1:-1])
+    spellings.update(match[1] for match in re.finditer(r"(?i)\bbearer[ \t]+(\S+)", text))
+    spellings.update(match[1] for match in re.finditer(r"(?i)(?:https?|wss?|ftp)://([^/@\s]+)@", text))
+    spellings.update(match[0] for match in _PEM.finditer(text))
+    spellings.discard("")
     return spellings
 
 
-def mask_text(value, spellings=None):
+def normalized(value):
     value = ANSI.sub("", value)
-    value = JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), value)
-    value = _PEM.sub("<redacted-private-key>", value)
-    if spellings is None:
-        spellings = secret_spellings(value)
+    return JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), value)
+
+
+def mask_text(value, spellings=None):
+    value = normalized(value)
+    spellings = (spellings or set()) | secret_spellings(value)
     if spellings:
         pattern = "|".join(map(re.escape, sorted(spellings, key=len, reverse=True)))
         value = re.sub(pattern, "<redacted>", value)
-    value = _OPTION.sub(r"\1<redacted>", value)
-    value = _FIELD.sub(r"\1 <redacted>", value)
-    value = re.sub(r"(?i)\bbearer[ \t]+\S+", "Bearer <redacted>", value)
-    return re.sub(r"(?i)((?:https?|wss?|ftp)://)[^/@\s]+@", r"\1<redacted>@", value)
+    return value
 
 
 def readable(line):

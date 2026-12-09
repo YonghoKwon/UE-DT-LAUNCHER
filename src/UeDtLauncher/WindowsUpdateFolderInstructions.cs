@@ -75,7 +75,11 @@ internal static class WindowsUpdateFolderInstructions
                     $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
                     $env:UEDT_PREPARE_DELEGATE = '1'
                     $global:LASTEXITCODE = $null
-                    & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account
+                    $previousErrorPreference = $ErrorActionPreference
+                    try {
+                        $ErrorActionPreference = 'Continue'
+                        & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account > (Join-Path $work 'prepare.stdout') 2> (Join-Path $work 'prepare.stderr.log')
+                    } finally { $ErrorActionPreference = $previousErrorPreference }
                     if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
                     if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
                 } finally {
@@ -96,6 +100,12 @@ internal static class WindowsUpdateFolderInstructions
             } catch {
                 $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work }
                 $nativeLog = if ($workCreated) { Join-Path $work 'prepare.log' }
+                if ($workCreated -and ![IO.File]::Exists($nativeLog)) {
+                    $nativeLog = Join-Path $work 'prepare.stderr.log'
+                    if ([IO.File]::Exists($nativeLog) -and (Get-Item -LiteralPath $nativeLog).Length -eq 0) {
+                        $nativeLog = Join-Path $work 'prepare.stdout'
+                    }
+                }
                 if ($nativeLog -and [IO.File]::Exists($nativeLog)) {
                     & $writeUedtError 'prepare-folder' $rc $nativeLog
                 } else { & $writeUedtError 'prepare-folder' $rc '-' '' $_ }

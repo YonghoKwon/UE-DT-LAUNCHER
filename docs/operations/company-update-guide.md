@@ -47,8 +47,20 @@ param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
 
 $utf8 = [Text.UTF8Encoding]::new($false)
 $option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))((?:"(?:\\.|[^"\\])*"|''[^'']*''|\\[^\r\n]|[^\s''"\\])+)'
+$fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
+$field = '(?im)(?=(\b(?:' + $fields + ')\b["'']?[ \t]*[:=])[ \t]*(?:\r?\n[ \t]*)?([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*))'
+$pem = '(?is)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)'
+
+function Normalize-UedtText([string]$Text) {
+    $Text = $Text -replace '\x1b\[[0-?]*[ -/]*[@-~]', ''
+    [regex]::Replace($Text, '\\u00([2-7][a-fA-F0-9])', {
+        param($escape)
+        [string][char][Convert]::ToInt32($escape.Groups[1].Value, 16)
+    })
+}
 
 function Get-UedtSecretSpellings([string]$Text) {
+    $Text = Normalize-UedtText $Text
     foreach ($match in [regex]::Matches($Text, $option)) {
         $token = $match.Groups[2].Value
         if ($token -cmatch '^''(?:[^'']|'''')*''$') {
@@ -72,21 +84,24 @@ function Get-UedtSecretSpellings([string]$Text) {
             "'" + $raw.Replace("'", $posixQuote) + "'"
         }
     }
+    foreach ($match in [regex]::Matches($Text, $field)) {
+        foreach ($entry in ($match.Groups[2].Value -split '\r?\n')) {
+            $value = $entry.Trim()
+            if (!$value) { continue }
+            $value
+            if ($match.Groups[1].Value -match '^authorization\b') { $value -replace '^(?:basic|bearer)\s+', '' }
+            if ($value -match '^("(?:\\.|[^"\\])*"|''[^'']*'')') { $Matches[1].Substring(1, $Matches[1].Length - 2) }
+        }
+    }
+    foreach ($pattern in '(?i)\bbearer[ \t]+(\S+)', '(?i)(?:https?|wss?|ftp)://([^/@\s]+)@') {
+        foreach ($match in [regex]::Matches($Text, $pattern)) { $match.Groups[1].Value }
+    }
+    foreach ($match in [regex]::Matches($Text, $pem)) { $match.Value }
 }
 
 function Protect-UedtText([string]$Text, [string]$SecretPattern) {
-    $fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
-    $Text = $Text -replace '\x1b\[[0-?]*[ -/]*[@-~]', ''
-    $Text = [regex]::Replace($Text, '\\u00([2-7][a-fA-F0-9])', {
-        param($escape)
-        [string][char][Convert]::ToInt32($escape.Groups[1].Value, 16)
-    })
-    $Text = $Text -replace '(?is)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)', '<redacted-private-key>'
-    if ($SecretPattern) { $Text = [regex]::Replace($Text, $SecretPattern, '<redacted>') }
-    $Text = $Text -replace $option, '$1<redacted>'
-    $Text = $Text -replace ('(?im)(\b(?:' + $fields + ')\b["'']?[ \t]*[:=])[ \t]*(?:\r?\n[ \t]*)?[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*'), '$1 <redacted>'
-    $Text = $Text -replace '(?i)\bbearer[ \t]+\S+', 'Bearer <redacted>'
-    $Text -replace '(?i)((?:https?|wss?|ftp)://)[^/@\s]+@', '$1<redacted>@'
+    $Text = Normalize-UedtText $Text
+    if ($SecretPattern) { [regex]::Replace($Text, $SecretPattern, '<redacted>') } else { $Text }
 }
 
 function Read-UedtLog([string]$Path) {
@@ -128,7 +143,7 @@ if ($Failure) {
     $details = $details + "`n" + $exceptionText
 }
 $seed = @($original, $details, $Reason) -join "`n"
-$pattern = (Get-UedtSecretSpellings $seed | Sort-Object Length -Descending |
+$pattern = (Get-UedtSecretSpellings $seed | Where-Object { $_ } | Sort-Object Length -Descending |
     ForEach-Object { [regex]::Escape($_) }) -join '|'
 $lines = @((Protect-UedtText $details $pattern) -split '\r?\n' | ForEach-Object { Limit-UedtLine $_ } |
     Where-Object { $_ -and $_ -notmatch '^(?:[\w-]+ rc=|exit )-?\d+$' } | Select-Object -Last 10)

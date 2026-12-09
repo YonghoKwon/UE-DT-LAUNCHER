@@ -18,7 +18,8 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture-signing",
            "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url",
-           "fixture-escaped", "fixture-cli-pass", "fixture-wrapped", "fixture-can't split tail")
+           "fixture-escaped", "fixture-cli-pass", "fixture-wrapped", "fixture-can't split tail",
+           "fixture-basic-after-short-token", "fixture-declared-repeat")
 SECRET_LINES = [
     "Authorization: Basic " + SECRETS[0],
     'passphrase = "' + SECRETS[1] + '"',
@@ -38,10 +39,14 @@ SECRET_LINES = [
     "--password " + shlex.quote(SECRETS[11]),
     "raw repeat " + SECRETS[11],
     "PowerShell repeat '" + SECRETS[11].replace("'", "''") + "'",
+    "--token a",
+    "Authorization: Basic " + SECRETS[12],
+    "passphrase: " + SECRETS[13],
+    SECRETS[13],
 ]
 
 
-def call(args, rc, stage, env, diagnostic=None):
+def call(args, rc, stage, env, diagnostic=None, expect_log=None):
     run = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
     assert run.returncode == rc, (args, run.returncode, run.stdout, run.stderr)
     output = run.stderr.decode("utf-8")
@@ -50,6 +55,8 @@ def call(args, rc, stage, env, diagnostic=None):
         assert diagnostic in output, output
     path = operator_error(output, stage, rc)
     shared = path.read_text(encoding="utf-8")
+    if expect_log:
+        assert expect_log in shared, shared
     for secret in SECRETS:
         assert secret not in block and secret not in shared, secret
     if os.name != "nt":
@@ -74,6 +81,10 @@ def linux(root, env, detail):
     assert "<redacted>" in detail.with_name(detail.name + ".share.log").read_text(encoding="utf-8")
     assert not any(protected_tmp.iterdir()), "Error reporting modified the launcher slot"
     call(["bash", "-c", helpers + '\nuedt_run denied "$1"', "_", str(detail)], 126, "denied", env)
+    raw = "요청이 아직 승인되지 않았습니다."
+    command = helpers + "\nuedt_run enroll-finish bash -c 'printf \"%s\\n\" \"$1\"; exit 1' _ \"$1\""
+    output = call(["bash", "-c", command, "_", raw], 1, "enroll-finish", env, raw, expect_log=raw)
+    assert output == (raw + "\n").encode("utf-8")
     call([sys.executable, "-B", str(SCRIPTS / "install-linux-portable.py"), "--archive", str(root / "absent.tar.gz"),
           "--sha256", "0" * 64, "--install-dir", str(root / "launcher")], 1, "install", env)
     call([sys.executable, "-B", str(SCRIPTS / "uedt-update"), "--apply", "--verify", "--site-values",

@@ -5,7 +5,7 @@ exec bash -c '
     shift
     here=$(cd -- "$(dirname -- "$script")" && pwd -P) || exit 1
     _uedt_error_python=$here/operator_error.py
-    [[ -r $here/operator-error.sh ]] || { printf "%s\n" "===== 오류 =====" "단계: launcher-update" "원인: 도우미 파일 없음" "경로: $here/operator-error.sh" "===== 끝 =====" >&2; exit 127; }
+    [[ -r $here/operator-error.sh ]] || { share=$(mktemp -- /tmp/uedt-missing.XXXXXXXX.share.log 2>/dev/null) || share=-; if [[ $share != - ]]; then printf "%s\n" "원인: 도우미 파일 없음" >"$share"; fi; printf "%s\n" "===== 오류 =====" "단계: launcher-update   종료 코드: 127" "원인: 도우미 파일 없음" "로그: $share" "경로: $here/operator-error.sh" "===== 끝 =====" >&2; exit 127; }
     source "$here/operator-error.sh"
     if ! command -v python3 >/dev/null; then
         uedt_error launcher-update 127 - "Python 3 실행 경로를 확인하세요."
@@ -121,7 +121,7 @@ def main():
                 command = [sys.executable, str(here / "install-linux-portable.py"), "--run",
                            str(executable), *arguments]
                 offset = log.tell()
-                if label in ("run1", "run2"):
+                if label in ("run1", "run2") and sys.stdin.isatty():
                     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
                         with subprocess.Popen(["tee", "-a", "--", log_path], stdin=process.stdout) as tee:
                             process.stdout.close()

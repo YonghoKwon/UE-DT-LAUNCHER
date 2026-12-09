@@ -19,12 +19,17 @@ destination="$HOME/uedt/apps-new"
 runner="$(pwd)/run-linux-portable.sh"
 _uedt_error_python="$(pwd)/operator_error.py"
 { if [[ -r ./operator-error.sh ]]; then
-    source ./operator-error.sh
+    if source ./operator-error.sh; then
+      uedt() { sh "$runner" "$launcher" "$@"; }
+    else
+      (exit $?)
+    fi
   else
-    printf '%s\n' '===== 오류 =====' '단계: linux-values' '원인: 도우미 파일 없음' "경로: $(pwd)/operator-error.sh" '===== 끝 =====' >&2
+    share=$(mktemp -- /tmp/uedt-missing.XXXXXXXX.share.log 2>/dev/null) || share=-
+    if [[ $share != - ]]; then printf '%s\n' '원인: 도우미 파일 없음' >"$share"; fi
+    printf '%s\n' '===== 오류 =====' '단계: linux-values   종료 코드: 127' '원인: 도우미 파일 없음' "로그: $share" "경로: $(pwd)/operator-error.sh" '===== 끝 =====' >&2
     (exit 127)
   fi; } && :
-uedt() { sh "$runner" "$launcher" "$@"; }
 ```
 
 실행 스크립트는 런처가 시작되기 전에 `TMPDIR`를 확인합니다. 링크를 따라간 실제 경로가 쓰기 가능한 슬롯 밖 디렉터리면 해당 절대 경로를 전달합니다. 값이 비었거나 활성·대기·시작 확인 슬롯 안이면 `/tmp`의 실제 경로를 사용합니다. 입력한 폴더를 사용할 수 없다는 안내가 나오면 쓰기 가능한 경로를 지정하세요. 스크립트와 Python 3 설치기는 같은 폴더에 둡니다.

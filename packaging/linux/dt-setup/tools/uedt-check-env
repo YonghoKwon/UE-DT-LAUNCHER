@@ -54,7 +54,11 @@ _uedt_check_env_head() (
     _uedt_error_python="$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator_error.py"
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../../../scripts/operator-error.sh" || :
     if ! declare -F uedt_run >/dev/null; then
-        printf '%s\n' '===== 오류 =====' '단계: server-values' '원인: 도우미 파일 없음' "경로: ${BASH_SOURCE[0]}" '===== 끝 =====' >&2
+        local share
+        share=$(mktemp -- /tmp/uedt-missing.XXXXXXXX.share.log 2>/dev/null) || share=-
+        if [[ $share != - ]]; then printf '%s\n' '원인: 도우미 파일 없음' >"$share"; fi
+        printf '%s\n' '===== 오류 =====' '단계: server-values   종료 코드: 127' '원인: 도우미 파일 없음' \
+            "로그: $share" "경로: ${_uedt_error_python%/*}/operator-error.sh" '===== 끝 =====' >&2
         return 127
     fi
     uedt_run server-values _uedt_check_env_validate

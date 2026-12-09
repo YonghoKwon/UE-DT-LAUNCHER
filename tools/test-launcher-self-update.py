@@ -551,16 +551,11 @@ def main():
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", timeout=180)
             lines = proc.stdout.splitlines()
             if target is None:
-                assert proc.returncode == 0 and not proc.stderr and lines and lines[-1].startswith(
+                assert proc.returncode == 0 and not proc.stderr and len(lines) == 1 and lines[0].startswith(
                     "OK active=" + expected + " doctor=ok log="), (lines, proc.stderr)
-                path = Path(next(part[4:] for part in shlex.split(lines[-1]) if part.startswith("log=")))
-                record = path.read_text(encoding="utf-8")
-                transcript = record.split("config rc=0\n", 1)[1].split("run2 rc=0\n", 1)[0]
-                assert transcript.replace("run1 rc=0\n", "", 1) == "\n".join(lines[:-1]) + ("\n" if len(lines) > 1 else "")
+                path = Path(next(part[4:] for part in shlex.split(lines[0]) if part.startswith("log=")))
             else:
-                assert proc.returncode and (diagnostic is None or diagnostic in proc.stderr), (lines, proc.stderr)
-                if target not in ("run1", "run2", "active", "doctor"):
-                    assert not lines, lines
+                assert proc.returncode and not lines and (diagnostic is None or diagnostic in proc.stderr), (lines, proc.stderr)
                 path = operator_error(proc.stderr, target, proc.returncode)
             assert path.stat().st_mode & 0o777 == 0o600
             if target == "run1":

@@ -45,7 +45,7 @@ profile_out="$HOME/profile-out/company-enrollment.json"
    같은 Bash에서 아래 한 줄로 승인 해시를 입력합니다.
 
    ```bash
-   { read -r -p '승인 채널에서 받은 서버 번들 SHA-256: ' expected || { rc=$?; printf '%s\n' '===== 오류 =====' "단계: prepare   종료 코드: $rc" '원인: 해시 입력이 끝났습니다.' '===== 끝 =====' >&2; (exit "$rc"); }; } && :
+   { read -r -p '승인 채널에서 받은 서버 번들 SHA-256: ' expected || { rc=$?; share=$(mktemp -- /tmp/uedt-sha.XXXXXXXX.share.log 2>/dev/null) || share=-; if [[ $share != - ]]; then printf '%s\n' '원인: 해시 입력이 끝났습니다.' >"$share"; fi; printf '%s\n' '===== 오류 =====' "단계: prepare   종료 코드: $rc" '원인: 해시 입력이 끝났습니다.' "로그: $share" '===== 끝 =====' >&2; (exit "$rc"); }; } && :
    ```
 
    입력이 끝나면 같은 Bash에서 번들을 준비합니다.

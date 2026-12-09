@@ -26,17 +26,24 @@ _uedt_render_error() {
 }
 
 uedt_run() {
-    local stage=$1 rc=0 log scratch pid
+    local stage=$1 rc=0 log scratch stdout_pid stderr_pid
     shift
     if [[ ${UEDT_OPERATOR_PARENT:-} == 1 ]]; then "$@"; return; fi
     log=$(mktemp -- /tmp/uedt-command.XXXXXXXX.log) || return
     scratch=$(mktemp -d -- /tmp/uedt-command.XXXXXXXX) || return
-    mkfifo -- "$scratch/stderr" || { rc=$?; uedt_error "$stage" "$rc" "$log"; return "$rc"; }
-    tee -- "$log" <"$scratch/stderr" >&2 &
-    pid=$!
-    UEDT_OPERATOR_PARENT=1 "$@" 2>"$scratch/stderr" || rc=$?
-    wait "$pid" || :
-    rm -f -- "$scratch/stderr" || :
+    mkfifo -- "$scratch/stdout" "$scratch/stderr" || { rc=$?; uedt_error "$stage" "$rc" "$log"; return "$rc"; }
+    tee -- "$log" <"$scratch/stdout" &
+    stdout_pid=$!
+    tee -- "$scratch/error.log" <"$scratch/stderr" >&2 &
+    stderr_pid=$!
+    UEDT_OPERATOR_PARENT=1 "$@" >"$scratch/stdout" 2>"$scratch/stderr" || rc=$?
+    wait "$stdout_pid" || :
+    wait "$stderr_pid" || :
+    if [[ -s $scratch/error.log ]]; then
+        printf '\n' >>"$log" || :
+        cat -- "$scratch/error.log" >>"$log" || :
+    fi
+    rm -f -- "$scratch/stdout" "$scratch/stderr" "$scratch/error.log" || :
     rmdir -- "$scratch" || :
     if (( rc != 0 )); then
         uedt_error "$stage" "$rc" "$log"
