@@ -110,7 +110,7 @@ public sealed partial class MainWindow
                     detail.Text = $"폴더 {root}";
                     feedback.Text = ready ? "✅ 권한을 확인했습니다. 런처 새 버전을 확인합니다." :
                         "폴더 권한을 확인했습니다. 런처를 다시 열어 업데이트를 확인해 주세요.";
-                    if (ready) LauncherUpdateStartup.BeginStaging();
+                    if (ready) LauncherUpdateStartup.BeginStaging(manual: true);
                 }
                 else
                 {

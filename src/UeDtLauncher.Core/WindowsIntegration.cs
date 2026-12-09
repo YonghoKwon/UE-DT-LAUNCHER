@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -22,8 +23,7 @@ public static class WindowsIntegration
     {
         try
         {
-            return string.Equals(FileVersionInfo.GetVersionInfo(executable).Comments,
-                ConfigBoundShortcutDescription, StringComparison.Ordinal);
+            return ReadConfigBoundShortcutSupport(executable);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -31,6 +31,66 @@ public static class WindowsIntegration
         }
     }
 
+    internal static bool ReadConfigBoundShortcutSupport(string executable)
+    {
+        if (!OperatingSystem.IsWindows())
+            return FileVersionInfo.GetVersionInfo(executable).Comments == ConfigBoundShortcutDescription;
+
+        using var readable = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (readable.ReadByte() != 'M' || readable.ReadByte() != 'Z') return false;
+        // FileVersionInfo hides native read errors as empty strings. Only a missing
+        // version resource, or a successfully read resource with no marker, is conclusive.
+        var size = GetFileVersionInfoSizeW(executable, out _);
+        if (size == 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            // ERROR_RESOURCE_{DATA,TYPE,NAME,LANG}_NOT_FOUND.
+            if (error is >= 1812 and <= 1815) return false;
+            throw VersionReadFailure(error);
+        }
+        if (size > 1024 * 1024) throw new IOException("Launcher version resource exceeds the verification limit.");
+        var data = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            if (!GetFileVersionInfoW(executable, 0, size, data))
+                throw VersionReadFailure(Marshal.GetLastPInvokeError());
+            var translations = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "040904B0", "040904E4", "04090000" };
+            if (VerQueryValueW(data, @"\VarFileInfo\Translation", out var table, out var bytes) && bytes <= size)
+            {
+                for (var offset = 0; offset + 4 <= bytes; offset += 4)
+                {
+                    translations.Add($"{unchecked((ushort)Marshal.ReadInt16(table, offset)):X4}" +
+                        $"{unchecked((ushort)Marshal.ReadInt16(table, offset + 2)):X4}");
+                }
+            }
+            foreach (var translation in translations)
+            {
+                if (VerQueryValueW(data, $@"\StringFileInfo\{translation}\Comments", out var comments, out var length) &&
+                    length == ConfigBoundShortcutDescription.Length + 1 &&
+                    Marshal.PtrToStringUni(comments, (int)length - 1) == ConfigBoundShortcutDescription)
+                    return true;
+            }
+            return false;
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+
+    private static IOException VersionReadFailure(int error) =>
+        new("Launcher version resource could not be read.", new Win32Exception(error));
+
+    [DllImport("version.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint GetFileVersionInfoSizeW(string path, out uint handle);
+
+    [DllImport("version.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileVersionInfoW(string path, uint handle, uint length, IntPtr data);
+
+    [DllImport("version.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool VerQueryValueW(IntPtr data, string entry, out IntPtr value, out uint length);
 
     public static LauncherShortcutsResult CreateLauncherShortcuts(string configPath) =>
         CreateLauncherShortcuts(configPath, switchProfile: false);
@@ -62,13 +122,9 @@ public static class WindowsIntegration
         if (string.IsNullOrWhiteSpace(executable)) return new([], [new("launcher", "launcher-unavailable")]);
         executable = Path.GetFullPath(executable);
         var fileName = Path.GetFileName(executable);
-        var (label, legacyLabel) = fileName switch
-        {
-            "UeDtLauncher.exe" => ("DT Launcher", "DT Launcher"),
-            "UeDtLauncher.Developer.exe" => ("DT Launcher (개발자)", "DT Launcher 개발자"),
-            _ => (null, null)
-        };
+        var label = RegisteredShortcutLabel(fileName);
         if (label is null) return new([], [new("launcher", "launcher-unavailable")]);
+        var legacyLabel = fileName == "UeDtLauncher.Developer.exe" ? "DT Launcher 개발자" : label;
         executable = LauncherSlotPaths.BootstrapExecutable(executable);
         if (!File.Exists(executable)) return new([], [new("launcher", "launcher-unavailable")]);
         if (!SupportsConfigBoundShortcuts(executable!))
@@ -143,6 +199,42 @@ public static class WindowsIntegration
 
     private const string ShortcutArgumentPrefix = ShortcutGuiCommand + " --config ";
     private const string RegisteredShortcutDescription = "UE-DT Launcher per-user shortcut";
+
+    [SupportedOSPlatform("windows")]
+    internal static bool WithRegisteredLauncherShortcut(string executable, string configPath, Func<string, bool> use,
+        string? desktop = null, string? programs = null)
+    {
+        if (!File.Exists(executable) || !SupportsConfigBoundShortcuts(executable)) return false;
+        var label = RegisteredShortcutLabel(Path.GetFileName(executable));
+        if (label is null) return false;
+        var arguments = ShortcutArgumentPrefix + NativeProcessFamily.QuoteWindows(configPath);
+        var folders = new[] { (desktop ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DT Launcher"),
+            (programs ?? Environment.GetFolderPath(Environment.SpecialFolder.Programs), label) };
+        foreach (var (directory, name) in folders)
+        {
+            if (string.IsNullOrEmpty(directory)) continue;
+            var path = Path.Combine(directory, name + ".lnk");
+            if (!File.Exists(path)) continue;
+            var matched = false;
+            using var paths = new WindowsPathLease();
+            var failure = LinkFailure(() =>
+            {
+                paths.PinDirectory(directory);
+                matched = ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!);
+            });
+            if (failure is not null || !matched) continue;
+            using var file = WindowsPathLease.OpenBoundFile(path);
+            if (ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!)) return use(path);
+        }
+        return false;
+    }
+
+    private static string? RegisteredShortcutLabel(string executableName) => executableName switch
+    {
+        "UeDtLauncher.exe" => "DT Launcher",
+        "UeDtLauncher.Developer.exe" => "DT Launcher (개발자)",
+        _ => null
+    };
     private const string TemporaryShortcutPrefix = ".dt-launcher-";
 
     [SupportedOSPlatform("windows")]

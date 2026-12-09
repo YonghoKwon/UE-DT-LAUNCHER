@@ -21,7 +21,8 @@ internal static class LauncherUpdateDiagnostics
             (error is CryptographicException or UnauthorizedAccessException ||
                 http?.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden))
             reason = LauncherUpdateReason.CatalogAuthentication;
-        if (error is IOException && (OperatingSystem.IsWindows()
+        if (error is LauncherUpdateDiskSpaceException spaceFailure) reason = spaceFailure.Reason;
+        else if (error is IOException && (OperatingSystem.IsWindows()
             ? (error.HResult & 0xffff) is 39 or 112
             : (error.HResult & 0xffff) == 28))
             reason = LauncherUpdateReason.DiskFull;

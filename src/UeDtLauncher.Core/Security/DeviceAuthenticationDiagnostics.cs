@@ -19,7 +19,11 @@ internal sealed class DeviceAuthenticationException(
     internal DeviceAuthenticationIdentity? Identity { get; } = identity;
 }
 
-internal sealed class SigningKeyMismatchException() : CryptographicException("The configured publication key could not be matched.");
+internal sealed class SigningKeyMismatchException(bool localKeyUnavailable = false)
+    : CryptographicException("The configured publication key could not be matched.")
+{
+    internal bool LocalKeyUnavailable { get; } = localKeyUnavailable;
+}
 
 internal static class DeviceAuthenticationDiagnostics
 {
@@ -81,26 +85,41 @@ internal static class DeviceAuthenticationDiagnostics
     internal static void CheckPublicationKeys(LauncherConfig config)
     {
         // During key rotation an unavailable unused key must not block a usable configured key.
+        var unavailable = false;
         foreach (var trusted in config.Security.TrustedSigningKeys)
         {
             try { using var key = OpenPublicationKey(trusted); return; }
-            catch (SigningKeyMismatchException) { }
+            catch (SigningKeyMismatchException error) { unavailable |= error.LocalKeyUnavailable; }
         }
-        throw new SigningKeyMismatchException();
+        throw new SigningKeyMismatchException(unavailable);
     }
 
     internal static ECDsa OpenPublicationKey(TrustedSigningKey trusted)
     {
+        try { return ImportPublicationKey(File.ReadAllText(trusted.PublicKeyPath)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw new SigningKeyMismatchException(localKeyUnavailable: true); }
+    }
+
+    internal static async Task<ECDsa> OpenPublicationKeyAsync(string path, CancellationToken token)
+    {
+        try { return ImportPublicationKey(await File.ReadAllTextAsync(path, token).ConfigureAwait(false)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { throw new SigningKeyMismatchException(localKeyUnavailable: true); }
+    }
+
+    private static ECDsa ImportPublicationKey(string pem)
+    {
         var key = ECDsa.Create();
         try
         {
-            key.ImportFromPem(File.ReadAllText(trusted.PublicKeyPath));
+            key.ImportFromPem(pem);
             return key;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or CryptographicException)
+        catch (Exception ex) when (ex is ArgumentException or CryptographicException)
         {
             key.Dispose();
-            throw new SigningKeyMismatchException();
+            throw new SigningKeyMismatchException(localKeyUnavailable: true);
         }
     }
 

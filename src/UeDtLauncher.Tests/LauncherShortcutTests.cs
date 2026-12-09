@@ -49,6 +49,8 @@ public sealed class LauncherShortcutTests
             Assert.Equal("DT Launcher.lnk", Path.GetFileName(path));
             Assert.Equal((first, arguments, Path.GetDirectoryName(config)), ReadShortcut(path));
         }
+        Assert.True(WindowsIntegration.WithRegisteredLauncherShortcut(first, config,
+            shortcut => shortcut == registered.Paths[0], desktop, programs));
 
         var repeated = WindowsIntegration.CreateLauncherShortcuts(config, slot, desktop, programs);
         Assert.Empty(repeated.Failures);
@@ -65,6 +67,8 @@ public sealed class LauncherShortcutTests
         Assert.Empty(moved.Paths);
         Assert.Equal((first, arguments, workingDirectory), ReadShortcut(registered.Paths[0]));
         Assert.Equal((first, arguments, Path.GetDirectoryName(config)), ReadShortcut(registered.Paths[1]));
+        Assert.True(WindowsIntegration.WithRegisteredLauncherShortcut(first, config,
+            shortcut => shortcut == registered.Paths[1], desktop, programs));
 
         var collision = File.ReadAllBytes(registered.Paths[0]);
         File.Delete(registered.Paths[0]);
@@ -78,6 +82,8 @@ public sealed class LauncherShortcutTests
         Assert.Equal(differentLink, File.ReadAllBytes(registered.Paths[0]));
 
         var otherConfig = MakeFile("다른 설정", "config.json");
+        Assert.False(WindowsIntegration.WithRegisteredLauncherShortcut(first, otherConfig,
+            _ => throw new InvalidOperationException("Unexpected shortcut dispatch."), desktop, programs));
         var kept = WindowsIntegration.CreateLauncherShortcuts(otherConfig, first, desktop, programs);
         Assert.Empty(kept.Paths);
         Assert.Contains(new LauncherShortcutFailure("start-menu", "shortcut-profile-conflict"), kept.Failures);

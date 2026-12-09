@@ -6,6 +6,7 @@ public sealed record LauncherUiPreferences(double TextScale = 1, bool HighContra
 {
     public bool HasSeenFirstRunGuide { get; init; }
     public bool KeepInTray { get; init; } = true;
+    public bool AutoApplyLauncherUpdate { get; init; }
     public bool HasSeenTrayNotice { get; init; }
     public int TrayCheckMinutes { get; init; } = 30;
     public bool AutoUpdateInstalledPrograms { get; init; }

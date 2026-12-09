@@ -157,6 +157,9 @@
 
 ### 에디션·설치본·CI
 
+- Portable 자체 업데이트의 보호된 staging cache는 인증 origin·프로필·플랫폼·서명된 Manifest digest에 결속한다. `request-signature-v1`은 Range를 서명하고 HTTP 206의 범위·응답 길이·validator는 수신 후 대조한다. HTTP 200·416 또는 validator가 변경된 경우 처음부터 받는다. 429 대기와 본문 재시도는 같은 파일의 전송 예산을 공유한다. 같은 후보의 TLS·HTTP 인증 실패는 자동 재시도하지 않고 카탈로그의 다음 추천을 계속 확인한다. 슬롯과 cache는 같은 볼륨을 사용하고 실제 여유 공간과 제품 저장 한도를 검사한다. 가용 용량이 부족하거나 확인할 수 없으면 쓰기 전에 중단하고 DT 설치와 사용자 데이터를 보존한다.
+- Windows portable의 **런처 업데이트 자동 적용**은 기본으로 꺼져 있다. 서명과 전체 파일 해시를 검증해 준비된 후보는 알림 영역의 유휴 세션에서만 적용한다. DT 런타임이 실행 중이거나 확인할 수 없는 경우 대기한다. 후보 확인 취소·시간 초과는 다음 확인에서 재시도하고, 후보 슬롯 손상이 확인되면 pending을 지우고 거부를 기록한다. 후보마다 자동 재시작을 한 번 기록하고 같은 설정을 가리키는 등록 바로가기를 사용한다. 기존 bootstrap의 시작 권한 조회와 trial 검증을 거친다.
+
 - 일반/개발자 GUI는 LauncherBuildInfo의 컴파일 에디션으로 결정한다. config/env/실행 옵션/파일명으로 바꾸지 않는다. Core clientProfile는 CLI/legacy 선택 호환용이며 서버 권한과 혼용하지 않는다.
 - General/Developer GUI의 obj/bin·assembly를 분리하고 아이콘 리소스 URI는 실제 assembly로 해석한다. 등록 프로필 role과 컴파일 에디션을 대조한다. 개발자 실행 파일은 조회·실행 전에 명시된 등록 설정의 프로필을 확인한다. 기존 역할 정보 없는 설정은 계속 사용하며 서버의 실제 grant를 따른다.
 - 에디션별 portable ZIP에는 해당 실행 파일 한 개를 담고 SHA-256을 기록한다. portable 실행 파일은 자체 runtime-host 진입점을 사용한다. 관리형은 MSI에 동봉한 일반 runtime-host를 사용하며, 자동 업데이트 패키지는 두 에디션 파일을 유지한다.

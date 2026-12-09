@@ -7,6 +7,7 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
     internal const int MaxAttempts = 6;
     internal static readonly TimeSpan RequestWaitBudget = TimeSpan.FromSeconds(180);
     internal static readonly HttpRequestOptionsKey<long> WaitGeneration = new("DistributionReadWaitGeneration");
+    internal static readonly HttpRequestOptionsKey<TransferBudget> PayloadBudget = new("DistributionReadPayloadBudget");
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly object gate = new();
     private readonly Dictionary<string, Window> windows = new(StringComparer.Ordinal);
@@ -18,6 +19,14 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
         internal long Generation;
         internal TimeSpan Until;
         internal TimeSpan WaitSinceProgress;
+    }
+
+    internal sealed class TransferBudget
+    {
+        private int attempts;
+        internal bool HasAttempt => attempts < MaxAttempts;
+        internal TimeSpan RemainingWait { get; set; } = RequestWaitBudget;
+        internal void StartAttempt() => attempts++;
     }
 
     internal void SetFileCount(int count)
@@ -45,7 +54,8 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
             if (!windows.TryGetValue(origin, out window!)) windows.Add(origin, window = new());
         }
 
-        var remainingBudget = RequestWaitBudget;
+        request.Options.TryGetValue(PayloadBudget, out var payload);
+        var remainingBudget = payload?.RemainingWait ?? RequestWaitBudget;
         for (var retry = 0; ; retry++)
         {
             long generation;
@@ -63,6 +73,7 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
                 var started = clock.GetTimestamp();
                 await Task.Delay(wait, clock, token);
                 remainingBudget -= clock.GetElapsedTime(started);
+                if (payload is not null) payload.RemainingWait = remainingBudget;
             }
 
             using var outgoing = new HttpRequestMessage(request.Method, request.RequestUri)
@@ -77,6 +88,7 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
             TimeSpan delay;
             try
             {
+                payload?.StartAttempt();
                 var response = await send(outgoing, token);
                 if (response.StatusCode != HttpStatusCode.TooManyRequests) return response;
                 using (response) delay = ReadDelay(response, clock.GetUtcNow()) ?? Fallback(retry);
@@ -87,7 +99,8 @@ internal sealed class DistributionReadRetry(Action<int>? report = null, TimeProv
             }
 
             token.ThrowIfCancellationRequested();
-            if (retry + 1 >= MaxAttempts || delay > remainingBudget) throw Exhausted(Seconds(delay));
+            if (retry + 1 >= MaxAttempts || payload?.HasAttempt == false || delay > remainingBudget)
+                throw Exhausted(Seconds(delay));
             int announce;
             lock (gate)
             {

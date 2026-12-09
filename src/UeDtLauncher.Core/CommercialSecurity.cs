@@ -310,7 +310,8 @@ public static class DetachedSignatureVerifier
         if (!signatureDocument.StartsWith('{'))
         {
             if (string.IsNullOrWhiteSpace(legacyPublicKeyPath)) return false;
-            ManifestSignatureVerifier.Verify(payload, signatureDocument, await File.ReadAllTextAsync(legacyPublicKeyPath, cancellationToken));
+            using var key = await DeviceAuthenticationDiagnostics.OpenPublicationKeyAsync(legacyPublicKeyPath, cancellationToken);
+            ManifestSignatureVerifier.Verify(payload, signatureDocument, key);
             return true;
         }
 
@@ -336,17 +337,15 @@ public static class DetachedSignatureVerifier
         if (!string.Equals(candidate.Algorithm, "ECDSA-P256-SHA256", StringComparison.Ordinal))
             throw new CryptographicException("Detached signature algorithm is not supported.");
         var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(key => key.KeyId.Equals(candidate.KeyId, StringComparison.Ordinal));
-        if (config.SchemaVersion == 3)
+        if (trusted is null)
         {
-            if (trusted is null) throw new SigningKeyMismatchException();
-            using var key = DeviceAuthenticationDiagnostics.OpenPublicationKey(trusted);
-            ManifestSignatureVerifier.Verify(payload, candidate.Signature, key);
+            if (config.SchemaVersion == 3) throw new SigningKeyMismatchException();
+            throw new CryptographicException($"Detached signature keyId is not trusted: {candidate.KeyId}.");
         }
-        else
-        {
-            if (trusted is null) throw new CryptographicException($"Detached signature keyId is not trusted: {candidate.KeyId}.");
-            ManifestSignatureVerifier.Verify(payload, candidate.Signature, await File.ReadAllTextAsync(trusted.PublicKeyPath, cancellationToken));
-        }
+        using var verifier = config.SchemaVersion == 3
+            ? DeviceAuthenticationDiagnostics.OpenPublicationKey(trusted)
+            : await DeviceAuthenticationDiagnostics.OpenPublicationKeyAsync(trusted.PublicKeyPath, cancellationToken);
+        ManifestSignatureVerifier.Verify(payload, candidate.Signature, verifier);
         return true;
     }
 }
