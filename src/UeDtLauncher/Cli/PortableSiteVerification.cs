@@ -1,18 +1,72 @@
 using System.Text.RegularExpressions;
+using System.Runtime.Versioning;
 
 namespace UeDtLauncher;
 
 public static partial class Program
 {
+    private static bool MatchesUpdateBuild(string version, string commit) =>
+        Version.TryParse(version, out var parsed) && parsed.Build >= 0 && parsed.Revision < 0 &&
+        parsed.ToString() == version && Regex.IsMatch(commit, @"\A[a-f0-9]{40}\z") &&
+        LauncherBuildInfo.Version == version + "+" + commit;
+
+    private static async Task<int> RunUpdateCheckAsync(string[] args)
+    {
+        if (args is ["--help"] or ["-h"])
+        {
+            MachineStdout().WriteLine("update-check --expect <버전> --commit <커밋> --config <설정>");
+            return 0;
+        }
+
+        var logPath = "-";
+        var rc = 2;
+        string? activeVersion = null;
+        if (args is ["--expect", var version, "--commit", var commit, "--config", var configPath] &&
+            Path.IsPathFullyQualified(configPath) && MatchesUpdateBuild(version, commit) &&
+            Environment.ProcessPath is { } executable)
+        {
+            try
+            {
+                rc = 7;
+                var directory = Directory.CreateTempSubdirectory("uedt-update-");
+                logPath = Path.Combine(directory.FullName, "verify.log");
+                using var log = File.CreateText(logPath);
+                var executableDirectory = Path.GetDirectoryName(executable)!;
+                var slot = LauncherSlotPaths.Find(executableDirectory);
+                var bootstrap = Path.Combine(slot?.Bootstrap ?? executableDirectory, Path.GetFileName(executable));
+                rc = await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log,
+                    slot is null ? null : executable, checkLinuxPaths: true);
+                await log.WriteLineAsync($"update-check rc={rc}");
+                if (rc == 0) activeVersion = version;
+            }
+            catch (Exception error) when (LauncherUpdateStartup.Expected(error))
+            {
+                rc = 7;
+                CliErrors.Write(Console.Error, error);
+            }
+        }
+        var stage = rc switch { 2 => "input", 3 => "config", 4 => "path", 5 => "active", 6 => "doctor", _ => "log" };
+        MachineStdout().WriteLine(rc == 0
+            ? $"OK active={activeVersion} doctor=ok log={logPath}"
+            : $"FAIL stage={stage} rc={rc} log={logPath}");
+        return rc;
+    }
+
     private static async Task<int> VerifyPortableSiteAsync(string[] args, bool verify)
     {
         if (args is not [var bootstrap, var configPath, var version, var commit] ||
             !Path.IsPathFullyQualified(bootstrap) || !Path.IsPathFullyQualified(configPath) ||
-            !Version.TryParse(version, out var parsed) || parsed.Build < 0 || parsed.Revision >= 0 ||
-            parsed.ToString() != version || !Regex.IsMatch(commit, @"\A[a-f0-9]{40}\z") ||
-            LauncherBuildInfo.Edition != LauncherEdition.General || LauncherBuildInfo.Version != version + "+" + commit)
+            !MatchesUpdateBuild(version, commit) || LauncherBuildInfo.Edition != LauncherEdition.General)
             return 2;
 
+        var rc = await CheckPortableSiteAsync(bootstrap, configPath, version, commit, verify, Console.Error);
+        if (rc == 0 && verify) MachineStdout().WriteLine($"active={version} doctor=ok");
+        return rc;
+    }
+
+    private static async Task<int> CheckPortableSiteAsync(string bootstrap, string configPath, string version,
+        string commit, bool verify, TextWriter diagnostics, string? invokedSlot = null, bool checkLinuxPaths = false)
+    {
         var stage = 3;
         try
         {
@@ -21,6 +75,12 @@ public static partial class Program
             if (!string.Equals(Path.GetFileName(bootstrap), update.ExecutableName, StringComparison.Ordinal) ||
                 !File.Exists(bootstrap) || LauncherSlotPaths.Find(root) is not null || LauncherUpdateStartup.IsManagedRoot(root))
                 return stage;
+            if (checkLinuxPaths && OperatingSystem.IsLinux())
+            {
+                stage = 4;
+                CheckLinuxUpdatePath(bootstrap, configPath);
+                stage = 3;
+            }
             var config = await LoadClientConfigAsync(configPath, readOnly: true);
             LauncherBuildInfo.RequireGuiRegistration(config);
             if (!PortableLauncherUpdate.Eligible(config) || config.TargetPlatform != LauncherBuildInfo.Platform)
@@ -31,10 +91,11 @@ public static partial class Program
                 var failures = update.InspectWindowsUpdateFolders();
                 if (failures.Length != 0)
                 {
-                    Console.Error.WriteLine(LauncherUpdateFolderFailure.Format(failures));
+                    diagnostics.WriteLine(LauncherUpdateFolderFailure.Format(failures));
                     return stage;
                 }
             }
+            if (checkLinuxPaths) stage = 4;
             using var paths = update.BindProtectedPaths(config, configPath);
             if (!verify) return 0;
             stage = 5;
@@ -43,7 +104,8 @@ public static partial class Program
             {
                 var state = update.ReadState();
                 if (state.Active is not { } active || active.Version != version || state.Pending is not null ||
-                    state.Trial is not null || !update.IsCommitted(state.AcceptedAttempt ?? "", active))
+                    state.Trial is not null || !update.IsCommitted(state.AcceptedAttempt ?? "", active) ||
+                    invokedSlot is not null && !SafePath.FileSystemComparer.Equals(invokedSlot, update.Executable(active)))
                     return stage;
                 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
                 var build = await update.VerifySlotAsync(config, active, deadline.Token);
@@ -53,21 +115,56 @@ public static partial class Program
                 var report = await LauncherDoctor.RunAsync(configPath, online: true, cancellationToken: deadline.Token);
                 if (!report.Healthy || !report.Checks.Any(check => check.Name == "catalog-online" && check.Success))
                 {
-                    Console.Error.WriteLine(DoctorPresentation.FormatText(report));
+                    diagnostics.WriteLine(DoctorPresentation.FormatText(report));
                     return stage;
                 }
                 var final = update.ReadState();
                 if (final.Active != active ||
                     final.AcceptedAttempt != state.AcceptedAttempt || final.Pending is not null || final.Trial is not null)
                     return 5;
-                MachineStdout().WriteLine($"active={active.Version} doctor=ok");
                 return 0;
             }
         }
+        catch (LauncherUpdateAncestorException error)
+        {
+            diagnostics.WriteLine(error.Message);
+            return stage;
+        }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is OperationCanceledException)
         {
-            CliErrors.Write(Console.Error, error);
+            CliErrors.Write(diagnostics, error);
             return stage;
         }
     }
+
+    [SupportedOSPlatform("linux")]
+    private static void CheckLinuxUpdatePath(string bootstrap, string configPath)
+    {
+        var owner = RuntimeIdentities.Current().Owner;
+        foreach (var path in new[] { bootstrap, configPath })
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists || file.LinkTarget is not null ||
+                (File.GetUnixFileMode(file.FullName) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+                throw new UnauthorizedAccessException("설정과 런처 파일의 권한을 확인하세요.");
+            var folder = file.Directory!;
+            for (var entry = folder; entry is not null; entry = entry.Parent)
+            {
+                var actual = RuntimeIdentities.DirectoryOwner(entry.FullName);
+                var mode = File.GetUnixFileMode(entry.FullName);
+                var writes = mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite);
+                if (writes != 0 && !(entry != folder && actual == "0" && (mode & UnixFileMode.StickyBit) != 0))
+                {
+                    var bits = writes == UnixFileMode.OtherWrite ? "o-w" : writes == UnixFileMode.GroupWrite ? "g-w" : "go-w";
+                    var quoted = "'" + entry.FullName.Replace("'", "'\\''") + "'";
+                    var command = $"chmod {bits} -- {quoted}";
+                    throw new LauncherUpdateAncestorException($"공유 쓰기 폴더 {quoted} · {(actual == owner ? command : "관리자에게 요청: " + command)}");
+                }
+                if (actual != owner && actual != "0")
+                    throw new UnauthorizedAccessException($"업데이트 폴더의 소유자를 확인하세요 · {entry.FullName}");
+            }
+        }
+    }
+
+    private sealed class LauncherUpdateAncestorException(string message) : IOException(message);
 }

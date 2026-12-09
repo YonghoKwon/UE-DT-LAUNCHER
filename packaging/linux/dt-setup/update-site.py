@@ -102,6 +102,13 @@ def pinned_parent(path, for_change):
         for part in (*path.parts[1:-1], None):
             if for_change:
                 info = os.fstat(fd)
+                if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+                    permission = "go-w" if info.st_mode & 0o022 == 0o022 else (
+                        "o-w" if info.st_mode & 0o002 else "g-w")
+                    command = "chmod {} -- {}".format(permission, shlex.quote(str(current)))
+                    raise UpdateError("공유 쓰기 상위 폴더 {} · {}".format(
+                        shlex.quote(str(current)),
+                        command if info.st_uid == os.getuid() else "관리자에게 요청: " + command))
                 require(info.st_uid in (0, os.getuid()) and
                         (not info.st_mode & 0o022 or info.st_mode & stat.S_ISVTX),
                         "상위 폴더 소유자와 쓰기 권한을 확인하세요. {} · 확인: ls -ld -- {}".format(
@@ -293,7 +300,8 @@ class SiteUpdate:
                 "진행 중인 설치 기록이 있습니다. 반영 재개 또는 결과 확인을 실행하세요.")
         if not exists(self.stage):
             self.upload_permissions()
-            self.server_before()
+            if self.state["completed"] < 3:
+                self.server_before()
         bundle = self.prepare_bundle()
         current = self.selection(False)
         self.verify_active(current, bundle)
@@ -541,6 +549,30 @@ class SiteUpdate:
                 safe_path(manifest, missing_ok=allow_missing) is not None and
                 str(VERSIONS / ("release-" + digest(manifest))) == expected)
 
+    def recorded_previous_config(self):
+        previous = Path(self.state["previous_config"])
+        with pinned_parent(previous, True) as parent:
+            parent_info = os.fstat(parent)
+            require(parent_info.st_uid == os.getuid() and not parent_info.st_mode & 0o022,
+                    "직전 설정 폴더의 소유권과 권한을 확인하세요.")
+
+            def read_file(name):
+                fd = os.open(name, os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY, dir_fd=parent)
+                with os.fdopen(fd, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+                    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                            info.st_nlink == 1 and not info.st_mode & 0o022,
+                            "직전 설정과 매니페스트의 소유권과 권한을 확인하세요.")
+                    return stream.read()
+
+            manifest_hash = hashlib.sha256(read_file("SHA256SUMS")).hexdigest()
+            require(str(VERSIONS / ("release-" + manifest_hash)) == self.state["previous"],
+                    "직전 설정의 매니페스트와 활성 게시본이 다릅니다.")
+            original = read_file(previous.name)
+        require(hashlib.sha256(original).hexdigest() == self.state["previous_config_sha"],
+                "진행 기록의 직전 설정이 변경됐습니다.")
+        return original
+
     def launcher_inputs(self, allow_shared_write=False):
         launchers = {}
         for platform in PLATFORMS:
@@ -582,19 +614,12 @@ class SiteUpdate:
             require(candidate == self.state.get("candidate"), "승인 번들과 진행 기록의 후보 게시본이 다릅니다.")
             self.check_stage()
             if self.args.site_values is not None:
-                previous = self.args.previous_config
-                require(self.matches_previous_config(previous, self.state["previous"]) and
-                        digest(previous) == self.state["previous_config_sha"], "진행 기록의 직전 설정이 변경됐습니다.")
+                self.recorded_previous_config()
             return self.bundle
         require(self.state["completed"] < 4, "완료 기록에 필요한 반영 폴더가 없습니다.")
         self.check_upload_sidecar(allow_shared_write=True)
         launchers = self.launcher_inputs(allow_shared_write=True)
-        previous = Path(self.state["previous_config"])
-        require(self.matches_previous_config(previous, self.state["previous"]),
-                "직전 설정의 매니페스트와 활성 게시본이 다릅니다.")
-        original = previous.read_bytes()
-        require(hashlib.sha256(original).hexdigest() == self.state["previous_config_sha"],
-                "선택한 직전 설정이 변경됐습니다.")
+        original = self.recorded_previous_config()
         config = json.loads("\n".join(line for line in original.decode("utf-8").splitlines()
                                       if not line.lstrip().startswith("#")))
         require(config.get("operatorUser", self.user.pw_name) == self.user.pw_name,
@@ -968,7 +993,8 @@ class SiteUpdate:
     def apply(self):
         if self.state["completed"] < 4 and not exists(self.stage):
             self.step(STEPS[1], self.upload_permissions, show=False)
-            self.step(STEPS[2], self.server_before, show=False)
+            if self.args.site_values is None or self.state["completed"] < 3:
+                self.step(STEPS[2], self.server_before, show=False)
         bundle = self.step(STEPS[3], self.prepare_bundle, show=False)
         if self.state["completed"] == 9:
             self.begin_changes()

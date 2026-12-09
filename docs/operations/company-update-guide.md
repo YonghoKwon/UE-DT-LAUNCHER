@@ -1,81 +1,28 @@
 # 서버와 portable 런처 반영
 
-빌드 담당자는 승인된 커밋에서 공개 `UPDATE-GUIDE-<버전>.md`를 생성합니다. 장비 값 파일을 함께 주면 회사용 `COMPANY-UPDATE-<버전>.md`와 장비별 JSON이 별도 보호 폴더에 저장됩니다. 승인 버전과 커밋, 파일별 크기·해시, 서버 도구 준비용 Bash 블록은 생성한 가이드를 사용하세요. [로컬 빌드와 합성 값 파일](../development/company-release.md#장비-값이-포함된-가이드-만들기)
+빌드 담당자는 승인 커밋과 실제 자산으로 공개 `UPDATE-GUIDE-<버전>.md`를 생성합니다. 비공개 장비 값을 사용하면 같은 구조의 `COMPANY-UPDATE-<버전>.md` 한 파일을 별도 보호 폴더에 저장합니다. [가이드 생성 절차](../development/company-release.md#장비-값이-포함된-가이드-만들기)
 
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요. 직접 로그인하거나 계정 전환 명령 `su - <계정>`을 단독으로 실행하고 운영 계정의 홈에서 작업합니다.
-
-| 순서 | 담당자와 실행 위치 | 완료 조건 |
+| 장 | 담당자와 실행 위치 | 완료 조건 |
 |---|---|---|
-| 1. 반입 | 전송 담당자, 승인 자산 폴더와 FTP | 통합 SHA-256 확인, 서버 번들과 OS별 ZIP·메타데이터 반입 |
-| 2. 사전 확인 | 비root 서버 운영 계정, Bash | `preflight` 성공과 로그, 관리자 검토 대상 확인 |
-| 3. 반영 | 같은 운영 계정, 대화형 Bash | 버전·대상 확인과 승인, 키 백업, 반영 성공 |
-| 4. 결과 확인 | 같은 운영 계정, Bash | `verify` 성공과 로그 |
-| 5. Linux | 등록 계정, 로그인 셸 | `OK active=… doctor=ok log=…` |
-| 6. Windows PC1 → PC2 | 각 PC의 등록 사용자, Windows PowerShell 5.1 | 각 PC에서 `OK active=… doctor=ok log=…` |
-| 7. 현장 확인 | 각 장비 담당자, 실제 앱 | 실행과 스트리밍 확인, 결과·시각·로그 기록 |
-| 8. 정리 | 서버 운영 계정 | 점검 로그 정리 결과 확인 |
-
-## 1. 받을 파일과 FTP 전송
-
-자산 폴더에서 `sha256sum --strict --check SHA256SUMS.txt`로 승인 채널의 통합 해시를 확인합니다. 서버 번들·해시와, 두 OS 자체 업데이트 ZIP·각각의 `.release.json`을 운영 계정의 승인 반입 위치에 FTP 바이너리 모드로 올립니다. 승인 ZIP을 각 장비에도 전달하세요. 해시 확인에 실패하면 승인 원본에서 다시 받습니다.
-
-운영 계정만 쓰는 디렉터리에 번들을 두고 생성된 가이드의 도구 준비 블록을 실행합니다. 블록은 번들의 승인 해시와 내부 목록을 대조하고 운영 계정 홈에 고정된 도구 폴더를 준비합니다. 해당 가이드의 명령에는 그 도구 폴더가 지정되어 있습니다.
-
-## 2. 서버 반영 전 상태 확인
-
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
-
-생성 가이드의 `python3 -I -B …/update-site.py preflight --site-values "$HOME/uedt-server-values.json"`을 실행합니다. 운영 계정, 승인 번들, 직전 설정과 활성 게시본을 확인합니다. 등록 상태 표의 **관리자 검토 대상**은 관리자에게 전달하세요. 마지막 줄의 ✅와 로그를 확인합니다. ❌이면 먼저 실패 단계를 확인합니다.
-
-`server.previousConfig`를 비워 두면 활성 게시본과 매니페스트가 일치하는 직전 승인 설정 한 개를 찾습니다. 후보 경로는 점검 로그에서 확인합니다. 후보가 없거나 여러 개면 운영 담당자가 승인된 직전 설정의 절대 경로를 지정합니다.
+| 1. 패키징 서버 업데이트 | 비root 운영 계정의 Bash | FTP 바이너리 반입, 값 세팅, 도구 준비, preflight·apply·verify 성공 |
+| 2. 패키징 서버 초기 세팅 | 운영 계정의 Bash와 nginx 관리자 터미널 | 승인 번들 설치, nginx 인계와 공개·loopback 확인 |
+| 3. 런처 Linux 업데이트 | 등록 계정의 로그인 Bash | 기존 런처에서 활성판 확인 및 온라인 진단 성공 |
+| 4. 런처 Linux 처음 세팅 | 새 PC 사용자의 Bash | 승인 ZIP 설치, 등록, 온라인 진단과 실행 |
+| 5. 런처 Windows 업데이트 | 등록 사용자와 Windows PowerShell 5.1 | 트레이에서 준비 및 재시작, 활성판과 온라인 진단 성공 |
+| 6. 런처 Windows 처음 세팅 | 새 PC 사용자와 Windows PowerShell 5.1 | 승인 ZIP 배치, 등록과 바로가기, 연결·실행 확인 |
+| 7. 주의사항 | 각 장비 담당자 | 승인 해시, 접근·입력·로그 보호, 실제 DT 동작 확인 |
 
 ## 서버 한 줄 반영
 
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
+생성 가이드 1장을 사용합니다. 새 SSH 세션에서 값 세팅 블록을 실행한 뒤 도구를 준비합니다. 사전 점검이 출력한 **관리자 검토 대상**을 전달하세요. `apply` 한 줄을 단독 실행하고 버전·해시·대상을 대조한 뒤 승인합니다. 화면이 요청할 때만 키 백업 암호를 입력합니다. 완료 후 암호화한 키 백업을 승인된 외부 저장소에 보관하고 `verify`의 실행 서비스와 OS별 권장판 확인 결과를 기록하세요.
 
-생성 가이드의 `python3 -I -B …/update-site.py apply --site-values "$HOME/uedt-server-values.json"` 한 줄만 실행합니다. 미리보기에서 버전과 대상 확인 후 승인하고, 화면이 요청할 때 키 백업 암호를 입력합니다. 키 확인에서 암호를 다시 요청할 수 있습니다. 마지막 결과와 로그를 확인하고 암호화한 키 백업을 승인된 외부 저장소에 보관합니다. 중단되면 같은 값 파일과 진행 기록을 보존하고 로그에 나온 원인을 확인합니다.
+직전 설정을 생략하면 처음에 매니페스트가 일치하는 설정 하나를 찾습니다. 후보 개수가 다르면 로그의 후보와 승인 설정을 대조합니다. 반영을 재개하거나 결과를 확인할 때는 단계 기록에 결속된 설정과 해시를 재검증합니다. 원복은 운영 책임자가 승인한 뒤 [서버 원복 절차](server.md#업데이트와-원복)로 진행합니다.
 
-## 4. 서버 반영 후 상태 확인
+## Linux와 Windows 런처 확인
 
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
+[Linux 업데이트](../clients/linux.md#런처-업데이트)에서 첫 실행 종료 코드가 0이면 다시 실행합니다. [Windows 업데이트](../clients/windows.md#반영-확인)에서는 트레이 **새 버전 확인**, **완전 종료**, 같은 바로가기 재시작 순서로 적용합니다. 생성 가이드의 해당 장에서 기본 런처와 등록 설정 경로를 사용하세요. 기본 런처의 `--active-launcher-path --config`가 돌려준 검증된 실행 파일에서 `update-check`를 실행합니다.
 
-생성 가이드의 `python3 -I -B …/update-site.py verify --site-values "$HOME/uedt-server-values.json"`을 실행합니다. ✅와 로그 경로를 확인한 뒤 다음 장비로 이동합니다. 이 단계는 활성 게시본, 실행 서비스, 양 OS 권장판과 PC 권한을 대조합니다.
-
-## 5. Linux 런처
-
-등록 계정으로 직접 로그인하거나 `su - <계정>`으로 전환하세요. 승인된 Linux ZIP과 해시를 확인하고 ZIP을 계정 홈의 새 `uedt-linux-release` 폴더에 풉니다. 생성한 `uedt-linux-values.json`은 등록 계정의 홈에 둡니다.
-
-```bash
-"$HOME/uedt-linux-release/uedt-update" --apply --verify --site-values "$HOME/uedt-linux-values.json"
-```
-
-기존 등록 런처를 두 번 호출해 준비 후 다음 시작에서 후보를 확인하고, 검증된 활성판과 온라인 진단 결과를 보고합니다. `FAIL stage=… rc=… log=…`이면 표시된 단계와 로그를 확인합니다. 로그를 만들기 전에 중단한 경우 `log=-`와 stderr 안내를 확인하세요. [Linux 지원 경로와 실패 처리](../clients/linux.md#런처-업데이트)
-
-## 6. Windows PC1 → PC2
-
-각 PC의 등록 바로가기에서 런처를 열고 트레이의 **새 버전 확인**을 누릅니다. 준비 완료 후 **완전 종료**하고 같은 바로가기를 다시 엽니다. 승인된 일반용 ZIP을 새 폴더에 풀고 해당 폴더에서 Windows PowerShell 5.1을 엽니다. 생성 가이드의 해당 PC 확인 줄을 실행합니다. [확인 인수와 결과](../clients/windows.md#반영-확인)
-
-회사 가이드의 Windows 확인 줄은 장비 값에 지정한 기본 EXE와 등록 설정의 절대 경로를 사용합니다. 계정 값을 비운 경우 현재 로그인 계정과 등록 설정의 소유자가 일치해야 합니다. 직접 교체 블록은 같은 경로와 계정, 승인 ZIP 해시를 사용합니다.
-
-`FAIL stage=acl`이면 표시된 로그를 관리자에게 전달합니다. 관리자는 [서버형 PC 준비 도구](../clients/windows.md#서버형-pc에서-관리자-조치)로 승인 ZIP과 대상 경로를 확인합니다. 사용자 권한으로 같은 등록 바로가기를 다시 시작하고 확인을 반복하세요. PC1에서 성공한 뒤 PC2를 진행합니다.
-
-## 7. 현장 확인
-
-각 장비의 활성판과 온라인 진단 로그를 기록합니다. 승인된 DT 앱을 실제로 시작하고 화면과 스트리밍, 장시간 동작을 확인하세요. 실패·확인 지연은 시도 ID, 앱 종료 코드와 로그 경로를 남깁니다. 다음 장비는 실패 원인을 확인한 후 진행합니다.
-
-## 8. 점검 로그 정리
-
-운영 계정 홈에서 점검 기록 보존을 확인한 뒤 실행합니다.
-
-```bash
-"$HOME/bin/uedt-clean-logs"
-```
-
-결과 줄의 이동·삭제 수와 보관 위치를 확인합니다. 기본값은 최근 20개이며 `--keep 30`처럼 바꿀 수 있습니다. 반영 기록, 번들과 키 백업은 보존하세요. 실패하면 운영 계정 홈과 점검 로그 폴더의 권한을 확인합니다.
-
-## 서버 원복
-
-운영 책임자의 승인을 받아 생성 가이드의 `rollback` 명령을 운영 계정 홈에서 실행합니다. 결과 줄과 로그에서 이전 게시본 및 서비스 일치를 확인합니다. 다시 반영할 때는 사용할 진행 기록과 키 백업을 운영 책임자와 확인합니다.
+`OK active=… doctor=ok log=…`이면 승인 버전과 온라인 점검이 확인됐습니다. `FAIL stage=… rc=… log=…`이면 그 단계의 로그를 확인하고 다음 장비 진행을 멈춥니다. 공용 경로의 폴더 권한은 해당 소유자 또는 관리자가 확인하세요. 최초 설치는 2·4·6장과 [PC 등록](../enrollment.md#portable-등록)을 따릅니다.
 
 ## 자동 업데이트 실패 시 직접 교체
 
@@ -123,7 +70,7 @@ function Read-LauncherBuild($Exe, $Name) {
     $Err = Join-Path $Work "$Name.err.log"
     $Process = Start-Process -FilePath $Exe -ArgumentList '--build-info' -Wait -PassThru -RedirectStandardOutput $Out -RedirectStandardError $Err
     if ($Process.ExitCode -ne 0) { throw "$Name --build-info 실패. $Err" }
-    Get-Content -Raw -LiteralPath $Out | ConvertFrom-Json
+    Get-Content -Raw -LiteralPath $Out -Encoding UTF8 | ConvertFrom-Json
 }
 function Assert-LauncherClosed {
     if (Get-Process -Name 'UeDtLauncher','UeDtLauncher.Developer' -ErrorAction SilentlyContinue) { throw '런처가 실행 중입니다. 트레이에서 완전 종료하세요.' }

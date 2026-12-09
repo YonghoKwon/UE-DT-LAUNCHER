@@ -1,0 +1,234 @@
+"""Copyable operator blocks used by the public and private rollout guides."""
+
+import shlex
+
+
+WRITE_VALUES = """import json, os, pwd, re, sys, tempfile
+from pathlib import Path
+name, target = sys.argv[1:3]
+values = dict(item.split("=", 1) for item in sys.argv[3:])
+if values.get("previousConfig") == "":
+    del values["previousConfig"]
+account = pwd.getpwuid(os.getuid())
+home = Path(account.pw_dir)
+def require(ok, message):
+    if not ok:
+        sys.exit(message)
+require(os.getuid() == os.geteuid() != 0 and account.pw_name == values.get("account")
+        and re.fullmatch(r"[a-z_][a-z0-9_.-]{0,63}", account.pw_name)
+        and str(home) == os.environ.get("HOME") and home.resolve() == home
+        and home.stat().st_uid == os.getuid() and not home.stat().st_mode & 0o022,
+        "지정한 비root 계정의 로그인 홈에서 실행하세요.")
+version_pattern = r"(?:0|[1-9][0-9]{0,8})(?:[.](?:0|[1-9][0-9]{0,8})){2}"
+for field, pattern in (("version", version_pattern),
+                       ("previousVersion", version_pattern),
+                       ("sha256", r"[a-f0-9]{64}"), ("commit", r"[a-f0-9]{40}")):
+    if field in values:
+        require(re.fullmatch(pattern, values[field]), field + " 형식을 확인하세요.")
+required = ("archive",) if name == "server" else ("launcher", "config")
+for field in required + (("previousConfig",) if "previousConfig" in values else ()):
+    value = values.get(field, "")
+    path = Path(value)
+    require(path.is_absolute() and path.resolve() == path and path.is_file() and ".." not in path.parts
+            and not any(ord(char) < 32 or ord(char) == 127 for char in value),
+            field + "의 실제 절대 파일 경로를 확인하세요.")
+path = home / target
+fd, temporary = tempfile.mkstemp(prefix="." + target + ".", dir=str(home))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as output:
+        json.dump({"schemaVersion": 1, name: values}, output, ensure_ascii=False)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(temporary, str(path))
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+print("OK values=" + str(path))
+"""
+
+
+READ_VALUES = """import json, os, pwd, re, stat, sys
+from pathlib import Path
+name, target, version, fingerprint = sys.argv[1:]
+try:
+    fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_uid != os.getuid() or info.st_nlink != 1):
+            raise ValueError()
+        data = json.loads(stream.read(32768).decode("utf-8"))
+    value = data[name]
+    account = pwd.getpwuid(os.getuid())
+    field = "sha256" if name == "server" else "commit"
+    if (data["schemaVersion"] != 1 or value["version"] != version or value[field] != fingerprint
+            or value["account"] != account.pw_name or os.getuid() == 0 or os.getuid() != os.geteuid()
+            or os.environ.get("HOME") != account.pw_dir):
+        raise ValueError()
+    fields = ("archive",) if name == "server" else ("launcher", "config")
+    for key in fields:
+        path = Path(value[key])
+        if (not path.is_absolute() or path.resolve() != path or not path.is_file()
+                or re.search(r"[\\x00-\\x1f\\x7f]", value[key])):
+            raise ValueError()
+    print("\\n".join(value[key] for key in fields))
+except (OSError, ValueError, TypeError, KeyError):
+    sys.exit(1)
+"""
+
+
+LINUX_PATH_GUARD = """import os, shlex, stat, sys
+from pathlib import Path
+launcher, config = map(Path, sys.argv[1:])
+uid = os.geteuid()
+for path in (launcher, config):
+    for folder in reversed(path.parents):
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            sys.exit("링크 없는 상위 폴더를 확인하세요 · " + str(folder))
+        bits = info.st_mode & 0o022
+        if bits and not (folder != path.parent and info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
+            mode = {0o002: "o-w", 0o020: "g-w", 0o022: "go-w"}[bits]
+            command = "chmod " + mode + " -- " + shlex.quote(str(folder))
+            sys.exit("공유 쓰기 폴더 " + shlex.quote(str(folder)) + " · "
+                     + (command if info.st_uid == uid else "관리자에게 요청: " + command))
+        if info.st_uid not in (0, uid):
+            sys.exit("상위 폴더 소유자를 확인하세요 · " + str(folder))
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in ((uid,) if path == config else (0, uid))
+            or info.st_mode & 0o022 or info.st_nlink != 1):
+        sys.exit("파일 소유자와 권한을 확인하세요 · " + str(path))
+if not os.access(str(launcher), os.X_OK):
+    sys.exit("런처 실행 권한을 확인하세요 · " + str(launcher))
+"""
+
+
+def values_block(name, approved, site):
+    values = dict(approved)
+    if site:
+        values.update(site)
+        assignments = {key: shlex.quote(value) for key, value in values.items()}
+    else:
+        assignments = {key: shlex.quote(value) for key, value in values.items()}
+        assignments["account"] = '"$(id -un)"'
+        if name == "server":
+            assignments.update(archive='"$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"', previousConfig="''")
+        else:
+            assignments.update(launcher='"$HOME/uedt-launcher/UeDtLauncher"',
+                               config='"$HOME/uedt-launcher/launcher.config.json"')
+    target = "uedt-{}-values.json".format(name)
+    fields = " ".join('"{}=${}"'.format(key, key) for key in assignments)
+    return "\n".join(["(", "  set -eu", "  umask 077"] +
+                     ["  {}={}".format(key, value) for key, value in assignments.items()] +
+                     ["  python3 -I -B - {} {} {} <<'UEDT_VALUES'".format(name, target, fields),
+                      WRITE_VALUES.rstrip(), "UEDT_VALUES", ")"])
+
+
+def read_values(name, version, fingerprint, variable):
+    path = '"$HOME/uedt-{}-values.json"'.format(name)
+    return """  {}=$(python3 -I -B - {} {} '{}' '{}' <<'UEDT_VALUES'
+{}UEDT_VALUES
+  ) || {{ printf '%s\\n' '값 세팅 블록부터 실행'; exit 2; }}""".format(
+        variable, name, path, version, fingerprint, READ_VALUES)
+
+
+def linux_update(version, commit):
+    return """(
+  set +e
+  set -o pipefail
+  umask 077
+{}
+  launcher=${{values%%$'\\n'*}}
+  config=${{values#*$'\\n'}}
+  if ! python3 -I -B - "$launcher" "$config" <<'UEDT_PATHS'
+{}UEDT_PATHS
+  then
+    printf 'FAIL stage=launcher rc=1 log=-\\n'
+    exit 1
+  fi
+  log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ printf 'FAIL stage=log rc=1 log=-\\n'; exit 1; }}
+  for stage in run1 run2; do
+    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
+    statuses=("${{PIPESTATUS[@]}}")
+    rc=${{statuses[0]}}
+    if (( rc != 0 )); then printf 'FAIL stage=%s rc=%s log=%s\\n' "$stage" "$rc" "$log"; exit "$rc"; fi
+    if (( statuses[1] != 0 )); then printf 'FAIL stage=log rc=%s log=%s\\n' "${{statuses[1]}}" "$log"; exit "${{statuses[1]}}"; fi
+  done
+  active=$("$launcher" --active-launcher-path --config "$config" 2>>"$log")
+  rc=$?
+  if (( rc == 0 )) && [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" ]]; then
+    "$active" update-check --expect '{}' --commit '{}' --config "$config" 2>>"$log"
+    exit $?
+  fi
+  (( rc != 0 )) || rc=1
+  printf 'FAIL stage=active-path rc=%s log=%s\\n' "$rc" "$log"
+  exit "$rc"
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, version, commit)
+
+
+WINDOWS_UPDATE = r"""& {
+    if (!$UedtUpdate -or $UedtUpdate.Version -cne '{{VERSION}}' -or $UedtUpdate.Commit -cne '{{COMMIT}}') {
+        '값 세팅 블록부터 실행'
+        return
+    }
+    $ErrorActionPreference = 'Stop'
+    $stage = 'input'
+    $rc = 1
+    $log = '-'
+    $oldEncoding = $env:UE_DT_OUTPUT_ENCODING
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $configHandle = $null
+    try {
+        if ($identity.Name -ine $UedtUpdate.Account) { throw '등록한 Windows 계정으로 로그인하세요.' }
+        foreach ($path in @($UedtUpdate.Launcher, $UedtUpdate.Config)) {
+            if ($path -notmatch '^[A-Za-z]:[\\/]' -or $path -match '["\p{Cc}]') { throw '실제 로컬 절대 경로를 지정하세요.' }
+            $file = Get-Item -LiteralPath $path -Force
+            if ($file.PSIsContainer) { throw '파일 경로를 확인하세요.' }
+            for ($entry = $file; $entry; $entry = $(if ($entry -is [IO.FileInfo]) { $entry.Directory } else { $entry.Parent })) {
+                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '링크 없는 경로를 지정하세요.' }
+            }
+        }
+        if ((Get-Acl -LiteralPath $UedtUpdate.Config).GetOwner([Security.Principal.SecurityIdentifier]) -ne $identity.User) {
+            throw '등록 설정 파일의 소유자를 확인하세요.'
+        }
+        $configHandle = [IO.File]::Open($UedtUpdate.Config, 'Open', 'Read', 'Read')
+        $stage = 'log'
+        $dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('uedt-update-' + [guid]::NewGuid().ToString('N'))
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity.User, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        [void][IO.Directory]::CreateDirectory($dir, $acl)
+        $log = Join-Path $dir 'active.err.log'
+        $out = Join-Path $dir 'active.stdout'
+        $env:UE_DT_OUTPUT_ENCODING = 'utf-8'
+        $cfg = '"' + $UedtUpdate.Config + '"'
+        $stage = 'active-path'
+        $p = Start-Process -FilePath $UedtUpdate.Launcher -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+        $rc = $p.ExitCode
+        $active = Get-Content -Encoding UTF8 -LiteralPath $out
+        if ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
+            !(Test-Path -LiteralPath $active -PathType Leaf)) { throw '검증된 활성 런처를 찾지 못했습니다.' }
+        $stage = 'verify'
+        $log = Join-Path $dir 'verify.err.log'
+        $out = Join-Path $dir 'verify.stdout'
+        $p = Start-Process -FilePath $active -ArgumentList "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+        $rc = $p.ExitCode
+        $line = Get-Content -Encoding UTF8 -LiteralPath $out | Select-Object -Last 1
+        if (($rc -eq 0 -and $line -like "OK active=$($UedtUpdate.Version) doctor=ok log=*") -or
+            ($rc -ne 0 -and $line -match ('^FAIL stage=[a-z-]+ rc=' + $rc + ' log='))) {
+            $line
+            return
+        }
+        throw '업데이트 확인 결과 줄을 찾지 못했습니다.'
+    } catch {
+        if ($rc -eq 0) { $rc = 1 }
+        if ($log -ne '-') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $_.Exception.Message -ErrorAction SilentlyContinue } else {
+            [Console]::Error.WriteLine($_.Exception.Message)
+        }
+        "FAIL stage=$stage rc=$rc log=$log"
+    } finally {
+        if ($configHandle) { $configHandle.Dispose() }
+        $env:UE_DT_OUTPUT_ENCODING = $oldEncoding
+        $identity.Dispose()
+    }
+}"""

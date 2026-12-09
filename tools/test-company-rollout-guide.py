@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shlex
 import stat
 import subprocess
 import sys
@@ -117,15 +118,19 @@ def check_prepare_tools(base, site_values):
 
     def prepare(version):
         records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive)),
+                   "launcher-linux-x64.zip": (1, "c" * 64),
                    guide.WINDOWS_PORTABLE: (1, "b" * 64)}
         values = dict(site_values)
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)
         rendered = guide.render(version, "`fixture`", COMMIT, records, values)
         commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
-        calls = [block for block in commands if block.startswith("python3 ")]
-        assert len(calls) == 4 and all(block.startswith("python3 -I -B ") for block in calls)
         command, = [block for block in commands if 'target="$HOME/uedt-tools-' in block]
+        # Exercise the approved archive/tool logic under a synthetic HOME. Input
+        # guard behavior is tested independently with the invoking account.
+        guard = guide.blocks.read_values("server", version, records[guide.SERVER][1], "archive")
+        assert guard in command
+        command = command.replace(guard, "archive=" + shlex.quote(str(archive)))
         result = subprocess.run(["bash", "-c", command], env=dict(os.environ, HOME=str(home)),
                                 capture_output=True, encoding="utf-8")
         destination = home / ("uedt-tools-" + version + "-" + records[guide.SERVER][1])
@@ -287,9 +292,10 @@ def main():
         missing_transfer = deepcopy(site_values)
         del missing_transfer["transfer"]
         write_json(site, missing_transfer)
-        run("--site-values", site, "--private-output", private, "--private-staging", staging,
-            rc=1, diagnostic="transfer.windowsPc1Zip")
-        assert not output.exists() and not staging.exists()
+        no_transfer = base / "no-transfer-staging"
+        run("--site-values", site, "--private-output", private, "--private-staging", no_transfer)
+        assert [path.name for path in no_transfer.iterdir()] == [guide.guide_name(VERSION, private=True)]
+        output.unlink()
 
         single_pc = deepcopy(site_values)
         del single_pc["windowsPc2"]
@@ -299,8 +305,8 @@ def main():
         single_stage = base / "single-pc-staging"
         run("--site-values", site, "--private-output", private, "--private-staging", single_stage)
         single_guide = (single_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
-        assert "**PC1 값**" in single_guide and "**PC2 값**" not in single_guide
-        assert "`profiles` 아래의 설정을 가리키는 바로가기" in single_guide
+        assert "**PC1 값 세팅**" in single_guide and "**PC2 값 세팅**" not in single_guide
+        assert guide.ps(single_pc["windows"]["config"]) in single_guide
         output.unlink()
 
         discovery_site = deepcopy(site_values)
@@ -312,11 +318,10 @@ def main():
         run("--site-values", site, "--private-output", private, "--private-staging", discovery_stage)
         discovery_guide = (discovery_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
         assert "Windows 탐색 함수" not in discovery_guide and "여기에 입력" not in discovery_guide
-        assert discovery_guide.count("-Account ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
-        assert discovery_guide.count("$UedtRecoveryDevice = [pscustomobject]@{ Account = ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
-        assert "-Launcher " + guide.ps(discovery_site["windowsPc2"]["launcher"]) in discovery_guide
+        assert discovery_guide.count("Account = ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
+        assert "Launcher = " + guide.ps(discovery_site["windowsPc2"]["launcher"]) in discovery_guide
         assert "Get-Variable -Name UedtPC" not in discovery_guide
-        assert "previousConfig" not in json.loads((discovery_stage / "uedt-server-values.json").read_bytes())["server"]
+        assert "previousConfig=" not in discovery_guide
         output.unlink()
 
         write_json(site, site_values)
@@ -337,18 +342,19 @@ def main():
         private_name = "COMPANY-UPDATE-1.1.6.md"
         private_guide = (staging / private_name).read_text(encoding="utf-8")
         assert "serverfixture" not in public and "serverfixture" in private_guide
-        assert "/example/inbox/&lt;package&gt;" in private_guide and "private-drop" not in public
-        for device in ("server", "linux"):
-            assert "transfer" not in json.loads((staging / ("uedt-" + device + "-values.json")).read_bytes())
-        assert "여기에 입력" in public and "여기에 입력" not in private_guide and "fixture-pc2" in private_guide
+        assert "/example/inbox/" not in public and "private-drop" not in public and "linuxfixture" not in public
+        assert [path.name for path in staging.iterdir()] == [private_name]
+        assert all("여기에 입력" not in document for document in (public, private_guide)) and "fixture-pc2" in private_guide
         checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
-        recovery = private_guide.split("## 자동 업데이트 실패 시 직접 교체", 1)[1]
-        assert recovery.count("$ApprovedZipSha256 = '{}'".format(checksum)) == 2
-        for json_section, label in (("windows", "PC1"), ("windowsPc2", "PC2")):
-            assert ("$Launcher = " + guide.ps(site_values[json_section]["launcher"])) in recovery
-            assert ("$Zip = " + guide.ps(site_values["transfer"]["windows{}Zip".format(label.title())])) in recovery
-        assert "$ApprovedZipSha256 = '<여기에 입력>'" in public
-        assert "`profiles` 아래의 설정을 가리키는 바로가기" not in public
+        for document in (public, private_guide):
+            assert re.findall(r"^## ([1-7])\.", document, re.M) == list("1234567")
+            section = document.split("## 5.", 1)[1].split("## 6.", 1)[0]
+            assert "Start-Process" in section and "Get-Content -Encoding UTF8" in section
+            assert "--active-launcher-path" in section and "update-check --expect" in section
+            assert ".zip" not in section and "launcher-update-state" not in section
+            assert checksum in document.split("## 6.", 1)[1]
+        for json_section in ("windows", "windowsPc2"):
+            assert ("Launcher = " + guide.ps(site_values[json_section]["launcher"])) in private_guide
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)

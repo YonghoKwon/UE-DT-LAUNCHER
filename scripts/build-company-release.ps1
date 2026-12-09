@@ -145,7 +145,7 @@ try {
             (Get-Item -LiteralPath $privateStaging).Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'PrivateOutputDirectory'
         }
-        foreach ($file in @($privateGuideName, 'uedt-server-values.json', 'uedt-linux-values.json')) {
+        foreach ($file in @($privateGuideName)) {
             $path = Join-Path $resolvedPrivate $file
             if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
         }

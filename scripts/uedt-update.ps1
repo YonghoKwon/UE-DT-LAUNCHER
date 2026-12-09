@@ -54,15 +54,17 @@ try {
     $log = Join-Path $directory 'verify.log'
 
     $stage = 'verify'
-    # A pipeline makes Windows PowerShell wait for a WinExe.
-    $ErrorActionPreference = 'Continue'
-    $global:LASTEXITCODE = $null
-    & $verifier --powershell --site-verify $Launcher $Config $Version $Commit 2>&1 |
-        Out-File -LiteralPath $log -Encoding UTF8
-    $rc = $global:LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($null -eq $rc) { $rc = 1 }
-    Add-Content -LiteralPath $log -Value "verify rc=$rc"
+    $stdout = Join-Path $directory 'verify.stdout'
+    $stderr = Join-Path $directory 'verify.stderr'
+    $arguments = '--site-verify "{0}" "{1}" {2} {3}' -f $Launcher, $Config, $Version, $Commit
+    $previousEncoding = $env:UE_DT_OUTPUT_ENCODING
+    try {
+        $env:UE_DT_OUTPUT_ENCODING = 'utf-8'
+        $process = Start-Process -FilePath $verifier -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $rc = $process.ExitCode
+    } finally { $env:UE_DT_OUTPUT_ENCODING = $previousEncoding }
+    Get-Content -LiteralPath $stdout, $stderr -Encoding UTF8 | Set-Content -LiteralPath $log -Encoding UTF8
+    Add-Content -LiteralPath $log -Encoding UTF8 -Value "verify rc=$rc"
     if ($rc -eq 0) {
         Write-Output ('OK active={0} doctor=ok log="{1}"' -f $Version, $log)
         exit 0

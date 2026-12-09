@@ -313,6 +313,7 @@ def main(first_bundle, archive):
                 bad_config = terminal_run(with_values("preflight", {"previousConfig": str(alternate / "다른 값.conf")}),
                                           [], False, login_env)
                 assert "직전 설정" in bad_config
+                previous_config = Path(values.pop("previousConfig"))
                 before = terminal_run(with_values("preflight"), [], True, login_env)
                 assert "site-fixture-pc | 사용중 |" in before and "1.1.4 · 관리자 검토 대상" in before
                 assert before.count("✅") == 1
@@ -331,6 +332,17 @@ def main(first_bundle, archive):
                 resumed_preflight = terminal_run(with_values("preflight"), [], True, login_env)
                 assert "✅ preflight · 로그 " in resumed_preflight
                 assert state_file.read_bytes() == receipt and stage_config.read_bytes() == approved_config
+                different = terminal_run(with_values("preflight", {"previousConfig": str(alternate / "다른 값.conf")}),
+                                         [], False, login_env)
+                assert "진행 기록의 직전 설정과 다릅니다." in different
+                original = previous_config.read_bytes()
+                previous_config.write_bytes(original + b"\n")
+                try:
+                    changed = terminal_run(with_values("preflight"), [], False, login_env)
+                    assert "진행 기록의 직전 설정이 변경됐습니다." in changed
+                    assert state_file.read_bytes() == receipt
+                finally:
+                    previous_config.write_bytes(original)
                 applied = terminal_run(with_values("apply"), approve + passphrases, True, login_env)
                 assert "✅ apply · 로그 " in applied and state_file.is_file()
                 assert not (work / "__pycache__").exists() and not (shadow / "__pycache__").exists()

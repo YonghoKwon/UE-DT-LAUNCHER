@@ -55,7 +55,7 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
   "schemaVersion": 1,
   "server": {
     "account": "svc-prod",
-    "previousVersion": "1.1.5",
+    "previousVersion": "1.1.6",
     "previousConfig": "/home/svc-prod/approved/previous/company-dt-setup.conf",
     "archive": "/home/svc-prod/approved/ue-dt-server-rhel84.tar.gz"
   },
@@ -73,11 +73,6 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
     "account": "DEMO\\dt-user2",
     "launcher": "C:\\DT\\Launcher\\UeDtLauncher.exe",
     "config": "C:\\DT\\PC2\\launcher.config.json"
-  },
-  "transfer": {
-    "serverInbox": "/srv/example/inbox/package",
-    "windowsPc1Zip": "D:\\Transfer\\launcher-win-x64.zip",
-    "windowsPc2Zip": "E:\\Transfer\\launcher-win-x64.zip"
   }
 }
 ```
@@ -85,14 +80,14 @@ Get-Item -LiteralPath (Split-Path -Parent $output)
 저장소 루트의 Windows PowerShell에서 승인된 버전과 태그, 공개 출력 폴더와 겹치지 않는 새 비공개 출력 폴더를 지정합니다.
 
 ```powershell
-.\scripts\build-company-release.ps1 -Version '1.1.6' -Tag 'company-pilot-20261208-1.1.6' -OutputDirectory 'D:\DT\release-1.1.6' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.6'
+.\scripts\build-company-release.ps1 -Version '1.1.7' -Tag 'company-pilot-example-1.1.7' -OutputDirectory 'D:\DT\release-1.1.7' -SiteValuesPath 'D:\Private\site-values.json' -PrivateOutputDirectory 'D:\Private\rollout-1.1.7'
 ```
 
-비공개 폴더에는 `COMPANY-UPDATE-<버전>.md`와 서버·Linux의 별도 값 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`와 `transfer.windowsPc2Zip`을 생략합니다. 회사 가이드의 직접 교체 블록은 `transfer`의 장비별 ZIP 경로와 빌드한 일반용 ZIP의 SHA-256을 사용합니다. 각 장비의 명령에는 빌드가 생성한 장비별 값 파일을 사용합니다. 빌드 마지막 줄의 가이드 경로를 확인하고 각 장비의 값 파일을 비공개로 전달하세요. 누락이나 불일치가 있으면 표시된 필드와 승인 버전을 확인하세요.
+비공개 폴더에는 `COMPANY-UPDATE-<버전>.md` 한 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 운영자는 회사 가이드의 값 세팅 블록을 장비에서 실행합니다. 서버·Linux 블록이 홈에 0600 값 파일을 만들고 Windows 값은 현재 PowerShell 세션에 유지합니다.
 
 ### GitHub Release 자산 선택
 
-승인된 게시 담당자는 공개 가이드에 예정 태그가 표시되면 승인 태그를 받아 대상 커밋을 확인합니다. 검증된 공개 출력 폴더에서 생성한 목록에는 `UPDATE-GUIDE-<버전>.md`와 `SHA256SUMS.txt`가 포함됩니다. 비공개 가이드와 값 파일은 별도 경로에서 전달합니다.
+승인된 게시 담당자는 공개 가이드에 예정 태그가 표시되면 승인 태그를 받아 대상 커밋을 확인합니다. 검증된 공개 출력 폴더에서 생성한 목록에는 `UPDATE-GUIDE-<버전>.md`와 `SHA256SUMS.txt`가 포함됩니다. 회사 가이드는 별도 비공개 경로로 전달합니다.
 
 ```powershell
 $version = '1.1.6'

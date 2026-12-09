@@ -1,18 +1,8 @@
 # {{TITLE}}
 
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
-
 태그 {{TAG}} · 대상 커밋 `{{COMMIT}}`
 
-서버 → Linux → Windows PC1 → PC2 → 현장 확인 → 로그 정리 순서로 진행합니다. 한 단계씩 실행하고 마지막 결과 줄과 로그를 확인하세요.
-
-## 이 PC/서버 값
-
-{{DEVICE_VALUES}}
-
-## 1. 받을 파일과 FTP 전송
-
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
+{{EXAMPLE_NOTE}}
 
 전송 담당자는 승인 채널의 `SHA256SUMS.txt`를 받아 자산 폴더에서 `sha256sum --strict --check SHA256SUMS.txt`를 실행합니다. 모든 파일이 OK일 때 진행합니다. 실패하면 승인 원본에서 다시 받으세요.
 
@@ -22,7 +12,25 @@
 {{ASSETS}}
 <!-- assets:end -->
 
-운영자는 FTP 바이너리 모드로 서버 번들과 바로 옆의 `.sha256`, 두 OS 자체 업데이트 ZIP과 각각의 `.release.json`을 운영 계정 홈의 `uedt-upload`에 올립니다. 운영 계정 {{SERVER_ACCOUNT}}으로 직접 접속하거나 계정 전환 시 {{SERVER_LOGIN}}을 단독 실행합니다. 홈에서 진행하세요.
+## 1. 패키징 서버 업데이트
+
+### 1단계 · FTP 바이너리 전송
+
+| 파일 | 장비 | FTP 계정 | 폴더 |
+|---|---|---|---|
+| `ue-dt-server-rhel84.tar.gz`, `ue-dt-server-rhel84.tar.gz.sha256` | 패키징 서버 | `{{SERVER_ACCOUNT}}` | `{{SERVER_INBOX}}` |
+| `ue-dt-launcher-{{VERSION}}-linux-x64.zip`, `ue-dt-launcher-{{VERSION}}-linux-x64.release.json` | 패키징 서버 | `{{SERVER_ACCOUNT}}` | `{{SERVER_INBOX}}` |
+| `ue-dt-launcher-{{VERSION}}-windows-x64.zip`, `ue-dt-launcher-{{VERSION}}-windows-x64.release.json` | 패키징 서버 | `{{SERVER_ACCOUNT}}` | `{{SERVER_INBOX}}` |
+
+서버 운영 계정으로 로그인하고 홈에서 실행합니다. 승인한 서버 번들 사본의 경로는 <code>{{APPROVED_ARCHIVE}}</code>입니다.
+
+### 2단계 · 값 세팅과 서버 도구 준비
+
+SSH에 접속할 때마다 이 값 블록을 먼저 실행하세요. 직전 설정을 비우면 활성 게시본과 매니페스트가 일치하는 직전 설정 하나를 찾습니다. 후보 개수가 다르면 로그의 목록을 확인해 지정하세요.
+
+```bash
+{{SERVER_VALUES}}
+```
 
 입력에 사용할 번들은 운영 계정만 쓸 수 있는 승인된 사본에 둡니다. 도구는 홈의 버전·번들 해시별 폴더에 준비합니다. 승인 번들의 해시 목록과 폴더 전체를 대조합니다. 추가 모듈이나 `__pycache__`가 있거나 기존 파일과 권한이 다르면 곧바로 중단하며 기존 폴더를 그대로 남깁니다. 운영 책임자가 기존 폴더를 다른 이름으로 보관한 뒤 다시 준비하세요.
 
@@ -30,6 +38,7 @@
 (
   set +e
   umask 077
+{{SERVER_READ}}
   log=$(mktemp -- "$HOME/.uedt-tool-prepare.XXXXXXXX.log") || {
     printf 'FAIL stage=prepare rc=1 log=-\n'
     exit 1
@@ -40,7 +49,7 @@
     target={{TOOLS_DIR}}
     work=$(mktemp -d -- "$HOME/.uedt-tools.XXXXXXXX")
     trap 'rm -f -- "$work/archive" "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/SHA256SUMS"; if [[ -d "$work/tools" ]]; then rmdir -- "$work/tools"; fi; rmdir -- "$work"' EXIT
-    cp -- {{SERVER_ARCHIVE}} "$work/archive"
+    cp -- "$archive" "$work/archive"
     printf '%s  %s\n' '{{SERVER_SHA}}' "$work/archive" | sha256sum --strict --check
     mkdir -- "$work/tools"
     tar -xzf "$work/archive" -C "$work/tools" --no-same-owner --no-same-permissions --strip-components=1 ue-dt-server-rhel84/update-site.py ue-dt-server-rhel84/site_values.py
@@ -86,89 +95,227 @@
 )
 ```
 
-{{SERVER_VALUES}}
-
-## 2. 서버 반영 전 상태 확인
-
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
+### 3단계 · 반영 전 상태 확인
 
 ```bash
-python3 -I -B {{TOOLS_DIR}}/update-site.py preflight --site-values {{SERVER_FILE}}
+{{PREFLIGHT}}
 ```
 
-등록 상태 표와 ✅ 및 로그 경로를 확인하세요. **관리자 검토 대상**에 나온 ID는 관리자에게 확인을 요청합니다. ❌이면 로그의 실패 단계를 확인하세요.
+등록 상태 표의 **관리자 검토 대상**을 관리자에게 전달합니다. 마지막 줄의 ✅와 로그를 확인합니다.
 
-## 3. 서버 한 줄 반영
-
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
+### 4단계 · 서버 반영
 
 ```bash
-python3 -I -B {{TOOLS_DIR}}/update-site.py apply --site-values {{SERVER_FILE}}
+{{APPLY}}
 ```
 
-명령 한 줄을 단독 실행합니다. 미리보기에서 버전·SHA·대상을 확인한 뒤 승인하세요. 서명 키 백업 암호는 화면이 요청할 때 별도로 두 번 입력하고, 백업 검증 요청이 나오면 다시 입력합니다. ✅와 로그 경로를 확인하세요. ❌이면 같은 값 파일을 보관하고 로그와 진행 기록을 확인하세요. 성공하면 암호화한 키 백업을 승인된 외부 저장소에도 보관합니다.
+이 한 줄만 실행합니다. 버전·해시·대상을 확인하고 진행을 승인합니다. 키 백업 암호는 요청할 때 입력합니다. ✅ 확인 후 암호화한 키 백업을 승인된 외부 저장소에 보관합니다. 중단 후 재시도할 때는 같은 값과 진행 기록을 사용합니다.
 
-## 4. 서버 반영 후 상태 확인
-
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
+### 5단계 · 반영 결과 확인
 
 ```bash
-python3 -I -B {{TOOLS_DIR}}/update-site.py verify --site-values {{SERVER_FILE}}
+{{VERIFY}}
 ```
 
-✅와 로그 경로가 나오면 활성 서버·두 OS 권장판·등록 PC 권한 점검을 통과했습니다. ❌이면 실패 단계를 확인하세요.
+✅이면 활성 게시본·실행 서비스·두 OS 권장판·PC 권한 점검을 통과했습니다. 새 SSH 세션이면 값 블록부터 실행하세요.
 
-## 5. Linux 런처
+## 2. 패키징 서버 초기 세팅
 
-{{LINUX_ACCOUNT}}으로 직접 로그인하거나 {{LINUX_LOGIN}}을 단독 실행합니다. 승인된 Linux ZIP의 해시를 확인하고 계정 홈의 새 `uedt-linux-release` 폴더에 풉니다.
+1. 인프라 관리자는 서버의 Rocky/RHEL 8.4 x86-64, /dt의 로컬 XFS, 비root 운영 계정과 사용자 systemd·linger, 공개 nginx 및 승인된 origin을 준비합니다. 운영 계정 홈과 반입 폴더는 운영 계정만 쓸 수 있게 합니다. 1장의 서버 번들과 해시를 FTP 바이너리로 반입합니다.
+2. 운영 계정 Bash에서 다음 블록으로 승인된 번들 사본을 풀고 내부 해시를 확인합니다. 이미 있는 폴더는 보존하고 출력된 경로를 확인합니다.
 
+```bash
+(
+  set -euo pipefail
+  umask 077
+  [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]]
+  archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"
+  stage="$HOME/uedt-bundle/release-{{VERSION}}"
+  mkdir -p -- "$HOME/uedt-bundle"
+  mkdir -- "$stage"
+  cp -- "$archive" "$stage/archive.tar.gz"
+  cd -- "$stage"
+  printf '%s  archive.tar.gz\n' '{{SERVER_SHA}}' | sha256sum --strict --check
+  tar --no-same-owner --no-same-permissions -xzf archive.tar.gz
+  cd -- ue-dt-server-rhel84
+  sha256sum --strict --check SHA256SUMS
+  cp --no-clobber dt-setup.conf.example company-dt-setup.conf
+)
+```
+
+3. 풀린 폴더의 company-dt-setup.conf에서 승인된 publicUrl, signingKeyId, operatorUser, legacyProbe와 nginx 공존 모드를 확인합니다. 아래 명령에서 정상 설치와 관리자 인계서 경로를 확인하세요. 공간·포트·권한 오류는 check의 안내대로 조치합니다.
+
+```bash
+(
+  cd -- "$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84" &&
+  ./dt-setup.sh check --config company-dt-setup.conf &&
+  ./dt-setup.sh install --config company-dt-setup.conf &&
+  ./dt-setup.sh admin-request --config company-dt-setup.conf
+)
+```
+
+4. nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인된 nginx 설정에 반영하고 nginx -t와 reload 결과를 확인합니다. 운영자는 설치 번들의 verify로 공개·loopback 확인 결과를 확인합니다.
+
+```bash
+(
+  cd -- "$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84" &&
+  ./dt-setup.sh verify --config company-dt-setup.conf
+)
+```
+
+5. 서버 콘솔의 등록 프로필 발급에서 승인한 프로젝트·에디션을 선택하고 생성된 company-enrollment.json을 신규 PC 담당자에게 승인 채널로 전달합니다. 기존 DT와 두 OS 런처 트랙은 서명된 ZIP과 .release.json을 운영 절차대로 접수, 승인 및 각각 권장판으로 승격합니다. 등록 요청은 4장과 6장의 승인 절차를 사용합니다.
+
+## 3. 런처 Linux 업데이트
+
+### 1단계 · FTP 바이너리 전송
+
+| 파일 | 장비 | FTP 계정 | 폴더 |
+|---|---|---|---|
+| Linux 자체 업데이트 ZIP 및 .release.json | 패키징 서버 | {{SERVER_ACCOUNT}} | {{SERVER_INBOX}} · 1장의 파일 |
+| 기존 PC에 추가 반입할 파일 없음 | Linux PC | {{LINUX_ACCOUNT}} | 기존 등록 유지 |
+
+### 2단계 · 값 세팅
+
+등록 계정의 로그인 Bash에서 실행합니다. 기본 런처와 기존 등록 설정 파일을 지정하세요.
+
+```bash
 {{LINUX_VALUES}}
-
-```bash
-"$HOME/uedt-linux-release/uedt-update" --apply --verify --site-values {{LINUX_FILE}}
 ```
 
-`OK active=… doctor=ok log=…`에서 대상 버전을 확인하세요. `FAIL stage=… rc=… log=…`이면 단계와 로그를 확인합니다. `log=-`이면 표준 오류의 안내를 확인하세요. 계정이나 홈이 맞지 않으면 로그인 셸에서 다시 실행합니다.
+### 3단계 · 업데이트 및 확인
 
-- 운영 계정이 보호하는 런처 파일과 전용 직속 폴더를 사용합니다.
-- root 소유 sticky 공유 상위 폴더 아래에서도 위 조건을 적용합니다.
-- 그 밖의 공유 쓰기 상위 폴더에서는 `--allow-shared-dir`를 지정해도 실행 전에 `FAIL stage=launcher rc=1 log=-`가 나옵니다.
-- stderr 안내에 따라 상위 폴더의 쓰기 권한을 정비하거나 보호된 경로로 옮기세요. 설치 관리자가 안전을 확인한 경로에서는 런처를 직접 실행할 수 있습니다.
-
-## 6. Windows PC1 → PC2
-
-각 PC에서 해당 장비 계정으로 로그인합니다. 기존 등록 바로가기에서 열고 트레이의 **새 버전 확인**을 누릅니다. 준비가 끝나면 **완전 종료**하고 같은 바로가기로 다시 시작하세요. 승인된 일반용 ZIP의 해시를 확인하고 새 폴더에 풉니다. 그 폴더에서 Windows PowerShell 5.1을 열고 해당 PC의 확인 줄을 실행하세요.
-
-{{WINDOWS_COMMANDS}}
-
-`OK active=… doctor=ok log=…`에서 대상 버전을 확인하고 다음 PC로 이동하세요.
-
-### 서버형 PC의 폴더 권한 점검과 조치
-
-`FAIL stage=acl`이면 관리자에게 승인 ZIP의 `prepare-launcher-folder.ps1` 준비 블록 실행을 요청하세요. 관리자가 준비를 마치면 해당 PC에서 확인 명령을 다시 실행합니다. 그 외 실패는 표시된 단계와 로그를 확인하세요.
-
-## 7. 현장 확인
-
-서버 담당자는 `verify`의 로그 위치를 기록합니다. 각 PC 담당자는 활성판과 온라인 진단 결과를 기록하고 승인된 DT를 실행해 화면과 장시간 동작을 확인합니다. 오류가 있으면 실패 단계·종료 코드·로그 경로를 남기고 다음 장비 진행을 멈추세요.
-
-## 서버 원복
-
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
-
-운영 책임자가 원복을 승인한 뒤 운영 계정 홈에서 실행합니다. 사용자 서비스가 이전 게시본과 일치하는지 결과 줄과 로그를 확인하세요.
+아래 괄호 전체를 한 번에 붙여넣습니다. 보관 확인을 물으면 목록을 보고 응답하세요. 첫 실행이 성공하면 두 번째 실행에서 후보를 활성화합니다.
 
 ```bash
-python3 -I -B {{TOOLS_DIR}}/update-site.py rollback --version '{{VERSION}}' --sha256 '{{SERVER_SHA}}'
+{{LINUX_UPDATE}}
 ```
 
-{{WINDOWS_RECOVERY}}
+마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. FAIL이면 표시된 단계와 로그를 확인합니다. 공유 경로 안내가 나오면 표시된 권한 수정 명령을 해당 소유자가 실행하거나 관리자에게 요청한 뒤 다시 확인합니다.
 
-## 8. 점검 로그 정리
+## 4. 런처 Linux 처음 세팅
 
-> ⚠️ SSH 접속마다 값 블록부터 실행하거나 값 파일을 지정하세요.
-
-서버 점검 기록의 보관 여부를 확인한 뒤 운영 계정 홈에서 실행합니다. 결과의 보관 위치와 실패 단계를 확인하세요.
+1. 전송 담당자는 승인된 launcher-linux-x64.zip과 등록 프로필 company-enrollment.json을 Linux 등록 계정의 홈 uedt-upload에 FTP 바이너리로 반입합니다. x86-64, glibc 2.28 이상, Python 3, unzip, readelf가 필요합니다.
+2. 등록 계정 Bash에서 경로와 운영자가 배정한 고유 PC 이름을 확인합니다. 아래 예시에서 PC 이름을 바꿉니다. 압축을 푼 뒤 실행 파일·내부 해시·등록 프로필을 확인합니다.
 
 ```bash
-"$HOME/bin/uedt-clean-logs"
+upload="$HOME/uedt-upload"
+install_dir="$HOME/uedt-launcher"
+config="$install_dir/launcher.config.json"
+profile="$install_dir/company-enrollment.json"
+launcher="$install_dir/UeDtLauncher"
+request_dir="$HOME/uedt-enrollment"
+pc_name=demo-linux-pc
 ```
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  [[ $EUID -ne 0 && -O "$HOME" && ! -L "$HOME" ]]
+  work=$(mktemp -d -- "$HOME/uedt-linux-setup.XXXXXXXX")
+  cp -- "$upload/launcher-linux-x64.zip" "$work/"
+  cd -- "$work"
+  printf '%s  launcher-linux-x64.zip\n' '{{LINUX_SHA}}' | sha256sum --strict --check
+  unzip -q launcher-linux-x64.zip
+  sha256sum --strict --check launcher-linux-x64.tar.gz.sha256
+  read -r sha _ < launcher-linux-x64.tar.gz.sha256
+  test ! -e "$install_dir" && mkdir -- "$install_dir"
+  cp -- "$upload/company-enrollment.json" "$profile"
+  python3 ./install-linux-portable.py --archive ./launcher-linux-x64.tar.gz --sha256 "$sha" \
+    --install-dir "$install_dir" --config "$config" --enrollment-profile "$profile"
+)
+```
+
+3. 이름이 사용자와 맞는지 확인한 뒤 요청을 만듭니다. 표시된 .enroll.json 한 개를 서버 운영자에게 전달합니다.
+
+```bash
+"$launcher" enroll prepare --profile "$profile" --name "$pc_name" --output "$request_dir"
+```
+
+4. 서버 운영자는 출처와 IP/CIDR를 확인하고 ~/uedt-enroll에 요청을 둡니다. 서버 Bash에서 아래 줄을 단독 실행한 뒤 **14 신규 PC 등록**에서 요청과 승인된 DT 및 런처 트랙을 선택합니다. 공개키 지문과 권한을 확인하고 승인하세요.
+
+```bash
+/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer console --config /dt/config/server.json
+```
+
+5. 승인 통보 후 같은 Linux 계정에서 등록을 마치고 온라인 진단 후 승인 DT를 실행합니다. 실패하면 설정·권한·네트워크를 확인한 뒤 해당 단계부터 재시도합니다.
+
+```bash
+"$launcher" enroll finish --profile "$profile" --session "$request_dir/enrollment-session.json" --output "$config"
+```
+
+```bash
+"$launcher" doctor --online --config "$config"
+```
+
+```bash
+"$launcher" run --config "$config"
+```
+
+## 5. 런처 Windows 업데이트
+
+### 1단계 · FTP 바이너리 전송
+
+| 파일 | 장비 | FTP 계정 | 폴더 |
+|---|---|---|---|
+| Windows 자체 업데이트 ZIP 및 .release.json | 패키징 서버 | {{SERVER_ACCOUNT}} | {{SERVER_INBOX}} · 1장의 파일 |
+| 기존 PC에 추가 반입할 파일 없음 | Windows PC | {{WINDOWS_ACCOUNTS}} | 기존 등록 바로가기 사용 |
+
+### 2단계 · 업데이트 준비와 재시작
+
+등록 사용자로 로그인하고 기존 바로가기를 엽니다. 트레이 **새 버전 확인**을 눌러 준비 완료를 확인하고 **완전 종료**를 선택합니다. 같은 바로가기로 다시 시작하세요.
+
+### 3단계 · 값 세팅과 확인
+
+Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 바로가기가 여러 개면 실제로 다시 시작한 바로가기의 기본 EXE와 등록 설정을 사용합니다.
+
+{{WINDOWS_VALUES}}
+
+아래 확인 블록을 한 번 붙여넣습니다.
+
+```powershell
+{{WINDOWS_UPDATE}}
+```
+
+마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. 실패하면 로그를 확인하세요. 폴더 권한 오류는 관리자가 승인된 prepare-launcher-folder.ps1에서 대상 폴더를 확인한 뒤 조치합니다. PC1이 성공하면 PC2로 진행합니다.
+
+## 6. 런처 Windows 처음 세팅
+
+1. 전송 담당자는 승인된 launcher-win-x64.zip과 company-enrollment.json을 등록 사용자만 쓰는 반입 폴더에 FTP 바이너리로 전달합니다. 실제 실행 사용자로 로그인합니다. 공용 경로를 쓸 경우 관리자가 경로와 필요한 상속 권한을 사전에 확인합니다.
+2. PowerShell 5.1에서 반입과 배치 경로를 확인하고 다음 블록을 실행하세요. 새 배치 폴더와 승인 ZIP 해시가 일치할 때만 준비합니다.
+
+```powershell
+$Upload = Join-Path $env:USERPROFILE 'uedt-upload'
+$Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
+```
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $zip = Join-Path $Upload 'launcher-win-x64.zip'
+    $profile = Join-Path $Upload 'company-enrollment.json'
+    if (!(Test-Path -LiteralPath $profile -PathType Leaf) -or (Test-Path -LiteralPath $Install)) {
+        throw '신규 폴더와 등록 프로필 경로를 확인하세요.'
+    }
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine '{{WINDOWS_SHA}}') {
+        throw '승인 ZIP 해시가 다릅니다.'
+    }
+    [void](New-Item -ItemType Directory -Path $Install)
+    Expand-Archive -LiteralPath $zip -DestinationPath $Install
+    Copy-Item -LiteralPath $profile -Destination (Join-Path $Install 'company-enrollment.json')
+    Start-Process -FilePath (Join-Path $Install 'UeDtLauncher.exe')
+}
+```
+
+3. **이 PC 등록**에서 배포 대상과 출처 확인을 진행합니다. 운영자가 배정한 고유 PC 이름으로 요청을 만든 뒤 **공개 요청 파일 만들기**에서 나온 .enroll.json만 운영자에게 전달합니다.
+4. 서버 운영자가 4장 4단계와 같은 방법으로 요청을 승인하면 같은 Windows 계정에서 **전달 후 등록 확인**을 누릅니다. 등록 완료와 새 바로가기를 확인하세요. 키와 설정은 현재 사용자의 LocalAppData에 보존됩니다.
+5. 새 바로가기에서 **연결 진단**과 승인 DT의 설치·실행을 확인합니다. 실패하면 진단 보고서를 보존하고 IP/권한/트랙 및 등록 설정을 확인한 뒤 등록 확인을 반복합니다.
+
+## 7. 주의사항
+
+- 승인 채널에서 받은 외부 SHA-256을 먼저 대조하세요. FTP는 바이너리 모드를 사용하세요.
+- 서버와 Linux 런처는 비root 계정으로 실행합니다. 전환할 때는 su - 뒤에 승인 계정명을 지정하고 홈인지 확인하세요. SSH를 다시 열면 해당 값 세팅 블록부터 실행합니다.
+- 다른 사용자가 쓰는 상위 폴더는 런처가 거부할 수 있습니다. 표시된 폴더만 권한을 정비하고 링크와 소유자를 확인하세요.
+- 암호·승인·콘솔 입력을 묻는 명령은 한 줄씩 실행하세요. Linux 업데이트의 괄호 블록 안에서 보관 확인이 나오면 표시된 질문에만 응답합니다.
+- 서버 점검 로그는 결과 줄에 표시된 경로와 ~/uedt-update-logs에서 확인하세요. Linux는 홈의 uedt-linux-update 로그와 확인 결과의 log 경로, Windows는 LocalAppData의 uedt-update 폴더와 확인 결과의 log 경로를 확인합니다. 실패 단계·종료 코드·로그 경로를 기록합니다.
+- 값 블록, 등록 설정, 키·암호와 현장 로그는 승인된 저장소와 전달 경로에서만 공유하세요. 각 장비에서 승인 DT 실행과 실제 화면·스트리밍·장시간 동작을 확인하세요.

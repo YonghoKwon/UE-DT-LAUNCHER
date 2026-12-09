@@ -631,7 +631,7 @@ def main():
                     redirect_stdout(stdout), redirect_stderr(stderr):
                 assert updater["main"]() == 1
             assert stdout.getvalue() == "FAIL stage=launcher rc=1 log=-\n"
-            assert "쓰기 권한을 정비" in stderr.getvalue() and "런처를 직접 실행" in stderr.getvalue()
+            assert "chmod g-w -- " + shlex.quote(str(shared_ancestor)) in stderr.getvalue()
             assert sorted(private_child.rglob("*")) == shared_entries
             assert hash_files(shared_entries) == shared_hashes and sorted(logs.iterdir()) == initial_logs
         print("PASS shared ancestor stops without a child process or state change, with or without approval")
@@ -725,6 +725,14 @@ def main():
             if args.site_windows_zip:
                 verify_windows_site(second, commit)
             active = slot(second)
+            verified_path = run(launcher, "--active-launcher-path", "--config", config).strip()
+            assert Path(verified_path) == active
+            checked = run(active, "update-check", "--expect", second, "--commit", commit, "--config", config)
+            assert checked.startswith(f"OK active={second} doctor=ok log=") and len(checked.splitlines()) == 1
+            check_log = Path(checked.strip().split(" log=", 1)[1])
+            assert check_log.is_file() and "update-check rc=0" in check_log.read_text(encoding="utf-8")
+            wrong = run(active, "update-check", "--expect", second, "--commit", "0" * 40, "--config", config, expected=2)
+            assert wrong.strip() == "FAIL stage=input rc=2 log=-"
             inventory = sorted(path.name for path in active.parent.iterdir())
             manifest = read_runtime(active.parent / "manifest.json")
             assert set(inventory) == {file["path"] for file in manifest["files"]} | {"manifest.json", "manifest.sig"}

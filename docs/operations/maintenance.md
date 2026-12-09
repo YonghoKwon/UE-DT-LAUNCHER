@@ -16,7 +16,7 @@ config=/dt/config/server.json
 
 ## 서버 점검 로그
 
-서버 반영이 성공하면 점검 로그 정리 도구 `~/bin/uedt-clean-logs`를 설치하고 실행합니다. 반영 점검과 서버 경로 찾기의 최근 로그는 `~/uedt-update-logs/checks`에 모읍니다. [반영 후 정리](company-update-guide.md#8-점검-로그-정리)
+서버 반영이 성공하면 점검 로그 정리 도구 `~/bin/uedt-clean-logs`를 설치하고 실행합니다. 반영 점검과 서버 경로 찾기의 최근 로그는 `~/uedt-update-logs/checks`에 모읍니다. [서버 반영](company-update-guide.md#서버-한-줄-반영)
 
 ## 서버 한눈에 보기
 

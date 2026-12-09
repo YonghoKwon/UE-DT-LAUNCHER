@@ -26,6 +26,7 @@ from site_values import OPTIONAL_FIELDS, SiteValuesError, invalid, load_site_val
 
 
 digest = import_module("write-release-checksums").digest
+blocks = import_module("rollout-guide-blocks")
 SUMS = "SHA256SUMS.txt"
 SERVER = "ue-dt-server-rhel84.tar.gz"
 WINDOWS_PORTABLE = "launcher-win-x64.zip"
@@ -105,7 +106,10 @@ def check_guide(guide, records):
         require(match is not None and match[1] not in parsed, "Invalid or duplicate guide asset row.")
         parsed[match[1]] = (int(match[2]), match[3])
     require(parsed == records, "Guide asset table does not match the release files.")
-    require(not list(shell_block_errors(guide)), "Guide commands are unsafe to paste.")
+    require(not re.search(r"<\s*여기에 입력\s*>", guide), "Guide contains an unresolved operator input.")
+    require(re.findall(r"^## ([1-7])\.", guide, re.M) == list("1234567"), "Guide chapter order differs.")
+    issues = list(shell_block_errors(guide))
+    require(not issues, "Guide commands are unsafe to paste: " + repr(issues))
 
 
 def tag_label(tag, commit, require_tag):
@@ -135,39 +139,7 @@ def windows_account(values):
     return ps(account) if account else "([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
 
-def render_windows_recovery(version, records, site, devices):
-    heading = "\n## 자동 업데이트 실패 시 직접 교체\n"
-    operations_guide = (REPO / "docs/operations/company-update-guide.md").read_text(encoding="utf-8")
-    _, separator, recovery = operations_guide.partition(heading)
-    before, opening, rest = recovery.partition("\n```powershell\n")
-    _, closing, after = rest.partition("\n```\n")
-    require(separator and opening and closing, "Windows recovery instructions are missing.")
-
-    def values_block(launcher, zip_path, checksum, registration="$null"):
-        return ("```powershell\n$UedtRecoveryDevice = {}\n$V = '{}'\n$Launcher = {}\n$Zip = {}\n$ApprovedZipSha256 = '{}'\n"
-                "$CheckLogDir = Split-Path -Parent $Zip\n```").format(registration, version, launcher, zip_path, checksum)
-
-    if site is None:
-        missing = "<" + PLACEHOLDER + ">"
-        inputs = values_block("'" + missing + "'", "'" + missing + "'", missing)
-    else:
-        blocks = []
-        for label, values in devices:
-            zip_field = "windows{}Zip".format(label.title())
-            zip_path = site.get("transfer", {}).get(zip_field, "")
-            if not zip_path.strip():
-                raise invalid("transfer." + zip_field)
-            registration = "[pscustomobject]@{{ Account = {}; Config = {} }}".format(
-                windows_account(values), ps(values["config"]))
-            blocks.append("**{} 값** · 기본 런처 <code>{}</code>\n\n{}".format(
-                label, escape(values["launcher"]),
-                values_block(ps(values["launcher"]), ps(zip_path), records[WINDOWS_PORTABLE][1], registration)))
-        inputs = "\n\n".join(blocks)
-    return (separator + before).strip() + "\n\n" + inputs + "\n" + after
-
-
 def render(version, tag, commit, records, site=None):
-    missing = "<" + PLACEHOLDER + ">"
     if site is not None:
         for section, values in site.items():
             if section == "schemaVersion":
@@ -177,58 +149,61 @@ def render(version, tag, commit, records, site=None):
                     continue
                 if not value.strip() or PLACEHOLDER in value or TEMPLATE_FIELD.search(value):
                     raise invalid(section + "." + field)
-    server = site["server"]["account"] if site else missing
-    linux = site["linux"]["account"] if site else missing
-    windows_example = dict(account=missing, launcher=missing, config=missing, version=version, commit=commit)
-    devices = [("PC1", site["windows"] if site else windows_example)]
-    if not site or "windowsPc2" in site:
-        devices.append(("PC2", site["windowsPc2"] if site else windows_example))
-    windows_commands = []
+    server = site["server"]["account"] if site else "uedt-operator"
+    linux = site["linux"]["account"] if site else "uedt-client"
+    devices = [("PC1", site["windows"] if site else None)]
+    if site and "windowsPc2" in site:
+        devices.append(("PC2", site["windowsPc2"]))
+    windows_values = []
     for label, values in devices:
-        arguments = " -Account {account} -Launcher {launcher} -Config {config} -Version {version} -Commit {commit}"
-        arguments_values = {key: ps(value) if site else "'" + value + "'" for key, value in values.items()}
-        if site:
-            arguments_values["account"] = windows_account(values)
-        arguments = arguments.format(**arguments_values)
-        block = "### {}\n\n".format(label)
-        if site and label == "PC1" and PureWindowsPath(values["config"]).parent.parent.name.casefold() == "profiles":
-            block += "등록 바로가기가 여러 개이면 `profiles` 아래의 설정을 가리키는 바로가기를 사용하세요.\n\n"
-        windows_commands.append(block + "```powershell\n.\\uedt-update.ps1{}\n```".format(arguments))
-    device_values = [
-        "서버 운영 계정 `{}`과 Linux 계정 `{}`을 확인하세요.".format(server, linux),
-        "Windows {} 계정을 확인하세요.".format(", ".join(
-            "{} `{}`".format(label, values.get("account") or "현재 등록 계정") for label, values in devices)),
-    ]
-    if not site:
-        device_values.insert(0, "장비별 계정과 절대 경로는 비워 두었습니다. **여기에 입력** 표시를 각 장비 값으로 채우세요.")
-    elif "transfer" in site:
-        labels = {"serverInbox": "기존 런처 패키지 경로", "windowsPc1Zip": "PC1의 승인 ZIP", "windowsPc2Zip": "PC2의 승인 ZIP"}
-        device_values.append("\n".join("- {} · <code>{}</code>".format(label, escape(site["transfer"][key]))
-                                       for key, label in labels.items() if key in site["transfer"]))
+        account = windows_account(values or {})
+        launcher = ps(values["launcher"]) if values else "(Join-Path $env:LOCALAPPDATA 'DT Launcher\\UeDtLauncher.exe')"
+        config = ps(values["config"]) if values else "(Join-Path $env:LOCALAPPDATA 'DT Launcher\\launcher.config.json')"
+        windows_values.append("""**{} 값 세팅**
+
+```powershell
+$UedtUpdate = [pscustomobject]@{{
+    Account = {}
+    Launcher = {}
+    Config = {}
+    Version = '{}'
+    Commit = '{}'
+}}
+```""".format(label, account, launcher, config, version, commit))
+    previous = version.rsplit(".", 1)
+    previous_version = previous[0] + "." + str(max(0, int(previous[1]) - 1))
+    server_sha = records[SERVER][1]
+    tools_dir = '"$HOME/uedt-tools-{}-{}"'.format(version, server_sha)
+    server_file = '"$HOME/uedt-server-values.json"'
+    server_check = '[[ -f {0} && ! -L {0} && -O {0} && $(stat -c %a -- {0}) = 600 ]]'.format(server_file)
+
+    def server_step(operation):
+        return ("if {}; then python3 -I -B {}/update-site.py {} --site-values {}; "
+                "else printf '%s\\n' '값 세팅 블록부터 실행'; false; fi").format(
+                    server_check, tools_dir, operation, server_file)
+
+    inbox = "$HOME/uedt-upload"
+    approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER
+    windows_accounts = " / ".join(escape(values.get("account") or "등록 사용자") if values else "등록 사용자"
+                                  for _, values in devices)
     substitutions = {
         "TITLE": ("회사 업데이트 가이드 · {} 반영" if site else "UE-DT Launcher {} 반영 가이드").format(version),
         "VERSION": version, "TAG": tag, "COMMIT": commit,
         "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
-        "DEVICE_VALUES": "\n\n".join(device_values),
-        "WINDOWS_RECOVERY": render_windows_recovery(version, records, site, devices),
-        "SERVER_ACCOUNT": "`" + server + "`", "LINUX_ACCOUNT": "`" + linux + "`",
-        "SERVER_LOGIN": "`su - " + shlex.quote(server) + "`",
-        "LINUX_LOGIN": "`su - " + shlex.quote(linux) + "`",
-        "SERVER_ARCHIVE": shlex.quote(site["server"]["archive"] if site else missing),
-        "SERVER_SHA": records[SERVER][1],
-        "TOOLS_DIR": '"$HOME/uedt-tools-{}-{}"'.format(version, records[SERVER][1]),
-        "SERVER_FILE": '"$HOME/uedt-server-values.json"', "LINUX_FILE": '"$HOME/uedt-linux-values.json"',
-        "SERVER_VALUES": ("이 가이드와 함께 생성된 `uedt-server-values.json`을 계정 홈에 놓으세요. "
-                          "직전 설정을 비우면 활성 게시본과 매니페스트가 일치하는 승인 설정 하나를 찾습니다. "
-                          "후보가 없거나 여러 개면 실패 줄에 표시된 로그를 확인하세요." if site else
-                          "이 장비의 JSON 값 파일을 계정 홈의 `uedt-server-values.json`에 두세요. `schemaVersion`은 1입니다. "
-                          "`server`에 `account`, `version`, `sha256`, `archive`, `previousVersion`을 적습니다. "
-                          "직전 설정을 명시하려면 `previousConfig`에 절대 경로를 적으세요."),
-        "LINUX_VALUES": ("이 가이드와 함께 생성된 `uedt-linux-values.json`을 계정 홈에 놓으세요." if site else
-                         "이 장비의 JSON 값 파일을 계정 홈의 `uedt-linux-values.json`에 두세요. `schemaVersion`은 1입니다. "
-                         "`linux`에 `account`, `version`, `commit`, `launcher`, `config`를 적습니다. "
-                         "절대 경로로 기존 기본 런처와 등록 설정을 지정하세요."),
-        "WINDOWS_COMMANDS": "\n\n".join(windows_commands),
+        "SERVER_ACCOUNT": server, "LINUX_ACCOUNT": linux, "WINDOWS_ACCOUNTS": windows_accounts,
+        "EXAMPLE_NOTE": ("등록에 사용한 계정으로 해당 장비의 블록을 실행하세요." if site else
+                         "계정·경로는 공개 예시입니다. 값 블록에서 실제 장비의 절대 경로를 지정하세요."),
+        "SERVER_INBOX": inbox, "APPROVED_ARCHIVE": escape(approved_archive), "SERVER_SHA": server_sha,
+        "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records[WINDOWS_PORTABLE][1],
+        "TOOLS_DIR": tools_dir,
+        "SERVER_READ": blocks.read_values("server", version, server_sha, "archive"),
+        "SERVER_VALUES": blocks.values_block("server", dict(version=version, sha256=server_sha,
+                                            previousVersion=previous_version), site["server"] if site else None),
+        "LINUX_VALUES": blocks.values_block("linux", dict(version=version, commit=commit), site["linux"] if site else None),
+        "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
+        "LINUX_UPDATE": blocks.linux_update(version, commit),
+        "WINDOWS_VALUES": "\n\n".join(windows_values),
+        "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),
     }
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
     guide = TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template)
@@ -414,10 +389,6 @@ def main():
             private_name = guide_name(args.version, private=True)
             write_new(staging / private_name, private, private=True)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)
-            for section in ("server", "linux"):
-                write_new(staging / ("uedt-" + section + "-values.json"),
-                          json.dumps({"schemaVersion": 1, section: site[section]}, ensure_ascii=False, indent=2) + "\n",
-                          private=True)
         write_new(root / public_name, public)
         check_guide((root / public_name).read_text(encoding="utf-8"), inventory(root, args.version, args.commit))
     except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
