@@ -32,6 +32,12 @@ public static class RuntimeServiceState
     }
 
     public static IDisposable Lock(LauncherConfig config) => SingleInstanceLock.Acquire(Path.Combine(LaneRoot(config), "service.lock"));
+    internal static IDisposable LockAutomatic(LauncherConfig config) =>
+        AutomaticUpdateLease.Acquire(Path.Combine(LaneRoot(config), "service.lock"));
+    internal static string AutomaticUpdateStatePath(LauncherConfig config, ReleaseSelection selection) =>
+        SafePath.ResolveInsideChecked(LaneRoot(config), $"automatic-updates/{selection.Version}.json");
+    internal static bool RequiresManualUpdate(LauncherConfig config) =>
+        config.ServiceMode is not null || Read(config) is not null || LegacyExists(config);
     private static bool LegacyExists(LauncherConfig config) =>
         File.Exists(Path.Combine(LaneRoot(config),"active.json")) || File.Exists(Path.Combine(LaneRoot(config),"failure.json"));
     internal static ServiceRuntimeSnapshot? Read(LauncherConfig config)

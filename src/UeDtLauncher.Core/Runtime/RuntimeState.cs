@@ -318,14 +318,17 @@ public sealed class InstallationMutationLease : IDisposable
     { this.gate = gate; this.installationId = installationId; this.configuration = configuration; }
     public static InstallationMutationLease Acquire(LauncherConfig config)=>AcquireCore(config,true);
     internal static InstallationMutationLease AcquireMaintenance(LauncherConfig config)=>AcquireCore(config,false);
-    private static InstallationMutationLease AcquireCore(LauncherConfig config,bool initialize)
+    internal static InstallationMutationLease AcquireAutomatic(LauncherConfig config) =>
+        AcquireCore(config, initialize: false, automatic: true);
+    private static InstallationMutationLease AcquireCore(LauncherConfig config,bool initialize, bool automatic = false)
     {
         // Fail before creating the lock or runtime record when mutable data overlaps an install.
         RuntimeDataPolicy.ValidateConfiguration(config);
         var configuration = config.PortableConfigGeneration?.OpenCurrent();
         try
         {
-            var gate = SingleInstanceLock.Acquire(LauncherPaths.UpdateLockPath(config));
+            var lockPath = LauncherPaths.UpdateLockPath(config);
+            var gate = automatic ? AutomaticUpdateLease.Acquire(lockPath) : SingleInstanceLock.Acquire(lockPath);
             try
             {
                 RuntimeStore.RequireQuiescent(config);

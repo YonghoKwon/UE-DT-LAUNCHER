@@ -28,8 +28,9 @@ public sealed partial class MainWindow
 
         var general = SettingsPanel(DialogCard(connection));
         var (keepInTray, trayInterval) = TrayPreferenceControls();
+        var autoUpdatePrograms = AutoUpdateInstalledProgramsControl();
         general.Children.Add(DialogCard(SettingsPanel(keepInTray,
-            Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval)));
+            Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval, autoUpdatePrograms)));
         Window? dialog = null;
         var feedback = CopyFeedback("settings-feedback");
         if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));
@@ -155,7 +156,8 @@ public sealed partial class MainWindow
             try
             {
                 await SaveDisplayPreferencesAsync(openedWith, Math.Max(0, scale.SelectedIndex), contrast.IsChecked == true,
-                    keepInTray.IsChecked == true, LauncherUiPreferences.TrayCheckIntervals[Math.Max(0, trayInterval.SelectedIndex)]);
+                    keepInTray.IsChecked == true, LauncherUiPreferences.TrayCheckIntervals[Math.Max(0, trayInterval.SelectedIndex)],
+                    autoUpdatePrograms.IsChecked == true);
                 saving = false;
                 dialog!.Close();
                 Build();
@@ -170,12 +172,14 @@ public sealed partial class MainWindow
         {
             apply.IsVisible = scale.SelectedIndex != Array.IndexOf(LauncherUiPreferences.SupportedScales, openedWith.TextScale) ||
                 contrast.IsChecked != openedWith.HighContrast || keepInTray.IsChecked != openedWith.KeepInTray ||
+                autoUpdatePrograms.IsChecked != openedWith.AutoUpdateInstalledPrograms ||
                 trayInterval.SelectedIndex != Array.IndexOf(LauncherUiPreferences.TrayCheckIntervals, openedWith.TrayCheckMinutes);
         }
         scale.SelectionChanged += (_, _) => UpdateSaveButton();
         trayInterval.SelectionChanged += (_, _) => UpdateSaveButton();
         contrast.IsCheckedChanged += (_, _) => UpdateSaveButton();
         keepInTray.IsCheckedChanged += (_, _) => UpdateSaveButton();
+        autoUpdatePrograms.IsCheckedChanged += (_, _) => UpdateSaveButton();
         UpdateSaveButton();
         tabs.SelectionChanged += (_, args) =>
         {

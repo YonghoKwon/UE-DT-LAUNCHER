@@ -542,6 +542,14 @@ public sealed class SimpleFolderTests
             var ticket = RuntimeStore.Begin(first, requester, Environment.ProcessPath!);
             await Assert.ThrowsAsync<RuntimeBlockedException>(() => Install(second));
             RuntimeStore.AbortBeforeStart(first, ticket, requester);
+            if (OperatingSystem.IsWindows() && rejectedLength == 0 && !shortLayout)
+            {
+                using var automatic = new LauncherEngine(second.CopyForSimpleWork(), echoToConsole: false);
+                Assert.Equal(AutomaticUpdateStatus.UserFiles,
+                    await automatic.RunAutomaticUpdateAsync(second.SelectedRelease!, () => true, default));
+                Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
+                Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+            }
 
             var oldAttempt = Guid.NewGuid().ToString("N");
             var layout = second.SimpleLayout!;
@@ -819,6 +827,16 @@ public sealed class SimpleFolderTests
             Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
             Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(firstPath));
             Assert.Equal("my notes", await File.ReadAllTextAsync(Path.Combine(preserved, "operator-note.txt")));
+            if (OperatingSystem.IsWindows() && rejectedLength == 0 && !shortLayout)
+            {
+                Recommend("2.0.0", 100);
+                var current = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
+                using var automatic = new LauncherEngine(current, echoToConsole: false);
+                Assert.Equal(AutomaticUpdateStatus.Updated,
+                    await automatic.RunAutomaticUpdateAsync(new("demo", "prod", "stable", platform, "2.0.0"), () => true, default));
+                Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
+                Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved + ".previous", "game.exe")));
+            }
         }
         finally
         {

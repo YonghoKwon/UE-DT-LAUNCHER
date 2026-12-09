@@ -8,6 +8,7 @@ public sealed record LauncherUiPreferences(double TextScale = 1, bool HighContra
     public bool KeepInTray { get; init; } = true;
     public bool HasSeenTrayNotice { get; init; }
     public int TrayCheckMinutes { get; init; } = 30;
+    public bool AutoUpdateInstalledPrograms { get; init; }
     internal static readonly int[] TrayCheckIntervals = [15, 30, 60];
     public static readonly double[] SupportedScales = [1, 1.25, 1.5, 2];
     internal const string DirectoryOverride = "UE_DT_UI_PREFERENCES_DIR";

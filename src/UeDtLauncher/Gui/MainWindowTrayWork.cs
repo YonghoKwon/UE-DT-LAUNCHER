@@ -9,6 +9,7 @@ public sealed partial class MainWindow
         private int _applying;
         internal string ProjectName { get; } = projectName;
         internal bool ShowInstall { get; set; } = showInstall;
+        internal bool OfferLaunch { get; init; } = true;
         internal bool Restoring { get; set; }
         internal bool WaitingForExit { get; set; }
         internal bool Applying => Volatile.Read(ref _applying) != 0;
@@ -40,9 +41,9 @@ public sealed partial class MainWindow
         TrayWorkChanged?.Invoke();
     }
 
-    private void BeginTrayWork(bool showInstall)
+    private void BeginTrayWork(bool showInstall, string? automaticProject = null)
     {
-        _trayWork = new(_selectedProject.DisplayName, showInstall);
+        _trayWork = new(automaticProject ?? _selectedProject.DisplayName, showInstall) { OfferLaunch = automaticProject is null };
         SetTrayWorkLabel(showInstall ? $"{_trayWork.ProjectName} · 설치 중" : null);
     }
 
@@ -113,7 +114,8 @@ public sealed partial class MainWindow
         work.ExitWait?.TrySetResult(result);
         if (isBackgroundInstall && result is TrayWorkResult.Completed or TrayWorkResult.Failed)
             TrayWorkEnded?.Invoke(work.ProjectName, result == TrayWorkResult.Completed,
-                result == TrayWorkResult.Completed && !_readOnlyRecoveryFollowUp && _viewModel.PrimaryAction == PrimaryActionKind.Launch);
+                result == TrayWorkResult.Completed && work.OfferLaunch && !_readOnlyRecoveryFollowUp &&
+                _viewModel.PrimaryAction == PrimaryActionKind.Launch);
     }
 
     private bool CanCancelTrayWork(TrayWork work) =>
