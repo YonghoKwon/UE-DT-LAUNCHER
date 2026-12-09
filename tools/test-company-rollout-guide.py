@@ -614,8 +614,14 @@ def main():
             check_package_failures(base, package_bash_blocks(public.split("## 8.", 1)[1]))
         assert "/srv/uedt-example/store/ftp-inbox/" in public and "/dt/store/ftp-inbox/" not in public
         assert "/dt/store/ftp-inbox/" in private_guide and "/srv/uedt-example" not in private_guide
-        for json_section in ("windows", "windowsPc2"):
+        setup_chapter = private_guide.split("## 6.", 1)[1].split("## 7.", 1)[0]
+        setup_blocks = re.findall(r"^```powershell\n(.*?)\n```$", setup_chapter, re.M | re.S)
+        assert len(setup_blocks) == 3 and setup_chapter.count("```") == 6
+        assert all("```" not in block for block in setup_blocks)
+        for index, json_section in enumerate(("windows", "windowsPc2"), 1):
             assert ("Launcher = " + guide.ps(site_values[json_section]["launcher"])) in private_guide
+            path = site_values["transfer"]["windowsPc{}Zip".format(index)]
+            assert path in setup_chapter and guide.ps(str(guide.PureWindowsPath(path).parent)) in setup_blocks[index - 1]
         encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)

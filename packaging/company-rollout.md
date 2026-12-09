@@ -443,9 +443,7 @@ Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 바로�
 
 2. PowerShell 5.1에서 반입과 배치 경로를 확인하고 다음 블록을 실행하세요. 새 배치 폴더와 승인 ZIP 해시가 일치할 때만 준비합니다.
 
-```powershell
 {{WINDOWS_SETUP_VALUES}}
-```
 
 ```powershell
 # uedt-error windows-setup

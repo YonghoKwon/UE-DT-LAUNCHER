@@ -178,7 +178,7 @@ def render(version, tag, commit, records, site=None):
         $values""".format(account, launcher, config, version, commit)
         windows_values.append("**{} 값 세팅**\n\n```powershell\n$UedtUpdate = {}\n```".format(
             label, blocks.powershell_guard("windows-values", script, rc=2)))
-        zip_path = transfer.get("windows{}Zip".format(label))
+        zip_path = transfer.get("windowsPc{}Zip".format(label[-1]))
         upload = (ps(str(PureWindowsPath(zip_path).parent)) if zip_path else
                   "(Join-Path $env:USERPROFILE 'uedt-upload')")
         install = (ps(str(PureWindowsPath(values["launcher"]).parent)) if values else
