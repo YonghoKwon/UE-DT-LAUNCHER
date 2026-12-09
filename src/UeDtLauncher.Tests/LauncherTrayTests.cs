@@ -358,6 +358,33 @@ public sealed class LauncherTrayTests
         Assert.Equal(60, preferences.TrayCheckMinutes);
     }
 
+    [AvaloniaFact]
+    public async Task PortableSettingsSaveAndClearTheInstalledProgramsOptIn()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var window = fixture.Window;
+        window.Show();
+        await window.StartupCompletion;
+        Assert.False(LauncherUiPreferences.Load(fixture.PreferencesPath).AutoUpdateInstalledPrograms);
+        await SetOptInAsync(true);
+        await SetOptInAsync(false);
+
+        async Task SetOptInAsync(bool enabled)
+        {
+            var dialog = window.ShowEnterpriseSettings(developer: false);
+            var check = Find<CheckBox>(dialog, "auto-update-installed-programs");
+            Assert.True(check.IsVisible);
+            Assert.Equal(!enabled, check.IsChecked);
+            check.IsChecked = enabled;
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dialog.Closed += (_, _) => closed.TrySetResult();
+            Find<Button>(dialog, "dialog-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(enabled, LauncherUiPreferences.Load(fixture.PreferencesPath).AutoUpdateInstalledPrograms);
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]

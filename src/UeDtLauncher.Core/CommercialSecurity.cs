@@ -238,15 +238,25 @@ public static class SecureHttpClientFactory
         return client;
     }
 
-    public static async Task<string> GetBoundedStringAsync(
+    public static Task<string> GetBoundedStringAsync(
         HttpClient client,
         string url,
         int maxBytes,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetBoundedStringAsync(client, url, maxBytes, cancellationToken, bodyTimeout: null);
+
+    internal static async Task<string> GetBoundedStringAsync(
+        HttpClient client, string url, int maxBytes, CancellationToken cancellationToken, TimeSpan? bodyTimeout)
     {
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         HttpFailures.EnsureSuccess(response);
-        return await ReadBoundedStringAsync(response, maxBytes, cancellationToken);
+        if (bodyTimeout is null) return await ReadBoundedStringAsync(response, maxBytes, cancellationToken);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(bodyTimeout.Value);
+        try { return await ReadBoundedStringAsync(response, maxBytes, deadline.Token); }
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        { throw new DistributionBodyTimeoutException(error); }
     }
 
     public static async Task<string> ReadBoundedStringAsync(HttpResponseMessage response, int maxBytes, CancellationToken cancellationToken = default)
@@ -279,7 +289,8 @@ public static class DetachedSignatureVerifier
         => (await ReadVerifiedDocumentAsync(payload, signatureUrl, legacyPublicKeyPath, config, httpClient, cancellationToken)) is not null;
 
     internal static async Task<string?> ReadVerifiedDocumentAsync(string payload, string? signatureUrl,
-        string? legacyPublicKeyPath, LauncherConfig config, HttpClient httpClient, CancellationToken cancellationToken)
+        string? legacyPublicKeyPath, LauncherConfig config, HttpClient httpClient, CancellationToken cancellationToken,
+        TimeSpan? bodyTimeout = null)
     {
         if (string.IsNullOrWhiteSpace(signatureUrl)) return null;
         LauncherConfigValidator.ValidateUrl(config, new Uri(signatureUrl, UriKind.Absolute), "signature");
@@ -287,7 +298,7 @@ public static class DetachedSignatureVerifier
             httpClient,
             signatureUrl,
             config.Security.MaxSignatureBytes,
-            cancellationToken)).Trim();
+            cancellationToken, bodyTimeout)).Trim();
 
         return await VerifyDocumentAsync(payload, signatureDocument, legacyPublicKeyPath, config, cancellationToken)
             ? signatureDocument : null;
@@ -306,6 +317,8 @@ public static class DetachedSignatureVerifier
         var envelope = JsonSerializer.Deserialize<DetachedSignatureEnvelope>(signatureDocument, JsonFiles.Options)
                        ?? throw new InvalidDataException("Detached signature envelope was invalid.");
         if (envelope.SchemaVersion != 2) throw new CryptographicException("Detached signature schema is not supported.");
+        if (envelope.AcceptedSignatures is null || envelope.AcceptedSignatures.Any(signature => signature is null))
+            throw new InvalidDataException("Detached signature entries are invalid.");
         var payloadHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
         var candidates = new List<DetachedSignatureEntry>
         {
@@ -318,9 +331,9 @@ public static class DetachedSignatureVerifier
             }
         };
         candidates.AddRange(envelope.AcceptedSignatures);
-        var candidate = candidates.FirstOrDefault(value => value.PayloadSha256.Equals(payloadHash, StringComparison.OrdinalIgnoreCase))
+        var candidate = candidates.FirstOrDefault(value => string.Equals(value.PayloadSha256, payloadHash, StringComparison.OrdinalIgnoreCase))
                         ?? throw new CryptographicException("Detached signature set does not contain this payload hash.");
-        if (!candidate.Algorithm.Equals("ECDSA-P256-SHA256", StringComparison.Ordinal))
+        if (!string.Equals(candidate.Algorithm, "ECDSA-P256-SHA256", StringComparison.Ordinal))
             throw new CryptographicException("Detached signature algorithm is not supported.");
         var trusted = config.Security.TrustedSigningKeys.SingleOrDefault(key => key.KeyId.Equals(candidate.KeyId, StringComparison.Ordinal));
         if (config.SchemaVersion == 3)
@@ -339,6 +352,8 @@ public static class DetachedSignatureVerifier
 }
 
 internal sealed class CatalogTimeoutException(string message, Exception? inner = null) : TimeoutException(message, inner);
+internal sealed class CatalogTrustBusyException() : InvalidOperationException("Catalog trust state is busy.");
+internal sealed class DistributionBodyTimeoutException(Exception inner) : TimeoutException("Distribution response body timed out.", inner);
 
 public static class CatalogTrustManager
 {
@@ -391,7 +406,7 @@ public static class CatalogTrustManager
         ReadBudget(config) + TimeSpan.FromSeconds(1);
 
     internal static async Task<SingleInstanceLock> AcquireAsync(LauncherConfig config, string path, TimeProvider clock,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool waitForTrust = true)
     {
         var lockPath = SafePath.ResolveInsideChecked(Path.GetDirectoryName(path)!, "catalog-trust.lock");
         // Give one preceding read its whole budget, including all eligible 429 waits, and time to release.
@@ -404,6 +419,7 @@ public static class CatalogTrustManager
                 throw new CatalogTimeoutException("앞선 Catalog 조회가 끝나기를 기다리다 시간이 초과됐습니다.");
             if (SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishContention: true))
                 return lease!;
+            if (!waitForTrust) throw new CatalogTrustBusyException();
             await Task.Delay(TimeSpan.FromMilliseconds(25), clock, cancellationToken);
         }
     }

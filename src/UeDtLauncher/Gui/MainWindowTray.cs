@@ -8,6 +8,7 @@ internal sealed record TrayProjectStatus(string Name, string Status, bool HasUpd
     internal LauncherUiOperationContext? Target { get; init; }
     internal string? UnblockedStatus { get; init; }
     internal bool CheckFailed { get; init; }
+    internal string? AutomaticUpdateLabel { get; init; }
 }
 internal sealed record LauncherTrayStatus(IReadOnlyList<TrayProjectStatus> Projects, bool ConnectionFailed = false, bool CheckFailed = false)
 {
@@ -69,6 +70,7 @@ public sealed partial class MainWindow
         _trayCheckRequested = false;
         _lastTrayCheckAt = null;
         _trayTrack = null;
+        _stoppedAutomaticUpdates.Clear();
         var visible = _viewModel.ProjectsForProfile().Select(project => project.ProjectId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         _trayHiddenProjects = _config.Projects.Select(project => project.ProjectId).Where(id => !visible.Contains(id))
@@ -251,11 +253,13 @@ public sealed partial class MainWindow
         var path = ConfigPath;
         var hidden = _trayHiddenProjects;
         var projects = new List<TrayProjectStatus>();
+        var automaticUpdates = new List<InstalledProgramUpdate>();
         using var check = CancellationTokenSource.CreateLinkedTokenSource(_trayLifetime.Token);
         _trayCheck = check;
         var token = check.Token;
         _lastTrayCheckAt = _trayClock.GetTimestamp();
         var priorStatus = TrayStatus;
+        var completed = false;
         SetTrayStatus(TrayStatus with { Checking = true });
         if (!_config.IsManagedDeployment) StartStatusPolling();
         try
@@ -294,7 +298,10 @@ public sealed partial class MainWindow
                     // Standalone catalogs bind by exact version rather than a versioned installation ID.
                     var read = new LauncherUiOperationContext(context.Managed, selection.ProjectId, selection.Environment,
                         selection.Channel, selection.Platform, "exact", selection.Version, usesDistribution ? selection : null);
-                    projects.Add(await ReadTrayProjectAsync(target, read, project.DisplayName, recommendation, WaitProgress, token));
+                    var automaticProject = AutomaticProgramUpdatesEnabled && recommendation.IsLatest && catalogConfig.CatalogAuthenticated
+                        ? await FindInstalledProgramUpdateAsync(catalogConfig, project.DisplayName, read, automaticUpdates, token)
+                        : null;
+                    projects.Add(automaticProject ?? await ReadTrayProjectAsync(target, read, project.DisplayName, recommendation, WaitProgress, token));
                     Publish();
                 }
             }
@@ -305,8 +312,11 @@ public sealed partial class MainWindow
             }
             token.ThrowIfCancellationRequested();
             if (MatchesTrayContext())
+            {
                 SetTrayStatus(new(projects.ToArray(), CheckFailed: projects.Any(project => project.CheckFailed))
                 { LastCheckedAt = _trayClock.GetUtcNow() });
+                completed = true;
+            }
         }
         catch (Exception) when (token.IsCancellationRequested)
         {
@@ -329,6 +339,8 @@ public sealed partial class MainWindow
             _trayCheck = null;
             DispatchPendingTrayCheck();
         }
+        if (completed && MatchesTrayContext() && !token.IsCancellationRequested)
+            await RunInstalledProgramUpdatesAsync(automaticUpdates);
 
         bool MatchesTrayContext() => !_windowClosed && ReferenceEquals(_config, capturedConfig) &&
             ConfigPath == path && DisplaySelectionContext() == context;
