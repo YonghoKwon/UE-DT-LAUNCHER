@@ -11,7 +11,7 @@ CONFIG = "/dt/config/server.json"
 
 def main():
     if sys.argv[1:] in (["--help"], ["-h"]):
-        print("uedt-clean-logs [--keep N] [--yes] · 서버 점검 로그 미리보기와 확인")
+        print("uedt-clean-logs [--keep N] [--yes] · 서버 점검 기록 보존 안내")
         return 0
     try:
         os.execv(SERVER, [SERVER, "log", "clean", "--checks-only", "--config", CONFIG] + sys.argv[1:])

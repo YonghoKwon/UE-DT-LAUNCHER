@@ -20,7 +20,9 @@ public class DiagnosticsTests
             var old = Path.Combine(directory, "launcher-20000101.log");
             File.WriteAllText(old, "keep");
             File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-40));
-            _ = new FileLogger(directory, config, Path.Combine(temp.Path, "launcher.config.json"));
+            var configPath = Path.Combine(Path.GetDirectoryName(directory)!, "launcher.config.json");
+            File.WriteAllText(configPath, JsonSerializer.Serialize(config, JsonFiles.Options));
+            _ = new FileLogger(directory, config, configPath);
             Assert.Equal("keep", File.ReadAllText(old));
         }
     }
@@ -41,7 +43,10 @@ public class DiagnosticsTests
             using var file = OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(path) : File.Create(path);
             file.SetLength(10L * 1024 * 1024);
         }
-        _ = new FileLogger(directory, new LauncherConfig(), Path.Combine(temp.Path, "launcher.config.json"));
+        var config = new LauncherConfig();
+        var configPath = Path.Combine(temp.Path, "launcher.config.json");
+        File.WriteAllText(configPath, JsonSerializer.Serialize(config, JsonFiles.Options));
+        _ = new FileLogger(directory, config, configPath);
         Assert.Equal(20, Directory.EnumerateFiles(directory, "launcher-*.log").Count());
     }
 

@@ -17,17 +17,17 @@ internal static partial class LogFileCleanup
     internal static readonly TimeSpan MinimumAge = TimeSpan.FromDays(1);
     private static StringComparer Paths => SafePath.FileSystemComparer;
 
-    internal sealed record Item(string Path, object Directory, object File, long Bytes, DateTimeOffset Modified, string Generation);
+    internal sealed record Item(string Path, object Directory, object File, WindowsPathLease.FileIdentity FileId,
+        long Bytes, DateTimeOffset Modified, string Generation);
     internal sealed record Preview(Item[] Items, int Kept, int Skipped, string? Guard = null, Func<Preview>? Refresh = null,
-        ScratchFolder[]? Scratch = null, string? ReceiptDirectory = null, string? SharedGuard = null, string[]? Notices = null)
+        string? ReceiptDirectory = null, string[]? Notices = null)
     {
-        internal int Count => Items.Length + (Scratch?.Sum(folder => folder.Entries.Length) ?? 0);
+        internal int Count => Items.Length;
 
         internal IEnumerable<string> Lines() => Items.GroupBy(item => Path.GetDirectoryName(item.Path), Paths)
             .Select(group => $"{Display(group.Key!)} · {group.Count()}개 · {group.Sum(item => item.Bytes)} B")
-            .Concat((Scratch ?? []).Select(folder => $"{Display(folder.Path)} · {folder.Entries.Length}개 · {folder.Bytes} B"))
             .Concat(Notices ?? [])
-            .Append($"삭제 예정 {Count}개 · {Items.Sum(item => item.Bytes) + (Scratch?.Sum(folder => folder.Bytes) ?? 0)} B · 보존 {Kept}개 · 건너뜀 {Skipped}개");
+            .Append($"삭제 예정 {Count}개 · {Items.Sum(item => item.Bytes)} B · 보존 {Kept}개 · 건너뜀 {Skipped}개");
     }
 
     internal sealed record Result(int Removed, long Freed, int Kept, int Skipped, string? Log = null)
@@ -36,16 +36,18 @@ internal static partial class LogFileCleanup
             $"OK removed={Removed} freed={Freed} kept={Kept} skipped={Skipped} log={(Log is null ? "-" : JsonSerializer.Serialize(Log))}");
     }
 
+    internal static Preview SettingsUnavailable() => new([], 0, 1, Notices: [LogConfigurationProtection.Notice]);
+
     internal sealed class Inventory
     {
-        private readonly Func<string, bool>? _allowsFile;
+        private readonly Func<Item, bool>? _allowsFile;
         private readonly Func<string, string?>? _findMountNotice;
         private readonly List<Item> _items = [];
         private readonly HashSet<(string Directory, string Generation)> _blocked = [];
         private readonly HashSet<string> _notices = [];
         private int _kept, _skipped;
 
-        internal Inventory(Func<string, bool>? allowsFile = null, Func<string, string?>? findMountNotice = null) =>
+        internal Inventory(Func<Item, bool>? allowsFile = null, Func<string, string?>? findMountNotice = null) =>
             (_allowsFile, _findMountNotice) = (allowsFile, findMountNotice);
 
         internal void Add(string directory, Func<string, bool> matches, int keep, TimeSpan age, bool protectToday = false, bool checkMount = true)
@@ -78,13 +80,15 @@ internal static partial class LogFileCleanup
                 using var bound = OpenDirectory(directory);
                 foreach (var path in Directory.EnumerateFiles(directory))
                 {
-                    if (!matches(Path.GetFileName(path))) continue;
+                    var name = Path.GetFileName(path);
+                    if (!IsProductLogName(name) || !matches(name)) continue;
                     try
                     {
-                        if (_allowsFile is not null && !_allowsFile(path)) throw new UnauthorizedAccessException();
                         LauncherSlotPaths.CheckWrite(path);
                         using var file = bound.Open(path, delete: false);
-                        items.Add(bound.Read(path, file));
+                        var item = bound.Read(path, file);
+                        if (_allowsFile is not null && !_allowsFile(item)) throw new UnauthorizedAccessException();
+                        items.Add(item);
                     }
                     catch (Exception error) when (Inaccessible(error))
                     {
@@ -116,18 +120,18 @@ internal static partial class LogFileCleanup
     {
         var lockStarted = Stopwatch.GetTimestamp();
         using var guard = TakeGuard(preview.Guard, lockStarted);
-        using var sharedGuard = TakeGuard(preview.SharedGuard, lockStarted, exclusive: false);
         var removed = 0;
         var freed = 0L;
         var skipped = preview.Skipped;
         var refreshed = preview.Refresh?.Invoke();
-        if (refreshed?.Notices?.Contains(LogMountBoundary.Notice) == true)
-            Console.Error.WriteLine(LogMountBoundary.Notice);
+        if (refreshed is { Count: 0, Notices: { } notices })
+            foreach (var notice in notices) Console.Error.WriteLine(notice);
         var currentPlan = refreshed?.Items.ToHashSet();
         foreach (var group in preview.Items.GroupBy(item => (Path.GetDirectoryName(item.Path), item.Generation)))
         {
             var entries = group.ToArray();
-            if (currentPlan is not null && entries.Any(item => !currentPlan.Contains(item)))
+            if (entries.Any(item => !IsProductLogName(Path.GetFileName(item.Path)) ||
+                currentPlan is not null && !currentPlan.Contains(item)))
             {
                 skipped += entries.Length;
                 continue;
@@ -152,19 +156,6 @@ internal static partial class LogFileCleanup
                     else skipped++;
             }
             catch (Exception error) when (Inaccessible(error)) { skipped += entries.Length; }
-        }
-        foreach (var scratch in preview.Scratch ?? [])
-        {
-            if (refreshed is not null && !(refreshed.Scratch ?? []).Any(folder =>
-                folder.Path == scratch.Path && folder.Entries.SequenceEqual(scratch.Entries)))
-            {
-                skipped += scratch.Entries.Length;
-                continue;
-            }
-            var result = DeleteScratch(scratch, beforeQuarantine);
-            removed += result.Removed;
-            freed += result.Freed;
-            skipped += result.Skipped;
         }
         var resultSummary = new Result(removed, freed, preview.Kept, skipped);
         if (preview.ReceiptDirectory is not { } receipt || preview.Count == 0 ||
@@ -200,14 +191,6 @@ internal static partial class LogFileCleanup
     {
         internal List<SafeFileHandle> Handles { get; } = [];
         public void Dispose() { foreach (var file in Handles) file.Dispose(); }
-    }
-
-    private static Item ReadItem(string path)
-    {
-        LauncherSlotPaths.CheckWrite(path);
-        using var directory = OpenDirectory(Path.GetDirectoryName(path)!);
-        using var file = directory.Open(path, delete: false);
-        return directory.Read(path, file);
     }
 
     private static DirectoryBinding OpenDirectory(string directory) =>
@@ -264,7 +247,7 @@ internal static partial class LogFileCleanup
                 WindowsPortableStorage.BlockingUpdateGrants(descriptor.DiscretionaryAcl, _user).Any())
                 throw new UnauthorizedAccessException();
             var stamp = WindowsPathLease.ReadFileStamp(file);
-            return new(path, _identity, stamp, stamp.Length, DateTimeOffset.FromFileTime(stamp.LastWrite), Generation(path));
+            return new(path, _identity, stamp, stamp.Identity, stamp.Length, DateTimeOffset.FromFileTime(stamp.LastWrite), Generation(path));
         }
 
         internal override bool Delete(Item item, SafeFileHandle file, Action<string>? beforeQuarantine)
@@ -320,7 +303,8 @@ internal static partial class LogFileCleanup
             if ((stamp.Identity.Mode & 0xf012) != 0x8000 || stamp.Identity.Uid != geteuid() ||
                 stamp.Links != 1 || stamp.Identity.Device != _identity.Device)
                 throw new UnauthorizedAccessException();
-            return new(path, _identity, stamp, stamp.Size, DateTimeOffset.FromUnixTimeSeconds(stamp.ModifiedSeconds)
+            return new(path, _identity, stamp, new(stamp.Identity.Device, stamp.Identity.Inode, 0),
+                stamp.Size, DateTimeOffset.FromUnixTimeSeconds(stamp.ModifiedSeconds)
                 .AddTicks(stamp.ModifiedNanoseconds / 100), Generation(path));
         }
 
@@ -506,13 +490,12 @@ internal static partial class LogFileCleanup
         DateOnly.TryParseExact(name.AsSpan(9, 8), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
     internal static bool IsCrashName(string name) => CrashName().IsMatch(name) &&
         DateTime.TryParseExact(name.AsSpan(6, 15), "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    internal static bool IsProductLogName(string name) => IsRotationName(name) || IsCrashName(name);
 
     [GeneratedRegex(@"\Alauncher-[0-9]{8}(?:-(?:0[1-9]|[1-9][0-9]|overflow))?\.(?:log|jsonl)\z", RegexOptions.CultureInvariant)]
     private static partial Regex RotationName();
     [GeneratedRegex(@"\Acrash-[0-9]{8}-[0-9]{6}-[1-9][0-9]*\.json\z", RegexOptions.CultureInvariant)]
     private static partial Regex CrashName();
-    [GeneratedRegex(@"\Alog-clean-[0-9]{14}-[a-f0-9]{32}\.log\z", RegexOptions.CultureInvariant)]
-    internal static partial Regex ReceiptName();
 
     [DllImport("libc", SetLastError = true)] private static extern int openat(int directory, string name, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int unlinkat(SafeFileHandle directory, string name, int flags);

@@ -5,12 +5,13 @@ internal sealed class LauncherLogPaths
     private readonly string[] _protected;
     private readonly string[] _installationRoots;
     private readonly Lazy<LogDirectoryIdentity[]> _protectedIdentities;
+    private readonly Lazy<LogConfigurationProtection?> _configuration;
     private readonly Dictionary<string, LogDirectoryIdentity> _directories = new(SafePath.FileSystemComparer);
     private readonly string _home = GetFolder(Environment.SpecialFolder.UserProfile);
     private readonly string _local = GetFolder(Environment.SpecialFolder.LocalApplicationData);
 
     internal LauncherLogPaths(LauncherConfig? config = null, string? configPath = null,
-        IEnumerable<string>? protectedRoots = null, string? accountHome = null)
+        IEnumerable<string>? protectedRoots = null, string? accountHome = null, string? registrationDirectory = null)
     {
         var home = accountHome ?? _home;
         _installationRoots = ResolvePaths(InstallationPaths(config), configPath).Concat(protectedRoots ?? [])
@@ -27,6 +28,7 @@ internal sealed class LauncherLogPaths
             .Where(Path.IsPathFullyQualified).Distinct(SafePath.FileSystemComparer).ToArray();
         _protectedIdentities = new(() => _protected.Select(LogDirectoryIdentity.Read)
             .Where(scope => scope.Directory is not null).ToArray());
+        _configuration = new(() => LogConfigurationProtection.Read(configPath, registrationDirectory, ConfiguredPaths(config, configPath)));
     }
 
     internal static bool IsDefaultLogDirectory(string directory, string? configPath, string? managedDefault = null) =>
@@ -68,9 +70,12 @@ internal sealed class LauncherLogPaths
         !IsTopLevel(path) && (dedicated || !HasComponent(path, "RuntimeAttempts")) &&
         !LogFileCleanup.HasProtectedComponent(path) && !_protectedIdentities.Value.Any(Identity(path).Overlaps);
 
-    internal bool AllowsFile(string path) =>
-        !LogFileCleanup.HasProtectedComponent(path) && !_protected.Contains(path, SafePath.FileSystemComparer) &&
-        !_protectedIdentities.Value.Any(Identity(Path.GetDirectoryName(path)!).IsInside);
+    internal string? ConfigurationNotice => _configuration.Value is null ? LogConfigurationProtection.Notice : null;
+
+    internal bool AllowsFile(LogFileCleanup.Item item) =>
+        _configuration.Value is { } config && !config.Contains(item.FileId) &&
+        !LogFileCleanup.HasProtectedComponent(item.Path) &&
+        !_protectedIdentities.Value.Any(Identity(Path.GetDirectoryName(item.Path)!).IsInside);
 
     private LogDirectoryIdentity Identity(string path)
     {

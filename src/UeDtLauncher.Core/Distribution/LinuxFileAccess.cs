@@ -168,6 +168,15 @@ public static class LinuxFileAccess
         throw NativeError();
     }
 
+    internal static Identity? InspectPathIdentity(string path)
+    {
+        // O_PATH follows the reference without reading it, even for a named pipe.
+        using var handle = new SafeFileHandle((IntPtr)open(path, 0x200000 | 0x80000), ownsHandle: true);
+        if (!handle.IsInvalid) return Inspect(handle);
+        if (Marshal.GetLastPInvokeError() is 2 or 20 or 36) return null;
+        throw NativeError();
+    }
+
     internal static string ResolveRealPath(string path)
     {
         var buffer = realpath(path, IntPtr.Zero);

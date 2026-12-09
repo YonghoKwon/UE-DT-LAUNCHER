@@ -1,6 +1,6 @@
-using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -21,8 +21,9 @@ public sealed class LogCleanupBoundaryTests
             var old = Path.Combine(logs, "launcher-20000102.log");
             WriteExpiredLog(state);
             WriteExpiredLog(old);
-            _ = new FileLogger(logs, new LauncherConfig { InstallStatePath = state },
-                Path.Combine(root.FullName, "launcher.json"));
+            var config = new LauncherConfig { InstallStatePath = state };
+            var configPath = WriteConfiguration(root.FullName, config);
+            _ = new FileLogger(logs, config, configPath);
             Assert.Equal("preserve", File.ReadAllText(state));
             Assert.False(File.Exists(old));
         }
@@ -62,7 +63,7 @@ public sealed class LogCleanupBoundaryTests
             Assert.True(process.WaitForExit(5000) && process.ExitCode == 0, output);
             linked = true;
             var config = new LauncherConfig();
-            var configPath = Path.Combine(root.FullName, "launcher.json");
+            var configPath = WriteConfiguration(root.FullName, config);
             var preview = Program.PreviewLauncherLogCleanup(config, configPath, keep: 1);
             Assert.Equal(0, preview.Count);
             Assert.Contains(LogMountBoundary.Notice, preview.Lines());
@@ -158,8 +159,8 @@ public sealed class LogCleanupBoundaryTests
                 LogDir = logs,
                 ServiceMode = new() { HealthCheckUrl = "invalid-before-network" }
             };
-            Assert.Equal(1, await ServiceRunner.RunOnceAsync(config, CancellationToken.None,
-                Path.Combine(root.FullName, "launcher.json"), logs));
+            var configPath = WriteConfiguration(root.FullName, config);
+            Assert.Equal(1, await ServiceRunner.RunOnceAsync(config, CancellationToken.None, configPath, logs));
             Assert.False(File.Exists(old));
             Assert.Equal(20, Directory.EnumerateFiles(logs, "launcher-*.log").Count(path => new FileInfo(path).Length == rotationSize));
         }
@@ -184,6 +185,7 @@ public sealed class LogCleanupBoundaryTests
             var logs = LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
             if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(logs);
             else Directory.CreateDirectory(logs);
+            File.WriteAllText(configPath, JsonSerializer.Serialize(config, JsonFiles.Options));
             var old = Path.Combine(logs, "launcher-20000101.log");
             var latest = Path.Combine(logs, "launcher-20000102.log");
             foreach (var path in new[] { old, latest })
@@ -202,64 +204,113 @@ public sealed class LogCleanupBoundaryTests
         finally { root.Delete(recursive: true); }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void LateScratchChildReplacementWithSameSizeAndMtimeIsPreserved(bool replaceDirectory)
+    [Fact]
+    public void CleanupOnlyDeletesRecognizedNamesDirectlyInTheLogDirectory()
     {
-        if (!OperatingSystem.IsLinux()) return;
-        var root = Directory.CreateTempSubdirectory("uedt-clean-race-");
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-clean-allowlist-");
         try
         {
-            var scratch = Path.Combine(root.FullName, ".uedt-site-preview-fixture");
-            var bundle = Path.Combine(scratch, "ue-dt-server-rhel84");
-            string[] names = ["dt-setup.sh", "update-site.py", "server-linux-x64/UeDtLauncher.DistributionServer", "linux-x64/UeDtLauncher"];
-            var digest = Convert.ToHexString(SHA256.HashData("old"u8)).ToLowerInvariant();
-            foreach (var name in names)
+            var logs = Path.Combine(root.FullName, "logs");
+            EnsureLogDirectory(logs);
+            var nested = Path.Combine(logs, "nested");
+            EnsureLogDirectory(nested);
+            var allowed = Path.Combine(logs, "launcher-20000101.log");
+            var nestedLog = Path.Combine(nested, "launcher-20000101.log");
+            var unrelated = Path.Combine(logs, "verify.log");
+            foreach (var file in new[] { allowed, nestedLog, unrelated }) WriteExpiredLog(file);
+            var inventory = new LogFileCleanup.Inventory();
+            inventory.Add(logs, _ => true, 0, TimeSpan.Zero);
+            var result = LogFileCleanup.Apply(inventory.Plan());
+            Assert.Equal(1, result.Removed);
+            Assert.False(File.Exists(allowed));
+            Assert.Equal("preserve", File.ReadAllText(nestedLog));
+            Assert.Equal("preserve", File.ReadAllText(unrelated));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ManualAndAutomaticCleanupProtectAllSettingsFileIdentities()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-log-references-");
+        var alias = Path.Combine(root.FullName, "state-alias");
+        try
+        {
+            var logs = Path.Combine(root.FullName, "logs");
+            EnsureLogDirectory(logs);
+            var paths = Enumerable.Range(1, 5).Select(number => Path.Combine(logs, $"launcher-2000010{number}.log")).ToArray();
+            foreach (var path in paths) WriteExpiredLog(path);
+            string state;
+            if (OperatingSystem.IsWindows())
             {
-                var path = Path.Combine(bundle, name);
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, "old");
-            }
-            var manifest = Encoding.ASCII.GetBytes(string.Join('\n', names.Select(name => $"{digest}  {name}")) + "\n");
-            File.WriteAllBytes(Path.Combine(bundle, "SHA256SUMS"), manifest);
-            var manifestHash = Convert.ToHexString(SHA256.HashData(manifest)).ToLowerInvariant();
-            var approved = LogFileCleanup.ReadApprovedScratch(scratch, new Dictionary<string, string?> { [manifestHash] = null });
-            var parked = Path.Combine(root.FullName, "approved-child");
-            var victim = replaceDirectory ? "linux-x64" : "update-site.py";
-            var raced = false;
-            var result = LogFileCleanup.Apply(new([], 0, 0, Scratch: [approved]), path =>
-            {
-                if (raced || Path.GetFileName(path) != victim) return;
-                var mtime = File.GetLastWriteTimeUtc(path);
-                if (replaceDirectory)
-                {
-                    Directory.Move(path, parked);
-                    Directory.CreateDirectory(path);
-                }
-                else
-                {
-                    File.Move(path, parked);
-                    File.WriteAllText(path, "new");
-                }
-                File.SetLastWriteTimeUtc(path, mtime);
-                raced = true;
-            });
-            Assert.True(raced);
-            Assert.True(result.Skipped > 0);
-            if (replaceDirectory)
-            {
-                Assert.Empty(Directory.EnumerateFileSystemEntries(parked));
-                Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(bundle, victim)));
+                using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{alias}\" \"{logs}\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+                var output = process.StandardOutput.ReadToEnd();
+                Assert.True(process.WaitForExit(5000) && process.ExitCode == 0, output);
+                state = Path.Combine("state-alias", Path.GetFileName(paths[0]));
             }
             else
             {
-                Assert.Equal(0, result.Removed);
-                Assert.Equal("old", File.ReadAllText(parked));
-                Assert.Equal("new", File.ReadAllText(Path.Combine(bundle, victim)));
+                File.CreateSymbolicLink(alias, paths[0]);
+                state = "state-alias";
+            }
+            var config = new LauncherConfig { InstallStatePath = state };
+            var configPath = Path.Combine(root.FullName, "launcher.json");
+            File.WriteAllText(configPath, JsonSerializer.Serialize(new
+            {
+                installStatePath = state,
+                security = new { customCaCertificatePath = Path.GetRelativePath(root.FullName, paths[1]),
+                    trustedSigningKeys = new[] { new { publicKeyPath = paths[2] } } },
+                unknown = new[] { new { path = Path.GetRelativePath(root.FullName, paths[3]) } }
+            }));
+            File.WriteAllText(Path.Combine(root.FullName, LogConfigurationProtection.RegistrationFileName),
+                JsonSerializer.Serialize(new { trust = new { extra = new[] { paths[4] } } }));
+
+            Assert.Equal(0, Program.PreviewLauncherLogCleanup(config, configPath, keep: 0).Count);
+            _ = new FileLogger(logs, config, configPath);
+            Assert.All(paths, path => Assert.Equal("preserve", File.ReadAllText(path)));
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows() && Directory.Exists(alias)) Directory.Delete(alias);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void MissingOrMalformedConfigurationPreventsRotation()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("uedt-log-missing-config-");
+        try
+        {
+            var logs = Path.Combine(root.FullName, "logs");
+            EnsureLogDirectory(logs);
+            var old = Path.Combine(logs, "launcher-20000101.log");
+            WriteExpiredLog(old);
+            _ = new FileLogger(logs);
+            var file = Path.Combine(root.FullName, "launcher.json");
+            foreach (var malformed in new[] { false, true })
+            {
+                if (malformed) File.WriteAllText(file, "{invalid");
+                var config = new LauncherConfig();
+                var preview = Program.PreviewLauncherLogCleanup(config, file, keep: 0);
+                Assert.Equal(0, preview.Count);
+                Assert.Contains(LogConfigurationProtection.Notice, preview.Lines());
+                _ = new FileLogger(logs, config, file);
+                Assert.Equal("preserve", File.ReadAllText(old));
             }
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private static string WriteConfiguration(string directory, LauncherConfig config)
+    {
+        var path = Path.Combine(directory, "launcher.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(config, JsonFiles.Options));
+        return path;
     }
 
     [Fact]

@@ -65,7 +65,7 @@ internal sealed record EnrollmentCompletion(bool Confirmed, string ReportPath, D
 
 internal static class EnrollmentWizard
 {
-    internal const string ProfileFileName = "company-enrollment.json";
+    internal const string ProfileFileName = LogConfigurationProtection.RegistrationFileName;
     internal const string SessionFileName = "enrollment-session.json";
     internal const string NameGuidance = "이미 등록된 이름·폐기된 이름은 다시 쓸 수 없습니다. 예를 들어 demo-operator-pc가 있으면 demo-operator-pc2를 쓰세요.";
     internal const string ResetConfirmation = "관리자가 아직 승인하지 않은 요청만 초기화하세요. 이전 요청을 지우고 새 이름을 쓰려면 y를 입력하세요.";

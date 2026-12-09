@@ -3,7 +3,6 @@
 
 import errno
 import fcntl
-import hashlib
 import json
 import os
 import pty
@@ -99,7 +98,7 @@ def exercise(command, older, newest, occupied, swapped, link, protected):
 
 
 def check_lock_retry(server, home, directory):
-    old = old_file(directory / "uedt-overview.lockretry.log", days=20)
+    old = old_file(directory / "crash-20000101-000001-42.json", days=20)
     lock = os.open(str(home), os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -123,14 +122,15 @@ def check_service_state(launcher, home):
     expired = old_file(root / "logs" / "launcher-20000102.log", b"expired", days=44)
     normalized = old_file(root / ".state" / "proof" / "linux-x64" / "install-state.json", b"normalized state")
     config = root / "launcher.json"
-    config.write_text(json.dumps({"projectId": "proof", "installStatePath": "logs/launcher-20000101.log",
+    (root / "legacy-state-link").symlink_to(legacy)
+    config.write_text(json.dumps({"projectId": "proof", "installStatePath": "legacy-state-link",
                                   "serviceMode": {"healthCheckUrl": "invalid-before-network"}}), encoding="utf8")
     result = subprocess.run([launcher, "service", "--once", "--config", str(config)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=20)
     assert result.returncode == 1 and "serviceMode.healthCheckUrl" in result.stdout, result
     assert legacy.read_bytes() == b"legacy state" and normalized.read_bytes() == b"normalized state"
     assert not expired.exists()
-    print("PASS resolved service configuration preserves legacy and current install state and prunes ordinary expired logs")
+    print("PASS resolved service configuration preserves symlinked legacy and current install state and prunes ordinary expired logs")
 
 
 def main():
@@ -138,14 +138,12 @@ def main():
     home = Path.home()
     workspace = home / "proof"
     workspace.mkdir(mode=0o700)
-    server_config = workspace / "server.json"
-    server_config.write_text('{"root":"' + str(workspace / "store") + '"}', encoding="utf8")
     launcher_config = workspace / "launcher.config.json"
     launcher_config.write_text('{"logDir":"logs","targetPlatform":"linux-x64"}', encoding="utf8")
 
-    checks = home / "uedt-update-logs" / "checks"
-    pattern = "uedt-overview.fixture{}.log"
-    files = [old_file(checks / pattern.format(i), days=i + 2) for i in range(5)]
+    crashes = Path(sys.argv[1]).parent / "logs"
+    pattern = "crash-20000101-000001-{}.json"
+    files = [old_file(crashes / pattern.format(i), days=i + 2) for i in range(1, 6)]
     files[4].unlink()
     audit = old_file(workspace / "store" / "audit.jsonl", b"audit\n")
     files[4].symlink_to(audit)
@@ -154,47 +152,29 @@ def main():
     key = old_file(home / "uedt-bundle" / "release-1.2.3" / "key.backup", b"key\n")
     orphan = home / ".uedt-site-preview-12345678"
     binary = old_file(orphan / "ue-dt-server-rhel84" / "candidate.bin")
-    for directory in (binary.parent, orphan):
-        stamp = time.time() - 86400 * 5
-        os.utime(str(directory), (stamp, stamp))
-    approved = home / ".uedt-site-preview-22345678"
-    bundle = approved / "ue-dt-server-rhel84"
-    names = ("dt-setup.sh", "update-site.py", "server-linux-x64/UeDtLauncher.DistributionServer", "linux-x64/UeDtLauncher")
-    manifest = "".join("{}  {}\n".format(hashlib.sha256(old_file(bundle / name).read_bytes()).hexdigest(), name)
-                       for name in names).encode("ascii")
-    old_file(bundle / "SHA256SUMS", manifest)
-    candidate = hashlib.sha256(manifest).hexdigest()
-    approved_state = old_file(home / "uedt-update-logs" / "release-1.2.4" / "state.json",
-                              json.dumps({"completed": 9, "version": "1.2.4",
-                                          "candidate": "/dt/publish/dt-versions/release-" + candidate,
-                                          "previous": "/dt/publish/dt-versions/release-" + "a" * 64}).encode("utf8"))
-    extra_root = home / ".uedt-site-preview-32345678"
-    extra_bundle = extra_root / bundle.name
-    for name in names:
-        old_file(extra_bundle / name)
-    old_file(extra_bundle / "SHA256SUMS", manifest)
-    extra = old_file(extra_bundle / "Saved" / "Logs" / "key.backup", b"operator backup")
-    for root in (approved, extra_root):
-        for directory in [root] + [path for path in root.rglob("*") if path.is_dir()]:
-            stamp = time.time() - 86400 * 5
-            os.utime(str(directory), (stamp, stamp))
+    nested = old_file(crashes / "nested" / pattern.format(6))
+    signing_key = old_file(crashes / pattern.format(7), b"fixture key")
+    policy = old_file(crashes / pattern.format(8), b"fixture policy")
+    policy_alias = workspace / "policy-alias"
+    policy_alias.symlink_to(policy)
+    server_config = old_file(crashes / pattern.format(9), json.dumps({"root": str(workspace / "store"),
+                             "signingKeyPath": signing_key.name, "policyPath": str(policy_alias)}).encode("utf8"))
     server = [sys.argv[1], "log", "clean", "--config", str(server_config), "--keep", "1"]
     exercise(server, files[1], files[0], files[2], files[3], files[4],
-             [audit, state, retained_step, key, binary, approved_state, extra, extra_bundle / names[0]])
-    check_lock_retry(server, home, checks)
-    assert not approved.exists()
-    assert orphan.exists() and extra_root.exists()
-    print("PASS preview scratch: exact approved bundle deleted, unmatched or extra contents preserved")
+             [audit, state, retained_step, key, binary, nested, signing_key, policy, server_config])
+    check_lock_retry(server, home, crashes)
+    assert orphan.exists() and nested.is_file()
+    print("PASS server preserves settings, signing key, aliased policy, nested logs and preview scratch")
     check_history = [old_file(home / ("uedt-server-paths.legacy{:02d}.log".format(index)), days=30 + index)
                      for index in range(21)]
     prepare = [old_file(home / (".uedt-tool-prepare.{:08d}.log".format(index)), days=60 + index)
                for index in range(21)]
     if len(sys.argv) == 4:
         compatibility = [sys.executable, sys.argv[3]]
-        unattended(compatibility, True)
-        assert sum(path.exists() for path in check_history) + sum(path.is_file() and not path.is_symlink() for path in files) == 20
+        assert "removed=0" in unattended(compatibility, True)
+        assert all(path.exists() for path in check_history)
         assert all(path.exists() for path in prepare)
-        print("PASS compatibility entry point retains the newest 20 checks and limits itself to check logs")
+        print("PASS compatibility entry point preserves all checks and prepared-tool records")
 
     logs = workspace / "logs"
     files = [old_file(logs / ("launcher-2000010{}.log".format(i + 1)), days=i + 2) for i in range(5)]

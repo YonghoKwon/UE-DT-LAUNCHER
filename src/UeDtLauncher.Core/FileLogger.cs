@@ -30,12 +30,13 @@ public sealed class FileLogger
     public FileLogger(string logDir, int keepDays = 30) : this(logDir, null, null, keepDays) { }
 
     internal FileLogger(string logDir, LauncherConfig? config, string? configPath, int keepDays = 30,
-        string? managedDefault = null)
+        string? managedDefault = null, string? registrationDirectory = null)
     {
         LauncherSlotPaths.CheckWrite(logDir);
         _logDir = Path.GetFullPath(logDir);
         _keepDays = Math.Max(1, keepDays);
         Directory.CreateDirectory(_logDir);
+        if (config is null || string.IsNullOrWhiteSpace(configPath)) return;
         try
         {
             if (LauncherLogPaths.IsDefaultLogDirectory(_logDir, configPath, managedDefault))
@@ -45,12 +46,11 @@ public sealed class FileLogger
                 if (config is { IsManagedDeployment: true })
                 {
                     if (string.IsNullOrWhiteSpace(config.LogDir)) return;
-                    var configured = configPath is null ? Path.GetFullPath(config.LogDir) :
-                        LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
+                    var configured = LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
                     if (!LauncherLogPaths.IsDefaultLogDirectory(configured, configPath) &&
                         !LauncherLogPaths.IsDefaultLogDirectory(configured, configPath, managedDefault)) return;
                 }
-                PruneOldLogs(config, configPath);
+                PruneOldLogs(config, configPath, registrationDirectory);
             }
         }
         catch (Exception error) when (LogFileCleanup.Inaccessible(error)) { }
@@ -118,7 +118,7 @@ public sealed class FileLogger
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    private void PruneOldLogs(LauncherConfig? config, string? configPath)
+    private void PruneOldLogs(LauncherConfig config, string configPath, string? registrationDirectory)
     {
         try
         {
@@ -130,7 +130,12 @@ public sealed class FileLogger
                 .Select(path => new FileInfo(path)).ToArray();
             if (candidates.All(file => file.LastWriteTime >= cutoff) &&
                 candidates.Sum(file => file.Length) <= MaxDirectoryBytes) return;
-            var scope = new LauncherLogPaths(config, configPath);
+            var scope = new LauncherLogPaths(config, configPath, registrationDirectory: registrationDirectory);
+            if (scope.ConfigurationNotice is { } unavailable)
+            {
+                Console.Error.WriteLine(unavailable);
+                return;
+            }
             if (scope.FindMountNotice(_logDir) is { } notice)
             {
                 Console.Error.WriteLine(notice);
@@ -151,8 +156,13 @@ public sealed class FileLogger
             if (inventory.MountBlocked) Console.Error.WriteLine(LogMountBoundary.Notice);
             else _ = LogFileCleanup.Apply(plan with
             {
-                Refresh = () => scope.FindMountNotice(_logDir) is { } changed
-                    ? new([], 0, 0, Notices: [changed]) : plan
+                Refresh = () =>
+                {
+                    var latest = new LauncherLogPaths(config, configPath, registrationDirectory: registrationDirectory);
+                    if (latest.ConfigurationNotice is not null) return LogFileCleanup.SettingsUnavailable();
+                    if (latest.FindMountNotice(_logDir) is { } changed) return new([], 0, 0, Notices: [changed]);
+                    return plan with { Items = latest.AllowsDirectory(_logDir) ? plan.Items.Where(latest.AllowsFile).ToArray() : [] };
+                }
             });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

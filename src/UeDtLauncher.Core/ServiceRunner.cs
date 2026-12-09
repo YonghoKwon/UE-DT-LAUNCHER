@@ -7,10 +7,10 @@ public static class ServiceRunner
         RunAsync(configPath, intervalSecondsOverride, once, cancellationToken, validateDisplay: null);
 
     internal static async Task<int> RunAsync(string configPath, int? intervalSecondsOverride, bool once,
-        CancellationToken cancellationToken, Action<LauncherConfig>? validateDisplay)
+        CancellationToken cancellationToken, Action<LauncherConfig>? validateDisplay, string? registrationDirectory = null)
     {
         var bootstrap = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken, false, validateDisplay);
-        var logger = new FileLogger(bootstrap.LogDir, bootstrap, configPath);
+        var logger = new FileLogger(bootstrap.LogDir, bootstrap, configPath, registrationDirectory: registrationDirectory);
         var interval = TimeSpan.FromSeconds(Math.Max(15, intervalSecondsOverride ?? bootstrap.ServiceMode?.IntervalSeconds ?? 300));
         var exit = 0;
         while (!cancellationToken.IsCancellationRequested)

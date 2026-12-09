@@ -76,17 +76,19 @@ internal sealed class WindowsPathLease : IDisposable
         return ReadIdentity(handle);
     }
 
-    internal static FileIdentity? InspectDirectoryIdentity(string path)
+    internal static FileIdentity? InspectDirectoryIdentity(string path) => InspectPathIdentity(path, directoryOnly: true);
+
+    internal static FileIdentity? InspectPathIdentity(string path, bool directoryOnly = false)
     {
         // Metadata-only probe follows aliases to compare their actual FileId.
         using var handle = CreateFile(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastPInvokeError();
-            if (error is 2 or 3) return null;
+            if (error is 2 or 3 or 123 or 206 or 267) return null;
             throw NativeFailure(error);
         }
-        return Info(handle).Attributes.HasFlag(FileAttributes.Directory) ? ReadIdentity(handle) : null;
+        return !directoryOnly || Info(handle).Attributes.HasFlag(FileAttributes.Directory) ? ReadIdentity(handle) : null;
     }
 
     internal SafeFileHandle OpenDirectoryForMutation(string path, FileIdentity expected, Action? afterRelease = null)
