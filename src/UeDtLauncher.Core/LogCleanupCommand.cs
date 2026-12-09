@@ -92,7 +92,9 @@ internal static class LogCleanupCommand
         string? log = null;
         try
         {
-            var path = Path.Combine(Path.GetTempPath(), $"uedt-log-clean-error-{Guid.NewGuid():N}.log");
+            var temp = Path.GetTempPath();
+            var name = $"uedt-log-clean-error-{Guid.NewGuid():N}";
+            var path = OperatingSystem.IsWindows() ? Path.Combine(temp, name, "error.log") : Path.Combine(temp, name + ".log");
             LauncherSlotPaths.CheckWrite(path);
             using var stream = OperatingSystem.IsWindows()
                 ? WindowsPortableStorage.CreatePrivateLog(path)
