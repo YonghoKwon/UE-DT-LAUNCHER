@@ -246,7 +246,8 @@ def linux_cleanup(version, commit):
 {}UEDT_PATHS
   rc=$?
   if (( rc != 0 )); then exit "$rc"; fi
-  active=$(uedt_run active-path "$launcher" --active-launcher-path --config "$config") || exit $?
+  # A new install is the bootstrap itself until its first signed slot update.
+  active=$("$launcher" --active-launcher-path --config "$config" 2>/dev/null) || active="$launcher"
   if ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
           "${{active##*/}}" = "${{launcher##*/}}" ]]; then
     uedt_error active-path 1 - '검증된 활성 런처 경로를 찾지 못했습니다.'
@@ -266,6 +267,7 @@ __UEDT_REPORTER__
     $identity = $null
     $configHandle = $null
     $activeHandle = $null
+    $fresh = $false
     try {
         if (!$UedtUpdate -or $UedtUpdate.Version -cne '{{VERSION}}' -or $UedtUpdate.Commit -cne '{{COMMIT}}') {
             $rc = 2
@@ -305,10 +307,17 @@ __UEDT_REPORTER__
         $p = Start-Process -FilePath $UedtUpdate.Launcher -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
         $rc = $p.ExitCode
         $active = Get-Content -Encoding UTF8 -LiteralPath $out
-        if ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
+        if ($rc -ne 0 -and $UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $UedtUpdate.Launcher -and
+            $UedtFreshLauncher.Version -ceq $UedtUpdate.Version -and $UedtFreshLauncher.Commit -ceq $UedtUpdate.Commit) {
+            $active = $UedtUpdate.Launcher
+            $fresh = $true
+        } elseif ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
             (Split-Path -Leaf $active) -cne $launcherName -or
             !(Test-Path -LiteralPath $active -PathType Leaf)) { throw '검증된 활성 런처를 찾지 못했습니다.' }
         $activeHandle = [IO.File]::Open($active, 'Open', 'Read', 'Read')
+        if ($fresh -and (Get-FileHash -LiteralPath $active -Algorithm SHA256).Hash -ine $UedtFreshLauncher.Sha256) {
+            throw '신규 배치 후 기본 런처 해시가 달라졌습니다.'
+        }
         $stage = 'build'
         $log = Join-Path $dir 'build.err.log'
         $out = Join-Path $dir 'build.stdout'
@@ -323,6 +332,17 @@ __UEDT_REPORTER__
         $stage = 'verify'
         $log = Join-Path $dir 'verify.err.log'
         $out = Join-Path $dir 'verify.stdout'
+        if ($fresh) {
+            $p = Start-Process -FilePath $active -ArgumentList "doctor --online --config $cfg --format json" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
+            $rc = $p.ExitCode
+            if ($rc -ne 0) { throw "신규 설치의 온라인 진단에 실패했습니다. 진단 출력: $out" }
+            $report = Get-Content -Raw -Encoding UTF8 -LiteralPath $out | ConvertFrom-Json
+            if (!($report.checks | Where-Object { $_.name -eq 'catalog-online' -and $_.success -eq $true })) {
+                throw "등록한 온라인 Catalog 연결을 확인하지 못했습니다. 진단 출력: $out"
+            }
+            "OK installed=$($UedtUpdate.Version) doctor=ok log=$out"
+            return
+        }
         $p = Start-Process -FilePath $active -ArgumentList "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
         $rc = $p.ExitCode
         $line = Get-Content -Encoding UTF8 -LiteralPath $out | Select-Object -Last 1

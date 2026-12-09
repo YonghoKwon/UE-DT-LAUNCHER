@@ -446,6 +446,8 @@ Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 공개�
 
 마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. 폴더 권한 오류는 관리자가 승인된 prepare-launcher-folder.ps1에서 대상 폴더를 확인한 뒤 조치합니다. PC1이 성공하면 PC2로 진행합니다.
 
+6장에서 방금 설치하고 등록한 장비는 6장의 PowerShell 창에서 같은 값 블록과 확인 블록을 실행하세요. 새 배치의 승인 해시와 빌드가 일치하고 등록된 Catalog에 연결되면 `OK installed=… doctor=ok log=…`가 표시됩니다.
+
 같은 PowerShell의 `$LASTEXITCODE`에서 확인 블록의 종료 코드를 읽을 수 있습니다.
 
 알림 영역 자동 적용은 **설정 → 일반 → 런처 업데이트 자동 적용**에서 켭니다. 기본값은 꺼짐입니다. 켜면 새 런처가 준비되고 진행 작업·대화창·실행 중인 DT 앱이 없을 때 기존 등록 바로가기로 한 번 재시작합니다. 시작 확인에 실패하면 직전 정상판이 실행됩니다.
@@ -479,7 +481,10 @@ Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 공개�
     [void](New-Item -ItemType Directory -Path $Install)
     Expand-Archive -LiteralPath $zip -DestinationPath $Install
     Copy-Item -LiteralPath $profile -Destination (Join-Path $Install 'company-enrollment.json')
-    Start-Process -FilePath (Join-Path $Install 'UeDtLauncher.exe')
+    $freshExe = Join-Path $Install 'UeDtLauncher.exe'
+    $freshSha = (Get-FileHash -LiteralPath $freshExe -Algorithm SHA256).Hash
+    Start-Process -FilePath $freshExe
+    $global:UedtFreshLauncher = [pscustomobject]@{ Path=$freshExe; Sha256=$freshSha; Version='{{VERSION}}'; Commit='{{COMMIT}}' }
     Write-Output ('OK stage=windows-setup install={0}' -f $Install)
 ```
 
