@@ -117,7 +117,6 @@ internal static class LinuxAdoptionPath
     internal static bool HasRunningApp(string destination, IEnumerable<string> current)
     {
         var roots = current.Append(destination).Distinct(StringComparer.Ordinal).ToArray();
-        var owner = LinuxFileAccess.EffectiveUserId;
         foreach (var process in Directory.EnumerateDirectories("/proc"))
         {
             if (!int.TryParse(Path.GetFileName(process), out var pid) || pid == Environment.ProcessId) continue;
@@ -132,8 +131,6 @@ internal static class LinuxAdoptionPath
                 var count = reader.ReadBlock(buffer, 0, buffer.Length);
                 var args = new string(buffer, 0, count).Split('\0');
                 if (Path.IsPathFullyQualified(args[0]) && MatchesResolved(args[0])) return true;
-                if (count != 0 && executable is null && IsSameAccount(process, owner))
-                    throw new InvalidOperationException("실행 계정의 프로세스를 확인할 수 없습니다. 앱 종료 상태를 점검해 주세요.");
                 if (args.Length < 2) continue;
                 var image = Path.GetFileName(executable ?? args[0]);
                 if (image is not ("bash" or "sh" or "dash" or "zsh" or "env" or "python" or "python3") &&
@@ -164,14 +161,6 @@ internal static class LinuxAdoptionPath
             if (path.EndsWith(deleted, StringComparison.Ordinal)) path = path[..^deleted.Length];
             return roots.Any(root => SafePath.IsInside(root, path, StringComparison.Ordinal));
         }
-    }
-
-    private static bool IsSameAccount(string process, uint owner)
-    {
-        var uid = File.ReadLines(Path.Combine(process, "status")).FirstOrDefault(line =>
-            line.StartsWith("Uid:", StringComparison.Ordinal));
-        return uid?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) is [_, _, var effective, ..] &&
-            uint.TryParse(effective, out var found) && found == owner;
     }
 
     private static string? ScriptArgument(string[] args)

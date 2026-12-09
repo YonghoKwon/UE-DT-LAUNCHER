@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 
 from gui_download_proxy import DownloadProxy
 
@@ -53,7 +54,19 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
     manual.write_text("#!/bin/bash\nwhile :; do sleep 1; done\n", encoding="utf-8")
     manual.chmod(0o755)
     before = manual.read_bytes(), info(manual), info(destination)
-    preview = adopt(cfg, destination)
+    # Some same-account processes hide exe and cwd independently of the target installation.
+    hide_process = ("import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; "
+                    "print('ready',flush=True); time.sleep(30)")
+    with subprocess.Popen([sys.executable, "-c", hide_process], cwd=area, env=env,
+                          stdout=subprocess.PIPE, text=True) as unrelated:
+        try:
+            assert unrelated.stdout.readline().strip() == "ready"
+            assert unrelated.poll() is None
+            preview = adopt(cfg, destination)
+        finally:
+            unrelated.terminate()
+            unrelated.wait(timeout=10)
+    results.append("unrelated-hidden-process")
     guidance = adopt(cfg, destination, apply=True, expected=1)
     for output in (preview, guidance):
         assert "비운 뒤 같은 명령" in output

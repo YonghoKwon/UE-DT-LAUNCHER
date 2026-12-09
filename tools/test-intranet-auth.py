@@ -172,7 +172,10 @@ def main():
             preparation.update(complete=True,success=False,failureType='process-failed')
             preparation['commands'].append({'index':counter,'name':name,'exitCode':result.returncode,'result':'failed'})
             atomic(root/'preparation-status.json',preparation)
-            raise RuntimeError(f"Command {counter} failed ({result.returncode}); inspect isolated log")
+            synthetic_detail = next((line[:600] for line in result.stderr.splitlines()
+                                     if line.startswith("FAIL path=")), "") if include_stderr and not sensitive else ""
+            detail = f": {synthetic_detail}" if synthetic_detail else ""
+            raise RuntimeError(f"Command {counter} failed ({result.returncode}); inspect isolated log{detail}")
         preparation['commands'].append({'index':counter,'name':name,'exitCode':result.returncode,'result':'passed'})
         atomic(root/'preparation-status.json',preparation)
         return result.stdout + result.stderr if include_stderr else result.stdout
