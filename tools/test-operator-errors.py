@@ -3,6 +3,7 @@
 from importlib import import_module
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture-signing",
            "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url",
-           "fixture-escaped", "fixture-cli-pass", "fixture-wrapped")
+           "fixture-escaped", "fixture-cli-pass", "fixture-wrapped", "fixture-can't split tail")
 SECRET_LINES = [
     "Authorization: Basic " + SECRETS[0],
     'passphrase = "' + SECRETS[1] + '"',
@@ -34,6 +35,9 @@ SECRET_LINES = [
     "--token",
     SECRETS[10],
     "--password 'fixture-pass with spaces' token=fixture-token",
+    "--password " + shlex.quote(SECRETS[11]),
+    "raw repeat " + SECRETS[11],
+    "PowerShell repeat '" + SECRETS[11].replace("'", "''") + "'",
 ]
 
 
@@ -122,6 +126,7 @@ def linux(root, env, detail):
     call(["/bin/sh", updater, "--apply", "--verify"], 1, "launcher-update", env, "동봉 모듈")
 
     (launcher_scripts / "install-linux-portable.py").write_bytes((SCRIPTS / "install-linux-portable.py").read_bytes())
+    call(["sh", runner, str(root / "absent-launcher")], 1, "run", env, "런처를 시작하지 못했습니다")
     success = root / "success"
     payload = b'{"name":"quoted\\u0022text"}\n'
     success.write_bytes(b"#!/bin/sh\nprintf '%s\\n' '" + payload.rstrip() + b"'\nprintf 'note\\n' >&2\n")
@@ -150,6 +155,13 @@ def linux(root, env, detail):
     interactive_bash(paste, dict(env, HOME=str(root)), "values", 2)
     interactive_bash('source "$UEDT_CHECK_FIXTURE" && :', dict(env, UEDT_CHECK_FIXTURE=str(bundle / "tools/uedt-check-env")),
                      "server-values", 1)
+    chapter = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8").split("## 8.", 1)[1]
+    definitions = chapter.split("```bash\n", 1)[1].split("\nuedt_package_step values && :", 1)[0]
+    definitions = definitions.replace("{{BASH_ERROR_HELPERS}}", helpers).replace("{{PACKAGE_ROOT}}", "/srv/fixture")
+    definitions = definitions.replace("{{SERVER_ACCOUNT}}", "fixture")
+    command = next(line for line in chapter.splitlines() if line.startswith("uedt_package_step intake "))
+    reply = definitions + "\nuedt_package_run() { printf '외부 오류\\n' >&2; return 47; }\n" + command
+    interactive_bash(reply, dict(env, HOME=str(root)), "intake", 47)
 
 
 def check_unterminated_prompt(root, runner, env):

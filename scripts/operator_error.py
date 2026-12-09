@@ -5,6 +5,7 @@ from collections import deque
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -28,16 +29,37 @@ _FIELD = re.compile(
 )
 _OPTION = re.compile(
     r"""(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|"""
-    r"""(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+)"""
+    r"""(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))((?:"(?:\\.|[^"\\])*"|'[^']*'|\\[^\r\n]|[^\s'"\\])+)"""
 )
 _PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:"
                   r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\Z)", re.I)
 
 
-def mask_text(value):
+def secret_spellings(text):
+    spellings = set()
+    for match in _OPTION.finditer(text):
+        token = match[2]
+        if re.fullmatch(r"'(?:[^']|'')*'", token):
+            raw = token[1:-1].replace("''", "'")
+        else:
+            try:
+                raw = shlex.split(token)[0]
+            except (ValueError, IndexError):
+                raw = token
+        if raw:
+            spellings.update((token, raw, shlex.quote(raw), "'" + raw.replace("'", "''") + "'"))
+    return spellings
+
+
+def mask_text(value, spellings=None):
     value = ANSI.sub("", value)
     value = JSON_KEY_ESCAPE.sub(lambda match: chr(int(match[1], 16)), value)
     value = _PEM.sub("<redacted-private-key>", value)
+    if spellings is None:
+        spellings = secret_spellings(value)
+    if spellings:
+        pattern = "|".join(map(re.escape, sorted(spellings, key=len, reverse=True)))
+        value = re.sub(pattern, "<redacted>", value)
     value = _OPTION.sub(r"\1<redacted>", value)
     value = _FIELD.sub(r"\1 <redacted>", value)
     value = re.sub(r"(?i)\bbearer[ \t]+\S+", "Bearer <redacted>", value)
@@ -49,10 +71,10 @@ def readable(line):
                    else "\\u{:04x}".format(ord(char)) for char in line)
 
 
-def redacted(lines):
+def redacted(lines, spellings=None):
     in_traceback = False
     frame = None
-    for line in mask_text("\n".join(line.rstrip("\r\n") for line in lines)).splitlines():
+    for line in mask_text("\n".join(line.rstrip("\r\n") for line in lines), spellings).splitlines():
         if line.startswith("Traceback (most recent call last):"):
             in_traceback = True
             frame = None
@@ -135,42 +157,45 @@ def read_log(path):
     return None
 
 
-def share_log(log, text):
+def share_log(log, text, spellings):
     if not log:
         return None
     try:
         path = os.path.abspath(log) + ".share.log"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as stream:
-            stream.write(mask_text(text))
+            stream.write(mask_text(text, spellings))
         return path
     except OSError:
         return None
 
 
 def report(stage, rc, log=None, reason=None, error=None, detail_log=None, offset=0):
-    evidence = []
-    if error is not None:
-        evidence = list(redacted(exception_lines(error)))
-    details = deque(maxlen=10)
     original = read_log(log)
     source = read_log(detail_log) if detail_log else original
+    exception = list(exception_lines(error)) if error is not None else []
+    spellings = secret_spellings("\n".join([original or "", source or "", reason or "", *exception]))
+    evidence = list(redacted(exception, spellings))
+    details = deque(maxlen=10)
     if source:
         tail = source.encode("utf-8")[offset:].decode("utf-8", errors="replace")
-        for line in redacted(tail.splitlines()):
+        for line in redacted(tail.splitlines(), spellings):
             if not re.fullmatch(r"(?:[\w-]+ rc=|exit )-?\d+", line) and not line.startswith(
                     ("===== ", "단계: ", "로그: ")):
                 details.append(short(line))
     if evidence:
         details.extend(map(short, evidence))
     if reason:
-        cause = next(redacted(reason.splitlines()), UNKNOWN)
+        cause = next(redacted(reason.splitlines(), spellings), UNKNOWN)
     else:
         cause = evidence[0] if evidence else (details[-1] if details else UNKNOWN)
+    if os.environ.get("UEDT_OPERATOR_PARENT") == "1":
+        write_utf8([cause, *(line for line in details if line != cause)])
+        return rc
     if original is None:
         log = failure_log([stage, cause, *details])
         original = read_log(log)
-    share = share_log(log, original) if original is not None else None
+    share = share_log(log, original, spellings) if original is not None else None
     write_utf8([
         "===== 오류 (이 부분을 복사해서 전달) =====",
         "단계: {}   종료 코드: {}".format(stage, rc),

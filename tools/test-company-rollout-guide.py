@@ -266,6 +266,16 @@ def check_linux_blocks(base, public):
         operator_error(result.stderr, stage, rc)
         assert calls.read_text(encoding="ascii").splitlines() == expected
 
+    bootstrap.write_text('#!/bin/sh\ncase "$1" in\n  run) printf "run stdout\\n"; printf "run stderr\\n" >&2;;\n'
+                         '  --active-launcher-path) printf "%s\\n" "$ACTIVE_FIXTURE";;\nesac\n', encoding="ascii")
+    active.write_text('#!/bin/sh\ncase "$1" in\n'
+                      '  --build-info) printf "%s\\n" "$BUILD_FIXTURE";;\n'
+                      '  update-check) printf "OK active=1.1.7 doctor=ok log=fixture\\n";;\nesac\n', encoding="ascii")
+    success = subprocess.run(["bash", "-c", block], capture_output=True,
+                             env=dict(env, ACTIVE_FIXTURE=str(active), BUILD_FIXTURE=json.dumps(build)))
+    assert success.returncode == 0 and not success.stderr, success
+    assert success.stdout == b"run stdout\nrun stderr\nrun stdout\nrun stderr\nOK active=1.1.7 doctor=ok log=fixture\n"
+
     fake = base / "guide-failing-launcher"
     fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
                     encoding="utf-8")
@@ -279,6 +289,36 @@ def check_linux_blocks(base, public):
             "Authorization: Basic guide-fixture-secret\n입력 파일 없음\n")
         assert "guide-fixture-secret" not in result.stderr.split("===== 오류", 1)[1]
         assert "guide-fixture-secret" not in operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
+
+
+def check_server_setup_failures(base, public):
+    home = base / "server-setup-home"
+    bundle = home / "uedt-bundle" / ("release-" + VERSION) / "ue-dt-server-rhel84"
+    bundle.mkdir(parents=True)
+    document = public.split("## 2.", 1)[1].split("## 3.", 1)[0]
+    _, install, verify = re.findall(r"```bash\n(.*?)\n```", document, re.S)
+    for rc in (127, 126):
+        if rc == 126:
+            (bundle / "dt-setup.sh").write_text("#!/bin/sh\nexit 88\n", encoding="ascii")
+        for stage, command in (("check", install), ("verify", verify)):
+            result = subprocess.run(["bash", "-ec", command + '\nprintf "still here: %s\\n" "$?"'],
+                                    env=dict(os.environ, HOME=str(home)), capture_output=True, encoding="utf-8")
+            assert result.returncode == 0 and result.stdout == "still here: {}\n".format(rc), result
+            operator_error(result.stderr, stage, rc)
+
+
+def check_empty_home_pastes(base, guide_text):
+    blocks = re.findall(r"```bash\n(.*?)\n```", guide_text, re.S)
+    assert blocks
+    for block in blocks:
+        # Exercise package input/step syntax without making native server calls.
+        prefix = guide.blocks.error_blocks.bash_helpers() + "\nuedt_package_step() { return 47; }\n"
+        command = block.replace("/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer",
+                                str(base / "missing-server"))
+        result = subprocess.run(["bash", "-ec", prefix + command + '\nprintf "PASTE-END:%s\\n" "$?"'],
+                                stdin=subprocess.DEVNULL, cwd=base, env=dict(os.environ, HOME=""),
+                                capture_output=True, encoding="utf-8", timeout=15)
+        assert result.returncode == 0 and "PASTE-END:" in result.stdout, (block[-300:], result)
 
 
 def check_package_failures(base, blocks):
@@ -325,6 +365,22 @@ def check_windows_blocks(base, public):
                              env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
         assert run.returncode == rc and not run.stdout, run
         operator_error(run.stderr, stage, rc)
+    recovery = (guide.REPO / "docs/clients/windows.md").read_text(encoding="utf-8")
+    recorded = re.findall(r"```powershell\n(.*?)\n```", recovery, re.S)
+    helper, = [block for block in recorded if block.startswith("$writeUedtError = {")]
+    replace, = [block for block in recorded if "# 확인한 EXE 교체" in block]
+    candidate = work / "candidate.cmd"
+    target = work / "launcher.cmd"
+    candidate.write_bytes(b"@exit /b 47\r\n")
+    target.write_bytes(b"@exit /b 0\r\n")
+    script = work / "manual-replacement.ps1"
+    script.write_text(helper + "\n$Candidate = '" + str(candidate).replace("'", "''") +
+                      "'\n$Target = '" + str(target).replace("'", "''") + "'\n$ExeName = 'launcher.cmd'\n" +
+                      replace + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+    run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
+    assert run.returncode == 47, run
+    operator_error(run.stderr, "replace", 47)
 
 
 def check_private_permissions(staging):
@@ -483,6 +539,8 @@ def main():
         server_hash = checksums.digest(assets / guide.SERVER)
         if os.name != "nt" and os.getuid() != 0:
             check_linux_blocks(base, public)
+            check_server_setup_failures(base, public)
+            check_empty_home_pastes(base, public)
         if os.name == "nt":
             check_windows_blocks(base, public)
         private_name = "COMPANY-UPDATE-1.1.6.md"

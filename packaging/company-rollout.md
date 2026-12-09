@@ -242,7 +242,7 @@ UEDT_PREPARE
     pc_name=demo-linux-pc
   fi
   uedt_status "$UEDT_EXIT_CODE"
-}
+} && :
 ```
 
 ```bash

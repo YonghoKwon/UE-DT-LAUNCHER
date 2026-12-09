@@ -85,6 +85,11 @@ internal static class LogCleanupCommand
     private static int ReportFailure(int code, string reason)
     {
         var safe = DiagnosticRedactor.Redact(reason);
+        if (Environment.GetEnvironmentVariable("UEDT_OPERATOR_PARENT") == "1")
+        {
+            Console.Error.WriteLine(safe);
+            return code;
+        }
         var line = string.Join(' ', safe.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
         line = string.Concat(line.Where(character => !char.IsControl(character) &&
             char.GetUnicodeCategory(character) != UnicodeCategory.Format));

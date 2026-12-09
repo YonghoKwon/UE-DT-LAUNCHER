@@ -68,15 +68,18 @@ internal static class WindowsUpdateFolderInstructions
                 }
                 $expanded = Join-Path $work 'release'
                 $ps = Join-Path $parent 'WindowsPowerShell\v1.0\powershell.exe'
+                $oldDelegate = $env:UEDT_PREPARE_DELEGATE
                 Push-Location -LiteralPath $work
                 try {
                     Expand-Archive -LiteralPath $copy -DestinationPath $expanded
                     $prepare = Join-Path $expanded 'prepare-launcher-folder.ps1'
+                    $env:UEDT_PREPARE_DELEGATE = '1'
                     $global:LASTEXITCODE = $null
-                    $null = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account 2>&1
+                    & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $prepare -LauncherFolder $folder -RunAsAccount $account
                     if ($null -ne $global:LASTEXITCODE) { $rc = $global:LASTEXITCODE }
                     if ($null -eq $global:LASTEXITCODE -or $rc -ne 0) { throw '준비 스크립트가 실패했습니다. 관리자 PowerShell에서 보호 작업 폴더를 확인하세요.' }
                 } finally {
+                    $env:UEDT_PREPARE_DELEGATE = $oldDelegate
                     Pop-Location
                 }
                 try {
@@ -92,7 +95,11 @@ internal static class WindowsUpdateFolderInstructions
                 Write-Output 'OK'
             } catch {
                 $retained = if ($workCreated) { ' · 보호 작업 폴더 ' + $work }
-                & $writeUedtError 'prepare-folder' $rc '-' $retained $_
+                $nativeLog = if ($workCreated) { Join-Path $work 'prepare.log' }
+                if ($nativeLog -and [IO.File]::Exists($nativeLog)) {
+                    & $writeUedtError 'prepare-folder' $rc $nativeLog
+                } else { & $writeUedtError 'prepare-folder' $rc '-' '' $_ }
+                if ($retained) { Write-Warning $retained -WarningAction Continue }
             } finally {
                 $global:LASTEXITCODE = $rc
             }

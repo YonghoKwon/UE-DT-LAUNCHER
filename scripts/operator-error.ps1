@@ -2,7 +2,35 @@ param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
       [System.Management.Automation.ErrorRecord]$Failure, [string]$DetailLog)
 
 $utf8 = [Text.UTF8Encoding]::new($false)
-function Protect-UedtText([string]$Text) {
+$option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))((?:"(?:\\.|[^"\\])*"|''[^'']*''|\\[^\r\n]|[^\s''"\\])+)'
+
+function Get-UedtSecretSpellings([string]$Text) {
+    foreach ($match in [regex]::Matches($Text, $option)) {
+        $token = $match.Groups[2].Value
+        if ($token -cmatch '^''(?:[^'']|'''')*''$') {
+            $raw = $token.Substring(1, $token.Length - 2).Replace("''", "'")
+        } else {
+            $fragments = [regex]::Matches($token, '"(?:\\.|[^"\\])*"|''[^'']*''|\\[^\r\n]|[^''"\\]+')
+            $raw = -join $(foreach ($fragment in $fragments) {
+                $word = $fragment.Value
+                if ($word.StartsWith("'") -or $word.StartsWith('"')) {
+                    $word.Substring(1, $word.Length - 2)
+                } elseif ($word.StartsWith('\')) {
+                    $word.Substring(1)
+                } else { $word }
+            })
+        }
+        if ($raw) {
+            $posixQuote = "'" + [char]34 + "'" + [char]34 + "'"
+            $token
+            $raw
+            "'" + $raw.Replace("'", "''") + "'"
+            "'" + $raw.Replace("'", $posixQuote) + "'"
+        }
+    }
+}
+
+function Protect-UedtText([string]$Text, [string]$SecretPattern) {
     $fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
     $Text = $Text -replace '\x1b\[[0-?]*[ -/]*[@-~]', ''
     $Text = [regex]::Replace($Text, '\\u00([2-7][a-fA-F0-9])', {
@@ -10,7 +38,7 @@ function Protect-UedtText([string]$Text) {
         [string][char][Convert]::ToInt32($escape.Groups[1].Value, 16)
     })
     $Text = $Text -replace '(?is)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)', '<redacted-private-key>'
-    $option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(?:"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|[^\s]+)'
+    if ($SecretPattern) { $Text = [regex]::Replace($Text, $SecretPattern, '<redacted>') }
     $Text = $Text -replace $option, '$1<redacted>'
     $Text = $Text -replace ('(?im)(\b(?:' + $fields + ')\b["'']?[ \t]*[:=])[ \t]*(?:\r?\n[ \t]*)?[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*'), '$1 <redacted>'
     $Text = $Text -replace '(?i)\bbearer[ \t]+\S+', 'Bearer <redacted>'
@@ -55,9 +83,12 @@ if ($Failure) {
     if (!$Reason) { $Reason = $exceptionText }
     $details = $details + "`n" + $exceptionText
 }
-$lines = @((Protect-UedtText $details) -split '\r?\n' | ForEach-Object { Limit-UedtLine $_ } |
+$seed = @($original, $details, $Reason) -join "`n"
+$pattern = (Get-UedtSecretSpellings $seed | Sort-Object Length -Descending |
+    ForEach-Object { [regex]::Escape($_) }) -join '|'
+$lines = @((Protect-UedtText $details $pattern) -split '\r?\n' | ForEach-Object { Limit-UedtLine $_ } |
     Where-Object { $_ -and $_ -notmatch '^(?:[\w-]+ rc=|exit )-?\d+$' } | Select-Object -Last 10)
-$cause = if ($Reason) { (Protect-UedtText $Reason) -split '\r?\n' | Select-Object -First 1 } else { $lines | Select-Object -Last 1 }
+$cause = if ($Reason) { (Protect-UedtText $Reason $pattern) -split '\r?\n' | Select-Object -First 1 } else { $lines | Select-Object -Last 1 }
 if (!$cause) { $cause = '표시할 세부 원인이 없습니다.' }
 $cause = Limit-UedtLine $cause
 
@@ -69,7 +100,7 @@ try {
         Write-UedtPrivateLog $Log $original
     }
     $path = [IO.Path]::GetFullPath($Log) + '.share.log'
-    Write-UedtPrivateLog $path (Protect-UedtText $original)
+    Write-UedtPrivateLog $path (Protect-UedtText $original $pattern)
     $share = $path -replace '\p{C}', ' '
 } catch {}
 

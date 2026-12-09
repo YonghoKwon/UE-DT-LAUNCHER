@@ -19,7 +19,6 @@ $identity = $null
 $stderr = $null
 $reason = ''
 $failure = $null
-$nativeCompleted = $false
 
 function Get-OrdinaryFile([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path.Contains('"')) { throw '로컬 절대 경로를 지정하세요.' }
@@ -75,7 +74,6 @@ try {
         $env:UE_DT_OUTPUT_ENCODING = 'utf-8'
         $process = Start-Process -FilePath $verifier -ArgumentList $arguments -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $rc = $process.ExitCode
-        $nativeCompleted = $true
     } finally { $env:UE_DT_OUTPUT_ENCODING = $previousEncoding }
     Get-Content -LiteralPath $stdout, $stderr -Encoding UTF8 | Set-Content -LiteralPath $log -Encoding UTF8
     Add-Content -LiteralPath $log -Encoding UTF8 -Value "verify rc=$rc"
@@ -96,7 +94,7 @@ try {
 } catch {
     $failure = $_
     if ($log -ne '-') { Add-Content -LiteralPath $log -Value $_.Exception.Message -ErrorAction SilentlyContinue }
-    if (!$nativeCompleted -and $rc -eq 0) { $rc = 1 }
+    if ($rc -eq 0) { $rc = 1 }
 } finally {
     if ($configHandle) { $configHandle.Dispose() }
     if ($identity) { $identity.Dispose() }

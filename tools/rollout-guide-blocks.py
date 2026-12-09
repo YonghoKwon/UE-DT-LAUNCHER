@@ -194,7 +194,7 @@ def linux_update(version, commit):
   esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
   for stage in run1 run2; do
-    "$launcher" run --no-launch --config "$config" 2>>"$log" | tee -a -- "$log"
+    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
     statuses=("${{PIPESTATUS[@]}}")
     rc=${{statuses[0]}}
     if (( rc != 0 )); then uedt_error "$stage" "$rc" "$log"; exit "$rc"; fi

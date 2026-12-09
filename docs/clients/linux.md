@@ -18,7 +18,12 @@ profile="$install_dir/company-enrollment.json"
 destination="$HOME/uedt/apps-new"
 runner="$(pwd)/run-linux-portable.sh"
 _uedt_error_python="$(pwd)/operator_error.py"
-source ./operator-error.sh
+{ if [[ -r ./operator-error.sh ]]; then
+    source ./operator-error.sh
+  else
+    printf '%s\n' '===== 오류 =====' '단계: linux-values' '원인: 도우미 파일 없음' "경로: $(pwd)/operator-error.sh" '===== 끝 =====' >&2
+    (exit 127)
+  fi; } && :
 uedt() { sh "$runner" "$launcher" "$@"; }
 ```
 
@@ -153,10 +158,10 @@ uedt doctor --verify-install --config "$config"
 **Linux 사용자 / 터미널**에서 설치된 런처 경로로 명령과 옵션을 확인합니다.
 
 ```bash
-uedt --help
-uedt run --help
-uedt doctor --help
-uedt doctor --config "$config" --format text
+uedt --help && :
+uedt run --help && :
+uedt doctor --help && :
+uedt doctor --config "$config" --format text && :
 ```
 
 `--help`는 설치·실행, 점검·복구, 패키지·배포, 고급 명령 순으로 표시합니다. `run --help`와 `doctor --help`에서는 해당 명령의 사용법과 예시를 먼저 확인합니다.

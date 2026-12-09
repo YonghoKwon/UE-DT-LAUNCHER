@@ -6,6 +6,7 @@ exec bash -c '
     here=$1
     shift
     _uedt_error_python=$here/operator_error.py
+    [[ -r $here/operator-error.sh ]] || { printf "%s\n" "===== 오류 =====" "단계: run" "원인: 도우미 파일 없음" "경로: $here/operator-error.sh" "===== 끝 =====" >&2; exit 127; }
     source "$here/operator-error.sh"
     if [[ $# == 0 ]]; then
         uedt_error run 2 - "사용법: sh run-linux-portable.sh <런처 경로> [런처 인수...]"

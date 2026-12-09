@@ -3,6 +3,7 @@
 set -u
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 _uedt_error_python=$here/operator_error.py
+[[ -r $here/operator-error.sh ]] || { printf '%s\n' '===== 오류 =====' '단계: log-clean' '원인: 도우미 파일 없음' "경로: $here/operator-error.sh" '===== 끝 =====' >&2; exit 127; }
 source "$here/operator-error.sh"
 
 launcher=${1:-}

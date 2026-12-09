@@ -1,5 +1,10 @@
 # Source from a verified bundle or embed in a rollout block.
 uedt_error() {
+    if [[ ${UEDT_OPERATOR_PARENT:-} == 1 ]]; then
+        if [[ -r ${3:-} ]]; then tail -n 15 -- "$3" >&2; fi
+        if [[ -n ${4:-} ]]; then printf '%s\n' "$4" >&2; fi
+        return 0
+    fi
     if _uedt_render_error "$@" >&2 2>/dev/null; then
         return 0
     fi
@@ -21,11 +26,22 @@ _uedt_render_error() {
 }
 
 uedt_run() {
-    local stage=$1 rc=0
+    local stage=$1 rc=0 log scratch pid
     shift
-    "$@" || rc=$?
+    if [[ ${UEDT_OPERATOR_PARENT:-} == 1 ]]; then "$@"; return; fi
+    log=$(mktemp -- /tmp/uedt-command.XXXXXXXX.log) || return
+    scratch=$(mktemp -d -- /tmp/uedt-command.XXXXXXXX) || return
+    mkfifo -- "$scratch/stderr" || { rc=$?; uedt_error "$stage" "$rc" "$log"; return "$rc"; }
+    tee -- "$log" <"$scratch/stderr" >&2 &
+    pid=$!
+    UEDT_OPERATOR_PARENT=1 "$@" 2>"$scratch/stderr" || rc=$?
+    wait "$pid" || :
+    rm -f -- "$scratch/stderr" || :
+    rmdir -- "$scratch" || :
     if (( rc != 0 )); then
-        uedt_error "$stage" "$rc" - '실행에 실패했습니다. 이 명령의 직전 출력을 확인하세요.'
+        uedt_error "$stage" "$rc" "$log"
+    else
+        rm -f -- "$log" || :
     fi
     return "$rc"
 }
