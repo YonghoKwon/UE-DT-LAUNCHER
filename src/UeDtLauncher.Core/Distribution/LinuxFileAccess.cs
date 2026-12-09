@@ -115,14 +115,33 @@ public static class LinuxFileAccess
     internal static string DirectoryHandlePath(SafeFileHandle directory) =>
         $"/proc/self/fd/{directory.DangerousGetHandle().ToInt64()}";
 
-    internal static void UnlinkVerifiedFile(SafeFileHandle directory, string name, FileStream verified)
+    internal static FileStream OpenStatusAppend(SafeFileHandle directory, string name, SafeFileHandle privateDirectory)
     {
-        if (name != Path.GetFileName(name)) throw new ArgumentException("Expected a single file name.", nameof(name));
-        using var current = OpenRegularRead(Path.Combine(DirectoryHandlePath(directory), name));
-        var expected = InspectWithLinks(verified.SafeFileHandle);
-        if (expected.Links != 1 || expected != InspectWithLinks(current.SafeFileHandle))
-            throw new IOException("정리할 파일이 바뀌었습니다. 파일을 보존했습니다.");
-        if (unlinkat(directory, name, 0) != 0) throw NativeError();
+        const int append = 0x20000 | 0x80000 | 0x800 | 0x400 | 1; // NOFOLLOW, CLOEXEC, NONBLOCK, APPEND, WRONLY.
+        const uint publicRead = 0x1a4; // Owner write, shared read. The file contains only a phase and random ID.
+        var descriptor = openat(directory, name, append);
+        string? stage = null;
+        if (descriptor < 0 && Marshal.GetLastPInvokeError() == 2)
+        {
+            stage = "stage-status-" + Guid.NewGuid().ToString("N");
+            descriptor = openat(privateDirectory, stage, append | 0x40 | 0x80, publicRead); // CREAT | EXCL.
+        }
+        var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        try
+        {
+            if (handle.IsInvalid) throw NativeError();
+            var (file, links) = InspectWithLinks(handle);
+            if ((file.Mode & TypeMask) != RegularFile || file.Uid != EffectiveUserId || links != 1 || (file.Mode & 0x12) != 0)
+                throw new IOException("공유 전환 상태 파일의 권한이나 신원을 확인할 수 없습니다.");
+            if (stage is not null)
+            {
+                MatchAttribute(handle, AccessAcl, null);
+                if (fchmod(handle, publicRead) != 0) throw NativeError();
+                MoveNoReplace(privateDirectory, stage, directory, name);
+            }
+            return new FileStream(handle, FileAccess.Write);
+        }
+        catch { handle.Dispose(); throw; }
     }
 
     internal static string AccountHome()
@@ -200,7 +219,7 @@ public static class LinuxFileAccess
     [DllImport("libc", SetLastError = true)] private static extern int openat(SafeFileHandle directory, string name, int flags);
     [DllImport("libc")] private static extern int access(string path, int mode);
     [DllImport("libc", SetLastError = true)] private static extern int mkdirat(SafeFileHandle parent, string name, uint mode);
-    [DllImport("libc", SetLastError = true)] private static extern int unlinkat(SafeFileHandle directory, string name, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int openat(SafeFileHandle directory, string name, int flags, uint mode);
     [DllImport("libc")] private static extern uint geteuid();
     [DllImport("libc")] private static extern int getpwuid_r(uint uid, out Account account, IntPtr buffer, nuint size, out IntPtr result);
     [DllImport("libc", SetLastError = true)] private static extern int renameat2(SafeFileHandle source, string name,

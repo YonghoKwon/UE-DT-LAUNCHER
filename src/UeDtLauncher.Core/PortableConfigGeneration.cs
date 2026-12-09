@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Runtime.Versioning;
 
@@ -16,8 +17,13 @@ internal sealed class PortableConfigGeneration(string path, byte[] source, strin
         var stream = OpenForRead(path, out var physical);
         try
         {
-            if (OperatingSystem.IsLinux() && linuxTarget is not null && physical != linuxTarget)
-                throw new IOException("설정 링크 대상이 바뀌었습니다. 설정을 다시 읽어 주세요.");
+            if (OperatingSystem.IsLinux())
+            {
+                LinuxFileAccess.LockConfiguration(stream.SafeFileHandle, exclusive: false);
+                RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(path), stream);
+                if (linuxTarget is not null && physical != linuxTarget)
+                    throw new IOException("설정 링크 대상이 바뀌었습니다. 설정을 다시 읽어 주세요.");
+            }
             if (!SHA256.HashData(stream).AsSpan().SequenceEqual(_digest))
                 throw new InvalidOperationException("런처 설정이 바뀌었습니다. 설정을 다시 읽은 뒤 설치해 주세요.");
             return stream;
@@ -35,25 +41,40 @@ internal sealed class PortableConfigGeneration(string path, byte[] source, strin
     {
         physical = null;
         if (!OperatingSystem.IsLinux()) return File.OpenRead(path);
-        if (!File.Exists(path)) return File.OpenRead(path);
+        if (!File.Exists(path)) _ = File.GetAttributes(path); // Preserve the missing-file diagnostic.
         physical = LinuxFileAccess.ResolveRealPath(path);
-        var directory = PortableAdoptionJournal.ProtectedDirectory(physical);
-        for (var attempt = 0; attempt < 2; attempt++)
+        const int retryLimit = 25;
+        for (var attempt = 0; attempt < retryLimit; attempt++)
         {
-            using var recovery = PortableAdoptionJournal.Exists(directory)
-                ? PortableAdoptionJournal.Open(path, physical, create: false) : null;
-            recovery?.Recover();
-            var input = OpenLinux(physical, exclusive: false);
+            var state = PortableAdoptionJournal.ReadStatus(physical);
+            if (state.Pending is not null)
+            {
+                try
+                {
+                    using var recovery = PortableAdoptionJournal.Open(path, physical, create: false);
+                    recovery.Recover();
+                }
+                catch (Exception error) when (error is UnauthorizedAccessException ||
+                    error is IOException { InnerException: Win32Exception { NativeErrorCode: 11 or 13 } })
+                {
+                    Thread.Sleep(100);
+                }
+                continue;
+            }
+
+            // Settings exchange replaces intact inodes. An ordinary reader can use a
+            // snapshot without a lock if no transition started while it opened the file.
+            var input = LinuxFileAccess.OpenRegularRead(physical);
             try
             {
-                RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(path), input);
-                // A writer may have initialized the transaction directory before we locked the inode.
-                if (recovery is not null || !PortableAdoptionJournal.Exists(directory)) return input;
+                if (LinuxFileAccess.ResolveRealPath(path) != physical)
+                    throw new IOException("설정 링크 대상이 바뀌었습니다. 설정을 다시 읽어 주세요.");
+                if (PortableAdoptionJournal.ReadStatus(physical) == state) return input;
             }
             catch { input.Dispose(); throw; }
             input.Dispose();
         }
-        throw new IOException("런처 설정 전환 상태가 바뀌었습니다. 다시 읽어 주세요.");
+        throw new IOException("런처 설정 전환이 진행 중이거나 복구 권한이 없습니다. 잠시 뒤 다시 시도하거나 전환한 계정에서 설정을 읽어 주세요.");
     }
 
     [SupportedOSPlatform("linux")]

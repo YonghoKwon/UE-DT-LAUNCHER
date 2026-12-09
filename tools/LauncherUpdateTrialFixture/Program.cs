@@ -34,6 +34,13 @@ if (args is ["--probe-protected-bundle-child", var bootstrap, var slotDirectory]
 
 if (args is ["--crash-actor", var specification, var role])
     return await LauncherCrashActor.RunAsync(specification, role);
+if (OperatingSystem.IsLinux() && args is ["--read-adoption-gui-settings", var displayPath])
+{
+    var (display, error) = MainWindow.ReadDisplayConfig(displayPath);
+    if (error is not null) throw error;
+    Console.WriteLine(display.ProjectId);
+    return 0;
+}
 if (OperatingSystem.IsLinux() && args.Length > 2 && args[0] == "--kill-adoption-at")
 {
     LinuxAdoptionStage.TestBoundary.Value = phase =>

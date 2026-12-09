@@ -7,12 +7,12 @@ using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
 
-// The directory lock serializes readers/recovery with publication. Both settings inodes
-// are also locked while the provisional settings are visible at the ordinary path.
+// Only a public pending status requires the private recovery lock. Ordinary readers
+// compare status snapshots around opening an immutable configuration generation.
 [SupportedOSPlatform("linux")]
 internal sealed class PortableAdoptionJournal : IDisposable
 {
-    private const string JournalName = "transition.json";
+    private const int StatusRecordBytes = 34;
     private const int MaxConfigBytes = 8 * 1024 * 1024;
     private const int MaxJournalBytes = 12 * 1024 * 1024;
     private readonly string logicalPath, physicalPath, parentPath, configName, directoryPath;
@@ -21,6 +21,8 @@ internal sealed class PortableAdoptionJournal : IDisposable
     private sealed record Transition(int SchemaVersion, string Phase, string Id, string Configuration,
         byte[] Original, string OriginalSha256, string ReplacementSha256, LinuxFileAccess.Identity OriginalFile,
         LinuxFileAccess.Identity ReplacementFile, string Target, LinuxFileAccess.Identity TargetDirectory);
+
+    internal readonly record struct Status(long Length, string? Pending);
 
     private PortableAdoptionJournal(string logicalPath, string physicalPath, SafeFileHandle parent, SafeFileHandle directory)
     {
@@ -37,7 +39,9 @@ internal sealed class PortableAdoptionJournal : IDisposable
     private string AnchoredDirectory => LinuxFileAccess.DirectoryHandlePath(directory);
     private string Entry(string name) => Path.Combine(AnchoredDirectory, name);
     private static string Swap(Transition state) => "settings-" + state.Id;
+    private static string Journal(string id) => "transition-" + id + ".json";
     private static string Completed(Transition state) => "completed-" + state.Id;
+    private static string StatusName(string configName) => ".uedt-transition-state-" + PortableInstallLocations.PathIdentity(configName);
     internal static string ProtectedDirectory(string physicalPath) => Path.Combine(Path.GetDirectoryName(physicalPath)!,
         ".uedt-config-adoption-" + PortableInstallLocations.PathIdentity(Path.GetFileName(physicalPath)));
 
@@ -45,6 +49,25 @@ internal sealed class PortableAdoptionJournal : IDisposable
     {
         try { _ = File.GetAttributes(path); return true; }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+    }
+
+    internal static Status ReadStatus(string physical)
+    {
+        var path = Path.Combine(Path.GetDirectoryName(physical)!, StatusName(Path.GetFileName(physical)));
+        if (!Exists(path)) return default;
+        using var input = LinuxFileAccess.OpenRegularRead(path);
+        var length = input.Length;
+        if (length == 0) return default;
+        if (length % StatusRecordBytes != 0)
+            throw new IOException("공유 전환 상태 기록이 불완전합니다. 설정과 기록을 보존했습니다.");
+        Span<byte> record = stackalloc byte[StatusRecordBytes];
+        input.Position = length - record.Length;
+        input.ReadExactly(record);
+        var id = Encoding.ASCII.GetString(record[1..^1]);
+        if (record[^1] != (byte)'\n' || record[0] is not ((byte)'P' or (byte)'D') ||
+            !Guid.TryParseExact(id, "N", out _))
+            throw new IOException("공유 전환 상태 기록을 확인할 수 없습니다. 설정과 기록을 보존했습니다.");
+        return new(length, record[0] == (byte)'P' ? id : null);
     }
 
     internal static PortableAdoptionJournal Open(string logical, string physical, bool create)
@@ -78,12 +101,12 @@ internal sealed class PortableAdoptionJournal : IDisposable
 
     internal void Recover()
     {
-        if (!Exists(Entry(JournalName))) return;
-        using var journal = OpenPrivate(JournalName);
+        if (ReadStatus(physicalPath).Pending is not { } pending) return;
+        using var journal = OpenPrivate(Journal(pending));
         var journalBytes = Read(journal, MaxJournalBytes);
         var state = JsonSerializer.Deserialize<Transition>(journalBytes, JsonFiles.Options);
         if (state is not { SchemaVersion: 1, Phase: "pending", Original.Length: > 0 and <= MaxConfigBytes } ||
-            state.Configuration != physicalPath || !Guid.TryParseExact(state.Id, "N", out _) ||
+            state.Configuration != physicalPath || state.Id != pending ||
             Hash(state.Original) != state.OriginalSha256 || !ValidDigest(state.ReplacementSha256) ||
             !Path.IsPathFullyQualified(state.Target) || (state.TargetDirectory.Mode & 0xf000) != 0x4000)
             throw new IOException("설치 전환 기록을 확인할 수 없습니다. 설정과 기록을 보존했습니다.");
@@ -93,23 +116,24 @@ internal sealed class PortableAdoptionJournal : IDisposable
             using var completed = OpenPrivate(Completed(state));
             if (!Read(completed, 64).AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(Hash(journalBytes))))
                 throw new IOException("설치 전환 완료 기록이 일치하지 않습니다. 설정과 기록을 보존했습니다.");
-            Cleanup(state, journal, journalBytes, completed, committed: true);
+            Console.Error.WriteLine(Finish(state, journal, journalBytes, committed: true));
             return;
         }
 
         using var active = PortableConfigGeneration.OpenLinux(AnchoredConfig, exclusive: true);
         Restore(state, active);
         var log = RecordRecovery(state);
-        Console.Error.WriteLine($"RECOVERED · 미완료 설치 전환의 원래 설정을 복원했습니다. log={SafeLine(log)}");
-        Cleanup(state, journal, journalBytes, null, committed: false);
+        var retained = Finish(state, journal, journalBytes, committed: false);
+        Console.Error.WriteLine($"RECOVERED · 미완료 설치 전환의 원래 설정을 복원했습니다. log={SafeLine(log)} · {retained}");
     }
 
-    internal void Replace(byte[] originalBytes, byte[] candidateBytes, string target, LinuxFileAccess.Identity targetDirectory,
+    internal string Replace(byte[] originalBytes, byte[] candidateBytes, string target, LinuxFileAccess.Identity targetDirectory,
         FileStream original, Action<byte[]> verify, Action<string>? boundary)
     {
         if (originalBytes.Length > MaxConfigBytes || candidateBytes.Length > MaxConfigBytes)
             throw new IOException("설치 전환 설정 파일 크기가 한도를 넘었습니다.");
-        if (Exists(Entry(JournalName))) throw new IOException("이전 설치 전환 기록을 먼저 복구해 주세요.");
+        if (ReadStatus(physicalPath).Pending is not null)
+            throw new IOException("이전 설치 전환 기록을 먼저 복구해 주세요.");
         var originalHash = Hash(originalBytes);
         var candidateHash = Hash(candidateBytes); // Authored bytes are the authority, even if the file is edited.
         var id = Guid.NewGuid().ToString("N");
@@ -123,14 +147,15 @@ internal sealed class PortableAdoptionJournal : IDisposable
         RequireMatch(AnchoredConfig, original, state.OriginalFile, originalHash);
         RequireDirectories();
         var journalBytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonFiles.Options);
-        using var journal = Publish(JournalName, journalBytes);
+        using var journal = Publish(Journal(id), journalBytes);
+        WriteStatus('P', id);
         Flush();
 
         try
         {
             boundary?.Invoke("journal-pending");
             RequireDirectories();
-            RequireJournal(journal, journalBytes);
+            RequireJournal(state, journal, journalBytes);
             RequireMatch(AnchoredConfig, original, state.OriginalFile, originalHash);
             RequireMatch(Entry(swap), candidate, state.ReplacementFile, candidateHash);
             Exchange(state);
@@ -146,18 +171,19 @@ internal sealed class PortableAdoptionJournal : IDisposable
         }
         catch (Exception verificationError)
         {
+            string retained;
             try
             {
                 Restore(state, original, candidate);
                 _ = RecordRecovery(state);
-                Cleanup(state, journal, journalBytes, null, committed: false);
+                retained = Finish(state, journal, journalBytes, committed: false);
             }
             catch (Exception restoreError)
             {
                 throw new IOException($"설정 전환 후 검증 실패 · 설정 되돌림 실패 · 작업 기록 {directoryPath} · {restoreError.Message}",
                     new AggregateException(verificationError, restoreError));
             }
-            throw new IOException($"설정 전환 검증 실패 · 원래 설정으로 되돌렸습니다. {verificationError.Message}",
+            throw new IOException($"설정 전환 검증 실패 · 원래 설정으로 되돌렸습니다. {verificationError.Message} · {retained}",
                 verificationError);
         }
 
@@ -165,7 +191,7 @@ internal sealed class PortableAdoptionJournal : IDisposable
         // Once published, recovery either observes completion or rolls back a pre-commit interruption.
         using var complete = Publish(Completed(state), Encoding.ASCII.GetBytes(Hash(journalBytes)));
         boundary?.Invoke("before-journal-cleanup");
-        Cleanup(state, journal, journalBytes, complete, committed: true);
+        return Finish(state, journal, journalBytes, committed: true);
     }
 
     private void Restore(Transition state, FileStream first, FileStream? second = null)
@@ -201,53 +227,49 @@ internal sealed class PortableAdoptionJournal : IDisposable
         return Path.Combine(directoryPath, name);
     }
 
-    private void Cleanup(Transition state, FileStream journal, byte[] journalBytes, FileStream? complete, bool committed)
+    private string Finish(Transition state, FileStream journal, byte[] journalBytes, bool committed)
     {
         var swap = Swap(state);
-        if (Exists(Entry(swap)))
-        {
-            try
-            {
-                using var file = LinuxFileAccess.OpenRegularRead(Entry(swap));
-                RequireMatch(Entry(swap), file, committed ? state.OriginalFile : state.ReplacementFile,
-                    committed ? state.OriginalSha256 : state.ReplacementSha256);
-                LinuxFileAccess.UnlinkVerifiedFile(directory, swap, file);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { ReportRetained(swap); }
-        }
-
+        RequireJournal(state, journal, journalBytes);
+        WriteStatus('D', state.Id);
+        var path = Path.Combine(directoryPath, swap);
+        var records = committed ? Completed(state) : "recovered-" + state.Id + ".log";
+        var notice = $"설치 전환 작업 파일 보존 · path={SafeLine(path)} · 기록 {Journal(state.Id)}, {records}";
         try
         {
-            RequireJournal(journal, journalBytes);
-            LinuxFileAccess.UnlinkVerifiedFile(directory, JournalName, journal);
-            RuntimeStatePersistence.FlushLinuxDirectory(AnchoredDirectory);
+            using var previous = LinuxFileAccess.OpenRegularRead(Entry(swap));
+            RequireMatch(Entry(swap), previous, committed ? state.OriginalFile : state.ReplacementFile,
+                committed ? state.OriginalSha256 : state.ReplacementSha256);
+            if (SafeLine(path) == path)
+                notice += $" · 이 파일이 필요 없으면 경로를 확인하세요. 직접 삭제 명령 rm -i -- '{path.Replace("'", "'\\''", StringComparison.Ordinal)}'";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ReportRetained(JournalName);
-            return; // A committed journal needs its marker until the journal's own removal is durable.
+            // A changed file is identified for inspection without proposing its removal.
         }
-        if (complete is null) return;
-        try
-        {
-            if (!Read(complete, 64).AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(Hash(journalBytes))))
-                throw new IOException("설치 전환 완료 기록이 바뀌었습니다.");
-            LinuxFileAccess.UnlinkVerifiedFile(directory, Completed(state), complete);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { ReportRetained(Completed(state)); }
+        return notice;
     }
 
-    private void RequireJournal(FileStream journal, byte[] expected)
+    private void WriteStatus(char phase, string id)
     {
-        PortableConfigGeneration.RequireCurrentLinuxFile(Entry(JournalName), journal);
+        var pending = ReadStatus(physicalPath).Pending;
+        if (phase == 'P' ? pending is not null : pending != id)
+            throw new IOException("공유 전환 상태가 바뀌었습니다. 설정과 기록을 보존했습니다.");
+        using var status = LinuxFileAccess.OpenStatusAppend(parent, StatusName(configName), directory);
+        var path = Path.Combine(LinuxFileAccess.DirectoryHandlePath(parent), StatusName(configName));
+        PortableConfigGeneration.RequireCurrentLinuxFile(path, status);
+        status.Write(Encoding.ASCII.GetBytes($"{phase}{id}\n"));
+        status.Flush(flushToDisk: true);
+        PortableConfigGeneration.RequireCurrentLinuxFile(path, status);
+        Flush();
+    }
+
+    private void RequireJournal(Transition state, FileStream journal, byte[] expected)
+    {
+        PortableConfigGeneration.RequireCurrentLinuxFile(Entry(Journal(state.Id)), journal);
         if (!Read(journal, MaxJournalBytes).AsSpan().SequenceEqual(expected))
             throw new IOException("설치 전환 기록이 바뀌었습니다. 파일을 보존했습니다.");
     }
-
-    private void ReportRetained(string name) =>
-        Console.Error.WriteLine($"설치 전환 작업 파일 보존 · path={SafeLine(Path.Combine(directoryPath, name))}");
 
     private FileStream Publish(string name, byte[] bytes)
     {
@@ -348,7 +370,8 @@ internal sealed class PortableAdoptionJournal : IDisposable
 
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     private static bool ValidDigest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
-    private static string SafeLine(string value) => string.Concat(value.Select(character => char.IsControl(character) ? ' ' : character));
+    private static string SafeLine(string value) => string.Concat(value.Select(character =>
+        char.IsControl(character) || char.GetUnicodeCategory(character) == System.Globalization.UnicodeCategory.Format ? ' ' : character));
 
     public void Dispose()
     {
