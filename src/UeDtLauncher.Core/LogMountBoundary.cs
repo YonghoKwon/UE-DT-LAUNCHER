@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Runtime.Versioning;
 
 namespace UeDtLauncher;
 
@@ -8,8 +9,13 @@ internal static partial class LogMountBoundary
 
     internal static string? FindNotice(string logs, IEnumerable<string> installRoots)
     {
-        if (OperatingSystem.IsWindows()) return HasWindowsReparsePoint(logs) ? Notice : null;
-        if (!OperatingSystem.IsLinux()) return null;
+        if (OperatingSystem.IsLinux()) return FindLinuxNotice(logs, installRoots);
+        return OperatingSystem.IsWindows() && HasWindowsReparsePoint(logs) ? Notice : null;
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static string? FindLinuxNotice(string logs, IEnumerable<string> installRoots)
+    {
         var roots = installRoots.Append(logs).SelectMany(path => Directory.Exists(path)
             ? new[] { path, LinuxFileAccess.ResolveRealPath(path) } : new[] { path }).Distinct().ToArray();
         foreach (var line in File.ReadLines("/proc/self/mountinfo"))
