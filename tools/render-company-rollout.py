@@ -175,9 +175,12 @@ $UedtUpdate = [pscustomobject]@{{
     server_sha = records[SERVER][1]
     tools_dir = '"$HOME/uedt-tools-{}-{}"'.format(version, server_sha)
     server_file = '"$HOME/uedt-server-values.json"'
+
     def server_step(operation):
-        return "python3 -I -B {}/update-site.py {} --site-values {} --expect '{}' '{}'".format(
-            tools_dir, operation, server_file, version, server_sha)
+        return ("( if [[ -f {values} && ! -L {values} ]]; then "
+                "python3 -I -B {tools}/update-site.py {operation} --site-values {values} --expect '{version}' '{sha}'; "
+                "else printf '%s\\n' '값 세팅 블록부터 실행'; exit 2; fi )").format(
+                    values=server_file, tools=tools_dir, operation=operation, version=version, sha=server_sha)
 
     inbox = "$HOME/uedt-upload"
     approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER

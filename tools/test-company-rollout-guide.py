@@ -391,13 +391,23 @@ def main():
         check_private_permissions(staging)
         public = output.read_text(encoding="utf-8")
         server_hash = checksums.digest(assets / guide.SERVER)
-        for operation in ("preflight", "apply", "verify", "rollback"):
-            assert ('update-site.py {} --site-values "$HOME/uedt-server-values.json" --expect \'{}\' \'{}\''.format(
-                operation, VERSION, server_hash)) in public
         if os.name != "nt" and os.getuid() != 0:
             check_linux_blocks(base, public)
         private_name = "COMPANY-UPDATE-1.1.6.md"
         private_guide = (staging / private_name).read_text(encoding="utf-8")
+        empty_server_home = base / "empty server home"
+        empty_server_home.mkdir()
+        for document in (public, private_guide):
+            server_blocks = re.findall(r"```bash\n(.*?)\n```", document.split("## 2.", 1)[0], re.S)
+            for operation in ("preflight", "apply", "verify", "rollback"):
+                invocation = 'update-site.py {} --site-values "$HOME/uedt-server-values.json" --expect \'{}\' \'{}\''.format(
+                    operation, VERSION, server_hash)
+                command, = [block for block in server_blocks if invocation in block]
+                if os.name != "nt":
+                    missing = subprocess.run(["bash", "-c", command], capture_output=True, encoding="utf-8",
+                                             env=dict(os.environ, HOME=str(empty_server_home)))
+                    assert missing.returncode == 2 and missing.stdout == "값 세팅 블록부터 실행\n", missing
+                    assert not missing.stderr and not any(empty_server_home.iterdir()), missing
         assert "serverfixture" not in public and "serverfixture" in private_guide
         assert "/example/inbox/" not in public and "private-drop" not in public and "linuxfixture" not in public
         assert [path.name for path in staging.iterdir()] == [private_name]
