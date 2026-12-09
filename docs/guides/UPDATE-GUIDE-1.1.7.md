@@ -1,6 +1,6 @@
 # UE-DT Launcher 1.1.7 반영 가이드
 
-태그 `company-pilot-20261210-1.1.7` (예정 태그) · 대상 커밋 `60ab3d95abc32cb78ad3b85543a0480844cb1580`
+태그 `company-pilot-20261210-1.1.7` (예정 태그) · 대상 커밋 `1207877798cc30f4ccb90dc2430c2c6d187ff11e`
 
 계정·경로는 공개 예시입니다. 값 블록에서 실제 장비의 절대 경로를 지정하세요.
 
@@ -11,21 +11,21 @@
 <!-- assets:begin -->
 | 파일 | 바이트 | SHA-256 |
 |---|---:|---|
-| BUILD-INFO.json | 231 | d3fc40bde3b2e77b6a21aec98aff3498c358ceda961803b663d673d17ef9d019 |
-| launcher-linux-x64.zip | 38126796 | f17a4216bf3c595c83a5722207b04797f1d655c3d06dd1827d32ffba09f326c7 |
-| launcher-linux-x64.zip.sha256 | 89 | 5a321ad28e9390b40305f5f57ce28cc8a1bf377988970d8f71780b514ea21732 |
-| launcher-win-x64-developer.zip | 40577613 | 73fa04bac7e3c7a9ed463f11cd6345973e4e570b1072e2624335351a15147e5d |
-| launcher-win-x64-developer.zip.sha256 | 97 | b921e5d7711b2931585c67c0dec7424303e38fbd281e356cb6a078751ce92f82 |
-| launcher-win-x64.zip | 40581796 | b1ad27b743f17511c6db46222cbea0b7a2fe0748d0d716056718a640c5b76901 |
-| launcher-win-x64.zip.sha256 | 87 | 1f31651ae983018ab0c107d98c89aa68bcf50836fdd833d05b2aad208fc32f10 |
+| BUILD-INFO.json | 231 | ea982e37c23e25ef7d198c6ee0e006b19b1484d6f265b1ecf671ab0ce00810d7 |
+| launcher-linux-x64.zip | 38125445 | 1a874d900472481ed045cf2fb78fe11fca367508bc7ca8655a07fb5f923f143d |
+| launcher-linux-x64.zip.sha256 | 89 | b1bda5d5dec05213972fd4a6eda81cb0a06da459bd06653e20da88a8168ccf79 |
+| launcher-win-x64-developer.zip | 40577644 | 6b67137bde70db6652ccf3d8528ceba3e0bd688961b8cf51fabfdc006da34f9e |
+| launcher-win-x64-developer.zip.sha256 | 97 | 822d8522a64a5af47d198d31d273ccda3402aa56c5204d61f839567d395b0516 |
+| launcher-win-x64.zip | 40581810 | 032088380b1eb1ef69b1f0307bc8042b55c56b11cffc2eea8e9d8dce617796f6 |
+| launcher-win-x64.zip.sha256 | 87 | 492b94c3dcb946926492a76298bd690a0ce88fb59003f99f7f4c4fe6f2c9c224 |
 | prepare-launcher-folder.ps1 | 32770 | aa9829cdf544228781eeed5e8bd09b706ea8ad294caad6a8f0a182d55d3a16a9 |
-| ue-dt-launcher-1.1.7-linux-x64.release.json | 592 | 9dd179f304b5d9430de4c7164472a0965521cbca4b2c55dc6fac4ee3e11bb101 |
-| ue-dt-launcher-1.1.7-linux-x64.zip | 76754259 | 9fea19290e1ff7bac19d4aa450d3df048b5473429bf0064326ef3db2e73eb228 |
-| ue-dt-launcher-1.1.7-windows-x64.release.json | 626 | 28b94ce083c2ea739cd8f4b8812fadd3c68304a01231efd3a1f9cab4b894c0ab |
-| ue-dt-launcher-1.1.7-windows-x64.zip | 81136842 | 38add624ef390e8654cbad2d921ea2d4f4c0cb62bfcf0ca2ff78d5b982316874 |
-| ue-dt-launcher-1.1.7.spdx.json | 49092 | 1a7f3392b96fa482d945054980d5f591a351bbe4cafda7cd772dadd48e2c04b6 |
-| ue-dt-server-rhel84.tar.gz | 89803475 | ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d |
-| ue-dt-server-rhel84.tar.gz.sha256 | 93 | 1444681d3baee7f4a75efb428d305a6090eff425e125e1e68927200b994104c1 |
+| ue-dt-launcher-1.1.7-linux-x64.release.json | 592 | 910343075fce1e8bccb94d42a63fb57bdf6c6452d796d21debf45126bb65cb48 |
+| ue-dt-launcher-1.1.7-linux-x64.zip | 76754292 | 6e4b390a9d38be801cbc3f230d80b665d36c2ec5d3895487c21618ef083b9109 |
+| ue-dt-launcher-1.1.7-windows-x64.release.json | 626 | 7b39483be92f00f9dc0e3935c95222666c6d20b48be918080465f68f1026d309 |
+| ue-dt-launcher-1.1.7-windows-x64.zip | 81136886 | c990d1cfde255764d1d3387062faed61cf1053efed59e3e7fe83f66c22241b18 |
+| ue-dt-launcher-1.1.7.spdx.json | 49092 | 13fae892b109c8b5f4e56cdfd6bc7912c9b43a6bb84e9e2674cd0bc5bbf2ed5f |
+| ue-dt-server-rhel84.tar.gz | 89803699 | 0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5 |
+| ue-dt-server-rhel84.tar.gz.sha256 | 93 | 4d57119aa349035545e9255e189cf503964f74f3239b7dc4172cbb2dba18c5fb |
 <!-- assets:end -->
 
 ## 1. 패키징 서버 업데이트
@@ -391,7 +391,7 @@ UEDT_EXIT_CODE=0
   set -u
   umask 077
   version=1.1.7
-  sha256=ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d
+  sha256=0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5
   previousVersion=1.1.6
   account="$(id -un)"
   archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"
@@ -784,7 +784,7 @@ uedt_python() {
 }
 UEDT_EXIT_CODE=0
 (
-    archive=$(python3 -I -B - server "$HOME/uedt-server-values.json" '1.1.7' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d' <<'UEDT_VALUES'
+    archive=$(python3 -I -B - server "$HOME/uedt-server-values.json" '1.1.7' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5' <<'UEDT_VALUES'
 import json, os, pwd, re, stat, sys
 from pathlib import Path
 name, target, version, fingerprint = sys.argv[1:]
@@ -835,10 +835,10 @@ UEDT_VALUES
     [[ -f "$target" && ! -L "$target" && -O "$target" ]] || return 1
     printf '%s  %s\n' "$sha" "$target" | sha256sum --strict --check
   }
-  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-linux-x64/ue-dt-launcher-1.1.7-linux-x64.zip ue-dt-launcher-1.1.7-linux-x64.zip 9fea19290e1ff7bac19d4aa450d3df048b5473429bf0064326ef3db2e73eb228
-  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-linux-x64/ue-dt-launcher-1.1.7-linux-x64.release.json ue-dt-launcher-1.1.7-linux-x64.release.json 9dd179f304b5d9430de4c7164472a0965521cbca4b2c55dc6fac4ee3e11bb101
-  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-windows-x64/ue-dt-launcher-1.1.7-windows-x64.zip ue-dt-launcher-1.1.7-windows-x64.zip 38add624ef390e8654cbad2d921ea2d4f4c0cb62bfcf0ca2ff78d5b982316874
-  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-windows-x64/ue-dt-launcher-1.1.7-windows-x64.release.json ue-dt-launcher-1.1.7-windows-x64.release.json 28b94ce083c2ea739cd8f4b8812fadd3c68304a01231efd3a1f9cab4b894c0ab
+  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-linux-x64/ue-dt-launcher-1.1.7-linux-x64.zip ue-dt-launcher-1.1.7-linux-x64.zip 6e4b390a9d38be801cbc3f230d80b665d36c2ec5d3895487c21618ef083b9109
+  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-linux-x64/ue-dt-launcher-1.1.7-linux-x64.release.json ue-dt-launcher-1.1.7-linux-x64.release.json 910343075fce1e8bccb94d42a63fb57bdf6c6452d796d21debf45126bb65cb48
+  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-windows-x64/ue-dt-launcher-1.1.7-windows-x64.zip ue-dt-launcher-1.1.7-windows-x64.zip c990d1cfde255764d1d3387062faed61cf1053efed59e3e7fe83f66c22241b18
+  stage_input /srv/uedt-example/store/ftp-inbox/ue-dt-launcher-1.1.7-windows-x64/ue-dt-launcher-1.1.7-windows-x64.release.json ue-dt-launcher-1.1.7-windows-x64.release.json 7b39483be92f00f9dc0e3935c95222666c6d20b48be918080465f68f1026d309
 UEDT_STAGE
 ) || UEDT_EXIT_CODE=$?
 uedt_status "$UEDT_EXIT_CODE"
@@ -1187,7 +1187,7 @@ UEDT_EXIT_CODE=0
 (
   set +e
   umask 077
-  archive=$(python3 -I -B - server "$HOME/uedt-server-values.json" '1.1.7' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d' <<'UEDT_VALUES'
+  archive=$(python3 -I -B - server "$HOME/uedt-server-values.json" '1.1.7' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5' <<'UEDT_VALUES'
 import json, os, pwd, re, stat, sys
 from pathlib import Path
 name, target, version, fingerprint = sys.argv[1:]
@@ -1222,14 +1222,14 @@ UEDT_VALUES
     uedt_error prepare "$rc" - '도구 준비 로그를 만들 수 없습니다.'
     exit "$rc"
   }
-  env -u BASH_ENV bash -euo pipefail -s -- "$archive" "$HOME/uedt-tools-1.1.7-ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d" >"$log" 2>&1 <<'UEDT_PREPARE'
+  env -u BASH_ENV bash -euo pipefail -s -- "$archive" "$HOME/uedt-tools-1.1.7-0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5" >"$log" 2>&1 <<'UEDT_PREPARE'
     umask 077
     archive=$1
     target=$2
     work=$(mktemp -d -- "$HOME/.uedt-tools.XXXXXXXX")
     trap 'rm -f -- "$work/archive" "$work/tools/update-site.py" "$work/tools/site_values.py" "$work/tools/operator_error.py" "$work/tools/SHA256SUMS"; if [[ -d "$work/tools" ]]; then rmdir -- "$work/tools"; fi; rmdir -- "$work"' EXIT
     cp -- "$archive" "$work/archive"
-    printf '%s  %s\n' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d' "$work/archive" | sha256sum --strict --check
+    printf '%s  %s\n' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5' "$work/archive" | sha256sum --strict --check
     mkdir -- "$work/tools"
     names=(update-site.py site_values.py operator_error.py)
     tar -xzf "$work/archive" -C "$work/tools" --no-same-owner --no-same-permissions --strip-components=1 "${names[@]/#/ue-dt-server-rhel84/}"
@@ -1620,7 +1620,7 @@ uedt_python() {
 UEDT_EXIT_CODE=0
 (
   stage='preflight'
-  tool="$HOME/uedt-tools-1.1.7-ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d"/update-site.py
+  tool="$HOME/uedt-tools-1.1.7-0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5"/update-site.py
   values="$HOME/uedt-server-values.json"
   if ! [[ -f "$values" && ! -L "$values" ]]; then
     uedt_error values 2 - '값 세팅 블록부터 실행'
@@ -1638,7 +1638,7 @@ UEDT_EXIT_CODE=0
     uedt_error "$stage" 127 - '서버에 Python 3를 준비하세요.'
     exit 127
   fi
-  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d'
+  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5'
 ) || UEDT_EXIT_CODE=$?
 uedt_status "$UEDT_EXIT_CODE"
 } && :
@@ -1989,7 +1989,7 @@ uedt_python() {
 UEDT_EXIT_CODE=0
 (
   stage='apply'
-  tool="$HOME/uedt-tools-1.1.7-ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d"/update-site.py
+  tool="$HOME/uedt-tools-1.1.7-0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5"/update-site.py
   values="$HOME/uedt-server-values.json"
   if ! [[ -f "$values" && ! -L "$values" ]]; then
     uedt_error values 2 - '값 세팅 블록부터 실행'
@@ -2007,7 +2007,7 @@ UEDT_EXIT_CODE=0
     uedt_error "$stage" 127 - '서버에 Python 3를 준비하세요.'
     exit 127
   fi
-  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d'
+  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5'
 ) || UEDT_EXIT_CODE=$?
 uedt_status "$UEDT_EXIT_CODE"
 } && :
@@ -2358,7 +2358,7 @@ uedt_python() {
 UEDT_EXIT_CODE=0
 (
   stage='verify'
-  tool="$HOME/uedt-tools-1.1.7-ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d"/update-site.py
+  tool="$HOME/uedt-tools-1.1.7-0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5"/update-site.py
   values="$HOME/uedt-server-values.json"
   if ! [[ -f "$values" && ! -L "$values" ]]; then
     uedt_error values 2 - '값 세팅 블록부터 실행'
@@ -2376,7 +2376,7 @@ UEDT_EXIT_CODE=0
     uedt_error "$stage" 127 - '서버에 Python 3를 준비하세요.'
     exit 127
   fi
-  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d'
+  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5'
 ) || UEDT_EXIT_CODE=$?
 uedt_status "$UEDT_EXIT_CODE"
 } && :
@@ -2725,7 +2725,7 @@ uedt_python() {
 UEDT_EXIT_CODE=0
 (
   stage='rollback'
-  tool="$HOME/uedt-tools-1.1.7-ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d"/update-site.py
+  tool="$HOME/uedt-tools-1.1.7-0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5"/update-site.py
   values="$HOME/uedt-server-values.json"
   if ! [[ -f "$values" && ! -L "$values" ]]; then
     uedt_error values 2 - '값 세팅 블록부터 실행'
@@ -2743,7 +2743,7 @@ UEDT_EXIT_CODE=0
     uedt_error "$stage" 127 - '서버에 Python 3를 준비하세요.'
     exit 127
   fi
-  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d'
+  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '1.1.7' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5'
 ) || UEDT_EXIT_CODE=$?
 uedt_status "$UEDT_EXIT_CODE"
 } && :
@@ -3099,7 +3099,7 @@ UEDT_EXIT_CODE=0
   set -u
   umask 077
   version=1.1.7
-  sha256=ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d
+  sha256=0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5
   previousVersion=1.1.6
   account="$(id -un)"
   archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"
@@ -3490,7 +3490,7 @@ uedt_python() {
 }
 UEDT_EXIT_CODE=0
 (
-    archive=$(python3 -I -B - server "$HOME/uedt-server-values.json" '1.1.7' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d' <<'UEDT_VALUES'
+    archive=$(python3 -I -B - server "$HOME/uedt-server-values.json" '1.1.7' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5' <<'UEDT_VALUES'
 import json, os, pwd, re, stat, sys
 from pathlib import Path
 name, target, version, fingerprint = sys.argv[1:]
@@ -3532,7 +3532,7 @@ UEDT_VALUES
   mkdir -- "$stage"
   cp -- "$archive" "$stage/archive.tar.gz"
   cd -- "$stage"
-  printf '%s  archive.tar.gz\n' 'ce4fd773fe7e5ebe5051194884920eb5c46551702cff952c44915c3753df720d' | sha256sum --strict --check
+  printf '%s  archive.tar.gz\n' '0ad5843ba849298a287c5cf338fc9f9b837a47440b74535039607b5919c320a5' | sha256sum --strict --check
   tar --no-same-owner --no-same-permissions -xzf archive.tar.gz
   cd -- ue-dt-server-rhel84
   sha256sum --strict --check SHA256SUMS
@@ -3543,7 +3543,7 @@ uedt_status "$UEDT_EXIT_CODE"
 } && :
 ```
 
-3. 풀린 폴더의 company-dt-setup.conf에서 승인된 publicUrl, signingKeyId, operatorUser, legacyProbe와 nginx 공존 모드를 확인합니다. 아래 명령에서 정상 설치와 관리자 인계서 경로를 확인하세요. 공간·포트·권한 오류는 check의 안내대로 조치합니다.
+3. 풀린 폴더의 `company-dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, `operatorUser`와 `legacyProbe`를 지정합니다. 정적 배포가 없고 지정한 점검 URL이 404인 새 서버는 `nginxMode`를 `cutover`로 지정합니다. 기존 정적 배포를 병행할 때는 `coexist`와 기존 점검 URL을 사용합니다. 아래 명령에서 정상 설치와 관리자 인계서 경로를 확인하세요. 공간·포트·권한 오류는 check의 안내대로 조치합니다.
 
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
 
@@ -4607,7 +4607,7 @@ UEDT_EXIT_CODE=0
   set -u
   umask 077
   version=1.1.7
-  commit=60ab3d95abc32cb78ad3b85543a0480844cb1580
+  commit=1207877798cc30f4ccb90dc2430c2c6d187ff11e
   account="$(id -un)"
   launcher="$HOME/uedt-launcher/UeDtLauncher"
   config="$HOME/uedt-launcher/launcher.config.json"
@@ -5004,7 +5004,7 @@ UEDT_EXIT_CODE=0
   set +e
   set -o pipefail
   umask 077
-  values=$(python3 -I -B - linux "$HOME/uedt-linux-values.json" '1.1.7' '60ab3d95abc32cb78ad3b85543a0480844cb1580' <<'UEDT_VALUES'
+  values=$(python3 -I -B - linux "$HOME/uedt-linux-values.json" '1.1.7' '1207877798cc30f4ccb90dc2430c2c6d187ff11e' <<'UEDT_VALUES'
 import json, os, pwd, re, stat, sys
 from pathlib import Path
 name, target, version, fingerprint = sys.argv[1:]
@@ -5091,12 +5091,12 @@ UEDT_PATHS
 build = json.loads(sys.argv[1])
 sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
          and build.get("edition") == sys.argv[3] and build.get("platform") == "linux-x64" else 1)
-' "$build" '1.1.7+60ab3d95abc32cb78ad3b85543a0480844cb1580' "$edition" 2>>"$log"; then
+' "$build" '1.1.7+1207877798cc30f4ccb90dc2430c2c6d187ff11e' "$edition" 2>>"$log"; then
     (( rc != 0 )) || rc=1
     uedt_error build "$rc" "$log" '활성 런처의 버전, 커밋 또는 에디션을 확인하세요.'
     exit "$rc"
   fi
-  result=$("$active" update-check --expect '1.1.7' --commit '60ab3d95abc32cb78ad3b85543a0480844cb1580' --config "$config" 2>>"$log")
+  result=$("$active" update-check --expect '1.1.7' --commit '1207877798cc30f4ccb90dc2430c2c6d187ff11e' --config "$config" 2>>"$log")
   rc=$?
   if (( rc == 0 )); then
     printf '%s\n' "$result"
@@ -5847,7 +5847,7 @@ pc_name=$7
   work=$(mktemp -d -- "$HOME/uedt-linux-setup.XXXXXXXX")
   cp -- "$upload/launcher-linux-x64.zip" "$work/"
   cd -- "$work"
-  printf '%s  launcher-linux-x64.zip\n' 'f17a4216bf3c595c83a5722207b04797f1d655c3d06dd1827d32ffba09f326c7' | sha256sum --strict --check
+  printf '%s  launcher-linux-x64.zip\n' '1a874d900472481ed045cf2fb78fe11fca367508bc7ca8655a07fb5f923f143d' | sha256sum --strict --check
   unzip -q launcher-linux-x64.zip
   sha256sum --strict --check launcher-linux-x64.tar.gz.sha256
   read -r sha _ < launcher-linux-x64.tar.gz.sha256
@@ -8807,7 +8807,7 @@ try {
             Launcher = (Join-Path $env:LOCALAPPDATA 'DT Launcher\UeDtLauncher.exe')
             Config = (Join-Path $env:LOCALAPPDATA 'DT Launcher\launcher.config.json')
             Version = '1.1.7'
-            Commit = '60ab3d95abc32cb78ad3b85543a0480844cb1580'
+            Commit = '1207877798cc30f4ccb90dc2430c2c6d187ff11e'
         }
         if (!$values.Account -or !$values.Launcher -or !$values.Config) {
             throw '계정, 기본 런처와 등록 설정 경로를 입력하세요.'
@@ -8975,7 +8975,7 @@ try {
     $configHandle = $null
     $activeHandle = $null
     try {
-        if (!$UedtUpdate -or $UedtUpdate.Version -cne '1.1.7' -or $UedtUpdate.Commit -cne '60ab3d95abc32cb78ad3b85543a0480844cb1580') {
+        if (!$UedtUpdate -or $UedtUpdate.Version -cne '1.1.7' -or $UedtUpdate.Commit -cne '1207877798cc30f4ccb90dc2430c2c6d187ff11e') {
             $rc = 2
             throw '값 세팅 블록부터 실행하세요.'
         }
@@ -9392,7 +9392,7 @@ try {
     if (!(Test-Path -LiteralPath $profile -PathType Leaf) -or (Test-Path -LiteralPath $Install)) {
         throw '신규 폴더와 등록 프로필 경로를 확인하세요.'
     }
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine 'b1ad27b743f17511c6db46222cbea0b7a2fe0748d0d716056718a640c5b76901') {
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine '032088380b1eb1ef69b1f0307bc8042b55c56b11cffc2eea8e9d8dce617796f6') {
         throw '승인 ZIP 해시가 다릅니다.'
     }
     [void](New-Item -ItemType Directory -Path $Install)
@@ -9763,7 +9763,7 @@ uedt_python() {
 }
 UEDT_EXIT_CODE=0
 (
-  values=$(python3 -I -B - linux "$HOME/uedt-linux-values.json" '1.1.7' '60ab3d95abc32cb78ad3b85543a0480844cb1580' <<'UEDT_VALUES'
+  values=$(python3 -I -B - linux "$HOME/uedt-linux-values.json" '1.1.7' '1207877798cc30f4ccb90dc2430c2c6d187ff11e' <<'UEDT_VALUES'
 import json, os, pwd, re, stat, sys
 from pathlib import Path
 name, target, version, fingerprint = sys.argv[1:]
