@@ -116,19 +116,38 @@ internal sealed partial class PortableInstallLocation
                 var key = RuntimeServiceState.StageRelocation(target, service, generation);
                 UpdateMap(updated, "portableServiceStateGenerations", key, JsonValue.Create(generation)!);
             }
-            WithConfigurationSaveLock(() => SaveConfiguration(updated, ValidateAndPublish, () =>
+            WithConfigurationSaveLock(() =>
             {
+                LauncherSlotPaths.Writable(_physicalConfigPath);
+                using var journal = PortableAdoptionJournal.Open(_configPath, _physicalConfigPath, create: true);
+                journal.Recover();
+                using var original = PortableConfigGeneration.OpenLinux(_physicalConfigPath, exclusive: true);
+                EnsureUnchanged(original);
+                ValidateAndPublish();
                 LinuxAdoptionStage.TestBoundary.Value?.Invoke("before-config-replace");
                 stage.RequirePublished(manifest, token);
                 token.ThrowIfCancellationRequested();
-            }, afterReplace: () =>
-            {
-                LinuxAdoptionStage.TestBoundary.Value?.Invoke("after-config-replace");
-                LinuxAdoptionPath.RequireNoRunningApp(root, sources.Select(item => item.InstallDir));
-                stage.RequirePublished(manifest, token);
-                token.ThrowIfCancellationRequested();
-            }));
+                EnsureUnchanged(original);
+                var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(updated, JsonFiles.Options);
+                journal.Replace(_original, candidateBytes, stage.TargetDirectory, stage.TargetIdentity, original, VerifyOnDisk,
+                    LinuxAdoptionStage.TestBoundary.Value);
+            });
             return target;
+
+            void VerifyOnDisk(byte[] bytes)
+            {
+                var disk = JsonSerializer.Deserialize<LauncherConfig>(bytes, JsonFiles.Options)
+                    ?? throw new InvalidDataException("교체한 런처 설정을 읽을 수 없습니다.");
+                if (disk.IsManagedDeployment || disk.ProjectId != release.ProjectId || disk.Environment != release.Environment ||
+                    disk.Channel != release.Channel || disk.TargetPlatform != release.Platform ||
+                    disk.VersionPolicy != _context.VersionPolicy || disk.RequestedVersion != _context.RequestedVersion)
+                    throw new InvalidDataException("디스크의 설정이 검증할 배포를 선택하지 않습니다.");
+                LauncherPaths.ResolveValidatedInPlace(disk, _configPath, readOnly: true);
+                VersionedReleasePaths.Bind(disk, release);
+                LinuxAdoptionPath.RequireNoRunningApp(root, sources.Select(item => item.InstallDir));
+                stage.RequirePublished(manifest, token, disk);
+                token.ThrowIfCancellationRequested();
+            }
 
             void ValidateAndPublish()
             {

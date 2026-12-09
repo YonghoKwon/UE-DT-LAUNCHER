@@ -47,6 +47,10 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         found = path.stat()
         return found.st_ino, found.st_uid, found.st_gid, found.st_mode
 
+    def transition_store(area):
+        store, = area.glob(".uedt-config-adoption-*")
+        return store
+
     area, cfg = setup("simple")
     original = cfg.read_bytes()
     destination = area / "설치 경로 '$(touch INJECTED)'"
@@ -325,7 +329,9 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
             assert "원래 설정으로 되돌렸습니다" in output and "해시 변경" in output
             assert cfg.read_bytes() == before_config and info(cfg) == before_identity
             assert (install / "version.txt").read_bytes() == b"1.0.0operator data"
-            assert list(area.glob(".uedt-adopt-*")) and not list(area.glob(".uedt-location-*.tmp"))
+            store = transition_store(area)
+            assert list(area.glob(".uedt-adopt-*")) and not list(store.glob("settings-*"))
+            assert list(store.glob("recovered-*.log")) and not (store / "transition.json").exists()
             results.append("rollback-after-save-" + layout)
 
         area, cfg = setup("rollback-conflict")
@@ -334,11 +340,70 @@ def prove_install_adoption(run, launcher, root, config, env, port, crash_fixture
         output = run(crash_fixture, "--change-adoption-after-save", "rollback-conflict", destination, cfg,
                      *arguments(cfg, destination), "--apply", expected=1, include_stderr=True)
         assert output.startswith("FAIL ") and len(output.splitlines()) == 1
-        backup, = area.glob(".uedt-location-*.tmp")
-        assert "설정 되돌림 실패" in output and str(backup) in output
+        store = transition_store(area)
+        backup, = store.glob("settings-*")
+        assert "설정 되돌림 실패" in output and str(store) in output
         assert backup.read_bytes() == original_config and cfg.read_bytes() == b"operator configuration"
+        assert (store / "transition.json").exists()
         assert (destination / "version.txt").read_bytes() == b"1.0.0operator data"
         results.append("rollback-conflict-preserved")
+
+        for phase in ("journal-pending", "after-config-replace", "during-config-recheck",
+                      "before-journal-complete", "before-journal-cleanup"):
+            for layout in ("simple", "versioned"):
+                area, cfg = setup(phase + "-" + layout)
+                destination = area / "empty"
+                destination.mkdir()
+                prior = cfg.read_bytes()
+                prior_identity = info(cfg)
+                run(crash_fixture, "--kill-adoption-at", phase, *arguments(cfg, destination, layout),
+                    "--apply", expected=-9)
+                store = transition_store(area)
+                journal = store / "transition.json"
+                state = json.loads(journal.read_bytes())
+                assert state["phase"] == "pending" and state["originalSha256"] and state["replacementSha256"]
+                assert state["targetDirectory"]["inode"] and state["target"].startswith(str(destination))
+                committed = phase == "before-journal-cleanup"
+                assert bool(list(store.glob("completed-*"))) == committed
+                after_crash = cfg.read_bytes()
+                assert (after_crash == prior) == (phase == "journal-pending")
+
+                if layout == "simple":
+                    result = run(launcher, "--portable-install-info", "--config", cfg, include_stderr=True)
+                else:
+                    result = run(launcher, "install-location", "show", "--config", cfg, include_stderr=True)
+                assert not journal.exists() and not list(store.glob("completed-*"))
+                if committed:
+                    assert cfg.read_bytes() == after_crash and "RECOVERED" not in result
+                    doctor(cfg)
+                else:
+                    assert cfg.read_bytes() == prior and info(cfg) == prior_identity
+                    receipts = list(store.glob("recovered-*.log"))
+                    assert len(receipts) == 1 and "RECOVERED" in receipts[0].read_text(encoding="utf-8")
+                    recovered = [line for line in result.splitlines() if line.startswith("RECOVERED")]
+                    assert len(recovered) == 1 and str(receipts[0]) in recovered[0]
+                assert not list(store.glob("settings-*")) and list(area.glob(".uedt-adopt-*"))
+                results.append(phase + "-" + layout)
+
+        for mode in ("candidate", "candidate-inode", "cleanup"):
+            area, cfg = setup("settings-artifact-" + mode)
+            prior = cfg.read_bytes()
+            destination = area / "empty"
+            output = run(crash_fixture, "--change-adoption-settings-artifact", mode, cfg,
+                         *arguments(cfg, destination), "--apply", expected=0 if mode == "cleanup" else 1,
+                         include_stderr=True)
+            store = transition_store(area)
+            retained = sorted(store.glob("settings-*"))
+            assert not (store / "transition.json").exists()
+            if mode != "cleanup":
+                assert cfg.read_bytes() == prior and "설정이나 전환 파일이 바뀌었습니다" in output
+                assert len(retained) == (1 if mode == "candidate" else 2)
+            else:
+                assert output.startswith("OK ") and "설치 전환 작업 파일 보존" in output
+                assert len(retained) == 2 and all(path.read_bytes() == prior for path in retained)
+                assert info(retained[0]) != info(retained[1])
+                doctor(cfg)
+            results.append("settings-artifact-" + mode)
 
         for mode in ("payload", "parent", "root"):
             area, cfg = setup("last-check-" + mode)

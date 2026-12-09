@@ -14,7 +14,7 @@ public static partial class Program
             LauncherConfig config = new();
             if (args is [_, "--config", var path])
             {
-                using var input = File.OpenRead(path);
+                using var input = PortableConfigGeneration.OpenForRead(path);
                 if (input.Length > maxConfigBytes) throw new InvalidDataException("Configuration exceeds the probe limit.");
                 var bytes = new byte[checked((int)input.Length)];
                 input.ReadExactly(bytes);

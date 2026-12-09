@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -67,9 +66,12 @@ internal sealed partial class PortableInstallLocation
         LauncherUiOperationContext context, CancellationToken token)
     {
         var path = Path.GetFullPath(configPath);
-        var physical = OperatingSystem.IsLinux() ? LinuxFileAccess.ResolveRealPath(path) : path;
+        await using var input = PortableConfigGeneration.OpenForRead(path, out var linuxTarget);
+        var physical = linuxTarget ?? path;
         EnsureConfigFile(physical);
-        var original = await File.ReadAllBytesAsync(physical, token);
+        using var buffer = new MemoryStream();
+        await input.CopyToAsync(buffer, token);
+        var original = buffer.ToArray();
         var offset = original.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
         var document = JsonNode.Parse(original.AsSpan(offset)) as JsonObject
             ?? throw new InvalidDataException("런처 설정을 확인해 주세요.");
@@ -226,8 +228,7 @@ internal sealed partial class PortableInstallLocation
         }
     }
 
-    private void SaveConfiguration(JsonObject updated, Action validate, Action? beforeReplace = null,
-        Action? afterReplace = null)
+    private void SaveConfiguration(JsonObject updated, Action validate)
     {
         LauncherSlotPaths.Writable(_physicalConfigPath);
         using var original = OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(_physicalConfigPath, exclusive: true) : null;
@@ -249,99 +250,16 @@ internal sealed partial class PortableInstallLocation
             }
             EnsureUnchanged(original);
             validate();
-            if (beforeReplace is not null)
-            {
-                beforeReplace();
-                EnsureUnchanged(original);
-            }
             if (OperatingSystem.IsLinux())
                 PortableConfigGeneration.RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(_configPath), original!);
-            if (OperatingSystem.IsLinux() && afterReplace is not null)
-                ReplaceAndVerifyLinux(temporary, original!, afterReplace, ref created);
-            else
-            {
-                File.Replace(temporary, _physicalConfigPath, destinationBackupFileName: null);
-                if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(directory);
-            }
+            File.Replace(temporary, _physicalConfigPath, destinationBackupFileName: null);
+            created = false;
+            if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(directory);
         }
-        finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
-    }
-
-    [SupportedOSPlatform("linux")]
-    private void ReplaceAndVerifyLinux(string temporary, FileStream original, Action verify, ref bool cleanByPath)
-    {
-        using var replacement = PortableConfigGeneration.OpenLinux(temporary, exclusive: true);
-        var replacementDigest = ReadDigest(replacement);
-        var originalDigest = SHA256.HashData(_original);
-        using var parent = LinuxFileAccess.OpenDirectory(Path.GetDirectoryName(_physicalConfigPath)!);
-        var anchored = $"/proc/self/fd/{parent.DangerousGetHandle().ToInt64()}";
-        var configName = Path.GetFileName(_physicalConfigPath);
-        var temporaryName = Path.GetFileName(temporary);
-        var config = Path.Combine(anchored, configName);
-        var backup = Path.Combine(anchored, temporaryName);
-        PortableConfigGeneration.RequireCurrentLinuxFile(config, original);
-        PortableConfigGeneration.RequireCurrentLinuxFile(backup, replacement);
-        // Keep both inode locks held while the new configuration is visible but unverified.
-        cleanByPath = false;
-        FileStream? removable = replacement;
-        try
+        catch (Exception error) when (created && LauncherUpdateStartup.Expected(error))
         {
-            Exchange();
-            removable = null;
-            try
-            {
-                RuntimeStatePersistence.FlushLinuxDirectory(anchored);
-                verify();
-                RequireUnmodified(config, replacement, replacementDigest);
-                PortableConfigGeneration.RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(_configPath), replacement);
-                removable = original;
-            }
-            catch (Exception verificationError)
-            {
-                try
-                {
-                    RequireUnmodified(config, replacement, replacementDigest);
-                    RequireUnmodified(backup, original, originalDigest);
-                    Exchange();
-                    RuntimeStatePersistence.FlushLinuxDirectory(anchored);
-                    removable = replacement;
-                }
-                catch (Exception restoreError)
-                {
-                    throw new IOException($"설정 전환 후 검증 실패 · 설정 되돌림 실패 · 작업 파일 {temporary} · {restoreError.Message}",
-                        new AggregateException(verificationError, restoreError));
-                }
-                throw new IOException($"설정 전환 후 검증 실패 · 원래 설정으로 되돌렸습니다. {verificationError.Message}",
-                    verificationError);
-            }
-        }
-        finally
-        {
-            if (removable is not null)
-            {
-                // Keep either file if an external writer replaced its name.
-                try
-                {
-                    RequireUnmodified(backup, removable, removable == original ? originalDigest : replacementDigest);
-                    File.Delete(backup);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            }
-        }
-
-        void Exchange() => LinuxFileAccess.ExchangeEntries(parent, temporaryName, configName);
-
-        static void RequireUnmodified(string path, FileStream locked, byte[] digest)
-        {
-            PortableConfigGeneration.RequireCurrentLinuxFile(path, locked);
-            if (!ReadDigest(locked).AsSpan().SequenceEqual(digest))
-                throw new IOException("다른 작업에서 런처 설정 내용이 바뀌었습니다.");
-        }
-
-        static byte[] ReadDigest(FileStream file)
-        {
-            file.Position = 0;
-            return SHA256.HashData(file);
+            Console.Error.WriteLine($"설정 작업 파일 보존 · path={temporary.ReplaceLineEndings(" ")}");
+            throw;
         }
     }
 

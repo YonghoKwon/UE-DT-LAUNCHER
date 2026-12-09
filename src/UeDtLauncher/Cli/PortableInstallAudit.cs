@@ -73,7 +73,8 @@ internal static class PortableInstallAudit
         }
     }
 
-    internal static async Task<IReadOnlyList<string>> VerifyAsync(LauncherConfig config, ManifestDocument signed, CancellationToken token)
+    internal static async Task<IReadOnlyList<string>> VerifyAsync(LauncherConfig config, ManifestDocument signed,
+        CancellationToken token, Action? fileVerified = null)
     {
         if (!signed.SignatureVerified) throw new InvalidDataException("검증할 배포 서명을 확인할 수 없습니다.");
         var root = config.InstallDir;
@@ -123,6 +124,8 @@ internal static class PortableInstallAudit
                 problems.Add("해시 변경 · " + entry.Path);
             if (entry.Executable ? (mode & 0x40) == 0 : (mode & 0x49) != 0)
                 problems.Add("실행 비트 변경 · " + entry.Path);
+            fileVerified?.Invoke();
+            fileVerified = null;
         }
 
         if (!Directory.Exists(root)) return [.. markers, .. problems];

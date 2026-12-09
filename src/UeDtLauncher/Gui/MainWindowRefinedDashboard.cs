@@ -249,6 +249,12 @@ public sealed partial class MainWindow : Window
 
     private static string ReadDisplayText(string path)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            using var input = PortableConfigGeneration.OpenForRead(path);
+            using var reader = new StreamReader(input);
+            return reader.ReadToEnd();
+        }
         try { return File.ReadAllText(path); }
         catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() &&
             EnrollmentWizard.IsWindowsUserConfiguration(path, LauncherUpdateStartup.BaseDirectory))

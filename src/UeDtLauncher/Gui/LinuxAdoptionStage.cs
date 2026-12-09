@@ -15,6 +15,8 @@ internal sealed class LinuxAdoptionStage : IDisposable
     private SafeFileHandle? publishedInstall;
 
     internal string WorkPath { get; }
+    internal string TargetDirectory => target.InstallDir;
+    internal LinuxFileAccess.Identity TargetIdentity => LinuxFileAccess.Inspect(publishedInstall ?? rootHandle);
     private string Payload => Path.Combine(WorkPath, "payload");
 
     internal LinuxAdoptionStage(string root, LauncherConfig target, string generation, Action<string> workCreated)
@@ -167,12 +169,17 @@ internal sealed class LinuxAdoptionStage : IDisposable
         RuntimeStatePersistence.FlushLinuxDirectory(parent);
     }
 
-    internal void RequirePublished(ManifestDocument signed, CancellationToken token)
+    internal void RequirePublished(ManifestDocument signed, CancellationToken token, LauncherConfig? disk = null)
     {
+        var installed = disk ?? target;
+        if (installed.InstallDir != target.InstallDir || installed.SimpleLayout != target.SimpleLayout ||
+            installed.InstallStatePath != target.InstallStatePath || installed.InstalledManifestPath != target.InstalledManifestPath)
+            throw new InvalidDataException("디스크의 설정이 검증할 설치 경로를 가리키지 않습니다.");
         CheckDestination();
-        if (RuntimeStore.Read(target) is not { State: RuntimeState.Quiescent, Origin: "new-install" })
+        if (RuntimeStore.Read(installed) is not { State: RuntimeState.Quiescent, Origin: "new-install" })
             throw new IOException("새 설치의 실행 상태를 확인할 수 없습니다.");
-        RequireVerifiedAsync(target, signed, token).GetAwaiter().GetResult();
+        RequireVerifiedAsync(installed, signed, token, disk is null ? null : () => TestBoundary.Value?.Invoke("during-config-recheck"))
+            .GetAwaiter().GetResult();
         CheckDestination();
 
         void CheckDestination()
@@ -201,9 +208,10 @@ internal sealed class LinuxAdoptionStage : IDisposable
         RequireOriginalDirectory(root, rootHandle);
     }
 
-    private static async Task RequireVerifiedAsync(LauncherConfig config, ManifestDocument signed, CancellationToken token)
+    private static async Task RequireVerifiedAsync(LauncherConfig config, ManifestDocument signed, CancellationToken token,
+        Action? fileVerified = null)
     {
-        var issues = await PortableInstallAudit.VerifyAsync(config, signed, token);
+        var issues = await PortableInstallAudit.VerifyAsync(config, signed, token, fileVerified);
         if (issues.Count != 0)
             throw new InvalidDataException("설치 파일 또는 표식이 서명된 배포와 다릅니다. " + issues[0]);
     }

@@ -105,11 +105,24 @@ public static class LinuxFileAccess
                 new Win32Exception(Marshal.GetLastPInvokeError()));
     }
 
-    internal static void ExchangeEntries(SafeFileHandle directory, string first, string second)
+    internal static void ExchangeEntries(SafeFileHandle source, string first, SafeFileHandle destination, string second)
     {
-        if (renameat2(directory, first, directory, second, 2) != 0) // RENAME_EXCHANGE
+        if (renameat2(source, first, destination, second, 2) != 0) // RENAME_EXCHANGE
             throw new IOException("런처 설정 파일을 원자적으로 교체할 수 없습니다.",
                 new Win32Exception(Marshal.GetLastPInvokeError()));
+    }
+
+    internal static string DirectoryHandlePath(SafeFileHandle directory) =>
+        $"/proc/self/fd/{directory.DangerousGetHandle().ToInt64()}";
+
+    internal static void UnlinkVerifiedFile(SafeFileHandle directory, string name, FileStream verified)
+    {
+        if (name != Path.GetFileName(name)) throw new ArgumentException("Expected a single file name.", nameof(name));
+        using var current = OpenRegularRead(Path.Combine(DirectoryHandlePath(directory), name));
+        var expected = InspectWithLinks(verified.SafeFileHandle);
+        if (expected.Links != 1 || expected != InspectWithLinks(current.SafeFileHandle))
+            throw new IOException("정리할 파일이 바뀌었습니다. 파일을 보존했습니다.");
+        if (unlinkat(directory, name, 0) != 0) throw NativeError();
     }
 
     internal static string AccountHome()
@@ -187,6 +200,7 @@ public static class LinuxFileAccess
     [DllImport("libc", SetLastError = true)] private static extern int openat(SafeFileHandle directory, string name, int flags);
     [DllImport("libc")] private static extern int access(string path, int mode);
     [DllImport("libc", SetLastError = true)] private static extern int mkdirat(SafeFileHandle parent, string name, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern int unlinkat(SafeFileHandle directory, string name, int flags);
     [DllImport("libc")] private static extern uint geteuid();
     [DllImport("libc")] private static extern int getpwuid_r(uint uid, out Account account, IntPtr buffer, nuint size, out IntPtr result);
     [DllImport("libc", SetLastError = true)] private static extern int renameat2(SafeFileHandle source, string name,

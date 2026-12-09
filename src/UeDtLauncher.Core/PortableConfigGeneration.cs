@@ -13,12 +13,11 @@ internal sealed class PortableConfigGeneration(string path, byte[] source, strin
     internal FileStream OpenCurrent()
     {
         // Windows refuses replacement with a held read share. Linux writers cooperate on the configuration inode.
-        var stream = OperatingSystem.IsLinux() ? OpenLinux(linuxTarget ?? path, exclusive: false) :
-            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var stream = OpenForRead(path, out var physical);
         try
         {
-            if (OperatingSystem.IsLinux() && linuxTarget is not null)
-                RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(path), stream);
+            if (OperatingSystem.IsLinux() && linuxTarget is not null && physical != linuxTarget)
+                throw new IOException("설정 링크 대상이 바뀌었습니다. 설정을 다시 읽어 주세요.");
             if (!SHA256.HashData(stream).AsSpan().SequenceEqual(_digest))
                 throw new InvalidOperationException("런처 설정이 바뀌었습니다. 설정을 다시 읽은 뒤 설치해 주세요.");
             return stream;
@@ -28,6 +27,33 @@ internal sealed class PortableConfigGeneration(string path, byte[] source, strin
             stream.Dispose();
             throw;
         }
+    }
+
+    internal static FileStream OpenForRead(string path) => OpenForRead(path, out _);
+
+    internal static FileStream OpenForRead(string path, out string? physical)
+    {
+        physical = null;
+        if (!OperatingSystem.IsLinux()) return File.OpenRead(path);
+        if (!File.Exists(path)) return File.OpenRead(path);
+        physical = LinuxFileAccess.ResolveRealPath(path);
+        var directory = PortableAdoptionJournal.ProtectedDirectory(physical);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var recovery = PortableAdoptionJournal.Exists(directory)
+                ? PortableAdoptionJournal.Open(path, physical, create: false) : null;
+            recovery?.Recover();
+            var input = OpenLinux(physical, exclusive: false);
+            try
+            {
+                RequireCurrentLinuxFile(LinuxFileAccess.ResolveRealPath(path), input);
+                // A writer may have initialized the transaction directory before we locked the inode.
+                if (recovery is not null || !PortableAdoptionJournal.Exists(directory)) return input;
+            }
+            catch { input.Dispose(); throw; }
+            input.Dispose();
+        }
+        throw new IOException("런처 설정 전환 상태가 바뀌었습니다. 다시 읽어 주세요.");
     }
 
     [SupportedOSPlatform("linux")]

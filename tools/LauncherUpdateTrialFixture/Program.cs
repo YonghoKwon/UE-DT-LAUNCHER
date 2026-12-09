@@ -98,6 +98,29 @@ if (OperatingSystem.IsLinux() && args.Length > 5 && args[0] == "--change-adoptio
     };
     return await UeDtLauncher.Program.MainAsync(args[4..]);
 }
+if (OperatingSystem.IsLinux() && args.Length > 4 && args[0] == "--change-adoption-settings-artifact")
+{
+    var mode = args[1];
+    var configuration = args[2];
+    LinuxAdoptionStage.TestBoundary.Value = phase =>
+    {
+        if (!OperatingSystem.IsLinux() ||
+            phase != (mode == "cleanup" ? "before-journal-cleanup" : "candidate-written")) return;
+        var directory = PortableAdoptionJournal.ProtectedDirectory(configuration);
+        var artifact = Directory.EnumerateFiles(directory, "settings-*").Single();
+        if (mode == "candidate") File.AppendAllText(artifact, "\n ");
+        else if (mode is "candidate-inode" or "cleanup")
+        {
+            var retained = artifact + ".operator-retained";
+            File.Move(artifact, retained);
+            using var source = LinuxFileAccess.OpenRegularRead(retained);
+            using var destination = File.Open(artifact, FileMode.CreateNew);
+            source.CopyTo(destination);
+        }
+        else throw new ArgumentException("Unknown adoption settings fixture.");
+    };
+    return await UeDtLauncher.Program.MainAsync(args[3..]);
+}
 if (args is ["--copy-update-doctor-command", var executable, var config])
 {
     AppBuilder.Configure<Application>().UseHeadless(new()).SetupWithoutStarting();
