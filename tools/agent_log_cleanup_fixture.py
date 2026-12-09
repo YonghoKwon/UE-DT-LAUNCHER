@@ -45,4 +45,3 @@ def prove_agent_log_cleanup(run, launcher, protected, flags):
     verify()
     if control.exists():
         raise RuntimeError("Agent rotation did not remove the unreferenced expired control")
-    print("PASS Agent update and repair preserve settings references; ordinary expired log is removed")

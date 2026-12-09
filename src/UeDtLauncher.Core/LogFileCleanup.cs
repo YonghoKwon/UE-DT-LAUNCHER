@@ -315,8 +315,7 @@ internal static partial class LogFileCleanup
                 using var current = OpenLinuxDirectory(_path, rejectMountedLeaf: true);
                 if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, file) != item ||
                     !LogCleanupLinuxLease.Held(file)) return false;
-                return MoveAndDelete(_directory, item.Path, file, (LinuxFileAccess.Snapshot)item.File,
-                    directory: false, beforeQuarantine);
+                return MoveAndDelete(_directory, item.Path, file, (LinuxFileAccess.Snapshot)item.File, beforeQuarantine);
             }
             catch (Exception error) when (Inaccessible(error)) { return false; }
         }
@@ -330,7 +329,7 @@ internal static partial class LogFileCleanup
 
     [SupportedOSPlatform("linux")]
     private static bool MoveAndDelete(SafeFileHandle parent, string path, SafeFileHandle originalHandle,
-        LinuxFileAccess.Snapshot expected, bool directory, Action<string>? beforeQuarantine, Action? retained = null)
+        LinuxFileAccess.Snapshot expected, Action<string>? beforeQuarantine)
     {
         var name = Path.GetFileName(path);
         var holdingName = ".uedt-log-clean-" + Guid.NewGuid().ToString("N");
@@ -343,24 +342,21 @@ internal static partial class LogFileCleanup
             var deleted = false;
             try
             {
-                using var staged = OpenAt(holding, "entry", directory ? DirectoryOnly : NonBlocking);
+                using var staged = OpenAt(holding, "entry", NonBlocking);
                 var stamp = LinuxFileAccess.InspectSnapshot(staged);
                 // The move changes ctime. Every other field must agree with the approved
                 // snapshot and the descriptor held before the move.
                 if (LinuxMountId(staged) == LinuxMountId(holding) &&
                     stamp == LinuxFileAccess.InspectSnapshot(originalHandle) &&
                     stamp with { ChangedSeconds = expected.ChangedSeconds, ChangedNanoseconds = expected.ChangedNanoseconds } == expected &&
-                    (directory || LogCleanupLinuxLease.Held(originalHandle)))
-                    deleted = unlinkat(holding, "entry", directory ? 0x200 : 0) == 0;
+                    LogCleanupLinuxLease.Held(originalHandle))
+                    deleted = unlinkat(holding, "entry", 0) == 0;
                 return deleted;
             }
             finally
             {
                 if (!deleted && renameat2(holding, "entry", parent, name, 1) != 0)
-                {
-                    retained?.Invoke();
                     Console.Error.WriteLine("격리 위치에 보존했습니다. " + Display(Path.Combine(Path.GetDirectoryName(path)!, holdingName, "entry")));
-                }
             }
         }
         finally { _ = unlinkat(parent, holdingName, 0x200); }
@@ -457,13 +453,13 @@ internal static partial class LogFileCleanup
             new Win32Exception(Marshal.GetLastPInvokeError()));
     }
 
-    private static IDisposable? TakeGuard(string? path, long started, bool exclusive = true)
+    private static IDisposable? TakeGuard(string? path, long started)
     {
         if (path is null || !OperatingSystem.IsLinux()) return null;
         var directory = OpenLinuxDirectory(path);
         try
         {
-            while (!LinuxFileAccess.TryLockConfiguration(directory, exclusive))
+            while (!LinuxFileAccess.TryLockConfiguration(directory, exclusive: true))
             {
                 var remaining = TimeSpan.FromSeconds(10) - Stopwatch.GetElapsedTime(started);
                 if (remaining <= TimeSpan.Zero)

@@ -495,6 +495,7 @@ http {{
             if args.promotion_proof and not args.prepare_gui:
                 from agent_log_cleanup_fixture import prove_agent_log_cleanup
                 prove_agent_log_cleanup(run, launcher, protected_agent_logs, flags)
+                print("PASS Agent update and repair preserve settings references; ordinary expired log is removed")
             if args.client_query_proof:
                 client_query_proof["managed"] = query_managed_installed(run, launcher, root, gui, platform)
                 summary["client_query_proof"] = client_query_proof
