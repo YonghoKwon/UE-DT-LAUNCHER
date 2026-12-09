@@ -10,7 +10,7 @@ public static class ServiceRunner
         CancellationToken cancellationToken, Action<LauncherConfig>? validateDisplay)
     {
         var bootstrap = await LauncherPaths.LoadResolvedAsync(configPath, cancellationToken, false, validateDisplay);
-        var logger = new FileLogger(bootstrap.LogDir);
+        var logger = new FileLogger(bootstrap.LogDir, bootstrap, configPath);
         var interval = TimeSpan.FromSeconds(Math.Max(15, intervalSecondsOverride ?? bootstrap.ServiceMode?.IntervalSeconds ?? 300));
         var exit = 0;
         while (!cancellationToken.IsCancellationRequested)
@@ -30,7 +30,7 @@ public static class ServiceRunner
 
     public static async Task<int> RunOnceAsync(LauncherConfig config, CancellationToken token)
     {
-        var logger = new FileLogger(config.LogDir);
+        var logger = new FileLogger(config.LogDir, config, null);
         try { await TickAsync(config, logger, token); return 0; }
         catch (Exception ex) when (ex is not OperationCanceledException)
         { logger.Log("Service", DiagnosticRedactor.Redact(ex.Message)); return 1; }

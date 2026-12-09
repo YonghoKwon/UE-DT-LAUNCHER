@@ -37,16 +37,13 @@ internal static partial class ServerLogCleanup
                 .Concat(protectedLogs ? [] : inventory.Read(Path.Combine(logs, "checks"), CheckName().IsMatch)), options.Keep);
         if (receipt is not null) inventory.Add(receipt, LogFileCleanup.ReceiptName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
         if (checksOnly) return inventory.Plan() with { ReceiptDirectory = receipt };
-        foreach (var crash in new[] { Path.Combine(Path.GetDirectoryName(options.Config)!, "distribution-logs"), fallback }.Distinct())
-        {
-            if (!LogFileCleanup.IsWithin(crash, store))
-                inventory.Add(crash, LogFileCleanup.CrashName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
-        }
+        if (!LogFileCleanup.IsWithin(fallback, store) && !LogFileCleanup.IsWithin(store, fallback))
+            inventory.Add(fallback, LogFileCleanup.IsCrashName, options.Keep, LogFileCleanup.MinimumAge);
         inventory.Add(home, PrepareName().IsMatch, options.Keep, LogFileCleanup.MinimumAge);
+        var releases = new List<(string Path, ReleaseState? State)>();
         if (!protectedLogs && Directory.Exists(logs))
         {
             var completedChecks = new List<LogFileCleanup.Item>();
-            var releases = new List<(string Path, ReleaseState? State)>();
             foreach (var directory in Directory.EnumerateDirectories(logs))
             {
                 var name = Path.GetFileName(directory);
@@ -58,6 +55,14 @@ internal static partial class ServerLogCleanup
             KeepRecent(inventory, completedChecks, options.Keep);
             AddReleaseLogs(inventory, releases, options.Keep);
         }
+        var approved = releases.Where(entry => entry.State is { Complete: true })
+            .Select(entry => entry.State!)
+            .GroupBy(state => Path.GetFileName(state.Candidate)["release-".Length..], StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group =>
+            {
+                var configs = group.Select(state => state.ConfigHash).Distinct().ToArray();
+                return configs.Length == 1 ? configs[0] : null;
+            }, StringComparer.Ordinal);
         var scratch = new List<LogFileCleanup.ScratchFolder>();
         foreach (var folder in Directory.EnumerateDirectories(home, ".uedt-site-preview-*"))
         {
@@ -65,7 +70,7 @@ internal static partial class ServerLogCleanup
                 LogFileCleanup.IsWithin(store, folder)) continue;
             try
             {
-                var snapshot = LogFileCleanup.ReadScratch(folder);
+                var snapshot = LogFileCleanup.ReadApprovedScratch(folder, approved);
                 if (snapshot.Entries.All(entry => DateTimeOffset.UtcNow -
                         DateTimeOffset.FromUnixTimeSeconds(entry.Stamp.ModifiedSeconds) >= LogFileCleanup.MinimumAge))
                     scratch.Add(snapshot);
@@ -112,7 +117,7 @@ internal static partial class ServerLogCleanup
         KeepRecent(inventory, historical, keep);
     }
 
-    private sealed record ReleaseState(string Candidate, string Previous, bool Complete, DateTimeOffset Changed);
+    private sealed record ReleaseState(string Candidate, string Previous, string? ConfigHash, bool Complete, DateTimeOffset Changed);
 
     [SupportedOSPlatform("linux")]
     private static ReleaseState? ReadState(string directory)
@@ -133,7 +138,10 @@ internal static partial class ServerLogCleanup
                 state.GetProperty("version").GetString() != Path.GetFileName(directory)[8..]) return null;
             var complete = state.GetProperty("completed").GetInt32() == 9 &&
                 (!state.TryGetProperty("rollback_started", out var rollback) || !rollback.GetBoolean());
-            return new(candidate, previous, complete, File.GetLastWriteTimeUtc(path));
+            var config = state.TryGetProperty("config_sha", out var value) ? value.GetString() : null;
+            if (config is not null && !Hash().IsMatch(config)) return null;
+            return new(candidate, previous, config, complete, DateTimeOffset.FromUnixTimeSeconds(stamp.ModifiedSeconds)
+                .AddTicks(stamp.ModifiedNanoseconds / 100));
         }
         catch (Exception error) when (LogFileCleanup.Inaccessible(error) || error is JsonException or
             InvalidOperationException or KeyNotFoundException) { return null; }
@@ -178,6 +186,8 @@ internal static partial class ServerLogCleanup
     private static partial Regex StepName();
     [GeneratedRegex(@"\A/dt/publish/dt-versions/release-[a-f0-9]{64}\z")]
     private static partial Regex PublishPath();
+    [GeneratedRegex(@"\A[a-f0-9]{64}\z")]
+    private static partial Regex Hash();
     [DllImport("libc")] private static extern uint getuid();
     [DllImport("libc")] private static extern uint geteuid();
     [DllImport("libc")] private static extern IntPtr getpwuid(uint uid);

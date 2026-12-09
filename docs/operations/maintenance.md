@@ -18,7 +18,7 @@ config=/dt/config/server.json
 
 서버 반영이 성공하면 `~/bin/uedt-clean-logs`를 설치하고 기존 로그를 보존합니다. 필요할 때 운영 계정의 Bash에서 이 도구를 실행해 홈과 `~/uedt-update-logs/checks`에 남은 점검 로그의 삭제 예정 건수와 용량을 확인하세요. 기본값은 최근 20개 보존이며, 목록을 승인하려면 `y`를 입력합니다.
 
-설치된 배포 서버에서 사용하는 전체 명령은 `UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`입니다. 오래된 crash와 도구 로그, 반영이 종료된 기록 및 남은 미리보기 작업 공간을 검토합니다. 감사·키 백업·설치 기록과 활성·원복 기록은 보존합니다. 결과의 `skipped`가 늘어나면 경로의 소유권과 사용 중인 파일을 확인하고 다시 미리 보세요.
+설치된 배포 서버에서 사용하는 전체 명령은 `UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`입니다. 오래된 crash와 도구 로그, 반영이 종료된 기록 및 남은 미리보기 작업 공간을 검토합니다. 미리보기 폴더는 비었거나 승인된 번들의 목록과 내용이 모두 일치할 때 정리합니다. 감사·키 백업·설치 기록과 활성·원복 기록은 보존합니다. 결과의 `skipped`가 늘어나면 경로의 소유권과 사용 중인 파일을 확인하고 다시 미리 보세요.
 
 ## 서버 한눈에 보기
 

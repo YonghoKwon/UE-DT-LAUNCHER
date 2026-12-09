@@ -128,7 +128,8 @@ public sealed partial class MainWindow : Window
         try
         {
             var path = UserLogDirectory();
-            var logger = await Task.Run(() => new FileLogger(path));
+            var configPath = ConfigPath;
+            var logger = await Task.Run(() => new FileLogger(path, config, configPath));
             if (ReferenceEquals(_config, config))
             {
                 _fileLogger = logger;

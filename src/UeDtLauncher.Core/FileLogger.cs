@@ -27,13 +27,20 @@ public sealed class FileLogger
     private readonly object _gate = new();
     private readonly int _keepDays;
 
-    public FileLogger(string logDir, int keepDays = 30)
+    public FileLogger(string logDir, int keepDays = 30) : this(logDir, null, null, keepDays) { }
+
+    internal FileLogger(string logDir, LauncherConfig? config, string? configPath, int keepDays = 30)
     {
         LauncherSlotPaths.CheckWrite(logDir);
         _logDir = Path.GetFullPath(logDir);
         _keepDays = Math.Max(1, keepDays);
         Directory.CreateDirectory(_logDir);
-        PruneOldLogs();
+        try
+        {
+            if (new LauncherLogPaths(config is { IsManagedDeployment: true } ? null : config, configPath).AllowsDirectory(_logDir))
+                PruneOldLogs();
+        }
+        catch (Exception error) when (LogFileCleanup.Inaccessible(error)) { }
     }
 
     public string CurrentLogPath => ResolveCurrentPath("log");
@@ -103,18 +110,19 @@ public sealed class FileLogger
         try
         {
             var cutoff = DateTime.Now.Date.AddDays(-_keepDays);
-            var today = $"launcher-{DateTime.Now:yyyyMMdd}";
+            var current = new[] { CurrentLogPath, CurrentJsonLogPath }.Select(Path.GetFileNameWithoutExtension)
+                .ToHashSet(StringComparer.Ordinal);
             var candidates = Directory.EnumerateFiles(_logDir, "launcher-*.*")
-                .Where(path => LogFileCleanup.RotationName().IsMatch(Path.GetFileName(path)))
+                .Where(path => LogFileCleanup.IsRotationName(Path.GetFileName(path)))
                 .Select(path => new FileInfo(path)).ToArray();
             if (candidates.All(file => file.LastWriteTime >= cutoff) &&
                 candidates.Sum(file => file.Length) <= MaxDirectoryBytes) return;
             var inventory = new LogFileCleanup.Inventory();
-            var files = inventory.Read(_logDir, LogFileCleanup.RotationName().IsMatch);
-            var total = files.Sum(file => file.Bytes);
+            var files = inventory.Read(_logDir, LogFileCleanup.IsRotationName);
+            var total = candidates.Sum(file => file.Length);
             foreach (var generation in files.GroupBy(file => file.Generation).OrderBy(group => group.Max(file => file.Modified)))
             {
-                if (generation.Key.StartsWith(today, StringComparison.Ordinal) || inventory.Blocked(_logDir, generation.Key)) continue;
+                if (current.Contains(generation.Key) || inventory.Blocked(_logDir, generation.Key)) continue;
                 if (generation.Any(file => file.Modified.LocalDateTime >= cutoff) && total <= MaxDirectoryBytes) continue;
                 inventory.Include(generation);
                 total -= generation.Sum(file => file.Bytes);

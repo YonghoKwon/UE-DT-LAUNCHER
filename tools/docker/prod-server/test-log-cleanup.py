@@ -2,6 +2,8 @@
 """Exercise both published log cleaners as a nonroot Rocky operator."""
 
 import errno
+import hashlib
+import json
 import os
 import pty
 import re
@@ -119,9 +121,33 @@ def main():
     for directory in (binary.parent, orphan):
         stamp = time.time() - 86400 * 5
         os.utime(str(directory), (stamp, stamp))
+    approved = home / ".uedt-site-preview-22345678"
+    bundle = approved / "ue-dt-server-rhel84"
+    names = ("dt-setup.sh", "update-site.py", "server-linux-x64/UeDtLauncher.DistributionServer", "linux-x64/UeDtLauncher")
+    manifest = "".join("{}  {}\n".format(hashlib.sha256(old_file(bundle / name).read_bytes()).hexdigest(), name)
+                       for name in names).encode("ascii")
+    old_file(bundle / "SHA256SUMS", manifest)
+    candidate = hashlib.sha256(manifest).hexdigest()
+    approved_state = old_file(home / "uedt-update-logs" / "release-1.2.4" / "state.json",
+                              json.dumps({"completed": 9, "version": "1.2.4",
+                                          "candidate": "/dt/publish/dt-versions/release-" + candidate,
+                                          "previous": "/dt/publish/dt-versions/release-" + "a" * 64}).encode("utf8"))
+    extra_root = home / ".uedt-site-preview-32345678"
+    extra_bundle = extra_root / bundle.name
+    for name in names:
+        old_file(extra_bundle / name)
+    old_file(extra_bundle / "SHA256SUMS", manifest)
+    extra = old_file(extra_bundle / "Saved" / "Logs" / "key.backup", b"operator backup")
+    for root in (approved, extra_root):
+        for directory in [root] + [path for path in root.rglob("*") if path.is_dir()]:
+            stamp = time.time() - 86400 * 5
+            os.utime(str(directory), (stamp, stamp))
     server = [sys.argv[1], "log", "clean", "--config", str(server_config), "--keep", "1"]
-    exercise(server, files[1], files[0], files[2], files[3], files[4], [audit, state, retained_step, key])
-    assert not orphan.exists()
+    exercise(server, files[1], files[0], files[2], files[3], files[4],
+             [audit, state, retained_step, key, binary, approved_state, extra, extra_bundle / names[0]])
+    assert not approved.exists()
+    assert orphan.exists() and extra_root.exists()
+    print("PASS preview scratch: exact approved bundle deleted, unmatched or extra contents preserved")
     check_history = [old_file(home / ("uedt-server-paths.legacy{:02d}.log".format(index)), days=30 + index)
                      for index in range(21)]
     prepare = [old_file(home / (".uedt-tool-prepare.{:08d}.log".format(index)), days=60 + index)

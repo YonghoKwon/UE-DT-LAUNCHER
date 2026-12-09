@@ -174,6 +174,21 @@ internal static class WindowsPortableStorage
         new(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None, AccessControlType.Allow);
 
+    internal static FileStream CreatePrivateLog(string path)
+    {
+        LauncherSlotPaths.CheckWrite(path);
+        EnsurePrivateDirectory(Path.GetDirectoryName(path)!);
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new UnauthorizedAccessException();
+        var acl = new FileSecurity();
+        acl.SetOwner(user);
+        acl.SetAccessRuleProtection(true, preserveInheritance: false);
+        foreach (var sid in new[] { user, SystemAccount, Administrators })
+            acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+        return new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.Read,
+            4096, FileOptions.None, acl);
+    }
+
     private static bool HasFullControl(FileSystemSecurity acl, SecurityIdentifier user, bool inheritable) =>
         acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>().Any(rule =>
             rule.IdentityReference.Equals(user) && (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl &&

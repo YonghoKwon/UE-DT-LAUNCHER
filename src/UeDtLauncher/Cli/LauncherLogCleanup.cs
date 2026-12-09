@@ -6,35 +6,43 @@ public static partial class Program
 {
     private static Task<int> RunLogCleanupAsync(string[] args) =>
         LogCleanupCommand.RunAsync(args, async options =>
-            PreviewLauncherLogCleanup(await ReadClientDisplayAsync(options.Config), options.Config, options.Keep), MachineStdout());
+        {
+            var config = await ReadClientDisplayAsync(options.Config);
+            return PreviewLauncherLogCleanup(config, options.Config, options.Keep) with
+            {
+                Refresh = () => PreviewLauncherLogCleanup(ReadClientDisplayAsync(options.Config).GetAwaiter().GetResult(),
+                    options.Config, options.Keep)
+            };
+        }, MachineStdout());
 
     internal static LogFileCleanup.Preview PreviewLauncherLogCleanup(LauncherConfig config, string configPath, int keep = 20)
     {
-        var inventory = new LogFileCleanup.Inventory();
         var managed = config.IsManagedDeployment;
+        var policy = new LauncherLogPaths(managed ? null : config, configPath);
+        var inventory = new LogFileCleanup.Inventory(policy.AllowsFile);
         var logs = managed ? ManagedClientContext.UserLogRoot(configPath) :
             LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (managed || IsLauncherLogDirectory(config, configPath, logs, home, local))
-            inventory.Add(logs, LogFileCleanup.RotationName().IsMatch, keep, LogFileCleanup.MinimumAge, protectToday: true);
+        if (policy.AllowsDirectory(logs))
+            inventory.Add(logs, LogFileCleanup.IsRotationName, keep, LogFileCleanup.MinimumAge, protectToday: true);
         else inventory.Skip();
         var receipt = managed ? Path.Combine(logs, "log-cleanup") : Path.IsPathFullyQualified(local)
             ? Path.Combine(local, "UE-DT Launcher", "log-cleanup", LauncherBuildInfo.Profile) : null;
+        if (receipt is not null && !policy.AllowsDirectory(receipt)) receipt = null;
         if (receipt is not null)
             inventory.Add(receipt, LogFileCleanup.ReceiptName().IsMatch, keep, LogFileCleanup.MinimumAge);
         if (managed) return inventory.Plan() with { ReceiptDirectory = receipt };
 
         var crash = LauncherUpdateStartup.CrashLogDirectory(LauncherUpdateStartup.BaseDirectory);
-        if (IsLauncherLogDirectory(config, configPath, crash, home, local))
-            inventory.Add(crash, LogFileCleanup.CrashName().IsMatch, keep, LogFileCleanup.MinimumAge);
+        if (policy.AllowsDirectory(crash))
+            inventory.Add(crash, LogFileCleanup.IsCrashName, keep, LogFileCleanup.MinimumAge);
         else inventory.Skip();
         if (Path.IsPathFullyQualified(local))
-            inventory.Add(Path.Combine(local, "UE-DT Launcher", "RuntimeAttempts"), AttemptLogName().IsMatch,
-                keep, LogFileCleanup.MinimumAge);
+            AddDedicated(Path.Combine(local, "UE-DT Launcher", "RuntimeAttempts"), AttemptLogName().IsMatch);
         if (OperatingSystem.IsLinux() && Path.IsPathFullyQualified(home))
         {
-            inventory.Add(Path.Combine(home, "uedt-update-logs"), LinuxUpdateLogName().IsMatch, keep, LogFileCleanup.MinimumAge);
+            AddDedicated(Path.Combine(home, "uedt-update-logs"), LinuxUpdateLogName().IsMatch);
             inventory.Add(home, LinuxRolloutLogName().IsMatch, keep, LogFileCleanup.MinimumAge);
         }
         var updateRoot = OperatingSystem.IsWindows() ? local : Path.Combine(home, "uedt-update-logs");
@@ -44,6 +52,7 @@ public static partial class Program
             foreach (var folder in Directory.Exists(updateRoot) ? Directory.EnumerateDirectories(updateRoot, "uedt-update-*") : [])
             {
                 if (!UpdateFolderName().IsMatch(Path.GetFileName(folder))) continue;
+                if (!policy.AllowsDirectory(folder, dedicated: true)) { inventory.Skip(); continue; }
                 var capture = inventory.Read(folder, name => name == "verify.log" || OperatingSystem.IsWindows() &&
                     name is "active.err.log" or "active.stdout" or "build.err.log" or "build.stdout" or "verify.err.log" or "verify.stdout");
                 if (capture.Count > 0) verification.Add(capture);
@@ -55,33 +64,12 @@ public static partial class Program
             inventory.Keep(ordered.Sum(items => items.Count) - old.Length);
         }
         return inventory.Plan() with { ReceiptDirectory = receipt };
-    }
 
-    private static bool IsLauncherLogDirectory(LauncherConfig config, string configPath, string directory, string home, string local)
-    {
-        var comparison = SafePath.FileSystemComparer;
-        if (new[] { home, local, Path.GetPathRoot(directory), LauncherUpdateStartup.BaseDirectory }
-            .Any(root => root is not null && comparison.Equals(Path.TrimEndingDirectorySeparator(root), Path.TrimEndingDirectorySeparator(directory))))
-            return false;
-        if (directory.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(segment =>
-            segment.Equals("Saved", StringComparison.OrdinalIgnoreCase) ||
-            segment.Equals("RuntimeData", StringComparison.OrdinalIgnoreCase) ||
-            segment.Equals("UserDir", StringComparison.OrdinalIgnoreCase) ||
-            segment.Equals("RuntimeAttempts", StringComparison.OrdinalIgnoreCase)))
-            return false;
-        var protectedPaths = new[] { config.InstallDir, config.StateRootDir, config.StagingDir, config.BackupDir,
-            config.PortableShortInstallRoot, config.SelfUpdate?.InstallDir, config.ProjectAssetsDir,
-            config.RuntimeData?.RootDirectory ?? RuntimeDataPolicy.DefaultRoot() }
-            .Concat(config.Projects?.Select(project => project?.InstallPath) ?? [])
-            .Concat(config.PortableInstallLocations?.Values.Select(location => location?.InstallDirectory) ?? [])
-            .Concat(new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments,
-                Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.MyMusic, Environment.SpecialFolder.MyVideos }
-                .Select(folder => Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify)))
-            .Concat(Path.IsPathFullyQualified(home) ? new[] { "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos" }
-                .Select(name => Path.Combine(home, name)) : []);
-        return !protectedPaths.Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => LauncherPaths.ResolveConfigRelative(configPath, path!))
-            .Any(root => LogFileCleanup.IsWithin(directory, root) || LogFileCleanup.IsWithin(root, directory));
+        void AddDedicated(string path, Func<string, bool> matches)
+        {
+            if (policy.AllowsDirectory(path, dedicated: true)) inventory.Add(path, matches, keep, LogFileCleanup.MinimumAge);
+            else inventory.Skip();
+        }
     }
 
     [GeneratedRegex(@"\A[a-f0-9]{32}\.log\z", RegexOptions.CultureInvariant)]

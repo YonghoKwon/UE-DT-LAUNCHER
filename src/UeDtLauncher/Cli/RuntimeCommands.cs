@@ -110,7 +110,7 @@ public static partial class Program
 
         using var configuration = config.PortableConfigGeneration?.OpenCurrent();
         config.ConfirmSimpleFiles = ConfirmSimpleFilesInConsoleAsync;
-        var fileLogger = new FileLogger(config.LogDir);
+        var fileLogger = new FileLogger(config.LogDir, config, configPath);
         var reporter = new ConsoleProgressReporter();
         // Route both catalog resolution and the engine through the reporter so the CLI shows a single
         // in-place progress bar (interactive) or plain lines (redirected/service); engine console echo off.
@@ -320,7 +320,7 @@ public static partial class Program
         if (!await BackupManager.RestoreSelectionAsync(config, requested, message =>
             {
                 Console.WriteLine("[Rollback] " + message);
-                (logger ??= new FileLogger(config.LogDir)).Log("Rollback", message);
+                (logger ??= new FileLogger(config.LogDir, config, configPath)).Log("Rollback", message);
             }))
             return MissingRollbackBackup(requested);
         Console.WriteLine("Rollback completed.");

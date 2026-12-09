@@ -305,11 +305,11 @@ public sealed class Prod08CUserExperienceTests
         var settings = window.ShowEnterpriseSettings(false);
         try
         {
-            File.WriteAllText(current, "current");
+            WriteFixtureLog(current, "current");
             for (var index = 1; index <= 21; index++)
             {
                 var path = Path.Combine(logDirectory, $"launcher-200001{index:00}.log");
-                File.WriteAllText(path, "fixture");
+                WriteFixtureLog(path, "fixture");
                 File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(index - 30));
             }
 
@@ -317,7 +317,8 @@ public sealed class Prod08CUserExperienceTests
             Click(Find<Button>(settings, "settings-log-cleanup"));
             await WaitFor(() => settings.OwnedWindows.Any(dialog => dialog.Title == "로그 파일 정리"));
             var fromSettings = Assert.Single(settings.OwnedWindows, dialog => dialog.Title == "로그 파일 정리");
-            Assert.True(Find<Button>(fromSettings, "log-cleanup-confirm").IsEnabled);
+            Assert.True(Find<Button>(fromSettings, "log-cleanup-confirm").IsEnabled,
+                string.Join(" | ", fromSettings.GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text)));
             Assert.True(File.Exists(oldest));
             Click(Find<Button>(fromSettings, "log-cleanup-close"));
             Assert.True(File.Exists(oldest));
@@ -344,6 +345,13 @@ public sealed class Prod08CUserExperienceTests
             settings.Close();
             await window.ExitFromTrayAsync();
             Directory.Delete(logDirectory, recursive: true);
+        }
+
+        static void WriteFixtureLog(string path, string text)
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            using var file = WindowsPortableStorage.CreatePrivateLog(path);
+            file.Write(System.Text.Encoding.UTF8.GetBytes(text));
         }
     }
 

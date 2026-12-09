@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -35,9 +36,12 @@ internal static partial class LogFileCleanup
 
     internal sealed class Inventory
     {
+        private readonly Func<string, bool>? _allowsFile;
         private readonly List<Item> _items = [];
         private readonly HashSet<(string Directory, string Generation)> _blocked = [];
         private int _kept, _skipped;
+
+        internal Inventory(Func<string, bool>? allowsFile = null) => _allowsFile = allowsFile;
 
         internal void Add(string directory, Func<string, bool> matches, int keep, TimeSpan age, bool protectToday = false)
         {
@@ -62,7 +66,11 @@ internal static partial class LogFileCleanup
                 foreach (var path in Directory.EnumerateFiles(directory))
                 {
                     if (!matches(Path.GetFileName(path))) continue;
-                    try { items.Add(ReadItem(path)); }
+                    try
+                    {
+                        if (_allowsFile is not null && !_allowsFile(path)) throw new UnauthorizedAccessException();
+                        items.Add(ReadItem(path));
+                    }
                     catch (Exception error) when (Inaccessible(error))
                     {
                         _blocked.Add((directory, Generation(path)));
@@ -89,7 +97,8 @@ internal static partial class LogFileCleanup
         var removed = 0;
         var freed = 0L;
         var skipped = preview.Skipped;
-        var currentPlan = preview.Refresh?.Invoke().Items.ToHashSet();
+        var refreshed = preview.Refresh?.Invoke();
+        var currentPlan = refreshed?.Items.ToHashSet();
         foreach (var group in preview.Items.GroupBy(item => (Path.GetDirectoryName(item.Path), item.Generation)))
         {
             var entries = group.ToArray();
@@ -121,18 +130,31 @@ internal static partial class LogFileCleanup
         }
         foreach (var scratch in preview.Scratch ?? [])
         {
+            if (refreshed is not null && !(refreshed.Scratch ?? []).Any(folder =>
+                folder.Path == scratch.Path && folder.Entries.SequenceEqual(scratch.Entries)))
+            {
+                skipped += scratch.Entries.Length;
+                continue;
+            }
             var result = DeleteScratch(scratch);
             removed += result.Removed;
             freed += result.Freed;
             skipped += result.Skipped;
         }
         var resultSummary = new Result(removed, freed, preview.Kept, skipped);
-        if (preview.ReceiptDirectory is not { } receipt || preview.Count == 0) return resultSummary;
+        if (preview.ReceiptDirectory is not { } receipt || preview.Count == 0 ||
+            refreshed is not null && !Paths.Equals(receipt, refreshed.ReceiptDirectory)) return resultSummary;
         var log = Path.Combine(receipt, $"log-clean-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.log");
         try
         {
             var text = string.Join(Environment.NewLine, preview.Lines().Append(resultSummary.ToString()));
-            ProtectedCredentialFile.Write(log, Encoding.UTF8.GetBytes(text + Environment.NewLine), managed: false, replace: false);
+            var bytes = Encoding.UTF8.GetBytes(text + Environment.NewLine);
+            if (OperatingSystem.IsWindows())
+            {
+                using var file = WindowsPortableStorage.CreatePrivateLog(log);
+                file.Write(bytes);
+            }
+            else ProtectedCredentialFile.Write(log, bytes, managed: false, replace: false);
             return resultSummary with { Log = log };
         }
         catch (Exception error) when (Inaccessible(error))
@@ -224,13 +246,19 @@ internal static partial class LogFileCleanup
         private readonly string _path;
         private readonly SafeFileHandle _directory;
         private readonly LinuxFileAccess.Identity _identity;
+        private readonly LogCleanupLinuxLease _lease;
 
         internal LinuxDirectory(string path)
         {
             _path = path;
             if (IsLinuxMount(path)) throw new UnauthorizedAccessException();
             _directory = OpenLinuxDirectory(path);
-            _identity = LinuxFileAccess.Inspect(_directory);
+            try
+            {
+                _identity = LinuxFileAccess.Inspect(_directory);
+                _lease = new();
+            }
+            catch { _directory.Dispose(); throw; }
         }
 
         internal override SafeFileHandle Open(string path, bool delete)
@@ -239,8 +267,7 @@ internal static partial class LogFileCleanup
             var file = OpenAt(_directory, Path.GetFileName(path), NonBlocking);
             try
             {
-                LinuxFileAccess.LockConfiguration(file, exclusive: true);
-                if (HasLinuxWriter(path)) throw new IOException("The log is open for writing.");
+                _lease.Acquire(file);
                 return file;
             }
             catch { file.Dispose(); throw; }
@@ -263,7 +290,7 @@ internal static partial class LogFileCleanup
                 using var current = OpenLinuxDirectory(_path);
                 using var named = OpenAt(current, Path.GetFileName(item.Path), NonBlocking);
                 if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, named) != item ||
-                    Read(item.Path, file) != item || HasLinuxWriter(item.Path)) return false;
+                    Read(item.Path, file) != item || !LogCleanupLinuxLease.Held(file)) return false;
                 return DeleteMoved(item, file);
             }
             catch (Exception error) when (Inaccessible(error)) { return false; }
@@ -287,7 +314,7 @@ internal static partial class LogFileCleanup
                     // rename updates ctime. The open descriptor ties all other fields to the approved inode.
                     if (LinuxFileAccess.InspectSnapshot(moved) == stillOpen &&
                         stillOpen with { ChangedSeconds = before.ChangedSeconds, ChangedNanoseconds = before.ChangedNanoseconds } == before &&
-                        !HasLinuxWriter(Path.Combine(_path, holdingName, original)))
+                        LogCleanupLinuxLease.Held(file))
                         deleted = unlinkat(holding, original, 0) == 0;
                     return deleted;
                 }
@@ -300,7 +327,11 @@ internal static partial class LogFileCleanup
             finally { _ = unlinkat(_directory, holdingName, 0x200); } // AT_REMOVEDIR, empty directories only
         }
 
-        public override void Dispose() => _directory.Dispose();
+        public override void Dispose()
+        {
+            _lease.Dispose();
+            _directory.Dispose();
+        }
     }
 
     private const int DirectoryOnly = 0x10000, NoFollow = 0x20000, CloseOnExec = 0x80000, NonBlocking = 0x800;
@@ -337,27 +368,6 @@ internal static partial class LogFileCleanup
             new Win32Exception(Marshal.GetLastPInvokeError()));
     }
 
-    private static bool HasLinuxWriter(string path)
-    {
-        // Some legacy Python/shell writers opened logs without an advisory lock.
-        foreach (var process in Directory.EnumerateDirectories("/proc"))
-        {
-            if (!int.TryParse(Path.GetFileName(process), out var pid) || pid == Environment.ProcessId) continue;
-            try
-            {
-                foreach (var fd in Directory.EnumerateFiles(Path.Combine(process, "fd")))
-                {
-                    if (!Paths.Equals(new FileInfo(fd).LinkTarget, path)) continue;
-                    var flags = File.ReadLines(Path.Combine(process, "fdinfo", Path.GetFileName(fd)))
-                        .FirstOrDefault(line => line.StartsWith("flags:", StringComparison.Ordinal));
-                    if (flags is null || (Convert.ToInt32(flags[6..].Trim(), 8) & 3) != 0) return true;
-                }
-            }
-            catch (Exception error) when (Inaccessible(error)) { /* Exited or inaccessible process. */ }
-        }
-        return false;
-    }
-
     internal static IDisposable? TakeGuard(string? path, bool exclusive = true)
     {
         if (path is null || !OperatingSystem.IsLinux()) return null;
@@ -374,13 +384,18 @@ internal static partial class LogFileCleanup
         path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
-    private static string Generation(string path) => RotationName().IsMatch(Path.GetFileName(path))
+    private static string Generation(string path) => IsRotationName(Path.GetFileName(path))
         ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path);
 
+    internal static bool IsRotationName(string name) => RotationName().IsMatch(name) &&
+        DateOnly.TryParseExact(name.AsSpan(9, 8), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    internal static bool IsCrashName(string name) => CrashName().IsMatch(name) &&
+        DateTime.TryParseExact(name.AsSpan(6, 15), "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
     [GeneratedRegex(@"\Alauncher-[0-9]{8}(?:-(?:0[1-9]|[1-9][0-9]|overflow))?\.(?:log|jsonl)\z", RegexOptions.CultureInvariant)]
-    internal static partial Regex RotationName();
-    [GeneratedRegex(@"\Acrash-[0-9]{8}-[0-9]{6}-[0-9]+\.json\z", RegexOptions.CultureInvariant)]
-    internal static partial Regex CrashName();
+    private static partial Regex RotationName();
+    [GeneratedRegex(@"\Acrash-[0-9]{8}-[0-9]{6}-[1-9][0-9]*\.json\z", RegexOptions.CultureInvariant)]
+    private static partial Regex CrashName();
     [GeneratedRegex(@"\Alog-clean-[0-9]{14}-[a-f0-9]{32}\.log\z", RegexOptions.CultureInvariant)]
     internal static partial Regex ReceiptName();
 

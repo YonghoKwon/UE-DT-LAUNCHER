@@ -35,7 +35,8 @@ public static partial class Program
                     logPath = Path.Combine(directory, "verify.log");
                     var logOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.Read };
                     if (OperatingSystem.IsLinux()) logOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                    using var log = new StreamWriter(new FileStream(logPath, logOptions));
+                    using var log = new StreamWriter(OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(logPath) :
+                        new FileStream(logPath, logOptions));
                     var bootstrap = Path.Combine(slot.Bootstrap, Path.GetFileName(executable));
                     rc = await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log, executable);
                     await log.WriteLineAsync($"update-check rc={rc}");
