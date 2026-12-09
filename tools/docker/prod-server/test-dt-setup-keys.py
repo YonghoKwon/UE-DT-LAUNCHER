@@ -90,6 +90,13 @@ def key_command(setup, *args, prompts=(), expected=None, before_input=None):
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == (1 if expected else 0), bytes(transcript)
     if expected:
         assert expected in transcript, bytes(transcript)
+        for line in bytes(transcript).splitlines():
+            if line.startswith("로그: ".encode("utf-8")) and line.endswith(b".share.log"):
+                share = Path(line.decode("utf-8")[4:])
+                raw = share.with_name(share.name[:-len(".share.log")])
+                for path in (raw, share):
+                    content = path.read_bytes()
+                    assert not any(secret in content for secret in (PASSWORD, WRONG) + PLAINTEXT), "Secret in key command log"
     return bytes(transcript)
 
 

@@ -7,6 +7,7 @@ configure_console()
 import argparse
 import base64
 from contextlib import contextmanager
+import errno
 import fcntl
 import gzip
 import hashlib
@@ -17,6 +18,7 @@ import os
 import pty
 import re
 import runpy
+import select
 import shutil
 import shlex
 import signal
@@ -28,7 +30,7 @@ import tempfile
 import time
 from unittest.mock import patch
 
-from operator_error_assertions import operator_error
+from operator_error_assertions import HEADER, assert_secret_absent, operator_error
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -67,6 +69,55 @@ def run(command, directory, expected=0):
 
 def next_command(output, prefix):
     return shlex.split(next(line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)))
+
+
+def terminal_failure(command, root, expected=1):
+    home = root / "home"
+    home.mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
+               XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict")
+    master, slave = pty.openpty()
+    deadline = time.monotonic() + 60
+    try:
+        with os.fdopen(slave, "rb") as tty, subprocess.Popen(
+            ["sh", str(RUNNER), *command], cwd=root, env=env, stdin=tty, stdout=tty, stderr=tty
+        ) as child:
+            tty.close()
+            chunks = []
+            try:
+                while True:
+                    assert select.select([master], [], [], max(0, deadline - time.monotonic()))[0], "PTY timed out"
+                    try:
+                        chunk = os.read(master, 8192)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        break  # Linux PTY EOF after its last slave closes.
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                assert child.wait(timeout=max(0, deadline - time.monotonic())) == expected
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        os.close(master)
+    visible = b"".join(chunks)
+    return visible, operator_error(visible, "run", expected)
+
+
+def verify_doctor_failure(launcher, root):
+    secret = b"r97-DOCTOR-secret-fixture-only"
+    config = root / "invalid-doctor.json"
+    config.write_bytes(b'{"schemaVersion":{"token":"' + secret + b'"}}')
+    for options, field in (([], "healthy"), (["--summary"], "configReadable")):
+        visible, share = terminal_failure([str(launcher), "doctor", "--config", str(config), "--format", "json", *options], root)
+        report, _, failure = visible.decode("utf-8").partition(HEADER)
+        assert json.loads(report)[field] is False, report
+        reason = "configuration-invalid: 런처 설정을 읽거나 검증할 수 없습니다."
+        assert "원인: " + reason in failure, failure
+        assert reason in share.read_text(encoding="utf-8")
+        assert_secret_absent(secret, share, visible)
 
 
 @contextmanager
@@ -149,20 +200,13 @@ def verify_enrollment(installed, config, invoke, root, server):
         assert sha256(key) == original_key and sha256(old_request) == old_hash and sha256(session) == original_session
         assert not config.exists()
         if settings is not None:
-            home = root / "home"
-            env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
-                       XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict")
-            master, slave = pty.openpty()
-            try:
-                with os.fdopen(slave, "rb") as tty:
-                    pending = subprocess.run(["sh", str(RUNNER), str(installed)] + finish[4:], cwd=root,
-                                             env=env, stdin=tty, stdout=tty, stderr=tty, timeout=60)
-                visible = os.read(master, 8192).decode("utf-8")
-            finally:
-                os.close(master)
-            assert pending.returncode == 1 and "등록을 확인하지 못했습니다." in visible, visible
-            share = operator_error(visible, "run", 1)
+            visible, share = terminal_failure([str(installed), *finish[4:]], root)
+            assert "등록을 확인하지 못했습니다.".encode() in visible, visible
             assert "등록을 확인하지 못했습니다." in share.read_text(encoding="utf-8")
+            private_pem = json.loads(key.read_bytes())["privateKeyPem"]
+            report = config.with_name(config.name + ".doctor.json")
+            for line in private_pem.strip().splitlines()[1:-1]:
+                assert_secret_absent(line.encode("ascii"), share, visible, report.read_bytes())
             assert not config.exists()
             args = [str(server), "client-enroll", "--request", str(request), "--address", "127.0.0.1",
                     "--grant", "demo:prod:stable", "--config", str(settings)]
@@ -214,6 +258,7 @@ def test(launcher, old_launcher, root, archive=None, server=None):
     build_info = json.loads(run([str(installed), "--build-info"], root))
     assert set(build_info) == {"version", "edition", "platform"}
     assert build_info["platform"] == "linux-x64"
+    verify_doctor_failure(installed, root)
     verify_enrollment(installed, config, invoke, root, server)
 
     if old_launcher:

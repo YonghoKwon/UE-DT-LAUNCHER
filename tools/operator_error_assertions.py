@@ -22,3 +22,9 @@ def operator_error(output, stage, rc):
     path = Path(block[-2][len("로그: "):])
     assert path.is_absolute() and path.name.endswith(".share.log") and path.is_file(), output
     return path
+
+
+def assert_secret_absent(secret, share, *streams):
+    raw = share.with_name(share.name[:-len(".share.log")])
+    artifacts = streams + (raw.read_bytes(), share.read_bytes())
+    assert all(secret not in artifact for artifact in artifacts), "Synthetic secret escaped into output or a log"

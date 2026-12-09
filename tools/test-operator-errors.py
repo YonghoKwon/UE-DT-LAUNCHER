@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from ci_text import configure_console
-from operator_error_assertions import operator_error
+from operator_error_assertions import assert_secret_absent, operator_error
 
 
 configure_console()
@@ -56,7 +56,7 @@ SECRET_LINES = [
 ]
 
 
-def call(args, rc, stage, env, diagnostic=None, expect_log=None):
+def call(args, rc, stage, env, diagnostic=None, expect_log=None, secret=None):
     run = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
     assert run.returncode == rc, (args, run.returncode, run.stdout, run.stderr)
     output = run.stderr.decode("utf-8")
@@ -64,6 +64,8 @@ def call(args, rc, stage, env, diagnostic=None, expect_log=None):
     if diagnostic:
         assert diagnostic in output, output
     path = operator_error(output, stage, rc)
+    if secret:
+        assert_secret_absent(secret, path, run.stdout, run.stderr)
     shared = path.read_text(encoding="utf-8")
     if expect_log:
         assert expect_log in shared, shared
@@ -125,6 +127,21 @@ def linux(root, env, detail):
     call(["bash", str(bundle / "prepare-server-bundle.sh")], 1, "prepare", env, "승인된 SHA-256")
     call([sys.executable, "-I", "-B", str(bundle / "update-site.py"), "preflight", "--site-values",
           str(root / "absent.json"), "--expect", "1.1.7", "a" * 64], 2, "values", env, "값 세팅 블록")
+    secret = b"r97-FIXTURE-only-never-print"
+    rejected = root / "rejected-values.json"
+    rejected.write_bytes(b'{"schemaVersion":1,"server":{"account":"fixture","version":"1.1.7","sha256":"' + secret +
+                         b'","archive":"/tmp/approved.zip","previousVersion":"1.1.6"}}')
+    rejected.chmod(0o600)
+    call([sys.executable, "-I", "-B", str(bundle / "update-site.py"), "preflight", "--site-values", str(rejected),
+          "--expect", "1.1.7", "a" * 64], 2, "values", env, "server.sha256", secret=secret)
+    rejected.write_bytes(b'{"publicUrl":"http://fixture.test","signingKeyId":"fixture","nginxMode":"coexist",'
+                         b'"legacyProbe":"/legacy.zip","passphrase":"' + secret + b'"}')
+    call(["bash", str(bundle / "dt-setup.sh"), "check", "--config", str(rejected)],
+         1, "check", env, "Review the fields", secret=secret)
+    rejected.write_bytes(b'{"schemaVersion":1,"linux":{"account":"fixture","version":"1.1.7","commit":"' + secret +
+                         b'","launcher":"/tmp/UeDtLauncher","config":"/tmp/config.json"}}')
+    call([sys.executable, "-B", str(SCRIPTS / "uedt-update"), "--apply", "--verify", "--site-values", str(rejected)],
+         1, "values", env, "linux.commit", secret=secret)
     call([sys.executable, "-B", str(bundle / "tools/uedt-clean-logs")], 1, "log-clean", env, "설치된 배포 서버")
     launcher_scripts = root / "portable"
     launcher_scripts.mkdir()

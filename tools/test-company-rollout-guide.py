@@ -22,7 +22,7 @@ from unittest.mock import patch
 import zipfile
 
 from ci_text import configure_console
-from operator_error_assertions import operator_error
+from operator_error_assertions import assert_secret_absent, operator_error
 
 configure_console()
 guide = import_module("render-company-rollout")
@@ -365,6 +365,15 @@ def check_windows_blocks(base, public):
                              env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
         assert run.returncode == rc and not run.stdout, run
         operator_error(run.stderr, stage, rc)
+    secret = b"r97-WINDOWS-secret-fixture-only"
+    script = work / "rejected-update-values.ps1"
+    script.write_text("$UedtUpdate = @{ Version = '" + VERSION + "'; Commit = '" +
+                      secret.decode("ascii") + "' }\n" + verify + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+    run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                         env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
+    assert run.returncode == 2 and not run.stdout, run
+    share = operator_error(run.stderr, "input", 2)
+    assert_secret_absent(secret, share, run.stdout, run.stderr)
     recovery = (guide.REPO / "docs/clients/windows.md").read_text(encoding="utf-8")
     recorded = re.findall(r"```powershell\n(.*?)\n```", recovery, re.S)
     helper, = [block for block in recorded if block.startswith("$writeUedtError = {")]

@@ -131,8 +131,16 @@ public static partial class Program
             outputUnavailable = true;
         }
 
-        return outputUnavailable || display is null || managed is null || update.Status == "unavailable" ||
-            managed == false && (installLocation is null || operations is null || operationListIncomplete) ? 1 : 0;
+        var failure = outputUnavailable ? "diagnostics-output-unavailable: 진단을 파일에 저장하지 못했습니다." :
+            display is null ? "configuration-invalid: 런처 설정을 읽거나 검증할 수 없습니다." :
+            managed is null ? "management-unverified: 관리형 여부를 확인할 수 없습니다." :
+            update.Status == "unavailable" ? "update-state-unavailable: 업데이트 상태를 읽을 수 없습니다." :
+            managed == false && installLocation is null ? "install-location-unavailable: 설치 위치를 확인할 수 없습니다." :
+            managed == false && (operations is null || operationListIncomplete)
+                ? "operation-state-unavailable: 미완료 작업 기록을 모두 읽을 수 없습니다." : null;
+        if (failure is null) return 0;
+        OperatorTerminalLog.WriteFailure(failure);
+        return 1;
     }
 
     private static UpdateSummary ReadUpdateSummary(bool? managed)

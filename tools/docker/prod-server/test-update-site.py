@@ -411,7 +411,8 @@ def main(first_bundle, archive):
             return sorted(row["id"] for row in json.loads(server("list")))
 
         def check_password_logs(*extra):
-            for path in [*state_file.parent.glob("step-*.log"), *extra]:
+            originals = [path.with_name(path.name[:-len(".share.log")]) for path in extra if path.name.endswith(".share.log")]
+            for path in [*state_file.parent.glob("step-*.log"), *extra, *originals]:
                 content = path.read_bytes()
                 assert not any(password in content for password in PASSWORD_INPUTS), path
 
