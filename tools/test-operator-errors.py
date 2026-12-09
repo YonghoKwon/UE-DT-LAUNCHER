@@ -20,7 +20,7 @@ SECRETS = ("fixture-auth", "fixture-pass with spaces", "fixture-token", "fixture
            "fixture-pem-body", "fixture-pem-end", "fixture-folded", "fixture-url",
            "fixture-escaped", "fixture-cli-pass", "fixture-wrapped", "fixture-can't split tail",
            "fixture-basic-after-short-token", "fixture-declared-repeat",
-           "FIXTURE-RETRY", "FIXTURE-RETRY with spaces")
+           "FIXTURE-RETRY", "FIXTURE-RETRY with spaces", "FIXTURE-AUTH-ASSIGNMENT")
 SECRET_LINES = [
     "Authorization: Basic " + SECRETS[0],
     'passphrase = "' + SECRETS[1] + '"',
@@ -68,7 +68,8 @@ def call(args, rc, stage, env, diagnostic=None, expect_log=None):
 def assignment_fixture(root):
     detail = root / "assignments.log"
     original = ("passphrase=FIXTURE-RETRY operation=verify\nretry FIXTURE-RETRY\n"
-                'token="FIXTURE-RETRY with spaces" operation=verify\nretry FIXTURE-RETRY with spaces\n')
+                'token="FIXTURE-RETRY with spaces" operation=verify\nretry FIXTURE-RETRY with spaces\n'
+                "authorization=FIXTURE-AUTH-ASSIGNMENT operation=authorize\nretry FIXTURE-AUTH-ASSIGNMENT\n")
     detail.write_text(original, encoding="utf-8")
     return detail, original
 
@@ -80,6 +81,7 @@ def linux(root, env, detail):
     call(["bash", "-c", helpers + '\nuedt_error verify 47 "$1"; exit 47', "_", str(assignments)],
          47, "verify", env, "operation=verify", expect_log="passphrase=<redacted> operation=verify")
     assert assignments.read_text(encoding="utf-8") == original
+    assert "authorization=<redacted> operation=authorize" in assignments.with_suffix(".log.share.log").read_text(encoding="utf-8")
     fake = root / "fail.py"
     fake.write_text("import sys\nsys.stderr.buffer.write(open(sys.argv[1], 'rb').read())\nsys.exit(47)\n",
                     encoding="utf-8")
@@ -274,6 +276,7 @@ def windows(root, env, detail):
     call([*powershell, str(script)], 47, "verify", dict(windows_env, UEDT_ERROR_LOG=str(assignments)),
          "operation=verify", expect_log="passphrase=<redacted> operation=verify")
     assert assignments.read_text(encoding="utf-8") == original
+    assert "authorization=<redacted> operation=authorize" in assignments.with_suffix(".log.share.log").read_text(encoding="utf-8")
     # A collision forces the copy to fail. The wrapper still returns the child code.
     shared = detail.with_name(detail.name + ".share.log")
     saved = shared.read_bytes()

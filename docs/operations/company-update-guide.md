@@ -48,11 +48,11 @@ param([string]$Stage, [int]$Code, [string]$Log, [string]$Reason,
 $utf8 = [Text.UTF8Encoding]::new($false)
 $word = '(?:"(?:\\.|[^"\\])*"|''[^'']*''|\\[^\r\n]|[^\s''"\\])+'
 $option = '(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(' + $word + ')'
-$fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
+$fields = '[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호'
 $field = '(?im)(?=(\b(?:' + $fields + ')\b["'']?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?())'
 $tokenParser = [regex]::new('\G' + $word)
 $jsonParser = [regex]::new('\G(?:"(?:\\.|[^"\\])*"|[^\s,}\]]+)')
-$authorization = '(?im)\bauthorization\b["'']?[ \t]*[:=][ \t]*([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)'
+$authorization = '(?im)\bauthorization\b["'']?[ \t]*:[ \t]*([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)'
 $pem = '(?is)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)'
 
 function Normalize-UedtText([string]$Text) {

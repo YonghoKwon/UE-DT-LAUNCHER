@@ -21,7 +21,7 @@ JSON_KEY_ESCAPE = re.compile(r"\\u00([2-7][a-fA-F0-9])")
 UNKNOWN = "표시할 세부 원인이 없습니다."
 
 _SECRET_NAME = (r"[\w.-]*(?:password|passwd|passphrase|passcode|token|private[-_ ]?key|signing[-_ ]?key)"
-                r"(?:[-_]?pem)?|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호")
+                r"(?:[-_]?pem)?|authorization|signature(?:-input)?|(?:x-ue-dt-)?challenge|암호|비밀번호")
 _FIELD = re.compile(
     r"""(?im)(?=(\b(?:%s)\b["']?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?())"""
     % _SECRET_NAME
@@ -33,7 +33,7 @@ _OPTION = re.compile(
     r"""(?i)((?:--[\w-]*(?:password|passwd|passphrase|passcode|token|authorization|private-key|signing-key)|"""
     r"""(?<!\S)-pass(?:in|out))\b(?:[ \t]*=[ \t]*|\s+))(""" + _WORD + ")"
 )
-_AUTHORIZATION = re.compile(r"""(?im)\bauthorization\b["']?[ \t]*[:=][ \t]*([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)""")
+_AUTHORIZATION = re.compile(r"""(?im)\bauthorization\b["']?[ \t]*:[ \t]*([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)""")
 _PEM = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:"
                   r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\Z)", re.I)
 
