@@ -20,7 +20,7 @@ _uedt_render_error() {
 uedt_run() {
     local stage=$1 log rc
     shift
-    log=$(mktemp -- "${TMPDIR:-/tmp}/uedt-command.XXXXXXXX.log" 2>/dev/null) || {
+    log=$(mktemp -- /tmp/uedt-command.XXXXXXXX.log 2>/dev/null) || {
         rc=$?
         uedt_error log "$rc" - '오류 로그 파일을 만들 수 없습니다.'
         return "$rc"

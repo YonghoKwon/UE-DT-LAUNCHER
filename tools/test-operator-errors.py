@@ -55,8 +55,14 @@ def linux(root, env, detail):
     fake = root / "fail.py"
     fake.write_text("import sys\nsys.stderr.buffer.write(open(sys.argv[1], 'rb').read())\nsys.exit(47)\n",
                     encoding="utf-8")
+    protected_tmp = root / "launcher-versions" / "slot"
+    protected_tmp.mkdir(parents=True)
+    protected_env = dict(env, TMPDIR=str(protected_tmp))
+    call([sys.executable, "-B", str(SCRIPTS / "install-linux-portable.py"), "--run"],
+         2, "run", protected_env, "사용법")
     call(["bash", "-c", helpers + '\nuedt_run subprocess "$@"', "_", sys.executable, str(fake), str(detail)],
-         47, "subprocess", env, "핵심 오류")
+         47, "subprocess", protected_env, "핵심 오류")
+    assert not any(protected_tmp.iterdir()), "Error reporting modified the launcher slot"
     call(["bash", "-c", helpers + '\nuedt_run denied "$1"', "_", str(detail)], 126, "denied", env)
     call([sys.executable, "-B", str(SCRIPTS / "install-linux-portable.py"), "--archive", str(root / "absent.tar.gz"),
           "--sha256", "0" * 64, "--install-dir", str(root / "launcher")], 1, "install", env)

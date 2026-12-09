@@ -126,7 +126,9 @@ def write_utf8(lines):
 def failure_log(lines):
     """Keep a private failure-only log when the operation has no existing log."""
     try:
-        fd, name = tempfile.mkstemp(prefix="uedt-operator-error-", suffix=".log")
+        # TMPDIR can point inside a signed launcher slot. A failure report must
+        # never create a new file in that namespace.
+        fd, name = tempfile.mkstemp(prefix="uedt-operator-error-", suffix=".log", dir="/tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             for line in lines:
                 print(line, file=stream)
