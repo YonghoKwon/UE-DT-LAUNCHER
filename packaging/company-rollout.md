@@ -344,7 +344,7 @@ $Install = Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\portable'
 
 ## 8. 3D 앱 패키지 올리기와 등록
 
-**패키징 서버 / `{{SERVER_ACCOUNT}}`의 비root SSH Bash.** 새 SSH 세션마다 먼저 이 값을 설정합니다. 프로젝트 ID, 환경, 채널, 앱 버전, 대상 플랫폼을 개발자가 준비한 `release.json`에 맞춥니다. 마지막 폴더 이름은 이 반입에 처음 사용하는 이름으로 지정합니다. 한 세션에서 한 플랫폼씩 작업합니다.
+**패키징 서버 / `{{SERVER_ACCOUNT}}`의 비root SSH Bash.** 새 반입마다 이 블록 전체를 실행합니다. 프로젝트 ID, 환경, 채널, 앱 버전, 플랫폼을 개발자가 준비한 `release.json`에 맞추고 이번에만 사용할 FTP 폴더명을 지정합니다. 이후 확인과 복구까지 같은 SSH 세션을 사용합니다. `OK stage=values`의 로그에 적힌 대상과 경로를 확인하세요. 이 절차는 해당 세션의 보호된 홈 폴더에 작업 기록을 남깁니다. 세션이 끊기면 기존 단계 로그와 서버 작업 상태를 운영 책임자와 대조한 뒤 이어갈 방법을 정합니다.
 
 ```bash
 project=demo-city
@@ -352,90 +352,247 @@ environment=prod
 channel=stable
 app_version=2.4.0
 platform=linux-x64
-package_folder="${project}-${environment}-${channel}-${platform}-${app_version}"
+package_folder="upload-${project}-${app_version}-${environment}-${channel}-${platform}"
 package_root='{{PACKAGE_ROOT}}'
 package_account='{{SERVER_ACCOUNT}}'
-package_dir="$package_root/store/ftp-inbox/$package_folder"
-package_server="$package_root/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
-package_config="$package_root/config/server.json"
-package_release="$project/$environment/$channel/$app_version/$platform"
-package_track=(--project-id "$project" --environment "$environment" --channel "$channel" --platform "$platform")
-unset package_job package_revision package_confirmation
-
-uedt_package_server() {
-  if [[ $(id -u) == 0 || $(id -un) != "$package_account" ]]; then
-    printf '운영 계정 %s의 로그인 Bash에서 실행하세요.\n' "$package_account" >&2
-    return 2
-  fi
-  "$package_server" "$@" --config "$package_config"
-}
+package_run=
+unset package_intake_confirmation package_job package_confirmation package_rollback_confirmation
 
 uedt_package_step() {
-  local stage=$1 rc=0
-  shift
+  local stage=$1 answer= rc=0
+  case "$stage" in
+    intake) answer=${package_intake_confirmation:-}; unset package_intake_confirmation ;;
+    approve) answer=${package_job:-}; unset package_job ;;
+    promote) answer=${package_confirmation:-}; unset package_confirmation ;;
+    rollback) answer=${package_rollback_confirmation:-}; unset package_rollback_confirmation ;;
+  esac
   package_log=$(mktemp -- "$HOME/uedt-package-$stage.XXXXXXXX.log") || {
     printf 'FAIL stage=%s rc=1 log=-\n' "$stage"
     return 1
   }
-  if "$@" >"$package_log" 2>&1; then
+  if [[ $stage == values ]]; then
+    package_run=$(mktemp -d -- "$HOME/.uedt-package.XXXXXXXX" 2>>"$package_log") || rc=$?
+  fi
+  if [[ $rc == 0 ]]; then
+    uedt_package_run "$stage" "$answer" >"$package_log" 2>&1 || rc=$?
+  fi
+  if [[ $rc == 0 ]]; then
     printf 'OK stage=%s log=%s\n' "$stage" "$package_log"
   else
-    rc=$?
     printf 'FAIL stage=%s rc=%s log=%s\n' "$stage" "$rc" "$package_log"
   fi
   return "$rc"
 }
 
-uedt_package_intake() {
-  local result rc=0
-  [[ $package_folder =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ && -d $package_dir && ! -L $package_dir ]] || {
-    printf 'FTP 폴더 이름과 링크 여부를 확인하세요.\n' >&2
-    return 2
-  }
-  result=$(uedt_package_server release intake-ftp --source "$package_dir") || rc=$?
-  printf '%s\n' "$result"
-  [[ $rc == 0 ]] || return "$rc"
-  sed -n '/^{/,$p' <<< "$result" | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["state"] == "pending" else "접수가 pending 상태가 아닙니다.")'
-}
-
-uedt_package_approve() {
-  local job
-  [[ ${package_job:-} =~ ^[0-9a-f]{24}$ ]] || { printf '접수 로그의 jobId를 확인하세요.\n' >&2; return 2; }
-  job=$(uedt_package_server inspect "$package_job") || return
-  printf '%s\n' "$job"
-  python3 -c '
-import json, sys
+uedt_package_run() {
+  python3 - "$1" "$2" "$package_run" "$$" "$package_account" "$package_root" \
+    "$project" "$environment" "$channel" "$app_version" "$platform" "$package_folder" <<'PY'
+import hashlib
+import json
+import os
 from pathlib import Path
-job = json.load(sys.stdin)
-if job["state"] not in ("pending", "publishing") or not job["snapshot"]:
-    sys.exit("승인할 작업의 상태와 스냅샷을 확인하세요.")
-meta = json.loads((Path(job["snapshot"]) / "release.json").read_text(encoding="utf-8-sig"))
+import pwd
+import re
+import stat
+import subprocess
+import sys
+
+stage, answer, run, shell, account, root, project, env, channel, version, platform, folder = sys.argv[1:]
 fields = ("projectId", "environment", "channel", "version", "platform")
-if "/".join(meta[key] for key in fields) != sys.argv[1]:
-    sys.exit("접수 메타데이터가 값 블록의 대상과 다릅니다.")
-' "$package_release" <<< "$job" || return
-  uedt_package_server approve "$package_job"
+target = [project, env, channel, version, platform]
+release = "/".join(target)
+track = "/".join([project, env, channel, platform])
+flags = ["--project-id", project, "--environment", env, "--channel", channel, "--platform", platform]
+base = Path(root)
+store = base / "store"
+server = base / "publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer"
+config = base / "config/server.json"
+inputs = [shell, account, root, folder, target]
+state_file = Path(run) / "state.json"
+
+def require(condition, message):
+    if not condition:
+        sys.exit(message)
+
+def unique_fields(pairs):
+    result, keys = {}, set()
+    for key, value in pairs:
+        folded = key.casefold()
+        require(folded not in keys, "JSON의 중복 필드를 확인하세요. " + key)
+        keys.add(folded)
+        result[key] = value
+    return result
+
+def document(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+
+def protected(path, kind):
+    info = path.lstat()
+    require(kind(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+            "파일 종류·소유자·그룹/기타 쓰기 권한을 확인하세요. " + str(path))
+    return info
+
+def command(*args):
+    output = subprocess.check_output([str(server), *args, "--config", str(config)]).decode("utf-8")
+    print(output, end="", flush=True)
+    start = re.search(r"^{", output, re.M)
+    require(start is not None, "서버 로그에서 JSON 결과를 확인하세요.")
+    return json.loads(output[start.start():])
+
+def package_metadata(directory, digest, verify_zip):
+    protected(directory, stat.S_ISDIR)
+    sidecar = directory / "release.json"
+    protected(sidecar, stat.S_ISREG)
+    with sidecar.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    require(0 < len(raw) <= 1024 * 1024, "release.json 크기를 확인하세요.")
+    meta = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_fields)
+    require([meta[key] for key in fields] == target, "release.json의 대상이 값 블록과 다릅니다.")
+    require(meta["packageSha256"].lower() == digest, "release.json의 SHA-256이 승인한 ZIP과 다릅니다.")
+    name = meta["packageFile"]
+    require(name == Path(name).name and re.fullmatch(r"[^/\\:]+\.zip", name, re.I), "ZIP 이름을 확인하세요.")
+    archive = directory / name
+    require(protected(archive, stat.S_ISREG).st_size == meta["packageSize"], "ZIP 크기가 다릅니다.")
+    if verify_zip:
+        actual = hashlib.sha256()
+        with archive.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                actual.update(chunk)
+        require(actual.hexdigest() == digest, "ZIP 파일의 SHA-256이 다릅니다.")
+    return hashlib.sha256(raw).hexdigest()
+
+def inspect_job(receipt):
+    job = command("inspect", receipt["jobId"])
+    require(job["id"] == receipt["jobId"] and
+            Path(job["source"]) == store / "incoming" / ("ftp-" + receipt["uploadId"]),
+            "서버 작업이 이번 FTP 접수와 다릅니다.")
+    return job
+
+def check_publication(receipt, job):
+    require(job["state"] == "published", "이번 FTP 작업의 게시 상태를 확인하세요.")
+    published = document(store / "releases" / release / "publication.json")
+    require(published["jobId"] == receipt["jobId"] and published["packageSha256"].lower() == receipt["sha256"],
+            "게시 기록의 작업 ID 또는 ZIP 해시가 이번 접수와 다릅니다.")
+
+def recommendation():
+    result = command("promotion", "inspect", *flags)
+    require(result["track"] == track and type(result["revision"]) is int and result["revision"] >= 0,
+            "트랙과 revision을 확인하세요.")
+    return [result["recommendedRelease"], result["revision"]]
+
+def change_recommendation(selected, revision, reason):
+    parts = selected.split("/")
+    require(len(parts) == 5 and [parts[0], parts[1], parts[2], parts[4]] == [project, env, channel, platform],
+            "권장판 대상이 이번 접수의 트랙과 다릅니다.")
+    result = command("promote", *flags, "--version", parts[3], "--expected-revision", str(revision), "--reason", reason)
+    require(result["track"] == track and result["recommendedRelease"] == selected,
+            "서버 권장판 결과를 확인하세요.")
+    return [selected, result["revision"]]
+
+def save(state):
+    temporary = state_file.with_suffix(".next")
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(state, stream)
+    os.replace(str(temporary), str(state_file))
+
+def run_stage():
+    require(os.getuid() != 0 and pwd.getpwuid(os.getuid()).pw_name == account,
+            "지정한 비root 운영 계정의 Bash에서 실행하세요.")
+    require(run, "값 블록부터 실행하세요.")
+    protected(Path(run), stat.S_ISDIR)
+    if stage == "values":
+        require(not state_file.exists(), "값 블록 전체를 다시 붙여넣으세요.")
+        require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value) for value in target + [folder])
+                and platform in ("linux-x64", "windows-x64"), "대상 값과 FTP 폴더 이름을 확인하세요.")
+        require(Path(document(config)["root"]) == store, "서버 설정의 저장소가 FTP 경로와 다릅니다.")
+        state = {"inputs": inputs, "intakeStarted": False}
+        save(state)
+        print(release + " " + str(store / "ftp-inbox" / folder))
+        return
+    protected(state_file, stat.S_ISREG)
+    state = document(state_file)
+    require(state["inputs"] == inputs, "값 블록 이후 대상이 바뀌었습니다. 값을 확인하고 처음부터 실행하세요.")
+    require(Path(document(config)["root"]) == store, "서버 설정의 저장소가 FTP 경로와 다릅니다.")
+    if stage == "intake":
+        require(not state["intakeStarted"], "이미 접수를 시도했습니다. 원래 로그와 작업 상태를 확인하세요.")
+        match = re.fullmatch(r"접수 " + re.escape(folder) + r" ([0-9A-Fa-f]{64})", answer)
+        require(match is not None, "이번 FTP 완료 폴더와 승인한 ZIP의 SHA-256을 새로 입력하세요.")
+        digest = match[1].lower()
+        directory = store / "ftp-inbox" / folder
+        metadata_digest = package_metadata(directory, digest, verify_zip=True)
+        require(len(list(directory.iterdir())) == 2, "완료 폴더에 ZIP과 release.json 두 파일만 두세요.")
+        state["intakeStarted"] = True
+        save(state)
+        result = command("release", "intake-ftp", "--source", str(directory))
+        require(result["state"] == "pending" and result["originalRemoved"] and not result["preservedAt"] and
+                re.fullmatch("[0-9a-f]{24}", result["jobId"]) and re.fullmatch("[0-9a-f]{32}", result["uploadId"]),
+                "접수 결과가 pending 상태인지와 원본 보존 위치를 확인하세요.")
+        receipt = {"jobId": result["jobId"], "uploadId": result["uploadId"], "releaseId": release,
+                   "sha256": digest, "metadataSha256": metadata_digest}
+        job = inspect_job(receipt)
+        require(job["state"] == "pending" and job["snapshot"], "접수한 작업의 스냅샷을 확인하세요.")
+        require(package_metadata(Path(job["snapshot"]), digest, verify_zip=False) == metadata_digest,
+                "접수 스냅샷의 release.json이 승인한 반입물과 다릅니다.")
+        state["receipt"] = receipt
+        print(json.dumps(receipt))
+    else:
+        receipt = state.get("receipt")
+        require(receipt and receipt["releaseId"] == release, "이번 접수 기록이 없습니다. 접수 로그를 확인하세요.")
+        print(json.dumps(receipt))
+        if stage == "approve":
+            require(answer == receipt["jobId"], "입력한 작업 ID가 이번 접수와 다릅니다.")
+            job = inspect_job(receipt)
+            if job["state"] != "published":
+                require(job["state"] in ("pending", "publishing") and job["snapshot"], "승인할 스냅샷을 확인하세요.")
+                require(package_metadata(Path(job["snapshot"]), receipt["sha256"], verify_zip=True) == receipt["metadataSha256"],
+                        "작업 스냅샷의 release.json이 이번 접수와 다릅니다.")
+                result = command("approve", receipt["jobId"])
+                require(result["releaseId"] == release and result["jobId"] == receipt["jobId"] and
+                        result["metadata"]["packageSha256"].lower() == receipt["sha256"], "게시 결과가 접수 기록과 다릅니다.")
+                job = inspect_job(receipt)
+            check_publication(receipt, job)
+        else:
+            check_publication(receipt, inspect_job(receipt))
+            if stage == "preview":
+                require("promotion" not in state, "이번 권장판 지정이 이미 끝났습니다. 확인 또는 복구로 진행하세요.")
+                state["preview"] = recommendation()
+                require(state["preview"][0] != release, "현재 권장판이 이미 이 버전입니다. 기존 승격 기록을 확인하세요.")
+            elif stage == "promote":
+                prior = state.get("preview")
+                require(prior and "promotion" not in state and answer == "승격 " + release,
+                        "현재 권장판을 조회하고 이번 릴리스 ID를 확인하세요.")
+                require(recommendation() == prior, "조회 뒤 권장판 또는 revision이 바뀌었습니다. 다시 조회하세요.")
+                state["promotion"] = change_recommendation(release, prior[1], "정확한 버전 설치·실행 검증 완료")
+            elif stage in ("rollback-preview", "rollback"):
+                previous = state.get("preview", [None])[0]
+                require(previous and "promotion" in state and "restored" not in state,
+                        "이전 권장판 또는 이번 승격 기록이 없습니다. 운영 책임자에게 인계하세요.")
+                require(recommendation() == state["promotion"], "권장판 또는 revision이 바뀌었습니다. 운영 책임자에게 인계하세요.")
+                print("복구 대상: " + previous)
+                if stage == "rollback":
+                    require(state.get("rollbackPreview") == state["promotion"] and answer == "복구 " + previous,
+                            "복구 조회를 실행하고 이전 릴리스 ID를 확인하세요.")
+                    state["restored"] = change_recommendation(previous, state["promotion"][1], "승격 후 문제 확인 · 이전 권장판 복구")
+                else:
+                    state["rollbackPreview"] = state["promotion"]
+            elif stage == "verify":
+                expected = state.get("restored") or state.get("promotion")
+                require(expected and recommendation() == expected, "현재 권장판 또는 revision이 이번 기록과 다릅니다.")
+                projects = command("overview", "--section", "projects", "--format", "json")["projects"]["data"] or []
+                require(any(row["track"] == track and row["recommendedRelease"] == expected[0]
+                            for item in projects for row in item["tracks"]), "overview에서 권장판을 확인할 수 없습니다.")
+            else:
+                sys.exit("단계 이름을 확인하세요.")
+    save(state)
+
+try:
+    run_stage()
+except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
+    sys.exit(str(error))
+PY
 }
 
-uedt_package_promote() {
-  [[ ${package_revision:-} =~ ^[0-9]+$ && ${package_confirmation:-} == "승격 $package_release" ]] || {
-    printf '현재 revision과 승격 확인 문구를 확인하세요.\n' >&2
-    return 2
-  }
-  uedt_package_server promote "${package_track[@]}" --version "$app_version" --expected-revision "$package_revision" --reason '정확한 버전 설치·실행 검증 완료'
-}
-
-uedt_package_verify() {
-  local report
-  report=$(uedt_package_server overview --section projects --format json) || return
-  printf '%s\n' "$report"
-  python3 -c '
-import json, sys
-projects = json.load(sys.stdin)["projects"]["data"] or []
-if not any(track["recommendedRelease"] == sys.argv[1] for project in projects for track in project["tracks"]):
-    sys.exit("overview에서 대상 권장판을 확인할 수 없습니다.")
-' "$package_release" <<< "$report"
-}
+uedt_package_step values
 ```
 
 ### 1단계 · 개발 PC에서 준비하고 FTP로 전송
@@ -448,24 +605,30 @@ FTP 클라이언트에서 **바이너리**를 선택하고, 패키징 서버에 
 
 ### 2단계 · 접수
 
+이번 전송 완료 내역에서 폴더명을 확인하고 개발자가 승인 전달한 `release.json`의 `packageSha256`을 준비합니다. 확인 입력은 **`접수 폴더명 SHA-256`**입니다. 폴더명과 64자리 해시를 지금 받은 값으로 입력하세요. 예시 폴더명은 `upload-demo-city-2.4.0-prod-stable-linux-x64`입니다.
+
 ```bash
-uedt_package_step intake uedt_package_intake
+read -r -p '접수 폴더명 SHA-256 입력: ' package_intake_confirmation
 ```
 
-`OK stage=intake log=…`이면 로그의 `state`가 `pending`인지 확인하고 `uploadId`(FTP 접수 ID)와 `jobId`(승인 작업 ID)를 기록합니다. 소형 패키지는 보통 수 초, 큰 ZIP은 해시 검사·복사·압축 검증으로 수 분 이상 걸릴 수 있습니다. 출력은 로그로 저장되므로 프롬프트가 돌아올 때까지 화면이 조용할 수 있습니다. 기다리는 동안 별도 SSH에서 로그나 콘솔의 작업 상세를 조회할 수 있습니다.
+```bash
+uedt_package_step intake
+```
 
-`FAIL`이면 출력 로그에서 완료 파일 누락·이름·크기·해시·소유자·마운트와 `preservedAt`을 확인합니다. 접수 ID나 작업 ID가 남았으면 같은 내용을 다시 전송하기 전에 콘솔 **2 작업 상세**에서 상태를 확인합니다. FTP 완료 폴더명은 접수 이력에 남습니다.
+서버에 접수하기 전에 이번 입력과 값 블록, FTP 폴더의 `release.json` 및 실제 ZIP 해시를 대조합니다. 하나라도 다르면 접수하지 않습니다. `OK stage=intake log=…`이면 로그의 `state: pending`과 마지막 접수 기록의 `uploadId`, `jobId`, `releaseId`, `sha256`을 확인하세요. 다음 단계에서 이 접수 기록을 사용합니다. 소형은 보통 수 초, 큰 ZIP은 해시 검사·복사·압축 검증으로 수 분 이상 걸릴 수 있습니다. 출력은 로그에 저장되므로 프롬프트가 돌아올 때까지 화면이 조용할 수 있습니다. 기다리는 동안 별도 SSH에서 로그나 콘솔 작업 상세를 읽을 수 있습니다.
+
+`FAIL`이면 로그에서 완료 파일 누락·이름·크기·해시·소유자·마운트와 `preservedAt`을 확인합니다. 접수 ID나 작업 ID가 남았으면 같은 내용을 다시 전송하기 전에 콘솔 **2 작업 상세**에서 상태를 확인합니다. 접수 명령을 서버에 보낸 뒤에는 같은 실행의 재접수를 막습니다. FTP 완료 폴더명은 서버 이력에 남습니다.
 
 ### 3단계 · 승인과 정확한 버전 확인
 
-운영 책임자의 게시 승인을 받은 뒤 접수 로그의 `jobId`를 입력합니다.
+운영 책임자의 게시 승인을 받은 뒤 이번 접수 로그의 `jobId`를 입력합니다. 입력과 기록이 일치하고 서버 스냅샷의 대상과 실제 ZIP 해시도 일치할 때만 이번 `jobId`를 승인합니다.
 
 ```bash
 read -r -p '접수 로그의 jobId: ' package_job
 ```
 
 ```bash
-uedt_package_step approve uedt_package_approve
+uedt_package_step approve
 ```
 
 `approve`는 게시만 합니다. `OK stage=approve log=…`의 `releaseId`가 값 블록의 대상과 같은지 확인합니다. 작은 패키지는 수 초, 큰 패키지는 압축 해제와 파일별 Manifest 해시·서명으로 수 분 이상 걸릴 수 있습니다. 시간이 길어지면 작업 상태를 조회합니다. 실패하면 로그의 작업 상태, 디스크 여유, 동일 릴리스 ID의 기존 게시 여부를 확인합니다. 이미 게시된 작업은 기록과 동일한 `releaseId`를 확인하고 이어서 검증합니다.
@@ -475,23 +638,19 @@ uedt_package_step approve uedt_package_approve
 ### 4단계 · 권장판 지정
 
 ```bash
-uedt_package_step preview uedt_package_server promotion inspect "${package_track[@]}"
+uedt_package_step preview
 ```
 
-`OK stage=preview log=…`의 `track`, 현재 `recommendedRelease`와 `revision`을 확인합니다. 새 트랙의 revision은 `0`입니다. 정확한 버전 검증 결과를 받은 뒤 이 revision을 입력합니다.
-
-```bash
-read -r -p '조회 로그의 revision: ' package_revision
-```
+`OK stage=preview log=…`의 `track`, 현재 `recommendedRelease`와 `revision`을 확인하고 기록합니다. 새 트랙의 revision은 `0`입니다. 이 조회 결과를 다음 명령이 자동으로 사용합니다. 그사이 다른 승격이 있었다면 멈춥니다.
 
 이 가이드의 확인 질문에 `승격 ` 뒤로 프로젝트/환경/채널/버전/플랫폼을 입력합니다. 위 예시의 전체 입력은 `승격 demo-city/prod/stable/2.4.0/linux-x64`입니다. Enter로 비워 두면 권장판을 바꾸지 않습니다. 서버의 직접 `promote` 명령은 추가 질문 없이 입력한 revision과 현재 revision을 대조합니다.
 
 ```bash
-read -r -p "확인하려면 승격 $package_release 입력: " package_confirmation
+read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_confirmation
 ```
 
 ```bash
-uedt_package_step promote uedt_package_promote
+uedt_package_step promote
 ```
 
 보통 수 초 후 `OK stage=promote log=…`가 나오면 로그의 `recommendedRelease`가 대상인지 확인합니다. revision 충돌이나 다른 오류가 나면 `FAIL` 로그를 확인합니다. 충돌이면 4단계 조회부터 다시 실행해 새 현재 권장판을 검토합니다.
@@ -499,9 +658,35 @@ uedt_package_step promote uedt_package_promote
 ### 5단계 · 서버와 등록 PC에서 확인
 
 ```bash
-uedt_package_step verify uedt_package_verify
+uedt_package_step verify
 ```
 
 보통 수 초 후 `OK stage=verify log=…`가 나오면 로그의 `recommendedRelease`와 overview 프로젝트 트랙의 권장 버전을 확인합니다. `FAIL`이면 로그에서 요청 트랙과 현재 권장판을 대조합니다.
 
 등록 PC 담당자는 해당 트랙 접근 권한이 있는 {{VERSION}} 런처에서 프로젝트 목록을 새로 읽고 권장 버전이 앱 버전과 일치하는지 확인합니다. 앱을 정상 종료한 상태에서 설치 또는 업데이트하고 실행합니다. 내려받는 시간은 패키지 크기와 전송 속도에 따라 달라집니다. 성공 시 설치·실행 결과와 로그 경로를 기록합니다. 권장판이 보이지 않거나 설치에 실패하면 PC의 프로젝트·환경·채널·플랫폼과 연결 진단의 등록 권한, 설치 결과와 로그 경로를 확인합니다.
+
+### 6단계 · 문제가 있을 때 이전 권장판 복구
+
+운영 책임자가 복구를 승인하면 같은 SSH 세션에서 아래 조회를 실행합니다. 4단계에서 기록한 이전 `recommendedRelease`가 있어야 하고, 서버의 현재 권장판과 revision은 이번 승격 결과와 일치해야 합니다. 이미 다른 승격이 있었거나 이전 권장판이 없으면 작업을 중단하고 운영 책임자에게 인계합니다.
+
+```bash
+uedt_package_step rollback-preview
+```
+
+`OK stage=rollback-preview log=…`에서 현재 권장판과 **복구 대상**을 확인합니다. 확인 입력은 **`복구 이전-릴리스-ID`**로, 로그의 이전 릴리스 ID 전체를 넣습니다. 예를 들어 이전 버전이 2.3.0이면 `복구 demo-city/prod/stable/2.3.0/linux-x64`입니다.
+
+```bash
+read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_rollback_confirmation
+```
+
+```bash
+uedt_package_step rollback
+```
+
+복구는 현재 revision으로 이전 버전을 다시 승격합니다. 보통 수 초 뒤 `OK stage=rollback log=…`에서 `recommendedRelease`가 이전 릴리스인지 확인하세요. `FAIL`이면 로그에서 revision 변경이나 이전 버전의 보관 여부를 확인하고 운영 책임자에게 인계합니다.
+
+```bash
+uedt_package_step verify
+```
+
+`OK stage=verify log=…`의 overview에서 이전 버전이 권장판인지 확인합니다. 등록 PC의 목록을 새로 읽어 같은 이전 버전이 보이는지 확인하세요. 이 작업은 서버 권장판을 바꿉니다. 이미 설치된 PC는 운영 책임자의 안내에 따라 확인합니다.

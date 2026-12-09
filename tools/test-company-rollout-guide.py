@@ -422,13 +422,17 @@ def main():
             assert checksum in document.split("## 6.", 1)[1].split("## 7.", 1)[0]
             package = document.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
             bash = re.findall(r"```bash\n(.*?)\n```", package, re.S)
-            assert len(bash) == 9 and all("\n" not in block for block in bash[1:])
+            assert len(bash) == 13 and all("\n" not in block for block in bash[1:])
             assert [block.split()[1] for block in bash[1:] if block.startswith("uedt_package_step ")] == [
-                "intake", "approve", "preview", "promote", "verify"]
-            assert "release intake-ftp --source" in bash[0] and 'approve "$package_job"' in bash[0]
-            assert 'promote "${package_track[@]}"' in bash[0] and "--expected-revision" in bash[0]
-            assert "overview --section projects --format json" in bash[0]
-            assert all(block.startswith("read -r -p ") for block in (bash[2], bash[5], bash[6]))
+                "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback", "verify"]
+            assert [block.split()[-1] for block in bash[1:] if block.startswith("read -r -p ")] == [
+                "package_intake_confirmation", "package_job", "package_confirmation", "package_rollback_confirmation"]
+            python = bash[0].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+            compile(python, "3D FTP guide", "exec")
+            assert 'command("release", "intake-ftp", "--source",' in python
+            assert 'command("approve", receipt["jobId"])' in python
+            assert 'command("promote", *flags, "--version", parts[3], "--expected-revision",' in python
+            assert 'command("overview", "--section", "projects", "--format", "json")' in python
             assert "chmod go-w" in package and "client revoke" not in package
             if os.name != "nt":
                 for block in bash:
