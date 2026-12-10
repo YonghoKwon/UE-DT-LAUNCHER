@@ -271,8 +271,8 @@ def main():
         env["UE_DT_TRIAL_FIXTURE_LEGACY"] = "1"
     launches = []
 
-    def run(binary, *values, expected=0, capture_result=False, directory=portable):
-        result = subprocess.run([str(binary), *map(str, values)], cwd=directory, env=env,
+    def run(binary, *values, expected=0, capture_result=False, directory=portable, process_env=None):
+        result = subprocess.run([str(binary), *map(str, values)], cwd=directory, env=env if process_env is None else process_env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, encoding="utf-8")
         if result.returncode != expected:
             raise RuntimeError(f"Fixture command failed ({values[0]}): {result.stderr} {result.stdout}")
@@ -289,6 +289,43 @@ def main():
 
     def hash_files(paths):
         return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths if path.is_file()}
+
+    def verify_crash_log_root(executable, registration, launcher_root, label):
+        extract = root / ("cleanup-extract-" + label)
+        extract.mkdir()
+        isolated = dict(env, DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(extract))
+        run(executable, "--version", process_env=isolated)
+        assembly, = extract.rglob("UeDtLauncher.dll")
+        logs = launcher_root / "logs"
+        logs.mkdir(exist_ok=True)
+        extracted_logs = assembly.parent / "logs"
+        extracted_logs.mkdir()
+
+        def fixture(path, contents, old=False):
+            with path.open("xb") as file:
+                file.write(contents)
+            if old:
+                stamp = time.time() - 30 * 86400
+                os.utime(path, (stamp, stamp))
+            return path
+
+        older = [fixture(logs / f"crash-20000101-120000-{pid}.json", b"old crash\n", old=True) for pid in (541, 542)]
+        protected = [fixture(extracted_logs / "crash-20000101-120000-543.json", b"extraction crash\n", old=True),
+                     fixture(extracted_logs / "crash-20000101-120000-544.json", b"extraction crash\n", old=True),
+                     fixture(logs / "crash-20000101-120001-545.json", b"recent crash\n"),
+                     fixture(logs / (time.strftime("launcher-%Y%m%d") + "-44.log"), b"today's log\n", old=True),
+                     fixture(logs / "state.json", b"protected state\n", old=True),
+                     fixture(logs / "install-journal.json", b"protected journal\n", old=True),
+                     fixture(logs / "UE.log", b"protected user log\n", old=True), registration]
+        before = hash_files(protected + older)
+        args = ("log", "clean", "--config", registration, "--keep", "1")
+        preview = run(executable, *args, expected=2, capture_result=True, process_env=isolated)
+        assert f"{logs} · 2개" in preview.stderr and "삭제 예정 2개" in preview.stderr, preview
+        assert str(extracted_logs) not in preview.stderr and hash_files(protected + older) == before
+        applied = run(executable, *args, "--yes", process_env=isolated)
+        assert applied.startswith("OK removed=2 ") and all(not file.exists() for file in older), applied
+        assert hash_files(protected) == {str(file): before[str(file)] for file in protected}
+        print(f"PASS {platform} {label} crash cleanup uses the launcher root and preserves today's and extracted logs")
 
     baseline_executable = args.bootstrap.resolve()
     if args.legacy_slot_package and digest(baseline_executable) != args.legacy_bootstrap_sha256:
@@ -634,6 +671,7 @@ def main():
         if windows:
             gate_cycle("1.2.0", build(), previous)
             active = activate("1.2.0")
+            verify_crash_log_root(active, config, portable, "legacy-active")
             ps = (
                 "$active = $env:UEDT_FIXTURE_ACTIVE; $version = '1.2.0'; "
                 "$commit = $env:UEDT_FIXTURE_COMMIT; $config = $env:UEDT_FIXTURE_CONFIG\n"
@@ -675,6 +713,7 @@ def main():
             verified = paste(blocks.linux_update("1.2.0", commit, hashes))
             assert verified.stdout.splitlines()[-1].startswith("OK active=1.2.0 doctor=ok log="), verified
             active = slot("1.2.0")
+            verify_crash_log_root(active, config, portable, "legacy-active")
             cleanup = blocks.linux_cleanup("1.2.0", commit, hashes)
             paste(cleanup)
             fresh = root / "fresh"
@@ -1172,6 +1211,7 @@ try {
             assert Path(verified_path) == active
             checked = run(active, "update-check", "--expect", second, "--commit", commit, "--config", config)
             assert checked.startswith(f"OK active={second} doctor=ok log=") and len(checked.splitlines()) == 1
+            verify_crash_log_root(active, config, portable, "active")
             check_log = Path(checked.strip().split(" log=", 1)[1])
             assert check_log.is_file() and "update-check rc=0" in check_log.read_text(encoding="utf-8")
             wrong = run(active, "update-check", "--expect", second, "--commit", "0" * 40, "--config", config, expected=2)
@@ -1193,6 +1233,9 @@ try {
             fresh.mkdir()
             fresh_launcher = fresh / launcher.name
             shutil.copy2(active, fresh_launcher)
+            fresh_config = fresh / config.name
+            shutil.copyfile(config, fresh_config)
+            verify_crash_log_root(fresh_launcher, fresh_config, fresh, "base")
             absent = run(fresh_launcher, "--active-launcher-path", "--config", config,
                          expected=8, capture_result=True)
             assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"

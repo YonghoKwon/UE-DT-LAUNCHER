@@ -472,7 +472,7 @@ Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 �
 {{LINUX_CLEANUP}}
 ```
 
-패키징 서버에서는 운영 계정으로 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`을 실행합니다. 위 Linux 블록은 방금 저장한 값에서 설정 경로를 다시 읽고 검증된 활성 실행 파일로 정리합니다. Windows는 알림 영역 **로그 파일 정리 → 로그 파일 삭제**를 사용합니다. 후보와 용량을 먼저 확인합니다. 제품이 허용한 로그만 대상이며 최근 20개 점검 로그, 상태·저널·키 백업·감사 기록·UE 로그는 보존합니다.
+패키징 서버에서는 운영 계정으로 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`을 실행합니다. 위 Linux 블록은 방금 저장한 값에서 설정 경로를 다시 읽고 검증된 활성 실행 파일로 정리합니다. Windows는 알림 영역 **로그 파일 정리 → 로그 파일 삭제**를 사용합니다. 후보와 용량을 먼저 확인합니다. Portable 런처의 crash 로그는 기본 실행 파일 옆 `logs`에서 확인하며 활성 슬롯으로 실행해도 같은 폴더를 사용합니다. 제품이 허용한 로그만 대상이며 최근 20개 점검 로그, 상태·저널·키 백업·감사 기록·UE 로그는 보존합니다.
 
 ### 2단계 · 부록 — Windows 지원 확인
 

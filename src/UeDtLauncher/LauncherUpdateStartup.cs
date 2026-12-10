@@ -53,6 +53,14 @@ internal static partial class LauncherUpdateStartup
     internal static string CrashLogDirectory(string directory) =>
         LauncherSlotPaths.Default(Path.Combine(directory, "logs"));
 
+    internal static string? LogCleanupLauncherDirectory(string configPath)
+    {
+        if (Environment.ProcessPath is not { } executable || Path.GetDirectoryName(executable) is not { } directory)
+            return null;
+        if (LauncherSlotPaths.Find(directory) is not { } location) return directory;
+        return IsRecordedSlot(location, executable, ["--config", configPath], dispatchMode: null) ? location.Bootstrap : null;
+    }
+
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
     internal static LauncherUpdateFolderFailure[] FolderFailures => Volatile.Read(ref _folderFailures);
