@@ -40,7 +40,7 @@ assert {p.name for p in (docs / "clients").iterdir() if p.is_file()} == {
 }
 assert {p.name for p in (docs / "operations").iterdir() if p.is_file()} == {
     "server.md", "release.md", "project-appearance.md", "maintenance.md", "operational-acceptance.md",
-    "company-update-guide.md", "client-registration-admin.md",
+    "company-update-guide.md", "client-registration-admin.md", "linux-commands.md",
 }
 assert {p.name for p in (docs / "development").iterdir() if p.is_file()} == {
     "build-test-release.md", "company-release.md", "engineering-contracts.md", "windows-lab.md",
