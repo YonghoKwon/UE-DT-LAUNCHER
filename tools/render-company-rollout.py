@@ -31,6 +31,7 @@ from site_values import OPTIONAL_FIELDS, SiteValuesError, invalid, load_site_val
 
 digest = import_module("write-release-checksums").digest
 blocks = import_module("rollout-guide-blocks")
+linux_packaging = import_module("package-company-release")
 SUMS = "SHA256SUMS.txt"
 SERVER = "ue-dt-server-rhel84.tar.gz"
 WINDOWS_PORTABLE = "launcher-win-x64.zip"
@@ -180,8 +181,8 @@ def linux_update_hashes(root, version):
     return assets
 
 
-LINUX_SETUP_FILES = ("operator-error.sh", "operator_error.py", "rollout-linux-install.py",
-                     "install-linux-portable.py", "launcher-linux-x64.tar.gz.sha256")
+LINUX_SETUP_WRAPPER = linux_packaging.LINUX_SETUP_WRAPPER
+LINUX_SETUP_FILES = (*linux_packaging.LINUX_SETUP_FILES, LINUX_SETUP_WRAPPER)
 
 
 def linux_setup_hashes(path):
@@ -328,7 +329,7 @@ $UedtSetup = @{{
     for operation, command in linux_setup.items():
         stage = "linux-setup" if operation == "install" else operation
         substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.pinned_linux_setup_step(
-            stage, command, linux_tools_prefix, linux_setup_members)
+            stage, command, linux_tools_prefix, LINUX_SETUP_WRAPPER, linux_setup_members[LINUX_SETUP_WRAPPER])
     windows_sha = records[WINDOWS_PORTABLE][1]
     guarded_setup = (
         "if (!$UedtPrepare -or !$UedtSetup.Install -or !$UedtSetup.Upload -or !$UedtSetup.Account) "

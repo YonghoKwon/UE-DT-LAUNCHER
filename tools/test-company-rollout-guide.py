@@ -88,6 +88,7 @@ def fixture(root, version=VERSION):
                                  hashlib.sha256(linux_tar).hexdigest() + "  launcher-linux-x64.tar.gz\n")
                 for script in ("rollout-linux-install.py", "install-linux-portable.py", "operator_error.py", "operator-error.sh"):
                     package.writestr(script, (guide.REPO / "scripts" / script).read_bytes().replace(b"\r\n", b"\n"))
+                guide.linux_packaging.write_linux_setup_wrapper(package)
         elif name == guide.WINDOWS_PORTABLE:
             with zipfile.ZipFile(root / name, "w") as package:
                 package.writestr("UeDtLauncher.exe", b"synthetic exe")
@@ -167,7 +168,8 @@ def check_block_lengths(document):
     assert 8 <= linux_values <= 15 and 1 <= linux_update <= 8
     linux_values, linux_install, *linux_rest = lengths(4, "bash")
     assert linux_values <= 8 and 25 <= linux_install <= 45
-    assert all(1 <= count <= 8 for count in linux_rest)
+    assert 1 <= linux_rest[2] <= 8  # 서버의 등록 콘솔
+    assert all(1 <= count <= 5 for count in linux_rest[:2] + linux_rest[3:])
     assert lengths(5, "powershell") == []
     *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
     assert 20 <= windows_prepare <= 40
@@ -406,6 +408,21 @@ def check_linux_blocks(base, public, assets):
     assert profile.read_text(encoding="utf-8") == "preserve registration"
     assert set(home.iterdir()) == {installed, upload, extracted}
 
+    wrapper = extracted / guide.LINUX_SETUP_WRAPPER
+    approved_wrapper = wrapper.read_bytes()
+    replace_while_hashing = """sha256sum() {
+    printf "printf 'modified wrapper ran\\\\n'\\n" > "$linux_tools/rollout-linux-step.sh"
+    command sha256sum "$@"
+}"""
+    try:
+        result = subprocess.run(["bash", "-c", values + '\nlinux_tools=$1\n' + replace_while_hashing + "\n" + install,
+                                 "_", str(extracted)], env=env, capture_output=True, encoding="utf-8")
+        assert result.returncode == existing.returncode and not result.stdout
+        assert "기존 경로를 보존" in result.stderr and wrapper.read_bytes() != approved_wrapper, result
+        operator_error(result.stderr, "linux-setup", result.returncode)
+    finally:
+        wrapper.write_bytes(approved_wrapper)
+
     failure = subprocess.run(["bash", "-ec", values + "\npython3() { return 127; }\n" + prepare
                               + '\nprintf "still here: %s\\n" "$?"'],
                              env=env, capture_output=True, encoding="utf-8")
@@ -419,7 +436,8 @@ def check_linux_blocks(base, public, assets):
             target = candidate / name
             original = target.read_bytes()
             if candidate == extracted:
-                target.write_bytes(original + b"\n# changed after preparation\n")
+                marker = (b"printf 'modified shell ran\\n'\n" if name.endswith(".sh") else b"# changed after preparation\n")
+                target.write_bytes(marker + original)
             try:
                 for command in (install, followups[0]):
                     result = subprocess.run(["bash", "-c", 'linux_tools=$1\n' + command, "_", str(candidate)],
@@ -491,9 +509,8 @@ def check_linux_blocks(base, public, assets):
     fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
                     encoding="utf-8")
     fake.chmod(0o700)
-    for command in (block for block in followups
-                    if re.search(r"uedt_run (enroll-prepare|enroll-finish|doctor|run) ", block)):
-        stage = re.search(r"uedt_run (enroll-prepare|enroll-finish|doctor|run) ", command)[1]
+    for index, stage in ((0, "enroll-prepare"), (2, "enroll-finish"), (3, "doctor"), (4, "run")):
+        command = followups[index]
         result = subprocess.run(["bash", "-c", 'launcher=$1 linux_tools=$2\n' + command, "_", str(fake), str(extracted)], env=env,
                                 capture_output=True, encoding="utf-8")
         assert result.returncode == 47 and result.stderr.startswith(
