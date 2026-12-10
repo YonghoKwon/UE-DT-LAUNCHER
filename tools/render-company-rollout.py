@@ -196,69 +196,23 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashe
     if site and "windowsPc2" in site:
         devices.append(("PC2", site["windowsPc2"]))
     transfer = site.get("transfer", {}) if site else {}
-    windows_values = []
     windows_setup = []
     windows_ftp = []
     for label, values in devices:
         account = windows_account(values or {})
-        launcher = ps(values["launcher"]) if values else "$link.TargetPath"
-        config = ps(values["config"]) if values else "$configPath"
-        script = """        $values = [pscustomobject]@{{
-            Account = {}
-            Launcher = {}
-            Config = {}
-            Version = '{}'
-            Commit = '{}'
-        }}
-""".format(account, launcher, config, version, commit)
-        discovery = r"""        $shortcutPath = $UedtShortcut
-        if (!$shortcutPath) {
-            $shortcutPath = @('Programs', 'DesktopDirectory' | ForEach-Object {
-                Join-Path ([Environment]::GetFolderPath($_)) 'DT Launcher.lnk'
-            } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1)[0]
-        }
-        if (!$shortcutPath -or !(Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
-            throw '등록에 사용한 DT Launcher 바로가기 경로를 $UedtShortcut에 지정하세요.'
-        }
-        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
-        $argument = [regex]::Match($link.Arguments, '^(?:shortcut-gui|gui|--gui) --config (?:"([^"]+)"|(\S+))$')
-        if (!$argument.Success) { throw '등록 바로가기의 --config 인수를 확인하세요.' }
-        $configPath = $argument.Groups[1].Value + $argument.Groups[2].Value
-        if (!(Test-Path -LiteralPath $link.TargetPath -PathType Leaf) -or
-            !(Test-Path -LiteralPath $configPath -PathType Leaf)) {
-            throw '바로가기 대상과 등록 설정 파일의 경로를 확인하세요.'
-        }
-"""
-        if values:
-            script += "\n        if ($UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $values.Launcher) {\n"
-            script += "".join("    " + line for line in discovery.splitlines(keepends=True))
-            script += """            if ($link.TargetPath -ine $UedtFreshLauncher.Path) {
-                throw '6장에서 배치한 런처의 등록 바로가기를 선택하세요.'
-            }
-            $values.Launcher = $link.TargetPath
-            $values.Config = $configPath
-        }
-"""
-        else:
-            script = discovery + script
-        script += """        if (!$values.Account -or !$values.Launcher -or !$values.Config) {
-            throw '계정, 기본 런처와 등록 설정 경로를 입력하세요.'
-        }
-        $values"""
-        windows_values.append("**{} 값 세팅**\n\n```powershell\n$UedtUpdate = {}\n```".format(
-            label, blocks.powershell_guard("windows-values", script, rc=2)))
         zip_path = transfer.get("windowsPc{}Zip".format(label[-1]))
         upload = (ps(str(PureWindowsPath(zip_path).parent)) if zip_path else
                   "(Join-Path $env:USERPROFILE 'uedt-upload')")
         install = (ps(str(PureWindowsPath(values["launcher"]).parent)) if values else
                    "(Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\\portable')")
         windows_ftp.append("- {} · `{}`".format(label, escape(zip_path or r"%USERPROFILE%\uedt-upload\launcher-win-x64.zip")))
-        setup = """        [pscustomobject]@{{
-            Upload = {}
-            Install = {}
-        }}""".format(upload, install)
-        setup_block = "```powershell\n$UedtSetup = {}\n```".format(
-            blocks.powershell_guard("windows-setup-values", setup, rc=2))
+        setup_block = """```powershell
+$UedtSetup = @{{
+    Upload = {}
+    Install = {}
+    Account = {}
+}}
+```""".format(upload, install, account)
         windows_setup.append("**{} 값 세팅**\n\n{}".format(label, setup_block) if site else setup_block)
     previous = version.rsplit(".", 1)
     previous_version = "1.1.7" if version == "1.2.0" else previous[0] + "." + str(max(0, int(previous[1]) - 1))
@@ -300,6 +254,9 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashe
     streaming_owner = ("공유 스트리밍 폴더 `{}`는 `{}`(그룹 `{}`)와 root만 사용합니다. "
                        "상위 폴더의 소유자와 권한은 관리자가 준비합니다.".format(
                            escape(streaming_path), linux, streaming_group) if streaming_group else "")
+    windows_devices = " → ".join(label for label, _ in devices)
+    linux_values, linux_update, linux_cleanup = blocks.linux_guide_steps(
+        version, commit, linux_hashes, site["linux"] if site else None)
     windows_accounts = " / ".join(escape(values.get("account") or "등록 사용자") if values else "등록 사용자"
                                   for _, values in devices)
     substitutions = {
@@ -326,19 +283,16 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashe
         "SERVER_SETUP": server_step("server-setup", tool_hashes["SHA256SUMS"]),
         "SERVER_VERIFY": server_step("server-verify", tool_hashes["SHA256SUMS"]),
         "ENROLL_CONSOLE": server_step("enroll-console"),
-        "LINUX_VALUES": blocks.values_block("linux", dict(version=version, commit=commit), site["linux"] if site else None),
+        "LINUX_VALUES": linux_values, "LINUX_UPDATE": linux_update, "LINUX_CLEANUP": linux_cleanup,
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
-        "LINUX_UPDATE": blocks.linux_update(version, commit, linux_hashes),
-        "LINUX_CLEANUP": blocks.linux_cleanup(version, commit, linux_hashes),
-        "WINDOWS_VALUES": "\n\n".join(windows_values),
-        "WINDOWS_SETUP_VALUES": "\n\n".join(windows_setup),
-        "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),
+        "WINDOWS_DEVICES": windows_devices, "WINDOWS_SETUP_VALUES": "\n\n".join(windows_setup),
+        "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
+        "WINDOWS_PREPARE_SIZE": str(records["prepare-launcher-folder.ps1"][0]),
         "LINUX_INSTALL_DIR": shlex.quote(str(PurePosixPath(site["linux"]["launcher"]).parent)) if site else '"$HOME/uedt-launcher"',
         "LINUX_CONFIG": shlex.quote(site["linux"]["config"]) if site else '"$install_dir/launcher.config.json"',
         "LINUX_LAUNCHER": shlex.quote(site["linux"]["launcher"]) if site else '"$install_dir/UeDtLauncher"',
         "PACKAGE_ACCOUNT": shlex.quote(server) if site else '"$(id -un)"',
-        "BASH_ERROR_HELPERS": blocks.error_blocks.bash_helpers(),
     }
     for operation in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
         substitutions["PACKAGE_" + operation.upper().replace("-", "_")] = package_step(operation)
@@ -357,7 +311,7 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashe
         stage = "linux-setup" if operation == "install" else operation
         substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.linux_setup_step(stage, command)
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
-    guide = format_guide(blocks.guard_template_blocks(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template)))
+    guide = format_guide(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template))
     if site is not None and PLACEHOLDER in guide:
         raise invalid("companyRolloutTemplate")
     check_guide(guide, records)

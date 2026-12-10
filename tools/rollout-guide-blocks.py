@@ -1,8 +1,13 @@
 """Copyable operator blocks used by the public and private rollout guides."""
 
 from importlib import import_module
+import base64
+import gzip
+import hashlib
+from io import BytesIO
 import re
 import shlex
+import textwrap
 
 
 error_blocks = import_module("operator-error-blocks")
@@ -33,42 +38,43 @@ def linux_setup_step(stage, command):
             + stage + " " + command + r'''; else reason='값 세팅 블록부터 실행하고 승인 ZIP을 준비하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-guide.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share"; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: linux-setup   종료 코드: 2' "원인: $reason" "로그: ${share:--}" '===== 끝 =====' >&2; exit 2; fi ) && :''')
 
 
-def powershell_guard(stage, body, rc=1):
-    return """& {
-%s
-    $ErrorActionPreference = 'Stop'
-    $global:LASTEXITCODE = 0
-    try {
-%s
-    } catch {
-        $global:LASTEXITCODE = %s
-        & $writeUedtError '%s' %s '-' '' $_
-    }
-}""" % (error_blocks.powershell_helper(), body.rstrip(), rc, stage, rc)
+def linux_guide_steps(version, commit, hashes, site):
+    save = error_blocks.guarded_bash("""(
+  umask 077
+  uedt_run linux-values python3 -I -B - linux uedt-linux-values.json \
+    "account=$1" "launcher=$2" "config=$3" version={version} commit={commit} <<'UEDT_VALUES'
+{write}UEDT_VALUES
+)""".format(version=version, commit=commit, write=WRITE_VALUES))
+    # The old Linux bootstrap cannot fetch a separate verifier. Carry the
+    # reviewed commands in the approved guide and use the login shell's stdin.
+    dispatch = ["stage=$1; shift", 'case "$stage" in']
+    for operation, script in (("values", save), ("update", linux_update(version, commit, hashes)),
+                              ("cleanup", linux_cleanup(version, commit, hashes))):
+        dispatch.extend((operation + ")", script, ";;"))
+    dispatch.extend(("*) exit 2 ;;", "esac"))
+    code = ("\n".join(dispatch) + "\n").encode("utf-8")
+    compressed = BytesIO()
+    with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0) as stream:
+        stream.write(code)
+    encoded = base64.b64encode(compressed.getvalue()).decode("ascii")
+    payload = "linux_guide_payload='" + "\n".join(textwrap.wrap(encoded, 2800)) + "'"
+    checksum = hashlib.sha256(code).hexdigest()
 
+    def invoke(operation, args=""):
+        return r"""(
+  set -o pipefail
+  script=$(printf '%s' "${{linux_guide_payload:-}}" | base64 -d | gzip -dc 2>/dev/null); hash=$(printf '%s\n' "$script" | sha256sum)
+  if [[ ${{hash%% *}} == {sha} ]]; then env -u BASH_ENV bash -c "$script" uedt-linux {operation}{args}
+  else reason='3장 값 세팅 블록부터 실행하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-values.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share"; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: values   종료 코드: 2' "원인: $reason" "로그: ${{share:--}}" '===== 끝 =====' >&2; exit 2; fi
+) && :""".format(sha=checksum, operation=operation, args=args)
 
-def guard_template_blocks(guide):
-    markers = re.compile(r"^```(bash|powershell)\n# uedt-error ([a-z-]+)([^\n]*)\n(.*?)^```$", re.M | re.S)
-
-    def wrap(match):
-        language, stage, declaration, body = match.groups()
-        if language == "powershell":
-            script = powershell_guard(stage, body)
-        elif declaration.strip() == "guarded":
-            script = error_blocks.guarded_bash(body.rstrip())
-        elif declaration.strip() == "command":
-            script = error_blocks.guarded_bash("(\n  uedt_run {} {}\n)".format(stage, body.strip()))
-        else:
-            variables = declaration.split()
-            args = " ".join('"${' + name + '-}"' for name in variables)
-            declarations = "".join("{}=${}\n".format(name, index)
-                                   for index, name in enumerate(variables, 1))
-            script = error_blocks.guarded_bash(
-                "(\n  uedt_run {} env -u BASH_ENV bash -euo pipefail -s -- {} <<'UEDT_ACTION'\n"
-                "{}{}UEDT_ACTION\n)".format(stage, args, declarations, body))
-        return "```{}\n{}\n```".format(language, script)
-
-    return markers.sub(wrap, guide)
+    values = {"account": '"$(id -un)"', "launcher": '"$HOME/uedt-launcher/UeDtLauncher"',
+              "config": '"$HOME/uedt-launcher/launcher.config.json"'}
+    if site:
+        values = {field: shlex.quote(site[field]) for field in values}
+    setup = ["{}={}".format(field, value) for field, value in values.items()]
+    setup.extend((payload, invoke("values", ' "$account" "$launcher" "$config"')))
+    return "\n".join(setup), invoke("update"), invoke("cleanup")
 
 
 WRITE_VALUES = """import json, os, pwd, re, sys, tempfile
@@ -169,27 +175,6 @@ for path in (launcher, config):
 if not os.access(str(launcher), os.X_OK):
     sys.exit("런처 실행 권한을 확인하세요 · " + str(launcher))
 """
-
-
-def values_block(name, approved, site):
-    values = dict(approved)
-    if site:
-        values.update(site)
-        assignments = {key: shlex.quote(value) for key, value in values.items()}
-    else:
-        assignments = {key: shlex.quote(value) for key, value in values.items()}
-        assignments["account"] = '"$(id -un)"'
-        if name == "server":
-            assignments.update(archive='"$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"', previousConfig="''")
-        else:
-            assignments.update(launcher='"$HOME/uedt-launcher/UeDtLauncher"',
-                               config='"$HOME/uedt-launcher/launcher.config.json"')
-    target = "uedt-{}-values.json".format(name)
-    fields = " ".join('"{}=${}"'.format(key, key) for key in assignments)
-    return error_blocks.guarded_bash("\n".join(["(", "  set -u", "  umask 077"] +
-                     ["  {}={}".format(key, value) for key, value in assignments.items()] +
-                     ["  uedt_run {}-values python3 -I -B - {} {} {} <<'UEDT_VALUES'".format(name, name, target, fields),
-                      WRITE_VALUES.rstrip(), "UEDT_VALUES", ")"]))
 
 
 def read_values(name, version, fingerprint, variable):
@@ -405,130 +390,3 @@ def linux_cleanup(version, commit, hashes=None):
   fi
 {}  uedt_run log-clean "$active" log clean --config "$config"
 )""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, lookup, verify))
-
-
-WINDOWS_UPDATE = r"""& {
-__UEDT_REPORTER__
-    $ErrorActionPreference = 'Stop'
-    $stage = 'input'
-    $rc = 1
-    $log = '-'
-    $oldEncoding = $env:UE_DT_OUTPUT_ENCODING
-    $identity = $null
-    $configHandle = $null
-    $activeHandle = $null
-    $fresh = $false
-    try {
-        if (!$UedtUpdate -or $UedtUpdate.Version -cne '{{VERSION}}' -or $UedtUpdate.Commit -cne '{{COMMIT}}') {
-            $rc = 2
-            throw '값 세팅 블록부터 실행하세요.'
-        }
-        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-        if ($identity.Name -ine $UedtUpdate.Account) { throw '등록한 Windows 계정으로 로그인하세요.' }
-        $launcherName = Split-Path -Leaf $UedtUpdate.Launcher
-        $edition = switch -CaseSensitive ($launcherName) {
-            'UeDtLauncher.exe' { 'General' }
-            'UeDtLauncher.Developer.exe' { 'Developer' }
-            default { throw '기본 런처 파일 이름을 확인하세요.' }
-        }
-        foreach ($path in @($UedtUpdate.Launcher, $UedtUpdate.Config)) {
-            if ($path -notmatch '^[A-Za-z]:[\\/]' -or $path -match '["\p{Cc}]') { throw '실제 로컬 절대 경로를 지정하세요.' }
-            $file = Get-Item -LiteralPath $path -Force
-            if ($file.PSIsContainer) { throw '파일 경로를 확인하세요.' }
-            for ($entry = $file; $entry; $entry = $(if ($entry -is [IO.FileInfo]) { $entry.Directory } else { $entry.Parent })) {
-                if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '링크 없는 경로를 지정하세요.' }
-            }
-        }
-        if ((Get-Acl -LiteralPath $UedtUpdate.Config).GetOwner([Security.Principal.SecurityIdentifier]) -ne $identity.User) {
-            throw '등록 설정 파일의 소유자를 확인하세요.'
-        }
-        $configHandle = [IO.File]::Open($UedtUpdate.Config, 'Open', 'Read', 'Read')
-        $stage = 'log'
-        $dir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('uedt-update-' + [guid]::NewGuid().ToString('N'))
-        $acl = [Security.AccessControl.DirectorySecurity]::new()
-        $acl.SetAccessRuleProtection($true, $false)
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity.User, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-        [void][IO.Directory]::CreateDirectory($dir, $acl)
-        $log = Join-Path $dir 'active.err.log'
-        $out = Join-Path $dir 'active.stdout'
-        $env:UE_DT_OUTPUT_ENCODING = 'utf-8'
-        $cfg = '"' + $UedtUpdate.Config + '"'
-        $stage = 'active-path'
-        $p = Start-Process -FilePath $UedtUpdate.Launcher -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
-        $rc = $p.ExitCode
-        $active = Get-Content -Encoding UTF8 -LiteralPath $out
-        if ($rc -eq 8 -and !$active -and (Get-Content -Raw -Encoding UTF8 -LiteralPath $log).Trim() -ceq 'launcher-slot-absent' -and
-            $UedtFreshLauncher -and $UedtFreshLauncher.Path -ieq $UedtUpdate.Launcher -and
-            $UedtFreshLauncher.Version -ceq $UedtUpdate.Version -and $UedtFreshLauncher.Commit -ceq $UedtUpdate.Commit) {
-            $active = $UedtUpdate.Launcher
-            $fresh = $true
-        } elseif ($rc -ne 0 -or $active -isnot [string] -or $active -notmatch '^[A-Za-z]:[\\/]' -or
-            (Split-Path -Leaf $active) -cne $launcherName -or
-            !(Test-Path -LiteralPath $active -PathType Leaf)) { throw '검증된 활성 런처를 찾지 못했습니다.' }
-        $activeHandle = [IO.File]::Open($active, 'Open', 'Read', 'Read')
-        if ($fresh -and (Get-FileHash -LiteralPath $active -Algorithm SHA256).Hash -ine $UedtFreshLauncher.Sha256) {
-            throw '신규 배치 후 기본 런처 해시가 달라졌습니다.'
-        }
-        $stage = 'build'
-        $log = Join-Path $dir 'build.err.log'
-        $out = Join-Path $dir 'build.stdout'
-        $p = Start-Process -FilePath $active -ArgumentList '--build-info' -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
-        $rc = $p.ExitCode
-        if ($rc -ne 0) { throw '활성 런처의 빌드 정보를 읽을 수 없습니다.' }
-        $build = Get-Content -Raw -Encoding UTF8 -LiteralPath $out | ConvertFrom-Json
-        if ($build.version -cne "$($UedtUpdate.Version)+$($UedtUpdate.Commit)" -or
-            $build.edition -cne $edition -or $build.platform -cne 'windows-x64') {
-            throw '활성 런처의 버전, 커밋 또는 에디션이 승인본과 다릅니다.'
-        }
-        $stage = 'verify'
-        $log = Join-Path $dir 'verify.err.log'
-        $out = Join-Path $dir 'verify.stdout'
-        if ($fresh) {
-            $p = Start-Process -FilePath $active -ArgumentList "doctor --online --config $cfg --format json" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
-            $rc = $p.ExitCode
-            if ($rc -ne 0) { throw "신규 설치의 온라인 진단에 실패했습니다. 진단 출력: $out" }
-            $report = Get-Content -Raw -Encoding UTF8 -LiteralPath $out | ConvertFrom-Json
-            if (!($report.checks | Where-Object { $_.name -eq 'catalog-online' -and $_.success -eq $true })) {
-                throw "등록한 온라인 Catalog 연결을 확인하지 못했습니다. 진단 출력: $out"
-            }
-            $diagnostic = $out
-            $stage = 'active-path'
-            $log = Join-Path $dir 'recheck.err.log'
-            $out = Join-Path $dir 'recheck.stdout'
-            $p = Start-Process -FilePath $active -ArgumentList "--active-launcher-path --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
-            $rc = $p.ExitCode
-            if ($rc -ne 8 -or (Get-Item -LiteralPath $out).Length -ne 0 -or
-                ([string](Get-Content -Raw -Encoding UTF8 -LiteralPath $log)).Trim() -cne 'launcher-slot-absent') {
-                throw '온라인 점검 중 런처 슬롯 상태가 바뀌었거나 조회에 실패했습니다.'
-            }
-            $rc = 0
-            "OK installed=$($UedtUpdate.Version) doctor=ok log=$diagnostic"
-            return
-        }
-        $p = Start-Process -FilePath $active -ArgumentList "update-check --expect $($UedtUpdate.Version) --commit $($UedtUpdate.Commit) --config $cfg" -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $log
-        $rc = $p.ExitCode
-        $line = Get-Content -Encoding UTF8 -LiteralPath $out | Select-Object -Last 1
-        if ($rc -eq 0 -and $line -like "OK active=$($UedtUpdate.Version) doctor=ok log=*") {
-            $line
-            return
-        }
-        if ($rc -ne 0 -and $line -match ('^FAIL stage=([a-z-]+) rc=' + $rc + ' log=([^\p{C}]+)$')) {
-            $stage = $Matches[1]
-            $nativeLog = $Matches[2]
-            if ($nativeLog -match '^[A-Za-z]:[\\/]' -and [IO.File]::Exists($nativeLog)) { $log = $nativeLog }
-            & $writeUedtError $stage $rc $log
-            return
-        }
-        throw '업데이트 확인 결과 줄을 찾지 못했습니다.'
-    } catch {
-        if ($rc -eq 0) { $rc = 1 }
-        if ($log -ne '-') { Add-Content -LiteralPath $log -Encoding UTF8 -Value $_.Exception.Message -ErrorAction SilentlyContinue }
-        & $writeUedtError $stage $rc $log '' $_
-    } finally {
-        $global:LASTEXITCODE = $rc
-        if ($activeHandle) { $activeHandle.Dispose() }
-        if ($configHandle) { $configHandle.Dispose() }
-        $env:UE_DT_OUTPUT_ENCODING = $oldEncoding
-        if ($identity) { $identity.Dispose() }
-    }
-}""".replace("__UEDT_REPORTER__", error_blocks.powershell_helper())

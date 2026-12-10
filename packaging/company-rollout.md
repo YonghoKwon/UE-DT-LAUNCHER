@@ -207,6 +207,8 @@ nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인�
 
 등록 계정의 로그인 Bash에서 실행합니다. 기본 런처와 기존 등록 설정 파일을 지정하세요.
 
+이 블록은 가이드에 포함된 확인 도구를 같은 Bash에 준비합니다. 승인한 기본 런처와 등록 설정의 경로만 확인하세요. 기존 PC에서 추가 파일을 반입할 필요 없이 3단계까지 실행합니다.
+
 ```bash
 {{LINUX_VALUES}}
 ```
@@ -295,7 +297,7 @@ pc_name=demo-linux-pc
 
 서버 운영자는 출처와 IP/CIDR를 확인하고 ~/uedt-enroll에 요청을 둡니다. 서버 Bash에서 아래 줄을 단독 실행한 뒤 **14 신규 PC 등록**에서 요청과 승인된 DT 및 런처 트랙을 선택합니다. 공개키 지문과 권한을 확인하고 승인하세요.
 
-> ⚠️ SSH 접속마다 값 세팅 블록부터. 서버 계정에서 2장의 값 세팅 블록을 사용합니다.
+> ⚠️ SSH 접속마다 값 세팅 블록부터. 서버 계정에서는 1장 2단계의 승인 도구를 사용합니다.
 
 ```bash
 {{ENROLL_CONSOLE}}
@@ -357,23 +359,11 @@ layout=simple
 
 등록 사용자로 로그인하고 기존 바로가기를 엽니다. 트레이 **새 버전 확인**을 눌러 준비 완료를 확인하고 **완전 종료**를 선택합니다. 같은 바로가기로 다시 시작하세요.
 
-### 3단계 · 값 세팅과 확인
+### 3단계 · 업데이트 확인
 
-Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 공개본과 6장에서 같은 PowerShell 창으로 이어가는 신규 설치는 등록이 만든 시작 메뉴 또는 바탕화면의 DT Launcher 바로가기를 읽습니다. 회사본에서 기존 PC의 업데이트를 확인할 때는 지정된 실행 파일과 설정 경로를 사용합니다. 바로가기가 여러 개면 값 블록 앞에 `$UedtShortcut`으로 실제로 다시 시작한 `.lnk` 파일의 절대 경로를 지정하세요.
+진행 순서 **{{WINDOWS_DEVICES}}**. 등록 계정으로 다시 연 런처의 메인 화면에서 **업데이트 확인**을 누릅니다. 트레이의 같은 버튼도 사용할 수 있습니다. 새 버전으로 처음 시작했을 때 안내가 보이면 그 자리에서 버튼을 누르세요.
 
-{{WINDOWS_VALUES}}
-
-아래 확인 블록을 한 번 붙여넣습니다.
-
-```powershell
-{{WINDOWS_UPDATE}}
-```
-
-마지막 줄의 OK active=… doctor=ok log=…를 확인합니다. 폴더 권한 오류는 관리자가 승인된 prepare-launcher-folder.ps1에서 대상 폴더를 확인한 뒤 조치합니다. PC1이 성공하면 PC2로 진행합니다.
-
-6장에서 방금 설치하고 등록한 장비는 6장의 PowerShell 창에서 같은 값 블록과 확인 블록을 실행하세요. 새 배치의 승인 해시와 빌드가 일치하고 등록된 Catalog에 연결되면 `OK installed=… doctor=ok log=…`가 표시됩니다.
-
-같은 PowerShell의 `$LASTEXITCODE`에서 확인 블록의 종료 코드를 읽을 수 있습니다.
+결과 창에서 버전 **{{VERSION}}**, 전체 커밋 `{{COMMIT}}`, **활성 슬롯 검증 통과**, **온라인 연결 성공**을 확인합니다. PC별 확인 시각과 지원 ID를 기록합니다. PC1 확인을 마친 뒤 PC2로 진행하세요. 실패하면 결과 창의 다음 조치와 지원 ID를 운영 담당자에게 전달합니다. 폴더 권한 오류는 관리자가 승인된 준비 스크립트로 확인한 뒤 조치합니다.
 
 알림 영역 자동 적용은 **설정 → 일반 → 런처 업데이트 자동 적용**에서 켭니다. 기본값은 꺼짐입니다. 켜면 새 런처가 준비되고 진행 작업·대화창·실행 중인 DT 앱이 없을 때 기존 등록 바로가기로 한 번 재시작합니다. 시작 확인에 실패하면 직전 정상판이 실행됩니다.
 
@@ -383,45 +373,83 @@ Windows PowerShell 5.1에서 해당 PC의 값 블록을 실행합니다. 공개�
 
 ### 1단계 · FTP 바이너리 전송
 
-전송 담당자는 승인된 launcher-win-x64.zip과 company-enrollment.json을 등록 사용자만 쓰는 반입 폴더에 FTP 바이너리로 전달합니다. 실제 실행 사용자로 로그인합니다. 공용 경로를 쓸 경우 관리자가 경로와 필요한 상속 권한을 사전에 확인합니다.
+전송 담당자는 `launcher-win-x64.zip`, 독립 `prepare-launcher-folder.ps1`, `company-enrollment.json`을 등록 사용자만 쓰는 반입 폴더에 FTP 바이너리로 전달합니다.
 
 {{WINDOWS_FTP}}
 
-### 2단계 · 값 세팅과 런처 배치
+### 2단계 · 값 세팅과 승인 도구 확인
 
-PowerShell 5.1에서 반입과 배치 경로를 확인하고 다음 블록을 실행하세요. 새 배치 폴더와 승인 ZIP 해시가 일치할 때만 준비합니다.
+등록 사용자로 Windows PowerShell 5.1을 엽니다. 해당 PC의 값 블록에서 반입 폴더·새 배치 경로·등록 계정을 확인하세요. 관리자와 공유할 경로는 입력하기 전에 승인받습니다. 일반 설치는 이 창에서 4단계로 이어갑니다.
 
 {{WINDOWS_SETUP_VALUES}}
 
+아래 블록은 ZIP의 외부 SHA-256과 독립 스크립트의 승인 SHA-256을 대조합니다. 화면에 `OK stage=windows-prepare`가 나온 같은 PowerShell에서 이어서 실행하세요.
+
 ```powershell
-# uedt-error windows-setup
-    if (!$UedtSetup -or !$UedtSetup.Upload -or !$UedtSetup.Install) { throw '값 세팅 블록부터 실행하세요.' }
-    $Upload = $UedtSetup.Upload
-    $Install = $UedtSetup.Install
+$UedtPrepare = & {
     $ErrorActionPreference = 'Stop'
-    $zip = Join-Path $Upload 'launcher-win-x64.zip'
-    $profile = Join-Path $Upload 'company-enrollment.json'
-    if (!(Test-Path -LiteralPath $profile -PathType Leaf) -or (Test-Path -LiteralPath $Install)) {
-        throw '신규 폴더와 등록 프로필 경로를 확인하세요.'
+    $global:LASTEXITCODE = 1
+    try {
+        if (!$UedtSetup.Upload -or !$UedtSetup.Install -or !$UedtSetup.Account) { throw '해당 PC의 값 세팅 블록부터 실행하세요.' }
+        $zip = Join-Path $UedtSetup.Upload 'launcher-win-x64.zip'
+        $source = Join-Path $UedtSetup.Upload 'prepare-launcher-folder.ps1'
+        foreach ($path in $zip, $source) {
+            $file = Get-Item -LiteralPath $path -Force
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '링크 없는 승인 파일을 지정하세요.' }
+        }
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine '{{WINDOWS_SHA}}') { throw '승인 ZIP SHA-256이 다릅니다.' }
+        if ($file.Length -ne {{WINDOWS_PREPARE_SIZE}}) { throw '승인 준비 스크립트 크기가 다릅니다.' }
+        $bytes = [IO.File]::ReadAllBytes($source)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
+        if ($hash -ine '{{WINDOWS_PREPARE_SHA}}') { throw '승인 준비 스크립트 SHA-256이 다릅니다.' }
+        $text = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+        $tool = [ScriptBlock]::Create($text)
+        $global:LASTEXITCODE = 0
+        Write-Host 'OK stage=windows-prepare'
+        $tool
+    } catch {
+        $reason = $_.Exception.Message
+        $log = [IO.Path]::GetTempFileName()
+        [IO.File]::WriteAllText($log, $reason, [Text.UTF8Encoding]::new($false))
+        $share = "$log.share.log"
+        [IO.File]::WriteAllText($share, '값과 승인 파일 해시를 확인하세요.', [Text.UTF8Encoding]::new($false))
+        [Console]::Error.WriteLine("===== 오류 (이 부분을 복사해서 전달) =====`n단계: windows-prepare   종료 코드: 1`n원인: 값과 승인 파일 해시를 확인하세요.`n로그: $share`n===== 끝 =====")
     }
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine '{{WINDOWS_SHA}}') {
-        throw '승인 ZIP 해시가 다릅니다.'
-    }
-    [void](New-Item -ItemType Directory -Path $Install)
-    Expand-Archive -LiteralPath $zip -DestinationPath $Install
-    Copy-Item -LiteralPath $profile -Destination (Join-Path $Install 'company-enrollment.json')
-    $freshExe = Join-Path $Install 'UeDtLauncher.exe'
-    $freshSha = (Get-FileHash -LiteralPath $freshExe -Algorithm SHA256).Hash
-    Start-Process -FilePath $freshExe
-    $global:UedtFreshLauncher = [pscustomobject]@{ Path=$freshExe; Sha256=$freshSha; Version='{{VERSION}}'; Commit='{{COMMIT}}' }
-    Write-Output ('OK stage=windows-setup install={0}' -f $Install)
+}
 ```
 
-3. **이 PC 등록**에서 배포 대상과 출처 확인을 진행합니다. 운영자가 배정한 고유 PC 이름으로 요청을 만든 뒤 **공개 요청 파일 만들기**에서 나온 .enroll.json만 운영자에게 전달합니다.
-4. 서버 운영자가 4장 4단계와 같은 방법으로 요청을 승인하면 같은 Windows 계정에서 **전달 후 등록 확인**을 누릅니다. 등록 완료와 새 바로가기를 확인하세요. 키와 설정은 현재 사용자의 LocalAppData에 보존됩니다.
-5. 새 바로가기에서 **연결 진단**과 승인 DT의 설치·실행을 확인합니다. 실패하면 진단 보고서를 보존하고 IP/권한/트랙 및 등록 설정을 확인한 뒤 등록 확인을 반복합니다.
+### 3단계 · 공용 폴더 권한 준비
 
-Windows 로그인 때 런처를 시작하려면 같은 사용자로 **Win+R**에서 `shell:startup`을 열고 등록이 만든 바로가기를 복사하세요. **업데이트 있음**이 표시되면 실행 중인 프로그램을 종료하고 런처의 프로그램 화면에서 **업데이트**를 누르세요. 업데이트가 끝나면 **실행**을 누르세요.
+공용 폴더가 필요한 장비에서만 관리자가 관리자 PowerShell 5.1을 엽니다. 2단계 값 블록의 `Upload`에는 승인 파일이 있는 절대 경로를, `Account`에는 실제 등록 계정을 지정하세요. 같은 창에서 2단계 해시 확인 뒤 아래 명령을 실행합니다. 권한 확인 성공 후 관리자 창을 닫고 등록 사용자 창으로 돌아갑니다.
+
+```powershell
+if ($UedtPrepare) { & $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAccount $UedtSetup.Account } else { Write-Error '2단계 승인 도구를 먼저 확인하세요.' }
+```
+
+### 4단계 · 등록 사용자로 배치하고 시작
+
+등록 사용자의 PowerShell 5.1에서 2단계를 실행한 뒤 아래 블록으로 승인 ZIP에서 일반 런처를 배치합니다. 공용 경로는 관리자가 준비한 빈 폴더를 사용합니다. 성공하면 다음 블록으로 런처를 시작하세요.
+
+```powershell
+if ($UedtPrepare) {
+    & $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAccount $UedtSetup.Account -InstallZip (Join-Path $UedtSetup.Upload 'launcher-win-x64.zip') -InstallZipSha256 '{{WINDOWS_SHA}}' -EnrollmentProfile (Join-Path $UedtSetup.Upload 'company-enrollment.json')
+} else { $global:LASTEXITCODE = 1; Write-Error '2단계 승인 도구를 먼저 확인하세요.' }
+```
+
+```powershell
+if ($LASTEXITCODE -eq 0 -and $UedtSetup.Install) { Start-Process -FilePath (Join-Path $UedtSetup.Install 'UeDtLauncher.exe') } else { Write-Error '런처 배치 성공을 먼저 확인하세요.' }
+```
+
+### 5단계 · PC 등록과 첫 실행
+
+**이 PC 등록**에서 배포 대상과 출처를 확인합니다. 운영자가 배정한 고유 PC 이름으로 요청을 만든 뒤 **공개 요청 파일 만들기**에서 나온 .enroll.json 한 개를 운영자에게 전달합니다.
+
+서버 운영자가 [4장 4단계](#4단계--서버에서-등록-승인)로 승인하면 같은 Windows 계정에서 **전달 후 등록 확인**을 누릅니다. 등록 완료와 새 바로가기를 확인하세요. 키와 설정은 현재 사용자의 LocalAppData에 보존됩니다.
+
+새 바로가기에서 **연결 진단**의 온라인 점검과 승인 DT의 설치·실행을 확인합니다. 실패하면 지원 정보를 보존하고 IP·권한·트랙과 등록 설정을 확인한 뒤 해당 단계부터 반복합니다.
+
+Windows 로그인 때 자동으로 런처를 시작하려면 같은 사용자로 **Win+R**에서 `shell:startup`을 열고 등록이 만든 바로가기를 복사합니다. 설치된 DT 앱은 프로그램 화면에서 직접 업데이트하고 실행합니다.
 
 ## 7. 주의사항
 
@@ -430,7 +458,7 @@ Windows 로그인 때 런처를 시작하려면 같은 사용자로 **Win+R**에
 - 승인 채널에서 받은 외부 SHA-256을 먼저 대조하세요. FTP는 바이너리 모드를 사용하세요. 3D 앱 전송 완료 폴더와 권한은 [8장](#8-3d-앱-패키지-올리기와-등록)에서 확인합니다.
 - 서버와 Linux 런처는 비root 계정으로 실행합니다. 전환할 때는 su - 뒤에 승인 계정명을 지정하고 홈인지 확인하세요. SSH를 다시 열면 해당 값 세팅 블록부터 실행합니다.
 - 다른 사용자가 쓰는 상위 폴더는 런처가 거부할 수 있습니다. 표시된 폴더만 권한을 정비하고 링크와 소유자를 확인하세요.
-- 암호·승인·콘솔 입력을 묻는 명령은 한 줄씩 실행하세요. Linux 업데이트의 괄호 블록 안에서 보관 확인이 나오면 표시된 질문에만 응답합니다.
+- 암호·승인·콘솔 입력을 묻는 명령은 한 줄씩 실행하세요. 로그 정리는 표시된 대상과 용량을 확인한 뒤 화면의 질문에 응답합니다.
 - 서버 점검 로그는 결과 줄에 표시된 경로와 ~/uedt-update-logs에서 확인하세요. Linux는 홈의 uedt-linux-update 로그와 확인 결과의 log 경로, Windows는 LocalAppData의 uedt-update 폴더와 확인 결과의 log 경로를 확인합니다. 실패 단계·종료 코드·로그 경로를 기록합니다.
 - 값 블록, 등록 설정, 키·암호와 현장 로그는 승인된 저장소와 전달 경로에서만 공유하세요. 각 장비에서 승인 DT 실행과 실제 화면·스트리밍·장시간 동작을 확인하세요.
 
@@ -443,6 +471,14 @@ Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 �
 ```
 
 패키징 서버에서는 운영 계정으로 `/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServer log clean --config /dt/config/server.json`을 실행합니다. 위 Linux 블록은 방금 저장한 값에서 설정 경로를 다시 읽고 검증된 활성 실행 파일로 정리합니다. Windows는 알림 영역 **로그 파일 정리 → 로그 파일 삭제**를 사용합니다. 후보와 용량을 먼저 확인합니다. 제품이 허용한 로그만 대상이며 최근 20개 점검 로그, 상태·저널·키 백업·감사 기록·UE 로그는 보존합니다.
+
+### 2단계 · 부록 — Windows 지원 확인
+
+지원 담당자가 정밀 확인을 요청한 Windows PC에서 등록 사용자 Windows PowerShell 5.1을 사용합니다. 승인 활성 EXE와 등록 설정의 절대 경로를 각각 `$active`, `$config`에, 승인 버전과 전체 커밋을 `$version`, `$commit`에 지정한 뒤 한 줄을 실행합니다. 결과의 슬롯과 온라인 상태, 지원 ID, 종료 코드를 전달하세요.
+
+```powershell
+& $active --powershell update-check --expect $version --commit $commit --config $config | ForEach-Object { ConvertFrom-Json $_ }
+```
 
 ## 8. 3D 앱 패키지 올리기와 등록
 

@@ -3,6 +3,7 @@
 
 import base64
 from copy import deepcopy
+import gzip
 import hashlib
 from importlib import import_module
 from io import StringIO
@@ -69,6 +70,12 @@ def fixture_server_bundle(path):
 
 
 def fixture(root, version=VERSION):
+    files = guide.REPO / "scripts"
+    source = (files / "prepare-launcher-folder.ps1").read_text(encoding="utf-8-sig")
+    fallback = r"""    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args"""
+    prepare = source.replace("__UE_DT_ACL_SOURCE__", (files / "WindowsLauncherFolderAcl.cs").read_text(encoding="utf-8-sig"))
+    prepare = prepare.replace(fallback, (files / "operator-error.ps1").read_text(encoding="utf-8-sig"))
+    (root / "prepare-launcher-folder.ps1").write_text(prepare, encoding="utf-8-sig", newline="\n")
     for name in guide.ARCHIVES:
         if name == guide.SERVER:
             fixture_server_bundle(root / name)
@@ -80,13 +87,15 @@ def fixture(root, version=VERSION):
                                  hashlib.sha256(linux_tar).hexdigest() + "  launcher-linux-x64.tar.gz\n")
                 for script in ("rollout-linux-install.py", "operator_error.py", "operator-error.sh"):
                     package.writestr(script, (guide.REPO / "scripts" / script).read_bytes().replace(b"\r\n", b"\n"))
+        elif name == guide.WINDOWS_PORTABLE:
+            with zipfile.ZipFile(root / name, "w") as package:
+                package.writestr("UeDtLauncher.exe", b"synthetic exe")
         else:
             (root / name).write_bytes(name.encode("ascii"))
         (root / (name + ".sha256")).write_bytes(
             "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
     write_json(root / "BUILD-INFO.json", dict(version=version, sourceCommit=COMMIT))
     write_json(root / ("ue-dt-launcher-" + version + ".spdx.json"), dict(spdxVersion="SPDX-2.2"))
-    (root / "prepare-launcher-folder.ps1").write_bytes(b"fixture")
     for platform in ("linux-x64", "windows-x64"):
         prefix = "ue-dt-launcher-{}-{}".format(version, platform)
         package = root / (prefix + ".zip")
@@ -113,9 +122,14 @@ def check_legacy_slot_guide(base):
     assert set(approved.values()) == {hashlib.sha256(b"fixture").hexdigest()}
     rendered = guide.render(version, "`fixture`", COMMIT, records, linux_hashes=approved, tool_hashes=guide.server_tool_hashes(assets / guide.SERVER))
     guide.check_guide(rendered, records)
-    for chapter, marker in ((3, "update-check --expect"), (7, "--slot-only")):
-        section = rendered.split("## {}. ".format(chapter), 1)[1].split("## {}. ".format(chapter + 1), 1)[0]
-        assert marker in section and all(digest in section for digest in approved.values())
+    payload = linux_payload(rendered)
+    assert "update-check --expect" in payload and "--slot-only" in payload
+    assert all(digest in payload for digest in approved.values())
+
+
+def linux_payload(document):
+    encoded = re.search(r"^linux_guide_payload='([A-Za-z0-9+/=\n]+)'$", document, re.M)[1]
+    return gzip.decompress(base64.b64decode(encoded)).decode("utf-8")
 
 
 def check_navigation(document):
@@ -136,6 +150,26 @@ def check_navigation(document):
             pass
         else:
             raise AssertionError("Invalid numbering or chapter order passed guide validation")
+
+
+def check_block_lengths(document):
+    def lengths(chapter, language):
+        content = document.split("## {}. ".format(chapter), 1)[1].split("## {}. ".format(chapter + 1), 1)[0]
+        return [len(block.splitlines()) for block in re.findall(r"^\x60\x60\x60" + language + r"\n(.*?)\n\x60\x60\x60$", content, re.M | re.S)]
+
+    bootstrap, values, *server_update = lengths(1, "bash")
+    assert 35 <= bootstrap <= 60 and 8 <= values <= 15
+    assert all(1 <= count <= 8 for count in server_update + lengths(2, "bash"))
+    linux_values, linux_update = lengths(3, "bash")
+    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 8
+    linux_values, linux_install, *linux_rest = lengths(4, "bash")
+    assert linux_values <= 8 and 25 <= linux_install <= 45
+    assert linux_rest[2] <= 8 and all(1 <= count <= 5 for count in linux_rest[:2] + linux_rest[3:])
+    assert lengths(5, "powershell") == []
+    *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
+    assert 20 <= windows_prepare <= 40
+    assert all(1 <= count <= 8 for count in [*windows_values, admin, install, launch])
+    assert all(1 <= count <= 8 for count in lengths(7, "bash")) and lengths(7, "powershell") == [1]
 
 
 def check_server_discovery(base):
@@ -199,7 +233,7 @@ def check_prepare_tools(base, site_values):
     def prepare(version):
         records = {guide.SERVER: (archive.stat().st_size, checksums.digest(archive)),
                    "launcher-linux-x64.zip": (1, "c" * 64),
-                   guide.WINDOWS_PORTABLE: (1, "b" * 64)}
+                   guide.WINDOWS_PORTABLE: (1, "b" * 64), "prepare-launcher-folder.ps1": (1, "e" * 64)}
         for platform in ("linux", "windows"):
             package = "ue-dt-launcher-{}-{}-x64".format(version, platform)
             records[package + ".zip"] = (1, "d" * 64)
@@ -466,51 +500,44 @@ def check_package_failures(base, blocks):
     assert eof.returncode == 0 and eof.stdout == "\n", eof
 
 
-def check_windows_blocks(base, public):
+def check_windows_blocks(base, public, assets):
     update = public.split("## 5.", 1)[1].split("## 6.", 1)[0]
     setup = public.split("## 6.", 1)[1].split("## 7.", 1)[0]
-    verify_values, verify = re.findall(r"```powershell\n(.*?)\n```", update, re.S)
-    setup_values, install = re.findall(r"```powershell\n(.*?)\n```", setup, re.S)
+    assert "```powershell" not in update and "업데이트 확인" in update
+    values, trust, admin, install, start = re.findall(r"```powershell\n(.*?)\n```", setup, re.S)
+    assert 20 <= len(trust.splitlines()) <= 40
+    assert all(1 <= len(block.splitlines()) <= 8 for block in (values, admin, install, start))
     work = base / "windows-guide-failures"
     work.mkdir()
-    launcher = work / "UE-DT Launcher" / "portable" / "UeDtLauncher.exe"
-    configuration = work / "UE-DT Launcher" / "profiles" / "fixture" / "launcher.config.json"
-    for item in (launcher, configuration):
-        item.parent.mkdir(parents=True)
-        item.write_text("fixture", encoding="ascii")
-    discovery = """$UedtShortcut = Join-Path $PWD 'DT Launcher.lnk'
-$shell = New-Object -ComObject WScript.Shell
-$link = $shell.CreateShortcut($UedtShortcut)
-$link.TargetPath = Join-Path $PWD 'UE-DT Launcher\\portable\\UeDtLauncher.exe'
-$configPath = Join-Path $PWD 'UE-DT Launcher\\profiles\\fixture\\launcher.config.json'
-$link.Arguments = 'shortcut-gui --config "' + $configPath + '"'
-$link.Save()
-""" + verify_values + "\nif ($LASTEXITCODE -ne 0 -or $UedtUpdate.Config -ne $configPath -or $UedtUpdate.Launcher -ne $link.TargetPath) { exit 1 }\n"
-    discovery_script = work / "shortcut-discovery.ps1"
-    discovery_script.write_text(discovery, encoding="utf-8-sig")
-    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(discovery_script)],
-                   cwd=work, capture_output=True, check=True)
-    for body, stage, rc in (
-        (verify_values.replace("Account = ", "Account = '' # "), "windows-values", 2),
-        (verify, "input", 2),
-        ("$env:LOCALAPPDATA = $null\n" + setup_values, "windows-setup-values", 2),
-        (install, "windows-setup", 1),
-    ):
-        script = work / (stage + ".ps1")
-        script.write_text(body + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
-        run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                             env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
-        assert run.returncode == rc and not run.stdout, run
-        operator_error(run.stderr, stage, rc)
-    secret = b"r97-WINDOWS-secret-fixture-only"
-    script = work / "rejected-update-values.ps1"
-    script.write_text("$UedtUpdate = @{ Version = '" + VERSION + "'; Commit = '" +
-                      secret.decode("ascii") + "' }\n" + verify + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
-    run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                         env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
-    assert run.returncode == 2 and not run.stdout, run
-    share = operator_error(run.stderr, "input", 2)
-    assert_secret_absent(secret, share, run.stdout, run.stderr)
+    upload = work / "incoming"
+    upload.mkdir()
+    destination = work / "새 폴더"
+    for name in (guide.WINDOWS_PORTABLE, "prepare-launcher-folder.ps1"):
+        (upload / name).write_bytes((assets / name).read_bytes())
+    (upload / "company-enrollment.json").write_bytes(b'{"fixture":true}')
+    values = re.sub(r"(?m)^    (Upload|Install) = .+$",
+                    lambda match: "    {} = {}".format(match[1], guide.ps(str(upload if match[1] == "Upload" else destination))),
+                    values)
+    script = work / "paste.ps1"
+    def shell(*commands):
+        script.write_text("\n".join(commands) + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
+        return subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                              env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
+    missing = shell(trust)
+    assert missing.returncode == 1 and not missing.stdout
+    operator_error(missing.stderr, "windows-prepare", 1)
+    checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
+    altered = shell(values, trust.replace(checksum, "a" * 64))
+    assert altered.returncode == 1 and not destination.exists()
+    operator_error(altered.stderr, "windows-prepare", 1)
+    ready = shell(values, trust, install)
+    assert ready.returncode == 0 and b"OK stage=windows-setup" in ready.stdout, ready
+    assert (destination / "UeDtLauncher.exe").read_bytes() == b"synthetic exe"
+    assert (destination / "company-enrollment.json").read_bytes() == b'{"fixture":true}'
+    existing = shell(values, trust, install)
+    assert existing.returncode == 1 and (destination / "UeDtLauncher.exe").read_bytes() == b"synthetic exe", existing
+    operator_error(existing.stderr, "windows-setup", 1)
+
     recovery = (guide.REPO / "docs/clients/windows.md").read_text(encoding="utf-8")
     recorded = re.findall(r"```powershell\n(.*?)\n```", recovery, re.S)
     helper, = [block for block in recorded if block.startswith("$writeUedtError = {")]
@@ -650,7 +677,7 @@ def main():
         run("--site-values", site, "--private-output", private, "--private-staging", single_stage)
         single_guide = (single_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
         assert "**PC1 값 세팅**" in single_guide and "**PC2 값 세팅**" not in single_guide
-        assert guide.ps(single_pc["windows"]["config"]) in single_guide
+        assert guide.ps(single_pc["windows"]["config"]) not in single_guide
         output.unlink()
 
         discovery_site = deepcopy(site_values)
@@ -663,9 +690,9 @@ def main():
         discovery_guide = (discovery_stage / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
         assert "Windows 탐색 함수" not in discovery_guide and "여기에 입력" not in discovery_guide
         assert discovery_guide.count("Account = ([Security.Principal.WindowsIdentity]::GetCurrent().Name)") == 2
-        assert "Launcher = " + guide.ps(discovery_site["windowsPc2"]["launcher"]) in discovery_guide
+        assert "Install = " + guide.ps(str(guide.PureWindowsPath(discovery_site["windowsPc2"]["launcher"]).parent)) in discovery_guide
         assert "Get-Variable -Name UedtPC" not in discovery_guide
-        assert "previousConfig=" not in discovery_guide
+        assert "previous_config=''" in discovery_guide
         output.unlink()
 
         write_json(site, site_values)
@@ -689,7 +716,7 @@ def main():
             check_linux_blocks(base, public, assets)
             check_empty_home_pastes(base, public)
         if os.name == "nt":
-            check_windows_blocks(base, public)
+            check_windows_blocks(base, public, assets)
         private_name = guide.guide_name(VERSION, private=True)
         private_guide = (staging / private_name).read_text(encoding="utf-8")
         empty_server_home = base / "empty server home"
@@ -716,11 +743,12 @@ def main():
         for document in (public, private_guide):
             assert re.findall(r"^## (\d+)\.", document, re.M) == list("12345678")
             check_navigation(document)
+            check_block_lengths(document)
             for chapter in re.split(r"^## \d+\. ", document, flags=re.M)[1:]:
                 assert chapter.count("부터 `===== 끝 =====`까지 복사해서 전달하세요.") == 1
             section = document.split("## 5.", 1)[1].split("## 6.", 1)[0]
-            assert "Start-Process" in section and "Get-Content -Encoding UTF8" in section
-            assert "--active-launcher-path" in section and "update-check --expect" in section
+            assert "업데이트 확인" in section and "활성 슬롯 검증 통과" in section and "온라인 연결 성공" in section
+            assert "```powershell" not in section and "update-check --expect" not in section
             assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
             assert checksum in document.split("## 6.", 1)[1].split("## 7.", 1)[0]
             package = document.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
@@ -765,8 +793,11 @@ def main():
             cleanup = document.split("## 7.", 1)[1].split("## 8.", 1)[0]
             command, = re.findall(r"`([^`\n]* log clean --config [^`\n]*)`", cleanup)
             assert shlex.split(command)[0].startswith("/")
-            assert 'uedt_run log-clean "$active" log clean --config "$config"' in cleanup
-            assert 'uedt-linux-values.json' in cleanup
+            assert 'uedt_run log-clean "$active" log clean --config "$config"' in linux_payload(document)
+            assert 'uedt-linux-values.json' in linux_payload(document)
+            assert re.findall(r"```powershell\n(.*?)\n```", cleanup, re.S) == [
+                "& $active --powershell update-check --expect $version --commit $commit --config $config | ForEach-Object { ConvertFrom-Json $_ }"
+            ]
         linux_initial = private_guide.split("## 4.", 1)[1].split("## 5.", 1)[0]
         assert "launcher=" + shlex.quote(site_values["linux"]["launcher"]) in linux_initial
         assert "config=" + shlex.quote(site_values["linux"]["config"]) in linux_initial
@@ -779,13 +810,14 @@ def main():
             assert re.search(r"dotnet " + operation + r" [^\n]+\n\s*if \(\$LASTEXITCODE -ne 0\)", build_doc)
         setup_chapter = private_guide.split("## 6.", 1)[1].split("## 7.", 1)[0]
         setup_blocks = re.findall(r"^```powershell\n(.*?)\n```$", setup_chapter, re.M | re.S)
-        assert len(setup_blocks) == 3 and setup_chapter.count("```") == 6
+        assert len(setup_blocks) == 6 and setup_chapter.count("```") == 12
         assert all("```" not in block for block in setup_blocks)
         for index, json_section in enumerate(("windows", "windowsPc2"), 1):
-            assert ("Launcher = " + guide.ps(site_values[json_section]["launcher"])) in private_guide
+            install = str(guide.PureWindowsPath(site_values[json_section]["launcher"]).parent)
+            assert ("Install = " + guide.ps(install)) in setup_blocks[index - 1]
             path = site_values["transfer"]["windowsPc{}Zip".format(index)]
             assert path in setup_chapter and guide.ps(str(guide.PureWindowsPath(path).parent)) in setup_blocks[index - 1]
-        encoded = base64.b64encode(site_values["windows"]["config"].encode("utf-8")).decode("ascii")
+        encoded = base64.b64encode(site_values["windows"]["account"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)
         run("--verify-only")
