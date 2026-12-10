@@ -107,10 +107,8 @@ internal static class WindowsPortableStorage
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new UnauthorizedAccessException("Update verification requires a regular registration with a single name.");
 
-            var acl = ReadDescriptor(file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
-            if (acl.Owner is not { } owner || !(owner.Equals(user) || owner.Equals(Administrators)) ||
-                AllowsUntrustedChange(acl, user, UpdateWriteMask))
-                throw new UnauthorizedAccessException("The registration owner or write permissions are unsafe.");
+            ValidateUpdateRegistrationAcl(ReadDescriptor(
+                file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)), user);
 
             // Child creation elsewhere in an ancestor does not permit replacing this
             // registration. Deleting or changing a containing directory's ACL can.
@@ -135,6 +133,13 @@ internal static class WindowsPortableStorage
 
     private static RawSecurityDescriptor ReadDescriptor(FileSystemSecurity acl) =>
         new(acl.GetSecurityDescriptorBinaryForm(), 0);
+
+    internal static void ValidateUpdateRegistrationAcl(RawSecurityDescriptor acl, SecurityIdentifier user)
+    {
+        if (acl.Owner is not { } owner || !(owner.Equals(user) || owner.Equals(Administrators)) ||
+            AllowsUntrustedChange(acl, user, UpdateWriteMask))
+            throw new UnauthorizedAccessException("The registration owner or write permissions are unsafe.");
+    }
 
     private static bool AllowsUntrustedChange(RawSecurityDescriptor descriptor, SecurityIdentifier user, int mask) =>
         descriptor.DiscretionaryAcl is not { } acl || acl.OfType<QualifiedAce>().Any(rule =>

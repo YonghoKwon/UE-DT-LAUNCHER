@@ -619,7 +619,7 @@ def main():
             def paste(block, base=launcher, expected=0):
                 value = "values=" + shlex.quote(str(base) + "\n" + str(config))
                 result = subprocess.run(["bash", "-c", block.replace(guard, value)],
-                                        input="n\n", env=env, cwd=portable, text=True,
+                                        input="n\n", env=env, cwd=portable, encoding="utf-8",
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
                 assert result.returncode == expected, result
                 return result
