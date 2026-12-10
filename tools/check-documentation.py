@@ -8,6 +8,7 @@ import re
 import subprocess
 from markdown_anchors import anchors
 from markdown_shell_blocks import shell_block_errors
+from rollout_guide_layout import CONTENTS, check_layout, format_guide
 
 root = Path(__file__).resolve().parents[1]
 docs = root / "docs"
@@ -65,6 +66,9 @@ files = sorted(root / name for name in managed)
 files += sorted(docs.rglob("*.md"))
 files += sorted((root / "tools").rglob("*.md"))
 files.append(root / "packaging/company-rollout.md")
+rollout_template = files[-1].read_text(encoding="utf-8")
+assert rollout_template.count(CONTENTS) == 1
+check_layout(format_guide(rollout_template))
 
 
 @lru_cache(maxsize=None)

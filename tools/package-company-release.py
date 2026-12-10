@@ -2,6 +2,7 @@
 """Verify the server bundle and package the Linux portable payload."""
 
 from argparse import ArgumentParser
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,19 @@ REPO = Path(__file__).resolve().parents[1]
 SERVER_ARCHIVE = "ue-dt-server-rhel84.tar.gz"
 LINUX_ARCHIVE = "launcher-linux-x64.tar.gz"
 LINUX_ZIP = "launcher-linux-x64.zip"
+LINUX_SETUP_WRAPPER = "rollout-linux-step.sh"
+LINUX_SETUP_FILES = ("operator-error.sh", "operator_error.py", "rollout-linux-install.py",
+                     "install-linux-portable.py", LINUX_ARCHIVE + ".sha256")
+
+
+def write_linux_setup_wrapper(package):
+    manifest = "\n".join("{}  {}".format(hashlib.sha256(package.read(name)).hexdigest(), name)
+                         for name in LINUX_SETUP_FILES).encode("ascii")
+    script = (REPO / "scripts" / LINUX_SETUP_WRAPPER).read_bytes().replace(b"\r\n", b"\n")
+    marker = b"__UEDT_LINUX_SETUP_CHECKSUMS__"
+    if script.count(marker) != 1:
+        raise ValueError("Expected one checksum manifest in the Linux setup wrapper.")
+    package.writestr(LINUX_SETUP_WRAPPER, script.replace(marker, manifest))
 
 
 def write_sidecar(path):
@@ -43,7 +57,7 @@ def pack_linux(stage, temporary, output):
         if stream.read(4) != b"\x7fELF":
             raise ValueError("Expected a Linux portable ELF.")
     archive = temporary / LINUX_ARCHIVE
-    with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+    with tarfile.TarFile.gzopen(str(archive), "w", format=tarfile.USTAR_FORMAT) as tar:
         member = tar.gettarinfo(executable, arcname=executable.name)
         member.uid = member.gid = 0
         member.uname = member.gname = "root"
@@ -55,12 +69,14 @@ def pack_linux(stage, temporary, output):
         package.write(archive, archive.name)
         package.write(temporary / (archive.name + ".sha256"), archive.name + ".sha256")
         for name in ("install-linux-portable.py", "run-linux-portable.sh", "site_values.py",
-                     "operator_error.py", "operator-error.sh", "uedt-update", "uedt-clean-logs"):
+                     "operator_error.py", "operator-error.sh", "uedt-update", "uedt-clean-logs",
+                     "rollout-linux-install.py"):
             script = REPO / "scripts" / name
             info = zipfile.ZipInfo(name)
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | (0o755 if name in ("uedt-update", "uedt-clean-logs") else 0o644)) << 16
             package.writestr(info, script.read_bytes().replace(b"\r\n", b"\n"))
+        write_linux_setup_wrapper(package)
     with zipfile.ZipFile(output) as package:
         if package.testzip() is not None:
             raise ValueError("Linux portable ZIP failed CRC validation.")

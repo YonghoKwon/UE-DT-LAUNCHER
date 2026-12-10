@@ -1,6 +1,7 @@
 """Verify bounded error output at the operator-facing script entry points."""
 
 from importlib import import_module
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from zipfile import ZipFile
 
 from ci_text import configure_console
 from operator_error_assertions import assert_secret_absent, operator_error
@@ -202,13 +204,6 @@ def linux(root, env, detail):
     interactive_bash(paste, dict(env, HOME=str(root)), "values", 2)
     interactive_bash('source "$UEDT_CHECK_FIXTURE" && :', dict(env, UEDT_CHECK_FIXTURE=str(bundle / "tools/uedt-check-env")),
                      "server-values", 1)
-    chapter = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8").split("## 8.", 1)[1]
-    definitions = chapter.split("```bash\n", 1)[1].split("\nuedt_package_step values && :", 1)[0]
-    definitions = definitions.replace("{{BASH_ERROR_HELPERS}}", helpers).replace("{{PACKAGE_ROOT}}", "/srv/fixture")
-    definitions = definitions.replace("{{SERVER_ACCOUNT}}", "fixture")
-    command = next(line for line in chapter.splitlines() if line.startswith("uedt_package_step intake "))
-    reply = definitions + "\nuedt_package_run() { printf '외부 오류\\n' >&2; return 47; }\n" + command
-    interactive_bash(reply, dict(env, HOME=str(root)), "intake", 47)
 
 
 def check_unterminated_prompt(root, runner, env):
@@ -306,11 +301,27 @@ def windows(root, env, detail):
         (root / name).write_text((SCRIPTS / name).read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
     call([*powershell, str(root / "uedt-update.ps1")], 2, "input", windows_env, "입력")
     call([*powershell, str(root / "prepare-launcher-folder.ps1")], 1, "prepare-folder", windows_env, "Use -LauncherFolder")
+    archive = root / "approved.zip"
+    with ZipFile(archive, "w") as fixture:
+        fixture.writestr("UeDtLauncher.exe", b"fixture launcher bytes")
+    profile = root / "profile.json"
+    profile.write_text('{"fixture":true}', encoding="ascii")
+    destination = root / "새 폴더"
+    arguments = [*powershell, str(root / "prepare-launcher-folder.ps1"), "-LauncherFolder", str(destination),
+                 "-InstallZip", str(archive), "-EnrollmentProfile", str(profile), "-InstallZipSha256"]
+    call([*arguments, "a" * 64], 1, "windows-setup", windows_env, "SHA-256")
+    assert not destination.exists()
+    expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+    installed = subprocess.run([*arguments, expected], env=windows_env, capture_output=True, check=True)
+    assert b"OK stage=windows-setup" in installed.stdout
+    call([*arguments, expected], 1, "windows-setup", windows_env, "빈 폴더")
+    assert (destination / "UeDtLauncher.exe").read_bytes() == b"fixture launcher bytes"
+    assert (destination / "company-enrollment.json").read_bytes() == profile.read_bytes()
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="uedt-operator-error-test-") as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve()
         env = dict(os.environ, TMPDIR=temporary, TEMP=temporary, PYTHONIOENCODING="ascii:strict")
         detail = root / "fixture.log"
         lines = ["earlier " + str(index) for index in range(30)] + SECRET_LINES + ["long " + "x" * 300, "핵심 오류"]

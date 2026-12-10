@@ -107,8 +107,18 @@ def launcher_pair(upload, platform):
 
 
 def stage_public_guide_launchers(upload, guide_path):
-    chapter = guide_path.read_text(encoding="utf-8").split("## 1.", 1)[1].split("## 2.", 1)[0]
-    values, stage, *_ = re.findall(r"^\x60\x60\x60bash\n(.*?)\n\x60\x60\x60$", chapter, re.M | re.S)
+    guide = guide_path.read_text(encoding="utf-8")
+    chapter = guide.split("## 1.", 1)[1].split("## 2.", 1)[0]
+    blocks = re.findall(r"^\x60\x60\x60bash\n(.*?)\n\x60\x60\x60$", chapter, re.M | re.S)
+    if "<!-- contents:begin -->" in guide:
+        prepare, values, stage, *_ = blocks
+        assert "UEDT_PREPARE" in prepare and 'rollout-guide.py" stage-launchers ' in stage
+        expected = ("OK stage=prepare", "OK stage=server-values", "OK stage=stage-launchers")
+        commands = (prepare, values, stage)
+    else:
+        values, stage, *_ = blocks
+        expected = ("OK values=",)
+        commands = (values, stage)
     results = []
     for platform in ("windows-x64", "linux-x64"):
         package = "ue-dt-launcher-{}-{}".format(TARGET, platform)
@@ -119,12 +129,12 @@ def stage_public_guide_launchers(upload, guide_path):
             shutil.copyfile(str(guide_path.parent / name), str(folder / name))
         results.append(upload / (package + ".release.json"))
 
-    assert values.startswith("ftp_inbox=/dt/store/ftp-inbox\n")
+    assert "ftp_inbox=/dt/store/ftp-inbox\n" in values
     env = dict(os.environ, TERM="dumb", PS1="R98-GUIDE> ", PS2="MORE> ")
-    paste = (values + "\n" + stage + "\nexit $?").encode("utf-8")
+    paste = ("\n".join(commands) + "\nexit $?").encode("utf-8")
     output = terminal_run(["bash", "--noprofile", "--norc", "-i"],
                           [("R98-GUIDE> ", b"stty -echo"), ("R98-GUIDE> ", paste)], True, env)
-    assert "OK values=" in output, output
+    assert all(marker in output for marker in expected), output
     for metadata in results:
         for name in (metadata.name, metadata.name.replace(".release.json", ".zip")):
             assert digest(upload / name) == digest(guide_path.parent / name), name
