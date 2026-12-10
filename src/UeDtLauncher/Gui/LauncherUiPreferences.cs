@@ -9,6 +9,8 @@ public sealed record LauncherUiPreferences(double TextScale = 1, bool HighContra
     public bool KeepInTray { get; init; } = true;
     public bool AutoApplyLauncherUpdate { get; init; }
     public bool HasSeenTrayNotice { get; init; }
+    public string? VerifiedGeneralLauncherVersion { get; init; }
+    public string? VerifiedDeveloperLauncherVersion { get; init; }
     public int TrayCheckMinutes { get; init; } = 30;
     // Preserve the legacy value when saving other preferences, including for rollback.
     [JsonInclude, JsonPropertyName("autoUpdateInstalledPrograms")]

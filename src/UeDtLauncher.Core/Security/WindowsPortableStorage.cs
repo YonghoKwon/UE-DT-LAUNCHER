@@ -83,6 +83,69 @@ internal static class WindowsPortableStorage
     internal static bool TrustedUpdater(SecurityIdentifier sid, SecurityIdentifier current) =>
         sid.Equals(current) || sid.Equals(Administrators) || sid.Equals(SystemAccount) || sid.Equals(TrustedInstaller);
 
+    internal static FileStream OpenUpdateRegistration(string path)
+    {
+        if (Path.GetPathRoot(path) is not { Length: 3 } root)
+            throw new UnauthorizedAccessException("Update verification requires a local NTFS registration.");
+        var drive = new DriveInfo(root);
+        if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable) ||
+            !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) ||
+            Path.GetRelativePath(root, path).Contains(':'))
+            throw new UnauthorizedAccessException("Update verification requires a local NTFS registration.");
+
+        RuntimeDataPolicy.CheckLinks(path);
+        if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new UnauthorizedAccessException("Update verification requires a regular registration file.");
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new UnauthorizedAccessException();
+        var file = new FileInfo(path);
+        var stream = file.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (!GetFileInformationByHandleEx(stream.SafeFileHandle, 1, out var information, Marshal.SizeOf<StandardInfo>()) ||
+                information.Directory != 0 || information.DeletePending != 0 || information.NumberOfLinks != 1 ||
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new UnauthorizedAccessException("Update verification requires a regular registration with a single name.");
+
+            ValidateUpdateRegistrationAcl(ReadDescriptor(
+                file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)), user);
+
+            // Child creation elsewhere in an ancestor does not permit replacing this
+            // registration. Deleting or changing a containing directory's ACL can.
+            const int ancestorMask = (int)(FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+                FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | FileSystemRights.WriteAttributes)
+                | 0x50000000;
+            for (var parent = file.Directory; parent is not null; parent = parent.Parent)
+            {
+                var parentAcl = ReadDescriptor(parent.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
+                if (parentAcl.Owner is not { } parentOwner || !TrustedUpdater(parentOwner, user) ||
+                    AllowsUntrustedChange(parentAcl, user, ancestorMask))
+                    throw new UnauthorizedAccessException("A containing directory permits unauthorized registration replacement.");
+            }
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static RawSecurityDescriptor ReadDescriptor(FileSystemSecurity acl) =>
+        new(acl.GetSecurityDescriptorBinaryForm(), 0);
+
+    internal static void ValidateUpdateRegistrationAcl(RawSecurityDescriptor acl, SecurityIdentifier user)
+    {
+        if (acl.Owner is not { } owner || !(owner.Equals(user) || owner.Equals(Administrators)) ||
+            AllowsUntrustedChange(acl, user, UpdateWriteMask))
+            throw new UnauthorizedAccessException("The registration owner or write permissions are unsafe.");
+    }
+
+    private static bool AllowsUntrustedChange(RawSecurityDescriptor descriptor, SecurityIdentifier user, int mask) =>
+        descriptor.DiscretionaryAcl is not { } acl || acl.OfType<QualifiedAce>().Any(rule =>
+            rule.AceQualifier == AceQualifier.AccessAllowed && (rule.AceFlags & AceFlags.InheritOnly) == 0 &&
+            (rule.AccessMask & mask) != 0 && !TrustedUpdater(rule.SecurityIdentifier, user));
+
     internal static string AccountName(SecurityIdentifier? sid)
     {
         if (sid is null) return "확인할 수 없음";

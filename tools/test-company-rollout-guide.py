@@ -60,16 +60,16 @@ def package_bash_blocks(package):
     return blocks
 
 
-def fixture(root):
+def fixture(root, version=VERSION):
     for name in guide.ARCHIVES:
         (root / name).write_bytes(name.encode("ascii"))
         (root / (name + ".sha256")).write_bytes(
             "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
-    write_json(root / "BUILD-INFO.json", dict(version=VERSION, sourceCommit=COMMIT))
-    write_json(root / ("ue-dt-launcher-" + VERSION + ".spdx.json"), dict(spdxVersion="SPDX-2.2"))
+    write_json(root / "BUILD-INFO.json", dict(version=version, sourceCommit=COMMIT))
+    write_json(root / ("ue-dt-launcher-" + version + ".spdx.json"), dict(spdxVersion="SPDX-2.2"))
     (root / "prepare-launcher-folder.ps1").write_bytes(b"fixture")
     for platform in ("linux-x64", "windows-x64"):
-        prefix = "ue-dt-launcher-{}-{}".format(VERSION, platform)
+        prefix = "ue-dt-launcher-{}-{}".format(version, platform)
         package = root / (prefix + ".zip")
         suffix = ".exe" if platform == "windows-x64" else ""
         general, developer = "UeDtLauncher" + suffix, "UeDtLauncher.Developer" + suffix
@@ -77,11 +77,26 @@ def fixture(root):
             archive.writestr(general, b"fixture")
             archive.writestr(developer, b"fixture")
             archive.writestr("launcher-build.json", json.dumps(
-                dict(commit=COMMIT, version=VERSION, general=VERSION + "+" + COMMIT, developer=VERSION + "+" + COMMIT)))
+                dict(commit=COMMIT, version=version, general=version + "+" + COMMIT, developer=version + "+" + COMMIT)))
         write_json(root / (prefix + ".release.json"), dict(schemaVersion=1, packageFile=package.name,
                    packageSize=package.stat().st_size, packageSha256=checksums.digest(package),
-                   projectId="ue-dt-launcher", environment="prod", channel="stable", version=VERSION,
+                   projectId="ue-dt-launcher", environment="prod", channel="stable", version=version,
                    platform=platform, entryPoint=general, executablePaths=[developer]))
+
+
+def check_legacy_slot_guide(base):
+    assets = base / "legacy slot assets"
+    assets.mkdir()
+    version = "1.2.0"
+    fixture(assets, version)
+    records = guide.inventory(assets, version, COMMIT)
+    approved = guide.linux_update_hashes(assets, version)
+    assert set(approved.values()) == {hashlib.sha256(b"fixture").hexdigest()}
+    rendered = guide.render(version, "`fixture`", COMMIT, records, linux_hashes=approved)
+    guide.check_guide(rendered, records)
+    for chapter, marker in ((3, "update-check --expect"), (7, "--slot-only")):
+        section = rendered.split("## {}. ".format(chapter), 1)[1].split("## {}. ".format(chapter + 1), 1)[0]
+        assert marker in section and all(digest in section for digest in approved.values())
 
 
 def check_server_discovery(base):
@@ -216,6 +231,48 @@ def check_prepare_tools(base, site_values):
     linked.symlink_to(new_target, target_is_directory=True)
     rejected, _ = prepare("1.1.8")
     assert rejected.returncode and linked.is_symlink() and (new_target / tool.name).read_bytes() == source.read_bytes()
+
+
+def check_legacy_slot_confirmation(base):
+    home = base / "legacy slot home"
+    state_dir = home / "launcher-update-state"
+    state_dir.mkdir(parents=True)
+    launcher = home / "UeDtLauncher"
+    launcher.write_text(
+        '#!/bin/sh\nif [ "$1" = run ]; then exit 0; fi\n'
+        'printf "Unknown command. Use --help to list supported commands.\\n" >&2\nexit 1\n', encoding="ascii")
+    launcher.chmod(0o700)
+    config = home / "launcher.config.json"
+    write_json(config, {})
+    version = "1.2.0"
+    slot = dict(version=version, manifestHash="b" * 64, origin="https://example.invalid")
+    candidate = home / "launcher-versions" / (version + "-" + slot["manifestHash"]) / launcher.name
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >>"$SLOT_CALLS"\n', encoding="ascii")
+    candidate.chmod(0o700)
+    sha = checksums.digest(candidate)
+    approved = {launcher.name: sha, "UeDtLauncher.Developer": sha}
+    attempt = "c" * 32
+    proof = state_dir / (attempt + ".confirmed")
+    write_json(state_dir / "general.json", dict(schema=1, active=slot, acceptedAttempt=attempt))
+    calls = home / "slot-calls"
+    guard = guide.blocks.read_values("linux", version, COMMIT, "values")
+    env = dict(os.environ, HOME=str(home), SLOT_CALLS=str(calls), UEDT_OPERATOR_PARENT="1")
+    for receipt, hashes, diagnostic in (
+        (None, approved, "승인 확인 기록이 없습니다"),
+        (dict(attempt=attempt, slot=dict(slot, manifestHash="d" * 64), pid=100), approved,
+         "활성 슬롯과 승인 확인 기록이 일치하지 않습니다"),
+        (dict(attempt=attempt, slot=slot, pid=100), dict(approved, UeDtLauncher="e" * 64),
+         "승인된 배포본과 다릅니다"),
+    ):
+        if receipt is not None:
+            write_json(proof, receipt)
+        for build_block in (guide.blocks.linux_update, guide.blocks.linux_cleanup):
+            block = build_block(version, COMMIT, hashes).replace(
+                guard, "values=" + shlex.quote(str(launcher) + "\n" + str(config)))
+            result = subprocess.run(["bash", "-c", block], env=env, capture_output=True, encoding="utf-8")
+            assert result.returncode == 1 and not result.stdout and diagnostic in result.stderr, result
+            assert not calls.exists(), "The legacy block executed an unapproved slot executable"
 
 
 def check_linux_blocks(base, public):
@@ -457,6 +514,7 @@ def main():
         assets = built / "assets"
         assets.mkdir(parents=True)
         fixture(assets)
+        check_legacy_slot_guide(base)
         if os.name != "nt":
             check_server_discovery(base)
         args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
@@ -582,6 +640,7 @@ def main():
         public = output.read_text(encoding="utf-8")
         server_hash = checksums.digest(assets / guide.SERVER)
         if os.name != "nt" and os.getuid() != 0:
+            check_legacy_slot_confirmation(base)
             check_linux_blocks(base, public)
             check_server_setup_failures(base, public)
             check_empty_home_pastes(base, public)

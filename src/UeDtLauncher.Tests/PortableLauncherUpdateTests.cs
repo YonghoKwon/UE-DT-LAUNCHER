@@ -965,6 +965,71 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public void WindowsRegistrationCheckRejectsUntrustedFileWritesAndParentReplacement()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        // A shared Temp ancestor can grant another local service write access.
+        // Use the same private profile boundary as a registered Windows PC.
+        using var fixture = new Fixture(root: Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ue-dt-acl-" + Guid.NewGuid().ToString("N")));
+        var folder = Directory.CreateDirectory(Path.Combine(fixture.Root, "등록 폴더"));
+        var file = new FileInfo(Path.Combine(folder.FullName, "launcher.config.json"));
+        File.WriteAllText(file.FullName, "{}");
+        using (var read = WindowsPortableStorage.OpenUpdateRegistration(file.FullName))
+            Assert.Equal((int)'{', read.ReadByte());
+
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var fileSecurity = file.GetAccessControl();
+        var original = fileSecurity.GetSecurityDescriptorBinaryForm();
+        foreach (var right in new[] { FileSystemRights.WriteData, FileSystemRights.Delete,
+                     FileSystemRights.ChangePermissions, FileSystemRights.TakeOwnership })
+        {
+            try
+            {
+                fileSecurity.AddAccessRule(new FileSystemAccessRule(users, right, AccessControlType.Allow));
+                file.SetAccessControl(fileSecurity);
+                Assert.Throws<UnauthorizedAccessException>(ReadRegistration);
+            }
+            finally
+            {
+                fileSecurity.SetSecurityDescriptorBinaryForm(original, AccessControlSections.Access);
+                file.SetAccessControl(fileSecurity);
+            }
+        }
+
+        var directorySecurity = folder.GetAccessControl();
+        var directoryOriginal = directorySecurity.GetSecurityDescriptorBinaryForm();
+        try
+        {
+            directorySecurity.AddAccessRule(new FileSystemAccessRule(users,
+                FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+            folder.SetAccessControl(directorySecurity);
+            Assert.Throws<UnauthorizedAccessException>(ReadRegistration);
+        }
+        finally
+        {
+            directorySecurity.SetSecurityDescriptorBinaryForm(directoryOriginal, AccessControlSections.Access);
+            folder.SetAccessControl(directorySecurity);
+        }
+
+        void ReadRegistration()
+        {
+            if (OperatingSystem.IsWindows())
+                using (WindowsPortableStorage.OpenUpdateRegistration(file.FullName)) { }
+        }
+    }
+
+    [Fact]
+    public void WindowsRegistrationAclAcceptsAdministratorsSidWithReadOnlyRegistrationAccess()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var user = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        var acl = new RawSecurityDescriptor("O:BAG:BAD:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;S-1-5-21-1-2-3-1001)");
+        WindowsPortableStorage.ValidateUpdateRegistrationAcl(acl, user);
+        Assert.Equal("S-1-5-32-544", acl.Owner?.Value);
+    }
+
+    [Fact]
     public void WindowsUpdateReportsAllBlockedFoldersAndLinkWithoutWriting()
     {
         if (!OperatingSystem.IsWindows()) return;

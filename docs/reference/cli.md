@@ -34,6 +34,18 @@ Windows PowerShell의 구조화 파이프 출력은 명령 앞의 `--powershell`
 
 `update-check --expect <버전> --commit <전체 SHA> --config <설정>`은 검증된 활성 portable 실행 파일로 실행합니다. 성공하면 `OK active=… doctor=ok log=…` 한 줄을 출력합니다. 실패하면 종료 코드와 오류 묶음의 조치를 확인하세요. Windows PowerShell 5.1 및 Linux Bash용 확인 명령은 [반영 가이드](../operations/company-update-guide.md#linux와-windows-런처-확인)에 있습니다.
 
+Windows portable은 메인 화면과 트레이의 **업데이트 확인**에서 실행 중인 빌드, 활성 슬롯, 등록 Catalog 연결, 지원 ID를 확인합니다. 지원 담당자는 승인된 활성 EXE의 절대 경로와 승인 버전·전체 SHA, 등록 설정의 절대 경로를 `$active`, `$version`, `$commit`, `$config`에 넣고 Windows PowerShell 5.1에서 같은 검증을 실행할 수 있습니다.
+
+```powershell
+& $active --powershell update-check --expect $version --commit $commit --config $config | ForEach-Object { ConvertFrom-Json $_ }
+```
+
+JSON 한 줄에 `rc`, `stage`, `build`, `slot`, `doctor`, `nextAction`, `supportId`, `log`를 출력합니다. `slot`은 `verified`, `absent`(슬롯 이력이 없는 Windows 기본 런처), `unverified` 중 하나입니다. `doctor`는 `ok`, `attention`(연결 성공과 진단 항목 확인 필요), `failed`, `skipped` 중 하나입니다. `$LASTEXITCODE`는 0 완료, 2 입력 또는 빌드, 3 등록 설정, 4 보호 경로, 5 활성 슬롯, 6 온라인 점검, 7 로그 오류를 나타냅니다.
+
+Windows에서 슬롯 이력이 없으면 `update-check`는 `rc=5`, `slot=absent`, `doctor=skipped`를 반환합니다. 신규 설치 확인은 반영 가이드에서 승인된 실행 파일의 해시, 버전·커밋, 등록 배치 경로를 대조하는 절차를 사용하세요.
+
+Linux의 `update-check --slot-only --expect <버전> --commit <전체 SHA> --config <설정>`은 승인된 활성 슬롯의 로컬 확인에 사용합니다. 성공 출력은 `OK active=… doctor=skipped log=…`입니다. 기존 1.1.5 기본 런처는 활성 경로 조회를 지원하지 않으므로 1.2.0 반영 가이드의 슬롯 확인 블록으로 실행 파일 해시와 경로를 먼저 대조하세요.
+
 `list`, `status`, `install-location show`, `operation status`, `doctor`의 `--output <파일>`은 표준 출력으로 보낼 결과를 UTF-8 파일에 저장하고 저장 위치를 표준 출력에 표시합니다. 읽을 수 있는 설정이 필요합니다. 작업 상태를 파일에 저장할 때는 `--config`를 지정합니다. 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더에서 새 파일 이름을 사용하세요. 오류 메시지는 표준 오류로 나오고 판정은 종료 코드로 확인합니다.
 
 `doctor --online`의 JSON `launcherUpdate`에는 현재 사용자·부트스트랩 폴더·에디션·설정의 마지막 확인이 들어 있습니다. `checkedUtc`, `result`, `reason`과 해당하는 경우 `httpStatus`를 출력합니다. 이 항목을 보려면 1.1.2 이상 실행 파일을 사용합니다. 시작이 확인된 슬롯의 `doctor`는 같은 부트스트랩 폴더의 기록을 읽습니다. 이 정보는 조회 시점의 별도 연결 진단 결과 및 종료 코드와 독립적입니다. `fallback`은 새 버전 적용 실패 뒤 이전 버전으로 실행 중인 경우, `not-checked`는 기록이 없는 경우, `unavailable`은 기록을 읽지 못한 경우입니다. `--format text`에도 같은 결과가 표시됩니다. [런처 업데이트 문제 해결](../troubleshooting.md#런처-자동-업데이트)

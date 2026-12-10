@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import hashlib
 from html import escape
 from importlib import import_module
 import json
@@ -142,7 +143,19 @@ def windows_account(values):
     return ps(account) if account else "([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
 
-def render(version, tag, commit, records, site=None):
+def linux_update_hashes(root, version):
+    assets = {}
+    with zipfile.ZipFile(root / ("ue-dt-launcher-{}-linux-x64.zip".format(version))) as archive:
+        for name in ("UeDtLauncher", "UeDtLauncher.Developer"):
+            digest = hashlib.sha256()
+            with archive.open(name) as member:
+                for chunk in iter(lambda: member.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            assets[name] = digest.hexdigest()
+    return assets
+
+
+def render(version, tag, commit, records, site=None, linux_hashes=None):
     if site is not None:
         for section, values in site.items():
             if section == "schemaVersion":
@@ -293,8 +306,8 @@ def render(version, tag, commit, records, site=None):
         "LINUX_VALUES": blocks.values_block("linux", dict(version=version, commit=commit), site["linux"] if site else None),
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
-        "LINUX_UPDATE": blocks.linux_update(version, commit),
-        "LINUX_CLEANUP": blocks.linux_cleanup(version, commit),
+        "LINUX_UPDATE": blocks.linux_update(version, commit, linux_hashes),
+        "LINUX_CLEANUP": blocks.linux_cleanup(version, commit, linux_hashes),
         "WINDOWS_VALUES": "\n\n".join(windows_values),
         "WINDOWS_SETUP_VALUES": "\n\n".join(windows_setup),
         "WINDOWS_UPDATE": TEMPLATE_FIELD.sub(lambda m: {"VERSION": version, "COMMIT": commit}[m[1]], blocks.WINDOWS_UPDATE),
@@ -450,10 +463,11 @@ def main():
     args = parser.parse_args()
     try:
         root = args.assets.resolve(strict=True)
-        require(re.fullmatch(r"1\.1\.(0|[1-9][0-9]*)", args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
+        require(re.fullmatch(r"1\.[12]\.(0|[1-9][0-9]*)", args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
                 "Invalid release version or commit.")
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
+        linux_hashes = linux_update_hashes(root, args.version) if args.version.startswith("1.2.") else None
         generated = {
             "server": {"version": args.version, "sha256": records[SERVER][1]},
             "linux": {"version": args.version, "commit": args.commit},
@@ -463,7 +477,7 @@ def main():
         site, staging = private_inputs(args.site_values, args.private_output, args.private_staging,
                                        args.public_output.resolve(),
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
-        public = render(args.version, label, args.commit, records)
+        public = render(args.version, label, args.commit, records, linux_hashes=linux_hashes)
         public_name = guide_name(args.version)
         private_name = guide_name(args.version, private=True)
         if args.verify_only or args.list_release_assets:
@@ -472,7 +486,8 @@ def main():
             existing = (root / public_name).read_text(encoding="utf-8")
             check_guide(existing, records)
             # A guide generated before its tag existed keeps the truthful 예정 태그 label.
-            allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records))
+            allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records,
+                                      linux_hashes=linux_hashes))
             require(existing in allowed, "Guide content differs from the release inputs.")
             expected_sums = {name: item[1] for name, item in records.items()}
             expected_sums[public_name] = digest(root / public_name)
@@ -482,14 +497,15 @@ def main():
             if site:
                 private_path = staging / private_name
                 require(private_path.is_file() and private_path.resolve(strict=True) == private_path and
-                        private_path.read_text(encoding="utf-8") == render(args.version, label, args.commit, records, site),
+                        private_path.read_text(encoding="utf-8") == render(args.version, label, args.commit, records, site,
+                                                                          linux_hashes),
                         "Company guide content differs from the release inputs.")
             if args.list_release_assets:
                 for name in sorted([*expected_sums, SUMS]):
                     print(name)
             return 0
         if site:
-            private = render(args.version, label, args.commit, records, site)
+            private = render(args.version, label, args.commit, records, site, linux_hashes)
             prepare_private_staging(staging)
             write_new(staging / private_name, private, private=True)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)

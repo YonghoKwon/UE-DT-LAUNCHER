@@ -38,7 +38,8 @@ BASH_INPUT_REDIRECTION = {'<', '<<', '<<-', '<<<', '<&', '<>'}
 BASH_TERMINAL = re.compile(r'/dev/(?:tty[a-zA-Z0-9]*|console|pts/\d+)')
 BASH_INHERITED_INPUT = {'/dev/stdin', '/dev/fd/0', '/proc/self/fd/0', '/proc/thread-self/fd/0'}
 SUBSHELL_RUN = re.compile(
-    r'^\s*"\$launcher" run --no-launch --config "\$config" (?:2>&1|2>>"\$log") \| tee -a -- "\$log"$'
+    r'^\s*"\$launcher" run --no-launch --config "\$config" '
+    r'(?:(?:2>&1|2>>"\$log") \| tee -a -- "\$log"|</dev/null >>"\$log" 2>&1)$'
 )
 
 

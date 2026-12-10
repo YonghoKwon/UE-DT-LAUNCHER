@@ -290,6 +290,7 @@ public sealed partial class MainWindow
             Grid.SetColumnSpan(_serviceLabel, 3);
             grid.Children.Add(AtRow(_serviceLabel, 1));
         }
+        if (LauncherUpdateCheckAvailable) right.Children.Add(LauncherUpdateCheckButton());
         var settings=EnterpriseButton("설정","settings",(_,_)=>SettingsDialog(IsDeveloper),tracked:false,icon:LauncherIconKind.Settings);right.Children.Add(settings);grid.Children.Add(At(right,2));
         return grid;
     }

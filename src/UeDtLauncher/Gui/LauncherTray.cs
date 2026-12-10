@@ -38,6 +38,11 @@ internal sealed class LauncherTray : IDisposable
         var open = new NativeMenuItem("런처 열기");
         var exit = new NativeMenuItem("완전 종료");
         var cleanLogs = new NativeMenuItem("로그 파일 정리");
+        var verifyLauncher = new NativeMenuItem(MainWindow.UpdateCheckLabel);
+        verifyLauncher.Click += (_, _) =>
+        {
+            if (_active && window.LauncherUpdateCheckAvailable && window.OpenFromTray()) window.ShowLauncherUpdateCheck();
+        };
         cleanLogs.Click += async (_, _) => { if (_active) await window.CleanLogsFromTrayAsync(); };
         open.Click += (_, _) => { if (_active) window.OpenFromTray(); };
         _check.Click += async (_, _) => { if (_active) await window.CheckTrayUpdatesAsync(); };
@@ -52,6 +57,7 @@ internal sealed class LauncherTray : IDisposable
         _menu.Items.Add(_work);
         _menu.Items.Add(_check);
         _menu.Items.Add(_launcherUpdate);
+        if (OperatingSystem.IsWindows()) _menu.Items.Add(verifyLauncher);
         _menu.Items.Add(_autoApply);
         _menu.Items.Add(_lastCheck);
         _menu.Items.Add(_updates);
@@ -64,6 +70,7 @@ internal sealed class LauncherTray : IDisposable
             _check.IsEnabled = _active && window.TrayCheckAvailable;
             _autoApply.IsChecked = window.AutoApplyLauncherUpdateEnabled;
             cleanLogs.IsEnabled = _active && window.LogCleanupAvailable;
+            verifyLauncher.IsVisible = window.LauncherUpdateCheckAvailable;
         };
         _icon.Menu = _menu;
         _icon.Clicked += (_, _) => { if (_active) window.OpenFromTray(); };

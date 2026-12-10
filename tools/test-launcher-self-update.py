@@ -5,6 +5,7 @@ import base64
 import ctypes
 from datetime import datetime
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ def wait_for(check, seconds=60):
     raise TimeoutError("Fixture did not reach the expected state")
 
 
-def window_for(executable, *, main_only=False):
+def window_for(executable, *, main_only=False, title=None):
     from ctypes import wintypes
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -52,6 +53,7 @@ def window_for(executable, *, main_only=False):
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
     user.GetWindow.restype = wintypes.HWND
+    user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     found = []
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -61,6 +63,11 @@ def window_for(executable, *, main_only=False):
             return True
         if main_only and user.GetWindow(window, 4):  # GW_OWNER: skip the update-folder dialog.
             return True
+        if title is not None:
+            current_title = ctypes.create_unicode_buffer(512)
+            user.GetWindowTextW(window, current_title, len(current_title))
+            if current_title.value != title:
+                return True
         pid = wintypes.DWORD()
         user.GetWindowThreadProcessId(window, ctypes.byref(pid))
         process = kernel.OpenProcess(0x1000, False, pid.value)
@@ -164,6 +171,11 @@ def main():
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--old", type=Path)
     parser.add_argument("--package-v3", type=Path)
+    parser.add_argument("--legacy-slot-package", type=Path,
+                        help="Exercise the approved 1.1.5 bootstrap, a signed 1.1.7 slot, and the 1.2.0 candidate.")
+    parser.add_argument("--legacy-bootstrap-sha256", help="SHA-256 of the approved extracted 1.1.5 executable.")
+    parser.add_argument("--legacy-ui-evidence", action="store_true",
+                        help="Capture the update reminder and result with the legacy proof on the Windows desktop.")
     parser.add_argument("--ci-reject", type=Path, help="Run only the representative gate with a private startup-exit actor.")
     parser.add_argument("--ci-summary", type=Path, help="Write a fixed-field summary for public CI retention.")
     parser.add_argument("--observe-status", action="store_true", help="Assert status from a bootstrap built with update diagnostics.")
@@ -175,6 +187,8 @@ def main():
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
     parser.add_argument("--legacy-gui-stall", action="store_true", help="Reproduce the prior operating receiver collision.")
     args = parser.parse_args()
+    if args.legacy_ui_evidence and (os.name != "nt" or not args.legacy_slot_package):
+        parser.error("--legacy-ui-evidence requires the Windows legacy slot journey.")
     if args.observe_status and not args.ci_reject:
         parser.error("--observe-status requires the representative proof mode")
     if args.site_zip and not args.company_portable:
@@ -183,7 +197,11 @@ def main():
         parser.error("--site-windows-zip requires the Windows representative proof mode")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
-    if args.ci_reject:
+    if args.legacy_slot_package:
+        if (args.ci_reject or args.ci_summary or args.company_portable or any(historical_options) or
+                not args.legacy_bootstrap_sha256):
+            parser.error("The legacy slot journey requires its own proof mode and the approved bootstrap hash.")
+    elif args.ci_reject:
         if not args.ci_summary or args.company_portable or any(historical_options):
             parser.error("--ci-reject requires --ci-summary and its own proof mode.")
     elif args.company_portable:
@@ -197,7 +215,8 @@ def main():
     windows = os.name == "nt"
     platform = "windows-x64" if windows else "linux-x64"
     suffix = ".exe" if windows else ""
-    portable = root / ("portable '‘’‛" if windows and args.ci_reject else "portable")
+    portable = root / ("portable 확인 '’" if args.legacy_slot_package else
+                       "portable '‘’‛" if windows and args.ci_reject else "portable")
     portable.mkdir()
     launcher = portable / ("UeDtLauncher" + suffix)
     server = args.server.resolve()
@@ -232,6 +251,8 @@ def main():
         return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths if path.is_file()}
 
     baseline_executable = args.bootstrap.resolve()
+    if args.legacy_slot_package and digest(baseline_executable) != args.legacy_bootstrap_sha256:
+        parser.error("The supplied legacy bootstrap does not match the approved release executable.")
     shutil.copy2(args.old.resolve() if args.old else baseline_executable, launcher)
     if args.ci_reject:
         # The temp directory already exists and inherits its ACL, like the user's
@@ -524,6 +545,191 @@ def main():
         assert build().split("+", 1)[0] == active_version
         return confirmed
 
+    def legacy_slot_journey():
+        baseline_sha = digest(launcher)
+        first_package = args.legacy_slot_package.resolve()
+        second_package = args.package_v2.resolve()
+        assert old.startswith("1.1.5+") and package_fields(first_package)["version"] == "1.1.7"
+        assert package_fields(second_package)["version"] == "1.2.0"
+        with zipfile.ZipFile(second_package / package_fields(second_package)["packageFile"]) as archive:
+            commit = json.loads(archive.read("launcher-build.json"))["commit"]
+            hashes = {name: hashlib.sha256(archive.read(name)).hexdigest()
+                      for name in (launcher.name, "UeDtLauncher.Developer" + suffix)}
+
+        def activate(version):
+            start()
+            wait_for(lambda: (state().get("active") or {}).get("version") == version and
+                     state().get("pending") is None and state().get("trial") is None)
+            assert state()["acceptedAttempt"]
+            active = slot(version)
+            if windows:
+                close_window(active, main_only=True)
+                assert launches[-1].wait(15) == 0
+            return active
+
+        nonlocal service
+        stop_server(service)
+        assert publish_ftp(first_package) == "1.1.7"
+        service = start_server()
+        wait_for(server_ready)
+        gate_cycle("1.1.7", old, launcher)
+        previous = activate("1.1.7")
+        assert build().startswith("1.1.7+") and digest(launcher) == baseline_sha
+        if not windows:
+            unknown = run(launcher, "--active-launcher-path", "--config", config, expected=1, capture_result=True)
+            assert not unknown.stdout and "Unknown command." in unknown.stderr
+        stop_server(service)
+        assert publish_ftp(second_package) == "1.2.0"
+        service = start_server()
+        wait_for(server_ready)
+
+        if windows:
+            gate_cycle("1.2.0", build(), previous)
+            active = activate("1.2.0")
+            ps = (
+                "$active = $env:UEDT_FIXTURE_ACTIVE; $version = '1.2.0'; "
+                "$commit = $env:UEDT_FIXTURE_COMMIT; $config = $env:UEDT_FIXTURE_CONFIG\n"
+                "[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(949)\n"
+                "& $active --powershell update-check --expect $version --commit $commit --config $config | "
+                "ForEach-Object { ConvertFrom-Json $_ | ConvertTo-Json -Compress }\n"
+                "$rc = $LASTEXITCODE; if ([Console]::OutputEncoding.CodePage -ne 949) { exit 92 }; exit $rc"
+            )
+            inputs = dict(UEDT_FIXTURE_ACTIVE=str(active), UEDT_FIXTURE_COMMIT=commit, UEDT_FIXTURE_CONFIG=str(config))
+            checked = run_windows_powershell(ps, inputs)
+            assert checked.returncode == 0, (checked.returncode, checked.stdout, checked.stderr)
+            report = json.loads(checked.stdout.decode("cp949"))
+            assert report["rc"] == 0 and report["slot"] == "verified" and report["doctor"] == "ok"
+            assert report["build"] == "1.2.0+" + commit and report["supportId"] in report["log"]
+            assert Path(report["log"]).is_file()
+            bad = run_windows_powershell(ps, dict(inputs, UEDT_FIXTURE_COMMIT="0" * 40))
+            assert bad.returncode == 2 and json.loads(bad.stdout.decode("cp949"))["stage"] == "input", bad
+            link = config.with_suffix(".alias.json")
+            os.link(config, link)
+            try:
+                bad = run_windows_powershell(ps, inputs)
+                assert bad.returncode == 4 and json.loads(bad.stdout.decode("cp949"))["stage"] == "path", bad
+            finally:
+                link.unlink()
+            if args.legacy_ui_evidence:
+                verify_update_check_window(active)
+        else:
+            blocks = import_module("rollout-guide-blocks")
+            guard = blocks.read_values("linux", "1.2.0", commit, "values")
+
+            def paste(block, base=launcher, expected=0):
+                value = "values=" + shlex.quote(str(base) + "\n" + str(config))
+                result = subprocess.run(["bash", "-c", block.replace(guard, value)],
+                                        input="n\n", env=env, cwd=portable, encoding="utf-8",
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+                assert result.returncode == expected, result
+                return result
+
+            verified = paste(blocks.linux_update("1.2.0", commit, hashes))
+            assert verified.stdout.splitlines()[-1].startswith("OK active=1.2.0 doctor=ok log="), verified
+            active = slot("1.2.0")
+            cleanup = blocks.linux_cleanup("1.2.0", commit, hashes)
+            paste(cleanup)
+            fresh = root / "fresh"
+            fresh.mkdir()
+            shutil.copy2(active, fresh / launcher.name)
+            absent = run(fresh / launcher.name, "--active-launcher-path", "--config", config,
+                         expected=8, capture_result=True)
+            assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
+            paste(cleanup, base=fresh / launcher.name)
+            modern = root / "modern"
+            modern.mkdir()
+            shutil.copy2(active, modern / launcher.name)
+            for tree in ("launcher-versions", "launcher-update-state"):
+                shutil.copytree(portable / tree, modern / tree)
+            paste(cleanup, base=modern / launcher.name)
+            original = state_file.read_bytes()
+            try:
+                write(state_file, dict(state(), acceptedAttempt=None))
+                rejected = paste(cleanup, expected=1)
+                assert "승인된 활성 슬롯이 없습니다" in rejected.stderr
+            finally:
+                state_file.write_bytes(original)
+            marker = state_file.parent / (state()["acceptedAttempt"] + ".confirmed")
+            original_confirmation = marker.read_bytes()
+            original_confirmation_mode = marker.stat().st_mode & 0o777
+            marker.unlink()
+            try:
+                rejected = paste(cleanup, expected=1)
+                assert not rejected.stdout and "승인 확인 기록이 없습니다" in rejected.stderr
+                write(marker, dict(json.loads(original_confirmation), pid=0))
+                rejected = paste(cleanup, expected=1)
+                assert not rejected.stdout and "활성 슬롯과 승인 확인 기록이 일치하지 않습니다" in rejected.stderr
+            finally:
+                marker.write_bytes(original_confirmation)
+                marker.chmod(original_confirmation_mode)
+            with active.open("ab") as stream:
+                stream.write(b"fixture tampering")
+            rejected = paste(cleanup, expected=1)
+            assert "승인된 배포본과 다릅니다" in rejected.stderr
+
+        assert digest(launcher) == baseline_sha and hash_files(protected) == protected_before
+        assert state()["active"]["version"] == "1.2.0" and state()["previous"]["version"] == "1.1.7"
+        write(root / "summary.json", {"platform": platform, "bootstrap": old, "bootstrapSha256": baseline_sha,
+              "previousVersion": "1.1.7", "activeVersion": "1.2.0", "activeCommit": commit,
+              "activeApprovedSha256": hashes[launcher.name], "onlineVerified": True, "protectedFilesUnchanged": True})
+        print("PASS approved 1.1.5 bootstrap preserved, signed 1.1.7 to 1.2.0 applied and verified")
+
+    def verify_update_check_window(active):
+        from ctypes import wintypes
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        capture = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class WindowCapture {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct Rectangle { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rectangle rect);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+}
+'@
+$handle = [IntPtr]::new([long]$env:UEDT_CAPTURE_WINDOW)
+$rect = New-Object WindowCapture+Rectangle
+if (![WindowCapture]::GetWindowRect($handle, [ref]$rect)) { exit 83 }
+$bitmap = [Drawing.Bitmap]::new(($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top))
+try {
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $dc = $graphics.GetHdc()
+        try { if (![WindowCapture]::PrintWindow($handle, $dc, 2)) { exit 84 } } finally { $graphics.ReleaseHdc($dc) }
+    } finally { $graphics.Dispose() }
+    $bitmap.Save($env:UEDT_CAPTURE_PATH, [Drawing.Imaging.ImageFormat]::Png)
+} finally { $bitmap.Dispose() }
+"""
+
+        def save(window, name):
+            path = root / (name + ".png")
+            result = run_windows_powershell(capture, dict(UEDT_CAPTURE_WINDOW=str(window), UEDT_CAPTURE_PATH=str(path)))
+            assert result.returncode == 0 and path.stat().st_size > 3000, (result.returncode, result.stderr)
+
+        preference = prefs / "ui-preferences.json"
+        start()
+        main_window = wait_for(lambda: window_for(active, main_only=True))
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(main_window, ctypes.byref(pid))
+        assert not json.loads(preference.read_text(encoding="utf-8-sig")).get("verifiedGeneralLauncherVersion")
+        save(main_window, "update-reminder")
+        invoke_update_folder_button(pid.value, "launcher-update-check")
+        dialog = wait_for(lambda: window_for(active, title="업데이트 확인"))
+        wait_for(lambda: json.loads(preference.read_text(encoding="utf-8-sig")).get("verifiedGeneralLauncherVersion") == "1.2.0")
+        save(dialog, "update-result")
+        invoke_update_folder_button(pid.value, "dialog-cancel")
+        close_window(active, main_only=True)
+        assert launches[-1].wait(15) == 0
+        start()
+        main_window = wait_for(lambda: window_for(active, main_only=True))
+        save(main_window, "update-reopened")
+        close_window(active, main_only=True)
+        assert launches[-1].wait(15) == 0
+
     def site_activation(expected, package):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
@@ -676,6 +882,9 @@ def main():
         protected_before = hash_files(protected)
         assert any(path.suffix == ".keycred" for path in protected)
         assert any(path.name == entry for path in protected)
+        if args.legacy_slot_package:
+            legacy_slot_journey()
+            return
         if args.ci_reject:
             second_package = args.package_v2.resolve()
             fields = package_fields(second_package)
@@ -772,6 +981,13 @@ def main():
             absent = run(fresh_launcher, "--active-launcher-path", "--config", config,
                          expected=8, capture_result=True)
             assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
+            if windows:
+                copied_build = run(fresh_launcher, "update-check", "--expect", second, "--commit", commit,
+                                   "--config", config, expected=5, directory=fresh).strip()
+                assert copied_build.startswith(prefix), copied_build
+                copied_log = Path(copied_build.removeprefix(prefix)).read_text(encoding="utf-8")
+                assert "update-check rc=5 slot=absent doctor=skipped" in copied_log
+                print("PASS matching Windows executable outside the registered slot cannot confirm the update")
             # A first Catalog query can save its trust receipt before any slot ever exists.
             trust = fresh / "launcher-update-state" / "general"
             trust.mkdir(parents=True)
