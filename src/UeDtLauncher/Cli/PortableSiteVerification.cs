@@ -76,10 +76,11 @@ public static partial class Program
             var bootstrap = slot is null ? executable : Path.Combine(slot.Bootstrap, Path.GetFileName(executable));
             var rc = slot is not null || OperatingSystem.IsWindows() && !slotOnly
                 ? await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log, executable,
-                    slotOnly, allowNoSlot: slot is null, cancellationToken: cancellationToken,
+                    slotOnly, cancellationToken: cancellationToken,
                     slotStatus: state => slotState = state, doctorStatus: (state, next) => (online, action) = (state, next))
                 : 5;
-            if (slot is null && rc == 5) await log.WriteLineAsync("확인된 활성 슬롯에서 실행하세요.");
+            if (slot is null && rc == 5 && slotState != "absent")
+                await log.WriteLineAsync("확인된 활성 슬롯에서 실행하세요.");
             await log.WriteLineAsync($"update-check rc={rc} slot={slotState} doctor={online}");
             return new(rc, slotState, online, slotState == "verified" ? version : null, action, id, logPath);
         }
@@ -118,7 +119,7 @@ public static partial class Program
 
     private static async Task<int> CheckPortableSiteAsync(string bootstrap, string configPath, string version,
         string commit, bool verify, TextWriter diagnostics, string? invokedSlot = null, bool slotOnly = false,
-        bool allowNoSlot = false, CancellationToken cancellationToken = default, Action<string>? slotStatus = null,
+        CancellationToken cancellationToken = default, Action<string>? slotStatus = null,
         Action<string, string?>? doctorStatus = null)
     {
         var stage = 3;
@@ -171,30 +172,32 @@ public static partial class Program
                     return stage;
                 }
                 var active = state.Active;
-                var noSlot = allowNoSlot && active is null && update.HasNoSlotHistory();
-                if (!noSlot && (active is null || active.Version != version))
+                if (OperatingSystem.IsWindows() && active is null && update.HasNoSlotHistory())
+                {
+                    slotStatus?.Invoke("absent");
+                    diagnostics.WriteLine("활성 슬롯이 없습니다. 승인 해시가 있는 신규 배치 확인 절차를 사용하세요.");
+                    return stage;
+                }
+                if (active is null || active.Version != version)
                 {
                     diagnostics.WriteLine($"활성 버전이 승인 버전 {version}과 다릅니다.");
                     return stage;
                 }
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 deadline.CancelAfter(TimeSpan.FromMinutes(5));
-                if (active is not null)
+                if (!update.IsCommitted(state.AcceptedAttempt ?? "", active) ||
+                    invokedSlot is not null && !SafePath.FileSystemComparer.Equals(invokedSlot, update.Executable(active)))
                 {
-                    if (!update.IsCommitted(state.AcceptedAttempt ?? "", active) ||
-                        invokedSlot is not null && !SafePath.FileSystemComparer.Equals(invokedSlot, update.Executable(active)))
-                    {
-                        diagnostics.WriteLine("활성 슬롯의 승인 기록 또는 실행 파일이 일치하지 않습니다.");
-                        return stage;
-                    }
-                    var build = await update.VerifySlotAsync(config, active, deadline.Token);
-                    if (build.Commit != commit)
-                    {
-                        diagnostics.WriteLine("활성 슬롯의 커밋이 승인 커밋과 다릅니다.");
-                        return stage;
-                    }
+                    diagnostics.WriteLine("활성 슬롯의 승인 기록 또는 실행 파일이 일치하지 않습니다.");
+                    return stage;
                 }
-                slotStatus?.Invoke(noSlot ? "absent" : "verified");
+                var build = await update.VerifySlotAsync(config, active, deadline.Token);
+                if (build.Commit != commit)
+                {
+                    diagnostics.WriteLine("활성 슬롯의 커밋이 승인 커밋과 다릅니다.");
+                    return stage;
+                }
+                slotStatus?.Invoke("verified");
                 if (slotOnly) return 0;
 
                 stage = 6;
@@ -212,8 +215,7 @@ public static partial class Program
                 doctorStatus?.Invoke("ok", null);
                 var final = update.ReadState();
                 if (final.Active != active ||
-                    final.AcceptedAttempt != state.AcceptedAttempt || final.Pending is not null || final.Trial is not null ||
-                    noSlot && !update.HasNoSlotHistory())
+                    final.AcceptedAttempt != state.AcceptedAttempt || final.Pending is not null || final.Trial is not null)
                 {
                     slotStatus?.Invoke("unverified");
                     diagnostics.WriteLine("온라인 점검 중 활성 슬롯 또는 준비 상태가 바뀌었습니다.");

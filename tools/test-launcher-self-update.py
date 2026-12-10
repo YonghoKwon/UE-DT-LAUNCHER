@@ -649,6 +649,19 @@ def main():
                 assert "승인된 활성 슬롯이 없습니다" in rejected.stderr
             finally:
                 state_file.write_bytes(original)
+            marker = state_file.parent / (state()["acceptedAttempt"] + ".confirmed")
+            original_confirmation = marker.read_bytes()
+            original_confirmation_mode = marker.stat().st_mode & 0o777
+            marker.unlink()
+            try:
+                rejected = paste(cleanup, expected=1)
+                assert not rejected.stdout and "승인 확인 기록이 없습니다" in rejected.stderr
+                write(marker, dict(json.loads(original_confirmation), pid=0))
+                rejected = paste(cleanup, expected=1)
+                assert not rejected.stdout and "활성 슬롯과 승인 확인 기록이 일치하지 않습니다" in rejected.stderr
+            finally:
+                marker.write_bytes(original_confirmation)
+                marker.chmod(original_confirmation_mode)
             with active.open("ab") as stream:
                 stream.write(b"fixture tampering")
             rejected = paste(cleanup, expected=1)
@@ -968,6 +981,13 @@ try {
             absent = run(fresh_launcher, "--active-launcher-path", "--config", config,
                          expected=8, capture_result=True)
             assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
+            if windows:
+                copied_build = run(fresh_launcher, "update-check", "--expect", second, "--commit", commit,
+                                   "--config", config, expected=5, directory=fresh).strip()
+                assert copied_build.startswith(prefix), copied_build
+                copied_log = Path(copied_build.removeprefix(prefix)).read_text(encoding="utf-8")
+                assert "update-check rc=5 slot=absent doctor=skipped" in copied_log
+                print("PASS matching Windows executable outside the registered slot cannot confirm the update")
             # A first Catalog query can save its trust receipt before any slot ever exists.
             trust = fresh / "launcher-update-state" / "general"
             trust.mkdir(parents=True)

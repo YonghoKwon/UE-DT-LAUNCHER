@@ -42,6 +42,8 @@ Windows portable은 메인 화면과 트레이의 **업데이트 확인**에서 
 
 JSON 한 줄에 `rc`, `stage`, `build`, `slot`, `doctor`, `nextAction`, `supportId`, `log`를 출력합니다. `slot`은 `verified`, `absent`(슬롯 이력이 없는 Windows 기본 런처), `unverified` 중 하나입니다. `doctor`는 `ok`, `attention`(연결 성공과 진단 항목 확인 필요), `failed`, `skipped` 중 하나입니다. `$LASTEXITCODE`는 0 완료, 2 입력 또는 빌드, 3 등록 설정, 4 보호 경로, 5 활성 슬롯, 6 온라인 점검, 7 로그 오류를 나타냅니다.
 
+Windows에서 슬롯 이력이 없으면 `update-check`는 `rc=5`, `slot=absent`, `doctor=skipped`를 반환합니다. 신규 설치 확인은 반영 가이드에서 승인된 실행 파일의 해시, 버전·커밋, 등록 배치 경로를 대조하는 절차를 사용하세요.
+
 Linux의 `update-check --slot-only --expect <버전> --commit <전체 SHA> --config <설정>`은 승인된 활성 슬롯의 로컬 확인에 사용합니다. 성공 출력은 `OK active=… doctor=skipped log=…`입니다. 기존 1.1.5 기본 런처는 활성 경로 조회를 지원하지 않으므로 1.2.0 반영 가이드의 슬롯 확인 블록으로 실행 파일 해시와 경로를 먼저 대조하세요.
 
 `list`, `status`, `install-location show`, `operation status`, `doctor`의 `--output <파일>`은 표준 출력으로 보낼 결과를 UTF-8 파일에 저장하고 저장 위치를 표준 출력에 표시합니다. 읽을 수 있는 설정이 필요합니다. 작업 상태를 파일에 저장할 때는 `--config`를 지정합니다. 설정, 설치, 상태, 자격 증명 폴더 바깥의 기존 폴더에서 새 파일 이름을 사용하세요. 오류 메시지는 표준 오류로 나오고 판정은 종료 코드로 확인합니다.

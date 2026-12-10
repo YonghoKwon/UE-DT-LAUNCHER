@@ -177,6 +177,7 @@ def read_values(name, version, fingerprint, variable):
 
 LINUX_APPROVED_SLOT = r"""import hashlib, json, os, re, stat, subprocess, sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 base, config, version, general_sha, developer_sha = sys.argv[1:]
 base = Path(base)
@@ -217,18 +218,36 @@ try:
             sys.stderr.buffer.write(result.stderr)
             sys.exit(result.returncode if result.returncode > 0 else 1)
         print("구형 기본 런처(rc 1) · 승인된 활성 슬롯을 확인합니다.", file=sys.stderr)
-    marker = base.parent / "launcher-update-state" / (profile + ".json")
+    state_dir = base.parent / "launcher-update-state"
+    marker = state_dir / (profile + ".json")
     with checked_file(marker) as stream:
         state_bytes = stream.read(1024 * 1024 + 1)
     if len(state_bytes) > 1024 * 1024:
         fail("슬롯 상태 파일 크기를 확인하세요.")
     state = json.loads(state_bytes.decode("utf-8"), object_pairs_hook=unique_object)
     slot = state.get("active")
-    if (state.get("schema") != 1 or state.get("pending") is not None or state.get("trial") is not None or
-            not re.fullmatch(r"[a-f0-9]{32}", state.get("acceptedAttempt") or "") or
+    attempt = state.get("acceptedAttempt")
+    if (type(state.get("schema")) is not int or state["schema"] != 1 or
+            state.get("pending") is not None or state.get("trial") is not None or
+            not re.fullmatch(r"[a-f0-9]{32}", attempt or "") or
             not isinstance(slot, dict) or slot.get("version") != version or
             not re.fullmatch(r"[a-f0-9]{64}", slot.get("manifestHash") or "")):
         fail("승인된 활성 슬롯이 없습니다. 같은 등록으로 런처를 다시 시작하세요.")
+    origin = urlsplit(slot.get("origin") or "")
+    if origin.scheme not in ("http", "https") or not origin.netloc:
+        fail("활성 슬롯의 서버 출처를 확인하세요.")
+    try:
+        with checked_file(state_dir / (attempt + ".confirmed")) as stream:
+            proof_bytes = stream.read(4097)
+    except FileNotFoundError:
+        fail("활성 슬롯의 승인 확인 기록이 없습니다. 같은 등록으로 런처를 다시 시작하세요.")
+    if len(proof_bytes) > 4096:
+        fail("활성 슬롯의 승인 확인 기록 크기를 확인하세요.")
+    proof = json.loads(proof_bytes.decode("utf-8"), object_pairs_hook=unique_object)
+    pid = proof.get("pid")
+    if (type(pid) is not int or not 0 < pid <= 2147483647 or proof.get("attempt") != attempt or
+            proof.get("slot") != slot):
+        fail("활성 슬롯과 승인 확인 기록이 일치하지 않습니다.")
     candidate = base.parent / "launcher-versions" / (version + "-" + slot["manifestHash"]) / base.name
     if result.returncode == 0 and result.stdout.decode("utf-8") != str(candidate) + "\n":
         fail("조회 경로와 활성 슬롯 기록이 일치하지 않습니다.")

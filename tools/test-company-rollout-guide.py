@@ -233,6 +233,48 @@ def check_prepare_tools(base, site_values):
     assert rejected.returncode and linked.is_symlink() and (new_target / tool.name).read_bytes() == source.read_bytes()
 
 
+def check_legacy_slot_confirmation(base):
+    home = base / "legacy slot home"
+    state_dir = home / "launcher-update-state"
+    state_dir.mkdir(parents=True)
+    launcher = home / "UeDtLauncher"
+    launcher.write_text(
+        '#!/bin/sh\nif [ "$1" = run ]; then exit 0; fi\n'
+        'printf "Unknown command. Use --help to list supported commands.\\n" >&2\nexit 1\n', encoding="ascii")
+    launcher.chmod(0o700)
+    config = home / "launcher.config.json"
+    write_json(config, {})
+    version = "1.2.0"
+    slot = dict(version=version, manifestHash="b" * 64, origin="https://example.invalid")
+    candidate = home / "launcher-versions" / (version + "-" + slot["manifestHash"]) / launcher.name
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >>"$SLOT_CALLS"\n', encoding="ascii")
+    candidate.chmod(0o700)
+    sha = checksums.digest(candidate)
+    approved = {launcher.name: sha, "UeDtLauncher.Developer": sha}
+    attempt = "c" * 32
+    proof = state_dir / (attempt + ".confirmed")
+    write_json(state_dir / "general.json", dict(schema=1, active=slot, acceptedAttempt=attempt))
+    calls = home / "slot-calls"
+    guard = guide.blocks.read_values("linux", version, COMMIT, "values")
+    env = dict(os.environ, HOME=str(home), SLOT_CALLS=str(calls), UEDT_OPERATOR_PARENT="1")
+    for receipt, hashes, diagnostic in (
+        (None, approved, "승인 확인 기록이 없습니다"),
+        (dict(attempt=attempt, slot=dict(slot, manifestHash="d" * 64), pid=100), approved,
+         "활성 슬롯과 승인 확인 기록이 일치하지 않습니다"),
+        (dict(attempt=attempt, slot=slot, pid=100), dict(approved, UeDtLauncher="e" * 64),
+         "승인된 배포본과 다릅니다"),
+    ):
+        if receipt is not None:
+            write_json(proof, receipt)
+        for build_block in (guide.blocks.linux_update, guide.blocks.linux_cleanup):
+            block = build_block(version, COMMIT, hashes).replace(
+                guard, "values=" + shlex.quote(str(launcher) + "\n" + str(config)))
+            result = subprocess.run(["bash", "-c", block], env=env, capture_output=True, encoding="utf-8")
+            assert result.returncode == 1 and not result.stdout and diagnostic in result.stderr, result
+            assert not calls.exists(), "The legacy block executed an unapproved slot executable"
+
+
 def check_linux_blocks(base, public):
     home = base / "linux guide home"
     home.mkdir(mode=0o700)
@@ -598,6 +640,7 @@ def main():
         public = output.read_text(encoding="utf-8")
         server_hash = checksums.digest(assets / guide.SERVER)
         if os.name != "nt" and os.getuid() != 0:
+            check_legacy_slot_confirmation(base)
             check_linux_blocks(base, public)
             check_server_setup_failures(base, public)
             check_empty_home_pastes(base, public)
