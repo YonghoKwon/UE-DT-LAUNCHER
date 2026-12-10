@@ -357,8 +357,8 @@ $UedtSetup = @{{
             "$UedtInstalled = $null",
             guarded_setup,
             ("$UedtInstalled = & $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAccount $UedtSetup.Account "
-             "-InstallZip (Join-Path $UedtSetup.Upload 'launcher-win-x64.zip') -InstallZipSha256 '{}' "
-             "-EnrollmentProfile (Join-Path $UedtSetup.Upload 'company-enrollment.json') -PassThru").format(windows_sha),
+             "-InstallZip (Join-Path $UedtSetup.Upload 'launcher-win-x64.zip') -InstallZipSha256 '{}' -ApprovedBuild '{}+{}' "
+             "-EnrollmentProfile (Join-Path $UedtSetup.Upload 'company-enrollment.json') -PassThru").format(windows_sha, version, commit),
         ))
     substitutions["WINDOWS_START_STEP"] = blocks.windows_setup_step(
         "windows-start", "같은 PC의 승인 ZIP 배치 성공과 실행 파일을 확인하세요.", (

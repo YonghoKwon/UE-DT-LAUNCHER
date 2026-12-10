@@ -1,14 +1,18 @@
 using System.Globalization;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
 
 public static partial class Program
 {
-    private static bool MatchesUpdateBuild(string version, string commit) =>
+    private static bool ValidUpdateBuild(string version, string commit) =>
         Version.TryParse(version, out var parsed) && parsed.Build >= 0 && parsed.Revision < 0 &&
-        parsed.ToString() == version && Regex.IsMatch(commit, @"\A[a-f0-9]{40}\z") &&
+        parsed.ToString() == version && Regex.IsMatch(commit, @"\A[a-f0-9]{40}\z");
+
+    private static bool MatchesUpdateBuild(string version, string commit) =>
         LauncherBuildInfo.Version == version + "+" + commit;
 
     private static async Task<int> RunUpdateCheckAsync(string[] args)
@@ -35,15 +39,16 @@ public static partial class Program
         }
         else
         {
+            var target = result.Slot == "base" ? "base" : "active";
             MachineStdout().WriteLine(result.ExitCode == 0
-                ? $"OK active={result.ActiveVersion ?? "-"} doctor={result.Doctor} log={result.LogPath}"
+                ? $"OK {target}={result.CheckedVersion ?? "-"} doctor={result.Doctor} log={result.LogPath}"
                 : $"FAIL stage={result.Stage} rc={result.ExitCode} log={result.LogPath}");
         }
         return result.ExitCode;
     }
 
     internal sealed record UpdateCheckResult(int ExitCode, string Slot = "unverified", string Doctor = "skipped",
-        string? ActiveVersion = null, string? NextAction = null, string? SupportId = null, string LogPath = "-")
+        string? CheckedVersion = null, string? NextAction = null, string? SupportId = null, string LogPath = "-")
     {
         internal string Stage => ExitCode switch
         {
@@ -51,12 +56,21 @@ public static partial class Program
         };
     }
 
-    internal static async Task<UpdateCheckResult> VerifyCurrentUpdateAsync(string configPath, string version, string commit,
+    internal static async Task<UpdateCheckResult> VerifyCurrentUpdateAsync(string configPath, string? version = null, string? commit = null,
         bool slotOnly = false, CancellationToken cancellationToken = default)
     {
-        if (!Path.IsPathFullyQualified(configPath) || !MatchesUpdateBuild(version, commit) ||
+        // The UI has no operator-supplied expectation. Signed slot data and the
+        // Windows placement receipt are checked independently by the verifier.
+        var runningBuild = LauncherBuildInfo.Version.Split('+', 2);
+        version ??= runningBuild[0];
+        commit ??= runningBuild.Length == 2 ? runningBuild[1] : "";
+        if (!Path.IsPathFullyQualified(configPath) || !ValidUpdateBuild(version, commit) ||
             Environment.ProcessPath is not { } executable)
             return new(2);
+
+        var slot = LauncherSlotPaths.Find(Path.GetDirectoryName(executable)!);
+        var windowsBase = slot is null && OperatingSystem.IsWindows() && !slotOnly;
+        if (!windowsBase && !MatchesUpdateBuild(version, commit)) return new(2);
 
         var id = Guid.NewGuid().ToString("N");
         var logPath = "-";
@@ -72,9 +86,8 @@ public static partial class Program
             using var log = new StreamWriter(OperatingSystem.IsWindows() ? WindowsPortableStorage.CreatePrivateLog(logPath) :
                 new FileStream(logPath, logOptions));
             await log.WriteLineAsync($"update-check utc={DateTimeOffset.UtcNow:O} build={LauncherBuildInfo.Version} supportId={id}");
-            var slot = LauncherSlotPaths.Find(Path.GetDirectoryName(executable)!);
             var bootstrap = slot is null ? executable : Path.Combine(slot.Bootstrap, Path.GetFileName(executable));
-            var rc = slot is not null || OperatingSystem.IsWindows() && !slotOnly
+            var rc = slot is not null || windowsBase
                 ? await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log, executable,
                     slotOnly, cancellationToken: cancellationToken,
                     slotStatus: state => slotState = state, doctorStatus: (state, next) => (online, action) = (state, next))
@@ -82,7 +95,7 @@ public static partial class Program
             if (slot is null && rc == 5 && slotState != "absent")
                 await log.WriteLineAsync("확인된 활성 슬롯에서 실행하세요.");
             await log.WriteLineAsync($"update-check rc={rc} slot={slotState} doctor={online}");
-            return new(rc, slotState, online, slotState == "verified" ? version : null, action, id, logPath);
+            return new(rc, slotState, online, slotState is "verified" or "base" ? version : null, action, id, logPath);
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
         {
@@ -109,7 +122,8 @@ public static partial class Program
     {
         if (args is not [var bootstrap, var configPath, var version, var commit] ||
             !Path.IsPathFullyQualified(bootstrap) || !Path.IsPathFullyQualified(configPath) ||
-            !MatchesUpdateBuild(version, commit) || LauncherBuildInfo.Edition != LauncherEdition.General)
+            !ValidUpdateBuild(version, commit) || !MatchesUpdateBuild(version, commit) ||
+            LauncherBuildInfo.Edition != LauncherEdition.General)
             return 2;
 
         var rc = await CheckPortableSiteAsync(bootstrap, configPath, version, commit, verify, Console.Error);
@@ -118,7 +132,7 @@ public static partial class Program
     }
 
     private static async Task<int> CheckPortableSiteAsync(string bootstrap, string configPath, string version,
-        string commit, bool verify, TextWriter diagnostics, string? invokedSlot = null, bool slotOnly = false,
+        string commit, bool verify, TextWriter diagnostics, string? invokedExecutable = null, bool slotOnly = false,
         CancellationToken cancellationToken = default, Action<string>? slotStatus = null,
         Action<string, string?>? doctorStatus = null)
     {
@@ -130,7 +144,7 @@ public static partial class Program
             if (!string.Equals(Path.GetFileName(bootstrap), update.ExecutableName, StringComparison.Ordinal) ||
                 !File.Exists(bootstrap) || LauncherSlotPaths.Find(root) is not null || LauncherUpdateStartup.IsManagedRoot(root))
                 return stage;
-            if (invokedSlot is not null && OperatingSystem.IsLinux())
+            if (invokedExecutable is not null && OperatingSystem.IsLinux())
             {
                 stage = 4;
                 CheckLinuxUpdatePath(bootstrap, configPath);
@@ -154,7 +168,7 @@ public static partial class Program
                     return stage;
                 }
             }
-            if (invokedSlot is not null) stage = 4;
+            if (invokedExecutable is not null) stage = 4;
             using var paths = update.BindProtectedPaths(config, configPath);
             if (!verify) return 0;
             stage = 5;
@@ -166,38 +180,48 @@ public static partial class Program
             using (lease)
             {
                 var state = update.ReadState();
+                var active = state.Active;
+                var noSlotHistory = OperatingSystem.IsWindows() && active is null && state.Pending is null &&
+                    state.Trial is null && update.HasNoSlotHistory();
+                var buildMatches = MatchesUpdateBuild(version, commit);
+                if (!noSlotHistory && !buildMatches) return 2;
                 if (state.Pending is not null || state.Trial is not null)
                 {
                     diagnostics.WriteLine("대기 또는 시험 슬롯이 남아 있습니다. 기본 런처를 다시 시작해 확인하세요.");
                     return stage;
                 }
-                var active = state.Active;
-                if (OperatingSystem.IsWindows() && active is null && update.HasNoSlotHistory())
+                var freshBase = OperatingSystem.IsWindows() && noSlotHistory && !slotOnly && invokedExecutable is not null &&
+                    SafePath.FileSystemComparer.Equals(invokedExecutable, bootstrap) && buildMatches &&
+                    MatchesApprovedWindowsBase(bootstrap, configPath, version, commit);
+                if (noSlotHistory && !freshBase)
                 {
                     slotStatus?.Invoke("absent");
-                    diagnostics.WriteLine("활성 슬롯이 없습니다. 승인 해시가 있는 신규 배치 확인 절차를 사용하세요.");
-                    return stage;
-                }
-                if (active is null || active.Version != version)
-                {
-                    diagnostics.WriteLine($"활성 버전이 승인 버전 {version}과 다릅니다.");
+                    diagnostics.WriteLine("활성 슬롯이 없습니다. 승인 ZIP으로 배치한 기본 런처와 등록 바로가기를 확인하세요.");
                     return stage;
                 }
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 deadline.CancelAfter(TimeSpan.FromMinutes(5));
-                if (!update.IsCommitted(state.AcceptedAttempt ?? "", active) ||
-                    invokedSlot is not null && !SafePath.FileSystemComparer.Equals(invokedSlot, update.Executable(active)))
+                if (!freshBase)
                 {
-                    diagnostics.WriteLine("활성 슬롯의 승인 기록 또는 실행 파일이 일치하지 않습니다.");
-                    return stage;
+                    if (active is null || active.Version != version)
+                    {
+                        diagnostics.WriteLine($"활성 버전이 승인 버전 {version}과 다릅니다.");
+                        return stage;
+                    }
+                    if (!update.IsCommitted(state.AcceptedAttempt ?? "", active) ||
+                        invokedExecutable is not null && !SafePath.FileSystemComparer.Equals(invokedExecutable, update.Executable(active)))
+                    {
+                        diagnostics.WriteLine("활성 슬롯의 승인 기록 또는 실행 파일이 일치하지 않습니다.");
+                        return stage;
+                    }
+                    var build = await update.VerifySlotAsync(config, active, deadline.Token);
+                    if (build.Commit != commit)
+                    {
+                        diagnostics.WriteLine("활성 슬롯의 커밋이 승인 커밋과 다릅니다.");
+                        return stage;
+                    }
                 }
-                var build = await update.VerifySlotAsync(config, active, deadline.Token);
-                if (build.Commit != commit)
-                {
-                    diagnostics.WriteLine("활성 슬롯의 커밋이 승인 커밋과 다릅니다.");
-                    return stage;
-                }
-                slotStatus?.Invoke("verified");
+                slotStatus?.Invoke(freshBase ? "base" : "verified");
                 if (slotOnly) return 0;
 
                 stage = 6;
@@ -215,7 +239,8 @@ public static partial class Program
                 doctorStatus?.Invoke("ok", null);
                 var final = update.ReadState();
                 if (final.Active != active ||
-                    final.AcceptedAttempt != state.AcceptedAttempt || final.Pending is not null || final.Trial is not null)
+                    final.AcceptedAttempt != state.AcceptedAttempt || final.Pending is not null || final.Trial is not null ||
+                    freshBase && !update.HasNoSlotHistory())
                 {
                     slotStatus?.Invoke("unverified");
                     diagnostics.WriteLine("온라인 점검 중 활성 슬롯 또는 준비 상태가 바뀌었습니다.");
@@ -233,6 +258,32 @@ public static partial class Program
         {
             CliErrors.Write(diagnostics, error);
             return stage;
+        }
+    }
+
+    private sealed record WindowsBaseApproval(int SchemaVersion, string Executable, string Build, string Sha256);
+
+    [SupportedOSPlatform("windows")]
+    private static bool MatchesApprovedWindowsBase(string bootstrap, string configPath, string version, string commit)
+    {
+        var root = Path.GetDirectoryName(bootstrap)!;
+        if (!EnrollmentWizard.IsWindowsUserConfiguration(configPath, root)) return false;
+        try
+        {
+            using var receipt = WindowsPortableStorage.OpenUpdateRegistration(Path.Combine(root, "launcher-base-approval.json"));
+            if (receipt.Length is 0 or > 16 * 1024) return false;
+            var approval = JsonSerializer.Deserialize<WindowsBaseApproval>(receipt, JsonFiles.Options);
+            if (approval is not { SchemaVersion: 1 } ||
+                !SafePath.FileSystemComparer.Equals(approval.Executable, bootstrap) ||
+                approval.Build != version + "+" + commit ||
+                !string.Equals(approval.Build, LauncherBuildInfo.Version, StringComparison.Ordinal)) return false;
+
+            using var exe = WindowsPortableStorage.OpenUpdateRegistration(bootstrap);
+            return string.Equals(approval.Sha256, Convert.ToHexString(SHA256.HashData(exe)), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException)
+        {
+            return false;
         }
     }
 

@@ -288,10 +288,11 @@ jobs:
             --developer "$scratch/developer/UeDtLauncher.Developer$suffix" --output "$scratch/replacement"
           site=()
           if [ "$RUNNER_OS" = "Windows" ]; then
+            dotnet publish src/UeDtLauncher -c Release -r "$rid" --self-contained true -p:PublishSingleFile=true -p:LauncherOfficialBuild=true -p:LauncherVersion=1.1.2 -p:SourceRevisionId=1111111111111111111111111111111111111111 -o "$scratch/other-commit"
             export UEDT_SITE_TEST_EXE="$(cygpath -w "$scratch/general/UeDtLauncher.exe")"
             export UEDT_SITE_TEST_ASSETS="$(cygpath -w "$scratch/site-assets")"
             pwsh -NoProfile -Command 'Import-Module ./scripts/WindowsPackaging.psm1; mkdir $env:UEDT_SITE_TEST_ASSETS | Out-Null; New-LauncherPortableArchive $env:UEDT_SITE_TEST_EXE $env:UEDT_SITE_TEST_ASSETS General'
-            site=(--site-windows-zip "$scratch/site-assets/launcher-win-x64.zip")
+            site=(--site-windows-zip "$scratch/site-assets/launcher-win-x64.zip" --windows-other-commit "$scratch/other-commit/UeDtLauncher.exe")
           fi
           python tools/test-launcher-self-update.py --root "$root" \
             --bootstrap "$scratch/baseline/UeDtLauncher$suffix" --package-v2 "$scratch/replacement" \

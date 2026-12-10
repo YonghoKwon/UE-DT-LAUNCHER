@@ -219,6 +219,7 @@ def main():
     parser.add_argument("--company-portable", action="store_true", help="Verify two company builds on Linux with signed update metadata.")
     parser.add_argument("--site-zip", type=Path, help="Exercise the Linux rollout entry point from the approved portable ZIP.")
     parser.add_argument("--site-windows-zip", type=Path, help="Exercise Windows PowerShell 5.1 after real slot activation.")
+    parser.add_argument("--windows-other-commit", type=Path, help="Same-version Windows launcher built from a different commit identity.")
     parser.add_argument("--package-next", type=Path, help="Healthy later package for hardened recovery proof.")
     parser.add_argument("--gui-stall", type=Path, help="Private Windows LauncherUpdateTrialFixture executable.")
     parser.add_argument("--restart-actor", type=Path, help="Private platform LauncherUpdateTrialFixture for rollback cut verification.")
@@ -232,6 +233,8 @@ def main():
         parser.error("--site-zip requires --company-portable")
     if args.site_windows_zip and (os.name != "nt" or not args.ci_reject):
         parser.error("--site-windows-zip requires the Windows representative proof mode")
+    if args.windows_other_commit and not args.site_windows_zip:
+        parser.error("--windows-other-commit requires --site-windows-zip")
     historical_options = (args.old, args.package_v3, args.package_next, args.gui_stall,
                           args.restart_actor, args.legacy_gui_stall)
     if args.legacy_slot_package:
@@ -316,14 +319,22 @@ def main():
     write(server_config, {"root": str(root / "server"), "publicUrl": origin, "listenUrl": origin,
                           "signingKeyPath": str(root / "release.pem"), "policyPath": str(root / "policy.json"),
                           "authenticationMode": "request-signature-v1", "httpUploads": {"enabled": True}})
-    write(root / "policy.json", {"clients": [{"id": "portable", "addresses": ["127.0.0.1/32"],
+    clients = [{"id": "portable", "addresses": ["127.0.0.1/32"],
         "uploadGrants": ["upload:ue-dt-launcher:prod:stable"],
         "grants": [{"projectId": project, "environment": "prod", "channel": "stable"}
-                   for project in ("demo", "ue-dt-launcher")]}]})
+                   for project in ("demo", "ue-dt-launcher")]}]
+    if args.site_windows_zip:
+        clients.append({"id": "fresh-base", "addresses": ["127.0.0.1/32"],
+                        "grants": [{"projectId": "demo", "environment": "prod", "channel": "stable"}]})
+    write(root / "policy.json", {"clients": clients})
     run(launcher, "generate-signing-key", "--private-key", root / "release.pem", "--public-key", root / "release-public.pem")
     run(launcher, "credential", "keygen", "--name", "device", "--key-id", "device-key",
         "--public-out", root / "device.json", "--storage", "portable")
     serve("client-key", "add", "--client", "portable", "--public-key", root / "device.json")
+    if args.site_windows_zip:
+        run(launcher, "credential", "keygen", "--name", "fresh-device", "--key-id", "fresh-device-key",
+            "--public-out", root / "fresh-device.json", "--storage", "portable")
+        serve("client-key", "add", "--client", "fresh-base", "--public-key", root / "fresh-device.json")
     config = portable / "launcher.config.json"
     run(launcher, "sample-config", "--server-url", origin, "--project-id", "demo", "--platform", platform,
         "--deployment-mode", "portable", "--credential-name", "device", "--public-key", root / "release-public.pem",
@@ -739,6 +750,145 @@ def main():
               "activeApprovedSha256": hashes[launcher.name], "onlineVerified": True, "protectedFilesUnchanged": True})
         print("PASS approved 1.1.5 bootstrap preserved, signed 1.1.7 to 1.2.0 applied and verified")
 
+    def verify_fresh_update_check_window(executable, fresh_config, version, revision, approved):
+        preference = prefs / "ui-preferences.json"
+        before = preference.read_bytes()
+        assert read_runtime(preference).get("verifiedGeneralLauncherVersion") is None
+
+        def read_stage():
+            output = run(executable, "doctor", "--summary", "--config", fresh_config, "--format", "json")
+            return json.loads(output)["launcherUpdate"]
+
+        previous_check = read_stage()["checkedUtc"]
+        process = subprocess.Popen([str(executable), "gui", "--config", str(fresh_config)], cwd=executable.parent, env=env)
+        launches.append(process)
+        wait_for(lambda: window_for(executable, main_only=True))
+
+        def initial_stage_finished():
+            stage = read_stage()
+            return stage["reason"] == "no-recommendation" and stage["checkedUtc"] != previous_check
+
+        wait_for(initial_stage_finished)
+        invoke_update_folder_button(process.pid, "launcher-update-check")
+        dialog = wait_for(lambda: window_for(executable, title="업데이트 확인"))
+        result = run_windows_powershell(r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$dialog = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]$env:UEDT_UPDATE_DIALOG))
+$pattern = [Windows.Automation.ValuePattern]::Pattern
+$expected = @($env:UEDT_UPDATE_VERSION, $env:UEDT_UPDATE_COMMIT)
+if ($env:UEDT_UPDATE_APPROVED -eq 'yes') {
+    $expected += @('확인 완료', '신규 설치 · 기본 런처 확인', '온라인 연결 · 성공')
+} else {
+    $expected += @('확인 필요', '활성 슬롯 · 없음 (기본 런처 실행 중)', '온라인 연결 · 미실행')
+}
+$deadline = [DateTime]::UtcNow.AddSeconds(25)
+do {
+    $values = foreach ($item in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.Condition]::TrueCondition)) {
+        $item.Current.Name
+        $value = $null
+        if ($item.TryGetCurrentPattern($pattern, [ref]$value)) { $value.Current.Value }
+    }
+    if (@($expected | Where-Object { $_ -notin $values }).Count -eq 0) {
+        if ($env:UEDT_UPDATE_APPROVED -eq 'no' -and ('확인 완료' -in $values -or '온라인 연결 · 성공' -in $values)) { exit 83 }
+        exit 0
+    }
+    Start-Sleep -Milliseconds 150
+} while ([DateTime]::UtcNow -lt $deadline)
+exit 82
+""", dict(UEDT_UPDATE_DIALOG=str(dialog), UEDT_UPDATE_VERSION=version, UEDT_UPDATE_COMMIT=revision,
+          UEDT_UPDATE_APPROVED="yes" if approved else "no"))
+        assert result.returncode == 0, (result.returncode, result.stderr)
+        if approved:
+            wait_for(lambda: read_runtime(preference).get("verifiedGeneralLauncherVersion") == version)
+        invoke_update_folder_button(process.pid, "dialog-cancel")
+        close_window(executable, main_only=True)
+        assert process.wait(15) == 0
+        assert read_runtime(preference).get("verifiedGeneralLauncherVersion") == (version if approved else None)
+        # Give each substituted executable a blank confirmation state, including
+        # one with the same numeric version as the previously approved build.
+        preference.write_bytes(before)
+
+    def verify_fresh_windows_base(copy, version, commit):
+        directory = root / "approved-fresh-base"
+        profile = root / "fresh-enrollment-profile.json"
+        write(profile, {"fixture": True})  # Placement input only. The test uses its own scoped registration below.
+        archive = args.site_windows_zip.resolve()
+        placed = run_windows_powershell(r"""
+$ErrorActionPreference = 'Stop'
+& $env:UEDT_BASE_PREPARE -LauncherFolder $env:UEDT_BASE_DIRECTORY -InstallZip $env:UEDT_BASE_ARCHIVE `
+    -InstallZipSha256 $env:UEDT_BASE_ZIP_SHA -ApprovedBuild $env:UEDT_BASE_BUILD -EnrollmentProfile $env:UEDT_BASE_PROFILE
+exit $LASTEXITCODE
+""", dict(UEDT_BASE_PREPARE=str(archive.with_name("prepare-launcher-folder.ps1")),
+          UEDT_BASE_DIRECTORY=str(directory), UEDT_BASE_ARCHIVE=str(archive), UEDT_BASE_ZIP_SHA=digest(archive),
+          UEDT_BASE_BUILD=f"{version}+{commit}", UEDT_BASE_PROFILE=str(profile)))
+        assert placed.returncode == 0 and b"OK stage=windows-setup" in placed.stdout, placed
+        executable = directory / launcher.name
+        approval = directory / "launcher-base-approval.json"
+        start_bytes = approval.read_bytes()
+        assert digest(executable) == digest(copy)
+
+        profile_digest = hashlib.sha256((str(directory).upper() + "\ngeneral").encode("utf-8")).hexdigest()
+        registration = Path(os.environ["LOCALAPPDATA"]) / "UE-DT Launcher" / "profiles" / profile_digest / config.name
+        registration.parent.mkdir(parents=True)
+        run(executable, "sample-config", "--server-url", origin, "--project-id", "demo", "--platform", platform,
+            "--deployment-mode", "portable", "--credential-name", "fresh-device", "--public-key", root / "release-public.pem",
+            "--output", registration)
+
+        def check(binary, expected_version, expected_commit, rc, slot_status, doctor):
+            output = run(binary, "--powershell", "update-check", "--expect", expected_version,
+                         "--commit", expected_commit, "--config", registration, expected=rc, directory=binary.parent)
+            result = json.loads(output)
+            assert (result["rc"], result["slot"], result["doctor"]) == (rc, slot_status, doctor), result
+
+        check(executable, version, commit, 0, "base", "ok")
+        checked = run(executable, "update-check", "--expect", version, "--commit", commit,
+                      "--config", registration, directory=directory)
+        assert checked.startswith(f"OK base={version} doctor=ok log=") and len(checked.splitlines()) == 1
+        wrong_commit = ("1" if commit.startswith("0") else "0") + commit[1:]
+        check(executable, "0.0.1", commit, 5, "absent", "skipped")
+        check(executable, version, wrong_commit, 5, "absent", "skipped")
+        shutil.copyfile(approval, copy.with_name(approval.name))
+        check(copy, version, commit, 5, "absent", "skipped")
+        bad_hash = json.loads(start_bytes)
+        bad_hash["sha256"] = "0" * 64
+        try:
+            write(approval, bad_hash)
+            check(executable, version, commit, 5, "absent", "skipped")
+        finally:
+            approval.write_bytes(start_bytes)
+
+        history = directory / "launcher-versions" / "previous-slot"
+        history.mkdir(parents=True)
+        try:
+            check(executable, version, commit, 5, "unverified", "skipped")
+        finally:
+            history.rmdir()
+        verify_fresh_update_check_window(executable, registration, version, commit, approved=True)
+
+        original = executable.with_suffix(".approved-fixture")
+        executable.rename(original)
+        try:
+            substitutions = [baseline_executable]
+            if args.windows_other_commit:
+                substitutions.append(args.windows_other_commit.resolve())
+            for replacement in substitutions:
+                shutil.copyfile(replacement, executable)
+                actual = json.loads(run(executable, "--build-info", directory=directory))["version"]
+                actual_version, actual_commit = actual.split("+", 1)
+                if replacement == baseline_executable:
+                    assert tuple(map(int, actual_version.split("."))) < tuple(map(int, version.split("."))), actual
+                else:
+                    assert actual_version == version and actual_commit != commit, actual
+                verify_fresh_update_check_window(executable, registration, actual_version, actual_commit, approved=False)
+                executable.unlink()
+        finally:
+            if not executable.exists():
+                original.rename(executable)
+        assert approval.read_bytes() == start_bytes
+        print("PASS approved Windows base online, copied executable refused, GUI refuses unapproved builds")
+
     def verify_update_check_window(active):
         from ctypes import wintypes
         user = ctypes.WinDLL("user32", use_last_error=True)
@@ -1052,12 +1202,15 @@ try {
                 assert copied_build.startswith(prefix), copied_build
                 copied_log = Path(copied_build.removeprefix(prefix)).read_text(encoding="utf-8")
                 assert "update-check rc=5 slot=absent doctor=skipped" in copied_log
-                print("PASS matching Windows executable outside the registered slot cannot confirm the update")
+                if args.site_windows_zip:
+                    verify_fresh_windows_base(fresh_launcher, second, commit)
             # A first Catalog query can save its trust receipt before any slot ever exists.
             trust = fresh / "launcher-update-state" / "general"
-            trust.mkdir(parents=True)
-            (trust / "catalog-trust.lock").touch()
-            (trust / "catalog-trust.json").write_text("{}", encoding="ascii")
+            trust.mkdir(parents=True, exist_ok=True)
+            receipt = trust / "catalog-trust.json"
+            if not receipt.exists():
+                (trust / "catalog-trust.lock").touch()
+                receipt.write_text("{}", encoding="ascii")
             absent_with_trust = run(fresh_launcher, "--active-launcher-path", "--config", config,
                                     expected=8, capture_result=True)
             assert not absent_with_trust.stdout and absent_with_trust.stderr.strip() == "launcher-slot-absent"
