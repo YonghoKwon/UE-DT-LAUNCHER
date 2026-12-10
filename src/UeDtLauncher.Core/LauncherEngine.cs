@@ -10,8 +10,7 @@ namespace UeDtLauncher;
 public sealed partial class LauncherEngine : IDisposable
 {
     private readonly LauncherConfig _config;
-    private readonly Lazy<HttpClient> _http;
-    private HttpClient _httpClient => _http.Value;
+    private readonly HttpClient _httpClient;
     private readonly DistributionReadRetry _readRetry;
     private readonly Action<LauncherProgress>? _progress;
     private readonly FileLogger? _fileLogger;
@@ -38,8 +37,7 @@ public sealed partial class LauncherEngine : IDisposable
         FileLogger? fileLogger,
         bool echoToConsole,
         HttpClient? httpClient,
-        DistributionReadRetry? readRetry = null,
-        bool deferHttpClient = false)
+        DistributionReadRetry? readRetry = null)
     {
         LauncherConfigValidator.Validate(config);
         _config = config;
@@ -51,14 +49,13 @@ public sealed partial class LauncherEngine : IDisposable
         _readRetry = readRetry ?? new();
         _readRetry.ReportWait = seconds =>
             Report(DistributionReadRetry.WaitProgress(seconds) with { Performance = PerformanceMetrics });
-        _http = new(() => httpClient ?? SecureHttpClientFactory.Create(config, _readRetry));
         if (httpClient is not null) httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.HttpTimeoutSeconds));
-        if (!deferHttpClient) _ = _httpClient;
+        _httpClient = httpClient ?? SecureHttpClientFactory.Create(config, _readRetry);
     }
 
     public void Dispose()
     {
-        if (_ownsHttpClient && _http.IsValueCreated) _httpClient.Dispose();
+        if (_ownsHttpClient) _httpClient.Dispose();
         _hashSlots.Dispose();
     }
 
