@@ -1212,6 +1212,11 @@ try {
             checked = run(active, "update-check", "--expect", second, "--commit", commit, "--config", config)
             assert checked.startswith(f"OK active={second} doctor=ok log=") and len(checked.splitlines()) == 1
             verify_crash_log_root(active, config, portable, "active")
+            cleanup_base = root / "cleanup-base"
+            cleanup_base.mkdir()
+            shutil.copy2(active, cleanup_base / launcher.name)
+            shutil.copyfile(config, cleanup_base / config.name)
+            verify_crash_log_root(cleanup_base / launcher.name, cleanup_base / config.name, cleanup_base, "base")
             check_log = Path(checked.strip().split(" log=", 1)[1])
             assert check_log.is_file() and "update-check rc=0" in check_log.read_text(encoding="utf-8")
             wrong = run(active, "update-check", "--expect", second, "--commit", "0" * 40, "--config", config, expected=2)
@@ -1233,9 +1238,6 @@ try {
             fresh.mkdir()
             fresh_launcher = fresh / launcher.name
             shutil.copy2(active, fresh_launcher)
-            fresh_config = fresh / config.name
-            shutil.copyfile(config, fresh_config)
-            verify_crash_log_root(fresh_launcher, fresh_config, fresh, "base")
             absent = run(fresh_launcher, "--active-launcher-path", "--config", config,
                          expected=8, capture_result=True)
             assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
