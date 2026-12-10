@@ -911,7 +911,9 @@ def main():
             assert "업데이트 확인" in section and "활성 슬롯 검증 통과" in section and "온라인 연결 성공" in section
             assert "```powershell" not in section and "update-check --expect" not in section
             assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
-            assert checksum in document.split("## 6.", 1)[1].split("## 7.", 1)[0]
+            setup = document.split("## 6.", 1)[1].split("## 7.", 1)[0]
+            for expected in (checksum, "업데이트 확인", "신규 설치 · 기본 런처 확인", "온라인 연결 · 성공"):
+                assert expected in setup
             package = procedure.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
             bash = package_bash_blocks(package)
             approval = re.search(r"(?s)(```bash\n" + re.escape(bash[4]) + r"\n```)(.*?)(```bash\n" +

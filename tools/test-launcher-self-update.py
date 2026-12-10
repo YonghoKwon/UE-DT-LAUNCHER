@@ -739,6 +739,36 @@ def main():
               "activeApprovedSha256": hashes[launcher.name], "onlineVerified": True, "protectedFilesUnchanged": True})
         print("PASS approved 1.1.5 bootstrap preserved, signed 1.1.7 to 1.2.0 applied and verified")
 
+    def verify_fresh_update_check_window(executable, fresh_config, version):
+        process = subprocess.Popen([str(executable), "gui", "--config", str(fresh_config)], cwd=executable.parent, env=env)
+        launches.append(process)
+        wait_for(lambda: window_for(executable, main_only=True))
+        invoke_update_folder_button(process.pid, "launcher-update-check")
+        dialog = wait_for(lambda: window_for(executable, title="업데이트 확인"))
+        result = run_windows_powershell(r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$dialog = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new([long]$env:UEDT_UPDATE_DIALOG))
+$pattern = [Windows.Automation.ValuePattern]::Pattern
+$expected = @($env:UEDT_UPDATE_VERSION, '신규 설치 · 기본 런처 확인', '온라인 연결 · 성공')
+$deadline = [DateTime]::UtcNow.AddSeconds(25)
+do {
+    $values = foreach ($item in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.Condition]::TrueCondition)) {
+        $item.Current.Name
+        $value = $null
+        if ($item.TryGetCurrentPattern($pattern, [ref]$value)) { $value.Current.Value }
+    }
+    if (@($expected | Where-Object { $_ -notin $values }).Count -eq 0) { exit 0 }
+    Start-Sleep -Milliseconds 150
+} while ([DateTime]::UtcNow -lt $deadline)
+exit 82
+""", dict(UEDT_UPDATE_DIALOG=str(dialog), UEDT_UPDATE_VERSION=version))
+        assert result.returncode == 0, (result.returncode, result.stderr)
+        invoke_update_folder_button(process.pid, "dialog-cancel")
+        close_window(executable, main_only=True)
+        assert process.wait(15) == 0
+
     def verify_update_check_window(active):
         from ctypes import wintypes
         user = ctypes.WinDLL("user32", use_last_error=True)
@@ -1047,12 +1077,31 @@ try {
                          expected=8, capture_result=True)
             assert not absent.stdout and absent.stderr.strip() == "launcher-slot-absent"
             if windows:
-                copied_build = run(fresh_launcher, "update-check", "--expect", second, "--commit", commit,
-                                   "--config", config, expected=5, directory=fresh).strip()
-                assert copied_build.startswith(prefix), copied_build
-                copied_log = Path(copied_build.removeprefix(prefix)).read_text(encoding="utf-8")
-                assert "update-check rc=5 slot=absent doctor=skipped" in copied_log
-                print("PASS matching Windows executable outside the registered slot cannot confirm the update")
+                fresh_config = fresh / config.name
+                shutil.copyfile(config, fresh_config)
+
+                def check_fresh(version, revision, rc, slot_status, doctor):
+                    output = run(fresh_launcher, "--powershell", "update-check", "--expect", version,
+                                 "--commit", revision, "--config", fresh_config, expected=rc, directory=fresh)
+                    result = json.loads(output)
+                    assert (result["rc"], result["slot"], result["doctor"]) == (rc, slot_status, doctor), result
+
+                check_fresh(second, commit, 0, "base", "ok")
+                checked_base = run(fresh_launcher, "update-check", "--expect", second, "--commit", commit,
+                                   "--config", fresh_config, directory=fresh)
+                assert checked_base.startswith(f"OK base={second} doctor=ok log=") and len(checked_base.splitlines()) == 1
+                check_fresh("0.0.1", commit, 5, "absent", "skipped")
+                wrong_commit = ("1" if commit.startswith("0") else "0") + commit[1:]
+                check_fresh(second, wrong_commit, 5, "absent", "skipped")
+
+                history = fresh / "launcher-versions" / "previous-slot"
+                history.mkdir(parents=True)
+                try:
+                    check_fresh(second, commit, 5, "unverified", "skipped")
+                finally:
+                    history.rmdir()
+                verify_fresh_update_check_window(fresh_launcher, fresh_config, second)
+                print("PASS Windows fresh base check online, mismatches and slot history refused")
             # A first Catalog query can save its trust receipt before any slot ever exists.
             trust = fresh / "launcher-update-state" / "general"
             trust.mkdir(parents=True)
