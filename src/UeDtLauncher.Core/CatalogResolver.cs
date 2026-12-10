@@ -10,7 +10,7 @@ public static class CatalogResolver
         ResolveAsync(config, httpClient, log, cancellationToken, forLocationEdit: false);
 
     internal static async Task ResolveAsync(LauncherConfig config, HttpClient httpClient, Action<string, string, double?>? log,
-        CancellationToken cancellationToken, bool forLocationEdit, bool waitForTrust = true)
+        CancellationToken cancellationToken, bool forLocationEdit)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -23,7 +23,7 @@ public static class CatalogResolver
         if (string.IsNullOrWhiteSpace(config.DistributionServerUrl)) ValidateClientSelection(config);
 
         log?.Invoke("Catalog", "Downloading release catalog...", 2);
-        var catalog = await DownloadCatalogAsync(config, httpClient, log, cancellationToken, waitForTrust: waitForTrust);
+        var catalog = await DownloadCatalogAsync(config, httpClient, log, cancellationToken);
         DistributionRelease release;
         try { release = SelectRelease(catalog, config); }
         catch { config.CatalogAuthenticated = false; throw; }
@@ -46,8 +46,7 @@ public static class CatalogResolver
         Action<string, string, double?>? log = null,
         CancellationToken cancellationToken = default,
         Action<CatalogReadPhase>? onPhase = null,
-        TimeProvider? timeProvider = null,
-        bool waitForTrust = true)
+        TimeProvider? timeProvider = null)
     {
         config.CatalogAuthenticated = false;
         config.AuthenticatedCatalog = null;
@@ -62,7 +61,7 @@ public static class CatalogResolver
         var clock = timeProvider ?? TimeProvider.System;
         var trustPath = CatalogTrustManager.TrustPath(config);
         using var trustLease = trustPath is null ? null :
-            await CatalogTrustManager.AcquireAsync(config, trustPath, clock, cancellationToken, waitForTrust);
+            await CatalogTrustManager.AcquireAsync(config, trustPath, clock, cancellationToken);
         using var deadline = new CancellationTokenSource(CatalogTrustManager.ReadBudget(config), clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try

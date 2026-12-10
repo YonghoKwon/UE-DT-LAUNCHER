@@ -373,30 +373,34 @@ public sealed class LauncherTrayTests
     }
 
     [AvaloniaFact]
-    public async Task PortableSettingsSaveAndClearTheInstalledProgramsOptIn()
+    public async Task PortableSettingsIgnoreAndPreserveLegacyProgramOptIn()
     {
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
-        var window = fixture.Window;
+        const string legacyJson = """{"hasSeenFirstRunGuide":true,"hasSeenTrayNotice":true,"autoUpdateInstalledPrograms":true,"autoApplyLauncherUpdate":true}""";
+        await File.WriteAllTextAsync(fixture.PreferencesPath, legacyJson);
+        var window = fixture.CreateWindow(LauncherUiPreferences.Load(fixture.PreferencesPath), startServices: false);
         window.Show();
-        await window.StartupCompletion;
-        Assert.False(LauncherUiPreferences.Load(fixture.PreferencesPath).AutoUpdateInstalledPrograms);
-        await SetOptInAsync(true);
-        await SetOptInAsync(false);
-
-        async Task SetOptInAsync(bool enabled)
+        try
         {
             var dialog = window.ShowEnterpriseSettings(developer: false);
-            var check = Find<CheckBox>(dialog, "auto-update-installed-programs");
-            Assert.True(check.IsVisible);
-            Assert.Equal(!enabled, check.IsChecked);
-            check.IsChecked = enabled;
+            Assert.DoesNotContain(dialog.GetVisualDescendants().OfType<CheckBox>(),
+                check => AutomationProperties.GetAutomationId(check) == "auto-update-installed-programs");
+            Assert.True(Find<CheckBox>(dialog, "auto-apply-launcher-update").IsChecked);
+            Assert.Equal(legacyJson, await File.ReadAllTextAsync(fixture.PreferencesPath));
+
+            Find<ComboBox>(dialog, "tray-check-interval").SelectedIndex = 2;
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             dialog.Closed += (_, _) => closed.TrySetResult();
             Find<Button>(dialog, "dialog-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(enabled, LauncherUiPreferences.Load(fixture.PreferencesPath).AutoUpdateInstalledPrograms);
+            var saved = LauncherUiPreferences.Load(fixture.PreferencesPath);
+            Assert.Equal(60, saved.TrayCheckMinutes);
+            Assert.True(saved.AutoApplyLauncherUpdate);
+            using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(fixture.PreferencesPath));
+            Assert.True(json.RootElement.GetProperty("autoUpdateInstalledPrograms").GetBoolean());
         }
+        finally { await window.ExitFromTrayAsync(); }
     }
 
     [AvaloniaTheory]

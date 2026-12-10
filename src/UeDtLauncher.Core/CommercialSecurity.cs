@@ -238,25 +238,15 @@ public static class SecureHttpClientFactory
         return client;
     }
 
-    public static Task<string> GetBoundedStringAsync(
+    public static async Task<string> GetBoundedStringAsync(
         HttpClient client,
         string url,
         int maxBytes,
-        CancellationToken cancellationToken = default) =>
-        GetBoundedStringAsync(client, url, maxBytes, cancellationToken, bodyTimeout: null);
-
-    internal static async Task<string> GetBoundedStringAsync(
-        HttpClient client, string url, int maxBytes, CancellationToken cancellationToken, TimeSpan? bodyTimeout)
+        CancellationToken cancellationToken = default)
     {
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         HttpFailures.EnsureSuccess(response);
-        if (bodyTimeout is null) return await ReadBoundedStringAsync(response, maxBytes, cancellationToken);
-
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(bodyTimeout.Value);
-        try { return await ReadBoundedStringAsync(response, maxBytes, deadline.Token); }
-        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
-        { throw new DistributionBodyTimeoutException(error); }
+        return await ReadBoundedStringAsync(response, maxBytes, cancellationToken);
     }
 
     public static async Task<string> ReadBoundedStringAsync(HttpResponseMessage response, int maxBytes, CancellationToken cancellationToken = default)
@@ -289,8 +279,7 @@ public static class DetachedSignatureVerifier
         => (await ReadVerifiedDocumentAsync(payload, signatureUrl, legacyPublicKeyPath, config, httpClient, cancellationToken)) is not null;
 
     internal static async Task<string?> ReadVerifiedDocumentAsync(string payload, string? signatureUrl,
-        string? legacyPublicKeyPath, LauncherConfig config, HttpClient httpClient, CancellationToken cancellationToken,
-        TimeSpan? bodyTimeout = null)
+        string? legacyPublicKeyPath, LauncherConfig config, HttpClient httpClient, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(signatureUrl)) return null;
         LauncherConfigValidator.ValidateUrl(config, new Uri(signatureUrl, UriKind.Absolute), "signature");
@@ -298,7 +287,7 @@ public static class DetachedSignatureVerifier
             httpClient,
             signatureUrl,
             config.Security.MaxSignatureBytes,
-            cancellationToken, bodyTimeout)).Trim();
+            cancellationToken)).Trim();
 
         return await VerifyDocumentAsync(payload, signatureDocument, legacyPublicKeyPath, config, cancellationToken)
             ? signatureDocument : null;
@@ -351,8 +340,6 @@ public static class DetachedSignatureVerifier
 }
 
 internal sealed class CatalogTimeoutException(string message, Exception? inner = null) : TimeoutException(message, inner);
-internal sealed class CatalogTrustBusyException() : InvalidOperationException("Catalog trust state is busy.");
-internal sealed class DistributionBodyTimeoutException(Exception inner) : TimeoutException("Distribution response body timed out.", inner);
 
 public static class CatalogTrustManager
 {
@@ -405,7 +392,7 @@ public static class CatalogTrustManager
         ReadBudget(config) + TimeSpan.FromSeconds(1);
 
     internal static async Task<SingleInstanceLock> AcquireAsync(LauncherConfig config, string path, TimeProvider clock,
-        CancellationToken cancellationToken, bool waitForTrust = true)
+        CancellationToken cancellationToken)
     {
         var lockPath = SafePath.ResolveInsideChecked(Path.GetDirectoryName(path)!, "catalog-trust.lock");
         // Give one preceding read its whole budget, including all eligible 429 waits, and time to release.
@@ -418,7 +405,6 @@ public static class CatalogTrustManager
                 throw new CatalogTimeoutException("앞선 Catalog 조회가 끝나기를 기다리다 시간이 초과됐습니다.");
             if (SingleInstanceLock.TryAcquire(lockPath, out var lease, distinguishContention: true))
                 return lease!;
-            if (!waitForTrust) throw new CatalogTrustBusyException();
             await Task.Delay(TimeSpan.FromMilliseconds(25), clock, cancellationToken);
         }
     }

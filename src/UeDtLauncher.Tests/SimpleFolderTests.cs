@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Avalonia.Headless;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -272,7 +273,7 @@ public sealed class SimpleFolderTests
                 "Data/sample/config/install-state.json", "Data/sample/config/installed-manifest.json",
                 "Data/cache/.uedt-simple", "Data/cache/.uedt-meta"]
             : [];
-        int rejectRequired = 0, v2EntryReads = 0;
+        int rejectRequired = 0, v2EntryReads = 0, v2RequiredReads = 0;
         Action? putUnmanagedWorkFile = null;
         Action? beforeNextSecondManifest = null;
         IResult Auth(HttpContext context, Func<IResult> reply) =>
@@ -294,6 +295,7 @@ public sealed class SimpleFolderTests
             }));
         server.MapGet("/files/2.0.0/required.txt", (HttpContext context) => Auth(context, () =>
         {
+            Interlocked.Increment(ref v2RequiredReads);
             if (Volatile.Read(ref rejectRequired) == 0) return Results.Bytes(requiredBytes);
             Interlocked.Exchange(ref putUnmanagedWorkFile, null)?.Invoke();
             return Results.StatusCode((int)HttpStatusCode.Forbidden);
@@ -357,6 +359,7 @@ public sealed class SimpleFolderTests
             await JsonFiles.WriteAsync(configPath, new LauncherConfig
             {
                 SchemaVersion = 3, ProjectId = "demo", TargetPlatform = platform, DistributionServerUrl = origin,
+                Projects = [new() { ProjectId = "demo", DisplayName = "Demo" }],
                 RequireSignedManifests = true, ManifestPublicKeyPath = signerPath, LaunchAfterUpdate = false, InstallDir = "versioned",
                 PortableShortInstallRoot = shortLayout ? (reselectDefault ? destinationBase : "default-apps") : null,
                 Performance = new() { DownloadConcurrency = 1 },
@@ -533,9 +536,6 @@ public sealed class SimpleFolderTests
                 await Install(await Current());
                 Assert.NotEqual(0, (int)(File.GetUnixFileMode(firstPath) & UnixFileMode.UserExecute));
             }
-            var notes = Path.Combine(destination, "operator-note.txt");
-            await File.WriteAllTextAsync(notes, "my notes");
-
             Recommend("2.0.0", 2);
             var second = await Current();
             Assert.Equal(first.InstallDir, second.InstallDir);
@@ -549,12 +549,47 @@ public sealed class SimpleFolderTests
             RuntimeStore.AbortBeforeStart(first, ticket, requester);
             if (OperatingSystem.IsWindows() && rejectedLength == 0 && !shortLayout)
             {
-                using var automatic = new LauncherEngine(second.CopyForSimpleWork(), echoToConsole: false);
-                Assert.Equal(AutomaticUpdateStatus.UserFiles,
-                    await automatic.RunAutomaticUpdateAsync(second.SelectedRelease!, () => true, default));
-                Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
+                var preferencesPath = Path.Combine(root.FullName, "ui-preferences.json");
+                const string saved = """{"hasSeenFirstRunGuide":true,"hasSeenTrayNotice":true,"autoUpdateInstalledPrograms":true,"autoApplyLauncherUpdate":true}""";
+                await File.WriteAllTextAsync(preferencesPath, saved);
+                var preferences = LauncherUiPreferences.Load(preferencesPath);
+                Assert.True(preferences.AutoApplyLauncherUpdate);
+                var beforeState = await File.ReadAllBytesAsync(first.InstallStatePath);
+                var runtimePath = RuntimeStore.RecordPath(first);
+                var beforeRuntime = await File.ReadAllBytesAsync(runtimePath);
+                using var uiDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await HeadlessUnitTestSession.GetOrStartForAssembly(typeof(SimpleFolderTests).Assembly).Dispatch(async () =>
+                {
+                    var model = new LauncherDashboardViewModel(LauncherEdition.General)
+                        { Config = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true) };
+                    var window = new MainWindow(new(configPath, LauncherConfigSource.Explicit, true), model, preferences,
+                        startServices: false, preferencesPath: preferencesPath);
+                    window.EnableTray((config, target, token) =>
+                        CatalogSnapshotService.LoadAsync(config, target, token, includeImages: false));
+                    try
+                    {
+                        await window.PollStatusAsync();
+                        Assert.True(window.TrayStatus.HasUpdate, DescribeTray());
+                        await window.CheckTrayUpdatesAsync();
+                        Assert.True(window.TrayStatus.HasUpdate, DescribeTray());
+                        Assert.False(window.TrayStatus.CheckFailed);
+                        return true;
+                    }
+                    finally { window.EndSession(); }
+
+                    string DescribeTray() => $"{window.TrayStatus}; " +
+                        string.Join(", ", window.TrayStatus.Projects.Select(project => project.ToString()));
+                }, uiDeadline.Token);
+                Assert.Equal(0, Volatile.Read(ref v2EntryReads));
+                Assert.Equal(0, Volatile.Read(ref v2RequiredReads));
                 Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
+                Assert.Equal(beforeState, await File.ReadAllBytesAsync(first.InstallStatePath));
+                Assert.Equal(beforeRuntime, await File.ReadAllBytesAsync(runtimePath));
+                Assert.Equal(saved, await File.ReadAllTextAsync(preferencesPath));
+                Assert.Empty(SwapDirectories(".stage-*"));
             }
+            var notes = Path.Combine(destination, "operator-note.txt");
+            await File.WriteAllTextAsync(notes, "my notes");
 
             var oldAttempt = Guid.NewGuid().ToString("N");
             var layout = second.SimpleLayout!;
@@ -835,19 +870,24 @@ public sealed class SimpleFolderTests
             if (OperatingSystem.IsWindows() && rejectedLength == 0 && !shortLayout)
             {
                 Recommend("2.0.0", 100);
-                var current = await LauncherPaths.LoadResolvedAsync(configPath, readOnly: true);
-                var release = new ReleaseSelection("demo", "prod", "stable", platform, "2.0.0");
+                var current = await Current();
                 var lateNote = Path.Combine(moved, "late-operator-note.txt");
-                beforeNextSecondManifest = () => File.WriteAllText(lateNote, "added while checking");
-                using (var deferred = new LauncherEngine(current.CopyForSimpleWork(), echoToConsole: false))
-                    Assert.Equal(AutomaticUpdateStatus.UserFiles,
-                        await deferred.RunAutomaticUpdateAsync(release, () => true, default));
+                // Add the file on the staged manifest read, after the live inventory.
+                beforeNextSecondManifest = () =>
+                    beforeNextSecondManifest = () => File.WriteAllText(lateNote, "added while checking");
+                var changed = await Assert.ThrowsAsync<IOException>(() => Install(current));
+                Assert.Contains("파일 목록이 바뀌었습니다", changed.Message);
                 Assert.Equal("added while checking", await File.ReadAllTextAsync(lateNote));
                 Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
                 File.Delete(lateNote);
-                using var automatic = new LauncherEngine(current, echoToConsole: false);
-                Assert.Equal(AutomaticUpdateStatus.Updated,
-                    await automatic.RunAutomaticUpdateAsync(release, () => true, default));
+                var choice = new ReleaseSelection("demo", "prod", "stable", platform, "2.0.0");
+                var update = new LauncherUiOperationContext(false, choice.ProjectId, choice.Environment, choice.Channel,
+                    choice.Platform, "exact", choice.Version, choice);
+                var manual = await LauncherUiOperations.ExecuteAsync(update,
+                    await LauncherPaths.LoadResolvedAsync(configPath), repair: false, launch: false, _ => { }, logger: null);
+                Assert.Equal(LauncherUiCompletion.Completed, manual.Completion);
+                Assert.Equal(choice.Version, manual.Status.InstalledVersion);
+                Assert.Null(manual.SupervisorExited);
                 Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved, "game.exe")));
                 Assert.Equal(payloads["3.0.0"], await File.ReadAllBytesAsync(Path.Combine(moved + ".previous", "game.exe")));
             }
