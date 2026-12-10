@@ -648,6 +648,10 @@ def check_windows_blocks(base, public, assets):
     assert ready.returncode == 0 and b"OK stage=windows-setup" in ready.stdout, ready
     assert (destination / "UeDtLauncher.exe").read_bytes() == b"synthetic exe"
     assert (destination / "company-enrollment.json").read_bytes() == b'{"fixture":true}'
+    approval = json.loads((destination / "launcher-base-approval.json").read_text(encoding="utf-8"))
+    version, commit = re.search(r"-ApprovedBuild '([^+]+)\+([a-f0-9]{40})'", install).groups()
+    assert approval == {"schemaVersion": 1, "executable": str(destination / "UeDtLauncher.exe"),
+                        "build": f"{version}+{commit}", "sha256": checksums.digest(destination / "UeDtLauncher.exe")}
     observe_start = ("function Start-Process { param($FilePath) "
                      "if ($FilePath -ine (Join-Path $UedtSetup.Install 'UeDtLauncher.exe')) { throw 'wrong path' }; "
                      "Write-Output 'STARTED' }")

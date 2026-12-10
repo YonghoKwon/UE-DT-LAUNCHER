@@ -3,6 +3,7 @@
     [string]$RunAsAccount,
     [string]$InstallZip,
     [string]$InstallZipSha256,
+    [string]$ApprovedBuild,
     [string]$EnrollmentProfile,
     [switch]$PassThru
 )
@@ -12,7 +13,7 @@ $writeUedtError = {
     & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args
 }
 
-if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
+if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild) {
     $placement = & {
         $ErrorActionPreference = 'Stop'
         function Confirm-LocalPath([string]$Path) {
@@ -32,6 +33,9 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
         try {
             if (!$LauncherFolder -or !$InstallZip -or !$EnrollmentProfile -or $InstallZipSha256 -notmatch '^[a-fA-F0-9]{64}$') {
                 throw '배치 폴더, 승인 ZIP 경로와 SHA-256, 등록 프로필 경로를 확인하세요.'
+            }
+            if ($ApprovedBuild -and $ApprovedBuild -cnotmatch '\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\+[a-f0-9]{40}\z') {
+                throw '승인 버전과 전체 커밋을 확인하세요.'
             }
             if ($RunAsAccount -and $RunAsAccount -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name) {
                 throw '런처를 사용할 Windows 계정으로 로그인하세요.'
@@ -65,6 +69,12 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
                 } finally { $packed.Dispose() }
                 $profileCopy = [IO.File]::Open([IO.Path]::Combine($LauncherFolder, 'company-enrollment.json'), 'CreateNew', 'Write', 'None')
                 try { $profile.CopyTo($profileCopy) } finally { $profileCopy.Dispose() }
+                if ($ApprovedBuild) {
+                    $approval = @{ schemaVersion = 1; executable = $exe; build = $ApprovedBuild; sha256 = $exeSha.ToLowerInvariant() }
+                    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $approval -Compress))
+                    $receipt = [IO.File]::Open([IO.Path]::Combine($LauncherFolder, 'launcher-base-approval.json'), 'CreateNew', 'Write', 'None')
+                    try { $receipt.Write($bytes, 0, $bytes.Length); $receipt.Flush($true) } finally { $receipt.Dispose() }
+                }
             } finally {
                 if ($null -ne $profile) { $profile.Dispose() }
                 if ($null -ne $archive) { $archive.Dispose() }

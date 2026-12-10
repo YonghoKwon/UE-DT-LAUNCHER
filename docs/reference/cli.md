@@ -42,7 +42,7 @@ Windows portable은 메인 화면과 트레이의 **업데이트 확인**에서 
 
 JSON 한 줄에 `rc`, `stage`, `build`, `slot`, `doctor`, `nextAction`, `supportId`, `log`를 출력합니다. `slot`은 `verified`(활성 슬롯 검증), `base`(신규 Windows 기본 런처 확인), `absent`(슬롯 이력 없음 및 기본 런처 미확인), `unverified` 중 하나입니다. `doctor`는 `ok`, `attention`(연결 성공과 진단 항목 확인 필요), `failed`, `skipped` 중 하나입니다. `$LASTEXITCODE`는 0 완료, 2 입력 또는 빌드, 3 등록 설정, 4 보호 경로, 5 런처 확인, 6 온라인 점검, 7 로그 오류를 나타냅니다.
 
-Windows 신규 설치는 반영 가이드에서 승인된 실행 파일의 해시와 배치 경로를 먼저 확인합니다. 슬롯 이력이 없는 기본 EXE에 기대 버전과 커밋을 지정해 `update-check`를 실행하세요. 빌드가 일치하고 온라인 점검이 성공하면 `rc=0`, `slot=base`, `doctor=ok`를 출력합니다. 일반 텍스트 출력은 `OK base=… doctor=ok log=…`입니다. 버전이나 커밋이 다르면 `rc=5`, `slot=absent`, `doctor=skipped`를 반환합니다.
+Windows 신규 설치는 반영 가이드 6장에서 승인 ZIP으로 기본 EXE를 배치한 뒤 등록 바로가기를 사용합니다. `update-check`는 같은 배치에 연결된 사용자 등록 설정과 배치 기록의 기본 EXE 경로·버전·커밋·SHA-256을 대조합니다. 온라인 점검까지 성공하면 `rc=0`, `slot=base`, `doctor=ok`를 출력합니다. 일반 텍스트 출력은 `OK base=… doctor=ok log=…`입니다. 배치 기록이 없거나 등록·실행 경로·승인 값이 다르면 `rc=5`, `slot=absent`, `doctor=skipped`를 반환합니다.
 
 Linux의 `update-check --slot-only --expect <버전> --commit <전체 SHA> --config <설정>`은 승인된 활성 슬롯의 로컬 확인에 사용합니다. 성공 출력은 `OK active=… doctor=skipped log=…`입니다. 기존 1.1.5 기본 런처는 활성 경로 조회를 지원하지 않으므로 1.2.0 반영 가이드의 슬롯 확인 블록으로 실행 파일 해시와 경로를 먼저 대조하세요.
 

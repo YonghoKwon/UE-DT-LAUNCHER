@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
@@ -54,9 +56,14 @@ public static partial class Program
         };
     }
 
-    internal static async Task<UpdateCheckResult> VerifyCurrentUpdateAsync(string configPath, string version, string commit,
+    internal static async Task<UpdateCheckResult> VerifyCurrentUpdateAsync(string configPath, string? version = null, string? commit = null,
         bool slotOnly = false, CancellationToken cancellationToken = default)
     {
+        // The UI has no operator-supplied expectation. Signed slot data and the
+        // Windows placement receipt are checked independently by the verifier.
+        var runningBuild = LauncherBuildInfo.Version.Split('+', 2);
+        version ??= runningBuild[0];
+        commit ??= runningBuild.Length == 2 ? runningBuild[1] : "";
         if (!Path.IsPathFullyQualified(configPath) || !ValidUpdateBuild(version, commit) ||
             Environment.ProcessPath is not { } executable)
             return new(2);
@@ -183,12 +190,13 @@ public static partial class Program
                     diagnostics.WriteLine("대기 또는 시험 슬롯이 남아 있습니다. 기본 런처를 다시 시작해 확인하세요.");
                     return stage;
                 }
-                var freshBase = noSlotHistory && !slotOnly && invokedExecutable is not null &&
-                    SafePath.FileSystemComparer.Equals(invokedExecutable, bootstrap) && buildMatches;
+                var freshBase = OperatingSystem.IsWindows() && noSlotHistory && !slotOnly && invokedExecutable is not null &&
+                    SafePath.FileSystemComparer.Equals(invokedExecutable, bootstrap) && buildMatches &&
+                    MatchesApprovedWindowsBase(bootstrap, configPath, version, commit);
                 if (noSlotHistory && !freshBase)
                 {
                     slotStatus?.Invoke("absent");
-                    diagnostics.WriteLine("활성 슬롯이 없습니다. 승인된 기본 런처의 버전과 커밋을 확인하세요.");
+                    diagnostics.WriteLine("활성 슬롯이 없습니다. 승인 ZIP으로 배치한 기본 런처와 등록 바로가기를 확인하세요.");
                     return stage;
                 }
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -250,6 +258,32 @@ public static partial class Program
         {
             CliErrors.Write(diagnostics, error);
             return stage;
+        }
+    }
+
+    private sealed record WindowsBaseApproval(int SchemaVersion, string Executable, string Build, string Sha256);
+
+    [SupportedOSPlatform("windows")]
+    private static bool MatchesApprovedWindowsBase(string bootstrap, string configPath, string version, string commit)
+    {
+        var root = Path.GetDirectoryName(bootstrap)!;
+        if (!EnrollmentWizard.IsWindowsUserConfiguration(configPath, root)) return false;
+        try
+        {
+            using var receipt = WindowsPortableStorage.OpenUpdateRegistration(Path.Combine(root, "launcher-base-approval.json"));
+            if (receipt.Length is 0 or > 16 * 1024) return false;
+            var approval = JsonSerializer.Deserialize<WindowsBaseApproval>(receipt, JsonFiles.Options);
+            if (approval is not { SchemaVersion: 1 } ||
+                !SafePath.FileSystemComparer.Equals(approval.Executable, bootstrap) ||
+                approval.Build != version + "+" + commit ||
+                !string.Equals(approval.Build, LauncherBuildInfo.Version, StringComparison.Ordinal)) return false;
+
+            using var exe = WindowsPortableStorage.OpenUpdateRegistration(bootstrap);
+            return string.Equals(approval.Sha256, Convert.ToHexString(SHA256.HashData(exe)), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException)
+        {
+            return false;
         }
     }
 

@@ -72,7 +72,7 @@ public sealed partial class MainWindow
             try
             {
                 var result = await Task.Run(() =>
-                    Program.VerifyCurrentUpdateAsync(path, build[0], commit, cancellationToken: cancellation.Token));
+                    Program.VerifyCurrentUpdateAsync(path, cancellationToken: cancellation.Token));
                 if (cancellation.IsCancellationRequested) return;
                 if (!SafePath.FileSystemComparer.Equals(ConfigPath, path))
                 {
@@ -83,6 +83,7 @@ public sealed partial class MainWindow
                     return;
                 }
                 summary.Text = result.ExitCode == 0 ? "확인 완료" : "확인 필요";
+                AutomationProperties.SetName(summary, summary.Text);
                 slot.Text = result.Slot switch
                 {
                     "base" => "신규 설치 · 기본 런처 확인",
@@ -101,7 +102,7 @@ public sealed partial class MainWindow
                 {
                     0 => "",
                     3 or 4 => "관리자에게 등록 설정과 런처 폴더 확인을 요청하세요.",
-                    5 when result.Slot == "absent" => "기존 등록 바로가기로 다시 시작하세요. 신규 PC는 승인된 설치 확인 절차를 진행하세요.",
+                    5 when result.Slot == "absent" => "승인 ZIP으로 배치한 기본 런처와 등록 바로가기를 확인하세요.",
                     5 => "같은 바로가기로 런처를 완전히 종료한 뒤 다시 시작하세요.",
                     _ => "지원 담당자에게 런처 버전과 지원 ID를 알려 주세요."
                 });
