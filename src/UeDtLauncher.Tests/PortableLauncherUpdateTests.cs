@@ -965,6 +965,52 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    public void WindowsRegistrationCheckRejectsUntrustedFileWritesAndParentReplacement()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var folder = Directory.CreateDirectory(Path.Combine(fixture.Root, "등록 폴더"));
+        var file = new FileInfo(Path.Combine(folder.FullName, "launcher.config.json"));
+        File.WriteAllText(file.FullName, "{}");
+        using (var read = WindowsPortableStorage.OpenUpdateRegistration(file.FullName))
+            Assert.Equal((int)'{', read.ReadByte());
+
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var fileSecurity = file.GetAccessControl();
+        var original = fileSecurity.GetSecurityDescriptorBinaryForm();
+        foreach (var right in new[] { FileSystemRights.WriteData, FileSystemRights.Delete,
+                     FileSystemRights.ChangePermissions, FileSystemRights.TakeOwnership })
+        {
+            try
+            {
+                fileSecurity.AddAccessRule(new FileSystemAccessRule(users, right, AccessControlType.Allow));
+                file.SetAccessControl(fileSecurity);
+                Assert.Throws<UnauthorizedAccessException>(() => WindowsPortableStorage.OpenUpdateRegistration(file.FullName));
+            }
+            finally
+            {
+                fileSecurity.SetSecurityDescriptorBinaryForm(original, AccessControlSections.Access);
+                file.SetAccessControl(fileSecurity);
+            }
+        }
+
+        var directorySecurity = folder.GetAccessControl();
+        var directoryOriginal = directorySecurity.GetSecurityDescriptorBinaryForm();
+        try
+        {
+            directorySecurity.AddAccessRule(new FileSystemAccessRule(users,
+                FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow));
+            folder.SetAccessControl(directorySecurity);
+            Assert.Throws<UnauthorizedAccessException>(() => WindowsPortableStorage.OpenUpdateRegistration(file.FullName));
+        }
+        finally
+        {
+            directorySecurity.SetSecurityDescriptorBinaryForm(directoryOriginal, AccessControlSections.Access);
+            folder.SetAccessControl(directorySecurity);
+        }
+    }
+
+    [Fact]
     public void WindowsUpdateReportsAllBlockedFoldersAndLinkWithoutWriting()
     {
         if (!OperatingSystem.IsWindows()) return;

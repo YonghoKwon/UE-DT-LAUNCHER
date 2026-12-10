@@ -1,0 +1,118 @@
+using Avalonia.Automation;
+using Avalonia.Controls;
+
+namespace UeDtLauncher.Gui;
+
+public sealed partial class MainWindow
+{
+    internal const string UpdateCheckLabel = "업데이트 확인";
+    private Window? _launcherUpdateCheck;
+    private Control? _updateCheckReminder;
+    private static string LauncherReleaseVersion => LauncherBuildInfo.Version.Split('+', 2)[0];
+    internal bool LauncherUpdateCheckAvailable => OperatingSystem.IsWindows() && !_config.IsManagedDeployment;
+    private bool UpdateCheckReminderVisible => LauncherUpdateCheckAvailable &&
+        LauncherReleaseVersion != (IsDeveloper ? _preferences.VerifiedDeveloperLauncherVersion :
+            _preferences.VerifiedGeneralLauncherVersion);
+
+    internal void ShowLauncherUpdateCheck()
+    {
+        if (_launcherUpdateCheck is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var path = ConfigPath;
+        var build = LauncherBuildInfo.Version.Split('+', 2);
+        var commit = build.Length == 2 ? build[1] : "";
+        var summary = Identify(Txt("업데이트 확인 중", 16, true), "launcher-update-check-summary", "업데이트 확인 결과");
+        AutomationProperties.SetLiveSetting(summary, AutomationLiveSetting.Polite);
+        var slot = Txt("활성 슬롯 · 확인 중", 14, false);
+        var online = Txt("온라인 연결 · 확인 중", 14, false);
+        var action = Txt("", 14, false);
+        var support = Identify(new TextBox { IsReadOnly = true },
+            "launcher-update-check-support", "업데이트 확인 지원 ID");
+        var supportArea = new StackPanel { Spacing = 4, IsVisible = false,
+            Children = { Txt("지원 ID", 13, true), support } };
+        var body = new StackPanel { Spacing = 12, Children =
+        {
+            summary, DeveloperKeyValue("런처 버전", build[0]), DeveloperKeyValue("커밋", commit.Length == 0 ? "확인할 수 없음" : commit),
+            slot, online, action, supportArea
+        } };
+        var cancellation = new CancellationTokenSource();
+        var finished = false;
+        Window? dialog = null;
+        var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
+        dialog = AccessibleDialog(UpdateCheckLabel, body, close);
+        _launcherUpdateCheck = dialog;
+        dialog.Closed += (_, _) =>
+        {
+            if (finished) cancellation.Dispose();
+            else cancellation.Cancel();
+            _launcherUpdateCheck = null;
+        };
+        dialog.Opened += async (_, _) =>
+        {
+            try
+            {
+                var result = await Task.Run(() =>
+                    Program.VerifyCurrentUpdateAsync(path, build[0], commit, cancellationToken: cancellation.Token));
+                if (cancellation.IsCancellationRequested) return;
+                if (!SafePath.FileSystemComparer.Equals(ConfigPath, path))
+                {
+                    summary.Text = "등록 설정이 변경됐습니다.";
+                    slot.Text = "활성 슬롯 · 점검 결과 만료";
+                    online.Text = "온라인 연결 · 점검 결과 만료";
+                    action.Text = "창을 닫고 업데이트 확인을 다시 누르세요.";
+                    return;
+                }
+                summary.Text = result.ExitCode == 0 ? "확인 완료" : "확인 필요";
+                slot.Text = "활성 슬롯 · " + (result.Slot switch
+                {
+                    "verified" => $"검증 통과 ({result.ActiveVersion})",
+                    "absent" => "없음 (기본 런처 실행 중)",
+                    _ => "검증되지 않음"
+                });
+                online.Text = "온라인 연결 · " + (result.Doctor switch
+                {
+                    "ok" => "성공",
+                    "attention" => "연결 성공, 등록 상태 확인 필요",
+                    "failed" => "실패",
+                    _ => "미실행"
+                });
+                action.Text = result.NextAction ?? (result.ExitCode switch
+                {
+                    0 => "",
+                    3 or 4 => "관리자에게 등록 설정과 런처 폴더 확인을 요청하세요.",
+                    5 => "같은 바로가기로 런처를 완전히 종료한 뒤 다시 시작하세요.",
+                    _ => "지원 담당자에게 런처 버전과 지원 ID를 알려 주세요."
+                });
+                support.Text = result.SupportId;
+                supportArea.IsVisible = result.SupportId is not null;
+                if (result.ExitCode == 0 && UpdateCheckReminderVisible)
+                {
+                    try
+                    {
+                        await LauncherUiPreferences.UpdateAsync(_preferencesPath, latest => IsDeveloper
+                            ? latest with { VerifiedDeveloperLauncherVersion = build[0] }
+                            : latest with { VerifiedGeneralLauncherVersion = build[0] });
+                        _preferences = IsDeveloper
+                            ? _preferences with { VerifiedDeveloperLauncherVersion = build[0] }
+                            : _preferences with { VerifiedGeneralLauncherVersion = build[0] };
+                        if (_updateCheckReminder is { } reminder) reminder.IsVisible = UpdateCheckReminderVisible;
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        action.Text = "확인 결과를 저장하지 못했습니다. 사용자 설정 폴더의 권한을 확인하세요.";
+                    }
+                }
+            }
+            finally
+            {
+                finished = true;
+                if (cancellation.IsCancellationRequested) cancellation.Dispose();
+            }
+        };
+        dialog.Show(PresentationWindow);
+    }
+}

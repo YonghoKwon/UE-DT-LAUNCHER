@@ -175,7 +175,95 @@ def read_values(name, version, fingerprint, variable):
         variable, name, path, version, fingerprint, READ_VALUES)
 
 
-def linux_update(version, commit):
+LINUX_APPROVED_SLOT = r"""import hashlib, json, os, re, stat, subprocess, sys
+from pathlib import Path
+
+base, config, version, general_sha, developer_sha = sys.argv[1:]
+base = Path(base)
+
+def fail(message, rc=1):
+    print(message, file=sys.stderr)
+    sys.exit(rc)
+
+def checked_file(path):
+    for folder in reversed(path.parents):
+        info = folder.lstat()
+        sticky = folder != path.parent and info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or (info.st_mode & 0o022 and not sticky):
+            raise ValueError("슬롯의 상위 폴더 소유자와 쓰기 권한을 확인하세요.")
+    fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    stream = os.fdopen(fd, "rb")
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022 or info.st_nlink != 1:
+        stream.close()
+        raise ValueError("슬롯 파일의 소유자, 링크 수 또는 권한을 확인하세요.")
+    return stream
+
+def unique_object(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("슬롯 상태에 중복 항목이 있습니다.")
+    return result
+
+try:
+    profile, sha = {"UeDtLauncher": ("general", general_sha),
+                    "UeDtLauncher.Developer": ("developer", developer_sha)}[base.name]
+    result = subprocess.run([str(base), "--active-launcher-path", "--config", config],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    if result.returncode != 0:
+        legacy = (result.returncode == 1 and not result.stdout and
+                  b"Unknown command. Use --help to list supported commands." in result.stderr.splitlines())
+        if not legacy:
+            sys.stderr.buffer.write(result.stderr)
+            sys.exit(result.returncode if result.returncode > 0 else 1)
+        print("구형 기본 런처(rc 1) · 승인된 활성 슬롯을 확인합니다.", file=sys.stderr)
+    marker = base.parent / "launcher-update-state" / (profile + ".json")
+    with checked_file(marker) as stream:
+        state_bytes = stream.read(1024 * 1024 + 1)
+    if len(state_bytes) > 1024 * 1024:
+        fail("슬롯 상태 파일 크기를 확인하세요.")
+    state = json.loads(state_bytes.decode("utf-8"), object_pairs_hook=unique_object)
+    slot = state.get("active")
+    if (state.get("schema") != 1 or state.get("pending") is not None or state.get("trial") is not None or
+            not re.fullmatch(r"[a-f0-9]{32}", state.get("acceptedAttempt") or "") or
+            not isinstance(slot, dict) or slot.get("version") != version or
+            not re.fullmatch(r"[a-f0-9]{64}", slot.get("manifestHash") or "")):
+        fail("승인된 활성 슬롯이 없습니다. 같은 등록으로 런처를 다시 시작하세요.")
+    candidate = base.parent / "launcher-versions" / (version + "-" + slot["manifestHash"]) / base.name
+    if result.returncode == 0 and result.stdout.decode("utf-8") != str(candidate) + "\n":
+        fail("조회 경로와 활성 슬롯 기록이 일치하지 않습니다.")
+    with checked_file(candidate) as stream:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if not os.access(str(candidate), os.X_OK) or digest.hexdigest() != sha:
+        fail("활성 실행 파일이 승인된 배포본과 다릅니다. 관리자에게 업데이트 상태 확인을 요청하세요.")
+    print(str(candidate))
+except (OSError, ValueError, AttributeError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+    fail("승인된 활성 슬롯을 확인할 수 없습니다 · " + str(error))
+"""
+
+
+def active_query(version, hashes):
+    if hashes is None:
+        return '"$launcher" --active-launcher-path --config "$config"'
+    general, developer = (hashes[name] for name in ("UeDtLauncher", "UeDtLauncher.Developer"))
+    if not all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in (general, developer)):
+        raise ValueError("Invalid approved Linux launcher executable hash.")
+    return ("""python3 -I -B - "$launcher" "$config" {} {} {} <<'UEDT_SLOT'
+{}UEDT_SLOT
+""".format(shlex.quote(version), general, developer, LINUX_APPROVED_SLOT))
+
+
+def linux_update(version, commit, hashes=None):
+    run = """    "$launcher" run --no-launch --config "$config" >>"$log" 2>&1
+    rc=$?""" if hashes is not None else """    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
+    statuses=("${PIPESTATUS[@]}")
+    rc=${statuses[0]}"""
+    tee_check = "" if hashes is not None else """    if (( statuses[1] != 0 )); then uedt_error log "${statuses[1]}" "$log" '로그 쓰기 권한을 확인하세요.'; exit "${statuses[1]}"; fi
+"""
+    query = active_query(version, hashes)
+    lookup = query + ' 2>>"$log"' if hashes is None else '{\n' + query + '  } 2>>"$log"'
     return error_blocks.guarded_bash("""(
   set +e
   set -o pipefail
@@ -194,13 +282,10 @@ def linux_update(version, commit):
   esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
   for stage in run1 run2; do
-    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
-    statuses=("${{PIPESTATUS[@]}}")
-    rc=${{statuses[0]}}
+{}
     if (( rc != 0 )); then uedt_error "$stage" "$rc" "$log"; exit "$rc"; fi
-    if (( statuses[1] != 0 )); then uedt_error log "${{statuses[1]}}" "$log" '로그 쓰기 권한을 확인하세요.'; exit "${{statuses[1]}}"; fi
-  done
-  active=$("$launcher" --active-launcher-path --config "$config" 2>>"$log")
+{}  done
+  active=$({})
   rc=$?
   if (( rc != 0 )) || ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
                            "${{active##*/}}" = "${{launcher##*/}}" ]]; then
@@ -233,11 +318,19 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
     uedt_error "$stage" "$rc" "$log"
   fi
   exit "$rc"
-)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD,
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, run, tee_check, lookup,
             version, commit, version, commit))
 
 
-def linux_cleanup(version, commit):
+def linux_cleanup(version, commit, hashes=None):
+    verify = "" if hashes is None else """  if [[ "$active" != "$launcher" ]]; then
+    uedt_run active-slot "$active" update-check --slot-only --expect '{}' --commit '{}' --config "$config" >"$log"
+    rc=$?
+    if (( rc != 0 )); then exit "$rc"; fi
+  fi
+""".format(version, commit)
+    query = active_query(version, hashes)
+    lookup = query + ' 2>"$log"' if hashes is None else '{\n' + query + '  } 2>"$log"'
     return error_blocks.guarded_bash("""(
 {}
   launcher=${{values%%$'\\n'*}}
@@ -250,7 +343,7 @@ def linux_cleanup(version, commit):
     uedt_error active-path 1 - '활성 런처의 조회 로그를 만들 수 없습니다.'
     exit 1
   }}
-  if active=$("$launcher" --active-launcher-path --config "$config" 2>"$log"); then
+  if active=$({}); then
     :
   else
     rc=$?
@@ -266,8 +359,8 @@ def linux_cleanup(version, commit):
     uedt_error active-path 1 "$log" '검증된 활성 런처 경로를 찾지 못했습니다.'
     exit 1
   fi
-  uedt_run log-clean "$active" log clean --config "$config"
-)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD))
+{}  uedt_run log-clean "$active" log clean --config "$config"
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, lookup, verify))
 
 
 WINDOWS_UPDATE = r"""& {

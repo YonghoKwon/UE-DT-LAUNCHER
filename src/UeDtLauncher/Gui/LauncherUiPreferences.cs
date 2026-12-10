@@ -8,6 +8,8 @@ public sealed record LauncherUiPreferences(double TextScale = 1, bool HighContra
     public bool KeepInTray { get; init; } = true;
     public bool AutoApplyLauncherUpdate { get; init; }
     public bool HasSeenTrayNotice { get; init; }
+    public string? VerifiedGeneralLauncherVersion { get; init; }
+    public string? VerifiedDeveloperLauncherVersion { get; init; }
     public int TrayCheckMinutes { get; init; } = 30;
     public bool AutoUpdateInstalledPrograms { get; init; }
     internal static readonly int[] TrayCheckIntervals = [15, 30, 60];
