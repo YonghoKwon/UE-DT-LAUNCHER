@@ -7,12 +7,20 @@ public sealed partial class MainWindow
 {
     internal const string UpdateCheckLabel = "업데이트 확인";
     private Window? _launcherUpdateCheck;
-    private Control? _updateCheckReminder;
     private static string LauncherReleaseVersion => LauncherBuildInfo.Version.Split('+', 2)[0];
     internal bool LauncherUpdateCheckAvailable => OperatingSystem.IsWindows() && !_config.IsManagedDeployment;
     private bool UpdateCheckReminderVisible => LauncherUpdateCheckAvailable &&
         LauncherReleaseVersion != (IsDeveloper ? _preferences.VerifiedDeveloperLauncherVersion :
             _preferences.VerifiedGeneralLauncherVersion);
+
+    private Button LauncherUpdateCheckButton()
+    {
+        var label = UpdateCheckReminderVisible ? "새 버전 · " + UpdateCheckLabel : UpdateCheckLabel;
+        var button = UpdateCheckReminderVisible
+            ? PrimaryButton(label, (_, _) => ShowLauncherUpdateCheck(), 40)
+            : SecondaryButton(label, (_, _) => ShowLauncherUpdateCheck(), 40);
+        return Identify(button, "launcher-update-check", label);
+    }
 
     internal void ShowLauncherUpdateCheck()
     {
@@ -99,7 +107,7 @@ public sealed partial class MainWindow
                         _preferences = IsDeveloper
                             ? _preferences with { VerifiedDeveloperLauncherVersion = build[0] }
                             : _preferences with { VerifiedGeneralLauncherVersion = build[0] };
-                        if (_updateCheckReminder is { } reminder) reminder.IsVisible = UpdateCheckReminderVisible;
+                        Build();
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                     {

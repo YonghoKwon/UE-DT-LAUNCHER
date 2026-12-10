@@ -256,7 +256,7 @@ def active_query(version, hashes):
 
 
 def linux_update(version, commit, hashes=None):
-    run = """    "$launcher" run --no-launch --config "$config" >>"$log" 2>&1
+    run = """    "$launcher" run --no-launch --config "$config" </dev/null >>"$log" 2>&1
     rc=$?""" if hashes is not None else """    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
     statuses=("${PIPESTATUS[@]}")
     rc=${statuses[0]}"""

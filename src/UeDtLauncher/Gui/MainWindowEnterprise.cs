@@ -127,15 +127,7 @@ public sealed partial class MainWindow
                     args.Handled = true;
                 }
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-            var header = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm, Children = { EnterpriseHeader() } };
-            root.Children.Add(header);
-            _updateCheckReminder = null;
-            if (UpdateCheckReminderVisible)
-            {
-                _updateCheckReminder = Card(Identify(Txt("새 런처 버전입니다. 위의 업데이트 확인을 눌러 주세요.", 14, true),
-                    "launcher-update-check-reminder", "새 런처 버전의 업데이트 확인 안내"));
-                header.Children.Add(_updateCheckReminder);
-            }
+            root.Children.Add(EnterpriseHeader());
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };
@@ -298,8 +290,7 @@ public sealed partial class MainWindow
             Grid.SetColumnSpan(_serviceLabel, 3);
             grid.Children.Add(AtRow(_serviceLabel, 1));
         }
-        if (LauncherUpdateCheckAvailable) right.Children.Add(EnterpriseButton(UpdateCheckLabel, "launcher-update-check",
-            (_, _) => ShowLauncherUpdateCheck(), tracked: false));
+        if (LauncherUpdateCheckAvailable) right.Children.Add(LauncherUpdateCheckButton());
         var settings=EnterpriseButton("설정","settings",(_,_)=>SettingsDialog(IsDeveloper),tracked:false,icon:LauncherIconKind.Settings);right.Children.Add(settings);grid.Children.Add(At(right,2));
         return grid;
     }

@@ -60,16 +60,16 @@ def package_bash_blocks(package):
     return blocks
 
 
-def fixture(root):
+def fixture(root, version=VERSION):
     for name in guide.ARCHIVES:
         (root / name).write_bytes(name.encode("ascii"))
         (root / (name + ".sha256")).write_bytes(
             "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
-    write_json(root / "BUILD-INFO.json", dict(version=VERSION, sourceCommit=COMMIT))
-    write_json(root / ("ue-dt-launcher-" + VERSION + ".spdx.json"), dict(spdxVersion="SPDX-2.2"))
+    write_json(root / "BUILD-INFO.json", dict(version=version, sourceCommit=COMMIT))
+    write_json(root / ("ue-dt-launcher-" + version + ".spdx.json"), dict(spdxVersion="SPDX-2.2"))
     (root / "prepare-launcher-folder.ps1").write_bytes(b"fixture")
     for platform in ("linux-x64", "windows-x64"):
-        prefix = "ue-dt-launcher-{}-{}".format(VERSION, platform)
+        prefix = "ue-dt-launcher-{}-{}".format(version, platform)
         package = root / (prefix + ".zip")
         suffix = ".exe" if platform == "windows-x64" else ""
         general, developer = "UeDtLauncher" + suffix, "UeDtLauncher.Developer" + suffix
@@ -77,11 +77,26 @@ def fixture(root):
             archive.writestr(general, b"fixture")
             archive.writestr(developer, b"fixture")
             archive.writestr("launcher-build.json", json.dumps(
-                dict(commit=COMMIT, version=VERSION, general=VERSION + "+" + COMMIT, developer=VERSION + "+" + COMMIT)))
+                dict(commit=COMMIT, version=version, general=version + "+" + COMMIT, developer=version + "+" + COMMIT)))
         write_json(root / (prefix + ".release.json"), dict(schemaVersion=1, packageFile=package.name,
                    packageSize=package.stat().st_size, packageSha256=checksums.digest(package),
-                   projectId="ue-dt-launcher", environment="prod", channel="stable", version=VERSION,
+                   projectId="ue-dt-launcher", environment="prod", channel="stable", version=version,
                    platform=platform, entryPoint=general, executablePaths=[developer]))
+
+
+def check_legacy_slot_guide(base):
+    assets = base / "legacy slot assets"
+    assets.mkdir()
+    version = "1.2.0"
+    fixture(assets, version)
+    records = guide.inventory(assets, version, COMMIT)
+    approved = guide.linux_update_hashes(assets, version)
+    assert set(approved.values()) == {hashlib.sha256(b"fixture").hexdigest()}
+    rendered = guide.render(version, "`fixture`", COMMIT, records, linux_hashes=approved)
+    guide.check_guide(rendered, records)
+    for chapter, marker in ((3, "update-check --expect"), (7, "--slot-only")):
+        section = rendered.split("## {}. ".format(chapter), 1)[1].split("## {}. ".format(chapter + 1), 1)[0]
+        assert marker in section and all(digest in section for digest in approved.values())
 
 
 def check_server_discovery(base):
@@ -457,6 +472,7 @@ def main():
         assets = built / "assets"
         assets.mkdir(parents=True)
         fixture(assets)
+        check_legacy_slot_guide(base)
         if os.name != "nt":
             check_server_discovery(base)
         args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
