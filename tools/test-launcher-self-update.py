@@ -319,14 +319,22 @@ def main():
     write(server_config, {"root": str(root / "server"), "publicUrl": origin, "listenUrl": origin,
                           "signingKeyPath": str(root / "release.pem"), "policyPath": str(root / "policy.json"),
                           "authenticationMode": "request-signature-v1", "httpUploads": {"enabled": True}})
-    write(root / "policy.json", {"clients": [{"id": "portable", "addresses": ["127.0.0.1/32"],
+    clients = [{"id": "portable", "addresses": ["127.0.0.1/32"],
         "uploadGrants": ["upload:ue-dt-launcher:prod:stable"],
         "grants": [{"projectId": project, "environment": "prod", "channel": "stable"}
-                   for project in ("demo", "ue-dt-launcher")]}]})
+                   for project in ("demo", "ue-dt-launcher")]}]
+    if args.site_windows_zip:
+        clients.append({"id": "fresh-base", "addresses": ["127.0.0.1/32"],
+                        "grants": [{"projectId": "demo", "environment": "prod", "channel": "stable"}]})
+    write(root / "policy.json", {"clients": clients})
     run(launcher, "generate-signing-key", "--private-key", root / "release.pem", "--public-key", root / "release-public.pem")
     run(launcher, "credential", "keygen", "--name", "device", "--key-id", "device-key",
         "--public-out", root / "device.json", "--storage", "portable")
     serve("client-key", "add", "--client", "portable", "--public-key", root / "device.json")
+    if args.site_windows_zip:
+        run(launcher, "credential", "keygen", "--name", "fresh-device", "--key-id", "fresh-device-key",
+            "--public-out", root / "fresh-device.json", "--storage", "portable")
+        serve("client-key", "add", "--client", "fresh-base", "--public-key", root / "fresh-device.json")
     config = portable / "launcher.config.json"
     run(launcher, "sample-config", "--server-url", origin, "--project-id", "demo", "--platform", platform,
         "--deployment-mode", "portable", "--credential-name", "device", "--public-key", root / "release-public.pem",
@@ -745,9 +753,21 @@ def main():
     def verify_fresh_update_check_window(executable, fresh_config, version, revision, approved):
         preference = prefs / "ui-preferences.json"
         before = read_runtime(preference).get("verifiedGeneralLauncherVersion")
+
+        def read_stage():
+            output = run(executable, "doctor", "--summary", "--config", fresh_config, "--format", "json")
+            return json.loads(output)["launcherUpdate"]
+
+        previous_check = read_stage()["checkedUtc"]
         process = subprocess.Popen([str(executable), "gui", "--config", str(fresh_config)], cwd=executable.parent, env=env)
         launches.append(process)
         wait_for(lambda: window_for(executable, main_only=True))
+
+        def initial_stage_finished():
+            stage = read_stage()
+            return stage["reason"] == "no-recommendation" and stage["checkedUtc"] != previous_check
+
+        wait_for(initial_stage_finished)
         invoke_update_folder_button(process.pid, "launcher-update-check")
         dialog = wait_for(lambda: window_for(executable, title="업데이트 확인"))
         result = run_windows_powershell(r"""
@@ -759,7 +779,7 @@ $expected = @($env:UEDT_UPDATE_VERSION, $env:UEDT_UPDATE_COMMIT)
 if ($env:UEDT_UPDATE_APPROVED -eq 'yes') {
     $expected += @('확인 완료', '신규 설치 · 기본 런처 확인', '온라인 연결 · 성공')
 } else {
-    $expected += @('확인 필요', '온라인 연결 · 미실행')
+    $expected += @('확인 필요', '활성 슬롯 · 없음 (기본 런처 실행 중)', '온라인 연결 · 미실행')
 }
 $deadline = [DateTime]::UtcNow.AddSeconds(25)
 do {
@@ -787,7 +807,7 @@ exit 82
     def verify_fresh_windows_base(copy, version, commit):
         directory = root / "approved-fresh-base"
         profile = root / "fresh-enrollment-profile.json"
-        serve("enrollment-profile", "--project-id", "demo", "--output", profile)
+        write(profile, {"fixture": True})  # Placement input only. The test uses its own scoped registration below.
         archive = args.site_windows_zip.resolve()
         placed = run_windows_powershell(r"""
 $ErrorActionPreference = 'Stop'
@@ -806,7 +826,9 @@ exit $LASTEXITCODE
         profile_digest = hashlib.sha256((str(directory).upper() + "\ngeneral").encode("utf-8")).hexdigest()
         registration = Path(os.environ["LOCALAPPDATA"]) / "UE-DT Launcher" / "profiles" / profile_digest / config.name
         registration.parent.mkdir(parents=True)
-        shutil.copyfile(config, registration)
+        run(executable, "sample-config", "--server-url", origin, "--project-id", "demo", "--platform", platform,
+            "--deployment-mode", "portable", "--credential-name", "fresh-device", "--public-key", root / "release-public.pem",
+            "--output", registration)
 
         def check(binary, expected_version, expected_commit, rc, slot_status, doctor):
             output = run(binary, "--powershell", "update-check", "--expect", expected_version,
