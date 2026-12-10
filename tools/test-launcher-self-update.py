@@ -40,6 +40,43 @@ def wait_for(check, seconds=60):
     raise TimeoutError("Fixture did not reach the expected state")
 
 
+def approve_linux_archive(command, env, cwd, filename):
+    import errno
+    import pty
+    import select
+
+    master, slave = pty.openpty()
+    with subprocess.Popen(command, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave) as process:
+        os.close(slave)
+        output = bytearray()
+        answered = False
+        try:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                if not select.select([master], [], [], 1)[0]:
+                    continue
+                try:
+                    data = os.read(master, 8192)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if not data:
+                    break
+                output.extend(data)
+                if not answered and b"[y/N]" in output:
+                    assert filename.encode("utf-8") in output, output.decode("utf-8", errors="replace")
+                    os.write(master, b"y\n")
+                    answered = True
+            text = output.decode("utf-8", errors="replace").replace("\r\n", "\n")
+            assert answered and process.wait(10) == 0, text
+            return text
+        finally:
+            os.close(master)
+            if process.poll() is None:
+                process.kill()
+
+
 def window_for(executable, *, main_only=False, title=None):
     from ctypes import wintypes
     user = ctypes.WinDLL("user32", use_last_error=True)
@@ -662,6 +699,34 @@ def main():
             finally:
                 marker.write_bytes(original_confirmation)
                 marker.chmod(original_confirmation_mode)
+            simple = root / "simple-guide-install"
+            simple_config = portable / "simple-guide-config.json"
+            settings = json.loads(config.read_bytes())
+            settings["portableInstallLocations"] = {"simple/track/demo/prod/stable/linux-x64": {
+                "installDirectory": str(simple), "generation": "1" * 32,
+            }}
+            write(simple_config, settings)
+            run(launcher, "run", "--no-launch", "--config", simple_config)
+            notes = simple / "operator-notes.txt"
+            notes.write_bytes(b"preserve this separate file")
+            stop_server(service)
+            next_demo = incoming / "demo-next"
+            next_demo.mkdir()
+            next_app = next_demo / "demo.zip"
+            with zipfile.ZipFile(next_app, "x") as archive:
+                archive.writestr(entry, "Updated synthetic payload")
+            run(launcher, "release-metadata", "--zip", next_app, "--project-id", "demo", "--version", "2.0.0",
+                "--platform", platform, "--entry-point", entry, "--output", next_demo / "release.json")
+            publish("demo", "2.0.0", next_demo)
+            service = start_server()
+            wait_for(server_ready)
+            value = "values=" + shlex.quote(str(launcher) + "\n" + str(simple_config))
+            prompted = blocks.linux_update("1.2.0", commit, hashes).replace(guard, value)
+            output = approve_linux_archive(["bash", "-ec", prompted], env, portable, notes.name)
+            assert "OK active=1.2.0 doctor=ok log=" in output, output
+            assert (simple / entry).read_text(encoding="utf-8") == "Updated synthetic payload"
+            assert (simple.with_name(simple.name + ".previous") / notes.name).read_bytes() == b"preserve this separate file"
+            print("PASS Linux guide displayed and accepted the separate-file approval in a terminal")
             with active.open("ab") as stream:
                 stream.write(b"fixture tampering")
             rejected = paste(cleanup, expected=1)

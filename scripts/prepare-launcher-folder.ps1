@@ -3,7 +3,8 @@
     [string]$RunAsAccount,
     [string]$InstallZip,
     [string]$InstallZipSha256,
-    [string]$EnrollmentProfile
+    [string]$EnrollmentProfile,
+    [switch]$PassThru
 )
 
 $setExitCode = $PSCommandPath -and $MyInvocation.InvocationName -ne '.'
@@ -12,7 +13,7 @@ $writeUedtError = {
 }
 
 if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
-    $rc = & {
+    $placement = & {
         $ErrorActionPreference = 'Stop'
         function Confirm-LocalPath([string]$Path) {
             $local = $Path.Replace('/', '\')
@@ -56,6 +57,8 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
                 }
                 $exe = [IO.Path]::Combine($LauncherFolder, 'UeDtLauncher.exe')
                 $packed = $entry[0].Open()
+                try { $exeSha = (Get-FileHash -InputStream $packed -Algorithm SHA256).Hash } finally { $packed.Dispose() }
+                $packed = $entry[0].Open()
                 try {
                     $output = [IO.File]::Open($exe, 'CreateNew', 'Write', 'None')
                     try { $packed.CopyTo($output) } finally { $output.Dispose() }
@@ -68,12 +71,14 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
                 $inputZip.Dispose()
             }
             Write-Host ('OK stage=windows-setup install={0}' -f $LauncherFolder)
-            return 0
+            return [pscustomobject]@{ Folder = $LauncherFolder; Exe = $exe; Sha256 = $exeSha; ZipSha256 = $hash }
         } catch {
             & $writeUedtError 'windows-setup' 1 '-' '' $_
-            return 1
+            return $null
         }
     }
+    $rc = if ($null -ne $placement) { 0 } else { 1 }
+    if ($rc -eq 0 -and $PassThru) { $placement }
     if ($setExitCode) { exit $rc }
     $global:LASTEXITCODE = $rc
     return

@@ -215,7 +215,7 @@ nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인�
 
 ### 3단계 · 업데이트 및 확인
 
-아래 괄호 전체를 한 번에 붙여넣습니다. 보관 확인을 물으면 목록을 보고 응답하세요. 첫 실행이 성공하면 두 번째 실행에서 후보를 활성화합니다.
+대화형 Bash에서 아래 블록만 붙여넣습니다. 별도 파일 목록이 나타나면 보관할 파일을 확인하고, 계속 설치할 때만 질문에 `y`를 입력하세요. 첫 실행이 성공하면 두 번째 실행에서 후보를 활성화합니다.
 
 ```bash
 {{LINUX_UPDATE}}
@@ -247,14 +247,14 @@ request_dir="$HOME/uedt-enrollment"
 pc_name=demo-linux-pc
 ```
 
-승인 ZIP의 SHA-256을 대조하고 설치 도구와 내부 tar.gz를 준비합니다. 같은 세션에서 다음 블록을 실행하세요.
+승인 ZIP의 SHA-256을 대조하고 설치 도구와 내부 tar.gz를 준비합니다. 같은 세션에서 다음 블록을 실행하세요. 후속 블록에서 도구 재준비 안내가 나오면 승인 ZIP을 확인하고 이 블록부터 다시 실행합니다.
 
 ```bash
 {
   linux_tools=
+  linux_prepare_rc=2
   if [[ $EUID -ne 0 && -n ${HOME:-} && -O $HOME && ! -L $HOME ]] && [[ ${upload:-} = /* && -d $upload ]]; then
-    candidate=$(umask 077; mktemp -d -- "$HOME/.uedt-linux-setup.XXXXXXXX") || candidate=
-    if [[ -n $candidate ]]; then
+    if candidate=$(umask 077; mktemp -d -- "$HOME/{{LINUX_TOOLS_PREFIX}}XXXXXXXX"); then
       (
         umask 077
         cd -- "$candidate" || exit
@@ -264,7 +264,9 @@ pc_name=demo-linux-pc
         printf '%s  launcher-linux-x64.zip\n' '{{LINUX_SHA}}' | sha256sum --strict --check &&
         python3 -I -B -m zipfile -e launcher-linux-x64.zip . &&
         sha256sum --strict --check launcher-linux-x64.tar.gz.sha256
-      ) >"$candidate/prepare.log" 2>&1 && linux_tools=$candidate
+      ) >"$candidate/prepare.log" 2>&1 && linux_tools=$candidate || linux_prepare_rc=$?
+    else
+      linux_prepare_rc=$?
     fi
   fi
   if [[ -n $linux_tools ]]; then
@@ -273,8 +275,8 @@ pc_name=demo-linux-pc
     share=$(umask 077; mktemp -- /tmp/uedt-linux-prepare.XXXXXXXX.share.log) || share=
     reason='로그인 계정, 값 블록, ZIP의 승인 해시를 확인하세요.'
     if [[ -n $share ]]; then printf '%s\n' "$reason" >"$share"; fi
-    printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: linux-prepare   종료 코드: 1' "원인: $reason" "로그: ${share:--}" '===== 끝 =====' >&2
-    (exit 1)
+    printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' "단계: linux-prepare   종료 코드: $linux_prepare_rc" "원인: $reason" "로그: ${share:--}" '===== 끝 =====' >&2
+    (exit "$linux_prepare_rc")
   fi
 } && :
 ```
@@ -386,6 +388,7 @@ layout=simple
 아래 블록은 ZIP의 외부 SHA-256과 독립 스크립트의 승인 SHA-256을 대조합니다. 화면에 `OK stage=windows-prepare`가 나온 같은 PowerShell에서 이어서 실행하세요.
 
 ```powershell
+$UedtInstalled = $null
 $UedtPrepare = & {
     $ErrorActionPreference = 'Stop'
     $global:LASTEXITCODE = 1
@@ -424,7 +427,7 @@ $UedtPrepare = & {
 공용 폴더가 필요한 장비에서만 관리자가 관리자 PowerShell 5.1을 엽니다. 2단계 값 블록의 `Upload`에는 승인 파일이 있는 절대 경로를, `Account`에는 실제 등록 계정을 지정하세요. 같은 창에서 2단계 해시 확인 뒤 아래 명령을 실행합니다. 권한 확인 성공 후 관리자 창을 닫고 등록 사용자 창으로 돌아갑니다.
 
 ```powershell
-if ($UedtPrepare) { & $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAccount $UedtSetup.Account } else { Write-Error '2단계 승인 도구를 먼저 확인하세요.' }
+{{WINDOWS_ADMIN_STEP}}
 ```
 
 ### 4단계 · 등록 사용자로 배치하고 시작
@@ -432,13 +435,11 @@ if ($UedtPrepare) { & $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAcco
 등록 사용자의 PowerShell 5.1에서 2단계를 실행한 뒤 아래 블록으로 승인 ZIP에서 일반 런처를 배치합니다. 공용 경로는 관리자가 준비한 빈 폴더를 사용합니다. 성공하면 다음 블록으로 런처를 시작하세요.
 
 ```powershell
-if ($UedtPrepare) {
-    & $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAccount $UedtSetup.Account -InstallZip (Join-Path $UedtSetup.Upload 'launcher-win-x64.zip') -InstallZipSha256 '{{WINDOWS_SHA}}' -EnrollmentProfile (Join-Path $UedtSetup.Upload 'company-enrollment.json')
-} else { $global:LASTEXITCODE = 1; Write-Error '2단계 승인 도구를 먼저 확인하세요.' }
+{{WINDOWS_INSTALL_STEP}}
 ```
 
 ```powershell
-if ($LASTEXITCODE -eq 0 -and $UedtSetup.Install) { Start-Process -FilePath (Join-Path $UedtSetup.Install 'UeDtLauncher.exe') } else { Write-Error '런처 배치 성공을 먼저 확인하세요.' }
+{{WINDOWS_START_STEP}}
 ```
 
 ### 5단계 · PC 등록과 첫 실행

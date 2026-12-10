@@ -180,7 +180,22 @@ def linux_update_hashes(root, version):
     return assets
 
 
-def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashes=None):
+LINUX_SETUP_FILES = ("operator-error.sh", "operator_error.py", "rollout-linux-install.py",
+                     "install-linux-portable.py", "launcher-linux-x64.tar.gz.sha256")
+
+
+def linux_setup_hashes(path):
+    with zipfile.ZipFile(path) as archive:
+        result = {}
+        for name in LINUX_SETUP_FILES:
+            entries = [entry for entry in archive.infolist() if entry.filename == name]
+            require(len(entries) == 1 and 0 < entries[0].file_size <= 1024 * 1024,
+                    "Invalid Linux setup tool: " + name)
+            result[name] = hashlib.sha256(archive.read(entries[0])).hexdigest()
+        return result
+
+
+def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None):
     if site is not None:
         for section, values in site.items():
             if section == "schemaVersion":
@@ -207,6 +222,7 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashe
                    "(Join-Path $env:LOCALAPPDATA 'UE-DT Launcher\\portable')")
         windows_ftp.append("- {} · `{}`".format(label, escape(zip_path or r"%USERPROFILE%\uedt-upload\launcher-win-x64.zip")))
         setup_block = """```powershell
+$UedtPrepare = $UedtInstalled = $null
 $UedtSetup = @{{
     Upload = {}
     Install = {}
@@ -219,6 +235,7 @@ $UedtSetup = @{{
     if site:
         previous_version = site["server"]["previousVersion"]
     server_sha = records[SERVER][1]
+    linux_tools_prefix = ".uedt-linux-setup-{}-{}.".format(version, records["launcher-linux-x64.zip"][1])
     tools_dir = '"$HOME/uedt-tools-{}-{}"'.format(version, server_sha)
     manifest = "".join("{}  {}\n".format(tool_hashes[name], name) for name in SERVER_TOOLS)
     manifest_hash = hashlib.sha256(manifest.encode("ascii")).hexdigest()
@@ -273,6 +290,7 @@ $UedtSetup = @{{
         "WINDOWS_FTP": "\n".join(windows_ftp), "STREAMING_OWNER": streaming_owner,
         "STREAMING_DESTINATION": shlex.quote(streaming_path.rstrip("/") + "/app"),
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records[WINDOWS_PORTABLE][1],
+        "LINUX_TOOLS_PREFIX": linux_tools_prefix,
         "TOOLS_DIR": tools_dir,
         "ARCHIVE_VALUE": shlex.quote(approved_archive) if site else '"' + approved_archive + '"',
         "SERVER_VALUES": server_step("server-values", " ".join([previous_version, '"$account"', '"$archive"', '"$previous_config"'])),
@@ -309,7 +327,39 @@ $UedtSetup = @{{
     }
     for operation, command in linux_setup.items():
         stage = "linux-setup" if operation == "install" else operation
-        substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.linux_setup_step(stage, command)
+        substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.pinned_linux_setup_step(
+            stage, command, linux_tools_prefix, linux_setup_members)
+    windows_sha = records[WINDOWS_PORTABLE][1]
+    guarded_setup = (
+        "if (!$UedtPrepare -or !$UedtSetup.Install -or !$UedtSetup.Upload -or !$UedtSetup.Account) "
+        "{ throw '2단계 승인 도구를 먼저 확인하세요.' }"
+    )
+    substitutions["WINDOWS_ADMIN_STEP"] = blocks.windows_setup_step(
+        "prepare-folder", "2단계 승인 도구와 공용 폴더 값을 확인하세요.", (
+            guarded_setup,
+            "& $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAccount $UedtSetup.Account",
+        ))
+    substitutions["WINDOWS_INSTALL_STEP"] = blocks.windows_setup_step(
+        "windows-setup", "2단계 승인 도구와 승인 ZIP의 배치 결과를 확인하세요.", (
+            "$UedtInstalled = $null",
+            guarded_setup,
+            ("$UedtInstalled = & $UedtPrepare -LauncherFolder $UedtSetup.Install -RunAsAccount $UedtSetup.Account "
+             "-InstallZip (Join-Path $UedtSetup.Upload 'launcher-win-x64.zip') -InstallZipSha256 '{}' "
+             "-EnrollmentProfile (Join-Path $UedtSetup.Upload 'company-enrollment.json') -PassThru").format(windows_sha),
+        ))
+    substitutions["WINDOWS_START_STEP"] = blocks.windows_setup_step(
+        "windows-start", "같은 PC의 승인 ZIP 배치 성공과 실행 파일을 확인하세요.", (
+            ("if (!$UedtInstalled -or $UedtInstalled.ZipSha256 -ine '{}' -or "
+             "[IO.Path]::GetFullPath($UedtSetup.Install) -ine $UedtInstalled.Folder) "
+             "{{ throw '이 PC의 승인 ZIP 배치 기록이 없습니다.' }}").format(windows_sha),
+            "$exe = Join-Path $UedtInstalled.Folder 'UeDtLauncher.exe'; if ($exe -ine $UedtInstalled.Exe -or "
+            "((Get-Item -LiteralPath $exe -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint)) "
+            "{ throw '배치된 실행 파일 경로가 다릅니다.' }",
+            "$file = [IO.File]::Open($exe, 'Open', 'Read', 'Read'); try { "
+            "if ((Get-FileHash -InputStream $file -Algorithm SHA256 -ErrorAction Stop).Hash -ine $UedtInstalled.Sha256) "
+            "{ throw '배치된 실행 파일 해시가 다릅니다.' }; Start-Process -FilePath $exe -ErrorAction Stop; "
+            "$global:LASTEXITCODE = 0 } finally { $file.Dispose() }",
+        ))
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
     guide = format_guide(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template))
     if site is not None and PLACEHOLDER in guide:
@@ -461,6 +511,7 @@ def main():
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
         hashes = server_tool_hashes(root / SERVER)
+        linux_setup_members = linux_setup_hashes(root / "launcher-linux-x64.zip")
         linux_hashes = linux_update_hashes(root, args.version) if args.version.startswith("1.2.") else None
         generated = {
             "server": {"version": args.version, "sha256": records[SERVER][1]},
@@ -471,7 +522,8 @@ def main():
         site, staging = private_inputs(args.site_values, args.private_output, args.private_staging,
                                        args.public_output.resolve(),
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
-        public = render(args.version, label, args.commit, records, tool_hashes=hashes, linux_hashes=linux_hashes)
+        build_tools = dict(tool_hashes=hashes, linux_hashes=linux_hashes, linux_setup_members=linux_setup_members)
+        public = render(args.version, label, args.commit, records, **build_tools)
         public_name = guide_name(args.version)
         private_name = guide_name(args.version, private=True)
         if args.verify_only or args.list_release_assets:
@@ -481,7 +533,7 @@ def main():
             check_guide(existing, records)
             # A guide generated before its tag existed keeps the truthful 예정 태그 label.
             allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records,
-                                      tool_hashes=hashes, linux_hashes=linux_hashes))
+                                      **build_tools))
             require(existing in allowed, "Guide content differs from the release inputs.")
             expected_sums = {name: item[1] for name, item in records.items()}
             expected_sums[public_name] = digest(root / public_name)
@@ -492,14 +544,14 @@ def main():
                 private_path = staging / private_name
                 require(private_path.is_file() and private_path.resolve(strict=True) == private_path and
                         private_path.read_text(encoding="utf-8") == render(args.version, label, args.commit, records, site,
-                                                                                 tool_hashes=hashes, linux_hashes=linux_hashes),
+                                                                                 **build_tools),
                         "Company guide content differs from the release inputs.")
             if args.list_release_assets:
                 for name in sorted([*expected_sums, SUMS]):
                     print(name)
             return 0
         if site:
-            private = render(args.version, label, args.commit, records, site, tool_hashes=hashes, linux_hashes=linux_hashes)
+            private = render(args.version, label, args.commit, records, site, **build_tools)
             prepare_private_staging(staging)
             write_new(staging / private_name, private, private=True)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -85,7 +86,7 @@ def fixture(root, version=VERSION):
                 package.writestr("launcher-linux-x64.tar.gz", linux_tar)
                 package.writestr("launcher-linux-x64.tar.gz.sha256",
                                  hashlib.sha256(linux_tar).hexdigest() + "  launcher-linux-x64.tar.gz\n")
-                for script in ("rollout-linux-install.py", "operator_error.py", "operator-error.sh"):
+                for script in ("rollout-linux-install.py", "install-linux-portable.py", "operator_error.py", "operator-error.sh"):
                     package.writestr(script, (guide.REPO / "scripts" / script).read_bytes().replace(b"\r\n", b"\n"))
         elif name == guide.WINDOWS_PORTABLE:
             with zipfile.ZipFile(root / name, "w") as package:
@@ -120,7 +121,9 @@ def check_legacy_slot_guide(base):
     records = guide.inventory(assets, version, COMMIT)
     approved = guide.linux_update_hashes(assets, version)
     assert set(approved.values()) == {hashlib.sha256(b"fixture").hexdigest()}
-    rendered = guide.render(version, "`fixture`", COMMIT, records, linux_hashes=approved, tool_hashes=guide.server_tool_hashes(assets / guide.SERVER))
+    rendered = guide.render(version, "`fixture`", COMMIT, records, linux_hashes=approved,
+                            tool_hashes=guide.server_tool_hashes(assets / guide.SERVER),
+                            linux_setup_members=guide.linux_setup_hashes(assets / "launcher-linux-x64.zip"))
     guide.check_guide(rendered, records)
     payload = linux_payload(rendered)
     assert "update-check --expect" in payload and "--slot-only" in payload
@@ -164,7 +167,7 @@ def check_block_lengths(document):
     assert 8 <= linux_values <= 15 and 1 <= linux_update <= 8
     linux_values, linux_install, *linux_rest = lengths(4, "bash")
     assert linux_values <= 8 and 25 <= linux_install <= 45
-    assert linux_rest[2] <= 8 and all(1 <= count <= 5 for count in linux_rest[:2] + linux_rest[3:])
+    assert all(1 <= count <= 8 for count in linux_rest)
     assert lengths(5, "powershell") == []
     *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
     assert 20 <= windows_prepare <= 40
@@ -241,7 +244,8 @@ def check_prepare_tools(base, site_values):
         values = dict(site_values)
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)
-        rendered = guide.render(version, "`fixture`", COMMIT, records, values, tool_hashes=guide.server_tool_hashes(archive))
+        rendered = guide.render(version, "`fixture`", COMMIT, records, values, tool_hashes=guide.server_tool_hashes(archive),
+                                linux_setup_members=dict.fromkeys(guide.LINUX_SETUP_FILES, "c" * 64))
         commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
         command, = [block for block in commands if "<<'UEDT_PREPARE'" in block]
         assert '"$HOME/uedt-tools-{}-{}"'.format(version, records[guide.SERVER][1]) in command
@@ -343,6 +347,36 @@ def check_legacy_slot_confirmation(base):
             assert result.returncode == 1 and not result.stdout and diagnostic in result.stderr, result
             assert not calls.exists(), "The legacy block executed an unapproved slot executable"
 
+    extra = home / "operator-notes.txt"
+    extra.write_text("preserve", encoding="utf-8")
+    bootstrap = """#!/bin/sh
+if [ "$1" = run ]; then
+    if [ -f "$HOME/operator-notes.txt" ]; then
+        printf 'operator-notes.txt\n'
+        test -t 0 || exit 19
+        printf '계속 설치하려면 y를 입력하세요 [y/N] '
+        read -r answer
+        test "$answer" = y || exit 20
+        mv -- "$HOME/operator-notes.txt" "$HOME/operator-notes.previous"
+    fi
+    exit 0
+fi
+printf 'Unknown command. Use --help to list supported commands.\n' >&2
+exit 1
+"""
+    launcher.write_text(bootstrap, encoding="utf-8")
+    candidate.write_text('#!/bin/sh\nif [ "$1" = --build-info ]; then printf "%s\\n" "$BUILD_FIXTURE"; '
+                         'else printf "OK active=1.2.0 doctor=ok log=fixture\\n"; fi\n', encoding="ascii")
+    approved[launcher.name] = checksums.digest(candidate)
+    write_json(proof, dict(attempt=attempt, slot=slot, pid=100))
+    update = guide.blocks.linux_update(version, COMMIT, approved).replace(
+        guard, "values=" + shlex.quote(str(launcher) + "\n" + str(config)))
+    build = json.dumps(dict(version=version + "+" + COMMIT, edition="General", platform="linux-x64"))
+    output = import_module("test-launcher-self-update").approve_linux_archive(
+        ["bash", "-ec", update], dict(env, BUILD_FIXTURE=build), home, extra.name)
+    assert "OK active=1.2.0 doctor=ok" in output
+    assert (home / "operator-notes.previous").read_text(encoding="utf-8") == "preserve"
+
 
 def check_linux_blocks(base, public, assets):
     home = base / "linux guide home"
@@ -360,7 +394,7 @@ def check_linux_blocks(base, public, assets):
     ready = subprocess.run(["bash", "-ec", values + "\n" + prepare], env=env,
                            capture_output=True, encoding="utf-8")
     assert ready.returncode == 0 and ready.stdout.startswith("OK stage=linux-prepare log="), ready
-    extracted, = home.glob(".uedt-linux-setup.*")
+    extracted, = home.glob(".uedt-linux-setup-*.*")
     installed = home / "uedt-launcher"
     installed.mkdir()
     profile = installed / "company-enrollment.json"
@@ -371,6 +405,32 @@ def check_linux_blocks(base, public, assets):
     operator_error(existing.stderr, "linux-setup", existing.returncode)
     assert profile.read_text(encoding="utf-8") == "preserve registration"
     assert set(home.iterdir()) == {installed, upload, extracted}
+
+    failure = subprocess.run(["bash", "-ec", values + "\npython3() { return 127; }\n" + prepare
+                              + '\nprintf "still here: %s\\n" "$?"'],
+                             env=env, capture_output=True, encoding="utf-8")
+    assert failure.returncode == 0 and failure.stdout == "still here: 127\n", failure
+    operator_error(failure.stderr, "linux-prepare", 127)
+
+    wrong_version = home / extracted.name.replace(VERSION, "1.1.7")
+    shutil.copytree(extracted, wrong_version)
+    for candidate in (wrong_version, extracted):
+        for name in guide.LINUX_SETUP_FILES:
+            target = candidate / name
+            original = target.read_bytes()
+            if candidate == extracted:
+                target.write_bytes(original + b"\n# changed after preparation\n")
+            try:
+                for command in (install, followups[0]):
+                    result = subprocess.run(["bash", "-c", 'linux_tools=$1\n' + command, "_", str(candidate)],
+                                            env=env, capture_output=True, encoding="utf-8")
+                    assert result.returncode == 2 and not result.stdout and "다시 준비하세요" in result.stderr, result
+                    operator_error(result.stderr, "linux-setup", 2)
+            finally:
+                if candidate == extracted:
+                    target.write_bytes(original)
+            if candidate == wrong_version:
+                break
 
     bootstrap = installed / "UeDtLauncher"
     bootstrap.write_text('#!/bin/sh\ncase "$1" in\n  run) exit 0;;\n'
@@ -534,9 +594,28 @@ def check_windows_blocks(base, public, assets):
     assert ready.returncode == 0 and b"OK stage=windows-setup" in ready.stdout, ready
     assert (destination / "UeDtLauncher.exe").read_bytes() == b"synthetic exe"
     assert (destination / "company-enrollment.json").read_bytes() == b'{"fixture":true}'
+    observe_start = ("function Start-Process { param($FilePath) "
+                     "if ($FilePath -ine (Join-Path $UedtSetup.Install 'UeDtLauncher.exe')) { throw 'wrong path' }; "
+                     "Write-Output 'STARTED' }")
+    launch_values = values.replace(guide.ps(str(destination)), guide.ps(str(work / "fresh launch")))
+    started = shell(observe_start, launch_values, trust, install, start)
+    assert started.returncode == 0 and b"STARTED" in started.stdout, started
+    altered = shell(observe_start, values.replace(guide.ps(str(destination)), guide.ps(str(work / "modified launch"))),
+                    trust, install, "Add-Content -LiteralPath $UedtInstalled.Exe -Value 'changed'", start)
+    assert altered.returncode == 1 and b"STARTED" not in altered.stdout
+    operator_error(altered.stderr, "windows-start", 1)
     existing = shell(values, trust, install)
     assert existing.returncode == 1 and (destination / "UeDtLauncher.exe").read_bytes() == b"synthetic exe", existing
     operator_error(existing.stderr, "windows-setup", 1)
+    for stage, block in (("prepare-folder", admin), ("windows-setup", install), ("windows-start", start)):
+        result = shell(observe_start, "$global:LASTEXITCODE = 0", block)
+        assert result.returncode == 1 and b"STARTED" not in result.stdout, result
+        operator_error(result.stderr, stage, 1)
+    for prior in ((values, trust), (values, trust, install, trust)):
+        result = shell(observe_start, *prior, start)
+        assert result.returncode == 1 and b"STARTED" not in result.stdout, result
+        # The standalone launch error must survive a re-run of the trust block.
+        operator_error(result.stderr[result.stderr.rindex("===== 오류".encode("utf-8")):], "windows-start", 1)
 
     recovery = (guide.REPO / "docs/clients/windows.md").read_text(encoding="utf-8")
     recorded = re.findall(r"```powershell\n(.*?)\n```", recovery, re.S)

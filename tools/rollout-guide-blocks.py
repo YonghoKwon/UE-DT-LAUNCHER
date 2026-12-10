@@ -33,9 +33,24 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
     return script.format(directory=tool_directory, values_guard=values_guard, sha=tool_hash, call=call)
 
 
-def linux_setup_step(stage, command):
-    return (r'''( if [[ -n ${linux_tools:-} && -d $linux_tools && ! -L $linux_tools && -O $linux_tools && -f $linux_tools/operator-error.sh && ! -L $linux_tools/operator-error.sh ]]; then _uedt_error_python=$linux_tools/operator_error.py; source "$linux_tools/operator-error.sh" && uedt_run '''
-            + stage + " " + command + r'''; else reason='값 세팅 블록부터 실행하고 승인 ZIP을 준비하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-guide.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share"; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: linux-setup   종료 코드: 2' "원인: $reason" "로그: ${share:--}" '===== 끝 =====' >&2; exit 2; fi ) && :''')
+def pinned_linux_setup_step(stage, command, prefix, hashes):
+    names = " ".join(hashes)
+    sums = " ".join(shlex.quote("{}  {}".format(sha, name)) for name, sha in hashes.items())
+    return r"""(
+  fail() {{ reason='값 세팅 블록부터 실행하고 이 가이드의 승인 ZIP으로 도구를 다시 준비하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-guide.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share" || share=-; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: linux-setup   종료 코드: 2' "원인: $reason" "로그: $share" '===== 끝 =====' >&2; exit 2; }}
+  [[ ${{linux_tools:-}} == "$HOME/{prefix}"???????? && ${{linux_tools%/*}} == "$HOME" && -d $linux_tools && ! -L $linux_tools && -O $linux_tools && $(stat -c %a -- "$linux_tools") == 700 ]] || fail
+  for name in {names}; do file=$linux_tools/$name; [[ -f $file && ! -L $file && -O $file && $(stat -c '%a:%h' -- "$file") == 600:1 ]] || fail; done
+  (cd -- "$linux_tools" && printf '%s\n' {sums} | sha256sum --strict --check --status) || fail
+  _uedt_error_python=$linux_tools/operator_error.py
+  source "$linux_tools/operator-error.sh" && uedt_run {stage} {command}
+) && :""".format(prefix=prefix, names=names, sums=sums, stage=stage, command=command)
+
+
+def windows_setup_step(stage, reason, commands):
+    return "\n".join(["try {", *("    " + line for line in commands), r"""} catch { $global:LASTEXITCODE = 1; $share = '전달용 로그를 기록할 수 없습니다.'
+    try { $log = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($log, $_.Exception.Message, [Text.UTF8Encoding]::new($false)); [IO.File]::WriteAllText("$log.share.log", '%s', [Text.UTF8Encoding]::new($false)); $share = "$log.share.log" } catch {}
+    [Console]::Error.WriteLine((@('===== 오류 (이 부분을 복사해서 전달) =====','단계: %s   종료 코드: 1','원인: %s',"로그: $share",'===== 끝 =====') -join [Environment]::NewLine))
+}""" % (reason, stage, reason)])
 
 
 def linux_guide_steps(version, commit, hashes, site):
@@ -285,12 +300,6 @@ def active_query(version, hashes):
 
 
 def linux_update(version, commit, hashes=None):
-    run = """    "$launcher" run --no-launch --config "$config" </dev/null >>"$log" 2>&1
-    rc=$?""" if hashes is not None else """    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
-    statuses=("${PIPESTATUS[@]}")
-    rc=${statuses[0]}"""
-    tee_check = "" if hashes is not None else """    if (( statuses[1] != 0 )); then uedt_error log "${statuses[1]}" "$log" '로그 쓰기 권한을 확인하세요.'; exit "${statuses[1]}"; fi
-"""
     query = active_query(version, hashes)
     lookup = query + ' 2>>"$log"' if hashes is None else '{\n' + query + '  } 2>>"$log"'
     return error_blocks.guarded_bash("""(
@@ -311,9 +320,12 @@ def linux_update(version, commit, hashes=None):
   esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
   for stage in run1 run2; do
-{}
+    "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
+    statuses=("${{PIPESTATUS[@]}}")
+    rc=${{statuses[0]}}
     if (( rc != 0 )); then uedt_error "$stage" "$rc" "$log"; exit "$rc"; fi
-{}  done
+    if (( statuses[1] != 0 )); then uedt_error log "${{statuses[1]}}" "$log" '로그 쓰기 권한을 확인하세요.'; exit "${{statuses[1]}}"; fi
+  done
   active=$({})
   rc=$?
   if (( rc != 0 )) || ! [[ "$active" = /* && "$active" != *$'\\n'* && -f "$active" && -x "$active" &&
@@ -347,7 +359,7 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
     uedt_error "$stage" "$rc" "$log"
   fi
   exit "$rc"
-)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, run, tee_check, lookup,
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, lookup,
             version, commit, version, commit))
 
 
