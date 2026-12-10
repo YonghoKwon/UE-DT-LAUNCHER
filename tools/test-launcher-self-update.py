@@ -1104,9 +1104,11 @@ try {
                 print("PASS Windows fresh base check online, mismatches and slot history refused")
             # A first Catalog query can save its trust receipt before any slot ever exists.
             trust = fresh / "launcher-update-state" / "general"
-            trust.mkdir(parents=True)
-            (trust / "catalog-trust.lock").touch()
-            (trust / "catalog-trust.json").write_text("{}", encoding="ascii")
+            trust.mkdir(parents=True, exist_ok=True)
+            receipt = trust / "catalog-trust.json"
+            if not receipt.exists():
+                (trust / "catalog-trust.lock").touch()
+                receipt.write_text("{}", encoding="ascii")
             absent_with_trust = run(fresh_launcher, "--active-launcher-path", "--config", config,
                                     expected=8, capture_result=True)
             assert not absent_with_trust.stdout and absent_with_trust.stderr.strip() == "launcher-slot-absent"
