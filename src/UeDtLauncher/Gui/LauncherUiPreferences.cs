@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Diagnostics;
 namespace UeDtLauncher.Gui;
 
@@ -9,7 +10,10 @@ public sealed record LauncherUiPreferences(double TextScale = 1, bool HighContra
     public bool AutoApplyLauncherUpdate { get; init; }
     public bool HasSeenTrayNotice { get; init; }
     public int TrayCheckMinutes { get; init; } = 30;
-    public bool AutoUpdateInstalledPrograms { get; init; }
+    // Preserve the legacy value when saving other preferences, including for rollback.
+    [JsonInclude, JsonPropertyName("autoUpdateInstalledPrograms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    private JsonElement? LegacyProgramUpdatePreference { get; init; }
     internal static readonly int[] TrayCheckIntervals = [15, 30, 60];
     public static readonly double[] SupportedScales = [1, 1.25, 1.5, 2];
     internal const string DirectoryOverride = "UE_DT_UI_PREFERENCES_DIR";

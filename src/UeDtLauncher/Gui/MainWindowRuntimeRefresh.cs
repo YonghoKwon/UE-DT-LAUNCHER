@@ -300,8 +300,6 @@ public sealed partial class MainWindow
 
     private TrayProjectStatus PresentTrayRuntime(TrayProjectStatus project)
     {
-        if (project.AutomaticUpdateLabel is { } automatic)
-            return project with { Status = automatic };
         var ready = project.UnblockedStatus ?? project.Status;
         if (project.Target is { } target)
         {

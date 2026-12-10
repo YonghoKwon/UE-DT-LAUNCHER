@@ -28,9 +28,8 @@ public sealed partial class MainWindow
 
         var general = SettingsPanel(DialogCard(connection));
         var (keepInTray, trayInterval, autoApply) = TrayPreferenceControls();
-        var autoUpdatePrograms = AutoUpdateInstalledProgramsControl();
         general.Children.Add(DialogCard(SettingsPanel(keepInTray,
-            Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval, autoApply, autoUpdatePrograms)));
+            Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval, autoApply)));
         Window? dialog = null;
         var feedback = CopyFeedback("settings-feedback");
         if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));
@@ -164,7 +163,7 @@ public sealed partial class MainWindow
             {
                 await SaveDisplayPreferencesAsync(openedWith, Math.Max(0, scale.SelectedIndex), contrast.IsChecked == true,
                     keepInTray.IsChecked == true, LauncherUiPreferences.TrayCheckIntervals[Math.Max(0, trayInterval.SelectedIndex)],
-                    autoUpdatePrograms.IsChecked == true, autoApply.IsVisible ? autoApply.IsChecked == true : null);
+                    autoApply.IsVisible ? autoApply.IsChecked == true : null);
                 saving = false;
                 dialog!.Close();
                 Build();
@@ -179,7 +178,6 @@ public sealed partial class MainWindow
         {
             apply.IsVisible = scale.SelectedIndex != Array.IndexOf(LauncherUiPreferences.SupportedScales, openedWith.TextScale) ||
                 contrast.IsChecked != openedWith.HighContrast || keepInTray.IsChecked != openedWith.KeepInTray ||
-                autoUpdatePrograms.IsChecked != openedWith.AutoUpdateInstalledPrograms ||
                 autoApply.IsVisible && (autoApply.IsChecked == true) != openedWith.AutoApplyLauncherUpdate ||
                 trayInterval.SelectedIndex != Array.IndexOf(LauncherUiPreferences.TrayCheckIntervals, openedWith.TrayCheckMinutes);
         }
@@ -187,7 +185,6 @@ public sealed partial class MainWindow
         trayInterval.SelectionChanged += (_, _) => UpdateSaveButton();
         contrast.IsCheckedChanged += (_, _) => UpdateSaveButton();
         keepInTray.IsCheckedChanged += (_, _) => UpdateSaveButton();
-        autoUpdatePrograms.IsCheckedChanged += (_, _) => UpdateSaveButton();
         autoApply.IsCheckedChanged += (_, _) => UpdateSaveButton();
         UpdateSaveButton();
         tabs.SelectionChanged += (_, args) =>
