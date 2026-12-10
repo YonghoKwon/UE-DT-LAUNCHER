@@ -262,6 +262,8 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashe
         windows_setup.append("**{} 값 세팅**\n\n{}".format(label, setup_block) if site else setup_block)
     previous = version.rsplit(".", 1)
     previous_version = "1.1.7" if version == "1.2.0" else previous[0] + "." + str(max(0, int(previous[1]) - 1))
+    if site:
+        previous_version = site["server"]["previousVersion"]
     server_sha = records[SERVER][1]
     tools_dir = '"$HOME/uedt-tools-{}-{}"'.format(version, server_sha)
     manifest = "".join("{}  {}\n".format(tool_hashes[name], name) for name in SERVER_TOOLS)

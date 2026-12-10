@@ -217,7 +217,8 @@ def check_prepare_tools(base, site_values):
         return result, destination
 
     def preparation_log():
-        return max(home.glob(".uedt-tool-prepare.*.log"), key=lambda path: path.stat().st_mtime_ns).read_text(encoding="utf-8")
+        logs = (path for path in home.glob(".uedt-tool-prepare.*.log") if not path.name.endswith(".share.log"))
+        return max(logs, key=lambda path: path.stat().st_mtime_ns).read_text(encoding="utf-8")
 
     source.write_text("approved fixture\n", encoding="utf-8")
     manifest = base / "SHA256SUMS"
