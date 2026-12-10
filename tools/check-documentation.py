@@ -40,7 +40,7 @@ assert {p.name for p in (docs / "clients").iterdir() if p.is_file()} == {
 }
 assert {p.name for p in (docs / "operations").iterdir() if p.is_file()} == {
     "server.md", "release.md", "project-appearance.md", "maintenance.md", "operational-acceptance.md",
-    "company-update-guide.md", "client-registration-admin.md",
+    "company-update-guide.md", "client-registration-admin.md", "linux-commands.md",
 }
 assert {p.name for p in (docs / "development").iterdir() if p.is_file()} == {
     "build-test-release.md", "company-release.md", "engineering-contracts.md", "windows-lab.md",
@@ -99,8 +99,9 @@ for path in files:
     body = path.read_text(encoding="utf-8-sig")
     errors.extend(f"{path.relative_to(root)}:{line}: {message}" for line, message in shell_block_errors(body))
     prose = re.sub(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", "", body, flags=re.M | re.S)
-    for match in re.finditer(r"\]\(([^)\s]+)\)", prose):
-        link = match.group(1)
+    inline_links = re.findall(r"\]\(([^)\s]+)\)", prose)
+    reference_links = re.findall(r"^\[[^\]\n]+\]:[ \t]+([^\s]+)", prose, re.M)
+    for link in inline_links + reference_links:
         target, separator, fragment = link.partition("#")
         if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
             continue

@@ -59,6 +59,16 @@ def read_json(value):
     return json.loads(value, object_pairs_hook=unique_object)
 
 
+def linux_commands_summary():
+    manual = (REPO / "docs/operations/linux-commands.md").read_text(encoding="utf-8")
+    start = "<!-- rollout-linux-commands:start -->\n"
+    end = "\n<!-- rollout-linux-commands:end -->"
+    require(manual.count(start) == manual.count(end) == 1, "Linux command summary markers are missing or duplicated.")
+    summary, separator, _ = manual.partition(start)[2].partition(end)
+    require(separator and summary.strip(), "Linux command summary is empty or markers are out of order.")
+    return summary.strip()
+
+
 def inventory(root, version, commit):
     expected = {"BUILD-INFO.json", "prepare-launcher-folder.ps1", "ue-dt-launcher-" + version + ".spdx.json"}
     expected.update(ARCHIVES)
@@ -134,9 +144,10 @@ def check_guide(guide, records):
         parsed[match[1]] = (int(match[2]), match[3])
     require(parsed == records, "Guide asset table does not match the release files.")
     require(not re.search(r"<\s*여기에 입력\s*>", guide), "Guide contains an unresolved operator input.")
-    require(re.findall(r"^## (\d+)\.", guide, re.M) == list("12345678"), "Guide chapter order differs.")
+    require(re.findall(r"^## (\d+)\.", guide, re.M) == list("123456789"), "Guide chapter order differs.")
     check_layout(guide)
     targets = set(re.findall(r"\]\(#([^\s)]+)\)", guide))
+    targets.update(re.findall(r"^\[[^\]\n]+\]:[ \t]+#([^\s]+)", guide, re.M))
     require(targets <= anchors(guide), "Guide contains an unresolved chapter link.")
     issues = list(shell_block_errors(guide))
     require(not issues, "Guide commands are unsafe to paste: " + repr(issues))
@@ -280,6 +291,7 @@ $UedtSetup = @{{
     substitutions = {
         "TITLE": ("회사 업데이트 가이드 · {} 반영" if site else "UE-DT Launcher {} 반영 가이드").format(version),
         "VERSION": version, "TAG": tag, "COMMIT": commit,
+        "LINUX_COMMANDS_SUMMARY": linux_commands_summary(),
         "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
         "SERVER_ACCOUNT": server, "LINUX_ACCOUNT": linux, "WINDOWS_ACCOUNTS": windows_accounts,
         "EXAMPLE_NOTE": ("등록에 사용한 계정으로 해당 장비의 블록을 실행하세요." if site else

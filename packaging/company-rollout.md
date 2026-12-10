@@ -619,3 +619,13 @@ IFS= read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_answer || p
 ```
 
 `OK stage=verify log=…`의 overview에서 이전 버전이 권장판인지 확인합니다. 등록 PC의 목록을 새로 읽어 같은 이전 버전이 보이는지 확인하세요. 이 작업은 서버 권장판을 바꿉니다. 이미 설치된 PC는 운영 책임자의 안내에 따라 확인합니다.
+
+## 9. 부록 · Linux 운영 명령 요약
+
+{{LINUX_COMMANDS_SUMMARY}}
+
+[linux-slot-values]: #2단계--값-세팅
+[linux-slot-update]: #3단계--업데이트-및-확인
+[linux-slot-cleanup]: #1단계--로그-정리
+
+설치 방식별 서비스 관리와 전체 명령은 [Linux 운영 명령 전체 설명서](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{{COMMIT}}/docs/operations/linux-commands.md)에서 확인하세요.

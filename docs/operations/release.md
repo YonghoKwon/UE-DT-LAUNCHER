@@ -97,10 +97,10 @@ Shipping의 기본 갈래는 `prod/stable`, Development는 `dev/beta`입니다. 
    "$server" release accept --source "$folder" --no-promote --config "$config"
    ```
 
-   검사 통과 후 대상, 버전, 파일 수를 확인하고 `y`를 입력합니다. Enter와 다른 입력은 게시 확인을 취소합니다. 결과는 `published`이며 추천은 별도입니다. 서버는 pending 확정 뒤 신원이 확인된 원본만 정리합니다. 콘솔을 사용하려면 `"$server" console --config "$config"`를 실행하고 **12 접수 승인·승격**에서 `ftp <완료 폴더>`를 입력합니다. 게시만 하려면 작업에서 **2 게시만**을 선택합니다.
+   명령 실행 전에 완료 폴더, ZIP과 `release.json`, 대상 프로젝트·트랙·버전을 확인하고 FTP 폴더 밖에 두 파일의 독립 사본을 보관합니다. 접수가 확정되면 검증한 FTP 원본을 게시 질문 전에 삭제합니다. 검사 통과 후 대상, 버전, 파일 수를 확인하고 `y`로 게시만 승인합니다. Enter로 게시를 취소해도 이미 정리된 원본은 돌아오지 않습니다. 성공 결과는 `published`입니다. 콘솔을 사용하려면 `"$server" console --config "$config"`를 실행하고 **12 접수 승인·승격**에서 `ftp <완료 폴더>`를 입력합니다. 게시만 하려면 작업에서 **2 게시만**을 선택합니다.
 3. **운영자 / 같은 서버**. 중단되면 동일 폴더 또는 표시된 FTP ID(`ftp-id <ID>`)로 돌아갑니다. **2 작업 상세**에서 실패 원인·보존 위치를 확인합니다. 일시적 장애를 해결한 뒤 **5 실패 재시도**로 같은 작업을 열 수 있습니다. 원본 신원이나 복원된 실패 기록을 확인할 수 없으면 새 폴더로 재접수합니다. 실패 자료는 [정비 계획](maintenance.md#실패-접수-정리)에 따라 처리합니다.
 
-접수만 하려면 번들은 `/dt/tools/uedt-intake.sh "$folder"`, 수동 설치는 `"$server" release intake-ftp --source "$folder" --config "$config"`를 사용합니다. 받은 FTP ID로 승인에 이어서 들어갈 수 있습니다.
+접수만 하려면 같은 대상 확인과 독립 사본 보관 후 설치된 번들은 `/dt/tools/uedt-intake.sh "$folder"`, 수동 설치는 `"$server" release intake-ftp --source "$folder" --config "$config"`를 사용합니다. 설치된 서버에서 두 명령은 별도 질문 없이 접수 확정 뒤 검증한 FTP 원본 ZIP과 `release.json`을 삭제합니다. 받은 FTP ID로 게시 승인에 이어서 들어갈 수 있습니다.
 
 ## SSH 전송
 
