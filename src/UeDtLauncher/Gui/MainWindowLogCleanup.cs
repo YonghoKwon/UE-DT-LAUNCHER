@@ -8,12 +8,14 @@ public sealed partial class MainWindow
     private bool _logCleanupOpen;
     internal bool LogCleanupAvailable => OperatingSystem.IsWindows() && _configurationError is null && !_logCleanupOpen;
 
-    internal async Task CleanLogsFromTrayAsync()
+    internal Task CleanLogsFromTrayAsync() => CleanLogsFromTrayAsync(Environment.ProcessPath);
+
+    internal async Task CleanLogsFromTrayAsync(string? executable)
     {
-        if (LogCleanupAvailable && OpenFromTray()) await ShowLogCleanupAsync(PresentationWindow);
+        if (LogCleanupAvailable && OpenFromTray()) await ShowLogCleanupAsync(PresentationWindow, executable);
     }
 
-    private async Task ShowLogCleanupAsync(Window owner)
+    private async Task ShowLogCleanupAsync(Window owner, string? executable = null)
     {
         if (!LogCleanupAvailable) return;
         _logCleanupOpen = true;
@@ -43,9 +45,10 @@ public sealed partial class MainWindow
                         using var file = WindowsPathLease.OpenBoundFile(path);
                         var disk = JsonSerializer.Deserialize<LauncherConfig>(file, JsonFiles.Options);
                         if (disk is null || !LauncherLogPaths.SameSelection(config, disk, path)) return changed;
-                        var current = Program.PreviewLauncherLogCleanup(disk, path);
+                        LogFileCleanup.Preview Refresh() => Program.PreviewLauncherLogCleanup(disk, path, executable: executable);
+                        var current = Refresh();
                         return current.Notices?.Contains(LogMountBoundary.Notice) == true ? LogMountBoundary.Notice :
-                            LogFileCleanup.Apply(captured with { Refresh = () => current }).ToString();
+                            LogFileCleanup.Apply(captured with { Refresh = Refresh }).ToString();
                     });
             }
             catch (Exception error) when (LogFileCleanup.Inaccessible(error) || error is JsonException) { feedback.Text = changed; }
@@ -65,7 +68,7 @@ public sealed partial class MainWindow
                     using var file = WindowsPathLease.OpenBoundFile(path);
                     var disk = JsonSerializer.Deserialize<LauncherConfig>(file, JsonFiles.Options);
                     return disk is not null && LauncherLogPaths.SameSelection(config, disk, path)
-                        ? Program.PreviewLauncherLogCleanup(disk, path) : null;
+                        ? Program.PreviewLauncherLogCleanup(disk, path, executable: executable) : null;
                 });
                 if (plan is null) feedback.Text = changed;
                 else

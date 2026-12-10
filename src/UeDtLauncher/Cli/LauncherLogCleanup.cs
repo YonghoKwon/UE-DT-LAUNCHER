@@ -22,10 +22,12 @@ public static partial class Program
             return (await ReadPreview()) with { Refresh = () => ReadPreview().GetAwaiter().GetResult() };
         }, MachineStdout());
 
-    internal static LogFileCleanup.Preview PreviewLauncherLogCleanup(LauncherConfig config, string configPath, int keep = 20)
+    internal static LogFileCleanup.Preview PreviewLauncherLogCleanup(LauncherConfig config, string configPath, int keep = 20,
+        string? executable = null)
     {
-        if (string.IsNullOrWhiteSpace(config.LogDir)) return LogFileCleanup.SettingsUnavailable();
-        var policy = new LauncherLogPaths(config, configPath, registrationDirectory: LauncherUpdateStartup.BaseDirectory);
+        var launcherDirectory = LauncherUpdateStartup.LogCleanupLauncherDirectory(executable ?? Environment.ProcessPath, configPath);
+        if (launcherDirectory is null || string.IsNullOrWhiteSpace(config.LogDir)) return LogFileCleanup.SettingsUnavailable();
+        var policy = new LauncherLogPaths(config, configPath, registrationDirectory: launcherDirectory);
         if (policy.ConfigurationNotice is not null) return LogFileCleanup.SettingsUnavailable();
         var managed = config.IsManagedDeployment;
         var configuredLogs = LauncherPaths.ResolveConfigRelative(configPath, config.LogDir);
@@ -49,7 +51,8 @@ public static partial class Program
         inventory.Add(logs, LogFileCleanup.IsRotationName, keep, LogFileCleanup.MinimumAge, protectToday: true);
         if (!managed)
         {
-            var crash = LauncherUpdateStartup.CrashLogDirectory(LauncherUpdateStartup.BaseDirectory);
+            // Cleanup must inspect this entry as-is before following any path identity.
+            var crash = Path.Combine(launcherDirectory, "logs");
             if (policy.AllowsDirectory(crash)) inventory.Add(crash, LogFileCleanup.IsCrashName, keep, LogFileCleanup.MinimumAge);
             else inventory.Skip("crash 폴더가 보호 위치와 겹칩니다.");
         }
