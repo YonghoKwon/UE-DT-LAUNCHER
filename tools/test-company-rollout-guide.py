@@ -891,6 +891,16 @@ def main():
             bare_appendix = re.sub(r"^\*\*9장 \d+단계 · 블록 \d+/\d+\*\*\n\n", "", appendix, flags=re.M)
             assert bare_appendix.startswith(summary + "\n\n")
             assert re.findall(r"\]\(([^)]+)\)", appendix) == [manual_url]
+            assert dict(re.findall(r"^\[(linux-slot-[^\]]+)\]: #([^\s]+)$", appendix, re.M)) == {
+                "linux-slot-values": heading_slug("2단계 · 값 세팅"),
+                "linux-slot-update": heading_slug("3단계 · 업데이트 및 확인"),
+                "linux-slot-cleanup": heading_slug("1단계 · 로그 정리"),
+            }
+            update_row, = [row for row in appendix.splitlines() if row.startswith("| PC · 런처 갱신 확인")]
+            cleanup_row, = [row for row in appendix.splitlines() if row.startswith("| PC · 로그 정리")]
+            assert re.findall(r"\]\[(linux-slot-[^\]]+)\]", update_row) == ["linux-slot-values", "linux-slot-update"]
+            assert re.findall(r"\]\[(linux-slot-[^\]]+)\]", cleanup_row) == ["linux-slot-values", "linux-slot-cleanup"]
+            assert "`" not in update_row.split("|")[2] and "`" not in cleanup_row.split("|")[2]
             assert not re.search(r"\brevoke\b", appendix, re.I)
             if os.name != "nt":
                 for block in re.findall(r"^\x60\x60\x60bash\n(.*?)\n\x60\x60\x60$", appendix, re.M | re.S):

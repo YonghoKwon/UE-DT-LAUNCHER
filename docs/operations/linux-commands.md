@@ -39,7 +39,7 @@ test -x "$launcher" && test -r "$cfg"
 | 서버 · 운영 메뉴 | `"$server" console --config "$cfg"` | 대화형 터미널에서 16 현재 상태, 14 신규 PC 등록, 18 서버 한눈에 보기를 선택합니다. |
 | 서버 · 접수 목록 | `"$server" list --config "$cfg"` | 작업 ID와 접수 상태를 확인합니다. |
 | 서버 · 접수 상세 | `"$server" inspect "$job" --config "$cfg"` | `job`에 목록의 전체 작업 ID를 넣고 검사 결과와 게시 후보를 확인합니다. |
-| 서버 · FTP 게시 **접수 원본 정리** | `"$server" release accept --source "$folder" --no-promote --config "$cfg"` | `folder`에 전송이 끝난 FTP 폴더의 절대 경로를 지정합니다. 별도 원본을 보관하고 대상 확인 뒤 `y`로 승인합니다. 결과는 `published`입니다. |
+| 서버 · FTP 게시 **접수 원본 삭제** | `"$server" release accept --source "$folder" --no-promote --config "$cfg"` | 실행 전에 완료 폴더의 절대 경로, ZIP과 `release.json`, 대상 프로젝트·트랙·버전을 대조하고 두 파일의 독립 사본을 FTP 폴더 밖에 보관합니다. 접수가 확정되면 게시 질문 전에 검증한 FTP 원본을 삭제합니다. `y`는 게시만 승인하며, 게시를 취소해도 FTP 원본은 돌아오지 않습니다. |
 | 서버 · 권장판 | `"$server" promotion inspect --project-id demo-city --environment prod --channel stable --platform linux-x64 --config "$cfg"` | 권장판과 현재 리비전을 확인합니다. 프로젝트·트랙은 실제 값으로 바꿉니다. |
 | 서버 · 등록 PC | `"$server" client list --details --config "$cfg"` | 등록 ID·트랙·허용 주소를 확인합니다. 화면이나 출력을 외부에 전달하기 전에 등록 정보를 검토하세요. |
 | 서버 · 제품 로그 정리 **삭제** | `"$server" log clean --config "$cfg"` | 대상과 용량을 확인하고 별도 `y` 입력 뒤 삭제 결과를 확인합니다. 서버 제품 crash 로그용입니다. |
@@ -49,10 +49,14 @@ test -x "$launcher" && test -r "$cfg"
 | PC · 설치 상태 | `"$launcher" status --config "$cfg"` | 선택 버전과 설치 상태를 확인합니다. |
 | PC · 설치·실행 | `"$launcher" run --config "$cfg"` | `OK`와 실제 앱 준비 화면을 확인합니다. 설치까지만 하려면 `--no-launch`를 붙입니다. |
 | PC · 연결 진단 | `"$launcher" doctor --online --format text --config "$cfg"` | 연결·인증·서명 검사 결과와 표시된 조치를 확인합니다. |
-| PC · 런처 갱신 확인 | `"$active" update-check --expect "$version" --commit "$commit" --config "$cfg"` | 가이드에서 검증한 활성 실행 파일의 절대 경로와 승인 버전·전체 SHA를 사용합니다. `OK active=… doctor=ok log=…`를 확인합니다. |
+| PC · 런처 갱신 확인 | 새 등록 계정 Bash에서 [Linux 값 세팅][linux-slot-values]을 실행한 뒤 [업데이트 및 확인 블록][linux-slot-update]을 실행합니다. | 이 블록은 앱을 시작하지 않고 설치·갱신할 수 있습니다. 승인 버전·커밋·해시로 검증한 활성 런처의 `OK active=… doctor=ok log=…`를 확인합니다. |
 | PC · 설치 위치 | `"$launcher" install-location show --config "$cfg"` | portable 기본 설치 경로와 선택 앱 경로를 확인합니다. |
-| PC · 로그 정리 **삭제** | `"$launcher" log clean --config "$cfg"` | 대상과 용량을 확인하고 별도 `y` 입력 뒤 삭제 결과를 확인합니다. UE 앱 로그는 별도입니다. |
+| PC · 로그 정리 **삭제** | 새 등록 계정 Bash에서는 [Linux 값 세팅][linux-slot-values]부터 실행하고, 같은 Bash에서 [로그 정리 블록][linux-slot-cleanup]을 실행합니다. | 블록이 등록 경로를 읽고 활성 슬롯을 검증한 뒤 로그 미리보기를 표시합니다. 미리보기만 하려면 Enter로 종료합니다. 대상과 용량을 승인한 경우에만 별도 `y`를 입력합니다. |
 <!-- rollout-linux-commands:end -->
+
+[linux-slot-values]: company-update-guide.md#linux와-windows-런처-확인
+[linux-slot-update]: company-update-guide.md#linux와-windows-런처-확인
+[linux-slot-cleanup]: company-update-guide.md#linux-런처-로그-정리
 
 ## 명령 확인과 서비스
 
@@ -76,7 +80,7 @@ test -x "$launcher" && test -r "$cfg"
 
 | 명령·용도 | 실행 계정과 예시 | 결과 확인과 주의 |
 |---|---|---|
-| `release intake-ftp` · FTP 접수 | 운영 · `"$server" release intake-ftp --source "$folder" --config "$cfg"` | FTP 접수 ID를 기록합니다. 번들 도구는 `"$tools/uedt-intake.sh" "$folder"`로 같은 접수를 시작합니다. |
+| `release intake-ftp` · FTP 접수 **접수 원본 삭제** | 운영 · `"$server" release intake-ftp --source "$folder" --config "$cfg"` 또는 설치된 서버 번들의 `"$tools/uedt-intake.sh" "$folder"` | 실행 전에 완료 폴더·ZIP·`release.json`과 대상 프로젝트·트랙·버전을 대조하고, FTP 폴더 밖에 두 파일의 독립 사본을 보관합니다. 설치된 서버에서 두 명령 모두 별도 질문 없이 접수 확정 뒤 검증한 FTP 원본 ZIP과 `release.json`을 삭제합니다. FTP 접수 ID를 기록합니다. |
 | `release accept` · 기존 접수 게시 | 운영 · `"$server" release accept --ftp-upload-id "$ftp_id" --no-promote --config "$cfg"` | FTP ID 대신 정확한 `--incoming-name` 또는 충돌 없는 `--upload-id`를 사용할 수 있습니다. `--reason`을 사용하는 게시·승격은 권장판도 바꾸므로 가이드에서 정한 승인 흐름을 따르세요. |
 | `ingest` · 준비된 작업 폴더 접수 | 운영 · `"$server" ingest "$incoming" --config "$cfg"` | 서버가 처리할 권한과 준비가 된 폴더를 지정합니다. 출력의 접수 ID와 상태를 확인합니다. |
 | `approve` · 검사 통과 작업 게시 | 운영 · `"$server" approve "$job" --config "$cfg"` | 게시 결과 확인 후 검증부터 진행합니다. 권장판은 승격에서 바뀝니다. |
@@ -98,7 +102,8 @@ PC 등록 계정이 만든 요청의 ID·지문·허용 주소·트랙을 운영
 | `client-enroll --from` · 일괄 등록 | 운영 · `"$server" client-enroll --from "$requests" --dry-run --config "$cfg"` | 승인된 주소 원천·트랙·업로드 권한을 검토합니다. `--dry-run` 없는 실행은 대화형 승인을 사용합니다. [일괄 등록](../enrollment.md#일괄-등록) |
 | `enroll finish` · 등록 확인·설정 저장 | 등록 · `"$launcher" enroll finish --profile ./company-enrollment.json --session ./enroll-request/enrollment-session.json --output "$cfg"` | 새 설정과 `<설정>.doctor.json`을 확인합니다. 요청 때의 프로필·세션을 사용하고 승인 뒤 실행하세요. |
 | `enroll reset` · 요청 재준비 **로컬 자격 제거** | 등록 · `"$launcher" enroll reset --profile ./company-enrollment.json --session ./enroll-request/enrollment-session.json --output "$cfg"` | 재준비 안내를 확인합니다. 공개된 요청은 서버 거절 결과가 필요합니다. [요청 다시 만들기](../enrollment.md#요청-다시-만들기) |
-| 직접 `enroll prepare/finish` · 프로필 없이 등록 | 등록 · `"$launcher" enroll prepare --name demo-pc --key-id demo-pc-key --client demo-pc --output ./enroll-request` | finish 때 승인 origin·프로젝트·플랫폼·자격 이름·공개 서명키를 사용합니다. [직접 등록](../enrollment.md#직접-등록과-키-교체) |
+| 직접 `enroll prepare` · portable 공개 요청 생성 | 등록 · `"$launcher" enroll prepare --storage portable --name demo-pc --key-id demo-pc-key --client demo-pc --output ./enroll-request` | 같은 등록 계정에서 `credential keygen --storage portable`로 먼저 만든 자격의 이름·키 ID를 지정합니다. 요청 파일만 서버 운영자에게 전달합니다. |
+| 직접 `enroll finish` · portable 사용자 설정 저장 | 등록 · `"$launcher" enroll finish --storage portable --server-url https://updates.example.com --project-id demo-city --platform linux-x64 --credential-name demo-pc --signing-key-id demo-release --public-key ./release-public.pem --output "$cfg"` | 서버 승인 뒤 실제 origin·프로젝트·공개 서명키를 대조하고, prepare와 같은 자격 이름을 지정합니다. 설정과 진단 결과를 확인합니다. |
 | `client stale` · 이전 등록 후보 조회 | 운영 · `"$server" client stale --config "$cfg"` | 후보를 실제 PC와 대조합니다. 조회만 수행합니다. |
 | `client set-address` · 허용 주소 변경 | 운영 · `"$server" client set-address --client demo-pc --address 192.0.2.10 --dry-run --config "$cfg"` | 주소와 대상 확인 뒤 [주소 변경](../enrollment.md#주소-변경) 절차로 적용합니다. |
 | `client add-launcher-track` · 기존 PC에 런처 트랙 추가 | 운영 · `"$server" client add-launcher-track --dry-run --config "$cfg"` | 계획에서 대상과 변경 트랙을 대조합니다. [일괄 적용과 지문 확인](../enrollment.md#기존-pc에-런처-트랙-추가) |
@@ -106,6 +111,8 @@ PC 등록 계정이 만든 요청의 ID·지문·허용 주소·트랙을 운영
 | `client-upload list/grant` · 개발자 업로드 권한 | 운영 · `"$server" client-upload list --config "$cfg"` | 권한이 필요한 경우 `grant --client demo-pc --dry-run`의 지문을 대조한 뒤 승인합니다. |
 | `token-issue/token-list` · 호환 토큰 발급·조회 | 운영 · `"$server" token-list --config "$cfg"` | 관리 ID·만료·폐기 상태를 확인합니다. `token-issue` 출력은 비밀입니다. [CLI 레퍼런스](../reference/cli.md#배포-서버) |
 | 등록·키·토큰·업로드 권한 폐기 **폐기** | 등록 관리자 · [등록 PC 관리](client-registration-admin.md) | 대상을 확인한 뒤 승인된 관리자 작업에서 처리합니다. |
+
+Linux 관리형의 직접 등록은 PC 관리자가 설치한 Agent와 관리자용 보호 설정·키 경로를 사용합니다. PC 관리자가 승인된 관리자 권한으로 `--storage managed`를 지정해 자격을 생성·확인하고 등록 설정을 적용합니다. Agent 반영 후 서비스 계정의 인증과 등록 사용자의 연결을 확인하세요. [관리형 직접 등록과 키 교체](../enrollment.md#직접-등록과-키-교체)
 
 ## 로그·저장소 정비
 
@@ -144,7 +151,7 @@ PC 등록 계정이 만든 요청의 ID·지문·허용 주소·트랙을 운영
 |---|---|---|
 | 도움말·`--error-details` | 등록 · `"$launcher" --help` · `"$launcher" install-location --help` | `run`, `list`, `status`, `doctor`, `update-check`, `log clean`도 명령별 도움말을 확인합니다. `--error-details`는 예외 타입으로 지원 진단을 돕습니다. |
 | `--version` · `--build-info` · `--active-launcher-path` | 등록 · `"$launcher" --version` · `"$launcher" --build-info` · `"$launcher" --active-launcher-path --config "$cfg"` | 호출한 기본판의 버전, 선택된 빌드, 검증한 활성 경로를 구별합니다. 슬롯 이력이 없으면 경로 조회는 종료 8입니다. 1.1.5 기본판이면 생성 가이드의 슬롯 검증을 따릅니다. |
-| `update-check --slot-only` · 승인 활성 슬롯만 점검 | 등록 · `"$active" update-check --slot-only --expect "$version" --commit "$commit" --config "$cfg"` | `OK active=… doctor=skipped log=…`와 전체 SHA를 확인합니다. 연결까지 확인할 때는 상단 예시를 사용합니다. |
+| `update-check --slot-only` · 지원용 활성 슬롯 점검 | 등록 · `"$active" update-check --slot-only --expect "$version" --commit "$commit" --config "$cfg"` | 지원 담당자가 검증한 활성 실행 파일의 절대 경로를 `active`에, 승인 버전·전체 SHA를 `version`·`commit`에 직접 설정합니다. `OK active=… doctor=skipped log=…`를 확인합니다. 일반 갱신 확인은 [가이드 블록][linux-slot-update]을 사용하세요. |
 | `--cli`, `gui`, `--gui` · 진입 모드 | 등록 · `"$launcher" --cli run --config "$cfg"` | `--cli`만 사용하면 기본 동작은 run입니다. GUI 지원 게시본과 그래픽 세션에서 `gui --config "$cfg"` 또는 `--gui --config "$cfg"`를 사용합니다. |
 | `run --repair` · 파일 검사·복구 | 등록 · `"$launcher" run --repair --no-launch --config "$cfg"` | 앱을 종료한 뒤 파일 복구 결과를 확인합니다. portable 작업에서 지정한 `--operation-id`에는 32자리 16진수 ID를 사용합니다. |
 | `doctor --summary` · 최근 상태 | 등록 · `"$launcher" doctor --summary --config "$cfg"` | 서버에 연결하지 않고 설정·갱신 결과·미완료 작업을 확인합니다. |
@@ -166,7 +173,7 @@ PC 등록 계정이 만든 요청의 ID·지문·허용 주소·트랙을 운영
 | 명령·용도 | 실행 계정과 예시 | 결과 확인과 주의 |
 |---|---|---|
 | `sample-config` · 설정 예시 생성 | 등록 · `"$launcher" sample-config --output ./sample.config.json --mode distribution` | 새 파일과 선택 모드를 확인합니다. 실제 등록 설정은 등록 절차에서 만듭니다. |
-| `credential keygen/set/status/delete/repair-permissions` · 로컬 자격 관리 **삭제 포함** | 등록 · `"$launcher" credential status --name demo-pc` | 사용 중인 자격 이름과 저장 방식을 확인합니다. 권한 복구는 `--dry-run`으로 먼저 확인합니다. [직접 등록과 키 교체](../enrollment.md#직접-등록과-키-교체) |
+| `credential keygen/set/status/delete/repair-permissions` · 로컬 자격 관리 **삭제 포함** | 등록 · `"$launcher" credential keygen --name demo-pc --key-id demo-pc-key --public-out ./device-public.json --storage portable` · `"$launcher" credential status --name demo-pc --storage portable` | 직접 요청 준비에 사용한 계정과 자격 이름으로 `ready: true`를 확인합니다. 권한 복구는 `--dry-run`으로 먼저 확인합니다. [직접 등록과 키 교체](../enrollment.md#직접-등록과-키-교체) |
 | `generate-signing-key` · 릴리스 서명키 생성 | 배포 서명키 담당 운영 · `"$launcher" generate-signing-key --private-key ./release-private.pem --public-key ./release-public.pem` | 권한이 제한된 새 경로를 사용하고 키 쌍과 백업을 확인합니다. [배포 서명키](maintenance.md#배포-서명키) |
 | `prepare-package` · 검토용 패키지 준비 | 개발자 등록 · `"$launcher" prepare-package --project-profile ./project.json --source ./package --version 1.2.0 --dry-run` | 감지 결과와 진입점을 확인합니다. 실제 생성 위치는 [패키지 준비](release.md#패키지-준비)를 따릅니다. |
 | `release-metadata` · 완성 ZIP의 sidecar 생성 | 개발자 등록 · `"$launcher" release-metadata --zip ./app.zip --project-id demo-city --version 1.2.0 --platform linux-x64 --entry-point DemoCity.sh --output ./release.json` | ZIP과 sidecar의 버전·플랫폼·진입점을 대조합니다. 기존 ZIP을 쓸 때 진입점을 명시합니다. |

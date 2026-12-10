@@ -624,4 +624,8 @@ IFS= read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_answer || p
 
 {{LINUX_COMMANDS_SUMMARY}}
 
+[linux-slot-values]: #2단계--값-세팅
+[linux-slot-update]: #3단계--업데이트-및-확인
+[linux-slot-cleanup]: #1단계--로그-정리
+
 설치 방식별 서비스 관리와 전체 명령은 [Linux 운영 명령 전체 설명서](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{{COMMIT}}/docs/operations/linux-commands.md)에서 확인하세요.

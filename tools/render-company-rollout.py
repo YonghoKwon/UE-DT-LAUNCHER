@@ -147,6 +147,7 @@ def check_guide(guide, records):
     require(re.findall(r"^## (\d+)\.", guide, re.M) == list("123456789"), "Guide chapter order differs.")
     check_layout(guide)
     targets = set(re.findall(r"\]\(#([^\s)]+)\)", guide))
+    targets.update(re.findall(r"^\[[^\]\n]+\]:[ \t]+#([^\s]+)", guide, re.M))
     require(targets <= anchors(guide), "Guide contains an unresolved chapter link.")
     issues = list(shell_block_errors(guide))
     require(not issues, "Guide commands are unsafe to paste: " + repr(issues))
