@@ -127,13 +127,14 @@ public sealed partial class MainWindow
                     args.Handled = true;
                 }
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-            root.Children.Add(EnterpriseHeader());
+            var header = new StackPanel { Spacing = LauncherVisualTokens.SpaceSm, Children = { EnterpriseHeader() } };
+            root.Children.Add(header);
             _updateCheckReminder = null;
             if (UpdateCheckReminderVisible)
             {
                 _updateCheckReminder = Card(Identify(Txt("새 런처 버전입니다. 위의 업데이트 확인을 눌러 주세요.", 14, true),
                     "launcher-update-check-reminder", "새 런처 버전의 업데이트 확인 안내"));
-                root.Children.Add(_updateCheckReminder);
+                header.Children.Add(_updateCheckReminder);
             }
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
