@@ -32,6 +32,7 @@ guide = import_module("render-company-rollout")
 checksums = import_module("write-release-checksums")
 VERSION = "1.2.0"
 COMMIT = "a" * 40
+LINUX_APPENDIX = "## 9. 부록 · Linux 운영 명령 요약\n\n"
 
 
 def write_json(path, value):
@@ -175,6 +176,9 @@ def check_block_lengths(document):
     assert 20 <= windows_prepare <= 40
     assert all(1 <= count <= 8 for count in [*windows_values, admin, install, launch])
     assert all(1 <= count <= 8 for count in lengths(7, "bash")) and lengths(7, "powershell") == [1]
+    appendix = lengths(9, "bash")
+    assert len(appendix) == 2 and all(1 <= count <= 5 for count in appendix)
+    assert lengths(9, "powershell") == []
 
 
 def check_server_discovery(base):
@@ -864,23 +868,41 @@ def main():
                     assert missing.returncode == 0 and missing.stdout == "still here: 2\n", missing
                     assert "값 세팅 블록부터 실행" in missing.stderr and not any(empty_server_home.iterdir()), missing
                     assert "종료 코드: 2" in missing.stderr
-        assert "serverfixture" not in public and "serverfixture" in private_guide
-        assert "/example/inbox/" not in public and "private-drop" not in public and "linuxfixture" not in public
+        assert "serverfixture" in private_guide
+        assert all(value not in public for value in (
+            "serverfixture", "linuxfixture", "/example/inbox/", "private-drop", "fixture-pc2",
+            "/approved/직전 값.conf", r"E:\Shared DT",
+        ))
         assert [path.name for path in staging.iterdir()] == [private_name]
         assert all("여기에 입력" not in document for document in (public, private_guide)) and "fixture-pc2" in private_guide
         checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
+        manual = (guide.REPO / "docs/operations/linux-commands.md").read_text(encoding="utf-8")
+        summary, = re.findall(r"<!-- rollout-linux-commands:start -->\n(.*?)\n<!-- rollout-linux-commands:end -->",
+                              manual, re.S)
+        manual_url = "https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{}/docs/operations/linux-commands.md".format(COMMIT)
+        assert 10 <= len(re.findall(r"^\| (?:서버|PC) · ", summary, re.M)) <= 20
         for document in (public, private_guide):
-            assert re.findall(r"^## (\d+)\.", document, re.M) == list("12345678")
+            assert re.findall(r"^## (\d+)\.", document, re.M) == list("123456789")
             check_navigation(document)
             check_block_lengths(document)
-            for chapter in re.split(r"^## \d+\. ", document, flags=re.M)[1:]:
+            procedure, appendix = document.split(LINUX_APPENDIX)
+            labels = re.findall(r"^\*\*9장 \d+단계 · 블록 \d+/\d+\*\*$", appendix, re.M)
+            assert labels == ["**9장 1단계 · 블록 1/1**", "**9장 2단계 · 블록 1/1**"]
+            bare_appendix = re.sub(r"^\*\*9장 \d+단계 · 블록 \d+/\d+\*\*\n\n", "", appendix, flags=re.M)
+            assert bare_appendix.startswith(summary + "\n\n")
+            assert re.findall(r"\]\(([^)]+)\)", appendix) == [manual_url]
+            assert not re.search(r"\brevoke\b", appendix, re.I)
+            if os.name != "nt":
+                for block in re.findall(r"^\x60\x60\x60bash\n(.*?)\n\x60\x60\x60$", appendix, re.M | re.S):
+                    subprocess.run(["bash", "-n", "-c", block], check=True)
+            for chapter in re.split(r"^## \d+\. ", procedure, flags=re.M)[1:]:
                 assert chapter.count("부터 `===== 끝 =====`까지 복사해서 전달하세요.") == 1
             section = document.split("## 5.", 1)[1].split("## 6.", 1)[0]
             assert "업데이트 확인" in section and "활성 슬롯 검증 통과" in section and "온라인 연결 성공" in section
             assert "```powershell" not in section and "update-check --expect" not in section
             assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
             assert checksum in document.split("## 6.", 1)[1].split("## 7.", 1)[0]
-            package = document.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
+            package = procedure.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
             bash = package_bash_blocks(package)
             approval = re.search(r"(?s)(```bash\n" + re.escape(bash[4]) + r"\n```)(.*?)(```bash\n" +
                                  re.escape(bash[5]) + r"\n```)", package)
@@ -906,7 +928,8 @@ def main():
                 for block in bash:
                     subprocess.run(["bash", "-n", "-c", block], check=True)
         if os.name != "nt" and os.getuid() != 0:
-            check_package_failures(base, package_bash_blocks(public.split("## 8.", 1)[1]))
+            package = public.split("## 8.", 1)[1].split(LINUX_APPENDIX, 1)[0]
+            check_package_failures(base, package_bash_blocks(package))
         for document, inbox in ((public, "/dt/store/ftp-inbox"), (private_guide, "/example/inbox")):
             server = document.split("## 1.", 1)[1].split("## 2.", 1)[0]
             assert "\nftp_inbox=" + shlex.quote(inbox) + "\n" in server
@@ -915,7 +938,7 @@ def main():
             initial = document.split("## 2.", 1)[1].split("## 3.", 1)[0]
             assert 'server_setup_archive=' in initial and 'rollout-guide.py" extract ' in initial
             assert "previousConfig" not in initial and "uedt-server-values.json" not in initial
-            packages = document.split("## 8.", 1)[1]
+            packages = document.split("## 8.", 1)[1].split(LINUX_APPENDIX, 1)[0]
             assert "package_root='/dt'" in packages and 'package_inbox="$package_root/store/ftp-inbox"' in packages
             assert 'directory = ftp / folder' in python and '`package_inbox/package_folder`' in packages
             assert "/srv/uedt-example" not in packages

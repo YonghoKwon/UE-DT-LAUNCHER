@@ -2,15 +2,34 @@
 
 패키징 서버는 **서버 운영 계정**, 사용자 PC는 **해당 PC를 등록한 계정**으로 Bash에 로그인하세요. 설치·복구 창에서 별도 관리자 작업이 필요한 경우에는 해당 절차에서 인계할 지점을 확인하세요. 제품 명령은 root로 실행하지 않습니다.
 
+## 자주 쓰는 명령
+
 <!-- rollout-linux-commands:start -->
-서버 운영 계정과 Linux PC 등록 계정의 Bash에서 각각 실제 배치 경로를 확인해 아래 변수를 설정하세요. 예시 경로와 ID는 배치별 값으로 바꾸세요.
+예시 경로와 ID는 실제 배치의 값으로 바꾸세요. 경로 점검의 종료 코드를 바로 다음 명령 `printf '%s\n' "$?"`로 확인하세요. 0이면 같은 Bash에서 명령을 실행하고, 그 외에는 실행 파일과 설정 경로·권한을 확인하세요.
 
-| 실행 위치 | Bash 변수 예시 |
-|---|---|
-| 패키징 서버 | `server=/opt/uedt/current/UeDtLauncher.DistributionServer; cfg=/etc/ue-dt-distribution/server.json` |
-| Linux PC | `launcher="$HOME/uedt/launcher/UeDtLauncher"; cfg="$HOME/uedt/launcher/launcher.config.json"` |
+### 1단계 · 패키징 서버 Bash 값 세팅
 
-`test -x "$server" && test -r "$cfg"` 또는 `test -x "$launcher" && test -r "$cfg"`의 종료 코드가 0인지 확인하세요. 입력을 묻는 명령은 한 줄씩 실행하고 미리보기 내용을 확인한 뒤 입력하세요. **삭제·원복** 표시가 있는 명령은 해당 작업을 승인받은 경우에 실행하세요.
+서버 운영 계정으로 실행합니다.
+
+```bash
+server=/opt/uedt/current/UeDtLauncher.DistributionServer
+cfg=/etc/ue-dt-distribution/server.json
+test -x "$server" && test -r "$cfg"
+```
+
+### 2단계 · Linux PC Bash 값 세팅
+
+PC를 등록한 계정으로 실행합니다. 신규 등록 전에는 런처를 실행할 계정에서 `cfg`를 새 설정을 저장할 경로로 지정하세요. 등록 확인으로 설정을 저장한 뒤 같은 경로를 점검하세요.
+
+```bash
+launcher="$HOME/uedt/launcher/UeDtLauncher"
+cfg="$HOME/uedt/launcher/launcher.config.json"
+test -x "$launcher" && test -r "$cfg"
+```
+
+### 3단계 · 용도별 명령 찾기
+
+입력을 묻는 명령은 한 줄씩 실행하고 미리보기 내용을 확인한 뒤 입력하세요. **삭제·원복** 표시가 있는 명령은 해당 작업을 승인받은 경우에 실행하세요.
 
 | 위치·용도 | 명령 예시 | 결과 확인과 주의 |
 |---|---|---|
