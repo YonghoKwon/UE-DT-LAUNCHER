@@ -19,6 +19,14 @@ public sealed partial class MainWindow
         var button = UpdateCheckReminderVisible
             ? PrimaryButton(label, (_, _) => ShowLauncherUpdateCheck(), 40)
             : SecondaryButton(label, (_, _) => ShowLauncherUpdateCheck(), 40);
+        if (CompactStatusToolbar)
+        {
+            var foreground = ((TextBlock)button.Content!).Foreground!;
+            button.Content = LauncherIconFactory.Create(LauncherIconKind.Check, 20, foreground);
+            button.MinWidth = 40;
+            button.Padding = new Avalonia.Thickness(8, 0);
+            ToolTip.SetTip(button, label);
+        }
         return Identify(button, "launcher-update-check", label);
     }
 
