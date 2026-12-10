@@ -1,12 +1,78 @@
 ﻿param(
     [string]$LauncherFolder,
-    [string]$RunAsAccount
+    [string]$RunAsAccount,
+    [string]$InstallZip,
+    [string]$InstallZipSha256,
+    [string]$EnrollmentProfile
 )
 
 $setExitCode = $PSCommandPath -and $MyInvocation.InvocationName -ne '.'
 $writeUedtError = {
     & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args
 }
+
+if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
+    $rc = & {
+        $ErrorActionPreference = 'Stop'
+        function Confirm-LocalPath([string]$Path) {
+            if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '[\r\n]' -or
+                [IO.Path]::GetFullPath($Path) -ine $Path) { throw '로컬 드라이브의 전체 경로를 지정하세요.' }
+            for ($parent = $Path; $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
+                if ((Test-Path -LiteralPath $parent) -and
+                    ((Get-Item -LiteralPath $parent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw '링크나 정션이 없는 경로를 지정하세요.'
+                }
+            }
+        }
+        try {
+            if (!$LauncherFolder -or !$InstallZip -or !$EnrollmentProfile -or $InstallZipSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+                throw '배치 폴더, 승인 ZIP 경로와 SHA-256, 등록 프로필 경로를 확인하세요.'
+            }
+            if ($RunAsAccount -and $RunAsAccount -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name) {
+                throw '런처를 사용할 Windows 계정으로 로그인하세요.'
+            }
+            foreach ($path in $LauncherFolder, $InstallZip, $EnrollmentProfile) { Confirm-LocalPath $path }
+            Add-Type -AssemblyName System.IO.Compression
+            $inputZip = [IO.File]::Open($InstallZip, 'Open', 'Read', 'Read')
+            $profile = $archive = $null
+            try {
+                $hash = (Get-FileHash -InputStream $inputZip -Algorithm SHA256).Hash
+                if ($hash -ine $InstallZipSha256) { throw '승인 ZIP의 SHA-256이 다릅니다.' }
+                $inputZip.Position = 0
+                $archive = [IO.Compression.ZipArchive]::new($inputZip, 'Read', $true)
+                $entry = @($archive.Entries | Where-Object { $_.FullName -ceq 'UeDtLauncher.exe' })
+                if ($entry.Count -ne 1 -or $entry[0].Length -le 0) { throw '승인 ZIP의 런처 파일을 확인하세요.' }
+                $profile = [IO.File]::Open($EnrollmentProfile, 'Open', 'Read', 'Read')
+                if (!(Test-Path -LiteralPath $LauncherFolder)) { [void][IO.Directory]::CreateDirectory($LauncherFolder) }
+                if (!(Test-Path -LiteralPath $LauncherFolder -PathType Container) -or
+                    [IO.Directory]::GetFileSystemEntries($LauncherFolder).Length -ne 0) {
+                    throw '새 빈 폴더 또는 관리자가 준비한 빈 폴더를 지정하세요.'
+                }
+                $exe = [IO.Path]::Combine($LauncherFolder, 'UeDtLauncher.exe')
+                $packed = $entry[0].Open()
+                try {
+                    $output = [IO.File]::Open($exe, 'CreateNew', 'Write', 'None')
+                    try { $packed.CopyTo($output) } finally { $output.Dispose() }
+                } finally { $packed.Dispose() }
+                $profileCopy = [IO.File]::Open([IO.Path]::Combine($LauncherFolder, 'company-enrollment.json'), 'CreateNew', 'Write', 'None')
+                try { $profile.CopyTo($profileCopy) } finally { $profileCopy.Dispose() }
+            } finally {
+                if ($null -ne $profile) { $profile.Dispose() }
+                if ($null -ne $archive) { $archive.Dispose() }
+                $inputZip.Dispose()
+            }
+            Write-Host ('OK stage=windows-setup install={0}' -f $LauncherFolder)
+            return 0
+        } catch {
+            & $writeUedtError 'windows-setup' 1 '-' '' $_
+            return 1
+        }
+    }
+    if ($setExitCode) { exit $rc }
+    $global:LASTEXITCODE = $rc
+    return
+}
+
 $success = & {
     param([string]$Folder, [string]$Account)
     $ErrorActionPreference = 'Stop'

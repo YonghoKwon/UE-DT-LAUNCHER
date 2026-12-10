@@ -8,6 +8,31 @@ import shlex
 error_blocks = import_module("operator-error-blocks")
 
 
+def server_step(operation, args, tool_directory, tool_hash, manifest_hash, version, bundle_hash):
+    call = 'python3 -I -B "$tool/rollout-guide.py" {} {} {} {}'.format(operation, manifest_hash, version, bundle_hash)
+    if args:
+        call += " " + args
+    values_required = operation in {"preflight", "apply", "verify", "rollback", "stage-launchers"}
+    script = r"""(
+  tool={directory}; fail() {{ local share; share=$(umask 077; mktemp -- /tmp/uedt-guide.XXXXXXXX.share.log) && printf '%s\n' "$3" >"$share" || share='전달용 로그를 기록할 수 없습니다.'; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' "단계: $1   종료 코드: $2" "원인: $3" "로그: $share" '===== 끝 =====' >&2; exit "$2"; }}{values_guard}
+  if [[ -d $tool && ! -L $tool && -O $tool && -f $tool/rollout-guide.py && ! -L $tool/rollout-guide.py ]] && (cd -- "$tool" && printf '%s  rollout-guide.py\n' '{sha}' | sha256sum --strict --check --status); then
+    {call}
+  else
+    fail prepare 1 '1장 2단계에서 승인 도구를 준비하세요.'
+  fi
+) && :"""
+    values_guard = (''' ; [[ -f "$HOME/uedt-server-values.json" && ! -L "$HOME/uedt-server-values.json" ]] || fail values 2 '값 세팅 블록부터 실행' '''
+                    if values_required else "")
+    if operation == "extract":
+        values_guard = '''; [[ ${server_setup_archive:-} = /* ]] || fail extract 2 '값 세팅 블록부터 실행' '''
+    return script.format(directory=tool_directory, values_guard=values_guard, sha=tool_hash, call=call)
+
+
+def linux_setup_step(stage, command):
+    return (r'''( if [[ -n ${linux_tools:-} && -d $linux_tools && ! -L $linux_tools && -O $linux_tools && -f $linux_tools/operator-error.sh && ! -L $linux_tools/operator-error.sh ]]; then _uedt_error_python=$linux_tools/operator_error.py; source "$linux_tools/operator-error.sh" && uedt_run '''
+            + stage + " " + command + r'''; else reason='값 세팅 블록부터 실행하고 승인 ZIP을 준비하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-guide.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share"; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: linux-setup   종료 코드: 2' "원인: $reason" "로그: ${share:--}" '===== 끝 =====' >&2; exit 2; fi ) && :''')
+
+
 def powershell_guard(stage, body, rc=1):
     return """& {
 %s

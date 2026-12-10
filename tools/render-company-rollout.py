@@ -15,11 +15,13 @@ import shlex
 import stat
 import subprocess
 import sys
+import tarfile
 import zipfile
 
 from ci_text import configure_console
 from markdown_anchors import anchors
 from markdown_shell_blocks import shell_block_errors
+from rollout_guide_layout import check_layout, format_guide
 
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
@@ -38,6 +40,8 @@ ROW = re.compile(r"\| ([A-Za-z0-9._-]+) \| ([1-9][0-9]*) \| ([a-f0-9]{64}) \|")
 HEADER = ["| 파일 | 바이트 | SHA-256 |", "|---|---:|---|"]
 PLACEHOLDER = "여기에 입력"
 TEMPLATE_FIELD = re.compile(r"\{\{([A-Z_]+)\}\}")
+SERVER_TOOLS = ("operator-error.sh", "operator_error.py", "rollout-guide.py", "rollout-package.py",
+                "site_values.py", "update-site.py")
 
 
 def guide_name(version, private=False):
@@ -97,6 +101,26 @@ def inventory(root, version, commit):
     return records
 
 
+def server_tool_hashes(path):
+    prefix = SERVER.removesuffix(".tar.gz") + "/"
+    with tarfile.TarFile.gzopen(str(path), "r") as bundle:
+        members = {}
+        for member in bundle:
+            if member.name in {prefix + name for name in (*SERVER_TOOLS, "SHA256SUMS")}:
+                require(member.name not in members and member.isfile() and 0 < member.size <= 1024 * 1024,
+                        "Invalid server guide tool member: " + member.name)
+                members[member.name] = bundle.extractfile(member).read()
+        manifest_bytes = members.get(prefix + "SHA256SUMS", b"")
+        manifest = manifest_bytes.decode("ascii").splitlines()
+        pinned = {"SHA256SUMS": hashlib.sha256(manifest_bytes).hexdigest()}
+        for name in SERVER_TOOLS:
+            sha = hashlib.sha256(members.get(prefix + name, b"")).hexdigest()
+            require(prefix + name in members and manifest.count(sha + "  " + name) == 1,
+                    "Missing or mismatched approved server guide tool: " + name)
+            pinned[name] = sha
+    return pinned
+
+
 def check_guide(guide, records):
     tables = TABLE.findall(guide)
     require(len(tables) == 1 and not re.search(r"\{\{[A-Z_]+\}\}", guide), "Invalid guide table or unresolved field.")
@@ -110,6 +134,7 @@ def check_guide(guide, records):
     require(parsed == records, "Guide asset table does not match the release files.")
     require(not re.search(r"<\s*여기에 입력\s*>", guide), "Guide contains an unresolved operator input.")
     require(re.findall(r"^## (\d+)\.", guide, re.M) == list("12345678"), "Guide chapter order differs.")
+    check_layout(guide)
     targets = set(re.findall(r"\]\(#([^\s)]+)\)", guide))
     require(targets <= anchors(guide), "Guide contains an unresolved chapter link.")
     issues = list(shell_block_errors(guide))
@@ -155,7 +180,7 @@ def linux_update_hashes(root, version):
     return assets
 
 
-def render(version, tag, commit, records, site=None, linux_hashes=None):
+def render(version, tag, commit, records, site=None, *, tool_hashes, linux_hashes=None):
     if site is not None:
         for section, values in site.items():
             if section == "schemaVersion":
@@ -236,34 +261,25 @@ def render(version, tag, commit, records, site=None, linux_hashes=None):
             blocks.powershell_guard("windows-setup-values", setup, rc=2))
         windows_setup.append("**{} 값 세팅**\n\n{}".format(label, setup_block) if site else setup_block)
     previous = version.rsplit(".", 1)
-    previous_version = previous[0] + "." + str(max(0, int(previous[1]) - 1))
+    previous_version = "1.1.7" if version == "1.2.0" else previous[0] + "." + str(max(0, int(previous[1]) - 1))
     server_sha = records[SERVER][1]
     tools_dir = '"$HOME/uedt-tools-{}-{}"'.format(version, server_sha)
-    server_file = '"$HOME/uedt-server-values.json"'
+    manifest = "".join("{}  {}\n".format(tool_hashes[name], name) for name in SERVER_TOOLS)
+    manifest_hash = hashlib.sha256(manifest.encode("ascii")).hexdigest()
 
-    def server_step(operation):
-        return blocks.error_blocks.guarded_bash("""(
-  stage='{operation}'
-  tool={tools}/update-site.py
-  values={values}
-  if ! [[ -f "$values" && ! -L "$values" ]]; then
-    uedt_error values 2 - '값 세팅 블록부터 실행'
-    exit 2
-  fi
-  if ! [[ -f "$tool" && ! -L "$tool" ]]; then
-    uedt_error prepare 1 - '승인 번들의 도구 준비 블록부터 실행하세요.'
-    exit 1
-  fi
-  if ! [[ -r "${{tool%/*}}/site_values.py" && -r "${{tool%/*}}/operator_error.py" ]]; then
-    uedt_error prepare 1 - '동봉 모듈을 확인하고 도구 준비 블록을 다시 실행하세요.'
-    exit 1
-  fi
-  if ! command -v python3 >/dev/null; then
-    uedt_error "$stage" 127 - '서버에 Python 3를 준비하세요.'
-    exit 127
-  fi
-  python3 -I -B "$tool" "$stage" --site-values "$values" --expect '{version}' '{sha}'
-)""".format(values=server_file, tools=tools_dir, operation=operation, version=version, sha=server_sha))
+    def server_step(operation, args=""):
+        return blocks.server_step(operation, args, tools_dir, tool_hashes["rollout-guide.py"],
+                                  manifest_hash, version, server_sha)
+
+    def package_step(operation):
+        fields = ' '.join('"${{{}:-}}"'.format(key) for key in (
+            "package_account", "package_root", "project", "environment",
+            "channel", "app_version", "platform", "package_folder", "package_inbox"))
+        call = server_step("package-" + operation, '"${answer:-}" "${package_run:-}" "$$" ' + fields)
+        if operation in {"intake", "approve", "promote", "rollback"}:
+            # Consume the answer in the caller before entering the paste-safe subshell.
+            return 'answer=${package_answer:-} package_answer=; ' + call
+        return call
 
     inbox = "$HOME/uedt-upload"
     approved_archive = site["server"]["archive"] if site else inbox + "/" + SERVER
@@ -276,8 +292,7 @@ def render(version, tag, commit, records, site=None, linux_hashes=None):
         package = "ue-dt-launcher-{}-{}-x64".format(version, platform)
         for extension in (".zip", ".release.json"):
             name = package + extension
-            update_files.append('  stage_input "$ftp_inbox/{}/{}" {} {}'.format(
-                package, name, name, records[name][1]))
+            update_files.append('{}:{}:{}'.format(package, name, records[name][1]))
     streaming_path = transfer.get("linuxStreamingPath", "/srv/uedt-streaming")
     streaming_group = transfer.get("linuxStreamingGroup")
     streaming_owner = ("공유 스트리밍 폴더 `{}`는 `{}`(그룹 `{}`)와 root만 사용합니다. "
@@ -295,14 +310,20 @@ def render(version, tag, commit, records, site=None, linux_hashes=None):
         "SERVER_INBOX": inbox, "APPROVED_ARCHIVE": escape(approved_archive), "SERVER_SHA": server_sha,
         "SERVER_FTP_HOME": escape("/home/" + server + "/uedt-upload") if site else inbox,
         "TRANSFER_ROOT": escape(transfer_root), "FTP_INBOX_VALUE": shlex.quote(transfer_root),
-        "UPDATE_INPUTS": "\n".join(update_files),
+        "STAGE_LAUNCHERS": server_step("stage-launchers", '"${ftp_inbox:-}" ' + " ".join(update_files)),
         "WINDOWS_FTP": "\n".join(windows_ftp), "STREAMING_OWNER": streaming_owner,
         "STREAMING_DESTINATION": shlex.quote(streaming_path.rstrip("/") + "/app"),
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records[WINDOWS_PORTABLE][1],
         "TOOLS_DIR": tools_dir,
-        "SERVER_READ": blocks.read_values("server", version, server_sha, "archive"),
-        "SERVER_VALUES": blocks.values_block("server", dict(version=version, sha256=server_sha,
-                                            previousVersion=previous_version), site["server"] if site else None),
+        "ARCHIVE_VALUE": shlex.quote(approved_archive) if site else '"' + approved_archive + '"',
+        "SERVER_VALUES": server_step("server-values", " ".join([previous_version, '"$account"', '"$archive"', '"$previous_config"'])),
+        "ACCOUNT_VALUE": shlex.quote(server) if site else '"$(id -un)"',
+        "PREVIOUS_VALUE": shlex.quote(site["server"].get("previousConfig", "") if site else ""),
+        "TOOLS_MEMBERS": " ".join(SERVER_TOOLS), "MANIFEST_HASH": manifest_hash,
+        "EXTRACT": server_step("extract", tool_hashes["SHA256SUMS"] + ' "${server_setup_archive:-}"'),
+        "SERVER_SETUP": server_step("server-setup", tool_hashes["SHA256SUMS"]),
+        "SERVER_VERIFY": server_step("server-verify", tool_hashes["SHA256SUMS"]),
+        "ENROLL_CONSOLE": server_step("enroll-console"),
         "LINUX_VALUES": blocks.values_block("linux", dict(version=version, commit=commit), site["linux"] if site else None),
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
@@ -317,8 +338,24 @@ def render(version, tag, commit, records, site=None, linux_hashes=None):
         "PACKAGE_ACCOUNT": shlex.quote(server) if site else '"$(id -un)"',
         "BASH_ERROR_HELPERS": blocks.error_blocks.bash_helpers(),
     }
+    for operation in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
+        substitutions["PACKAGE_" + operation.upper().replace("-", "_")] = package_step(operation)
+    linux_setup = {
+        "install": ('python3 -I -B "$linux_tools/rollout-linux-install.py" "${upload:-}" "${install_dir:-}" '
+                    '"${config:-}" "${request_dir:-}" "${pc_name:-}"'),
+        "enroll-prepare": '"${launcher:-}" enroll prepare --profile "${profile:-}" --name "${pc_name:-}" --output "${request_dir:-}"',
+        "enroll-finish": '"${launcher:-}" enroll finish --profile "${profile:-}" --session "${request_dir:-}/enrollment-session.json" --output "${config:-}"',
+        "doctor": '"${launcher:-}" doctor --online --config "${config:-}"',
+        "run": '"${launcher:-}" run --config "${config:-}"',
+        "adopt-preview": '"${launcher:-}" install-location adopt "${destination:-}" --config "${config:-}" --layout "${layout:-}" --confirm-stopped',
+        "adopt-apply": '"${launcher:-}" install-location adopt "${destination:-}" --config "${config:-}" --layout "${layout:-}" --confirm-stopped --apply',
+        "adopt-verify": '"${launcher:-}" doctor --verify-install --config "${config:-}"',
+    }
+    for operation, command in linux_setup.items():
+        stage = "linux-setup" if operation == "install" else operation
+        substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.linux_setup_step(stage, command)
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
-    guide = blocks.guard_template_blocks(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template))
+    guide = format_guide(blocks.guard_template_blocks(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template)))
     if site is not None and PLACEHOLDER in guide:
         raise invalid("companyRolloutTemplate")
     check_guide(guide, records)
@@ -463,10 +500,11 @@ def main():
     args = parser.parse_args()
     try:
         root = args.assets.resolve(strict=True)
-        require(re.fullmatch(r"1\.[12]\.(0|[1-9][0-9]*)", args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
+        require(re.fullmatch(r"1\.[12]\.(0|[1-9][0-9]{0,8})", args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
                 "Invalid release version or commit.")
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
+        hashes = server_tool_hashes(root / SERVER)
         linux_hashes = linux_update_hashes(root, args.version) if args.version.startswith("1.2.") else None
         generated = {
             "server": {"version": args.version, "sha256": records[SERVER][1]},
@@ -477,7 +515,7 @@ def main():
         site, staging = private_inputs(args.site_values, args.private_output, args.private_staging,
                                        args.public_output.resolve(),
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
-        public = render(args.version, label, args.commit, records, linux_hashes=linux_hashes)
+        public = render(args.version, label, args.commit, records, tool_hashes=hashes, linux_hashes=linux_hashes)
         public_name = guide_name(args.version)
         private_name = guide_name(args.version, private=True)
         if args.verify_only or args.list_release_assets:
@@ -487,7 +525,7 @@ def main():
             check_guide(existing, records)
             # A guide generated before its tag existed keeps the truthful 예정 태그 label.
             allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records,
-                                      linux_hashes=linux_hashes))
+                                      tool_hashes=hashes, linux_hashes=linux_hashes))
             require(existing in allowed, "Guide content differs from the release inputs.")
             expected_sums = {name: item[1] for name, item in records.items()}
             expected_sums[public_name] = digest(root / public_name)
@@ -498,20 +536,20 @@ def main():
                 private_path = staging / private_name
                 require(private_path.is_file() and private_path.resolve(strict=True) == private_path and
                         private_path.read_text(encoding="utf-8") == render(args.version, label, args.commit, records, site,
-                                                                          linux_hashes),
+                                                                                 tool_hashes=hashes, linux_hashes=linux_hashes),
                         "Company guide content differs from the release inputs.")
             if args.list_release_assets:
                 for name in sorted([*expected_sums, SUMS]):
                     print(name)
             return 0
         if site:
-            private = render(args.version, label, args.commit, records, site, linux_hashes)
+            private = render(args.version, label, args.commit, records, site, tool_hashes=hashes, linux_hashes=linux_hashes)
             prepare_private_staging(staging)
             write_new(staging / private_name, private, private=True)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)
         write_new(root / public_name, public)
         check_guide((root / public_name).read_text(encoding="utf-8"), inventory(root, args.version, args.commit))
-    except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         print("Release guide: " + str(error), file=sys.stderr)
         return 1
     return 0

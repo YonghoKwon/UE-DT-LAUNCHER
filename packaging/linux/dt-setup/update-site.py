@@ -238,7 +238,7 @@ def rollout_pc_status(status):
     return "관리자 검토 대상 · 권한 추가 제외" if status == "폐기됨 · 제외" else status
 
 
-def verify_contents(bundle):
+def verify_contents(bundle, generated=()):
     safe_path(bundle, is_directory=True)
     safe_path(bundle / "SHA256SUMS")
     entries = set()
@@ -259,7 +259,10 @@ def verify_contents(bundle):
             safe_path(path, is_directory=True)
         else:
             actual.add(str(path.relative_to(bundle)))
-    require(actual - {"SHA256SUMS", CONFIG} == entries, "번들에 기록되지 않은 파일이 있습니다.")
+    extras = actual & set(generated)
+    for relative in extras:
+        safe_path(bundle / relative)
+    require(actual - {"SHA256SUMS", CONFIG} - extras == entries, "번들에 기록되지 않은 파일이 있습니다.")
     return str(VERSIONS / ("release-" + digest(bundle / "SHA256SUMS")))
 
 
