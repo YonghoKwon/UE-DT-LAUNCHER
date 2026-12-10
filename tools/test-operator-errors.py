@@ -321,7 +321,7 @@ def windows(root, env, detail):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="uedt-operator-error-test-") as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve()
         env = dict(os.environ, TMPDIR=temporary, TEMP=temporary, PYTHONIOENCODING="ascii:strict")
         detail = root / "fixture.log"
         lines = ["earlier " + str(index) for index in range(30)] + SECRET_LINES + ["long " + "x" * 300, "핵심 오류"]

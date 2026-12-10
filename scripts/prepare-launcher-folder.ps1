@@ -15,14 +15,18 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
     $rc = & {
         $ErrorActionPreference = 'Stop'
         function Confirm-LocalPath([string]$Path) {
-            if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '[\r\n]' -or
-                [IO.Path]::GetFullPath($Path) -ine $Path) { throw '로컬 드라이브의 전체 경로를 지정하세요.' }
-            for ($parent = $Path; $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
+            $local = $Path.Replace('/', '\')
+            if ($local.StartsWith('\\?\')) { $local = $local.Substring(4) }
+            if ($local -notmatch '^[A-Za-z]:\\' -or $local -match '[\r\n]|\\\.{1,2}(?:\\|$)' -or
+                $local.Substring(2).Contains(':')) { throw '로컬 드라이브의 전체 경로를 지정하세요.' }
+            $full = [IO.Path]::GetFullPath($local)
+            for ($parent = $full; $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
                 if ((Test-Path -LiteralPath $parent) -and
                     ((Get-Item -LiteralPath $parent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                     throw '링크나 정션이 없는 경로를 지정하세요.'
                 }
             }
+            $full
         }
         try {
             if (!$LauncherFolder -or !$InstallZip -or !$EnrollmentProfile -or $InstallZipSha256 -notmatch '^[a-fA-F0-9]{64}$') {
@@ -31,7 +35,9 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile) {
             if ($RunAsAccount -and $RunAsAccount -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name) {
                 throw '런처를 사용할 Windows 계정으로 로그인하세요.'
             }
-            foreach ($path in $LauncherFolder, $InstallZip, $EnrollmentProfile) { Confirm-LocalPath $path }
+            $LauncherFolder = Confirm-LocalPath $LauncherFolder
+            $InstallZip = Confirm-LocalPath $InstallZip
+            $EnrollmentProfile = Confirm-LocalPath $EnrollmentProfile
             Add-Type -AssemblyName System.IO.Compression
             $inputZip = [IO.File]::Open($InstallZip, 'Open', 'Read', 'Read')
             $profile = $archive = $null
