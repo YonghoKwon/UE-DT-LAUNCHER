@@ -33,13 +33,12 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
     return script.format(directory=tool_directory, values_guard=values_guard, sha=tool_hash, call=call)
 
 
-def pinned_linux_setup_step(stage, command, prefix, wrapper, sha):
-    # Keep trailing newlines intact so the bytes checked are the bytes Bash runs.
-    return r"""( tool="${{linux_tools:-}}/{wrapper}"
-  if [[ -n ${{linux_tools:-}} && -f $tool && ! -L $tool && -O $tool && $(stat -c '%a:%h' -- "$tool") == 600:1 ]] && body=$(head -c 1048577 -- "$tool" && printf x) && hash=$(printf '%s' "${{body%x}}" | sha256sum) && [[ ${{hash%% *}} == {sha} ]]; then
-    env -u BASH_ENV bash -c "${{body%x}}" "$tool" '{prefix}' {stage} {command}
+def pinned_linux_setup_step(stage, command, prefix, wrapper, size, sha):
+    return r"""( umask 077; tool="${{linux_tools:-}}/{wrapper}"
+  if [[ -n ${{linux_tools:-}} && -n ${{HOME:-}} && -f $tool && ! -L $tool && -O $tool && $(stat -c '%a:%h' -- "$tool") == 600:1 ]] && scratch=$(mktemp -d -- "$HOME/.uedt-linux-call.XXXXXXXX") && {{ trap 'rm -rf -- "$scratch"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }} && cp -- "$tool" "$scratch/{wrapper}" && [[ $(stat -c %s -- "$scratch/{wrapper}") == {size} ]] && hash=$(sha256sum -- "$scratch/{wrapper}") && [[ ${{hash%% *}} == {sha} ]]; then
+    env -u BASH_ENV bash "$scratch/{wrapper}" "$linux_tools" '{prefix}' {stage} {command}
   else reason='값 세팅 블록부터 실행하고 이 가이드의 승인 ZIP으로 도구를 다시 준비하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-guide.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share" || share=-; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: linux-setup   종료 코드: 2' "원인: $reason" "로그: $share" '===== 끝 =====' >&2; exit 2; fi
-) && :""".format(prefix=prefix, wrapper=wrapper, sha=sha, stage=stage, command=command)
+) && :""".format(prefix=prefix, wrapper=wrapper, size=size, sha=sha, stage=stage, command=command)
 
 
 def windows_setup_step(stage, reason, commands):

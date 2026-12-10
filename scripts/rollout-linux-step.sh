@@ -12,18 +12,20 @@ fail() {
     exit 2
 }
 
-[[ $# -ge 3 ]] || fail
-prefix=$1
-stage=$2
-shift 2
-tool_dir=${0%/*}
+[[ $# -ge 4 ]] || fail
+tool_dir=$1
+prefix=$2
+stage=$3
+shift 3
+snapshot=${0%/*}
 [[ -n ${HOME:-} && $tool_dir == "$HOME/$prefix"???????? && ${tool_dir%/*} == "$HOME" &&
    -d $tool_dir && ! -L $tool_dir && -O $tool_dir && $(stat -c %a -- "$tool_dir") == 700 ]] || fail
 while read -r _ name; do
     file=$tool_dir/$name
     [[ -f $file && ! -L $file && -O $file && $(stat -c '%a:%h' -- "$file") == 600:1 ]] || fail
+    cp -- "$file" "$snapshot/$name" || fail
 done <<< "$checksums"
-(cd -- "$tool_dir" && printf '%s\n' "$checksums" | sha256sum --strict --check --status) || fail
+(cd -- "$snapshot" && printf '%s\n' "$checksums" | sha256sum --strict --check --status) || fail
 
-_uedt_error_python=$tool_dir/operator_error.py
-source "$tool_dir/operator-error.sh" && uedt_run "$stage" "$@"
+_uedt_error_python=$snapshot/operator_error.py
+source "$snapshot/operator-error.sh" && uedt_run "$stage" "$@"

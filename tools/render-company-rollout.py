@@ -185,14 +185,14 @@ LINUX_SETUP_WRAPPER = linux_packaging.LINUX_SETUP_WRAPPER
 LINUX_SETUP_FILES = (*linux_packaging.LINUX_SETUP_FILES, LINUX_SETUP_WRAPPER)
 
 
-def linux_setup_hashes(path):
+def linux_setup_inventory(path):
     with zipfile.ZipFile(path) as archive:
         result = {}
         for name in LINUX_SETUP_FILES:
             entries = [entry for entry in archive.infolist() if entry.filename == name]
             require(len(entries) == 1 and 0 < entries[0].file_size <= 1024 * 1024,
                     "Invalid Linux setup tool: " + name)
-            result[name] = hashlib.sha256(archive.read(entries[0])).hexdigest()
+            result[name] = (entries[0].file_size, hashlib.sha256(archive.read(entries[0])).hexdigest())
         return result
 
 
@@ -316,7 +316,7 @@ $UedtSetup = @{{
     for operation in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
         substitutions["PACKAGE_" + operation.upper().replace("-", "_")] = package_step(operation)
     linux_setup = {
-        "install": ('python3 -I -B "$linux_tools/rollout-linux-install.py" "${upload:-}" "${install_dir:-}" '
+        "install": ('python3 -I -B "$scratch/rollout-linux-install.py" "$linux_tools" "${upload:-}" "${install_dir:-}" '
                     '"${config:-}" "${request_dir:-}" "${pc_name:-}"'),
         "enroll-prepare": '"${launcher:-}" enroll prepare --profile "${profile:-}" --name "${pc_name:-}" --output "${request_dir:-}"',
         "enroll-finish": '"${launcher:-}" enroll finish --profile "${profile:-}" --session "${request_dir:-}/enrollment-session.json" --output "${config:-}"',
@@ -329,7 +329,7 @@ $UedtSetup = @{{
     for operation, command in linux_setup.items():
         stage = "linux-setup" if operation == "install" else operation
         substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.pinned_linux_setup_step(
-            stage, command, linux_tools_prefix, LINUX_SETUP_WRAPPER, linux_setup_members[LINUX_SETUP_WRAPPER])
+            stage, command, linux_tools_prefix, LINUX_SETUP_WRAPPER, *linux_setup_members[LINUX_SETUP_WRAPPER])
     windows_sha = records[WINDOWS_PORTABLE][1]
     guarded_setup = (
         "if (!$UedtPrepare -or !$UedtSetup.Install -or !$UedtSetup.Upload -or !$UedtSetup.Account) "
@@ -512,7 +512,7 @@ def main():
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
         hashes = server_tool_hashes(root / SERVER)
-        linux_setup_members = linux_setup_hashes(root / "launcher-linux-x64.zip")
+        linux_setup_members = linux_setup_inventory(root / "launcher-linux-x64.zip")
         linux_hashes = linux_update_hashes(root, args.version) if args.version.startswith("1.2.") else None
         generated = {
             "server": {"version": args.version, "sha256": records[SERVER][1]},

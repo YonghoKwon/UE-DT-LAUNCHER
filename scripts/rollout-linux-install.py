@@ -10,7 +10,7 @@ import sys
 
 
 def main():
-    upload, install_dir, config, request_dir, pc_name = sys.argv[1:]
+    archive_dir, upload, install_dir, config, request_dir, pc_name = sys.argv[1:]
     if not all((upload, install_dir, config, request_dir, pc_name)):
         print("값 세팅 블록부터 실행", file=sys.stderr)
         return 2
@@ -25,7 +25,7 @@ def main():
     if not source.is_file() or source.resolve() != source:
         raise ValueError("실제 등록 프로필 경로를 확인하세요 · " + str(source))
     here = Path(__file__).resolve().parent
-    archive = here / "launcher-linux-x64.tar.gz"
+    archive = Path(archive_dir) / "launcher-linux-x64.tar.gz"
     checksum = (here / (archive.name + ".sha256")).read_text(encoding="ascii")
     match = re.fullmatch(r"([a-f0-9]{64})  launcher-linux-x64\.tar\.gz\n", checksum)
     if not match:

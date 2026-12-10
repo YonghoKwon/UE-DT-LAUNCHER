@@ -124,7 +124,7 @@ def check_legacy_slot_guide(base):
     assert set(approved.values()) == {hashlib.sha256(b"fixture").hexdigest()}
     rendered = guide.render(version, "`fixture`", COMMIT, records, linux_hashes=approved,
                             tool_hashes=guide.server_tool_hashes(assets / guide.SERVER),
-                            linux_setup_members=guide.linux_setup_hashes(assets / "launcher-linux-x64.zip"))
+                            linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"))
     guide.check_guide(rendered, records)
     payload = linux_payload(rendered)
     assert "update-check --expect" in payload and "--slot-only" in payload
@@ -247,7 +247,7 @@ def check_prepare_tools(base, site_values):
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)
         rendered = guide.render(version, "`fixture`", COMMIT, records, values, tool_hashes=guide.server_tool_hashes(archive),
-                                linux_setup_members=dict.fromkeys(guide.LINUX_SETUP_FILES, "c" * 64))
+                                linux_setup_members=dict.fromkeys(guide.LINUX_SETUP_FILES, (1, "c" * 64)))
         commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
         command, = [block for block in commands if "<<'UEDT_PREPARE'" in block]
         assert '"$HOME/uedt-tools-{}-{}"'.format(version, records[guide.SERVER][1]) in command
@@ -410,6 +410,18 @@ def check_linux_blocks(base, public, assets):
 
     wrapper = extracted / guide.LINUX_SETUP_WRAPPER
     approved_wrapper = wrapper.read_bytes()
+    try:
+        for corrupt in (approved_wrapper + b"\x00", b"\x00" + approved_wrapper[1:]):
+            wrapper.write_bytes(corrupt)
+            result = subprocess.run(["bash", "-ec", 'linux_tools=$1\n' + followups[0] +
+                                     '\nprintf "still here: %s\\n" "$?"', "_", str(extracted)],
+                                    env=env, capture_output=True, encoding="utf-8")
+            assert result.returncode == 0 and result.stdout == "still here: 2\n", result
+            assert "다시 준비하세요" in result.stderr and not list(home.glob(".uedt-linux-call.*")), result
+            operator_error(result.stderr, "linux-setup", 2)
+    finally:
+        wrapper.write_bytes(approved_wrapper)
+
     replace_while_hashing = """sha256sum() {
     printf "printf 'modified wrapper ran\\\\n'\\n" > "$linux_tools/rollout-linux-step.sh"
     command sha256sum "$@"
@@ -422,6 +434,27 @@ def check_linux_blocks(base, public, assets):
         operator_error(result.stderr, "linux-setup", result.returncode)
     finally:
         wrapper.write_bytes(approved_wrapper)
+
+    originals = {name: (extracted / name).read_bytes() for name in ("operator-error.sh", "rollout-linux-install.py")}
+    replace_dependencies = """sha256sum() {
+    command sha256sum "$@" || return
+    if [[ $1 == --strict && $2 == --check ]]; then
+        printf "printf 'modified helper ran\\\\n'\\n" > "$REVIEW_ORIGINAL/operator-error.sh"
+        printf "print('modified installer ran')\\n" > "$REVIEW_ORIGINAL/rollout-linux-install.py"
+    fi
+}
+export -f sha256sum"""
+    try:
+        result = subprocess.run(["bash", "-c", values + '\nlinux_tools=$1\n' + replace_dependencies + "\n" + install,
+                                 "_", str(extracted)], env=dict(env, REVIEW_ORIGINAL=str(extracted)),
+                                capture_output=True, encoding="utf-8")
+        assert result.returncode == existing.returncode and not result.stdout, result
+        assert "기존 경로를 보존" in result.stderr and not list(home.glob(".uedt-linux-call.*")), result
+        assert all((extracted / name).read_bytes() != original for name, original in originals.items())
+        operator_error(result.stderr, "linux-setup", result.returncode)
+    finally:
+        for name, original in originals.items():
+            (extracted / name).write_bytes(original)
 
     failure = subprocess.run(["bash", "-ec", values + "\npython3() { return 127; }\n" + prepare
                               + '\nprintf "still here: %s\\n" "$?"'],
