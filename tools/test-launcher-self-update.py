@@ -327,6 +327,82 @@ def main():
         assert hash_files(protected) == {str(file): before[str(file)] for file in protected}
         print(f"PASS {platform} {label} crash cleanup uses the launcher root and preserves today's and extracted logs")
 
+    def verify_crash_log_link(active):
+        separate = root / "cleanup-linked-registration"
+        separate.mkdir()
+        registration = separate / config.name
+        shutil.copyfile(config, registration)
+        launcher_root = root / "cleanup-linked-launcher"
+        launcher_root.mkdir()
+        executable = launcher_root / launcher.name
+        shutil.copy2(active, executable)
+        outside = root / "cleanup-external-launcher"
+        slot_dir = outside / "launcher-versions" / ("1.2.0-" + "a" * 64)
+        target = slot_dir / "logs"
+        target.mkdir(parents=True)
+        (slot_dir / "launcher-build.json").write_text("{}", encoding="ascii")
+        redirected = outside / "logs"
+        redirected.mkdir()
+        files = [registration]
+        for folder in (target, redirected):
+            for index in (651, 652):
+                file = folder / f"crash-20000101-120000-{index}.json"
+                file.write_bytes(b"outside launcher crash\n")
+                timestamp = time.time() - 30 * 86400
+                os.utime(file, (timestamp, timestamp))
+                files.append(file)
+        before = hash_files(files)
+        link = launcher_root / "logs"
+        if windows:
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        try:
+            for values in ((), ("--yes",)):
+                result = run(executable, "log", "clean", "--config", registration, "--keep", 1, *values, capture_result=True)
+                assert result.stdout.startswith("OK removed=0 ") and "삭제 예정 0개" in result.stderr, result
+                assert str(redirected) not in result.stderr and hash_files(files) == before
+        finally:
+            if windows:
+                link.rmdir()
+            else:
+                link.unlink()
+        print(f"PASS {platform} linked crash folder contributes zero external candidates and preserves all hashes")
+
+    def verify_windows_tray_crash_cleanup(active):
+        logs = portable / "logs"
+        files = []
+        past = time.time() - 30 * 86400
+        for index in range(21):
+            file = logs / f"crash-20000101-120000-{700 + index}.json"
+            file.write_bytes(b"tray crash fixture\n")
+            os.utime(file, (past + index, past + index))
+            files.append(file)
+        recent = logs / "crash-20000101-120001-545.json"
+        assert recent.is_file()
+        confirmation = state_file.parent / (state()["acceptedAttempt"] + ".confirmed")
+        proof = args.ci_reject.resolve()
+        preserved = [*files, recent, config, confirmation]
+        before = hash_files(preserved)
+
+        saved = confirmation.with_suffix(".tray-unconfirmed")
+        confirmation.rename(saved)
+        try:
+            run(proof, "--tray-log-clean", active, config, "unconfirmed", confirmation)
+        finally:
+            saved.rename(confirmation)
+        assert hash_files(preserved) == before
+        print("PASS Windows tray preview refuses an unconfirmed slot")
+        run(proof, "--tray-log-clean", active, config, "stale", confirmation)
+        assert hash_files(preserved) == before
+        print("PASS Windows tray refresh rejects a slot that lost confirmation")
+        run(proof, "--tray-log-clean", active, config, "confirmed", confirmation)
+        for file in files[:2]:
+            assert not file.exists()
+            del before[str(file)]
+        assert hash_files(preserved) == before
+        print("PASS Windows tray previews and cleans two old crashes from the confirmed slot's launcher root")
+
     baseline_executable = args.bootstrap.resolve()
     if args.legacy_slot_package and digest(baseline_executable) != args.legacy_bootstrap_sha256:
         parser.error("The supplied legacy bootstrap does not match the approved release executable.")
@@ -1217,6 +1293,9 @@ try {
             shutil.copy2(active, cleanup_base / launcher.name)
             shutil.copyfile(config, cleanup_base / config.name)
             verify_crash_log_root(cleanup_base / launcher.name, cleanup_base / config.name, cleanup_base, "base")
+            verify_crash_log_link(active)
+            if windows:
+                verify_windows_tray_crash_cleanup(active)
             check_log = Path(checked.strip().split(" log=", 1)[1])
             assert check_log.is_file() and "update-check rc=0" in check_log.read_text(encoding="utf-8")
             wrong = run(active, "update-check", "--expect", second, "--commit", "0" * 40, "--config", config, expected=2)

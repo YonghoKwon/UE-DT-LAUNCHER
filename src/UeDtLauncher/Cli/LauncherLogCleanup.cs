@@ -12,9 +12,7 @@ public static partial class Program
                 try
                 {
                     var config = await ReadClientDisplayAsync(options.Config);
-                    var directory = LauncherUpdateStartup.LogCleanupLauncherDirectory(options.Config);
-                    return directory is null ? LogFileCleanup.SettingsUnavailable() :
-                        PreviewLauncherLogCleanup(config, options.Config, options.Keep, directory);
+                    return PreviewLauncherLogCleanup(config, options.Config, options.Keep);
                 }
                 catch (Exception error) when (LogFileCleanup.Inaccessible(error) || error is JsonException or InvalidOperationException)
                 {
@@ -25,10 +23,10 @@ public static partial class Program
         }, MachineStdout());
 
     internal static LogFileCleanup.Preview PreviewLauncherLogCleanup(LauncherConfig config, string configPath, int keep = 20,
-        string? launcherDirectory = null)
+        string? executable = null)
     {
-        if (string.IsNullOrWhiteSpace(config.LogDir)) return LogFileCleanup.SettingsUnavailable();
-        launcherDirectory ??= LauncherUpdateStartup.BaseDirectory;
+        var launcherDirectory = LauncherUpdateStartup.LogCleanupLauncherDirectory(executable ?? Environment.ProcessPath, configPath);
+        if (launcherDirectory is null || string.IsNullOrWhiteSpace(config.LogDir)) return LogFileCleanup.SettingsUnavailable();
         var policy = new LauncherLogPaths(config, configPath, registrationDirectory: launcherDirectory);
         if (policy.ConfigurationNotice is not null) return LogFileCleanup.SettingsUnavailable();
         var managed = config.IsManagedDeployment;
@@ -53,7 +51,8 @@ public static partial class Program
         inventory.Add(logs, LogFileCleanup.IsRotationName, keep, LogFileCleanup.MinimumAge, protectToday: true);
         if (!managed)
         {
-            var crash = LauncherUpdateStartup.CrashLogDirectory(launcherDirectory);
+            // Cleanup must inspect this entry as-is before following any path identity.
+            var crash = Path.Combine(launcherDirectory, "logs");
             if (policy.AllowsDirectory(crash)) inventory.Add(crash, LogFileCleanup.IsCrashName, keep, LogFileCleanup.MinimumAge);
             else inventory.Skip("crash 폴더가 보호 위치와 겹칩니다.");
         }

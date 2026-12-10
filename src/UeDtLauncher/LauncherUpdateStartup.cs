@@ -53,9 +53,9 @@ internal static partial class LauncherUpdateStartup
     internal static string CrashLogDirectory(string directory) =>
         LauncherSlotPaths.Default(Path.Combine(directory, "logs"));
 
-    internal static string? LogCleanupLauncherDirectory(string configPath)
+    internal static string? LogCleanupLauncherDirectory(string? executable, string configPath)
     {
-        if (Environment.ProcessPath is not { } executable || Path.GetDirectoryName(executable) is not { } directory)
+        if (executable is null || !Path.IsPathFullyQualified(executable) || Path.GetDirectoryName(executable) is not { } directory)
             return null;
         if (LauncherSlotPaths.Find(directory) is not { } location) return directory;
         return IsRecordedSlot(location, executable, ["--config", configPath], dispatchMode: null) ? location.Bootstrap : null;

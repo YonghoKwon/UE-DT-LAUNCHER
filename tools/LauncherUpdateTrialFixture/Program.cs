@@ -5,9 +5,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Avalonia.Threading;
 using UeDtLauncher;
 using UeDtLauncher.Gui;
 
@@ -150,6 +154,58 @@ if (args is ["--copy-update-doctor-command", var executable, var config])
     CliErrors.ConfigureRedirectedConsole();
     Console.WriteLine(await clipboard.TryGetTextAsync());
     return 0;
+}
+if (OperatingSystem.IsWindows() && args is ["--tray-log-clean", var logExecutable, var logConfig, var logMode, var confirmation])
+{
+    AppBuilder.Configure<App>().UseHeadless(new()).SetupWithoutStarting();
+    var frame = new DispatcherFrame();
+    var proof = CheckTrayCleanupAsync();
+    _ = proof.ContinueWith(_ => Dispatcher.UIThread.Post(() => frame.Continue = false), TaskScheduler.Default);
+    Dispatcher.UIThread.PushFrame(frame);
+    proof.GetAwaiter().GetResult();
+    return 0;
+
+    async Task CheckTrayCleanupAsync()
+    {
+        var window = new MainWindow(LauncherStartupOptions.Discover(["--config", logConfig]), null,
+            new LauncherUiPreferences { HasSeenFirstRunGuide = true, KeepInTray = false }, startServices: false);
+        window.Show();
+        try
+        {
+            var cleanup = window.CleanLogsFromTrayAsync(logExecutable);
+            await WaitFor(() => window.OwnedWindows.Any(item => item.Title == "로그 파일 정리"));
+            var dialog = window.OwnedWindows.Single(item => item.Title == "로그 파일 정리");
+            T Find<T>(string id) where T : Control => dialog.GetLogicalDescendants().OfType<T>()
+                .Single(item => AutomationProperties.GetAutomationId(item) == id);
+            var apply = Find<Button>("log-cleanup-confirm");
+            if (apply.IsEnabled != (logMode != "unconfirmed"))
+                throw new InvalidDataException($"Unexpected tray log cleanup preview for {logMode}.");
+            if (apply.IsEnabled)
+            {
+                var saved = confirmation + ".fixture-retained";
+                if (logMode == "stale") File.Move(confirmation, saved);
+                try
+                {
+                    apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var result = Find<TextBlock>("log-cleanup-result");
+                    await WaitFor(() => !string.IsNullOrEmpty(result.Text));
+                    var expected = logMode == "stale" ? "OK removed=0 " : "OK removed=2 ";
+                    if (!result.Text!.StartsWith(expected, StringComparison.Ordinal))
+                        throw new InvalidDataException($"Unexpected tray cleanup result for {logMode}: {result.Text}");
+                }
+                finally { if (logMode == "stale") File.Move(saved, confirmation); }
+            }
+            dialog.Close();
+            await cleanup.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { window.Close(); }
+    }
+
+    static async Task WaitFor(Func<bool> ready)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (!ready()) await Task.Delay(20, timeout.Token);
+    }
 }
 var rejectAtStartup = Environment.GetEnvironmentVariable("UE_DT_TRIAL_FIXTURE_REJECT_ON_START") == "1";
 if (!OperatingSystem.IsWindows() && !rejectAtStartup) return 2;
