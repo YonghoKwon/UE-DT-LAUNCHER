@@ -157,7 +157,7 @@ if (args is ["--copy-update-doctor-command", var executable, var config])
 }
 if (OperatingSystem.IsWindows() && args is ["--tray-log-clean", var logExecutable, var logConfig, var logMode, var confirmation])
 {
-    Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    CliErrors.ConfigureRedirectedConsole();
     AppBuilder.Configure<App>().UseHeadless(new()).SetupWithoutStarting();
     var frame = new DispatcherFrame();
     var proof = CheckTrayCleanupAsync();
