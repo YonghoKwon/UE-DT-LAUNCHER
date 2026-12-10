@@ -752,7 +752,8 @@ def main():
 
     def verify_fresh_update_check_window(executable, fresh_config, version, revision, approved):
         preference = prefs / "ui-preferences.json"
-        before = read_runtime(preference).get("verifiedGeneralLauncherVersion")
+        before = preference.read_bytes()
+        assert read_runtime(preference).get("verifiedGeneralLauncherVersion") is None
 
         def read_stage():
             output = run(executable, "doctor", "--summary", "--config", fresh_config, "--format", "json")
@@ -799,10 +800,15 @@ exit 82
 """, dict(UEDT_UPDATE_DIALOG=str(dialog), UEDT_UPDATE_VERSION=version, UEDT_UPDATE_COMMIT=revision,
           UEDT_UPDATE_APPROVED="yes" if approved else "no"))
         assert result.returncode == 0, (result.returncode, result.stderr)
+        if approved:
+            wait_for(lambda: read_runtime(preference).get("verifiedGeneralLauncherVersion") == version)
         invoke_update_folder_button(process.pid, "dialog-cancel")
         close_window(executable, main_only=True)
         assert process.wait(15) == 0
-        assert read_runtime(preference).get("verifiedGeneralLauncherVersion") == before
+        assert read_runtime(preference).get("verifiedGeneralLauncherVersion") == (version if approved else None)
+        # Give each substituted executable a blank confirmation state, including
+        # one with the same numeric version as the previously approved build.
+        preference.write_bytes(before)
 
     def verify_fresh_windows_base(copy, version, commit):
         directory = root / "approved-fresh-base"
