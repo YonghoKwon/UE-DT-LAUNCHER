@@ -248,8 +248,10 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
                        stage, str(fake)], root, expected=47)
         displayed, _, redacted = failure.partition(HEADER)
         assert "Authorization: Basic guided-log-fixture" in displayed and "입력 파일 없음" in redacted
-        log = operator_error(HEADER + redacted, stage, 47)
-        assert_secret_absent(b"guided-log-fixture", log, redacted.encode("utf-8"))
+        share = operator_error(HEADER + redacted, stage, 47)
+        raw = share.with_name(share.name.removesuffix(".share.log"))
+        assert b"guided-log-fixture" in raw.read_bytes()
+        assert b"guided-log-fixture" not in share.read_bytes() + redacted.encode("utf-8")
     install = root / "specified guided install"
     config = install / "launcher.config.json"
     request_dir = home / "guided requests"

@@ -432,7 +432,8 @@ def check_linux_blocks(base, public, assets):
     copied_zip.write_bytes(approved + b"unapproved")
     damaged = subprocess.run(["bash", "-c", install], env=env, capture_output=True, encoding="utf-8")
     assert damaged.returncode != 0
-    operator_error(damaged.stderr, "linux-prepare", damaged.returncode)
+    share = operator_error(damaged.stderr, "linux-prepare", damaged.returncode)
+    assert b"launcher-linux-x64.zip: FAILED" in share.with_name(share.name.removesuffix(".share.log")).read_bytes()
     assert set(home.iterdir()) == {upload}
     copied_zip.write_bytes(approved)
     installed = home / "uedt-launcher"
