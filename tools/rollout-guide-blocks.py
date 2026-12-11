@@ -30,12 +30,15 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
     return script.format(directory=tool_directory, values_guard=values_guard, sha=tool_hash, call=call)
 
 
-def pinned_linux_setup_step(stage, command, prefix, wrapper, size, sha):
-    return r"""( umask 077; tool="${{linux_tools:-}}/{wrapper}"
-  if [[ -n ${{linux_tools:-}} && -n ${{HOME:-}} && -f $tool && ! -L $tool && -O $tool && $(stat -c '%a:%h' -- "$tool") == 600:1 ]] && scratch=$(mktemp -d -- "$HOME/.uedt-linux-call.XXXXXXXX") && {{ trap 'rm -rf -- "$scratch"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }} && cp -- "$tool" "$scratch/{wrapper}" && [[ $(stat -c %s -- "$scratch/{wrapper}") == {size} ]] && hash=$(sha256sum -- "$scratch/{wrapper}") && [[ ${{hash%% *}} == {sha} ]]; then
-    env -u BASH_ENV bash "$scratch/{wrapper}" "$linux_tools" '{prefix}' {stage} {command}
-  else reason='값 세팅 블록부터 실행하고 이 가이드의 승인 ZIP으로 도구를 다시 준비하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-guide.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share" || share=-; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: linux-setup   종료 코드: 2' "원인: $reason" "로그: $share" '===== 끝 =====' >&2; exit 2; fi
-) && :""".format(prefix=prefix, wrapper=wrapper, size=size, sha=sha, stage=stage, command=command)
+def pinned_linux_setup_step(stage, command, prefix, wrapper, size, sha, archive_sha, values):
+    settings = "; ".join("{}={}".format(key, value) for key, value in values.items())
+    return r"""( umask 077; {settings}
+  fail() {{ local log share=-; log=$4; if [[ -z $log ]]; then log=$(mktemp -- /tmp/uedt-linux-guide.XXXXXXXX.log) || log=; fi; if [[ -n $log ]] && (set -o noclobber; printf '%s\n' "$3" >"$log.share.log"); then share=$log.share.log; fi; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' "단계: $1   종료 코드: $2" "원인: $3" "로그: $share" '===== 끝 =====' >&2; exit "$2"; }}; [[ $EUID -ne 0 && -n ${{HOME:-}} && -O $HOME && ! -L $HOME ]] && linux_tools=$(mktemp -d -- "$HOME/{prefix}XXXXXXXX") || fail linux-prepare "$?" '비root 등록 계정의 홈에 승인 도구를 준비할 수 없습니다.' ''; trap 'rm -rf -- "$linux_tools"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+  log=$(mktemp -- /tmp/uedt-linux-prepare.XXXXXXXX.log) || fail linux-prepare "$?" '도구 준비 로그를 만들 수 없습니다.' ''; (cd -- "$linux_tools" && [[ -f $upload/launcher-linux-x64.zip && ! -L $upload/launcher-linux-x64.zip ]] && cp -- "$upload/launcher-linux-x64.zip" . && printf '%s  launcher-linux-x64.zip\n' '{archive_sha}' | sha256sum --strict --check && python3 -I -B -m zipfile -e launcher-linux-x64.zip . && sha256sum --strict --check launcher-linux-x64.tar.gz.sha256) >"$log" 2>&1 || fail linux-prepare "$?" '반입한 ZIP과 승인 해시를 확인하세요.' "$log"; rm -f -- "$log"
+  tool="$linux_tools/{wrapper}"; scratch="$linux_tools/call"; [[ -f $tool && ! -L $tool ]] && mkdir -- "$scratch" && cp -- "$tool" "$scratch/{wrapper}" && [[ $(stat -c %s -- "$scratch/{wrapper}") == {size} ]] && hash=$(sha256sum -- "$scratch/{wrapper}") && [[ ${{hash%% *}} == {sha} ]] || fail linux-setup 2 '이 가이드의 승인 ZIP과 도구 해시를 확인하세요.' ''
+  env -u BASH_ENV bash "$scratch/{wrapper}" "$linux_tools" '{prefix}' {stage} {command} ) && :""".format(
+        prefix=prefix, wrapper=wrapper, size=size, sha=sha, archive_sha=archive_sha,
+        settings=settings, stage=stage, command=command)
 
 
 def windows_setup_step(stage, reason, commands):

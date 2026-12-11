@@ -54,13 +54,13 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def run(command, directory, expected=0):
+def run(command, directory, expected=0, cwd=None):
     home = directory / "home"
     home.mkdir(exist_ok=True)
     (home / "data").mkdir(exist_ok=True)
     env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
                XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict")
-    proc = subprocess.run(command, cwd=str(directory), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    proc = subprocess.run(command, cwd=str(cwd or directory), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
     stdout = proc.stdout.decode("utf-8")
     stderr = proc.stderr.decode("utf-8")
     assert proc.returncode == expected, (proc.returncode, stdout, stderr)
@@ -222,6 +222,64 @@ def verify_enrollment(installed, config, invoke, root, server):
             report = json.loads(config.with_name(config.name + ".doctor.json").read_text(encoding="utf-8"))
             assert report["confirmed"] and report["configurationSha256"] == sha256(config)
             assert sha256(key) == original_key and sha256(profile) == profile_hash
+            verify_guided_enrollment(installed, profile, root, server, settings)
+
+
+def verify_guided_enrollment(launcher, profile, root, server, settings):
+    home = root / "home"
+    assets, upload = root / "guided-assets", home / "uedt-upload"
+    assets.mkdir()
+    upload.mkdir(mode=0o700)
+    shutil.copyfile(profile, upload / "company-enrollment.json")
+    archive = assets / "launcher-linux-x64.tar.gz"
+    with write_tar(archive) as bundle:
+        bundle.add(str(launcher), arcname=NAME)
+    (assets / (archive.name + ".sha256")).write_text(
+        "{}  {}\n".format(sha256(archive), archive.name), encoding="ascii")
+    for name in ("rollout-linux-install.py", "install-linux-portable.py", "operator_error.py"):
+        shutil.copyfile(REPO / "scripts" / name, assets / name)
+    fake = assets / "failing-launcher"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guided-log-fixture' '입력 파일 없음' >&2\nexit 47\n",
+                    encoding="utf-8")
+    fake.chmod(0o700)
+    invoke = "import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])['invoke'](sys.argv[2], sys.argv[3], []))"
+    for stage in ("enroll-prepare", "enroll-finish", "enroll-doctor"):
+        failure = run([sys.executable, "-I", "-B", "-c", invoke, str(assets / "rollout-linux-install.py"),
+                       stage, str(fake)], root, expected=47)
+        displayed, _, redacted = failure.partition(HEADER)
+        assert "Authorization: Basic guided-log-fixture" in displayed and "입력 파일 없음" in redacted
+        share = operator_error(HEADER + redacted, stage, 47)
+        raw = share.with_name(share.name.removesuffix(".share.log"))
+        assert b"guided-log-fixture" in raw.read_bytes()
+        assert b"guided-log-fixture" not in share.read_bytes() + redacted.encode("utf-8")
+    install = root / "specified guided install"
+    config = install / "launcher.config.json"
+    request_dir = home / "guided requests"
+    command = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"), str(assets),
+               str(upload), str(install), str(config), str(request_dir), "guided-pc"]
+
+    # Each invocation is a new process. Use a different login working directory on resume.
+    assert "등록 요청을 운영자에게 전달" in run(command, root)
+    session = request_dir / "enrollment-session.json"
+    request, = request_dir.glob("*.enroll.json")
+    pending, = (home / "data").rglob("enroll-*.keycred")
+    source = install / "company-enrollment.json"
+    originals = {path: sha256(path) for path in (session, request, pending, source, install / NAME)}
+    assert not config.exists()
+    assert "처음 사용한 값" in run(command[:-1] + ["different-pc"], root, expected=1)
+    for cwd in (root, home):
+        assert "승인 대기 또는 등록 권한 확인" in run(command, root, cwd=cwd)
+        assert not config.exists() and {path: sha256(path) for path in originals} == originals
+    args = [str(server), "client-enroll", "--request", str(request), "--address", "127.0.0.1",
+            "--grant", "demo:prod:stable", "--config", str(settings)]
+    preview = json.loads(run(args + ["--dry-run"], root))
+    run(args + ["--confirm", preview["fingerprint"]], root)
+    assert "등록 완료 · 온라인 점검 통과" in run(command, root)
+    key, = (home / "data").rglob("guided-pc.keycred")
+    snapshot = {path: sha256(path) for path in (config, request, key, source, install / NAME)}
+    assert "등록 완료 · 온라인 점검 통과" in run(command, root)
+    assert {path: sha256(path) for path in snapshot} == snapshot
+    assert not pending.exists()
 
 
 def test(launcher, old_launcher, root, archive=None, server=None):
@@ -233,6 +291,8 @@ def test(launcher, old_launcher, root, archive=None, server=None):
         sidecar = Path(str(archive) + ".sha256").read_text(encoding="ascii").split()
         assert sidecar == [sha256(archive), archive.name]
     approved_sha = sha256(archive)
+    run([sys.executable, INSTALLER, "--archive", str(archive), "--sha256", approved_sha], root)
+    assert sha256(root / "home/uedt-launcher" / NAME) == sha256(launcher)
     install = root / "launcher with spaces"
     pc = root / "test-pc"
     pc.mkdir()

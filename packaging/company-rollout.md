@@ -327,83 +327,25 @@ Linux PC에 로그인해 다음 단계로 진행할 때 아래 안내를 따르�
 
 **[FTP 클라이언트 → Linux PC · `{{LINUX_ACCOUNT}}`]**
 
-Linux PC 셸에서 반입 결과를 확인할 경우 아래 안내를 따르세요.
-
 {{LINUX_LOGIN}}
 
-전송 담당자는 승인된 launcher-linux-x64.zip과 등록 프로필 company-enrollment.json을 Linux 등록 계정의 홈 uedt-upload에 FTP 바이너리로 반입합니다. x86-64, glibc 2.28 이상, Python 3, readelf가 필요합니다.
+전송 담당자는 승인된 `launcher-linux-x64.zip`과 운영자가 출처를 확인해 전달한 `company-enrollment.json`을 비root 등록 계정의 홈 `uedt-upload`에 FTP 바이너리로 반입합니다. x86-64, glibc 2.28 이상, Python 3, readelf가 필요합니다.
 
-### 2단계 · 값 세팅과 런처 설치
+### 2단계 · 설치 및 등록 요청
 
 **[Linux PC · `{{LINUX_ACCOUNT}}`]**
 
 {{LINUX_LOGIN}}
 
-비root 등록 계정의 로그인 Bash에서 실행합니다. 반입 위치와 신규 설치 경로를 확인하고 `pc_name`에 운영자가 배정한 고유 이름을 넣으세요.
-
-```bash
-upload="$HOME/uedt-upload"
-install_dir={{LINUX_INSTALL_DIR}}
-config={{LINUX_CONFIG}}
-profile="$install_dir/company-enrollment.json"
-launcher={{LINUX_LAUNCHER}}
-request_dir="$HOME/uedt-enrollment"
-pc_name=demo-linux-pc
-```
-
-승인 ZIP의 SHA-256을 대조하고 설치 도구와 내부 tar.gz를 준비합니다. 후속 블록은 개인 임시 폴더에 래퍼를 복사해 크기와 SHA-256을 대조합니다. 래퍼도 설치·오류 도구를 같은 폴더에 복사하고 승인 해시와 일치하는 사본을 사용합니다. 명령이 끝나면 임시 폴더를 정리합니다. 같은 세션에서 다음 블록을 실행하고, 도구 재준비 안내가 나오면 승인 ZIP을 확인한 뒤 이 블록부터 다시 실행하세요.
-
-```bash
-{
-  linux_tools=
-  linux_prepare_rc=2
-  if [[ $EUID -ne 0 && -n ${HOME:-} && -O $HOME && ! -L $HOME ]] && [[ ${upload:-} = /* && -d $upload ]]; then
-    if candidate=$(umask 077; mktemp -d -- "$HOME/{{LINUX_TOOLS_PREFIX}}XXXXXXXX"); then
-      (
-        umask 077
-        cd -- "$candidate" || exit
-        source_zip="$upload/launcher-linux-x64.zip"
-        [[ -f $source_zip && ! -L $source_zip ]] || exit 1
-        cp -- "$source_zip" launcher-linux-x64.zip &&
-        printf '%s  launcher-linux-x64.zip\n' '{{LINUX_SHA}}' | sha256sum --strict --check &&
-        python3 -I -B -m zipfile -e launcher-linux-x64.zip . &&
-        sha256sum --strict --check launcher-linux-x64.tar.gz.sha256
-      ) >"$candidate/prepare.log" 2>&1 && linux_tools=$candidate || linux_prepare_rc=$?
-    else
-      linux_prepare_rc=$?
-    fi
-  fi
-  if [[ -n $linux_tools ]]; then
-    printf 'OK stage=linux-prepare log=%s\n' "$linux_tools/prepare.log"
-  else
-    share=$(umask 077; mktemp -- /tmp/uedt-linux-prepare.XXXXXXXX.share.log) || share=
-    reason='로그인 계정, 값 블록, ZIP의 승인 해시를 확인하세요.'
-    if [[ -n $share ]]; then printf '%s\n' "$reason" >"$share"; fi
-    printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' "단계: linux-prepare   종료 코드: $linux_prepare_rc" "원인: $reason" "로그: ${share:--}" '===== 끝 =====' >&2
-    (exit "$linux_prepare_rc")
-  fi
-} && :
-```
+로그인 Bash에서 첫 줄의 `pc_name`에 운영자가 배정한 이름을 넣고 블록 전체를 한 번 실행하세요. 첫 줄의 설치 경로와 설정 경로를 확인하세요. 공개 가이드는 사용자 홈을 기본으로 제시하고 회사 가이드는 지정된 설치 경로를 전달합니다.
 
 ```bash
 {{LINUX_INSTALL}}
 ```
 
-설치 도구의 승인 해시·아키텍처·시작 확인과 설정 경로를 확인하세요. 기존 경로가 있다는 오류가 나면 운영 책임자와 내용을 먼저 확인합니다.
+승인 ZIP과 내부 아카이브를 확인한 뒤 설치하고 요청 파일 경로와 해시를 표시합니다. 표시된 `.enroll.json`만 운영자에게 전달하세요. 등록 세션과 키는 PC에 보관합니다.
 
-### 3단계 · PC 등록 요청 만들기
-
-**[Linux PC · `{{LINUX_ACCOUNT}}`]**
-
-{{LINUX_LOGIN}}
-
-이름이 사용자와 맞는지 확인한 뒤 요청을 만듭니다. 표시된 .enroll.json 한 개를 서버 운영자에게 전달합니다.
-
-```bash
-{{LINUX_ENROLL_PREPARE}}
-```
-
-### 4단계 · 서버에서 등록 승인
+### 3단계 · 서버에서 등록 승인
 
 **[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
 
@@ -412,7 +354,7 @@ pc_name=demo-linux-pc
 
 {{SERVER_LOGIN}}
 
-서버 운영자는 출처와 IP/CIDR를 확인하고 ~/uedt-enroll에 요청을 둡니다. 서버 Bash에서 아래 줄을 단독 실행한 뒤 **14 신규 PC 등록**에서 요청과 승인된 DT 및 런처 트랙을 선택합니다. 공개키 지문과 권한을 확인하고 승인하세요.
+요청 출처와 IP/CIDR를 확인하고 `~/uedt-enroll`에 요청을 둡니다. 서버 Bash에서 아래 블록을 단독 실행한 뒤 **14 신규 PC 등록**에서 요청과 승인된 DT 및 런처 트랙을 선택합니다. 공개키 지문과 권한을 확인하고 승인하세요.
 
 > ⚠️ SSH 접속마다 값 세팅 블록부터. 서버 계정에서는 1장 2단계의 승인 도구를 사용합니다.
 
@@ -420,7 +362,7 @@ pc_name=demo-linux-pc
 {{ENROLL_CONSOLE}}
 ```
 
-### 5단계 · 등록 완료와 첫 실행
+### 4단계 · 같은 명령으로 등록 완료
 
 **[Linux PC · `{{LINUX_ACCOUNT}}`]**
 
@@ -429,15 +371,21 @@ pc_name=demo-linux-pc
 
 {{LINUX_LOGIN}}
 
-승인 통보 후 같은 Linux 계정에서 등록을 마치고 온라인 진단 후 승인 DT를 실행합니다. 실패하면 설정·권한·네트워크를 확인한 뒤 해당 단계부터 재시도합니다.
+승인 통보 후 2단계에서 입력한 PC 이름과 경로 그대로 아래 블록을 실행하세요. SSH 재접속 직후에도 이 블록을 실행하면 기존 요청을 이어갑니다. 승인 대기 또는 등록 권한 확인이 표시되면 운영자에게 승인과 접근 권한을 확인하고 같은 명령을 다시 실행하세요.
 
 ```bash
-{{LINUX_ENROLL_FINISH}}
+{{LINUX_INSTALL}}
 ```
 
-```bash
-{{LINUX_DOCTOR}}
-```
+`등록 완료 · 온라인 점검 통과`가 표시되면 승인된 DT를 실행할 수 있습니다.
+
+### 5단계 · 첫 실행
+
+**[Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+{{LINUX_LOGIN}}
+
+2단계에서 경로를 바꿨다면 아래 첫 줄에도 같은 경로를 지정하세요.
 
 ```bash
 {{LINUX_RUN}}
@@ -604,7 +552,7 @@ $UedtPrepare = & {
 
 **이 PC 등록**에서 배포 대상과 출처를 확인합니다. 운영자가 배정한 고유 PC 이름으로 요청을 만든 뒤 **공개 요청 파일 만들기**에서 나온 .enroll.json 한 개를 운영자에게 전달합니다.
 
-서버 운영자가 [4장 4단계](#4단계--서버에서-등록-승인)로 승인하면 같은 Windows 계정에서 **전달 후 등록 확인**을 누릅니다. 등록 완료와 새 바로가기를 확인하세요. 키와 설정은 현재 사용자의 LocalAppData에 보존됩니다.
+서버 운영자가 [4장 3단계](#3단계--서버에서-등록-승인)로 승인하면 같은 Windows 계정에서 **전달 후 등록 확인**을 누릅니다. 등록 완료와 새 바로가기를 확인하세요. 키와 설정은 현재 사용자의 LocalAppData에 보존됩니다.
 
 새 바로가기에서 **업데이트 확인**을 누릅니다. 결과 창에 버전 **{{VERSION}}**, 전체 커밋 `{{COMMIT}}`, **신규 설치 · 기본 런처 확인**, **온라인 연결 · 성공**이 표시되는지 확인하고 지원 ID를 기록하세요. 이어서 승인 DT를 설치하고 실행합니다. 실패하면 지원 정보를 보존하고 IP·권한·트랙과 등록 설정을 확인한 뒤 해당 단계부터 반복합니다.
 

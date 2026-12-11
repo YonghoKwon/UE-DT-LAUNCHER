@@ -148,7 +148,7 @@ def check_navigation(document, server, linux):
     chapters = re.split(r"^## \d+\. .+\n\n", document, flags=re.M)[1:]
     expected_logins = [
         [(server,)] * 7, [(server,)] * 5, [(linux,)] * 4,
-        [(linux,)] * 4 + [(server,), (linux,), (linux,)],
+        [(linux,)] * 3 + [(server,)] + [(linux,)] * 3,
         [()] * 4, [()] * 6, [(server, linux), (server, linux), ()],
         [(server,)] * 7, [(server, linux), (server,), (linux,), (server, linux)],
     ]
@@ -181,10 +181,7 @@ def check_block_lengths(document):
     assert all(1 <= count <= 5 for count in server_update + lengths(2, "bash"))
     linux_values, linux_update = lengths(3, "bash")
     assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5
-    linux_values, linux_install, *linux_rest = lengths(4, "bash")
-    assert linux_values <= 8 and 25 <= linux_install <= 45
-    assert 1 <= linux_rest[2] <= 8  # 서버의 등록 콘솔
-    assert all(1 <= count <= 5 for count in linux_rest[:2] + linux_rest[3:])
+    assert len(lengths(4, "bash")) == 8 and all(1 <= count <= 5 for count in lengths(4, "bash"))
     assert lengths(5, "powershell") == []
     *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
     assert 20 <= windows_prepare <= 40
@@ -411,108 +408,95 @@ exit 1
     assert (home / "operator-notes.previous").read_text(encoding="utf-8") == "preserve"
 
 
+def linux_setup_blocks(document):
+    chapter = document.split("## 4.", 1)[1].split("## 5.", 1)[0]
+    blocks = re.findall(r"```bash\n(.*?)\n```", chapter, re.S)
+    assert len(blocks) == 8 and all(len(block.splitlines()) <= 5 for block in blocks)
+    return blocks
+
+
 def check_linux_blocks(base, public, assets):
     home = base / "linux guide home"
     home.mkdir(mode=0o700)
     env = dict(os.environ, HOME=str(home))
-    setup = public.split("## 4.", 1)[1].split("## 5.", 1)[0]
-    values, prepare, install, *followups = re.findall(r"```bash\n(.*?)\n```", setup, re.S)
+    install, _, resume, run, *_ = linux_setup_blocks(public)
+    assert install == resume
     missing = subprocess.run(["bash", "-c", install], env=env, capture_output=True, encoding="utf-8")
-    assert missing.returncode == 2 and not missing.stdout and "값 세팅 블록부터 실행" in missing.stderr
-    operator_error(missing.stderr, "linux-setup", 2)
+    assert missing.returncode != 0
+    operator_error(missing.stderr, "linux-prepare", missing.returncode)
     assert not any(home.iterdir())
     upload = home / "uedt-upload"
     upload.mkdir()
-    (upload / "launcher-linux-x64.zip").write_bytes((assets / "launcher-linux-x64.zip").read_bytes())
-    ready = subprocess.run(["bash", "-ec", values + "\n" + prepare], env=env,
-                           capture_output=True, encoding="utf-8")
-    assert ready.returncode == 0 and ready.stdout.startswith("OK stage=linux-prepare log="), ready
-    extracted, = home.glob(".uedt-linux-setup-*.*")
+    copied_zip = upload / "launcher-linux-x64.zip"
+    approved = (assets / copied_zip.name).read_bytes()
+    copied_zip.write_bytes(approved + b"unapproved")
+    damaged = subprocess.run(["bash", "-c", install], env=env, capture_output=True, encoding="utf-8")
+    assert damaged.returncode != 0
+    share = operator_error(damaged.stderr, "linux-prepare", damaged.returncode)
+    assert b"launcher-linux-x64.zip: FAILED" in share.with_name(share.name.removesuffix(".share.log")).read_bytes()
+    assert set(home.iterdir()) == {upload}
+    copied_zip.write_bytes(approved)
     installed = home / "uedt-launcher"
     installed.mkdir()
     profile = installed / "company-enrollment.json"
     profile.write_text("preserve registration", encoding="utf-8")
-    existing = subprocess.run(["bash", "-c", values + "\nlinux_tools=" + shlex.quote(str(extracted)) + "\n" + install], env=env,
-                              capture_output=True, encoding="utf-8")
-    assert existing.returncode and "기존 경로를 보존" in existing.stderr
-    operator_error(existing.stderr, "linux-setup", existing.returncode)
-    assert profile.read_text(encoding="utf-8") == "preserve registration"
-    assert set(home.iterdir()) == {installed, upload, extracted}
 
-    wrapper = extracted / guide.LINUX_SETUP_WRAPPER
-    approved_wrapper = wrapper.read_bytes()
-    try:
-        for corrupt in (approved_wrapper + b"\x00", b"\x00" + approved_wrapper[1:]):
-            wrapper.write_bytes(corrupt)
-            result = subprocess.run(["bash", "-ec", 'linux_tools=$1\n' + followups[0] +
-                                     '\nprintf "still here: %s\\n" "$?"', "_", str(extracted)],
-                                    env=env, capture_output=True, encoding="utf-8")
-            assert result.returncode == 0 and result.stdout == "still here: 2\n", result
-            assert "다시 준비하세요" in result.stderr and not list(home.glob(".uedt-linux-call.*")), result
-            operator_error(result.stderr, "linux-setup", 2)
-    finally:
-        wrapper.write_bytes(approved_wrapper)
+    def paste(command, before="", injected=None):
+        lines = command.splitlines()
+        if injected:
+            lines.insert(injected[0], injected[1])
+        return subprocess.run(["bash", "-ec", before + "\n" + "\n".join(lines) +
+                               '\nprintf "still here: %s\\n" "$?"'],
+                              env=env, capture_output=True, encoding="utf-8", check=True)
+
+    def setup_error(result, rc=2, stage="linux-setup"):
+        assert result.stdout.splitlines()[-1] == "still here: " + str(rc), result
+        operator_error(result.stderr, stage, rc)
+        assert "modified wrapper ran" not in result.stdout + result.stderr
+        assert "modified helper ran" not in result.stdout + result.stderr
+        assert set(home.iterdir()) == {installed, upload}
+        assert profile.read_text(encoding="utf-8") == "preserve registration"
+
+    existing = paste(install)
+    setup_error(existing, rc=1)
+    assert "\uae30\uc874 \uacbd\ub85c\ub97c \ubcf4\uc874" in existing.stderr
+    for command in (install, run):
+        for change in (
+            'printf x >> "$linux_tools/rollout-linux-step.sh"',
+            'printf x | dd of="$linux_tools/rollout-linux-step.sh" bs=1 count=1 conv=notrunc 2>/dev/null',
+        ):
+            setup_error(paste(command, injected=(3, change)))
 
     replace_while_hashing = """sha256sum() {
-    printf "printf 'modified wrapper ran\\\\n'\\n" > "$linux_tools/rollout-linux-step.sh"
+    if [[ $1 == -- ]]; then
+        printf "printf 'modified wrapper ran\\n'\n" > "$linux_tools/rollout-linux-step.sh"
+    fi
     command sha256sum "$@"
 }"""
-    try:
-        result = subprocess.run(["bash", "-c", values + '\nlinux_tools=$1\n' + replace_while_hashing + "\n" + install,
-                                 "_", str(extracted)], env=env, capture_output=True, encoding="utf-8")
-        assert result.returncode == existing.returncode and not result.stdout
-        assert "기존 경로를 보존" in result.stderr and wrapper.read_bytes() != approved_wrapper, result
-        operator_error(result.stderr, "linux-setup", result.returncode)
-    finally:
-        wrapper.write_bytes(approved_wrapper)
+    replacement = paste(install, before=replace_while_hashing)
+    setup_error(replacement, rc=1)
+    assert "\uae30\uc874 \uacbd\ub85c\ub97c \ubcf4\uc874" in replacement.stderr
 
-    originals = {name: (extracted / name).read_bytes() for name in ("operator-error.sh", "rollout-linux-install.py")}
     replace_dependencies = """sha256sum() {
     command sha256sum "$@" || return
-    if [[ $1 == --strict && $2 == --check ]]; then
-        printf "printf 'modified helper ran\\\\n'\\n" > "$REVIEW_ORIGINAL/operator-error.sh"
-        printf "print('modified installer ran')\\n" > "$REVIEW_ORIGINAL/rollout-linux-install.py"
+    if [[ $1 == --strict && $2 == --check && $3 == --status ]]; then
+        printf "printf 'modified helper ran\\n'\n" > "$REVIEW_ORIGINAL/operator-error.sh"
+        printf "print('modified helper ran')\n" > "$REVIEW_ORIGINAL/rollout-linux-install.py"
     fi
 }
 export -f sha256sum"""
-    try:
-        result = subprocess.run(["bash", "-c", values + '\nlinux_tools=$1\n' + replace_dependencies + "\n" + install,
-                                 "_", str(extracted)], env=dict(env, REVIEW_ORIGINAL=str(extracted)),
-                                capture_output=True, encoding="utf-8")
-        assert result.returncode == existing.returncode and not result.stdout, result
-        assert "기존 경로를 보존" in result.stderr and not list(home.glob(".uedt-linux-call.*")), result
-        assert all((extracted / name).read_bytes() != original for name, original in originals.items())
-        operator_error(result.stderr, "linux-setup", result.returncode)
-    finally:
-        for name, original in originals.items():
-            (extracted / name).write_bytes(original)
+    replacement = paste(install, before=replace_dependencies,
+                        injected=(4, 'export REVIEW_ORIGINAL="$linux_tools"'))
+    setup_error(replacement, rc=1)
+    assert "\uae30\uc874 \uacbd\ub85c\ub97c \ubcf4\uc874" in replacement.stderr
 
-    failure = subprocess.run(["bash", "-ec", values + "\npython3() { return 127; }\n" + prepare
-                              + '\nprintf "still here: %s\\n" "$?"'],
-                             env=env, capture_output=True, encoding="utf-8")
-    assert failure.returncode == 0 and failure.stdout == "still here: 127\n", failure
-    operator_error(failure.stderr, "linux-prepare", 127)
-
-    wrong_version = home / extracted.name.replace(VERSION, "1.1.7")
-    shutil.copytree(extracted, wrong_version)
-    for candidate in (wrong_version, extracted):
+    setup_error(paste(install, before="python3() { return 127; }"), rc=127, stage="linux-prepare")
+    for command in (install, run):
         for name in guide.LINUX_SETUP_FILES:
-            target = candidate / name
-            original = target.read_bytes()
-            if candidate == extracted:
-                marker = (b"printf 'modified shell ran\\n'\n" if name.endswith(".sh") else b"# changed after preparation\n")
-                target.write_bytes(marker + original)
-            try:
-                for command in (install, followups[0]):
-                    result = subprocess.run(["bash", "-c", 'linux_tools=$1\n' + command, "_", str(candidate)],
-                                            env=env, capture_output=True, encoding="utf-8")
-                    assert result.returncode == 2 and not result.stdout and "다시 준비하세요" in result.stderr, result
-                    operator_error(result.stderr, "linux-setup", 2)
-            finally:
-                if candidate == extracted:
-                    target.write_bytes(original)
-            if candidate == wrong_version:
-                break
+            if name == guide.LINUX_SETUP_WRAPPER:
+                continue  # The approved wrapper snapshot already passed its pin.
+            setup_error(paste(command, injected=(4, 'printf x >> "$linux_tools/{}"'.format(name))))
+        setup_error(paste(command, injected=(4, 'mv -- "$linux_tools" "$linux_tools.invalid"; linux_tools+=.invalid; scratch="$linux_tools/call"')))
 
     bootstrap = installed / "UeDtLauncher"
     bootstrap.write_text('#!/bin/sh\ncase "$1" in\n  run) exit 0;;\n'
@@ -573,14 +557,11 @@ export -f sha256sum"""
     fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
                     encoding="utf-8")
     fake.chmod(0o700)
-    for index, stage in ((0, "enroll-prepare"), (2, "enroll-finish"), (3, "doctor"), (4, "run")):
-        command = followups[index]
-        result = subprocess.run(["bash", "-c", 'launcher=$1 linux_tools=$2\n' + command, "_", str(fake), str(extracted)], env=env,
-                                capture_output=True, encoding="utf-8")
-        assert result.returncode == 47 and result.stderr.startswith(
-            "Authorization: Basic guide-fixture-secret\n입력 파일 없음\n")
-        assert "guide-fixture-secret" not in result.stderr.split("===== 오류", 1)[1]
-        assert "guide-fixture-secret" not in operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
+    result = paste(run, injected=(4, "launcher=" + shlex.quote(str(fake))))
+    assert result.stdout.splitlines()[-1] == "still here: 47", result
+    assert result.stderr.startswith("Authorization: Basic guide-fixture-secret\n입력 파일 없음\n")
+    assert "guide-fixture-secret" not in result.stderr.split("===== 오류", 1)[1]
+    assert "guide-fixture-secret" not in operator_error(result.stderr, "run", 47).read_text(encoding="utf-8")
 
 
 def check_empty_home_pastes(base, guide_text):
@@ -957,6 +938,12 @@ def main():
             check_windows_blocks(base, public, assets)
         private_name = guide.guide_name(VERSION, private=True)
         private_guide = (staging / private_name).read_text(encoding="utf-8")
+        public_install, _, public_resume, *_ = linux_setup_blocks(public)
+        company_install, _, company_resume, *_ = linux_setup_blocks(private_guide)
+        assert public_install == public_resume and company_install == company_resume
+        assert 'install_dir="$HOME/uedt-launcher"' in public_install
+        assert 'install_dir=/home/linuxfixture' in company_install and 'config=/home/linuxfixture/launcher.config.json' in company_install
+        assert '"${install_dir:-}" "${config:-}"' in company_install
         empty_server_home = base / "empty server home"
         empty_server_home.mkdir()
         for document in (public, private_guide):
