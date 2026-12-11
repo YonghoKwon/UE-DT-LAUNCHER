@@ -99,7 +99,8 @@ def stage_launchers(home, inbox, *inputs):
     missing = [(folder, files) for folder, files in packages.items()
                if not all((folder / name).is_file() and (folder / name).resolve() == folder / name for name, _ in files)]
     if missing:
-        instructions = ["런처 파일을 아래 폴더에 FTP 바이너리로 올리고 1장 2단계 사본 준비 블록을 다시 실행하세요. "
+        instructions = ["아래 폴더가 없으면 만든 뒤 런처 파일을 FTP 바이너리로 올리세요. "
+                        "1장 2단계 사본 준비 블록을 다시 실행하세요. "
                         "~/uedt-upload의 파일은 그대로 두세요."]
         for folder, files in missing:
             instructions.extend(("업로드 폴더 · {}/".format(folder),

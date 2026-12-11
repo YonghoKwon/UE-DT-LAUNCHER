@@ -236,8 +236,9 @@ def rollout_changes(transfer_root, version, previous):
         ("1.1.7부터", "서버 번들과 해시 2개는 홈의 `uedt-upload/`에 올립니다. "
          "런처 업데이트 4개는 <code>{}/&lt;패키지&gt;/</code>에 OS별 2개씩 올립니다. "
          "홈의 런처 사본은 1장 2단계 도구가 만듭니다.".format(transfer_root)),
-        (version + " 반영", "서버 업데이트는 현재 활성 서버가 `{}`일 때 진행합니다. "
-         "2장의 서버 초기 세팅은 별도 절차입니다.".format(previous)),
+        (version + " 반영", "회사본 조립에서 확인한 활성 서버 버전과 값 파일을 대조합니다. "
+         "서버 업데이트는 현재 활성 서버가 `{}`일 때 진행합니다. "
+         "새 서버는 2장의 초기 세팅을 사용합니다.".format(previous)),
     )
     return "\n".join(["## 이전 반영과 달라진 점", "", "| 적용 시점 | 달라진 작업 |", "|---|---|",
                       *("| {} | {} |".format(*row) for row in rows)])
