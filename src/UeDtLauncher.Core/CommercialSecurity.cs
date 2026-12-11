@@ -250,6 +250,10 @@ public static class SecureHttpClientFactory
     }
 
     public static async Task<string> ReadBoundedStringAsync(HttpResponseMessage response, int maxBytes, CancellationToken cancellationToken = default)
+        => Encoding.UTF8.GetString((await ReadBoundedBytesAsync(response, maxBytes, cancellationToken)).Span);
+
+    internal static async Task<ReadOnlyMemory<byte>> ReadBoundedBytesAsync(HttpResponseMessage response, int maxBytes,
+        CancellationToken cancellationToken)
     {
         if (response.Content.Headers.ContentLength > maxBytes)
             throw new InvalidDataException($"HTTP metadata exceeds the configured limit: {response.Content.Headers.ContentLength} / {maxBytes} bytes.");
@@ -263,7 +267,7 @@ public static class SecureHttpClientFactory
             if (memory.Length + read > maxBytes) throw new InvalidDataException($"HTTP metadata exceeds the configured limit of {maxBytes} bytes.");
             await memory.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
         }
-        return Encoding.UTF8.GetString(memory.GetBuffer(), 0, checked((int)memory.Length));
+        return memory.GetBuffer().AsMemory(0, checked((int)memory.Length));
     }
 }
 

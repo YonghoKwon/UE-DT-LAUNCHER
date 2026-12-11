@@ -163,12 +163,15 @@ public sealed class LauncherDashboardViewModel : INotifyPropertyChanged
         if (observed.State == RuntimeState.Quiescent) return true;
         GeneralState = GeneralLauncherState.RuntimeBlocked;
         InstallState = RuntimeLabel(observed.State);
-        InstallDetail = observed.Message;
+        InstallDetail = observed.State == RuntimeState.Running ? RunningGuidance : observed.Message;
         return false;
     }
 
+    internal const string RunningLabel = "실행 중";
+    internal const string RunningGuidance = "프로그램이 종료되면 실행 버튼이 다시 표시됩니다";
+
     internal static string RuntimeLabel(RuntimeState state) =>
-        state == RuntimeState.Running ? "실행 중" : "실행 상태 확인 필요";
+        state == RuntimeState.Running ? RunningLabel : "실행 상태 확인 필요";
 
     public void RequireRuntimeQuiescent(RuntimeObservation? runtime)
     {

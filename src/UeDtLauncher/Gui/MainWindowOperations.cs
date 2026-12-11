@@ -228,9 +228,19 @@ public sealed partial class MainWindow
         }
         if(!runtimeReady)
         {
-            if(result.Runtime?.State==RuntimeState.Running)
-            {_presentation.Retry=null;if(result.Config.ManagedIntegrationWarning is { } warning){_installDetail+=" "+warning;AppendLog(warning,true);}_presentation.Complete("프로그램 실행 중", showCompletion: result.Completion != LauncherUiCompletion.Checked);Build();}
-            else MarkError(new RuntimeBlockedException(LauncherDashboardViewModel.RequireRuntimeObservation(result.Runtime)),"실행 상태 확인",showDialog:false);
+            if (result.Runtime?.State == RuntimeState.Running)
+            {
+                _presentation.Retry = null;
+                if (result.Config.ManagedIntegrationWarning is { } warning)
+                {
+                    _installDetail += " " + warning;
+                    AppendLog(warning, true);
+                }
+                _presentation.Complete(LauncherDashboardViewModel.RunningLabel, showCompletion: false);
+                Build();
+            }
+            else MarkError(new RuntimeBlockedException(LauncherDashboardViewModel.RequireRuntimeObservation(result.Runtime)),
+                "실행 상태 확인", showDialog: false);
             return false;
         }
         if(result.Completion==LauncherUiCompletion.Checked && _pendingRelocationResume is null)_readOnlyRecoveryFollowUp=false;

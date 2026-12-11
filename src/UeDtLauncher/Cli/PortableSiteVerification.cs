@@ -1,14 +1,12 @@
 using System.Globalization;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
 
 public static partial class Program
 {
-    private static bool ValidUpdateBuild(string version, string commit) =>
+    internal static bool ValidUpdateBuild(string version, string commit) =>
         Version.TryParse(version, out var parsed) && parsed.Build >= 0 && parsed.Revision < 0 &&
         parsed.ToString() == version && Regex.IsMatch(commit, @"\A[a-f0-9]{40}\z");
 
@@ -261,25 +259,12 @@ public static partial class Program
         }
     }
 
-    private sealed record WindowsBaseApproval(int SchemaVersion, string Executable, string Build, string Sha256);
-
     [SupportedOSPlatform("windows")]
     private static bool MatchesApprovedWindowsBase(string bootstrap, string configPath, string version, string commit)
     {
-        var root = Path.GetDirectoryName(bootstrap)!;
-        if (!EnrollmentWizard.IsWindowsUserConfiguration(configPath, root)) return false;
         try
         {
-            using var receipt = WindowsPortableStorage.OpenUpdateRegistration(Path.Combine(root, "launcher-base-approval.json"));
-            if (receipt.Length is 0 or > 16 * 1024) return false;
-            var approval = JsonSerializer.Deserialize<WindowsBaseApproval>(receipt, JsonFiles.Options);
-            if (approval is not { SchemaVersion: 1 } ||
-                !SafePath.FileSystemComparer.Equals(approval.Executable, bootstrap) ||
-                approval.Build != version + "+" + commit ||
-                !string.Equals(approval.Build, LauncherBuildInfo.Version, StringComparison.Ordinal)) return false;
-
-            using var exe = WindowsPortableStorage.OpenUpdateRegistration(bootstrap);
-            return string.Equals(approval.Sha256, Convert.ToHexString(SHA256.HashData(exe)), StringComparison.OrdinalIgnoreCase);
+            return WindowsFirstLaunch.MatchesApproval(bootstrap, configPath, version, commit);
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException)
         {

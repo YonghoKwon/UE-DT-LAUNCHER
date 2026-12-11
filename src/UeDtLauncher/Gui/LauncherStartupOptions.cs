@@ -31,9 +31,20 @@ public sealed record LauncherStartupOptions(
 
         // A service-only configuration is not a GUI display configuration.
         var portablePath = Path.GetFullPath(Path.Combine(baseDirectory, "launcher.config.json"));
-        return ConfigMayExist(portablePath)
-            ? new LauncherStartupOptions(portablePath, LauncherConfigSource.Portable, true)
-            : new LauncherStartupOptions(portablePath, LauncherConfigSource.Missing, false);
+        if (ConfigMayExist(portablePath))
+            return new LauncherStartupOptions(portablePath, LauncherConfigSource.Portable, true);
+        if (OperatingSystem.IsWindows() && LauncherBuildInfo.Edition == LauncherEdition.General &&
+            !LauncherUpdateStartup.IsManagedRoot(baseDirectory))
+        {
+            try
+            {
+                var registration = EnrollmentWizard.WindowsUserConfiguration(baseDirectory);
+                if (WindowsFirstLaunch.IsKnown(registration) && ConfigMayExist(registration))
+                    return new LauncherStartupOptions(registration, LauncherConfigSource.Portable, true);
+            }
+            catch (UnauthorizedAccessException) { }
+        }
+        return new LauncherStartupOptions(portablePath, LauncherConfigSource.Missing, false);
     }
 
     private static bool ConfigMayExist(string path)

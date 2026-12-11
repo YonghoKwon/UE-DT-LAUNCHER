@@ -665,6 +665,15 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     private async Task<DistributionRelease?> RecommendedAsync(LauncherConfig config, HttpClient client, CancellationToken token,
         Action<LauncherUpdateReason>? onPhase = null)
     {
+        var releases = await ReadLauncherReleasesAsync(config, client, token, onPhase);
+        return CatalogRecommendation.Find(CatalogRecommendation.ExplicitPolicy,
+            releases.OrderByDescending(release => Version.TryParse(release.Version, out var parsed) ? parsed : new Version()),
+            release => release.IsLatest);
+    }
+
+    private async Task<IEnumerable<DistributionRelease>> ReadLauncherReleasesAsync(LauncherConfig config, HttpClient client,
+        CancellationToken token, Action<LauncherUpdateReason>? onPhase = null)
+    {
         // Use updater-owned freshness state. Catalog checks for DT installations can run concurrently.
         config.InstallStatePath = PathFor("launcher-update-state", profile, "install-state.json");
         onPhase?.Invoke(LauncherUpdateReason.CatalogRequest);
@@ -684,10 +693,33 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         if (catalog.SelectionPolicy != CatalogRecommendation.ExplicitPolicy)
             throw new CryptographicException("Launcher catalog did not authenticate an explicit promotion.");
         var releases = catalog.Projects.SingleOrDefault(project => project.ProjectId == Project)?.Releases;
-        return releases is null ? null : CatalogRecommendation.Find(catalog.SelectionPolicy,
-            releases.Where(release => release.Environment == "prod" && release.Channel == "stable" && release.Platform == platform &&
-                release.AllowedClientProfiles.Contains(profile, StringComparer.Ordinal)).OrderByDescending(release =>
-                    Version.TryParse(release.Version, out var parsed) ? parsed : new Version()), release => release.IsLatest);
+        return releases?.Where(release => release.Environment == "prod" && release.Channel == "stable" && release.Platform == platform &&
+            release.AllowedClientProfiles.Contains(profile, StringComparer.Ordinal)) ?? [];
+    }
+
+    internal async Task<ManifestFile> ReadPublishedExecutableAsync(LauncherConfig config, string version, string commit,
+        CancellationToken token, HttpClient? testClient = null)
+    {
+        using var ownedClient = testClient is null ? SecureHttpClientFactory.Create(config) : null;
+        var client = testClient ?? ownedClient!;
+        var releases = await ReadLauncherReleasesAsync(config, client, token);
+        var matches = releases.Where(release => release.Version == version).Take(2).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidDataException("The running launcher version has no unique published release on its authorized track.");
+
+        var (_, _, manifest) = await ReadReleaseAsync(config, client, matches[0], token);
+        var descriptor = manifest.Files.Single(file => file.Path == BuildFile);
+        var url = CheckedReleaseUrl(config, LauncherEngine.ResolveDownloadUri(config, manifest, descriptor).AbsoluteUri,
+            version, "files/" + BuildFile);
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+        HttpFailures.EnsureSuccess(response);
+        var bytes = await SecureHttpClientFactory.ReadBoundedBytesAsync(response, checked((int)descriptor.Size), token);
+        if (bytes.Length != descriptor.Size || !HashEquals(SHA256.HashData(bytes.Span), descriptor.Sha256))
+            throw new CryptographicException("The published launcher build descriptor hash was not verified.");
+        var build = ValidateBuild(JsonSerializer.Deserialize<LauncherPayloadBuild>(bytes.Span, JsonFiles.Options), version);
+        if (build.Commit != commit)
+            throw new CryptographicException("The running launcher commit does not match the published release.");
+        return manifest.Files.Single(file => file.Path == ExecutableName);
     }
 
     private async Task<(string Json, string Signature, LauncherManifest Manifest)> ReadReleaseAsync(
@@ -770,9 +802,12 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     }
 
     private static LauncherPayloadBuild ReadBuild(string directory, LauncherUpdateSlot slot)
+        => ValidateBuild(JsonSerializer.Deserialize<LauncherPayloadBuild>(
+            ReadBounded(Path.Combine(directory, BuildFile), 4096), JsonFiles.Options), slot.Version);
+
+    private static LauncherPayloadBuild ValidateBuild(LauncherPayloadBuild? build, string version)
     {
-        var build = JsonSerializer.Deserialize<LauncherPayloadBuild>(ReadBounded(Path.Combine(directory, BuildFile), 4096), JsonFiles.Options);
-        if (build is null || build.Version != slot.Version || build.Commit is null ||
+        if (build is null || build.Version != version || build.Commit is null ||
             !Regex.IsMatch(build.Commit, "\\A[a-f0-9]{40}\\z") ||
             build.General != build.Version + "+" + build.Commit || build.Developer != build.General)
             throw new InvalidDataException("Launcher build descriptor is invalid.");

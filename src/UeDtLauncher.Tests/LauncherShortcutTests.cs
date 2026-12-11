@@ -13,6 +13,51 @@ namespace UeDtLauncher.Tests;
 public sealed class LauncherShortcutTests
 {
     [Fact]
+    public void FirstLaunchBacksUpOnlyVerifiedSameRegistrationShortcut()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory(privateStorage: true);
+        var desktop = Directory.CreateDirectory(Path.Combine(root.Path, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(root.Path, "programs")).FullName;
+        var oldFolder = Directory.CreateDirectory(Path.Combine(root.Path, "old")).FullName;
+        var oldExecutable = Path.Combine(oldFolder, "UeDtLauncher.exe");
+        var newExecutable = Path.Combine(root.Path, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, oldExecutable);
+        File.Copy(ConsoleStreamsTests.Launcher, newExecutable);
+        var config = Path.Combine(root.Path, "launcher.config.json");
+        var otherConfig = Path.Combine(root.Path, "other.json");
+        File.WriteAllText(config, "{}");
+        File.WriteAllText(otherConfig, "{}");
+
+        var desktopLink = Path.Combine(desktop, "DT Launcher.lnk");
+        var programsLink = Path.Combine(programs, "DT Launcher.lnk");
+        WriteLink(desktopLink, config);
+        WriteLink(programsLink, otherConfig);
+        var original = File.ReadAllBytes(desktopLink);
+        var other = File.ReadAllBytes(programsLink);
+
+        var result = WindowsIntegration.CreateLauncherShortcuts(config, newExecutable, desktop, programs, replaceVerified: true);
+        Assert.Equal(desktopLink, Assert.Single(result.Paths));
+        Assert.Equal(new LauncherShortcutFailure("start-menu", "shortcut-profile-conflict"), Assert.Single(result.Failures));
+        Assert.Equal(original, File.ReadAllBytes(Assert.Single(result.BackupPaths).Value));
+        Assert.Equal(other, File.ReadAllBytes(programsLink));
+        using var current = new WindowsShellLink(desktopLink);
+        Assert.Equal(newExecutable, current.TargetPath, ignoreCase: true);
+
+        void WriteLink(string path, string registration)
+        {
+            using var link = new WindowsShellLink
+            {
+                TargetPath = oldExecutable, WorkingDirectory = root.Path,
+                Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(registration),
+                Description = "UE-DT Launcher per-user shortcut"
+            };
+            link.Save(path);
+            SetCurrentOwner(path);
+        }
+    }
+
+    [Fact]
     public async Task ShortcutMigratesMatchingLegacyLinksAndTargetsTheFixedEntry()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -322,7 +367,20 @@ public sealed class LauncherShortcutTests
 
     private sealed class TempDirectory : IDisposable
     {
-        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("uedt-shortcut-");
+        private readonly DirectoryInfo _directory;
+
+        internal TempDirectory(bool privateStorage = false)
+        {
+            if (privateStorage && OperatingSystem.IsWindows())
+            {
+                var path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "uedt-shortcut-" + Guid.NewGuid().ToString("N"));
+                WindowsPortableStorage.EnsurePrivateDirectory(path);
+                _directory = new DirectoryInfo(path);
+            }
+            else _directory = Directory.CreateTempSubdirectory("uedt-shortcut-");
+        }
+
         internal string Path => _directory.FullName;
         public void Dispose() => _directory.Delete(recursive: true);
     }

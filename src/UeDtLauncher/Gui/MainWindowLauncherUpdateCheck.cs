@@ -30,7 +30,7 @@ public sealed partial class MainWindow
         return Identify(button, "launcher-update-check", label);
     }
 
-    internal void ShowLauncherUpdateCheck()
+    internal void ShowLauncherUpdateCheck(bool requireFirstLaunchBase = false)
     {
         if (_launcherUpdateCheck is { } existing)
         {
@@ -81,6 +81,34 @@ public sealed partial class MainWindow
                     online.Text = "온라인 연결 · 점검 결과 만료";
                     action.Text = "창을 닫고 업데이트 확인을 다시 누르세요.";
                     return;
+                }
+                if (requireFirstLaunchBase && result.ExitCode == 0 && OperatingSystem.IsWindows())
+                {
+                    if (result.Slot != "base" || result.Doctor != "ok")
+                    {
+                        summary.Text = "기본 런처 상태를 다시 확인해 주세요.";
+                        slot.Text = "기본 런처 · 확인 필요";
+                        online.Text = "온라인 연결 · 확인 필요";
+                        action.Text = "관리자에게 슬롯 상태와 지원 ID를 알려 주세요.";
+                        support.Text = result.SupportId;
+                        supportArea.IsVisible = result.SupportId is not null;
+                        return;
+                    }
+                    try
+                    {
+                        WindowsFirstLaunch.Complete(path);
+                        if (!UpdateCheckReminderVisible) Build();
+                    }
+                    catch (Exception error) when (FirstLaunchError(error))
+                    {
+                        summary.Text = "처음 설정을 완료하지 못했습니다.";
+                        slot.Text = "기본 런처 · 확인";
+                        online.Text = "온라인 연결 · 성공";
+                        action.Text = "처음 설정을 다시 열고 업데이트 확인을 실행하세요.";
+                        support.Text = ReportFirstLaunchFailure("first-launch-completion", error);
+                        supportArea.IsVisible = true;
+                        return;
+                    }
                 }
                 summary.Text = result.ExitCode == 0 ? "확인 완료" : "확인 필요";
                 AutomationProperties.SetName(summary, summary.Text);

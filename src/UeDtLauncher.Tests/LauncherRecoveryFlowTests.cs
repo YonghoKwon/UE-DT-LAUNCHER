@@ -223,8 +223,13 @@ public class LauncherRecoveryFlowTests
             Assert.Equal(0, backend.Executions);
             Assert.Equal(GeneralLauncherState.RuntimeBlocked, model.GeneralState);
             Assert.Equal(PrimaryActionKind.Disabled, model.PrimaryAction);
-            if(runtime==RuntimeState.Running)
-            {Assert.Null(Presentation(window).ErrorCode);Assert.Null(Presentation(window).SupportId);Assert.Equal("프로그램 실행 중",Presentation(window).Title);}
+            if (runtime == RuntimeState.Running)
+            {
+                Assert.Null(Presentation(window).ErrorCode);
+                Assert.Null(Presentation(window).SupportId);
+                Assert.Equal("실행 중", Presentation(window).Title);
+                Assert.Equal("프로그램이 종료되면 실행 버튼이 다시 표시됩니다", model.InstallDetail);
+            }
             else
             {Assert.NotNull(Presentation(window).ErrorCode);Assert.Equal(LauncherUiOperation.Check, Presentation(window).Retry?.Operation);}
         }

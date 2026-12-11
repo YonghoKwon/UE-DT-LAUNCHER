@@ -125,7 +125,7 @@ public sealed partial class MainWindow
         _viewModel.GeneralState = GeneralLauncherState.RuntimeBlocked;
         _installState = LauncherDashboardViewModel.RuntimeLabel(state);
         _installDetail = state == RuntimeState.Running
-            ? "이전 설치 버전이 실행 중입니다. 종료한 뒤 다시 확인해 주세요."
+            ? "이전 설치 버전이 실행 중입니다. 종료하면 실행 또는 업데이트 버튼이 다시 표시됩니다."
             : "이전 설치 버전의 실행 상태를 확인한 뒤 다시 시도해 주세요.";
         _presentation.Retry = null;
         _presentation.Complete(_installDetail, showCompletion: false);

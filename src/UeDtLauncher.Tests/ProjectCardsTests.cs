@@ -856,7 +856,8 @@ public sealed class ProjectCardsTests
         fixture.Backend.Runtime = new(RuntimeState.Running, "fixture", "추천 버전 실행 중");
         await fixture.Refresh();
         Assert.Empty(fixture.Backend.RuntimeReads);
-        Assert.Equal("추천 버전 실행 중", fixture.Find<TextBlock>("project-state-guidance").Text);
+        Assert.Equal("프로그램이 종료되면 실행 버튼이 다시 표시됩니다", fixture.Find<TextBlock>("project-state-guidance").Text);
+        Assert.DoesNotContain(fixture.Controls(), control => Id(control) == "error-details");
         var dialog = Assert.Single(fixture.Window.OwnedWindows);
         Assert.False(dialog.GetLogicalDescendants().OfType<Button>().Single(control => Id(control) == "recommendation-change").IsEnabled);
     }

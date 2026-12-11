@@ -259,8 +259,8 @@ public sealed partial class MainWindow
                         ? LauncherDashboardViewModel.RuntimeLabel((previous ?? observation).State)
                         : LauncherDashboardViewModel.InstallationLabel(state),
                     Action = CardAction(state, installed, change is not null && !RecommendationExplained(change)),
-                    Guidance = state == GeneralLauncherState.RuntimeBlocked && previous is not null
-                        ? PreviousRuntimeCardGuidance(previous) : null
+                    Guidance = state != GeneralLauncherState.RuntimeBlocked ? null : previous is not null
+                        ? PreviousRuntimeCardGuidance(previous) : RuntimeCardGuidance(observation)
                 };
                 if (_projectCardsView?.Items.TryGetValue(project.ProjectId, out var item) == true) UpdateProjectCard(project, item);
             }
