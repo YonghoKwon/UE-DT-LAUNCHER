@@ -16,6 +16,8 @@ public sealed partial class MainWindow
     private sealed record GeneralSupportDiagnostic(string Code, string Stage, string? SupportId, DateTimeOffset OccurredAt, string ComputerName);
 
     private bool SelectedInstallationDamaged => IsInstallationDamaged(_viewModel.ProjectStatus);
+    private bool NormalRuntimeRunning => _viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked &&
+        _installState == LauncherDashboardViewModel.RunningLabel;
 
     private static bool IsInstallationDamaged(ManagedProjectStatus? projectStatus) => projectStatus is
         { IsInstalled: true, UpdateRequired: true } status &&

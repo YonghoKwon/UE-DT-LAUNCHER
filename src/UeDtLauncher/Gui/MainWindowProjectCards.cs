@@ -173,7 +173,8 @@ public sealed partial class MainWindow
             TrackRuntime(context, result);
             if (runtime.State != RuntimeState.Quiescent)
                 return new(context, GeneralLauncherState.RuntimeBlocked,
-                    LauncherDashboardViewModel.RuntimeLabel(runtime.State), CheckCardInstallation, RecommendationChanged: change is not null);
+                    LauncherDashboardViewModel.RuntimeLabel(runtime.State), CheckCardInstallation,
+                    RuntimeCardGuidance(runtime), RecommendationChanged: change is not null);
             if (change is not null)
             {
                 var previous = LauncherDashboardViewModel.RequireRuntimeObservation(
@@ -194,13 +195,17 @@ public sealed partial class MainWindow
         {
             if (error.GetBaseException() is RuntimeBlockedException blocked)
                 return new(context, GeneralLauncherState.RuntimeBlocked,
-                    LauncherDashboardViewModel.RuntimeLabel(blocked.Observation.State), CheckCardInstallation);
+                    LauncherDashboardViewModel.RuntimeLabel(blocked.Observation.State), CheckCardInstallation,
+                    RuntimeCardGuidance(blocked.Observation));
             return new(context, GeneralLauncherState.RecoverableError, "오류", CheckCardInstallation, LauncherUiError.From(error).Message);
         }
     }
 
     private static string PreviousRuntimeCardGuidance(RuntimeObservation observation) =>
         observation.State == RuntimeState.Running ? "이전 설치 버전이 실행 중입니다." : "이전 설치 버전의 실행 상태를 확인해 주세요.";
+
+    private static string? RuntimeCardGuidance(RuntimeObservation observation) =>
+        observation.State == RuntimeState.Running ? LauncherDashboardViewModel.RunningGuidance : null;
 
     private static string CardAction(GeneralLauncherState state, ManagedProjectStatus? status, bool lowerRecommendation) =>
         state switch
@@ -220,7 +225,7 @@ public sealed partial class MainWindow
         _projectCardStatuses[_selectedProject.ProjectId] = new(DisplaySelectionContext(), state, _installState,
             _readOnlyRecoveryFollowUp ? CheckCardInstallation : CardAction(state, _viewModel.ProjectStatus,
                 LowerRecommendation() is { } change && !RecommendationExplained(change)),
-            state == GeneralLauncherState.RecoverableError ? _installDetail : null, ShowRecommendationBadge);
+            state == GeneralLauncherState.RecoverableError || NormalRuntimeRunning ? _installDetail : null, ShowRecommendationBadge);
     }
 
     private void SelectCardProject(ProjectUiConfig project)
@@ -437,7 +442,7 @@ public sealed partial class MainWindow
         card.Status = status;
         card.Selected = selected;
         card.Label.Text = label;
-        card.Label.Foreground = StatusBrush(status?.State switch
+        card.Label.Foreground = label == LauncherDashboardViewModel.RunningLabel ? MutedBrush() : StatusBrush(status?.State switch
         {
             GeneralLauncherState.Ready => LauncherStatusTone.Normal,
             GeneralLauncherState.RecoverableError => LauncherStatusTone.Error,
@@ -453,7 +458,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(card.Open, $"{name} · 상세 보기");
         AutomationProperties.SetName(card.Action, card.ActionText.Text);
         ToolTip.SetTip(card.Action, status?.State == GeneralLauncherState.RuntimeBlocked
-            ? "실행 중인 프로그램이 있다면 종료한 뒤 상태 확인을 눌러 주세요." : null);
+            ? status.Guidance ?? "프로그램의 실행 상태를 확인해 주세요." : null);
         card.Card.BorderBrush = LauncherVisualTokens.Brush(selected
             ? LauncherVisualTokens.ProjectSelectionColor(false, HighContrast)
             : LauncherVisualTokens.BorderColor(false, HighContrast));

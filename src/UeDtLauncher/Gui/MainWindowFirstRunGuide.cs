@@ -7,7 +7,7 @@ public sealed partial class MainWindow
 {
     private async Task ShowFirstRunGuideAsync()
     {
-        if (IsDeveloper || !IsPresentationVisible || CanOpenEnrollment) return;
+        if (IsDeveloper || !IsPresentationVisible || CanOpenEnrollment || CanRunWindowsFirstLaunch || _usedWindowsFirstLaunch) return;
         try
         {
             var (_, claimed) = await LauncherUiPreferences.UpdateAsync(_preferencesPath,

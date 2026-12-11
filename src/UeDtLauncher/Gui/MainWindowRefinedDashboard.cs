@@ -154,6 +154,9 @@ public sealed partial class MainWindow : Window
     {
         await RebindUserLoggerAsync();
         if (_windowClosed) return;
+        if (IsPresentationVisible && CanRunWindowsFirstLaunch)
+            await OpenWindowsFirstLaunchAsync();
+        if (_windowClosed) return;
         await InitializeStartupAsync();
         if (_windowClosed) return;
         await ShowFirstRunGuideAsync();

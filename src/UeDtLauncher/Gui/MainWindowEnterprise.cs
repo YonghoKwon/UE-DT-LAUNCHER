@@ -142,6 +142,9 @@ public sealed partial class MainWindow
             }
             if (CanOpenEnrollment)
                 content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment", async (_, _) => await OpenEnrollmentAsync(), primary: true));
+            else if (CanRunWindowsFirstLaunch)
+                content.Children.Add(EnterpriseButton("처음 설정 계속", "continue-first-launch",
+                    async (_, _) => await OpenWindowsFirstLaunchAsync(), primary: true));
             if (StartupFailureVisible && (IsDeveloper || !CatalogFailed)) content.Children.Add(StartupFailureCard());
             if (_configurationError is CliArgumentException registration)
             {
@@ -233,7 +236,7 @@ public sealed partial class MainWindow
             if (IsDeveloper && !HasProject && !_showStartupSkeleton)
                 content.Children.Add(EnterpriseLogs());
             if (!IsDeveloper && !ShowsProjectCards && !_showStartupSkeleton && (_presentation.ErrorCode is not null ||
-                _viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked ||
+                _viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked && !NormalRuntimeRunning ||
                 (_viewModel.GeneralState == GeneralLauncherState.UpdateAvailable && SelectedInstallationDamaged)))
                 content.Children.Add(GeneralErrorDetails());
             _enterpriseScroll=Identify(new ScrollViewer {Content=content,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled},"workspace-scroll","프로젝트 작업 공간");
@@ -421,6 +424,7 @@ public sealed partial class MainWindow
         var (tone, icon) = _viewModel.GeneralState switch
         {
             GeneralLauncherState.Ready => (LauncherStatusTone.Normal, LauncherIconKind.Check),
+            GeneralLauncherState.RuntimeBlocked when NormalRuntimeRunning => (LauncherStatusTone.Normal, LauncherIconKind.Play),
             GeneralLauncherState.UpdateAvailable or GeneralLauncherState.RuntimeBlocked or GeneralLauncherState.AwaitingPromotion =>
                 (LauncherStatusTone.Caution, LauncherIconKind.Warning),
             GeneralLauncherState.RecoverableError or GeneralLauncherState.ConfigurationRequired =>
@@ -430,7 +434,7 @@ public sealed partial class MainWindow
         };
         var label = !IsDeveloper && CatalogFailed ? "이전 확인 결과" : _installState;
         var status = Identify(Txt(label, LauncherVisualTokens.FontBody, true), "project-install-status", label);
-        status.Foreground = StatusBrush(tone);
+        status.Foreground = NormalRuntimeRunning ? MutedBrush() : StatusBrush(tone);
         stack.Children.Add(IconLabel(icon, status, LauncherVisualTokens.FontSection));
         if (IsDeveloper || !CatalogFailed && _viewModel.GeneralState != GeneralLauncherState.Ready)
             stack.Children.Add(Identify(Muted(IsDeveloper && _presentation.ErrorCode is not null

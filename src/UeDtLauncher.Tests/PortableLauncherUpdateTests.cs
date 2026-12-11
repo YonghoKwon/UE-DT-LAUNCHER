@@ -20,6 +20,46 @@ public sealed class PortableLauncherUpdateTests
     private const string Version = "2.0.0";
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("no-recommendation")]
+    [InlineData("version-not-published")]
+    [InlineData("commit-mismatch")]
+    [InlineData("descriptor-mismatch")]
+    [InlineData("manifest-signature")]
+    public async Task FirstLaunchReadsOnlySignedMetadataForItsExactPublishedVersion(string? scenario)
+    {
+        using var fixture = new Fixture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        byte[] expectedExecutable = [1, 2, 3];
+        var requests = new List<string>();
+        using var client = fixture.Client(scenario, deadline, generalPayload: expectedExecutable, fileResponse: (request, name) =>
+        {
+            requests.Add(name);
+            Assert.Equal("launcher-build.json", name);
+            return scenario == "descriptor-mismatch"
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([42]), RequestMessage = request }
+                : null;
+        });
+        Task<ManifestFile> Read() => fixture.Update.ReadPublishedExecutableAsync(fixture.Config,
+            scenario == "version-not-published" ? "1.0.0" : Version,
+            new string(scenario == "commit-mismatch" ? 'b' : 'a', 40), deadline.Token, client);
+
+        if (scenario == "version-not-published")
+            await Assert.ThrowsAsync<InvalidDataException>(Read);
+        else if (scenario is "commit-mismatch" or "descriptor-mismatch" or "manifest-signature")
+            await Assert.ThrowsAsync<CryptographicException>(Read);
+        else
+        {
+            var executable = await Read();
+            Assert.Equal("UeDtLauncher.exe", executable.Path);
+            Assert.Equal(expectedExecutable.Length, executable.Size);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(expectedExecutable)), executable.Sha256);
+        }
+        Assert.Equal(scenario is "version-not-published" or "manifest-signature" ? 0 : 1, requests.Count);
+        Assert.True(fixture.Update.HasNoSlotHistory());
+    }
+
+    [Theory]
     [InlineData("1.1.0", "1.1.0", false)]
     [InlineData("1.1.0+0123456789abcdef", "1.1.0", false)]
     [InlineData("1.1.0", "1.1.1", true)]

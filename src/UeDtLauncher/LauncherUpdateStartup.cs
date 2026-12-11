@@ -156,6 +156,12 @@ internal static partial class LauncherUpdateStartup
                 if (pipe is not null) throw new InvalidDataException("Launcher trial configuration is ineligible.");
                 return false;
             }
+            if (OperatingSystem.IsWindows() && gui && WindowsFirstLaunch.IsBase(_root, executable) &&
+                EnrollmentWizard.IsWindowsUserConfiguration(configPath, _root) && WindowsFirstLaunch.IsPending(configPath))
+            {
+                _diagnosticConfigPath = null;
+                return false;
+            }
             phase = LauncherUpdateReason.ProtectedPath;
             _config = config;
             using var paths = update.BindProtectedPaths(config, configPath);

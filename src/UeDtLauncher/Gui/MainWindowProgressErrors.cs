@@ -118,19 +118,26 @@ public sealed partial class MainWindow : Window
         ? "작업 결과를 확인하고 있습니다." : LauncherOperationPresentation.GeneralProgress(stage);
     private void MarkError(Exception ex, string status = "작업 실패", bool showDialog = true)
     {
+        var runtimeBlocked = ex.GetBaseException() as RuntimeBlockedException;
+        if (runtimeBlocked?.Observation.State == RuntimeState.Running)
+        {
+            _viewModel.ApplyRuntimeObservation(runtimeBlocked.Observation);
+            _viewModel.WorkflowStage = LauncherWorkflowStage.None;
+            _presentation.Retry = null;
+            _presentation.Complete(LauncherDashboardViewModel.RunningLabel, showCompletion: false);
+            Build();
+            return;
+        }
         var uiError = LauncherUiError.From(ex);
         if (uiError.Code == "no-promoted-release") { AwaitPromotion(); return; }
         _presentation.Title = status;
         SetErrorDetails(uiError);
-        var runtimeBlocked = ex.GetBaseException() as RuntimeBlockedException;
-        _installState = runtimeBlocked is null ? "오류" : runtimeBlocked.Observation.State == RuntimeState.Running ? "실행 중" : "실행 상태 확인 필요";
+        _installState = runtimeBlocked is null ? "오류" : "실행 상태 확인 필요";
         _installDetail = IsDeveloper ? FriendlyError(ex) : uiError.Code switch
         {
             "authentication-failed" when DeviceAuthenticationDiagnostics.IdentityFrom(ex) is null =>
                 "이 PC의 인증 정보를 확인해야 합니다. 지원 정보를 복사해 담당자에게 보내 주세요.",
             "access-denied" => "이 PC는 이 프로그램을 받을 권한이 없습니다. PC 이름과 IP를 담당자에게 알려 주세요.",
-            "runtime-blocked" when runtimeBlocked?.Observation.State == RuntimeState.Running =>
-                "프로그램이 실행 중입니다. 닫으면 업데이트할 수 있습니다.",
             _ => uiError.Message
         };
         _viewModel.GeneralState = runtimeBlocked is null ? GeneralLauncherState.RecoverableError : GeneralLauncherState.RuntimeBlocked;

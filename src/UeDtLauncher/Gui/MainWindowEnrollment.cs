@@ -10,13 +10,15 @@ public sealed partial class MainWindow
     private static string EnrollmentProfilePath => Path.Combine(LauncherUpdateStartup.BaseDirectory, EnrollmentWizard.ProfileFileName);
     internal Action<string>? BindActivationConfiguration { get; set; }
     private bool CanOpenEnrollment => OperatingSystem.IsWindows() && _configurationError is FileNotFoundException &&
-        File.Exists(EnrollmentProfilePath);
+        (CanRunWindowsFirstLaunch || File.Exists(EnrollmentProfilePath));
     private bool MissingEnrollmentProfile => _configurationError is FileNotFoundException &&
         EnrollmentWizard.IsRegistrationProfileMissing(LauncherUpdateStartup.BaseDirectory, ConfigPath);
 
-    private Task OpenEnrollmentAsync() => OpenEnrollmentAsync(EnrollmentProfilePath);
+    private Task OpenEnrollmentAsync() => CanRunWindowsFirstLaunch
+        ? OpenWindowsFirstLaunchAsync() : OpenEnrollmentAsync(EnrollmentProfilePath);
 
-    internal async Task OpenEnrollmentAsync(string profilePath, Func<string, EnrollmentShortcuts>? finishShortcuts = null)
+    internal async Task OpenEnrollmentAsync(string profilePath, Func<string, EnrollmentShortcuts>? finishShortcuts = null,
+        bool firstLaunch = false)
     {
         var dialog = new Window
         {
@@ -127,8 +129,9 @@ public sealed partial class MainWindow
                 displayedProfile = profile;
                 profileSummary.Text = $"배포 대상 · {profile.ProjectId} · {profile.Environment}/{profile.Channel}\n{profile.ServerUrl}";
                 profileDetails.Content = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap,
-                    Text = $"서명 키 {profile.SigningKeyId}\nSHA-256 {profile.PublicKeySha256}\n관리자가 제공한 프로필인지 확인하세요." };
+                    Text = $"서명 키 {profile.SigningKeyId}\nSHA-256 {profile.PublicKeySha256}\n관리자가 알려 준 공개키 SHA-256 지문과 대조하세요." };
                 profileDetails.IsVisible = true;
+                profileDetails.IsExpanded = firstLaunch;
                 if (File.Exists(sessionPath))
                 {
                     var session = await EnrollmentWizard.ReadSessionAsync(sessionPath);
@@ -195,10 +198,14 @@ public sealed partial class MainWindow
             busy = true;
             try
             {
+                if (firstLaunch && OperatingSystem.IsWindows())
+                    WindowsFirstLaunch.ValidateLocation(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!);
                 var clientName = name.Text?.Trim() ?? "";
                 name.Text = clientName;
                 if (OperatingSystem.IsWindows() && EnrollmentWizard.IsWindowsUserConfiguration(output, LauncherUpdateStartup.BaseDirectory))
                     WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(output)!);
+                if (firstLaunch && OperatingSystem.IsWindows())
+                    await WindowsFirstLaunch.RememberProfileAsync(output, profilePath);
                 ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, clientName, directory, displayedProfile,
                     publishRequest: false));
             }
@@ -214,7 +221,12 @@ public sealed partial class MainWindow
         {
             if (busy || displayedRequest is not { Published: false } draft) return;
             busy = true;
-            try { ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, draft.ClientName, directory, displayedProfile)); }
+            try
+            {
+                if (firstLaunch && OperatingSystem.IsWindows())
+                    WindowsFirstLaunch.ValidateLocation(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!);
+                ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, draft.ClientName, directory, displayedProfile));
+            }
             catch (CliArgumentException error) { status.Text = error.Message; }
             catch (Exception error) when (ExpectedError(error))
             { status.Text = "공개 요청 파일을 만들 수 없습니다. 폴더 권한을 확인한 뒤 다시 시도하세요."; }
@@ -301,8 +313,10 @@ public sealed partial class MainWindow
             status.Text = "배포 서버에서 등록과 권한을 확인 중입니다.";
             try
             {
+                if (firstLaunch && OperatingSystem.IsWindows())
+                    WindowsFirstLaunch.ValidateLocation(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!);
                 var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, output, displayedProfile,
-                    finishShortcuts, displayedRequest.RequestSha256);
+                    firstLaunch ? _ => new EnrollmentShortcuts(null) : finishShortcuts, displayedRequest.RequestSha256);
                 confirmed = result.Confirmed;
                 if (confirmed)
                 {
@@ -348,6 +362,12 @@ public sealed partial class MainWindow
             Build();
             await RebindUserLoggerAsync();
             _startupInitialized = false;
+            if (firstLaunch)
+            {
+                await FinishWindowsFirstLaunchAsync(output);
+                await InitializeStartupAsync();
+                return;
+            }
             await InitializeStartupAsync();
             await ShowFirstRunGuideAsync();
         }
