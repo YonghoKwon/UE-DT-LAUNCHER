@@ -94,7 +94,11 @@ public sealed partial class MainWindow
                         supportArea.IsVisible = result.SupportId is not null;
                         return;
                     }
-                    try { WindowsFirstLaunch.Complete(path); }
+                    try
+                    {
+                        WindowsFirstLaunch.Complete(path);
+                        if (!UpdateCheckReminderVisible) Build();
+                    }
                     catch (Exception error) when (FirstLaunchError(error))
                     {
                         summary.Text = "처음 설정을 완료하지 못했습니다.";

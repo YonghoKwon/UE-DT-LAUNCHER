@@ -112,7 +112,7 @@ public sealed class Prod08AStatusTests
     [InlineData("no-authorized-release", "아직 공개된 버전이 없습니다")]
     [InlineData("server-unavailable", "서버에 연결할 수 없습니다")]
     [InlineData("disk-full", "설치할 공간이 부족합니다")]
-    [InlineData("runtime-blocked", "닫으면 업데이트할 수 있습니다")]
+    [InlineData("runtime-blocked", "실행 상태 확인이 필요합니다")]
     [InlineData("damaged-installation", "일부 파일이 손상됐습니다")]
     [InlineData("rate-limited", "다시")]
     [InlineData("not-configured", "관리자에게 문의해 주세요")]
@@ -139,7 +139,7 @@ public sealed class Prod08AStatusTests
                     "authentication-failed" => new HttpRequestException(hidden, null, HttpStatusCode.Unauthorized),
                     "access-denied" => new HttpRequestException(hidden, null, HttpStatusCode.Forbidden),
                     "disk-full" => new IOException("Not enough free disk space on " + hidden),
-                    "runtime-blocked" => new RuntimeBlockedException(new(RuntimeState.Running, code, hidden)),
+                    "runtime-blocked" => new RuntimeBlockedException(new(RuntimeState.Unknown, code, hidden)),
                     "unknown" => new Exception(hidden),
                     _ => new AgentOperationException(code, hidden, hidden, 5)
                 };
