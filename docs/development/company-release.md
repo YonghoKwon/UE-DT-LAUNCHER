@@ -10,42 +10,81 @@
 
 빌드 담당자는 승인된 커밋의 깨끗한 Windows x64 checkout, Windows Python 3와 `global.json`에 명시된 SDK를 사용합니다. 승인된 NuGet 원본에서 의존성과 win-x64·linux-x64 런타임 팩과 `Microsoft.Sbom.DotNetTool` 4.1.5를 복원할 수 있어야 합니다. WSL에서 Linux 게시본을 실행할 수 있어야 합니다. WSL Ubuntu x64에는 Python 3, Bash, GNU tar, sha256sum과 binutils의 readelf가 필요합니다.
 
-저장소 루트의 Windows용 PowerShell 7에서 실행합니다. 전체 시험은 Windows PowerShell 5.1도 사용합니다. 공개본과 회사본이 모두 필요하면 [장비 값](#장비-값이-포함된-가이드-만들기)을 먼저 준비하고 이 블록을 한 번 실행하세요. WSL에 마운트되는 로컬 드라이브의 기존 상위 폴더 아래에 새 출력 경로를 지정합니다.
+빌드 담당자는 승인된 전체 SHA의 Windows·Ubuntu CI와 [기본 검증](build-test-release.md#기본-검증)을 확인합니다. 로컬 전체 시험은 조립용 checkout과 분리합니다. 아래 블록은 Windows PowerShell 7에서 저장소 루트를 기준으로 실행합니다. WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checkout과 새 후보 경로를 지정합니다. [장비 값](#장비-값이-포함된-가이드-만들기)을 별도로 준비하세요.
+
+시험 담당자는 승인 SHA의 시험용 checkout에서 아래 블록을 실행하고 결과를 기록합니다. 시험이 실패하면 원인을 확인한 뒤 다음 조립 여부를 결정합니다.
 
 ```powershell
 . {
-    # 이 PC에 맞게 바꿀 값. 공개본만 만들 때는 $company에 @{}를 지정합니다.
-    $version = '1.2.1'
-    $previousServerVersion = '1.2.0'
-    $tag = 'v1.2.1'
-    $output = 'D:\DT\release-1.2.1'
-    $wslDistribution = 'Ubuntu'
-    $company = @{
-        SiteValuesPath = 'D:\Private\site-values.json'
-        CompanyPreviousServerVersion = '1.2.0'
-        PrivateOutputDirectory = 'D:\Private\rollout-1.2.1'
-    }
-
-    if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7에서 실행하세요.' }
     $env:UE_DT_TEST_POWERSHELL7 = Join-Path $PSHOME 'pwsh.exe'
-    $commit = git rev-parse HEAD
-    if ($LASTEXITCODE -ne 0) { throw '승인 커밋을 확인하세요.' }
-    $dirty = git status --porcelain
-    if ($LASTEXITCODE -ne 0 -or $dirty) { throw '승인된 깨끗한 checkout으로 실행하세요.' }
-    dotnet --version
-    if ($LASTEXITCODE -ne 0) { throw 'global.json과 SDK를 확인하세요.' }
     dotnet restore UeDtLauncher.sln
     if ($LASTEXITCODE -ne 0) { throw 'restore가 실패했습니다.' }
     dotnet build UeDtLauncher.sln -c Release --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'build가 실패했습니다.' }
     dotnet test src/UeDtLauncher.Tests/UeDtLauncher.Tests.csproj -c Release --no-build
     if ($LASTEXITCODE -ne 0) { throw 'test가 실패했습니다.' }
-    python --version
-    if ($LASTEXITCODE -ne 0) { throw 'Windows Python을 확인하세요.' }
-    wsl.exe -d $wslDistribution --exec bash -lc 'uname -m; command -v python3 readelf tar sha256sum'
-    if ($LASTEXITCODE -ne 0) { throw 'WSL 배포판과 도구를 확인하세요.' }
-    Get-Item -LiteralPath (Split-Path -Parent $output) -ErrorAction Stop
-    .\scripts\build-company-release.ps1 -Version $version -PreviousServerVersion $previousServerVersion -Tag $tag -OutputDirectory $output -WslDistribution $wslDistribution @company
+}
+```
+
+빌드 담당자는 위 시험 결과를 확인하고 조립용 checkout에서 다음 블록으로 후보를 한 번 조립합니다.
+
+```powershell
+. {
+    # 이 PC에 맞게 바꿀 값
+    $approvedCommit = '<승인된-전체-SHA>'
+    $version = '1.2.1'
+    $previousServerVersion = '1.2.0'
+    $tag = 'v1.2.1'
+    $checkout = 'D:\DT\source-1.2.1-candidate-01'
+    $candidate = 'D:\Private\release-1.2.1-candidate-01'
+    $wslDistribution = 'Ubuntu'
+    $company = @{
+        SiteValuesPath = 'D:\Private\site-values.json'
+        CompanyPreviousServerVersion = '1.2.0'
+        PrivateOutputDirectory = (Join-Path $candidate 'private')
+    }
+
+    if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7에서 실행하세요.' }
+    if ($approvedCommit -cnotmatch '^[a-f0-9]{40}$') { throw '승인된 전체 SHA를 입력하세요.' }
+    if ((Test-Path -LiteralPath $checkout) -or (Test-Path -LiteralPath $candidate)) { throw '새 경로를 지정하세요.' }
+    Get-Item -LiteralPath (Split-Path -Parent $candidate) -ErrorAction Stop | Out-Null
+    git worktree add --detach $checkout $approvedCommit
+    if ($LASTEXITCODE -ne 0) { throw '승인 커밋으로 checkout을 만들지 못했습니다.' }
+    Push-Location -LiteralPath $checkout -ErrorAction Stop
+    try {
+        $commit = git rev-parse HEAD
+        if ($LASTEXITCODE -ne 0 -or $commit -cne $approvedCommit) { throw '승인 커밋을 확인하세요.' }
+        $dirty = git status --porcelain --ignored
+        if ($LASTEXITCODE -ne 0 -or $dirty) { throw '새 checkout을 확인하세요.' }
+        $sdk = dotnet --info
+        if ($LASTEXITCODE -ne 0) { throw 'global.json과 SDK를 확인하세요.' }
+        $python = python -c 'import sys,zlib; print(sys.version); print(zlib.ZLIB_RUNTIME_VERSION)'
+        if ($LASTEXITCODE -ne 0) { throw 'Windows Python을 확인하세요.' }
+        $gitVersion = git --version
+        if ($LASTEXITCODE -ne 0) { throw 'Git을 확인하세요.' }
+        $wsl = wsl.exe -d $wslDistribution --exec bash -ec 'cat /etc/os-release; uname -rm; bash --version; python3 -c "import sys,zlib; print(sys.version); print(zlib.ZLIB_RUNTIME_VERSION)"; readelf --version; tar --version; sha256sum --version'
+        if ($LASTEXITCODE -ne 0) { throw 'WSL 배포판과 도구를 확인하세요.' }
+        New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null
+        @{
+            recordedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+            sourceCommit = $commit
+            windows = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
+            architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            powerShell = $PSVersionTable.PSVersion.ToString()
+            git = $gitVersion
+            dotnet = $sdk
+            windowsPython = $python
+            wslDistribution = $wslDistribution
+            wslTools = $wsl
+            sbomTool = 'Microsoft.Sbom.DotNetTool 4.1.5'
+        } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $candidate 'environment.json') -ErrorAction Stop
+        .\scripts\build-company-release.ps1 -Version $version -PreviousServerVersion $previousServerVersion -Tag $tag -OutputDirectory (Join-Path $candidate 'public') -WslDistribution $wslDistribution @company
+        $candidateSha256 = python tools/company-release-candidate.py record $candidate $version $approvedCommit
+        if ($LASTEXITCODE -ne 0) { throw '후보 인벤토리를 만들지 못했습니다.' }
+        $candidateSha256
+    } finally {
+        Pop-Location
+    }
 }
 ```
 
@@ -110,22 +149,38 @@
 
 비공개 폴더에는 `COMPANY-UPDATE-<버전>.md` 한 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 운영자는 회사 가이드의 값 세팅 블록을 장비에서 실행합니다. 서버·Linux 블록이 홈에 0600 값 파일을 만들고 Windows 값은 현재 PowerShell 세션에 유지합니다.
 
-### GitHub Release 자산 선택
+### 후보 인수와 GitHub Release 게시
 
-승인된 게시 담당자는 공개 가이드에 예정 태그가 표시되면 승인 태그를 받아 대상 커밋을 확인합니다. 위에서 회사 가이드를 함께 만든 빌드의 `$output`을 이어서 사용합니다. 새 세션에서는 그 실행의 버전, 공개용 직전 서버 버전, 태그, 공개 출력 폴더를 복원합니다. `UPDATE-GUIDE-<버전>.md`와 `SHA256SUMS.txt`가 공개 목록에 들어가며 회사 가이드는 비공개 경로로 전달합니다.
+빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일, 서버 번들의 제품 파일 및 회사 가이드의 이름·크기·SHA-256을 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
+
+인수 담당자는 후보 폴더를 쓰기 제한된 보관 위치에 두고, 승인 기록의 SHA-256으로 아래 첫 번째 검사를 수행합니다. 설치·압축 해제·가이드 실행은 후보에서 읽거나 별도 시험 폴더에 복사해서 진행합니다. 인수 결과와 후보 기록의 SHA-256을 함께 승인합니다. 같은 소스에서 재조립하거나 예정 태그 표기를 편집한 결과도 새 후보로 다시 인수합니다. 회사 가이드, 환경 및 후보 기록은 비공개로 보관하고 공개 자산 회사 문자열 검사 결과를 인수 근거에 남깁니다.
+
+승인된 게시 담당자는 승인 SHA의 checkout에서 PowerShell 7로 실행합니다. 이전 블록의 버전·예정 태그·공개용 직전 서버 버전·동일 후보 경로를 사용하고 `$approvedCandidateSha256`은 인수 기록에서 가져옵니다. 다운로드 확인 폴더는 비어 있는 새 경로를 지정합니다.
 
 ```powershell
-$commit = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $output 'BUILD-INFO.json') -ErrorAction Stop | ConvertFrom-Json).sourceCommit
-git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
-if ($LASTEXITCODE -ne 0) { throw '승인된 원격 태그를 확인하세요.' }
-$names = @(python tools/render-company-rollout.py $output $version $commit --tag $tag --previous-server-version $previousServerVersion --public-output $output --list-release-assets --require-tag)
-if ($LASTEXITCODE -ne 0 -or !$names) { throw '공개 자산 점검에 실패했습니다.' }
-$assets = @($names | ForEach-Object { Join-Path $output $_ })
-gh release upload $tag @assets
-if ($LASTEXITCODE -ne 0) { throw '승인된 Release와 자산 상태를 확인하세요.' }
+. {
+    $approvedCandidateSha256 = '<인수-기록의-candidate.json-SHA256>'
+    $download = 'D:\DT\published-1.2.1-candidate-01'
+    $public = Join-Path $candidate 'public'
+    $names = @(python tools/company-release-candidate.py verify $candidate $approvedCandidateSha256)
+    if ($LASTEXITCODE -ne 0 -or !$names) { throw '인수 후보 점검에 실패했습니다.' }
+    $commit = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $candidate 'candidate.json') -ErrorAction Stop | ConvertFrom-Json).sourceCommit
+    git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+    if ($LASTEXITCODE -ne 0) { throw '승인된 원격 태그를 확인하세요.' }
+    $listed = @(python tools/render-company-rollout.py $public $version $commit --tag $tag --previous-server-version $previousServerVersion --public-output $public --list-release-assets --require-tag)
+    if ($LASTEXITCODE -ne 0 -or (Compare-Object $names $listed)) { throw '공개 자산 또는 태그 점검에 실패했습니다.' }
+    if (Test-Path -LiteralPath $download) { throw '새 다운로드 확인 폴더를 지정하세요.' }
+    $assets = @($names | ForEach-Object { Join-Path $public $_ })
+    gh release upload $tag @assets
+    if ($LASTEXITCODE -ne 0) { throw '승인된 Release와 자산 상태를 확인하세요.' }
+    gh release download $tag --pattern '*' --dir $download
+    if ($LASTEXITCODE -ne 0) { throw '게시된 자산을 내려받지 못했습니다.' }
+    python tools/company-release-candidate.py verify $candidate $approvedCandidateSha256 --downloaded $download
+    if ($LASTEXITCODE -ne 0) { throw '게시 자산이 인수 기록과 다릅니다.' }
+}
 ```
 
-게시된 Release의 파일 목록에서 공개 가이드와 해시 목록을 확인합니다. 업로드가 실패했으면 선택 목록과 Release 상태를 확인하세요.
+정상 결과는 게시 자산의 이름·크기·SHA-256 전체 일치입니다. 게시 담당자는 다운로드 검사 결과를 인수 기록에 추가합니다. 업로드가 일부만 성공했다면 Release 상태를 확인하고 같은 후보에서 누락된 자산만 올린 뒤 다운로드 검사를 다시 실행합니다. 불일치가 있으면 승인자에게 전달합니다.
 
 ### 전송 확인
 

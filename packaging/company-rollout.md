@@ -205,7 +205,7 @@ FTP 전송을 모두 마친 뒤 운영자가 이 사본 준비 블록을 실행�
 1. 인프라 관리자는 서버의 Rocky/RHEL 8.4 x86-64, /dt의 로컬 XFS, 비root 운영 계정과 사용자 systemd·linger, 공개 nginx 및 승인된 origin을 준비합니다. 운영 계정 홈과 반입 폴더는 운영 계정만 쓸 수 있게 합니다. 1장의 서버 번들과 해시를 FTP 바이너리로 반입합니다.
 ### 1단계 · 번들과 내부 해시 확인
 
-**[패키징 서버 · `{{SERVER_ACCOUNT}}` 및 nginx 관리자]**
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
 
 {{SERVER_LOGIN}}
 
@@ -255,7 +255,7 @@ nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인�
 
 ### 4단계 · 새 PC 등록 준비
 
-**[패키징 서버 · `{{SERVER_ACCOUNT}}` 및 nginx 관리자]**
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
 
 {{SERVER_LOGIN}}
 

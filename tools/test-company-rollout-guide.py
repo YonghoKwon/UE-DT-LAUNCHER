@@ -6,7 +6,7 @@ from copy import deepcopy
 import gzip
 import hashlib
 from importlib import import_module
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+from tarfile import open as open_tar
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -30,6 +31,7 @@ from operator_error_assertions import assert_secret_absent, operator_error
 configure_console()
 guide = import_module("render-company-rollout")
 checksums = import_module("write-release-checksums")
+candidate_tool = import_module("company-release-candidate")
 VERSION = "1.2.1"
 PREVIOUS = "1.2.0"
 COMMIT = "a" * 40
@@ -70,6 +72,11 @@ def fixture_server_bundle(path):
         with tarfile.TarFile.gzopen(str(path), "w") as bundle:
             for member in folder.iterdir():
                 bundle.add(member, arcname="ue-dt-server-rhel84/" + member.name)
+            for name in ("server-linux-x64/UeDtLauncher.DistributionServer", "linux-x64/UeDtLauncher",
+                         "server-linux-x64/UeDtLauncher.DistributionServer.dll"):
+                member = tarfile.TarInfo("ue-dt-server-rhel84/" + name)
+                member.size = len(b"fixture")
+                bundle.addfile(member, BytesIO(b"fixture"))
 
 
 def fixture(root, version=VERSION):
@@ -84,7 +91,13 @@ def fixture(root, version=VERSION):
             fixture_server_bundle(root / name)
         elif name == "launcher-linux-x64.zip":
             with zipfile.ZipFile(root / name, "w") as package:
-                linux_tar = b"synthetic installation payload"
+                tar_bytes = BytesIO()
+                with open_tar(fileobj=tar_bytes, mode="w:gz") as archive:
+                    member = tarfile.TarInfo("UeDtLauncher")
+                    member.size = len(b"fixture")
+                    member.mode = 0o755
+                    archive.addfile(member, BytesIO(b"fixture"))
+                linux_tar = tar_bytes.getvalue()
                 package.writestr("launcher-linux-x64.tar.gz", linux_tar)
                 package.writestr("launcher-linux-x64.tar.gz.sha256",
                                  hashlib.sha256(linux_tar).hexdigest() + "  launcher-linux-x64.tar.gz\n")
@@ -95,7 +108,8 @@ def fixture(root, version=VERSION):
             with zipfile.ZipFile(root / name, "w") as package:
                 package.writestr("UeDtLauncher.exe", b"synthetic exe")
         else:
-            (root / name).write_bytes(name.encode("ascii"))
+            with zipfile.ZipFile(root / name, "w") as package:
+                package.writestr("UeDtLauncher.Developer.exe", b"synthetic developer exe")
         (root / (name + ".sha256")).write_bytes(
             "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
     write_json(root / "BUILD-INFO.json", dict(version=version, sourceCommit=COMMIT))
@@ -106,8 +120,8 @@ def fixture(root, version=VERSION):
         suffix = ".exe" if platform == "windows-x64" else ""
         general, developer = "UeDtLauncher" + suffix, "UeDtLauncher.Developer" + suffix
         with zipfile.ZipFile(package, "w") as archive:
-            archive.writestr(general, b"fixture")
-            archive.writestr(developer, b"fixture")
+            archive.writestr(general, b"synthetic exe" if suffix else b"fixture")
+            archive.writestr(developer, b"synthetic developer exe" if suffix else b"fixture")
             archive.writestr("launcher-build.json", json.dumps(
                 dict(commit=COMMIT, version=version, general=version + "+" + COMMIT, developer=version + "+" + COMMIT)))
         write_json(root / (prefix + ".release.json"), dict(schemaVersion=1, packageFile=package.name,
@@ -773,6 +787,51 @@ def check_private_permissions(staging):
         assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in staging.iterdir())
 
 
+def check_candidate(base, assets, private_guide):
+    root = base / "candidate"
+    public, private = root / "public", root / "private"
+    shutil.copytree(assets, public)
+    private.mkdir()
+    company = private / guide.guide_name(VERSION, private=True)
+    company.write_text(private_guide, encoding="utf-8", newline="\n")
+    write_json(root / "environment.json", {"sourceCommit": COMMIT, "python": sys.version})
+    approved = candidate_tool.record_candidate(root, VERSION, COMMIT)
+    names = candidate_tool.verify(root, approved)
+    assert names == sorted(path.name for path in assets.iterdir())
+    records = guide.read_json((root / "candidate.json").read_bytes())["internal"]
+    assert len(records) == 10
+    server = guide.SERVER + "/ue-dt-server-rhel84/server-linux-x64/UeDtLauncher.DistributionServer.dll"
+    assert records[server] == {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
+
+    def reject(message, function, *args):
+        try:
+            function(*args)
+        except ValueError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError("Candidate verification accepted " + message)
+
+    reject("approved SHA-256", candidate_tool.verify, root, "0" * 64)
+    reject("new candidate", candidate_tool.record_candidate, root, VERSION, COMMIT)
+    downloaded = base / "downloaded"
+    shutil.copytree(public, downloaded)
+    assert candidate_tool.verify(root, approved, downloaded) == names
+    (downloaded / names[0]).rename(downloaded / "renamed")
+    reject("renamed", candidate_tool.verify, root, approved, downloaded)
+    (public / guide.SUMS).write_bytes(b"changed")
+    reject(guide.SUMS, candidate_tool.verify, root, approved)
+    shutil.copyfile(assets / guide.SUMS, public / guide.SUMS)
+    company.write_bytes(b"changed")
+    reject("company guide", candidate_tool.verify, root, approved)
+    assert candidate_tool.verify(root, approved, assets) == names
+    for name, executable in ((guide.WINDOWS_PORTABLE, "UeDtLauncher.exe"),
+                             ("launcher-win-x64-developer.zip", "UeDtLauncher.Developer.exe")):
+        with zipfile.ZipFile(public / name, "w") as mismatch:
+            mismatch.writestr(executable, b"different")
+        reject("Install and update EXE differ: " + executable, candidate_tool.internal_records, public, VERSION)
+        shutil.copyfile(assets / name, public / name)
+
+
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
@@ -1067,10 +1126,13 @@ def main():
         assert "launcher=" + shlex.quote(site_values["linux"]["launcher"]) in linux_initial
         assert "config=" + shlex.quote(site_values["linux"]["config"]) in linux_initial
         build_doc = (guide.REPO / "docs/development/company-release.md").read_text(encoding="utf-8")
-        assert len(re.findall(r"(?m)^\s*\$output = '", build_doc)) == 1
+        assert len(re.findall(r"(?m)^\s*\$candidate = '", build_doc)) == 1
         assert build_doc.count(".\\scripts\\build-company-release.ps1") == 1
-        assert "-OutputDirectory $output -WslDistribution $wslDistribution @company" in build_doc
-        assert "--public-output $output --list-release-assets" in build_doc
+        assert "-OutputDirectory (Join-Path $candidate 'public') -WslDistribution $wslDistribution @company" in build_doc
+        assert "--public-output $public --list-release-assets --require-tag" in build_doc
+        verify = "python tools/company-release-candidate.py verify $candidate $approvedCandidateSha256"
+        assert (build_doc.index(verify) < build_doc.index("gh release upload") <
+                build_doc.index("gh release download") < build_doc.index(verify + " --downloaded $download"))
         for operation in ("restore", "build", "test"):
             assert re.search(r"dotnet " + operation + r" [^\n]+\n\s*if \(\$LASTEXITCODE -ne 0\)", build_doc)
         setup_chapter = private_guide.split("## 6.", 1)[1].split("## 7.", 1)[0]
@@ -1085,6 +1147,7 @@ def main():
         encoded = base64.b64encode(site_values["windows"]["account"].encode("utf-8")).decode("ascii")
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)
+        check_candidate(base, assets, private_guide)
         run("--verify-only")
         paired_args = ("--verify-only", "--site-values", site, "--private-output", private, "--private-staging", staging)
         run(*paired_args)
