@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$WslDistribution = 'Ubuntu',
     [string]$Tag,
+    [string]$PreviousServerVersion,
     [string]$SiteValuesPath,
+    [string]$CompanyPreviousServerVersion,
     [string]$PrivateOutputDirectory
 )
 
@@ -23,6 +25,9 @@ $privateGuideName = "COMPANY-UPDATE-$Version.md"
 if (!$Tag) { $Tag = "v$Version" }
 if ([bool]$SiteValuesPath -ne [bool]$PrivateOutputDirectory) {
     throw 'SiteValuesPath, PrivateOutputDirectory'
+}
+if ([bool]$SiteValuesPath -ne [bool]$CompanyPreviousServerVersion) {
+    throw 'Supply CompanyPreviousServerVersion with SiteValuesPath.'
 }
 if ($SiteValuesPath -and ($SiteValuesPath -notmatch '^[A-Za-z]:[\\/]' -or
     $PrivateOutputDirectory -notmatch '^[A-Za-z]:[\\/]')) { throw 'SiteValuesPath, PrivateOutputDirectory' }
@@ -115,13 +120,14 @@ try {
     Remove-Item -LiteralPath $manifestRoot -Recurse -Force
     $render = @((Join-Path $repo 'tools/render-company-rollout.py'), $assets, $Version, $commit,
         '--tag', $Tag, '--public-output', $output)
+    if ($PreviousServerVersion) { $render += @('--previous-server-version', $PreviousServerVersion) }
     if ($SiteValuesPath) {
         $privateOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PrivateOutputDirectory)
         $privateParent = Split-Path -Parent $privateOutput
         if (!(Test-Path -LiteralPath $privateParent -PathType Container) -or
             (Test-Path -LiteralPath $privateOutput)) { throw 'PrivateOutputDirectory' }
         $privateStaging = Join-Path $privateParent ('.uedt-private-' + [guid]::NewGuid().ToString('N'))
-        $render += @('--site-values', $SiteValuesPath,
+        $render += @('--site-values', $SiteValuesPath, '--company-previous-server-version', $CompanyPreviousServerVersion,
             '--private-output', $privateOutput, '--private-staging', $privateStaging)
     }
     Invoke-ReleaseTool python $render | Out-Host

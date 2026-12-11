@@ -4,7 +4,10 @@
 
 {{EXAMPLE_NOTE}}
 
-> ⚠️ SSH 접속마다 값 세팅 블록부터. 계정을 바꿀 때는 `su - {{SERVER_ACCOUNT}}` 또는 `su - {{LINUX_ACCOUNT}}`로 로그인하세요. 같은 세션에서 한 단계씩 실행하고 끝줄의 `OK` 또는 `✅`를 확인하세요. 실패하면 오류 묶음을 복사하고 해당 단계부터 확인하세요.
+> [!IMPORTANT]
+> SSH를 새로 열거나 계정을 바꾸면 해당 장비의 값 세팅부터 실행하세요. 같은 세션에서 한 단계씩 실행하고 끝줄의 `OK` 또는 `✅`를 확인하세요. 실패하면 오류 묶음을 복사해 전달하세요.
+
+{{ROLLOUT_CHANGES}}
 
 <!-- contents:begin -->
 <!-- contents:end -->
@@ -19,23 +22,40 @@
 
 ## 1. 패키징 서버 업데이트
 
-> ⚠️ SSH 접속마다 값 세팅 블록부터.
+> 🟦 **패키징 서버 · `{{SERVER_ACCOUNT}}` · FTP 반입 · 서버와 런처 권장판 갱신**
+
+{{SERVER_LOGIN}}
 
 실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 ### 1단계 · FTP 바이너리 전송
 
-| 파일 | 장비 | FTP 계정 | 폴더 |
-|---|---|---|---|
-| `ue-dt-server-rhel84.tar.gz`, `ue-dt-server-rhel84.tar.gz.sha256` | 패키징 서버 | `{{SERVER_ACCOUNT}}` | `{{SERVER_FTP_HOME}}` |
-| `ue-dt-launcher-{{VERSION}}-linux-x64.zip`, `ue-dt-launcher-{{VERSION}}-linux-x64.release.json` | 패키징 서버 | `{{SERVER_ACCOUNT}}` | `{{TRANSFER_ROOT}}/ue-dt-launcher-{{VERSION}}-linux-x64/` |
-| `ue-dt-launcher-{{VERSION}}-windows-x64.zip`, `ue-dt-launcher-{{VERSION}}-windows-x64.release.json` | 패키징 서버 | `{{SERVER_ACCOUNT}}` | `{{TRANSFER_ROOT}}/ue-dt-launcher-{{VERSION}}-windows-x64/` |
+**[FTP 클라이언트 → 패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!IMPORTANT]
+> 처음 FTP로 반입할 때 표의 폴더마다 2개씩, 총 6개가 전송 완료되어야 합니다.
+
+서버 Bash가 필요한 경우에만 아래 로그인 안내를 따르세요.
+
+{{SERVER_LOGIN}}
+
+| 묶음 | 최초 FTP 업로드 폴더 | 파일 | 전송 완료 | 뒤에서 하는 작업 |
+|---|---|---|---:|---|
+| 서버 | `{{SERVER_FTP_HOME}}/` | `ue-dt-server-rhel84.tar.gz`, `ue-dt-server-rhel84.tar.gz.sha256` | 2개 | 운영자가 2단계 도구로 승인 번들을 확인합니다. |
+| Linux 런처 업데이트 | <code>{{TRANSFER_ROOT}}/ue-dt-launcher-{{VERSION}}-linux-x64/</code> | `ue-dt-launcher-{{VERSION}}-linux-x64.zip`, `ue-dt-launcher-{{VERSION}}-linux-x64.release.json` | 2개 | 운영자가 2단계 사본 준비 블록을 실행하면 도구가 홈에 복사합니다. |
+| Windows 런처 업데이트 | <code>{{TRANSFER_ROOT}}/ue-dt-launcher-{{VERSION}}-windows-x64/</code> | `ue-dt-launcher-{{VERSION}}-windows-x64.zip`, `ue-dt-launcher-{{VERSION}}-windows-x64.release.json` | 2개 | 운영자가 2단계 사본 준비 블록을 실행하면 도구가 홈에 복사합니다. |
+
+런처 전용 폴더가 없으면 표의 경로에 OS별 폴더를 만들고 해당 두 파일을 바이너리로 올리세요. 이미 홈에 6개를 올렸다면 홈 파일을 보관하고 런처 4개를 표의 전용 폴더에 전송하세요.
 
 3D 앱의 ZIP과 `release.json`은 [8장의 전용 FTP 폴더](#8-3d-앱-패키지-올리기와-등록)로 보냅니다.
 
 서버 운영 계정으로 로그인하고 홈에서 실행합니다. 승인한 서버 번들 사본의 경로는 <code>{{APPROVED_ARCHIVE}}</code>입니다.
 
 ### 2단계 · 값 세팅과 서버 도구 준비
+
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+{{SERVER_LOGIN}}
 
 서버 운영 계정의 로그인 Bash에서 Python 3와 GNU tar, coreutils를 준비합니다. 아래 첫 블록은 승인 번들의 외부 SHA-256과 필요한 파일의 내부 해시를 확인합니다. 새 서버도 이 블록을 먼저 실행합니다. 승인 경로가 다르면 첫 줄의 `archive`를 바꿉니다. 기존 도구 폴더가 변조되었거나 권한이 다르면 운영 책임자가 그 폴더를 다른 이름으로 보관한 뒤 다시 실행합니다.
 
@@ -101,17 +121,22 @@ OK stage=prepare log=/home/uedt-operator/.uedt-tool-prepare.ABC12345.log
 account={{ACCOUNT_VALUE}}
 archive={{ARCHIVE_VALUE}}
 previous_config={{PREVIOUS_VALUE}}
+previous_version={{PREVIOUS_SERVER_VERSION}}
 ftp_inbox={{FTP_INBOX_VALUE}}
 {{SERVER_VALUES}}
 ```
 
-FTP가 끝나면 반입한 두 런처 ZIP과 메타데이터의 해시를 대조하고 홈의 `uedt-upload`에 사본을 둡니다. 같은 이름의 파일이 다른 해시로 이미 있으면 기존 파일을 따로 보관한 뒤 다시 실행하세요.
+FTP 전송을 모두 마친 뒤 운영자가 이 사본 준비 블록을 실행합니다. 도구가 두 전용 폴더의 런처 파일 4개를 해시로 대조해 홈의 `uedt-upload`에 사본을 둡니다. `OK stage=stage-launchers`를 확인하세요. 같은 이름의 홈 파일이 다른 해시로 이미 있으면 기존 파일을 따로 보관한 뒤 다시 실행하세요.
 
 ```bash
 {{STAGE_LAUNCHERS}}
 ```
 
 ### 3단계 · 반영 전 상태 확인
+
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+{{SERVER_LOGIN}}
 
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
 
@@ -123,6 +148,13 @@ FTP가 끝나면 반입한 두 런처 ZIP과 메타데이터의 해시를 대조
 
 ### 4단계 · 서버 반영
 
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!WARNING]
+> 서버 반영 승인과 키 백업 암호 입력을 요청할 때는 이 블록만 실행하세요.
+
+{{SERVER_LOGIN}}
+
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
 
 ```bash
@@ -132,6 +164,10 @@ FTP가 끝나면 반입한 두 런처 ZIP과 메타데이터의 해시를 대조
 이 블록만 실행합니다. 버전·해시·대상을 확인하고 진행을 승인합니다. 키 백업 암호는 요청할 때 입력합니다. ✅ 확인 후 암호화한 키 백업을 승인된 외부 저장소에 보관합니다. 중단 후 재시도할 때는 같은 값과 진행 기록을 사용합니다.
 
 ### 5단계 · 반영 결과 확인
+
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+{{SERVER_LOGIN}}
 
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
 
@@ -143,6 +179,13 @@ FTP가 끝나면 반입한 두 런처 ZIP과 메타데이터의 해시를 대조
 
 ### 6단계 · 이전 서버 게시본 복구
 
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!CAUTION]
+> 운영 책임자의 복구 승인 후에만 실행하세요.
+
+{{SERVER_LOGIN}}
+
 운영 책임자가 원복을 승인하면 같은 운영 계정에서 다음 블록을 단독 실행합니다. 이전 게시본과 실행 서비스가 일치하는지 로그를 확인합니다.
 
 ```bash
@@ -151,12 +194,20 @@ FTP가 끝나면 반입한 두 런처 ZIP과 메타데이터의 해시를 대조
 
 ## 2. 패키징 서버 초기 세팅
 
+> 🟩 **패키징 서버 · `{{SERVER_ACCOUNT}}` 및 nginx 관리자 · 신규 설치 · 연결 확인 · 등록 준비**
+
+{{SERVER_LOGIN}}
+
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
 
 실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 1. 인프라 관리자는 서버의 Rocky/RHEL 8.4 x86-64, /dt의 로컬 XFS, 비root 운영 계정과 사용자 systemd·linger, 공개 nginx 및 승인된 origin을 준비합니다. 운영 계정 홈과 반입 폴더는 운영 계정만 쓸 수 있게 합니다. 1장의 서버 번들과 해시를 FTP 바이너리로 반입합니다.
 ### 1단계 · 번들과 내부 해시 확인
+
+**[패키징 서버 · `{{SERVER_ACCOUNT}}` 및 nginx 관리자]**
+
+{{SERVER_LOGIN}}
 
 운영 계정의 로그인 Bash에서 아래 값 블록을 실행한 뒤 [1장 2단계](#2단계--값-세팅과-서버-도구-준비)의 첫 블록으로 승인 도구를 준비합니다. 같은 창에서 돌아와 두 번째 블록을 실행하면 승인 번들 사본을 풀고 내부 해시를 확인합니다. 이미 있는 폴더는 보존합니다. 성공 로그에서 설정 파일 경로를 확인하세요.
 
@@ -170,6 +221,13 @@ server_setup_archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"
 
 ### 2단계 · 서버 설치와 관리자 인계
 
+**[패키징 서버 · `{{SERVER_ACCOUNT}}` 및 nginx 관리자]**
+
+> [!IMPORTANT]
+> 설치 성공 후 관리자 인계서를 nginx 관리자에게 전달하세요.
+
+{{SERVER_LOGIN}}
+
 풀린 폴더의 `company-dt-setup.conf`에서 승인된 `publicUrl`, `signingKeyId`, `operatorUser`와 `legacyProbe`를 지정합니다. 정적 배포가 없고 지정한 점검 URL이 404인 새 서버는 `nginxMode`를 `cutover`로 지정합니다. 기존 정적 배포를 병행할 때는 `coexist`와 기존 점검 URL을 사용합니다. 아래 명령에서 정상 설치와 관리자 인계서 경로를 확인하세요. 공간·포트·권한 오류는 check의 안내대로 조치합니다.
 
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
@@ -179,6 +237,13 @@ server_setup_archive="$HOME/uedt-upload/ue-dt-server-rhel84.tar.gz"
 ```
 
 ### 3단계 · nginx 반영과 연결 확인
+
+**[패키징 서버 · nginx 관리자 → `{{SERVER_ACCOUNT}}`]**
+
+> [!IMPORTANT]
+> nginx 관리자가 반영을 마친 뒤 운영 계정으로 돌아와 검증하세요.
+
+{{SERVER_LOGIN}}
 
 nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인된 nginx 설정에 반영하고 nginx -t와 reload 결과를 확인합니다. 운영자는 설치 번들의 verify로 공개·loopback 확인 결과를 확인합니다.
 
@@ -190,13 +255,27 @@ nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인�
 
 ### 4단계 · 새 PC 등록 준비
 
+**[패키징 서버 · `{{SERVER_ACCOUNT}}` 및 nginx 관리자]**
+
+{{SERVER_LOGIN}}
+
 서버 콘솔의 등록 프로필 발급에서 승인한 프로젝트·에디션을 선택하고 생성된 company-enrollment.json을 신규 PC 담당자에게 승인 채널로 전달합니다. 기존 DT와 두 OS 런처 트랙은 서명된 ZIP과 .release.json을 운영 절차대로 접수, 승인 및 각각 권장판으로 승격합니다. 등록 요청은 4장과 6장의 승인 절차를 사용합니다.
 
 ## 3. 런처 Linux 업데이트
 
+> 🟧 **Linux PC · `{{LINUX_ACCOUNT}}` · 기존 등록에서 활성 런처 갱신 · 온라인 확인**
+
+{{LINUX_LOGIN}}
+
 실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요. 대화형 Bash에서 실패 직후 `$?`로 원래 종료 코드를 확인합니다.
 
 ### 1단계 · FTP 바이너리 전송
+
+**[FTP 클라이언트 → 패키징 서버 / Linux PC · `{{SERVER_ACCOUNT}}` / `{{LINUX_ACCOUNT}}`]**
+
+Linux PC에 로그인해 다음 단계로 진행할 때 아래 안내를 따르세요.
+
+{{LINUX_LOGIN}}
 
 | 파일 | 장비 | FTP 계정 | 폴더 |
 |---|---|---|---|
@@ -204,6 +283,10 @@ nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인�
 | 기존 PC에 추가 반입할 파일 없음 | Linux PC | {{LINUX_ACCOUNT}} | 기존 등록 유지 |
 
 ### 2단계 · 값 세팅
+
+**[Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+{{LINUX_LOGIN}}
 
 등록 계정의 로그인 Bash에서 실행합니다. 기본 런처와 기존 등록 설정 파일을 지정하세요.
 
@@ -214,6 +297,13 @@ nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인�
 ```
 
 ### 3단계 · 업데이트 및 확인
+
+**[Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+> [!IMPORTANT]
+> 계속 설치할 때만 보관 대상 파일을 확인한 뒤 질문에 응답하세요.
+
+{{LINUX_LOGIN}}
 
 대화형 Bash에서 아래 블록만 붙여넣습니다. 별도 파일 목록이 나타나면 보관할 파일을 확인하고, 계속 설치할 때만 질문에 `y`를 입력하세요. 첫 실행이 성공하면 두 번째 실행에서 후보를 활성화합니다.
 
@@ -227,13 +317,27 @@ nginx 관리자는 인계서의 서명 경로·백업·적용 절차를 승인�
 
 ## 4. 런처 Linux 처음 세팅
 
+> 🟪 **Linux PC 및 패키징 서버 · `{{LINUX_ACCOUNT}}` → `{{SERVER_ACCOUNT}}` → `{{LINUX_ACCOUNT}}` · 신규 설치 · 등록 · 첫 실행**
+
+{{LINUX_LOGIN}}
+
 실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 ### 1단계 · FTP 바이너리 전송
 
+**[FTP 클라이언트 → Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+Linux PC 셸에서 반입 결과를 확인할 경우 아래 안내를 따르세요.
+
+{{LINUX_LOGIN}}
+
 전송 담당자는 승인된 launcher-linux-x64.zip과 등록 프로필 company-enrollment.json을 Linux 등록 계정의 홈 uedt-upload에 FTP 바이너리로 반입합니다. x86-64, glibc 2.28 이상, Python 3, readelf가 필요합니다.
 
 ### 2단계 · 값 세팅과 런처 설치
+
+**[Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+{{LINUX_LOGIN}}
 
 비root 등록 계정의 로그인 Bash에서 실행합니다. 반입 위치와 신규 설치 경로를 확인하고 `pc_name`에 운영자가 배정한 고유 이름을 넣으세요.
 
@@ -289,6 +393,10 @@ pc_name=demo-linux-pc
 
 ### 3단계 · PC 등록 요청 만들기
 
+**[Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+{{LINUX_LOGIN}}
+
 이름이 사용자와 맞는지 확인한 뒤 요청을 만듭니다. 표시된 .enroll.json 한 개를 서버 운영자에게 전달합니다.
 
 ```bash
@@ -296,6 +404,13 @@ pc_name=demo-linux-pc
 ```
 
 ### 4단계 · 서버에서 등록 승인
+
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!IMPORTANT]
+> Linux PC의 등록 요청을 서버 운영자에게 넘긴 뒤 서버 세션에서 승인합니다.
+
+{{SERVER_LOGIN}}
 
 서버 운영자는 출처와 IP/CIDR를 확인하고 ~/uedt-enroll에 요청을 둡니다. 서버 Bash에서 아래 줄을 단독 실행한 뒤 **14 신규 PC 등록**에서 요청과 승인된 DT 및 런처 트랙을 선택합니다. 공개키 지문과 권한을 확인하고 승인하세요.
 
@@ -306,6 +421,13 @@ pc_name=demo-linux-pc
 ```
 
 ### 5단계 · 등록 완료와 첫 실행
+
+**[Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+> [!IMPORTANT]
+> 승인 통보 후 Linux PC 등록 계정으로 돌아옵니다.
+
+{{LINUX_LOGIN}}
 
 승인 통보 후 같은 Linux 계정에서 등록을 마치고 온라인 진단 후 승인 DT를 실행합니다. 실패하면 설정·권한·네트워크를 확인한 뒤 해당 단계부터 재시도합니다.
 
@@ -322,6 +444,13 @@ pc_name=demo-linux-pc
 ```
 
 ### 6단계 · 수동 배포한 Linux 앱 넘겨받기
+
+**[Linux PC · `{{LINUX_ACCOUNT}}`]**
+
+> [!CAUTION]
+> 기존 앱과 스트리밍을 종료하고 수동 파일의 보관과 대상 미리보기를 마친 뒤 적용하세요.
+
+{{LINUX_LOGIN}}
 
 {{STREAMING_OWNER}} 앱과 스트리밍을 정상 종료하고 런처를 등록한 계정으로 진행합니다. 현재 폴더를 설치 대상 밖에 두세요. 아래 블록에서 대상 경로와 설치 방식을 정합니다. `simple`은 기존 스트리밍 스크립트가 쓰는 고정 폴더에 설치하고, `versioned`는 지정 위치 아래 프로젝트·환경·채널·버전·플랫폼별로 설치합니다. 서비스에서 실제 설치 경로를 확인하세요.
 
@@ -348,9 +477,13 @@ layout=simple
 
 ## 5. 런처 Windows 업데이트
 
+> 🟥 **Windows PC · {{WINDOWS_ACCOUNTS}} · 기존 바로가기에서 런처 갱신 · 연결 확인**
+
 실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 ### 1단계 · FTP 바이너리 전송
+
+**[FTP 클라이언트 → 패키징 서버 · `{{SERVER_ACCOUNT}}`]**
 
 | 파일 | 장비 | FTP 계정 | 폴더 |
 |---|---|---|---|
@@ -359,9 +492,16 @@ layout=simple
 
 ### 2단계 · 업데이트 준비와 재시작
 
+**[Windows PC · {{WINDOWS_ACCOUNTS}}]**
+
+> [!IMPORTANT]
+> 트레이의 준비 완료를 확인한 뒤 완전 종료하고 같은 바로가기로 다시 시작하세요.
+
 등록 사용자로 로그인하고 기존 바로가기를 엽니다. 트레이 **새 버전 확인**을 눌러 준비 완료를 확인하고 **완전 종료**를 선택합니다. 같은 바로가기로 다시 시작하세요.
 
 ### 3단계 · 업데이트 확인
+
+**[Windows PC · {{WINDOWS_ACCOUNTS}}]**
 
 진행 순서 **{{WINDOWS_DEVICES}}**. 등록 계정으로 다시 연 런처의 메인 화면에서 **업데이트 확인**을 누릅니다. 트레이의 같은 버튼도 사용할 수 있습니다. 새 버전으로 처음 시작했을 때 안내가 보이면 그 자리에서 버튼을 누르세요.
 
@@ -371,15 +511,21 @@ layout=simple
 
 ## 6. 런처 Windows 처음 세팅
 
+> 🟨 **Windows PC · {{WINDOWS_ACCOUNTS}} 및 공용 폴더 관리자 · 신규 배치 · 등록 · 첫 실행**
+
 실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 ### 1단계 · FTP 바이너리 전송
+
+**[FTP 클라이언트 → Windows PC · {{WINDOWS_ACCOUNTS}}]**
 
 전송 담당자는 `launcher-win-x64.zip`, 독립 `prepare-launcher-folder.ps1`, `company-enrollment.json`을 등록 사용자만 쓰는 반입 폴더에 FTP 바이너리로 전달합니다.
 
 {{WINDOWS_FTP}}
 
 ### 2단계 · 값 세팅과 승인 도구 확인
+
+**[Windows PC · {{WINDOWS_ACCOUNTS}}]**
 
 등록 사용자로 Windows PowerShell 5.1을 엽니다. 해당 PC의 값 블록에서 반입 폴더·새 배치 경로·등록 계정을 확인하세요. 관리자와 공유할 경로는 입력하기 전에 승인받습니다. 일반 설치는 이 창에서 4단계로 이어갑니다.
 
@@ -424,6 +570,11 @@ $UedtPrepare = & {
 
 ### 3단계 · 공용 폴더 권한 준비
 
+**[Windows PC · 관리자]**
+
+> [!WARNING]
+> 공용 폴더 권한 준비는 관리자 창에서 실행하세요.
+
 공용 폴더가 필요한 장비에서만 관리자가 관리자 PowerShell 5.1을 엽니다. 2단계 값 블록의 `Upload`에는 승인 파일이 있는 절대 경로를, `Account`에는 실제 등록 계정을 지정하세요. 같은 창에서 2단계 해시 확인 뒤 아래 명령을 실행합니다. 권한 확인 성공 후 관리자 창을 닫고 등록 사용자 창으로 돌아갑니다.
 
 ```powershell
@@ -431,6 +582,11 @@ $UedtPrepare = & {
 ```
 
 ### 4단계 · 등록 사용자로 배치하고 시작
+
+**[Windows PC · {{WINDOWS_ACCOUNTS}}]**
+
+> [!IMPORTANT]
+> 관리자 준비를 마쳤다면 등록 사용자 창으로 돌아가세요.
 
 등록 사용자의 PowerShell 5.1에서 2단계를 실행한 뒤 아래 블록으로 승인 ZIP에서 일반 런처를 배치합니다. 이 블록은 승인 버전·커밋, 실행 파일 경로·해시를 배치 폴더에 함께 기록합니다. 공용 경로는 관리자가 준비한 빈 폴더를 사용합니다. 성공하면 다음 블록으로 런처를 시작하세요.
 
@@ -444,6 +600,8 @@ $UedtPrepare = & {
 
 ### 5단계 · PC 등록과 첫 실행
 
+**[Windows PC · {{WINDOWS_ACCOUNTS}}]**
+
 **이 PC 등록**에서 배포 대상과 출처를 확인합니다. 운영자가 배정한 고유 PC 이름으로 요청을 만든 뒤 **공개 요청 파일 만들기**에서 나온 .enroll.json 한 개를 운영자에게 전달합니다.
 
 서버 운영자가 [4장 4단계](#4단계--서버에서-등록-승인)로 승인하면 같은 Windows 계정에서 **전달 후 등록 확인**을 누릅니다. 등록 완료와 새 바로가기를 확인하세요. 키와 설정은 현재 사용자의 LocalAppData에 보존됩니다.
@@ -453,6 +611,10 @@ $UedtPrepare = & {
 Windows 로그인 때 자동으로 런처를 시작하려면 같은 사용자로 **Win+R**에서 `shell:startup`을 열고 등록이 만든 바로가기를 복사합니다. 설치된 DT 앱은 프로그램 화면에서 직접 업데이트하고 실행합니다.
 
 ## 7. 주의사항
+
+> 🟫 **패키징 서버 · Linux PC · Windows PC · `{{SERVER_ACCOUNT}}` / `{{LINUX_ACCOUNT}}` / {{WINDOWS_ACCOUNTS}} · 로그 정리와 Windows 지원 확인**
+
+{{BOTH_LINUX_LOGINS}}
 
 - 실행 창에서 실패를 보면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 - 로그를 전달하려면 결과에 표시된 `.share.log` 내용을 확인하고 승인된 전달 채널을 사용하세요. 특수 형식으로 반복된 비밀값 일부가 남을 수 있으므로 전달 전에 키·토큰·비밀번호를 한 번 더 확인하세요.
@@ -466,6 +628,13 @@ Windows 로그인 때 자동으로 런처를 시작하려면 같은 사용자로
 
 ### 1단계 · 로그 정리
 
+**[패키징 서버 · Linux PC · Windows PC · `{{SERVER_ACCOUNT}}` / `{{LINUX_ACCOUNT}}` / {{WINDOWS_ACCOUNTS}}]**
+
+> [!CAUTION]
+> 삭제를 실행하기 전에 표시된 대상과 용량을 확인하세요.
+
+{{BOTH_LINUX_LOGINS}}
+
 Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 세팅을 실행한 뒤 다음 블록을 실행합니다. 대상과 용량을 읽고 삭제할 때만 `y`를 입력하세요.
 
 ```bash
@@ -476,6 +645,8 @@ Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 �
 
 ### 2단계 · 부록 — Windows 지원 확인
 
+**[Windows PC · {{WINDOWS_ACCOUNTS}}]**
+
 지원 담당자가 정밀 확인을 요청한 Windows PC에서 등록 사용자 Windows PowerShell 5.1을 사용합니다. 승인 활성 EXE와 등록 설정의 절대 경로를 각각 `$active`, `$config`에, 승인 버전과 전체 커밋을 `$version`, `$commit`에 지정한 뒤 한 줄을 실행합니다. 결과의 슬롯과 온라인 상태, 지원 ID, 종료 코드를 전달하세요.
 
 ```powershell
@@ -484,11 +655,19 @@ Linux 런처 로그를 정리하려면 같은 등록 계정에서 3장의 값 �
 
 ## 8. 3D 앱 패키지 올리기와 등록
 
+> ⬛ **패키징 서버 · 개발 PC · 등록 PC · `{{SERVER_ACCOUNT}}` 및 해당 PC 사용자 · FTP 반입 · 승인 · 권장판 지정**
+
+{{SERVER_LOGIN}}
+
 > ⚠️ SSH 접속마다 값 세팅 블록부터.
 
 실패하면 `===== 오류`부터 `===== 끝 =====`까지 복사해서 전달하세요.
 
 ### 1단계 · 값 세팅과 FTP 반입
+
+**[패키징 서버 및 개발 PC · `{{SERVER_ACCOUNT}}` 및 개발 사용자]**
+
+{{SERVER_LOGIN}}
 
 **패키징 서버 / `{{SERVER_ACCOUNT}}`의 비root SSH Bash.** 새 반입마다 이 블록 전체를 실행합니다. 프로젝트 ID, 환경, 채널, 앱 버전, 플랫폼을 개발자가 준비한 `release.json`에 맞추고 이번에만 사용할 FTP 폴더명을 지정합니다. 이후 확인과 복구까지 같은 SSH 세션을 사용합니다. `OK stage=values`의 로그에 적힌 대상과 경로를 확인하세요. 이 절차는 해당 세션의 보호된 홈 폴더에 작업 기록을 남깁니다. 세션이 끊기면 기존 단계 로그와 서버 작업 상태를 운영 책임자와 대조한 뒤 이어갈 방법을 정합니다.
 
@@ -535,6 +714,13 @@ FTP 클라이언트에서 **바이너리**를 선택하고 패키징 서버에 `
 
 ### 2단계 · 접수
 
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!IMPORTANT]
+> FTP 전송이 끝난 폴더와 승인 ZIP의 SHA-256을 확인한 뒤 접수하세요.
+
+{{SERVER_LOGIN}}
+
 이번 전송 완료 내역에서 폴더명을 확인하고 개발자가 승인 전달한 `release.json`의 `packageSha256`을 준비합니다. 확인 입력은 **`접수 폴더명 SHA-256`**입니다. 첫 단어 `접수`도 함께 입력하세요. 폴더명과 64자리 해시를 지금 받은 값으로 입력하세요. 예시 폴더명은 `upload-demo-city-2.4.0-prod-stable-linux-x64`입니다.
 
 ```bash
@@ -551,6 +737,13 @@ IFS= read -r -p '접수 폴더명 SHA-256 입력: ' package_answer || package_an
 
 ### 3단계 · 승인과 정확한 버전 확인
 
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!IMPORTANT]
+> 접수한 작업 ID와 같은지 확인한 뒤 승인하세요.
+
+{{SERVER_LOGIN}}
+
 운영 책임자의 게시 승인을 받은 뒤 이번 접수 로그의 `jobId`를 입력합니다. 입력과 기록이 일치하고 서버 스냅샷의 대상과 실제 ZIP 해시도 일치할 때만 이번 `jobId`를 승인합니다.
 
 ```bash
@@ -566,6 +759,13 @@ IFS= read -r -p '접수 로그의 jobId: ' package_answer || package_answer=
 승격 전 개발자는 해당 트랙 권한이 있는 Developer 런처에서 방금 게시한 정확한 버전을 선택해 설치·실행합니다. 앱의 첫 화면, 필수 동작과 종료를 확인하고 실제 결과를 운영자에게 전달합니다.
 
 ### 4단계 · 권장판 지정
+
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!WARNING]
+> 현재 권장판을 기록하고 대상 릴리스를 확인한 뒤 승격하세요.
+
+{{SERVER_LOGIN}}
 
 ```bash
 {{PACKAGE_PREVIEW}}
@@ -587,6 +787,10 @@ IFS= read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_answe
 
 ### 5단계 · 서버와 등록 PC에서 확인
 
+**[패키징 서버 → 등록 PC · `{{SERVER_ACCOUNT}}` → 해당 PC 등록 사용자]**
+
+{{SERVER_LOGIN}}
+
 ```bash
 {{PACKAGE_VERIFY}}
 ```
@@ -596,6 +800,13 @@ IFS= read -r -p '확인한 릴리스 ID를 승격 뒤에 입력: ' package_answe
 등록 PC 담당자는 해당 트랙 접근 권한이 있는 {{VERSION}} 런처에서 프로젝트 목록을 새로 읽고 권장 버전이 앱 버전과 일치하는지 확인합니다. 앱을 정상 종료한 상태에서 설치 또는 업데이트하고 실행합니다. 내려받는 시간은 패키지 크기와 전송 속도에 따라 달라집니다. 성공 시 설치·실행 결과와 로그 경로를 기록합니다. 권장판이 보이지 않거나 설치에 실패하면 PC의 프로젝트·환경·채널·플랫폼과 연결 진단의 등록 권한, 설치 결과와 로그 경로를 확인합니다.
 
 ### 6단계 · 문제가 있을 때 이전 권장판 복구
+
+**[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
+
+> [!CAUTION]
+> 운영 책임자가 승인하고 이전 권장판과 현재 revision을 확인한 뒤 복구하세요.
+
+{{SERVER_LOGIN}}
 
 운영 책임자가 복구를 승인하면 같은 SSH 세션에서 아래 조회를 실행합니다. 4단계에서 기록한 이전 `recommendedRelease`가 있어야 하고, 서버의 현재 권장판과 revision은 이번 승격 결과와 일치해야 합니다. 이미 다른 승격이 있었거나 이전 권장판이 없으면 작업을 중단하고 운영 책임자에게 인계합니다.
 
@@ -622,6 +833,10 @@ IFS= read -r -p '복구 뒤에 이전 릴리스 ID 입력: ' package_answer || p
 `OK stage=verify log=…`의 overview에서 이전 버전이 권장판인지 확인합니다. 등록 PC의 목록을 새로 읽어 같은 이전 버전이 보이는지 확인하세요. 이 작업은 서버 권장판을 바꿉니다. 이미 설치된 PC는 운영 책임자의 안내에 따라 확인합니다.
 
 ## 9. 부록 · Linux 운영 명령 요약
+
+> ⬜ **패키징 서버 · Linux PC · `{{SERVER_ACCOUNT}}` / `{{LINUX_ACCOUNT}}` · 실행 위치별 운영 명령 찾기**
+
+{{BOTH_LINUX_LOGINS}}
 
 {{LINUX_COMMANDS_SUMMARY}}
 

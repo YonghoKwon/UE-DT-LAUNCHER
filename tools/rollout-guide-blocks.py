@@ -20,11 +20,8 @@ def server_step(operation, args, tool_directory, tool_hash, manifest_hash, versi
     values_required = operation in {"preflight", "apply", "verify", "rollback", "stage-launchers"}
     script = r"""(
   tool={directory}; fail() {{ local share; share=$(umask 077; mktemp -- /tmp/uedt-guide.XXXXXXXX.share.log) && printf '%s\n' "$3" >"$share" || share='전달용 로그를 기록할 수 없습니다.'; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' "단계: $1   종료 코드: $2" "원인: $3" "로그: $share" '===== 끝 =====' >&2; exit "$2"; }}{values_guard}
-  if [[ -d $tool && ! -L $tool && -O $tool && -f $tool/rollout-guide.py && ! -L $tool/rollout-guide.py ]] && (cd -- "$tool" && printf '%s  rollout-guide.py\n' '{sha}' | sha256sum --strict --check --status); then
-    {call}
-  else
-    fail prepare 1 '1장 2단계에서 승인 도구를 준비하세요.'
-  fi
+  if [[ -d $tool && ! -L $tool && -O $tool && -f $tool/rollout-guide.py && ! -L $tool/rollout-guide.py ]] && (cd -- "$tool" && printf '%s  rollout-guide.py\n' '{sha}' | sha256sum --strict --check --status)
+  then {call}; else fail prepare 1 '1장 2단계에서 승인 도구를 준비하세요.'; fi
 ) && :"""
     values_guard = (''' ; [[ -f "$HOME/uedt-server-values.json" && ! -L "$HOME/uedt-server-values.json" ]] || fail values 2 '값 세팅 블록부터 실행' '''
                     if values_required else "")
@@ -72,8 +69,7 @@ def linux_guide_steps(version, commit, hashes, site):
 
     def invoke(operation, args=""):
         return r"""(
-  set -o pipefail
-  script=$(printf '%s' "${{linux_guide_payload:-}}" | base64 -d | gzip -dc 2>/dev/null); hash=$(printf '%s\n' "$script" | sha256sum)
+  set -o pipefail; script=$(printf '%s' "${{linux_guide_payload:-}}" | base64 -d | gzip -dc 2>/dev/null); hash=$(printf '%s\n' "$script" | sha256sum)
   if [[ ${{hash%% *}} == {sha} ]]; then env -u BASH_ENV bash -c "$script" uedt-linux {operation}{args}
   else reason='3장 값 세팅 블록부터 실행하세요.'; share=$(umask 077; mktemp -- /tmp/uedt-linux-values.XXXXXXXX.share.log) && printf '%s\n' "$reason" >"$share"; printf '%s\n' '===== 오류 (이 부분을 복사해서 전달) =====' '단계: values   종료 코드: 2' "원인: $reason" "로그: ${{share:--}}" '===== 끝 =====' >&2; exit 2; fi
 ) && :""".format(sha=checksum, operation=operation, args=args)

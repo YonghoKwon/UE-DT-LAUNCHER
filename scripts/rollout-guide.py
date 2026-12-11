@@ -85,30 +85,51 @@ def write_values(home, account, tool, version, sha, previous, expected_account, 
 def stage_launchers(home, inbox, *inputs):
     upload = home / "uedt-upload"
     require(upload.is_dir() and upload.resolve() == upload and upload.stat().st_uid == os.getuid()
-            and not upload.stat().st_mode & 0o022, "홈의 FTP 반입 경로와 권한을 확인하세요.")
+            and not upload.stat().st_mode & 0o022,
+            "홈의 ~/uedt-upload를 확인하고 서버 번들(ue-dt-server-rhel84.tar.gz)과 .sha256 두 파일을 올리세요.")
     ftp = Path(inbox)
     require(ftp.is_absolute(), "값 세팅 블록의 FTP 절대 경로를 확인하세요.")
+    packages = {}
     for value in inputs:
         directory, name, sha = value.split(":")
-        require(Path(directory).name == directory and Path(name).name == name and name not in (".", ".."),
+        require(Path(directory).name == directory and Path(name).name == name
+                and directory not in (".", "..") and name not in (".", ".."),
                 "승인 반입 파일 이름을 확인하세요.")
-        source = ftp / directory / name
-        target = upload / name
-        if not os.path.lexists(target):
-            require(source.resolve() == source and source.is_file(), "FTP 파일을 확인하세요 · " + str(source))
-            with tempfile.NamedTemporaryFile(prefix=".stage.", dir=str(upload)) as stream:
-                with source.open("rb") as incoming:
-                    shutil.copyfileobj(incoming, stream)
-                stream.flush()
-                require(digest(Path(stream.name)) == sha, "FTP 파일 해시가 다릅니다 · " + name)
-                try:
-                    os.link(stream.name, str(target))
-                except FileExistsError:
-                    pass
-        info = target.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
-                and digest(target) == sha, "기존 파일을 확인하세요 · " + str(target))
-        print("{}  {}".format(sha, name))
+        packages.setdefault(ftp / directory, []).append((name, sha))
+    missing = [(folder, files) for folder, files in packages.items()
+               if not all((folder / name).is_file() and (folder / name).resolve() == folder / name for name, _ in files)]
+    if missing:
+        instructions = ["아래 폴더가 없으면 만든 뒤 런처 파일을 FTP 바이너리로 올리세요. "
+                        "1장 2단계 사본 준비 블록을 다시 실행하세요. "
+                        "~/uedt-upload의 파일은 그대로 두세요."]
+        for folder, files in missing:
+            instructions.extend(("업로드 폴더 · {}/".format(folder),
+                                 "파일 2개 · " + ", ".join(name for name, _ in files)))
+        raise ValueError("\n".join(instructions))
+    for folder, files in packages.items():
+        for name, sha in files:
+            stage_launcher(folder / name, upload / name, sha)
+
+
+def stage_launcher(source, target, sha):
+    name = source.name
+    mismatch = "FTP 파일 해시가 다릅니다 · " + str(source)
+    if os.path.lexists(target):
+        require(digest(source) == sha, mismatch)
+    else:
+        with tempfile.NamedTemporaryFile(prefix=".stage.", dir=str(target.parent)) as stream:
+            with source.open("rb") as incoming:
+                shutil.copyfileobj(incoming, stream)
+            stream.flush()
+            require(digest(Path(stream.name)) == sha, mismatch)
+            try:
+                os.link(stream.name, str(target))
+            except FileExistsError:
+                pass
+    info = target.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
+            and digest(target) == sha, "기존 파일을 확인하세요 · " + str(target))
+    print("{}  {}".format(sha, name))
 
 
 def initial_setup(home, update, phase, version, sha, log_stream, bundle_manifest, archive=""):
@@ -201,6 +222,12 @@ def main():
         if rc:
             return report(label, rc if rc > 0 else 128 - rc, log)
     except (Exception, KeyboardInterrupt) as error:
+        if stage == "stage-launchers" and log is not None and isinstance(error, ValueError):
+            try:
+                with log.open("a", encoding="utf-8") as stream:
+                    print(str(error), file=stream)
+            except OSError:
+                pass
         return report(label, 130 if isinstance(error, KeyboardInterrupt) else 1, log, reason=str(error))
     print("OK stage={} log={}".format(label, log))
     return 0
