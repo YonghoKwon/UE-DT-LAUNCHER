@@ -11,6 +11,11 @@ public sealed partial class MainWindow
     private bool _usedWindowsFirstLaunch;
     private bool _windowsFirstLaunchOpen;
 
+    private sealed record EnrollmentProfileChoice(string FullPath)
+    {
+        public override string ToString() => Path.GetFileName(FullPath);
+    }
+
     private bool CanRunWindowsFirstLaunch
     {
         get
@@ -77,7 +82,7 @@ public sealed partial class MainWindow
                 });
                 if (files.SingleOrDefault()?.TryGetLocalPath() is { } path)
                 {
-                    profiles.ItemsSource = new[] { path };
+                    profiles.ItemsSource = new[] { new EnrollmentProfileChoice(path) };
                     profiles.IsVisible = true;
                     profiles.SelectedIndex = 0;
                 }
@@ -89,12 +94,17 @@ public sealed partial class MainWindow
         }, 40), "first-launch-choose-profile", "프로필 파일 선택");
         var next = Identify(PrimaryButton("등록 계속", (_, _) =>
         {
-            if (profiles.SelectedItem is not string path) return;
-            selected = path;
+            if (profiles.SelectedItem is not EnrollmentProfileChoice choice) return;
+            selected = choice.FullPath;
             dialog!.Close();
         }, 40), "first-launch-register", "등록 계속");
         next.IsEnabled = choose.IsEnabled = false;
-        profiles.SelectionChanged += (_, _) => next.IsEnabled = profiles.SelectedItem is string;
+        profiles.SelectionChanged += (_, _) =>
+        {
+            var choice = profiles.SelectedItem as EnrollmentProfileChoice;
+            next.IsEnabled = choice is not null;
+            ToolTip.SetTip(profiles, choice?.FullPath);
+        };
         var close = SecondaryButton("나중에", (_, _) => dialog!.Close(), 40);
         dialog = AccessibleDialog("Windows 런처 처음 설정", new StackPanel
         {
@@ -110,7 +120,7 @@ public sealed partial class MainWindow
                 var remembered = WindowsFirstLaunch.RememberedProfile(config);
                 var candidates = remembered is not null && File.Exists(remembered) ? new[] { remembered } :
                     Directory.GetFiles(root, "company-enrollment*.json").Order(StringComparer.OrdinalIgnoreCase).ToArray();
-                profiles.ItemsSource = candidates;
+                profiles.ItemsSource = candidates.Select(path => new EnrollmentProfileChoice(path)).ToArray();
                 profiles.IsVisible = candidates.Length > 0;
                 profiles.SelectedIndex = candidates.Length == 1 ? 0 : -1;
                 status.Text = candidates.Length switch
