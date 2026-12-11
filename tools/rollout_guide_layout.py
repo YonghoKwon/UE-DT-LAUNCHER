@@ -13,12 +13,16 @@ COPY = {"bash", "powershell"}
 CONTENTS = "<!-- contents:begin -->\n<!-- contents:end -->"
 CONTENTS_SECTION = re.compile(r"<!-- contents:begin -->\n.*?<!-- contents:end -->", re.S)
 LABEL = re.compile(r"\*\*(?:\d+장 \d+단계 · 블록 \d+/\d+|출력 예시)\*\*")
+ROLE = re.compile(r"\*\*\[.+ · .+\]\*\*")
+BANNER = re.compile(r"> (\S+) \*\*.+ · .+ · .+\*\*")
+LOGIN = re.compile(r"su - [a-z_][a-z0-9_.-]{0,63}")
 
 
 def format_guide(guide):
     lines = guide.splitlines()
     chapter = step = fence = None
     headings = []
+    icons = set()
     blocks = {}
     for index, line in enumerate(lines):
         marker = FENCE.fullmatch(line)
@@ -29,8 +33,14 @@ def format_guide(guide):
         if match := CHAPTER.fullmatch(line):
             chapter, step = match[1], None
             headings.append(line[3:])
+            banner = BANNER.fullmatch(lines[index + 2]) if len(lines) > index + 2 else None
+            if not banner or banner[1] in icons:
+                raise ValueError("Guide chapters need a distinct icon and device, account and task banner: " + line)
+            icons.add(banner[1])
         elif match := STEP.fullmatch(line):
             step = match[1]
+            if len(lines) <= index + 2 or not ROLE.fullmatch(lines[index + 2]):
+                raise ValueError("Guide step is missing its device and account: " + line)
         elif marker:
             fence = marker[1]
             if marker[2] in COPY:
@@ -39,6 +49,11 @@ def format_guide(guide):
                 blocks[index] = (chapter, step)
             elif marker[2] == "text":
                 blocks[index] = None
+            elif marker[2] == "sh":
+                if chapter in {None, "5", "6"} or len(lines) <= index + 2 or not (
+                        LOGIN.fullmatch(lines[index + 1]) and lines[index + 2] == fence
+                        and index >= 2 and "`id -un`" in lines[index - 2]):
+                    raise ValueError("Login must be a standalone command with a same-account check")
             else:
                 raise ValueError("Unknown guide fence at line {}".format(index + 1))
         elif LABEL.fullmatch(line):

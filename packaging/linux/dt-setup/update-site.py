@@ -529,7 +529,10 @@ class SiteUpdate:
         previous_version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
         require(re.fullmatch(VERSION, previous_version), "현재 버전 형식을 확인하세요.")
         if self.args.site_values is not None:
-            require(previous_version == self.args.previous_version, "현재 서버가 지정한 직전 버전과 다릅니다.")
+            require(previous_version == self.args.previous_version,
+                    "직전 버전이 다릅니다 (현재 서버 {}, 지정 {}). 대상 서버와 반영 승인을 확인한 뒤 "
+                    "1장 2단계 값 세팅 블록의 previous_version을 수정하고 다시 실행하세요.".format(
+                        previous_version, self.args.previous_version))
         if self.args.previous_config is not None:
             selected = self.args.previous_config
             require(self.matches_previous_config(selected, previous),

@@ -21,7 +21,7 @@ FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>`{3,}|~{3,})[ \t]*(?P<info>\S*)
 PS_CONTINUATION = re.compile(r"^\s*(?:catch|finally|elseif|else)\b", re.IGNORECASE)
 PS_PROMPT = re.compile(r"\b(?:Read-Host|Get-Credential)\b|^\s*(?:runas(?:\.exe)?|ssh(?:\.exe)?)\s", re.IGNORECASE)
 BASH_PROMPT = re.compile(
-    r"^\s*ssh\s"
+    r"^\s*(?:ssh|su)\s"
     r"|\s(?:key-backup|key-verify|key-restore)\s+--|^\s*\S*uedt-revoke-pc\s"
     r"|\bupdate-site\.py[\"']?\s+(?:apply|rollback)\b"
     r"|^\s*(?:\w+=\S+\s+)?\S+\s+(?:run\s+--(?!help\b)|console\s+--config)"

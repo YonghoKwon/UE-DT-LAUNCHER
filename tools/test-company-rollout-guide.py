@@ -30,7 +30,8 @@ from operator_error_assertions import assert_secret_absent, operator_error
 configure_console()
 guide = import_module("render-company-rollout")
 checksums = import_module("write-release-checksums")
-VERSION = "1.2.0"
+VERSION = "1.2.1"
+PREVIOUS = "1.2.0"
 COMMIT = "a" * 40
 LINUX_APPENDIX = "## 9. 부록 · Linux 운영 명령 요약\n\n"
 
@@ -137,24 +138,37 @@ def linux_payload(document):
     return gzip.decompress(base64.b64decode(encoded)).decode("utf-8")
 
 
-def check_navigation(document):
+def check_navigation(document, server, linux):
     headings = re.findall(r"^## (\d+\. .+)$", document, re.M)
     contents = re.search(r"<!-- contents:begin -->\n(.*?)\n<!-- contents:end -->", document, re.S)[1]
     assert re.findall(r"^\- \[(.*?)\]\(#(.*?)\)$", contents, re.M) == [
         (heading, heading_slug(heading)) for heading in headings
     ]
-    assert document.index(contents) < document.index("<!-- assets:begin -->")
+    assert document.index("## 이전 반영과 달라진 점") < document.index(contents) < document.index("<!-- assets:begin -->")
+    chapters = re.split(r"^## \d+\. .+\n\n", document, flags=re.M)[1:]
+    expected_logins = [
+        [(server,)] * 7, [(server,)] * 5, [(linux,)] * 4,
+        [(linux,)] * 4 + [(server,), (linux,), (linux,)],
+        [()] * 4, [()] * 6, [(server, linux), (server, linux), ()],
+        [(server,)] * 7, [(server, linux), (server,), (linux,), (server, linux)],
+    ]
+    assert [[tuple(re.findall(r"^```sh\nsu - (\S+)\n```$", section, re.M))
+             for section in re.split(r"^### \d+단계 · .+\n\n", chapter, flags=re.M)]
+            for chapter in chapters] == expected_logins
     original = "**1장 2단계 · 블록 1/3**"
     assert original in document
     assert "**출력 예시**\n\n```text\nOK stage=prepare log=" in document
+    role = re.search(r"^\*\*\[.+\]\*\*$", document, re.M)[0]
     for altered in (document.replace(original, "**1장 2단계 · 블록 2/3**", 1),
-                    document.replace(contents, "\n".join(reversed(contents.splitlines())), 1)):
+                    document.replace(contents, "\n".join(reversed(contents.splitlines())), 1),
+                    document.replace(role, "", 1), document.replace("🟩", "🟦", 1),
+                    document.replace("su - " + server, "su - " + server + "\necho unsafe", 1)):
         try:
             guide.check_layout(altered)
         except ValueError:
             pass
         else:
-            raise AssertionError("Invalid numbering or chapter order passed guide validation")
+            raise AssertionError("Invalid guide layout passed validation")
 
 
 def check_block_lengths(document):
@@ -164,9 +178,9 @@ def check_block_lengths(document):
 
     bootstrap, values, *server_update = lengths(1, "bash")
     assert 35 <= bootstrap <= 60 and 8 <= values <= 15
-    assert all(1 <= count <= 8 for count in server_update + lengths(2, "bash"))
+    assert all(1 <= count <= 5 for count in server_update + lengths(2, "bash"))
     linux_values, linux_update = lengths(3, "bash")
-    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 8
+    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5
     linux_values, linux_install, *linux_rest = lengths(4, "bash")
     assert linux_values <= 8 and 25 <= linux_install <= 45
     assert 1 <= linux_rest[2] <= 8  # 서버의 등록 콘솔
@@ -220,6 +234,16 @@ def check_server_discovery(base):
     overrides = {"VERSIONS": versions, "OPERATOR_STATE": state, "PENDING": base / "pending",
                  "active_publish": lambda: active}
     with patch.dict(update.server_before.__func__.__globals__, overrides):
+        update.args.previous_version = "1.1.4"
+        try:
+            update.server_before()
+        except module["UpdateError"] as exc:
+            assert "현재 서버 1.1.5, 지정 1.1.4" in str(exc)
+            assert "1장 2단계 값 세팅 블록의 previous_version" in str(exc)
+            assert not saved
+        else:
+            raise AssertionError("Preflight accepted a stale previous server version")
+        update.args.previous_version = "1.1.5"
         reject(0)
         first = make_candidate("release-1.1.5")
         update.server_before()
@@ -233,6 +257,7 @@ def check_server_discovery(base):
 
 
 def check_prepare_tools(base, site_values):
+    site_values = deepcopy(site_values)
     home = base / "운영 홈"
     home.mkdir()
     site_values["server"]["archive"] = str(base / "승인 번들.tar.gz")
@@ -250,7 +275,8 @@ def check_prepare_tools(base, site_values):
         values = dict(site_values)
         for section in ("windows", "windowsPc2"):
             values[section] = dict(values[section], version=version, commit=COMMIT)
-        rendered = guide.render(version, "`fixture`", COMMIT, records, values, tool_hashes=guide.server_tool_hashes(archive),
+        rendered = guide.render(version, "`fixture`", COMMIT, records, values, previous_version="1.1.5",
+                                tool_hashes=guide.server_tool_hashes(archive),
                                 linux_setup_members=dict.fromkeys(guide.LINUX_SETUP_FILES, (1, "c" * 64)))
         commands = re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
         command, = [block for block in commands if "<<'UEDT_PREPARE'" in block]
@@ -272,6 +298,7 @@ def check_prepare_tools(base, site_values):
         for name in guide.SERVER_TOOLS:
             bundle.add(source, arcname="ue-dt-server-rhel84/" + name)
         bundle.add(manifest, arcname="ue-dt-server-rhel84/SHA256SUMS")
+    site_values["server"]["previousVersion"] = "1.1.5"
     first, target = prepare(VERSION)
     assert first.returncode == 0 and first.stdout.startswith("OK stage=prepare log="), first.stderr
     tool = target / "update-site.py"
@@ -566,6 +593,63 @@ def check_empty_home_pastes(base, guide_text):
         assert result.returncode == 0 and "PASTE-END:" in result.stdout, (block[-300:], result)
 
 
+def fixture_login_env(home, bin_dir):
+    bin_dir.mkdir()
+    shim = bin_dir / "python3"
+    shim.write_text("#!" + sys.executable + "\n" +
+                    "import os, pwd, runpy, sys\nfrom types import SimpleNamespace\n"
+                    "name = pwd.getpwuid(os.getuid()).pw_name\n"
+                    "pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.environ['HOME'], pw_name=name)\n"
+                    "sys.argv = sys.argv[3:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n", encoding="utf-8")
+    shim.chmod(0o700)
+    return dict(os.environ, HOME=str(home), PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+
+
+def check_staged_uploads(base, document, assets):
+    home = base / "stage home"
+    home.mkdir(mode=0o700)
+    upload = home / "uedt-upload"
+    upload.mkdir(mode=0o700)
+    inbox = base / "ftp-inbox"
+    files = {name: assets / name for name in (guide.SERVER, guide.SERVER + ".sha256")}
+    launchers = {path.name: path for path in assets.glob("ue-dt-launcher-{}-*-x64.*".format(VERSION))}
+    assert len(launchers) == 4
+    for path in [*files.values(), *launchers.values()]:
+        shutil.copyfile(path, upload / path.name)
+
+    chapter = document.split("## 1.", 1)[1].split("## 2.", 1)[0]
+    prepare, values, stage, *_ = re.findall(r"```bash\n(.*?)\n```", chapter, re.S)
+    env = fixture_login_env(home, base / "stage-test-bin")
+    commands = "\n".join((prepare, values, "ftp_inbox=" + shlex.quote(str(inbox)), stage))
+    paste = import_module("test-operator-errors").interactive_bash
+    output, share = paste(commands, env, "stage-launchers", 1)
+    assert "SESSION-ALIVE:1" in output and "1장 2단계 사본 준비 블록" in output
+    assert "FTP 바이너리" in output and "~/uedt-upload의 파일은 그대로 두세요" in output
+    for name, path in launchers.items():
+        assert (upload / name).read_bytes() == path.read_bytes()
+        assert name in output and name in share.read_text(encoding="utf-8")
+        assert str(inbox / name.removesuffix(".release.json").removesuffix(".zip")) + "/" in output
+        (upload / name).unlink()
+    for name, path in launchers.items():
+        folder = inbox / name.removesuffix(".release.json").removesuffix(".zip")
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, folder / name)
+    missing_sidecar = next(inbox.glob("*windows-x64/*.release.json"))
+    metadata = missing_sidecar.read_bytes()
+    missing_sidecar.unlink()
+    output, _ = paste(commands, env, "stage-launchers", 1)
+    assert str(missing_sidecar.parent) + "/" in output
+    assert set(path.name for path in upload.iterdir()) == files.keys()
+    missing_sidecar.write_bytes(metadata)
+    passed = subprocess.run(["bash", "-ec", commands + '\nprintf "SESSION-ALIVE:%s\\n" "$?"'],
+                            env=env, capture_output=True, encoding="utf-8", timeout=20)
+    assert passed.returncode == 0 and "OK stage=stage-launchers" in passed.stdout, passed
+    assert passed.stdout.endswith("SESSION-ALIVE:0\n")
+    assert {path.name for path in upload.iterdir()} == (files.keys() | launchers.keys())
+    for name, path in (files | launchers).items():
+        assert (upload / name).read_bytes() == path.read_bytes()
+
+
 def check_package_failures(base, blocks):
     # Substitute only the deployment dependency and login-home lookup. The
     # generated Bash, bundle manifest validation and error handling still run.
@@ -583,15 +667,7 @@ def check_package_failures(base, blocks):
         encoding="ascii", newline="\n")
     for file in tool.iterdir():
         file.chmod(0o600)
-    bin_dir = base / "package-test-bin"
-    bin_dir.mkdir()
-    shim = bin_dir / "python3"
-    shim.write_text("#!" + sys.executable + "\n" +
-                    "import os, pwd, runpy, sys\nfrom types import SimpleNamespace\n"
-                    "pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.environ['HOME'], pw_name='test')\n"
-                    "sys.argv = sys.argv[3:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n", encoding="utf-8")
-    shim.chmod(0o700)
-    env = dict(os.environ, HOME=str(home), PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+    env = fixture_login_env(home, base / "package-test-bin")
     stage_blocks = [block for block in blocks if 'rollout-guide.py" package-' in block]
     for command in stage_blocks:
         match = re.search(r'rollout-guide\.py" package-([a-z-]+) ([a-f0-9]{64})', command)
@@ -729,7 +805,9 @@ def main():
         args = [sys.executable, guide.__file__, str(assets), VERSION, COMMIT,
                 "--tag", "fixture-company-rollout-unpublished", "--public-output", str(base / "public")]
 
-        def run(*extra, rc=0, diagnostic=None):
+        def run(*extra, rc=0, diagnostic=None, company_version=PREVIOUS):
+            if "--site-values" in extra and company_version is not None:
+                extra = (*extra, "--company-previous-server-version", company_version)
             result = subprocess.run([*args, *map(str, extra)], capture_output=True)
             assert result.returncode == rc, result.stderr
             if diagnostic:
@@ -741,7 +819,7 @@ def main():
         private = base / "private"
         staging = base / "private-staging"
         site_values = {"schemaVersion": 1,
-            "server": {"account": "serverfixture", "previousVersion": "1.1.5",
+            "server": {"account": "serverfixture", "previousVersion": PREVIOUS,
                        "archive": "/home/serverfixture/pack age.tar.gz", "previousConfig": "/approved/직전 값.conf"},
             "linux": {"account": "linuxfixture", "launcher": "/home/linuxfixture/UeDtLauncher",
                       "config": "/home/linuxfixture/launcher.config.json"},
@@ -751,7 +829,29 @@ def main():
                            "config": r"C:\DT-pc2\launcher.config.json"},
             "transfer": {"serverInbox": "/example/inbox/<package>",
                          "windowsPc1Zip": r"D:\private-drop\launcher-win-x64.zip",
-                         "windowsPc2Zip": r"E:\private-drop\launcher-win-x64.zip"}}
+                         "windowsPc2Zip": r"E:\private-drop\launcher-win-x64.zip",
+                         "linuxStreamingPath": "/srv/fixture-streaming",
+                         "linuxStreamingGroup": "fixture-stream"}}
+        write_json(site, site_values)
+        company_inputs = ("--site-values", site, "--private-output", private, "--private-staging", staging)
+        for current in (None, "9.0.0", VERSION):
+            run(*company_inputs, rc=1, diagnostic="--company-previous-server-version", company_version=current)
+            assert not output.exists() and not staging.exists()
+        stale_site = deepcopy(site_values)
+        stale_site["server"]["previousVersion"] = "1.1.7"
+        write_json(site, stale_site)
+        run(*company_inputs, rc=1, diagnostic="server.previousVersion (1.1.7)을 대상 서버에서 확인한 1.2.0")
+        assert not output.exists() and not staging.exists()
+        run(*company_inputs, company_version="1.1.7")
+        assert "previous_version=1.1.7" in (staging / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
+        assert "previous_version=1.2.0" in output.read_text(encoding="utf-8")
+        (staging / guide.guide_name(VERSION, private=True)).unlink()
+        staging.rmdir()
+        output.unlink()
+        del stale_site["server"]["previousVersion"]
+        write_json(site, stale_site)
+        run(*company_inputs, rc=1, diagnostic="server.previousVersion")
+        assert not output.exists() and not staging.exists()
         write_json(site, site_values)
         run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
         assert not output.exists() and not staging.exists()
@@ -852,6 +952,7 @@ def main():
             check_legacy_slot_confirmation(base)
             check_linux_blocks(base, public, assets)
             check_empty_home_pastes(base, public)
+            check_staged_uploads(base, public, assets)
         if os.name == "nt":
             check_windows_blocks(base, public, assets)
         private_name = guide.guide_name(VERSION, private=True)
@@ -864,7 +965,7 @@ def main():
                 command, = [block for block in server_blocks if 'rollout-guide.py" ' + operation + ' ' in block]
                 assert 'tool="$HOME/uedt-tools-{}-{}"'.format(VERSION, server_hash) in command
                 assert '"$HOME/uedt-server-values.json"' in command
-                assert len(command.splitlines()) <= 8
+                assert len(command.splitlines()) <= 5
                 if os.name != "nt":
                     missing = subprocess.run(["bash", "-ec", command + '\nprintf "still here: %s\\n" "$?"'],
                                              capture_output=True, encoding="utf-8",
@@ -873,10 +974,11 @@ def main():
                     assert "값 세팅 블록부터 실행" in missing.stderr and not any(empty_server_home.iterdir()), missing
                     assert "종료 코드: 2" in missing.stderr
         assert "serverfixture" in private_guide
-        assert all(value not in public for value in (
-            "serverfixture", "linuxfixture", "/example/inbox/", "private-drop", "fixture-pc2",
-            "/approved/직전 값.conf", r"E:\Shared DT",
-        ))
+        private_fields = [value for section, fields in site_values.items() if section != "schemaVersion"
+                          for key, value in fields.items() if key != "previousVersion"]
+        for value in (*private_fields, "/example/inbox/", "private-drop", r"E:\Shared DT"):
+            assert value not in public
+            assert base64.b64encode(value.encode("utf-8")).decode("ascii") not in public
         assert [path.name for path in staging.iterdir()] == [private_name]
         assert all("여기에 입력" not in document for document in (public, private_guide)) and "fixture-pc2" in private_guide
         checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
@@ -885,15 +987,19 @@ def main():
                               manual, re.S)
         manual_url = "https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{}/docs/operations/linux-commands.md".format(COMMIT)
         assert 10 <= len(re.findall(r"^\| (?:서버|PC) · ", summary, re.M)) <= 20
-        for document in (public, private_guide):
+        for document, server, linux in ((public, "uedt-operator", "uedt-client"),
+                                        (private_guide, "serverfixture", "linuxfixture")):
             assert re.findall(r"^## (\d+)\.", document, re.M) == list("123456789")
-            check_navigation(document)
+            check_navigation(document, server, linux)
             check_block_lengths(document)
             procedure, appendix = document.split(LINUX_APPENDIX)
             labels = re.findall(r"^\*\*9장 \d+단계 · 블록 \d+/\d+\*\*$", appendix, re.M)
             assert labels == ["**9장 1단계 · 블록 1/1**", "**9장 2단계 · 블록 1/1**"]
             bare_appendix = re.sub(r"^\*\*9장 \d+단계 · 블록 \d+/\d+\*\*\n\n", "", appendix, flags=re.M)
-            assert bare_appendix.startswith(summary + "\n\n")
+            prefix = guide.linux_commands_summary(server, linux)
+            assert prefix in bare_appendix and bare_appendix.startswith("> ⬜ ")
+            for row in re.findall(r"^\| .+$", summary, re.M):
+                assert row in bare_appendix
             assert re.findall(r"\]\(([^)]+)\)", appendix) == [manual_url]
             assert dict(re.findall(r"^\[(linux-slot-[^\]]+)\]: #([^\s]+)$", appendix, re.M)) == {
                 "linux-slot-values": heading_slug("2단계 · 값 세팅"),
@@ -938,7 +1044,7 @@ def main():
             assert 'command("promote", *flags, "--version", parts[3], "--expected-revision",' in python
             assert 'command("overview", "--section", "projects", "--format", "json")' in python
             assert len(bash[0].splitlines()) in range(8, 16)
-            assert all(1 <= len(block.splitlines()) <= 8 for block in bash[1:])
+            assert all(1 <= len(block.splitlines()) <= 5 for block in bash[1:])
             assert "chmod go-w" in package and "client revoke" not in package
             if os.name != "nt":
                 for block in bash:
@@ -948,6 +1054,10 @@ def main():
             check_package_failures(base, package_bash_blocks(package))
         for document, inbox in ((public, "/dt/store/ftp-inbox"), (private_guide, "/example/inbox")):
             server = document.split("## 1.", 1)[1].split("## 2.", 1)[0]
+            upload = server.split("### 1단계", 1)[1].split("### 2단계", 1)[0]
+            assert upload.count("| 2개 |") == 3 and "총 6개" in upload
+            for platform in ("linux", "windows"):
+                assert "{}/ue-dt-launcher-{}-{}-x64/".format(inbox, VERSION, platform) in upload
             assert "\nftp_inbox=" + shlex.quote(inbox) + "\n" in server
             assert server.count('-x64.zip:') == 2 and server.count('-x64.release.json:') == 2
             assert 'rollout-guide.py" stage-launchers ' in server

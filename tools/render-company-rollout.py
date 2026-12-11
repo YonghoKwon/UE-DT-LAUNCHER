@@ -26,7 +26,7 @@ from rollout_guide_layout import check_layout, format_guide
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
-from site_values import OPTIONAL_FIELDS, SiteValuesError, invalid, load_site_values, unique_object
+from site_values import OPTIONAL_FIELDS, VERSION as NUMERIC_VERSION, invalid, load_site_values, unique_object
 
 
 digest = import_module("write-release-checksums").digest
@@ -43,6 +43,7 @@ PLACEHOLDER = "여기에 입력"
 TEMPLATE_FIELD = re.compile(r"\{\{([A-Z_]+)\}\}")
 SERVER_TOOLS = ("operator-error.sh", "operator_error.py", "rollout-guide.py", "rollout-package.py",
                 "site_values.py", "update-site.py")
+PUBLIC_PREVIOUS_SERVER = {"1.2.0": "1.1.7", "1.2.1": "1.2.0"}
 
 
 def guide_name(version, private=False):
@@ -59,13 +60,23 @@ def read_json(value):
     return json.loads(value, object_pairs_hook=unique_object)
 
 
-def linux_commands_summary():
+def linux_commands_summary(server, linux):
     manual = (REPO / "docs/operations/linux-commands.md").read_text(encoding="utf-8")
     start = "<!-- rollout-linux-commands:start -->\n"
     end = "\n<!-- rollout-linux-commands:end -->"
     require(manual.count(start) == manual.count(end) == 1, "Linux command summary markers are missing or duplicated.")
     summary, separator, _ = manual.partition(start)[2].partition(end)
     require(separator and summary.strip(), "Linux command summary is empty or markers are out of order.")
+    roles = {
+        "server": ("패키징 서버 · `{}`".format(server), linux_login("", server)),
+        "linux": ("Linux PC · `{}`".format(linux), linux_login("", linux)),
+        "both": ("패키징 서버 · `{}` / Linux PC · `{}`".format(server, linux),
+                 linux_login("패키징 서버", server) + "\n\n" + linux_login("Linux PC", linux)),
+    }
+    for role, (label, login) in roles.items():
+        marker = "<!-- guide-role:{} -->".format(role)
+        require(summary.count(marker) == 1, "Linux command summary needs one role marker for " + role + ".")
+        summary = summary.replace(marker, "**[{}]**\n\n{}".format(label, login), 1)
     return summary.strip()
 
 
@@ -207,8 +218,43 @@ def linux_setup_inventory(path):
         return result
 
 
-def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None):
+def previous_server_version(value, version, field):
+    require(isinstance(value, str) and re.fullmatch(NUMERIC_VERSION, value)
+            and tuple(map(int, value.split("."))) < tuple(map(int, version.split("."))),
+            "Specify a confirmed server version older than the target using " + field + ".")
+    return value
+
+
+def linux_login(device, account):
+    return ("{}`{}` 계정으로 직접 SSH 접속했거나 `id -un`이 이 계정이면 그 세션을 유지하세요. "
+            "다른 계정에서 전환할 때는 다음 한 줄만 실행합니다.\n\n"
+            "```sh\nsu - {}\n```").format(device + " · " if device else "", account, account)
+
+
+def rollout_changes(transfer_root, version, previous):
+    rows = (
+        ("1.1.7부터", "서버 번들과 해시 2개는 홈의 `uedt-upload/`에 올립니다. "
+         "런처 업데이트 4개는 <code>{}/&lt;패키지&gt;/</code>에 OS별 2개씩 올립니다. "
+         "홈의 런처 사본은 1장 2단계 도구가 만듭니다.".format(transfer_root)),
+        (version + " 반영", "서버 업데이트는 현재 활성 서버가 `{}`일 때 진행합니다. "
+         "2장의 서버 초기 세팅은 별도 절차입니다.".format(previous)),
+    )
+    return "\n".join(["## 이전 반영과 달라진 점", "", "| 적용 시점 | 달라진 작업 |", "|---|---|",
+                      *("| {} | {} |".format(*row) for row in rows)])
+
+
+def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None,
+           previous_version=None):
+    previous_version = previous_server_version(
+        PUBLIC_PREVIOUS_SERVER.get(version) if site is None and previous_version is None else previous_version,
+        version, "--company-previous-server-version" if site is not None else "--previous-server-version")
     if site is not None:
+        configured_previous = site["server"]["previousVersion"]
+        if not re.fullmatch(NUMERIC_VERSION, configured_previous):
+            raise invalid("server.previousVersion")
+        require(configured_previous == previous_version,
+                "site-values의 server.previousVersion ({})을 대상 서버에서 확인한 {}와 대조하세요.".format(
+                    configured_previous, previous_version))
         for section, values in site.items():
             if section == "schemaVersion":
                 continue
@@ -242,10 +288,6 @@ $UedtSetup = @{{
 }}
 ```""".format(upload, install, account)
         windows_setup.append("**{} 값 세팅**\n\n{}".format(label, setup_block) if site else setup_block)
-    previous = version.rsplit(".", 1)
-    previous_version = "1.1.7" if version == "1.2.0" else previous[0] + "." + str(max(0, int(previous[1]) - 1))
-    if site:
-        previous_version = site["server"]["previousVersion"]
     server_sha = records[SERVER][1]
     linux_tools_prefix = ".uedt-linux-setup-{}-{}.".format(version, records["launcher-linux-x64.zip"][1])
     tools_dir = '"$HOME/uedt-tools-{}-{}"'.format(version, server_sha)
@@ -272,6 +314,7 @@ $UedtSetup = @{{
     if transfer_inbox.count("<package>") != 1 or not transfer_inbox.endswith("/<package>"):
         raise invalid("transfer.serverInbox")
     transfer_root = transfer_inbox.rsplit("/", 1)[0]
+    transfer_display = escape(transfer_root).replace("|", "&#124;")
     update_files = []
     for platform in ("linux", "windows"):
         package = "ue-dt-launcher-{}-{}-x64".format(version, platform)
@@ -286,19 +329,22 @@ $UedtSetup = @{{
     windows_devices = " → ".join(label for label, _ in devices)
     linux_values, linux_update, linux_cleanup = blocks.linux_guide_steps(
         version, commit, linux_hashes, site["linux"] if site else None)
-    windows_accounts = " / ".join(escape(values.get("account") or "등록 사용자") if values else "등록 사용자"
-                                  for _, values in devices)
+    windows_accounts = (" / ".join("{} `{}`".format(label, values.get("account") or "등록 사용자")
+                                   for label, values in devices) if site else "등록 사용자")
     substitutions = {
         "TITLE": ("회사 업데이트 가이드 · {} 반영" if site else "UE-DT Launcher {} 반영 가이드").format(version),
         "VERSION": version, "TAG": tag, "COMMIT": commit,
-        "LINUX_COMMANDS_SUMMARY": linux_commands_summary(),
+        "ROLLOUT_CHANGES": rollout_changes(transfer_display, version, previous_version),
+        "LINUX_COMMANDS_SUMMARY": linux_commands_summary(server, linux),
         "ASSETS": "\n".join("| {} | {} | {} |".format(name, size, sha) for name, (size, sha) in records.items()),
         "SERVER_ACCOUNT": server, "LINUX_ACCOUNT": linux, "WINDOWS_ACCOUNTS": windows_accounts,
+        "SERVER_LOGIN": linux_login("", server), "LINUX_LOGIN": linux_login("", linux),
+        "BOTH_LINUX_LOGINS": linux_login("패키징 서버", server) + "\n\n" + linux_login("Linux PC", linux),
         "EXAMPLE_NOTE": ("등록에 사용한 계정으로 해당 장비의 블록을 실행하세요." if site else
                          "계정·경로는 공개 예시입니다. 값 블록에서 실제 장비의 절대 경로를 지정하세요."),
         "SERVER_INBOX": inbox, "APPROVED_ARCHIVE": escape(approved_archive), "SERVER_SHA": server_sha,
-        "SERVER_FTP_HOME": escape("/home/" + server + "/uedt-upload") if site else inbox,
-        "TRANSFER_ROOT": escape(transfer_root), "FTP_INBOX_VALUE": shlex.quote(transfer_root),
+        "SERVER_FTP_HOME": escape("/home/" + server + "/uedt-upload") if site else "~/uedt-upload",
+        "TRANSFER_ROOT": transfer_display, "FTP_INBOX_VALUE": shlex.quote(transfer_root),
         "STAGE_LAUNCHERS": server_step("stage-launchers", '"${ftp_inbox:-}" ' + " ".join(update_files)),
         "WINDOWS_FTP": "\n".join(windows_ftp), "STREAMING_OWNER": streaming_owner,
         "STREAMING_DESTINATION": shlex.quote(streaming_path.rstrip("/") + "/app"),
@@ -306,7 +352,8 @@ $UedtSetup = @{{
         "LINUX_TOOLS_PREFIX": linux_tools_prefix,
         "TOOLS_DIR": tools_dir,
         "ARCHIVE_VALUE": shlex.quote(approved_archive) if site else '"' + approved_archive + '"',
-        "SERVER_VALUES": server_step("server-values", " ".join([previous_version, '"$account"', '"$archive"', '"$previous_config"'])),
+        "PREVIOUS_SERVER_VERSION": previous_version,
+        "SERVER_VALUES": server_step("server-values", '"$previous_version" "$account" "$archive" "$previous_config"'),
         "ACCOUNT_VALUE": shlex.quote(server) if site else '"$(id -un)"',
         "PREVIOUS_VALUE": shlex.quote(site["server"].get("previousConfig", "") if site else ""),
         "TOOLS_MEMBERS": " ".join(SERVER_TOOLS), "MANIFEST_HASH": manifest_hash,
@@ -511,6 +558,9 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--public-output", required=True, type=Path)
     parser.add_argument("--site-values", type=Path)
+    parser.add_argument("--previous-server-version", help="approved upgrade starting version for the public guide")
+    parser.add_argument("--company-previous-server-version",
+                        help="active server version independently confirmed for the company deployment")
     parser.add_argument("--private-output", type=Path)
     parser.add_argument("--private-staging", type=Path)
     parser.add_argument("--verify-only", action="store_true")
@@ -521,6 +571,8 @@ def main():
         root = args.assets.resolve(strict=True)
         require(re.fullmatch(r"1\.[12]\.(0|[1-9][0-9]{0,8})", args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
                 "Invalid release version or commit.")
+        require(args.site_values is not None or args.company_previous_server_version is None,
+                "--company-previous-server-version requires --site-values.")
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
         hashes = server_tool_hashes(root / SERVER)
@@ -536,7 +588,10 @@ def main():
                                        args.public_output.resolve(),
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
         build_tools = dict(tool_hashes=hashes, linux_hashes=linux_hashes, linux_setup_members=linux_setup_members)
-        public = render(args.version, label, args.commit, records, **build_tools)
+        public = render(args.version, label, args.commit, records,
+                        previous_version=args.previous_server_version, **build_tools)
+        private = render(args.version, label, args.commit, records, site,
+                         previous_version=args.company_previous_server_version, **build_tools) if site else None
         public_name = guide_name(args.version)
         private_name = guide_name(args.version, private=True)
         if args.verify_only or args.list_release_assets:
@@ -546,7 +601,7 @@ def main():
             check_guide(existing, records)
             # A guide generated before its tag existed keeps the truthful 예정 태그 label.
             allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records,
-                                      **build_tools))
+                                      previous_version=args.previous_server_version, **build_tools))
             require(existing in allowed, "Guide content differs from the release inputs.")
             expected_sums = {name: item[1] for name, item in records.items()}
             expected_sums[public_name] = digest(root / public_name)
@@ -556,15 +611,13 @@ def main():
             if site:
                 private_path = staging / private_name
                 require(private_path.is_file() and private_path.resolve(strict=True) == private_path and
-                        private_path.read_text(encoding="utf-8") == render(args.version, label, args.commit, records, site,
-                                                                                 **build_tools),
+                        private_path.read_text(encoding="utf-8") == private,
                         "Company guide content differs from the release inputs.")
             if args.list_release_assets:
                 for name in sorted([*expected_sums, SUMS]):
                     print(name)
             return 0
         if site:
-            private = render(args.version, label, args.commit, records, site, **build_tools)
             prepare_private_staging(staging)
             write_new(staging / private_name, private, private=True)
             check_guide((staging / private_name).read_text(encoding="utf-8"), records)
