@@ -28,4 +28,8 @@ done <<< "$checksums"
 (cd -- "$snapshot" && printf '%s\n' "$checksums" | sha256sum --strict --check --status) || fail
 
 _uedt_error_python=$snapshot/operator_error.py
+if [[ $stage == linux-setup ]]; then
+    # The setup driver emits the original exit code and log for each enrollment phase.
+    exec "$@"
+fi
 source "$snapshot/operator-error.sh" && uedt_run "$stage" "$@"

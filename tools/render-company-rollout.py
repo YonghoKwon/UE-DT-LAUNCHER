@@ -349,8 +349,7 @@ $UedtSetup = @{{
         "STAGE_LAUNCHERS": server_step("stage-launchers", '"${ftp_inbox:-}" ' + " ".join(update_files)),
         "WINDOWS_FTP": "\n".join(windows_ftp), "STREAMING_OWNER": streaming_owner,
         "STREAMING_DESTINATION": shlex.quote(streaming_path.rstrip("/") + "/app"),
-        "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records[WINDOWS_PORTABLE][1],
-        "LINUX_TOOLS_PREFIX": linux_tools_prefix,
+        "WINDOWS_SHA": records[WINDOWS_PORTABLE][1],
         "TOOLS_DIR": tools_dir,
         "ARCHIVE_VALUE": shlex.quote(approved_archive) if site else '"' + approved_archive + '"',
         "PREVIOUS_SERVER_VERSION": previous_version,
@@ -361,7 +360,8 @@ $UedtSetup = @{{
         "EXTRACT": server_step("extract", tool_hashes["SHA256SUMS"] + ' "${server_setup_archive:-}"'),
         "SERVER_SETUP": server_step("server-setup", tool_hashes["SHA256SUMS"]),
         "SERVER_VERIFY": server_step("server-verify", tool_hashes["SHA256SUMS"]),
-        "ENROLL_CONSOLE": server_step("enroll-console"),
+        "ENROLL_CONSOLE": re.sub(r"\n  else\n    (fail [^\n]+)\n  fi", r"\n  else \1; fi",
+                                  server_step("enroll-console").replace("(\n  ", "( ", 1)),
         "LINUX_VALUES": linux_values, "LINUX_UPDATE": linux_update, "LINUX_CLEANUP": linux_cleanup,
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
@@ -378,9 +378,6 @@ $UedtSetup = @{{
     linux_setup = {
         "install": ('python3 -I -B "$scratch/rollout-linux-install.py" "$linux_tools" "${upload:-}" "${install_dir:-}" '
                     '"${config:-}" "${request_dir:-}" "${pc_name:-}"'),
-        "enroll-prepare": '"${launcher:-}" enroll prepare --profile "${profile:-}" --name "${pc_name:-}" --output "${request_dir:-}"',
-        "enroll-finish": '"${launcher:-}" enroll finish --profile "${profile:-}" --session "${request_dir:-}/enrollment-session.json" --output "${config:-}"',
-        "doctor": '"${launcher:-}" doctor --online --config "${config:-}"',
         "run": '"${launcher:-}" run --config "${config:-}"',
         "adopt-preview": '"${launcher:-}" install-location adopt "${destination:-}" --config "${config:-}" --layout "${layout:-}" --confirm-stopped',
         "adopt-apply": '"${launcher:-}" install-location adopt "${destination:-}" --config "${config:-}" --layout "${layout:-}" --confirm-stopped --apply',
@@ -388,8 +385,15 @@ $UedtSetup = @{{
     }
     for operation, command in linux_setup.items():
         stage = "linux-setup" if operation == "install" else operation
+        values = dict(upload='"$HOME/uedt-upload"', install_dir=substitutions["LINUX_INSTALL_DIR"],
+                      config=substitutions["LINUX_CONFIG"])
+        if operation == "install":
+            values.update(request_dir='"$HOME/uedt-enrollment"', pc_name="demo-linux-pc")
+        else:
+            values["launcher"] = substitutions["LINUX_LAUNCHER"]
         substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.pinned_linux_setup_step(
-            stage, command, linux_tools_prefix, LINUX_SETUP_WRAPPER, *linux_setup_members[LINUX_SETUP_WRAPPER])
+            stage, command, linux_tools_prefix, LINUX_SETUP_WRAPPER, *linux_setup_members[LINUX_SETUP_WRAPPER],
+            records["launcher-linux-x64.zip"][1], values)
     windows_sha = records[WINDOWS_PORTABLE][1]
     guarded_setup = (
         "if (!$UedtPrepare -or !$UedtSetup.Install -or !$UedtSetup.Upload -or !$UedtSetup.Account) "

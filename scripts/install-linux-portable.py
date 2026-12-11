@@ -29,7 +29,7 @@ ARCHIVE_LIMIT = 512 * 1024 * 1024
 TAR_LIMIT = ARCHIVE_LIMIT + 1024 * 1024
 BLOCK = 1024 * 1024
 MIN_GLIBC = (2, 28)
-DEFAULT_DIR = "/dt/uedt/launcher"
+DEFAULT_DIR = "~/uedt-launcher"
 PREVIOUS = LAUNCHER + ".previous"
 LOCK_NAME = ".portable-install.lock"
 WORK_PREFIX = ".portable-install-work-"
@@ -412,12 +412,14 @@ def sync_directory(path):
         os.close(fd)
 
 
-def publish_launcher(directory, pinned, payload, inputs, permission):
+def publish_launcher(directory, pinned, payload, inputs, permission, fresh=False):
     verify_destination_binding(directory, pinned, inputs, permission)
     current, previous = pinned / LAUNCHER, pinned / PREVIOUS
     old = owned_file(current)
     owned_file(previous)
     same = old is not None and old.st_size == payload.stat().st_size and file_digest(current) == file_digest(payload)
+    if fresh and (old is not None and not same or previous.exists()):
+        raise InstallError("기존 실행 파일과 백업을 보존했습니다. 승인 ZIP과 설치 경로를 확인하세요.")
     free = shutil.disk_usage(str(pinned)).free
     if same and stat.S_IMODE(old.st_mode) == 0o700:
         return "이미 설치됨", 0, free
@@ -495,9 +497,10 @@ def print_next_steps(executable, config, configured, info, profile):
     message("등록 승인 뒤: " + " ".join(shlex.quote(arg) for arg in finish))
 
 
-def main():
-    if sys.argv[1:2] == ["--run"]:
-        return run_launcher(sys.argv[2:])
+def main(arguments=None, fresh=False):
+    arguments = sys.argv[1:] if arguments is None else arguments
+    if arguments[:1] == ["--run"]:
+        return run_launcher(arguments[1:])
     parser = ArgumentParser(description=__doc__,
         epilog="Use --run <launcher> [args...] to start a portable launcher with a slot-safe TMPDIR.")
     parser.add_argument("--archive", type=Path, required=True, help="approved Linux launcher tar.gz")
@@ -510,7 +513,7 @@ def main():
                              help="set the user-owned launcher directory to 0755 if others can write to it")
     permissions.add_argument("--allow-shared-dir", dest="permission", action="store_const", const="shared",
                              help="accept a user-owned shared-writable launcher directory with a warning")
-    args = parser.parse_args()
+    args = parser.parse_args(arguments)
     try:
         if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64") or os.geteuid() == 0:
             raise InstallError("Linux x86-64에서 평소 실행 사용자로 설치하세요. sudo는 필요하지 않습니다.")
@@ -541,7 +544,7 @@ def main():
         with installation_workspace(directory, inputs, args.permission) as (pinned, work, held_fds):
             payload = verified_launcher(archive, args.sha256, work)
             info, configured = probe_launcher(payload, config, work, version_tuple(match[1]), held_fds)
-            outcome, required, free = publish_launcher(directory, pinned, payload, inputs, args.permission)
+            outcome, required, free = publish_launcher(directory, pinned, payload, inputs, args.permission, fresh)
         message("{}: {} ({}, glibc {}, 사용자 UID {})".format(
             outcome, directory / LAUNCHER, info["version"], match[1], os.geteuid()))
         message("검증: SHA-256 일치, Linux x86-64 ELF, glibc 및 게시본 시작 확인")
@@ -553,7 +556,8 @@ def main():
         message("기본 4 GiB는 portable 설정의 resumeCacheBytes가 누락되거나 null일 때 적용됩니다. 서명 검증된 정확한 릴리스에서 재사용합니다.")
         if (directory / PREVIOUS).is_file():
             message("이전 베이스 실행 파일: {}".format(directory / PREVIOUS))
-        print_next_steps(directory / LAUNCHER, config, configured, info, profile)
+        if not fresh:
+            print_next_steps(directory / LAUNCHER, config, configured, info, profile)
         return 0
     except (Exception, KeyboardInterrupt) as error:
         rc = 130 if isinstance(error, KeyboardInterrupt) else 1
