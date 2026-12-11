@@ -64,6 +64,18 @@ def read_private(path, limit=1024 * 1024):
     return data
 
 
+def read_state_object(path, recovery_folder, limit=1024 * 1024):
+    try:
+        value = json.loads(read_private(path, limit=limit).decode("utf-8"))
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        raise InstallError("설치 상태 파일이 손상되었습니다. 필요한 파일을 백업한 뒤 설치 폴더를 지우고 "
+                           "다시 설치하세요: {}\n상태 파일: {}\n폴더 밖의 설정과 등록 요청에는 새 경로를 지정하세요."
+                           .format(recovery_folder, path))
+    return value
+
+
 def publish(path, data):
     # A killed SSH command can leave a private temporary file, but never a partial receipt.
     fd, pending = tempfile.mkstemp(dir=str(path.parent), prefix=".linux-enrollment-tmp-")
@@ -113,7 +125,7 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
         # Store the original bytes in the same durable receipt as the inputs. A disconnect
         # before publishing the profile copy can then resume without republishing a request.
         publish(stage, json.dumps(dict(inputs, profile=base64.b64encode(data).decode("ascii"))).encode("utf-8"))
-    binding = json.loads(read_private(stage, limit=2 * 1024 * 1024).decode("utf-8"))
+    binding = read_state_object(stage, install, limit=2 * 1024 * 1024)
     data = base64.b64decode(binding.pop("profile"), validate=True)
     if binding != inputs or (os.path.lexists(source) and read_private(source) != data):
         raise InstallError("이전 설치와 등록 입력이 다릅니다. 처음 사용한 값과 프로필로 다시 실행하세요.")
@@ -212,8 +224,8 @@ def setup(archive_dir, upload, install, config, request, name):
         session = request / SESSION
         diagnosis = config.with_name(config.name + ".doctor.json")
         previous = owned_file(diagnosis)
+        registered = read_state_object(diagnosis, install) if previous is not None else {}
         if os.path.lexists(config):
-            registered = json.loads(read_private(diagnosis).decode("utf-8")) if previous is not None else {}
             if (not os.path.lexists(session) or registered.get("confirmed") is not True or
                     registered.get("configurationSha256") != hashlib.sha256(read_private(config)).hexdigest()):
                 raise InstallError("기존 설정을 보존했습니다. 등록에 사용한 설정과 진단 보고서를 확인하세요.")

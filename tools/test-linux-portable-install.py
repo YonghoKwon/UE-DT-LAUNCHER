@@ -281,6 +281,20 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
     assert {path: sha256(path) for path in snapshot} == snapshot
     assert not pending.exists()
 
+    for state in (install / ".linux-enrollment.json", config.with_name(config.name + ".doctor.json")):
+        valid = state.read_bytes()
+        try:
+            for damaged in (b"null", b"[]", b'"text"', b"42", b"true"):
+                state.write_bytes(damaged)
+                failure = run(command, root, expected=1)
+                assert "Traceback" not in failure and "설치 폴더를 지우고 다시 설치하세요" in failure
+                operator_error(failure, "linux-setup", 1)
+                assert state.read_bytes() == damaged
+                assert {path: sha256(path) for path in snapshot} == snapshot
+        finally:
+            state.write_bytes(valid)
+    assert "등록 완료 · 온라인 점검 통과" in run(command, root)
+
 
 def test(launcher, old_launcher, root, archive=None, server=None):
     if archive is None:
