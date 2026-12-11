@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+from tarfile import open as open_tar
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -91,7 +92,7 @@ def fixture(root, version=VERSION):
         elif name == "launcher-linux-x64.zip":
             with zipfile.ZipFile(root / name, "w") as package:
                 tar_bytes = BytesIO()
-                with tarfile.open(fileobj=tar_bytes, mode="w:gz") as archive:
+                with open_tar(fileobj=tar_bytes, mode="w:gz") as archive:
                     member = tarfile.TarInfo("UeDtLauncher")
                     member.size = len(b"fixture")
                     member.mode = 0o755

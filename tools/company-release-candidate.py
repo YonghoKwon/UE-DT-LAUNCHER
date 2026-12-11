@@ -10,11 +10,14 @@ import re
 import stat
 import sys
 import tarfile
+from tarfile import open as open_tar
 import zipfile
 
+from ci_text import configure_console
 from stream_hash import sha256_stream
 
 
+configure_console()
 guide = import_module("render-company-rollout")
 VERSION = re.compile(r"1\.[12]\.(0|[1-9][0-9]{0,8})")
 COMMIT = re.compile(r"[a-f0-9]{40}")
@@ -48,7 +51,7 @@ def zip_record(package, name):
     members = [item for item in package.infolist() if item.filename == name]
     if len(members) != 1 or members[0].is_dir() or members[0].file_size <= 0:
         raise ValueError("Expected one executable ZIP member: " + name)
-    with package.open(members[0]) as stream:
+    with zipfile.Path(package, name).open("rb") as stream:
         return entry(members[0].file_size, sha256_stream(stream))
 
 
@@ -80,15 +83,15 @@ def internal_records(public, version):
         records[name + "/" + executable] = installed
 
     name, tar_name = "launcher-linux-x64.zip", "launcher-linux-x64.tar.gz"
-    with zipfile.ZipFile(public / name) as install, install.open(tar_name) as stream:
-        with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+    with zipfile.ZipFile(public / name) as install, zipfile.Path(install, tar_name).open("rb") as stream:
+        with open_tar(fileobj=stream, mode="r|gz") as archive:
             linux = tar_records(archive, lambda _: True)
     if linux != {"UeDtLauncher": records["ue-dt-launcher-{}-linux-x64.zip/UeDtLauncher".format(version)]}:
         raise ValueError("Install and update Linux ELF differ.")
     records[name + "/" + tar_name + "/UeDtLauncher"] = linux["UeDtLauncher"]
 
     prefixes = ("ue-dt-server-rhel84/server-linux-x64/", "ue-dt-server-rhel84/linux-x64/")
-    with tarfile.open(public / guide.SERVER, mode="r|gz") as archive:
+    with open_tar(public / guide.SERVER, mode="r|gz") as archive:
         server = tar_records(archive, lambda name: name.startswith(prefixes))
     for prefix, executable in zip(prefixes, ("UeDtLauncher.DistributionServer", "UeDtLauncher")):
         if prefix + executable not in server:
