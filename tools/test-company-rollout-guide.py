@@ -556,14 +556,11 @@ export -f sha256sum"""
     fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guide-fixture-secret' '입력 파일 없음' >&2\nexit 47\n",
                     encoding="utf-8")
     fake.chmod(0o700)
-    for index, stage in ((0, "enroll-prepare"), (2, "enroll-finish"), (3, "doctor"), (4, "run")):
-        command = followups[index]
-        result = subprocess.run(["bash", "-c", 'launcher=$1 linux_tools=$2\n' + command, "_", str(fake), str(extracted)], env=env,
-                                capture_output=True, encoding="utf-8")
-        assert result.returncode == 47 and result.stderr.startswith(
-            "Authorization: Basic guide-fixture-secret\n입력 파일 없음\n")
-        assert "guide-fixture-secret" not in result.stderr.split("===== 오류", 1)[1]
-        assert "guide-fixture-secret" not in operator_error(result.stderr, stage, 47).read_text(encoding="utf-8")
+    result = paste(run, injected=(4, "launcher=" + shlex.quote(str(fake))))
+    assert result.stdout.splitlines()[-1] == "still here: 47", result
+    assert result.stderr.startswith("Authorization: Basic guide-fixture-secret\n입력 파일 없음\n")
+    assert "guide-fixture-secret" not in result.stderr.split("===== 오류", 1)[1]
+    assert "guide-fixture-secret" not in operator_error(result.stderr, "run", 47).read_text(encoding="utf-8")
 
 
 def check_empty_home_pastes(base, guide_text):

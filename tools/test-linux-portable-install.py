@@ -238,6 +238,18 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
         "{}  {}\n".format(sha256(archive), archive.name), encoding="ascii")
     for name in ("rollout-linux-install.py", "install-linux-portable.py", "operator_error.py"):
         shutil.copyfile(REPO / "scripts" / name, assets / name)
+    fake = assets / "failing-launcher"
+    fake.write_text("#!/bin/sh\nprintf '%s\\n' 'Authorization: Basic guided-log-fixture' '입력 파일 없음' >&2\nexit 47\n",
+                    encoding="utf-8")
+    fake.chmod(0o700)
+    invoke = "import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])['invoke'](sys.argv[2], sys.argv[3], []))"
+    for stage in ("enroll-prepare", "enroll-finish", "enroll-doctor"):
+        failure = run([sys.executable, "-I", "-B", "-c", invoke, str(assets / "rollout-linux-install.py"),
+                       stage, str(fake)], root, expected=47)
+        displayed, _, redacted = failure.partition(HEADER)
+        assert "Authorization: Basic guided-log-fixture" in displayed and "입력 파일 없음" in redacted
+        log = operator_error(HEADER + redacted, stage, 47)
+        assert_secret_absent(b"guided-log-fixture", log, redacted.encode("utf-8"))
     install = root / "specified guided install"
     config = install / "launcher.config.json"
     request_dir = home / "guided requests"
