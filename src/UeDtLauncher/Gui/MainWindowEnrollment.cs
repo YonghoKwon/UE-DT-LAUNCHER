@@ -209,6 +209,7 @@ public sealed partial class MainWindow
                 ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, clientName, directory, displayedProfile,
                     publishRequest: false));
             }
+            catch (WindowsFirstLaunchLocationException error) { status.Text = error.Message; prepare.IsEnabled = true; }
             catch (CliArgumentException error) { status.Text = error.Message; prepare.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             {
@@ -227,6 +228,7 @@ public sealed partial class MainWindow
                     WindowsFirstLaunch.ValidateLocation(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!);
                 ShowRequest(await EnrollmentWizard.PrepareAsync(profilePath, draft.ClientName, directory, displayedProfile));
             }
+            catch (WindowsFirstLaunchLocationException error) { status.Text = error.Message; }
             catch (CliArgumentException error) { status.Text = error.Message; }
             catch (Exception error) when (ExpectedError(error))
             { status.Text = "공개 요청 파일을 만들 수 없습니다. 폴더 권한을 확인한 뒤 다시 시도하세요."; }
@@ -337,6 +339,7 @@ public sealed partial class MainWindow
                     finish.IsEnabled = true;
                 }
             }
+            catch (WindowsFirstLaunchLocationException error) { status.Text = error.Message; finish.IsEnabled = true; }
             catch (CliArgumentException error) { status.Text = error.Message; finish.IsEnabled = true; }
             catch (Exception error) when (ExpectedError(error))
             { status.Text = "등록을 완료할 수 없습니다. 기존 구성과 파일 쓰기 권한을 확인한 뒤 다시 시도하세요."; finish.IsEnabled = true; }

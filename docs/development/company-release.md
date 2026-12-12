@@ -147,6 +147,8 @@
 
 위 빌드 블록의 `$company`에 이 파일과 공개 출력과 겹치지 않는 새 비공개 폴더를 지정합니다. 한 번의 조립에서 만든 두 가이드의 번들 해시는 실제 공개 자산과 대조됩니다.
 
+`transfer.windowsPc1Zip`과 `transfer.windowsPc2Zip`은 FTP로 받은 ZIP의 보관 경로입니다. 일반 Windows PC에서 압축을 풀 대상은 [회사 반영 가이드 6장 1단계](../../packaging/company-rollout.md#1단계--ftp-전송과-일반-pc-처음-설정)의 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 권장합니다.
+
 비공개 폴더에는 `COMPANY-UPDATE-<버전>.md` 한 파일이 들어갑니다. 비공개 출력과 임시 폴더의 실제 경로는 저장소, 공개 출력, 빌드 임시 폴더와 분리합니다. Windows에서는 현재 계정, SYSTEM, Administrators로 접근을 제한합니다. POSIX에서는 폴더를 0700, 파일을 0600으로 보호합니다. Windows 대상이 1대이면 `windowsPc2`를 생략합니다. 운영자는 회사 가이드의 값 세팅 블록을 장비에서 실행합니다. 서버·Linux 블록이 홈에 0600 값 파일을 만들고 Windows 값은 현재 PowerShell 세션에 유지합니다.
 
 ### 후보 인수와 GitHub Release 게시

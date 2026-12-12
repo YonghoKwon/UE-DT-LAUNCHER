@@ -1005,6 +1005,110 @@ public sealed class PortableLauncherUpdateTests
     }
 
     [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void WindowsRegistrationAcceptsVolumeRootModifyWithProtectedInstallationAcl()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User!;
+        var authenticatedUsers = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+        var root = new RawSecurityDescriptor("O:BAG:BAD:(A;;FA;;;BA)(A;;FA;;;SY)");
+        root.DiscretionaryAcl!.InsertAce(2, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed,
+            (int)FileSystemRights.Modify, authenticatedUsers, false, null));
+        root.DiscretionaryAcl.InsertAce(3, new CommonAce(AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.InheritOnly,
+            AceQualifier.AccessAllowed, (int)FileSystemRights.Modify, authenticatedUsers, false, null));
+        var install = new RawSecurityDescriptor($"O:{user.Value}G:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;{user.Value})");
+
+        WindowsPortableStorage.ValidateUpdateRegistrationAncestorAcl(@"D:\", root, user, volumeRoot: true);
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            WindowsPortableStorage.ValidateUpdateRegistrationAncestorAcl(@"D:\", root, user));
+        WindowsPortableStorage.ValidateUpdateRegistrationAncestorAcl(@"D:\DT Launcher", install, user);
+        WindowsPortableStorage.ValidateUpdateRegistrationAcl(install, user);
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void WindowsRegistrationNamesInheritedModifyOnTheBlockedInstallationDirectory()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User!;
+        var authenticatedUsers = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+        var directory = new RawSecurityDescriptor($"O:{user.Value}G:BAD:(A;OICI;FA;;;{user.Value})");
+        directory.DiscretionaryAcl!.InsertAce(1, new CommonAce(AceFlags.Inherited | AceFlags.ObjectInherit | AceFlags.ContainerInherit,
+            AceQualifier.AccessAllowed, (int)FileSystemRights.Modify, authenticatedUsers, false, null));
+        const string path = @"D:\DT 'Launcher’";
+        var blocked = Assert.Throws<UnauthorizedAccessException>(() =>
+            WindowsPortableStorage.ValidateUpdateRegistrationAncestorAcl(path, directory, user));
+        Assert.Contains(path, blocked.Message);
+        Assert.Contains(authenticatedUsers.Value, blocked.Message);
+        Assert.Contains("속성 쓰기, 삭제", blocked.Message);
+        Assert.Contains("상속", blocked.Message);
+        Assert.Contains($"icacls.exe 'D:\\DT ''Launcher’’' /inheritance:r /grant:r '*{user.Value}:(OI)(CI)F' " +
+            "'*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'", blocked.Message);
+
+        directory.DiscretionaryAcl.InsertAce(1, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed,
+            (int)FileSystemRights.Read, authenticatedUsers, false, null));
+        blocked = Assert.Throws<UnauthorizedAccessException>(() =>
+            WindowsPortableStorage.ValidateUpdateRegistrationAncestorAcl(path, directory, user));
+        Assert.DoesNotContain("icacls", blocked.Message);
+    }
+
+    [Theory]
+    [InlineData(0x00000040)] // FILE_DELETE_CHILD
+    [InlineData(0x00040000)] // WRITE_DAC
+    [InlineData(0x00080000)] // WRITE_OWNER
+    [InlineData(0x40000000)] // GENERIC_WRITE
+    [InlineData(0x10000000)] // GENERIC_ALL
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void WindowsRegistrationStillRejectsUnsafeVolumeRootRights(int right)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var authenticatedUsers = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+        var root = new RawSecurityDescriptor("O:BAG:BAD:(A;;FA;;;BA)(A;;FA;;;SY)");
+        root.DiscretionaryAcl!.InsertAce(2, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed,
+            (int)FileSystemRights.Modify | right, authenticatedUsers, false, null));
+
+        var blocked = Assert.Throws<UnauthorizedAccessException>(() =>
+            WindowsPortableStorage.ValidateUpdateRegistrationAncestorAcl(@"D:\", root, identity.User!, volumeRoot: true));
+        Assert.Contains(@"D:\", blocked.Message);
+        Assert.Contains(authenticatedUsers.Value, blocked.Message);
+        Assert.Contains($"0x{right:X8}", blocked.Message);
+        Assert.DoesNotContain("icacls", blocked.Message);
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void WindowsFirstLaunchUsesActualInheritedInstallationAclAndReportsTheBlockedPath()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        using var fixture = new Fixture(root: Path.Combine(local, "ue-dt-first-launch-acl-" + Guid.NewGuid().ToString("N")));
+        var parent = Directory.CreateDirectory(Path.Combine(fixture.Root, "parent"));
+        var security = parent.GetAccessControl();
+        var authenticatedUsers = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+        security.AddAccessRule(new FileSystemAccessRule(authenticatedUsers, FileSystemRights.Modify,
+            InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
+        parent.SetAccessControl(security);
+
+        var protectedInstall = Path.Combine(parent.FullName, "protected");
+        WindowsPortableStorage.EnsurePrivateDirectory(protectedInstall);
+        var protectedExe = Path.Combine(protectedInstall, "UeDtLauncher.exe");
+        File.WriteAllText(protectedExe, "fixture");
+        WindowsFirstLaunch.ValidateLocation(protectedInstall, protectedExe);
+
+        var inheritedInstall = Directory.CreateDirectory(Path.Combine(parent.FullName, "inherited")).FullName;
+        var inheritedExe = Path.Combine(inheritedInstall, "UeDtLauncher.exe");
+        File.WriteAllText(inheritedExe, "fixture");
+        var blocked = Assert.Throws<WindowsFirstLaunchLocationException>(() => WindowsFirstLaunch.ValidateLocation(inheritedInstall, inheritedExe));
+        Assert.Contains($"폴더 {inheritedInstall}", blocked.Message);
+        Assert.Contains(authenticatedUsers.Value, blocked.Message);
+        Assert.Contains("속성 쓰기, 삭제", blocked.Message);
+        Assert.Contains(@"%LOCALAPPDATA%\UE-DT-Launcher\Windows", blocked.Message);
+    }
+
+    [Fact]
     public void WindowsRegistrationCheckRejectsUntrustedFileWritesAndParentReplacement()
     {
         if (!OperatingSystem.IsWindows()) return;
