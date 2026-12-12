@@ -471,9 +471,9 @@ layout=simple
 
 {{WINDOWS_FTP}}
 
-일반 PC에서는 등록 계정으로 최종 로컬 NTFS 폴더에 ZIP을 풀고 `UeDtLauncher.exe`를 엽니다. 실행 전에 ZIP을 선택 확인하려면 반입 폴더의 PowerShell에서 `(Get-FileHash -LiteralPath .\launcher-win-x64.zip -Algorithm SHA256).Hash`를 실행해 `{{WINDOWS_SHA}}`와 비교하세요.
+일반 PC의 권장 설치 위치는 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`입니다. 등록 계정으로 탐색기에서 ZIP의 **모두 압축 풀기**를 열고, 압축을 풀 대상 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 입력한 뒤 풀린 `UeDtLauncher.exe`를 엽니다. D:·E:의 로컬 NTFS 폴더도 위치 검사를 통과하면 사용할 수 있습니다. 실행 전에 ZIP을 선택 확인하려면 반입 폴더의 PowerShell에서 `(Get-FileHash -LiteralPath .\launcher-win-x64.zip -Algorithm SHA256).Hash`를 실행해 `{{WINDOWS_SHA}}`와 비교하세요.
 
-1. 처음 설정 창에서 표시된 위치를 확인합니다. 폴더가 부적합하면 현재 계정 전용 폴더에 다시 풉니다. `company-enrollment.json`을 EXE 옆에 두거나 창에서 관리자가 제공한 파일을 선택하고 **등록 계속**을 누릅니다.
+1. 처음 설정 창에서 표시된 위치를 확인합니다. 거부되면 창에 표시된 경로와 권한 안내를 따릅니다. `company-enrollment.json`을 EXE 옆에 두거나 창에서 관리자가 제공한 파일을 선택하고 **등록 계속**을 누릅니다.
 2. 배포 대상과 공개키 SHA-256 지문을 관리자가 알려 준 값과 대조합니다. 배정받은 고유 PC 이름으로 등록 요청을 만들고 **공개 요청 파일 만들기**에서 나온 `.enroll.json` 한 개를 관리자에게 전달합니다. 관리자는 [4장 3단계](#3단계--서버에서-등록-승인)에서 승인합니다. 해당 계정이 같은 후보의 Windows 런처 게시본을 볼 수 있어야 합니다.
 3. **전달 후 등록 확인**을 누릅니다. **등록 완료 · 기본 런처 확인 완료**가 표시되면 **바로가기 만들기**를 눌러 바탕 화면과 시작 메뉴의 결과를 각각 확인합니다. 동일 등록과 에디션의 기존 런처 바로가기를 교체하면 기존 링크의 백업 경로가 표시됩니다. 충돌하면 해당 위치 결과를 확인하세요.
 4. **업데이트 확인**에서 버전 **{{VERSION}}**, 전체 커밋 `{{COMMIT}}`, **신규 설치 · 기본 런처 확인**, **온라인 연결 · 성공**을 확인합니다. 다음 시작은 새 바로가기 또는 압축을 푼 EXE에서 합니다. 기본 런처 확인이 대기 중이면 관리자에게 지원 ID를 전달하고 같은 등록에서 **기본 런처 다시 확인**을 누릅니다.

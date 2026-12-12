@@ -48,9 +48,9 @@ public sealed record LauncherUpdateWriteGrant(string Account, string Sid, int Ma
 public sealed record LauncherUpdateFolderFailure(string Folder, string Owner, string Account,
     string Problem, LauncherUpdateWriteGrant[] Grants)
 {
-    internal static string Format(IEnumerable<LauncherUpdateFolderFailure> folders) =>
+    internal static string Format(IEnumerable<LauncherUpdateFolderFailure> folders, string pathLabel = "폴더") =>
         string.Join("\n\n", folders.Select(folder =>
-            $"폴더 {folder.Folder}\n소유자 {folder.Owner}\n실행 계정 {folder.Account}\n{folder.Problem}" +
+            $"{pathLabel} {folder.Folder}\n소유자 {folder.Owner}\n실행 계정 {folder.Account}\n{folder.Problem}" +
             string.Concat(folder.Grants.Select(grant =>
                 $"\n  {grant.Account} ({grant.Sid}) · {grant.Describe()} (0x{grant.Mask:X8}) · " +
                 (grant.Inherited ? "상속" : "명시") + (grant.InheritOnly ? " · 하위 항목에만 적용" : "")))));

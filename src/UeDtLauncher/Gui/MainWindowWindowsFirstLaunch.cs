@@ -67,7 +67,8 @@ public sealed partial class MainWindow
         string? selected = null;
         var location = Identify(new SelectableTextBlock { Text = root, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
             "first-launch-location", "현재 런처 위치");
-        var status = Identify(Txt("", 14, false), "first-launch-location-status", "런처 위치 및 등록 프로필 상태");
+        var status = Identify(new SelectableTextBlock { FontSize = 14, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+            "first-launch-location-status", "런처 위치 및 등록 프로필 상태");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var profiles = Identify(new ComboBox { IsVisible = false }, "first-launch-profiles", "등록 프로필");
         Window? dialog = null;
@@ -133,7 +134,9 @@ public sealed partial class MainWindow
             catch (Exception error) when (FirstLaunchError(error))
             {
                 var id = ReportFirstLaunchFailure("first-launch-location", error);
-                status.Text = $"이 위치에서 처음 설정할 수 없습니다. ZIP을 현재 계정만 쓸 수 있는 다른 로컬 NTFS 폴더에 다시 풀고 실행하세요. 공용 장비는 관리자에게 폴더 준비를 요청하세요. 지원 ID {id}";
+                status.Text = error is WindowsFirstLaunchLocationException
+                    ? $"{error.Message}\n지원 ID {id}"
+                    : $"이 위치에서 등록 프로필을 읽을 수 없습니다. 지원 ID {id}";
             }
         };
         await dialog.ShowDialog(PresentationWindow);
@@ -237,7 +240,9 @@ public sealed partial class MainWindow
             catch (Exception error) when (FirstLaunchError(error))
             {
                 var id = ReportFirstLaunchFailure("first-launch-base-verification", error);
-                status.Text = $"등록 완료 · 기본 런처 확인 대기\n관리자에게 실행 중인 버전의 Windows 런처 게시·열람 권한과 배포 파일을 확인해 달라고 요청하세요. 지원 ID {id}";
+                status.Text = error is WindowsFirstLaunchLocationException
+                    ? $"{error.Message}\n지원 ID {id}"
+                    : $"등록 완료 · 기본 런처 확인 대기\n관리자에게 실행 중인 버전의 Windows 런처 게시·열람 권한과 배포 파일을 확인해 달라고 요청하세요. 지원 ID {id}";
                 retry.IsVisible = true;
             }
             finally { busy = verifying = false; }

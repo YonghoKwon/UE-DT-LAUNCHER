@@ -162,7 +162,12 @@ public static partial class Program
                 var failures = update.InspectWindowsUpdateFolders();
                 if (failures.Length != 0)
                 {
-                    diagnostics.WriteLine(LauncherUpdateFolderFailure.Format(failures));
+                    var firstLaunchRegistration = !slotOnly && invokedExecutable is not null &&
+                        SafePath.FileSystemComparer.Equals(invokedExecutable, bootstrap) &&
+                        EnrollmentWizard.IsWindowsUserConfiguration(configPath, root) && WindowsFirstLaunch.IsKnown(configPath);
+                    if (firstLaunchRegistration) WindowsFirstLaunch.ValidateLocation(root, bootstrap);
+                    var reason = LauncherUpdateFolderFailure.Format(failures);
+                    diagnostics.WriteLine(firstLaunchRegistration ? WindowsFirstLaunch.FormatLocationFailure(root, reason) : reason);
                     return stage;
                 }
             }
@@ -252,6 +257,12 @@ public static partial class Program
             diagnostics.WriteLine(error.Message);
             return stage;
         }
+        catch (WindowsFirstLaunchLocationException error)
+        {
+            slotStatus?.Invoke("absent");
+            diagnostics.WriteLine(error.Message);
+            return stage;
+        }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException)
         {
             CliErrors.Write(diagnostics, error);
@@ -262,6 +273,9 @@ public static partial class Program
     [SupportedOSPlatform("windows")]
     private static bool MatchesApprovedWindowsBase(string bootstrap, string configPath, string version, string commit)
     {
+        var root = Path.GetDirectoryName(bootstrap)!;
+        if (!EnrollmentWizard.IsWindowsUserConfiguration(configPath, root)) return false;
+        WindowsFirstLaunch.ValidateLocation(root, bootstrap);
         try
         {
             return WindowsFirstLaunch.MatchesApproval(bootstrap, configPath, version, commit);

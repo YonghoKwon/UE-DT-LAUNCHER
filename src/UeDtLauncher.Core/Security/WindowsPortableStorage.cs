@@ -17,6 +17,8 @@ internal static class WindowsPortableStorage
     internal const int UpdateWriteMask = (int)(FileSystemRights.Write | FileSystemRights.Delete |
         FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
         FileSystemRights.TakeOwnership) | 0x50000000; // GENERIC_WRITE | GENERIC_ALL
+    private const int AncestorReplacementMask = (int)(FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+        FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | FileSystemRights.WriteAttributes) | 0x50000000;
 
     internal static void ValidateUpdateDirectory(string path, string owner)
     {
@@ -107,21 +109,13 @@ internal static class WindowsPortableStorage
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new UnauthorizedAccessException("Update verification requires a regular registration with a single name.");
 
-            ValidateUpdateRegistrationAcl(ReadDescriptor(
-                file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)), user);
-
             // Child creation elsewhere in an ancestor does not permit replacing this
             // registration. Deleting or changing a containing directory's ACL can.
-            const int ancestorMask = (int)(FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
-                FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | FileSystemRights.WriteAttributes)
-                | 0x50000000;
             for (var parent = file.Directory; parent is not null; parent = parent.Parent)
-            {
-                var parentAcl = ReadDescriptor(parent.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
-                if (parentAcl.Owner is not { } parentOwner || !TrustedUpdater(parentOwner, user) ||
-                    AllowsUntrustedChange(parentAcl, user, ancestorMask))
-                    throw new UnauthorizedAccessException("A containing directory permits unauthorized registration replacement.");
-            }
+                ValidateUpdateRegistrationAncestorAcl(parent.FullName, ReadPathAcl(parent), user,
+                    SafePath.FileSystemComparer.Equals(parent.FullName, root) && IsPhysicalVolumeRoot(root));
+
+            ValidateUpdateRegistrationAcl(ReadPathAcl(file), user, file.FullName);
             return stream;
         }
         catch
@@ -134,17 +128,84 @@ internal static class WindowsPortableStorage
     private static RawSecurityDescriptor ReadDescriptor(FileSystemSecurity acl) =>
         new(acl.GetSecurityDescriptorBinaryForm(), 0);
 
-    internal static void ValidateUpdateRegistrationAcl(RawSecurityDescriptor acl, SecurityIdentifier user)
+    private static RawSecurityDescriptor ReadPathAcl(FileSystemInfo item)
     {
-        if (acl.Owner is not { } owner || !(owner.Equals(user) || owner.Equals(Administrators)) ||
-            AllowsUntrustedChange(acl, user, UpdateWriteMask))
-            throw new UnauthorizedAccessException("The registration owner or write permissions are unsafe.");
+        const AccessControlSections sections = AccessControlSections.Owner | AccessControlSections.Access;
+        try
+        {
+            return ReadDescriptor(item is DirectoryInfo directory ? directory.GetAccessControl(sections) :
+                ((FileInfo)item).GetAccessControl(sections));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            throw new UnauthorizedAccessException($"{item.FullName}\n소유자 또는 접근 권한을 읽을 수 없습니다.", error);
+        }
     }
 
-    private static bool AllowsUntrustedChange(RawSecurityDescriptor descriptor, SecurityIdentifier user, int mask) =>
-        descriptor.DiscretionaryAcl is not { } acl || acl.OfType<QualifiedAce>().Any(rule =>
-            rule.AceQualifier == AceQualifier.AccessAllowed && (rule.AceFlags & AceFlags.InheritOnly) == 0 &&
-            (rule.AccessMask & mask) != 0 && !TrustedUpdater(rule.SecurityIdentifier, user));
+    private static bool IsPhysicalVolumeRoot(string path)
+    {
+        try
+        {
+            // A drive letter can be a SUBST alias for a deletable subdirectory.
+            var physical = WindowsPathLease.ResolveExistingPath(path);
+            return SafePath.FileSystemComparer.Equals(physical, Path.GetPathRoot(physical));
+        }
+        catch (IOException) { return false; }
+    }
+
+    internal static void ValidateUpdateRegistrationAncestorAcl(string path, RawSecurityDescriptor acl, SecurityIdentifier user,
+        bool volumeRoot = false)
+    {
+        // The volume root cannot be deleted or renamed. Authenticated Users Modify
+        // does not include FILE_DELETE_CHILD, so it cannot replace a protected child.
+        const int rootException = (int)(FileSystemRights.Delete | FileSystemRights.WriteAttributes);
+        var mask = volumeRoot ? AncestorReplacementMask & ~rootException : AncestorReplacementMask;
+        ValidateRegistrationPermissions(path, acl, user, mask,
+            acl.Owner is { } owner && TrustedUpdater(owner, user), isDirectory: true);
+    }
+
+    internal static void ValidateUpdateRegistrationAcl(RawSecurityDescriptor acl, SecurityIdentifier user, string path = "등록 파일") =>
+        ValidateRegistrationPermissions(path, acl, user, UpdateWriteMask,
+            acl.Owner is { } owner && (user.Equals(owner) || Administrators.Equals(owner)), isDirectory: false);
+
+    private static void ValidateRegistrationPermissions(string path, RawSecurityDescriptor descriptor,
+        SecurityIdentifier user, int mask, bool trustedOwner, bool isDirectory)
+    {
+        if (!trustedOwner)
+            throw new UnauthorizedAccessException($"{path}\n소유자 {AccountName(descriptor.Owner)}의 소유권을 허용할 수 없습니다.");
+        if (descriptor.DiscretionaryAcl is not { } acl)
+            throw new UnauthorizedAccessException($"{path}\n모든 계정에 모든 권한이 열려 있습니다.");
+        var grants = acl.OfType<QualifiedAce>().Where(rule => rule.AceQualifier == AceQualifier.AccessAllowed &&
+            (rule.AceFlags & AceFlags.InheritOnly) == 0 && (rule.AccessMask & mask) != 0 &&
+            !TrustedUpdater(rule.SecurityIdentifier, user)).Select(rule => new LauncherUpdateWriteGrant(
+                AccountName(rule.SecurityIdentifier), rule.SecurityIdentifier.Value, rule.AccessMask & mask,
+                rule.IsInherited, false)).ToArray();
+        if (grants.Length == 0) return;
+
+        var failure = new LauncherUpdateFolderFailure(path, AccountName(descriptor.Owner), AccountName(user),
+            "다른 계정에 쓰기 또는 교체 권한이 있습니다.", grants);
+        var repair = isDirectory && !SafePath.FileSystemComparer.Equals(path, Path.GetPathRoot(path))
+            ? InheritedAccessRepair(path, descriptor, user) : "";
+        throw new UnauthorizedAccessException(LauncherUpdateFolderFailure.Format([failure], isDirectory ? "폴더" : "파일") + repair);
+    }
+
+    private static string InheritedAccessRepair(string path, RawSecurityDescriptor descriptor, SecurityIdentifier user)
+    {
+        if (descriptor.Owner is not { } owner || !user.Equals(owner) || descriptor.DiscretionaryAcl is not { } acl ||
+            acl.Cast<GenericAce>().Any(rule => !rule.IsInherited && (rule is not CommonAce
+            { AceQualifier: AceQualifier.AccessAllowed, IsCallback: false } allow ||
+            !(allow.SecurityIdentifier.Equals(user) || allow.SecurityIdentifier.Equals(SystemAccount) ||
+              allow.SecurityIdentifier.Equals(Administrators)))) ||
+            path.Any(character => char.IsControl(character) || character is '\u2028' or '\u2029' or '*' or '?')) return "";
+
+        // PowerShell recognizes curly single quotes as delimiters as well.
+        var argument = string.Concat(path.Select(character => character is '\'' or '\u2018' or '\u2019' or '\u201a' or '\u201b'
+            ? new string(character, 2) : character.ToString()));
+        return "\n\n이 계정이 소유한 런처 전용 폴더라면 PowerShell에서 다음 한 줄로 상속된 권한을 제거하세요. " +
+            "다른 계정이 쓸 수 있었던 설치 파일은 신뢰할 수 있는 ZIP에서 다시 푸세요.\n" +
+            $"icacls.exe '{argument}' /inheritance:r /grant:r '*{user.Value}:(OI)(CI)F' " +
+            $"'*{SystemAccount.Value}:(OI)(CI)F' '*{Administrators.Value}:(OI)(CI)F'";
+    }
 
     internal static string AccountName(SecurityIdentifier? sid)
     {

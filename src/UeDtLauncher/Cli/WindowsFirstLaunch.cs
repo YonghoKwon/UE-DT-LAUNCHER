@@ -4,10 +4,13 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
+internal sealed class WindowsFirstLaunchLocationException(string message, Exception? inner = null) : IOException(message, inner);
+
 [SupportedOSPlatform("windows")]
 internal static class WindowsFirstLaunch
 {
     private const string ApprovalName = "launcher-base-approval.json";
+    private const string RecommendedLocation = @"%LOCALAPPDATA%\UE-DT-Launcher\Windows";
 
     internal static string PendingPath(string configPath) => configPath + ".first-launch-pending.json";
     private static string CompletedPath(string configPath) => configPath + ".first-launch-complete.json";
@@ -20,15 +23,27 @@ internal static class WindowsFirstLaunch
 
     internal static void ValidateLocation(string root, string executable)
     {
-        if (!IsBase(root, executable)) throw new IOException("The running executable is not the portable base launcher.");
-        using var paths = new WindowsPathLease();
-        paths.PinDirectory(root);
-        using var exe = WindowsPortableStorage.OpenUpdateRegistration(executable);
-        var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
-        var failures = update.InspectWindowsUpdateFolders();
-        if (failures.Length != 0) throw new IOException(LauncherUpdateFolderFailure.Format(failures));
-        if (!update.HasNoSlotHistory()) throw new IOException("An existing launcher slot history was found.");
+        try
+        {
+            if (!IsBase(root, executable)) throw new IOException("실행 파일을 휴대용 기본 런처로 확인할 수 없습니다.");
+            using var paths = new WindowsPathLease();
+            paths.PinDirectory(root);
+            using var exe = WindowsPortableStorage.OpenUpdateRegistration(executable);
+            var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+            var failures = update.InspectWindowsUpdateFolders();
+            if (failures.Length != 0) throw new IOException(LauncherUpdateFolderFailure.Format(failures));
+            if (!update.HasNoSlotHistory()) throw new IOException("이 폴더에 기존 런처 슬롯 기록이 있습니다.");
+        }
+        catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException)
+        {
+            throw new WindowsFirstLaunchLocationException(FormatLocationFailure(root, error.Message), error);
+        }
     }
+
+    internal static string FormatLocationFailure(string root, string reason) =>
+        $"이 위치에서 처음 설정할 수 없습니다.\n설치 폴더 {root}\n{reason}\n\n" +
+        $"권장 위치 {RecommendedLocation}\n탐색기의 압축 풀기 대상에 이 경로를 입력한 뒤 다시 실행하세요. " +
+        "공용 장비는 관리자에게 폴더 준비를 요청하세요.";
 
     internal static async Task RememberProfileAsync(string configPath, string profilePath)
     {

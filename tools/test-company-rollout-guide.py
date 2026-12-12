@@ -1068,7 +1068,9 @@ def main():
             assert "```powershell" not in section and "update-check --expect" not in section
             assert "launcher-win-x64.zip" not in section and "launcher-update-state" not in section
             setup = document.split("## 6.", 1)[1].split("## 7.", 1)[0]
-            for expected in (checksum, "업데이트 확인", "신규 설치 · 기본 런처 확인", "온라인 연결 · 성공"):
+            for expected in (checksum, "업데이트 확인", "신규 설치 · 기본 런처 확인", "온라인 연결 · 성공",
+                             r"%LOCALAPPDATA%\UE-DT-Launcher\Windows", "압축을 풀 대상 칸", "D:·E:",
+                             "거부되면 창에 표시된 경로와 권한 안내"):
                 assert expected in setup
             package = procedure.split("## 8. 3D 앱 패키지 올리기와 등록\n", 1)[1]
             bash = package_bash_blocks(package)
