@@ -155,34 +155,73 @@
 
 빌드가 출력한 `candidate.json`의 SHA-256, 전체 소스 SHA 및 후보 경로를 비공개 인수 기록에 남깁니다. `candidate.json`은 공개 자산 전체, 양 에디션의 업데이트 EXE·ELF, 설치 ZIP 내 실행 파일, 서버 번들의 제품 파일 및 회사 가이드의 이름·크기·SHA-256을 기록합니다. Windows 양 에디션 및 Linux 일반판의 설치 파일 바이트는 각각 업데이트 ZIP의 해당 실행 파일과 일치해야 합니다. Linux Developer는 업데이트 ZIP에 들어갑니다.
 
-인수 담당자는 후보 폴더를 쓰기 제한된 보관 위치에 두고, 승인 기록의 SHA-256으로 아래 첫 번째 검사를 수행합니다. 설치·압축 해제·가이드 실행은 후보에서 읽거나 별도 시험 폴더에 복사해서 진행합니다. 인수 결과와 후보 기록의 SHA-256을 함께 승인합니다. 같은 소스에서 재조립하거나 예정 태그 표기를 편집한 결과도 새 후보로 다시 인수합니다. 회사 가이드, 환경 및 후보 기록은 비공개로 보관하고 공개 자산 회사 문자열 검사 결과를 인수 근거에 남깁니다.
+인수 담당자는 후보 폴더를 쓰기 제한된 보관 위치에 두고 아래 값 세팅과 인수 검사를 실행합니다. 설치·압축 해제·가이드 실행은 후보에서 읽거나 별도 시험 폴더에 복사해서 진행합니다. 인수 결과와 후보 기록의 SHA-256을 함께 승인합니다. 같은 소스에서 재조립하거나 예정 태그 표기를 편집한 결과도 새 후보로 다시 인수합니다. 회사 가이드, 환경 및 후보 기록은 비공개로 보관하고 공개 자산 회사 문자열 검사 결과를 인수 근거에 남깁니다.
 
-승인된 게시 담당자는 승인 SHA의 checkout에서 PowerShell 7로 실행합니다. 이전 블록의 버전·예정 태그·공개용 직전 서버 버전·동일 후보 경로를 사용하고 `$approvedCandidateSha256`은 인수 기록에서 가져옵니다. 다운로드 확인 폴더는 비어 있는 새 경로를 지정합니다.
+게시 담당자는 한 명씩 진행합니다. 새 PowerShell 7.4 이상 창에서 이 절의 값 세팅부터 시작하세요. GitHub CLI는 대상 저장소에서 태그와 Release를 관리할 수 있는 계정으로 로그인해야 합니다. 후보 조립에 사용한 승인 SHA의 checkout과 인수 기록을 준비하세요. 다운로드 확인에는 실행마다 아직 없는 폴더를 사용합니다.
 
 ```powershell
-. {
-    $approvedCandidateSha256 = '<인수-기록의-candidate.json-SHA256>'
-    $download = 'D:\DT\published-1.2.1-candidate-01'
-    $public = Join-Path $candidate 'public'
-    $names = @(python tools/company-release-candidate.py verify $candidate $approvedCandidateSha256)
-    if ($LASTEXITCODE -ne 0 -or !$names) { throw '인수 후보 점검에 실패했습니다.' }
-    $commit = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $candidate 'candidate.json') -ErrorAction Stop | ConvertFrom-Json).sourceCommit
-    git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
-    if ($LASTEXITCODE -ne 0) { throw '승인된 원격 태그를 확인하세요.' }
-    $listed = @(python tools/render-company-rollout.py $public $version $commit --tag $tag --previous-server-version $previousServerVersion --public-output $public --list-release-assets --require-tag)
-    if ($LASTEXITCODE -ne 0 -or (Compare-Object $names $listed)) { throw '공개 자산 또는 태그 점검에 실패했습니다.' }
-    if (Test-Path -LiteralPath $download) { throw '새 다운로드 확인 폴더를 지정하세요.' }
-    $assets = @($names | ForEach-Object { Join-Path $public $_ })
-    gh release upload $tag @assets
-    if ($LASTEXITCODE -ne 0) { throw '승인된 Release와 자산 상태를 확인하세요.' }
-    gh release download $tag --pattern '*' --dir $download
-    if ($LASTEXITCODE -ne 0) { throw '게시된 자산을 내려받지 못했습니다.' }
-    python tools/company-release-candidate.py verify $candidate $approvedCandidateSha256 --downloaded $download
-    if ($LASTEXITCODE -ne 0) { throw '게시 자산이 인수 기록과 다릅니다.' }
+$releaseInputs = @{
+    # 이 PC에 맞게 바꿀 값
+    Checkout = ''
+    Candidate = ''
+    Version = ''
+    Tag = ''
+    PreviousServerVersion = ''
+    ApprovedCommit = ''
+    ApprovedCandidateSha256 = ''
+    ReleaseTitle = ''
+    ReleaseNotes = ''
+    Download = ''
+    Repository = 'YonghoKwon/UE-DT-LAUNCHER'
+}
+function Invoke-CompanyReleaseStage($stage) {
+    $empty = @($releaseInputs.Keys | Where-Object { [string]::IsNullOrWhiteSpace($releaseInputs[$_]) } | Sort-Object)
+    if ($empty) { throw "이 PC에 맞게 바꿀 값이 비었습니다. $($empty -join ', ')" }
+    $parameters = $releaseInputs.Clone()
+    $parameters.Remove('Checkout')
+    $parameters.Download = "$($parameters.Download)-$stage"
+    & (Join-Path $releaseInputs.Checkout 'scripts/publish-company-release.ps1') -Stage $stage @parameters
 }
 ```
 
-정상 결과는 게시 자산의 이름·크기·SHA-256 전체 일치입니다. 게시 담당자는 다운로드 검사 결과를 인수 기록에 추가합니다. 업로드가 일부만 성공했다면 Release 상태를 확인하고 같은 후보에서 누락된 자산만 올린 뒤 다운로드 검사를 다시 실행합니다. 불일치가 있으면 승인자에게 전달합니다.
+- `Checkout`은 승인 SHA의 checkout, `Candidate`는 인수한 후보의 절대 경로입니다. `Download`는 대조 결과를 남길 경로의 접두사입니다. 예를 들어 `D:\DT\release-check-01`을 입력하면 초안 대조 결과는 `D:\DT\release-check-01-Draft`에 저장됩니다. 같은 단계를 다시 실행하려면 접두사를 바꾸세요.
+- `Version`, `Tag`, `PreviousServerVersion`에는 공개 가이드 조립에 사용한 값을 넣으세요. `ApprovedCommit`과 `ApprovedCandidateSha256`은 인수 기록에서 복사하세요. 인수 검사 때는 빌드 기록의 값을 사용합니다.
+- `ReleaseTitle`에는 승인된 제목, `ReleaseNotes`에는 승인된 UTF-8 Markdown 본문 파일 경로를 넣으세요. 본문에는 주요 변경, 다운로드 표, 새 기능·개선·수정, 업그레이드 안내, 알려진 문제, 검증, 체크섬, 전체 변경 이력 링크를 넣습니다.
+- 게시 전에 제목과 본문에 회사 IP·계정·호스트·경로·키가 없는지 확인하세요. 공개 뒤 본문을 다듬을 때도 같은 항목을 확인합니다.
+
+**인수 검사**
+
+아래 블록은 후보의 SHA와 공개 자산 목록을 검사합니다. `OK Verify`가 나오면 결과를 인수 기록에 남기세요. 태그나 Release를 만들기 전에도 실행할 수 있습니다.
+
+```powershell
+Invoke-CompanyReleaseStage Verify
+```
+
+**1. 초안 만들기와 대조**
+
+승인 SHA와 후보를 대조한 뒤 그 SHA에 태그를 만들고 **초안 Release**를 만듭니다. 허용 목록의 공개 자산만 올립니다. 장비 값이 든 회사 가이드, 후보 기록, 빌드 환경 기록은 비공개로 보관합니다. 모든 자산을 다시 내려받아 이름·크기·SHA-256이 인수 기록과 일치하면 `OK Draft`가 나옵니다.
+
+```powershell
+Invoke-CompanyReleaseStage Draft
+```
+
+같은 후보의 초안은 기존 자산을 내려받아 확인한 뒤 빠진 자산만 올립니다. 스크립트가 새 초안 본문 끝에 붙인 `Approved candidate.json SHA-256:` 줄은 본문을 다듬을 때도 그대로 한 번만 남겨 두세요. 공개 Release, 다른 후보의 초안, 초안 없이 이미 존재하는 태그, 자산 불일치가 발견되면 멈춥니다. 태그만 만들어진 경우도 소유자에게 상태를 전달하세요. 다운로드 폴더와 오류를 보존하고 대조가 성공할 때까지 다음 단계로 가지 마세요.
+
+**2. 사전 릴리스 공개**
+
+`OK Draft`와 인수 기록을 전달하고 **공개에 대한 소유자 승인**을 받으세요. 아래 블록은 초안 자산을 다시 받아 대조한 뒤 공개합니다. 정상 결과는 `OK Publish`와 GitHub의 **Pre-release** 표시입니다.
+
+```powershell
+Invoke-CompanyReleaseStage Publish
+```
+
+**3. 회사 반영 확인 후 Latest 지정**
+
+회사의 반영 결과를 운영 인수에 기록하고 **Latest 지정에 대한 별도 소유자 승인**을 받으세요. 새 창이면 이 절의 값 세팅부터 실행합니다. 아래 블록은 공개된 사전 릴리스 자산을 다시 대조한 뒤 정식 릴리스로 전환하고 Latest로 지정합니다. 정상 결과는 `OK Latest`와 GitHub의 **Latest** 표시입니다.
+
+```powershell
+Invoke-CompanyReleaseStage Latest
+```
 
 ### 전송 확인
 

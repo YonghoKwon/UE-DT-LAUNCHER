@@ -19,7 +19,6 @@ from stream_hash import sha256_stream
 
 configure_console()
 guide = import_module("render-company-rollout")
-VERSION = re.compile(r"1\.[12]\.(0|[1-9][0-9]{0,8})")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 
@@ -101,7 +100,7 @@ def internal_records(public, version):
 
 
 def record_candidate(root, version, commit):
-    if not VERSION.fullmatch(version) or not COMMIT.fullmatch(commit):
+    if not guide.supported_release_version(version) or not COMMIT.fullmatch(commit):
         raise ValueError("Specify the version and full approved source SHA.")
     manifest = root / "candidate.json"
     if manifest.exists():

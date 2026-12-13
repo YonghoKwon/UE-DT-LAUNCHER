@@ -66,13 +66,31 @@ test -x "$launcher" && test -r "$cfg"
 
 ## 설치된 3D 앱 조회
 
-등록할 때 사용한 PC 계정의 Bash에서 위의 Linux 값 세팅을 먼저 실행하세요. 설치된 런처 실행 파일로 다음 명령을 실행합니다. 기본 실행 파일이 명령을 모르면 검증된 활성 런처 경로를 사용하세요.
+1.2.2부터 사용할 수 있습니다. **등록 계정**으로 Bash에 로그인한 뒤 위의 Linux 값 세팅을 실행하세요. 회사 반영 가이드가 있으면 3장의 설치된 3D 앱 조회 블록을 사용하세요. 1.1.5 기본 실행 파일은 활성 경로 조회를 지원하지 않으므로, 3장 블록에서 승인된 실행 파일 해시로 슬롯을 확인합니다. 기타 장비에서는 아래 블록으로 검증된 활성 런처를 사용합니다.
 
 ```bash
-"$launcher" installed-apps --config "$cfg"
+(
+  if ! [[ ${launcher:-} = /* && -x $launcher && ${cfg:-} = /* && -r $cfg ]]; then
+    printf 'FAIL Linux 값 세팅에서 런처와 설정 경로를 확인하세요.\n' >&2; exit 2
+  fi
+  if active=$("$launcher" --active-launcher-path --config "$cfg" 2>&1); then
+    :
+  else
+    rc=$?
+    if [[ $rc == 8 && $active == launcher-slot-absent ]]; then active=$launcher
+    else printf 'FAIL 활성 런처를 확인할 수 없습니다. 회사 반영 가이드의 3장을 사용하세요.\n' >&2; exit "$rc"; fi
+  fi
+  if ! [[ $active = /* && $active != *$'\n'* && -f $active && -x $active && ${active##*/} = "${launcher##*/}" ]]; then
+    printf 'FAIL 검증된 활성 런처 경로를 찾지 못했습니다.\n' >&2; exit 1
+  fi
+  if [[ $active == "$launcher" ]] && ! "$active" installed-apps --help >/dev/null 2>&1; then
+    printf 'FAIL 기본 런처가 설치 목록 조회를 지원하지 않습니다. 먼저 런처를 갱신하세요.\n' >&2; exit 1
+  fi
+  "$active" installed-apps --config "$cfg"
+) && :
 ```
 
-- `--format json`을 붙이면 경로별 상태와 바이트를 JSON으로 출력합니다. 결과는 표준 출력으로 전송합니다.
+- 블록의 마지막 명령에 `--format json`을 붙이면 경로별 상태와 바이트를 표준 출력에 JSON으로 표시합니다.
 - 합계는 확인된 설치의 파일 크기를 합산하며 이전 버전 보관 폴더도 포함합니다. 심볼릭 링크와 정션은 건너뜁니다. 설치 기록을 확인할 수 없는 폴더는 별도 용량으로 표시합니다.
 - 선택한 설정의 앱 루트·상태 폴더·저장된 위치를 읽습니다. 여러 설정이 경로를 공유하면 같은 목록이 나올 수 있습니다. 위치 기록이 없는 사라진 앱이나 루트 밖의 예전 폴더는 목록에서 확인할 수 없습니다.
 - 종료 코드 `0`은 조회 완료(설치 없음 포함), `3`은 폴더 없음·읽기 제한·설치 기록 확인 불가, `4`는 관리형 설치 미지원입니다. 설정을 읽을 수 없으면 `1`, 옵션이 잘못됐으면 `2`입니다. `3`이면 출력에 표시된 경로와 읽기 권한을 확인하세요.
