@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -68,6 +70,14 @@ public sealed class EnrollmentWizardTests : IDisposable
             TargetPath = existingExecutable, Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(oldConfig),
             WorkingDirectory = previous, Description = "UE-DT Launcher per-user shortcut"
         }) link.Save(linkPath);
+        foreach (var path in new[] { existingExecutable, newExecutable, oldConfig, linkPath })
+            LauncherShortcutTests.SetCurrentOwner(path);
+        using (var identity = WindowsIdentity.GetCurrent())
+            Assert.Equal(identity.User, new FileInfo(linkPath).GetAccessControl(AccessControlSections.Owner)
+                .GetOwner(typeof(SecurityIdentifier)));
+        using (WindowsPortableStorage.OpenUpdateRegistration(existingExecutable)) { }
+        using (WindowsPortableStorage.OpenUpdateRegistration(oldConfig)) { }
+        Assert.True(WindowsIntegration.SupportsConfigBoundShortcuts(existingExecutable));
         var original = File.ReadAllBytes(linkPath);
         var output = Path.Combine(fixture, "launcher.json");
         var (profile, session, application) = await StartAuthorizedEnrollmentAsync(root);

@@ -222,7 +222,7 @@ public sealed class LauncherShortcutTests
         }
     }
 
-    private static void SetCurrentOwner(string path)
+    internal static void SetCurrentOwner(string path)
     {
         if (!OperatingSystem.IsWindows()) return;
         using var identity = WindowsIdentity.GetCurrent();
