@@ -507,6 +507,244 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     run(rec_args + ["--confirm", rec_preview["fingerprint"]], root)
     assert "등록 완료 · 온라인 점검 통과" in run_rej(rej_base + [""])
     assert list(rej_data.rglob("recovered-pc.keycred"))
+    verify_fix150_regressions(assets, upload, home, root, server, settings)
+
+
+def snapshot_tree(paths):
+    result = {}
+    for base in paths:
+        if not base.exists():
+            result[str(base)] = None
+            continue
+        entries = {}
+        for item in sorted(base.rglob("*")):
+            rel = str(item.relative_to(base))
+            if item.is_symlink():
+                entries[rel] = ("symlink", os.readlink(str(item)))
+            elif item.is_dir():
+                entries[rel] = ("dir", stat.S_IMODE(item.lstat().st_mode))
+            elif item.is_file():
+                entries[rel] = ("file", stat.S_IMODE(item.lstat().st_mode), sha256(item))
+        result[str(base)] = entries
+    return result
+
+
+def verify_fix150_regressions(assets, upload, home, root, server, settings):
+    driver = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"), str(assets)]
+
+    def run_env(cmd, data_dir, expected=0):
+        env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
+                   XDG_DATA_HOME=str(data_dir), PYTHONIOENCODING="ascii:strict")
+        proc = subprocess.run(cmd, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        out = proc.stdout.decode("utf-8") + proc.stderr.decode("utf-8")
+        assert proc.returncode == expected, (proc.returncode, out)
+        return out
+
+    # FIX-150 #6: directory_path(create=True) must NOT create child dirs after finding a permission issue.
+    bad_parent = root / "fix150-bad-parent"
+    bad_parent.mkdir(mode=0o700)
+    bad_parent.chmod(0o775)
+    try:
+        check_create = (
+            "import pathlib, runpy, sys\n"
+            "m = runpy.run_path(sys.argv[1])\n"
+            "try:\n"
+            "    m['directory_path'](pathlib.Path(sys.argv[2]), create=True)\n"
+            "except m['InstallError']:\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n"
+        )
+        run([sys.executable, "-I", "-B", "-c", check_create,
+             str(assets / "rollout-linux-install.py"), str(bad_parent / "child" / "grandchild")], root)
+        assert not (bad_parent / "child").exists(), "directory_path(create=True) created child despite bad parent"
+    finally:
+        bad_parent.chmod(0o700)
+
+    # FIX-150 #5: First error must include existing request folder file mode issues,
+    # and unwritable owned install dir (0555) must report path, mode, chmod command, and NO --install-dir.
+    f5_upload = root / "fix150-f5-upload"
+    f5_upload.mkdir(mode=0o700)
+    shutil.copyfile(upload / "company-enrollment.json", f5_upload / "company-enrollment.json")
+    f5_install = root / "fix150-f5-install"
+    f5_install.mkdir(mode=0o700)
+    f5_config = f5_install / "launcher.config.json"
+    f5_request = home / "fix150-f5-requests"
+    f5_request.mkdir(mode=0o700)
+    f5_req_file = f5_request / "stale.enroll.json"
+    f5_req_file.write_text("{}", encoding="utf-8")
+    f5_data = root / "fix150-f5-data"
+    f5_data.mkdir(mode=0o700)
+    f5_upload.chmod(0o775)
+    f5_req_file.chmod(0o664)
+    f5_install.chmod(0o555)
+    try:
+        f5_out = run_env([*driver, str(f5_upload), str(f5_install), str(f5_config), str(f5_request), "f5-pc"],
+                         f5_data, expected=1)
+        f5_visible = f5_out.split(HEADER, 1)[0]
+        assert "--install-dir" not in f5_out and "--fix-permissions" not in f5_out, f5_out
+        assert shlex.quote(str(f5_upload)) in f5_visible and "0775" in f5_visible, f5_visible
+        assert shlex.quote(str(f5_req_file)) in f5_visible and "0664" in f5_visible, f5_visible
+        assert shlex.quote(str(f5_install)) in f5_visible and "0555" in f5_visible, f5_visible
+        assert "chmod u+w -- " + shlex.quote(str(f5_install)) in f5_visible, f5_visible
+    finally:
+        f5_install.chmod(0o700)
+        f5_upload.chmod(0o700)
+        f5_req_file.chmod(0o600)
+
+    # FIX-150 #2: Rejection mode must NOT create or modify any file, folder, or lock file before verification.
+    empty_install = root / "fix150-empty-install"
+    empty_config = empty_install / "launcher.config.json"
+    empty_request = home / "fix150-empty-request"
+    empty_data = root / "fix150-empty-data"
+    empty_data.mkdir(mode=0o700)
+    empty_before = snapshot_tree((empty_install, empty_request, empty_data))
+    empty_err = run_env([*driver, str(upload), str(empty_install), str(empty_config), str(empty_request),
+                         "new-empty-pc", "UE-DT-ENROLLMENT-REJECTED invalid"], empty_data, expected=1)
+    assert "2단계" in empty_err, empty_err
+    assert snapshot_tree((empty_install, empty_request, empty_data)) == empty_before
+    assert not empty_install.exists()
+
+    # Create a pending enrollment to test #2 (missing profile copy + invalid sig) and #1 (all 5 interruption points).
+    f1_install = root / "fix150-f1-install"
+    f1_config = f1_install / "launcher.config.json"
+    f1_request = home / "fix150-f1-request"
+    f1_data = root / "fix150-f1-data"
+    f1_data.mkdir(mode=0o700)
+    f1_base = [*driver, str(upload), str(f1_install), str(f1_config), str(f1_request)]
+    assert "등록 요청을 운영자에게 전달" in run_env(f1_base + ["guided-pc"], f1_data)
+    f1_enroll, = f1_request.glob("*.enroll.json")
+    f1_session = f1_request / "enrollment-session.json"
+    f1_state = f1_install / ".linux-enrollment.json"
+    f1_profile_copy = f1_install / "company-enrollment.json"
+    f1_pending, = f1_data.rglob("enroll-*.keycred")
+    rej_out = run([str(server), "client-enroll", "--request", str(f1_enroll), "--address", "127.0.0.1",
+                   "--grant", "demo:prod:stable", "--config", str(settings), "--dry-run"], root, expected=1)
+    f1_receipt = next(line.strip() for line in rej_out.splitlines()
+                      if line.strip().startswith("UE-DT-ENROLLMENT-REJECTED "))
+    f1_tampered = f1_receipt[:-1] + ("A" if f1_receipt[-1] != "A" else "B")
+
+    # #2: Delete profile copy inside install dir, run with invalid signature -> must NOT recreate profile copy or alter any tree.
+    f1_profile_copy.unlink()
+    before_missing_profile = snapshot_tree((f1_install, f1_request, f1_data))
+    run_env(f1_base + ["f1-recovered", f1_tampered], f1_data, expected=2)
+    assert snapshot_tree((f1_install, f1_request, f1_data)) == before_missing_profile
+    assert not f1_profile_copy.exists()
+
+    # #1 negative: Both session and .verified-reset missing WITHOUT pendingReset -> MUST refuse!
+    saved_session_bytes = f1_session.read_bytes()
+    f1_session.unlink()
+    try:
+        no_marker_err = run_env(f1_base + ["f1-recovered", f1_receipt], f1_data, expected=1)
+        assert "초기화할 기존 등록 세션이 없습니다" in no_marker_err, no_marker_err
+    finally:
+        f1_session.write_bytes(saved_session_bytes)
+
+    # #1 point (a): Interrupted right BEFORE real reset (pendingReset recorded, session still exists).
+    f1_digest = hashlib.sha256(f1_receipt.encode("utf-8")).hexdigest()
+    state_obj = json.loads(f1_state.read_text(encoding="utf-8"))
+    state_obj["pendingReset"] = {"fromPcName": "guided-pc", "toPcName": "f1-recovered", "rejectionSha256": f1_digest}
+    f1_state.write_text(json.dumps(state_obj), encoding="utf-8")
+    # Also simulate point (c) directly on a separate install first, then test point (a) here!
+    f1c_install = root / "fix150-f1c-install"
+    f1c_config = f1c_install / "launcher.config.json"
+    f1c_request = home / "fix150-f1c-request"
+    f1c_data = root / "fix150-f1c-data"
+    f1c_data.mkdir(mode=0o700)
+    f1c_base = [*driver, str(upload), str(f1c_install), str(f1c_config), str(f1c_request)]
+    assert "등록 요청을 운영자에게 전달" in run_env(f1c_base + ["guided-pc"], f1c_data)
+    f1c_enroll, = f1c_request.glob("*.enroll.json")
+    f1c_session = f1c_request / "enrollment-session.json"
+    f1c_state = f1c_install / ".linux-enrollment.json"
+    f1c_pending, = f1c_data.rglob("enroll-*.keycred")
+    rej_c = run([str(server), "client-enroll", "--request", str(f1c_enroll), "--address", "127.0.0.1",
+                 "--grant", "demo:prod:stable", "--config", str(settings), "--dry-run"], root, expected=1)
+    f1c_receipt = next(line.strip() for line in rej_c.splitlines()
+                       if line.strip().startswith("UE-DT-ENROLLMENT-REJECTED "))
+    f1c_digest = hashlib.sha256(f1c_receipt.encode("utf-8")).hexdigest()
+    # Simulate interruption right AFTER real enroll reset finished and BEFORE new pcName saved:
+    # session, .verified-reset, .enroll.json gone, key moved to .abandoned, pendingReset present with old pcName.
+    f1c_state_obj = json.loads(f1c_state.read_text(encoding="utf-8"))
+    f1c_state_obj["pendingReset"] = {"fromPcName": "guided-pc", "toPcName": "f1c-recovered", "rejectionSha256": f1c_digest}
+    f1c_state.write_text(json.dumps(f1c_state_obj), encoding="utf-8")
+    f1c_session.unlink()
+    f1c_enroll.unlink()
+    f1c_pending.rename(f1c_pending.with_name(f1c_pending.name + ".abandoned"))
+    # Normal 4단계 (no rejection) must refuse while pendingReset is unfinished.
+    assert "거절 초기화가 중단" in run_env(f1c_base + [""], f1c_data, expected=1)
+    # Re-running the same rejection block recovers and creates new request!
+    assert "공개 요청 SHA-256:" in run_env(f1c_base + ["f1c-recovered", f1c_receipt], f1c_data)
+    f1c_new_enroll, = f1c_request.glob("*.enroll.json")
+    assert "f1c-recovered" in f1c_new_enroll.name
+    assert "pendingReset" not in json.loads(f1c_state.read_text(encoding="utf-8"))
+
+    # #1 point (d): Interrupted AFTER new pcName saved and BEFORE enroll prepare wrote session/request.
+    f1c_session.unlink()
+    f1c_new_enroll.unlink()
+    assert "공개 요청 SHA-256:" in run_env(f1c_base + ["f1c-recovered", f1c_receipt], f1c_data)
+    assert len(list(f1c_request.glob("*.enroll.json"))) == 1 and f1c_session.exists()
+
+    # Resume point (a) on f1_install (pendingReset recorded + session exists + profile copy missing) -> succeeds!
+    assert "공개 요청 SHA-256:" in run_env(f1_base + ["f1-recovered", f1_receipt], f1_data)
+    assert f1_profile_copy.exists() and not f1_pending.exists()
+    assert f1_pending.with_name(f1_pending.name + ".abandoned").exists()
+
+    # FIX-150 #3 (G5): Cross-version resume when new approved ZIP has a DIFFERENT internal tar.gz SHA-256!
+    assets2 = root / "guided-assets-v2"
+    assets2.mkdir()
+    for name in ("rollout-linux-install.py", "install-linux-portable.py", "operator_error.py"):
+        shutil.copyfile(assets / name, assets2 / name)
+    archive2 = assets2 / "launcher-linux-x64.tar.gz"
+    # Build a valid tar.gz with different mtime/gzip header so its SHA-256 differs from assets/launcher-linux-x64.tar.gz.
+    with gzip.GzipFile(filename=str(archive2), mode="wb", mtime=123456789) as gz:
+        with tarfile.TarFile(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
+            bundle.add(str(f1_install / NAME), arcname=NAME)
+    sha1 = sha256(assets / "launcher-linux-x64.tar.gz")
+    sha2 = sha256(archive2)
+    assert sha1 != sha2
+    (assets2 / (archive2.name + ".sha256")).write_text("{}  {}\n".format(sha2, archive2.name), encoding="ascii")
+    driver2 = [sys.executable, "-I", "-B", str(assets2 / "rollout-linux-install.py"), str(assets2)]
+
+    # Cross-version approval path: installed with assets (v1), approved & resumed with assets2 (v2)!
+    f1_new_enroll, = f1_request.glob("*.enroll.json")
+    f1_base_bin_before = sha256(f1_install / NAME)
+    f1_args = [str(server), "client-enroll", "--request", str(f1_new_enroll), "--address", "127.0.0.1",
+               "--grant", "demo:prod:stable", "--config", str(settings)]
+    f1_preview = json.loads(run(f1_args + ["--dry-run"], root))
+    run(f1_args + ["--confirm", f1_preview["fingerprint"]], root)
+    v2_resume_out = run_env([*driver2, str(upload), str(f1_install), str(f1_config), str(f1_request), ""], f1_data)
+    assert "등록 완료 · 온라인 점검 통과" in v2_resume_out, v2_resume_out
+    assert "기존 설치된 기본 런처" in v2_resume_out and "3장" in v2_resume_out, v2_resume_out
+    assert sha256(f1_install / NAME) == f1_base_bin_before
+
+    # Cross-version rejection path: installed with assets (v1) using taken name "guided-pc", rejected & reset with assets2 (v2)!
+    v2r_install = root / "fix150-v2r-install"
+    v2r_config = v2r_install / "launcher.config.json"
+    v2r_request = home / "fix150-v2r-request"
+    v2r_data = root / "fix150-v2r-data"
+    v2r_data.mkdir(mode=0o700)
+    assert "등록 요청을 운영자에게 전달" in run_env(
+        [*driver, str(upload), str(v2r_install), str(v2r_config), str(v2r_request), "guided-pc"], v2r_data)
+    v2r_enroll, = v2r_request.glob("*.enroll.json")
+    v2r_bin_before = sha256(v2r_install / NAME)
+    v2r_rej = run([str(server), "client-enroll", "--request", str(v2r_enroll), "--address", "127.0.0.1",
+                   "--grant", "demo:prod:stable", "--config", str(settings), "--dry-run"], root, expected=1)
+    v2r_receipt = next(line.strip() for line in v2r_rej.splitlines()
+                       if line.strip().startswith("UE-DT-ENROLLMENT-REJECTED "))
+    v2r_reset_out = run_env(
+        [*driver2, str(upload), str(v2r_install), str(v2r_config), str(v2r_request), "v2r-recovered", v2r_receipt],
+        v2r_data)
+    assert "공개 요청 SHA-256:" in v2r_reset_out and "기존 설치된 기본 런처" in v2r_reset_out, v2r_reset_out
+    assert sha256(v2r_install / NAME) == v2r_bin_before
+    # Tampered BASE_HASH with assets2 must fail safely.
+    v2r_base_hash = v2r_install / ".linux-enrollment-launcher.sha256"
+    saved_bh = v2r_base_hash.read_bytes()
+    try:
+        v2r_base_hash.unlink()
+        missing_bh_err = run_env(
+            [*driver2, str(upload), str(v2r_install), str(v2r_config), str(v2r_request), ""], v2r_data, expected=1)
+        assert "기본 실행 파일 기록" in missing_bh_err, missing_bh_err
+    finally:
+        v2r_base_hash.write_bytes(saved_bh)
 
 
 def test(launcher, old_launcher, root, archive=None, server=None):
