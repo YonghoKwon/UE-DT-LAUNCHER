@@ -538,6 +538,19 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         return await VerifySlotInventoryAsync(slot, directory, json, token);
     }
 
+    // Removal can resume after a verified payload file has already been unlinked.
+    // The signed inventory remains until removal of the payload is complete.
+    internal async Task<(LauncherManifest Manifest, string SignatureSha256)> ReadUninstallSlotManifestAsync(LauncherConfig config, LauncherUpdateSlot slot,
+        CancellationToken token)
+    {
+        if (Origin(config) != slot.Origin) throw new InvalidDataException("Launcher slot origin changed.");
+        var manifest = ReadBounded(PathFor(VersionsDirectory, SlotName(slot), "manifest.json"), config.Security.MaxManifestBytes);
+        var signature = ReadBounded(PathFor(VersionsDirectory, SlotName(slot), "manifest.sig"), config.Security.MaxSignatureBytes);
+        if (Digest(manifest) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, manifest, signature, token))
+            throw new CryptographicException("Launcher slot signature was not verified.");
+        return (ParseManifest(manifest, slot.Version), Digest(signature));
+    }
+
     // Callers hold the profile update lock. Only a definitive integrity failure rejects the slot.
     internal async Task<LauncherPayloadBuild> VerifyStagedCandidateAsync(LauncherConfig config, LauncherUpdateState state,
         LauncherUpdateSlot slot, CancellationToken token)

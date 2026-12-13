@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import runpy
 import shlex
@@ -219,12 +220,14 @@ def publish(path, data, replace=False):
 
 
 @contextmanager
-def lock_installation(install, create=True):
+def lock_installation(install, create=True, config=None):
     path = install / LOCK
     if create:
         directory_path(install, create=True)
-        if not os.path.lexists(path) and any(install.iterdir()):
-            raise InstallError("기존 경로를 보존했습니다. 새 설치 경로인지 확인하세요.")
+        if not os.path.lexists(path):
+            existing = list(install.iterdir())
+            if existing and (config is None or not retained_installation(install, config, existing)):
+                raise InstallError("기존 경로를 보존했습니다. 새 설치 경로인지 확인하세요.")
         fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     else:
         if not os.path.lexists(install) or not os.path.lexists(install / STATE) or not os.path.lexists(path):
@@ -242,6 +245,26 @@ def lock_installation(install, create=True):
         yield
 
 
+def retained_installation(install, config, existing):
+    """A completed local removal can leave app data alongside the next executable."""
+    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    for path in home.glob("uedt-uninstall-*.json"):
+        try:
+            result = json.loads(read_private(path, limit=64 * 1024 * 1024))
+            if (not isinstance(result, dict) or result.get("status") != "완료" or
+                    result.get("configuration") != str(config) or result.get("executable") != str(install / portable["LAUNCHER"]) or
+                    result.get("remaining") != [] or not isinstance(result.get("kept"), list)):
+                continue
+            kept = {Path(value) for value in result["kept"] if isinstance(value, str)}
+            reserved = {PROFILE, BASE_HASH, portable["LAUNCHER"], portable["PREVIOUS"]}
+            if all(entry.name not in reserved and not entry.is_symlink() and
+                   any(entry == item or entry in item.parents for item in kept) for entry in existing):
+                return True
+        except (InstallError, OSError, ValueError, TypeError):
+            continue
+    return False
+
+
 def bind_enrollment(install, source, config, request, data_home, name, archive_hash, rejection=None):
     stage = install / STATE
     profile = install / PROFILE
@@ -252,7 +275,10 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
         name = validate_pc_name(name, "운영자가 배정한 PC 이름을 pc_name에 입력한 뒤 다시 실행하세요.")
         existing = [entry for entry in install.iterdir()
                     if entry.name != LOCK and not entry.name.startswith(".linux-enrollment-tmp-")]
-        if existing or os.path.lexists(config) or os.path.lexists(request):
+        prior_removal = retained_installation(install, config, existing) if existing or request.exists() else False
+        empty_request = prior_removal and request.is_dir() and not request.is_symlink() and not any(request.iterdir())
+        if (existing and not prior_removal or os.path.lexists(config) or
+                os.path.lexists(request) and not empty_request):
             raise InstallError("기존 경로를 보존했습니다. 새 설치 경로인지 확인하세요.")
         data = read_private(source)
         # Store the original bytes in the same durable receipt as the inputs. A disconnect
@@ -385,7 +411,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
     if not match:
         raise InstallError("승인 ZIP의 내부 체크섬을 확인하세요.")
     os.umask(0o077)
-    with lock_installation(install, create=(rejection is None)):
+    with lock_installation(install, create=(rejection is None), config=config):
         profile, name, meta = bind_enrollment(
             install, upload / PROFILE, config, request, data_home, name, match[1], rejection=rejection)
         if rejection is None:

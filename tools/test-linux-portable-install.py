@@ -127,7 +127,7 @@ def verify_doctor_failure(launcher, root):
 
 
 @contextmanager
-def enrollment_server(server, root, signing):
+def enrollment_server(server, root, signing, authority=None):
     if server is None:
         yield "http://127.0.0.1:1", None
         return
@@ -136,7 +136,10 @@ def enrollment_server(server, root, signing):
         port = reservation.getsockname()[1]
     origin = "http://127.0.0.1:{}".format(port)
     store, policy, settings = (root / name for name in ("store", "policy.json", "server.json"))
-    store.mkdir()
+    if authority is None:
+        store.mkdir()
+    else:
+        store = authority
     policy.write_text('{"clients":[]}', encoding="utf-8")
     settings.write_text(json.dumps({"root": str(store), "listenUrl": origin, "publicUrl": origin,
         "signingKeyPath": str(signing), "signingKeyId": "installer-proof", "policyPath": str(policy),

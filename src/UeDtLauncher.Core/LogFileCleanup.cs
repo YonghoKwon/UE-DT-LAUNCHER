@@ -272,10 +272,10 @@ internal static partial class LogFileCleanup
         private readonly LinuxFileAccess.Identity _identity;
         private readonly LogCleanupLinuxLease _lease;
 
-        internal LinuxDirectory(string path)
+        internal LinuxDirectory(string path, bool allowStickyDirectory = false)
         {
             _path = path;
-            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: true);
+            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: !allowStickyDirectory, allowStickyLeaf: allowStickyDirectory);
             try
             {
                 _identity = LinuxFileAccess.Inspect(_directory);
@@ -312,7 +312,8 @@ internal static partial class LogFileCleanup
         {
             try
             {
-                using var current = OpenLinuxDirectory(_path, rejectMountedLeaf: true);
+                var stickyTemp = _path == "/tmp";
+                using var current = OpenLinuxDirectory(_path, rejectMountedLeaf: !stickyTemp, allowStickyLeaf: stickyTemp);
                 if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, file) != item ||
                     !LogCleanupLinuxLease.Held(file)) return false;
                 return MoveAndDelete(_directory, item.Path, file, (LinuxFileAccess.Snapshot)item.File, beforeQuarantine);
@@ -380,7 +381,7 @@ internal static partial class LogFileCleanup
     private const int DirectoryOnly = 0x10000, NoFollow = 0x20000, CloseOnExec = 0x80000, NonBlocking = 0x800;
 
     [SupportedOSPlatform("linux")]
-    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false)
+    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false, bool allowStickyLeaf = false)
     {
         var current = OpenAt(null, "/", DirectoryOnly);
         try
@@ -413,7 +414,9 @@ internal static partial class LogFileCleanup
                     throw new UnauthorizedAccessException();
             }
             var info = LinuxFileAccess.Inspect(current);
-            if (info.Uid != uid || (info.Mode & 0x12) != 0) throw new UnauthorizedAccessException();
+            if ((info.Uid != uid || (info.Mode & 0x12) != 0) &&
+                !(allowStickyLeaf && info.Uid == 0 && (info.Mode & 0x200) != 0))
+                throw new UnauthorizedAccessException();
             return current;
         }
         catch { current.Dispose(); throw; }

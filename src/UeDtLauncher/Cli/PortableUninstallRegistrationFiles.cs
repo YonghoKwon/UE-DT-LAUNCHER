@@ -1,0 +1,306 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace UeDtLauncher;
+
+internal sealed partial class PortableUninstall
+{
+    private string? pcName;
+
+    private bool ReadRegistrationFiles(UninstallFile binary)
+    {
+        var profile = Path.Combine(root, "company-enrollment.json");
+        string? requests = null;
+        if (OperatingSystem.IsLinux())
+        {
+            var receipt = Path.Combine(root, ".linux-enrollment.json");
+            var sha = Path.Combine(root, ".linux-enrollment-launcher.sha256");
+            using var state = UninstallRegistrations.Open(receipt);
+            using var document = JsonDocument.Parse(state);
+            var body = document.RootElement;
+            if (body.GetProperty("schema").GetInt32() != 1 || !Paths.Equals(body.GetProperty("config").GetString(), configuration))
+                return false;
+            if (body.TryGetProperty("pendingReset", out var resetRecord) && resetRecord.ValueKind != JsonValueKind.Null)
+                Block(receipt, "등록 초기화가 끝나지 않았습니다. 등록 작업을 마친 뒤 다시 실행하세요.");
+            if (PortableUninstallFiles.Attributes(Path.Combine(root, ".portable-install-work.json")).HasValue)
+                Block(root, "끝나지 않은 런처 설치 작업 기록이 있습니다.");
+            using var hashFile = UninstallRegistrations.Open(sha);
+            using var reader = new StreamReader(hashFile);
+            if (!binary.Sha256.Equals(reader.ReadToEnd().Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+            pcName = body.GetProperty("pcName").GetString();
+            if (config.Security.CredentialName is { } name && !Paths.Equals(pcName, name)) return false;
+            requests = body.GetProperty("requests").GetString();
+            var digest = Convert.ToHexString(SHA256.HashData(body.GetProperty("profile").GetBytesFromBase64()));
+            FileEntry(profile, "설치 폴더에 보관한 등록 프로필 사본", digest: digest);
+            FileEntry(sha, "기본 런처 해시 기록", order: 95);
+            FileEntry(receipt, "Linux 설치·등록 기록", order: 95);
+            lockPaths.Add(Path.Combine(root, ".linux-enrollment.lock"));
+            lockPaths.Add(Path.Combine(root, ".portable-install.lock"));
+            removableLocks.UnionWith(lockPaths);
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            var approval = Path.Combine(root, "launcher-base-approval.json");
+            var pending = WindowsFirstLaunch.PendingPath(configuration);
+            var completed = configuration + ".first-launch-complete.json";
+            if (!EnrollmentWizard.IsWindowsUserConfiguration(configuration, root)) return false;
+            if (PortableUninstallFiles.Attributes(approval).HasValue)
+            {
+                using var input = UninstallRegistrations.Open(approval);
+                using var document = JsonDocument.Parse(input);
+                var fields = document.RootElement;
+                if (fields.GetProperty("schemaVersion").GetInt32() != 1 ||
+                    !Paths.Equals(fields.GetProperty("executable").GetString(), executable) ||
+                    !string.Equals(fields.GetProperty("sha256").GetString(), binary.Sha256, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                FileEntry(approval, "기본 런처 승인 기록", order: 95);
+            }
+            else if (!WindowsFirstLaunch.IsKnown(configuration)) return false;
+            requests = configuration + ".enrollment";
+            FileEntry(pending, "처음 설정 대기 기록", order: 95);
+            FileEntry(completed, "처음 설정 완료 기록", order: 95);
+        }
+        else return false;
+        lockPaths.Add(configuration + ".enrollment.lock");
+        removableLocks.Add(configuration + ".enrollment.lock");
+        if (requests is not null && Path.IsPathFullyQualified(requests))
+        {
+            var session = Path.Combine(requests, EnrollmentWizard.SessionFileName);
+            lockPaths.Add(session + ".lock");
+            removableLocks.Add(session + ".lock");
+            var reset = session + ".verified-reset";
+            var activeSession = PortableUninstallFiles.Attributes(session).HasValue ? session : reset;
+            if (PortableUninstallFiles.Attributes(activeSession).HasValue)
+            {
+                using var input = UninstallRegistrations.Open(activeSession);
+                var record = JsonSerializer.Deserialize<EnrollmentSession>(input, JsonFiles.Options) ?? throw new InvalidDataException();
+                if (record.Bundle.ClientId == (pcName ?? config.Security.CredentialName) && record.Profile.Role == config.ClientProfile)
+                {
+                    FileEntry(session, "선택한 등록 세션", order: 50, cleanupRoot: requests);
+                    FileEntry(reset, "선택한 등록 초기화 잔여", cleanupRoot: requests);
+                    if (registrations.OtherCount == 0 && registrations.Unknown.Count == 0)
+                    {
+                        var trust = Path.Combine(Path.GetDirectoryName(configuration)!,
+                            "release-public-" + record.Profile.PublicKeySha256.ToLowerInvariant() + ".pem");
+                        var trustHash = Convert.ToHexString(SHA256.HashData(
+                            System.Text.Encoding.UTF8.GetBytes(record.Profile.PublicKeyPem.Trim() + "\n")));
+                        FileEntry(trust, "이 등록의 서명 공개키 사본", order: 95, digest: trustHash);
+                        if (record.PendingId is { } pending)
+                        {
+                            var name = EnrollmentWizard.PendingName(session, pending);
+                            var keyPath = DeviceCredentials.PathFor(name, DeviceCredentials.StorageLayout("portable"));
+                            AddPendingKey(keyPath, record);
+                            AddPendingKey(keyPath + ".abandoned", record);
+                        }
+                    }
+                    Enumerate(requests, 0, path =>
+                    {
+                        if (Path.GetFileName(path) == record.Bundle.ClientId + ".enroll.json")
+                            FileEntry(path, "선택한 등록의 공개 요청 사본", cleanupRoot: requests);
+                        else if (!entries.ContainsKey(path)) Keep(path, Unverified);
+                    });
+                    if (OperatingSystem.IsWindows() && PortableUninstallFiles.Attributes(profile).HasValue)
+                    {
+                        using var profileInput = UninstallRegistrations.Open(profile);
+                        if (JsonSerializer.Deserialize<EnrollmentProfile>(profileInput, JsonFiles.Options) == record.Profile)
+                            FileEntry(profile, "설치 폴더에 보관한 등록 프로필 사본");
+                    }
+                }
+                else Keep(session, "다른 등록의 세션입니다.");
+            }
+        }
+        cleanupDirectories.Add(root);
+        return true;
+    }
+
+    private void AddPendingKey(string path, EnrollmentSession enrollment)
+    {
+        try
+        {
+            if (PortableUninstallFiles.Attributes(path) is null) return;
+            var plain = ProtectedCredentialFile.Read(path, managed: false);
+            try
+            {
+                var saved = JsonSerializer.Deserialize<DevicePrivateKey>(plain, JsonFiles.Options);
+                if (saved?.KeyId == enrollment.Bundle.KeyId && saved.SchemaVersion == 1)
+                {
+                    using var privateKey = ECDsa.Create();
+                    privateKey.ImportFromPem(saved.PrivateKeyPem);
+                    using var publicKey = ECDsa.Create();
+                    publicKey.ImportFromPem(enrollment.Bundle.PublicKeyPem);
+                    if (privateKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(publicKey.ExportSubjectPublicKeyInfo()))
+                    {
+                        FileEntry(path, "선택한 등록의 대기 또는 초기화 키", order: 80);
+                        return;
+                    }
+                }
+                Keep(path, "등록 세션과 연결되지 않은 키");
+            }
+            finally { CryptographicOperations.ZeroMemory(plain); }
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException)
+        { Keep(path, Unverified); }
+    }
+
+    private void ReadUpdateFiles()
+    {
+        var stateRoot = Path.Combine(root, "launcher-update-state");
+        if (PortableUninstallFiles.Attributes(stateRoot) is null) return;
+        var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, config.ClientProfile);
+        foreach (var name in new[] { config.ClientProfile + ".lock", config.ClientProfile + ".session.lock", "storage.lock" })
+            lockPaths.Add(Path.Combine(stateRoot, name));
+        foreach (var name in new[] { config.ClientProfile + ".lock", config.ClientProfile + ".session.lock" })
+            removableLocks.Add(Path.Combine(stateRoot, name));
+        var state = update.ReadState();
+        if (state.Trial is not null || state.Pending is not null)
+            Block(stateRoot, "자체 업데이트가 끝나지 않았습니다. 정상 시작과 업데이트를 완료한 뒤 다시 시도하세요.");
+
+        var otherProfile = config.ClientProfile == "developer" ? "general" : "developer";
+        var otherState = Path.Combine(stateRoot, otherProfile + ".json");
+        var shared = registrations.OtherCount != 0 || registrations.Unknown.Count != 0 ||
+            PortableUninstallFiles.Attributes(otherState).HasValue;
+        var slots = new[] { state.Active, state.Previous }.OfType<LauncherUpdateSlot>()
+            .Concat(state.Failures?.Select(failure => failure.Slot) ?? []).Distinct();
+        var resolved = slots.Any() ? Program.LoadClientConfigAsync(configuration, readOnly: true).GetAwaiter().GetResult() : null;
+        foreach (var slot in slots)
+        {
+            var slotRoot = Path.GetDirectoryName(update.Executable(slot))!;
+            if (shared)
+            {
+                Keep(slotRoot, "다른 등록 또는 에디션이 사용하는지 확인할 수 없는 런처 슬롯");
+                continue;
+            }
+            try
+            {
+                var inventory = update.ReadUninstallSlotManifestAsync(resolved!, slot, CancellationToken.None).GetAwaiter().GetResult();
+                foreach (var file in inventory.Manifest.Files)
+                {
+                    var path = SafePath.ResolveInside(slotRoot, file.Path);
+                    FileEntry(path, "서명된 런처 업데이트 슬롯 파일", order:
+                        Paths.Equals(path, update.Executable(slot)) ? 85 : 45, digest: file.Sha256,
+                        cleanupRoot: slotRoot, verifiedSlot: true);
+                }
+                FileEntry(Path.Combine(slotRoot, "manifest.json"), "런처 업데이트 슬롯의 서명된 목록",
+                    order: 88, digest: slot.ManifestHash, cleanupRoot: slotRoot, verifiedSlot: true);
+                FileEntry(Path.Combine(slotRoot, "manifest.sig"), "런처 업데이트 슬롯의 서명",
+                    order: 88, digest: inventory.SignatureSha256, cleanupRoot: slotRoot, verifiedSlot: true);
+                Enumerate(slotRoot, 0, path => Keep(path, Unverified));
+                cleanupDirectories.Add(Path.Combine(root, PortableLauncherUpdate.VersionsDirectory));
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException)
+            { Keep(slotRoot, Unverified); }
+        }
+        var profileState = Path.Combine(stateRoot, config.ClientProfile + ".json");
+        if (shared)
+        {
+            Keep(profileState, "다른 등록과 함께 쓰는 런처 업데이트 상태");
+            return;
+        }
+        foreach (var attempt in new[] { state.AcceptedAttempt, state.PreviousAcceptedAttempt }.OfType<string>().Distinct())
+            foreach (var suffix in new[] { ".health", ".confirmed", ".window" })
+                FileEntry(Path.Combine(stateRoot, attempt + suffix), "선택한 에디션의 런처 전환 기록",
+                    order: 88, cleanupRoot: stateRoot);
+        var freshness = Path.Combine(stateRoot, config.ClientProfile);
+        FileEntry(Path.Combine(freshness, "catalog-trust.json"), "런처 업데이트 카탈로그 상태", order: 88, cleanupRoot: freshness);
+        var freshnessLock = Path.Combine(freshness, "catalog-trust.lock");
+        lockPaths.Add(freshnessLock);
+        removableLocks.UnionWith([freshnessLock, Path.Combine(stateRoot, "storage.lock")]);
+        FileEntry(profileState, "선택한 에디션의 런처 업데이트 상태", order: 88, cleanupRoot: stateRoot);
+        ReadLauncherTransfer(update.ExecutableName);
+    }
+
+    private void ReadLauncherTransfer(string executableName)
+    {
+        var prefix = Path.Combine(root, "staging", "launcher");
+        var cache = Path.Combine(prefix, "transfer-" + config.TargetPlatform + "-" + config.ClientProfile);
+        var payload = new[] { "launcher-build.json",
+            OperatingSystem.IsWindows() ? "UeDtLauncher.exe" : "UeDtLauncher",
+            OperatingSystem.IsWindows() ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.Developer" };
+        if (!payload.Contains(executableName, StringComparer.Ordinal)) return;
+        var names = payload.Concat(payload.Select(file => file + ".validator")).Append("manifest.json").Append("manifest.sig")
+            .ToHashSet(Paths);
+        Enumerate(cache, 0, path =>
+        {
+            if (!IsSha256(Path.GetFileName(path))) { Keep(path, Unverified); return; }
+            Enumerate(path, 0, file =>
+            {
+                if (names.Contains(Path.GetFileName(file))) FileEntry(file, "선택한 에디션의 전용 업데이트 전송 캐시", cleanupRoot: prefix);
+                else Keep(file, Unverified);
+            });
+            cleanupDirectories.Add(path);
+        });
+        if (Directory.Exists(cache)) cleanupDirectories.Add(cache);
+        if (Directory.Exists(prefix)) cleanupDirectories.Add(prefix);
+    }
+
+    private void ReadLogs()
+    {
+        var logRoot = Resolve(config.LogDir);
+        var crashRoot = LauncherUpdateStartup.CrashLogDirectory(root);
+        var diagnosis = configuration + ".doctor.json";
+        if (PortableUninstallFiles.Attributes(diagnosis).HasValue)
+        {
+            try
+            {
+                using var input = UninstallRegistrations.Open(diagnosis);
+                using var document = JsonDocument.Parse(input);
+                var owned = document.RootElement.TryGetProperty("configurationSha256", out var digest) &&
+                    string.Equals(digest.GetString(), LogFileCleanup.ReadUninstallFile(configuration).Sha256, StringComparison.OrdinalIgnoreCase);
+                AddLog(diagnosis, support: true, attributable: owned);
+                if (owned && entries.TryGetValue(diagnosis, out var entry) && !entry.Remove)
+                    entries[diagnosis] = entry with { File = LogFileCleanup.ReadUninstallFile(diagnosis) };
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(diagnosis, Unverified); }
+        }
+        foreach (var directory in new[] { logRoot, crashRoot }.Distinct(Paths))
+            Enumerate(directory, 0, path =>
+            {
+                if (LogFileCleanup.IsProductLogName(Path.GetFileName(path)))
+                    AddLog(path, support: false, attributable: false);
+                else Keep(path, "등록의 일반 로그로 확인되지 않습니다.");
+            });
+        var home = OperatingSystem.IsLinux() ? LinuxFileAccess.AccountHome() :
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var verificationRoot = OperatingSystem.IsLinux() ? Path.Combine(home, "uedt-update-logs") : home;
+        Enumerate(verificationRoot, 0, path =>
+        {
+            if (Regex.IsMatch(Path.GetFileName(path), @"\Auedt-update-[0-9a-f]{32}\z", RegexOptions.IgnoreCase))
+                AddLog(Path.Combine(path, "verify.log"), support: true, attributable: false);
+        });
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (var path in Directory.EnumerateFiles("/tmp", "uedt-*.log"))
+                if (Regex.IsMatch(Path.GetFileName(path),
+                    @"\Auedt-(enroll-(prepare|finish|reset|doctor)-[a-z0-9_]{8}|terminal\.[A-Za-z0-9]{8}|command\.[A-Za-z0-9]{8}|linux-guide\.[A-Za-z0-9]{8}\.share)\.log\z"))
+                    AddLog(path, support: true, attributable: false);
+        }
+    }
+
+    private void AddLog(string path, bool support, bool attributable)
+    {
+        if (!File.Exists(path) && new FileInfo(path).LinkTarget is null) return;
+        if (support && !options.RemoveSupportLogs)
+            Keep(path, "확인·지원 로그를 기본으로 남깁니다.");
+        else if (registrations.Unknown.Count == 0 && (attributable || registrations.OtherCount == 0) &&
+                 (attributable || !registrations.Shares(Path.GetDirectoryName(path)!, includeLogs: true)))
+        {
+            try
+            {
+                if (registrations.OtherCount != 0)
+                {
+                    using var input = UninstallRegistrations.Open(path);
+                    using var reader = new StreamReader(input);
+                    if (registrations.MentionsOtherRegistration(reader.ReadToEnd()))
+                    {
+                        Keep(path, "다른 등록 정보가 들어 있는 로그입니다.");
+                        return;
+                    }
+                }
+                FileEntry(path, support ? "확인·지원 로그" : "일반 런처 로그");
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(path, Unverified); }
+        }
+        else Keep(path, "로그를 쓰는 등록을 확인할 수 없어 남깁니다.");
+    }
+}

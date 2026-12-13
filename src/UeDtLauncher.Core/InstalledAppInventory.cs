@@ -11,6 +11,9 @@ public sealed record InstalledAppFolder(string Project, string? Environment, str
     bool RecordConfirmed)
 {
     [JsonIgnore] internal string AllowedRoot { get; init; } = Path;
+    [JsonIgnore] internal string? Metadata { get; init; }
+    [JsonIgnore] internal string? SwapJournal { get; init; }
+    [JsonIgnore] internal bool Simple { get; init; }
 }
 
 public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Folders, IReadOnlyList<string> BlockedPaths,
@@ -410,7 +413,13 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var channel = candidate.Simple ? release?.Channel ?? candidate.Channel : candidate.Channel ?? release?.Channel;
             return new(candidate.Project, environment, channel,
                 release?.Version ?? (missing && candidate.Saved ? candidate.Version : null), candidate.Path, candidate.Previous, status, bytes,
-                errors.Order(SafePath.FileSystemComparer).ToArray(), release is not null) { AllowedRoot = candidate.AllowedRoot };
+                errors.Order(SafePath.FileSystemComparer).ToArray(), release is not null)
+            {
+                AllowedRoot = candidate.AllowedRoot,
+                Metadata = metadata,
+                SwapJournal = candidate.SwapJournal,
+                Simple = candidate.Simple
+            };
         }
 
         private long Measure(string root, string allowedRoot, HashSet<string> errors)

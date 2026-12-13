@@ -194,7 +194,7 @@ internal static class EnrollmentWizard
         catch (IOException error) when (DeviceAuthenticationDiagnostics.IsMissing(error)) { return null; }
     }
 
-    private static string PendingName(string sessionPath, Guid id)
+    internal static string PendingName(string sessionPath, Guid id)
     {
         var path = Path.GetFullPath(sessionPath);
         if (OperatingSystem.IsWindows()) path = path.ToUpperInvariant();
@@ -414,6 +414,16 @@ internal static class EnrollmentWizard
         var owner = Digest(configBytes);
         using var outputLock = LockEnrollment(configurationPath + ".enrollment.lock");
         if (File.Exists(configurationPath)) await RequireSameBytesAsync(configurationPath, configBytes);
+        else if (!IsMissingFile(reportPath))
+        {
+            var bytes = await ReadBytesAsync(reportPath, MaxInputBytes);
+            var digest = Convert.ToHexString(SHA256.HashData(bytes));
+            if (PortableUninstall.IsPreservedDiagnosis(configurationPath, digest))
+            {
+                var previous = configurationPath + ".previous-" + Guid.NewGuid().ToString("N") + ".doctor.json";
+                await ChangeVerifiedEnrollmentFileAsync(reportPath, bytes, previous);
+            }
+        }
         var priorReport = await ReadOwnedReportAsync(reportPath, owner);
         await PublishUnchangedAsync(trustPath, Encoding.UTF8.GetBytes(profile.PublicKeyPem.Trim() + "\n"));
 

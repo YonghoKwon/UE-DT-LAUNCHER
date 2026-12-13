@@ -25,14 +25,17 @@ public static partial class Program
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
         "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release",
-        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "installed-apps", "update-check", "log"
+        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "installed-apps", "uninstall", "update-check", "log"
     };
 
     [STAThread]
     public static int Main(string[] args)
     {
         using var slotProtection = LauncherSlotPaths.ProtectLauncherWrites();
-        using var environmentProtection = LauncherSlotPaths.ProtectEnvironmentDirectories();
+        var cli = CliArgs(args, Has(args, "--cli"));
+        var readOnlyUninstall = cli.FirstOrDefault()?.Equals("uninstall", StringComparison.OrdinalIgnoreCase) == true &&
+            Has(cli, "--plan") && !Has(args, "--gui");
+        using var environmentProtection = readOnlyUninstall ? null : LauncherSlotPaths.ProtectEnvironmentDirectories();
         // Runtime protocol pipes are never attached to a terminal or routed through GUI/CLI initialization.
         if (args.SequenceEqual(new[] { "runtime-host", "--capability-probe" }))
         { CliErrors.ConfigureRedirectedConsole(); return RuntimeHost.RunProbe(); }
@@ -43,6 +46,8 @@ public static partial class Program
             return ReadPortableInstallInfo(args);
         if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] == LauncherUpdateStartup.AutoApplyCommand)
             return LauncherUpdateStartup.RestartAfterExit(args);
+        if (OperatingSystem.IsWindows() && PortableUninstall.TryRunWorker(args, out var uninstallExit))
+            return uninstallExit;
 
         try { return RunEntry(ref args); }
         finally
@@ -75,6 +80,9 @@ public static partial class Program
             return RunUpdateCheckAsync(updateCheck).GetAwaiter().GetResult();
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["log", .. var clean])
             return RunLogCleanupAsync(clean).GetAwaiter().GetResult();
+        if (!StartsGui(args) && !Has(args, "--gui") && CliArgs(args, Has(args, "--cli")) is [var uninstall, .. var removalArgs] &&
+            uninstall.Equals("uninstall", StringComparison.OrdinalIgnoreCase))
+            return RunUninstall(removalArgs);
         if (!StartsGui(args) && !Has(args, "--gui") &&
             CliArgs(args, Has(args, "--cli")) is [var inventoryCommand, .. var inventoryArgs] &&
             inventoryCommand.Equals("installed-apps", StringComparison.OrdinalIgnoreCase))

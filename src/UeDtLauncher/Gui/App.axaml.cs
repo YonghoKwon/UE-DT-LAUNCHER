@@ -110,5 +110,6 @@ public sealed partial class App : Application
         window.BindActivationConfiguration = instance.BindConfigPath;
         instance.SetActivationHandler(token => Dispatcher.UIThread.InvokeAsync(
             window.OpenFromTray, DispatcherPriority.Normal, token).GetTask());
+        instance.SetUninstallCloseHandler(() => Dispatcher.UIThread.Post(async () => await window.ExitFromTrayAsync()));
     }
 }
