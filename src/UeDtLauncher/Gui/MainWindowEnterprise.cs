@@ -143,8 +143,25 @@ public sealed partial class MainWindow
             if (CanOpenEnrollment)
                 content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment", async (_, _) => await OpenEnrollmentAsync(), primary: true));
             else if (CanRunWindowsFirstLaunch)
-                content.Children.Add(EnterpriseButton("처음 설정 계속", "continue-first-launch",
-                    async (_, _) => await OpenWindowsFirstLaunchAsync(), primary: true));
+            {
+                var firstLaunchButton = EnterpriseButton("처음 설정 계속", "continue-first-launch",
+                    async (_, _) => await OpenWindowsFirstLaunchAsync(), primary: true);
+                if (_configurationError is null)
+                {
+                    content.Children.Add(Card(new StackPanel
+                    {
+                        Spacing = LauncherVisualTokens.SpaceSm,
+                        Children =
+                        {
+                            Identify(Muted(
+                                "처음 설정이 남아 런처 자체 업데이트와 자동 적용이 보류 중입니다. 처음 설정 계속 또는 업데이트 확인을 눌러 완료하세요.",
+                                LauncherVisualTokens.FontBody), "first-launch-pending-notice", "처음 설정 보류 안내"),
+                            firstLaunchButton
+                        }
+                    }));
+                }
+                else content.Children.Add(firstLaunchButton);
+            }
             if (StartupFailureVisible && (IsDeveloper || !CatalogFailed)) content.Children.Add(StartupFailureCard());
             if (_configurationError is CliArgumentException registration)
             {

@@ -6,6 +6,7 @@ namespace UeDtLauncher.Gui;
 public sealed partial class MainWindow
 {
     internal const string UpdateCheckLabel = "업데이트 확인";
+    internal Func<string, CancellationToken, Task<Program.UpdateCheckResult>>? VerifyUpdateForTest { get; set; }
     private Window? _launcherUpdateCheck;
     private static string LauncherReleaseVersion => LauncherBuildInfo.Version.Split('+', 2)[0];
     internal bool LauncherUpdateCheckAvailable => OperatingSystem.IsWindows() && !_config.IsManagedDeployment;
@@ -71,8 +72,9 @@ public sealed partial class MainWindow
         {
             try
             {
-                var result = await Task.Run(() =>
-                    Program.VerifyCurrentUpdateAsync(path, cancellationToken: cancellation.Token));
+                var verify = VerifyUpdateForTest ?? ((target, token) =>
+                    Program.VerifyCurrentUpdateAsync(target, cancellationToken: token));
+                var result = await Task.Run(() => verify(path, cancellation.Token));
                 if (cancellation.IsCancellationRequested) return;
                 if (!SafePath.FileSystemComparer.Equals(ConfigPath, path))
                 {
@@ -82,32 +84,50 @@ public sealed partial class MainWindow
                     action.Text = "창을 닫고 업데이트 확인을 다시 누르세요.";
                     return;
                 }
-                if (requireFirstLaunchBase && result.ExitCode == 0 && OperatingSystem.IsWindows())
+                var isFirstLaunchPending = OperatingSystem.IsWindows() && WindowsFirstLaunch.IsPending(path) &&
+                    (VerifyUpdateForTest is not null ||
+                     EnrollmentWizard.IsWindowsUserConfiguration(path, LauncherUpdateStartup.BaseDirectory));
+                var firstLaunchCompleted = false;
+                if ((requireFirstLaunchBase || isFirstLaunchPending) && result.ExitCode == 0 && OperatingSystem.IsWindows())
                 {
-                    if (result.Slot != "base" || result.Doctor != "ok")
+                    if (!WindowsFirstLaunch.CanCompleteAfterUpdateCheck(path, result))
                     {
-                        summary.Text = "기본 런처 상태를 다시 확인해 주세요.";
-                        slot.Text = "기본 런처 · 확인 필요";
-                        online.Text = "온라인 연결 · 확인 필요";
-                        action.Text = "관리자에게 슬롯 상태와 지원 ID를 알려 주세요.";
-                        support.Text = result.SupportId;
-                        supportArea.IsVisible = result.SupportId is not null;
-                        return;
+                        if (requireFirstLaunchBase)
+                        {
+                            summary.Text = "기본 런처 상태를 다시 확인해 주세요.";
+                            slot.Text = "기본 런처 · 확인 필요";
+                            online.Text = "온라인 연결 · 확인 필요";
+                            action.Text = "관리자에게 슬롯 상태와 지원 ID를 알려 주세요.";
+                            support.Text = result.SupportId;
+                            supportArea.IsVisible = result.SupportId is not null;
+                            return;
+                        }
                     }
-                    try
+                    else
                     {
-                        WindowsFirstLaunch.Complete(path);
-                        if (!UpdateCheckReminderVisible) Build();
-                    }
-                    catch (Exception error) when (FirstLaunchError(error))
-                    {
-                        summary.Text = "처음 설정을 완료하지 못했습니다.";
-                        slot.Text = "기본 런처 · 확인";
-                        online.Text = "온라인 연결 · 성공";
-                        action.Text = "처음 설정을 다시 열고 업데이트 확인을 실행하세요.";
-                        support.Text = ReportFirstLaunchFailure("first-launch-completion", error);
-                        supportArea.IsVisible = true;
-                        return;
+                        try
+                        {
+                            WindowsFirstLaunch.Complete(path);
+                            await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(
+                                path,
+                                cancellation.Token,
+                                isStillCurrent: () => !cancellation.IsCancellationRequested &&
+                                                      SafePath.FileSystemComparer.Equals(ConfigPath, path));
+                            if (cancellation.IsCancellationRequested || !SafePath.FileSystemComparer.Equals(ConfigPath, path))
+                                return;
+                            firstLaunchCompleted = true;
+                            if (!UpdateCheckReminderVisible) Build();
+                        }
+                        catch (Exception error) when (FirstLaunchError(error))
+                        {
+                            summary.Text = "처음 설정을 완료하지 못했습니다.";
+                            slot.Text = "기본 런처 · 확인";
+                            online.Text = "온라인 연결 · 성공";
+                            action.Text = "처음 설정을 다시 열고 업데이트 확인을 실행하세요.";
+                            support.Text = ReportFirstLaunchFailure("first-launch-completion", error);
+                            supportArea.IsVisible = true;
+                            return;
+                        }
                     }
                 }
                 summary.Text = result.ExitCode == 0 ? "확인 완료" : "확인 필요";
@@ -126,14 +146,20 @@ public sealed partial class MainWindow
                     "failed" => "실패",
                     _ => "미실행"
                 });
-                action.Text = result.NextAction ?? (result.ExitCode switch
-                {
-                    0 => "",
-                    3 or 4 => "관리자에게 등록 설정과 런처 폴더 확인을 요청하세요.",
-                    5 when result.Slot == "absent" => "승인 ZIP으로 배치한 기본 런처와 등록 바로가기를 확인하세요.",
-                    5 => "같은 바로가기로 런처를 완전히 종료한 뒤 다시 시작하세요.",
-                    _ => "지원 담당자에게 런처 버전과 지원 ID를 알려 주세요."
-                });
+                action.Text = isFirstLaunchPending && !firstLaunchCompleted
+                    ? result.Slot == "absent"
+                        ? (OperatingSystem.IsWindows()
+                            ? WindowsFirstLaunch.FormatApprovalMismatchIfPresent(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath, path)
+                            : null) ?? "처음 설정에서 기본 런처 확인을 마친 뒤 업데이트 확인을 다시 실행하세요."
+                        : "처음 설정이 아직 완료되지 않았습니다. 기본 런처 확인과 온라인 연결을 점검한 뒤 처음 설정에서 다시 시도하세요."
+                    : result.NextAction ?? (result.ExitCode switch
+                    {
+                        0 => "",
+                        3 or 4 => "관리자에게 등록 설정과 런처 폴더 확인을 요청하세요.",
+                        5 when result.Slot == "absent" => "승인 ZIP으로 배치한 기본 런처와 등록 바로가기를 확인하세요.",
+                        5 => "같은 바로가기로 런처를 완전히 종료한 뒤 다시 시작하세요.",
+                        _ => "지원 담당자에게 런처 버전과 지원 ID를 알려 주세요."
+                    });
                 support.Text = result.SupportId;
                 supportArea.IsVisible = result.SupportId is not null;
                 if (result.ExitCode == 0 && UpdateCheckReminderVisible)

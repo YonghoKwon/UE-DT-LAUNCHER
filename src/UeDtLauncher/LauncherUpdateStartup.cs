@@ -16,6 +16,7 @@ internal static partial class LauncherUpdateStartup
     private const string FallbackNotice = "런처 새 버전 적용 실패 — 이전 버전 사용 중";
     private const string SlotInventoryFallbackNotice = "런처 새 버전 폴더의 파일 구성이 변경되어 이전 버전을 사용 중입니다.";
     private const string Administrator = "런처 업데이트는 관리자가 진행합니다.";
+    internal const string FirstLaunchPendingNotice = "런처 자체 업데이트 보류 · 처음 설정의 업데이트 확인을 마치세요";
     private static string? _root;
     private static PortableLauncherUpdate? _update;
     private static LauncherConfig? _config;
@@ -38,6 +39,7 @@ internal static partial class LauncherUpdateStartup
     private static bool _applied;
     private static bool _startupCheckStarted;
     private static bool _slotInventoryRejected;
+    private static bool _firstLaunchPending;
     private sealed record TrialProcess(Process Process, NamedPipeServerStream? Channel, LauncherGuiInstance? Receiver) : IDisposable
     {
         public void Dispose()
@@ -63,7 +65,85 @@ internal static partial class LauncherUpdateStartup
 
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
+    internal static bool IsFirstLaunchPending => Volatile.Read(ref _firstLaunchPending);
+    internal static HttpClient? StagingClientForTest { get; set; }
+    internal static string? StagingVersionForTest { get; set; }
+    internal static Task? CurrentStagingTask => _staging;
     internal static LauncherUpdateFolderFailure[] FolderFailures => Volatile.Read(ref _folderFailures);
+
+    internal static void SetFirstLaunchPending(bool pending)
+    {
+        Volatile.Write(ref _firstLaunchPending, pending);
+        if (pending)
+        {
+            if (_update is null) SetStageNotice(new(FirstLaunchPendingNotice));
+        }
+        else if (Volatile.Read(ref _stageNotice)?.Text == FirstLaunchPendingNotice)
+        {
+            Volatile.Write(ref _stageNotice, null);
+            StatusChanged?.Invoke();
+        }
+    }
+
+    internal static async Task<bool> OnFirstLaunchCompletedAsync(string configPath, CancellationToken cancellationToken = default,
+        Func<bool>? isStillCurrent = null, Func<string, CancellationToken, Task<LauncherConfig>>? readConfigAsync = null,
+        string? rootOverride = null, string? executableOverride = null)
+    {
+        SetFirstLaunchPending(false);
+        if (!OperatingSystem.IsWindows() || _managed || _update is not null || string.IsNullOrWhiteSpace(configPath) ||
+            (readConfigAsync is null && !File.Exists(configPath))) return false;
+        try
+        {
+            var root = rootOverride ?? BaseDirectory;
+            var executable = executableOverride ?? Environment.ProcessPath;
+            var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+            if (executable is null || !string.Equals(Path.GetFileName(executable), update.ExecutableName, StringComparison.Ordinal))
+                return false;
+            var reader = readConfigAsync ?? ((path, token) => JsonFiles.ReadAsync<LauncherConfig>(path, token));
+            var config = await reader(configPath, cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested || (isStillCurrent is not null && !isStillCurrent()))
+                return false;
+            LauncherBuildInfo.RequireGuiRegistration(config);
+            if (config.IsManagedDeployment) return false;
+            LauncherPaths.ResolveInPlace(config, configPath);
+            LauncherConfigValidator.Validate(config);
+            if (!PortableLauncherUpdate.Eligible(config)) return false;
+            using var paths = update.BindProtectedPaths(config, configPath);
+            if (cancellationToken.IsCancellationRequested || (isStillCurrent is not null && !isStillCurrent()))
+                return false;
+            if (!HoldSession(update)) return false;
+            if (cancellationToken.IsCancellationRequested || (isStillCurrent is not null && !isStillCurrent()))
+            {
+                ReleaseSession();
+                return false;
+            }
+            _root = root;
+            _diagnosticConfigPath = Path.GetFullPath(configPath);
+            _config = config;
+            _update = update;
+            _startupError = null;
+            StatusChanged?.Invoke();
+            return true;
+        }
+        catch (Exception error) when (Expected(error)) { return false; }
+    }
+
+    internal static void ResetStateForTest()
+    {
+        ReleaseSession();
+        _root = null;
+        _update = null;
+        _config = null;
+        _diagnosticConfigPath = null;
+        _startupError = null;
+        _managed = false;
+        _startupCheckStarted = false;
+        _staging = null;
+        StagingClientForTest = null;
+        StagingVersionForTest = null;
+        Volatile.Write(ref _firstLaunchPending, false);
+        Volatile.Write(ref _stageNotice, null);
+    }
 
     internal static string? Notice()
     {
@@ -160,6 +240,7 @@ internal static partial class LauncherUpdateStartup
                 EnrollmentWizard.IsWindowsUserConfiguration(configPath, _root) && WindowsFirstLaunch.IsPending(configPath))
             {
                 _diagnosticConfigPath = null;
+                SetFirstLaunchPending(true);
                 return false;
             }
             phase = LauncherUpdateReason.ProtectedPath;
@@ -462,6 +543,12 @@ internal static partial class LauncherUpdateStartup
             _startupCheckStarted = true;
             StartupCheckFailed?.Invoke(SlotInventoryFallbackNotice);
         }
+        if (IsFirstLaunchPending)
+        {
+            SetStageNotice(new(FirstLaunchPendingNotice));
+            if (manual) StartupCheckFailed?.Invoke(FirstLaunchPendingNotice);
+            return;
+        }
         if (_managed || _diagnosticConfigPath is null || _staging?.IsCompleted == false) return;
         announceStartupFailure &= !_startupCheckStarted;
         _startupCheckStarted = true;
@@ -551,7 +638,8 @@ internal static partial class LauncherUpdateStartup
             error = null;
             try
             {
-                reason = await _update.StageAsync(_config, LauncherBuildInfo.Version, timeout.Token,
+                reason = await _update.StageAsync(_config, StagingVersionForTest ?? LauncherBuildInfo.Version, timeout.Token,
+                    testClient: StagingClientForTest,
                     onPhase: current => phase = current,
                     onProgress: OperatingSystem.IsWindows()
                         ? percent => SetStageNotice(new(DownloadNotice(percent), Downloading: true))

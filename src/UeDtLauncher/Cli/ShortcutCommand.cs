@@ -46,6 +46,7 @@ public static partial class Program
                 "shortcut-launcher-upgrade-required" => "고정 경로의 런처를 최신 설치본 또는 portable 배포본으로 갱신한 뒤 바로가기를 다시 만드세요.",
                 "not-configured" or "configuration-invalid" => "--config에 등록을 완료한 런처 설정 파일을 지정하세요.",
                 "configuration-access-denied" => LauncherGuidance.For(failure.Code).NextAction,
+                "shortcut-fallback-conflict" => "다른 등록의 바로가기와 폴더 이름을 붙인 새 바로가기 이름이 모두 사용 중입니다. 기존 바로가기를 정리한 뒤 다시 실행하세요.",
                 "shortcut-profile-conflict" => "같은 이름의 바로가기가 다른 등록 설정을 엽니다. 기존 바로가기와 등록 설정을 확인하세요.",
                 "shortcut-conflict" => "같은 이름의 기존 바로가기를 확인한 뒤 이 명령을 다시 실행하세요.",
                 "shortcut-cleanup-failed" => "새 바로가기를 만들었습니다. 기존 바로가기의 접근 권한을 확인한 뒤 같은 명령을 다시 실행하세요.",

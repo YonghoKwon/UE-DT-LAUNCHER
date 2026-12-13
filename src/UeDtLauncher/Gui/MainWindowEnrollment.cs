@@ -273,6 +273,8 @@ public sealed partial class MainWindow
                 if (!await ShowConfirmationAsync("등록 요청 초기화", confirmation, "초기화", ownerOverride: dialog) ||
                     answer.Text != "y") return;
                 await EnrollmentWizard.ResetAsync(profilePath, sessionPath, output, previous.RequestSha256, verifiedRejection);
+                if (firstLaunch && OperatingSystem.IsWindows())
+                    await WindowsFirstLaunch.ClearRememberedProfileAsync(output);
                 displayedRequest = null;
                 verifiedRejection = null;
                 name.Text = request.Text = copyFeedback.Text = "";
