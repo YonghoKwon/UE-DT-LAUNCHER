@@ -460,7 +460,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
     # Invalid signature must fail without changing anything.
     tampered = valid_receipt[:-1] + ("A" if valid_receipt[-1] != "A" else "B")
-    assert run_rej(rej_base + ["recovered-pc", tampered], expected=1)
+    tampered_out = run_rej(rej_base + ["recovered-pc", tampered], expected=2)
+    assert "거절 결과를 확인할 수 없습니다" in tampered_out, tampered_out
     assert {p: sha256(p) for p in rej_before} == rej_before
 
     # Rejection receipt for a different request must fail without changing anything.
@@ -473,7 +474,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     other_session = other_rej_request / "enrollment-session.json"
     other_state = other_rej_install / ".linux-enrollment.json"
     other_before = {p: sha256(p) for p in (other_enroll, other_session, other_state)}
-    assert run(other_rej_base + ["other-new-pc", valid_receipt], root, expected=1)
+    other_rej_out = run(other_rej_base + ["other-new-pc", valid_receipt], root, expected=2)
+    assert "거절 결과를 확인할 수 없습니다" in other_rej_out, other_rej_out
     assert {p: sha256(p) for p in other_before} == other_before
 
     # Already approved registration must NOT be reset even with a valid receipt.
