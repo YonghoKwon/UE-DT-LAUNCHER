@@ -25,7 +25,7 @@ public static partial class Program
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
         "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release",
-        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "update-check", "log"
+        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "installed-apps", "update-check", "log"
     };
 
     [STAThread]
@@ -75,6 +75,13 @@ public static partial class Program
             return RunUpdateCheckAsync(updateCheck).GetAwaiter().GetResult();
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["log", .. var clean])
             return RunLogCleanupAsync(clean).GetAwaiter().GetResult();
+        if (!StartsGui(args) && !Has(args, "--gui") &&
+            CliArgs(args, Has(args, "--cli")) is [var inventoryCommand, .. var inventoryArgs] &&
+            inventoryCommand.Equals("installed-apps", StringComparison.OrdinalIgnoreCase))
+        {
+            try { return RunInstalledApps(inventoryArgs); }
+            finally { Console.Out.Flush(); Console.Error.Flush(); }
+        }
         try
         {
             if (LauncherUpdateStartup.TryEnter(ref args, out var updateExit, powershell)) return updateExit;
@@ -303,7 +310,7 @@ public static partial class Program
             var command = args.FirstOrDefault()?.ToLowerInvariant() ?? "run";
             if (Has(args, "--help") || Has(args, "-h"))
             {
-                if (!(OperatingSystem.IsLinux() || command is "list" or "status" or "install-location") ||
+                if (!(OperatingSystem.IsLinux() || command is "list" or "status" or "install-location" or "installed-apps") ||
                     !PrintCommandHelp(command, Console.Out)) PrintHelp();
                 return 0;
             }
@@ -320,6 +327,7 @@ public static partial class Program
                 "operation" => await RunOperationAsync(args.Skip(1).ToArray()),
                 "scheduled-check" => await RunScheduledCheckAsync(args.Skip(1).ToArray()),
                 "install-location" => await RunInstallLocationAsync(args[1..]),
+                "installed-apps" => RunInstalledApps(args[1..]),
                 "runtime" => await RunRuntimeCommandAsync(args.Skip(1).ToArray()),
                 "service" => await RunServiceAsync(args.Skip(1).ToArray()),
                 "rollback" => await RollbackAsync(args.Skip(1).ToArray()),

@@ -92,7 +92,7 @@ internal static class PreviousInstallationStatus
 
         var journal = SafePath.ResolveInsideChecked(directory, "transaction.json");
         if (File.Exists(journal) &&
-            (await ReadAsync<UpdateTransactionJournal>(journal, 1024 * 1024, token)).Status != UpdateTransactionStatus.Committed)
+            (await ReadAsync<UpdateTransactionJournal>(journal, BackupManager.MaxBackupMetadataBytes, token)).Status != UpdateTransactionStatus.Committed)
             return null;
 
         var manifestPath = SafePath.ResolveInsideChecked(directory, "installed-manifest.json");

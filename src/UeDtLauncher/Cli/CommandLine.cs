@@ -127,6 +127,11 @@ public static partial class Program
                     "설정에서 선택한 트랙의 권장 버전, 설치 상태와 다음 명령을 조회합니다.");
                 output.WriteLine("기본 출력은 text입니다. 파일 다운로드·설치·프로그램 실행은 하지 않습니다.");
                 return true;
+            case "installed-apps":
+                output.WriteLine("사용법: UeDtLauncher " + InstalledAppsUsage);
+                output.WriteLine("선택한 설정의 설치 폴더와 용량을 조회합니다. 폴더와 기록이 모두 사라진 앱은 나오지 않습니다.");
+                output.WriteLine("종료 코드 0 조회 완료(설치 없음 포함), 3 일부 확인 불가, 4 관리형 미지원.");
+                return true;
             case "install-location":
                 output.WriteLine("사용법: UeDtLauncher " + InstallLocationShowUsage);
                 output.WriteLine("        UeDtLauncher " + InstallLocationSetUsage);
@@ -148,6 +153,7 @@ public static partial class Program
         output.WriteLine("설치·실행");
         output.WriteLine("  " + RunUsage);
         output.WriteLine("  " + InstallLocationShowUsage);
+        output.WriteLine("  " + InstalledAppsUsage);
         output.WriteLine("  " + InstallLocationSetUsage);
         output.WriteLine("  gui [--config <display-config.json>] (also: --gui [--config <display-config.json>])");
         output.WriteLine("  shortcuts create --config <display-config.json> (Windows)");
