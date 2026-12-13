@@ -43,11 +43,10 @@ public sealed partial class MainWindow
 {
     private Window? _installedAppsDialog;
 
-    internal static ProcessStartInfo InstalledAppExplorer(string path) => new()
+    internal static ProcessStartInfo InstalledAppFolderStartInfo(string path) => new()
     {
-        FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-        UseShellExecute = false,
-        ArgumentList = { path }
+        FileName = path,
+        UseShellExecute = true
     };
 
     private Button? InstalledAppsSettings(Func<Window> owner) =>
@@ -132,7 +131,7 @@ public sealed partial class MainWindow
                 var opened = await Task.Run(() =>
                 {
                     if (!InstalledAppInventory.CanOpenFolder(folder)) return false;
-                    using var process = Process.Start(InstalledAppExplorer(folder.Path)) ?? throw new IOException();
+                    using var process = Process.Start(InstalledAppFolderStartInfo(folder.Path));
                     return true;
                 });
                 if (current()) feedback.Text = opened ? "폴더 열기 요청을 보냈습니다." : $"폴더 없음 · {folder.Path}";

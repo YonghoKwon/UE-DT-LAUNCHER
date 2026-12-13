@@ -222,16 +222,18 @@ public sealed class InstalledAppInventoryTests
         Assert.Contains(expected, InstalledAppText.UnverifiedTotal(listing));
     }
 
-    [Fact]
-    public void ExplorerReceivesTheExactFolderAsOneArgument()
+    [Theory]
+    [InlineData("long app location")]
+    [InlineData("한글설치")]
+    [InlineData("location,with,commas")]
+    public void ShellReceivesTheExactFolderAsTheOpenTarget(string directory)
     {
-        if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
-        var path = Path.Combine(fixture.Root, "long app location", "version");
-        var start = MainWindow.InstalledAppExplorer(path);
-        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), start.FileName);
-        Assert.False(start.UseShellExecute);
-        Assert.Equal(path, Assert.Single(start.ArgumentList));
+        var path = Path.Combine(fixture.Root, directory, "version");
+        var start = MainWindow.InstalledAppFolderStartInfo(path);
+        Assert.Equal(path, start.FileName);
+        Assert.True(start.UseShellExecute);
+        Assert.Empty(start.ArgumentList);
     }
 
     [Fact]
