@@ -121,8 +121,9 @@ internal sealed partial class PortableUninstall
     private static string? ReadResumeRecord(string path, string partition, string manifest, ResumeTrack track, string owner)
     {
         using var input = UninstallRegistrations.Open(path);
-        if (input.Length > 64 * 1024) return null;
-        var bytes = new byte[(int)input.Length];
+        var length = input.Length;
+        if (length is <= 0 or > 64 * 1024) return null;
+        var bytes = new byte[(int)length];
         input.ReadExactly(bytes);
         if (input.ReadByte() != -1) return null;
         if (JsonSerializer.Deserialize<ResumeRecord>(bytes, JsonFiles.Options) is not
