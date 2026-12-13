@@ -66,6 +66,9 @@ internal static partial class LauncherUpdateStartup
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
     internal static bool IsFirstLaunchPending => Volatile.Read(ref _firstLaunchPending);
+    internal static HttpClient? StagingClientForTest { get; set; }
+    internal static string? StagingVersionForTest { get; set; }
+    internal static Task? CurrentStagingTask => _staging;
     internal static LauncherUpdateFolderFailure[] FolderFailures => Volatile.Read(ref _folderFailures);
 
     internal static void SetFirstLaunchPending(bool pending)
@@ -83,11 +86,12 @@ internal static partial class LauncherUpdateStartup
     }
 
     internal static async Task<bool> OnFirstLaunchCompletedAsync(string configPath, CancellationToken cancellationToken = default,
+        Func<bool>? isStillCurrent = null, Func<string, CancellationToken, Task<LauncherConfig>>? readConfigAsync = null,
         string? rootOverride = null, string? executableOverride = null)
     {
         SetFirstLaunchPending(false);
         if (!OperatingSystem.IsWindows() || _managed || _update is not null || string.IsNullOrWhiteSpace(configPath) ||
-            !File.Exists(configPath)) return false;
+            (readConfigAsync is null && !File.Exists(configPath))) return false;
         try
         {
             var root = rootOverride ?? BaseDirectory;
@@ -95,15 +99,24 @@ internal static partial class LauncherUpdateStartup
             var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
             if (executable is null || !string.Equals(Path.GetFileName(executable), update.ExecutableName, StringComparison.Ordinal))
                 return false;
-            var config = await JsonFiles.ReadAsync<LauncherConfig>(configPath, cancellationToken).ConfigureAwait(false);
-            if (cancellationToken.IsCancellationRequested) return false;
+            var reader = readConfigAsync ?? ((path, token) => JsonFiles.ReadAsync<LauncherConfig>(path, token));
+            var config = await reader(configPath, cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested || (isStillCurrent is not null && !isStillCurrent()))
+                return false;
             LauncherBuildInfo.RequireGuiRegistration(config);
             if (config.IsManagedDeployment) return false;
             LauncherPaths.ResolveInPlace(config, configPath);
             LauncherConfigValidator.Validate(config);
             if (!PortableLauncherUpdate.Eligible(config)) return false;
             using var paths = update.BindProtectedPaths(config, configPath);
-            if (cancellationToken.IsCancellationRequested || !HoldSession(update)) return false;
+            if (cancellationToken.IsCancellationRequested || (isStillCurrent is not null && !isStillCurrent()))
+                return false;
+            if (!HoldSession(update)) return false;
+            if (cancellationToken.IsCancellationRequested || (isStillCurrent is not null && !isStillCurrent()))
+            {
+                ReleaseSession();
+                return false;
+            }
             _root = root;
             _diagnosticConfigPath = Path.GetFullPath(configPath);
             _config = config;
@@ -126,6 +139,8 @@ internal static partial class LauncherUpdateStartup
         _managed = false;
         _startupCheckStarted = false;
         _staging = null;
+        StagingClientForTest = null;
+        StagingVersionForTest = null;
         Volatile.Write(ref _firstLaunchPending, false);
         Volatile.Write(ref _stageNotice, null);
     }
@@ -623,7 +638,8 @@ internal static partial class LauncherUpdateStartup
             error = null;
             try
             {
-                reason = await _update.StageAsync(_config, LauncherBuildInfo.Version, timeout.Token,
+                reason = await _update.StageAsync(_config, StagingVersionForTest ?? LauncherBuildInfo.Version, timeout.Token,
+                    testClient: StagingClientForTest,
                     onPhase: current => phase = current,
                     onProgress: OperatingSystem.IsWindows()
                         ? percent => SetStageNotice(new(DownloadNotice(percent), Downloading: true))

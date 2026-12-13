@@ -115,12 +115,139 @@ public sealed class WindowsFirstLaunchTests
     }
 
     [Fact]
-    public async Task H2_SelfUpdatePendingHoldAnnouncesOnManualCheckAndReleasesWithRealConfigWithoutUiDeadlock()
+    public async Task H2_DelayedAsyncCompletionKeepsUiResponsiveAndBlocksActivationOnCloseOrConfigChange()
     {
         if (!OperatingSystem.IsWindows()) return;
-        using var root = new TempPrivateDirectory("h2-real-release");
+        using var root = new TempPrivateDirectory("h2-delayed-async");
         var executable = Path.Combine(root.Path, "UeDtLauncher.exe");
         File.Copy(ConsoleStreamsTests.Launcher, executable);
+        using var fixture = new PortableLauncherUpdateTests.Fixture(root: root.Path);
+        var configPath = EnrollmentWizard.WindowsUserConfiguration(root.Path);
+        WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(configPath)!);
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        using var cleanup = new CleanupFile(Path.GetDirectoryName(configPath)!);
+
+        LauncherUpdateStartup.ResetStateForTest();
+        try
+        {
+            // 1) Prove the old synchronous wait pattern blocks UI work on a single-threaded SynchronizationContext
+            var syncBlockedUiWork = await RunOnSingleThreadSyncContextAsync(async () =>
+            {
+                var delay = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var uiWorkRan = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var syncContext = SynchronizationContext.Current!;
+                syncContext.Post(_ => uiWorkRan.TrySetResult(true), null);
+                // If we synchronously block the UI thread on delay.Task (the old bug), uiWorkRan cannot run before the release timer
+                _ = Task.Delay(150).ContinueWith(_ => delay.TrySetResult(true));
+                var ranBeforeBlock = uiWorkRan.Task.IsCompleted;
+                delay.Task.GetAwaiter().GetResult();
+                var ranDuringBlock = uiWorkRan.Task.IsCompleted;
+                await uiWorkRan.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                return !ranBeforeBlock && !ranDuringBlock;
+            });
+            Assert.True(syncBlockedUiWork);
+
+            // 2) Delayed async read: while suspended, other UI work runs on the SAME SynchronizationContext, then completion activates
+            var readStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var readGate = new TaskCompletionSource<LauncherConfig>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var uiWorkRanDuringRead = false;
+            var activated = await RunOnSingleThreadSyncContextAsync(async () =>
+            {
+                var uiContext = SynchronizationContext.Current!;
+                var completionTask = LauncherUpdateStartup.OnFirstLaunchCompletedAsync(
+                    configPath,
+                    CancellationToken.None,
+                    isStillCurrent: () => true,
+                    readConfigAsync: async (_, _) =>
+                    {
+                        readStarted.TrySetResult(true);
+                        return await readGate.Task.ConfigureAwait(false);
+                    },
+                    rootOverride: root.Path,
+                    executableOverride: executable);
+
+                await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var uiPing = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                uiContext.Post(_ =>
+                {
+                    uiWorkRanDuringRead = !completionTask.IsCompleted;
+                    uiPing.TrySetResult(true);
+                }, null);
+                await uiPing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                readGate.SetResult(await JsonFiles.ReadAsync<LauncherConfig>(configPath));
+                return await completionTask.WaitAsync(TimeSpan.FromSeconds(5));
+            });
+            Assert.True(uiWorkRanDuringRead);
+            Assert.True(activated);
+            Assert.True(LauncherUpdateStartup.CanAutoApply);
+
+            // 3) Window closed mid-read (cancelled while suspended) -> must NOT activate or hold session
+            LauncherUpdateStartup.ResetStateForTest();
+            using (var cts = new CancellationTokenSource())
+            {
+                var cancelStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var cancelGate = new TaskCompletionSource<LauncherConfig>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var task = LauncherUpdateStartup.OnFirstLaunchCompletedAsync(
+                    configPath,
+                    cts.Token,
+                    isStillCurrent: () => !cts.IsCancellationRequested,
+                    readConfigAsync: async (_, _) =>
+                    {
+                        cancelStarted.TrySetResult(true);
+                        return await cancelGate.Task.ConfigureAwait(false);
+                    },
+                    rootOverride: root.Path,
+                    executableOverride: executable);
+                await cancelStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                cts.Cancel();
+                cancelGate.SetResult(await JsonFiles.ReadAsync<LauncherConfig>(configPath));
+                Assert.False(await task.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.False(LauncherUpdateStartup.CanAutoApply);
+                Assert.True(fixture.Update.TrySession(out var sessionAfterCancel));
+                sessionAfterCancel?.Dispose();
+            }
+
+            // 4) Registration config changed mid-read -> must NOT activate or hold session
+            LauncherUpdateStartup.ResetStateForTest();
+            {
+                var switchStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var switchGate = new TaskCompletionSource<LauncherConfig>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var stillCurrent = true;
+                var task = LauncherUpdateStartup.OnFirstLaunchCompletedAsync(
+                    configPath,
+                    CancellationToken.None,
+                    isStillCurrent: () => stillCurrent,
+                    readConfigAsync: async (_, _) =>
+                    {
+                        switchStarted.TrySetResult(true);
+                        return await switchGate.Task.ConfigureAwait(false);
+                    },
+                    rootOverride: root.Path,
+                    executableOverride: executable);
+                await switchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                stillCurrent = false;
+                switchGate.SetResult(await JsonFiles.ReadAsync<LauncherConfig>(configPath));
+                Assert.False(await task.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.False(LauncherUpdateStartup.CanAutoApply);
+                Assert.True(fixture.Update.TrySession(out var sessionAfterSwitch));
+                sessionAfterSwitch?.Dispose();
+            }
+        }
+        finally
+        {
+            LauncherUpdateStartup.ResetStateForTest();
+        }
+    }
+
+    [Fact]
+    public async Task M5_SelfUpdatePendingHoldReleasesAndRunsRealCatalogAndPayloadStaging()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempPrivateDirectory("m5-real-staging");
+        var executable = Path.Combine(root.Path, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, executable);
+        var payloadBytes = await File.ReadAllBytesAsync(executable);
         using var fixture = new PortableLauncherUpdateTests.Fixture(root: root.Path);
         var configPath = EnrollmentWizard.WindowsUserConfiguration(root.Path);
         WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(configPath)!);
@@ -133,6 +260,7 @@ public sealed class WindowsFirstLaunchTests
         LauncherUpdateStartup.StartupCheckFailed += OnFailure;
         try
         {
+            // While pending: manual check announces hold and does NOT start staging
             LauncherUpdateStartup.SetFirstLaunchPending(true);
             Assert.True(LauncherUpdateStartup.IsFirstLaunchPending);
             Assert.False(LauncherUpdateStartup.CanAutoApply);
@@ -140,39 +268,43 @@ public sealed class WindowsFirstLaunchTests
 
             LauncherUpdateStartup.BeginStaging(manual: true);
             Assert.Equal(LauncherUpdateStartup.FirstLaunchPendingNotice, announced);
-            Assert.False(LauncherUpdateStartup.IsStaging);
+            Assert.Null(LauncherUpdateStartup.CurrentStagingTask);
 
-            // Cancelled token (e.g. window closed while completing) must not activate self-update
-            using var cancelled = new CancellationTokenSource();
-            cancelled.Cancel();
-            Assert.False(await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(configPath, cancelled.Token, root.Path, executable));
-            Assert.False(LauncherUpdateStartup.CanAutoApply);
-
-            // Real completion under a single-threaded SynchronizationContext (simulating UI thread) must not deadlock
-            var activated = await RunOnSingleThreadSyncContextAsync(() =>
-                LauncherUpdateStartup.OnFirstLaunchCompletedAsync(configPath, CancellationToken.None, root.Path, executable));
+            // Release hold with real config -> self-update activates
+            var activated = await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(
+                configPath, CancellationToken.None, isStillCurrent: () => true, rootOverride: root.Path, executableOverride: executable);
             Assert.True(activated);
             Assert.False(LauncherUpdateStartup.IsFirstLaunchPending);
             Assert.True(LauncherUpdateStartup.CanAutoApply);
-            Assert.NotEqual(LauncherUpdateStartup.FirstLaunchPendingNotice, LauncherUpdateStartup.Notice());
 
-            // Staging can now resume after completion
-            var statusChanged = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            void OnStatus() => statusChanged.TrySetResult(LauncherUpdateStartup.Notice());
-            LauncherUpdateStartup.StatusChanged += OnStatus;
-            try
+            // Attach real test HTTP handler and verify catalog query + launcher-build.json + UeDtLauncher.exe download actually execute
+            var requestedFiles = new System.Collections.Concurrent.ConcurrentBag<string>();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var client = fixture.Client(null, deadline, version: "9.9.9", generalPayload: payloadBytes, fileResponse: (_, name) =>
             {
-                LauncherUpdateStartup.BeginStaging(manual: true);
-                var notice = await statusChanged.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.Equal(LauncherUpdateStartup.CheckingNotice, notice);
-            }
-            finally
-            {
-                LauncherUpdateStartup.StatusChanged -= OnStatus;
-            }
+                requestedFiles.Add(name);
+                return null;
+            });
+            LauncherUpdateStartup.StagingClientForTest = client;
+            LauncherUpdateStartup.StagingVersionForTest = "1.2.1";
+            LauncherUpdateStartup.BeginStaging(manual: true);
+
+            var stagingTask = LauncherUpdateStartup.CurrentStagingTask;
+            Assert.NotNull(stagingTask);
+            await stagingTask.WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Contains("launcher-build.json", requestedFiles);
+            Assert.Contains("UeDtLauncher.exe", requestedFiles);
+            Assert.Equal("9.9.9", fixture.Update.ReadState().Pending?.Version);
+            Assert.Equal(PortableLauncherUpdate.ReadyNotice, LauncherUpdateStartup.Notice());
         }
         finally
         {
+            if (LauncherUpdateStartup.CurrentStagingTask is { } active)
+            {
+                try { await active.WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch { }
+            }
             LauncherUpdateStartup.StartupCheckFailed -= OnFailure;
             LauncherUpdateStartup.ResetStateForTest();
         }

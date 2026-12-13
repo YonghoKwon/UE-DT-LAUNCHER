@@ -108,7 +108,11 @@ public sealed partial class MainWindow
                         try
                         {
                             WindowsFirstLaunch.Complete(path);
-                            await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(path, cancellation.Token);
+                            await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(
+                                path,
+                                cancellation.Token,
+                                isStillCurrent: () => !cancellation.IsCancellationRequested &&
+                                                      SafePath.FileSystemComparer.Equals(ConfigPath, path));
                             if (cancellation.IsCancellationRequested || !SafePath.FileSystemComparer.Equals(ConfigPath, path))
                                 return;
                             firstLaunchCompleted = true;
