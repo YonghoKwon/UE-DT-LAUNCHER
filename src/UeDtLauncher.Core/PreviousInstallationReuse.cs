@@ -62,7 +62,7 @@ internal sealed class PreviousInstallationReuse
                     var journal = SafePath.ResolveInsideChecked(state, "transaction.json");
                     if (File.Exists(journal))
                     {
-                        var transaction = await ReadBoundedAsync<UpdateTransactionJournal>(journal, 1024 * 1024, token);
+                        var transaction = await ReadBoundedAsync<UpdateTransactionJournal>(journal, BackupManager.MaxBackupMetadataBytes, token);
                         if (transaction.Status != UpdateTransactionStatus.Committed) continue;
                     }
                     var source = SafePath.ResolveInsideChecked(installRoot, selection.ReleaseId);

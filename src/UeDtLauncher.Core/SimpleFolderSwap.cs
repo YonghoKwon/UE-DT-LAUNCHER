@@ -7,7 +7,7 @@ internal static class SimpleFolderSwap
 {
     internal static readonly AsyncLocal<Action<string>?> Fault = new();
 
-    private sealed record Journal(
+    internal sealed record Journal(
         [property: JsonRequired] string Attempt,
         [property: JsonRequired] string Incoming,
         [property: JsonRequired] bool HadLive,
@@ -174,7 +174,7 @@ internal static class SimpleFolderSwap
         notice?.Invoke($"직전보다 오래된 폴더에 별도 파일이나 변경된 기록이 있어 보존했습니다. {preserved}");
     }
 
-    private static void Validate(Journal journal)
+    internal static void Validate(Journal journal)
     {
         static bool Stamp(string? value) => Guid.TryParseExact(value, "N", out _);
         if (!Stamp(journal.Attempt) || !Stamp(journal.Incoming) ||

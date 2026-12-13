@@ -410,6 +410,11 @@ public sealed class SimpleFolderTests
             }
             var first = await Current();
             await Install(first);
+            var initialInventory = InstalledAppInventory.Read(configPath);
+            var initialFolder = Assert.Single(initialInventory.Folders);
+            Assert.Equal(InstalledAppStatus.Confirmed, initialFolder.Status);
+            Assert.False(initialFolder.Previous);
+            Assert.Equal(0, Program.InstalledAppsExitCode(initialInventory));
             var firstPath = Path.Combine(destination, "game.exe");
             Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
             await AssertRecordContent(destination);
@@ -650,9 +655,12 @@ public sealed class SimpleFolderTests
             string? unexpected = null;
             foreach (var point in new[] { "previous-displaced", "live-preserved", "incoming-active" })
             {
+                InstalledAppInventory? interruptedInventory = null;
                 SimpleFolderSwap.Fault.Value = phase =>
                 {
                     if (phase != point) return;
+                    if (point == "incoming-active")
+                        interruptedInventory = InstalledAppInventory.Read(configPath);
                     if (point == "live-preserved")
                     {
                         var stage = Assert.Single(SwapDirectories(".stage-*").Except(oldStages));
@@ -663,6 +671,15 @@ public sealed class SimpleFolderTests
                     throw new IOException("intentional interrupted swap");
                 };
                 await Assert.ThrowsAsync<IOException>(() => Install(second));
+                if (point == "incoming-active")
+                {
+                    Assert.NotNull(interruptedInventory);
+                    var interrupted = Assert.Single(interruptedInventory.Folders, item => item.Path == destination);
+                    Assert.Equal(InstalledAppStatus.RecordUnverified, interrupted.Status);
+                    Assert.Contains(second.SimpleLayout!.JournalPath, interrupted.BlockedPaths);
+                    var recovered = InstalledAppInventory.Read(configPath);
+                    Assert.Equal(InstalledAppStatus.Confirmed, Assert.Single(recovered.Folders, item => item.Path == destination).Status);
+                }
                 Assert.Equal(payloads["1.0.0"], await File.ReadAllBytesAsync(firstPath));
                 await AssertRecordContent(destination);
                 Assert.Equal("my notes", await File.ReadAllTextAsync(notes));
@@ -672,6 +689,12 @@ public sealed class SimpleFolderTests
             Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(unexpected!)!, "game.exe")));
             SimpleFolderSwap.Fault.Value = null;
             await Install(second);
+            var updatedInventory = InstalledAppInventory.Read(configPath);
+            Assert.Equal("2.0.0", Assert.Single(updatedInventory.Folders, item => item.Path == destination && !item.Previous).Version);
+            var previousInventory = Assert.Single(updatedInventory.Folders, item => item.Previous);
+            Assert.Equal("1.0.0", previousInventory.Version);
+            Assert.Equal(InstalledAppStatus.Confirmed, previousInventory.Status);
+            Assert.Equal(0, Program.InstalledAppsExitCode(updatedInventory));
             Assert.Equal(payloads["2.0.0"], await File.ReadAllBytesAsync(firstPath));
             await AssertRecordContent(destination);
             await AssertRecordContent(destination + ".previous");

@@ -37,6 +37,7 @@ public sealed partial class MainWindow
         general.Children.Add(DialogCard(traySettings));
         Window? dialog = null;
         var feedback = CopyFeedback("settings-feedback");
+        if (InstalledAppsSettings(() => dialog!) is { } installedApps) general.Children.Add(installedApps);
         if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));
         var supportId = _presentation.SupportId;
         var supportTime = supportId is null ? (DateTimeOffset?)null : _errorTime;
