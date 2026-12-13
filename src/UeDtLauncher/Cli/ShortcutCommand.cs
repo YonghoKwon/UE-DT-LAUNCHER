@@ -16,13 +16,14 @@ public static partial class Program
         return 1;
     }
 
-    internal static LauncherShortcutsResult CreateEditionShortcuts(string configPath, bool switchProfile, bool replaceVerified = false)
+    internal static LauncherShortcutsResult CreateEditionShortcuts(string configPath, bool switchProfile, bool replaceVerified = false,
+        bool disambiguateRegistration = false)
     {
         var executable = LauncherBuildInfo.Edition == LauncherEdition.Developer
             ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.exe";
         if (OperatingSystem.IsWindows() && !string.Equals(Path.GetFileName(Environment.ProcessPath), executable, StringComparison.Ordinal))
             return new([], [new("launcher", "launcher-unavailable")]);
-        return WindowsIntegration.CreateLauncherShortcuts(configPath, switchProfile, replaceVerified);
+        return WindowsIntegration.CreateLauncherShortcuts(configPath, switchProfile, replaceVerified, disambiguateRegistration);
     }
 
     internal static string? ShortcutDiagnosticRoot()

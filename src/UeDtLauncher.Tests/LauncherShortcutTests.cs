@@ -13,6 +13,61 @@ namespace UeDtLauncher.Tests;
 public sealed class LauncherShortcutTests
 {
     [Fact]
+    public void EnrollmentDisambiguatesOnlyVerifiedDifferentLauncher()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory(privateStorage: true);
+        var desktop = Directory.CreateDirectory(Path.Combine(root.Path, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(root.Path, "programs")).FullName;
+        var previous = Directory.CreateDirectory(Path.Combine(root.Path, "general")).FullName;
+        var incoming = Directory.CreateDirectory(Path.Combine(root.Path, "developer")).FullName;
+        var general = Path.Combine(previous, "UeDtLauncher.exe");
+        var developer = Path.Combine(incoming, "UeDtLauncher.Developer.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, general);
+        File.Copy(ConsoleStreamsTests.Launcher, developer);
+        var generalConfig = Path.Combine(previous, "launcher.config.json");
+        var developerConfig = Path.Combine(incoming, "launcher.config.json");
+        File.WriteAllText(generalConfig, """{"clientProfile":"general"}""");
+        File.WriteAllText(developerConfig, """{"clientProfile":"developer"}""");
+        foreach (var path in new[] { general, developer, generalConfig, developerConfig }) SetCurrentOwner(path);
+
+        var desktopOriginal = Path.Combine(desktop, "DT Launcher.lnk");
+        using (var link = new WindowsShellLink
+        {
+            TargetPath = general, Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(generalConfig),
+            WorkingDirectory = previous, Description = "UE-DT Launcher per-user shortcut"
+        }) link.Save(desktopOriginal);
+        SetCurrentOwner(desktopOriginal);
+        var preserved = File.ReadAllBytes(desktopOriginal);
+        var other = Path.Combine(programs, "DT Launcher (개발자).lnk");
+        using (var link = new WindowsShellLink
+        {
+            TargetPath = general, WorkingDirectory = previous, Description = "unknown existing link"
+        }) link.Save(other);
+        var unknown = File.ReadAllBytes(other);
+        var notice = EnrollmentWizard.CompleteWindowsShortcuts(developerConfig, CreateEnrollmentShortcuts,
+            diagnosticRoot: root.Path);
+        var fallback = Path.Combine(desktop, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", developer));
+        Assert.Contains(desktopOriginal, notice.Notice);
+        Assert.Contains(fallback, notice.Notice);
+        Assert.Contains("shortcut-conflict", notice.Notice);
+        Assert.Equal(preserved, File.ReadAllBytes(desktopOriginal));
+        Assert.Equal(unknown, File.ReadAllBytes(other));
+        Assert.True(WindowsIntegration.WithRegisteredLauncherShortcut(developer, developerConfig,
+            path => path == fallback, desktop, programs));
+        var registered = new UninstallRegistrations(developerConfig, incoming);
+        registered.ReadShortcuts(desktop, recursive: false);
+        Assert.Contains(registered.Shortcuts, entry => entry.Path == fallback && entry.ProductLink &&
+            entry.Configuration == developerConfig && entry.Executable == developer);
+
+        LauncherShortcutsResult CreateEnrollmentShortcuts(string config)
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            return WindowsIntegration.CreateLauncherShortcuts(config, developer, desktop, programs, disambiguateRegistration: true);
+        }
+    }
+
+    [Fact]
     public void FirstLaunchBacksUpOnlyVerifiedSameRegistrationShortcut()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -142,6 +197,11 @@ public sealed class LauncherShortcutTests
         Assert.Contains(new LauncherShortcutFailure("start-menu", "shortcut-profile-conflict"), switched.Failures);
         Assert.Equal((first, arguments, Path.GetDirectoryName(config)), ReadShortcut(registered.Paths[1]));
         Assert.Equal(differentLink, File.ReadAllBytes(registered.Paths[0]));
+        var enrollment = WindowsIntegration.CreateLauncherShortcuts(otherConfig, first, desktop, programs,
+            disambiguateRegistration: true);
+        Assert.Empty(enrollment.Paths);
+        Assert.Contains(new LauncherShortcutFailure("start-menu", "shortcut-profile-conflict"), enrollment.Failures);
+        Assert.Equal((first, arguments, Path.GetDirectoryName(config)), ReadShortcut(registered.Paths[1]));
 
         var developer = MakeFile("개발자 설치", "UeDtLauncher.Developer.exe");
         var developerLinks = WindowsIntegration.CreateLauncherShortcuts(config, developer, desktop, programs);

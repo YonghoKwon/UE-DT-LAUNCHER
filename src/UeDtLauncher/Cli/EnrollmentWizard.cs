@@ -526,21 +526,37 @@ internal static class EnrollmentWizard
     }
 
     internal static EnrollmentShortcuts CompleteWindowsShortcuts(string configurationPath,
-        Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null, bool switchProfile = false)
+        Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null, bool switchProfile = false,
+        bool disambiguateRegistration = false)
     {
         LauncherShortcutsResult result;
-        try { result = create?.Invoke(configurationPath) ?? Program.CreateEditionShortcuts(configurationPath, switchProfile); }
+        try
+        {
+            result = create?.Invoke(configurationPath) ??
+                Program.CreateEditionShortcuts(configurationPath, switchProfile, disambiguateRegistration: disambiguateRegistration);
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
             NotSupportedException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
         {
             result = new([], [new("launcher", "storage-failed")]);
         }
 
-        if (result.Failures.Count == 0) return new(null);
+        if (result.Failures.Count == 0 && result.PreservedPaths.Count == 0) return new(null);
         using var notice = new StringWriter();
-        notice.WriteLine("등록을 완료했습니다. 만들지 못한 바로가기가 있습니다.");
-        Program.WriteShortcutFailures(result.Failures, notice, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
-        notice.WriteLine("문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다.");
+        notice.WriteLine("등록을 완료했습니다.");
+        foreach (var original in result.PreservedPaths.Values)
+        {
+            notice.WriteLine("기존 바로가기 유지 · " + original);
+            var newPath = result.Paths.FirstOrDefault(path =>
+                SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(original)));
+            if (newPath is not null) notice.WriteLine("새 바로가기 · " + newPath);
+        }
+        if (result.Failures.Count != 0)
+        {
+            notice.WriteLine("만들지 못한 바로가기가 있습니다.");
+            Program.WriteShortcutFailures(result.Failures, notice, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
+            notice.WriteLine("문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다.");
+        }
         return new(notice.ToString().TrimEnd());
     }
 
