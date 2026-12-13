@@ -193,8 +193,8 @@ def check_block_lengths(document):
     bootstrap, values, *server_update = lengths(1, "bash")
     assert 35 <= bootstrap <= 60 and 8 <= values <= 15
     assert all(1 <= count <= 5 for count in server_update + lengths(2, "bash"))
-    linux_values, linux_update = lengths(3, "bash")
-    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5
+    linux_values, linux_update, linux_installed_apps = lengths(3, "bash")
+    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5 and 1 <= linux_installed_apps <= 5
     assert len(lengths(4, "bash")) == 10 and all(1 <= count <= 5 for count in lengths(4, "bash"))
     assert lengths(5, "powershell") == []
     *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
@@ -390,6 +390,25 @@ def check_legacy_slot_confirmation(base):
             result = subprocess.run(["bash", "-c", block], env=env, capture_output=True, encoding="utf-8")
             assert result.returncode == 1 and not result.stdout and diagnostic in result.stderr, result
             assert not calls.exists(), "The legacy block executed an unapproved slot executable"
+        query = guide.blocks.linux_installed_apps(version, COMMIT, hashes).replace(
+            guard, "values=" + shlex.quote(str(launcher) + "\n" + str(config)))
+        result = subprocess.run(["bash", "-ec", query + '\nprintf "ALIVE:%s\\n" "$?"'],
+                                env=env, capture_output=True, encoding="utf-8")
+        assert result.returncode == 0 and result.stdout == "ALIVE:1\n", result
+        assert len(result.stderr.splitlines()) == 1 and "FAIL 활성 런처" in result.stderr, result
+        assert not calls.exists(), "The installed-apps block executed an unapproved slot executable"
+
+    write_json(proof, dict(attempt=attempt, slot=slot, pid=100))
+    query = guide.blocks.linux_installed_apps(version, COMMIT, approved).replace(
+        guard, "values=" + shlex.quote(str(launcher) + "\n" + str(config)))
+    subprocess.run(["bash", "-ec", query], env=env, check=True)
+    assert calls.read_text(encoding="ascii") == "installed-apps\n"
+
+    launcher.write_text(
+        '#!/bin/sh\nif [ "$1" = --active-launcher-path ]; then echo launcher-slot-absent >&2; exit 8; fi\n'
+        'printf "%s %s\\n" "$1" "$2"\n', encoding="ascii")
+    result = subprocess.run(["bash", "-ec", query], env=env, capture_output=True, encoding="utf-8")
+    assert result.returncode == 0 and result.stdout == "installed-apps --config\n" and not result.stderr, result
 
     extra = home / "operator-notes.txt"
     extra.write_text("preserve", encoding="utf-8")
@@ -845,6 +864,45 @@ def check_private_permissions(staging):
         assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in staging.iterdir())
 
 
+def check_rollout_changes():
+    direct = guide.rollout_changes("/fixture/ftp", "1.2.2", "1.2.1")
+    skipped = guide.rollout_changes("/fixture/ftp", "1.2.2", "1.2.0")
+    assert direct.startswith("## 지난 반영 뒤 바뀐 점 (1.2.1 → 1.2.2)")
+    assert skipped.startswith("## 지난 반영 뒤 바뀐 점 (1.2.0 → 1.2.2)")
+    assert all(line in skipped for line in direct.splitlines() if line.startswith("- "))
+    assert "| 1.2.1 반영 |" not in direct and "| 1.2.1 반영 |" in skipped
+    assert "| 1.1.7부터 |" in skipped and "/fixture/ftp/" in skipped
+    assert "| 1.2.2 반영 |" in skipped and "활성 서버가 `1.2.0`" in skipped
+
+
+def check_next_release_version(base, commit, site):
+    version = "1.3.0"
+    root = base / "next-release"
+    public, private = root / "public", root / "private"
+    private.mkdir(parents=True)
+    public.mkdir()
+    fixture(public, version)
+    values = base / "next-site.json"
+    staging = base / "next-staging"
+    write_json(values, site)
+    args = [sys.executable, guide.__file__, str(public), version, commit,
+            "--tag", "fixture-next-release", "--previous-server-version", "1.2.1",
+            "--public-output", str(public)]
+    subprocess.run([*args, "--site-values", str(values), "--private-output", str(base / "next-private"),
+                    "--private-staging", str(staging), "--company-previous-server-version", PREVIOUS], check=True)
+    name = guide.guide_name(version, private=True)
+    shutil.copyfile(staging / name, private / name)
+    write_json(root / "environment.json", {})
+    checksums.write_manifest(public)
+    candidate_tool.verify(root, candidate_tool.record_candidate(root, version, commit))
+    for invalid in ("1.0.9", "1.03.0", "1.3", "1.3.0-preview", "1.3.0+build", "1.3.1234567890"):
+        rejected = subprocess.run([*args[:3], invalid, *args[4:]], capture_output=True, encoding="utf-8")
+        assert rejected.returncode == 1 and "Invalid release version" in rejected.stderr, rejected
+        rejected = subprocess.run([sys.executable, candidate_tool.__file__, "record",
+                                   str(root), invalid, commit], capture_output=True, encoding="utf-8")
+        assert rejected.returncode == 1 and "Specify the version" in rejected.stderr, rejected
+
+
 def check_candidate(base, assets, private_guide):
     root = base / "candidate"
     public, private = root / "public", root / "private"
@@ -891,6 +949,7 @@ def check_candidate(base, assets, private_guide):
 
 
 def main():
+    check_rollout_changes()
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
         built = base / "build"
@@ -1196,16 +1255,20 @@ def main():
         assert len(re.findall(r"(?m)^\s*\$candidate = '", build_doc)) == 1
         assert build_doc.count(".\\scripts\\build-company-release.ps1") == 1
         assert "-OutputDirectory (Join-Path $candidate 'public') -WslDistribution $wslDistribution @company" in build_doc
-        assert "--public-output $public --list-release-assets --require-tag" in build_doc
-        verify = "python tools/company-release-candidate.py verify $candidate $approvedCandidateSha256"
-        assert (build_doc.index(verify) < build_doc.index("gh release upload") <
-                build_doc.index("gh release download") < build_doc.index(verify + " --downloaded $download"))
+        stages = re.findall(r"(?m)^Invoke-CompanyReleaseStage (Draft|Publish|Latest)$", build_doc)
+        assert stages == ["Draft", "Publish", "Latest"]
+        publisher = (guide.REPO / "scripts/publish-company-release.ps1").read_text(encoding="utf-8")
+        assert "--public-output $public --list-release-assets" in publisher
+        assert (publisher.index("python $verifier verify") < publisher.index("release create") <
+                publisher.index("release upload") < publisher.index("--downloaded $Download") <
+                publisher.index("release edit"))
         for operation in ("restore", "build", "test"):
             assert re.search(r"dotnet " + operation + r" [^\n]+\n\s*if \(\$LASTEXITCODE -ne 0\)", build_doc)
         setup_chapter = private_guide.split("## 6.", 1)[1].split("## 7.", 1)[0]
         setup_blocks = re.findall(r"^```powershell\n(.*?)\n```$", setup_chapter, re.M | re.S)
         assert len(setup_blocks) == 6 and setup_chapter.count("```") == 12
         assert all("```" not in block for block in setup_blocks)
+        assert re.search(r"`if \(\(Get-FileHash .*\{ 'OK' \} else \{ '다름' \}`", setup_chapter)
         for index, json_section in enumerate(("windows", "windowsPc2"), 1):
             install = str(guide.PureWindowsPath(site_values[json_section]["launcher"]).parent)
             assert ("Install = " + guide.ps(install)) in setup_blocks[index - 1]
@@ -1215,6 +1278,7 @@ def main():
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)
         check_candidate(base, assets, private_guide)
+        check_next_release_version(base, COMMIT, site_values)
         run("--verify-only")
         paired_args = ("--verify-only", "--site-values", site, "--private-output", private, "--private-staging", staging)
         run(*paired_args)

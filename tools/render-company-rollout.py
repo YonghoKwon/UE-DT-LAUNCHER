@@ -218,6 +218,10 @@ def linux_setup_inventory(path):
         return result
 
 
+def supported_release_version(value):
+    return re.fullmatch(NUMERIC_VERSION, value) is not None and tuple(map(int, value.split("."))) >= (1, 1, 0)
+
+
 def previous_server_version(value, version, field):
     require(isinstance(value, str) and re.fullmatch(NUMERIC_VERSION, value)
             and tuple(map(int, value.split("."))) < tuple(map(int, version.split("."))),
@@ -232,15 +236,30 @@ def linux_login(device, account):
 
 
 def rollout_changes(transfer_root, version, previous):
-    rows = (
+    rows = [
         ("1.1.7부터", "서버 번들과 해시 2개는 홈의 `uedt-upload/`에 올립니다. "
          "런처 업데이트 4개는 <code>{}/&lt;패키지&gt;/</code>에 OS별 2개씩 올립니다. "
          "홈의 런처 사본은 1장 2단계 도구가 만듭니다.".format(transfer_root)),
         (version + " 반영", "회사본 조립에서 확인한 활성 서버 버전과 값 파일을 대조합니다. "
          "서버 업데이트는 현재 활성 서버가 `{}`일 때 진행합니다. "
          "새 서버는 2장의 초기 세팅을 사용합니다.".format(previous)),
-    )
-    return "\n".join(["## 이전 반영과 달라진 점", "", "| 적용 시점 | 달라진 작업 |", "|---|---|",
+    ]
+    title = "## 이전 반영과 달라진 점"
+    changes = []
+    if version == "1.2.2":
+        title = f"## 지난 반영 뒤 바뀐 점 ({previous} → {version})"
+        changes = [
+            "- Windows에서 기본 런처 확인까지 마쳤다면 메인 화면의 **업데이트 확인**으로 처음 설정을 끝낼 수 있습니다.",
+            "- 다른 등록의 같은 이름 바로가기가 있으면 기존 링크를 보존하고 폴더 이름을 붙인 새 바로가기를 만듭니다.",
+            "- Linux 새 PC는 4장에서 폴더 권한을 점검합니다. 등록을 이어갈 때 저장된 PC 이름을 쓰고, 거절 통보를 받으면 새 이름으로 다시 요청할 수 있습니다.",
+            "- 설치된 3D 앱의 위치와 용량을 볼 수 있습니다. Windows는 **설정 → 설치된 3D 앱**, Linux는 `installed-apps`를 사용합니다.",
+        ]
+        if previous == "1.2.1":
+            return "\n".join([title, "", *changes])
+        rows.insert(1, ("1.2.1 반영", "Windows는 6장의 처음 설정에서 위치 확인부터 업데이트 확인까지 진행합니다. "
+                       "Linux는 4장에서 설치와 등록을 같은 명령으로 이어갑니다."))
+        changes.append("")
+    return "\n".join([title, "", *changes, "| 적용 시점 | 달라진 작업 |", "|---|---|",
                       *("| {} | {} |".format(*row) for row in rows)])
 
 
@@ -328,7 +347,7 @@ $UedtSetup = @{{
                        "상위 폴더의 소유자와 권한은 관리자가 준비합니다.".format(
                            escape(streaming_path), linux, streaming_group) if streaming_group else "")
     windows_devices = " → ".join(label for label, _ in devices)
-    linux_values, linux_update, linux_cleanup = blocks.linux_guide_steps(
+    linux_values, linux_update, linux_cleanup, linux_installed_apps = blocks.linux_guide_steps(
         version, commit, linux_hashes, site["linux"] if site else None)
     windows_accounts = (" / ".join("{} `{}`".format(label, values.get("account") or "등록 사용자")
                                    for label, values in devices) if site else "등록 사용자")
@@ -362,6 +381,7 @@ $UedtSetup = @{{
         "SERVER_VERIFY": server_step("server-verify", tool_hashes["SHA256SUMS"]),
         "ENROLL_CONSOLE": server_step("enroll-console"),
         "LINUX_VALUES": linux_values, "LINUX_UPDATE": linux_update, "LINUX_CLEANUP": linux_cleanup,
+        "LINUX_INSTALLED_APPS": linux_installed_apps,
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
         "WINDOWS_DEVICES": windows_devices, "WINDOWS_SETUP_VALUES": "\n\n".join(windows_setup),
@@ -581,7 +601,7 @@ def main():
     args = parser.parse_args()
     try:
         root = args.assets.resolve(strict=True)
-        require(re.fullmatch(r"1\.[12]\.(0|[1-9][0-9]{0,8})", args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
+        require(supported_release_version(args.version) and re.fullmatch(r"[a-f0-9]{40}", args.commit),
                 "Invalid release version or commit.")
         require(args.site_values is not None or args.company_previous_server_version is None,
                 "--company-previous-server-version requires --site-values.")
@@ -589,7 +609,7 @@ def main():
         records = inventory(root, args.version, args.commit)
         hashes = server_tool_hashes(root / SERVER)
         linux_setup_members = linux_setup_inventory(root / "launcher-linux-x64.zip")
-        linux_hashes = linux_update_hashes(root, args.version) if args.version.startswith("1.2.") else None
+        linux_hashes = linux_update_hashes(root, args.version) if tuple(map(int, args.version.split("."))) >= (1, 2, 0) else None
         generated = {
             "server": {"version": args.version, "sha256": records[SERVER][1]},
             "linux": {"version": args.version, "commit": args.commit},

@@ -18,6 +18,25 @@ spec.loader.exec_module(maintenance)
 class StorageFormatTests(unittest.TestCase):
     nonce = 'db' + '0' * 30
 
+    def test_progress_claim_with_db_prefix_is_json(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            progress = root / 'authority' / 'progress'
+            progress.mkdir(parents=True)
+            (progress / f'fixture.{self.nonce}.json').write_text('{}', encoding='ascii')
+            maintenance.verify_storage_format(root)
+
+    def test_progress_does_not_hide_databases(self):
+        for name in ('fixture.db', 'fixture.db-wal', f'fixture.db.{self.nonce}.json',
+                     'fixture.db123.json'):
+            with self.subTest(name=name), TemporaryDirectory() as directory:
+                root = Path(directory)
+                progress = root / 'authority' / 'progress'
+                progress.mkdir(parents=True)
+                (progress / name).touch()
+                with self.assertRaisesRegex(RuntimeError, 'unexpected storage format'):
+                    maintenance.verify_storage_format(root)
+
     def test_disappearing_atomic_file_still_fails_without_exposing_its_path(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

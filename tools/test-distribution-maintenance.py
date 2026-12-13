@@ -12,6 +12,7 @@ from fixture_contract import claim, inside, verify
 
 
 UPLOAD_STATUS_TEMP = re.compile(r'\.([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json)\.[0-9a-f]{32}\.tmp')
+PROGRESS_CLAIM = re.compile(r'([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.[0-9a-f]{32}\.json')
 # Windows tags are also used by the synthetic cross-platform format tests.
 JUNCTION_TAG = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
 SYMLINK_TAG = getattr(stat, 'IO_REPARSE_TAG_SYMLINK', 0xA000000C)
@@ -57,6 +58,11 @@ def verify_storage_candidate(authority_root, candidate, mode):
     temporary = UPLOAD_STATUS_TEMP.fullmatch(candidate.name)
     if (candidate.parent == authority_root / 'upload-status' and temporary
             and not candidate.with_name(temporary[1]).match('*.db*')
+            and stat.S_ISREG(mode)):
+        return
+    claim = PROGRESS_CLAIM.fullmatch(candidate.name)
+    if (candidate.parent == authority_root / 'authority' / 'progress' and claim
+            and not candidate.with_name(claim[1]).match('*.db*')
             and stat.S_ISREG(mode)):
         return
     relative = candidate.relative_to(authority_root)
