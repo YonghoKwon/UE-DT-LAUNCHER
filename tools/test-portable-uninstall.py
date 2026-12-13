@@ -149,8 +149,11 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
             unexpected = active.parent / "isolated-fallback-fixture.txt"
             unexpected.write_text("fixture file outside the signed slot inventory", encoding="utf-8")
             try:
-                command("run", "--no-launch")
-                assert Path(command("--active-launcher-path").strip()) == binary
+                fallback = command("run", "--no-launch")
+                assert "Already up to date" in fallback, fallback
+                command("--active-launcher-path", expected=1)
+                diagnosis = json.loads(command("doctor", "--summary", "--format", "json"))
+                assert diagnosis["version"].startswith("1.2.1+"), diagnosis
             finally:
                 unexpected.unlink()
             active = activate_slot()
