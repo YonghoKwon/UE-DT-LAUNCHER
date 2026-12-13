@@ -95,6 +95,52 @@ test -x "$launcher" && test -r "$cfg"
 - 선택한 설정의 앱 루트·상태 폴더·저장된 위치를 읽습니다. 여러 설정이 경로를 공유하면 같은 목록이 나올 수 있습니다. 위치 기록이 없는 사라진 앱이나 루트 밖의 예전 폴더는 목록에서 확인할 수 없습니다.
 - 종료 코드 `0`은 조회 완료(설치 없음 포함), `3`은 폴더 없음·읽기 제한·설치 기록 확인 불가, `4`는 관리형 설치 미지원입니다. 설정을 읽을 수 없으면 `1`, 옵션이 잘못됐으면 `2`입니다. `3`이면 출력에 표시된 경로와 읽기 권한을 확인하세요.
 
+## 휴대용 런처 제거
+
+등록에 사용한 일반 계정의 Bash에서 위의 Linux 값 세팅을 실행하세요. 1.1.5 기본 파일을 쓰는 장비에서는 회사 반영 가이드 3장의 검증 결과에 표시된 활성 경로를 `verified_active`에 넣으세요. 그 파일의 승인된 실행 파일 SHA-256을 `verified_active_sha256`에 넣으세요. 1.2.1 기본 파일에서는 활성 경로를 자동으로 조회합니다.
+
+```bash
+(
+  if ! [[ ${launcher:-} = /* && -x $launcher && ${cfg:-} = /* && -r $cfg ]]; then
+    printf 'FAIL Linux 값 세팅에서 런처와 설정 경로를 확인하세요.\n' >&2; exit 2
+  fi
+  if active=$("$launcher" --active-launcher-path --config "$cfg" 2>&1); then
+    :
+  else
+    rc=$?
+    if [[ $rc == 8 && $active == launcher-slot-absent ]]; then
+      active=$launcher
+    elif [[ $rc == 1 && $active == *'Unknown command. Use --help to list supported commands.'* &&
+            ${verified_active:-} = "${launcher%/*}"/launcher-versions/*/"${launcher##*/}" &&
+            ${verified_active_sha256:-} =~ ^[a-fA-F0-9]{64}$ ]]; then
+      if ! approved=$(sha256sum -- "$verified_active") ||
+          [[ ${approved%% *} != "${verified_active_sha256,,}" ]]; then
+        printf 'FAIL 회사 반영 가이드 3장의 활성 경로와 승인 해시를 확인하세요.\n' >&2; exit 4
+      fi
+      active=$verified_active
+    else
+      printf 'FAIL 활성 런처를 확인할 수 없습니다. 회사 반영 가이드 3장을 확인하세요.\n' >&2; exit "$rc"
+    fi
+  fi
+  if ! [[ $active = /* && $active != *$'\n'* && -f $active && -x $active &&
+          ${active##*/} = "${launcher##*/}" ]]; then
+    printf 'FAIL 검증된 활성 런처 경로를 찾지 못했습니다.\n' >&2; exit 1
+  fi
+  if ! "$active" uninstall --help 2>/dev/null | grep -q '^uninstall \[--plan\]'; then
+    printf 'FAIL 먼저 1.2.2로 갱신하세요.\n' >&2; exit 4
+  fi
+  "$active" uninstall --plan --config "$cfg" &&
+    "$active" uninstall --config "$cfg"
+) && :
+```
+
+- 설치 기록으로 이전 기본 실행 파일을 확인할 수 없으면 그 파일의 절대 경로를 표시하고 남깁니다.
+- 계획에는 지울 절대 경로와 남길 경로, 확인할 수 있는 크기, 서버 등록 정리에 필요한 PC 이름이 표시됩니다. 실행할 때 같은 계획을 보고 `제거`를 입력하세요.
+- 설치한 3D 앱 및 확인·지원 로그는 기본으로 남습니다. 함께 지울 경우 계획과 실행 양쪽에 `--remove-apps`, `--remove-support-logs` 중 원하는 옵션을 붙이세요. 앱의 사용자 파일과 UE 저장 데이터는 남습니다.
+- 비대화형 실행은 `--plan --format json`의 `plan.confirmation` 값을 검토한 뒤 같은 옵션의 `uninstall --confirmation <확인값>`에 전달하세요. 대상이 바뀌면 새 계획이 필요합니다.
+- 종료 코드 `0`은 완료, `3`은 일부 남음, `4`는 시작 거부, `130`은 취소, `2`는 옵션 오류입니다. Windows 설치 EXE로 직접 실행할 때의 `5`는 제거 프로세스에 인계했다는 뜻입니다. 표시된 기록에서 최종 결과를 확인하세요.
+- 일부 남으면 결과에 표시된 파일을 사용하는 작업을 닫고 같은 설정으로 다시 계획을 확인하세요. 서버 등록은 그대로 유지되며 정리가 필요하면 표시된 PC 이름을 운영 관리자에게 전달하세요. [등록 관리](client-registration-admin.md)
+
 ## 명령 확인과 서비스
 
 아래 표는 상단 Bash 변수와 같은 계정·실행 위치를 사용합니다. `--help`는 설정을 읽기 전에 명령 목록을 표시합니다. 실패한 명령의 종료 코드는 바로 다음 명령에서 `printf '%s\n' "$?"`로 확인하고 표에 지정된 출력이나 로그를 확인하세요.

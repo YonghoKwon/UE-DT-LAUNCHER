@@ -1,0 +1,163 @@
+using System.ComponentModel;
+using System.Buffers;
+using System.Security.Cryptography;
+
+namespace UeDtLauncher;
+
+internal sealed record UninstallFile(string Path, long Bytes, string Identity, string Sha256, bool VerifiedSlot,
+    string? MountRoot, bool CurrentOwnerOnly, WindowsPathLease.FileIdentity FileId);
+
+internal static partial class LogFileCleanup
+{
+    // Keep portable removal and log cleanup on the same handle-bound deletion
+    // path. The caller still has to establish product and registration ownership.
+    internal static UninstallFile ReadUninstallFile(string path, bool verifiedSlot = false, string? mountRoot = null,
+        bool currentOwnerOnly = false)
+    {
+        CheckUninstallMount(mountRoot, path);
+        using var directory = OpenUninstallDirectory(Path.GetDirectoryName(path)!, currentOwnerOnly);
+        using var file = directory.Open(path, delete: false);
+        return ReadUninstallFile(directory, file, path, verifiedSlot, mountRoot, currentOwnerOnly);
+    }
+
+    internal static bool CanDeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: false);
+
+    internal static bool DeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: true);
+
+    private static bool CheckOrDeleteUninstallFile(UninstallFile approved, bool delete)
+    {
+        if (!approved.VerifiedSlot) LauncherSlotPaths.CheckWrite(approved.Path);
+        CheckUninstallMount(approved.MountRoot, approved.Path);
+        using var directory = OpenUninstallDirectory(Path.GetDirectoryName(approved.Path)!, approved.CurrentOwnerOnly);
+        using var file = directory.Open(approved.Path, delete: true);
+        var stamp = directory.Read(approved.Path, file);
+        if (Identity(stamp) != approved.Identity || ReadUninstallFile(directory, file, approved.Path, approved.VerifiedSlot,
+                approved.MountRoot, approved.CurrentOwnerOnly) != approved) return false;
+        if (!delete) return true;
+        CheckUninstallMount(approved.MountRoot, approved.Path);
+        return directory.Delete(stamp, file, beforeQuarantine: null);
+    }
+
+    private static DirectoryBinding OpenUninstallDirectory(string path, bool currentOwnerOnly = false)
+    {
+        if (HasProtectedComponent(path)) throw new BoundaryException("보호 폴더를 보존합니다.");
+        if (OperatingSystem.IsWindows()) return new WindowsDirectory(path, allowTrustedOwner: !currentOwnerOnly);
+        if (OperatingSystem.IsLinux()) return new LinuxDirectory(path, allowStickyDirectory: path == "/tmp");
+        throw new PlatformNotSupportedException();
+    }
+
+    internal static void CheckUninstallMount(string? scope, string path, bool directory = false)
+    {
+        if (!OperatingSystem.IsLinux() || scope is null) return;
+        using var anchor = LinuxFileAccess.OpenDirectory(scope);
+        var parentPath = directory ? path : Path.GetDirectoryName(path)!;
+        using var parent = LinuxFileAccess.OpenDirectory(parentPath);
+        if (LinuxMountId(anchor) != LinuxMountId(parent))
+            throw new BoundaryException("설치 폴더 아래 별도 마운트는 보존합니다.");
+    }
+
+    internal static string UninstallDirectoryIdentity(string path)
+    {
+        using var directory = OpenUninstallDirectory(path);
+        return OperatingSystem.IsWindows() ? WindowsPathLease.ReadDirectoryIdentity(path).ToString() :
+            OperatingSystem.IsLinux() ? LinuxFileAccess.InspectDirectory(path).ToString() : throw new PlatformNotSupportedException();
+    }
+
+    private static UninstallFile ReadUninstallFile(DirectoryBinding directory, Microsoft.Win32.SafeHandles.SafeFileHandle file,
+        string path, bool verifiedSlot, string? mountRoot, bool currentOwnerOnly)
+    {
+        var before = directory.Read(path, file);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
+            long offset = 0;
+            while (offset < before.Bytes)
+            {
+                var length = (int)Math.Min(buffer.Length, before.Bytes - offset);
+                var read = RandomAccess.Read(file, buffer.AsSpan(0, length), offset);
+                if (read == 0) throw new IOException("파일이 바뀌었습니다.");
+                hash.AppendData(buffer, 0, read);
+                offset += read;
+            }
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+        var digest = Convert.ToHexString(hash.GetHashAndReset());
+        if (directory.Read(path, file) != before) throw new IOException("파일이 바뀌었습니다.");
+        return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId);
+    }
+
+    private static string Identity(Item item) => $"{item.Directory}/{item.File}";
+
+    internal static void RemoveEmptyUninstallDirectory(string path)
+    {
+        if (Directory.EnumerateFileSystemEntries(path).Any()) return;
+        if (OperatingSystem.IsWindows())
+        {
+            var identity = WindowsPathLease.ReadDirectoryIdentity(path);
+            using var scope = new WindowsPathLease();
+            using var handle = scope.OpenDirectoryForMutation(path, identity);
+            WindowsPathLease.DeleteVerifiedPath(handle);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            using var handle = OpenLinuxDirectory(path, rejectMountedLeaf: true);
+            using var parent = OpenLinuxDirectory(Path.GetDirectoryName(path)!);
+            using var current = OpenAt(parent, Path.GetFileName(path), DirectoryOnly);
+            if (LinuxMountId(current) != LinuxMountId(parent) ||
+                LinuxFileAccess.Inspect(current) != LinuxFileAccess.Inspect(handle))
+                throw new IOException("폴더가 바뀌었습니다.");
+            if (unlinkat(parent, Path.GetFileName(path), 0x200) != 0)
+                throw new IOException("빈 폴더를 지우지 못했습니다.");
+        }
+    }
+}
+
+internal static class PortableUninstallFiles
+{
+    internal static string DirectoryIdentity(string path, string? mountRoot = null)
+    {
+        if (Attributes(path) is not { } type || (type & FileAttributes.Directory) == 0)
+            throw new IOException("폴더의 소유 또는 파일 시스템을 확인할 수 없습니다.");
+        LogFileCleanup.CheckUninstallMount(mountRoot, path, directory: true);
+        return LogFileCleanup.UninstallDirectoryIdentity(path);
+    }
+
+    internal static void DeleteEmptyDirectory(string path, string identity, string? mountRoot = null)
+    {
+        if (Attributes(path) is null) return;
+        if (DirectoryIdentity(path, mountRoot) != identity) throw new IOException("폴더가 바뀌었습니다.");
+        LogFileCleanup.RemoveEmptyUninstallDirectory(path);
+    }
+
+    internal static void CheckDirectoryDeletion(string path, string identity, string? mountRoot)
+    {
+        if (DirectoryIdentity(path, mountRoot) != identity) throw new IOException("폴더가 바뀌었습니다.");
+        if (!OperatingSystem.IsWindows()) return;
+        var expected = WindowsPathLease.ReadDirectoryIdentity(path);
+        if (expected.ToString() != identity) throw new IOException("폴더가 바뀌었습니다.");
+        using var scope = new WindowsPathLease();
+        using var handle = scope.OpenDirectoryForMutation(path, expected);
+    }
+
+    internal static FileAttributes? Attributes(string path)
+    {
+        var parents = new Stack<string>();
+        for (string? parent = Path.GetFullPath(path); parent is not null; parent = Path.GetDirectoryName(parent))
+            parents.Push(parent);
+        FileAttributes attributes = default;
+        while (parents.TryPop(out var parent))
+        {
+            try { attributes = File.GetAttributes(parent); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("링크 또는 정션을 보존합니다.");
+        }
+        return attributes;
+    }
+
+    internal static bool IsBoundaryError(Exception error) => error is IOException or UnauthorizedAccessException or
+        Win32Exception or ArgumentException or InvalidOperationException or InvalidDataException or
+        System.Security.SecurityException or System.Text.Json.JsonException;
+}

@@ -70,11 +70,12 @@ public sealed partial class App : Application
                 if (!await LauncherUpdateStartup.ConfirmTrialAsync(() =>
                 {
                     reserved = LauncherGuiInstance.TryReserve(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
-                        LauncherUpdateStartup.TrialAttempt);
+                        LauncherUpdateStartup.TrialAttempt, startup.ConfigPath);
                     if (reserved is null) return false;
                     reserved.SetActivationHandler(token => Volatile.Read(ref enabled) == 1
                         ? Dispatcher.UIThread.InvokeAsync(window.OpenFromTray, DispatcherPriority.Normal, token).GetTask()
                         : Task.FromResult(false));
+                    reserved.SetUninstallCloseHandler(() => Dispatcher.UIThread.Post(async () => await window.ExitFromTrayAsync()));
                     return true;
                 }, () => reserved?.Dispose(), async () => await Dispatcher.UIThread.InvokeAsync(() =>
                 {
@@ -86,6 +87,7 @@ public sealed partial class App : Application
                     return;
                 }
                 desktop.Exit += (_, _) => reserved!.Dispose();
+                window.BindActivationConfiguration = reserved!.BindConfigPath;
                 tray!.Activate();
                 window.IsEnabled = true;
                 window.ShowActivated = true;
@@ -110,5 +112,6 @@ public sealed partial class App : Application
         window.BindActivationConfiguration = instance.BindConfigPath;
         instance.SetActivationHandler(token => Dispatcher.UIThread.InvokeAsync(
             window.OpenFromTray, DispatcherPriority.Normal, token).GetTask());
+        instance.SetUninstallCloseHandler(() => Dispatcher.UIThread.Post(async () => await window.ExitFromTrayAsync()));
     }
 }

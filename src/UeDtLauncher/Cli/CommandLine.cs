@@ -21,6 +21,8 @@ public static partial class Program
         "--channel",
         "--client",
         "--config",
+        "--confirmation",
+        "--launcher",
         "--credential-name",
         "--deployment-mode",
         "--destination-root",
@@ -132,6 +134,12 @@ public static partial class Program
                 output.WriteLine("선택한 설정의 설치 폴더와 용량을 조회합니다. 폴더와 기록이 모두 사라진 앱은 나오지 않습니다.");
                 output.WriteLine("종료 코드 0 조회 완료(설치 없음 포함), 3 일부 확인 불가, 4 관리형 미지원.");
                 return true;
+            case "uninstall":
+                output.WriteLine(UninstallUsage);
+                output.WriteLine("3D 앱과 확인·지원 로그는 기본으로 남깁니다. --plan에서 지울 경로와 확인 값을 확인하세요.");
+                output.WriteLine("종료 코드 · 완료 0 / 일부 남음 3 / 시작 거부 4 / 취소 130");
+                output.WriteLine("Windows 설치 EXE로 실행하면 인계 코드 5와 기록 경로를 반환합니다. 최종 코드는 외부 제거 프로세스가 반환합니다.");
+                return true;
             case "install-location":
                 output.WriteLine("사용법: UeDtLauncher " + InstallLocationShowUsage);
                 output.WriteLine("        UeDtLauncher " + InstallLocationSetUsage);
@@ -164,6 +172,7 @@ public static partial class Program
         output.WriteLine("  status" + QueryOptions);
         output.WriteLine("  " + DoctorUsage);
         output.WriteLine("  " + LogCleanupCommand.Help);
+        output.WriteLine("  " + UninstallUsage);
         output.WriteLine("  doctor --update-folder (Windows)");
         output.WriteLine("  --version · --build-info · --active-launcher-path [--config <설정>]");
         output.WriteLine("  update-check --expect <버전> --commit <커밋> --config <설정>");

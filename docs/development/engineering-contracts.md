@@ -126,6 +126,8 @@
 - 관리형 정리에 필요한 Agent 명령이 없으면 보호 디렉터리 직접 쓰기로 우회하지 않습니다. 기존 IPC와 신규 rollback-preview-v1 capability를 구분합니다.
 - PreviousInstallation은 인증된 동일 track의 bounded 설치 기록 표시 힌트입니다. 현재 선택의 IsInstalled/InstalledVersion/HasBackup 의미, 실행 권한·실행 대상·백업 대상을 바꾸지 않습니다.
 
+휴대용 런처 제거는 선택한 등록의 읽기 전용 계획과 사용자 승인에 결속합니다. 다른 등록이 쓰는 경로, UE 저장 데이터 및 소유를 확인할 수 없는 파일은 보존합니다. 3D 앱을 함께 지울 때는 확인된 설치의 manifest 관리 파일만 지웁니다. 기본 선택에서는 재인식에 필요한 기록도 보존합니다. 실행 직전에 기존 잠금과 실행 상태를 확인합니다. Windows 실행 파일의 인계 기록과 후속 프로세스의 최종 결과를 구분합니다.
+
 ### 작업 취소·재개·cache
 
 - operation registration ACK 이전 취소 의도를 유실하지 않는다. commit 완료와 조회/실행 취소를 분리한다. launch-abort는 원래 OS requester/attempt/ticket·Host 미부착에만 허용하며 started/unknown을 해제하지 않는다. Backend token/result 계약을 실행/문제 해결에 동일 적용한다.

@@ -221,17 +221,19 @@ internal static partial class LogFileCleanup
         private readonly WindowsPathLease _lease = new();
         private readonly WindowsPathLease.FileIdentity _identity;
         private readonly SecurityIdentifier _user;
+        private readonly bool _allowTrustedOwner;
 
-        internal WindowsDirectory(string path)
+        internal WindowsDirectory(string path, bool allowTrustedOwner = false)
         {
             using var user = WindowsIdentity.GetCurrent();
             _user = user.User ?? throw new UnauthorizedAccessException();
+            _allowTrustedOwner = allowTrustedOwner;
             try
             {
                 _lease.PinDirectory(path);
                 WindowsPortableStorage.ValidateUpdateDirectory(path, _user.Value);
                 var acl = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner);
-                if (!_user.Equals(acl.GetOwner(typeof(SecurityIdentifier)))) throw new UnauthorizedAccessException();
+                if (!AllowsOwner(acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier)) throw new UnauthorizedAccessException();
                 _identity = WindowsPathLease.ReadDirectoryIdentity(path);
             }
             catch { _lease.Dispose(); throw; }
@@ -243,12 +245,15 @@ internal static partial class LogFileCleanup
         {
             var acl = new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
             var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-            if (descriptor.Owner is null || !_user.Equals(descriptor.Owner) || descriptor.DiscretionaryAcl is null ||
+            if (!AllowsOwner(descriptor.Owner) || descriptor.DiscretionaryAcl is null ||
                 WindowsPortableStorage.BlockingUpdateGrants(descriptor.DiscretionaryAcl, _user).Any())
                 throw new UnauthorizedAccessException();
             var stamp = WindowsPathLease.ReadFileStamp(file);
             return new(path, _identity, stamp, stamp.Identity, stamp.Length, DateTimeOffset.FromFileTime(stamp.LastWrite), Generation(path));
         }
+
+        private bool AllowsOwner(SecurityIdentifier? owner) => _allowTrustedOwner
+            ? WindowsPortableStorage.IsUninstallOwner(owner, _user) : owner is not null && _user.Equals(owner);
 
         internal override bool Delete(Item item, SafeFileHandle file, Action<string>? beforeQuarantine)
         {
@@ -272,10 +277,10 @@ internal static partial class LogFileCleanup
         private readonly LinuxFileAccess.Identity _identity;
         private readonly LogCleanupLinuxLease _lease;
 
-        internal LinuxDirectory(string path)
+        internal LinuxDirectory(string path, bool allowStickyDirectory = false)
         {
             _path = path;
-            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: true);
+            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: !allowStickyDirectory, allowStickyLeaf: allowStickyDirectory);
             try
             {
                 _identity = LinuxFileAccess.Inspect(_directory);
@@ -312,7 +317,8 @@ internal static partial class LogFileCleanup
         {
             try
             {
-                using var current = OpenLinuxDirectory(_path, rejectMountedLeaf: true);
+                var stickyTemp = _path == "/tmp";
+                using var current = OpenLinuxDirectory(_path, rejectMountedLeaf: !stickyTemp, allowStickyLeaf: stickyTemp);
                 if (LinuxFileAccess.Inspect(current) != _identity || Read(item.Path, file) != item ||
                     !LogCleanupLinuxLease.Held(file)) return false;
                 return MoveAndDelete(_directory, item.Path, file, (LinuxFileAccess.Snapshot)item.File, beforeQuarantine);
@@ -380,7 +386,7 @@ internal static partial class LogFileCleanup
     private const int DirectoryOnly = 0x10000, NoFollow = 0x20000, CloseOnExec = 0x80000, NonBlocking = 0x800;
 
     [SupportedOSPlatform("linux")]
-    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false)
+    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false, bool allowStickyLeaf = false)
     {
         var current = OpenAt(null, "/", DirectoryOnly);
         try
@@ -413,7 +419,9 @@ internal static partial class LogFileCleanup
                     throw new UnauthorizedAccessException();
             }
             var info = LinuxFileAccess.Inspect(current);
-            if (info.Uid != uid || (info.Mode & 0x12) != 0) throw new UnauthorizedAccessException();
+            if ((info.Uid != uid || (info.Mode & 0x12) != 0) &&
+                !(allowStickyLeaf && info.Uid == 0 && (info.Mode & 0x200) != 0))
+                throw new UnauthorizedAccessException();
             return current;
         }
         catch { current.Dispose(); throw; }

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -14,6 +16,7 @@ internal sealed class LauncherGuiInstance : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource<Func<CancellationToken, Task<bool>>> _activation =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<Action> _uninstallClose = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _listener;
     private readonly object _configGate = new();
     private ConfigListener? _configListener;
@@ -137,6 +140,50 @@ internal sealed class LauncherGuiInstance : IDisposable
 
     internal void SetActivationHandler(Func<CancellationToken, Task<bool>> activate) => _activation.SetResult(activate);
 
+    internal void SetUninstallCloseHandler(Action close) => _uninstallClose.SetResult(close);
+
+    internal static string UninstallEndpoint(string preferences, LauncherEdition edition, string configuration, string? attempt = null) =>
+        ConfigPipe(Endpoint(preferences, edition, attempt).Pipe, configuration) + "-remove";
+
+    [SupportedOSPlatform("windows")]
+    internal static bool RequestUninstallClose(string configuration, string bootstrap, CancellationToken token)
+    {
+        var preferences = LauncherUiPreferences.DefaultPath;
+        var edition = LauncherBuildInfo.Edition;
+        var update = new PortableLauncherUpdate(Path.GetDirectoryName(bootstrap)!, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+        var state = update.ReadState();
+        // The original bootstrap may predate the removal protocol. An accepted
+        // trial still owns its attempt receiver for the lifetime of its window.
+        if (state.AcceptedAttempt is { } attempt &&
+            TryRequestClose(UninstallEndpoint(preferences, edition, configuration, attempt), bootstrap, token))
+            return true;
+        return TryRequestClose(UninstallEndpoint(preferences, edition, configuration), bootstrap, token);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool TryRequestClose(string endpoint, string bootstrap, CancellationToken token)
+    {
+        using var client = new NamedPipeClientStream(".", endpoint, PipeDirection.InOut,
+            PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+        try { client.Connect(250); }
+        catch (TimeoutException) { return false; }
+        if (!GetNamedPipeServerProcessId(client.SafePipeHandle, out var server))
+            throw new IOException("등록 런처를 확인할 수 없습니다. 런처를 종료한 뒤 다시 시도하세요.");
+        using var process = Process.GetProcessById((int)server);
+        var executable = process.MainModule?.FileName;
+        if (executable is null ||
+            !SafePath.FileSystemComparer.Equals(bootstrap, LauncherSlotPaths.BootstrapExecutable(executable)))
+            throw new IOException("다른 설치의 런처가 같은 설정을 사용합니다. 해당 런처를 종료한 뒤 다시 시도하세요.");
+        client.WriteByte(1);
+        client.Flush();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try { process.WaitForExitAsync(timeout.Token).GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { throw new IOException("등록 런처가 종료되지 않았습니다. 트레이에서 완전 종료한 뒤 다시 시도하세요."); }
+        return true;
+    }
+
     internal void BindConfigPath(string configPath)
     {
         var name = ConfigPipe(_pipeName, Path.GetFullPath(configPath));
@@ -147,7 +194,10 @@ internal sealed class LauncherGuiInstance : IDisposable
             var receiver = CreateReceiver(name);
             var stop = new CancellationTokenSource();
             var previous = _configListener;
-            _configListener = new(name, stop, ListenAsync(name, receiver, stop.Token));
+            var listener = ListenAsync(name, receiver, stop.Token);
+            if (OperatingSystem.IsWindows())
+                listener = Task.WhenAll(listener, ListenForUninstallAsync(name + "-remove", stop.Token));
+            _configListener = new(name, stop, listener);
             if (previous is not null)
                 _retiredConfigListeners = Task.WhenAll(_retiredConfigListeners, previous.RetireAsync());
         }
@@ -155,6 +205,29 @@ internal sealed class LauncherGuiInstance : IDisposable
 
     private static NamedPipeServerStream CreateReceiver(string name) => new(name, PipeDirection.InOut, 1,
         PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+    private async Task ListenForUninstallAsync(string name, CancellationToken token)
+    {
+        var input = new byte[1];
+        while (true)
+        {
+            using var receiver = CreateReceiver(name);
+            await receiver.WaitForConnectionAsync(token).ConfigureAwait(false);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                if (await receiver.ReadAsync(input, deadline.Token).ConfigureAwait(false) == 1 && input[0] == 1)
+                    (await _uninstallClose.Task.WaitAsync(deadline.Token).ConfigureAwait(false))();
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            catch (IOException) { }
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint process);
 
     private async Task ListenAsync(string pipeName, NamedPipeServerStream receiver, CancellationToken token)
     {
