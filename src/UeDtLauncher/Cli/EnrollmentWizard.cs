@@ -451,7 +451,7 @@ internal static class EnrollmentWizard
         var layout = DeviceCredentials.StorageLayout("portable");
         var publishKey = confirmed && credential != session.Bundle.ClientId;
         if (publishKey) DeviceCredentials.PublishEnrollmentKey(credential, session.Bundle.ClientId, layout);
-        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, ConfigurationPath = configurationPath,
+        await JsonFiles.WritePrivateAsync(reportPath, new { ConfigurationSha256 = owner, ConfigurationPath = configurationPath,
             PcName = session.Bundle.ClientId, RequestSha256 = requestSha256,
             Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
         EnrollmentShortcuts? shortcuts = null;
@@ -624,7 +624,7 @@ internal static class EnrollmentWizard
     {
         if (!File.Exists(path))
         {
-            try { await JsonFiles.WriteBytesAsync(path, bytes, overwrite: false); return; }
+            try { await JsonFiles.WriteBytesAsync(path, bytes, overwrite: false, privateOnLinux: true); return; }
             catch (IOException) when (File.Exists(path)) { }
         }
         await RequireSameBytesAsync(path, bytes);

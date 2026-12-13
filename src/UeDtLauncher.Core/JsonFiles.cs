@@ -26,13 +26,15 @@ public static class JsonFiles
     public static Task WriteAsync<T>(string path,T value,bool overwrite,CancellationToken cancellationToken=default) =>
         PublishAsync(path, (stream, token) => JsonSerializer.SerializeAsync(stream, value, Options, token), overwrite, cancellationToken);
 
-    internal static Task WritePrivateAsync<T>(string path, T value, CancellationToken cancellationToken) =>
+    internal static Task WritePrivateAsync<T>(string path, T value, CancellationToken cancellationToken = default,
+        bool overwrite = true) =>
         PublishAsync(path, (stream, token) => JsonSerializer.SerializeAsync(stream, value, Options, token),
-            overwrite: true, cancellationToken, privateOnLinux: true);
+            overwrite, cancellationToken, privateOnLinux: true);
 
     internal static Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool overwrite,
-        CancellationToken cancellationToken = default, bool createDirectory = true) =>
-        PublishAsync(path, (stream, token) => stream.WriteAsync(value, token).AsTask(), overwrite, cancellationToken, createDirectory);
+        CancellationToken cancellationToken = default, bool createDirectory = true, bool privateOnLinux = false) =>
+        PublishAsync(path, (stream, token) => stream.WriteAsync(value, token).AsTask(), overwrite, cancellationToken,
+            createDirectory, privateOnLinux);
 
     internal static async Task PublishAsync(string path, Func<FileStream, CancellationToken, Task> write, bool overwrite,
         CancellationToken cancellationToken, bool createDirectory = true, bool privateOnLinux = false)
