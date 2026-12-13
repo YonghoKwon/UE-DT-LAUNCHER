@@ -458,25 +458,24 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     assert "거절 결과" in run_rej(rej_base + ["recovered-pc", ""], expected=1)
     assert {p: sha256(p) for p in rej_before} == rej_before
 
-    # Invalid signature must fail without changing anything.
+    # Invalid signature must fail without changing any install/request/data file (ignoring launcher crash logs).
+    rej_tree_before = snapshot_tree((rej_install, rej_request, rej_data), ignore_crash_logs=True)
     tampered = valid_receipt[:-1] + ("A" if valid_receipt[-1] != "A" else "B")
     tampered_out = run_rej(rej_base + ["recovered-pc", tampered], expected=2)
     assert "거절 결과를 확인할 수 없습니다" in tampered_out, tampered_out
-    assert {p: sha256(p) for p in rej_before} == rej_before
+    rej_tree_after = snapshot_tree((rej_install, rej_request, rej_data), ignore_crash_logs=True)
+    assert rej_tree_after == rej_tree_before, (rej_tree_before, rej_tree_after)
 
-    # Rejection receipt for a different request must fail without changing anything.
+    # Rejection receipt for a different request must fail without changing any install/request/data file (ignoring launcher crash logs).
     other_rej_install = root / "other-rej-install"
     other_rej_config = other_rej_install / "launcher.config.json"
     other_rej_request = home / "other-rej-requests"
     other_rej_base = [*driver, str(upload), str(other_rej_install), str(other_rej_config), str(other_rej_request)]
     assert "등록 요청을 운영자에게 전달" in run(other_rej_base + ["other-pending-pc"], root)
-    other_enroll, = other_rej_request.glob("*.enroll.json")
-    other_session = other_rej_request / "enrollment-session.json"
-    other_state = other_rej_install / ".linux-enrollment.json"
-    other_before = {p: sha256(p) for p in (other_enroll, other_session, other_state)}
+    other_before = snapshot_tree((other_rej_install, other_rej_request, home / "data"), ignore_crash_logs=True)
     other_rej_out = run(other_rej_base + ["other-new-pc", valid_receipt], root, expected=2)
     assert "거절 결과를 확인할 수 없습니다" in other_rej_out, other_rej_out
-    assert {p: sha256(p) for p in other_before} == other_before
+    assert snapshot_tree((other_rej_install, other_rej_request, home / "data"), ignore_crash_logs=True) == other_before
 
     # Already approved registration must NOT be reset even with a valid receipt.
     approved_base = [*driver, str(upload), str(approved_install), str(approved_config), str(approved_request_dir)]
@@ -510,7 +509,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     verify_fix150_regressions(assets, upload, home, root, server, settings)
 
 
-def snapshot_tree(paths):
+def snapshot_tree(paths, ignore_crash_logs=False):
     result = {}
     for base in paths:
         if not base.exists():
@@ -519,6 +518,12 @@ def snapshot_tree(paths):
         entries = {}
         for item in sorted(base.rglob("*")):
             rel = str(item.relative_to(base))
+            if ignore_crash_logs and (
+                rel == "logs"
+                or (rel.startswith("logs/") and item.name.startswith("crash-") and item.suffix == ".json")
+                or (item.name == "launcher.config.json.enrollment.lock" and item.is_file() and item.stat().st_size == 0)
+            ):
+                continue
             if item.is_symlink():
                 entries[rel] = ("symlink", os.readlink(str(item)))
             elif item.is_dir():
@@ -623,13 +628,41 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
                       if line.strip().startswith("UE-DT-ENROLLMENT-REJECTED "))
     f1_tampered = f1_receipt[:-1] + ("A" if f1_receipt[-1] != "A" else "B")
 
-    # #2: Delete profile copy inside install dir, run with invalid signature -> must NOT recreate profile copy or alter any tree.
+    # #2: Delete profile copy inside install dir, run with invalid signature -> must NOT recreate profile copy or alter any tree (ignoring launcher crash logs).
     f1_profile_copy.unlink()
-    before_missing_profile = snapshot_tree((f1_install, f1_request, f1_data))
+    before_missing_profile = snapshot_tree((f1_install, f1_request, f1_data), ignore_crash_logs=True)
     run_env(f1_base + ["f1-recovered", f1_tampered], f1_data, expected=2)
-    after_missing_profile = snapshot_tree((f1_install, f1_request, f1_data))
+    after_missing_profile = snapshot_tree((f1_install, f1_request, f1_data), ignore_crash_logs=True)
     assert after_missing_profile == before_missing_profile, (before_missing_profile, after_missing_profile)
     assert not f1_profile_copy.exists()
+
+    # #2 (both profile copy and upload profile missing) -> refuses cleanly without modifying anything.
+    empty_upload = root / "fix150-no-profile-upload"
+    empty_upload.mkdir(mode=0o700)
+    before_no_profile = snapshot_tree((f1_install, f1_request, f1_data), ignore_crash_logs=True)
+    no_prof_err = run_env([*driver, str(empty_upload), str(f1_install), str(f1_config), str(f1_request),
+                           "f1-recovered", f1_receipt], f1_data, expected=1)
+    assert "등록 프로필 파일이 없습니다" in no_prof_err, no_prof_err
+    assert snapshot_tree((f1_install, f1_request, f1_data), ignore_crash_logs=True) == before_no_profile
+
+    # FIX-150-2 (Astra FIX 1/2): Unconfirmed doctor report with mismatched requestSha256 -> enroll reset refuses,
+    # state file is restored to exact original bytes, and normal 4단계 is NOT blocked!
+    f1_diag = f1_config.with_name(f1_config.name + ".doctor.json")
+    f1_diag.write_text(json.dumps({"confirmed": False, "requestSha256": "0" * 64, "configurationSha256": "1" * 64}), encoding="utf-8")
+    f1_diag.chmod(0o600)
+    try:
+        before_bad_diag = snapshot_tree((f1_install, f1_request, f1_data), ignore_crash_logs=True)
+        run_env(f1_base + ["f1-recovered", f1_receipt], f1_data, expected=1)
+        assert snapshot_tree((f1_install, f1_request, f1_data), ignore_crash_logs=True) == before_bad_diag
+        assert "pendingReset" not in json.loads(f1_state.read_text(encoding="utf-8"))
+    finally:
+        f1_diag.unlink()
+
+    # FIX-150-2 (Astra FIX 2): Unrelated 0664 keycred in data_home must NOT block rejection recovery or be modified!
+    unrelated_key = f1_data / "UE-DT Launcher" / "credentials" / "other-registration.keycred"
+    unrelated_key.write_text('{"other":"key"}', encoding="utf-8")
+    unrelated_key.chmod(0o664)
+    unrelated_sha = sha256(unrelated_key)
 
     # #1 negative: Both session and .verified-reset missing WITHOUT pendingReset -> MUST refuse!
     saved_session_bytes = f1_session.read_bytes()
@@ -639,6 +672,46 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
         assert "초기화할 기존 등록 세션이 없습니다" in no_marker_err, no_marker_err
     finally:
         f1_session.write_bytes(saved_session_bytes)
+
+    # FIX-150-2: Interrupted invalid rejection leaving pendingReset while session still exists -> normal 4단계 STILL works!
+    f1_kill_install = root / "fix150-kill-install"
+    f1_kill_config = f1_kill_install / "launcher.config.json"
+    f1_kill_request = home / "fix150-kill-request"
+    f1_kill_data = root / "fix150-kill-data"
+    f1_kill_data.mkdir(mode=0o700)
+    f1_kill_base = [*driver, str(upload), str(f1_kill_install), str(f1_kill_config), str(f1_kill_request)]
+    assert "등록 요청을 운영자에게 전달" in run_env(f1_kill_base + ["kill-resume-pc"], f1_kill_data)
+    kill_state_path = f1_kill_install / ".linux-enrollment.json"
+    kill_state = json.loads(kill_state_path.read_text(encoding="utf-8"))
+    kill_state["pendingReset"] = {"fromPcName": "kill-resume-pc", "toPcName": "aborted-pc", "rejectionSha256": "a" * 64}
+    kill_state_path.write_text(json.dumps(kill_state), encoding="utf-8")
+    kill_enroll, = f1_kill_request.glob("*.enroll.json")
+    kill_args = [str(server), "client-enroll", "--request", str(kill_enroll), "--address", "127.0.0.1",
+                 "--grant", "demo:prod:stable", "--config", str(settings)]
+    kill_preview = json.loads(run(kill_args + ["--dry-run"], root))
+    run(kill_args + ["--confirm", kill_preview["fingerprint"]], root)
+    assert "등록 완료 · 온라인 점검 통과" in run_env(f1_kill_base + [""], f1_kill_data)
+
+    # FIX-150-2 (Astra FIX 1, 6th interruption point): key already moved to .abandoned AND .verified-reset still present!
+    f1k_install = root / "fix150-f1k-install"
+    f1k_config = f1k_install / "launcher.config.json"
+    f1k_request = home / "fix150-f1k-request"
+    f1k_data = root / "fix150-f1k-data"
+    f1k_data.mkdir(mode=0o700)
+    f1k_base = [*driver, str(upload), str(f1k_install), str(f1k_config), str(f1k_request)]
+    assert "등록 요청을 운영자에게 전달" in run_env(f1k_base + ["guided-pc"], f1k_data)
+    f1k_enroll, = f1k_request.glob("*.enroll.json")
+    f1k_session = f1k_request / "enrollment-session.json"
+    f1k_pending, = f1k_data.rglob("enroll-*.keycred")
+    rej_k = run([str(server), "client-enroll", "--request", str(f1k_enroll), "--address", "127.0.0.1",
+                 "--grant", "demo:prod:stable", "--config", str(settings), "--dry-run"], root, expected=1)
+    f1k_receipt = next(line.strip() for line in rej_k.splitlines()
+                       if line.strip().startswith("UE-DT-ENROLLMENT-REJECTED "))
+    f1k_session.rename(f1k_request / "enrollment-session.json.verified-reset")
+    f1k_pending.rename(f1k_pending.with_name(f1k_pending.name + ".abandoned"))
+    assert "공개 요청 SHA-256:" in run_env(f1k_base + ["f1k-recovered", f1k_receipt], f1k_data)
+    assert not (f1k_request / "enrollment-session.json.verified-reset").exists()
+    assert len(list(f1k_request.glob("*.enroll.json"))) == 1
 
     # #1 point (a): Interrupted right BEFORE real reset (pendingReset recorded, session still exists).
     f1_digest = hashlib.sha256(f1_receipt.encode("utf-8")).hexdigest()
@@ -688,6 +761,7 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
     assert "공개 요청 SHA-256:" in run_env(f1_base + ["f1-recovered", f1_receipt], f1_data)
     assert f1_profile_copy.exists() and not f1_pending.exists()
     assert f1_pending.with_name(f1_pending.name + ".abandoned").exists()
+    assert sha256(unrelated_key) == unrelated_sha and stat.S_IMODE(unrelated_key.lstat().st_mode) == 0o664
 
     # FIX-150 #3 (G5): Cross-version resume when new approved ZIP has a DIFFERENT internal tar.gz SHA-256!
     assets2 = root / "guided-assets-v2"

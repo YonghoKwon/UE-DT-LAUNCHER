@@ -334,10 +334,10 @@ Linux PC에 로그인해 다음 단계로 진행할 때 아래 안내를 따르�
 반입을 마친 뒤 Linux PC 등록 계정 Bash에서 아래 한 줄을 실행해 반입 폴더와 파일, 데이터 폴더의 그룹·기타 쓰기 권한을 미리 제거합니다.
 
 ```bash
-( umask 077; err=0; chk_d() { local p=$1 mk=$2 m; [[ -e $p || -L $p ]] || { [[ $mk == 1 ]] && mkdir -m 700 -- "$p" || { printf '폴더 없음: %s\n' "$p" >&2; err=1; return 1; }; }; [[ ! -L $p && -d $p ]] || { printf '링크 또는 폴더 아님: %s\n' "$p" >&2; err=1; return 1; }; [[ -O $p ]] || { printf '소유자 다름(관리자 요청): %s\n' "$p" >&2; err=1; return 1; }; m=$(stat -c %a -- "$p") || { err=1; return 1; }; (( (8#$m & 8#022) == 0 )) || chmod go-w -- "$p" || { err=1; return 1; }; return 0; }
-  chk_f() { local p=$1 m; [[ -e $p || -L $p ]] || { printf '반입 파일 없음: %s\n' "$p" >&2; err=1; return 1; }; [[ ! -L $p && -f $p ]] || { printf '링크 또는 일반 파일 아님: %s\n' "$p" >&2; err=1; return 1; }; [[ -O $p ]] || { printf '소유자 다름(관리자 요청): %s\n' "$p" >&2; err=1; return 1; }; m=$(stat -c %a -- "$p") || { err=1; return 1; }; (( (8#$m & 8#022) == 0 )) || chmod go-w -- "$p" || { err=1; return 1; }; return 0; }
-  if [[ -n ${HOME:-} ]] && chk_d "$HOME" 0; then chk_d "$HOME/.local" 1 && chk_d "$HOME/.local/share" 1; chk_d "$HOME/uedt-upload" 0 && { chk_f "$HOME/uedt-upload/launcher-linux-x64.zip"; chk_f "$HOME/uedt-upload/company-enrollment.json"; }; else err=1; fi
-  (( err == 0 )) ) && :
+( umask 077; err=0
+  chk_d() { local p=$1 mk=$2 m; [[ -e $p || -L $p ]] || { [[ $mk == 1 ]] && mkdir -m 700 -- "$p" || { printf '폴더 없음: %s\n' "$p" >&2; err=1; return 1; }; }; [[ ! -L $p && -d $p ]] || { printf '링크 또는 폴더 아님: %s\n' "$p" >&2; err=1; return 1; }; [[ -O $p ]] || { printf '소유자 다름(관리자 요청): %s\n' "$p" >&2; err=1; return 1; }; m=$(stat -c %a -- "$p") || { err=1; return 1; }; (( (8#$m & 8#022) == 0 )) || chmod go-w -- "$p" || { err=1; return 1; }; return 0; }
+  chk_f() { local p=$1 mh m h; [[ -e $p || -L $p ]] || { printf '반입 파일 없음: %s\n' "$p" >&2; err=1; return 1; }; [[ ! -L $p && -f $p ]] || { printf '링크 또는 일반 파일 아님: %s\n' "$p" >&2; err=1; return 1; }; [[ -O $p ]] || { printf '소유자 다름(관리자 요청): %s\n' "$p" >&2; err=1; return 1; }; mh=$(stat -c '%a:%h' -- "$p") || { err=1; return 1; }; m=${mh%:*}; h=${mh#*:}; [[ $h == 1 ]] || { printf '하드 링크 파일(링크 수 %s): %s\n' "$h" "$p" >&2; err=1; return 1; }; (( (8#$m & 8#022) == 0 )) || chmod go-w -- "$p" || { err=1; return 1; }; return 0; }
+  if [[ -n ${HOME:-} ]] && chk_d "$HOME" 0; then chk_d "$HOME/.local" 1 && chk_d "$HOME/.local/share" 1; chk_d "$HOME/uedt-upload" 0 && { chk_f "$HOME/uedt-upload/launcher-linux-x64.zip"; chk_f "$HOME/uedt-upload/company-enrollment.json"; }; else err=1; fi; (( err == 0 )) ) && :
 ```
 
 ### 2단계 · 설치 및 등록 요청

@@ -477,6 +477,15 @@ def check_linux_blocks(base, public, assets):
     assert "링크" in sym_file_res.stderr and "반입 파일 없음" in sym_file_res.stderr, sym_file_res
     assert "launcher-linux-x64.zip" in sym_file_res.stderr, sym_file_res
     assert stat.S_IMODE(outside_file.lstat().st_mode) == 0o664
+    # 하드 링크 파일(링크 수 > 1)은 외부 원본을 chmod하지 않고 경로와 링크 수를 보고
+    (sym_home / "uedt-upload/company-enrollment.json").unlink()
+    os.link(str(outside_file), str(sym_home / "uedt-upload/company-enrollment.json"))
+    os.link(str(outside_zip), str(sym_home / "uedt-upload/launcher-linux-x64.zip"))
+    hard_res = subprocess.run(["bash", "-c", prep_perms], env=sym_env, capture_output=True, encoding="utf-8")
+    assert "하드 링크" in hard_res.stderr and "company-enrollment.json" in hard_res.stderr, hard_res
+    assert "launcher-linux-x64.zip" in hard_res.stderr, hard_res
+    assert stat.S_IMODE(outside_file.lstat().st_mode) == 0o664
+    assert stat.S_IMODE(outside_zip.lstat().st_mode) == 0o664
     # 다른 소유자(/tmp)를 HOME으로 주면 chmod 없이 관리자 요청 안내
     other_owner_res = subprocess.run(["bash", "-c", prep_perms], env=dict(os.environ, HOME="/tmp"),
                                      capture_output=True, encoding="utf-8")

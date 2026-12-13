@@ -273,9 +273,6 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
     archive_changed = saved_archive_hash != archive_hash
     core_inputs = dict(core_without_archive, launcherArchiveSha256=saved_archive_hash)
     if rejection is None:
-        if pending_reset is not None:
-            raise InstallError("이전 등록 요청의 거절 초기화가 중단되었습니다. "
-                               "4장 4단계의 '거절 통보를 받았다면' 블록을 다시 실행해 새 이름으로 요청을 완료하세요.")
         effective_name = saved_name if not name else name
         expected = dict(core_inputs, pcName=effective_name)
         if binding != expected or (os.path.lexists(source) and read_private(source) != data):
@@ -284,24 +281,29 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
             publish(profile, data)
         if read_private(profile) != data:
             raise InstallError("설치 폴더의 등록 프로필이 바뀌었습니다. 운영자에게 확인하세요.")
-        return profile, effective_name, dict(archive_changed=archive_changed, saved_archive_hash=saved_archive_hash)
+        return profile, effective_name, dict(archive_changed=archive_changed, saved_archive_hash=saved_archive_hash,
+                                             pending_reset=pending_reset)
     expected = dict(core_inputs, pcName=saved_name)
     if binding != expected or (os.path.lexists(source) and read_private(source) != data):
         raise InstallError("이전 설치와 등록 입력이 다릅니다. 처음 사용한 경로와 프로필로 다시 실행하세요.")
-    # In rejection mode, never recreate a missing profile copy before the launcher verifies the rejection receipt.
-    if os.path.lexists(profile) and read_private(profile) != data:
-        raise InstallError("설치 폴더의 등록 프로필이 바뀌었습니다. 운영자에게 확인하세요.")
+    # In rejection mode, never recreate a missing profile copy before enroll reset succeeds.
+    verify_profile = None
+    if os.path.lexists(profile):
+        if read_private(profile) != data:
+            raise InstallError("설치 폴더의 등록 프로필이 바뀌었습니다. 운영자에게 확인하세요.")
+        verify_profile = profile
+    elif os.path.lexists(source):
+        verify_profile = source
     return profile, name, dict(core_inputs=core_inputs, data=data, saved_name=saved_name,
                                last_rejection=last_rejection, pending_reset=pending_reset,
-                               archive_changed=archive_changed, saved_archive_hash=saved_archive_hash)
+                               archive_changed=archive_changed, saved_archive_hash=saved_archive_hash,
+                               verify_profile=verify_profile)
 
 
-def invoke(stage, launcher, args, unconfirmed=None, stdin_data=None, extra_env=None, quiet_on_success=False):
+def invoke(stage, launcher, args, unconfirmed=None, stdin_data=None):
     fd, log = tempfile.mkstemp(prefix="uedt-" + stage + "-", suffix=".log", dir="/tmp")
     try:
         env = dict(os.environ, UEDT_OPERATOR_PARENT="1")
-        if extra_env:
-            env.update(extra_env)
         with os.fdopen(fd, "wb") as stream:
             command = [sys.executable, "-I", "-B", str(INSTALLER), "--run", str(launcher), *args]
             if stdin_data is None:
@@ -310,96 +312,16 @@ def invoke(stage, launcher, args, unconfirmed=None, stdin_data=None, extra_env=N
                 completed = subprocess.run(command, input=stdin_data, env=env,
                                            stdout=stream, stderr=subprocess.STDOUT)
                 result = completed.returncode
+        with open(log, "rb") as stream:
+            shutil.copyfileobj(stream, sys.stdout.buffer)
+            sys.stdout.buffer.flush()
         rc = portable["exit_code"](result)
-        if not (quiet_on_success and rc == 0):
-            with open(log, "rb") as stream:
-                shutil.copyfileobj(stream, sys.stdout.buffer)
-                sys.stdout.buffer.flush()
         if rc == 0 or rc == 1 and unconfirmed is not None and unconfirmed():
             os.unlink(log)
             return 0
         return report(stage, rc, log=log)
     except (OSError, KeyboardInterrupt) as error:
         return report(stage, 130 if isinstance(error, KeyboardInterrupt) else 1, log=log, error=error)
-
-
-def dry_verify_rejection(launcher, profile_bytes, session, reset_marker, request, diagnosis, data_home, rejection):
-    # Verify signature, request binding, profile, diagnosis and key using the existing launcher binary
-    # against an isolated /tmp copy so no real install/config/request/data file is created or modified on failure.
-    copied_keys = []
-    with tempfile.TemporaryDirectory(prefix="uedt-reset-check-", dir="/tmp") as tmp:
-        root = Path(tmp)
-        os.chmod(str(root), 0o700)
-        tmp_profile = root / PROFILE
-        tmp_profile.write_bytes(profile_bytes)
-        os.chmod(str(tmp_profile), 0o600)
-        tmp_req = root / "request"
-        tmp_req.mkdir(mode=0o700)
-        session_bytes = None
-        if os.path.lexists(session):
-            session_bytes = read_private(session)
-            target_session = tmp_req / SESSION
-            target_session.write_bytes(session_bytes)
-            os.chmod(str(target_session), 0o600)
-        elif os.path.lexists(reset_marker):
-            session_bytes = read_private(reset_marker)
-            target_marker = tmp_req / (SESSION + ".verified-reset")
-            target_marker.write_bytes(session_bytes)
-            os.chmod(str(target_marker), 0o600)
-        for item in sorted(request.glob("*.enroll.json")):
-            dest = tmp_req / item.name
-            dest.write_bytes(read_private(item))
-            os.chmod(str(dest), 0o600)
-        tmp_config = root / "launcher.config.json"
-        tmp_data = root / "data"
-        tmp_data.mkdir(mode=0o700)
-        tmp_session_path = tmp_req / SESSION
-        remap_from = remap_to = None
-        if session_bytes is not None:
-            try:
-                parsed = json.loads(session_bytes.decode("utf-8"))
-                pid = parsed.get("pendingId") if isinstance(parsed, dict) else None
-                if isinstance(pid, str) and pid:
-                    pid_hex = pid.replace("-", "").lower()
-                    remap_from = "enroll-" + hashlib.sha256((str(session) + "\n" + pid_hex).encode("utf-8")).hexdigest()[:40] + ".keycred"
-                    remap_to = "enroll-" + hashlib.sha256((str(tmp_session_path) + "\n" + pid_hex).encode("utf-8")).hexdigest()[:40] + ".keycred"
-            except ValueError:
-                pass
-        if data_home.exists():
-            for key_file in data_home.rglob("*.keycred"):
-                if not key_file.is_file() or key_file.is_symlink():
-                    continue
-                rel = key_file.relative_to(data_home)
-                if remap_from and key_file.name == remap_from:
-                    rel = rel.with_name(remap_to)
-                dest = tmp_data / rel
-                dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                dest.write_bytes(read_private(key_file))
-                os.chmod(str(dest), 0o600)
-                copied_keys.append(dest)
-        tmp_launcher = root / launcher.name
-        shutil.copyfile(str(launcher), str(tmp_launcher))
-        os.chmod(str(tmp_launcher), 0o700)
-        try:
-            return invoke(
-                "enroll-reset", tmp_launcher,
-                ["enroll", "reset", "--profile", str(tmp_profile),
-                 "--session", str(tmp_req / SESSION), "--output", str(tmp_config),
-                 "--rejection", rejection],
-                stdin_data=b"y\n",
-                extra_env={"XDG_DATA_HOME": str(tmp_data)},
-                quiet_on_success=True,
-            )
-        finally:
-            for key_copy in copied_keys:
-                for candidate in (key_copy, key_copy.with_name(key_copy.name + ".abandoned")):
-                    try:
-                        if candidate.exists():
-                            size = candidate.stat().st_size
-                            candidate.write_bytes(b"\x00" * size)
-                            candidate.unlink()
-                    except OSError:
-                        pass
 
 
 def awaiting_approval(path, previous):
@@ -530,10 +452,10 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             else:
                 if not os.path.lexists(session) and not os.path.lexists(reset_marker):
                     raise InstallError("초기화할 기존 등록 세션이 없습니다. 2단계 설치 및 등록 요청 상태를 확인하세요.")
-                rc = dry_verify_rejection(launcher, meta["data"], session, reset_marker, request,
-                                          diagnosis, data_home, rejection)
-                if rc:
-                    return rc
+                verify_profile = meta["verify_profile"]
+                if verify_profile is None:
+                    raise InstallError("등록 프로필 파일이 없습니다. 승인된 원본 company-enrollment.json을 반입 폴더에 둔 뒤 다시 실행하세요.")
+                original_state_bytes = read_private(install / STATE, limit=2 * 1024 * 1024)
                 if not matching_pending:
                     in_progress = dict(meta["core_inputs"], pcName=meta["saved_name"],
                                        pendingReset={"fromPcName": meta["saved_name"], "toPcName": name,
@@ -542,16 +464,18 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
                     if meta["last_rejection"] is not None:
                         in_progress["lastRejectionSha256"] = meta["last_rejection"]
                     publish(install / STATE, json.dumps(in_progress).encode("utf-8"), replace=True)
+                rc = invoke("enroll-reset", launcher,
+                            ["enroll", "reset", "--profile", str(verify_profile), "--session", str(session),
+                             "--output", str(config), "--rejection", rejection],
+                            stdin_data=b"y\n")
+                if rc:
+                    if not matching_pending and (os.path.lexists(session) or os.path.lexists(reset_marker)):
+                        publish(install / STATE, original_state_bytes, replace=True)
+                    return rc
                 for folder in (config.parent, data_home):
                     directory_path(folder, create=True)
                 if not os.path.lexists(profile):
                     publish(profile, meta["data"])
-                rc = invoke("enroll-reset", launcher,
-                            ["enroll", "reset", "--profile", str(profile), "--session", str(session),
-                             "--output", str(config), "--rejection", rejection],
-                            stdin_data=b"y\n")
-                if rc:
-                    return rc
                 updated = dict(meta["core_inputs"], pcName=name, lastRejectionSha256=rejection_digest,
                                profile=base64.b64encode(meta["data"]).decode("ascii"))
                 publish(install / STATE, json.dumps(updated).encode("utf-8"), replace=True)
@@ -565,6 +489,9 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             message("공개 요청 SHA-256: " + hashlib.sha256(read_private(requests[0])).hexdigest())
             message("이전 요청을 초기화하고 새 등록 요청을 만들었습니다. 표시된 .enroll.json을 운영자에게 전달하고 승인 후 4단계 블록을 실행하세요.")
             return 0
+        if meta["pending_reset"] is not None and not os.path.lexists(session):
+            raise InstallError("이전 등록 요청의 거절 초기화가 중단되었습니다. "
+                               "4장 4단계의 '거절 통보를 받았다면' 블록을 다시 실행해 새 이름으로 요청을 완료하세요.")
         if os.path.lexists(config):
             if (not os.path.lexists(session) or registered.get("confirmed") is not True or
                     registered.get("configurationSha256") != hashlib.sha256(read_private(config)).hexdigest()):
