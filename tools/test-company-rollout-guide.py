@@ -866,10 +866,10 @@ def check_next_release_version(base, commit, site):
     checksums.write_manifest(public)
     candidate_tool.verify(root, candidate_tool.record_candidate(root, version, commit))
     for invalid in ("1.0.9", "1.03.0", "1.3", "1.3.0-preview", "1.3.0+build", "1.3.1234567890"):
-        rejected = subprocess.run([*args[:3], invalid, *args[4:]], capture_output=True, text=True)
+        rejected = subprocess.run([*args[:3], invalid, *args[4:]], capture_output=True, encoding="utf-8")
         assert rejected.returncode == 1 and "Invalid release version" in rejected.stderr, rejected
         rejected = subprocess.run([sys.executable, candidate_tool.__file__, "record",
-                                   str(root), invalid, commit], capture_output=True, text=True)
+                                   str(root), invalid, commit], capture_output=True, encoding="utf-8")
         assert rejected.returncode == 1 and "Specify the version" in rejected.stderr, rejected
 
 
