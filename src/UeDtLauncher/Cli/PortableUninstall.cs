@@ -133,10 +133,30 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         var inventory = InstalledAppInventory.Read(configuration, token);
         foreach (var blocked in inventory.BlockedPaths)
             Block(blocked, "앱 설치 또는 실행 상태를 읽을 수 없습니다. 경로와 접근 권한을 확인하세요.");
+        var currentJournals = inventory.Folders
+            .Where(app => !app.Previous && app.Status != InstalledAppStatus.FolderMissing)
+            .Select(app => app.SwapJournal).OfType<string>().ToHashSet(Paths);
+        var checkedOrphanJournals = new HashSet<string>(Paths);
         foreach (var app in inventory.Folders)
         {
             token.ThrowIfCancellationRequested();
-            try { ReadApplication(app); }
+            try
+            {
+                var ownsJournal = !app.Previous && app.Status != InstalledAppStatus.FolderMissing;
+                if (app.SwapJournal is { } swap && !currentJournals.Contains(swap) && checkedOrphanJournals.Add(swap))
+                {
+                    ownsJournal = true;
+                    var transaction = Path.Combine(Path.GetDirectoryName(swap)!, "transaction.json");
+                    if (PortableUninstallFiles.Attributes(transaction).HasValue)
+                    {
+                        using var input = UninstallRegistrations.Open(transaction);
+                        var record = JsonSerializer.Deserialize<UpdateTransactionJournal>(input, JsonFiles.Options);
+                        if (record?.Status is not (UpdateTransactionStatus.Committed or UpdateTransactionStatus.RolledBack))
+                            Block(transaction, "끝나지 않았거나 확인할 수 없는 설치 작업이 있습니다.");
+                    }
+                }
+                ReadApplication(app, ownsJournal);
+            }
             catch (Refused error) { Block(app.Path, error.Message); }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
             {
@@ -145,10 +165,11 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         }
     }
 
-    private void ReadApplication(InstalledAppFolder app)
+    private void ReadApplication(InstalledAppFolder app, bool ownsJournal)
     {
         var metadata = app.Metadata ?? throw new InvalidDataException();
-        if (app.BlockedPaths.Any(path => Path.GetFileName(path) is "transaction.json" or "swap.json"))
+        if (app.BlockedPaths.Any(path => Path.GetFileName(path) == "transaction.json" ||
+                ownsJournal && Paths.Equals(path, app.SwapJournal)))
             Block(app.Path, "끝나지 않았거나 확인할 수 없는 설치 작업이 있습니다.");
         if (app.Status != InstalledAppStatus.FolderMissing)
         {
@@ -237,9 +258,10 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         var userFilesOnly = PortableUninstallFiles.Attributes(manifest) is null;
         if (userFilesOnly)
         {
-            var residualRecords = new[] { Path.Combine(metadata, "install-state.json"), Path.Combine(metadata, "identity.json"),
-                Path.Combine(stateDirectory, "transaction.json"), Path.Combine(stateDirectory, "runtime-state.json"),
-                Path.Combine(stateDirectory, "app.pid"), app.SwapJournal };
+            string?[] residualRecords = [Path.Combine(metadata, "install-state.json"), Path.Combine(metadata, "identity.json")];
+            if (!app.Previous)
+                residualRecords = [.. residualRecords, Path.Combine(stateDirectory, "transaction.json"),
+                    Path.Combine(stateDirectory, "runtime-state.json"), Path.Combine(stateDirectory, "app.pid"), app.SwapJournal];
             if (residualRecords.OfType<string>().Any(path => PortableUninstallFiles.Attributes(path).HasValue))
                 throw new Refused("앱 설치 기록이 일부만 남아 있거나 작업이 끝나지 않았습니다. " + app.Path);
         }

@@ -15,6 +15,56 @@ namespace UeDtLauncher.Tests;
 public sealed class PortableUninstallTests
 {
     [Fact]
+    public async Task ReinstalledSimpleAppAndRetiredUserNoteAreBothPreserved()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+        fixture.InstallSimpleApp(layout, "1.0.0");
+        const string note = "operator notes";
+        await File.WriteAllTextAsync(Path.Combine(layout.Root, "notes.txt"), note);
+        fixture.InstallSimpleApp(layout, "2.0.0");
+        fixture.InstallSimpleApp(layout, "3.0.0");
+
+        var preserved = Assert.Single(Directory.EnumerateDirectories(fixture.Path, "simple-app.preserved-*"));
+        var notePath = Path.Combine(preserved, "notes.txt");
+        Assert.Equal(0, fixture.Execute(fixture.Plan(apps: true)));
+        Assert.False(File.Exists(SimpleInstallLayout.ManifestPath(preserved)));
+        Assert.Equal(note, await File.ReadAllTextAsync(notePath));
+
+        await fixture.Register();
+        layout = await fixture.ConfigureSimpleApp("fixture-reenrolled");
+        var app = fixture.InstallSimpleApp(layout, "3.0.0");
+        Assert.True(File.Exists(Path.Combine(layout.StateDirectory, "runtime-state.json")));
+        var appHash = Hash(app);
+        var plan = fixture.Plan();
+        Assert.Empty(plan.Blocks);
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.Equal(note, await File.ReadAllTextAsync(notePath));
+        Assert.Equal(appHash, Hash(app));
+        Assert.False(File.Exists(fixture.Executable));
+    }
+
+    [Fact]
+    public async Task UnfinishedSwapAloneRefusesEvenWithoutCurrentApp()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+        var journal = new SimpleFolderSwap.Journal(Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"),
+            HadLive: false, Live: null, HadPrevious: false, Previous: null, Rollback: false, Committed: false);
+        await JsonFiles.WriteAsync(layout.JournalPath, journal);
+        Assert.False(Directory.Exists(layout.Root));
+        var before = Snapshot(fixture.Path);
+        var plan = fixture.Plan();
+        Assert.Contains(plan.Blocks, block => block.Contains(layout.Root, StringComparison.OrdinalIgnoreCase));
+        Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(plan));
+        Assert.Equal(before, Snapshot(fixture.Path));
+    }
+
+    [Fact]
     public async Task AcceptedTrialHasAConfigurationBoundShutdownReceiver()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -558,6 +608,46 @@ public sealed class PortableUninstallTests
             Directory.CreateDirectory(Launcher);
             File.WriteAllText(Executable, "portable launcher fixture");
             await JsonFiles.WriteAsync(Configuration, Settings());
+        }
+
+        internal async Task<SimpleInstallLayout> ConfigureSimpleApp(string pcName)
+        {
+            var settings = Settings();
+            settings.Security.CredentialName = pcName;
+            var key = PortableInstallLocations.TrackSimpleKey("fixture", "prod", "stable", "windows-x64");
+            settings.PortableInstallLocations = new()
+            {
+                [key] = new(System.IO.Path.Combine(Path, "simple-app"), Guid.Empty.ToString("N"))
+            };
+            await JsonFiles.WriteAsync(Configuration, settings);
+            return SimpleInstallLayout.Find(settings, "fixture", "windows-x64")!;
+        }
+
+        internal string InstallSimpleApp(SimpleInstallLayout layout, string version)
+        {
+            const string fileName = "isolated-app-fixture.exe";
+            var attempt = Guid.NewGuid().ToString("N");
+            var stage = SimpleFolderSwap.Stage(layout.Root, attempt);
+            Directory.CreateDirectory(stage);
+            var source = System.IO.Path.Combine(stage, fileName);
+            File.WriteAllText(source, version);
+            var manifest = new LauncherManifest
+            {
+                AppId = "fixture", Version = version, Platform = "windows-x64", Channel = "stable", EntryPoint = fileName,
+                Files = [new() { Path = fileName, Sha256 = Hash(source), Size = new FileInfo(source).Length }]
+            };
+            var document = JsonSerializer.Serialize(manifest, JsonFiles.Options);
+            var release = new ReleaseSelection("fixture", "prod", "stable", "windows-x64", version);
+            var state = new InstallState
+            {
+                Version = version, Platform = release.Platform, Channel = release.Channel, Environment = release.Environment,
+                ManifestSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(document)))
+            };
+            layout.MarkStage(new LauncherConfig { InstallDir = stage, SelectedRelease = release }, attempt, document, state,
+                new Dictionary<string, string> { [fileName] = Hash(source) });
+            SimpleFolderSwap.Apply(layout, attempt, attempt, rollback: false, CancellationToken.None);
+            RuntimeStore.Initialize(new LauncherConfig { InstallDir = layout.Root, SimpleLayout = layout });
+            return System.IO.Path.Combine(layout.Root, fileName);
         }
 
         internal async Task<string> AddApp(string appId = "fixture", string? executableSource = null)
