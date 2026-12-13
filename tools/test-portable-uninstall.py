@@ -15,9 +15,11 @@ import sys
 import time
 import zipfile
 
+from ci_text import configure_console
 from promotion_fixture_support import promote
 
 
+configure_console()
 helpers = runpy.run_path(str(Path(__file__).with_name("test-linux-portable-install.py")))
 run = helpers["run"]
 sha256 = helpers["sha256"]
@@ -181,7 +183,7 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         assert diagnostic in paths(default, False) and application.parent in paths(default, False)
         command("uninstall", "--confirmation", "wrong", expected=4)
         command("uninstall", expected=4)
-        with (install / ".linux-enrollment.lock").open("r+") as held:
+        with (install / ".linux-enrollment.lock").open("rb") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             command("uninstall", "--confirmation", default["confirmation"], expected=4)
         assert snapshot_tree([install, request, home]) == initial_tree
