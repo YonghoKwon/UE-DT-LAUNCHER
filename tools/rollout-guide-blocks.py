@@ -302,47 +302,57 @@ root = os.path.dirname(launcher)
 profile = 'developer' if sys.argv[1].endswith('.Developer') else 'general'
 flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 repairs = []
-
-def settings_object(items):
-    result = {}
-    for name, value in items:
-        key = name.lower()
-        if key in result:
-            raise ValueError('duplicate setting')
-        result[key] = value
-    return result
+unowned = set()
 
 def object_setting(value):
     if not isinstance(value, dict):
         raise ValueError('expected a settings object')
     return value
 
+def properties(value):
+    return {key.lower(): setting for key, setting in object_setting(value).items()}
+
+def json_object(items):
+    result = {}
+    for key, value in items:
+        result.pop(key, None)
+        result[key] = value
+    return result
+
+def stored_install_path(field, value):
+    if not isinstance(value, str) or not os.path.isabs(value):
+        sys.exit(configuration + ': ' + field + '의 절대 설치 경로를 확인하세요.')
+    return value
+
 def invalid_json_constant(value):
     raise ValueError('invalid JSON constant: ' + value)
 
 def paths(settings):
-    for key in ('installDir', 'logDir', 'stagingDir', 'backupDir', 'stateRootDir',
-                'installedManifestPath', 'installStatePath', 'appPidPath', 'projectAssetsDir',
-                'portableShortInstallRoot', 'catalogPublicKeyPath', 'manifestPublicKeyPath'):
-        yield key, settings.get(key.lower())
-    for section, keys in (('runtimeData', ('rootDirectory',)),
-                          ('selfUpdate', ('installDir', 'manifestPublicKeyPath')),
-                          ('security', ('customCaCertificatePath', 'sevenZipExecutablePath'))):
-        value = settings.get(section.lower())
-        if value is not None:
-            for key in keys:
-                yield section + '.' + key, object_setting(value).get(key.lower())
-    projects = settings.get('projects')
-    for collection, key in (([] if projects is None else projects, 'installPath'),
-                            ((settings.get('security') or {}).get('trustedsigningkeys', []), 'publicKeyPath')):
-        if not isinstance(collection, list):
-            raise ValueError('expected a settings list')
-        for value in collection:
-            yield key, object_setting(value).get(key.lower())
+    for key, default in (('installDir', 'app'), ('stateRootDir', '.state'), ('logDir', 'logs')):
+        yield key, settings.get(key.lower(), default), True
+    for key in ('catalogPublicKeyPath', 'manifestPublicKeyPath'):
+        yield key, settings.get(key.lower()), False
+    self_update = settings.get('selfupdate')
+    if self_update is not None:
+        yield 'selfUpdate.installDir', properties(self_update).get('installdir', 'launcher-update'), True
+    security = settings.get('security', {})
+    security = properties(security)
+    yield 'security.customCaCertificatePath', security.get('customcacertificatepath'), False
+    keys = security.get('trustedsigningkeys', [])
+    if not isinstance(keys, list):
+        raise ValueError('expected a signing key list')
+    for key in keys:
+        yield 'trustedSigningKeys.publicKeyPath', properties(key).get('publickeypath'), True
     locations = settings.get('portableinstalllocations')
     if locations is not None:
+        field = 'portableInstallLocations.installDirectory'
         for location in object_setting(locations).values():
-            yield 'portableInstallLocations.installDirectory', object_setting(location).get('installdirectory')
+            yield field, stored_install_path(field, properties(location).get('installdirectory')), True
+    layouts = settings.get('portableinstalllayouts')
+    if layouts is not None:
+        field = 'portableInstallLayouts'
+        for directory in object_setting(layouts).values():
+            yield field, stored_install_path(field, directory), True
 
 def fingerprint(info):
     return identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns
@@ -356,16 +366,15 @@ def check_configuration():
             if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.geteuid() or
                     before.st_mode & 0o022):
                 raise ValueError('unsafe settings file')
-            settings = object_setting(json.load(stream, object_pairs_hook=settings_object, parse_constant=invalid_json_constant))
+            settings = properties(json.load(stream, object_pairs_hook=json_object, parse_constant=invalid_json_constant))
             if fingerprint(os.fstat(fd)) != fingerprint(before):
                 raise ValueError('settings changed while reading')
-        for field, value in [('config', configuration), *paths(settings)]:
-            if value is None:
+        for field, value, required in [('config', configuration, True), *paths(settings)]:
+            if not required and (value is None or isinstance(value, str) and not value.strip()):
                 continue
-            if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
-                raise ValueError('invalid settings path')
-            if not value.strip():
-                continue
+            if (not isinstance(value, str) or not value.strip() or
+                    any(ord(char) < 32 or ord(char) == 127 for char in value)):
+                sys.exit(configuration + ': ' + field + ' 설정 경로를 확인하세요.')
             absolute = os.path.join(os.path.dirname(configuration), value)
             for candidate in (os.path.normpath(absolute), str(Path(absolute).resolve())):
                 for scope in scopes:
@@ -384,27 +393,51 @@ def identity(entry):
 
 def inspect(parent, name, path, children=None):
     try:
-        directory = os.open(name, flags, dir_fd=parent)
-    except FileNotFoundError:
-        return None
+        observed = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except OSError:
-        sys.exit(path + ': 런처 업데이트 폴더의 링크 또는 접근 권한을 확인하세요.')
+        return None
+    writable = observed.st_mode & 0o022
+    try:
+        directory = os.open(name, flags, dir_fd=parent)
+    except OSError:
+        if writable:
+            sys.exit(path + ': 런처 업데이트 폴더의 링크 또는 접근 권한을 확인하세요.')
+        return None
     try:
         bound = os.fstat(directory)
-        if (bound.st_uid != os.geteuid() or mount(parent) != mount(directory) or
-                identity(bound) != identity(os.stat(name, dir_fd=parent, follow_symlinks=False))):
-            sys.exit(path + ': 현재 계정이 소유한 런처 업데이트 폴더인지 확인하세요.')
         mode = stat.S_IMODE(bound.st_mode)
+        if identity(bound) != identity(observed) or mount(anchor) != mount(directory):
+            if writable or mode & 0o022:
+                sys.exit(path + ': 런처 업데이트 폴더의 신원과 마운트를 확인하세요.')
+            os.close(directory)
+            return None
+        if bound.st_uid != os.geteuid() or parent in unowned:
+            unowned.add(directory)
         if mode & 0o022:
+            if directory in unowned:
+                sys.exit(path + ': 현재 계정이 소유한 런처 업데이트 폴더인지 확인하세요.')
             if children is not None and any(not children.fullmatch(item) for item in os.listdir(directory)):
                 sys.exit(path + ': 런처 전용 경로인지 확인할 수 없는 파일이 있습니다.')
             repairs.append((parent, name, directory, path, identity(bound), mode))
     except (OSError, StopIteration):
-        sys.exit(path + ': 런처 업데이트 폴더의 마운트 또는 접근 권한을 확인하세요.')
+        if writable:
+            sys.exit(path + ': 런처 업데이트 폴더의 마운트 또는 접근 권한을 확인하세요.')
+        os.close(directory)
+        return None
     return directory
 
-approved_configuration = check_configuration()
-anchor = os.open(root, flags)
+def entries(directory, path):
+    try:
+        return sorted(os.listdir(directory))
+    except OSError:
+        if any(bound_path == path for _, _, _, bound_path, _, _ in repairs):
+            sys.exit(path + ': 런처 업데이트 폴더의 접근 권한을 확인하세요.')
+        return []
+
+try:
+    anchor = os.open(root, flags)
+except OSError:
+    sys.exit(0)
 state_path = os.path.join(root, 'launcher-update-state')
 state = inspect(anchor, 'launcher-update-state', state_path)
 if state is not None:
@@ -414,7 +447,7 @@ versions_path = os.path.join(root, 'launcher-versions')
 slot = re.compile(r'[0-9]+[.][0-9]+[.][0-9]+-[a-fA-F0-9]{64}')
 versions = inspect(anchor, 'launcher-versions', versions_path, slot)
 if versions is not None:
-    for name in sorted(os.listdir(versions)):
+    for name in entries(versions, versions_path):
         if slot.fullmatch(name):
             inspect(versions, name, os.path.join(versions_path, name))
 
@@ -423,16 +456,19 @@ if os.path.lexists(os.path.join(staging_path, 'launcher')):
     staging = inspect(anchor, 'staging', staging_path, re.compile('launcher'))
     transfer_path = os.path.join(staging_path, 'launcher')
     cache_name = 'transfer-linux-x64-' + profile
-    transfer = inspect(staging, 'launcher', transfer_path, re.compile(re.escape(cache_name)))
+    transfer = inspect(staging, 'launcher', transfer_path, re.compile(re.escape(cache_name))) if staging is not None else None
     cache_path = os.path.join(transfer_path, cache_name)
     digest = re.compile(r'[a-fA-F0-9]{64}')
-    cache = inspect(transfer, cache_name, cache_path, digest)
+    cache = inspect(transfer, cache_name, cache_path, digest) if transfer is not None else None
     if cache is not None:
-        for name in sorted(os.listdir(cache)):
+        for name in entries(cache, cache_path):
             if digest.fullmatch(name):
                 inspect(cache, name, os.path.join(cache_path, name))
 
 changed = []
+if not repairs:
+    sys.exit(0)
+approved_configuration = check_configuration()
 try:
     if fingerprint(os.stat(configuration, follow_symlinks=False)) != approved_configuration:
         raise OSError('settings changed')

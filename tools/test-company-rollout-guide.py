@@ -641,16 +641,32 @@ export -f sha256sum"""
         transfer.mkdir(parents=True)
         state.mkdir()
         directories = [state, transfer.parent.parent, transfer.parent, transfer]
-        for directory in directories:
-            directory.chmod(0o775)
         setup = dict(env, ACTIVE_FIXTURE=str(active), BUILD_FIXTURE=json.dumps(build))
         snapshot_tree = runpy.run_path(str(Path(__file__).with_name("test-linux-portable-install.py")))["snapshot_tree"]
+        for content in (json.dumps({"stagingDir": "staging"}), "{"):
+            launcher_config.write_text(content, encoding="utf-8")
+            before = snapshot_tree([bootstrap.parent])
+            bypassed = subprocess.run(["bash", "-c", block], capture_output=True, env=setup)
+            assert bypassed.returncode == 0 and bypassed.stdout == success.stdout, bypassed
+            assert snapshot_tree([bootstrap.parent]) == before
+
+        unreadable = bootstrap.parent / "launcher-versions"
+        unreadable.mkdir(mode=0)
+        bypassed = subprocess.run(["bash", "-c", block], capture_output=True, env=setup)
+        assert bypassed.returncode == 0 and bypassed.stdout == success.stdout and stat.S_IMODE(unreadable.stat().st_mode) == 0
+        unreadable.rmdir()
+
+        for directory in directories:
+            directory.chmod(0o775)
+        overlap = str(state / "general")
         for content, reason in [
                 ("{", str(launcher_config)),
                 (json.dumps({"LogDir": "launcher-update-state/general"}), "logDir"),
                 (json.dumps({"installDir": "staging"}), "installDir"),
-                (json.dumps({"backupDir": str(bootstrap.parent / "launcher-versions")}), "backupDir"),
-                (json.dumps({"stagingDir": "launcher-versions/./temp"}), "stagingDir"),
+                (json.dumps({"portableInstallLayouts": {"short/track/demo/prod/stable/linux-x64": overlap}}),
+                 "portableInstallLayouts"),
+                (json.dumps({"portableInstallLocations": {"legacy/demo/linux-x64": {
+                    "installDirectory": overlap, "generation": "a" * 32}}}), "portableInstallLocations"),
         ]:
             launcher_config.write_text(content, encoding="utf-8")
             before = snapshot_tree([bootstrap.parent])
@@ -659,13 +675,23 @@ export -f sha256sum"""
             assert snapshot_tree([bootstrap.parent]) == before, (content, refused)
 
         write_json(launcher_config, {"installDir": "app", "portableShortInstallRoot": "app", "logDir": "logs",
-                                    "stateRootDir": ".state", "stagingDir": ".staging", "backupDir": ".backup"})
+                                    "stateRootDir": ".state", "stagingDir": "staging", "backupDir": "launcher-versions"})
         corrected = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8", env=setup)
         assert corrected.returncode == 0 and not corrected.stderr, corrected
         assert all(str(directory) in corrected.stdout and directory.stat().st_mode & 0o777 == 0o755
                    for directory in directories)
         repeated = subprocess.run(["bash", "-c", block], capture_output=True, env=setup)
         assert repeated.returncode == 0 and repeated.stdout == success.stdout, repeated
+        state.chmod(0o775)
+        app = bootstrap.parent / "app"
+        write_json(launcher_config, {
+            "PortableInstallLayouts": {"short/track/demo/prod/stable/linux-x64": str(app / "demo"),
+                                       "short/track/Demo/prod/stable/linux-x64": str(app / "Demo")},
+            "PortableInstallLocations": {"legacy/demo/linux-x64": {"installDirectory": str(app / "demo"), "generation": "a" * 32},
+                                         "legacy/Demo/linux-x64": {"InstallDirectory": str(app / "Demo"), "generation": "b" * 32}},
+        })
+        distinct = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8", env=setup)
+        assert distinct.returncode == 0 and str(state) in distinct.stdout and stat.S_IMODE(state.stat().st_mode) == 0o755, distinct
         outside = bootstrap.parent / "unrelated-folder"
         outside.mkdir()
         outside.chmod(0o775)
