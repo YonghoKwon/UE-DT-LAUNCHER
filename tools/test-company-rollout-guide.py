@@ -390,6 +390,25 @@ def check_legacy_slot_confirmation(base):
             result = subprocess.run(["bash", "-c", block], env=env, capture_output=True, encoding="utf-8")
             assert result.returncode == 1 and not result.stdout and diagnostic in result.stderr, result
             assert not calls.exists(), "The legacy block executed an unapproved slot executable"
+        query = guide.blocks.linux_installed_apps(version, COMMIT, hashes).replace(
+            guard, "values=" + shlex.quote(str(launcher) + "\n" + str(config)))
+        result = subprocess.run(["bash", "-ec", query + '\nprintf "ALIVE:%s\\n" "$?"'],
+                                env=env, capture_output=True, encoding="utf-8")
+        assert result.returncode == 0 and result.stdout == "ALIVE:1\n", result
+        assert len(result.stderr.splitlines()) == 1 and "FAIL 활성 런처" in result.stderr, result
+        assert not calls.exists(), "The installed-apps block executed an unapproved slot executable"
+
+    write_json(proof, dict(attempt=attempt, slot=slot, pid=100))
+    query = guide.blocks.linux_installed_apps(version, COMMIT, approved).replace(
+        guard, "values=" + shlex.quote(str(launcher) + "\n" + str(config)))
+    subprocess.run(["bash", "-ec", query], env=env, check=True)
+    assert calls.read_text(encoding="ascii") == "installed-apps\n"
+
+    launcher.write_text(
+        '#!/bin/sh\nif [ "$1" = --active-launcher-path ]; then echo launcher-slot-absent >&2; exit 8; fi\n'
+        'printf "%s %s\\n" "$1" "$2"\n', encoding="ascii")
+    result = subprocess.run(["bash", "-ec", query], env=env, capture_output=True, encoding="utf-8")
+    assert result.returncode == 0 and result.stdout == "installed-apps --config\n" and not result.stderr, result
 
     extra = home / "operator-notes.txt"
     extra.write_text("preserve", encoding="utf-8")

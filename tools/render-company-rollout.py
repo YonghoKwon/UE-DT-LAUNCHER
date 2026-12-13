@@ -347,7 +347,7 @@ $UedtSetup = @{{
                        "상위 폴더의 소유자와 권한은 관리자가 준비합니다.".format(
                            escape(streaming_path), linux, streaming_group) if streaming_group else "")
     windows_devices = " → ".join(label for label, _ in devices)
-    linux_values, linux_update, linux_cleanup = blocks.linux_guide_steps(
+    linux_values, linux_update, linux_cleanup, linux_installed_apps = blocks.linux_guide_steps(
         version, commit, linux_hashes, site["linux"] if site else None)
     windows_accounts = (" / ".join("{} `{}`".format(label, values.get("account") or "등록 사용자")
                                    for label, values in devices) if site else "등록 사용자")
@@ -381,6 +381,7 @@ $UedtSetup = @{{
         "SERVER_VERIFY": server_step("server-verify", tool_hashes["SHA256SUMS"]),
         "ENROLL_CONSOLE": server_step("enroll-console"),
         "LINUX_VALUES": linux_values, "LINUX_UPDATE": linux_update, "LINUX_CLEANUP": linux_cleanup,
+        "LINUX_INSTALLED_APPS": linux_installed_apps,
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
         "WINDOWS_DEVICES": windows_devices, "WINDOWS_SETUP_VALUES": "\n\n".join(windows_setup),
