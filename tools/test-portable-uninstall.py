@@ -259,17 +259,29 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         active = activate_slot()
         user_only = plan()
         assert application.parent in paths(user_only, False)
+        command("uninstall", "--confirmation", user_only["confirmation"])
+        assert user.read_text(encoding="utf-8") == "preserve"
+
+        # Change the next registration's initial app location. This rewrites
+        # the settings without rewriting the diagnosis from enrollment.
+        install, request = root / "relocation-portable", root / "relocation-requests"
+        config = install / "launcher.config.json"
+        binary = install / "UeDtLauncher"
+        diagnostic = config.with_name(config.name + ".doctor.json")
+        enroll("remove-fourth")
+        active = activate_slot()
         prior_diagnosis = sha256(diagnostic)
         original_configuration = sha256(config)
         relocated = root / "new-app-location"
-        command("install-location", "set", str(relocated), "--layout", "simple")
+        relocated.mkdir(mode=0o700)
+        command("install-location", "set", str(relocated), "--layout", "simple", "--error-details")
         assert sha256(config) != original_configuration and sha256(diagnostic) == prior_diagnosis
         after_change = plan()
         command("uninstall", "--confirmation", after_change["confirmation"])
         assert sha256(diagnostic) == prior_diagnosis
-        enroll("remove-fourth")
+        enroll("remove-fifth")
         assert any(sha256(path) == prior_diagnosis for path in install.glob("launcher.config.json.previous-*.doctor.json"))
-        assert json.loads(config.read_text(encoding="utf-8"))["security"]["credentialName"] == "remove-fourth"
+        assert json.loads(config.read_text(encoding="utf-8"))["security"]["credentialName"] == "remove-fifth"
         print("PASS retained diagnostic after location change and re-enrollment")
 
 
