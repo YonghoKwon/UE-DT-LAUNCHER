@@ -606,9 +606,11 @@ export -f sha256sum"""
     active.chmod(0o700)
     calls = home / "candidate-calls.txt"
     version = "1.1.7"
+    launcher_config = bootstrap.with_name("launcher.config.json")
+    write_json(launcher_config, {})
     block = guide.blocks.linux_update(version, COMMIT)
     input_guard = guide.blocks.read_values("linux", version, COMMIT, "values")
-    block = block.replace(input_guard, "values=" + shlex.quote(str(bootstrap) + "\n" + str(profile)))
+    block = block.replace(input_guard, "values=" + shlex.quote(str(bootstrap) + "\n" + str(launcher_config)))
     build = {"version": version + "+" + COMMIT, "edition": "General", "platform": "linux-x64"}
     for info, rc, stage, expected in [
         (dict(build, version="1.1.6+" + COMMIT), 1, "build", ["--build-info"]),
@@ -642,6 +644,22 @@ export -f sha256sum"""
         for directory in directories:
             directory.chmod(0o775)
         setup = dict(env, ACTIVE_FIXTURE=str(active), BUILD_FIXTURE=json.dumps(build))
+        snapshot_tree = runpy.run_path(str(Path(__file__).with_name("test-linux-portable-install.py")))["snapshot_tree"]
+        for content, reason in [
+                ("{", str(launcher_config)),
+                (json.dumps({"LogDir": "launcher-update-state/general"}), "logDir"),
+                (json.dumps({"installDir": "staging"}), "installDir"),
+                (json.dumps({"backupDir": str(bootstrap.parent / "launcher-versions")}), "backupDir"),
+                (json.dumps({"stagingDir": "launcher-versions/./temp"}), "stagingDir"),
+        ]:
+            launcher_config.write_text(content, encoding="utf-8")
+            before = snapshot_tree([bootstrap.parent])
+            refused = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8", env=setup)
+            assert refused.returncode == 1 and reason in refused.stderr and "run stdout" not in refused.stdout, refused
+            assert snapshot_tree([bootstrap.parent]) == before, (content, refused)
+
+        write_json(launcher_config, {"installDir": "app", "portableShortInstallRoot": "app", "logDir": "logs",
+                                    "stateRootDir": ".state", "stagingDir": ".staging", "backupDir": ".backup"})
         corrected = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8", env=setup)
         assert corrected.returncode == 0 and not corrected.stderr, corrected
         assert all(str(directory) in corrected.stdout and directory.stat().st_mode & 0o777 == 0o755

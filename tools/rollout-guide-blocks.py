@@ -295,11 +295,85 @@ def active_query(version, hashes):
 """.format(shlex.quote(version), general, developer, LINUX_APPROVED_SLOT))
 
 
-LINUX_LEGACY_UPDATE_DIRECTORY = """import os, re, stat, sys
-root = os.path.dirname(sys.argv[1])
+LINUX_LEGACY_UPDATE_DIRECTORY = """import json, os, re, stat, sys
+from pathlib import Path
+launcher, configuration = sys.argv[1:]
+root = os.path.dirname(launcher)
 profile = 'developer' if sys.argv[1].endswith('.Developer') else 'general'
 flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 repairs = []
+
+def settings_object(items):
+    result = {}
+    for name, value in items:
+        key = name.lower()
+        if key in result:
+            raise ValueError('duplicate setting')
+        result[key] = value
+    return result
+
+def object_setting(value):
+    if not isinstance(value, dict):
+        raise ValueError('expected a settings object')
+    return value
+
+def invalid_json_constant(value):
+    raise ValueError('invalid JSON constant: ' + value)
+
+def paths(settings):
+    for key in ('installDir', 'logDir', 'stagingDir', 'backupDir', 'stateRootDir',
+                'installedManifestPath', 'installStatePath', 'appPidPath', 'projectAssetsDir',
+                'portableShortInstallRoot', 'catalogPublicKeyPath', 'manifestPublicKeyPath'):
+        yield key, settings.get(key.lower())
+    for section, keys in (('runtimeData', ('rootDirectory',)),
+                          ('selfUpdate', ('installDir', 'manifestPublicKeyPath')),
+                          ('security', ('customCaCertificatePath', 'sevenZipExecutablePath'))):
+        value = settings.get(section.lower())
+        if value is not None:
+            for key in keys:
+                yield section + '.' + key, object_setting(value).get(key.lower())
+    projects = settings.get('projects')
+    for collection, key in (([] if projects is None else projects, 'installPath'),
+                            ((settings.get('security') or {}).get('trustedsigningkeys', []), 'publicKeyPath')):
+        if not isinstance(collection, list):
+            raise ValueError('expected a settings list')
+        for value in collection:
+            yield key, object_setting(value).get(key.lower())
+    locations = settings.get('portableinstalllocations')
+    if locations is not None:
+        for location in object_setting(locations).values():
+            yield 'portableInstallLocations.installDirectory', object_setting(location).get('installdirectory')
+
+def fingerprint(info):
+    return identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+def check_configuration():
+    scopes = [os.path.join(root, name) for name in ('launcher-update-state', 'launcher-versions', 'staging/launcher')]
+    try:
+        fd = os.open(configuration, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding='utf-8-sig') as stream:
+            before = os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.geteuid() or
+                    before.st_mode & 0o022):
+                raise ValueError('unsafe settings file')
+            settings = object_setting(json.load(stream, object_pairs_hook=settings_object, parse_constant=invalid_json_constant))
+            if fingerprint(os.fstat(fd)) != fingerprint(before):
+                raise ValueError('settings changed while reading')
+        for field, value in [('config', configuration), *paths(settings)]:
+            if value is None:
+                continue
+            if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
+                raise ValueError('invalid settings path')
+            if not value.strip():
+                continue
+            absolute = os.path.join(os.path.dirname(configuration), value)
+            for candidate in (os.path.normpath(absolute), str(Path(absolute).resolve())):
+                for scope in scopes:
+                    if os.path.commonpath((candidate, scope)) in (candidate, scope):
+                        sys.exit(configuration + ': ' + field + ' 경로 ' + candidate + ' · 런처 업데이트 폴더와 겹칩니다. ' + scope)
+        return fingerprint(before)
+    except (OSError, ValueError, RuntimeError):
+        sys.exit(configuration + ': 런처 설정 JSON 또는 설정 경로를 확인하세요.')
 
 def mount(descriptor):
     with open('/proc/self/fdinfo/' + str(descriptor)) as info:
@@ -329,6 +403,7 @@ def inspect(parent, name, path, children=None):
         sys.exit(path + ': 런처 업데이트 폴더의 마운트 또는 접근 권한을 확인하세요.')
     return directory
 
+approved_configuration = check_configuration()
 anchor = os.open(root, flags)
 state_path = os.path.join(root, 'launcher-update-state')
 state = inspect(anchor, 'launcher-update-state', state_path)
@@ -358,6 +433,11 @@ if os.path.lexists(os.path.join(staging_path, 'launcher')):
                 inspect(cache, name, os.path.join(cache_path, name))
 
 changed = []
+try:
+    if fingerprint(os.stat(configuration, follow_symlinks=False)) != approved_configuration:
+        raise OSError('settings changed')
+except OSError:
+    sys.exit(configuration + ': 런처 설정이 바뀌었습니다. 설정을 확인한 뒤 다시 실행하세요.')
 try:
     for parent, name, directory, path, bound, mode in repairs:
         if identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) != bound:
@@ -393,7 +473,7 @@ def linux_update(version, commit, hashes=None):
     *) uedt_error launcher 1 - '기본 런처 파일 이름을 확인하세요.'; exit 1 ;;
   esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
-  uedt_run update-permissions python3 -I -B - "$launcher" <<'UEDT_UPDATE_PERMISSIONS'
+  uedt_run update-permissions python3 -I -B - "$launcher" "$config" <<'UEDT_UPDATE_PERMISSIONS'
 {}UEDT_UPDATE_PERMISSIONS
   rc=$?
   if (( rc != 0 )); then exit "$rc"; fi
