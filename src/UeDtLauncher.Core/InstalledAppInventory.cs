@@ -37,7 +37,8 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
     private sealed class InventoryReader(LauncherConfig config, string configPath, CancellationToken token)
     {
         private sealed record Candidate(string Path, string AllowedRoot, string Project, string? Environment, string? Channel,
-            string? Version, string? Metadata, bool Previous, bool Saved, bool Simple, string? Generation = null);
+            string? Version, string? Metadata, bool Previous, bool Saved, bool Simple, string? Generation = null,
+            string? SwapJournal = null);
 
         private readonly Dictionary<string, Candidate> candidates = new(SafePath.FileSystemComparer);
         private readonly Dictionary<string, string> physicalRoots = new(SafePath.FileSystemComparer);
@@ -101,10 +102,12 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 {
                     case ["short" or "simple", "track", var project, var environment, var channel, _]
                         when IsTrack(project, environment, channel):
-                        AddSimple(location.InstallDirectory, location.InstallDirectory, project, environment, channel, location.Generation, saved: true);
+                        AddSimple(location.InstallDirectory, location.InstallDirectory, project, environment, channel, key,
+                            location.Generation, saved: true);
                         break;
                     case ["simple", var project, _] when IsSegment(project):
-                        AddSimple(location.InstallDirectory, location.InstallDirectory, project, null, null, location.Generation, saved: true);
+                        AddSimple(location.InstallDirectory, location.InstallDirectory, project, null, null, key,
+                            location.Generation, saved: true);
                         break;
                     case [var project, var environment, var channel, var version, _]
                         when IsTrack(project, environment, channel) && IsSegment(version):
@@ -121,7 +124,8 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 if (key.Split('/') is not ["short", "track", var project, var environment, var channel, var platform] ||
                     !SafePath.FileSystemComparer.Equals(platform, Platform) || !IsTrack(project, environment, channel) ||
                     PortableInstallLocations.VersionedTrackRoot(config, key) is not { } root) continue;
-                DiscoverVersionedTrack(root, project, environment, channel, displaced: !SafePath.FileSystemComparer.Equals(root, versionedRoot));
+                DiscoverVersionedProject(root, project, displaced: !SafePath.FileSystemComparer.Equals(root, versionedRoot),
+                    environment, channel);
             }
 
             var roots = new[] { versionedRoot, StateRoot, shortRoot }.OfType<string>().Distinct(SafePath.FileSystemComparer);
@@ -129,17 +133,40 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 .Select(Path.GetFileName).OfType<string>()
                 .Where(IsSegment).Distinct(SafePath.FileSystemComparer).ToArray();
             foreach (var project in projects)
-            foreach (var environment in KnownValues.Environments)
-            foreach (var channel in KnownValues.Channels)
             {
-                token.ThrowIfCancellationRequested();
-                DiscoverVersionedTrack(versionedRoot, project, environment, channel, displaced: false);
+                DiscoverVersionedProject(versionedRoot, project, displaced: false);
                 if (shortRoot is null) continue;
-                var folder = PortableInstallLocations.ShortPath(shortRoot, project, environment, channel, Platform);
-                var generation = PortableInstallLocations.PathIdentity($"{folder}\n{StateRoot}\n{config.DistributionServerUrl}");
-                var key = PortableInstallLocations.ShortKey(project, environment, channel, Platform);
-                var stateFolder = Path.Combine(StateRoot, key, "loc", generation);
-                AddSimple(folder, shortRoot, project, environment, channel, generation, saved: HasRuntimeRecord(folder, stateFolder));
+                foreach (var environment in KnownValues.Environments)
+                foreach (var channel in KnownValues.Channels)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var folder = PortableInstallLocations.ShortPath(shortRoot, project, environment, channel, Platform);
+                    var generation = PortableInstallLocations.PathIdentity($"{folder}\n{StateRoot}\n{config.DistributionServerUrl}");
+                    var key = PortableInstallLocations.ShortKey(project, environment, channel, Platform);
+                    var stateFolder = Path.Combine(StateRoot, key, "loc", generation);
+                    AddSimple(folder, shortRoot, project, environment, channel, key, generation,
+                        saved: HasRuntimeRecord(folder, stateFolder));
+                }
+            }
+        }
+
+        private void DiscoverVersionedProject(string root, string project, bool displaced,
+            string? environmentFilter = null, string? channelFilter = null)
+        {
+            var tracks = TracksAt(root).Concat(TracksAt(StateRoot)).Distinct(SafePath.FileSystemComparer);
+            foreach (var track in tracks)
+                DiscoverVersionedTrack(root, project, Path.GetDirectoryName(track)!, Path.GetFileName(track), displaced);
+
+            IEnumerable<string> TracksAt(string basePath)
+            {
+                foreach (var environmentPath in Directories(Path.Combine(basePath, project), basePath,
+                    name => Matches(environmentFilter, name) && KnownValues.Environments.Contains(name, StringComparer.OrdinalIgnoreCase)))
+                {
+                    var environment = Path.GetFileName(environmentPath);
+                    foreach (var channelPath in Directories(environmentPath, basePath,
+                        name => Matches(channelFilter, name) && KnownValues.Channels.Contains(name, StringComparer.OrdinalIgnoreCase)))
+                        yield return Path.Combine(environment, Path.GetFileName(channelPath));
+                }
             }
         }
 
@@ -212,20 +239,22 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 name[..14].All(char.IsAsciiDigit);
         }
 
-        private void AddSimple(string path, string root, string project, string? environment, string? channel, string generation, bool saved)
+        private void AddSimple(string path, string root, string project, string? environment, string? channel, string key,
+            string generation, bool saved)
         {
             var previous = SimpleInstallLayout.PreviousPath(path);
             var parent = Path.GetDirectoryName(path)!;
             var previousRoot = SafePath.FileSystemComparer.Equals(root, path) ? parent : root;
-            if (saved || Exists(path, root))
-                Add(new(path, root, project, environment, channel, null, null, false, saved, true, generation));
+            var journal = Path.GetFullPath(Path.Combine(StateRoot, key, "loc", generation, "swap.json"));
+            if (saved || Exists(path, root) || Exists(journal, StateRoot))
+                Add(new(path, root, project, environment, channel, null, null, false, saved, true, generation, journal));
             if (Exists(previous, previousRoot))
-                Add(new(previous, previousRoot, project, environment, channel, null, null, true, false, true, generation));
+                Add(new(previous, previousRoot, project, environment, channel, null, null, true, false, true, generation, journal));
 
             var name = Path.GetFileName(path);
             foreach (var sibling in Directories(parent, previousRoot).Where(sibling =>
                 IsPreserved(Path.GetFileName(sibling), name + ".preserved-") || IsPreserved(Path.GetFileName(sibling), name + ".previous-")))
-                Add(new(sibling, previousRoot, project, environment, channel, null, null, true, false, true, generation));
+                Add(new(sibling, previousRoot, project, environment, channel, null, null, true, false, true, generation, journal));
         }
 
         private static bool IsPreserved(string name, string prefix) =>
@@ -275,7 +304,38 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var recordUnreadable = false;
             try
             {
+                if (candidate.SwapJournal is { } swap)
+                {
+                    recordPath = swap;
+                    if (ReadFile<SimpleFolderSwap.Journal>(swap, 8192, StateRoot) is { } journal)
+                    {
+                        SimpleFolderSwap.Validate(journal);
+                        if (!journal.Committed) throw new InvalidDataException();
+                    }
+                }
+                recordPath = statePath;
                 var state = ReadFile<InstallState>(statePath, 64 * 1024, metadataRoot);
+                if (candidate.Previous && state is null)
+                {
+                    recordPath = candidate.Path;
+                    if (candidate.Simple)
+                    {
+                        if (Attributes(candidate.Path, candidate.AllowedRoot) is { } kind &&
+                            (kind & FileAttributes.Directory) != 0 && !Directory.EnumerateFileSystemEntries(candidate.Path).Any())
+                            return null;
+                    }
+                    else
+                    {
+                        recordPath = Path.Combine(metadata, "backup-info.json");
+                        if (ReadFile<BackupInfo>(recordPath, 1024 * 1024, metadataRoot) is { PreviousVersion: null } info &&
+                            !string.IsNullOrWhiteSpace(info.NewVersion) &&
+                            Attributes(Path.Combine(metadata, "installed-manifest.json"), metadataRoot) is null &&
+                            Directory.EnumerateFileSystemEntries(candidate.Path).All(path =>
+                                SafePath.FileSystemComparer.Equals(Path.GetFileName(path), BackupManager.MetaDirName)))
+                            return null;
+                    }
+                    recordPath = statePath;
+                }
                 if (state is not null)
                 {
                     if (state.ManifestSha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit) ||
@@ -346,7 +406,9 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var status = missing ? InstalledAppStatus.FolderMissing
                 : recordUnreadable || measureErrors.Count != 0 ? InstalledAppStatus.PartiallyRead
                 : release is null ? InstalledAppStatus.RecordUnverified : InstalledAppStatus.Confirmed;
-            return new(candidate.Project, release?.Environment ?? candidate.Environment, release?.Channel ?? candidate.Channel,
+            var environment = candidate.Simple ? release?.Environment ?? candidate.Environment : candidate.Environment ?? release?.Environment;
+            var channel = candidate.Simple ? release?.Channel ?? candidate.Channel : candidate.Channel ?? release?.Channel;
+            return new(candidate.Project, environment, channel,
                 release?.Version ?? (missing && candidate.Saved ? candidate.Version : null), candidate.Path, candidate.Previous, status, bytes,
                 errors.Order(SafePath.FileSystemComparer).ToArray(), release is not null) { AllowedRoot = candidate.AllowedRoot };
         }
@@ -384,7 +446,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             return bytes;
         }
 
-        private IReadOnlyList<string> Directories(string path, string allowedRoot)
+        private IReadOnlyList<string> Directories(string path, string allowedRoot, Func<string, bool>? include = null)
         {
             token.ThrowIfCancellationRequested();
             var directories = new List<string>();
@@ -394,6 +456,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                     foreach (var entry in new DirectoryInfo(path).EnumerateDirectories())
                     {
                         token.ThrowIfCancellationRequested();
+                        if (include is not null && !include(entry.Name)) continue;
                         if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
                         {
                             blocked.Add(entry.FullName);

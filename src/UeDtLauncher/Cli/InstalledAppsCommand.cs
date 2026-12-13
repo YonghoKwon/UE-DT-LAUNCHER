@@ -39,7 +39,7 @@ public static partial class Program
             if (format == "json")
                 MachineStdout().WriteLine(JsonSerializer.Serialize(new { SchemaVersion = 1, Inventory = inventory }, JsonFiles.Options));
             else PrintInstalledApps(Console.Out, inventory);
-            return inventory.IsIncomplete ? 3 : 0;
+            return InstalledAppsExitCode(inventory);
         }
         catch (CliArgumentException error)
         {
@@ -58,6 +58,8 @@ public static partial class Program
             return 1;
         }
     }
+
+    internal static int InstalledAppsExitCode(InstalledAppInventory inventory) => inventory.IsIncomplete ? 3 : 0;
 
     private static void PrintInstalledApps(TextWriter output, InstalledAppInventory inventory)
     {

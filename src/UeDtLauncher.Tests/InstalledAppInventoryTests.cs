@@ -3,6 +3,8 @@ using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using UeDtLauncher.Gui;
 using Xunit;
 
@@ -10,6 +12,85 @@ namespace UeDtLauncher;
 
 public sealed class InstalledAppInventoryTests
 {
+    [Fact]
+    public async Task VersionedEngineInstallHasNoPreviousAndReplacingPayloadKeepsOneBackup()
+    {
+        using var fixture = new Fixture();
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        fixture.Config.ProjectId = "demo";
+        fixture.Config.LaunchAfterUpdate = false;
+        fixture.Config.ManifestPublicKeyPath = "release-public.pem";
+        fixture.Config.ManifestUrl = "https://updates.example.com/manifest";
+        fixture.Config.ManifestSignatureUrl = "https://updates.example.com/signature";
+        fixture.Write(Path.Combine(fixture.Root, "release-public.pem"), Encoding.UTF8.GetBytes(signer.ExportSubjectPublicKeyInfoPem()));
+        fixture.Config.PortableShortInstallRoot = null;
+        fixture.Save();
+
+        async Task Install(string version, string payload)
+        {
+            var config = await LauncherPaths.LoadResolvedAsync(fixture.ConfigPath, readOnly: true);
+            config.CatalogAuthenticated = true;
+            VersionedReleasePaths.Bind(config, new("demo", "prod", "stable", fixture.Platform, version));
+            var bytes = Encoding.UTF8.GetBytes(payload);
+            var manifest = JsonSerializer.Serialize(new LauncherManifest
+            {
+                AppId = "demo", Platform = fixture.Platform, Channel = "stable", Version = version, EntryPoint = "game.bin",
+                Files = [new ManifestFile { Path = "game.bin", Url = "https://updates.example.com/file",
+                    Size = bytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)), Executable = true }]
+            }, JsonFiles.Options);
+            var signature = Convert.ToBase64String(signer.SignData(Encoding.UTF8.GetBytes(manifest), HashAlgorithmName.SHA256));
+            using var http = new HttpClient(new InstallResponseHandler(manifest, signature, bytes));
+            using var engine = new LauncherEngine(config, null, null, false, http);
+            await engine.RunAsync();
+        }
+
+        await Install("1", "first payload");
+        var initial = InstalledAppInventory.Read(fixture.ConfigPath);
+        var live = Assert.Single(initial.Folders);
+        Assert.False(live.Previous);
+        Assert.Equal(InstalledAppStatus.Confirmed, live.Status);
+        Assert.Equal(0, Program.InstalledAppsExitCode(initial));
+
+        // A newer version has its own versioned directory. Replacing the published payload
+        // in the same versioned location exercises the engine's genuine rollback backup.
+        await Install("1", "updated payload");
+        var updated = InstalledAppInventory.Read(fixture.ConfigPath);
+        var previous = Assert.Single(updated.Folders, folder => folder.Previous);
+        Assert.Equal(InstalledAppStatus.Confirmed, previous.Status);
+        Assert.Equal("first payload", File.ReadAllText(Path.Combine(previous.Path, "game.bin")));
+        Assert.Equal(InstalledAppStatus.Confirmed, Assert.Single(updated.Folders, folder => !folder.Previous).Status);
+        Assert.Equal(0, Program.InstalledAppsExitCode(updated));
+    }
+
+    [Fact]
+    public void LinuxDiscoversExactTrackSpellingsInDefaultAndConfiguredRoots()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new Fixture();
+        var uppercase = fixture.MarkVersioned("city", "Prod", "Beta", "1");
+        var lowercase = fixture.MarkVersioned("city", "prod", "beta", "1");
+        var missing = fixture.MarkVersioned("city", "prod", "Beta", "2", payload: false);
+        var displacedRoot = Path.Combine(fixture.Root, "displaced");
+        fixture.Config.PortableInstallLayouts = new()
+        {
+            [PortableInstallLocations.ShortKey("factory", "prod", "beta", fixture.Platform)] = displacedRoot
+        };
+        var tail = Path.Combine("factory", "prod", "Beta", "3", fixture.Platform);
+        var displaced = Path.Combine(displacedRoot, tail);
+        fixture.Write(Path.Combine(displaced, "data.bin"), new byte[7]);
+        fixture.MarkState(Path.Combine(fixture.Root, "state", tail, "loc", PortableInstallLocations.PathIdentity(displacedRoot)),
+            "prod", "Beta", "3");
+        fixture.Save();
+
+        var items = InstalledAppInventory.Read(fixture.ConfigPath).Folders.ToDictionary(folder => folder.Path);
+        Assert.Equal(new[] { uppercase, lowercase, displaced, missing }.Order(), items.Keys.Order());
+        Assert.Equal("Prod", items[uppercase].Environment);
+        Assert.Equal("Beta", items[uppercase].Channel);
+        Assert.Equal("beta", items[lowercase].Channel);
+        Assert.Equal(InstalledAppStatus.FolderMissing, items[missing].Status);
+        Assert.Equal(InstalledAppStatus.Confirmed, items[displaced].Status);
+    }
+
     [Fact]
     public void ListsAllLayoutsAndTracksWithoutChangingFiles()
     {
@@ -338,6 +419,21 @@ public sealed class InstalledAppInventoryTests
     }
 
     private sealed class Restore(Action restore) : IDisposable { public void Dispose() => restore(); }
+
+    private sealed class InstallResponseHandler(string manifest, string signature, byte[] payload) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            HttpContent content = request.RequestUri!.AbsolutePath switch
+            {
+                "/manifest" => new StringContent(manifest),
+                "/signature" => new StringContent(signature),
+                "/file" => new ByteArrayContent(payload),
+                _ => throw new InvalidOperationException($"Unexpected test request {request.RequestUri}")
+            };
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+        }
+    }
 
     private sealed class FolderPathComparer : IEqualityComparer<InstalledAppFolder>
     {
