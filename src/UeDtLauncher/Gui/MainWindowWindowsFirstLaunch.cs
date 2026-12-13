@@ -197,7 +197,7 @@ public sealed partial class MainWindow
                     };
                     if (hasPreserved) message += "\n기존 바로가기 · " + preserved;
                     if (path is not null) message += (hasPreserved ? "\n새 바로가기 · " : "\n") + path;
-                    if (hasConflict) message += "\n충돌 이름 · " + conflict;
+                    if (hasConflict) message += (failure?.Code == "shortcut-fallback-conflict" ? "\n충돌 이름 · " : "\n경로 · ") + conflict;
                     if (result.BackupPaths.TryGetValue(location, out var backup) && File.Exists(backup)) message += "\n이전 바로가기 백업 · " + backup;
                     details.Children.Add(Identify(new SelectableTextBlock { Text = label + " · " + message,
                         TextWrapping = Avalonia.Media.TextWrapping.Wrap }, "first-launch-shortcuts-" + location, label + " 바로가기 결과"));
@@ -249,7 +249,7 @@ public sealed partial class MainWindow
             catch (Exception error) when (FirstLaunchError(error))
             {
                 var id = ReportFirstLaunchFailure("first-launch-base-verification", error);
-                status.Text = error is WindowsFirstLaunchLocationException
+                status.Text = error is WindowsFirstLaunchLocationException or WindowsFirstLaunchApprovalMismatchException
                     ? $"{error.Message}\n지원 ID {id}"
                     : $"등록 완료 · 기본 런처 확인 대기\n관리자에게 실행 중인 버전의 Windows 런처 게시·열람 권한과 배포 파일을 확인해 달라고 요청하세요. 지원 ID {id}";
                 retry.IsVisible = true;

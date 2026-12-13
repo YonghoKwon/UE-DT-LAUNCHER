@@ -115,30 +115,103 @@ public sealed class WindowsFirstLaunchTests
     }
 
     [Fact]
-    public void H2_SelfUpdatePendingHoldAnnouncesOnManualCheckAndReleasesOnCompletion()
+    public async Task H2_SelfUpdatePendingHoldAnnouncesOnManualCheckAndReleasesWithRealConfigWithoutUiDeadlock()
     {
         if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempPrivateDirectory("h2-real-release");
+        var executable = Path.Combine(root.Path, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, executable);
+        using var fixture = new PortableLauncherUpdateTests.Fixture(root: root.Path);
+        var configPath = EnrollmentWizard.WindowsUserConfiguration(root.Path);
+        WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(configPath)!);
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        using var cleanup = new CleanupFile(Path.GetDirectoryName(configPath)!);
+
         string? announced = null;
         void OnFailure(string notice) => announced = notice;
+        LauncherUpdateStartup.ResetStateForTest();
         LauncherUpdateStartup.StartupCheckFailed += OnFailure;
         try
         {
             LauncherUpdateStartup.SetFirstLaunchPending(true);
             Assert.True(LauncherUpdateStartup.IsFirstLaunchPending);
+            Assert.False(LauncherUpdateStartup.CanAutoApply);
             Assert.Equal(LauncherUpdateStartup.FirstLaunchPendingNotice, LauncherUpdateStartup.Notice());
 
             LauncherUpdateStartup.BeginStaging(manual: true);
             Assert.Equal(LauncherUpdateStartup.FirstLaunchPendingNotice, announced);
+            Assert.False(LauncherUpdateStartup.IsStaging);
 
-            LauncherUpdateStartup.OnFirstLaunchCompleted("");
+            // Cancelled token (e.g. window closed while completing) must not activate self-update
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Assert.False(await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(configPath, cancelled.Token, root.Path, executable));
+            Assert.False(LauncherUpdateStartup.CanAutoApply);
+
+            // Real completion under a single-threaded SynchronizationContext (simulating UI thread) must not deadlock
+            var activated = await RunOnSingleThreadSyncContextAsync(() =>
+                LauncherUpdateStartup.OnFirstLaunchCompletedAsync(configPath, CancellationToken.None, root.Path, executable));
+            Assert.True(activated);
             Assert.False(LauncherUpdateStartup.IsFirstLaunchPending);
+            Assert.True(LauncherUpdateStartup.CanAutoApply);
             Assert.NotEqual(LauncherUpdateStartup.FirstLaunchPendingNotice, LauncherUpdateStartup.Notice());
+
+            // Staging can now resume after completion
+            var statusChanged = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnStatus() => statusChanged.TrySetResult(LauncherUpdateStartup.Notice());
+            LauncherUpdateStartup.StatusChanged += OnStatus;
+            try
+            {
+                LauncherUpdateStartup.BeginStaging(manual: true);
+                var notice = await statusChanged.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(LauncherUpdateStartup.CheckingNotice, notice);
+            }
+            finally
+            {
+                LauncherUpdateStartup.StatusChanged -= OnStatus;
+            }
         }
         finally
         {
             LauncherUpdateStartup.StartupCheckFailed -= OnFailure;
-            LauncherUpdateStartup.SetFirstLaunchPending(false);
+            LauncherUpdateStartup.ResetStateForTest();
         }
+    }
+
+    private static Task<T> RunOnSingleThreadSyncContextAsync<T>(Func<Task<T>> action)
+    {
+        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var queue = new System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback Callback, object? State)>();
+            var context = new SingleThreadSyncContext(queue);
+            SynchronizationContext.SetSynchronizationContext(context);
+            try
+            {
+                var task = action();
+                task.ContinueWith(_ => queue.CompleteAdding(), TaskScheduler.Default);
+                foreach (var (callback, state) in queue.GetConsumingEnumerable())
+                    callback(state);
+                result.TrySetResult(task.GetAwaiter().GetResult());
+            }
+            catch (Exception error)
+            {
+                result.TrySetException(error);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+            }
+        }) { IsBackground = true };
+        thread.Start();
+        return result.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private sealed class SingleThreadSyncContext(System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback, object?)> queue)
+        : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) => queue.Add((d, state));
+        public override void Send(SendOrPostCallback d, object? state) => throw new InvalidOperationException("Synchronous Send on UI thread is forbidden.");
     }
 
     [Fact]
@@ -379,7 +452,7 @@ public sealed class WindowsFirstLaunchTests
         File.WriteAllText(approvalPath, tamperedContent);
         using (var matching = fixture.Client(null, deadline, version: TestVersion, generalPayload: exeBytes))
         {
-            await Assert.ThrowsAsync<CryptographicException>(async () =>
+            await Assert.ThrowsAsync<WindowsFirstLaunchApprovalMismatchException>(async () =>
             {
                 if (OperatingSystem.IsWindows())
                     await WindowsFirstLaunch.VerifyAsync(root.Path, executable, configPath, deadline.Token, matching, TestBuild);
@@ -422,6 +495,113 @@ public sealed class WindowsFirstLaunchTests
         Assert.Equal(LauncherConfigSource.Portable, completed.ConfigSource);
         Assert.True(completed.ConfigExists);
         Assert.Equal(configPath, completed.ConfigPath, ignoreCase: true);
+    }
+
+    [Fact]
+    public void FIX151_L4_DifferentShortcutIconOrMetadataStillCreatesNewBackup()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempPrivateDirectory("fix151-l4-bytes");
+        var desktop = Directory.CreateDirectory(Path.Combine(root.Path, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(root.Path, "programs")).FullName;
+        var oldFolder = Directory.CreateDirectory(Path.Combine(root.Path, "old")).FullName;
+        var oldExecutable = Path.Combine(oldFolder, "UeDtLauncher.exe");
+        var newExecutable = Path.Combine(root.Path, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, oldExecutable);
+        File.Copy(ConsoleStreamsTests.Launcher, newExecutable);
+        var config = Path.Combine(root.Path, "launcher.config.json");
+        File.WriteAllText(config, "{}");
+
+        var desktopLink = Path.Combine(desktop, "DT Launcher.lnk");
+        WriteLink(desktopLink, oldExecutable, config, root.Path);
+
+        var first = WindowsIntegration.CreateLauncherShortcuts(config, newExecutable, desktop, programs, replaceVerified: true);
+        Assert.Empty(first.Failures);
+        Assert.Single(Directory.GetFiles(desktop, "DT Launcher - 이전 *.lnk"));
+
+        // Recreate old link with identical 4 core fields but a different IconLocation and WindowStyle (different file bytes!)
+        var shellType = Type.GetTypeFromProgID("WScript.Shell")!;
+        dynamic shell = Activator.CreateInstance(shellType)!;
+        dynamic? shortcut = null;
+        try
+        {
+            shortcut = shell.CreateShortcut(desktopLink);
+            shortcut.TargetPath = oldExecutable;
+            shortcut.WorkingDirectory = root.Path;
+            shortcut.Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(config);
+            shortcut.Description = "UE-DT Launcher per-user shortcut";
+            shortcut.IconLocation = newExecutable + ",0";
+            shortcut.WindowStyle = 7;
+            shortcut.Save();
+        }
+        finally
+        {
+            if (shortcut is not null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
+            System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+        }
+        SetCurrentOwner(desktopLink);
+
+        var second = WindowsIntegration.CreateLauncherShortcuts(config, newExecutable, desktop, programs, replaceVerified: true);
+        Assert.Empty(second.Failures);
+        // Because the file bytes differ (different icon), a second backup MUST be created!
+        Assert.Equal(2, Directory.GetFiles(desktop, "DT Launcher - 이전 *.lnk").Length);
+    }
+
+    [Fact]
+    public void FIX151_M3_LongFolderNamesAreShortenedDeterministicallyAndDistinguished()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempPrivateDirectory("fix151-m3-long");
+        var prefix = new string('a', 90);
+        var dirA = Path.Combine(root.Path, prefix + "-install-one");
+        var dirB = Path.Combine(root.Path, prefix + "-install-two");
+        var exeA = Path.Combine(dirA, "UeDtLauncher.exe");
+        var exeB = Path.Combine(dirB, "UeDtLauncher.exe");
+
+        var nameA = WindowsIntegration.DisambiguatedShortcutName("DT Launcher", exeA);
+        var nameB = WindowsIntegration.DisambiguatedShortcutName("DT Launcher", exeB);
+
+        Assert.True(nameA.Length <= 80, $"Expected shortened name <= 80 chars, got {nameA.Length}: {nameA}");
+        Assert.True(nameB.Length <= 80, $"Expected shortened name <= 80 chars, got {nameB.Length}: {nameB}");
+        Assert.NotEqual(nameA, nameB);
+        Assert.Equal(nameA, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", exeA));
+    }
+
+    [Fact]
+    public async Task FIX151_2_ApprovalMismatchExplainsPathAndRecoveryWithoutOverwriting()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempPrivateDirectory("fix151-approval");
+        var executable = Path.Combine(root.Path, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, executable);
+        var exeBytes = await File.ReadAllBytesAsync(executable);
+
+        using var fixture = new PortableLauncherUpdateTests.Fixture(root: root.Path);
+        var configPath = EnrollmentWizard.WindowsUserConfiguration(root.Path);
+        WindowsPortableStorage.EnsurePrivateDirectory(Path.GetDirectoryName(configPath)!);
+        await JsonFiles.WriteAsync(configPath, fixture.Config, overwrite: true);
+        using var cleanup = new CleanupFile(Path.GetDirectoryName(configPath)!);
+
+        var approvalPath = Path.Combine(root.Path, "launcher-base-approval.json");
+        var existingRecord = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            executable,
+            build = "1.2.1+" + new string('b', 40),
+            sha256 = new string('1', 64)
+        });
+        File.WriteAllText(approvalPath, existingRecord);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var client = fixture.Client(null, deadline, version: TestVersion, generalPayload: exeBytes);
+        var error = await Assert.ThrowsAsync<WindowsFirstLaunchApprovalMismatchException>(async () =>
+        {
+            if (OperatingSystem.IsWindows())
+                await WindowsFirstLaunch.VerifyAsync(root.Path, executable, configPath, deadline.Token, client, TestBuild);
+        });
+        Assert.Equal(existingRecord, File.ReadAllText(approvalPath));
+        Assert.Contains(approvalPath, error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("1.2.1", error.Message, StringComparison.Ordinal);
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

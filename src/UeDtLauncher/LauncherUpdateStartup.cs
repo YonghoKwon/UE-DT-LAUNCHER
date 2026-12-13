@@ -82,33 +82,52 @@ internal static partial class LauncherUpdateStartup
         }
     }
 
-    internal static void OnFirstLaunchCompleted(string configPath)
+    internal static async Task<bool> OnFirstLaunchCompletedAsync(string configPath, CancellationToken cancellationToken = default,
+        string? rootOverride = null, string? executableOverride = null)
     {
         SetFirstLaunchPending(false);
         if (!OperatingSystem.IsWindows() || _managed || _update is not null || string.IsNullOrWhiteSpace(configPath) ||
-            !File.Exists(configPath)) return;
+            !File.Exists(configPath)) return false;
         try
         {
-            var root = BaseDirectory;
-            var executable = Environment.ProcessPath;
+            var root = rootOverride ?? BaseDirectory;
+            var executable = executableOverride ?? Environment.ProcessPath;
             var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
             if (executable is null || !string.Equals(Path.GetFileName(executable), update.ExecutableName, StringComparison.Ordinal))
-                return;
-            var config = JsonFiles.ReadAsync<LauncherConfig>(configPath).GetAwaiter().GetResult();
+                return false;
+            var config = await JsonFiles.ReadAsync<LauncherConfig>(configPath, cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested) return false;
             LauncherBuildInfo.RequireGuiRegistration(config);
-            if (config.IsManagedDeployment) return;
+            if (config.IsManagedDeployment) return false;
             LauncherPaths.ResolveInPlace(config, configPath);
             LauncherConfigValidator.Validate(config);
-            if (!PortableLauncherUpdate.Eligible(config)) return;
+            if (!PortableLauncherUpdate.Eligible(config)) return false;
             using var paths = update.BindProtectedPaths(config, configPath);
-            if (!HoldSession(update)) return;
+            if (cancellationToken.IsCancellationRequested || !HoldSession(update)) return false;
+            _root = root;
             _diagnosticConfigPath = Path.GetFullPath(configPath);
             _config = config;
             _update = update;
             _startupError = null;
             StatusChanged?.Invoke();
+            return true;
         }
-        catch (Exception error) when (Expected(error)) { }
+        catch (Exception error) when (Expected(error)) { return false; }
+    }
+
+    internal static void ResetStateForTest()
+    {
+        ReleaseSession();
+        _root = null;
+        _update = null;
+        _config = null;
+        _diagnosticConfigPath = null;
+        _startupError = null;
+        _managed = false;
+        _startupCheckStarted = false;
+        _staging = null;
+        Volatile.Write(ref _firstLaunchPending, false);
+        Volatile.Write(ref _stageNotice, null);
     }
 
     internal static string? Notice()

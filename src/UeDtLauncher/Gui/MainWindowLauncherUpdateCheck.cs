@@ -108,7 +108,9 @@ public sealed partial class MainWindow
                         try
                         {
                             WindowsFirstLaunch.Complete(path);
-                            LauncherUpdateStartup.OnFirstLaunchCompleted(path);
+                            await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(path, cancellation.Token);
+                            if (cancellation.IsCancellationRequested || !SafePath.FileSystemComparer.Equals(ConfigPath, path))
+                                return;
                             firstLaunchCompleted = true;
                             if (!UpdateCheckReminderVisible) Build();
                         }
@@ -142,7 +144,9 @@ public sealed partial class MainWindow
                 });
                 action.Text = isFirstLaunchPending && !firstLaunchCompleted
                     ? result.Slot == "absent"
-                        ? "처음 설정에서 기본 런처 확인을 마친 뒤 업데이트 확인을 다시 실행하세요."
+                        ? (OperatingSystem.IsWindows()
+                            ? WindowsFirstLaunch.FormatApprovalMismatchIfPresent(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath, path)
+                            : null) ?? "처음 설정에서 기본 런처 확인을 마친 뒤 업데이트 확인을 다시 실행하세요."
                         : "처음 설정이 아직 완료되지 않았습니다. 기본 런처 확인과 온라인 연결을 점검한 뒤 처음 설정에서 다시 시도하세요."
                     : result.NextAction ?? (result.ExitCode switch
                     {

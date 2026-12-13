@@ -188,7 +188,7 @@ public static class WindowsIntegration
                         if (otherRegistration)
                         {
                             preserved[location] = path;
-                            var fallbackName = DisambiguatedShortcutName(baseName, executable);
+                            var fallbackName = DisambiguatedShortcutName(baseName, executable, folder);
                             var fallbackPath = Path.Combine(folder, fallbackName);
                             try { _ = ReadRegisteredLink(fallbackPath, executable, arguments, workingDirectory); }
                             catch (ShortcutConflictException)
@@ -236,6 +236,7 @@ public static class WindowsIntegration
                 });
                 if (writeFailure is not null)
                 {
+                    conflicts.TryAdd(location, path);
                     failures.Add(new(location, writeFailure));
                     continue;
                 }
@@ -265,14 +266,30 @@ public static class WindowsIntegration
     private const string LegacyShortcutArgumentPrefix = "gui --config ";
     private const string RegisteredShortcutDescription = "UE-DT Launcher per-user shortcut";
 
-    internal static string DisambiguatedShortcutName(string baseName, string executable)
+    private const int MaxFolderLabelLength = 48;
+    private const int MaxShortcutPathLength = 240;
+
+    internal static string DisambiguatedShortcutName(string baseName, string executable, string? targetFolder = null)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(executable)) ?? "";
         var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
         var invalid = Path.GetInvalidFileNameChars();
         var sanitized = new string(folderName.Where(c => Array.IndexOf(invalid, c) < 0).ToArray()).Trim().TrimEnd('.');
         if (string.IsNullOrWhiteSpace(sanitized)) sanitized = "새 설치";
-        return $"{baseName} ({sanitized}).lnk";
+        var candidate = $"{baseName} ({sanitized}).lnk";
+        var fullPathLength = string.IsNullOrEmpty(targetFolder) ? candidate.Length : targetFolder.Length + 1 + candidate.Length;
+        if (sanitized.Length <= MaxFolderLabelLength && fullPathLength <= MaxShortcutPathLength)
+            return candidate;
+
+        var hash8 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(directory.ToUpperInvariant())))[..8].ToLowerInvariant();
+        var maxNameLength = string.IsNullOrEmpty(targetFolder)
+            ? baseName.Length + " (".Length + MaxFolderLabelLength + ").lnk".Length
+            : Math.Min(120, Math.Max(baseName.Length + " ().lnk".Length + hash8.Length, MaxShortcutPathLength - targetFolder.Length - 1));
+        var overhead = baseName.Length + " (-).lnk".Length + hash8.Length;
+        var maxPrefix = Math.Min(32, Math.Max(0, maxNameLength - overhead));
+        if (maxPrefix <= 0) return $"{baseName} ({hash8}).lnk";
+        var prefix = sanitized[..Math.Min(sanitized.Length, maxPrefix)].TrimEnd(' ', '.');
+        return string.IsNullOrEmpty(prefix) ? $"{baseName} ({hash8}).lnk" : $"{baseName} ({prefix}-{hash8}).lnk";
     }
 
     [SupportedOSPlatform("windows")]
@@ -295,7 +312,7 @@ public static class WindowsIntegration
         foreach (var (directory, name) in folders)
         {
             if (string.IsNullOrEmpty(directory)) continue;
-            var candidates = new[] { name + ".lnk", DisambiguatedShortcutName(name, executable) };
+            var candidates = new[] { name + ".lnk", DisambiguatedShortcutName(name, executable, directory) };
             foreach (var fileName in candidates)
             {
                 var path = Path.Combine(directory, fileName);
@@ -509,17 +526,14 @@ public static class WindowsIntegration
     [SupportedOSPlatform("windows")]
     private static bool HasIdenticalBackup(string path, SecurityIdentifier owner)
     {
+        const int maxLinkBytes = 1024 * 1024;
         var folder = Path.GetDirectoryName(path);
         if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return false;
-        string description, targetPath, arguments, workingDirectory;
+        byte[] currentHash;
         using (var currentFile = WindowsPathLease.OpenBoundFile(path))
-        using (var current = new WindowsShellLink(path))
         {
             if (!owner.Equals(currentFile.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return false;
-            description = current.Description;
-            targetPath = current.TargetPath;
-            arguments = current.Arguments;
-            workingDirectory = current.WorkingDirectory;
+            currentHash = WindowsPathLease.SmallFileHash(currentFile, maxLinkBytes);
         }
         var prefix = Path.GetFileNameWithoutExtension(path) + " - 이전 ";
         foreach (var candidate in Directory.EnumerateFiles(folder, prefix + "*.lnk"))
@@ -531,11 +545,8 @@ public static class WindowsIntegration
             {
                 using var file = WindowsPathLease.OpenBoundFile(candidate);
                 if (!owner.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return;
-                using var existing = new WindowsShellLink(candidate);
-                matched = existing.Description == description &&
-                    SafePath.FileSystemComparer.Equals(existing.TargetPath, targetPath) &&
-                    SafePath.FileSystemComparer.Equals(existing.Arguments, arguments) &&
-                    SafePath.FileSystemComparer.Equals(existing.WorkingDirectory, workingDirectory);
+                var candidateHash = WindowsPathLease.SmallFileHash(file, maxLinkBytes);
+                matched = currentHash.AsSpan().SequenceEqual(candidateHash);
             });
             if (matched) return true;
         }

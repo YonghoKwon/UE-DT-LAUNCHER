@@ -6,6 +6,13 @@ namespace UeDtLauncher;
 
 internal sealed class WindowsFirstLaunchLocationException(string message, Exception? inner = null) : IOException(message, inner);
 
+internal sealed class WindowsFirstLaunchApprovalMismatchException(string receiptPath, string? recordedBuild, string message, Exception? inner = null)
+    : CryptographicException(message, inner)
+{
+    internal string ReceiptPath { get; } = receiptPath;
+    internal string? RecordedBuild { get; } = recordedBuild;
+}
+
 [SupportedOSPlatform("windows")]
 internal static class WindowsFirstLaunch
 {
@@ -116,7 +123,11 @@ internal static class WindowsFirstLaunch
         if (!EnrollmentWizard.IsMissingFile(receiptPath))
         {
             if (!MatchesApproval(executable, exe, build[0], build[1], receiptPath, versionString))
-                throw new CryptographicException("The existing launcher placement record does not match.");
+            {
+                var recorded = TryReadRecordedBuild(receiptPath);
+                throw new WindowsFirstLaunchApprovalMismatchException(receiptPath, recorded,
+                    FormatApprovalMismatch(receiptPath, recorded, versionString));
+            }
             return;
         }
 
@@ -147,6 +158,46 @@ internal static class WindowsFirstLaunch
             SafePath.FileSystemComparer.Equals(approval.Executable, executable) &&
             approval.Build == version + "+" + commit && approval.Build == expectedBuild &&
             string.Equals(approval.Sha256, Convert.ToHexString(SHA256.HashData(exe)), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string? FormatApprovalMismatchIfPresent(string root, string? executable, string configPath, string? buildVersion = null)
+    {
+        if (string.IsNullOrWhiteSpace(executable)) return null;
+        var receiptPath = Path.Combine(root, ApprovalName);
+        if (EnrollmentWizard.IsMissingFile(receiptPath)) return null;
+        var versionString = buildVersion ?? LauncherBuildInfo.Version;
+        var build = versionString.Split('+', 2);
+        try
+        {
+            if (build.Length == 2 && MatchesApproval(executable, configPath, build[0], build[1], versionString))
+                return null;
+        }
+        catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException) { }
+        return FormatApprovalMismatch(receiptPath, TryReadRecordedBuild(receiptPath), versionString);
+    }
+
+    internal static string FormatApprovalMismatch(string receiptPath, string? recordedBuild, string currentBuild)
+    {
+        var recordedLabel = string.IsNullOrWhiteSpace(recordedBuild) ? "확인 불가" : recordedBuild;
+        return $"기존 기본 런처 승인 기록과 현재 실행 파일이 다릅니다.\n" +
+            $"승인 기록 {receiptPath} (기록 버전 {recordedLabel} · 현재 {currentBuild})\n" +
+            "기존 승인 기록은 보안상 자동으로 덮어쓰지 않습니다. " +
+            "1.2.1에서 처음 설정을 마치지 못한 채 실행 파일만 바꿨다면, 승인된 1.2.1 ZIP의 UeDtLauncher.exe로 되돌려 처음 설정의 업데이트 확인을 먼저 마치세요. " +
+            "그다음부터 런처 자체 업데이트로 새 버전을 받을 수 있습니다.";
+    }
+
+    private static string? TryReadRecordedBuild(string receiptPath)
+    {
+        try
+        {
+            using var receipt = WindowsPortableStorage.OpenUpdateRegistration(receiptPath);
+            if (receipt.Length is 0 or > 16 * 1024) return null;
+            return JsonSerializer.Deserialize<BaseApproval>(receipt, JsonFiles.Options)?.Build;
+        }
+        catch (Exception error) when (LauncherUpdateStartup.Expected(error) || error is System.Security.SecurityException)
+        {
+            return null;
+        }
     }
 
     private sealed record BaseApproval(int SchemaVersion, string Executable, string Build, string Sha256);
