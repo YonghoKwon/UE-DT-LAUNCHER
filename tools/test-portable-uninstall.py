@@ -197,14 +197,23 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
             session_lock.unlink()
         session_lock.touch(mode=0o600)
         session_lock.chmod(0o664)
-        unsafe = plan()
-        before_unsafe = snapshot_tree([install, request, home])
-        denied = command("uninstall", "--confirmation", unsafe["confirmation"], expected=4)
-        assert str(session_lock) in denied, denied
-        assert snapshot_tree([install, request, home]) == before_unsafe, "refused removal changed existing files"
-        assert session_lock.stat().st_mode & 0o777 == 0o664
-        print("PASS existing group-writable session lock refused before deletion")
-        session_lock.unlink()
+        for other_link in (session_lock.with_suffix(".linked"), session_lock.with_suffix(".outside")):
+            if other_link.suffix == ".linked":
+                os.link(session_lock, other_link)
+            else:
+                session_lock.rename(other_link)
+                session_lock.symlink_to(other_link)
+            before_unsafe = snapshot_tree([install, request, home])
+            rejected = plan(expected=4)
+            denied = command("uninstall", "--confirmation", rejected["confirmation"], expected=4)
+            assert str(session_lock) in denied, denied
+            assert snapshot_tree([install, request, home]) == before_unsafe, "refused removal changed existing files"
+            if session_lock.is_symlink():
+                session_lock.unlink()
+                other_link.rename(session_lock)
+            else:
+                other_link.unlink()
+        print("PASS hard-linked and symbolic session locks refuse removal without a change")
         preserved_report = sha256(diagnostic)
         protected = snapshot_tree([upload, fixtures])
         initial_tree = snapshot_tree([install, request, home])
@@ -226,13 +235,19 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         assert application.parent in paths(shared, False)
         command("uninstall", "--confirmation", default["confirmation"], expected=4)
         other.unlink()
+        state_directory.chmod(0o775)
+        if legacy is not None:
+            active.parent.chmod(0o775)
+        previous_modes = snapshot_tree([install, request, home])
         default = plan()
+        assert snapshot_tree([install, request, home]) == previous_modes
         listing = command("uninstall", "--confirmation", default["confirmation"])
         print(listing)
         assert sha256(diagnostic) == preserved_report and application.exists()
         assert snapshot_tree([upload, fixtures]) == protected
         assert not config.exists() and not (install / "UeDtLauncher").exists()
         assert not session_lock.exists(), "session lock created during removal was left behind"
+        assert not state_directory.exists(), "legacy launcher update state was left behind"
         assert not active.exists()
         if legacy is not None:
             assert not active.parent.exists(), "confirmed launcher slot still has files"

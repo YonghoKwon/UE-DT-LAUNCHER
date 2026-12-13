@@ -107,12 +107,20 @@ public static partial class Program
         var basePath = OperatingSystem.IsWindows() ? Environment.SpecialFolder.LocalApplicationData : Environment.SpecialFolder.UserProfile;
         var root = Environment.GetFolderPath(basePath);
         if (!Path.IsPathFullyQualified(root)) throw new IOException("The update log root is unavailable.");
-        if (!OperatingSystem.IsWindows()) root = Path.Combine(root, "uedt-update-logs");
+        if (OperatingSystem.IsLinux())
+        {
+            var existing = Path.Combine(root, "uedt-update-logs");
+            // Older launchers could create this parent with the login umask.
+            // Keep those support logs intact and use a private parent for new output.
+            var legacyMode = Directory.Exists(existing) &&
+                (LinuxFileAccess.InspectDirectory(existing).Mode & 0x12) != 0;
+            root = legacyMode ? Path.Combine(root, "uedt-private-update-logs") : existing;
+        }
         var directory = Path.Combine(root, "uedt-update-" + id);
         LauncherSlotPaths.CheckWrite(directory);
         ProtectedCredentialFile.CheckAncestors(directory);
         if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(directory);
-        else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        else if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(directory);
         return directory;
     }
 

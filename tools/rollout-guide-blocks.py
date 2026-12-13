@@ -295,6 +295,84 @@ def active_query(version, hashes):
 """.format(shlex.quote(version), general, developer, LINUX_APPROVED_SLOT))
 
 
+LINUX_LEGACY_UPDATE_DIRECTORY = """import os, re, stat, sys
+root = os.path.dirname(sys.argv[1])
+profile = 'developer' if sys.argv[1].endswith('.Developer') else 'general'
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+repairs = []
+
+def mount(descriptor):
+    with open('/proc/self/fdinfo/' + str(descriptor)) as info:
+        return next(line for line in info if line.startswith('mnt_id:'))
+
+def identity(entry):
+    return entry.st_dev, entry.st_ino, entry.st_uid, entry.st_gid, entry.st_mode
+
+def inspect(parent, name, path, children=None):
+    try:
+        directory = os.open(name, flags, dir_fd=parent)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        sys.exit(path + ': 런처 업데이트 폴더의 링크 또는 접근 권한을 확인하세요.')
+    try:
+        bound = os.fstat(directory)
+        if (bound.st_uid != os.geteuid() or mount(parent) != mount(directory) or
+                identity(bound) != identity(os.stat(name, dir_fd=parent, follow_symlinks=False))):
+            sys.exit(path + ': 현재 계정이 소유한 런처 업데이트 폴더인지 확인하세요.')
+        mode = stat.S_IMODE(bound.st_mode)
+        if mode & 0o022:
+            if children is not None and any(not children.fullmatch(item) for item in os.listdir(directory)):
+                sys.exit(path + ': 런처 전용 경로인지 확인할 수 없는 파일이 있습니다.')
+            repairs.append((parent, name, directory, path, identity(bound), mode))
+    except (OSError, StopIteration):
+        sys.exit(path + ': 런처 업데이트 폴더의 마운트 또는 접근 권한을 확인하세요.')
+    return directory
+
+anchor = os.open(root, flags)
+state_path = os.path.join(root, 'launcher-update-state')
+state = inspect(anchor, 'launcher-update-state', state_path)
+if state is not None:
+    inspect(state, profile, os.path.join(state_path, profile))
+
+versions_path = os.path.join(root, 'launcher-versions')
+slot = re.compile(r'[0-9]+[.][0-9]+[.][0-9]+-[a-fA-F0-9]{64}')
+versions = inspect(anchor, 'launcher-versions', versions_path, slot)
+if versions is not None:
+    for name in sorted(os.listdir(versions)):
+        if slot.fullmatch(name):
+            inspect(versions, name, os.path.join(versions_path, name))
+
+staging_path = os.path.join(root, 'staging')
+if os.path.lexists(os.path.join(staging_path, 'launcher')):
+    staging = inspect(anchor, 'staging', staging_path, re.compile('launcher'))
+    transfer_path = os.path.join(staging_path, 'launcher')
+    cache_name = 'transfer-linux-x64-' + profile
+    transfer = inspect(staging, 'launcher', transfer_path, re.compile(re.escape(cache_name)))
+    cache_path = os.path.join(transfer_path, cache_name)
+    digest = re.compile(r'[a-fA-F0-9]{64}')
+    cache = inspect(transfer, cache_name, cache_path, digest)
+    if cache is not None:
+        for name in sorted(os.listdir(cache)):
+            if digest.fullmatch(name):
+                inspect(cache, name, os.path.join(cache_path, name))
+
+changed = []
+try:
+    for parent, name, directory, path, bound, mode in repairs:
+        if identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) != bound:
+            raise OSError('directory changed')
+        os.fchmod(directory, mode & ~0o022)
+        changed.append((directory, mode))
+except OSError:
+    for directory, mode in reversed(changed):
+        os.fchmod(directory, mode)
+    sys.exit(path + ': 런처 업데이트 폴더를 안전하게 변경할 수 없습니다.')
+for _, _, _, path, _, _ in repairs:
+    print('런처 업데이트 폴더 쓰기 권한 정리: ' + path)
+"""
+
+
 def linux_update(version, commit, hashes=None):
     query = active_query(version, hashes)
     lookup = query + ' 2>>"$log"' if hashes is None else '{\n' + query + '  } 2>>"$log"'
@@ -315,6 +393,10 @@ def linux_update(version, commit, hashes=None):
     *) uedt_error launcher 1 - '기본 런처 파일 이름을 확인하세요.'; exit 1 ;;
   esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
+  uedt_run update-permissions python3 -I -B - "$launcher" <<'UEDT_UPDATE_PERMISSIONS'
+{}UEDT_UPDATE_PERMISSIONS
+  rc=$?
+  if (( rc != 0 )); then exit "$rc"; fi
   for stage in run1 run2; do
     "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
     statuses=("${{PIPESTATUS[@]}}")
@@ -355,7 +437,7 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
     uedt_error "$stage" "$rc" "$log"
   fi
   exit "$rc"
-)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, lookup,
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, LINUX_LEGACY_UPDATE_DIRECTORY, lookup,
             version, commit, version, commit))
 
 

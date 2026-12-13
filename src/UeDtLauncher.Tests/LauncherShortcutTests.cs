@@ -45,14 +45,14 @@ public sealed class LauncherShortcutTests
             TargetPath = general, WorkingDirectory = previous, Description = "unknown existing link"
         }) link.Save(other);
         var unknown = File.ReadAllBytes(other);
-        var notice = EnrollmentWizard.CompleteWindowsShortcuts(developerConfig, CreateEnrollmentShortcuts,
-            diagnosticRoot: root.Path);
+        var notice = EnrollmentWizard.CompleteWindowsShortcuts(developerConfig, diagnosticRoot: root.Path,
+            disambiguateRegistration: true, locations: (developer, desktop, programs));
         var fallback = Path.Combine(desktop, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", developer));
         Assert.Contains(desktopOriginal, notice.Notice);
-        Assert.Contains(fallback, notice.Notice);
         Assert.Contains("shortcut-conflict", notice.Notice);
         Assert.Equal(preserved, File.ReadAllBytes(desktopOriginal));
         Assert.Equal(unknown, File.ReadAllBytes(other));
+        Assert.Contains(fallback, notice.Notice);
         Assert.True(WindowsIntegration.WithRegisteredLauncherShortcut(developer, developerConfig,
             path => path == fallback, desktop, programs));
         var registered = new UninstallRegistrations(developerConfig, incoming);
@@ -60,11 +60,6 @@ public sealed class LauncherShortcutTests
         Assert.Contains(registered.Shortcuts, entry => entry.Path == fallback && entry.ProductLink &&
             entry.Configuration == developerConfig && entry.Executable == developer);
 
-        LauncherShortcutsResult CreateEnrollmentShortcuts(string config)
-        {
-            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-            return WindowsIntegration.CreateLauncherShortcuts(config, developer, desktop, programs, disambiguateRegistration: true);
-        }
     }
 
     [Fact]

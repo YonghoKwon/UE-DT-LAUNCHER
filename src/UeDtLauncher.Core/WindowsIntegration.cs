@@ -520,9 +520,22 @@ public static class WindowsIntegration
         {
             using var registration = WindowsPortableStorage.OpenUpdateRegistration(config);
             using var launcher = WindowsPortableStorage.OpenUpdateRegistration(target);
-            return SupportsConfigBoundShortcuts(target);
+            var assemblyName = Path.GetFileNameWithoutExtension(target);
+            if (!SupportsConfigBoundShortcuts(target) ||
+                !string.Equals(FileVersionInfo.GetVersionInfo(target).OriginalFilename, assemblyName + ".dll", StringComparison.Ordinal) ||
+                registration.Length > 1024 * 1024)
+                return false;
+            var settings = JsonSerializer.Deserialize<LauncherConfig>(registration, JsonFiles.Options);
+            var profile = assemblyName == "UeDtLauncher.Developer" ? "developer" : "general";
+            if (settings is null || settings.Security is null || settings.Security.TrustedSigningKeys is null ||
+                settings.Security.TrustedSigningKeys.Any(key => key is null) || settings.Security.AllowedDownloadHosts is null ||
+                settings.TargetPlatform != "windows-x64" || settings.ClientProfile != profile)
+                return false;
+            LauncherConfigValidator.Validate(settings);
+            return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+            JsonException or InvalidOperationException or FormatException)
         { return false; }
     }
 

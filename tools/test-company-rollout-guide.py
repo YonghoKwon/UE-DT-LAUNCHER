@@ -633,6 +633,29 @@ export -f sha256sum"""
                              env=dict(env, ACTIVE_FIXTURE=str(active), BUILD_FIXTURE=json.dumps(build)))
     assert success.returncode == 0 and not success.stderr, success
     assert success.stdout == b"run stdout\nrun stderr\nrun stdout\nrun stderr\nOK active=1.1.7 doctor=ok log=fixture\n"
+    if sys.platform.startswith("linux"):
+        state = bootstrap.parent / "launcher-update-state"
+        transfer = bootstrap.parent / "staging" / "launcher" / "transfer-linux-x64-general"
+        transfer.mkdir(parents=True)
+        state.mkdir()
+        directories = [state, transfer.parent.parent, transfer.parent, transfer]
+        for directory in directories:
+            directory.chmod(0o775)
+        setup = dict(env, ACTIVE_FIXTURE=str(active), BUILD_FIXTURE=json.dumps(build))
+        corrected = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8", env=setup)
+        assert corrected.returncode == 0 and not corrected.stderr, corrected
+        assert all(str(directory) in corrected.stdout and directory.stat().st_mode & 0o777 == 0o755
+                   for directory in directories)
+        repeated = subprocess.run(["bash", "-c", block], capture_output=True, env=setup)
+        assert repeated.returncode == 0 and repeated.stdout == success.stdout, repeated
+        outside = bootstrap.parent / "unrelated-folder"
+        outside.mkdir()
+        outside.chmod(0o775)
+        state.rmdir()
+        state.symlink_to(outside, target_is_directory=True)
+        rejected = subprocess.run(["bash", "-c", block], capture_output=True, encoding="utf-8", env=setup)
+        assert rejected.returncode == 1 and str(state) in rejected.stderr and outside.stat().st_mode & 0o777 == 0o775, rejected
+        state.unlink()
 
     cleanup = guide.blocks.linux_cleanup(version, COMMIT).replace(
         input_guard, "values=" + shlex.quote(str(bootstrap) + "\n" + str(profile)))

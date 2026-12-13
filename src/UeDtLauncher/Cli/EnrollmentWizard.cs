@@ -527,13 +527,16 @@ internal static class EnrollmentWizard
 
     internal static EnrollmentShortcuts CompleteWindowsShortcuts(string configurationPath,
         Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null, bool switchProfile = false,
-        bool disambiguateRegistration = false)
+        bool disambiguateRegistration = false, (string Executable, string Desktop, string Programs)? locations = null)
     {
         LauncherShortcutsResult result;
         try
         {
-            result = create?.Invoke(configurationPath) ??
-                Program.CreateEditionShortcuts(configurationPath, switchProfile, disambiguateRegistration: disambiguateRegistration);
+            result = locations is { } paths && OperatingSystem.IsWindows()
+                ? WindowsIntegration.CreateLauncherShortcuts(configurationPath, paths.Executable, paths.Desktop, paths.Programs,
+                    switchProfile, disambiguateRegistration: disambiguateRegistration)
+                : create?.Invoke(configurationPath) ??
+                    Program.CreateEditionShortcuts(configurationPath, switchProfile, disambiguateRegistration: disambiguateRegistration);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
             NotSupportedException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)

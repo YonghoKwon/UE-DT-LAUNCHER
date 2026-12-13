@@ -100,10 +100,11 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         !string.IsNullOrWhiteSpace(config.Security.CredentialName) &&
         !string.IsNullOrWhiteSpace(config.DistributionServerUrl);
 
-    internal LauncherUpdateState ReadState()
+    internal LauncherUpdateState ReadState(Func<string, long, string>? uninstallReader = null)
     {
-        if (!File.Exists(StatePath)) return new();
-        var state = JsonSerializer.Deserialize<LauncherUpdateState>(ReadBounded(StatePath, 1024 * 1024), JsonFiles.Options);
+        var path = uninstallReader is null ? StatePath : Path.Combine(root, "launcher-update-state", profile + ".json");
+        if (!File.Exists(path)) return new();
+        var state = JsonSerializer.Deserialize<LauncherUpdateState>((uninstallReader ?? ReadBounded)(path, 1024 * 1024), JsonFiles.Options);
         if (state is not { Schema: 1 } || state.Failures is { Length: > 1024 } ||
             state.Failures?.Any(failure => failure?.Slot is null || string.IsNullOrWhiteSpace(failure.Reason)) == true)
             throw new InvalidDataException("Launcher update state is invalid.");
@@ -545,7 +546,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     // Removal can resume after a verified payload file has already been unlinked.
     // The signed inventory remains until removal of the payload is complete.
     internal async Task<(LauncherManifest Manifest, string SignatureSha256)> ReadUninstallSlotManifestAsync(LauncherConfig config, LauncherUpdateSlot slot,
-        CancellationToken token)
+        CancellationToken token, Func<string, long, string>? uninstallReader = null)
     {
         if (Origin(config) != slot.Origin) throw new InvalidDataException("Launcher slot origin changed.");
         var manifest = ReadRemovalDocument("manifest.json", config.Security.MaxManifestBytes);
@@ -556,8 +557,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
 
         string ReadRemovalDocument(string name, long limit)
         {
-            var path = PathFor(VersionsDirectory, SlotName(slot), name);
-            try { return ReadBounded(path, limit); }
+            var path = uninstallReader is null ? PathFor(VersionsDirectory, SlotName(slot), name) :
+                Path.Combine(root, VersionsDirectory, SlotName(slot), name);
+            try { return (uninstallReader ?? ReadBounded)(path, limit); }
             catch (Exception error) when ((error is IOException or UnauthorizedAccessException) &&
                 (error is not IOException io || !DeviceAuthenticationDiagnostics.IsMissing(io)))
             { throw new LauncherUninstallSlotReadException(path, error); }
@@ -625,6 +627,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     }
 
     internal string Executable(LauncherUpdateSlot slot) => PathFor(VersionsDirectory, SlotName(slot), ExecutableName);
+
+    internal string UninstallSlotExecutable(LauncherUpdateSlot slot) => Path.Combine(root, VersionsDirectory, SlotName(slot), ExecutableName);
 
     // Caller owns the shared storage lease. A staged transfer cannot race another edition here.
     internal void RecoverInterruptedDownloads()
