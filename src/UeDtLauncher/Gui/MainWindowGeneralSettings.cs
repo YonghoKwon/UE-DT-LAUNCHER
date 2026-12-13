@@ -28,8 +28,13 @@ public sealed partial class MainWindow
 
         var general = SettingsPanel(DialogCard(connection));
         var (keepInTray, trayInterval, autoApply) = TrayPreferenceControls();
-        general.Children.Add(DialogCard(SettingsPanel(keepInTray,
-            Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval, autoApply)));
+        var traySettings = SettingsPanel(keepInTray,
+            Txt("새 버전 자동 확인 주기", LauncherVisualTokens.FontBody, true), trayInterval, autoApply);
+        if (IsFirstLaunchUpdateHeld)
+            traySettings.Children.Add(Identify(Muted(
+                "처음 설정의 업데이트 확인을 마치면 런처 업데이트 자동 적용을 설정할 수 있습니다.",
+                LauncherVisualTokens.FontCaption), "auto-apply-first-launch-pending", "런처 업데이트 자동 적용 보류 안내"));
+        general.Children.Add(DialogCard(traySettings));
         Window? dialog = null;
         var feedback = CopyFeedback("settings-feedback");
         if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));

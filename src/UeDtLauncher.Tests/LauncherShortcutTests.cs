@@ -37,12 +37,16 @@ public sealed class LauncherShortcutTests
         var other = File.ReadAllBytes(programsLink);
 
         var result = WindowsIntegration.CreateLauncherShortcuts(config, newExecutable, desktop, programs, replaceVerified: true);
-        Assert.Equal(desktopLink, Assert.Single(result.Paths));
-        Assert.Equal(new LauncherShortcutFailure("start-menu", "shortcut-profile-conflict"), Assert.Single(result.Failures));
+        var expectedProgramsFallback = Path.Combine(programs, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", newExecutable));
+        Assert.Empty(result.Failures);
+        Assert.Equal([desktopLink, expectedProgramsFallback], result.Paths);
+        Assert.Equal(programsLink, result.PreservedPaths["start-menu"]);
         Assert.Equal(original, File.ReadAllBytes(Assert.Single(result.BackupPaths).Value));
         Assert.Equal(other, File.ReadAllBytes(programsLink));
         using var current = new WindowsShellLink(desktopLink);
         Assert.Equal(newExecutable, current.TargetPath, ignoreCase: true);
+        using var fallback = new WindowsShellLink(expectedProgramsFallback);
+        Assert.Equal(newExecutable, fallback.TargetPath, ignoreCase: true);
 
         void WriteLink(string path, string registration)
         {

@@ -222,9 +222,12 @@ public sealed partial class MainWindow
         await TryAutoApplyLauncherUpdateAsync();
     }
 
+    internal bool IsFirstLaunchUpdateHeld => OperatingSystem.IsWindows() && _configurationError is null && CanRunWindowsFirstLaunch;
+
     internal Task CheckTrayUpdatesAsync()
     {
         if (!TrayCheckAvailable) return Task.CompletedTask;
+        if (IsFirstLaunchUpdateHeld) LauncherUpdateStartup.SetFirstLaunchPending(true);
         LauncherUpdateStartup.BeginStaging(manual: true);
         _trayCheckRequested = true;
         return RunTrayCheckIfReadyAsync(automatic: false);
