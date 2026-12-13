@@ -377,17 +377,25 @@ $UedtSetup = @{{
     linux_setup = {
         "install": ('python3 -I -B "$scratch/rollout-linux-install.py" "$linux_tools" "${upload:-}" "${install_dir:-}" '
                     '"${config:-}" "${request_dir:-}" "${pc_name:-}"'),
+        "resume": ('python3 -I -B "$scratch/rollout-linux-install.py" "$linux_tools" "${upload:-}" "${install_dir:-}" '
+                   '"${config:-}" "${request_dir:-}" "${pc_name:-}"'),
+        "reject": ('python3 -I -B "$scratch/rollout-linux-install.py" "$linux_tools" "${upload:-}" "${install_dir:-}" '
+                   '"${config:-}" "${request_dir:-}" "${pc_name:-}" "${rejection:-}"'),
         "run": '"${launcher:-}" run --config "${config:-}"',
         "adopt-preview": '"${launcher:-}" install-location adopt "${destination:-}" --config "${config:-}" --layout "${layout:-}" --confirm-stopped',
         "adopt-apply": '"${launcher:-}" install-location adopt "${destination:-}" --config "${config:-}" --layout "${layout:-}" --confirm-stopped --apply',
         "adopt-verify": '"${launcher:-}" doctor --verify-install --config "${config:-}"',
     }
     for operation, command in linux_setup.items():
-        stage = "linux-setup" if operation == "install" else operation
+        stage = "linux-setup" if operation in ("install", "resume", "reject") else operation
         values = dict(upload='"$HOME/uedt-upload"', install_dir=substitutions["LINUX_INSTALL_DIR"],
                       config=substitutions["LINUX_CONFIG"])
         if operation == "install":
             values.update(request_dir='"$HOME/uedt-enrollment"', pc_name="demo-linux-pc")
+        elif operation == "resume":
+            values.update(request_dir='"$HOME/uedt-enrollment"', pc_name="''")
+        elif operation == "reject":
+            values.update(request_dir='"$HOME/uedt-enrollment"', pc_name="''", rejection="''")
         else:
             values["launcher"] = substitutions["LINUX_LAUNCHER"]
         substitutions["LINUX_" + operation.upper().replace("-", "_")] = blocks.pinned_linux_setup_step(

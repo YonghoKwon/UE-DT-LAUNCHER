@@ -195,7 +195,7 @@ def check_block_lengths(document):
     assert all(1 <= count <= 5 for count in server_update + lengths(2, "bash"))
     linux_values, linux_update = lengths(3, "bash")
     assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5
-    assert len(lengths(4, "bash")) == 8 and all(1 <= count <= 5 for count in lengths(4, "bash"))
+    assert len(lengths(4, "bash")) == 10 and all(1 <= count <= 5 for count in lengths(4, "bash"))
     assert lengths(5, "powershell") == []
     *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
     assert 20 <= windows_prepare <= 40
@@ -425,7 +425,7 @@ exit 1
 def linux_setup_blocks(document):
     chapter = document.split("## 4.", 1)[1].split("## 5.", 1)[0]
     blocks = re.findall(r"```bash\n(.*?)\n```", chapter, re.S)
-    assert len(blocks) == 8 and all(len(block.splitlines()) <= 5 for block in blocks)
+    assert len(blocks) == 10 and all(len(block.splitlines()) <= 5 for block in blocks)
     return blocks
 
 
@@ -433,8 +433,63 @@ def check_linux_blocks(base, public, assets):
     home = base / "linux guide home"
     home.mkdir(mode=0o700)
     env = dict(os.environ, HOME=str(home))
-    install, _, resume, run, *_ = linux_setup_blocks(public)
-    assert install == resume
+    prep_perms, install, _, resume, reject, run, *_ = linux_setup_blocks(public)
+    assert "chmod go-w -- " in prep_perms and "! -L" in prep_perms and "-O" in prep_perms
+    assert "pc_name=demo-linux-pc" in install
+    assert "pc_name=''" in resume and resume == install.replace("pc_name=demo-linux-pc", "pc_name=''", 1)
+    assert "pc_name=''" in reject and "rejection=''" in reject and '"${rejection:-}"' in reject
+    install_real = install.replace("pc_name=demo-linux-pc", "pc_name=fixture-linux-pc", 1)
+
+    # 4장 1단계 권한 준비 블록: 링크·다른 소유자·없는 파일 검증
+    prep_home = base / "prep-perms-home"
+    prep_home.mkdir(mode=0o700)
+    prep_env = dict(os.environ, HOME=str(prep_home))
+    # 없는 반입 폴더·파일 보고
+    missing_prep = subprocess.run(["bash", "-c", prep_perms], env=prep_env, capture_output=True, encoding="utf-8")
+    assert "폴더 없음" in missing_prep.stderr and "uedt-upload" in missing_prep.stderr, missing_prep
+    # 상위 폴더(.local/share, uedt-upload)가 링크이면 링크 대상과 그 하위 파일을 건드리지 않음
+    sym_home = base / "prep-perms-sym-home"
+    sym_home.mkdir(mode=0o700)
+    sym_env = dict(os.environ, HOME=str(sym_home))
+    outside_dir = base / "outside-target-dir"
+    outside_dir.mkdir(mode=0o700)
+    outside_dir.chmod(0o775)
+    outside_file = outside_dir / "company-enrollment.json"
+    outside_file.write_text("{}", encoding="utf-8")
+    outside_file.chmod(0o664)
+    outside_zip = outside_dir / "launcher-linux-x64.zip"
+    outside_zip.write_bytes(b"zip")
+    outside_zip.chmod(0o664)
+    (sym_home / "uedt-upload").symlink_to(outside_dir)
+    (sym_home / ".local").mkdir(mode=0o700)
+    (sym_home / ".local/share").symlink_to(outside_dir)
+    sym_dir_res = subprocess.run(["bash", "-c", prep_perms], env=sym_env, capture_output=True, encoding="utf-8")
+    assert "링크" in sym_dir_res.stderr, sym_dir_res
+    assert stat.S_IMODE(outside_dir.lstat().st_mode) == 0o775
+    assert stat.S_IMODE(outside_file.lstat().st_mode) == 0o664
+    assert stat.S_IMODE(outside_zip.lstat().st_mode) == 0o664
+    (sym_home / "uedt-upload").unlink()
+    (sym_home / ".local/share").unlink()
+    # 실제 uedt-upload 폴더 안의 파일이 링크이면 대상 파일을 건드리지 않고, 빠진 파일도 보고
+    (sym_home / "uedt-upload").mkdir(mode=0o700)
+    (sym_home / "uedt-upload/company-enrollment.json").symlink_to(outside_file)
+    sym_file_res = subprocess.run(["bash", "-c", prep_perms], env=sym_env, capture_output=True, encoding="utf-8")
+    assert "링크" in sym_file_res.stderr and "반입 파일 없음" in sym_file_res.stderr, sym_file_res
+    assert "launcher-linux-x64.zip" in sym_file_res.stderr, sym_file_res
+    assert stat.S_IMODE(outside_file.lstat().st_mode) == 0o664
+    # 하드 링크 파일(링크 수 > 1)은 외부 원본을 chmod하지 않고 경로와 링크 수를 보고
+    (sym_home / "uedt-upload/company-enrollment.json").unlink()
+    os.link(str(outside_file), str(sym_home / "uedt-upload/company-enrollment.json"))
+    os.link(str(outside_zip), str(sym_home / "uedt-upload/launcher-linux-x64.zip"))
+    hard_res = subprocess.run(["bash", "-c", prep_perms], env=sym_env, capture_output=True, encoding="utf-8")
+    assert "하드 링크" in hard_res.stderr and "company-enrollment.json" in hard_res.stderr, hard_res
+    assert "launcher-linux-x64.zip" in hard_res.stderr, hard_res
+    assert stat.S_IMODE(outside_file.lstat().st_mode) == 0o664
+    assert stat.S_IMODE(outside_zip.lstat().st_mode) == 0o664
+    # 다른 소유자(/tmp)를 HOME으로 주면 chmod 없이 관리자 요청 안내
+    other_owner_res = subprocess.run(["bash", "-c", prep_perms], env=dict(os.environ, HOME="/tmp"),
+                                     capture_output=True, encoding="utf-8")
+    assert "소유자 다름" in other_owner_res.stderr, other_owner_res
     missing = subprocess.run(["bash", "-c", install], env=env, capture_output=True, encoding="utf-8")
     assert missing.returncode != 0
     operator_error(missing.stderr, "linux-prepare", missing.returncode)
@@ -471,7 +526,10 @@ def check_linux_blocks(base, public, assets):
         assert set(home.iterdir()) == {installed, upload}
         assert profile.read_text(encoding="utf-8") == "preserve registration"
 
-    existing = paste(install)
+    placeholder = paste(install)
+    setup_error(placeholder, rc=1)
+    assert "자리표시" in placeholder.stderr
+    existing = paste(install_real)
     setup_error(existing, rc=1)
     assert "\uae30\uc874 \uacbd\ub85c\ub97c \ubcf4\uc874" in existing.stderr
     for command in (install, run):
@@ -487,7 +545,7 @@ def check_linux_blocks(base, public, assets):
     fi
     command sha256sum "$@"
 }"""
-    replacement = paste(install, before=replace_while_hashing)
+    replacement = paste(install_real, before=replace_while_hashing)
     setup_error(replacement, rc=1)
     assert "\uae30\uc874 \uacbd\ub85c\ub97c \ubcf4\uc874" in replacement.stderr
 
@@ -499,7 +557,7 @@ def check_linux_blocks(base, public, assets):
     fi
 }
 export -f sha256sum"""
-    replacement = paste(install, before=replace_dependencies,
+    replacement = paste(install_real, before=replace_dependencies,
                         injected=(4, 'export REVIEW_ORIGINAL="$linux_tools"'))
     setup_error(replacement, rc=1)
     assert "\uae30\uc874 \uacbd\ub85c\ub97c \ubcf4\uc874" in replacement.stderr
@@ -997,9 +1055,16 @@ def main():
             check_windows_blocks(base, public, assets)
         private_name = guide.guide_name(VERSION, private=True)
         private_guide = (staging / private_name).read_text(encoding="utf-8")
-        public_install, _, public_resume, *_ = linux_setup_blocks(public)
-        company_install, _, company_resume, *_ = linux_setup_blocks(private_guide)
-        assert public_install == public_resume and company_install == company_resume
+        public_prep, public_install, _, public_resume, public_reject, *_ = linux_setup_blocks(public)
+        company_prep, company_install, _, company_resume, company_reject, *_ = linux_setup_blocks(private_guide)
+        assert "chmod go-w -- " in public_prep and "chmod go-w -- " in company_prep
+        assert "! -L" in public_prep and "-O" in public_prep and "! -L" in company_prep and "-O" in company_prep
+        assert "pc_name=demo-linux-pc" in public_install and "pc_name=demo-linux-pc" in company_install
+        assert public_resume == public_install.replace("pc_name=demo-linux-pc", "pc_name=''", 1)
+        assert company_resume == company_install.replace("pc_name=demo-linux-pc", "pc_name=''", 1)
+        assert "rejection=''" in public_reject and "rejection=''" in company_reject
+        assert "거절 통보를 받았다면" in public and "거절 통보를 받았다면" in private_guide
+        assert "14 신규 PC 등록" in public.split("## 4.", 1)[1].split("## 5.", 1)[0]
         assert 'install_dir="$HOME/uedt-launcher"' in public_install
         assert 'install_dir=/home/linuxfixture' in company_install and 'config=/home/linuxfixture/launcher.config.json' in company_install
         assert '"${install_dir:-}" "${config:-}"' in company_install
