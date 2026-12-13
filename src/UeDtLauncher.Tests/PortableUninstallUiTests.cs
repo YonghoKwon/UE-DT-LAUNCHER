@@ -957,6 +957,7 @@ public sealed class PortableUninstallUiTests
             var probeExe = Path.Combine(baseDir, "Probe.exe");
             File.WriteAllText(probeCs, """
                 using System;
+                using System.Diagnostics;
                 using System.IO;
                 using System.Text;
                 class Probe {
@@ -965,9 +966,12 @@ public sealed class PortableUninstallUiTests
                         var lines = new[] {
                             typeof(Probe).Assembly.Location,
                             Environment.CurrentDirectory,
-                            string.Join("|", args)
+                            string.Join("|", args),
+                            Process.GetCurrentProcess().Id.ToString()
                         };
-                        File.WriteAllLines(outPath, lines, Encoding.UTF8);
+                        var temporary = outPath + ".tmp";
+                        File.WriteAllLines(temporary, lines, Encoding.UTF8);
+                        File.Move(temporary, outPath);
                     }
                 }
                 """, Encoding.UTF8);
@@ -1003,7 +1007,12 @@ public sealed class PortableUninstallUiTests
                     while (!File.Exists(outFile) && DateTime.UtcNow < deadline) Thread.Sleep(50);
                     Assert.True(File.Exists(outFile), $"Stub {exeName} was not launched by uninstall-launcher.cmd.");
                     var lines = File.ReadAllLines(outFile, Encoding.UTF8);
-                    Assert.Equal(3, lines.Length);
+                    Assert.Equal(4, lines.Length);
+                    Process? probe;
+                    try { probe = Process.GetProcessById(int.Parse(lines[3], System.Globalization.CultureInfo.InvariantCulture)); }
+                    catch (ArgumentException) { probe = null; } // The WinExe already exited.
+                    using (probe)
+                        Assert.True(probe is null || probe.WaitForExit(10_000), $"Stub {exeName} did not exit.");
                     Assert.Equal(Path.GetFullPath(targetExe), Path.GetFullPath(lines[0]), StringComparer.OrdinalIgnoreCase);
                     Assert.DoesNotContain(trickyDir, lines[1], StringComparison.OrdinalIgnoreCase);
                     Assert.Equal("--uninstall-ui", lines[2]);
