@@ -193,8 +193,8 @@ def check_block_lengths(document):
     bootstrap, values, *server_update = lengths(1, "bash")
     assert 35 <= bootstrap <= 60 and 8 <= values <= 15
     assert all(1 <= count <= 5 for count in server_update + lengths(2, "bash"))
-    linux_values, linux_update = lengths(3, "bash")
-    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5
+    linux_values, linux_update, linux_installed_apps = lengths(3, "bash")
+    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5 and 1 <= linux_installed_apps <= 5
     assert len(lengths(4, "bash")) == 10 and all(1 <= count <= 5 for count in lengths(4, "bash"))
     assert lengths(5, "powershell") == []
     *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
