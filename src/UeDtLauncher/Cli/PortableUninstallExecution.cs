@@ -481,7 +481,7 @@ internal sealed partial class PortableUninstall
         {
             if (File.Exists(helper))
             {
-                var file = LogFileCleanup.ReadUninstallFile(helper, currentOwnerOnly: true);
+                var file = LogFileCleanup.ReadUninstallFile(helper);
                 if (string.Equals(file.Sha256, running.Sha256, StringComparison.OrdinalIgnoreCase))
                     LogFileCleanup.DeleteUninstallFile(file);
             }
@@ -662,7 +662,7 @@ internal sealed partial class PortableUninstall
                 if (!stem.StartsWith("uedt-uninstall-", StringComparison.Ordinal) ||
                     !Guid.TryParseExact(stem["uedt-uninstall-".Length..], "N", out _)) continue;
                 if (new FileInfo(path).Length > 64 * 1024 * 1024) continue;
-                _ = LogFileCleanup.ReadUninstallFile(path, currentOwnerOnly: true);
+                _ = LogFileCleanup.ReadUninstallFile(path);
                 Receipt? receipt;
                 using (var input = File.OpenRead(path))
                 {
@@ -683,7 +683,7 @@ internal sealed partial class PortableUninstall
                 var helperPath = Path.Combine(helperDirectory, executableName);
                 if (PortableUninstallFiles.Attributes(helperPath) is not { } fileAttrs ||
                     (fileAttrs & FileAttributes.Directory) != 0) continue;
-                var helperFile = LogFileCleanup.ReadUninstallFile(helperPath, currentOwnerOnly: true);
+                var helperFile = LogFileCleanup.ReadUninstallFile(helperPath);
                 if (!string.Equals(helperFile.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!LogFileCleanup.DeleteUninstallFile(helperFile)) continue;
                 cleaned++;
@@ -710,7 +710,7 @@ internal sealed partial class PortableUninstall
     private static string? TryReadOwnHelperSha(string? helperDirectory)
     {
         if (helperDirectory is null || Environment.ProcessPath is not { } own) return null;
-        try { return LogFileCleanup.ReadUninstallFile(own, currentOwnerOnly: true).Sha256; }
+        try { return LogFileCleanup.ReadUninstallFile(own).Sha256; }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return null; }
     }
 

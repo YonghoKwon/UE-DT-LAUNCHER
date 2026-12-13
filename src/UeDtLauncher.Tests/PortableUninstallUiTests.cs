@@ -503,14 +503,17 @@ public sealed class PortableUninstallUiTests
             var script = $"Import-Module '{modulePath}' -Force; " +
                 $"New-LauncherPortableArchive '{generalExe}' '{outDir}' General | Out-Null; " +
                 $"New-LauncherPortableArchive '{devExe}' '{outDir}' Developer | Out-Null";
-            using var proc = Process.Start(new ProcessStartInfo("powershell.exe",
+            var psi = new ProcessStartInfo("powershell.exe",
                 $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script}\"")
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true
-            })!;
+            };
+            // Avoid inheriting pwsh 7's PSModulePath into Windows PowerShell 5.1.
+            psi.Environment.Remove("PSModulePath");
+            using var proc = Process.Start(psi)!;
             var stderr = proc.StandardError.ReadToEnd();
             Assert.True(proc.WaitForExit(30_000), stderr);
             Assert.True(proc.ExitCode == 0, stderr);
