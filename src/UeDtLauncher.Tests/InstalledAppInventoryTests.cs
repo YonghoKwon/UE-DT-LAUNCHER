@@ -6,12 +6,77 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using UeDtLauncher.Gui;
+using UeDtLauncher.Tests;
 using Xunit;
 
 namespace UeDtLauncher;
 
 public sealed class InstalledAppInventoryTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("backup-info.json")]
+    [InlineData("transaction.json")]
+    public async Task FirstInstallInventoryAcceptsLargeRecordsButRejectsOversizedMetadata(string? oversizedRecord)
+    {
+        using var fixture = new Fixture();
+        var app = fixture.MarkVersioned("demo", "prod", "stable", "1");
+        fixture.Save();
+        var state = Path.Combine(fixture.Root, "state", "demo", "prod", "stable", "1", fixture.Platform);
+        var backup = Path.Combine(state, "backups", "20261213000000");
+        var addedPaths = LargeInstallMetadataFixture.AddedPaths();
+        await BackupManager.WriteBackupMetadataAsync(backup, new BackupInfo { NewVersion = "1", AddedPaths = addedPaths },
+            Path.Combine(state, "before-manifest.json"), Path.Combine(state, "before-state.json"), includeInventoryDigest: true);
+        var backupInfo = Path.Combine(backup, BackupManager.MetaDirName, "backup-info.json");
+        var journal = Path.Combine(state, "transaction.json");
+        await JsonFiles.WriteAsync(journal, new UpdateTransactionJournal
+        {
+            Status = UpdateTransactionStatus.Committed,
+            BackupName = Path.GetFileName(backup),
+            NewVersion = "1",
+            AddedPaths = addedPaths
+        });
+        const int maximum = 64 * 1024 * 1024;
+        Assert.InRange(new FileInfo(backupInfo).Length, 1024 * 1024 + 1, maximum);
+        Assert.InRange(new FileInfo(journal).Length, 1024 * 1024 + 1, maximum);
+
+        if (oversizedRecord is not null)
+        {
+            var path = oversizedRecord == "backup-info.json" ? backupInfo : journal;
+            using var output = File.Open(path, FileMode.Append);
+            var whitespace = new byte[64 * 1024];
+            Array.Fill(whitespace, (byte)' ');
+            // Keep the JSON valid so only the size limit can reject the record.
+            while (output.Length <= maximum)
+                output.Write(whitespace, 0, (int)Math.Min(whitespace.Length, maximum + 1 - output.Length));
+        }
+
+        var inventory = InstalledAppInventory.Read(fixture.ConfigPath);
+        var live = Assert.Single(inventory.Folders, folder => folder.Path == app);
+        if (oversizedRecord == "backup-info.json")
+        {
+            var unverified = Assert.Single(inventory.Folders, folder => folder.Previous);
+            Assert.Equal(InstalledAppStatus.RecordUnverified, unverified.Status);
+            Assert.Contains(backupInfo, unverified.BlockedPaths);
+            Assert.Equal(InstalledAppStatus.Confirmed, live.Status);
+            Assert.Equal(3, Program.InstalledAppsExitCode(inventory));
+        }
+        else if (oversizedRecord == "transaction.json")
+        {
+            Assert.Single(inventory.Folders);
+            Assert.Equal(InstalledAppStatus.RecordUnverified, live.Status);
+            Assert.Contains(journal, live.BlockedPaths);
+            Assert.Equal(3, Program.InstalledAppsExitCode(inventory));
+        }
+        else
+        {
+            Assert.Single(inventory.Folders);
+            Assert.Equal(InstalledAppStatus.Confirmed, live.Status);
+            Assert.False(inventory.IncludesPrevious);
+            Assert.Equal(0, Program.InstalledAppsExitCode(inventory));
+        }
+    }
+
     [Fact]
     public async Task VersionedEngineInstallHasNoPreviousAndReplacingPayloadKeepsOneBackup()
     {

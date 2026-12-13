@@ -5,7 +5,7 @@ namespace UeDtLauncher.Tests;
 
 public class PreviousInstallationStatusTests
 {
-    [Theory][InlineData("normal")][InlineData("unauthenticated")][InlineData("not-allowed")][InlineData("wrong-track")][InlineData("pending")][InlineData("large")][InlineData("too-many")]
+    [Theory][InlineData("normal")][InlineData("unauthenticated")][InlineData("not-allowed")][InlineData("wrong-track")][InlineData("pending")][InlineData("large")][InlineData("too-many")][InlineData("large-committed")]
     public async Task HintIsBoundedAndAuthorized(string scenario)
     {
         var root=Path.Combine(Path.GetTempPath(),"uedt-previous-status-"+Guid.NewGuid().ToString("N"));
@@ -25,9 +25,20 @@ public class PreviousInstallationStatusTests
             if(scenario=="pending")await JsonFiles.WriteAsync(Path.Combine(state,"transaction.json"),new UpdateTransactionJournal());
             if(scenario=="large")await File.WriteAllTextAsync(Path.Combine(state,"install-state.json"),new string(' ',65537));
             if(scenario=="too-many")for(var i=0;i<257;i++)Directory.CreateDirectory(Path.Combine(config.StateRootDir,"demo","prod","stable","extra"+i));
+            if (scenario == "large-committed")
+            {
+                var journal = Path.Combine(state, "transaction.json");
+                await JsonFiles.WriteAsync(journal, new UpdateTransactionJournal
+                {
+                    Status = UpdateTransactionStatus.Committed, NewVersion = old.Version,
+                    AddedPaths = LargeInstallMetadataFixture.AddedPaths()
+                });
+                Assert.True(new FileInfo(journal).Length > 1024 * 1024);
+            }
             var (hint, history)=await PreviousInstallationStatus.InspectAsync(config, selectedInstalled: false);
-            if(scenario=="normal")Assert.Equal(old,hint!.Release);else Assert.Null(hint);
-            Assert.Equal(scenario=="normal" ? old : null, history?.LastActiveRelease);
+            var expectsHint = scenario is "normal" or "large-committed";
+            if(expectsHint)Assert.Equal(old,Assert.IsType<PreviousInstallation>(hint).Release);else Assert.Null(hint);
+            Assert.Equal(expectsHint ? old : null, history?.LastActiveRelease);
             Assert.Equal(selection,config.SelectedRelease);
         }
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}

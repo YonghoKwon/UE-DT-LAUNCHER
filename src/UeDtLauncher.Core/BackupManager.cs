@@ -29,7 +29,7 @@ public static class BackupManager
     private const string ManifestFileName = "installed-manifest.json";
     private const string StateFileName = "install-state.json";
     private const string InventoryDigestFileName = "rollback-inventory.json";
-    private const int MaxBackupMetadataBytes = 64 * 1024 * 1024;
+    internal const int MaxBackupMetadataBytes = 64 * 1024 * 1024;
 
     public static string CreateBackupRoot(string backupDir)
     {

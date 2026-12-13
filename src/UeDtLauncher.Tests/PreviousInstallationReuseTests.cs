@@ -195,6 +195,29 @@ public class PreviousInstallationReuseTests
     }
 
     [Fact]
+    public async Task LargeCommittedTransactionAllowsReuseOfVerifiedBytes()
+    {
+        using var fixture = new Fixture(1);
+        var signature = await ConfigureVersionedAsync(fixture);
+        var old = Clone(fixture.Manifest);
+        old.Version = "1.0.0";
+        await CreateInstallationAsync(fixture, old, fixture.Payloads);
+        var selection = fixture.Config.SelectedRelease! with { Version = old.Version };
+        var journal = SafePath.ResolveInside(fixture.Config.StateRootDir, selection.ReleaseId + "/transaction.json");
+        await JsonFiles.WriteAsync(journal, new UpdateTransactionJournal
+        {
+            Status = UpdateTransactionStatus.Committed, NewVersion = old.Version,
+            AddedPaths = LargeInstallMetadataFixture.AddedPaths()
+        });
+        Assert.True(new FileInfo(journal).Length > 1024 * 1024);
+        using var http = new HttpClient(new PayloadHandler(fixture.Manifest, fixture.Payloads) { Signature = signature });
+        using var engine = new LauncherEngine(fixture.Config, null, null, false, http);
+        using var prepared = await engine.PrepareAsync();
+        Assert.Equal(fixture.Payloads.Values.Sum(bytes => bytes.LongLength), engine.PerformanceMetrics.ReusedBytes);
+        Assert.Equal(0, engine.PerformanceMetrics.NetworkBytes);
+    }
+
+    [Fact]
     public async Task PendingTransactionRecordCannotBeReused()
     {
         using var fixture = new Fixture(1);

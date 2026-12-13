@@ -327,7 +327,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                     else
                     {
                         recordPath = Path.Combine(metadata, "backup-info.json");
-                        if (ReadFile<BackupInfo>(recordPath, 1024 * 1024, metadataRoot) is { PreviousVersion: null } info &&
+                        if (ReadFile<BackupInfo>(recordPath, BackupManager.MaxBackupMetadataBytes, metadataRoot) is { PreviousVersion: null } info &&
                             !string.IsNullOrWhiteSpace(info.NewVersion) &&
                             Attributes(Path.Combine(metadata, "installed-manifest.json"), metadataRoot) is null &&
                             Directory.EnumerateFileSystemEntries(candidate.Path).All(path =>
@@ -361,7 +361,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 else if (!candidate.Previous)
                 {
                     recordPath = Path.Combine(metadata, "transaction.json");
-                    if (ReadFile<UpdateTransactionJournal>(recordPath, 1024 * 1024, metadataRoot) is { } journal)
+                    if (ReadFile<UpdateTransactionJournal>(recordPath, BackupManager.MaxBackupMetadataBytes, metadataRoot) is { } journal)
                     {
                         if (journal.Status == UpdateTransactionStatus.RolledBack && release is null) return null;
                         if (journal.Status is not (UpdateTransactionStatus.Committed or UpdateTransactionStatus.RolledBack))
