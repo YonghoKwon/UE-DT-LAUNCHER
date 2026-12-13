@@ -444,7 +444,7 @@ public static class CatalogTrustManager
         {
             cancellationToken.ThrowIfCancellationRequested();
             state.HighestSequenceByCatalog[catalogKey] = catalog.Sequence;
-            await JsonFiles.WriteAsync(path, state, cancellationToken);
+            await JsonFiles.WritePrivateAsync(path, state, cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
     }

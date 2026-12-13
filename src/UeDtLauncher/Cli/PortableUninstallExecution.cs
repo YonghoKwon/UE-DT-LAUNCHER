@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
 
@@ -37,6 +38,17 @@ internal sealed partial class PortableUninstall
             UninstallProcesses.WaitForLauncherController(approved.Executable, token);
         UninstallProcesses.RequireLauncherStopped(approved.Executable);
         using (current.AcquireLocks(existingOnly: true)) { }
+        using var adjusted = OperatingSystem.IsLinux() ? current.legacyUpdate?.Apply(plan, current.removableLocks) : null;
+        if (OperatingSystem.IsLinux() && current.legacyUpdate is { Repairs.Count: > 0 })
+        {
+            current = new PortableUninstall(approved.Configuration, approved.Executable, approved.Options, windowsAccount,
+                planLegacyModes: false);
+            var secured = current.Read(token);
+            if (secured.Blocks.Length != 0 || !plan.LockPaths.SequenceEqual(secured.LockPaths, Paths) ||
+                !plan.Entries.Select(RemovalSelection).SequenceEqual(secured.Entries.Select(RemovalSelection)))
+                throw new Refused("제거 경로 또는 내용이 바뀌었습니다. --plan을 다시 실행하세요. " + approved.Configuration);
+            plan = secured;
+        }
         var unavailable = current.Preflight(plan);
         if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(receiptRoot);
         if (OperatingSystem.IsWindows() && plan.Entries.FirstOrDefault(entry => entry.Remove &&
@@ -51,8 +63,12 @@ internal sealed partial class PortableUninstall
         UninstallProcesses.RequireLauncherStopped(plan.Executable);
         var report = Path.Combine(receiptRoot, "uedt-uninstall-" + Guid.NewGuid().ToString("N") + ".json");
         WritePending(report, plan, null);
+        if (OperatingSystem.IsLinux()) adjusted?.Commit();
         return current.Apply(plan, report, null, leases, unavailable, out _, out _);
     }
+
+    private static (string Path, string Kind, bool Remove, long? Bytes, string? Hash, WindowsPathLease.FileIdentity? Id)
+        RemovalSelection(UninstallEntry entry) => (entry.Path, entry.Kind, entry.Remove, entry.Bytes, entry.File?.Sha256, entry.File?.FileId);
 
     internal static string[] CheckExternalLocks(UninstallPlan plan, bool skipSessionLocks)
     {
@@ -194,29 +210,83 @@ internal sealed partial class PortableUninstall
         var leases = new LockSet();
         try
         {
+            var linuxParents = new Dictionary<string, SafeFileHandle>(Paths);
+            if (OperatingSystem.IsLinux() && !existingOnly)
+                foreach (var path in lockPaths.Order(Paths))
+                {
+                    try
+                    {
+                        if (PortableUninstallFiles.Attributes(path) is not null ||
+                            PortableUninstallFiles.Attributes(Path.GetDirectoryName(path)!) is null) continue;
+                        var parent = LogFileCleanup.BindLinuxUninstallLockParent(path, MountRootFor(path));
+                        linuxParents.Add(path, parent);
+                        leases.Add(parent);
+                    }
+                    catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+                    { throw LockRefused(path); }
+                }
             if (!existingOnly)
                 leases.Add(OperatingSystem.IsLinux() ? PortableConfigGeneration.OpenLinux(configuration, exclusive: true) :
                     new FileStream(configuration, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete));
             foreach (var path in lockPaths.Order(Paths))
             {
-                var attributes = PortableUninstallFiles.Attributes(path);
+                FileAttributes? attributes;
+                try { attributes = PortableUninstallFiles.Attributes(path); }
+                catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { throw LockRefused(path); }
                 if (attributes is null && (existingOnly ||
                     PortableUninstallFiles.Attributes(Path.GetDirectoryName(path)!) is null)) continue;
                 if (attributes is { } kind && (kind & FileAttributes.Directory) != 0)
                     throw new IOException("설치 작업 잠금 경로가 올바르지 않습니다.");
-                LogFileCleanup.CheckUninstallMount(MountRootFor(path), path);
+                try { LogFileCleanup.CheckUninstallMount(MountRootFor(path), path); }
+                catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { throw LockRefused(path); }
                 if (existingOnly)
                 {
-                    try { leases.Add(new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)); }
-                    catch (IOException) { throw new Refused("설치 또는 업데이트 작업이 끝난 뒤 다시 실행하세요. " + path); }
+                    try
+                    {
+                        var held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                        leases.Add(held);
+                        if (OperatingSystem.IsLinux()) _ = LockSet.ReadLinuxLock(held);
+                    }
+                    catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { throw LockRefused(path); }
                     continue;
                 }
                 FileStream stream;
-                try { stream = new FileStream(path, attributes.HasValue ? FileMode.Open : FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None); }
-                catch (IOException) { throw new Refused("등록, 설치 또는 업데이트가 사용 중입니다. 실행 중인 작업을 닫으세요. " + path); }
-                leases.Add(stream);
+                try
+                {
+                    if (!attributes.HasValue && OperatingSystem.IsLinux())
+                    {
+                        if (!linuxParents.TryGetValue(path, out var parent)) throw LockRefused(path);
+                        stream = LinuxFileAccess.CreateEmptyUninstallLock(parent, Path.GetFileName(path));
+                        leases.Add(stream);
+                        leases.RecordCreatedLinux(path, parent, stream);
+                        if (!LinuxFileAccess.TryLockConfiguration(stream.SafeFileHandle, exclusive: true)) throw LockRefused(path);
+                    }
+                    else
+                    {
+                        stream = new FileStream(path, attributes.HasValue ? FileMode.Open : FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                        leases.Add(stream);
+                    }
+                }
+                catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { throw LockRefused(path); }
                 if (stream.Length != 0) throw new Refused("런처의 빈 잠금 파일을 확인할 수 없습니다. " + path);
-                leases.Record(path, stream, created: !attributes.HasValue, removableLocks.Contains(path), MountRootFor(path));
+                if (OperatingSystem.IsLinux())
+                {
+                    try { _ = LockSet.ReadLinuxLock(stream); }
+                    catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { throw LockRefused(path); }
+                }
+                var removable = removableLocks.Contains(path);
+                var mountRoot = MountRootFor(path);
+                if (OperatingSystem.IsLinux() && (!attributes.HasValue || removable))
+                {
+                    try
+                    {
+                        if (attributes.HasValue) leases.Record(path, stream, created: false, removable, mountRoot);
+                        LogFileCleanup.CheckHeldLinuxUninstallLock(path, stream.SafeFileHandle, mountRoot);
+                    }
+                    catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+                    { throw new Refused("제거 잠금 파일을 정리할 수 없습니다. 파일 권한과 사용 중인 프로세스를 확인하세요. " + path); }
+                }
+                else leases.Record(path, stream, created: !attributes.HasValue, removable, mountRoot);
             }
             foreach (var app in InstalledAppInventory.Read(configuration).Folders.Where(app => app.Status != InstalledAppStatus.FolderMissing))
             {
@@ -228,12 +298,20 @@ internal sealed partial class PortableUninstall
         catch { leases.Dispose(); throw; }
     }
 
+    private static Refused LockRefused(string path) =>
+        new("잠금 권한을 확인하고 등록·설치·업데이트 작업이 끝난 뒤 다시 실행하세요. " + path);
+
     private sealed class LockSet : IDisposable
     {
         private readonly Stack<IDisposable> leases = new();
         private readonly List<(string Path, WindowsPathLease.FileIdentity Identity, bool Created, bool Removable, string? MountRoot)> known = [];
+        private readonly List<(string Path, SafeFileHandle Parent, FileStream Stream, LinuxFileAccess.Snapshot Snapshot)> createdLinux = [];
         private bool finished;
         internal void Add(IDisposable lease) => leases.Push(lease);
+
+        [SupportedOSPlatform("linux")]
+        internal void RecordCreatedLinux(string path, SafeFileHandle parent, FileStream stream) =>
+            createdLinux.Add((path, parent, stream, LinuxFileAccess.InspectSnapshot(stream.SafeFileHandle)));
 
         internal void Record(string path, FileStream stream, bool created, bool removable, string? mountRoot)
         {
@@ -244,7 +322,7 @@ internal sealed partial class PortableUninstall
         }
 
         [SupportedOSPlatform("linux")]
-        private static WindowsPathLease.FileIdentity ReadLinuxLock(FileStream stream)
+        internal static WindowsPathLease.FileIdentity ReadLinuxLock(FileStream stream)
         {
             var stamp = LinuxFileAccess.InspectSnapshot(stream.SafeFileHandle);
             if (stamp.Links != 1 || (stamp.Identity.Mode & 0xf000) != 0x8000 || stamp.Identity.Uid != LinuxFileAccess.EffectiveUserId)
@@ -256,6 +334,18 @@ internal sealed partial class PortableUninstall
         {
             if (finished) return;
             finished = true;
+            if (OperatingSystem.IsLinux())
+                foreach (var target in createdLinux)
+                {
+                    try
+                    {
+                        if (target.Snapshot.Size != 0 || LinuxFileAccess.InspectSnapshot(target.Stream.SafeFileHandle) != target.Snapshot)
+                            throw LockRefused(target.Path);
+                        LinuxFileAccess.UnlinkVerifiedFile(target.Parent, Path.GetFileName(target.Path), target.Stream);
+                        removed.Add(target.Path);
+                    }
+                    catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { remaining.Add(target.Path); }
+                }
             while (leases.TryPop(out var lease)) lease.Dispose();
             foreach (var target in known.Where(item => item.Created || completed && item.Removable))
             {

@@ -104,17 +104,18 @@ public static class WindowsIntegration
     public static LauncherShortcutsResult CreateLauncherShortcuts(string configPath, bool switchProfile)
         => CreateLauncherShortcuts(configPath, switchProfile, replaceVerified: false);
 
-    internal static LauncherShortcutsResult CreateLauncherShortcuts(string configPath, bool switchProfile, bool replaceVerified)
+    internal static LauncherShortcutsResult CreateLauncherShortcuts(string configPath, bool switchProfile, bool replaceVerified,
+        bool disambiguateRegistration = false)
     {
         if (!OperatingSystem.IsWindows()) return new([], [new("windows", "unsupported-platform")]);
         return CreateLauncherShortcuts(configPath, Environment.ProcessPath,
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-            Environment.GetFolderPath(Environment.SpecialFolder.Programs), switchProfile, replaceVerified);
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs), switchProfile, replaceVerified, disambiguateRegistration);
     }
 
     [SupportedOSPlatform("windows")]
     internal static LauncherShortcutsResult CreateLauncherShortcuts(string configPath, string? executable, string desktop,
-        string programs, bool switchProfile = false, bool replaceVerified = false)
+        string programs, bool switchProfile = false, bool replaceVerified = false, bool disambiguateRegistration = false)
     {
         if (string.IsNullOrWhiteSpace(configPath)) return new([], [new("configuration", "not-configured")]);
         try
@@ -170,7 +171,8 @@ public static class WindowsIntegration
                     LauncherSlotPaths.CheckWrite(folder);
                     _ = LinkFailure(() => CleanInterruptedLinks(folder, executable));
                     try { _ = ReadRegisteredLink(path, executable, arguments, workingDirectory); }
-                    catch (ShortcutConflictException) when (replaceVerified)
+                    catch (ShortcutConflictException error) when (replaceVerified ||
+                        disambiguateRegistration && error.Code == "shortcut-conflict")
                     {
                         using var identity = WindowsIdentity.GetCurrent();
                         using var scope = new WindowsPathLease();
@@ -180,6 +182,9 @@ public static class WindowsIntegration
                         using (var link = new WindowsShellLink(path))
                         {
                             otherRegistration = IsOtherRegistrationLink(link, arguments, legacyArguments);
+                            if (!replaceVerified && (!otherRegistration ||
+                                !identity.User!.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier))) ||
+                                !CanVerifyOtherRegistration(link))) throw;
                             if (!otherRegistration)
                             {
                                 if (!identity.User!.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) throw;
@@ -194,7 +199,7 @@ public static class WindowsIntegration
                             try { _ = ReadRegisteredLink(fallbackPath, executable, arguments, workingDirectory); }
                             catch (ShortcutConflictException)
                             {
-                                if (LinkAttributes(fallbackPath) is not { } fallbackAttributes ||
+                                if (!replaceVerified || LinkAttributes(fallbackPath) is not { } fallbackAttributes ||
                                     (fallbackAttributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                                 {
                                     conflicts[location] = fallbackPath;
@@ -500,6 +505,38 @@ public static class WindowsIntegration
             return IsConfigArgument(link.Arguments[LegacyShortcutArgumentPrefix.Length..], link.WorkingDirectory) &&
                 !SafePath.FileSystemComparer.Equals(link.Arguments, legacyArguments);
         return false;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool CanVerifyOtherRegistration(WindowsShellLink link)
+    {
+        var target = link.TargetPath;
+        if (!Path.IsPathFullyQualified(target) || RegisteredShortcutLabel(Path.GetFileName(target)) is null)
+            return false;
+        var prefix = link.Arguments.StartsWith(ShortcutArgumentPrefix, StringComparison.Ordinal)
+            ? ShortcutArgumentPrefix : LegacyShortcutArgumentPrefix;
+        var config = link.Arguments[prefix.Length..].Trim('"');
+        try
+        {
+            using var registration = WindowsPortableStorage.OpenUpdateRegistration(config);
+            using var launcher = WindowsPortableStorage.OpenUpdateRegistration(target);
+            var assemblyName = Path.GetFileNameWithoutExtension(target);
+            if (!SupportsConfigBoundShortcuts(target) ||
+                !string.Equals(FileVersionInfo.GetVersionInfo(target).OriginalFilename, assemblyName + ".dll", StringComparison.Ordinal) ||
+                registration.Length > 1024 * 1024)
+                return false;
+            var settings = JsonSerializer.Deserialize<LauncherConfig>(registration, JsonFiles.Options);
+            var profile = assemblyName == "UeDtLauncher.Developer" ? "developer" : "general";
+            if (settings is null || settings.Security is null || settings.Security.TrustedSigningKeys is null ||
+                settings.Security.TrustedSigningKeys.Any(key => key is null) || settings.Security.AllowedDownloadHosts is null ||
+                settings.TargetPlatform != "windows-x64" || settings.ClientProfile != profile)
+                return false;
+            LauncherConfigValidator.Validate(settings);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+            JsonException or InvalidOperationException or FormatException)
+        { return false; }
     }
 
     [SupportedOSPlatform("windows")]

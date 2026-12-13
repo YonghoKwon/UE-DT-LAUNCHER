@@ -100,10 +100,11 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         !string.IsNullOrWhiteSpace(config.Security.CredentialName) &&
         !string.IsNullOrWhiteSpace(config.DistributionServerUrl);
 
-    internal LauncherUpdateState ReadState()
+    internal LauncherUpdateState ReadState(Func<string, long, string>? uninstallReader = null)
     {
-        if (!File.Exists(StatePath)) return new();
-        var state = JsonSerializer.Deserialize<LauncherUpdateState>(ReadBounded(StatePath, 1024 * 1024), JsonFiles.Options);
+        var path = uninstallReader is null ? StatePath : Path.Combine(root, "launcher-update-state", profile + ".json");
+        if (!File.Exists(path)) return new();
+        var state = JsonSerializer.Deserialize<LauncherUpdateState>((uninstallReader ?? ReadBounded)(path, 1024 * 1024), JsonFiles.Options);
         if (state is not { Schema: 1 } || state.Failures is { Length: > 1024 } ||
             state.Failures?.Any(failure => failure?.Slot is null || string.IsNullOrWhiteSpace(failure.Reason)) == true)
             throw new InvalidDataException("Launcher update state is invalid.");
@@ -209,7 +210,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     internal bool TryLock(out SingleInstanceLock? lease)
     {
         using var guard = BindWriteParent(Path.Combine(StateDirectory, profile + ".lock"));
-        Directory.CreateDirectory(StateDirectory);
+        CreateUpdateDirectory(StateDirectory);
         return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".lock"), out lease,
             distinguishContention: true);
     }
@@ -217,7 +218,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     internal bool TrySession(out SingleInstanceLock? lease)
     {
         using var guard = BindWriteParent(Path.Combine(StateDirectory, profile + ".session.lock"));
-        Directory.CreateDirectory(StateDirectory);
+        CreateUpdateDirectory(StateDirectory);
         return SingleInstanceLock.TryAcquire(PathFor("launcher-update-state", profile + ".session.lock"), out lease,
             distinguishContention: true);
     }
@@ -421,10 +422,10 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
                 var cache = PathFor("staging", "launcher", cacheName);
                 var attempt = PathFor("staging", "launcher", cacheName, attemptName);
                 paths?.PinDirectory(cache, create: true);
-                Directory.CreateDirectory(cache);
+                CreateUpdateDirectory(cache);
                 PruneTransferCache(paths, cacheName, attemptName);
                 paths?.PinDirectory(attempt, create: true);
-                Directory.CreateDirectory(attempt);
+                CreateUpdateDirectory(attempt);
                 var attemptIdentity = paths is null ? (WindowsPathLease.FileIdentity?)null : WindowsPathLease.ReadDirectoryIdentity(attempt);
                 var slotParent = Path.GetDirectoryName(published)!;
                 CheckTransferVolume(attempt, attemptIdentity, Directory.Exists(slotParent) ? slotParent : root);
@@ -476,7 +477,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
                     token.ThrowIfCancellationRequested();
                     onPhase?.Invoke(LauncherUpdateReason.SlotPublish);
                     paths?.PinDirectory(slotParent, create: true);
-                    Directory.CreateDirectory(slotParent);
+                    CreateUpdateDirectory(slotParent);
                     CheckTransferVolume(attempt, attemptIdentity, slotParent);
                     if (OperatingSystem.IsLinux()) RuntimeStatePersistence.FlushLinuxDirectory(attempt);
                     // Bind the staged directory before publication so a substituted path is
@@ -545,7 +546,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     // Removal can resume after a verified payload file has already been unlinked.
     // The signed inventory remains until removal of the payload is complete.
     internal async Task<(LauncherManifest Manifest, string SignatureSha256)> ReadUninstallSlotManifestAsync(LauncherConfig config, LauncherUpdateSlot slot,
-        CancellationToken token)
+        CancellationToken token, Func<string, long, string>? uninstallReader = null)
     {
         if (Origin(config) != slot.Origin) throw new InvalidDataException("Launcher slot origin changed.");
         var manifest = ReadRemovalDocument("manifest.json", config.Security.MaxManifestBytes);
@@ -556,8 +557,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
 
         string ReadRemovalDocument(string name, long limit)
         {
-            var path = PathFor(VersionsDirectory, SlotName(slot), name);
-            try { return ReadBounded(path, limit); }
+            var path = uninstallReader is null ? PathFor(VersionsDirectory, SlotName(slot), name) :
+                Path.Combine(root, VersionsDirectory, SlotName(slot), name);
+            try { return (uninstallReader ?? ReadBounded)(path, limit); }
             catch (Exception error) when ((error is IOException or UnauthorizedAccessException) &&
                 (error is not IOException io || !DeviceAuthenticationDiagnostics.IsMissing(io)))
             { throw new LauncherUninstallSlotReadException(path, error); }
@@ -625,6 +627,8 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     }
 
     internal string Executable(LauncherUpdateSlot slot) => PathFor(VersionsDirectory, SlotName(slot), ExecutableName);
+
+    internal string UninstallSlotExecutable(LauncherUpdateSlot slot) => Path.Combine(root, VersionsDirectory, SlotName(slot), ExecutableName);
 
     // Caller owns the shared storage lease. A staged transfer cannot race another edition here.
     internal void RecoverInterruptedDownloads()
@@ -1104,9 +1108,26 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
 
     private static async Task WriteTextAsync(string path, string text, CancellationToken token)
     {
-        await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        await using var output = CreateUpdateFile(path);
         await output.WriteAsync(Encoding.UTF8.GetBytes(text), token);
         output.Flush(true);
+    }
+
+    private static FileStream CreateUpdateFile(string path, int bufferSize = 4096)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = bufferSize
+        };
+        if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return new FileStream(path, options);
+    }
+
+    private static void CreateUpdateDirectory(string path)
+    {
+        if (OperatingSystem.IsLinux())
+            LinuxFileAccess.CreatePrivateDirectory(path);
+        else Directory.CreateDirectory(path);
     }
 
     private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();

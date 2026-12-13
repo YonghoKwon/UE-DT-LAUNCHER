@@ -277,10 +277,11 @@ internal static partial class LogFileCleanup
         private readonly LinuxFileAccess.Identity _identity;
         private readonly LogCleanupLinuxLease _lease;
 
-        internal LinuxDirectory(string path, bool allowStickyDirectory = false)
+        internal LinuxDirectory(string path, bool allowStickyDirectory = false, IReadOnlySet<string>? legacyDirectories = null)
         {
             _path = path;
-            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: !allowStickyDirectory, allowStickyLeaf: allowStickyDirectory);
+            _directory = OpenLinuxDirectory(path, rejectMountedLeaf: !allowStickyDirectory,
+                allowStickyLeaf: allowStickyDirectory, legacyDirectories: legacyDirectories);
             try
             {
                 _identity = LinuxFileAccess.Inspect(_directory);
@@ -302,10 +303,25 @@ internal static partial class LogFileCleanup
             catch { file.Dispose(); throw; }
         }
 
+        internal void CheckHeldLock(string path, SafeFileHandle handle)
+        {
+            if (LinuxMountId(handle) != LinuxMountId(_directory) || !LinuxFileAccess.CanWriteDirectory(_path) ||
+                Read(path, handle).Bytes != 0)
+                throw new BoundaryException("잠금 파일을 안전하게 정리할 수 없습니다.");
+            // The uninstall still holds its ordinary exclusive flock on this writable
+            // handle. Check for other open handles without releasing that flock.
+            _lease.Acquire(handle, heldWritable: true);
+            LogCleanupLinuxLease.Release(handle);
+        }
+
         internal override Item Read(string path, SafeFileHandle file)
+            => ReadProof(path, file, allowLegacyMode: false);
+
+        internal Item ReadProof(string path, SafeFileHandle file, bool allowLegacyMode)
         {
             var stamp = LinuxFileAccess.InspectSnapshot(file);
-            if ((stamp.Identity.Mode & 0xf012) != 0x8000 || stamp.Identity.Uid != geteuid() ||
+            var modeMask = allowLegacyMode ? 0xf000u : 0xf012u;
+            if ((stamp.Identity.Mode & modeMask) != 0x8000 || stamp.Identity.Uid != geteuid() ||
                 stamp.Links != 1 || stamp.Identity.Device != _identity.Device)
                 throw new UnauthorizedAccessException();
             return new(path, _identity, stamp, new(stamp.Identity.Device, stamp.Identity.Inode, 0),
@@ -386,7 +402,8 @@ internal static partial class LogFileCleanup
     private const int DirectoryOnly = 0x10000, NoFollow = 0x20000, CloseOnExec = 0x80000, NonBlocking = 0x800;
 
     [SupportedOSPlatform("linux")]
-    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false, bool allowStickyLeaf = false)
+    private static SafeFileHandle OpenLinuxDirectory(string path, bool rejectMountedLeaf = false, bool allowStickyLeaf = false,
+        IReadOnlySet<string>? legacyDirectories = null)
     {
         var current = OpenAt(null, "/", DirectoryOnly);
         try
@@ -396,8 +413,10 @@ internal static partial class LogFileCleanup
             var device = LinuxFileAccess.Inspect(current).Device;
             var mount = LinuxMountId(current);
             var segments = Path.GetFullPath(path).Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var currentPath = "/";
             for (var index = 0; index < segments.Length; index++)
             {
+                currentPath = Path.Combine(currentPath, segments[index]);
                 var next = OpenAt(current, segments[index], DirectoryOnly);
                 current.Dispose();
                 current = next;
@@ -415,11 +434,12 @@ internal static partial class LogFileCleanup
                     device = entry.Device;
                 }
                 var stickyRoot = entry.Uid == 0 && (entry.Mode & 0x200) != 0;
-                if (entry.Uid != 0 && entry.Uid != uid || (entry.Mode & 0x12) != 0 && !stickyRoot)
+                var approvedModePath = entry.Uid == uid && (legacyDirectories?.Contains(currentPath) ?? false);
+                if (entry.Uid != 0 && entry.Uid != uid || (entry.Mode & 0x12) != 0 && !stickyRoot && !approvedModePath)
                     throw new UnauthorizedAccessException();
             }
             var info = LinuxFileAccess.Inspect(current);
-            if ((info.Uid != uid || (info.Mode & 0x12) != 0) &&
+            if ((info.Uid != uid || (info.Mode & 0x12) != 0 && !(legacyDirectories?.Contains(path) ?? false)) &&
                 !(allowStickyLeaf && info.Uid == 0 && (info.Mode & 0x200) != 0))
                 throw new UnauthorizedAccessException();
             return current;

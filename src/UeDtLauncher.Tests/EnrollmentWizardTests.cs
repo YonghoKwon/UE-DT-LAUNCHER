@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -41,6 +43,54 @@ public sealed class EnrollmentWizardTests : IDisposable
         Assert.Contains("등록을 확인하고 런처 구성을 저장했습니다.", transcript.ToString());
         Assert.True(File.Exists(output));
         AssertShortcutResult(transcript.ToString(), partialFailure);
+    }
+
+    [Theory]
+    [InlineData("{\"clientProfile\":\"general\"}", true)]
+    [InlineData("{broken", false)]
+    [InlineData("{\"clientProfile\":\"developer\"}", false)]
+    public async Task ConfirmedRegistrationDisambiguatesOnlyWithVerifiedPreviousConfiguration(string previousConfiguration,
+        bool verified)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var fixture = Path.Combine(root, "shortcut-fixture");
+        WindowsPortableStorage.EnsurePrivateDirectory(fixture);
+        var desktop = Directory.CreateDirectory(Path.Combine(fixture, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(fixture, "programs")).FullName;
+        var previous = Directory.CreateDirectory(Path.Combine(fixture, "previous")).FullName;
+        var existingExecutable = Path.Combine(previous, "UeDtLauncher.exe");
+        var newExecutable = Path.Combine(fixture, "UeDtLauncher.exe");
+        File.Copy(ConsoleStreamsTests.Launcher, existingExecutable);
+        File.Copy(ConsoleStreamsTests.Launcher, newExecutable);
+        var oldConfig = Path.Combine(previous, "launcher.json");
+        File.WriteAllText(oldConfig, previousConfiguration);
+        var linkPath = Path.Combine(desktop, "DT Launcher.lnk");
+        using (var link = new WindowsShellLink
+        {
+            TargetPath = existingExecutable, Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(oldConfig),
+            WorkingDirectory = previous, Description = "UE-DT Launcher per-user shortcut"
+        }) link.Save(linkPath);
+        foreach (var path in new[] { existingExecutable, newExecutable, oldConfig, linkPath })
+            LauncherShortcutTests.SetCurrentOwner(path);
+        using (var identity = WindowsIdentity.GetCurrent())
+            Assert.Equal(identity.User, new FileInfo(linkPath).GetAccessControl(AccessControlSections.Owner)
+                .GetOwner(typeof(SecurityIdentifier)));
+        using (WindowsPortableStorage.OpenUpdateRegistration(existingExecutable)) { }
+        using (WindowsPortableStorage.OpenUpdateRegistration(oldConfig)) { }
+        Assert.True(WindowsIntegration.SupportsConfigBoundShortcuts(existingExecutable));
+        var original = File.ReadAllBytes(linkPath);
+        var output = Path.Combine(fixture, "launcher.json");
+        var (profile, session, application) = await StartAuthorizedEnrollmentAsync(root);
+        await using var server = application;
+        var result = await EnrollmentWizard.FinishAsync(profile, session, output, finishShortcuts: path =>
+            EnrollmentWizard.CompleteWindowsShortcuts(path, diagnosticRoot: fixture, disambiguateRegistration: true,
+                locations: (newExecutable, desktop, programs)));
+
+        Assert.True(result.Confirmed);
+        Assert.Equal(original, File.ReadAllBytes(linkPath));
+        var fallback = Path.Combine(desktop, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", newExecutable));
+        Assert.Equal(verified, File.Exists(fallback));
+        Assert.Contains(verified ? fallback : "shortcut-conflict", result.Shortcuts?.Notice);
     }
 
     [Fact]

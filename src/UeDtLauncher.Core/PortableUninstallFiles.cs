@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Buffers;
 using System.Security.Cryptography;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace UeDtLauncher;
 
@@ -23,6 +25,62 @@ internal static partial class LogFileCleanup
     internal static bool CanDeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: false);
 
     internal static bool DeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: true);
+
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    internal static void CheckHeldLinuxUninstallLock(string path, Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        string? mountRoot)
+    {
+        CheckUninstallMount(mountRoot, path);
+        using var directory = (LinuxDirectory)OpenUninstallDirectory(Path.GetDirectoryName(path)!);
+        directory.CheckHeldLock(path, handle);
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static SafeFileHandle BindLinuxUninstallLockParent(string path, string? mountRoot)
+    {
+        var parent = Path.GetDirectoryName(path)!;
+        CheckUninstallMount(mountRoot, parent, directory: true);
+        var directory = OpenLinuxDirectory(parent, rejectMountedLeaf: true);
+        try
+        {
+            if (!LinuxFileAccess.CanWriteDirectory(LinuxFileAccess.DirectoryHandlePath(directory)))
+                throw new UnauthorizedAccessException();
+            return directory;
+        }
+        catch { directory.Dispose(); throw; }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static UninstallFile ReadLegacyUninstallFile(string path, bool verifiedSlot, string mountRoot,
+        IReadOnlySet<string> directories)
+    {
+        CheckUninstallMount(mountRoot, path);
+        using var directory = new LinuxDirectory(Path.GetDirectoryName(path)!, legacyDirectories: directories);
+        using var file = directory.Open(path, delete: false);
+        return ReadUninstallFile(directory, file, path, verifiedSlot, mountRoot, false,
+            (name, handle) => directory.ReadProof(name, handle, allowLegacyMode: true));
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal static SafeFileHandle OpenLegacyUninstallPath(string path, string root, bool directory,
+        IReadOnlySet<string> directories)
+    {
+        CheckUninstallMount(root, path, directory);
+        if (HasProtectedComponent(path)) throw new BoundaryException("보호 폴더를 보존합니다.");
+        if (directory) return OpenLinuxDirectory(path, rejectMountedLeaf: true, legacyDirectories: directories);
+        using var parent = OpenLinuxDirectory(Path.GetDirectoryName(path)!, rejectMountedLeaf: true,
+            legacyDirectories: directories);
+        var file = OpenAt(parent, Path.GetFileName(path), NonBlocking);
+        try
+        {
+            var stamp = LinuxFileAccess.InspectSnapshot(file);
+            if (LinuxMountId(parent) != LinuxMountId(file) || stamp.Identity.Uid != LinuxFileAccess.EffectiveUserId ||
+                (stamp.Identity.Mode & 0xf000) != 0x8000 || stamp.Links != 1)
+                throw new BoundaryException("파일 소유자, 링크 또는 마운트를 확인하세요.");
+            return file;
+        }
+        catch { file.Dispose(); throw; }
+    }
 
     private static bool CheckOrDeleteUninstallFile(UninstallFile approved, bool delete)
     {
@@ -64,9 +122,10 @@ internal static partial class LogFileCleanup
     }
 
     private static UninstallFile ReadUninstallFile(DirectoryBinding directory, Microsoft.Win32.SafeHandles.SafeFileHandle file,
-        string path, bool verifiedSlot, string? mountRoot, bool currentOwnerOnly)
+        string path, bool verifiedSlot, string? mountRoot, bool currentOwnerOnly, Func<string, SafeFileHandle, Item>? proof = null)
     {
-        var before = directory.Read(path, file);
+        proof ??= directory.Read;
+        var before = proof(path, file);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
@@ -83,7 +142,7 @@ internal static partial class LogFileCleanup
         }
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
         var digest = Convert.ToHexString(hash.GetHashAndReset());
-        if (directory.Read(path, file) != before) throw new IOException("파일이 바뀌었습니다.");
+        if (proof(path, file) != before) throw new IOException("파일이 바뀌었습니다.");
         return new(path, before.Bytes, Identity(before), digest, verifiedSlot, mountRoot, currentOwnerOnly, before.FileId);
     }
 

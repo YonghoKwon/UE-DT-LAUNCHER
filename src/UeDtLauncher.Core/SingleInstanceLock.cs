@@ -28,8 +28,19 @@ public sealed class SingleInstanceLock : IDisposable
         try
         {
             var directory = Path.GetDirectoryName(Path.GetFullPath(lockPath));
-            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            var stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1, FileOptions.None);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                if (OperatingSystem.IsLinux())
+                    LinuxFileAccess.CreatePrivateDirectory(directory);
+                else Directory.CreateDirectory(directory);
+            }
+            var stream = OperatingSystem.IsLinux()
+                ? new FileStream(lockPath, new FileStreamOptions
+                {
+                    Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None, BufferSize = 1,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                })
+                : new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1, FileOptions.None);
             acquired = new SingleInstanceLock(stream);
             return true;
         }

@@ -196,22 +196,29 @@ internal sealed partial class PortableUninstall
             lockPaths.Add(Path.Combine(stateRoot, name));
         foreach (var name in new[] { config.ClientProfile + ".lock", config.ClientProfile + ".session.lock" })
             removableLocks.Add(Path.Combine(stateRoot, name));
-        var state = update.ReadState();
-        if (state.Trial is not null || state.Pending is not null)
-            Block(stateRoot, "자체 업데이트가 끝나지 않았습니다. 정상 시작과 업데이트를 완료한 뒤 다시 시도하세요.");
-
         var otherProfile = config.ClientProfile == "developer" ? "general" : "developer";
         var otherState = Path.Combine(stateRoot, otherProfile + ".json");
         var shared = PortableUninstallFiles.Attributes(otherState).HasValue ||
             (OperatingSystem.IsWindows()
                 ? registrations.SharesWindowsLauncherStorage(executable, windowsAccount ?? WindowsUninstallAccount.Current())
                 : registrations.Unknown.Count != 0 || registrations.OtherCount != 0);
+        Func<string, long, string>? legacyReader = null;
+        if (OperatingSystem.IsLinux() && planLegacyModes && !shared)
+        {
+            legacyUpdate = new(root);
+            legacyUpdate.AllowDirectory(stateRoot);
+            legacyReader = legacyUpdate.ReadDocument;
+        }
+        var state = update.ReadState(legacyReader);
+        if (state.Trial is not null || state.Pending is not null)
+            Block(stateRoot, "자체 업데이트가 끝나지 않았습니다. 정상 시작과 업데이트를 완료한 뒤 다시 시도하세요.");
         var slots = new[] { state.Active, state.Previous }.OfType<LauncherUpdateSlot>()
             .Concat(state.Failures?.Select(failure => failure.Slot) ?? []).Distinct();
         var resolved = slots.Any() ? Program.LoadClientConfigAsync(configuration, readOnly: true).GetAwaiter().GetResult() : null;
         foreach (var slot in slots)
         {
-            var slotRoot = Path.GetDirectoryName(update.Executable(slot))!;
+            var slotExecutable = legacyReader is null ? update.Executable(slot) : update.UninstallSlotExecutable(slot);
+            var slotRoot = Path.GetDirectoryName(slotExecutable)!;
             if (PortableUninstallFiles.Attributes(slotRoot) is null) continue;
             if (shared)
             {
@@ -220,18 +227,23 @@ internal sealed partial class PortableUninstall
             }
             try
             {
-                var inventory = update.ReadUninstallSlotManifestAsync(resolved!, slot, CancellationToken.None).GetAwaiter().GetResult();
+                if (OperatingSystem.IsLinux() && legacyUpdate is not null)
+                {
+                    legacyUpdate.AllowDirectory(Path.GetDirectoryName(slotRoot)!);
+                    legacyUpdate.AllowDirectory(slotRoot);
+                }
+                var inventory = update.ReadUninstallSlotManifestAsync(resolved!, slot, CancellationToken.None, legacyReader).GetAwaiter().GetResult();
                 foreach (var file in inventory.Manifest.Files)
                 {
                     var path = SafePath.ResolveInside(slotRoot, file.Path);
                     FileEntry(path, "서명된 런처 업데이트 슬롯 파일", order:
-                        Paths.Equals(path, update.Executable(slot)) ? 85 : 45, digest: file.Sha256,
-                        cleanupRoot: slotRoot, verifiedSlot: true);
+                        Paths.Equals(path, slotExecutable) ? 85 : 45, digest: file.Sha256,
+                        cleanupRoot: slotRoot, verifiedSlot: true, legacyUpdateFile: true);
                 }
                 FileEntry(Path.Combine(slotRoot, "manifest.json"), "런처 업데이트 슬롯의 서명된 목록",
-                    order: 88, digest: slot.ManifestHash, cleanupRoot: slotRoot, verifiedSlot: true);
+                    order: 88, digest: slot.ManifestHash, cleanupRoot: slotRoot, verifiedSlot: true, legacyUpdateFile: true);
                 FileEntry(Path.Combine(slotRoot, "manifest.sig"), "런처 업데이트 슬롯의 서명",
-                    order: 88, digest: inventory.SignatureSha256, cleanupRoot: slotRoot, verifiedSlot: true);
+                    order: 88, digest: inventory.SignatureSha256, cleanupRoot: slotRoot, verifiedSlot: true, legacyUpdateFile: true);
                 Enumerate(slotRoot, 0, path => Keep(path, Unverified, needsLauncherFileReview: true), launcherFiles: true);
                 cleanupDirectories[Path.Combine(root, PortableLauncherUpdate.VersionsDirectory)] = true;
             }
@@ -250,14 +262,16 @@ internal sealed partial class PortableUninstall
         foreach (var attempt in new[] { state.AcceptedAttempt, state.PreviousAcceptedAttempt }.OfType<string>().Distinct())
             foreach (var suffix in new[] { ".health", ".confirmed", ".window" })
                 FileEntry(Path.Combine(stateRoot, attempt + suffix), "선택한 에디션의 런처 전환 기록",
-                    order: 88, cleanupRoot: stateRoot);
+                    order: 88, cleanupRoot: stateRoot, legacyUpdateFile: true);
         var freshness = Path.Combine(stateRoot, config.ClientProfile);
+        if (OperatingSystem.IsLinux()) legacyUpdate?.AllowDirectory(freshness);
         if (Directory.Exists(freshness)) cleanupDirectories[freshness] = true;
-        FileEntry(Path.Combine(freshness, "catalog-trust.json"), "런처 업데이트 카탈로그 상태", order: 88, cleanupRoot: freshness);
+        FileEntry(Path.Combine(freshness, "catalog-trust.json"), "런처 업데이트 카탈로그 상태", order: 88, cleanupRoot: freshness,
+            legacyUpdateFile: true);
         var freshnessLock = Path.Combine(freshness, "catalog-trust.lock");
         lockPaths.Add(freshnessLock);
         removableLocks.UnionWith([freshnessLock, Path.Combine(stateRoot, "storage.lock")]);
-        FileEntry(profileState, "선택한 에디션의 런처 업데이트 상태", order: 88, cleanupRoot: stateRoot);
+        FileEntry(profileState, "선택한 에디션의 런처 업데이트 상태", order: 88, cleanupRoot: stateRoot, legacyUpdateFile: true);
         ReadLauncherTransfer(update.ExecutableName);
     }
 
@@ -271,12 +285,20 @@ internal sealed partial class PortableUninstall
         if (!payload.Contains(executableName, StringComparer.Ordinal)) return;
         var names = payload.Concat(payload.Select(file => file + ".validator")).Append("manifest.json").Append("manifest.sig")
             .ToHashSet(Paths);
+        if (OperatingSystem.IsLinux() && legacyUpdate is not null && Directory.Exists(cache))
+        {
+            legacyUpdate.AllowDirectory(Path.GetDirectoryName(prefix)!);
+            legacyUpdate.AllowDirectory(prefix);
+            legacyUpdate.AllowDirectory(cache);
+        }
         Enumerate(cache, 0, path =>
         {
             if (!IsSha256(Path.GetFileName(path))) { Keep(path, Unverified, needsLauncherFileReview: true); return; }
+            if (OperatingSystem.IsLinux()) legacyUpdate?.AllowDirectory(path);
             Enumerate(path, 0, file =>
             {
-                if (names.Contains(Path.GetFileName(file))) FileEntry(file, "선택한 에디션의 전용 업데이트 전송 캐시", cleanupRoot: prefix);
+                if (names.Contains(Path.GetFileName(file))) FileEntry(file, "선택한 에디션의 전용 업데이트 전송 캐시", cleanupRoot: prefix,
+                    legacyUpdateFile: true);
                 else Keep(file, Unverified, needsLauncherFileReview: true);
             }, launcherFiles: true);
             cleanupDirectories[path] = true;
@@ -323,12 +345,14 @@ internal sealed partial class PortableUninstall
         var home = OperatingSystem.IsLinux() ? LinuxFileAccess.AccountHome() :
             windowsAccount?.VerificationRoot ?? windowsAccount?.ReceiptRoot ??
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var verificationRoot = OperatingSystem.IsLinux() ? Path.Combine(home, "uedt-update-logs") : home;
-        Enumerate(verificationRoot, 0, path =>
-        {
-            if (Regex.IsMatch(Path.GetFileName(path), @"\Auedt-update-[0-9a-f]{32}\z", RegexOptions.IgnoreCase))
-                AddLog(Path.Combine(path, "verify.log"), support: true, attributable: false);
-        });
+        var verificationRoots = OperatingSystem.IsLinux()
+            ? new[] { Path.Combine(home, "uedt-update-logs"), Path.Combine(home, "uedt-private-update-logs") } : [home];
+        foreach (var verificationRoot in verificationRoots)
+            Enumerate(verificationRoot, 0, path =>
+            {
+                if (Regex.IsMatch(Path.GetFileName(path), @"\Auedt-update-[0-9a-f]{32}\z", RegexOptions.IgnoreCase))
+                    AddLog(Path.Combine(path, "verify.log"), support: true, attributable: false);
+            });
         if (OperatingSystem.IsLinux())
         {
             foreach (var path in Directory.EnumerateFiles("/tmp", "uedt-*.log"))

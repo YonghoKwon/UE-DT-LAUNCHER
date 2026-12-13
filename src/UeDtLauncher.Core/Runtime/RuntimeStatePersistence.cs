@@ -43,12 +43,19 @@ internal static class RuntimeStatePersistence
         LauncherSlotPaths.CheckWrite(path);
         path=Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
+        if (OperatingSystem.IsLinux())
+            LinuxFileAccess.CreatePrivateDirectory(directory);
+        else Directory.CreateDirectory(directory);
         var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
             Boundary.Value?.Invoke(path,"write");
-            using(var file=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.WriteThrough
+            };
+            if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var file = new FileStream(temporary, options))
             {
                 JsonSerializer.Serialize(file,value,JsonFiles.Options);
                 Boundary.Value?.Invoke(path,"flush"); file.Flush(true);

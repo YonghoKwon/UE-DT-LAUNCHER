@@ -24,7 +24,7 @@ internal sealed record UninstallPlan(string Configuration, string Executable, st
 }
 
 internal sealed partial class PortableUninstall(string configuration, string executable, UninstallOptions options,
-    WindowsUninstallAccount? windowsAccount = null)
+    WindowsUninstallAccount? windowsAccount = null, bool planLegacyModes = true)
 {
     private static StringComparer Paths => SafePath.FileSystemComparer;
     private const string Unverified = "파일 소유 또는 참조 경로를 확인할 수 없습니다.";
@@ -37,6 +37,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     private readonly Dictionary<string, (string Identity, string? MountRoot)> cleanupIdentities = new(Paths);
     private readonly UninstallRegistrations registrations = new(configuration, Path.GetDirectoryName(executable)!, windowsAccount);
     private LauncherConfig config = null!;
+    private LegacyLinuxUpdate? legacyUpdate;
 
     internal UninstallPlan Read(CancellationToken token)
     {
@@ -74,8 +75,17 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         foreach (var path in lockPaths)
         {
             var removeExisting = removableLocks.Contains(path);
-            if (removeExisting || PortableUninstallFiles.Attributes(path) is null)
-                entries[path] = new(path, "제거가 끝난 뒤 정리할 전용 잠금 파일", 0, true) { Kind = "lock" };
+            try
+            {
+                var exists = PortableUninstallFiles.Attributes(path).HasValue;
+                if (OperatingSystem.IsLinux() && legacyUpdate is not null && removeExisting && exists &&
+                    legacyUpdate.Directories.Contains(Path.GetDirectoryName(path)!))
+                    legacyUpdate.RecordFile(path, requireEmpty: true);
+                if (removeExisting || !exists)
+                    entries[path] = new(path, "제거가 끝난 뒤 정리할 전용 잠금 파일", 0, true) { Kind = "lock" };
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+            { Block(path, "제거 잠금 파일의 소유자, 링크 또는 접근 권한을 확인하세요."); }
         }
         foreach (var link in registrations.Shortcuts)
         {
@@ -88,7 +98,14 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             try
             {
                 var mountRoot = MountRootFor(path);
-                cleanupIdentities.Add(path, (PortableUninstallFiles.DirectoryIdentity(path, mountRoot), mountRoot));
+                string identity;
+                if (OperatingSystem.IsLinux() && legacyUpdate?.Directories.Contains(path) == true)
+                {
+                    using var handle = legacyUpdate.Open(path, directory: true);
+                    identity = LinuxFileAccess.Inspect(handle).ToString();
+                }
+                else identity = PortableUninstallFiles.DirectoryIdentity(path, mountRoot);
+                cleanupIdentities.Add(path, (identity, mountRoot));
                 entries[path] = new(path, "정리한 뒤 비어 있으면 폴더 제거", null, true) { Kind = "empty-directory" };
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
@@ -124,6 +141,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             Files = sorted.Where(entry => entry.Kind != "lock").Select(entry =>
                 new { entry.Path, entry.Kind, entry.Reason, entry.Bytes, entry.Remove, entry.File, entry.Order }),
             Blocks = blocks.ToArray(), Locks = lockPaths.Order(Paths),
+            LegacyModes = OperatingSystem.IsLinux() ? legacyUpdate?.ConfirmationEvidence() : null,
             Directories = cleanupIdentities.OrderBy(pair => pair.Key, Paths)
                 .Select(pair => new { Path = pair.Key, pair.Value.Identity, pair.Value.MountRoot })
         };
@@ -213,7 +231,19 @@ internal sealed partial class PortableUninstall(string configuration, string exe
 
         var manifestPath = Path.Combine(metadata, "installed-manifest.json");
         var statePath = Path.Combine(metadata, "install-state.json");
-        var manifestEvidence = LogFileCleanup.ReadUninstallFile(manifestPath);
+        UninstallFile manifestEvidence;
+        UninstallFile? stateEvidence = null;
+        try
+        {
+            manifestEvidence = LogFileCleanup.ReadUninstallFile(manifestPath);
+            if (app.Simple) stateEvidence = LogFileCleanup.ReadUninstallFile(statePath);
+        }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsLinux())
+        {
+            Keep(app.Path, "설치 목록 또는 상태 파일의 소유자나 권한을 확인할 수 없어 앱을 남깁니다. " + metadata, app.Bytes);
+            Keep(metadata, "3D 앱 설치·실행 기록");
+            return;
+        }
         using var stateInput = UninstallRegistrations.Open(statePath);
         var state = JsonSerializer.Deserialize<InstallState>(stateInput, JsonFiles.Options);
         if (state?.ManifestSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit))
@@ -222,9 +252,8 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         {
             using var markerInput = UninstallRegistrations.Open(Path.Combine(metadata, "identity.json"));
             var marker = JsonSerializer.Deserialize<SimpleInstallLayout.Installation>(markerInput, JsonFiles.Options);
-            var stateEvidence = LogFileCleanup.ReadUninstallFile(statePath);
             if (!string.Equals(marker?.ManifestSha256, manifestEvidence.Sha256, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(marker?.StateSha256, stateEvidence.Sha256, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(marker?.StateSha256, stateEvidence!.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("단순 설치 기록의 파일 목록이 일치하지 않습니다.");
         }
         using var manifestInput = UninstallRegistrations.Open(manifestPath);
@@ -351,7 +380,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
     private string Resolve(string path) => LauncherPaths.ResolveConfigRelative(configuration, path);
 
     private void FileEntry(string path, string reason, int order = 0, string? digest = null, string? cleanupRoot = null,
-        bool verifiedSlot = false, bool currentOwnerOnly = false, bool launcherFiles = true)
+        bool verifiedSlot = false, bool currentOwnerOnly = false, bool launcherFiles = true, bool legacyUpdateFile = false)
     {
         try
         {
@@ -361,12 +390,16 @@ internal sealed partial class PortableUninstall(string configuration, string exe
                 Keep(path, "다른 런처 업데이트 슬롯의 파일");
                 return;
             }
-            var file = LogFileCleanup.ReadUninstallFile(path, verifiedSlot, MountRootFor(path, cleanupRoot), currentOwnerOnly);
+            var mountRoot = MountRootFor(path, cleanupRoot);
+            var file = OperatingSystem.IsLinux() && legacyUpdateFile && legacyUpdate is not null
+                ? LogFileCleanup.ReadLegacyUninstallFile(path, verifiedSlot, mountRoot!, legacyUpdate.Directories)
+                : LogFileCleanup.ReadUninstallFile(path, verifiedSlot, mountRoot, currentOwnerOnly);
             if (digest is not null && !string.Equals(digest, file.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 Keep(path, "제품 기록과 내용이 달라 보존합니다.", file.Bytes, needsLauncherFileReview: launcherFiles);
                 return;
             }
+            if (OperatingSystem.IsLinux() && legacyUpdateFile) legacyUpdate?.RecordFile(path, file);
             entries[path] = Entry(file, reason, order);
             for (var dir = Path.GetDirectoryName(path); cleanupRoot is not null && dir is not null &&
                 (Paths.Equals(dir, cleanupRoot) || SafePath.IsInside(cleanupRoot, dir, SafePath.FileSystemComparison));

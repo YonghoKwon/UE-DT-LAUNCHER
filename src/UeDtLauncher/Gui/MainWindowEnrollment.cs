@@ -320,7 +320,9 @@ public sealed partial class MainWindow
                 if (firstLaunch && OperatingSystem.IsWindows())
                     WindowsFirstLaunch.ValidateLocation(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!);
                 var result = await EnrollmentWizard.FinishAsync(profilePath, sessionPath, output, displayedProfile,
-                    firstLaunch ? _ => new EnrollmentShortcuts(null) : finishShortcuts, displayedRequest.RequestSha256);
+                    firstLaunch ? _ => new EnrollmentShortcuts(null) : finishShortcuts ??
+                        (path => EnrollmentWizard.CompleteWindowsShortcuts(path, disambiguateRegistration: true)),
+                    displayedRequest.RequestSha256);
                 confirmed = result.Confirmed;
                 if (confirmed)
                 {

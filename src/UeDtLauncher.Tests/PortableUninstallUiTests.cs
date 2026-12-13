@@ -960,8 +960,9 @@ public sealed class PortableUninstallUiTests
                 using System.Diagnostics;
                 using System.IO;
                 using System.Text;
+                using System.Threading;
                 class Probe {
-                    static void Main(string[] args) {
+                    static int Main(string[] args) {
                         var outPath = Environment.GetEnvironmentVariable("UEDT_CMD_PROBE_OUT");
                         var lines = new[] {
                             typeof(Probe).Assembly.Location,
@@ -972,6 +973,11 @@ public sealed class PortableUninstallUiTests
                         var temporary = outPath + ".tmp";
                         File.WriteAllLines(temporary, lines, Encoding.UTF8);
                         File.Move(temporary, outPath);
+                        // Keep this probe alive until the test holds its process handle.
+                        var wait = Stopwatch.StartNew();
+                        while (!File.Exists(outPath + ".release") && wait.ElapsedMilliseconds < 20000)
+                            Thread.Sleep(20);
+                        return File.Exists(outPath + ".release") ? 0 : 1;
                     }
                 }
                 """, Encoding.UTF8);
@@ -1008,18 +1014,30 @@ public sealed class PortableUninstallUiTests
                     Assert.True(File.Exists(outFile), $"Stub {exeName} was not launched by uninstall-launcher.cmd.");
                     var lines = File.ReadAllLines(outFile, Encoding.UTF8);
                     Assert.Equal(4, lines.Length);
-                    Process? probe;
-                    try { probe = Process.GetProcessById(int.Parse(lines[3], System.Globalization.CultureInfo.InvariantCulture)); }
-                    catch (ArgumentException) { probe = null; } // The WinExe already exited.
-                    using (probe)
-                        Assert.True(probe is null || probe.WaitForExit(10_000), $"Stub {exeName} did not exit.");
+                    using var probe = Process.GetProcessById(int.Parse(lines[3], System.Globalization.CultureInfo.InvariantCulture));
+                    _ = probe.SafeHandle;
+                    File.WriteAllText(outFile + ".release", "");
+                    Assert.True(probe.WaitForExit(10_000), $"Stub {exeName} did not exit.");
+                    Assert.Equal(0, probe.ExitCode);
                     Assert.Equal(Path.GetFullPath(targetExe), Path.GetFullPath(lines[0]), StringComparer.OrdinalIgnoreCase);
                     Assert.DoesNotContain(trickyDir, lines[1], StringComparison.OrdinalIgnoreCase);
                     Assert.Equal("--uninstall-ui", lines[2]);
                 }
                 finally
                 {
-                    if (File.Exists(targetExe)) File.Delete(targetExe);
+                    // Also release the probe if an assertion failed before the handshake.
+                    if (!File.Exists(outFile + ".release")) File.WriteAllText(outFile + ".release", "");
+                }
+                // Both cmd.exe and its only child have exited and their handles are disposed.
+                var deletion = Stopwatch.StartNew();
+                while (true)
+                {
+                    try { File.Delete(targetExe); break; }
+                    catch (Exception error) when (error.HResult is unchecked((int)0x80070005) or unchecked((int)0x80070020)
+                        && deletion.Elapsed < TimeSpan.FromSeconds(3))
+                    {
+                        Thread.Sleep(50);
+                    }
                 }
             }
         }

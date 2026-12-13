@@ -451,7 +451,7 @@ internal static class EnrollmentWizard
         var layout = DeviceCredentials.StorageLayout("portable");
         var publishKey = confirmed && credential != session.Bundle.ClientId;
         if (publishKey) DeviceCredentials.PublishEnrollmentKey(credential, session.Bundle.ClientId, layout);
-        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, ConfigurationPath = configurationPath,
+        await JsonFiles.WritePrivateAsync(reportPath, new { ConfigurationSha256 = owner, ConfigurationPath = configurationPath,
             PcName = session.Bundle.ClientId, RequestSha256 = requestSha256,
             Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
         EnrollmentShortcuts? shortcuts = null;
@@ -526,21 +526,40 @@ internal static class EnrollmentWizard
     }
 
     internal static EnrollmentShortcuts CompleteWindowsShortcuts(string configurationPath,
-        Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null, bool switchProfile = false)
+        Func<string, LauncherShortcutsResult>? create = null, string? diagnosticRoot = null, bool switchProfile = false,
+        bool disambiguateRegistration = false, (string Executable, string Desktop, string Programs)? locations = null)
     {
         LauncherShortcutsResult result;
-        try { result = create?.Invoke(configurationPath) ?? Program.CreateEditionShortcuts(configurationPath, switchProfile); }
+        try
+        {
+            result = locations is { } paths && OperatingSystem.IsWindows()
+                ? WindowsIntegration.CreateLauncherShortcuts(configurationPath, paths.Executable, paths.Desktop, paths.Programs,
+                    switchProfile, disambiguateRegistration: disambiguateRegistration)
+                : create?.Invoke(configurationPath) ??
+                    Program.CreateEditionShortcuts(configurationPath, switchProfile, disambiguateRegistration: disambiguateRegistration);
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
             NotSupportedException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
         {
             result = new([], [new("launcher", "storage-failed")]);
         }
 
-        if (result.Failures.Count == 0) return new(null);
+        if (result.Failures.Count == 0 && result.PreservedPaths.Count == 0) return new(null);
         using var notice = new StringWriter();
-        notice.WriteLine("등록을 완료했습니다. 만들지 못한 바로가기가 있습니다.");
-        Program.WriteShortcutFailures(result.Failures, notice, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
-        notice.WriteLine("문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다.");
+        notice.WriteLine("등록을 완료했습니다.");
+        foreach (var original in result.PreservedPaths.Values)
+        {
+            notice.WriteLine("기존 바로가기 유지 · " + original);
+            var newPath = result.Paths.FirstOrDefault(path =>
+                SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(original)));
+            if (newPath is not null) notice.WriteLine("새 바로가기 · " + newPath);
+        }
+        if (result.Failures.Count != 0)
+        {
+            notice.WriteLine("만들지 못한 바로가기가 있습니다.");
+            Program.WriteShortcutFailures(result.Failures, notice, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
+            notice.WriteLine("문제를 해결한 뒤 shortcuts create --config <런처 설정 파일>로 다시 만들 수 있습니다.");
+        }
         return new(notice.ToString().TrimEnd());
     }
 
@@ -608,7 +627,7 @@ internal static class EnrollmentWizard
     {
         if (!File.Exists(path))
         {
-            try { await JsonFiles.WriteBytesAsync(path, bytes, overwrite: false); return; }
+            try { await JsonFiles.WriteBytesAsync(path, bytes, overwrite: false, privateOnLinux: true); return; }
             catch (IOException) when (File.Exists(path)) { }
         }
         await RequireSameBytesAsync(path, bytes);

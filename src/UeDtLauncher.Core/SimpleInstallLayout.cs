@@ -183,7 +183,9 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
     {
         var directory = Path.Combine(staged.InstallDir, Metadata);
         SimpleFolderSwap.RequireAbsent(directory, trustedRoot);
-        Directory.CreateDirectory(directory);
+        if (OperatingSystem.IsLinux())
+            LinuxFileAccess.CreatePrivateDirectory(directory);
+        else Directory.CreateDirectory(directory);
         var manifestFile = WriteMetadata("installed-manifest.json", System.Text.Encoding.UTF8.GetBytes(signedManifest));
         var stateFile = WriteMetadata("install-state.json", JsonSerializer.SerializeToUtf8Bytes(state, JsonFiles.Options));
         var installation = new Installation(attempt, Generation, staged.SelectedRelease!, DateTimeOffset.UtcNow.ToString("O"),
@@ -199,7 +201,9 @@ internal sealed partial record SimpleInstallLayout(string Root, string Generatio
         {
             var relative = $"{Metadata}/{name}";
             var path = SafePath.ResolveInsideChecked(staged.InstallDir, relative);
-            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using var output = new FileStream(path, options);
             output.Write(bytes);
             output.Flush(flushToDisk: true);
             var sha = Convert.ToHexString(SHA256.HashData(bytes));

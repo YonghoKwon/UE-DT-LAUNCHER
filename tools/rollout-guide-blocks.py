@@ -295,6 +295,200 @@ def active_query(version, hashes):
 """.format(shlex.quote(version), general, developer, LINUX_APPROVED_SLOT))
 
 
+LINUX_LEGACY_UPDATE_DIRECTORY = """import json, os, re, stat, sys
+from pathlib import Path
+launcher, configuration = sys.argv[1:]
+root = os.path.dirname(launcher)
+profile = 'developer' if sys.argv[1].endswith('.Developer') else 'general'
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+repairs = []
+unowned = set()
+
+def object_setting(value):
+    if not isinstance(value, dict):
+        raise ValueError('expected a settings object')
+    return value
+
+def properties(value):
+    return {key.lower(): setting for key, setting in object_setting(value).items()}
+
+def json_object(items):
+    result = {}
+    for key, value in items:
+        result.pop(key, None)
+        result[key] = value
+    return result
+
+def stored_install_path(field, value):
+    if not isinstance(value, str) or not os.path.isabs(value):
+        sys.exit(configuration + ': ' + field + '의 절대 설치 경로를 확인하세요.')
+    return value
+
+def invalid_json_constant(value):
+    raise ValueError('invalid JSON constant: ' + value)
+
+def paths(settings):
+    for key, default in (('installDir', 'app'), ('stateRootDir', '.state'), ('logDir', 'logs')):
+        yield key, settings.get(key.lower(), default), True
+    for key in ('catalogPublicKeyPath', 'manifestPublicKeyPath'):
+        yield key, settings.get(key.lower()), False
+    self_update = settings.get('selfupdate')
+    if self_update is not None:
+        yield 'selfUpdate.installDir', properties(self_update).get('installdir', 'launcher-update'), True
+    security = settings.get('security', {})
+    security = properties(security)
+    yield 'security.customCaCertificatePath', security.get('customcacertificatepath'), False
+    keys = security.get('trustedsigningkeys', [])
+    if not isinstance(keys, list):
+        raise ValueError('expected a signing key list')
+    for key in keys:
+        yield 'trustedSigningKeys.publicKeyPath', properties(key).get('publickeypath'), True
+    locations = settings.get('portableinstalllocations')
+    if locations is not None:
+        field = 'portableInstallLocations.installDirectory'
+        for location in object_setting(locations).values():
+            yield field, stored_install_path(field, properties(location).get('installdirectory')), True
+    layouts = settings.get('portableinstalllayouts')
+    if layouts is not None:
+        field = 'portableInstallLayouts'
+        for directory in object_setting(layouts).values():
+            yield field, stored_install_path(field, directory), True
+
+def fingerprint(info):
+    return identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+def check_configuration():
+    scopes = [os.path.join(root, name) for name in ('launcher-update-state', 'launcher-versions', 'staging/launcher')]
+    try:
+        fd = os.open(configuration, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding='utf-8-sig') as stream:
+            before = os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.geteuid() or
+                    before.st_mode & 0o022):
+                raise ValueError('unsafe settings file')
+            settings = properties(json.load(stream, object_pairs_hook=json_object, parse_constant=invalid_json_constant))
+            if fingerprint(os.fstat(fd)) != fingerprint(before):
+                raise ValueError('settings changed while reading')
+        for field, value, required in [('config', configuration, True), *paths(settings)]:
+            if not required and (value is None or isinstance(value, str) and not value.strip()):
+                continue
+            if (not isinstance(value, str) or not value.strip() or
+                    any(ord(char) < 32 or ord(char) == 127 for char in value)):
+                sys.exit(configuration + ': ' + field + ' 설정 경로를 확인하세요.')
+            absolute = os.path.join(os.path.dirname(configuration), value)
+            for candidate in (os.path.normpath(absolute), str(Path(absolute).resolve())):
+                for scope in scopes:
+                    if os.path.commonpath((candidate, scope)) in (candidate, scope):
+                        sys.exit(configuration + ': ' + field + ' 경로 ' + candidate + ' · 런처 업데이트 폴더와 겹칩니다. ' + scope)
+        return fingerprint(before)
+    except (OSError, ValueError, RuntimeError):
+        sys.exit(configuration + ': 런처 설정 JSON 또는 설정 경로를 확인하세요.')
+
+def mount(descriptor):
+    with open('/proc/self/fdinfo/' + str(descriptor)) as info:
+        return next(line for line in info if line.startswith('mnt_id:'))
+
+def identity(entry):
+    return entry.st_dev, entry.st_ino, entry.st_uid, entry.st_gid, entry.st_mode
+
+def inspect(parent, name, path, children=None):
+    try:
+        observed = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except OSError:
+        return None
+    writable = observed.st_mode & 0o022
+    try:
+        directory = os.open(name, flags, dir_fd=parent)
+    except OSError:
+        if writable:
+            sys.exit(path + ': 런처 업데이트 폴더의 링크 또는 접근 권한을 확인하세요.')
+        return None
+    try:
+        bound = os.fstat(directory)
+        mode = stat.S_IMODE(bound.st_mode)
+        if identity(bound) != identity(observed) or mount(anchor) != mount(directory):
+            if writable or mode & 0o022:
+                sys.exit(path + ': 런처 업데이트 폴더의 신원과 마운트를 확인하세요.')
+            os.close(directory)
+            return None
+        if bound.st_uid != os.geteuid() or parent in unowned:
+            unowned.add(directory)
+        if mode & 0o022:
+            if directory in unowned:
+                sys.exit(path + ': 현재 계정이 소유한 런처 업데이트 폴더인지 확인하세요.')
+            if children is not None and any(not children.fullmatch(item) for item in os.listdir(directory)):
+                sys.exit(path + ': 런처 전용 경로인지 확인할 수 없는 파일이 있습니다.')
+            repairs.append((parent, name, directory, path, identity(bound), mode))
+    except (OSError, StopIteration):
+        if writable:
+            sys.exit(path + ': 런처 업데이트 폴더의 마운트 또는 접근 권한을 확인하세요.')
+        os.close(directory)
+        return None
+    return directory
+
+def entries(directory, path):
+    try:
+        return sorted(os.listdir(directory))
+    except OSError:
+        if any(bound_path == path for _, _, _, bound_path, _, _ in repairs):
+            sys.exit(path + ': 런처 업데이트 폴더의 접근 권한을 확인하세요.')
+        return []
+
+try:
+    anchor = os.open(root, flags)
+except OSError:
+    sys.exit(0)
+state_path = os.path.join(root, 'launcher-update-state')
+state = inspect(anchor, 'launcher-update-state', state_path)
+if state is not None:
+    inspect(state, profile, os.path.join(state_path, profile))
+
+versions_path = os.path.join(root, 'launcher-versions')
+slot = re.compile(r'[0-9]+[.][0-9]+[.][0-9]+-[a-fA-F0-9]{64}')
+versions = inspect(anchor, 'launcher-versions', versions_path, slot)
+if versions is not None:
+    for name in entries(versions, versions_path):
+        if slot.fullmatch(name):
+            inspect(versions, name, os.path.join(versions_path, name))
+
+staging_path = os.path.join(root, 'staging')
+if os.path.lexists(os.path.join(staging_path, 'launcher')):
+    staging = inspect(anchor, 'staging', staging_path, re.compile('launcher'))
+    transfer_path = os.path.join(staging_path, 'launcher')
+    cache_name = 'transfer-linux-x64-' + profile
+    transfer = inspect(staging, 'launcher', transfer_path, re.compile(re.escape(cache_name))) if staging is not None else None
+    cache_path = os.path.join(transfer_path, cache_name)
+    digest = re.compile(r'[a-fA-F0-9]{64}')
+    cache = inspect(transfer, cache_name, cache_path, digest) if transfer is not None else None
+    if cache is not None:
+        for name in entries(cache, cache_path):
+            if digest.fullmatch(name):
+                inspect(cache, name, os.path.join(cache_path, name))
+
+changed = []
+if not repairs:
+    sys.exit(0)
+approved_configuration = check_configuration()
+try:
+    if fingerprint(os.stat(configuration, follow_symlinks=False)) != approved_configuration:
+        raise OSError('settings changed')
+except OSError:
+    sys.exit(configuration + ': 런처 설정이 바뀌었습니다. 설정을 확인한 뒤 다시 실행하세요.')
+try:
+    for parent, name, directory, path, bound, mode in repairs:
+        if identity(os.stat(name, dir_fd=parent, follow_symlinks=False)) != bound:
+            raise OSError('directory changed')
+        os.fchmod(directory, mode & ~0o022)
+        changed.append((directory, mode))
+except OSError:
+    for directory, mode in reversed(changed):
+        os.fchmod(directory, mode)
+    sys.exit(path + ': 런처 업데이트 폴더를 안전하게 변경할 수 없습니다.')
+for _, _, _, path, _, _ in repairs:
+    print('런처 업데이트 폴더 쓰기 권한 정리: ' + path)
+"""
+
+
 def linux_update(version, commit, hashes=None):
     query = active_query(version, hashes)
     lookup = query + ' 2>>"$log"' if hashes is None else '{\n' + query + '  } 2>>"$log"'
@@ -315,6 +509,10 @@ def linux_update(version, commit, hashes=None):
     *) uedt_error launcher 1 - '기본 런처 파일 이름을 확인하세요.'; exit 1 ;;
   esac
   log=$(mktemp -- "$HOME/uedt-linux-update.XXXXXXXX.log") || {{ uedt_error log 1 - '홈의 로그 쓰기 권한을 확인하세요.'; exit 1; }}
+  uedt_run update-permissions python3 -I -B - "$launcher" "$config" <<'UEDT_UPDATE_PERMISSIONS'
+{}UEDT_UPDATE_PERMISSIONS
+  rc=$?
+  if (( rc != 0 )); then exit "$rc"; fi
   for stage in run1 run2; do
     "$launcher" run --no-launch --config "$config" 2>&1 | tee -a -- "$log"
     statuses=("${{PIPESTATUS[@]}}")
@@ -355,7 +553,7 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
     uedt_error "$stage" "$rc" "$log"
   fi
   exit "$rc"
-)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, lookup,
+)""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, LINUX_LEGACY_UPDATE_DIRECTORY, lookup,
             version, commit, version, commit))
 
 

@@ -155,7 +155,9 @@ jobs:
         shell: bash
         run: |
           work="$(mktemp -d)"
-          python3 tools/test-portable-uninstall.py --work "$work/uninstall" --launcher publish/linux-x64/UeDtLauncher --server publish/distribution-server/UeDtLauncher.DistributionServer
+          for mask in 0002 0077; do
+            (umask "$mask"; python3 tools/test-portable-uninstall.py --work "$work/uninstall-$mask" --launcher publish/linux-x64/UeDtLauncher --server publish/distribution-server/UeDtLauncher.DistributionServer)
+          done
 
       - name: Publish Windows distribution server for promotion proof
         if: runner.os == 'Windows'

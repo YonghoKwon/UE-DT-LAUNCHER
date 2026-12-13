@@ -93,9 +93,37 @@ public static class LinuxFileAccess
     internal static bool CanWriteDirectory(string path) => access(path, 3) == 0; // W_OK | X_OK
     internal static uint EffectiveUserId => geteuid();
 
+    internal static void CreatePrivateDirectory(string path)
+    {
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        var missing = new Stack<string>();
+        for (var directory = Path.GetFullPath(path); !Directory.Exists(directory);
+             directory = Path.GetDirectoryName(directory) ?? throw new DirectoryNotFoundException(path))
+            missing.Push(directory);
+        while (missing.TryPop(out var directory))
+            Directory.CreateDirectory(directory, ownerOnly);
+    }
+
     internal static void CreateDirectory(SafeFileHandle parent, string name, uint mode)
     {
         if (mkdirat(parent, name, mode) != 0) throw NativeError();
+    }
+
+    internal static void SetMode(SafeFileHandle handle, uint mode)
+    {
+        if (fchmod(handle, mode & 0xfff) != 0) throw NativeError();
+    }
+
+    internal static FileStream CreateEmptyUninstallLock(SafeFileHandle directory, string name)
+    {
+        var handle = new SafeFileHandle((IntPtr)openat(directory, name, 0x80000 | 0x20000 | 0xc0 | 2, 0x180),
+            ownsHandle: true); // O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL | O_RDWR, 0600
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            throw NativeError();
+        }
+        return new FileStream(handle, FileAccess.ReadWrite);
     }
 
     internal static void SetDirectoryInheritance(SafeFileHandle work, SafeFileHandle destination)
@@ -236,6 +264,7 @@ public static class LinuxFileAccess
 
     [DllImport("libc", SetLastError = true)] private static extern int open(string path, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int openat(SafeFileHandle directory, string name, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int openat(SafeFileHandle directory, string name, int flags, uint mode);
     [DllImport("libc")] private static extern int access(string path, int mode);
     [DllImport("libc", SetLastError = true)] private static extern int mkdirat(SafeFileHandle parent, string name, uint mode);
     [DllImport("libc", SetLastError = true)] private static extern int unlinkat(SafeFileHandle directory, string name, int flags);
