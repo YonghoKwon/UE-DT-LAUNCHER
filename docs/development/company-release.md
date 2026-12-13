@@ -169,6 +169,8 @@ $releaseInputs = @{
     PreviousServerVersion = ''
     ApprovedCommit = ''
     ApprovedCandidateSha256 = ''
+    ReleaseTitle = ''
+    ReleaseNotes = ''
     Download = ''
     Repository = 'YonghoKwon/UE-DT-LAUNCHER'
 }
@@ -184,6 +186,8 @@ function Invoke-CompanyReleaseStage($stage) {
 
 - `Checkout`은 승인 SHA의 checkout, `Candidate`는 인수한 후보의 절대 경로입니다. `Download`는 대조 결과를 남길 경로의 접두사입니다. 예를 들어 `D:\DT\release-check-01`을 입력하면 초안 대조 결과는 `D:\DT\release-check-01-Draft`에 저장됩니다. 같은 단계를 다시 실행하려면 접두사를 바꾸세요.
 - `Version`, `Tag`, `PreviousServerVersion`에는 공개 가이드 조립에 사용한 값을 넣으세요. `ApprovedCommit`과 `ApprovedCandidateSha256`은 인수 기록에서 복사하세요. 인수 검사 때는 빌드 기록의 값을 사용합니다.
+- `ReleaseTitle`에는 승인된 제목, `ReleaseNotes`에는 승인된 UTF-8 Markdown 본문 파일 경로를 넣으세요. 본문에는 주요 변경, 다운로드 표, 새 기능·개선·수정, 업그레이드 안내, 알려진 문제, 검증, 체크섬, 전체 변경 이력 링크를 넣습니다.
+- 게시 전에 제목과 본문에 회사 IP·계정·호스트·경로·키가 없는지 확인하세요. 공개 뒤 본문을 다듬을 때도 같은 항목을 확인합니다.
 
 **인수 검사**
 
@@ -201,7 +205,7 @@ Invoke-CompanyReleaseStage Verify
 Invoke-CompanyReleaseStage Draft
 ```
 
-같은 후보의 초안은 기존 자산을 내려받아 확인한 뒤 빠진 자산만 올립니다. 공개 Release, 다른 후보의 초안, 초안 없이 이미 존재하는 태그, 자산 불일치가 발견되면 멈춥니다. 태그만 만들어진 경우도 소유자에게 상태를 전달하세요. 다운로드 폴더와 오류를 보존하고 대조가 성공할 때까지 다음 단계로 가지 마세요.
+같은 후보의 초안은 기존 자산을 내려받아 확인한 뒤 빠진 자산만 올립니다. 스크립트가 새 초안 본문 끝에 붙인 `Approved candidate.json SHA-256:` 줄은 본문을 다듬을 때도 그대로 한 번만 남겨 두세요. 공개 Release, 다른 후보의 초안, 초안 없이 이미 존재하는 태그, 자산 불일치가 발견되면 멈춥니다. 태그만 만들어진 경우도 소유자에게 상태를 전달하세요. 다운로드 폴더와 오류를 보존하고 대조가 성공할 때까지 다음 단계로 가지 마세요.
 
 **2. 사전 릴리스 공개**
 

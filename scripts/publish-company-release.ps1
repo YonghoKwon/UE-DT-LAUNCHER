@@ -7,6 +7,8 @@ param(
     [Parameter(Mandatory)][string]$PreviousServerVersion,
     [Parameter(Mandatory)][string]$ApprovedCommit,
     [Parameter(Mandatory)][string]$ApprovedCandidateSha256,
+    [Parameter(Mandatory)][ValidateNotNullOrWhiteSpace()][string]$ReleaseTitle,
+    [Parameter(Mandatory)][ValidateNotNullOrWhiteSpace()][string]$ReleaseNotes,
     [Parameter(Mandatory)][string]$Download
 )
 
@@ -17,6 +19,23 @@ if ($Repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'GitHub 
 if ($ApprovedCommit -cnotmatch '^[a-f0-9]{40}$') { throw '승인된 전체 SHA를 확인하세요.' }
 if ($ApprovedCandidateSha256 -cnotmatch '^[a-f0-9]{64}$') { throw '승인된 candidate.json SHA-256을 확인하세요.' }
 if (Test-Path -LiteralPath $Download) { throw "아직 없는 다운로드 폴더를 지정하세요. $Download" }
+
+$markerPrefix = 'Approved candidate.json SHA-256:'
+$marker = "$markerPrefix $ApprovedCandidateSha256"
+$notesFile = Get-Item -LiteralPath $ReleaseNotes -ErrorAction SilentlyContinue
+if ($notesFile -isnot [IO.FileInfo]) { throw "승인된 Release 본문 파일을 찾을 수 없습니다. $ReleaseNotes" }
+try {
+    $notes = [Text.UTF8Encoding]::new($false, $true).GetString([IO.File]::ReadAllBytes($notesFile.FullName)).TrimStart([char]0xFEFF)
+} catch {
+    throw "Release 본문을 읽을 수 없습니다. UTF-8 Markdown 파일을 확인하세요. $ReleaseNotes"
+}
+if ([string]::IsNullOrWhiteSpace($notes)) { throw "Release 본문 파일이 비었습니다. $ReleaseNotes" }
+
+function Get-CandidateLines([string]$body) {
+    $body -split '\r?\n' | Where-Object { $_ -like "$markerPrefix*" }
+}
+
+if (Get-CandidateLines $notes) { throw "Release 본문 파일에서 후보 식별 줄을 빼세요. $ReleaseNotes" }
 
 function Invoke-GitHub {
     $output = & gh @args
@@ -38,8 +57,9 @@ function Get-RemoteTag {
 }
 
 function Assert-TrackedRelease($release, $draft, $releaseId) {
+    $candidateLines = @(Get-CandidateLines $release.body)
     if (!$release -or $release.id -ne $releaseId -or $release.draft -ne $draft -or
-        !$release.prerelease -or $release.body -cne $marker) {
+        !$release.prerelease -or $candidateLines.Count -ne 1 -or $candidateLines[0] -cne $marker) {
         throw "태그 $Tag 의 Release 상태 또는 후보 기록이 다릅니다. 소유자에게 확인하세요."
     }
     $remoteTag = Get-RemoteTag
@@ -83,12 +103,17 @@ if ($Stage -eq 'Verify') {
 }
 
 $target = "github.com/$Repository"
-$marker = "Approved candidate.json SHA-256: $ApprovedCandidateSha256"
 $release = Get-Release
 if ($Stage -eq 'Draft' -and !$release) {
     if (Get-RemoteTag) { throw "태그 $Tag 가 이미 있습니다. 업로드를 멈췄습니다. 소유자에게 확인하세요." }
-    Invoke-GitHub api --hostname github.com --method POST "repos/$Repository/git/refs" -f "ref=refs/tags/$Tag" -f "sha=$ApprovedCommit" | Out-Null
-    Invoke-GitHub release create $Tag --repo $target --draft --prerelease --verify-tag --title $Tag --notes $marker | Out-Null
+    $draftNotes = New-TemporaryFile
+    try {
+        [IO.File]::WriteAllText($draftNotes.FullName, ($notes.TrimEnd("`r", "`n") + "`n`n$marker`n"))
+        Invoke-GitHub api --hostname github.com --method POST "repos/$Repository/git/refs" -f "ref=refs/tags/$Tag" -f "sha=$ApprovedCommit" | Out-Null
+        Invoke-GitHub release create $Tag --repo $target --draft --prerelease --verify-tag --title $ReleaseTitle --notes-file $draftNotes.FullName | Out-Null
+    } finally {
+        Remove-Item -LiteralPath $draftNotes.FullName
+    }
     $release = Get-Release
 }
 if (!$release) { throw "태그 $Tag 의 Release가 없습니다. 초안 단계부터 확인하세요." }

@@ -845,6 +845,17 @@ def check_private_permissions(staging):
         assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in staging.iterdir())
 
 
+def check_rollout_changes():
+    direct = guide.rollout_changes("/fixture/ftp", "1.2.2", "1.2.1")
+    skipped = guide.rollout_changes("/fixture/ftp", "1.2.2", "1.2.0")
+    assert direct.startswith("## 지난 반영 뒤 바뀐 점 (1.2.1 → 1.2.2)")
+    assert skipped.startswith("## 지난 반영 뒤 바뀐 점 (1.2.0 → 1.2.2)")
+    assert all(line in skipped for line in direct.splitlines() if line.startswith("- "))
+    assert "| 1.2.1 반영 |" not in direct and "| 1.2.1 반영 |" in skipped
+    assert "| 1.1.7부터 |" in skipped and "/fixture/ftp/" in skipped
+    assert "| 1.2.2 반영 |" in skipped and "활성 서버가 `1.2.0`" in skipped
+
+
 def check_next_release_version(base, commit, site):
     version = "1.3.0"
     root = base / "next-release"
@@ -919,6 +930,7 @@ def check_candidate(base, assets, private_guide):
 
 
 def main():
+    check_rollout_changes()
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
         built = base / "build"
