@@ -134,7 +134,8 @@ internal sealed partial class PortableUninstall(string configuration, string exe
 
     private void ReadApplications(CancellationToken token)
     {
-        var inventory = InstalledAppInventory.Read(configuration, token);
+        var resumeLocations = new List<InstalledAppInventory.ResumeLocation>();
+        var inventory = InstalledAppInventory.Read(configuration, token, resumeLocations);
         foreach (var blocked in inventory.BlockedPaths)
             Block(blocked, "앱 설치 또는 실행 상태를 읽을 수 없습니다. 경로와 접근 권한을 확인하세요.");
         var currentJournals = inventory.Folders
@@ -167,6 +168,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
                 Block(app.Path, "앱의 설치·실행 상태를 확인할 수 없습니다.");
             }
         }
+        ReadAppResumeCaches(inventory, resumeLocations, token);
     }
 
     private void ReadApplication(InstalledAppFolder app, bool ownsJournal)
@@ -193,8 +195,6 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         var shared = registrations.Unknown.Count != 0 || registrations.Shares(app.Path) ||
             registrations.Shares(metadata) || registrations.Shares(Resolve(config.StateRootDir)) ||
             registrations.Shares(Resolve(config.InstallDir));
-        if (!shared && !app.Previous && app.RecordConfirmed)
-            ReadAppResumeCache(app, metadata);
         if (!options.RemoveApps || shared || app.Status != InstalledAppStatus.Confirmed ||
             Paths.Equals(root, app.Path) || SafePath.IsInside(app.Path, root, SafePath.FileSystemComparison) ||
             OverlapsRuntimeData(app.Path))
@@ -320,42 +320,6 @@ internal sealed partial class PortableUninstall(string configuration, string exe
             if (SafePath.IsInside(app, image, SafePath.FileSystemComparison) ||
                 UninstallProcesses.ImageIsInside(identity, image))
                 throw new Refused("3D 앱을 종료하고 다시 실행하세요. " + image);
-    }
-
-    private void ReadAppResumeCache(InstalledAppFolder app, string metadata)
-    {
-        if (app.Environment is not { } environment || app.Channel is not { } channel || app.Version is not { } version) return;
-        var release = new ReleaseSelection(app.Project, environment, channel, config.TargetPlatform, version);
-        release.Validate();
-        var state = app.SwapJournal is null ? metadata : Path.GetDirectoryName(app.SwapJournal)!;
-        var cacheRoot = Path.Combine(state, "resume-cache");
-        var owner = RuntimeIdentities.Current().Owner;
-        var ownerFolder = Path.Combine(cacheRoot, "v3", ResumeCache.Digest(owner + "\0" + release.ReleaseId));
-        Enumerate(ownerFolder, 0, path =>
-        {
-            var digest = Path.GetFileName(path);
-            if (!IsSha256(digest)) { Keep(path, Unverified, needsLauncherFileReview: true); return; }
-            var recordPath = Path.Combine(path, "resume.json");
-            try
-            {
-                using var input = UninstallRegistrations.Open(recordPath);
-                var record = JsonSerializer.Deserialize<ResumeRecord>(input, JsonFiles.Options);
-                if (record is null || record.SchemaVersion != 3 || record.Owner != owner ||
-                    record.ReleaseId != release.ReleaseId || record.ManifestSha256 != digest || record.Session.Length != 0)
-                { Keep(path, Unverified, needsLauncherFileReview: true); return; }
-                Enumerate(path, 0, file =>
-                {
-                    var name = Path.GetFileName(file);
-                    var dot = name.IndexOf('.');
-                    if (dot == 64 && IsSha256(name[..dot]) && name[dot..] is ".partial" or ".verified" or ".verified.new")
-                        FileEntry(file, "3D 앱 다운로드의 전용 이어받기 파일", cleanupRoot: cacheRoot);
-                    else if (!Paths.Equals(file, recordPath)) Keep(file, Unverified, needsLauncherFileReview: true);
-                }, launcherFiles: true);
-                FileEntry(recordPath, "3D 앱 다운로드의 전용 이어받기 기록", order: 10, cleanupRoot: cacheRoot);
-            }
-            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
-            { Keep(path, Unverified, needsLauncherFileReview: true); }
-        }, launcherFiles: true);
     }
 
     private static bool IsSha256(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using UeDtLauncher.Gui;
@@ -11,6 +12,9 @@ public sealed class WindowsLongPathTests(ITestOutputHelper output)
 {
     [Theory]
     [InlineData(@"C:\local\payload", @"\\?\C:\local\payload")]
+    [InlineData(@"C:\", @"\\?\C:\")]
+    [InlineData(@"C:\local\payload ", @"\\?\C:\local\payload")]
+    [InlineData(@"\\?\C:\local\payload ", @"\\?\C:\local\payload ")]
     [InlineData(@"\\server\share\payload", @"\\?\UNC\server\share\payload")]
     [InlineData(@"\\?\UNC\server\share\payload", @"\\?\UNC\server\share\payload")]
     [InlineData(@"\\?\C:\local\payload", @"\\?\C:\local\payload")]
@@ -20,6 +24,14 @@ public sealed class WindowsLongPathTests(ITestOutputHelper output)
     {
         if (!OperatingSystem.IsWindows()) return;
         Assert.Equal(expected, SafePath.ToWindowsExtendedPath(path));
+    }
+
+    [Fact]
+    public void Win32PathConversionResolvesRelativePathsBeforeAddingPrefix()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var expected = Path.Combine(Directory.GetCurrentDirectory(), "payload");
+        Assert.Equal(@"\\?\" + expected, SafePath.ToWindowsExtendedPath(@"subfolder\..\payload"));
     }
 
     [Fact]
@@ -107,6 +119,13 @@ public sealed class WindowsLongPathTests(ITestOutputHelper output)
         var dir = Directory.CreateDirectory(Path.Combine(fixture.Path, new string('a', 170), new string('b', 160))).FullName;
         var log = Path.Combine(dir, "launcher-20200101.log");
         File.WriteAllText(log, "expired");
+        using var identity = WindowsIdentity.GetCurrent();
+        var directoryInfo = new DirectoryInfo(dir);
+        var logInfo = new FileInfo(log);
+        output.WriteLine($"Directory and log initially owned by current user: {IsCurrentOwner(directoryInfo.GetAccessControl())}, {IsCurrentOwner(logInfo.GetAccessControl())}.");
+        PortableUninstallTests.Fixture.SetCurrentOwner(dir, log);
+        Assert.True(IsCurrentOwner(directoryInfo.GetAccessControl()));
+        Assert.True(IsCurrentOwner(logInfo.GetAccessControl()));
         File.SetLastWriteTimeUtc(log, DateTime.UtcNow.AddDays(-10));
         Assert.True(log.Length >= 400);
         var inventory = new LogFileCleanup.Inventory();
@@ -116,6 +135,9 @@ public sealed class WindowsLongPathTests(ITestOutputHelper output)
         Assert.Equal(log, Assert.Single(preview.Items).Path);
         Assert.Equal(1, LogFileCleanup.Apply(preview).Removed);
         Assert.False(File.Exists(log));
+
+        bool IsCurrentOwner(FileSystemSecurity security) =>
+            identity.User!.Equals(security.GetOwner(typeof(SecurityIdentifier)));
     }
 
     [Fact]

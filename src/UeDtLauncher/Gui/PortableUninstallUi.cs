@@ -710,11 +710,11 @@ internal static class PortableUninstallUi
             if (outcome.UnverifiedKept is { Length: > 0 } unverified)
             {
                 summaryPanel.Children.Add(Identify(Text(
-                    $"주의 · 확인이 필요한 런처 파일 또는 폴더 {unverified.Length}개를 남겼습니다. 아래 경로를 확인하세요.",
+                    $"주의 · 확인하지 못해 남긴 항목 {unverified.Length}개가 있습니다. 아래 경로를 확인하세요.",
                     LauncherVisualTokens.FontSecondary, true, LauncherVisualTokens.Brush(LauncherVisualTokens.Warning)),
-                    "uninstall-result-unverified-notice", "확인 필요 런처 파일 안내"));
+                    "uninstall-result-unverified-notice", "확인하지 못해 남긴 항목 안내"));
                 var unverifiedBox = ReadOnlyPathBox(string.Join(Environment.NewLine, unverified), scale,
-                    "uninstall-result-unverified-paths", "확인 필요 런처 파일 목록");
+                    "uninstall-result-unverified-paths", "확인하지 못해 남긴 경로 목록");
                 unverifiedBox.MaxHeight = 140;
                 summaryPanel.Children.Add(unverifiedBox);
             }

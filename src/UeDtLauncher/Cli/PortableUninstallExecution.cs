@@ -353,7 +353,7 @@ internal sealed partial class PortableUninstall
             Console.Error.WriteLine("남은 파일을 쓰는 프로그램을 닫고 같은 설정으로 제거 계획부터 다시 실행하세요.");
         if (unverifiedLauncherPaths.Length != 0)
         {
-            Console.Error.WriteLine($"주의 · 확인이 필요한 런처 파일 또는 폴더 {unverifiedLauncherPaths.Length}개를 남겼습니다.");
+            Console.Error.WriteLine($"주의 · 확인하지 못해 남긴 항목 {unverifiedLauncherPaths.Length}개가 있습니다.");
             foreach (var path in unverifiedLauncherPaths) Console.Error.WriteLine($"확인 필요 · {path}");
         }
         if (receiptSaved) Console.Error.WriteLine($"{status} · 제거 기록 {report}");

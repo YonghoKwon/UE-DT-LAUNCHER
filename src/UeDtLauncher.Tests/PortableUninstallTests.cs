@@ -703,7 +703,7 @@ public sealed class PortableUninstallTests
         }
 
         [SupportedOSPlatform("windows")]
-        private static void SetCurrentOwner(string directory, string path)
+        internal static void SetCurrentOwner(string directory, string path)
         {
             using var current = WindowsIdentity.GetCurrent();
             var folder = new DirectoryInfo(directory);

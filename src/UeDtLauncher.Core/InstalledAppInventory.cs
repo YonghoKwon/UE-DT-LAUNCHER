@@ -19,6 +19,9 @@ public sealed record InstalledAppFolder(string Project, string? Environment, str
 public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Folders, IReadOnlyList<string> BlockedPaths,
     bool Supported, bool SharedFolders = false)
 {
+    internal sealed record ResumeLocation(string AppPath, string StateDirectory, string Project,
+        string? Environment, string? Channel, bool Simple);
+
     public const string ManagedMessage = "관리형 설치는 이 화면과 명령에서 조회할 수 없습니다. 관리자에게 문의하세요.";
     public long ConfirmedBytes => Folders.Where(folder => folder.RecordConfirmed).Sum(folder => folder.Bytes ?? 0);
     public bool HasConfirmedBytes => Folders.Any(folder => folder.RecordConfirmed && folder.Bytes.HasValue);
@@ -26,7 +29,11 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
     public bool IncludesPrevious => Folders.Any(folder => folder.Previous && folder.RecordConfirmed && folder.Bytes.HasValue);
     public bool IsIncomplete => BlockedPaths.Count != 0 || Folders.Any(folder => folder.Status != InstalledAppStatus.Confirmed);
 
-    public static InstalledAppInventory Read(string configurationPath, CancellationToken token = default)
+    public static InstalledAppInventory Read(string configurationPath, CancellationToken token = default) =>
+        Read(configurationPath, token, resumeLocations: null);
+
+    internal static InstalledAppInventory Read(string configurationPath, CancellationToken token,
+        List<ResumeLocation>? resumeLocations)
     {
         var path = Path.GetFullPath(configurationPath);
         var config = InventoryReader.ReadFile<LauncherConfig>(path, 1024 * 1024, Path.GetDirectoryName(path)!)
@@ -34,10 +41,11 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
         if (config.IsManagedDeployment) return new([], [], false);
         if (!PortableInstallLocations.SupportsPlatform(config.TargetPlatform))
             throw new InvalidDataException("현재 PC의 플랫폼과 같은 런처 설정을 사용하세요.");
-        return new InventoryReader(config, path, token).Read();
+        return new InventoryReader(config, path, token, resumeLocations).Read();
     }
 
-    private sealed class InventoryReader(LauncherConfig config, string configPath, CancellationToken token)
+    private sealed class InventoryReader(LauncherConfig config, string configPath, CancellationToken token,
+        List<ResumeLocation>? resumeLocations)
     {
         private sealed record Candidate(string Path, string AllowedRoot, string Project, string? Environment, string? Channel,
             string? Version, string? Metadata, bool Previous, bool Saved, bool Simple, string? Generation = null,
@@ -223,6 +231,8 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
         private void AddVersioned(string path, string root, string project, string? environment, string? channel, string? version,
             string metadata, bool saved)
         {
+            if (environment is not null && channel is not null)
+                resumeLocations?.Add(new(path, metadata, project, environment, channel, Simple: false));
             var statePath = Path.Combine(metadata, "install-state.json");
             var hasRecord = Exists(statePath, StateRoot) || Exists(Path.Combine(metadata, "installed-manifest.json"), StateRoot);
             if (hasRecord || saved || Exists(path, root))
@@ -249,6 +259,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var parent = Path.GetDirectoryName(path)!;
             var previousRoot = SafePath.FileSystemComparer.Equals(root, path) ? parent : root;
             var journal = Path.GetFullPath(Path.Combine(StateRoot, key, "loc", generation, "swap.json"));
+            resumeLocations?.Add(new(path, Path.GetDirectoryName(journal)!, project, environment, channel, Simple: true));
             if (saved || Exists(path, root) || Exists(journal, StateRoot))
                 Add(new(path, root, project, environment, channel, null, null, false, saved, true, generation, journal));
             if (Exists(previous, previousRoot))
