@@ -243,11 +243,13 @@ internal sealed partial class PortableUninstall
             Keep(profileState, "다른 등록과 함께 쓰는 런처 업데이트 상태");
             return;
         }
+        cleanupDirectories.Add(stateRoot);
         foreach (var attempt in new[] { state.AcceptedAttempt, state.PreviousAcceptedAttempt }.OfType<string>().Distinct())
             foreach (var suffix in new[] { ".health", ".confirmed", ".window" })
                 FileEntry(Path.Combine(stateRoot, attempt + suffix), "선택한 에디션의 런처 전환 기록",
                     order: 88, cleanupRoot: stateRoot);
         var freshness = Path.Combine(stateRoot, config.ClientProfile);
+        if (Directory.Exists(freshness)) cleanupDirectories.Add(freshness);
         FileEntry(Path.Combine(freshness, "catalog-trust.json"), "런처 업데이트 카탈로그 상태", order: 88, cleanupRoot: freshness);
         var freshnessLock = Path.Combine(freshness, "catalog-trust.lock");
         lockPaths.Add(freshnessLock);
@@ -277,7 +279,11 @@ internal sealed partial class PortableUninstall
             cleanupDirectories.Add(path);
         });
         if (Directory.Exists(cache)) cleanupDirectories.Add(cache);
-        if (Directory.Exists(prefix)) cleanupDirectories.Add(prefix);
+        if (Directory.Exists(prefix))
+        {
+            cleanupDirectories.Add(prefix);
+            cleanupDirectories.Add(Path.GetDirectoryName(prefix)!);
+        }
     }
 
     private void ReadLogs()

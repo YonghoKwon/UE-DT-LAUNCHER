@@ -290,7 +290,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         var identity = LogDirectoryIdentity.Read(app);
         foreach (var image in UninstallProcesses.WindowsImages(names, app))
             if (SafePath.IsInside(app, image, SafePath.FileSystemComparison) ||
-                LogDirectoryIdentity.Read(Path.GetDirectoryName(image)!).IsInside(identity))
+                UninstallProcesses.ImageIsInside(identity, image))
                 throw new Refused("3D 앱을 종료하고 다시 실행하세요. " + image);
     }
 

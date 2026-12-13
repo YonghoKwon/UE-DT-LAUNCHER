@@ -142,14 +142,31 @@ internal sealed class LauncherGuiInstance : IDisposable
 
     internal void SetUninstallCloseHandler(Action close) => _uninstallClose.SetResult(close);
 
+    internal static string UninstallEndpoint(string preferences, LauncherEdition edition, string configuration, string? attempt = null) =>
+        ConfigPipe(Endpoint(preferences, edition, attempt).Pipe, configuration) + "-remove";
+
     [SupportedOSPlatform("windows")]
-    internal static void RequestUninstallClose(string configuration, string bootstrap, CancellationToken token)
+    internal static bool RequestUninstallClose(string configuration, string bootstrap, CancellationToken token)
     {
-        var (pipe, _) = Endpoint(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition);
-        using var client = new NamedPipeClientStream(".", ConfigPipe(pipe, configuration) + "-remove", PipeDirection.InOut,
+        var preferences = LauncherUiPreferences.DefaultPath;
+        var edition = LauncherBuildInfo.Edition;
+        var update = new PortableLauncherUpdate(Path.GetDirectoryName(bootstrap)!, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+        var state = update.ReadState();
+        // The original bootstrap may predate the removal protocol. An accepted
+        // trial still owns its attempt receiver for the lifetime of its window.
+        if (state.AcceptedAttempt is { } attempt &&
+            TryRequestClose(UninstallEndpoint(preferences, edition, configuration, attempt), bootstrap, token))
+            return true;
+        return TryRequestClose(UninstallEndpoint(preferences, edition, configuration), bootstrap, token);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool TryRequestClose(string endpoint, string bootstrap, CancellationToken token)
+    {
+        using var client = new NamedPipeClientStream(".", endpoint, PipeDirection.InOut,
             PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
         try { client.Connect(250); }
-        catch (TimeoutException) { return; }
+        catch (TimeoutException) { return false; }
         if (!GetNamedPipeServerProcessId(client.SafePipeHandle, out var server))
             throw new IOException("등록 런처를 확인할 수 없습니다. 런처를 종료한 뒤 다시 시도하세요.");
         using var process = Process.GetProcessById((int)server);
@@ -164,6 +181,7 @@ internal sealed class LauncherGuiInstance : IDisposable
         try { process.WaitForExitAsync(timeout.Token).GetAwaiter().GetResult(); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { throw new IOException("등록 런처가 종료되지 않았습니다. 트레이에서 완전 종료한 뒤 다시 시도하세요."); }
+        return true;
     }
 
     internal void BindConfigPath(string configPath)

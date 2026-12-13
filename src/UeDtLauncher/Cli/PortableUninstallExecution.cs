@@ -27,8 +27,10 @@ internal sealed partial class PortableUninstall
             SafePath.IsInside(current.root, receiptRoot, SafePath.FileSystemComparison) || Paths.Equals(current.root, receiptRoot))
             throw new IOException("삭제 대상 밖에 제거 기록을 만들 수 없습니다.");
 
-        if (OperatingSystem.IsWindows())
-            Gui.LauncherGuiInstance.RequestUninstallClose(approved.Configuration, approved.Executable, token);
+        current.CheckDirectories(plan, new HashSet<string>(Paths), checkAccess: false);
+        if (OperatingSystem.IsWindows() &&
+            Gui.LauncherGuiInstance.RequestUninstallClose(approved.Configuration, approved.Executable, token))
+            UninstallProcesses.WaitForLauncherController(approved.Executable, token);
         UninstallProcesses.RequireLauncherStopped(approved.Executable);
         using (current.AcquireLocks(existingOnly: true)) { }
         var unavailable = current.Preflight(plan);
@@ -65,6 +67,15 @@ internal sealed partial class PortableUninstall
         if (required.Count != 0)
             throw new Refused("재시도에 필요한 파일을 지울 권한이 없거나 사용 중입니다. 관련 작업을 닫고 다시 계획을 확인하세요. " +
                 string.Join(Environment.NewLine, required));
+        CheckDirectories(plan, unavailable, checkAccess: true);
+        return unavailable;
+    }
+
+    private void CheckDirectories(UninstallPlan plan, HashSet<string> unavailable, bool checkAccess)
+    {
+        var cwd = Environment.CurrentDirectory;
+        if (Paths.Equals(root, cwd) || SafePath.IsInside(root, cwd, SafePath.FileSystemComparison))
+            throw DirectoryRefused(root);
         var removing = plan.Entries.Where(entry => entry.Remove && !unavailable.Contains(entry.Path) && entry.Kind != "empty-directory")
             .Select(entry => entry.Path).ToHashSet(Paths);
         var emptied = new HashSet<string>(Paths);
@@ -74,20 +85,20 @@ internal sealed partial class PortableUninstall
             {
                 if (!Directory.EnumerateFileSystemEntries(path).All(entry => removing.Contains(entry) || emptied.Contains(entry)))
                     continue;
-                if (UninstallRegistrations.Overlap(path, Environment.CurrentDirectory) &&
-                    (Paths.Equals(path, Environment.CurrentDirectory) ||
-                     SafePath.IsInside(path, Environment.CurrentDirectory, SafePath.FileSystemComparison)))
+                if (Paths.Equals(path, cwd) || SafePath.IsInside(path, cwd, SafePath.FileSystemComparison))
                     throw new IOException("현재 작업 폴더입니다.");
-                PortableUninstallFiles.CheckDirectoryDeletion(path, proof.Identity, proof.MountRoot);
+                if (checkAccess) PortableUninstallFiles.CheckDirectoryDeletion(path, proof.Identity, proof.MountRoot);
                 emptied.Add(path);
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
             {
-                throw new Refused("이 폴더를 열어 둔 터미널·프로그램을 닫거나 다른 폴더로 이동한 뒤 다시 실행하세요. " + path);
+                throw DirectoryRefused(path);
             }
         }
-        return unavailable;
     }
+
+    private static Refused DirectoryRefused(string path) =>
+        new("이 폴더를 열어 둔 터미널·프로그램을 닫거나 다른 폴더로 이동한 뒤 다시 실행하세요. " + path);
 
     private UninstallPlan Recheck(string confirmation, CancellationToken token)
     {

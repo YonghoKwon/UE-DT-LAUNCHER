@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -13,6 +14,25 @@ namespace UeDtLauncher.Tests;
 [Collection(ProcessAndStorageCollection.Name)]
 public sealed class PortableUninstallTests
 {
+    [Fact]
+    public async Task AcceptedTrialHasAConfigurationBoundShutdownReceiver()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var preferences = Path.Combine(fixture.Path, "ui-preferences.json");
+        var attempt = Guid.NewGuid().ToString("N");
+        using var trial = UeDtLauncher.Gui.LauncherGuiInstance.TryReserve(preferences, LauncherEdition.General, attempt, fixture.Configuration);
+        Assert.NotNull(trial);
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        trial.SetUninstallCloseHandler(() => requested.TrySetResult());
+        var name = UeDtLauncher.Gui.LauncherGuiInstance.UninstallEndpoint(preferences, LauncherEdition.General, fixture.Configuration, attempt);
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await client.ConnectAsync(timeout.Token);
+        await client.WriteAsync(new byte[] { 1 }, timeout.Token);
+        await requested.Task.WaitAsync(timeout.Token);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -41,7 +61,11 @@ public sealed class PortableUninstallTests
         if (!OperatingSystem.IsWindows()) return;
         using var fixture = new Fixture();
         await fixture.Register();
+        Directory.CreateDirectory(Path.Combine(fixture.Launcher, "launcher-update-state"));
+        var staging = Path.Combine(fixture.Launcher, "staging");
+        Directory.CreateDirectory(Path.Combine(staging, "launcher", "transfer-windows-x64-general"));
         var plan = fixture.Plan();
+        Assert.Contains(plan.Entries, entry => entry.Path == staging && entry.Kind == "empty-directory");
         var before = Snapshot(fixture.Path);
         var previous = Directory.GetCurrentDirectory();
         try

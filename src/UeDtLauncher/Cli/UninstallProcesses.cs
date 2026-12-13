@@ -4,6 +4,20 @@ namespace UeDtLauncher;
 
 internal static class UninstallProcesses
 {
+    internal static void WaitForLauncherController(string executable, CancellationToken token)
+    {
+        var start = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            try { RequireLauncherStopped(executable); return; }
+            catch (PortableUninstall.Refused) when (Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(4))
+            {
+                Task.Delay(100, token).GetAwaiter().GetResult();
+            }
+        }
+    }
+
     internal static void RequireLauncherStopped(string executable)
     {
         var store = Path.Combine(Path.GetDirectoryName(executable)!, PortableLauncherUpdate.VersionsDirectory);
@@ -12,9 +26,15 @@ internal static class UninstallProcesses
         {
             if (RuntimeIdentities.MatchesExecutable(executable, image) ||
                 SafePath.IsInside(store, image, SafePath.FileSystemComparison) ||
-                identity is not null && LogDirectoryIdentity.Read(Path.GetDirectoryName(image)!).IsInside(identity))
+                identity is not null && ImageIsInside(identity, image))
                 throw new PortableUninstall.Refused("이 설치의 런처를 완전히 종료한 뒤 다시 실행하세요. " + image);
         }
+    }
+
+    internal static bool ImageIsInside(LogDirectoryIdentity location, string image)
+    {
+        try { return LogDirectoryIdentity.Read(Path.GetDirectoryName(image)!).IsInside(location); }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return false; }
     }
 
     private static IEnumerable<string> LauncherImages(string executable)

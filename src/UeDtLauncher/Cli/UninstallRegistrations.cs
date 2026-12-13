@@ -58,21 +58,27 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
             if (account.Desktop.Length > 0) ReadShortcuts(account.Desktop, recursive: false);
             if (account.Programs.Length > 0) ReadShortcuts(account.Programs, recursive: true);
             if (account.Startup.Length > 0) ReadShortcuts(account.Startup, recursive: false);
+            var owner = RuntimeIdentities.Current().Owner;
             foreach (var process in Process.GetProcessesByName("UeDtLauncher")
                 .Concat(Process.GetProcessesByName("UeDtLauncher.Developer")))
             {
                 using (process)
                 {
                     if (process.Id == Environment.ProcessId) continue;
+                    string? image = null;
                     try
                     {
-                        var image = RuntimeIdentities.ReadWindowsImage(process.Id);
+                        image = RuntimeIdentities.ReadWindowsImage(process.Id);
+                        if (RuntimeIdentities.Read(process.Id).Owner != owner) continue;
                         if (WindowsLauncherCommandLine.Read(process) is { } args)
                             ReadProcessConfig(args, Path.GetDirectoryName(image)!);
                     }
                     catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is NotSupportedException)
                     {
-                        if (!process.HasExited) unknown.Add(launcherRoot);
+                        if (!process.HasExited && (image is null ||
+                            SafePath.IsInside(launcherRoot, image, SafePath.FileSystemComparison) ||
+                            SafePath.IsInside(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), image, SafePath.FileSystemComparison)))
+                            unknown.Add(launcherRoot);
                     }
                 }
             }
