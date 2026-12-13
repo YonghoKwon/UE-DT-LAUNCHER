@@ -574,7 +574,7 @@ public sealed class PortableUninstallTests
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateHardLink(string file, string existing, IntPtr reserved);
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         internal string Path { get; } = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "uedt-r12-4a-" + Guid.NewGuid().ToString("N"));

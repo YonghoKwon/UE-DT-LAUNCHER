@@ -92,7 +92,7 @@ public static partial class Program
         finally { Console.Out.Flush(); Console.Error.Flush(); }
     }
 
-    private static string DefaultUninstallConfig(string executable)
+    internal static string DefaultUninstallConfig(string executable)
     {
         var root = Path.GetDirectoryName(executable)!;
         if (OperatingSystem.IsWindows())

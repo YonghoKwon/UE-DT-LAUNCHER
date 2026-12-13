@@ -10,16 +10,20 @@ namespace UeDtLauncher;
 internal sealed partial class PortableUninstall
 {
     private const string HelperCommand = "--portable-uninstall-worker";
-    private sealed record Handoff(string Configuration, string Executable, UninstallOptions Options, string Confirmation,
-        string Report);
+    internal sealed record Handoff(string Configuration, string Executable, UninstallOptions Options, string Confirmation,
+        string Report, bool ShowUi = false, string? PcName = null);
     private sealed record RetainedPath(string Path, ulong Device, ulong Inode, uint Kind);
     private sealed record Receipt(string Status, string Configuration, string Executable, string[] Removed, string[] Remaining,
         string[] Kept, string? HelperDirectory, string? DiagnosisSha256, RetainedPath[]? Retained = null, string? Reason = null,
-        UninstallFile[]? RecoveryFiles = null);
+        UninstallFile[]? RecoveryFiles = null, string? HelperSha256 = null);
+    internal sealed record UninstallOutcome(int ExitCode, string Status, string Configuration, string Executable, string? PcName,
+        string[] Removed, string[] Remaining, string[] Kept, string? ReportPath, string? HelperDirectory, long? HelperBytes,
+        string? Reason, bool ReceiptSaved = true);
     internal sealed class Refused(string detail) : IOException(detail);
 
     internal static int Start(UninstallPlan approved, CancellationToken token, WindowsUninstallAccount? windowsAccount = null)
     {
+        if (OperatingSystem.IsWindows()) CleanStaleHelpers(windowsAccount);
         var current = new PortableUninstall(approved.Configuration, approved.Executable, approved.Options, windowsAccount);
         var plan = current.Recheck(approved.Confirmation, token);
         var receiptRoot = AccountReceiptRoot(windowsAccount);
@@ -37,7 +41,7 @@ internal sealed partial class PortableUninstall
         if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(receiptRoot);
         if (OperatingSystem.IsWindows() && plan.Entries.FirstOrDefault(entry => entry.Remove &&
             Paths.Equals(entry.Path, Environment.ProcessPath))?.File is { } running)
-            return WindowsHandoff(plan, running, receiptRoot, token);
+            return WindowsHandoff(plan, running, receiptRoot, token, showUi: false);
 
         // A Linux process can continue executing its mapped image after unlink.
         // Move its working directory outside the target before holding any leases.
@@ -47,7 +51,77 @@ internal sealed partial class PortableUninstall
         UninstallProcesses.RequireLauncherStopped(plan.Executable);
         var report = Path.Combine(receiptRoot, "uedt-uninstall-" + Guid.NewGuid().ToString("N") + ".json");
         WritePending(report, plan, null);
-        return current.Apply(plan, report, null, leases, unavailable);
+        return current.Apply(plan, report, null, leases, unavailable, out _, out _);
+    }
+
+    internal static string[] CheckExternalLocks(UninstallPlan plan, bool skipSessionLocks)
+    {
+        var blocked = new List<string>();
+        var candidates = plan.LockPaths.Length > 0
+            ? plan.LockPaths
+            : plan.Entries.Where(e => e.Kind == "lock").Select(e => e.Path).ToArray();
+        foreach (var path in candidates)
+        {
+            if (skipSessionLocks && Path.GetFileName(path) is ("general.session.lock" or "developer.session.lock"))
+                continue;
+            try
+            {
+                var attrs = PortableUninstallFiles.Attributes(path);
+                if (attrs is null) continue;
+                if ((attrs.Value & FileAttributes.Directory) != 0)
+                {
+                    blocked.Add($"설치 작업 잠금 경로가 올바르지 않습니다. {path}");
+                    continue;
+                }
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                blocked.Add($"설치·업데이트 또는 등록 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요. {path}");
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+            {
+                blocked.Add($"잠금 상태를 확인할 수 없습니다. {path}");
+            }
+        }
+        return blocked.ToArray();
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static UninstallOutcome StartFromGui(UninstallPlan approved, CancellationToken token,
+        WindowsUninstallAccount? windowsAccount = null, string? currentHelperDirectory = null)
+    {
+        CleanStaleHelpers(windowsAccount);
+        var current = new PortableUninstall(approved.Configuration, approved.Executable, approved.Options, windowsAccount);
+        var plan = current.Recheck(approved.Confirmation, token);
+        var receiptRoot = AccountReceiptRoot(windowsAccount);
+        if (string.IsNullOrEmpty(receiptRoot) ||
+            SafePath.IsInside(current.root, receiptRoot, SafePath.FileSystemComparison) || Paths.Equals(current.root, receiptRoot))
+            throw new IOException("삭제 대상 밖에 제거 기록을 만들 수 없습니다.");
+
+        WindowsPortableStorage.EnsurePrivateDirectory(receiptRoot);
+        if (plan.Entries.FirstOrDefault(entry => entry.Remove &&
+            Paths.Equals(entry.Path, Environment.ProcessPath))?.File is { } running)
+        {
+            var exit = WindowsHandoff(plan, running, receiptRoot, token, showUi: true);
+            return new(exit, "진행 중", plan.Configuration, plan.Executable, plan.PcName, [], [], [], null, null, null, null);
+        }
+
+        current.CheckDirectories(plan, new HashSet<string>(Paths), checkAccess: false);
+        if (Gui.LauncherGuiInstance.RequestUninstallClose(approved.Configuration, approved.Executable, token))
+            UninstallProcesses.WaitForLauncherController(approved.Executable, token);
+        UninstallProcesses.RequireLauncherStopped(approved.Executable);
+        using (current.AcquireLocks(existingOnly: true)) { }
+        var unavailable = current.Preflight(plan);
+        using var leases = current.AcquireLocks(existingOnly: false);
+        current.CheckBoundConfiguration(plan);
+        UninstallProcesses.RequireLauncherStopped(plan.Executable);
+        var report = Path.Combine(receiptRoot, "uedt-uninstall-" + Guid.NewGuid().ToString("N") + ".json");
+        var helperDir = currentHelperDirectory ?? CurrentHelperDirectory(receiptRoot);
+        var helperSha = TryReadOwnHelperSha(helperDir);
+        WritePending(report, plan, helperDir, helperSha);
+        var code = current.Apply(plan, report, helperDir, leases, unavailable, out var receipt, out var receiptSaved, helperSha);
+        return OutcomeFromReceipt(code, plan.PcName, report, receipt, receiptSaved);
     }
 
     private HashSet<string> Preflight(UninstallPlan plan)
@@ -207,7 +281,8 @@ internal sealed partial class PortableUninstall
         }
     }
 
-    private int Apply(UninstallPlan plan, string report, string? helperDirectory, LockSet leases, HashSet<string> unavailable)
+    private int Apply(UninstallPlan plan, string report, string? helperDirectory, LockSet leases, HashSet<string> unavailable,
+        out Receipt result, out bool receiptSaved, string? helperSha256 = null)
     {
         var removed = new List<string>();
         var remaining = unavailable.Order(Paths).ToList();
@@ -253,13 +328,13 @@ internal sealed partial class PortableUninstall
             }
         }
         var status = remaining.Count == 0 ? "완료" : "일부 남음";
-        var result = new Receipt(status, plan.Configuration, plan.Executable, removed.ToArray(), remaining.ToArray(),
+        result = new Receipt(status, plan.Configuration, plan.Executable, removed.ToArray(), remaining.ToArray(),
             plan.Entries.Where(entry => !entry.Remove || entry.Kind == "empty-directory" && Directory.Exists(entry.Path))
                 .Select(entry => entry.Path).ToArray(), helperDirectory,
             FindPreservedDiagnosis(plan), CaptureRetained(plan), RecoveryFiles: remaining.Contains(configuration, Paths)
                 ? files.Where(entry => remaining.Contains(entry.Path, Paths)).Select(entry => entry.File).OfType<UninstallFile>().ToArray()
-                : null);
-        var receiptSaved = false;
+                : null, HelperSha256: helperSha256);
+        receiptSaved = false;
         try
         {
             WriteReceipt(report, result, replace: true);
@@ -276,11 +351,12 @@ internal sealed partial class PortableUninstall
         return remaining.Count == 0 && receiptSaved ? 0 : Program.UninstallPartial;
     }
 
-    private static void WritePending(string report, UninstallPlan plan, string? helperDirectory)
+    private static void WritePending(string report, UninstallPlan plan, string? helperDirectory, string? helperSha256 = null)
     {
         var receipt = new Receipt("진행 중", plan.Configuration, plan.Executable, [],
             plan.Entries.Where(entry => entry.Remove).Select(entry => entry.Path).ToArray(),
-            plan.Entries.Where(entry => !entry.Remove).Select(entry => entry.Path).ToArray(), helperDirectory, null);
+            plan.Entries.Where(entry => !entry.Remove).Select(entry => entry.Path).ToArray(), helperDirectory, null,
+            HelperSha256: helperSha256);
         WriteReceipt(report, receipt, replace: false);
     }
 
@@ -380,7 +456,7 @@ internal sealed partial class PortableUninstall
     }
 
     [SupportedOSPlatform("windows")]
-    private static int WindowsHandoff(UninstallPlan plan, UninstallFile running, string receiptRoot, CancellationToken token)
+    private static int WindowsHandoff(UninstallPlan plan, UninstallFile running, string receiptRoot, CancellationToken token, bool showUi)
     {
         var name = "uedt-uninstall-" + Guid.NewGuid().ToString("N");
         var report = Path.Combine(receiptRoot, name + ".json");
@@ -389,18 +465,55 @@ internal sealed partial class PortableUninstall
         var helper = Path.Combine(privateDirectory, Path.GetFileName(running.Path));
         try
         {
-            return StartWindowsWorker(plan, running, name, report, privateDirectory, helper, token);
+            return StartWindowsWorker(plan, running, name, report, privateDirectory, helper, token, showUi);
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) ||
             error is OperationCanceledException && !token.IsCancellationRequested)
         {
-            throw new Refused("임시 런처를 시작하거나 계획을 전달하지 못했습니다. 다음 경로를 확인하세요. " + privateDirectory);
+            CleanupOrRecordFailedHelper(plan, running, report, privateDirectory, helper);
+            throw new Refused("임시 런처를 시작하거나 결과 창을 준비하지 못했습니다. 다음 경로를 확인하세요. " + privateDirectory);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void CleanupOrRecordFailedHelper(UninstallPlan plan, UninstallFile running, string report,
+        string privateDirectory, string helper)
+    {
+        try
+        {
+            if (File.Exists(helper))
+            {
+                var file = LogFileCleanup.ReadUninstallFile(helper);
+                if (string.Equals(file.Sha256, running.Sha256, StringComparison.OrdinalIgnoreCase))
+                    LogFileCleanup.DeleteUninstallFile(file);
+            }
+            if (Directory.Exists(privateDirectory))
+            {
+                var identity = PortableUninstallFiles.DirectoryIdentity(privateDirectory);
+                PortableUninstallFiles.DeleteEmptyDirectory(privateDirectory, identity);
+            }
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+        if (File.Exists(report))
+        {
+            try { RecordWorkerRefusal(report, "임시 런처에 확정 신호를 전달하지 못했습니다."); }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+        }
+        else if (File.Exists(helper))
+        {
+            try
+            {
+                var failed = new Receipt("시작 거부", plan.Configuration, plan.Executable, [], [], [],
+                    privateDirectory, null, Reason: "임시 런처 시작 또는 결과 창 준비 실패", HelperSha256: running.Sha256);
+                WriteReceipt(report, failed, replace: false);
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
         }
     }
 
     [SupportedOSPlatform("windows")]
     private static int StartWindowsWorker(UninstallPlan plan, UninstallFile running, string name, string report,
-        string privateDirectory, string helper, CancellationToken token)
+        string privateDirectory, string helper, CancellationToken token, bool showUi)
     {
         File.Copy(running.Path, helper, overwrite: false);
         if (LogFileCleanup.ReadUninstallFile(helper).Sha256 != running.Sha256)
@@ -416,14 +529,14 @@ internal sealed partial class PortableUninstall
         pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var caller) || caller != child.Id)
             throw new IOException("임시 런처의 연결을 확인하지 못했습니다.");
-        var handoff = new Handoff(plan.Configuration, plan.Executable, plan.Options, plan.Confirmation, report);
+        var handoff = new Handoff(plan.Configuration, plan.Executable, plan.Options, plan.Confirmation, report, showUi, plan.PcName);
         using var output = new StreamWriter(pipe, leaveOpen: true);
         output.WriteLine(JsonSerializer.Serialize(handoff));
         output.Flush();
         var acknowledgement = new byte[1];
         if (pipe.ReadAsync(acknowledgement, timeout.Token).AsTask().GetAwaiter().GetResult() != 1 || acknowledgement[0] != 1)
             throw new IOException("임시 런처가 제거 계획을 확인하지 못했습니다.");
-        WritePending(report, plan, privateDirectory);
+        WritePending(report, plan, privateDirectory, running.Sha256);
         pipe.WriteByte(1);
         pipe.Flush();
         Console.Error.WriteLine($"정리를 이어서 진행 중 · 제거 기록 {report}");
@@ -450,26 +563,38 @@ internal sealed partial class PortableUninstall
             using var reader = new StreamReader(pipe, leaveOpen: true);
             var handoff = JsonSerializer.Deserialize<Handoff>(reader.ReadLine() ?? "") ?? throw new InvalidDataException();
             var source = parent.MainModule?.FileName;
+            var ownFile = LogFileCleanup.ReadUninstallFile(own);
             if (source is null || !Paths.Equals(handoff.Report, directory + ".json") ||
-                LogFileCleanup.ReadUninstallFile(source).Sha256 != LogFileCleanup.ReadUninstallFile(own).Sha256)
+                LogFileCleanup.ReadUninstallFile(source).Sha256 != ownFile.Sha256)
                 return true;
+            if (handoff.ShowUi)
+            {
+                // For GUI handoff, do NOT acknowledge until the Avalonia Result Window is actually open.
+                var committed = false;
+                exit = Gui.PortableUninstallUi.RunWorkerWindow(handoff, directory, ownFile.Bytes,
+                    onWindowOpened: () =>
+                    {
+                        pipe.WriteByte(1);
+                        pipe.Flush();
+                        using var commitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                        var commitBuf = new byte[1];
+                        if (pipe.ReadAsync(commitBuf, commitTimeout.Token).AsTask().GetAwaiter().GetResult() != 1 || commitBuf[0] != 1)
+                            return false;
+                        committed = true;
+                        committedReport = handoff.Report;
+                        return true;
+                    },
+                    execute: () => ExecuteWorker(handoff, parent, source, directory, ownFile.Sha256));
+                if (!committed) exit = Program.UninstallRefused;
+                return true;
+            }
             pipe.WriteByte(1);
             pipe.Flush();
             AttachUninstallConsole((uint)caller);
             if (reader.Read() != 1) return true;
             committedReport = handoff.Report;
-            if (!parent.WaitForExit(30_000)) throw new Refused("원래 런처의 종료를 기다리다 중단했습니다.");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-            var execution = new PortableUninstall(handoff.Configuration, handoff.Executable, handoff.Options);
-            var approved = execution.Recheck(handoff.Confirmation, timeout.Token);
-            if (!approved.Entries.Any(entry => entry.Remove && Paths.Equals(entry.Path, source)))
-                throw new Refused("인계한 실행 파일을 확인할 수 없습니다.");
-            UninstallProcesses.RequireLauncherStopped(approved.Executable);
-            var unavailable = execution.Preflight(approved);
-            using var locks = execution.AcquireLocks(existingOnly: false);
-            execution.CheckBoundConfiguration(approved);
-            UninstallProcesses.RequireLauncherStopped(approved.Executable);
-            exit = execution.Apply(approved, handoff.Report, directory, locks, unavailable);
+            var outcome = ExecuteWorker(handoff, parent, source, directory, ownFile.Sha256);
+            exit = outcome.ExitCode;
             return true;
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException or OperationCanceledException)
@@ -487,6 +612,135 @@ internal sealed partial class PortableUninstall
             return true;
         }
     }
+
+    [SupportedOSPlatform("windows")]
+    private static UninstallOutcome ExecuteWorker(Handoff handoff, Process parent, string source, string directory, string helperSha256)
+    {
+        var pcName = handoff.PcName;
+        long? helperBytes = TryDirectorySize(directory);
+        try
+        {
+            if (!parent.WaitForExit(30_000)) throw new Refused("원래 런처의 종료를 기다리다 중단했습니다.");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            CleanStaleHelpers();
+            if (handoff.ShowUi)
+            {
+                if (Gui.LauncherGuiInstance.RequestUninstallClose(handoff.Configuration, handoff.Executable, timeout.Token))
+                    UninstallProcesses.WaitForLauncherController(handoff.Executable, timeout.Token);
+                else
+                    UninstallProcesses.WaitForLauncherController(handoff.Executable, timeout.Token);
+            }
+            var execution = new PortableUninstall(handoff.Configuration, handoff.Executable, handoff.Options);
+            var approved = execution.Recheck(handoff.Confirmation, timeout.Token);
+            pcName = approved.PcName;
+            if (!approved.Entries.Any(entry => entry.Remove && Paths.Equals(entry.Path, source)))
+                throw new Refused("인계한 실행 파일을 확인할 수 없습니다.");
+            UninstallProcesses.RequireLauncherStopped(approved.Executable);
+            var unavailable = execution.Preflight(approved);
+            using var locks = execution.AcquireLocks(existingOnly: false);
+            execution.CheckBoundConfiguration(approved);
+            UninstallProcesses.RequireLauncherStopped(approved.Executable);
+            var exit = execution.Apply(approved, handoff.Report, directory, locks, unavailable, out var receipt, out var receiptSaved, helperSha256);
+            return OutcomeFromReceipt(exit, pcName, handoff.Report, receipt, receiptSaved);
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException or OperationCanceledException)
+        {
+            var reason = error is Refused refusal ? refusal.Message : "인계 뒤 경로 또는 파일 상태를 확인할 수 없습니다.";
+            try { RecordWorkerRefusal(handoff.Report, reason); }
+            catch (Exception receiptError) when (PortableUninstallFiles.IsBoundaryError(receiptError)) { }
+            Console.Error.WriteLine($"제거를 끝내지 못했습니다. 남은 경로와 다시 실행할 설정을 확인하세요. {handoff.Report}");
+            return new(Program.UninstallRefused, "시작 거부", handoff.Configuration, handoff.Executable, pcName,
+                [], [], [], handoff.Report, directory, helperBytes, reason);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static int CleanStaleHelpers(WindowsUninstallAccount? windowsAccount = null)
+    {
+        var receiptRoot = AccountReceiptRoot(windowsAccount);
+        if (!Path.IsPathFullyQualified(receiptRoot) || !Directory.Exists(receiptRoot)) return 0;
+        var ownDirectory = Environment.ProcessPath is { } processPath ? Path.GetDirectoryName(Path.GetFullPath(processPath)) : null;
+        string[] paths;
+        try { paths = Directory.GetFiles(receiptRoot, "uedt-uninstall-*.json"); }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return 0; }
+        var cleaned = 0;
+        foreach (var path in paths)
+        {
+            try
+            {
+                var stem = Path.GetFileNameWithoutExtension(path);
+                if (!stem.StartsWith("uedt-uninstall-", StringComparison.Ordinal) ||
+                    !Guid.TryParseExact(stem["uedt-uninstall-".Length..], "N", out _)) continue;
+                if (new FileInfo(path).Length > 64 * 1024 * 1024) continue;
+                _ = LogFileCleanup.ReadUninstallFile(path);
+                Receipt? receipt;
+                using (var input = File.OpenRead(path))
+                {
+                    if (input.Length > 64 * 1024 * 1024) continue;
+                    receipt = JsonSerializer.Deserialize<Receipt>(input, JsonFiles.Options);
+                }
+                if (receipt is null || receipt.Status is not ("완료" or "일부 남음" or "시작 거부") ||
+                    receipt.HelperDirectory is not { Length: > 0 } helperDirectory ||
+                    receipt.HelperSha256 is not { Length: 64 } expectedSha || !expectedSha.All(Uri.IsHexDigit)) continue;
+                var expectedDirectory = Path.Combine(receiptRoot, stem);
+                if (!Paths.Equals(helperDirectory, expectedDirectory) ||
+                    (ownDirectory is not null && Paths.Equals(helperDirectory, ownDirectory))) continue;
+                var executableName = Path.GetFileName(receipt.Executable);
+                if (executableName is not ("UeDtLauncher.exe" or "UeDtLauncher.Developer.exe")) continue;
+                if (PortableUninstallFiles.Attributes(helperDirectory) is not { } dirAttrs ||
+                    (dirAttrs & FileAttributes.Directory) == 0) continue;
+                var dirIdentity = PortableUninstallFiles.DirectoryIdentity(helperDirectory);
+                var helperPath = Path.Combine(helperDirectory, executableName);
+                if (PortableUninstallFiles.Attributes(helperPath) is not { } fileAttrs ||
+                    (fileAttrs & FileAttributes.Directory) != 0) continue;
+                var helperFile = LogFileCleanup.ReadUninstallFile(helperPath);
+                if (!string.Equals(helperFile.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!LogFileCleanup.DeleteUninstallFile(helperFile)) continue;
+                cleaned++;
+                try { PortableUninstallFiles.DeleteEmptyDirectory(helperDirectory, dirIdentity); }
+                catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+        }
+        return cleaned;
+    }
+
+    private static string? CurrentHelperDirectory(string receiptRoot)
+    {
+        if (Environment.ProcessPath is not { } own) return null;
+        var directory = Path.GetDirectoryName(Path.GetFullPath(own));
+        if (directory is null) return null;
+        var name = Path.GetFileName(directory);
+        return Paths.Equals(Path.GetDirectoryName(directory), receiptRoot) &&
+            name.StartsWith("uedt-uninstall-", StringComparison.Ordinal) &&
+            Guid.TryParseExact(name["uedt-uninstall-".Length..], "N", out _)
+            ? directory : null;
+    }
+
+    private static string? TryReadOwnHelperSha(string? helperDirectory)
+    {
+        if (helperDirectory is null || Environment.ProcessPath is not { } own) return null;
+        try { return LogFileCleanup.ReadUninstallFile(own).Sha256; }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return null; }
+    }
+
+    private static long? TryDirectorySize(string? directory)
+    {
+        if (directory is null || !Directory.Exists(directory)) return null;
+        try
+        {
+            long total = 0;
+            foreach (var file in Directory.EnumerateFiles(directory))
+                total += new FileInfo(file).Length;
+            return total;
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return null; }
+    }
+
+    private static UninstallOutcome OutcomeFromReceipt(int exitCode, string? pcName, string report, Receipt receipt, bool receiptSaved = true) =>
+        new(exitCode, receipt.Status, receipt.Configuration, receipt.Executable, pcName,
+            receipt.Removed, receipt.Remaining, receipt.Kept, receiptSaved ? report : null, receipt.HelperDirectory,
+            TryDirectorySize(receipt.HelperDirectory), receipt.Reason, receiptSaved);
 
     internal static void RecordWorkerRefusal(string report, string reason)
     {

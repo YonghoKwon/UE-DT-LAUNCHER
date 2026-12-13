@@ -67,6 +67,14 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild)
                     $output = [IO.File]::Open($exe, 'CreateNew', 'Write', 'None')
                     try { $packed.CopyTo($output) } finally { $output.Dispose() }
                 } finally { $packed.Dispose() }
+                $uninstallEntry = @($archive.Entries | Where-Object { $_.FullName -ceq 'uninstall-launcher.cmd' })
+                if ($uninstallEntry.Count -eq 1 -and $uninstallEntry[0].Length -gt 0) {
+                    $packedUninstall = $uninstallEntry[0].Open()
+                    try {
+                        $uninstallOut = [IO.File]::Open([IO.Path]::Combine($LauncherFolder, 'uninstall-launcher.cmd'), 'CreateNew', 'Write', 'None')
+                        try { $packedUninstall.CopyTo($uninstallOut) } finally { $uninstallOut.Dispose() }
+                    } finally { $packedUninstall.Dispose() }
+                }
                 $profileCopy = [IO.File]::Open([IO.Path]::Combine($LauncherFolder, 'company-enrollment.json'), 'CreateNew', 'Write', 'None')
                 try { $profile.CopyTo($profileCopy) } finally { $profileCopy.Dispose() }
                 if ($ApprovedBuild) {

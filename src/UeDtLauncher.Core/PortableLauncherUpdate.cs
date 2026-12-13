@@ -537,9 +537,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         VerifySlotFiles(directory);
         var json = ReadBounded(Path.Combine(directory, "manifest.json"), config.Security.MaxManifestBytes);
         var signature = ReadBounded(Path.Combine(directory, "manifest.sig"), config.Security.MaxSignatureBytes);
-        if (Digest(json) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, json, signature, token))
+        if (Digest(json) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, json, signature, token).ConfigureAwait(false))
             throw new CryptographicException("Launcher slot signature was not verified.");
-        return await VerifySlotInventoryAsync(slot, directory, json, token);
+        return await VerifySlotInventoryAsync(slot, directory, json, token).ConfigureAwait(false);
     }
 
     // Removal can resume after a verified payload file has already been unlinked.
@@ -550,7 +550,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         if (Origin(config) != slot.Origin) throw new InvalidDataException("Launcher slot origin changed.");
         var manifest = ReadRemovalDocument("manifest.json", config.Security.MaxManifestBytes);
         var signature = ReadRemovalDocument("manifest.sig", config.Security.MaxSignatureBytes);
-        if (Digest(manifest) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, manifest, signature, token))
+        if (Digest(manifest) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, manifest, signature, token).ConfigureAwait(false))
             throw new CryptographicException("Launcher slot signature was not verified.");
         return (ParseManifest(manifest, slot.Version), Digest(signature));
 
@@ -568,7 +568,7 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
     internal async Task<LauncherPayloadBuild> VerifyStagedCandidateAsync(LauncherConfig config, LauncherUpdateState state,
         LauncherUpdateSlot slot, CancellationToken token)
     {
-        try { return await VerifySlotAsync(config, slot, token); }
+        try { return await VerifySlotAsync(config, slot, token).ConfigureAwait(false); }
         catch (Exception error) when (IsSlotIntegrityFailure(error))
         {
             token.ThrowIfCancellationRequested();
@@ -596,11 +596,11 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         foreach (var file in manifest.Files)
         {
             var source = PathFor(VersionsDirectory, SlotName(slot), file.Path);
-            await using var input = File.OpenRead(source);
+            using var input = File.OpenRead(source);
             if (!OperatingSystem.IsWindows() && file.Path != BuildFile &&
                 (File.GetUnixFileMode(source) & UnixFileMode.UserExecute) == 0)
                 throw new InvalidDataException("Launcher slot file is no longer executable.");
-            if (input.Length != file.Size || !HashEquals(await SHA256.HashDataAsync(input, token), file.Sha256))
+            if (input.Length != file.Size || !HashEquals(await SHA256.HashDataAsync(input, token).ConfigureAwait(false), file.Sha256))
                 throw new CryptographicException("Launcher slot file hash was not verified.");
         }
         return ReadBuild(directory, slot);

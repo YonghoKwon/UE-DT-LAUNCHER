@@ -168,6 +168,18 @@ public sealed partial class MainWindow
         return window.IsVisible && window.WindowState != WindowState.Minimized;
     }
 
+    internal void ForceExitForUninstall()
+    {
+        if (_windowClosed || _exitingFromTray) return;
+        _exitingFromTray = true;
+        LauncherUpdateStartup.EndStaging();
+        LauncherUpdateStartup.ReleaseSession();
+        foreach (var dialog in _openDialogs.ToArray().Reverse())
+            if (dialog.IsVisible) dialog.Close();
+        if (_releasePresentation && _presentationWindow is null) EndSession();
+        else PresentationWindow.Close();
+    }
+
     internal async Task ExitFromTrayAsync()
     {
         if (_windowClosed || _exitingFromTray || _trayExitPending) return;

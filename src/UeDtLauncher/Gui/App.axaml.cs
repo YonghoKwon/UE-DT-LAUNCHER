@@ -9,6 +9,9 @@ namespace UeDtLauncher.Gui;
 public sealed partial class App : Application
 {
     internal LauncherGuiInstance? GuiInstance { get; set; }
+    internal bool UninstallStandalone { get; set; }
+    internal string[]? UninstallStandaloneArgs { get; set; }
+    internal PortableUninstallUi.WorkerLaunch? UninstallWorker { get; set; }
 
     public override void Initialize()
     {
@@ -20,9 +23,20 @@ public sealed partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var startup = LauncherStartupOptions.Discover(desktop.Args ?? Array.Empty<string>(),
-                baseDirectory: LauncherUpdateStartup.BaseDirectory);
-            StartDesktop(desktop, startup);
+            if (OperatingSystem.IsWindows() && UninstallWorker is { } worker)
+            {
+                PortableUninstallUi.StartWorker(desktop, worker);
+            }
+            else if (OperatingSystem.IsWindows() && UninstallStandalone)
+            {
+                PortableUninstallUi.StartStandalone(desktop, UninstallStandaloneArgs ?? desktop.Args ?? Array.Empty<string>());
+            }
+            else
+            {
+                var startup = LauncherStartupOptions.Discover(desktop.Args ?? Array.Empty<string>(),
+                    baseDirectory: LauncherUpdateStartup.BaseDirectory);
+                StartDesktop(desktop, startup);
+            }
         }
 
         base.OnFrameworkInitializationCompleted();

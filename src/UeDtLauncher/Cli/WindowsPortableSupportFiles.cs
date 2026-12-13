@@ -7,6 +7,7 @@ internal static class WindowsPortableSupportFiles
 {
     internal const string Preparation = "prepare-launcher-folder.ps1";
     internal const string Update = "uedt-update.ps1";
+    internal const string Uninstall = "uninstall-launcher.cmd";
     private const string ErrorFallback =
         "    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args";
 
@@ -15,13 +16,24 @@ internal static class WindowsPortableSupportFiles
     private const string LegacyUpdate = "F01E76090D25872764533A61F2C75305F6A5E292D9014FDF99FE0C48141B9397";
     private static readonly Lazy<HashSet<string>> PreparationHashes = new(() => Hashes(Preparation, LegacyPreparation));
     private static readonly Lazy<HashSet<string>> UpdateHashes = new(() => Hashes(Update, LegacyUpdate));
+    private static readonly Lazy<HashSet<string>> UninstallHashes = new(() => PlainHashes(Uninstall));
 
     internal static bool Matches(string name, string sha256) => name switch
     {
         Preparation => PreparationHashes.Value.Contains(sha256),
         Update => UpdateHashes.Value.Contains(sha256),
+        Uninstall => UninstallHashes.Value.Contains(sha256),
         _ => false
     };
+
+    private static HashSet<string> PlainHashes(string name)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entry = Read("PortableSupport." + name);
+        foreach (var text in new[] { entry, entry.ReplaceLineEndings("\n"), entry.ReplaceLineEndings("\r\n") })
+            result.Add(Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(text))));
+        return result;
+    }
 
     private static HashSet<string> Hashes(string name, string legacy)
     {

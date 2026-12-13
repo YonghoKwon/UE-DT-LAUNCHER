@@ -112,10 +112,10 @@ internal static class LauncherSlotPaths
             var slot = slots.FirstOrDefault(item => SafePath.FileSystemComparer.Equals(executable, update.Executable(item)));
             if (slot is null) return false;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            if (config is null)
-                update.VerifyRecordedInventoryAsync(slot, timeout.Token).GetAwaiter().GetResult();
-            else
-                update.VerifySlotAsync(config, slot, timeout.Token).GetAwaiter().GetResult();
+            // Always run async verification on a worker thread so callers with a SynchronizationContext (e.g. Avalonia UI thread) never deadlock.
+            Task.Run(() => config is null
+                ? update.VerifyRecordedInventoryAsync(slot, timeout.Token)
+                : update.VerifySlotAsync(config, slot, timeout.Token), timeout.Token).GetAwaiter().GetResult();
             return true;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or FormatException or UnauthorizedAccessException or
