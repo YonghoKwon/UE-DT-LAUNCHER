@@ -60,7 +60,8 @@ def linux_guide_steps(version, commit, hashes, site):
     dispatch = ["stage=$1; shift", 'case "$stage" in']
     for operation, script in (("values", save), ("update", linux_update(version, commit, hashes)),
                               ("cleanup", linux_cleanup(version, commit, hashes)),
-                              ("installed-apps", linux_installed_apps(version, commit, hashes))):
+                              ("installed-apps", linux_installed_apps(version, commit, hashes)),
+                              ("uninstall", linux_uninstall(version, commit, hashes))):
         dispatch.extend((operation + ")", script, ";;"))
     dispatch.extend(("*) exit 2 ;;", "esac"))
     code = ("\n".join(dispatch) + "\n").encode("utf-8")
@@ -84,7 +85,7 @@ def linux_guide_steps(version, commit, hashes, site):
         values = {field: shlex.quote(site[field]) for field in values}
     setup = ["{}={}".format(field, value) for field, value in values.items()]
     setup.extend((payload, invoke("values", ' "$account" "$launcher" "$config"')))
-    return "\n".join(setup), invoke("update"), invoke("cleanup"), invoke("installed-apps")
+    return "\n".join(setup), invoke("update"), invoke("cleanup"), invoke("installed-apps"), invoke("uninstall")
 
 
 WRITE_VALUES = """import json, os, pwd, re, sys, tempfile
@@ -390,6 +391,42 @@ def linux_installed_apps(version, commit, hashes=None):
     printf 'FAIL 기본 런처가 설치 목록 조회를 지원하지 않습니다. 3장 업데이트 및 확인을 먼저 마치세요.\n' >&2; exit 1
   fi
   "$active" installed-apps --config "$config"
+) && :""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, lookup)
+
+
+def linux_uninstall(version, commit, hashes=None):
+    query = active_query(version, hashes)
+    lookup = query + ' 2>"$query_log"' if hashes is None else "{\n" + query + '  } 2>"$query_log"'
+    return r"""(
+  uedt_error() {{ printf 'FAIL %s\n' "$4" >&2; }}
+{}
+  launcher=${{values%%$'\n'*}}
+  config=${{values#*$'\n'}}
+  if ! python3 -I -B - "$launcher" "$config" >/dev/null 2>&1 <<'UEDT_PATHS'; then
+{}UEDT_PATHS
+    printf 'FAIL 기본 런처와 설정 파일의 경로·권한을 확인하세요. %s\n' "$launcher" >&2; exit 1
+  fi
+  query_log=$(mktemp) || {{ printf 'FAIL 활성 경로 조회에 필요한 임시 파일을 만들 수 없습니다.\n' >&2; exit 1; }}
+  trap 'rm -f -- "$query_log"' EXIT
+  if active=$({}); then
+    :
+  else
+    rc=$?
+    if [[ $rc == 8 && -z $active && $(<"$query_log") == launcher-slot-absent ]]; then
+      active=$launcher
+    else
+      printf 'FAIL 활성 런처를 확인할 수 없습니다. 3장 업데이트 및 확인을 먼저 마치세요.\n' >&2; exit "$rc"
+    fi
+  fi
+  if ! [[ $active = /* && $active != *$'\n'* && -f $active && -x $active &&
+          ${{active##*/}} = "${{launcher##*/}}" ]]; then
+    printf 'FAIL 검증된 활성 런처 경로를 찾지 못했습니다. 3장 업데이트 및 확인을 먼저 마치세요.\n' >&2; exit 1
+  fi
+  if ! "$active" uninstall --help 2>/dev/null | grep -q '^uninstall \[--plan\]'; then
+    printf 'FAIL 활성 런처가 제거 명령을 지원하지 않습니다. 3장 업데이트 및 확인을 먼저 마치세요.\n' >&2; exit 4
+  fi
+  "$active" uninstall --plan --config "$config" &&
+    "$active" uninstall --config "$config"
 ) && :""".format(read_values("linux", version, commit, "values"), LINUX_PATH_GUARD, lookup)
 
 

@@ -60,6 +60,7 @@ internal sealed partial class PortableUninstall
             var otherEdition = Path.Combine(root, config.ClientProfile == "developer" ? "UeDtLauncher.exe" : "UeDtLauncher.Developer.exe");
             var sharesPreparation = PortableUninstallFiles.Attributes(otherEdition).HasValue || registrations.ReferencesExecutable(executable);
             ReadWindowsSupportFile(WindowsPortableSupportFiles.Preparation, shared: sharesPreparation);
+            ReadWindowsSupportFile(WindowsPortableSupportFiles.Uninstall, shared: sharesPreparation);
             if (config.ClientProfile == "general") ReadWindowsSupportFile(WindowsPortableSupportFiles.Update, shared: false);
             requests = configuration + ".enrollment";
             FileEntry(pending, "처음 설정 대기 기록", order: 95);

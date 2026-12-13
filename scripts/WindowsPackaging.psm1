@@ -110,10 +110,16 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
             (Get-Content -LiteralPath (Join-Path $PSScriptRoot $verifyName) -Raw -Encoding UTF8).
                 Replace($errorFallback, $errorSource)))
     }
+    $uninstallName = 'uninstall-launcher.cmd'
+    $uninstallSource = (Get-Content -LiteralPath (Join-Path $PSScriptRoot $uninstallName) -Raw -Encoding ASCII) -replace "`r?`n", "`r`n"
+    $uninstallBytes = [Text.Encoding]::ASCII.GetBytes($uninstallSource)
     $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
     try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $Executable, $entryName)
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $scriptAsset, $scriptName)
+        $stream = $zip.CreateEntry($uninstallName).Open()
+        try { $stream.Write($uninstallBytes, 0, $uninstallBytes.Length) }
+        finally { $stream.Dispose() }
         if ($verifyBytes) {
             $stream = $zip.CreateEntry($verifyName).Open()
             try { $stream.Write($verifyBytes, 0, $verifyBytes.Length) }
@@ -123,8 +129,19 @@ function New-LauncherPortableArchive([string]$Executable, [string]$OutputDirecto
     finally { $zip.Dispose() }
     $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
     try {
-        $expectedCount = if ($verifyBytes) { 3 } else { 2 }
-        if ($zip.Entries.Count -ne $expectedCount -or !$zip.GetEntry($entryName) -or !$zip.GetEntry($scriptName)) { throw "Wrong $Edition ZIP inventory." }
+        $expectedCount = if ($verifyBytes) { 4 } else { 3 }
+        if ($zip.Entries.Count -ne $expectedCount -or !$zip.GetEntry($entryName) -or !$zip.GetEntry($scriptName) -or !$zip.GetEntry($uninstallName)) { throw "Wrong $Edition ZIP inventory." }
+        $stream = $zip.GetEntry($uninstallName).Open()
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $stream.CopyTo($buffer)
+            if ([Convert]::ToBase64String($buffer.ToArray()) -cne [Convert]::ToBase64String($uninstallBytes)) {
+                throw "Wrong $Edition ZIP uninstall entry."
+            }
+        } finally {
+            $stream.Dispose()
+            $buffer.Dispose()
+        }
         if ($verifyBytes) {
             $stream = $zip.GetEntry($verifyName).Open()
             $buffer = [IO.MemoryStream]::new()

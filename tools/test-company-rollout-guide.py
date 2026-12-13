@@ -107,9 +107,11 @@ def fixture(root, version=VERSION):
         elif name == guide.WINDOWS_PORTABLE:
             with zipfile.ZipFile(root / name, "w") as package:
                 package.writestr("UeDtLauncher.exe", b"synthetic exe")
+                package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         else:
             with zipfile.ZipFile(root / name, "w") as package:
                 package.writestr("UeDtLauncher.Developer.exe", b"synthetic developer exe")
+                package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         (root / (name + ".sha256")).write_bytes(
             "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
     write_json(root / "BUILD-INFO.json", dict(version=version, sourceCommit=COMMIT))
@@ -163,7 +165,7 @@ def check_navigation(document, server, linux):
     expected_logins = [
         [(server,)] * 7, [(server,)] * 5, [(linux,)] * 4,
         [(linux,)] * 3 + [(server,)] + [(linux,)] * 3,
-        [()] * 4, [()] * 6, [(server, linux), (server, linux), ()],
+        [()] * 4, [()] * 6, [(server, linux), (server, linux), (), ()],
         [(server,)] * 7, [(server, linux), (server,), (linux,), (server, linux)],
     ]
     assert [[tuple(re.findall(r"^```sh\nsu - (\S+)\n```$", section, re.M))
@@ -193,8 +195,8 @@ def check_block_lengths(document):
     bootstrap, values, *server_update = lengths(1, "bash")
     assert 35 <= bootstrap <= 60 and 8 <= values <= 15
     assert all(1 <= count <= 5 for count in server_update + lengths(2, "bash"))
-    linux_values, linux_update, linux_installed_apps = lengths(3, "bash")
-    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5 and 1 <= linux_installed_apps <= 5
+    linux_values, linux_update, linux_installed_apps, linux_uninstall = lengths(3, "bash")
+    assert 8 <= linux_values <= 15 and 1 <= linux_update <= 5 and 1 <= linux_installed_apps <= 5 and 1 <= linux_uninstall <= 5
     assert len(lengths(4, "bash")) == 10 and all(1 <= count <= 5 for count in lengths(4, "bash"))
     assert lengths(5, "powershell") == []
     *windows_values, windows_prepare, admin, install, launch = lengths(6, "powershell")
@@ -915,7 +917,9 @@ def check_candidate(base, assets, private_guide):
     names = candidate_tool.verify(root, approved)
     assert names == sorted(path.name for path in assets.iterdir())
     records = guide.read_json((root / "candidate.json").read_bytes())["internal"]
-    assert len(records) == 10
+    assert len(records) == 12
+    assert "launcher-win-x64.zip/uninstall-launcher.cmd" in records
+    assert "launcher-win-x64-developer.zip/uninstall-launcher.cmd" in records
     server = guide.SERVER + "/ue-dt-server-rhel84/server-linux-x64/UeDtLauncher.DistributionServer.dll"
     assert records[server] == {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
 

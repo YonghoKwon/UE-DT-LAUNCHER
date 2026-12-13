@@ -253,6 +253,7 @@ def rollout_changes(transfer_root, version, previous):
             "- 다른 등록의 같은 이름 바로가기가 있으면 기존 링크를 보존하고 폴더 이름을 붙인 새 바로가기를 만듭니다.",
             "- Linux 새 PC는 4장에서 폴더 권한을 점검합니다. 등록을 이어갈 때 저장된 PC 이름을 쓰고, 거절 통보를 받으면 새 이름으로 다시 요청할 수 있습니다.",
             "- 설치된 3D 앱의 위치와 용량을 볼 수 있습니다. Windows는 **설정 → 설치된 3D 앱**, Linux는 `installed-apps`를 사용합니다.",
+            "- 휴대용 런처를 한 번에 제거할 수 있습니다. Windows는 **설정 → 런처 제거** 또는 런처 폴더의 `uninstall-launcher.cmd`, Linux는 3장의 제거 블록을 사용합니다. 설치된 3D 앱과 확인·지원 로그는 기본으로 남기며, 서버 등록 정리는 결과에 표시된 PC 이름을 관리자에게 전달합니다.",
         ]
         if previous == "1.2.1":
             return "\n".join([title, "", *changes])
@@ -347,7 +348,7 @@ $UedtSetup = @{{
                        "상위 폴더의 소유자와 권한은 관리자가 준비합니다.".format(
                            escape(streaming_path), linux, streaming_group) if streaming_group else "")
     windows_devices = " → ".join(label for label, _ in devices)
-    linux_values, linux_update, linux_cleanup, linux_installed_apps = blocks.linux_guide_steps(
+    linux_values, linux_update, linux_cleanup, linux_installed_apps, linux_uninstall = blocks.linux_guide_steps(
         version, commit, linux_hashes, site["linux"] if site else None)
     windows_accounts = (" / ".join("{} `{}`".format(label, values.get("account") or "등록 사용자")
                                    for label, values in devices) if site else "등록 사용자")
@@ -381,7 +382,7 @@ $UedtSetup = @{{
         "SERVER_VERIFY": server_step("server-verify", tool_hashes["SHA256SUMS"]),
         "ENROLL_CONSOLE": server_step("enroll-console"),
         "LINUX_VALUES": linux_values, "LINUX_UPDATE": linux_update, "LINUX_CLEANUP": linux_cleanup,
-        "LINUX_INSTALLED_APPS": linux_installed_apps,
+        "LINUX_INSTALLED_APPS": linux_installed_apps, "LINUX_UNINSTALL": linux_uninstall,
         "PREFLIGHT": server_step("preflight"), "APPLY": server_step("apply"), "VERIFY": server_step("verify"),
         "ROLLBACK": server_step("rollback"),
         "WINDOWS_DEVICES": windows_devices, "WINDOWS_SETUP_VALUES": "\n\n".join(windows_setup),

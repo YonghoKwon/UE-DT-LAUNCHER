@@ -167,12 +167,26 @@ public static partial class Program
 
             try
             {
+                if (OperatingSystem.IsWindows() && StartsUninstallGui(args))
+                {
+                    var standaloneArgs = args;
+                    return BuildAvaloniaApp()
+                        .AfterSetup(builder =>
+                        {
+                            var app = (App)builder.Instance!;
+                            app.UninstallStandalone = true;
+                            app.UninstallStandaloneArgs = standaloneArgs;
+                        })
+                        .StartWithClassicDesktopLifetime(GuiArgs(args));
+                }
                 var isTrial = LauncherUpdateStartup.IsTrial;
                 var startup = OperatingSystem.IsWindows() ? DiscoverStartup(args) : null;
                 using var instance = isTrial ? null :
                     LauncherGuiInstance.AcquireOrActivate(LauncherUiPreferences.DefaultPath, LauncherBuildInfo.Edition,
                         startup?.ConfigPath, startup is not null);
                 if (!isTrial && instance is null) return 0;
+                if (OperatingSystem.IsWindows() && !isTrial)
+                    _ = Task.Run(() => { if (OperatingSystem.IsWindows()) PortableUninstall.CleanStaleHelpers(); });
                 var executableName = Path.GetFileName(Environment.ProcessPath);
                 if (OperatingSystem.IsWindows() && executableName is ("UeDtLauncher.exe" or "UeDtLauncher.Developer.exe") &&
                     LauncherSlotPaths.Find(LauncherUpdateStartup.BaseDirectory) is null)
@@ -249,8 +263,13 @@ public static partial class Program
 
     internal static bool StartsGui(string[] args)
         => !(Has(args, "--gui") && Has(args, "--cli")) &&
-           (Has(args, "--gui") || (!Has(args, "--cli") && (args.Length == 0 ||
+           (Has(args, "--gui") || StartsUninstallGui(args) || (!Has(args, "--cli") && (args.Length == 0 ||
                args[0].Equals("gui", StringComparison.OrdinalIgnoreCase) || StartsShortcutGui(args))));
+
+    internal static bool StartsUninstallGui(string[] args) =>
+        OperatingSystem.IsWindows() && !Has(args, "--cli") && Has(args, "--uninstall-ui");
+
+    internal static string? GetOptionValue(string[] args, string option) => Get(args, option);
 
     internal static bool StartsShortcutGui(string[] args) =>
         OperatingSystem.IsWindows() && args.Length == 3 &&

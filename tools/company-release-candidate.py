@@ -77,9 +77,11 @@ def internal_records(public, version):
                              ("launcher-win-x64-developer.zip", "UeDtLauncher.Developer.exe")):
         with zipfile.ZipFile(public / name) as install:
             installed = zip_record(install, executable)
-        if installed != records[windows + executable]:
-            raise ValueError("Install and update EXE differ: " + executable)
+            if installed != records[windows + executable]:
+                raise ValueError("Install and update EXE differ: " + executable)
+            uninstaller = zip_record(install, "uninstall-launcher.cmd")
         records[name + "/" + executable] = installed
+        records[name + "/uninstall-launcher.cmd"] = uninstaller
 
     name, tar_name = "launcher-linux-x64.zip", "launcher-linux-x64.tar.gz"
     with zipfile.ZipFile(public / name) as install, zipfile.Path(install, tar_name).open("rb") as stream:

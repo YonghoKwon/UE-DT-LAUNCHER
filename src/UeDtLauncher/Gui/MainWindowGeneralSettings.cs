@@ -39,6 +39,7 @@ public sealed partial class MainWindow
         var feedback = CopyFeedback("settings-feedback");
         if (InstalledAppsSettings(() => dialog!) is { } installedApps) general.Children.Add(installedApps);
         if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));
+        if (PortableUninstallSettings(() => dialog!) is { } uninstallSection) general.Children.Add(uninstallSection);
         var supportId = _presentation.SupportId;
         var supportTime = supportId is null ? (DateTimeOffset?)null : _errorTime;
         var info = SettingsPanel(DialogCard(SettingsPanel(
@@ -238,6 +239,44 @@ public sealed partial class MainWindow
         return EnterpriseButton("업데이트 진단 명령 복사", "settings-copy-update-doctor",
             async (_, _) => await CopySupportTextAsync(dialog()?.Clipboard, feedback, command, "업데이트 진단 명령을"),
             tracked: false);
+    }
+
+    private Control? PortableUninstallSettings(Func<Window> owner)
+    {
+        if (!OperatingSystem.IsWindows() || _config.IsManagedDeployment ||
+            LauncherUpdateStartup.IsManagedRoot(LauncherUpdateStartup.BaseDirectory))
+            return null;
+        var button = EnterpriseButton("런처 제거...", "settings-uninstall", (_, _) => ShowPortableUninstallDialog(owner()), tracked: false);
+        var card = DialogCard(SettingsPanel(
+            Txt("런처 제거", LauncherVisualTokens.FontBody, true),
+            Muted("이 PC에 등록된 런처와 관련 파일을 한 번에 제거합니다. 3D 앱과 확인·지원 로그는 기본으로 남깁니다.", LauncherVisualTokens.FontCaption),
+            button));
+        card.Margin = new Thickness(0, LauncherVisualTokens.SpaceXl, 0, 0);
+        return card;
+    }
+
+    private void ShowPortableUninstallDialog(Window owner)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var running = Environment.ProcessPath;
+        var executable = running is null
+            ? Path.Combine(LauncherUpdateStartup.BaseDirectory, LauncherBuildInfo.Edition == LauncherEdition.Developer ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.exe")
+            : LauncherSlotPaths.BootstrapExecutable(running);
+        var extraBlock = _running ? "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요." : null;
+        var dialog = PortableUninstallUi.CreateConfirmationWindow(
+            ConfigPath, executable, running, _preferences, extraBlock, currentHelperDirectory: null,
+            onHandedOff: () =>
+            {
+                if (owner.IsVisible) owner.Close();
+                ForceExitForUninstall();
+            },
+            onCompletedOutcome: outcome =>
+            {
+                if (!OperatingSystem.IsWindows()) return;
+                var resultWindow = PortableUninstallUi.CreateResultWindow(null, outcome, launch: null, _preferences);
+                resultWindow.Show();
+            });
+        _ = dialog.ShowDialog(owner);
     }
 
     private bool CanCleanFromSettings => !_config.IsManagedDeployment && _configurationError is null &&

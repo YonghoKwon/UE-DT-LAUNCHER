@@ -167,6 +167,7 @@ public sealed partial class MainWindow
         else if (_config.SelfUpdate?.Enabled == true ||
                  File.Exists(Path.Combine(LauncherUpdateStartup.BaseDirectory, "self-update-pending.json")))
             body.Children.Add(Muted(LauncherBuildInfo.UpdateNotice, 12));
+        if (PortableUninstallSettings(() => dialog!) is { } uninstallSection) body.Children.Add(uninstallSection);
         var close=Identify(SecondaryButton("닫기",(_,_)=>dialog!.Close(),40),"dialog-cancel","닫기");
         var apply=Identify(PrimaryButton("적용",async (sender,_)=>
         {
