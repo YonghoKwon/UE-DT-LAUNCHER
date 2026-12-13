@@ -10,7 +10,6 @@ internal sealed partial class PortableUninstall
     private void ReadAppResumeCaches(InstalledAppInventory inventory,
         List<InstalledAppInventory.ResumeLocation> locations, CancellationToken token)
     {
-        if (locations.Count == 0) return;
         var stateRoot = Resolve(config.StateRootDir);
         var sharedState = registrations.Unknown.Count != 0 || registrations.Shares(stateRoot) ||
             registrations.Shares(Resolve(config.InstallDir));
@@ -26,12 +25,8 @@ internal sealed partial class PortableUninstall
             if (!SafePath.IsInside(stateRoot, state, SafePath.FileSystemComparison)) continue;
             var cache = Path.Combine(state, "resume-cache");
             var generations = Path.GetDirectoryName(state)!;
-            if (Paths.Equals(Path.GetFileName(generations), "loc") && inspectedGenerations.Add(generations))
-                Enumerate(generations, 0, generation =>
-                {
-                    if (!knownStates.Contains(generation) && IsLocationGeneration(Path.GetFileName(generation)))
-                        _ = TryReadResumeDirectory(Path.Combine(generation, "resume-cache"), preserve: true);
-                }, launcherFiles: true);
+            if (Paths.Equals(Path.GetFileName(generations), "loc"))
+                ReadUnboundGenerations(generations);
 
             if (!TryReadResumeDirectory(cache)) continue;
             var candidates = group.Distinct().ToArray();
@@ -51,9 +46,45 @@ internal sealed partial class PortableUninstall
             if (found)
                 lockPaths.Add(location.Simple ? SingleInstanceLock.LockPathFor(location.AppPath) : Path.Combine(state, "update.lock"));
         }
-    }
 
-    private static bool IsLocationGeneration(string name) => Guid.TryParseExact(name, "N", out _);
+        // A layout change can drop the entire location key. Walk only the two
+        // generated track namespaces, and only far enough to report cache paths.
+        foreach (var layout in new[] { "simple", "short" })
+        {
+            token.ThrowIfCancellationRequested();
+            Enumerate(Path.Combine(stateRoot, layout, "track"), 0, project =>
+            {
+                token.ThrowIfCancellationRequested();
+                try { ReleaseSidecar.Segment(Path.GetFileName(project)); }
+                catch (InvalidDataException) { return; }
+                foreach (var environment in KnownValues.Environments)
+                foreach (var channel in KnownValues.Channels)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var generations = Path.Combine(project, environment, channel, config.TargetPlatform, "loc");
+                    try
+                    {
+                        if (PortableUninstallFiles.Attributes(generations) is not { } type ||
+                            (type & FileAttributes.Directory) == 0) continue;
+                        LogFileCleanup.CheckUninstallMount(stateRoot, generations, directory: true);
+                    }
+                    catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { continue; }
+                    ReadUnboundGenerations(generations);
+                }
+            });
+        }
+
+        void ReadUnboundGenerations(string generations)
+        {
+            if (!inspectedGenerations.Add(generations)) return;
+            Enumerate(generations, 0, generation =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!knownStates.Contains(generation) && Guid.TryParseExact(Path.GetFileName(generation), "N", out _))
+                    _ = TryReadResumeDirectory(Path.Combine(generation, "resume-cache"), preserve: true);
+            }, launcherFiles: true);
+        }
+    }
 
     private bool TryReadResumeDirectory(string path, bool preserve = false)
     {

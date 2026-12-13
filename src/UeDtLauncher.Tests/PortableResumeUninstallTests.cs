@@ -21,12 +21,13 @@ public sealed class PortableResumeUninstallTests(ITestOutputHelper output)
     private sealed record Transfer(string Manifest, string Signature, byte[] Bytes, bool Stop);
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RemovesEnginePartialForInterruptedUpdateOrFirstInstall(bool update)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task PlansEnginePartialForInterruptedDownload(bool update, bool relocate)
     {
         if (OperatingSystem.IsLinux() && LinuxFileAccess.EffectiveUserId == 0) return;
-        using var fixture = new Fixture(update);
+        using var fixture = new Fixture(update || relocate);
         using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var certificate = SimpleFolderTests.Certificate();
         const string bearer = "local-resume-fixture";
@@ -38,7 +39,10 @@ public sealed class PortableResumeUninstallTests(ITestOutputHelper output)
             listener => listener.UseHttps(serverCertificate, pfxPassword)));
         await using var server = builder.Build();
         Transfer? transfer = null;
+        var catalog = "";
         bool Authorized(HttpContext context) => context.Request.Headers.Authorization == $"Bearer {bearer}";
+        server.MapGet("/api/v1/catalog", (HttpContext context) => Authorized(context)
+            ? Results.Text(catalog, "application/json") : Results.Unauthorized());
         server.MapGet("/manifest.json", (HttpContext context) => Authorized(context)
             ? Results.Text(Volatile.Read(ref transfer)!.Manifest) : Results.Unauthorized());
         server.MapGet("/manifest.json.sig", (HttpContext context) => Authorized(context)
@@ -57,6 +61,21 @@ public sealed class PortableResumeUninstallTests(ITestOutputHelper output)
         await server.StartAsync();
         var origin = Assert.Single(server.Urls);
         await fixture.Register(signer, certificate, origin, bearer);
+        var catalogBytes = JsonSerializer.SerializeToUtf8Bytes(new DistributionCatalog
+        {
+            SchemaVersion = 2, Sequence = 1, IssuedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+            ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O"),
+            Projects = [new() { ProjectId = "fixture", Releases = [new()
+            {
+                Version = "1.0.0", Platform = fixture.Config.TargetPlatform, IsLatest = true,
+                ManifestUrl = origin + "/manifest.json", ManifestSignatureUrl = origin + "/manifest.json.sig"
+            }] }]
+        }, JsonFiles.Options);
+        var signature = JsonSerializer.Serialize(new DetachedSignatureEnvelope
+        {
+            KeyId = "resume-fixture", Signature = Convert.ToBase64String(signer.SignData(catalogBytes, HashAlgorithmName.SHA256))
+        }, JsonFiles.Options);
+        catalog = JsonSerializer.Serialize(new DistributionEnvelope(Convert.ToBase64String(catalogBytes), signature), JsonFiles.Options);
         var layout = SimpleInstallLayout.Find(fixture.Config, "fixture", fixture.Config.TargetPlatform)!;
         var cache = Path.Combine(layout.StateDirectory, "resume-cache");
         if (update) await Download("1.0.0", stop: false);
@@ -65,6 +84,29 @@ public sealed class PortableResumeUninstallTests(ITestOutputHelper output)
         Assert.True(partial.Length >= 400);
         Assert.InRange(new FileInfo(partial).Length, 1, 65535);
         output.WriteLine($"Engine partial: {partial.Length} characters, {new FileInfo(partial).Length} bytes.");
+        if (relocate)
+        {
+            var connected = fixture.Plan();
+            Assert.True(Assert.Single(connected.Entries, entry => entry.Path == partial).Remove);
+            Assert.DoesNotContain(connected.Entries, entry => entry.Path == cache && entry.NeedsLauncherFileReview);
+
+            var original = File.ReadAllBytes(partial);
+            await SimpleFolderTests.ExpectCommand(["install-location", "set", fixture.Config.InstallDir, "--layout", "versioned",
+                "--config", fixture.Configuration]);
+            var revised = await JsonFiles.ReadAsync<LauncherConfig>(fixture.Configuration);
+            Assert.Null(SimpleInstallLayout.Find(revised, "fixture", revised.TargetPlatform, configPath: fixture.Configuration));
+            var moved = fixture.Plan();
+            Assert.Empty(moved.Blocks);
+            var kept = Assert.Single(moved.Entries, entry => entry.Path == cache);
+            Assert.False(kept.Remove);
+            Assert.True(kept.NeedsLauncherFileReview);
+            Assert.DoesNotContain(moved.Entries, entry => SafePath.IsInside(cache, entry.Path, SafePath.FileSystemComparison) &&
+                entry.Path != cache);
+            Assert.Equal(0, fixture.Execute(moved));
+            Assert.Equal(original, File.ReadAllBytes(partial));
+            return;
+        }
+
         var installed = Path.Combine(layout.Root, "app.bin");
         var installRecord = SimpleInstallLayout.StatePath(layout.Root);
         var originalRecord = update ? File.ReadAllBytes(installRecord) : null;
@@ -205,6 +247,7 @@ public sealed class PortableResumeUninstallTests(ITestOutputHelper output)
             Config.ManifestUrl = origin + "/manifest.json";
             Config.ManifestSignatureUrl = origin + "/manifest.json.sig";
             Config.Security.CustomCaCertificatePath = Path.Combine(root, "loopback.cer");
+            Config.Security.TrustedSigningKeys = [new() { KeyId = "resume-fixture", PublicKeyPath = Config.ManifestPublicKeyPath! }];
             File.WriteAllBytes(Config.Security.CustomCaCertificatePath, certificate.Export(X509ContentType.Cert));
             File.WriteAllText(executable, "fixture launcher");
             File.WriteAllText(Config.ManifestPublicKeyPath!, signer.ExportSubjectPublicKeyInfoPem());

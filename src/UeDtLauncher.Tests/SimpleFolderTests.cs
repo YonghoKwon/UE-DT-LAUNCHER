@@ -930,7 +930,7 @@ public sealed class SimpleFolderTests
         }
     }
 
-    private static async Task ExpectCommand(string[] arguments)
+    internal static async Task ExpectCommand(string[] arguments)
     {
         var previous = Console.Error;
         using var errors = new StringWriter();
