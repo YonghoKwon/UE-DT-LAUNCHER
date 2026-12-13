@@ -759,7 +759,7 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
     original_launcher = root / "kill-fixture-original-launcher"
     base_hash = f1_kill_install / ".linux-enrollment-launcher.sha256"
     original_hash = base_hash.read_bytes()
-    marker = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
+    marker = ready.open("r+b", buffering=0)
     # Substitute only the reset executable in this fixture, after the real install.
     try:
         kill_launcher.rename(original_launcher)
@@ -780,7 +780,7 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
             try:
                 readable, _, _ = select.select([marker], [], [], 30)
                 assert marker in readable, "enroll reset did not start"
-                launcher_pid = int(os.read(marker, 32))
+                launcher_pid = int(marker.read(32))
                 assert launcher_pid != worker.pid and os.getpgid(launcher_pid) == worker.pid
                 assert worker.poll() is None
                 kill_state = json.loads(kill_state_path.read_bytes())
@@ -796,7 +796,7 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
                 output, _ = worker.communicate(timeout=10)
             assert worker.returncode == -signal.SIGKILL, (worker.returncode, output)
     finally:
-        os.close(marker)
+        marker.close()
         if original_launcher.exists():
             original_launcher.replace(kill_launcher)
             base_hash.write_bytes(original_hash)
