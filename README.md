@@ -313,6 +313,8 @@ flowchart LR
 
 ## 클라이언트 설치와 자체 업데이트
 
+Windows portable 런처의 **설정 → 설치된 3D 앱**에서 앱의 버전·설치 경로·용량을 확인하고 폴더를 열 수 있습니다. Linux에서는 같은 정보를 [`installed-apps` 명령](docs/operations/linux-commands.md#설치된-3d-앱-조회)으로 확인합니다.
+
 ```mermaid
 flowchart LR
     classDef step fill:#eff6ff,stroke:#3b82f6,color:#1e3a8a,stroke-width:1.4px

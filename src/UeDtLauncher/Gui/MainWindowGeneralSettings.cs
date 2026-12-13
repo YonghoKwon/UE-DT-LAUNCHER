@@ -37,6 +37,9 @@ public sealed partial class MainWindow
         general.Children.Add(DialogCard(traySettings));
         Window? dialog = null;
         var feedback = CopyFeedback("settings-feedback");
+        if (OperatingSystem.IsWindows() && !_config.IsManagedDeployment && _configurationError is null)
+            general.Children.Add(EnterpriseButton("설치된 3D 앱", "settings-installed-apps",
+                (_, _) => ShowInstalledApps(dialog!), tracked: false));
         if (InstallLocationSettings(() => dialog!) is { } location) general.Children.Add(DialogCard(location));
         var supportId = _presentation.SupportId;
         var supportTime = supportId is null ? (DateTimeOffset?)null : _errorTime;
