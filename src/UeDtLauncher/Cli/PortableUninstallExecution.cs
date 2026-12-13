@@ -494,20 +494,18 @@ internal sealed partial class PortableUninstall
             }
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
-        if (File.Exists(helper))
+        if (File.Exists(report))
+        {
+            try { RecordWorkerRefusal(report, "임시 런처에 확정 신호를 전달하지 못했습니다."); }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+        }
+        else if (File.Exists(helper))
         {
             try
             {
-                if (File.Exists(report))
-                {
-                    RecordWorkerRefusal(report, "임시 런처에 확정 신호를 전달하지 못했습니다.");
-                }
-                else
-                {
-                    var failed = new Receipt("시작 거부", plan.Configuration, plan.Executable, [], [], [],
-                        privateDirectory, null, Reason: "임시 런처 시작 또는 결과 창 준비 실패", HelperSha256: running.Sha256);
-                    WriteReceipt(report, failed, replace: false);
-                }
+                var failed = new Receipt("시작 거부", plan.Configuration, plan.Executable, [], [], [],
+                    privateDirectory, null, Reason: "임시 런처 시작 또는 결과 창 준비 실패", HelperSha256: running.Sha256);
+                WriteReceipt(report, failed, replace: false);
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
         }

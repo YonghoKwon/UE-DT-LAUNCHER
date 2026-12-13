@@ -472,8 +472,8 @@ public sealed class PortableUninstallUiTests
             var prefs = new LauncherUiPreferences();
             var events = new List<string>();
             var attempt = 0;
-            Window? resultWindow = null;
-            Window? retryWindow = null;
+            var resultWindows = new List<Window>();
+            var retryWindows = new List<Window>();
             var parentExited = false;
 
             static T FindById<T>(Window w, string id) where T : Control =>
@@ -495,9 +495,9 @@ public sealed class PortableUninstallUiTests
             Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome> executor = (plan, _) =>
             {
                 attempt++;
-                if (attempt == 1)
+                if (attempt <= 2)
                     return new(Program.UninstallRefused, "시작 거부", plan.Configuration, plan.Executable,
-                        plan.PcName, [], [], [], null, null, null, "첫 인계 실패");
+                        plan.PcName, [], [], [], null, null, null, $"인계 실패 #{attempt}");
                 return new(Program.UninstallHandedOff, "진행 중", plan.Configuration, plan.Executable,
                     plan.PcName, [], [], [], null, null, null, null);
             };
@@ -517,8 +517,8 @@ public sealed class PortableUninstallUiTests
                 onCompletedOutcome: outcome =>
                 {
                     if (!OperatingSystem.IsWindows()) return;
-                    events.Add("result-shown");
-                    resultWindow = PortableUninstallUi.CreateResultWindow(null, outcome, null, prefs,
+                    events.Add("result-shown-1");
+                    var rw = PortableUninstallUi.CreateResultWindow(null, outcome, null, prefs,
                         onRetryHandedOff: OnHandedOff,
                         readerOverride: reader,
                         executorOverride: executor,
@@ -526,9 +526,15 @@ public sealed class PortableUninstallUiTests
                         onRetryWindowCreated: w =>
                         {
                             events.Add("retry-created");
-                            retryWindow = w;
+                            retryWindows.Add(w);
+                        },
+                        onResultWindowCreated: w =>
+                        {
+                            events.Add("result-shown-next");
+                            resultWindows.Add(w);
                         });
-                    resultWindow.Show();
+                    resultWindows.Add(rw);
+                    rw.Show();
                 },
                 readerOverride: reader,
                 executorOverride: executor,
@@ -538,34 +544,137 @@ public sealed class PortableUninstallUiTests
 
             try
             {
+                // Attempt 1 -> Refused -> Result Window 1 opens BEFORE Confirmation Window closes
                 var removeBtn = FindById<Button>(confirmWindow, "uninstall-confirm");
                 PumpUntil(() => removeBtn.IsEnabled);
-                Assert.True(removeBtn.IsEnabled);
-
-                // Click remove button -> attempt 1 returns Refused -> Result Window opens BEFORE confirm closes
                 removeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                PumpUntil(() => resultWindow is not null && events.Contains("confirm-closed"));
-                Assert.NotNull(resultWindow);
-                Assert.True(events.IndexOf("result-shown") < events.IndexOf("confirm-closed"),
+                PumpUntil(() => resultWindows.Count == 1 && events.Contains("confirm-closed"));
+                Assert.True(events.IndexOf("result-shown-1") < events.IndexOf("confirm-closed"),
                     "Result window must open before confirmation window closes.");
 
-                // Click retry button on Result Window -> Retry Confirmation Window opens
-                var retryBtn = FindById<Button>(resultWindow!, "uninstall-result-retry");
-                Assert.True(retryBtn.IsVisible);
-                retryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                PumpUntil(() => retryWindow is not null);
-                Assert.NotNull(retryWindow);
+                // Click Retry on Result Window 1 -> Retry Confirmation Window 1
+                var retryBtn1 = FindById<Button>(resultWindows[0], "uninstall-result-retry");
+                retryBtn1.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => retryWindows.Count == 1);
 
-                // Click remove button on Retry Window -> attempt 2 returns HandedOff -> original parent exit callback fires!
-                var retryRemoveBtn = FindById<Button>(retryWindow!, "uninstall-confirm");
-                PumpUntil(() => retryRemoveBtn.IsEnabled);
-                retryRemoveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                // Attempt 2 -> Refused -> Result Window 2 opens
+                var retryRemoveBtn1 = FindById<Button>(retryWindows[0], "uninstall-confirm");
+                PumpUntil(() => retryRemoveBtn1.IsEnabled);
+                retryRemoveBtn1.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => resultWindows.Count == 2);
+
+                // Click Retry on Result Window 2 -> Retry Confirmation Window 2
+                var retryBtn2 = FindById<Button>(resultWindows[1], "uninstall-result-retry");
+                retryBtn2.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => retryWindows.Count == 2);
+
+                // Attempt 3 -> HandedOff -> original parent exit callback fires even after repeated retries!
+                var retryRemoveBtn2 = FindById<Button>(retryWindows[1], "uninstall-confirm");
+                PumpUntil(() => retryRemoveBtn2.IsEnabled);
+                retryRemoveBtn2.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 PumpUntil(() => parentExited);
-                Assert.True(parentExited, "Retry handoff must invoke the original parent exit callback.");
+                Assert.True(parentExited, "Repeated retry handoff must still invoke the original parent exit callback.");
             }
             finally
             {
                 if (confirmWindow.IsVisible) confirmWindow.Close();
+                foreach (var w in resultWindows) if (w.IsVisible) w.Close();
+                foreach (var w in retryWindows) if (w.IsVisible) w.Close();
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public void SettingsUninstallDialogForwardsExitCallbackAndLiveWorkStateThroughResultRetry()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var temp = Path.Combine(Path.GetTempPath(), "uedt-r12-4b-settings-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        var cfgPath = Path.Combine(temp, "launcher.config.json");
+        File.WriteAllText(cfgPath, "{}");
+        try
+        {
+            var prefs = new LauncherUiPreferences();
+            var isWorking = false;
+            var settingsExited = false;
+            var attempt = 0;
+            Window? resultWindow = null;
+            Window? retryWindow = null;
+
+            static T FindById<T>(Window w, string id) where T : Control =>
+                w.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetAutomationId(c) == id);
+
+            static void PumpUntil(Func<bool> condition, int timeoutMs = 5000)
+            {
+                var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+                while (!condition() && DateTime.UtcNow < deadline)
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(20);
+                }
+            }
+
+            Func<string?> extraBlock = () => isWorking ? "설치 또는 업데이트 작업이 진행 중입니다." : null;
+            Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot> reader = (_, _) =>
+            {
+                var block = extraBlock();
+                return new(new(cfgPath, Path.Combine(temp, "UeDtLauncher.exe"), "SETTINGS-PC", new(false, false),
+                    [new(cfgPath, "선택한 등록 설정", 20, true)],
+                    block is null ? [] : [block], "settings-flow"), null, null);
+            };
+            Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome> executor = (plan, _) =>
+            {
+                attempt++;
+                if (attempt == 1)
+                    return new(Program.UninstallRefused, "시작 거부", plan.Configuration, plan.Executable,
+                        plan.PcName, [], [], [], null, null, null, "첫 인계 실패");
+                return new(Program.UninstallHandedOff, "진행 중", plan.Configuration, plan.Executable,
+                    plan.PcName, [], [], [], null, null, null, null);
+            };
+
+            var dialog = MainWindow.CreateSettingsUninstallDialog(
+                cfgPath, Path.Combine(temp, "UeDtLauncher.exe"), null, prefs,
+                extraBlockProvider: extraBlock,
+                onHandedOff: () => settingsExited = true,
+                readerOverride: reader,
+                executorOverride: executor,
+                confirmOverride: (_, _, _, _) => Task.FromResult(true),
+                onResultWindowCreated: w => resultWindow = w,
+                onRetryWindowCreated: w => retryWindow = w);
+            dialog.Show();
+            try
+            {
+                var removeBtn = FindById<Button>(dialog, "uninstall-confirm");
+                PumpUntil(() => removeBtn.IsEnabled);
+                removeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => resultWindow is not null);
+
+                // Start work before clicking Retry -> Retry window must see live blocked state via forwarded extraBlockProvider
+                isWorking = true;
+                var retryBtn = FindById<Button>(resultWindow!, "uninstall-result-retry");
+                retryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => retryWindow is not null);
+
+                var retryRemoveBtn = FindById<Button>(retryWindow!, "uninstall-confirm");
+                var recheckBtn = FindById<Button>(retryWindow!, "uninstall-recheck");
+                PumpUntil(() => recheckBtn.IsEnabled);
+                Assert.False(retryRemoveBtn.IsEnabled);
+
+                // Finish work -> Recheck -> Retry handoff succeeds -> Settings exit callback fires!
+                isWorking = false;
+                recheckBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => retryRemoveBtn.IsEnabled);
+                retryRemoveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                PumpUntil(() => settingsExited);
+                Assert.True(settingsExited);
+            }
+            finally
+            {
+                if (dialog.IsVisible) dialog.Close();
                 if (resultWindow?.IsVisible == true) resultWindow.Close();
                 if (retryWindow?.IsVisible == true) retryWindow.Close();
             }
@@ -875,6 +984,31 @@ public sealed class PortableUninstallUiTests
         Assert.Equal(3, keepMap["3D 앱과 설치 기록"]);
         Assert.Equal(2, keepMap["확인·지원 로그"]);
         Assert.Equal(1, keepMap["그 외 남길 파일·폴더"]);
+    }
+
+    [Fact]
+    public async Task SummarizeClassifiesRealPortableUninstallPlanEntriesAcrossAllCategories()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var layout = await fixture.ConfigureSimpleApp("fixture-pc");
+        fixture.InstallSimpleApp(layout, "1.0.0");
+        // Add real doctor log & general log inside profile
+        await fixture.AddDiagnosis("fixture-pc");
+        await fixture.AddVerifyLog("fixture-pc");
+
+        var plan = new PortableUninstall(fixture.Configuration, fixture.Executable, new(RemoveApps: true, RemoveSupportLogs: true), fixture.Account)
+            .Read(CancellationToken.None);
+        var apps = InstalledAppInventory.Read(fixture.Configuration, CancellationToken.None);
+        var summary = PortableUninstallSession.Summarize(plan, apps);
+        var removeMap = summary.RemoveCategories.ToDictionary(c => c.Label, c => c.Count);
+
+        Assert.True(removeMap.GetValueOrDefault("런처 파일") >= 1);
+        Assert.True(removeMap.GetValueOrDefault("등록 설정·키") >= 2);
+        Assert.True(removeMap.GetValueOrDefault("로그·임시 파일") >= 2);
+        Assert.True(removeMap.GetValueOrDefault("3D 앱") >= 2);
+        Assert.True(removeMap.GetValueOrDefault("비어 있으면 지울 폴더") >= 1);
     }
 
     [Fact]

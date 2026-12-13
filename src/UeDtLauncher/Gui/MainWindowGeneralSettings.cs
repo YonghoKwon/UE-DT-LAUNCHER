@@ -262,26 +262,42 @@ public sealed partial class MainWindow
         var executable = running is null
             ? Path.Combine(LauncherUpdateStartup.BaseDirectory, LauncherBuildInfo.Edition == LauncherEdition.Developer ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.exe")
             : LauncherSlotPaths.BootstrapExecutable(running);
-        Func<string?> extraBlockProvider = () => _running ? "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요." : null;
-        void OnHandedOff()
-        {
-            if (owner.IsVisible) owner.Close();
-            ForceExitForUninstall();
-        }
-        var dialog = PortableUninstallUi.CreateConfirmationWindow(
+        var dialog = CreateSettingsUninstallDialog(
             ConfigPath, executable, running, _preferences,
-            extraBlockProvider: extraBlockProvider,
-            currentHelperDirectory: null,
-            onHandedOff: OnHandedOff,
-            onCompletedOutcome: outcome =>
+            () => _running ? "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요." : null,
+            () =>
             {
-                if (!OperatingSystem.IsWindows()) return;
-                var resultWindow = PortableUninstallUi.CreateResultWindow(null, outcome, launch: null, _preferences,
-                    onRetryHandedOff: OnHandedOff, extraBlockProvider: extraBlockProvider);
-                resultWindow.Show();
+                if (owner.IsVisible) owner.Close();
+                ForceExitForUninstall();
             });
         _ = dialog.ShowDialog(owner);
     }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static Window CreateSettingsUninstallDialog(string configPath, string executable, string? running,
+        LauncherUiPreferences preferences, Func<string?> extraBlockProvider, Action onHandedOff,
+        Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot>? readerOverride = null,
+        Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
+        Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null,
+        Action<Window>? onResultWindowCreated = null,
+        Action<Window>? onRetryWindowCreated = null) =>
+        PortableUninstallUi.CreateConfirmationWindow(
+            configPath, executable, running, preferences,
+            extraBlockProvider: extraBlockProvider,
+            currentHelperDirectory: null,
+            onHandedOff: onHandedOff,
+            onCompletedOutcome: outcome =>
+            {
+                var resultWindow = PortableUninstallUi.CreateResultWindow(null, outcome, launch: null, preferences,
+                    onRetryHandedOff: onHandedOff, extraBlockProvider: extraBlockProvider,
+                    readerOverride: readerOverride, executorOverride: executorOverride,
+                    confirmOverride: confirmOverride, onRetryWindowCreated: onRetryWindowCreated);
+                onResultWindowCreated?.Invoke(resultWindow);
+                resultWindow.Show();
+            },
+            readerOverride: readerOverride,
+            executorOverride: executorOverride,
+            confirmOverride: confirmOverride);
 
     private bool CanCleanFromSettings => !_config.IsManagedDeployment && _configurationError is null &&
         !_running && HasProject && !_readOnlyRecoveryFollowUp &&

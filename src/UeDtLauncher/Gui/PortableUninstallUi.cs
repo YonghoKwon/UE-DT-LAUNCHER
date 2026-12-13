@@ -559,7 +559,8 @@ internal static class PortableUninstallUi
         Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot>? readerOverride = null,
         Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
         Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null,
-        Action<Window>? onRetryWindowCreated = null)
+        Action<Window>? onRetryWindowCreated = null,
+        Action<Window>? onResultWindowCreated = null)
     {
         var scale = preferences.TextScale;
         var dark = LauncherBuildInfo.Edition == LauncherEdition.Developer || preferences.HighContrast;
@@ -622,7 +623,9 @@ internal static class PortableUninstallUi
                 else
                 {
                     var nextWindow = CreateResultWindow(null, next, launch: null, preferences,
-                        onRetryHandedOff, extraBlockProvider, readerOverride, executorOverride, confirmOverride, onRetryWindowCreated);
+                        onRetryHandedOff, extraBlockProvider, readerOverride, executorOverride, confirmOverride,
+                        onRetryWindowCreated, onResultWindowCreated);
+                    onResultWindowCreated?.Invoke(nextWindow);
                     nextWindow.Show();
                 }
             }
