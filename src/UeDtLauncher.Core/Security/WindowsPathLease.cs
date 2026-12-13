@@ -81,7 +81,7 @@ internal sealed class WindowsPathLease : IDisposable
     internal static FileIdentity? InspectPathIdentity(string path, bool directoryOnly = false)
     {
         // Metadata-only probe follows aliases to compare their actual FileId.
-        using var handle = CreateFile(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        using var handle = CreateFile(SafePath.ToWindowsExtendedPath(path), 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastPInvokeError();
@@ -203,7 +203,7 @@ internal sealed class WindowsPathLease : IDisposable
     internal static string ResolveExistingPath(string path)
     {
         const uint backupSemantics = 0x02000000;
-        using var handle = CreateFile(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, backupSemantics, IntPtr.Zero);
+        using var handle = CreateFile(SafePath.ToWindowsExtendedPath(path), 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, backupSemantics, IntPtr.Zero);
         if (handle.IsInvalid) throw NativeFailure();
         var physical = FinalPath(handle, 0);
         return physical.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + physical[8..] :
@@ -212,7 +212,7 @@ internal sealed class WindowsPathLease : IDisposable
 
     private static void RenameVerifiedPath(SafeFileHandle handle, string path)
     {
-        var destination = Encoding.Unicode.GetBytes(Path.GetFullPath(path));
+        var destination = Encoding.Unicode.GetBytes(SafePath.ToWindowsExtendedPath(path));
         var rootOffset = IntPtr.Size;
         var lengthOffset = rootOffset + IntPtr.Size;
         var nameOffset = lengthOffset + sizeof(int);
@@ -233,7 +233,7 @@ internal sealed class WindowsPathLease : IDisposable
     private static SafeFileHandle Open(string path, uint readAccess, FileShare share)
     {
         const uint openExisting = 3, openWithoutFollowingLinks = 0x02200000;
-        var handle = CreateFile(path, readAccess, share, IntPtr.Zero, openExisting, openWithoutFollowingLinks, IntPtr.Zero);
+        var handle = CreateFile(SafePath.ToWindowsExtendedPath(path), readAccess, share, IntPtr.Zero, openExisting, openWithoutFollowingLinks, IntPtr.Zero);
         if (!handle.IsInvalid) return handle;
         var error = Marshal.GetLastPInvokeError();
         handle.Dispose();

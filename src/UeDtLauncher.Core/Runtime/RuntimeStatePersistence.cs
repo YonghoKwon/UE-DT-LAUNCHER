@@ -75,12 +75,12 @@ internal static class RuntimeStatePersistence
 
     private static void ReplaceWindows(string source, string destination)
     {
-        using var handle = CreateFile(ExtendedPath(source), DeleteAccess, FileShare.ReadWrite | FileShare.Delete,
+        using var handle = CreateFile(SafePath.ToWindowsExtendedPath(source), DeleteAccess, FileShare.ReadWrite | FileShare.Delete,
             IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
         if (handle.IsInvalid) throw RenameError(Marshal.GetLastPInvokeError());
 
         // FILE_RENAME_INFO contains flags, an aligned null directory handle, then the byte count and UTF-16 name.
-        var name = Encoding.Unicode.GetBytes(ExtendedPath(destination) + "\0");
+        var name = Encoding.Unicode.GetBytes(SafePath.ToWindowsExtendedPath(destination) + "\0");
         int lengthOffset = 2 * IntPtr.Size;
         var buffer = new byte[lengthOffset + sizeof(int) + name.Length];
         BinaryPrimitives.WriteInt32LittleEndian(buffer, ReplaceIfExistsAndPosixSemantics);
@@ -96,11 +96,6 @@ internal static class RuntimeStatePersistence
 
     private static IOException RenameError(int error) =>
         new("Runtime snapshot could not be atomically replaced.", new Win32Exception(error));
-
-    private static string ExtendedPath(string path) =>
-        path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal)
-            ? path
-            : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
 
     internal static void FlushLinuxDirectory(string path)
     {

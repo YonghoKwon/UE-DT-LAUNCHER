@@ -385,6 +385,26 @@ public sealed class PortableUninstallUiTests
     }
 
     [AvaloniaFact]
+    public void StartupDiagnosticsYieldOffTheAvaloniaThread()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new PortableUninstallTests.Fixture();
+        var uiThread = Environment.CurrentManagedThreadId;
+        Assert.NotNull(SynchronizationContext.Current);
+
+        var diagnostic = Program.RunStartupDiagnostic(fixture.Configuration, fixture.Launcher, TimeSpan.FromSeconds(10),
+            async token =>
+            {
+                Assert.NotEqual(uiThread, Environment.CurrentManagedThreadId);
+                Assert.Null(SynchronizationContext.Current);
+                await Task.Yield();
+                return await LauncherDoctor.RunAsync(fixture.Configuration, online: true, cancellationToken: token);
+            });
+
+        Assert.Contains("런처 설정을 읽거나 검증할 수 없습니다.", diagnostic);
+    }
+
+    [AvaloniaFact]
     public void ResultWindowDisplaysAllThreeOutcomes_ReceiptFailure_AndUnknownPcName()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -395,7 +415,8 @@ public sealed class PortableUninstallUiTests
 
         // 1. Completed + receipt saved
         var okOutcome = new PortableUninstall.UninstallOutcome(0, "완료", @"C:\cfg.json", @"C:\UeDtLauncher.exe",
-            "REG-PC-01", [@"C:\UeDtLauncher.exe"], [], [@"C:\apps\demo"], @"C:\r.json", @"C:\helper", 90_000_000, null, ReceiptSaved: true);
+            "REG-PC-01", [@"C:\UeDtLauncher.exe"], [], [@"C:\apps\demo", @"C:\staging\cache"], @"C:\r.json", @"C:\helper",
+            90_000_000, null, ReceiptSaved: true, UnverifiedKept: [@"C:\staging\cache"]);
         var okWindow = PortableUninstallUi.CreateResultWindow(null, okOutcome, null, prefs);
         okWindow.Show();
         try
@@ -404,12 +425,15 @@ public sealed class PortableUninstallUiTests
             Assert.Contains("REG-PC-01", FindById<TextBlock>(okWindow, "uninstall-result-pc-name").Text);
             Assert.True(FindById<Button>(okWindow, "uninstall-result-copy-pc").IsEnabled);
             Assert.False(FindById<Button>(okWindow, "uninstall-result-retry").IsVisible);
+            Assert.Contains("주의", FindById<TextBlock>(okWindow, "uninstall-result-unverified-notice").Text);
+            Assert.Equal(@"C:\staging\cache", FindById<TextBox>(okWindow, "uninstall-result-unverified-paths").Text);
         }
         finally { okWindow.Close(); }
 
         // 2. Partial + receipt save failed + null PcName
         var partialOutcome = new PortableUninstall.UninstallOutcome(Program.UninstallPartial, "일부 남음",
-            @"C:\cfg.json", @"C:\UeDtLauncher.exe", null, [@"C:\a"], [@"C:\locked.dll"], [], null, @"C:\helper", 90_000_000, null, ReceiptSaved: false);
+            @"C:\cfg.json", @"C:\UeDtLauncher.exe", null, [@"C:\a"], [@"C:\locked.dll"], [@"C:\staging\cache"],
+            null, @"C:\helper", 90_000_000, null, ReceiptSaved: false, UnverifiedKept: [@"C:\staging\cache"]);
         var partialWindow = PortableUninstallUi.CreateResultWindow(null, partialOutcome, null, prefs);
         partialWindow.Show();
         try
@@ -419,6 +443,7 @@ public sealed class PortableUninstallUiTests
             Assert.False(FindById<Button>(partialWindow, "uninstall-result-copy-pc").IsEnabled);
             Assert.Contains("제거 기록을 저장하지 못했습니다", FindById<TextBlock>(partialWindow, "uninstall-result-receipt-failed").Text);
             Assert.Contains(@"C:\locked.dll", FindById<TextBox>(partialWindow, "uninstall-result-remaining").Text);
+            Assert.Equal(@"C:\staging\cache", FindById<TextBox>(partialWindow, "uninstall-result-unverified-paths").Text);
         }
         finally { partialWindow.Close(); }
 

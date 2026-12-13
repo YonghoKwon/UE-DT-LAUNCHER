@@ -103,8 +103,8 @@ internal sealed partial class PortableUninstall
                     {
                         if (Path.GetFileName(path) == record.Bundle.ClientId + ".enroll.json")
                             FileEntry(path, "선택한 등록의 공개 요청 사본", cleanupRoot: requests);
-                        else if (!entries.ContainsKey(path)) Keep(path, Unverified);
-                    });
+                        else if (!entries.ContainsKey(path)) Keep(path, Unverified, needsLauncherFileReview: true);
+                    }, launcherFiles: true);
                     if (OperatingSystem.IsWindows() && PortableUninstallFiles.Attributes(profile).HasValue)
                     {
                         using var profileInput = UninstallRegistrations.Open(profile);
@@ -115,7 +115,7 @@ internal sealed partial class PortableUninstall
                 else Keep(session, "다른 등록의 세션입니다.");
             }
         }
-        cleanupDirectories.Add(root);
+        cleanupDirectories[root] = true;
         return true;
     }
 
@@ -130,9 +130,10 @@ internal sealed partial class PortableUninstall
                 document.RootElement.TryGetProperty("executable", out var target) && target.ValueKind == JsonValueKind.String &&
                 Paths.Equals(target.GetString(), executable))
                 FileEntry(approval, "선택한 실행 파일의 승인 기록", order: 95);
-            else Keep(approval, "다른 설치 또는 소유를 확인할 수 없는 승인 기록");
+            else Keep(approval, "다른 설치 또는 소유를 확인할 수 없는 승인 기록", needsLauncherFileReview: true);
         }
-        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(approval, Unverified); }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        { Keep(approval, Unverified, needsLauncherFileReview: true); }
     }
 
     private void ReadWindowsSupportFile(string name, bool shared)
@@ -149,11 +150,12 @@ internal sealed partial class PortableUninstall
             var file = LogFileCleanup.ReadUninstallFile(path);
             if (WindowsPortableSupportFiles.Matches(name, file.Sha256))
                 entries[path] = Entry(file, "portable ZIP과 일치하는 런처 보조 파일", 0);
-            else Keep(path, "배포 ZIP과 내용이 다른 보조 파일", file.Bytes);
+            else Keep(path, "배포 ZIP과 내용이 다른 보조 파일", file.Bytes, needsLauncherFileReview: true);
         }
         catch (Exception error) when (IsSharingFailure(error))
         { entries[path] = new(path, "다른 작업에서 사용 중인 런처 보조 파일입니다.", null, true); }
-        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(path, Unverified); }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        { Keep(path, Unverified, needsLauncherFileReview: true); }
     }
 
     private void AddPendingKey(string path, EnrollmentSession enrollment)
@@ -182,7 +184,7 @@ internal sealed partial class PortableUninstall
             finally { CryptographicOperations.ZeroMemory(plain); }
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException)
-        { Keep(path, Unverified); }
+        { Keep(path, Unverified, needsLauncherFileReview: true); }
     }
 
     private void ReadUpdateFiles()
@@ -230,13 +232,13 @@ internal sealed partial class PortableUninstall
                     order: 88, digest: slot.ManifestHash, cleanupRoot: slotRoot, verifiedSlot: true);
                 FileEntry(Path.Combine(slotRoot, "manifest.sig"), "런처 업데이트 슬롯의 서명",
                     order: 88, digest: inventory.SignatureSha256, cleanupRoot: slotRoot, verifiedSlot: true);
-                Enumerate(slotRoot, 0, path => Keep(path, Unverified));
-                cleanupDirectories.Add(Path.Combine(root, PortableLauncherUpdate.VersionsDirectory));
+                Enumerate(slotRoot, 0, path => Keep(path, Unverified, needsLauncherFileReview: true), launcherFiles: true);
+                cleanupDirectories[Path.Combine(root, PortableLauncherUpdate.VersionsDirectory)] = true;
             }
             catch (LauncherUninstallSlotReadException error)
             { Block(error.Path, "런처 슬롯 파일을 읽을 수 없습니다. 파일을 사용하는 프로그램을 닫고 다시 실행하세요."); }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException)
-            { Keep(slotRoot, Unverified); }
+            { Keep(slotRoot, Unverified, needsLauncherFileReview: true); }
         }
         var profileState = Path.Combine(stateRoot, config.ClientProfile + ".json");
         if (shared)
@@ -244,13 +246,13 @@ internal sealed partial class PortableUninstall
             Keep(profileState, "다른 등록과 함께 쓰는 런처 업데이트 상태");
             return;
         }
-        cleanupDirectories.Add(stateRoot);
+        cleanupDirectories[stateRoot] = true;
         foreach (var attempt in new[] { state.AcceptedAttempt, state.PreviousAcceptedAttempt }.OfType<string>().Distinct())
             foreach (var suffix in new[] { ".health", ".confirmed", ".window" })
                 FileEntry(Path.Combine(stateRoot, attempt + suffix), "선택한 에디션의 런처 전환 기록",
                     order: 88, cleanupRoot: stateRoot);
         var freshness = Path.Combine(stateRoot, config.ClientProfile);
-        if (Directory.Exists(freshness)) cleanupDirectories.Add(freshness);
+        if (Directory.Exists(freshness)) cleanupDirectories[freshness] = true;
         FileEntry(Path.Combine(freshness, "catalog-trust.json"), "런처 업데이트 카탈로그 상태", order: 88, cleanupRoot: freshness);
         var freshnessLock = Path.Combine(freshness, "catalog-trust.lock");
         lockPaths.Add(freshnessLock);
@@ -271,19 +273,19 @@ internal sealed partial class PortableUninstall
             .ToHashSet(Paths);
         Enumerate(cache, 0, path =>
         {
-            if (!IsSha256(Path.GetFileName(path))) { Keep(path, Unverified); return; }
+            if (!IsSha256(Path.GetFileName(path))) { Keep(path, Unverified, needsLauncherFileReview: true); return; }
             Enumerate(path, 0, file =>
             {
                 if (names.Contains(Path.GetFileName(file))) FileEntry(file, "선택한 에디션의 전용 업데이트 전송 캐시", cleanupRoot: prefix);
-                else Keep(file, Unverified);
-            });
-            cleanupDirectories.Add(path);
-        });
-        if (Directory.Exists(cache)) cleanupDirectories.Add(cache);
+                else Keep(file, Unverified, needsLauncherFileReview: true);
+            }, launcherFiles: true);
+            cleanupDirectories[path] = true;
+        }, launcherFiles: true);
+        if (Directory.Exists(cache)) cleanupDirectories[cache] = true;
         if (Directory.Exists(prefix))
         {
-            cleanupDirectories.Add(prefix);
-            cleanupDirectories.Add(Path.GetDirectoryName(prefix)!);
+            cleanupDirectories[prefix] = true;
+            cleanupDirectories[Path.GetDirectoryName(prefix)!] = true;
         }
     }
 
@@ -373,7 +375,8 @@ internal sealed partial class PortableUninstall
                     Keep(path, "확인하는 동안 바뀐 로그를 남깁니다.");
                     return;
                 }
-                FileEntry(path, support ? "확인·지원 로그" : "일반 런처 로그", digest: snapshot.Sha256, currentOwnerOnly: true);
+                FileEntry(path, support ? "확인·지원 로그" : "일반 런처 로그", digest: snapshot.Sha256,
+                    currentOwnerOnly: true, launcherFiles: false);
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(path, Unverified); }
         }

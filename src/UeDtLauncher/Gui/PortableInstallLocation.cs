@@ -435,7 +435,8 @@ internal sealed partial class PortableInstallLocation
         {
             while (missing.TryPop(out var directory))
             {
-                var success = OperatingSystem.IsLinux() ? MkDir(directory, 0x1c0) == 0 : CreateDirectory(directory, IntPtr.Zero);
+                var success = OperatingSystem.IsLinux() ? MkDir(directory, 0x1c0) == 0 :
+                    CreateDirectory(SafePath.ToWindowsExtendedPath(directory), IntPtr.Zero);
                 if (success) { created.Push(directory); continue; }
                 var error = Marshal.GetLastPInvokeError();
                 var linux = OperatingSystem.IsLinux();

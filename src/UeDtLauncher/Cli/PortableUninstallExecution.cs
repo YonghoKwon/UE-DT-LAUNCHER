@@ -15,10 +15,10 @@ internal sealed partial class PortableUninstall
     private sealed record RetainedPath(string Path, ulong Device, ulong Inode, uint Kind);
     private sealed record Receipt(string Status, string Configuration, string Executable, string[] Removed, string[] Remaining,
         string[] Kept, string? HelperDirectory, string? DiagnosisSha256, RetainedPath[]? Retained = null, string? Reason = null,
-        UninstallFile[]? RecoveryFiles = null, string? HelperSha256 = null);
+        UninstallFile[]? RecoveryFiles = null, string? HelperSha256 = null, string[]? UnverifiedLauncherPaths = null);
     internal sealed record UninstallOutcome(int ExitCode, string Status, string Configuration, string Executable, string? PcName,
         string[] Removed, string[] Remaining, string[] Kept, string? ReportPath, string? HelperDirectory, long? HelperBytes,
-        string? Reason, bool ReceiptSaved = true);
+        string? Reason, bool ReceiptSaved = true, string[]? UnverifiedKept = null);
     internal sealed class Refused(string detail) : IOException(detail);
 
     internal static int Start(UninstallPlan approved, CancellationToken token, WindowsUninstallAccount? windowsAccount = null)
@@ -328,12 +328,17 @@ internal sealed partial class PortableUninstall
             }
         }
         var status = remaining.Count == 0 ? "완료" : "일부 남음";
+        var unverifiedLauncherPaths = plan.Entries
+            .Where(entry => !entry.Remove && entry.NeedsLauncherFileReview)
+            .Select(entry => entry.Path)
+            .ToArray();
         result = new Receipt(status, plan.Configuration, plan.Executable, removed.ToArray(), remaining.ToArray(),
             plan.Entries.Where(entry => !entry.Remove || entry.Kind == "empty-directory" && Directory.Exists(entry.Path))
                 .Select(entry => entry.Path).ToArray(), helperDirectory,
             FindPreservedDiagnosis(plan), CaptureRetained(plan), RecoveryFiles: remaining.Contains(configuration, Paths)
                 ? files.Where(entry => remaining.Contains(entry.Path, Paths)).Select(entry => entry.File).OfType<UninstallFile>().ToArray()
-                : null, HelperSha256: helperSha256);
+                : null, HelperSha256: helperSha256,
+            UnverifiedLauncherPaths: unverifiedLauncherPaths.Length > 0 ? unverifiedLauncherPaths : null);
         receiptSaved = false;
         try
         {
@@ -346,6 +351,11 @@ internal sealed partial class PortableUninstall
         foreach (var path in remaining) Console.Error.WriteLine($"남음 · {path}");
         if (remaining.Count != 0)
             Console.Error.WriteLine("남은 파일을 쓰는 프로그램을 닫고 같은 설정으로 제거 계획부터 다시 실행하세요.");
+        if (unverifiedLauncherPaths.Length != 0)
+        {
+            Console.Error.WriteLine($"주의 · 확인이 필요한 런처 파일 또는 폴더 {unverifiedLauncherPaths.Length}개를 남겼습니다.");
+            foreach (var path in unverifiedLauncherPaths) Console.Error.WriteLine($"확인 필요 · {path}");
+        }
         if (receiptSaved) Console.Error.WriteLine($"{status} · 제거 기록 {report}");
         if (helperDirectory is not null) Console.Error.WriteLine($"실행이 끝난 뒤 임시 사본을 정리할 수 있습니다. {helperDirectory}");
         return remaining.Count == 0 && receiptSaved ? 0 : Program.UninstallPartial;
@@ -740,7 +750,7 @@ internal sealed partial class PortableUninstall
     private static UninstallOutcome OutcomeFromReceipt(int exitCode, string? pcName, string report, Receipt receipt, bool receiptSaved = true) =>
         new(exitCode, receipt.Status, receipt.Configuration, receipt.Executable, pcName,
             receipt.Removed, receipt.Remaining, receipt.Kept, receiptSaved ? report : null, receipt.HelperDirectory,
-            TryDirectorySize(receipt.HelperDirectory), receipt.Reason, receiptSaved);
+            TryDirectorySize(receipt.HelperDirectory), receipt.Reason, receiptSaved, receipt.UnverifiedLauncherPaths);
 
     internal static void RecordWorkerRefusal(string report, string reason)
     {

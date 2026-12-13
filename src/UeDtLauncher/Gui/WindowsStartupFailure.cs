@@ -38,12 +38,7 @@ public static partial class Program
             string diagnostic;
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                var report = LauncherDoctor.RunAsync(startup.ConfigPath, online: true, cancellationToken: timeout.Token)
-                    .GetAwaiter().GetResult();
-                report = report with { LauncherUpdate = LauncherUpdateDiagnostics.ReadForDoctorAsync(
-                    LauncherUpdateStartup.BaseDirectory, startup.ConfigPath, timeout.Token).GetAwaiter().GetResult() };
-                diagnostic = DoctorPresentation.FormatText(report);
+                diagnostic = RunStartupDiagnostic(startup.ConfigPath, LauncherUpdateStartup.BaseDirectory, TimeSpan.FromSeconds(20));
             }
             catch (Exception ex)
             {
@@ -54,6 +49,24 @@ public static partial class Program
             MessageBox(IntPtr.Zero, diagnostic, "DT Launcher 시작 진단", errorIcon);
         }
         return 1;
+    }
+
+    internal static string RunStartupDiagnostic(string configPath, string baseDirectory, TimeSpan timeoutDuration,
+        Func<CancellationToken, Task<DoctorReport>>? runDoctor = null)
+    {
+        using var timeout = new CancellationTokenSource(timeoutDuration);
+        // Run async diagnostics on a worker thread so callers on an Avalonia UI SynchronizationContext never deadlock.
+        return Task.Run(async () =>
+        {
+            var report = await (runDoctor?.Invoke(timeout.Token) ??
+                LauncherDoctor.RunAsync(configPath, online: true, cancellationToken: timeout.Token)).ConfigureAwait(false);
+            report = report with
+            {
+                LauncherUpdate = await LauncherUpdateDiagnostics.ReadForDoctorAsync(
+                    baseDirectory, configPath, timeout.Token).ConfigureAwait(false)
+            };
+            return DoctorPresentation.FormatText(report);
+        }, timeout.Token).GetAwaiter().GetResult();
     }
 
     [DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = CharSet.Unicode, ExactSpelling = true)]

@@ -45,7 +45,8 @@ public static class WindowsIntegration
         if (readable.ReadByte() != 'M' || readable.ReadByte() != 'Z') return false;
         // FileVersionInfo hides native read errors as empty strings. Only a missing
         // version resource, or a successfully read resource with no marker, is conclusive.
-        var size = GetFileVersionInfoSizeW(executable, out _);
+        var nativePath = SafePath.ToWindowsExtendedPath(executable);
+        var size = GetFileVersionInfoSizeW(nativePath, out _);
         if (size == 0)
         {
             var error = Marshal.GetLastPInvokeError();
@@ -57,7 +58,7 @@ public static class WindowsIntegration
         var data = Marshal.AllocHGlobal((int)size);
         try
         {
-            if (!GetFileVersionInfoW(executable, 0, size, data))
+            if (!GetFileVersionInfoW(nativePath, 0, size, data))
                 throw VersionReadFailure(Marshal.GetLastPInvokeError());
             var translations = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "040904B0", "040904E4", "04090000" };
             if (VerQueryValueW(data, @"\VarFileInfo\Translation", out var table, out var bytes) && bytes <= size)
