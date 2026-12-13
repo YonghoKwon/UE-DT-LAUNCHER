@@ -53,7 +53,7 @@ internal static class WindowsPortableStorage
             }
 
             const uint addFileAndSubdirectory = 0x6, shareAll = 7, openExisting = 3, openDirectoryWithoutFollowingLinks = 0x02200000;
-            using var handle = CreateFile(path, addFileAndSubdirectory, shareAll, IntPtr.Zero, openExisting,
+            using var handle = CreateFile(SafePath.ToWindowsExtendedPath(path), addFileAndSubdirectory, shareAll, IntPtr.Zero, openExisting,
                 openDirectoryWithoutFollowingLinks, IntPtr.Zero);
             if (handle.IsInvalid)
             {
@@ -264,7 +264,7 @@ internal static class WindowsPortableStorage
         // Opening with security rights also works if the owner lacks data-read access.
         const uint readControlAndWriteDac = 0x00060000;
         const uint shareReadAndWrite = 3, openExisting = 3, openReparsePoint = 0x00200000;
-        using var handle = CreateFile(path, readControlAndWriteDac, shareReadAndWrite, IntPtr.Zero, openExisting,
+        using var handle = CreateFile(SafePath.ToWindowsExtendedPath(path), readControlAndWriteDac, shareReadAndWrite, IntPtr.Zero, openExisting,
             openReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
             throw new UnauthorizedAccessException("The private launcher file ACL cannot be opened.",

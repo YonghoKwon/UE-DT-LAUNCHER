@@ -707,6 +707,17 @@ internal static class PortableUninstallUi
                 summaryPanel.Children.Add(Text(outcome.Reason ?? "실행 중인 작업이나 경로 상태를 확인한 뒤 다시 시도하세요.",
                     LauncherVisualTokens.FontBody));
             }
+            if (outcome.UnverifiedKept is { Length: > 0 } unverified)
+            {
+                summaryPanel.Children.Add(Identify(Text(
+                    $"주의 · 확인하지 못해 남긴 항목 {unverified.Length}개가 있습니다. 아래 경로를 확인하세요.",
+                    LauncherVisualTokens.FontSecondary, true, LauncherVisualTokens.Brush(LauncherVisualTokens.Warning)),
+                    "uninstall-result-unverified-notice", "확인하지 못해 남긴 항목 안내"));
+                var unverifiedBox = ReadOnlyPathBox(string.Join(Environment.NewLine, unverified), scale,
+                    "uninstall-result-unverified-paths", "확인하지 못해 남긴 경로 목록");
+                unverifiedBox.MaxHeight = 140;
+                summaryPanel.Children.Add(unverifiedBox);
+            }
             if (!outcome.ReceiptSaved)
             {
                 summaryPanel.Children.Add(Identify(Text(

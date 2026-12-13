@@ -576,8 +576,7 @@ public sealed class PortableUninstallTests
 
     internal sealed class Fixture : IDisposable
     {
-        internal string Path { get; } = System.IO.Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "uedt-r12-4a-" + Guid.NewGuid().ToString("N"));
+        internal string Path { get; }
 
         internal string Launcher => System.IO.Path.Combine(Path, "launcher");
         internal string Executable => System.IO.Path.Combine(Launcher,
@@ -586,8 +585,10 @@ public sealed class PortableUninstallTests
         internal string Metadata => System.IO.Path.Combine(Path, "state", "fixture", "prod", "stable", "1.0.0", "windows-x64");
         internal WindowsUninstallAccount Account { get; }
 
-        internal Fixture(string profile = "general")
+        internal Fixture(string profile = "general", string pathSuffix = "")
         {
+            Path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "uedt-r12-4a-" + Guid.NewGuid().ToString("N") + pathSuffix);
             var data = Directory.CreateDirectory(System.IO.Path.Combine(Path, "data")).FullName;
             var receipts = System.IO.Path.Combine(Path, "receipts");
             var verification = Directory.CreateDirectory(System.IO.Path.Combine(Path, "verification")).FullName;
@@ -702,7 +703,7 @@ public sealed class PortableUninstallTests
         }
 
         [SupportedOSPlatform("windows")]
-        private static void SetCurrentOwner(string directory, string path)
+        internal static void SetCurrentOwner(string directory, string path)
         {
             using var current = WindowsIdentity.GetCurrent();
             var folder = new DirectoryInfo(directory);

@@ -78,4 +78,19 @@ public static class SafePath
         return fullPath.StartsWith(rootWithSeparator, comparison)
                || string.Equals(fullPath, fullRoot, comparison);
     }
+
+    /// <summary>
+    /// Converts a Windows absolute path to extended-length form (<c>\\?\</c> or <c>\\?\UNC\</c>)
+    /// immediately before Win32 P/Invoke calls so paths longer than 260 characters work even when
+    /// LongPathsEnabled and longPathAware are not active. Do not use for comparison, logging, or display.
+    /// </summary>
+    internal static string ToWindowsExtendedPath(string path)
+    {
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return path;
+        var full = Path.GetFullPath(path);
+        if (full.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\?\UNC\" + full[2..];
+        return @"\\?\" + full;
+    }
 }
