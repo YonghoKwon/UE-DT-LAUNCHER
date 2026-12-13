@@ -25,7 +25,14 @@ snapshot_tree = helpers["snapshot_tree"]
 repo = helpers["REPO"]
 
 
-def test(launcher, server, root, authority, legacy, developer):
+def wait_for_marker(path):
+    deadline = time.monotonic() + 30
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert path.is_file(), path
+
+
+def test(launcher, server, root, authority, legacy, developer, mount_control):
     fixtures = root / "fixtures"
     fixtures.mkdir()
     home = root / "home"
@@ -73,6 +80,8 @@ def test(launcher, server, root, authority, legacy, developer):
         package = incoming / "demo.zip"
         with zipfile.ZipFile(package, "x") as bundle:
             bundle.writestr("game.sh", "#!/bin/sh\nsleep 4\n")
+            if mount_control:
+                bundle.writestr("Content/Paks/managed.bin", b"managed mount proof\n")
         run([str(launcher), "release-metadata", "--zip", str(package), "--project-id", "demo", "--version", "1.0.0",
              "--platform", "linux-x64", "--entry-point", "game.sh", "--output", str(incoming / "release.json")], root)
         job = json.loads(serve("ingest", incoming))
@@ -138,6 +147,23 @@ def test(launcher, server, root, authority, legacy, developer):
             assert running.poll() is None
             assert plan(expected=4)["blocks"]
             assert running.wait(timeout=10) == 0
+        if mount_control:
+            asset = application.parent / "Content" / "Paks" / "managed.bin"
+            eligible = plan("--remove-apps")
+            assert asset in paths(eligible, True)
+            (mount_control / "attach").touch()
+            try:
+                wait_for_marker(mount_control / "mounted")
+                assert asset.stat().st_dev != application.stat().st_dev
+                mounted_before = snapshot_tree([asset.parent])
+                fenced = plan("--remove-apps")
+                assert asset in paths(fenced, False) and asset not in paths(fenced, True)
+                command("uninstall", "--remove-apps", "--confirmation", eligible["confirmation"], expected=4)
+                assert snapshot_tree([asset.parent]) == mounted_before
+                print("PASS nested independent-filesystem mount preserved")
+            finally:
+                (mount_control / "detach").touch()
+                wait_for_marker(mount_control / "unmounted")
         user = application.with_name("user.txt")
         user.write_text("preserve", encoding="utf-8")
         outside = upload / "outside.txt"
@@ -193,6 +219,16 @@ def test(launcher, server, root, authority, legacy, developer):
                 approved.write(current_archive, current_archive.name)
                 approved.write(checksum, checksum.name)
             shutil.copyfile(upload / "company-enrollment.json", active_upload / "company-enrollment.json")
+            # A path that was emptied and deleted cannot be recreated and then
+            # mistaken for something the successful removal actually retained.
+            absent = active.parent.parent
+            assert not absent.exists()
+            absent.mkdir()
+            denied = run([sys.executable, "-I", "-B", str(active_assets / "rollout-linux-install.py"), str(active_assets),
+                          str(active_upload), str(install), str(config), str(request), "unapproved-reinstall"],
+                         root, expected=1)
+            assert "기존 경로를 보존했습니다" in denied and not config.exists()
+            absent.rmdir()
         enroll("remove-second")
         archived, = install.glob("launcher.config.json.previous-*.doctor.json")
         assert sha256(archived) == preserved_report
@@ -226,11 +262,12 @@ if __name__ == "__main__":
     parser.add_argument("--authority", type=Path)
     parser.add_argument("--legacy-zip", type=Path)
     parser.add_argument("--developer", type=Path)
+    parser.add_argument("--mount-control", type=Path, help="optional control directory for the isolated Rocky mount fixture")
     args = parser.parse_args()
     if os.geteuid() == 0 or not args.work.is_absolute():
         parser.error("Use a dedicated ordinary test account and an absolute test directory.")
     if bool(args.legacy_zip) != bool(args.developer):
         parser.error("Pass the verified 1.2.1 ZIP and the current Developer publish together.")
     args.work.mkdir(mode=0o700)
-    test(args.launcher.resolve(), args.server.resolve(), args.work, args.authority, args.legacy_zip, args.developer)
+    test(args.launcher.resolve(), args.server.resolve(), args.work, args.authority, args.legacy_zip, args.developer, args.mount_control)
     print("PASS portable uninstall")

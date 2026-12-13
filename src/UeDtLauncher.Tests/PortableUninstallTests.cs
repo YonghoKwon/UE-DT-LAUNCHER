@@ -1,10 +1,269 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
 
 public sealed class PortableUninstallTests
 {
+    [Theory]
+    [InlineData("general", false)]
+    [InlineData("general", true)]
+    [InlineData("developer", false)]
+    public async Task ProfilesAndOldApprovalAllowCompleteZipCleanup(string profile, bool oldApproval)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture(profile);
+        await fixture.Register();
+        var prepare = fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var update = profile == "general" ? fixture.AddSupportScript(WindowsPortableSupportFiles.Update) : null;
+        if (oldApproval) await JsonFiles.WriteAsync(Path.Combine(fixture.Launcher, "launcher-base-approval.json"),
+            new { SchemaVersion = 1, Executable = fixture.Executable, Sha256 = new string('a', 64) });
+        var before = Snapshot(fixture.Path);
+        var plan = fixture.Plan();
+        Assert.Equal(before, Snapshot(fixture.Path));
+        Assert.Empty(plan.Blocks);
+        Assert.Contains(plan.Entries, entry => entry.Path == prepare && entry.Remove);
+        if (update is not null) Assert.Contains(plan.Entries, entry => entry.Path == update && entry.Remove);
+        Assert.Contains(plan.Entries, entry => entry.Path == fixture.Launcher && entry.Kind == "empty-directory");
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.False(Directory.Exists(fixture.Launcher));
+        Assert.False(File.Exists(fixture.Configuration));
+        Assert.All(plan.Entries.Where(entry => entry.Remove && entry.Kind == "file"), entry => Assert.False(File.Exists(entry.Path)));
+        Assert.False(File.Exists(fixture.Configuration + ".enrollment.lock"));
+    }
+
+    [Fact]
+    public async Task DefaultsAndIndependentOptionsProtectUserDataAndForeignLogs()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp();
+        var user = Path.Combine(Path.GetDirectoryName(app)!, "custom.txt");
+        File.WriteAllText(user, "user data");
+        var diagnosis = await fixture.AddDiagnosis("fixture-pc");
+        var foreign = await fixture.AddVerifyLog("another-pc");
+        var oldOwn = await fixture.AddVerifyLog("fixture-pc");
+        var modified = fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        File.AppendAllText(modified, "\n# custom");
+        var plain = fixture.Plan();
+        Assert.Empty(plain.Blocks); // The imported-style fixture has never written a runtime record.
+        Assert.DoesNotContain(plain.Entries, entry => entry.Path == app && entry.Remove);
+        Assert.Contains(plain.Entries, entry => entry.Path == diagnosis && !entry.Remove);
+        var apps = fixture.Plan(apps: true);
+        Assert.Contains(apps.Entries, entry => entry.Path == app && entry.Remove);
+        Assert.Contains(apps.Entries, entry => entry.Path == diagnosis && !entry.Remove);
+        var support = fixture.Plan(logs: true);
+        Assert.DoesNotContain(support.Entries, entry => entry.Path == app && entry.Remove);
+        Assert.Contains(support.Entries, entry => entry.Path == diagnosis && entry.Remove);
+        Assert.Contains(support.Entries, entry => entry.Path == foreign && !entry.Remove);
+        Assert.Contains(support.Entries, entry => entry.Path == oldOwn && entry.Remove);
+        Assert.Equal(0, fixture.Execute(support));
+        Assert.True(File.Exists(app));
+        Assert.True(File.Exists(user));
+        Assert.True(File.Exists(modified));
+        Assert.True(File.Exists(foreign));
+        Assert.False(File.Exists(diagnosis));
+        Assert.False(File.Exists(oldOwn));
+    }
+
+    [Fact]
+    public async Task OtherEditionAndSharedPathsAndKeysRemain()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp();
+        var key = Path.Combine(fixture.Account.DataRoot, "credentials", "fixture-pc.keycred");
+        Directory.CreateDirectory(Path.GetDirectoryName(key)!);
+        File.WriteAllText(key, "isolated fixture key");
+        var otherBinary = Path.Combine(fixture.Launcher, "UeDtLauncher.Developer.exe");
+        File.WriteAllText(otherBinary, "other edition");
+        var prepare = fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var otherConfig = EnrollmentWizard.WindowsUserConfiguration(fixture.Launcher, fixture.Account.DataRoot, "developer");
+        var registration = fixture.Settings();
+        registration.ClientProfile = "developer";
+        await JsonFiles.WriteAsync(otherConfig, registration);
+        var before = new[] { app, key, otherBinary, prepare, otherConfig }.ToDictionary(path => path, Hash);
+        var plan = fixture.Plan(apps: true, logs: true);
+        Assert.Empty(plan.Blocks);
+        Assert.DoesNotContain(plan.Entries, entry => entry.Remove && before.ContainsKey(entry.Path));
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.Equal(before, before.Keys.ToDictionary(path => path, Hash));
+    }
+
+    [Fact]
+    public async Task PlanChangesAndRequiredFileLockRefuseWithoutChanges()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var prepare = fixture.AddSupportScript(WindowsPortableSupportFiles.Preparation);
+        var planned = fixture.Plan();
+        Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(planned with { Confirmation = "wrong" }));
+        File.AppendAllText(prepare, "\n# changed after approval");
+        var changed = Snapshot(fixture.Path);
+        Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(planned));
+        Assert.Equal(changed, Snapshot(fixture.Path));
+        using var held = File.Open(fixture.Configuration, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var blocked = Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(fixture.Plan()));
+        Assert.Contains(fixture.Configuration, blocked.Message);
+        Assert.Equal(changed, Snapshot(fixture.Path));
+    }
+
+    [Fact]
+    public async Task LockedOptionalFileKeepsRuntimeRecordsAndRetryCompletes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp();
+        var manifest = Path.Combine(fixture.Metadata, "installed-manifest.json");
+        var state = Path.Combine(fixture.Metadata, "install-state.json");
+        using (File.Open(app, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var blocked = fixture.Plan(apps: true);
+            Assert.Contains(blocked.Entries, entry => entry.Path == app && entry.Remove);
+            Assert.Equal(Program.UninstallPartial, fixture.Execute(blocked));
+            Assert.True(File.Exists(manifest));
+            Assert.True(File.Exists(state));
+            Assert.True(File.Exists(fixture.Configuration));
+            Assert.True(File.Exists(fixture.Executable));
+        }
+        Assert.Equal(0, fixture.Execute(fixture.Plan(apps: true)));
+        Assert.False(File.Exists(app));
+        Assert.False(File.Exists(manifest));
+    }
+
+    [Fact]
+    public async Task SessionLockReleaseDoesNotInvalidateApprovalAndActiveWorkRefuses()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var updateState = Directory.CreateDirectory(Path.Combine(fixture.Launcher, "launcher-update-state")).FullName;
+        var session = Path.Combine(updateState, "general.session.lock");
+        UninstallPlan locked;
+        using (File.Open(session, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        {
+            locked = fixture.Plan();
+            Assert.Contains(locked.Entries, entry => entry.Path == session && entry.Kind == "lock");
+            var error = Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(locked));
+            Assert.Contains(session, error.Message);
+            Assert.True(File.Exists(fixture.Executable));
+        }
+        Assert.Equal(locked.Confirmation, fixture.Plan().Confirmation);
+        Assert.Equal(0, fixture.Execute(locked));
+        Assert.False(File.Exists(session));
+    }
+
+    [Fact]
+    public async Task UnresponsiveLauncherWithoutClosePipePreventsAnyDeletion()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        File.Copy(WindowsPing(), fixture.Executable, overwrite: true);
+        using var process = StartPing(fixture.Executable, fixture.Path);
+        var plan = fixture.Plan();
+        var before = Snapshot(fixture.Path);
+        var error = Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(plan));
+        Assert.Contains(fixture.Executable, error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(before, Snapshot(fixture.Path));
+        Assert.True(process.WaitForExit(15_000));
+    }
+
+    [Fact]
+    public async Task LiveImportedAppIsRefusedAndWrongProjectManifestIsPreserved()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp(appId: "different-app", executableSource: WindowsPing());
+        using (var process = StartPing(app, fixture.Path))
+        {
+            Assert.NotEmpty(fixture.Plan().Blocks);
+            Assert.True(process.WaitForExit(15_000));
+        }
+        var stopped = fixture.Plan(apps: true);
+        Assert.Empty(stopped.Blocks);
+        Assert.DoesNotContain(stopped.Entries, entry => entry.Path == app && entry.Remove);
+        Assert.Contains(stopped.Entries, entry => entry.Path == fixture.Metadata && !entry.Remove);
+    }
+
+    [Fact]
+    public async Task JunctionAndHardLinkLeaveTheWholeExternalTreeIntact()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp();
+        var appFolder = Path.GetDirectoryName(app)!;
+        var outside = Directory.CreateDirectory(Path.Combine(fixture.Path, "protected")).FullName;
+        var externalFile = Path.Combine(outside, "outside.txt");
+        File.WriteAllText(externalFile, "external");
+        var hardlink = Path.Combine(appFolder, "hardlink.txt");
+        Assert.True(CreateHardLink(hardlink, externalFile, IntPtr.Zero));
+        var symbolic = Path.Combine(appFolder, "symbolic.txt");
+        var managedLinks = new List<string> { hardlink };
+        try
+        {
+            File.CreateSymbolicLink(symbolic, externalFile);
+            managedLinks.Add(symbolic);
+        }
+        catch (IOException error) when ((error.HResult & 0xffff) == 1314)
+        {
+            // A standard account without Developer Mode cannot create file symlinks.
+            // The junction exercises the same Windows reparse-point barrier.
+        }
+        var junction = Path.Combine(appFolder, "junction");
+        using (var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{junction}\" \"{outside}\"")
+               { UseShellExecute = false, CreateNoWindow = true })!)
+        {
+            Assert.True(process.WaitForExit(10_000));
+            Assert.Equal(0, process.ExitCode);
+        }
+        var outsideBefore = Snapshot(outside);
+        try
+        {
+            await fixture.AddManagedPaths(appFolder, [.. managedLinks, Path.Combine(junction, "outside.txt")]);
+            var plan = fixture.Plan(apps: true);
+            Assert.DoesNotContain(plan.Entries, entry => entry.Remove &&
+                (entry.Path == hardlink || entry.Path == symbolic || entry.Path == junction || entry.Path.StartsWith(junction + "\\", StringComparison.Ordinal)));
+            Assert.Equal(0, fixture.Execute(plan));
+            Assert.True(File.Exists(hardlink));
+            Assert.Equal(outsideBefore, Snapshot(outside));
+        }
+        finally { if (Directory.Exists(junction)) Directory.Delete(junction); }
+    }
+
+    [Fact]
+    public void LinuxUninstallChecksMountBoundaryOnPlanningAndBeforeDelete()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var leaf = Path.Combine("/dev/shm", "uninstall-mount-test");
+        Assert.Throws<LogFileCleanup.BoundaryException>(() => LogFileCleanup.ReadUninstallFile(leaf, mountRoot: "/"));
+        var captured = new UninstallFile(leaf, 0, "", "", false, "/", false, default);
+        Assert.Throws<LogFileCleanup.BoundaryException>(() => LogFileCleanup.DeleteUninstallFile(captured));
+    }
+
+    [Fact]
+    public void WindowsRemovalOwnerAllowsAdministratorsButRejectsAnotherUser()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var user = WindowsIdentity.GetCurrent();
+        Assert.True(WindowsPortableStorage.IsUninstallOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), user.User!));
+        Assert.False(WindowsPortableStorage.IsUninstallOwner(new SecurityIdentifier("S-1-5-21-5-6-7-2222"), user.User!));
+        Assert.True(Program.IsReadOnlyUninstall(["--powershell", "--cli", "uninstall", "--plan"]));
+    }
+
     [Fact]
     public async Task ShortcutToSettingsOutsideTheInstallDiscoversSharedPaths()
     {
@@ -62,12 +321,144 @@ public sealed class PortableUninstallTests
         link.Save(path);
     }
 
+    private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+
+    private static string[] Snapshot(string root) => Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)
+        .Order(SafePath.FileSystemComparer).Select(path => Path.GetRelativePath(root, path) + "|" +
+            (Directory.Exists(path) ? "directory" : Hash(path))).ToArray();
+
+    private static string WindowsPing() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "ping.exe");
+
+    private static Process StartPing(string executable, string directory)
+    {
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory };
+        foreach (var arg in new[] { "-n", "7", "127.0.0.1" }) start.ArgumentList.Add(arg);
+        return Process.Start(start)!;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string file, string existing, IntPtr reserved);
+
     private sealed class Fixture : IDisposable
     {
         internal string Path { get; } = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "uedt-r12-4a-" + Guid.NewGuid().ToString("N"));
 
-        internal Fixture() => Directory.CreateDirectory(Path);
+        internal string Launcher => System.IO.Path.Combine(Path, "launcher");
+        internal string Executable => System.IO.Path.Combine(Launcher,
+            Account.Profile == "developer" ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.exe");
+        internal string Configuration => Account.ConfigurationFor(Launcher);
+        internal string Metadata => System.IO.Path.Combine(Path, "state", "fixture", "prod", "stable", "1.0.0", "windows-x64");
+        internal WindowsUninstallAccount Account { get; }
+
+        internal Fixture(string profile = "general")
+        {
+            var data = Directory.CreateDirectory(System.IO.Path.Combine(Path, "data")).FullName;
+            var receipts = System.IO.Path.Combine(Path, "receipts");
+            var verification = Directory.CreateDirectory(System.IO.Path.Combine(Path, "verification")).FullName;
+            Account = new(data, receipts, profile, "", "", "", verification);
+        }
+
+        internal LauncherConfig Settings() => new()
+        {
+            SchemaVersion = 3, ClientProfile = Account.Profile, ProjectId = "fixture",
+            DistributionServerUrl = "https://updates.example.com",
+            InstallDir = System.IO.Path.Combine(Path, "apps"), StateRootDir = System.IO.Path.Combine(Path, "state"),
+            LogDir = System.IO.Path.Combine(Path, "logs"),
+            Security = new LauncherSecurityConfig { CredentialName = "fixture-pc" }
+        };
+
+        internal async Task Register()
+        {
+            Directory.CreateDirectory(Launcher);
+            File.WriteAllText(Executable, "portable launcher fixture");
+            await JsonFiles.WriteAsync(Configuration, Settings());
+        }
+
+        internal async Task<string> AddApp(string appId = "fixture", string? executableSource = null)
+        {
+            var folder = Directory.CreateDirectory(System.IO.Path.Combine(Settings().InstallDir, "fixture", "prod", "stable", "1.0.0", "windows-x64")).FullName;
+            var app = System.IO.Path.Combine(folder, "isolated-app-fixture.exe");
+            if (executableSource is null) File.WriteAllText(app, "signed app content");
+            else File.Copy(executableSource, app);
+            var manifest = new LauncherManifest
+            {
+                AppId = appId, Version = "1.0.0", Platform = "windows-x64", Channel = "stable", EntryPoint = System.IO.Path.GetFileName(app),
+                Files = [new() { Path = System.IO.Path.GetFileName(app), Sha256 = Hash(app), Size = new FileInfo(app).Length }]
+            };
+            var manifestPath = System.IO.Path.Combine(Metadata, "installed-manifest.json");
+            await JsonFiles.WriteAsync(manifestPath, manifest);
+            await JsonFiles.WriteAsync(System.IO.Path.Combine(Metadata, "install-state.json"),
+                new InstallState { Version = "1.0.0", Platform = "windows-x64", Channel = "stable", Environment = "prod", ManifestSha256 = Hash(manifestPath) });
+            return app;
+        }
+
+        internal async Task AddManagedPaths(string appFolder, params string[] paths)
+        {
+            var manifestPath = System.IO.Path.Combine(Metadata, "installed-manifest.json");
+            var manifest = await JsonFiles.ReadAsync<LauncherManifest>(manifestPath);
+            manifest.Files.AddRange(paths.Select(path => new ManifestFile
+            {
+                Path = System.IO.Path.GetRelativePath(appFolder, path).Replace('\\', '/'),
+                Sha256 = Hash(path), Size = new FileInfo(path).Length
+            }));
+            await JsonFiles.WriteAsync(manifestPath, manifest);
+            var statePath = System.IO.Path.Combine(Metadata, "install-state.json");
+            var state = await JsonFiles.ReadAsync<InstallState>(statePath);
+            state.ManifestSha256 = Hash(manifestPath);
+            await JsonFiles.WriteAsync(statePath, state);
+        }
+
+        internal async Task<string> AddDiagnosis(string pcName)
+        {
+            var path = Configuration + ".doctor.json";
+            await JsonFiles.WriteAsync(path, new { ConfigurationSha256 = new string('a', 64), ConfigurationPath = Configuration, PcName = pcName });
+            if (OperatingSystem.IsWindows()) SetCurrentOwner(System.IO.Path.GetDirectoryName(path)!, path);
+            return path;
+        }
+
+        internal async Task<string> AddVerifyLog(string pcName)
+        {
+            var folder = System.IO.Path.Combine(Account.VerificationRoot!, "uedt-update-" + Guid.NewGuid().ToString("N"));
+            var path = System.IO.Path.Combine(folder, "verify.log");
+            await JsonFiles.WriteAsync(path, new { ConfigurationPath = Configuration, PcName = pcName });
+            if (OperatingSystem.IsWindows()) SetCurrentOwner(folder, path);
+            return path;
+        }
+
+        [SupportedOSPlatform("windows")]
+        private static void SetCurrentOwner(string directory, string path)
+        {
+            using var current = WindowsIdentity.GetCurrent();
+            var folder = new DirectoryInfo(directory);
+            var folderAcl = folder.GetAccessControl();
+            folderAcl.SetOwner(current.User!);
+            folder.SetAccessControl(folderAcl);
+            var file = new FileInfo(path);
+            var fileAcl = file.GetAccessControl();
+            fileAcl.SetOwner(current.User!);
+            file.SetAccessControl(fileAcl);
+        }
+
+        internal string AddSupportScript(string name)
+        {
+            var repository = new DirectoryInfo(AppContext.BaseDirectory);
+            while (!Directory.Exists(System.IO.Path.Combine(repository.FullName, "scripts")))
+                repository = repository.Parent ?? throw new DirectoryNotFoundException();
+            string Read(string entry) => File.ReadAllText(System.IO.Path.Combine(repository.FullName, "scripts", entry)).ReplaceLineEndings("\r\n");
+            const string fallback = "    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args";
+            var text = Read(name).Replace("__UE_DT_ACL_SOURCE__", Read("WindowsLauncherFolderAcl.cs"))
+                .Replace(fallback, Read("operator-error.ps1"));
+            var path = System.IO.Path.Combine(Launcher, name);
+            File.WriteAllText(path, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            return path;
+        }
+
+        internal UninstallPlan Plan(bool apps = false, bool logs = false) =>
+            new PortableUninstall(Configuration, Executable, new(apps, logs), Account).Read(CancellationToken.None);
+
+        internal int Execute(UninstallPlan plan) => PortableUninstall.Start(plan, CancellationToken.None, Account);
 
         public void Dispose() => Directory.Delete(Path, recursive: true);
     }

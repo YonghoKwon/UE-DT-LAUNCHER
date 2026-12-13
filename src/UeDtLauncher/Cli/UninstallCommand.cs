@@ -111,7 +111,7 @@ public static partial class Program
             return;
         }
         foreach (var entry in plan.Entries)
-            Console.Out.WriteLine($"{(entry.Remove ? "지움" : "남김")} · {entry.Path} · {entry.Reason} · " +
+            Console.Out.WriteLine($"{(entry.Kind == "empty-directory" ? "비면 지움" : entry.Kind == "lock" ? "해제 뒤 지움" : entry.Remove ? "지움" : "남김")} · {entry.Path} · {entry.Reason} · " +
                 (entry.Bytes is { } length ? $"{length:N0} B" : "크기 확인 불가"));
         foreach (var block in plan.Blocks) Console.Out.WriteLine("시작 거부 · " + block);
         if (plan.AppNotice is { } notice) Console.Out.WriteLine(notice);

@@ -5,7 +5,25 @@ using System.Text.Json;
 
 namespace UeDtLauncher;
 
-internal sealed class UninstallRegistrations(string selected, string launcherRoot)
+internal sealed record WindowsUninstallAccount(string DataRoot, string ReceiptRoot, string Profile,
+    string Desktop, string Programs, string Startup, string? VerificationRoot = null)
+{
+    [SupportedOSPlatform("windows")]
+    internal static WindowsUninstallAccount Current() => new(
+        WindowsPortableStorage.LocalDataRoot(), Path.Combine(WindowsPortableStorage.LocalDataRoot(), "uninstall-receipts"),
+        LauncherBuildInfo.Profile, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+        Environment.GetFolderPath(Environment.SpecialFolder.Programs), Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
+    internal string ConfigurationFor(string launcherRoot) =>
+        EnrollmentWizard.WindowsUserConfiguration(launcherRoot, DataRoot, Profile);
+
+    internal ManagedLauncherPathLayout CredentialLayout => new(DataRoot, Path.Combine(DataRoot, "config"),
+        Path.Combine(DataRoot, "state"), Path.Combine(DataRoot, "apps"), Path.Combine(DataRoot, "logs"),
+        Path.Combine(DataRoot, "credentials"));
+}
+
+internal sealed class UninstallRegistrations(string selected, string launcherRoot, WindowsUninstallAccount? windowsAccount = null)
 {
     private static StringComparer Paths => SafePath.FileSystemComparer;
     private readonly HashSet<string> candidates = new(Paths);
@@ -26,7 +44,8 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
             });
         if (OperatingSystem.IsWindows())
         {
-            var profiles = Path.Combine(WindowsPortableStorage.LocalDataRoot(), "profiles");
+            var account = windowsAccount ?? WindowsUninstallAccount.Current();
+            var profiles = Path.Combine(account.DataRoot, "profiles");
             Scan(profiles, () =>
             {
                 foreach (var directory in Directory.EnumerateDirectories(profiles))
@@ -35,12 +54,9 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
                     ReadKnown(path, optional: true);
                 }
             });
-            var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-            var startup = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-            if (desktop.Length > 0) ReadShortcuts(desktop, recursive: false);
-            if (programs.Length > 0) ReadShortcuts(programs, recursive: true);
-            if (startup.Length > 0) ReadShortcuts(startup, recursive: false);
+            if (account.Desktop.Length > 0) ReadShortcuts(account.Desktop, recursive: false);
+            if (account.Programs.Length > 0) ReadShortcuts(account.Programs, recursive: true);
+            if (account.Startup.Length > 0) ReadShortcuts(account.Startup, recursive: false);
             foreach (var process in Process.GetProcessesByName("UeDtLauncher")
                 .Concat(Process.GetProcessesByName("UeDtLauncher.Developer")))
             {
@@ -49,9 +65,9 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
                     if (process.Id == Environment.ProcessId) continue;
                     try
                     {
+                        var image = RuntimeIdentities.ReadWindowsImage(process.Id);
                         if (WindowsLauncherCommandLine.Read(process) is { } args)
-                            ReadProcessConfig(args, Path.GetDirectoryName(process.MainModule!.FileName)!);
-                        else if (!process.HasExited) unknown.Add(launcherRoot);
+                            ReadProcessConfig(args, Path.GetDirectoryName(image)!);
                     }
                     catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is NotSupportedException)
                     {

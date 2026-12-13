@@ -32,10 +32,7 @@ public static partial class Program
     public static int Main(string[] args)
     {
         using var slotProtection = LauncherSlotPaths.ProtectLauncherWrites();
-        var cli = CliArgs(args, Has(args, "--cli"));
-        var readOnlyUninstall = cli.FirstOrDefault()?.Equals("uninstall", StringComparison.OrdinalIgnoreCase) == true &&
-            Has(cli, "--plan") && !Has(args, "--gui");
-        using var environmentProtection = readOnlyUninstall ? null : LauncherSlotPaths.ProtectEnvironmentDirectories();
+        using var environmentProtection = IsReadOnlyUninstall(args) ? null : LauncherSlotPaths.ProtectEnvironmentDirectories();
         // Runtime protocol pipes are never attached to a terminal or routed through GUI/CLI initialization.
         if (args.SequenceEqual(new[] { "runtime-host", "--capability-probe" }))
         { CliErrors.ConfigureRedirectedConsole(); return RuntimeHost.RunProbe(); }
@@ -56,6 +53,15 @@ public static partial class Program
             _powerShellLineOutput = false;
             LauncherUpdateStartup.ReleaseSession();
         }
+    }
+
+    internal static bool IsReadOnlyUninstall(string[] args)
+    {
+        if (OperatingSystem.IsWindows() && args.FirstOrDefault()?.Equals("--powershell", StringComparison.OrdinalIgnoreCase) == true)
+            args = args[1..];
+        var cli = CliArgs(args, Has(args, "--cli"));
+        return cli.FirstOrDefault()?.Equals("uninstall", StringComparison.OrdinalIgnoreCase) == true &&
+            Has(cli, "--plan") && !Has(args, "--gui");
     }
 
     private static int RunEntry(ref string[] args)

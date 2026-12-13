@@ -79,14 +79,44 @@ test -x "$launcher" && test -r "$cfg"
 
 ## 휴대용 런처 제거
 
-등록에 사용한 일반 계정의 Bash에서 위의 Linux 값 세팅을 실행하세요. 같은 설정으로 계획을 확인한 뒤 제거를 시작하세요.
+등록에 사용한 일반 계정의 Bash에서 위의 Linux 값 세팅을 실행하세요. 1.1.5 기본 파일을 쓰는 장비에서는 회사 반영 가이드 3장의 검증 결과에 표시된 활성 경로를 `verified_active`에 넣으세요. 그 파일의 승인된 실행 파일 SHA-256을 `verified_active_sha256`에 넣으세요. 1.2.1 기본 파일에서는 활성 경로를 자동으로 조회합니다.
 
 ```bash
-"$launcher" uninstall --plan --config "$cfg"
-"$launcher" uninstall --config "$cfg"
+(
+  if ! [[ ${launcher:-} = /* && -x $launcher && ${cfg:-} = /* && -r $cfg ]]; then
+    printf 'FAIL Linux 값 세팅에서 런처와 설정 경로를 확인하세요.\n' >&2; exit 2
+  fi
+  if active=$("$launcher" --active-launcher-path --config "$cfg" 2>&1); then
+    :
+  else
+    rc=$?
+    if [[ $rc == 8 && $active == launcher-slot-absent ]]; then
+      active=$launcher
+    elif [[ $rc == 1 && $active == *'Unknown command. Use --help to list supported commands.'* &&
+            ${verified_active:-} = "${launcher%/*}"/launcher-versions/*/"${launcher##*/}" &&
+            ${verified_active_sha256:-} =~ ^[a-fA-F0-9]{64}$ ]]; then
+      if ! approved=$(sha256sum -- "$verified_active") ||
+          [[ ${approved%% *} != "${verified_active_sha256,,}" ]]; then
+        printf 'FAIL 회사 반영 가이드 3장의 활성 경로와 승인 해시를 확인하세요.\n' >&2; exit 4
+      fi
+      active=$verified_active
+    else
+      printf 'FAIL 활성 런처를 확인할 수 없습니다. 회사 반영 가이드 3장을 확인하세요.\n' >&2; exit "$rc"
+    fi
+  fi
+  if ! [[ $active = /* && $active != *$'\n'* && -f $active && -x $active &&
+          ${active##*/} = "${launcher##*/}" ]]; then
+    printf 'FAIL 검증된 활성 런처 경로를 찾지 못했습니다.\n' >&2; exit 1
+  fi
+  if ! "$active" uninstall --help 2>/dev/null | grep -q '^uninstall \[--plan\]'; then
+    printf 'FAIL 먼저 1.2.2로 갱신하세요.\n' >&2; exit 4
+  fi
+  "$active" uninstall --plan --config "$cfg" &&
+    "$active" uninstall --config "$cfg"
+) && :
 ```
 
-- 기본 실행 파일이 명령을 모르면 `"$launcher" --active-launcher-path --config "$cfg"`로 확인된 활성 실행 파일의 절대 경로를 얻으세요. 위 두 명령에서 그 경로를 실행 파일로 사용하세요.
+- 설치 기록으로 이전 기본 실행 파일을 확인할 수 없으면 그 파일의 절대 경로를 표시하고 남깁니다.
 - 계획에는 지울 절대 경로와 남길 경로, 확인할 수 있는 크기, 서버 등록 정리에 필요한 PC 이름이 표시됩니다. 실행할 때 같은 계획을 보고 `제거`를 입력하세요.
 - 설치한 3D 앱 및 확인·지원 로그는 기본으로 남습니다. 함께 지울 경우 계획과 실행 양쪽에 `--remove-apps`, `--remove-support-logs` 중 원하는 옵션을 붙이세요. 앱의 사용자 파일과 UE 저장 데이터는 남습니다.
 - 비대화형 실행은 `--plan --format json`의 `plan.confirmation` 값을 검토한 뒤 같은 옵션의 `uninstall --confirmation <확인값>`에 전달하세요. 대상이 바뀌면 새 계획이 필요합니다.

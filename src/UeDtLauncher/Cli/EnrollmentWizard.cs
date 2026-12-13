@@ -95,11 +95,14 @@ internal static class EnrollmentWizard
     }
 
     [SupportedOSPlatform("windows")]
-    internal static string WindowsUserConfiguration(string launcherDirectory)
+    internal static string WindowsUserConfiguration(string launcherDirectory) =>
+        WindowsUserConfiguration(launcherDirectory, WindowsPortableStorage.LocalDataRoot(), LauncherBuildInfo.Profile);
+
+    internal static string WindowsUserConfiguration(string launcherDirectory, string dataRoot, string profile)
     {
         var scope = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launcherDirectory)).ToUpperInvariant();
-        var digest = Digest(Encoding.UTF8.GetBytes(scope + "\n" + LauncherBuildInfo.Profile));
-        return Path.Combine(WindowsPortableStorage.LocalDataRoot(), "profiles", digest, "launcher.config.json");
+        var digest = Digest(Encoding.UTF8.GetBytes(scope + "\n" + profile));
+        return Path.Combine(dataRoot, "profiles", digest, "launcher.config.json");
     }
 
     [SupportedOSPlatform("windows")]
@@ -448,7 +451,8 @@ internal static class EnrollmentWizard
         var layout = DeviceCredentials.StorageLayout("portable");
         var publishKey = confirmed && credential != session.Bundle.ClientId;
         if (publishKey) DeviceCredentials.PublishEnrollmentKey(credential, session.Bundle.ClientId, layout);
-        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, RequestSha256 = requestSha256,
+        await JsonFiles.WriteAsync(reportPath, new { ConfigurationSha256 = owner, ConfigurationPath = configurationPath,
+            PcName = session.Bundle.ClientId, RequestSha256 = requestSha256,
             Confirmed = confirmed, Doctor = sanitized }, overwrite: priorReport is not null);
         EnrollmentShortcuts? shortcuts = null;
         if (confirmed)

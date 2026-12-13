@@ -8,7 +8,7 @@ internal sealed partial class PortableUninstall
 {
     private string? pcName;
 
-    private bool ReadRegistrationFiles(UninstallFile binary)
+    private bool ReadRegistrationFiles(UninstallFile? binary)
     {
         var profile = Path.Combine(root, "company-enrollment.json");
         string? requests = null;
@@ -16,6 +16,8 @@ internal sealed partial class PortableUninstall
         {
             var receipt = Path.Combine(root, ".linux-enrollment.json");
             var sha = Path.Combine(root, ".linux-enrollment-launcher.sha256");
+            if (PortableUninstallFiles.Attributes(receipt) is null)
+                return binary is null && HasRecoveryReceipt();
             using var state = UninstallRegistrations.Open(receipt);
             using var document = JsonDocument.Parse(state);
             var body = document.RootElement;
@@ -25,9 +27,12 @@ internal sealed partial class PortableUninstall
                 Block(receipt, "등록 초기화가 끝나지 않았습니다. 등록 작업을 마친 뒤 다시 실행하세요.");
             if (PortableUninstallFiles.Attributes(Path.Combine(root, ".portable-install-work.json")).HasValue)
                 Block(root, "끝나지 않은 런처 설치 작업 기록이 있습니다.");
-            using var hashFile = UninstallRegistrations.Open(sha);
-            using var reader = new StreamReader(hashFile);
-            if (!binary.Sha256.Equals(reader.ReadToEnd().Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+            if (binary is not null)
+            {
+                using var hashFile = UninstallRegistrations.Open(sha);
+                using var reader = new StreamReader(hashFile);
+                if (!binary.Sha256.Equals(reader.ReadToEnd().Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+            }
             pcName = body.GetProperty("pcName").GetString();
             if (config.Security.CredentialName is { } name && !Paths.Equals(pcName, name)) return false;
             requests = body.GetProperty("requests").GetString();
@@ -44,19 +49,12 @@ internal sealed partial class PortableUninstall
             var approval = Path.Combine(root, "launcher-base-approval.json");
             var pending = WindowsFirstLaunch.PendingPath(configuration);
             var completed = configuration + ".first-launch-complete.json";
-            if (!EnrollmentWizard.IsWindowsUserConfiguration(configuration, root)) return false;
-            if (PortableUninstallFiles.Attributes(approval).HasValue)
-            {
-                using var input = UninstallRegistrations.Open(approval);
-                using var document = JsonDocument.Parse(input);
-                var fields = document.RootElement;
-                if (fields.GetProperty("schemaVersion").GetInt32() != 1 ||
-                    !Paths.Equals(fields.GetProperty("executable").GetString(), executable) ||
-                    !string.Equals(fields.GetProperty("sha256").GetString(), binary.Sha256, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                FileEntry(approval, "기본 런처 승인 기록", order: 95);
-            }
-            else if (!WindowsFirstLaunch.IsKnown(configuration)) return false;
+            if (!Paths.Equals(configuration, (windowsAccount ?? WindowsUninstallAccount.Current()).ConfigurationFor(root))) return false;
+            ReadWindowsApproval(approval);
+            var otherEdition = Path.Combine(root, config.ClientProfile == "developer" ? "UeDtLauncher.exe" : "UeDtLauncher.Developer.exe");
+            var sharesPreparation = PortableUninstallFiles.Attributes(otherEdition).HasValue || registrations.ReferencesExecutable(executable);
+            ReadWindowsSupportFile(WindowsPortableSupportFiles.Preparation, shared: sharesPreparation);
+            if (config.ClientProfile == "general") ReadWindowsSupportFile(WindowsPortableSupportFiles.Update, shared: false);
             requests = configuration + ".enrollment";
             FileEntry(pending, "처음 설정 대기 기록", order: 95);
             FileEntry(completed, "처음 설정 완료 기록", order: 95);
@@ -89,7 +87,7 @@ internal sealed partial class PortableUninstall
                         if (record.PendingId is { } pending)
                         {
                             var name = EnrollmentWizard.PendingName(session, pending);
-                            var keyPath = DeviceCredentials.PathFor(name, DeviceCredentials.StorageLayout("portable"));
+                            var keyPath = DeviceCredentials.PathFor(name, windowsAccount?.CredentialLayout ?? DeviceCredentials.StorageLayout("portable"));
                             AddPendingKey(keyPath, record);
                             AddPendingKey(keyPath + ".abandoned", record);
                         }
@@ -112,6 +110,43 @@ internal sealed partial class PortableUninstall
         }
         cleanupDirectories.Add(root);
         return true;
+    }
+
+    private void ReadWindowsApproval(string approval)
+    {
+        try
+        {
+            if (PortableUninstallFiles.Attributes(approval) is null) return;
+            using var input = UninstallRegistrations.Open(approval);
+            using var document = JsonDocument.Parse(input);
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("executable", out var target) && target.ValueKind == JsonValueKind.String &&
+                Paths.Equals(target.GetString(), executable))
+                FileEntry(approval, "선택한 실행 파일의 승인 기록", order: 95);
+            else Keep(approval, "다른 설치 또는 소유를 확인할 수 없는 승인 기록");
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(approval, Unverified); }
+    }
+
+    private void ReadWindowsSupportFile(string name, bool shared)
+    {
+        var path = Path.Combine(root, name);
+        try
+        {
+            if (PortableUninstallFiles.Attributes(path) is null) return;
+            if (shared)
+            {
+                Keep(path, "다른 에디션 또는 등록과 함께 쓰는 준비 도구");
+                return;
+            }
+            var file = LogFileCleanup.ReadUninstallFile(path);
+            if (WindowsPortableSupportFiles.Matches(name, file.Sha256))
+                entries[path] = Entry(file, "portable ZIP과 일치하는 런처 보조 파일", 0);
+            else Keep(path, "배포 ZIP과 내용이 다른 보조 파일", file.Bytes);
+        }
+        catch (Exception error) when (IsSharingFailure(error))
+        { entries[path] = new(path, "다른 작업에서 사용 중인 런처 보조 파일입니다.", null, true); }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(path, Unverified); }
     }
 
     private void AddPendingKey(string path, EnrollmentSession enrollment)
@@ -247,7 +282,7 @@ internal sealed partial class PortableUninstall
                 using var document = JsonDocument.Parse(input);
                 var owned = document.RootElement.TryGetProperty("configurationSha256", out var digest) &&
                     string.Equals(digest.GetString(), LogFileCleanup.ReadUninstallFile(configuration).Sha256, StringComparison.OrdinalIgnoreCase);
-                AddLog(diagnosis, support: true, attributable: owned);
+                AddLog(diagnosis, support: true, attributable: owned, requireRegistration: true);
                 if (owned && entries.TryGetValue(diagnosis, out var entry) && !entry.Remove)
                     entries[diagnosis] = entry with { File = LogFileCleanup.ReadUninstallFile(diagnosis) };
             }
@@ -261,6 +296,7 @@ internal sealed partial class PortableUninstall
                 else Keep(path, "등록의 일반 로그로 확인되지 않습니다.");
             });
         var home = OperatingSystem.IsLinux() ? LinuxFileAccess.AccountHome() :
+            windowsAccount?.VerificationRoot ?? windowsAccount?.ReceiptRoot ??
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var verificationRoot = OperatingSystem.IsLinux() ? Path.Combine(home, "uedt-update-logs") : home;
         Enumerate(verificationRoot, 0, path =>
@@ -277,30 +313,46 @@ internal sealed partial class PortableUninstall
         }
     }
 
-    private void AddLog(string path, bool support, bool attributable)
+    private void AddLog(string path, bool support, bool attributable, bool requireRegistration = false)
     {
         if (!File.Exists(path) && new FileInfo(path).LinkTarget is null) return;
         if (support && !options.RemoveSupportLogs)
             Keep(path, "확인·지원 로그를 기본으로 남깁니다.");
-        else if (registrations.Unknown.Count == 0 && (attributable || registrations.OtherCount == 0) &&
-                 (attributable || !registrations.Shares(Path.GetDirectoryName(path)!, includeLogs: true)))
+        else
         {
             try
             {
-                if (registrations.OtherCount != 0)
+                var identity = new UninstallLogIdentity(configuration, pcName ?? config.Security.CredentialName ?? Environment.MachineName);
+                var snapshot = LogFileCleanup.ReadUninstallFile(path, currentOwnerOnly: true);
+                using var input = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path) : File.OpenRead(path);
+                if (input.Length > 16 * 1024 * 1024)
                 {
-                    using var input = UninstallRegistrations.Open(path);
-                    using var reader = new StreamReader(input);
-                    if (registrations.MentionsOtherRegistration(reader.ReadToEnd()))
-                    {
-                        Keep(path, "다른 등록 정보가 들어 있는 로그입니다.");
-                        return;
-                    }
+                    Keep(path, "로그에 적힌 등록을 확인할 수 없습니다.");
+                    return;
                 }
-                FileEntry(path, support ? "확인·지원 로그" : "일반 런처 로그");
+                using var reader = new StreamReader(input);
+                var content = reader.ReadToEnd();
+                identity.Read(content);
+                if (identity.OtherRegistration || registrations.MentionsOtherRegistration(content))
+                {
+                    Keep(path, "다른 등록 정보가 들어 있는 로그입니다.");
+                    return;
+                }
+                var owned = attributable || identity.MatchesRegistration;
+                if (registrations.Unknown.Count != 0 || !owned && (requireRegistration || registrations.OtherCount != 0 ||
+                    registrations.Shares(Path.GetDirectoryName(path)!, includeLogs: true)))
+                {
+                    Keep(path, "로그를 쓰는 등록을 확인할 수 없어 남깁니다.");
+                    return;
+                }
+                if (LogFileCleanup.ReadUninstallFile(path, currentOwnerOnly: true) != snapshot)
+                {
+                    Keep(path, "확인하는 동안 바뀐 로그를 남깁니다.");
+                    return;
+                }
+                FileEntry(path, support ? "확인·지원 로그" : "일반 런처 로그", digest: snapshot.Sha256, currentOwnerOnly: true);
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(path, Unverified); }
         }
-        else Keep(path, "로그를 쓰는 등록을 확인할 수 없어 남깁니다.");
     }
 }

@@ -253,16 +253,21 @@ def retained_installation(install, config, existing):
             result = json.loads(read_private(path, limit=64 * 1024 * 1024))
             if (not isinstance(result, dict) or result.get("status") != "완료" or
                     result.get("configuration") != str(config) or result.get("executable") != str(install / portable["LAUNCHER"]) or
-                    result.get("remaining") != [] or not isinstance(result.get("kept"), list)):
+                    result.get("remaining") != [] or not isinstance(result.get("retained"), list)):
                 continue
-            kept = {Path(value) for value in result["kept"] if isinstance(value, str)}
+            kept = {Path(item["path"]): (item["device"], item["inode"], item["kind"])
+                    for item in result["retained"] if isinstance(item, dict)}
             reserved = {PROFILE, BASE_HASH, portable["LAUNCHER"], portable["PREVIOUS"]}
-            if all(entry.name not in reserved and not entry.is_symlink() and
-                   any(entry == item or entry in item.parents for item in kept) for entry in existing):
+            if all(entry.name not in reserved and kept.get(entry) == retained_identity(entry) for entry in existing):
                 return True
-        except (InstallError, OSError, ValueError, TypeError):
+        except (InstallError, OSError, ValueError, TypeError, KeyError):
             continue
     return False
+
+
+def retained_identity(path):
+    item = path.lstat()
+    return item.st_dev, item.st_ino, stat.S_IFMT(item.st_mode)
 
 
 def bind_enrollment(install, source, config, request, data_home, name, archive_hash, rejection=None):

@@ -96,6 +96,9 @@ internal static class LauncherUpdateDiagnostics
         }
     }
 
+    internal static bool HasReadyPortableRecord(string root, string configPath) =>
+        Read(root, configPath) is { CheckedUtc: not null, Result: "ready" or "up-to-date" };
+
     internal static async Task<LauncherUpdateCheck> ReadForDoctorAsync(string root, string configPath,
         CancellationToken cancellationToken = default)
     {

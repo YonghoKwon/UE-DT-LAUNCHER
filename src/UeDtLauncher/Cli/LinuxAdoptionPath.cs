@@ -114,12 +114,12 @@ internal static class LinuxAdoptionPath
     }
 
     [SupportedOSPlatform("linux")]
-    internal static void RequireNoRunningApp(string destination, IEnumerable<string> current)
+    internal static void RequireNoRunningApp(string destination, IEnumerable<string> current, bool requireProcessView = false)
     {
         var roots = current.Append(destination).Distinct(StringComparer.Ordinal).ToArray();
         string[] processes;
         try { processes = Directory.GetDirectories("/proc"); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+        catch (Exception error) when (!requireProcessView && (error is IOException or UnauthorizedAccessException)) { return; }
         foreach (var process in processes)
         {
             if (!int.TryParse(Path.GetFileName(process), out var pid) || pid == Environment.ProcessId) continue;
@@ -155,7 +155,8 @@ internal static class LinuxAdoptionPath
             if (path is null) return false;
             const string deleted = " (deleted)";
             if (path.EndsWith(deleted, StringComparison.Ordinal)) path = path[..^deleted.Length];
-            return roots.Any(root => SafePath.IsInside(root, path, StringComparison.Ordinal));
+            return roots.Any(root => (requireProcessView && string.Equals(root, path, StringComparison.Ordinal)) ||
+                SafePath.IsInside(root, path, StringComparison.Ordinal));
         }
     }
 

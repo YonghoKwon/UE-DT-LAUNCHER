@@ -105,12 +105,31 @@ public static class RuntimeIdentities
         using var process = OpenProcess(0x1000, false, pid);
         if (process.IsInvalid) throw new UnauthorizedAccessException("Cannot inspect process identity.");
         if (!GetProcessTimes(process, out var created, out _, out _, out _)) throw new IOException("Process creation identity unavailable.");
-        var image = new StringBuilder(32768); var size = image.Capacity;
-        if (!QueryFullProcessImageName(process, 0, image, ref size) || !ProcessIdToSessionId(pid, out var session)) throw new IOException("Process image/session unavailable.");
+        var image = ReadWindowsImage(process);
+        if (!ProcessIdToSessionId(pid, out var session)) throw new IOException("Process session unavailable.");
         if (!OpenProcessToken(process, 8, out var token)) throw new UnauthorizedAccessException("Cannot inspect process owner.");
         using (token)
         using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-            return new(pid, WindowsCreationId(created), Path.GetFullPath(image.ToString()), identity.User!.Value, session.ToString(), IsEnabledAdministrator(token));
+            return new(pid, WindowsCreationId(created), image, identity.User!.Value, session.ToString(), IsEnabledAdministrator(token));
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static string ReadWindowsImage(int pid)
+    {
+        using var process = OpenProcess(0x1000, false, pid);
+        if (process.IsInvalid)
+            throw new IOException("Process image unavailable.", new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
+        return ReadWindowsImage(process);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string ReadWindowsImage(SafeFileHandle process)
+    {
+        var image = new StringBuilder(32768);
+        var size = image.Capacity;
+        if (!QueryFullProcessImageName(process, 0, image, ref size))
+            throw new IOException("Process image unavailable.", new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
+        return Path.GetFullPath(image.ToString());
     }
     [SupportedOSPlatform("windows")]
     private static bool IsEnabledAdministrator(SafeAccessTokenHandle token)

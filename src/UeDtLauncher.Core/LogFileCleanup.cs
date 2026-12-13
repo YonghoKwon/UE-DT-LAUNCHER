@@ -221,17 +221,19 @@ internal static partial class LogFileCleanup
         private readonly WindowsPathLease _lease = new();
         private readonly WindowsPathLease.FileIdentity _identity;
         private readonly SecurityIdentifier _user;
+        private readonly bool _allowTrustedOwner;
 
-        internal WindowsDirectory(string path)
+        internal WindowsDirectory(string path, bool allowTrustedOwner = false)
         {
             using var user = WindowsIdentity.GetCurrent();
             _user = user.User ?? throw new UnauthorizedAccessException();
+            _allowTrustedOwner = allowTrustedOwner;
             try
             {
                 _lease.PinDirectory(path);
                 WindowsPortableStorage.ValidateUpdateDirectory(path, _user.Value);
                 var acl = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner);
-                if (!_user.Equals(acl.GetOwner(typeof(SecurityIdentifier)))) throw new UnauthorizedAccessException();
+                if (!AllowsOwner(acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier)) throw new UnauthorizedAccessException();
                 _identity = WindowsPathLease.ReadDirectoryIdentity(path);
             }
             catch { _lease.Dispose(); throw; }
@@ -243,12 +245,15 @@ internal static partial class LogFileCleanup
         {
             var acl = new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
             var descriptor = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-            if (descriptor.Owner is null || !_user.Equals(descriptor.Owner) || descriptor.DiscretionaryAcl is null ||
+            if (!AllowsOwner(descriptor.Owner) || descriptor.DiscretionaryAcl is null ||
                 WindowsPortableStorage.BlockingUpdateGrants(descriptor.DiscretionaryAcl, _user).Any())
                 throw new UnauthorizedAccessException();
             var stamp = WindowsPathLease.ReadFileStamp(file);
             return new(path, _identity, stamp, stamp.Identity, stamp.Length, DateTimeOffset.FromFileTime(stamp.LastWrite), Generation(path));
         }
+
+        private bool AllowsOwner(SecurityIdentifier? owner) => _allowTrustedOwner
+            ? WindowsPortableStorage.IsUninstallOwner(owner, _user) : owner is not null && _user.Equals(owner);
 
         internal override bool Delete(Item item, SafeFileHandle file, Action<string>? beforeQuarantine)
         {
