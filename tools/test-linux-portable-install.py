@@ -23,6 +23,7 @@ import shutil
 import shlex
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -294,6 +295,204 @@ def verify_guided_enrollment(launcher, profile, root, server, settings):
         finally:
             state.write_bytes(valid)
     assert "등록 완료 · 온라인 점검 통과" in run(command, root)
+    verify_guided_h3_m1_m2(assets, upload, home, root, server, settings, install, config, request_dir, snapshot)
+
+
+def verify_guided_h3_m1_m2(assets, upload, home, root, server, settings,
+                           approved_install, approved_config, approved_request_dir, approved_snapshot):
+    driver = [sys.executable, "-I", "-B", str(assets / "rollout-linux-install.py"), str(assets)]
+
+    # H3: 0775 folder, 0664 profile & ZIP, spaces/special chars in path, multiple blocked paths at once,
+    # no --fix-permissions / --install-dir, installer never auto-chmods, and different owner never suggests chmod.
+    perm_upload = root / "upload with 'spaces' & chars"
+    perm_upload.mkdir(mode=0o700)
+    perm_profile = perm_upload / "company-enrollment.json"
+    shutil.copyfile(upload / "company-enrollment.json", perm_profile)
+    perm_zip = perm_upload / "launcher-linux-x64.zip"
+    perm_zip.write_bytes(b"synthetic zip for mode check")
+    perm_install = root / "perm install dir"
+    perm_config = perm_install / "launcher.config.json"
+    perm_request = home / "perm requests"
+    perm_data = root / "perm data dir"
+    perm_data.mkdir(mode=0o700)
+    perm_upload.chmod(0o775)
+    perm_data.chmod(0o775)
+    perm_profile.chmod(0o664)
+    perm_zip.chmod(0o664)
+    try:
+        perm_cmd = [*driver, str(perm_upload), str(perm_install), str(perm_config), str(perm_request), "perm-pc"]
+        env_data = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
+                        XDG_DATA_HOME=str(perm_data), PYTHONIOENCODING="ascii:strict")
+        result = subprocess.run(perm_cmd, cwd=root, env=env_data, capture_output=True)
+        assert result.returncode == 1, result
+        combined = result.stdout.decode("utf-8") + result.stderr.decode("utf-8")
+        assert "--fix-permissions" not in combined and "--install-dir" not in combined, combined
+        visible_lines = combined.split(HEADER, 1)[0]
+        for target, expected_mode in ((perm_upload, "0775"), (perm_data, "0775"),
+                                      (perm_profile, "0664"), (perm_zip, "0664")):
+            quoted = shlex.quote(str(target))
+            assert quoted in visible_lines and expected_mode in visible_lines, (target, visible_lines)
+            assert "chmod g-w -- " + quoted in visible_lines, (target, visible_lines)
+        # Installer must never change permissions itself.
+        assert stat.S_IMODE(perm_upload.lstat().st_mode) == 0o775
+        assert stat.S_IMODE(perm_data.lstat().st_mode) == 0o775
+        assert stat.S_IMODE(perm_profile.lstat().st_mode) == 0o664
+        assert stat.S_IMODE(perm_zip.lstat().st_mode) == 0o664
+        # Running only the chmod commands shown in the output unblocks installation.
+        chmod_lines = [line for line in visible_lines.splitlines() if "chmod g-w -- " in line]
+        commands = []
+        for line in chmod_lines:
+            cmd_part = "chmod g-w -- " + line.split("chmod g-w -- ", 1)[1].strip()
+            if cmd_part not in commands:
+                commands.append(cmd_part)
+        assert len(commands) == 4, commands
+        for cmd_part in commands:
+            subprocess.run(["bash", "-c", cmd_part], check=True)
+        passed = subprocess.run(perm_cmd, cwd=root, env=env_data, capture_output=True)
+        passed_out = passed.stdout.decode("utf-8") + passed.stderr.decode("utf-8")
+        assert passed.returncode == 0 and "등록 요청을 운영자에게 전달" in passed_out, (passed.returncode, passed_out)
+    finally:
+        for target, mode in ((perm_upload, 0o700), (perm_data, 0o700), (perm_profile, 0o600), (perm_zip, 0o600)):
+            if target.exists():
+                target.chmod(mode)
+
+    # H3: Different owner must NOT suggest chmod, and must ask the administrator instead.
+    other_owner_script = """
+import os, runpy, sys
+from pathlib import Path
+target = Path(sys.argv[2])
+real_lstat = Path.lstat
+def fake_lstat(self):
+    info = real_lstat(self)
+    if self == target:
+        values = list(info)
+        values[4] = os.geteuid() + 1000
+        return os.stat_result(values)
+    return info
+Path.lstat = fake_lstat
+sys.argv = [sys.argv[1], *sys.argv[3:]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    other_dir = root / "other-owner-upload"
+    other_dir.mkdir(mode=0o775)
+    try:
+        other_result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", other_owner_script,
+             str(assets / "rollout-linux-install.py"), str(other_dir), str(assets),
+             str(other_dir), str(root / "other-install"), str(root / "other-install/launcher.config.json"),
+             str(home / "other-requests"), "other-pc"],
+            cwd=root, env=dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
+                               XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict"),
+            capture_output=True)
+        assert other_result.returncode == 1, other_result
+        other_text = other_result.stdout.decode("utf-8") + other_result.stderr.decode("utf-8")
+        assert "관리자" in other_text and "chmod" not in other_text, other_text
+        assert "--fix-permissions" not in other_text and "--install-dir" not in other_text, other_text
+    finally:
+        other_dir.chmod(0o700)
+
+    # M1: Placeholder rejected on fresh install; omitted name rejected on fresh install;
+    # omitted name uses saved pcName on resume; matching name works; mismatching name fails;
+    # 1.2.1 state file (no new fields) resumes cleanly with omitted name (G5).
+    m1_install = root / "m1-install"
+    m1_config = m1_install / "launcher.config.json"
+    m1_request = home / "m1-requests"
+    m1_base = [*driver, str(upload), str(m1_install), str(m1_config), str(m1_request)]
+    placeholder_err = run(m1_base + ["demo-linux-pc"], root, expected=1)
+    assert "자리표시" in placeholder_err and not (m1_install / ".linux-enrollment.json").exists(), placeholder_err
+    empty_fresh_err = run(m1_base + [""], root, expected=1)
+    assert "PC 이름" in empty_fresh_err and not (m1_install / ".linux-enrollment.json").exists(), empty_fresh_err
+    assert "등록 요청을 운영자에게 전달" in run(m1_base + ["m1-pc"], root)
+    # Strip any optional fields to simulate an exact 1.2.1 .linux-enrollment.json state file.
+    m1_state_path = m1_install / ".linux-enrollment.json"
+    m1_state = json.loads(m1_state_path.read_text(encoding="utf-8"))
+    assert set(m1_state) >= {"schema", "launcherArchiveSha256", "config", "requests", "dataHome", "pcName", "profile"}
+    legacy_121_state = {k: m1_state[k] for k in ("schema", "launcherArchiveSha256", "config", "requests", "dataHome", "pcName", "profile")}
+    m1_state_path.write_text(json.dumps(legacy_121_state), encoding="utf-8")
+    # Omitted name on resume reads saved pcName and shows awaiting approval + rejection hint.
+    waiting = run(m1_base + [""], root)
+    assert "승인 대기 또는 등록 권한 확인" in waiting and "거절 통보를 받았다면" in waiting, waiting
+    # Matching name on resume also works; mismatching name fails; placeholder fails.
+    assert "승인 대기 또는 등록 권한 확인" in run(m1_base + ["m1-pc"], root)
+    assert "처음 사용한 값" in run(m1_base + ["wrong-pc"], root, expected=1)
+    assert "자리표시" in run(m1_base + ["demo-linux-pc"], root, expected=1)
+    m1_enroll, = m1_request.glob("*.enroll.json")
+    m1_args = [str(server), "client-enroll", "--request", str(m1_enroll), "--address", "127.0.0.1",
+               "--grant", "demo:prod:stable", "--config", str(settings)]
+    m1_preview = json.loads(run(m1_args + ["--dry-run"], root))
+    run(m1_args + ["--confirm", m1_preview["fingerprint"]], root)
+    assert "등록 완료 · 온라인 점검 통과" in run(m1_base + [""], root)
+
+    # M2: Rejection recovery via guide block wrapper.
+    # Use "guided-pc" (already registered on server) so server issues a signed canReset=true rejection receipt.
+    rej_install = root / "reject-install"
+    rej_config = rej_install / "launcher.config.json"
+    rej_request = home / "reject-requests"
+    rej_base = [*driver, str(upload), str(rej_install), str(rej_config), str(rej_request)]
+    assert "등록 요청을 운영자에게 전달" in run(rej_base + ["guided-pc"], root)
+    rej_enroll, = rej_request.glob("*.enroll.json")
+    rej_session = rej_request / "enrollment-session.json"
+    rej_pending, = (home / "data").rglob("enroll-*.keycred")
+    rej_state = rej_install / ".linux-enrollment.json"
+    rej_before = {p: sha256(p) for p in (rej_enroll, rej_session, rej_pending, rej_state)}
+    server_reject = run([str(server), "client-enroll", "--request", str(rej_enroll), "--address", "127.0.0.1",
+                         "--grant", "demo:prod:stable", "--config", str(settings), "--dry-run"], root, expected=1)
+    receipt_lines = [line.strip() for line in server_reject.splitlines()
+                     if line.strip().startswith("UE-DT-ENROLLMENT-REJECTED ")]
+    assert len(receipt_lines) == 1, server_reject
+    valid_receipt = receipt_lines[0]
+
+    # Empty rejection argument in rejection mode must fail cleanly without changes.
+    assert "거절 결과" in run(rej_base + ["recovered-pc", ""], root, expected=1)
+    assert {p: sha256(p) for p in rej_before} == rej_before
+
+    # Invalid signature must fail without changing anything.
+    tampered = valid_receipt[:-1] + ("A" if valid_receipt[-1] != "A" else "B")
+    assert run(rej_base + ["recovered-pc", tampered], root, expected=1)
+    assert {p: sha256(p) for p in rej_before} == rej_before
+
+    # Rejection receipt for a different request must fail without changing anything.
+    other_rej_install = root / "other-rej-install"
+    other_rej_config = other_rej_install / "launcher.config.json"
+    other_rej_request = home / "other-rej-requests"
+    other_rej_base = [*driver, str(upload), str(other_rej_install), str(other_rej_config), str(other_rej_request)]
+    assert "등록 요청을 운영자에게 전달" in run(other_rej_base + ["other-pending-pc"], root)
+    other_enroll, = other_rej_request.glob("*.enroll.json")
+    other_session = other_rej_request / "enrollment-session.json"
+    other_state = other_rej_install / ".linux-enrollment.json"
+    other_before = {p: sha256(p) for p in (other_enroll, other_session, other_state)}
+    assert run(other_rej_base + ["other-new-pc", valid_receipt], root, expected=1)
+    assert {p: sha256(p) for p in other_before} == other_before
+
+    # Already approved registration must NOT be reset even with a valid receipt.
+    approved_base = [*driver, str(upload), str(approved_install), str(approved_config), str(approved_request_dir)]
+    approved_err = run(approved_base + ["hijack-pc", valid_receipt], root, expected=1)
+    assert "이미 승인" in approved_err or "기존 등록" in approved_err, approved_err
+    assert {p: sha256(p) for p in approved_snapshot} == approved_snapshot
+
+    # Interrupted reset (.verified-reset left behind) recovers cleanly when re-running the same block.
+    verified_reset = rej_request / "enrollment-session.json.verified-reset"
+    rej_session.rename(verified_reset)
+    recovered_out = run(rej_base + ["recovered-pc", valid_receipt], root)
+    assert "공개 요청 SHA-256:" in recovered_out, recovered_out
+    assert not verified_reset.exists() and not rej_pending.exists()
+    assert rej_pending.with_name(rej_pending.name + ".abandoned").exists()
+    new_enroll, = rej_request.glob("*.enroll.json")
+    assert "recovered-pc" in new_enroll.name
+    after_reset = {p: sha256(p) for p in (new_enroll, rej_session, rej_state)}
+
+    # Re-running the exact same rejection block after completion (or interruption after prepare) is idempotent.
+    repeat_out = run(rej_base + ["recovered-pc", valid_receipt], root)
+    assert "공개 요청 SHA-256:" in repeat_out, repeat_out
+    assert {p: sha256(p) for p in after_reset} == after_reset
+
+    # Approve the new request and complete 4단계 with omitted pc_name.
+    rec_args = [str(server), "client-enroll", "--request", str(new_enroll), "--address", "127.0.0.1",
+                "--grant", "demo:prod:stable", "--config", str(settings)]
+    rec_preview = json.loads(run(rec_args + ["--dry-run"], root))
+    run(rec_args + ["--confirm", rec_preview["fingerprint"]], root)
+    assert "등록 완료 · 온라인 점검 통과" in run(rej_base + [""], root)
+    assert list((home / "data").rglob("recovered-pc.keycred"))
 
 
 def test(launcher, old_launcher, root, archive=None, server=None):

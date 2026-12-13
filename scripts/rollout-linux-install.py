@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import re
 import runpy
+import shlex
 import shutil
 import stat
 import subprocess
@@ -30,12 +31,96 @@ SESSION = "enrollment-session.json"
 STATE = ".linux-enrollment.json"
 LOCK = ".linux-enrollment.lock"
 BASE_HASH = ".linux-enrollment-launcher.sha256"
+ZIP_ARCHIVE = "launcher-linux-x64.zip"
+PLACEHOLDER_NAMES = frozenset({
+    "demo-linux-pc",
+    "example-linux-pc",
+    "your-linux-pc",
+    "your-pc-name",
+    "pc-name",
+})
+
+
+def owner_issue(path, info, kind):
+    quoted = shlex.quote(str(path))
+    current = "{:04o}".format(stat.S_IMODE(info.st_mode))
+    return "{} (현재 {}, 소유자 UID {}) · 소유자가 다르므로 관리자에게 {} 소유자와 권한 확인을 요청하세요.".format(
+        quoted, current, info.st_uid, kind)
+
+
+def write_mode_issue(path, info, uid, kind, root_sticky_parent=False):
+    bits = info.st_mode & 0o022
+    if not bits or (root_sticky_parent and info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
+        return None
+    quoted = shlex.quote(str(path))
+    current = "{:04o}".format(stat.S_IMODE(info.st_mode))
+    if info.st_uid != uid:
+        return "{} (현재 {}, 소유자 UID {}) · 소유자가 다르므로 관리자에게 그룹·기타 쓰기 권한 제거를 요청하세요.".format(
+            quoted, current, info.st_uid)
+    flag = {0o020: "g-w", 0o002: "o-w", 0o022: "go-w"}[bits]
+    return "{} (현재 {}) · chmod {} -- {}".format(quoted, current, flag, quoted)
+
+
+def raise_permission_issues(issues):
+    if not issues:
+        return
+    summary = "안전하지 않은 권한 또는 소유자가 다른 경로가 있어 중단했습니다. 아래 항목을 해결한 뒤 다시 실행하세요."
+    lines = [summary, *("- " + item for item in issues)]
+    message("\n".join(lines), sys.stderr)
+    raise InstallError("\n".join(lines))
+
+
+def collect_directory_issues(path, issues, seen_paths, seen_targets):
+    if not path.is_absolute() or ".." in path.parts or portable["inside_launcher_slot"](path):
+        raise InstallError("슬롯 밖의 링크 없는 절대 경로를 지정하세요: " + str(path))
+    uid = os.geteuid()
+    for item in (*reversed(path.parents), path):
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            break
+        if not stat.S_ISDIR(info.st_mode):
+            raise InstallError("링크 없는 폴더를 확인하세요: " + str(item))
+        is_target = item == path
+        if item not in seen_paths:
+            seen_paths.add(item)
+            if info.st_uid not in (0, uid):
+                issues.append(owner_issue(item, info, "폴더"))
+                seen_targets.add(item)
+                continue
+            issue = write_mode_issue(item, info, uid, "폴더", root_sticky_parent=(not is_target and info.st_uid == 0))
+            if issue is not None:
+                issues.append(issue)
+                seen_targets.add(item)
+                continue
+        if is_target and item not in seen_targets:
+            seen_targets.add(item)
+            if info.st_uid != uid:
+                issues.append(owner_issue(item, info, "폴더"))
+
+
+def collect_file_issue(path, issues, seen_paths, allow_root=False):
+    if path in seen_paths or not os.path.lexists(path):
+        return
+    seen_paths.add(path)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise InstallError("현재 사용자가 소유한 링크 없는 일반 파일이 필요합니다: " + str(path))
+    uid = os.geteuid()
+    allowed = (0, uid) if allow_root else (uid,)
+    if info.st_uid not in allowed:
+        issues.append(owner_issue(path, info, "파일"))
+        return
+    issue = write_mode_issue(path, info, uid, "파일")
+    if issue is not None:
+        issues.append(issue)
 
 
 def directory_path(path, create=False):
     if not path.is_absolute() or ".." in path.parts or portable["inside_launcher_slot"](path):
         raise InstallError("슬롯 밖의 링크 없는 절대 경로를 지정하세요: " + str(path))
     uid = os.geteuid()
+    issues = []
     for item in (*reversed(path.parents), path):
         try:
             info = item.lstat()
@@ -44,24 +129,49 @@ def directory_path(path, create=False):
                 break
             item.mkdir(mode=0o700)
             info = item.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, uid):
-            raise InstallError("등록 경로의 소유자와 링크를 확인하세요: " + str(item))
-        portable["require_private_mode"](info.st_mode, None, item != path and info.st_uid == 0)
-        if item == path and info.st_uid != uid:
-            raise InstallError("등록 사용자가 소유한 폴더를 지정하세요: " + str(item))
+        if not stat.S_ISDIR(info.st_mode):
+            raise InstallError("링크 없는 폴더를 확인하세요: " + str(item))
+        if info.st_uid not in (0, uid):
+            issues.append(owner_issue(item, info, "폴더"))
+            continue
+        issue = write_mode_issue(item, info, uid, "폴더", root_sticky_parent=(item != path and info.st_uid == 0))
+        if issue is not None:
+            issues.append(issue)
+        elif item == path and info.st_uid != uid:
+            issues.append(owner_issue(item, info, "폴더"))
+    raise_permission_issues(issues)
 
 
 def read_private(path, limit=1024 * 1024):
-    info = owned_file(path)
-    if info is None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
         raise FileNotFoundError(str(path))
-    if info.st_mode & 0o022 or info.st_size > limit:
-        raise InstallError("등록 파일의 권한과 크기를 확인하세요: " + str(path))
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise InstallError("현재 사용자가 소유한 링크 없는 일반 파일이 필요합니다: " + str(path))
+    uid = os.geteuid()
+    if info.st_uid != uid:
+        raise_permission_issues([owner_issue(path, info, "파일")])
+    issue = write_mode_issue(path, info, uid, "파일")
+    if issue is not None:
+        raise_permission_issues([issue])
+    if info.st_size > limit:
+        raise InstallError("등록 파일이 너무 큽니다: " + str(path))
     with portable["open_regular"](path, require_owner=True) as source:
         data = source.read(limit + 1)
     if len(data) > limit:
         raise InstallError("등록 파일이 너무 큽니다: " + str(path))
     return data
+
+
+def validate_pc_name(name, required_message):
+    if not name:
+        raise InstallError(required_message)
+    if name.lower() in PLACEHOLDER_NAMES:
+        raise InstallError("자리표시값({})은 사용할 수 없습니다. 운영자가 배정한 실제 PC 이름을 pc_name에 입력한 뒤 다시 실행하세요.".format(name))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}", name) or name.endswith("."):
+        raise InstallError("운영자가 배정한 영문·숫자로 시작하는 PC 이름을 확인하세요.")
+    return name
 
 
 def read_state_object(path, recovery_folder, limit=1024 * 1024):
@@ -76,7 +186,7 @@ def read_state_object(path, recovery_folder, limit=1024 * 1024):
     return value
 
 
-def publish(path, data):
+def publish(path, data, replace=False):
     # A killed SSH command can leave a private temporary file, but never a partial receipt.
     fd, pending = tempfile.mkstemp(dir=str(path.parent), prefix=".linux-enrollment-tmp-")
     try:
@@ -84,7 +194,7 @@ def publish(path, data):
             copy.write(data)
             copy.flush()
             os.fsync(copy.fileno())
-        if os.path.lexists(path):
+        if not replace and os.path.lexists(path):
             raise FileExistsError(str(path))
         os.replace(pending, str(path))
     finally:
@@ -111,12 +221,15 @@ def lock_installation(install):
         yield
 
 
-def bind_enrollment(install, source, config, request, data_home, name, archive_hash):
+def bind_enrollment(install, source, config, request, data_home, name, archive_hash, rejection=None):
     stage = install / STATE
     profile = install / PROFILE
-    inputs = dict(schema=1, launcherArchiveSha256=archive_hash, config=str(config),
-                  requests=str(request), dataHome=str(data_home), pcName=name)
+    core_inputs = dict(schema=1, launcherArchiveSha256=archive_hash, config=str(config),
+                       requests=str(request), dataHome=str(data_home))
     if not os.path.lexists(stage):
+        if rejection is not None:
+            raise InstallError("초기화할 기존 등록 요청이 없습니다. 2단계 설치 및 등록 요청부터 진행하세요.")
+        name = validate_pc_name(name, "운영자가 배정한 PC 이름을 pc_name에 입력한 뒤 다시 실행하세요.")
         existing = [entry for entry in install.iterdir()
                     if entry.name != LOCK and not entry.name.startswith(".linux-enrollment-tmp-")]
         if existing or os.path.lexists(config) or os.path.lexists(request):
@@ -124,25 +237,50 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
         data = read_private(source)
         # Store the original bytes in the same durable receipt as the inputs. A disconnect
         # before publishing the profile copy can then resume without republishing a request.
-        publish(stage, json.dumps(dict(inputs, profile=base64.b64encode(data).decode("ascii"))).encode("utf-8"))
+        publish(stage, json.dumps(dict(core_inputs, pcName=name,
+                                       profile=base64.b64encode(data).decode("ascii"))).encode("utf-8"))
     binding = read_state_object(stage, install, limit=2 * 1024 * 1024)
+    last_rejection = binding.pop("lastRejectionSha256", None)
     data = base64.b64decode(binding.pop("profile"), validate=True)
-    if binding != inputs or (os.path.lexists(source) and read_private(source) != data):
-        raise InstallError("이전 설치와 등록 입력이 다릅니다. 처음 사용한 값과 프로필로 다시 실행하세요.")
+    saved_name = binding.get("pcName")
+    if not isinstance(saved_name, str) or not saved_name:
+        raise InstallError("설치 상태 파일이 손상되었습니다. 필요한 파일을 백업한 뒤 설치 폴더를 지우고 "
+                           "다시 설치하세요: {}\n상태 파일: {}\n폴더 밖의 설정과 등록 요청에는 새 경로를 지정하세요."
+                           .format(install, stage))
+    if rejection is None:
+        effective_name = saved_name if not name else name
+        expected = dict(core_inputs, pcName=effective_name)
+        if binding != expected or (os.path.lexists(source) and read_private(source) != data):
+            raise InstallError("이전 설치와 등록 입력이 다릅니다. 처음 사용한 값과 프로필로 다시 실행하세요.")
+        if not os.path.lexists(profile):
+            publish(profile, data)
+        if read_private(profile) != data:
+            raise InstallError("설치 폴더의 등록 프로필이 바뀌었습니다. 운영자에게 확인하세요.")
+        return profile, effective_name, None
+    expected = dict(core_inputs, pcName=saved_name)
+    if binding != expected or (os.path.lexists(source) and read_private(source) != data):
+        raise InstallError("이전 설치와 등록 입력이 다릅니다. 처음 사용한 경로와 프로필로 다시 실행하세요.")
     if not os.path.lexists(profile):
         publish(profile, data)
     if read_private(profile) != data:
         raise InstallError("설치 폴더의 등록 프로필이 바뀌었습니다. 운영자에게 확인하세요.")
-    return profile
+    return profile, name, dict(core_inputs=core_inputs, data=data, saved_name=saved_name,
+                               last_rejection=last_rejection)
 
 
-def invoke(stage, launcher, args, unconfirmed=None):
+def invoke(stage, launcher, args, unconfirmed=None, stdin_data=None):
     fd, log = tempfile.mkstemp(prefix="uedt-" + stage + "-", suffix=".log", dir="/tmp")
     try:
         with os.fdopen(fd, "wb") as stream:
             command = [sys.executable, "-I", "-B", str(INSTALLER), "--run", str(launcher), *args]
-            result = subprocess.call(command, env=dict(os.environ, UEDT_OPERATOR_PARENT="1"),
-                                     stdout=stream, stderr=subprocess.STDOUT)
+            if stdin_data is None:
+                result = subprocess.call(command, env=dict(os.environ, UEDT_OPERATOR_PARENT="1"),
+                                         stdout=stream, stderr=subprocess.STDOUT)
+            else:
+                completed = subprocess.run(command, input=stdin_data,
+                                           env=dict(os.environ, UEDT_OPERATOR_PARENT="1"),
+                                           stdout=stream, stderr=subprocess.STDOUT)
+                result = completed.returncode
         with open(log, "rb") as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer)
             sys.stdout.buffer.flush()
@@ -162,23 +300,28 @@ def awaiting_approval(path, previous):
             check["name"] == "catalog-online" and check.get("code") in ("authentication-failed", "access-denied")
             for check in diagnosis["doctor"]["checks"]
         ):
-            message("승인 대기 또는 등록 권한 확인 · 운영자 승인 후 같은 명령을 다시 실행하세요.")
+            message("승인 대기 또는 등록 권한 확인 · 운영자 승인 후 같은 명령을 다시 실행하세요. "
+                    "거절 통보를 받았다면 4장 4단계의 '거절 통보를 받았다면' 블록으로 새 이름을 요청하세요.")
             return True
     except (InstallError, OSError, ValueError, KeyError, TypeError):
         pass  # Preserve the command failure when its report cannot confirm this status.
     return False
 
 
-def setup(archive_dir, upload, install, config, request, name):
+def setup(archive_dir, upload, install, config, request, name, rejection=None):
     if platform.system() != "Linux" or os.geteuid() == 0:
         raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
     if os.environ.get("UE_DT_AGENT_DATA_ROOT", "").strip():
         raise InstallError("관리형 데이터 경로가 지정되어 있습니다. 등록 계정의 portable 환경을 확인하세요.")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}", name) or name.endswith("."):
-        raise InstallError("운영자가 배정한 영문·숫자로 시작하는 PC 이름을 확인하세요.")
+    if rejection is not None:
+        rejection = rejection.strip()
+        if not rejection:
+            raise InstallError("운영자에게 받은 거절 결과(UE-DT-ENROLLMENT-REJECTED ...)를 rejection에 입력하세요.")
+        name = validate_pc_name(name, "거절 후 다시 요청할 새 PC 이름을 pc_name에 입력하세요.")
+    elif name:
+        name = validate_pc_name(name, "운영자가 배정한 PC 이름을 pc_name에 입력한 뒤 다시 실행하세요.")
     archive = Path(archive_dir) / "launcher-linux-x64.tar.gz"
     upload, install, config, request = map(Path, (upload, install, config, request))
-    portable["check_destination"](install)
     data_home = Path(os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share"))
     if (config == install or request == install or request in install.parents or
             request == config or request in config.parents or config in request.parents or
@@ -190,15 +333,23 @@ def setup(archive_dir, upload, install, config, request, name):
             config.name.endswith((".doctor.json", ".enroll.json")) or
             upload == install or install in upload.parents or upload in install.parents):
         raise InstallError("반입, 설치, 설정과 등록 요청을 위한 별도 경로를 확인하세요.")
+    issues = []
+    seen_paths = set()
+    seen_targets = set()
     for folder in (install, config.parent, request, upload, data_home):
-        directory_path(folder)
+        collect_directory_issues(folder, issues, seen_paths, seen_targets)
+    collect_file_issue(upload / PROFILE, issues, seen_paths)
+    collect_file_issue(upload / ZIP_ARCHIVE, issues, seen_paths, allow_root=True)
+    raise_permission_issues(issues)
+    portable["check_destination"](install)
     checksum = (HERE / (archive.name + ".sha256")).read_text(encoding="ascii")
     match = re.fullmatch(r"([a-f0-9]{64})  launcher-linux-x64\.tar\.gz\n", checksum)
     if not match:
         raise InstallError("승인 ZIP의 내부 체크섬을 확인하세요.")
     os.umask(0o077)
     with lock_installation(install):
-        profile = bind_enrollment(install, upload / PROFILE, config, request, data_home, name, match[1])
+        profile, name, reset_state = bind_enrollment(
+            install, upload / PROFILE, config, request, data_home, name, match[1], rejection=rejection)
         for folder in (config.parent, data_home):
             directory_path(folder, create=True)
         launcher = install / portable["LAUNCHER"]
@@ -209,6 +360,8 @@ def setup(archive_dir, upload, install, config, request, name):
                     portable["file_digest"](launcher, portable["ARCHIVE_LIMIT"]).encode("ascii") != read_private(receipt)):
                 raise InstallError("승인한 기본 실행 파일이 바뀌었습니다. 설치 파일을 보존하고 운영자에게 확인하세요.")
         else:
+            if rejection is not None:
+                raise InstallError("초기화할 기존 등록 설치가 없습니다. 2단계 설치 및 등록 요청부터 진행하세요.")
             rc = portable["main"](["--archive", str(archive), "--sha256", match[1], "--install-dir", str(install),
                                    "--config", str(config), "--enrollment-profile", str(profile)], fresh=True)
             if rc:
@@ -217,14 +370,44 @@ def setup(archive_dir, upload, install, config, request, name):
 
         directory_path(request)
         if request.exists():
-            for entry in request.iterdir():
-                info = owned_file(entry)
-                if info is None or info.st_mode & 0o022:
-                    raise InstallError("기존 등록 요청 폴더의 권한을 확인하세요: " + str(entry))
+            req_issues = []
+            req_seen = set()
+            for entry in sorted(request.iterdir()):
+                collect_file_issue(entry, req_issues, req_seen)
+            raise_permission_issues(req_issues)
         session = request / SESSION
+        reset_marker = request / (SESSION + ".verified-reset")
         diagnosis = config.with_name(config.name + ".doctor.json")
         previous = owned_file(diagnosis)
         registered = read_state_object(diagnosis, install) if previous is not None else {}
+        if rejection is not None:
+            if os.path.lexists(config) or registered.get("confirmed") is True:
+                raise InstallError("이미 승인되어 사용 중인 등록입니다. 기존 등록과 키는 유지했습니다.")
+            rejection_digest = hashlib.sha256(rejection.encode("utf-8")).hexdigest()
+            already_reset = (reset_state["saved_name"] == name and
+                             reset_state["last_rejection"] == rejection_digest)
+            if not already_reset:
+                if not os.path.lexists(session) and not os.path.lexists(reset_marker):
+                    raise InstallError("초기화할 기존 등록 세션이 없습니다. 2단계 설치 및 등록 요청 상태를 확인하세요.")
+                rc = invoke("enroll-reset", launcher,
+                            ["enroll", "reset", "--profile", str(profile), "--session", str(session),
+                             "--output", str(config), "--rejection", rejection],
+                            stdin_data=b"y\n")
+                if rc:
+                    return rc
+                updated = dict(reset_state["core_inputs"], pcName=name, lastRejectionSha256=rejection_digest,
+                               profile=base64.b64encode(reset_state["data"]).decode("ascii"))
+                publish(install / STATE, json.dumps(updated).encode("utf-8"), replace=True)
+            rc = invoke("enroll-prepare", launcher, ["enroll", "prepare", "--profile", str(profile),
+                                                     "--name", name, "--output", str(request)])
+            if rc:
+                return rc
+            requests = list(request.glob("*.enroll.json"))
+            if len(requests) != 1:
+                return report("enroll-prepare", 1, reason="공개 요청 파일을 하나만 확인할 수 있는 등록 폴더가 필요합니다.")
+            message("공개 요청 SHA-256: " + hashlib.sha256(read_private(requests[0])).hexdigest())
+            message("이전 요청을 초기화하고 새 등록 요청을 만들었습니다. 표시된 .enroll.json을 운영자에게 전달하고 승인 후 4단계 블록을 실행하세요.")
+            return 0
         if os.path.lexists(config):
             if (not os.path.lexists(session) or registered.get("confirmed") is not True or
                     registered.get("configurationSha256") != hashlib.sha256(read_private(config)).hexdigest()):
@@ -255,8 +438,8 @@ def setup(archive_dir, upload, install, config, request, name):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 7 or not all(sys.argv[1:]):
-            sys.exit(report("linux-setup", 2, reason="값 세팅 블록의 경로와 PC 이름을 확인하세요."))
+        if len(sys.argv) not in (7, 8) or not all(sys.argv[1:6]):
+            sys.exit(report("linux-setup", 2, reason="값 세팅 블록의 경로를 확인하세요."))
         sys.exit(setup(*sys.argv[1:]))
     except (OSError, ValueError, InstallError, KeyError, TypeError, KeyboardInterrupt) as error:
         sys.exit(report("linux-setup", 130 if isinstance(error, KeyboardInterrupt) else 1, error=error))
