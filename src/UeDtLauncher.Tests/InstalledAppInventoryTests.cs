@@ -223,6 +223,18 @@ public sealed class InstalledAppInventoryTests
     }
 
     [Fact]
+    public void ExplorerReceivesTheExactFolderAsOneArgument()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var path = Path.Combine(fixture.Root, "long app location", "version");
+        var start = MainWindow.InstalledAppExplorer(path);
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), start.FileName);
+        Assert.False(start.UseShellExecute);
+        Assert.Equal(path, Assert.Single(start.ArgumentList));
+    }
+
+    [Fact]
     public void UnreadableSubdirectoryKeepsKnownBytesAndNamesTheBlockedPath()
     {
         using var fixture = new Fixture();

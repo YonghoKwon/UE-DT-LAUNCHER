@@ -43,6 +43,13 @@ public sealed partial class MainWindow
 {
     private Window? _installedAppsDialog;
 
+    internal static ProcessStartInfo InstalledAppExplorer(string path) => new()
+    {
+        FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+        UseShellExecute = false,
+        ArgumentList = { path }
+    };
+
     private Button? InstalledAppsSettings(Func<Window> owner) =>
         OperatingSystem.IsWindows() && !_config.IsManagedDeployment && _configurationError is null
             ? EnterpriseButton("설치된 3D 앱", "settings-installed-apps", (_, _) => ShowInstalledApps(owner()), tracked: false)
@@ -119,15 +126,16 @@ public sealed partial class MainWindow
             await CopySupportTextAsync(dialog.Clipboard, feedback, folder.Path, "경로를"), tracked: false);
         var open = EnterpriseButton("폴더 열기", $"installed-apps-open-{index}", async (_, _) =>
         {
+            if (!current()) return;
             try
             {
                 var opened = await Task.Run(() =>
                 {
                     if (!InstalledAppInventory.CanOpenFolder(folder)) return false;
-                    using var process = Process.Start(new ProcessStartInfo { FileName = folder.Path, UseShellExecute = true });
+                    using var process = Process.Start(InstalledAppExplorer(folder.Path)) ?? throw new IOException();
                     return true;
                 });
-                if (current()) feedback.Text = opened ? "폴더를 열었습니다." : $"폴더 없음 · {folder.Path}";
+                if (current()) feedback.Text = opened ? "폴더 열기 요청을 보냈습니다." : $"폴더 없음 · {folder.Path}";
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 InvalidOperationException or System.ComponentModel.Win32Exception)
