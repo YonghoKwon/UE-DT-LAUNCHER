@@ -448,6 +448,9 @@ def check_linux_blocks(base, public, assets):
     missing_prep = subprocess.run(["bash", "-c", prep_perms], env=prep_env, capture_output=True, encoding="utf-8")
     assert "폴더 없음" in missing_prep.stderr and "uedt-upload" in missing_prep.stderr, missing_prep
     # 상위 폴더(.local/share, uedt-upload)가 링크이면 링크 대상과 그 하위 파일을 건드리지 않음
+    sym_home = base / "prep-perms-sym-home"
+    sym_home.mkdir(mode=0o700)
+    sym_env = dict(os.environ, HOME=str(sym_home))
     outside_dir = base / "outside-target-dir"
     outside_dir.mkdir(mode=0o700)
     outside_dir.chmod(0o775)
@@ -457,20 +460,20 @@ def check_linux_blocks(base, public, assets):
     outside_zip = outside_dir / "launcher-linux-x64.zip"
     outside_zip.write_bytes(b"zip")
     outside_zip.chmod(0o664)
-    (prep_home / "uedt-upload").symlink_to(outside_dir)
-    (prep_home / ".local").mkdir(mode=0o700)
-    (prep_home / ".local/share").symlink_to(outside_dir)
-    sym_dir_res = subprocess.run(["bash", "-c", prep_perms], env=prep_env, capture_output=True, encoding="utf-8")
+    (sym_home / "uedt-upload").symlink_to(outside_dir)
+    (sym_home / ".local").mkdir(mode=0o700)
+    (sym_home / ".local/share").symlink_to(outside_dir)
+    sym_dir_res = subprocess.run(["bash", "-c", prep_perms], env=sym_env, capture_output=True, encoding="utf-8")
     assert "링크" in sym_dir_res.stderr, sym_dir_res
     assert stat.S_IMODE(outside_dir.lstat().st_mode) == 0o775
     assert stat.S_IMODE(outside_file.lstat().st_mode) == 0o664
     assert stat.S_IMODE(outside_zip.lstat().st_mode) == 0o664
-    (prep_home / "uedt-upload").unlink()
-    (prep_home / ".local/share").unlink()
+    (sym_home / "uedt-upload").unlink()
+    (sym_home / ".local/share").unlink()
     # 실제 uedt-upload 폴더 안의 파일이 링크이면 대상 파일을 건드리지 않고, 빠진 파일도 보고
-    (prep_home / "uedt-upload").mkdir(mode=0o700)
-    (prep_home / "uedt-upload/company-enrollment.json").symlink_to(outside_file)
-    sym_file_res = subprocess.run(["bash", "-c", prep_perms], env=prep_env, capture_output=True, encoding="utf-8")
+    (sym_home / "uedt-upload").mkdir(mode=0o700)
+    (sym_home / "uedt-upload/company-enrollment.json").symlink_to(outside_file)
+    sym_file_res = subprocess.run(["bash", "-c", prep_perms], env=sym_env, capture_output=True, encoding="utf-8")
     assert "링크" in sym_file_res.stderr and "반입 파일 없음" in sym_file_res.stderr, sym_file_res
     assert "launcher-linux-x64.zip" in sym_file_res.stderr, sym_file_res
     assert stat.S_IMODE(outside_file.lstat().st_mode) == 0o664

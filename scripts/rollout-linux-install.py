@@ -377,9 +377,12 @@ def dry_verify_rejection(launcher, profile_bytes, session, reset_marker, request
                 dest.write_bytes(read_private(key_file))
                 os.chmod(str(dest), 0o600)
                 copied_keys.append(dest)
+        tmp_launcher = root / launcher.name
+        shutil.copyfile(str(launcher), str(tmp_launcher))
+        os.chmod(str(tmp_launcher), 0o700)
         try:
             return invoke(
-                "enroll-reset", launcher,
+                "enroll-reset", tmp_launcher,
                 ["enroll", "reset", "--profile", str(tmp_profile),
                  "--session", str(tmp_req / SESSION), "--output", str(tmp_config),
                  "--rejection", rejection],

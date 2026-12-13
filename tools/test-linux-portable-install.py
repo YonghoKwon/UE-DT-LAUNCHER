@@ -627,7 +627,8 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
     f1_profile_copy.unlink()
     before_missing_profile = snapshot_tree((f1_install, f1_request, f1_data))
     run_env(f1_base + ["f1-recovered", f1_tampered], f1_data, expected=2)
-    assert snapshot_tree((f1_install, f1_request, f1_data)) == before_missing_profile
+    after_missing_profile = snapshot_tree((f1_install, f1_request, f1_data))
+    assert after_missing_profile == before_missing_profile, (before_missing_profile, after_missing_profile)
     assert not f1_profile_copy.exists()
 
     # #1 negative: Both session and .verified-reset missing WITHOUT pendingReset -> MUST refuse!
