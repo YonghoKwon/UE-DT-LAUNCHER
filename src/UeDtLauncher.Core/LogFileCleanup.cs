@@ -302,6 +302,17 @@ internal static partial class LogFileCleanup
             catch { file.Dispose(); throw; }
         }
 
+        internal void CheckHeldLock(string path, SafeFileHandle handle)
+        {
+            if (LinuxMountId(handle) != LinuxMountId(_directory) || !LinuxFileAccess.CanWriteDirectory(_path) ||
+                Read(path, handle).Bytes != 0)
+                throw new BoundaryException("잠금 파일을 안전하게 정리할 수 없습니다.");
+            // The uninstall still holds its ordinary exclusive flock on this writable
+            // handle. Check for other open handles without releasing that flock.
+            _lease.Acquire(handle, heldWritable: true);
+            LogCleanupLinuxLease.Release(handle);
+        }
+
         internal override Item Read(string path, SafeFileHandle file)
         {
             var stamp = LinuxFileAccess.InspectSnapshot(file);

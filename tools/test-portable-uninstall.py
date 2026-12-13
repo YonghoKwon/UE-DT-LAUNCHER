@@ -36,9 +36,10 @@ def wait_for_marker(path):
 
 def test(launcher, server, root, authority, legacy, developer, mount_control):
     fixtures = root / "fixtures"
-    fixtures.mkdir()
+    fixtures.mkdir(mode=0o700)
     home = root / "home"
-    home.mkdir()
+    home.mkdir(mode=0o700)
+    (home / "data").mkdir(mode=0o700)
     install, request = root / "portable", root / "requests"
     config = install / "launcher.config.json"
     signing, public = fixtures / "release.pem", fixtures / "release-public.pem"
@@ -61,7 +62,7 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
     pem = public.read_text(encoding="utf-8")
     spki = base64.b64decode("".join(pem.strip().splitlines()[1:-1]))
     upload = root / "upload"
-    upload.mkdir()
+    upload.mkdir(mode=0o700)
     if legacy is None:
         (upload / "launcher-linux-x64.zip").touch(mode=0o600)
     else:
@@ -144,6 +145,16 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         initial_install = command("run", "--no-launch")
         print(initial_install)
         active = activate_slot()
+        if legacy is not None:
+            unexpected = active.parent / "isolated-fallback-fixture.txt"
+            unexpected.write_text("fixture file outside the signed slot inventory", encoding="utf-8")
+            try:
+                command("run", "--no-launch")
+                assert Path(command("--active-launcher-path").strip()) == binary
+            finally:
+                unexpected.unlink()
+            active = activate_slot()
+            print("PASS legacy launcher fallback and signed slot reactivation")
         application, = install.rglob("game.sh")
         with subprocess.Popen([str(application)], cwd=application.parent) as running:
             assert running.poll() is None
@@ -175,6 +186,22 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         os.link(outside, hardlink)
         symlink.symlink_to(outside)
         diagnostic = config.with_name(config.name + ".doctor.json")
+        state_directory = install / "launcher-update-state"
+        state_directory.mkdir(mode=0o700, exist_ok=True)
+        session_lock = state_directory / "general.session.lock"
+        if session_lock.exists():
+            assert session_lock.stat().st_size == 0
+            session_lock.unlink()
+        session_lock.touch(mode=0o600)
+        session_lock.chmod(0o664)
+        unsafe = plan()
+        before_unsafe = snapshot_tree([install, request, home])
+        denied = command("uninstall", "--confirmation", unsafe["confirmation"], expected=4)
+        assert str(session_lock) in denied, denied
+        assert snapshot_tree([install, request, home]) == before_unsafe, "refused removal changed existing files"
+        assert session_lock.stat().st_mode & 0o777 == 0o664
+        print("PASS existing group-writable session lock refused before deletion")
+        session_lock.unlink()
         preserved_report = sha256(diagnostic)
         protected = snapshot_tree([upload, fixtures])
         initial_tree = snapshot_tree([install, request, home])
@@ -202,14 +229,15 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         assert sha256(diagnostic) == preserved_report and application.exists()
         assert snapshot_tree([upload, fixtures]) == protected
         assert not config.exists() and not (install / "UeDtLauncher").exists()
+        assert not session_lock.exists(), "session lock created during removal was left behind"
         assert not active.exists()
         if legacy is not None:
             assert not active.parent.exists(), "confirmed launcher slot still has files"
 
         if legacy is not None:
             active_assets, active_upload = root / "current-assets", root / "current-upload"
-            active_assets.mkdir()
-            active_upload.mkdir()
+            active_assets.mkdir(mode=0o700)
+            active_upload.mkdir(mode=0o700)
             current_archive = active_assets / archive.name
             with helpers["write_tar"](current_archive) as bundle:
                 bundle.add(str(launcher), arcname="UeDtLauncher")
@@ -242,7 +270,9 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         active = activate_slot()
         with application.open("r+b"):
             busy = plan("--remove-apps", "--remove-support-logs")
-            assert application in paths(busy, True)
+            assert application in paths(busy, True), [
+                entry for entry in busy["entries"] if entry["path"].startswith(str(application.parent))
+            ]
             partial = command("uninstall", "--remove-apps", "--remove-support-logs",
                               "--confirmation", busy["confirmation"], expected=3)
             assert "일부 남음" in partial and application.exists() and config.exists() and active.exists()

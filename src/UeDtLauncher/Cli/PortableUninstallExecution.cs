@@ -212,11 +212,32 @@ internal sealed partial class PortableUninstall
                     continue;
                 }
                 FileStream stream;
-                try { stream = new FileStream(path, attributes.HasValue ? FileMode.Open : FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None); }
+                try
+                {
+                    stream = !attributes.HasValue && OperatingSystem.IsLinux()
+                        ? new FileStream(path, new FileStreamOptions
+                        {
+                            Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None,
+                            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                        })
+                        : new FileStream(path, attributes.HasValue ? FileMode.Open : FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                }
                 catch (IOException) { throw new Refused("등록, 설치 또는 업데이트가 사용 중입니다. 실행 중인 작업을 닫으세요. " + path); }
                 leases.Add(stream);
                 if (stream.Length != 0) throw new Refused("런처의 빈 잠금 파일을 확인할 수 없습니다. " + path);
-                leases.Record(path, stream, created: !attributes.HasValue, removableLocks.Contains(path), MountRootFor(path));
+                var removable = removableLocks.Contains(path);
+                var mountRoot = MountRootFor(path);
+                if (OperatingSystem.IsLinux() && (!attributes.HasValue || removable))
+                {
+                    try
+                    {
+                        leases.Record(path, stream, created: !attributes.HasValue, removable, mountRoot);
+                        LogFileCleanup.CheckHeldLinuxUninstallLock(path, stream.SafeFileHandle, mountRoot);
+                    }
+                    catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+                    { throw new Refused("제거 잠금 파일을 정리할 수 없습니다. 파일 권한과 사용 중인 프로세스를 확인하세요. " + path); }
+                }
+                else leases.Record(path, stream, created: !attributes.HasValue, removable, mountRoot);
             }
             foreach (var app in InstalledAppInventory.Read(configuration).Folders.Where(app => app.Status != InstalledAppStatus.FolderMissing))
             {

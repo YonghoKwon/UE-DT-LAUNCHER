@@ -72,7 +72,7 @@ internal static class UpdateTransactionManager
             NewVersion = newVersion,
             AddedPaths = addedPaths.Distinct(PathComparer).ToList()
         };
-        await JsonFiles.WriteAsync(JournalPath(config), journal, cancellationToken);
+        await JsonFiles.WritePrivateAsync(JournalPath(config), journal, cancellationToken);
         return new UpdateTransactionContext(config, journal, lease);
     }
 
@@ -121,7 +121,7 @@ internal static class UpdateTransactionManager
         using var owned = lease is null ? InstallationMutationLease.Acquire(config) : null;
         (lease ?? owned!).Validate(config);
         journal.Status = status;
-        await JsonFiles.WriteAsync(JournalPath(config), journal, cancellationToken);
+        await JsonFiles.WritePrivateAsync(JournalPath(config), journal, cancellationToken);
     }
 
     internal static async Task CommitAsync(

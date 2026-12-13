@@ -24,6 +24,15 @@ internal static partial class LogFileCleanup
 
     internal static bool DeleteUninstallFile(UninstallFile approved) => CheckOrDeleteUninstallFile(approved, delete: true);
 
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    internal static void CheckHeldLinuxUninstallLock(string path, Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        string? mountRoot)
+    {
+        CheckUninstallMount(mountRoot, path);
+        using var directory = (LinuxDirectory)OpenUninstallDirectory(Path.GetDirectoryName(path)!);
+        directory.CheckHeldLock(path, handle);
+    }
+
     private static bool CheckOrDeleteUninstallFile(UninstallFile approved, bool delete)
     {
         if (!approved.VerifiedSlot) LauncherSlotPaths.CheckWrite(approved.Path);

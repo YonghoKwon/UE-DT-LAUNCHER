@@ -35,7 +35,9 @@ public sealed class FileLogger
         LauncherSlotPaths.CheckWrite(logDir);
         _logDir = Path.GetFullPath(logDir);
         _keepDays = Math.Max(1, keepDays);
-        Directory.CreateDirectory(_logDir);
+        if (OperatingSystem.IsLinux())
+            LinuxFileAccess.CreatePrivateDirectory(_logDir);
+        else Directory.CreateDirectory(_logDir);
         if (config is null || string.IsNullOrWhiteSpace(configPath)) return;
         try
         {
@@ -114,7 +116,21 @@ public sealed class FileLogger
 
     private static void TryAppend(string path, string text)
     {
-        try { LauncherSlotPaths.CheckWrite(path); File.AppendAllText(path, text); }
+        try
+        {
+            LauncherSlotPaths.CheckWrite(path);
+            if (OperatingSystem.IsLinux())
+            {
+                using var file = new FileStream(path, new FileStreamOptions
+                {
+                    Mode = FileMode.Append, Access = FileAccess.Write, Share = FileShare.Read,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                });
+                using var writer = new StreamWriter(file);
+                writer.Write(text);
+            }
+            else File.AppendAllText(path, text);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 

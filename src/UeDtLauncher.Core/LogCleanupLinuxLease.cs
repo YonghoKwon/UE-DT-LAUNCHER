@@ -9,7 +9,7 @@ namespace UeDtLauncher;
 internal sealed class LogCleanupLinuxLease : IDisposable
 {
     private const int SigIo = 29, Block = 0, SetMask = 2;
-    private const int SetOwnerEx = 15, SetLease = 1024, GetLease = 1025, ReadLock = 0;
+    private const int SetOwnerEx = 15, SetLease = 1024, GetLease = 1025, ReadLock = 0, WriteLock = 1, Unlock = 2;
     private SignalSet _io;
     private readonly SignalSet _previous;
 
@@ -21,13 +21,19 @@ internal sealed class LogCleanupLinuxLease : IDisposable
         if (error != 0) throw new IOException("Cannot block lease notifications.", new Win32Exception(error));
     }
 
-    internal void Acquire(SafeFileHandle file)
+    internal void Acquire(SafeFileHandle file, bool heldWritable = false)
     {
         // F_OWNER_TID directs the notification to this synchronous cleanup thread only.
         const long gettid = 186;
         var owner = new LeaseOwner(0, checked((int)syscall(gettid)));
-        if (owner.Id <= 0 || fcntl(file, SetOwnerEx, ref owner) != 0 || fcntl(file, SetLease, ReadLock) != 0)
+        if (owner.Id <= 0 || fcntl(file, SetOwnerEx, ref owner) != 0 ||
+            fcntl(file, SetLease, heldWritable ? WriteLock : ReadLock) != 0)
             throw NativeError();
+    }
+
+    internal static void Release(SafeFileHandle file)
+    {
+        if (fcntl(file, SetLease, Unlock) != 0) throw NativeError();
     }
 
     internal static bool Held(SafeFileHandle file) => fcntl(file, GetLease, 0) == ReadLock;

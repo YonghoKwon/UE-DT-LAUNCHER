@@ -93,6 +93,17 @@ public static class LinuxFileAccess
     internal static bool CanWriteDirectory(string path) => access(path, 3) == 0; // W_OK | X_OK
     internal static uint EffectiveUserId => geteuid();
 
+    internal static void CreatePrivateDirectory(string path)
+    {
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        var missing = new Stack<string>();
+        for (var directory = Path.GetFullPath(path); !Directory.Exists(directory);
+             directory = Path.GetDirectoryName(directory) ?? throw new DirectoryNotFoundException(path))
+            missing.Push(directory);
+        while (missing.TryPop(out var directory))
+            Directory.CreateDirectory(directory, ownerOnly);
+    }
+
     internal static void CreateDirectory(SafeFileHandle parent, string name, uint mode)
     {
         if (mkdirat(parent, name, mode) != 0) throw NativeError();

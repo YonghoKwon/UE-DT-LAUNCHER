@@ -26,32 +26,39 @@ public static class JsonFiles
     public static Task WriteAsync<T>(string path,T value,bool overwrite,CancellationToken cancellationToken=default) =>
         PublishAsync(path, (stream, token) => JsonSerializer.SerializeAsync(stream, value, Options, token), overwrite, cancellationToken);
 
+    internal static Task WritePrivateAsync<T>(string path, T value, CancellationToken cancellationToken) =>
+        PublishAsync(path, (stream, token) => JsonSerializer.SerializeAsync(stream, value, Options, token),
+            overwrite: true, cancellationToken, privateOnLinux: true);
+
     internal static Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool overwrite,
         CancellationToken cancellationToken = default, bool createDirectory = true) =>
         PublishAsync(path, (stream, token) => stream.WriteAsync(value, token).AsTask(), overwrite, cancellationToken, createDirectory);
 
     internal static async Task PublishAsync(string path, Func<FileStream, CancellationToken, Task> write, bool overwrite,
-        CancellationToken cancellationToken, bool createDirectory = true)
+        CancellationToken cancellationToken, bool createDirectory = true, bool privateOnLinux = false)
     {
         LauncherSlotPaths.CheckWrite(path);
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath);
         if (createDirectory && !string.IsNullOrWhiteSpace(directory))
         {
-            Directory.CreateDirectory(directory);
+            if (privateOnLinux && OperatingSystem.IsLinux())
+                LinuxFileAccess.CreatePrivateDirectory(directory);
+            else Directory.CreateDirectory(directory);
         }
 
         var fileName = Path.GetFileName(fullPath);
         var tempPath = Path.Combine(directory!, $".{fileName}.{Guid.NewGuid():N}.tmp");
         try
         {
-            await using (var stream = new FileStream(
-                             tempPath,
-                             FileMode.CreateNew,
-                             FileAccess.Write,
-                             FileShare.None,
-                             bufferSize: 4096,
-                             FileOptions.Asynchronous | FileOptions.WriteThrough))
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                Options = FileOptions.Asynchronous | FileOptions.WriteThrough
+            };
+            if (privateOnLinux && OperatingSystem.IsLinux())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            await using (var stream = new FileStream(tempPath, options))
             {
                 await write(stream, cancellationToken);
                 await stream.FlushAsync(cancellationToken);

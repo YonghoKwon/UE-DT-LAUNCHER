@@ -109,9 +109,9 @@ public sealed partial class LauncherEngine : IDisposable
             // Keep a new portable platform directory absent during download so the
             // commit recheck and retries cannot mistake it for an existing install.
             if (_config.IsManagedDeployment || _config.SelectedRelease is null || _ownedSimpleWork is not null)
-                Directory.CreateDirectory(_config.InstallDir);
-            Directory.CreateDirectory(_config.StagingDir);
-            Directory.CreateDirectory(_config.BackupDir);
+                CreateInstallationDirectory(_config.InstallDir);
+            CreateInstallationDirectory(_config.StagingDir);
+            CreateInstallationDirectory(_config.BackupDir);
             await UpdateTransactionManager.RecoverIfNeededAsync(
                 _config,
                 message => Log("Recovery", message),
@@ -331,7 +331,7 @@ public sealed partial class LauncherEngine : IDisposable
             var download = SafePath.ResolveInsideChecked(_config.StagingDir, file.Path);
             var destination = SafePath.ResolveInsideChecked(_config.InstallDir, file.Path);
             InstallPathLength.Check(destination, preparation: true, fileName: file.Path);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            CreateInstallationDirectory(Path.GetDirectoryName(destination)!);
             File.Move(download, destination, overwrite: false);
             ownedFiles.Add(file.Path, file.Sha256);
             TryMarkExecutable(destination, file.Executable);
@@ -360,7 +360,7 @@ public sealed partial class LauncherEngine : IDisposable
     {
         prepared.ThrowIfDisposed();
         prepared.Lease.Validate(_config);
-        Directory.CreateDirectory(_config.InstallDir);
+        CreateInstallationDirectory(_config.InstallDir);
         if (!prepared.HasLiveChanges)
         {
             Log("Plan", "Already up to date.", 70);
@@ -388,7 +388,7 @@ public sealed partial class LauncherEngine : IDisposable
         try
         {
             Log("Manifest", "Writing installed manifest...", 80);
-            await JsonFiles.WriteAsync(_config.InstalledManifestPath, prepared.RemoteManifest, cancellationToken);
+            await JsonFiles.WritePrivateAsync(_config.InstalledManifestPath, prepared.RemoteManifest, cancellationToken);
             await WriteInstallStateAsync(
                 prepared.RemoteManifest,
                 prepared.ManifestJson,
@@ -484,7 +484,7 @@ public sealed partial class LauncherEngine : IDisposable
         IReadOnlyDictionary<string, string> appliedPackageHashes,
         IReadOnlyCollection<string> skippedOptionalPackages,
         CancellationToken cancellationToken) =>
-        JsonFiles.WriteAsync(_config.InstallStatePath,
+        JsonFiles.WritePrivateAsync(_config.InstallStatePath,
             CreateInstallState(manifest, manifestJson, backupRoot, appliedPackageHashes, skippedOptionalPackages), cancellationToken);
 
     private InstallState CreateInstallState(LauncherManifest manifest, string manifestJson, string? backupRoot,
@@ -607,7 +607,7 @@ public sealed partial class LauncherEngine : IDisposable
         }
         else if (Directory.EnumerateFileSystemEntries(_config.StagingDir).Any())
             throw new IOException("다운로드 준비 폴더에 별도 파일이 있습니다. 기존 파일을 보관했습니다.");
-        Directory.CreateDirectory(_config.StagingDir);
+        CreateInstallationDirectory(_config.StagingDir);
 
         var progress = new DownloadProgressAggregator(plan.DownloadOrRepair, value =>
         {
@@ -623,7 +623,7 @@ public sealed partial class LauncherEngine : IDisposable
                 var stagingPath = SafePath.ResolveInsideChecked(_config.StagingDir, file.Path);
                 if (!_config.IsManagedDeployment)
                     InstallPathLength.Check(stagingPath, preparation: true, fileName: file.Path);
-                Directory.CreateDirectory(Path.GetDirectoryName(stagingPath)!);
+                CreateInstallationDirectory(Path.GetDirectoryName(stagingPath)!);
                 Action? remember = _ownedSimpleWork is null ? null : () => RememberSimpleWorkFile(file);
                 if (_resume is not null && await _resume.TryCopyAsync(file, stagingPath, token, remember))
                 {
@@ -836,8 +836,7 @@ public sealed partial class LauncherEngine : IDisposable
 
         await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
         // Unbuffer cached writes so a local write error is reported at the scratch boundary, including on cancellation.
-        await using (var target = ScratchIo(() => new FileStream(tempPath, existingLength > 0 ? FileMode.Append : FileMode.Create,
-            FileAccess.Write, FileShare.None, bufferSize: cached ? 1 : 4096), cached))
+        await using (var target = ScratchIo(() => OpenDownloadTarget(tempPath, existingLength, cached), cached))
         {
             onBytes?.Invoke(existingLength);
             const int transferBufferSize = 81920;
@@ -873,6 +872,25 @@ public sealed partial class LauncherEngine : IDisposable
         if (actualSize != expectedSize) throw new IOException($"Size mismatch. Expected {expectedSize}, actual {actualSize}.");
     }
 
+    private void CreateInstallationDirectory(string path)
+    {
+        if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment)
+            LinuxFileAccess.CreatePrivateDirectory(path);
+        else Directory.CreateDirectory(path);
+    }
+
+    private FileStream OpenDownloadTarget(string path, long existingLength, bool cached)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = existingLength > 0 ? FileMode.Append : FileMode.Create, Access = FileAccess.Write,
+            Share = FileShare.None, BufferSize = cached ? 1 : 4096
+        };
+        if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment)
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return new FileStream(path, options);
+    }
+
     internal static string? ValidateResumeResponse(HttpResponseMessage response, long existingLength, long expectedSize,
         bool requireCompleteRange = false)
     {
@@ -890,7 +908,7 @@ public sealed partial class LauncherEngine : IDisposable
     private async Task PlaceStagedFileAsync(string sourcePath, string targetPath, ManifestFile file, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+        CreateInstallationDirectory(Path.GetDirectoryName(targetPath)!);
         try
         {
             File.Move(sourcePath, targetPath, overwrite: _ownedSimpleWork is null);
@@ -1076,7 +1094,7 @@ public sealed partial class LauncherEngine : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 var stagingPath = SafePath.ResolveInside(_config.StagingDir, file.Path);
                 var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, file.Path);
-                Directory.CreateDirectory(Path.GetDirectoryName(installedPath)!);
+                CreateInstallationDirectory(Path.GetDirectoryName(installedPath)!);
                 File.Move(stagingPath, installedPath, overwrite: true);
                 TryMarkExecutable(installedPath, file.Executable);
             }
@@ -1085,7 +1103,7 @@ public sealed partial class LauncherEngine : IDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var installedPath = SafePath.ResolveInsideChecked(_config.InstallDir, file.RelativeInstallPath);
-                Directory.CreateDirectory(Path.GetDirectoryName(installedPath)!);
+                CreateInstallationDirectory(Path.GetDirectoryName(installedPath)!);
                 if (OperatingSystem.IsWindows()) PublishWindowsPackageFile(file.SourcePath, installedPath);
                 else File.Move(file.SourcePath, installedPath, overwrite: true);
             }

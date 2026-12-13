@@ -146,7 +146,7 @@ internal sealed partial class PortableLauncherUpdate
             idle.CancelAfter(timeout);
             await using var input = await ReadBodyAsync(() => response.Content.ReadAsStreamAsync(idle.Token), idle, token);
             await using var output = offset == 0
-                ? new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1)
+                ? CreateUpdateFile(target, bufferSize: 1)
                 : OpenCachedFile(target, write: true);
             if (output.Length != offset) throw new IOException("Launcher cache length changed.");
             if (offset > 0) output.Position = offset;
