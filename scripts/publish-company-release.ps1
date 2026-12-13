@@ -7,14 +7,17 @@ param(
     [Parameter(Mandatory)][string]$PreviousServerVersion,
     [Parameter(Mandatory)][string]$ApprovedCommit,
     [Parameter(Mandatory)][string]$ApprovedCandidateSha256,
-    [Parameter(Mandatory)][ValidateNotNullOrWhiteSpace()][string]$ReleaseTitle,
-    [Parameter(Mandatory)][ValidateNotNullOrWhiteSpace()][string]$ReleaseNotes,
+    [Parameter(Mandatory)][string]$ReleaseTitle,
+    [Parameter(Mandatory)][string]$ReleaseNotes,
     [Parameter(Mandatory)][string]$Download
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7에서 실행하세요.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'PowerShell 7.4 이상에서 실행하세요.' }
+if ([string]::IsNullOrWhiteSpace($ReleaseTitle) -or [string]::IsNullOrWhiteSpace($ReleaseNotes)) {
+    throw 'ReleaseTitle과 ReleaseNotes에 승인된 제목과 본문 파일 경로를 입력하세요.'
+}
 if ($Repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'GitHub 저장소를 소유자/저장소 형식으로 입력하세요.' }
 if ($ApprovedCommit -cnotmatch '^[a-f0-9]{40}$') { throw '승인된 전체 SHA를 확인하세요.' }
 if ($ApprovedCandidateSha256 -cnotmatch '^[a-f0-9]{64}$') { throw '승인된 candidate.json SHA-256을 확인하세요.' }

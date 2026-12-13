@@ -252,6 +252,7 @@ def rollout_changes(transfer_root, version, previous):
             "- Windows에서 기본 런처 확인까지 마쳤다면 메인 화면의 **업데이트 확인**으로 처음 설정을 끝낼 수 있습니다.",
             "- 다른 등록의 같은 이름 바로가기가 있으면 기존 링크를 보존하고 폴더 이름을 붙인 새 바로가기를 만듭니다.",
             "- Linux 새 PC는 4장에서 폴더 권한을 점검합니다. 등록을 이어갈 때 저장된 PC 이름을 쓰고, 거절 통보를 받으면 새 이름으로 다시 요청할 수 있습니다.",
+            "- 설치된 3D 앱의 위치와 용량을 볼 수 있습니다. Windows는 **설정 → 설치된 3D 앱**, Linux는 `installed-apps`를 사용합니다.",
         ]
         if previous == "1.2.1":
             return "\n".join([title, "", *changes])
