@@ -153,7 +153,11 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         if (app.Status != InstalledAppStatus.FolderMissing)
         {
             var stateDirectory = app.SwapJournal is null ? metadata : Path.GetDirectoryName(app.SwapJournal)!;
-            RequireAppStopped(app, metadata, stateDirectory);
+            if (RequireAppStopped(app, metadata, stateDirectory))
+            {
+                Keep(app.Path, "사용자 파일 또는 설치 기록을 확인할 수 없는 폴더", app.Bytes);
+                return;
+            }
             if (!app.Previous)
             {
                 if (PortableUninstallFiles.Attributes(stateDirectory) is null)
@@ -227,8 +231,20 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         RecordUnmanagedAppFiles(app.Path);
     }
 
-    private static void RequireAppStopped(InstalledAppFolder app, string metadata, string stateDirectory)
+    private static bool RequireAppStopped(InstalledAppFolder app, string metadata, string stateDirectory)
     {
+        var manifest = Path.Combine(metadata, "installed-manifest.json");
+        var userFilesOnly = PortableUninstallFiles.Attributes(manifest) is null;
+        if (userFilesOnly)
+        {
+            var residualRecords = new[] { Path.Combine(metadata, "install-state.json"), Path.Combine(metadata, "identity.json"),
+                Path.Combine(stateDirectory, "transaction.json"), Path.Combine(stateDirectory, "runtime-state.json"),
+                Path.Combine(stateDirectory, "app.pid"), app.SwapJournal };
+            if (residualRecords.OfType<string>().Any(path => PortableUninstallFiles.Attributes(path).HasValue))
+                throw new Refused("앱 설치 기록이 일부만 남아 있거나 작업이 끝나지 않았습니다. " + app.Path);
+        }
+        else if (!app.Previous && PortableUninstallFiles.Attributes(Path.Combine(metadata, "install-state.json")) is null)
+            throw new Refused("앱 설치 기록이 일부만 남아 있습니다. " + app.Path);
         if (!app.Previous)
         {
             var runtimePath = Path.Combine(stateDirectory, "runtime-state.json");
@@ -244,20 +260,31 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         // Older imports and apps that have never been started may have no runtime record.
         // A direct process check covers those installs as well as out-of-band starts.
         if (OperatingSystem.IsLinux()) LinuxAdoptionPath.RequireNoRunningApp(app.Path, [], requireProcessView: true);
-        if (OperatingSystem.IsWindows()) RequireNoWindowsAppProcess(app.Path, metadata);
+        if (OperatingSystem.IsWindows()) RequireNoWindowsAppProcess(app.Path, userFilesOnly ? null : manifest);
+        return userFilesOnly;
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static void RequireNoWindowsAppProcess(string app, string metadata)
+    private static void RequireNoWindowsAppProcess(string app, string? manifestPath)
     {
-        var manifestPath = Path.Combine(metadata, "installed-manifest.json");
-        if (PortableUninstallFiles.Attributes(manifestPath) is null)
-            throw new Refused("앱 실행 파일 목록을 확인할 수 없습니다. " + app);
-        using var input = File.OpenRead(manifestPath);
-        if (input.Length > LauncherSecurityConfig.MaximumManifestBytes) throw new InvalidDataException();
-        var manifest = JsonSerializer.Deserialize<LauncherManifest>(input, JsonFiles.Options) ?? throw new InvalidDataException();
-        LauncherEngine.ValidateManifest(manifest);
-        var names = manifest.Files.Select(file => Path.GetFileName(file.Path))
+        IEnumerable<string> files;
+        if (manifestPath is null)
+        {
+            _ = PortableUninstallFiles.Attributes(app);
+            files = Directory.EnumerateFiles(app, "*.exe", new EnumerationOptions
+            {
+                RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false
+            });
+        }
+        else
+        {
+            using var input = File.OpenRead(manifestPath);
+            if (input.Length > LauncherSecurityConfig.MaximumManifestBytes) throw new InvalidDataException();
+            var manifest = JsonSerializer.Deserialize<LauncherManifest>(input, JsonFiles.Options) ?? throw new InvalidDataException();
+            LauncherEngine.ValidateManifest(manifest);
+            files = manifest.Files.Select(file => file.Path);
+        }
+        var names = files.Select(Path.GetFileName).OfType<string>()
             .Where(name => name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             .Select(Path.GetFileNameWithoutExtension).Distinct(Paths);
         var identity = LogDirectoryIdentity.Read(app);

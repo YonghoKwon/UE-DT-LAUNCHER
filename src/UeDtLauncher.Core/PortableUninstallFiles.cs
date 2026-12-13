@@ -130,6 +130,16 @@ internal static class PortableUninstallFiles
         LogFileCleanup.RemoveEmptyUninstallDirectory(path);
     }
 
+    internal static void CheckDirectoryDeletion(string path, string identity, string? mountRoot)
+    {
+        if (DirectoryIdentity(path, mountRoot) != identity) throw new IOException("폴더가 바뀌었습니다.");
+        if (!OperatingSystem.IsWindows()) return;
+        var expected = WindowsPathLease.ReadDirectoryIdentity(path);
+        if (expected.ToString() != identity) throw new IOException("폴더가 바뀌었습니다.");
+        using var scope = new WindowsPathLease();
+        using var handle = scope.OpenDirectoryForMutation(path, expected);
+    }
+
     internal static FileAttributes? Attributes(string path)
     {
         var parents = new Stack<string>();

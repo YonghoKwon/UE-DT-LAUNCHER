@@ -7,6 +7,10 @@ namespace UeDtLauncher;
 
 internal sealed record LauncherPayloadBuild(string Version, string Commit, string General, string Developer);
 internal sealed record LauncherUpdateSlot(string Version, string ManifestHash, string Origin);
+internal sealed class LauncherUninstallSlotReadException(string path, Exception cause) : IOException(path, cause)
+{
+    internal string Path { get; } = path;
+}
 internal sealed record LauncherUpdateFailure(LauncherUpdateSlot Slot, string Reason);
 internal sealed record LauncherUpdateHealth(string Attempt, LauncherUpdateSlot Slot, int Pid);
 internal enum LauncherUpdateReason
@@ -544,11 +548,20 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         CancellationToken token)
     {
         if (Origin(config) != slot.Origin) throw new InvalidDataException("Launcher slot origin changed.");
-        var manifest = ReadBounded(PathFor(VersionsDirectory, SlotName(slot), "manifest.json"), config.Security.MaxManifestBytes);
-        var signature = ReadBounded(PathFor(VersionsDirectory, SlotName(slot), "manifest.sig"), config.Security.MaxSignatureBytes);
+        var manifest = ReadRemovalDocument("manifest.json", config.Security.MaxManifestBytes);
+        var signature = ReadRemovalDocument("manifest.sig", config.Security.MaxSignatureBytes);
         if (Digest(manifest) != slot.ManifestHash || !await VerifyManifestSignatureAsync(config, manifest, signature, token))
             throw new CryptographicException("Launcher slot signature was not verified.");
         return (ParseManifest(manifest, slot.Version), Digest(signature));
+
+        string ReadRemovalDocument(string name, long limit)
+        {
+            var path = PathFor(VersionsDirectory, SlotName(slot), name);
+            try { return ReadBounded(path, limit); }
+            catch (Exception error) when ((error is IOException or UnauthorizedAccessException) &&
+                (error is not IOException io || !DeviceAuthenticationDiagnostics.IsMissing(io)))
+            { throw new LauncherUninstallSlotReadException(path, error); }
+        }
     }
 
     // Callers hold the profile update lock. Only a definitive integrity failure rejects the slot.

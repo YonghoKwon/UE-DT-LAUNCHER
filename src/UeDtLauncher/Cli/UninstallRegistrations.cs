@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
 
@@ -109,11 +110,30 @@ internal sealed class UninstallRegistrations(string selected, string launcherRoo
         Paths.Equals(name, config.Security.CredentialName));
 
     internal bool MentionsOtherRegistration(string text) => other.Any(pair =>
-        text.Contains(pair.Key, SafePath.FileSystemComparison) ||
-        pair.Value.Security.CredentialName is { Length: > 0 } name && text.Contains(name, SafePath.FileSystemComparison));
+        HasCompleteValue(text, pair.Key, @"A-Za-z0-9._/\\:-", SafePath.FileSystemComparison) ||
+        pair.Value.Security.CredentialName is { Length: > 0 } name &&
+        HasCompleteValue(text, name, "A-Za-z0-9._-", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasCompleteValue(string text, string value, string continuations, StringComparison comparison) =>
+        Regex.IsMatch(text, $"(?<![{continuations}]){Regex.Escape(value)}(?![{continuations}])",
+            comparison == StringComparison.OrdinalIgnoreCase ? RegexOptions.IgnoreCase | RegexOptions.CultureInvariant : RegexOptions.CultureInvariant);
 
     internal bool ReferencesExecutable(string executable) =>
         shortcuts.Any(link => !Paths.Equals(link.Configuration, selected) && Paths.Equals(link.Executable, executable));
+
+    internal bool SharesWindowsLauncherStorage(string executable, WindowsUninstallAccount account)
+    {
+        var slots = Path.Combine(launcherRoot, PortableLauncherUpdate.VersionsDirectory);
+        if (shortcuts.Any(link => !Paths.Equals(link.Configuration, selected) &&
+            (Paths.Equals(link.Executable, executable) || SafePath.IsInside(slots, link.Executable, SafePath.FileSystemComparison))))
+            return true;
+        if (unknown.Any(path => Overlap(launcherRoot, path))) return true;
+        return new[] { "general", "developer" }.Any(profile =>
+        {
+            var path = EnrollmentWizard.WindowsUserConfiguration(launcherRoot, account.DataRoot, profile);
+            return other.ContainsKey(path) || unknown.Contains(path);
+        });
+    }
 
     private static IEnumerable<string> PathsFor(string configPath, LauncherConfig config, bool includeLogs) =>
         new[] { config.InstallDir, config.StateRootDir, config.PortableShortInstallRoot, config.RuntimeData?.RootDirectory,

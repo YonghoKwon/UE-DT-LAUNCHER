@@ -14,7 +14,8 @@ internal sealed partial class PortableUninstall
         string Report);
     private sealed record RetainedPath(string Path, ulong Device, ulong Inode, uint Kind);
     private sealed record Receipt(string Status, string Configuration, string Executable, string[] Removed, string[] Remaining,
-        string[] Kept, string? HelperDirectory, string? DiagnosisSha256, RetainedPath[]? Retained = null, string? Reason = null);
+        string[] Kept, string? HelperDirectory, string? DiagnosisSha256, RetainedPath[]? Retained = null, string? Reason = null,
+        UninstallFile[]? RecoveryFiles = null);
     internal sealed class Refused(string detail) : IOException(detail);
 
     internal static int Start(UninstallPlan approved, CancellationToken token, WindowsUninstallAccount? windowsAccount = null)
@@ -30,7 +31,7 @@ internal sealed partial class PortableUninstall
             Gui.LauncherGuiInstance.RequestUninstallClose(approved.Configuration, approved.Executable, token);
         UninstallProcesses.RequireLauncherStopped(approved.Executable);
         using (current.AcquireLocks(existingOnly: true)) { }
-        var unavailable = Preflight(plan);
+        var unavailable = current.Preflight(plan);
         if (OperatingSystem.IsWindows()) WindowsPortableStorage.EnsurePrivateDirectory(receiptRoot);
         if (OperatingSystem.IsWindows() && plan.Entries.FirstOrDefault(entry => entry.Remove &&
             Paths.Equals(entry.Path, Environment.ProcessPath))?.File is { } running)
@@ -47,7 +48,7 @@ internal sealed partial class PortableUninstall
         return current.Apply(plan, report, null, leases, unavailable);
     }
 
-    private static HashSet<string> Preflight(UninstallPlan plan)
+    private HashSet<string> Preflight(UninstallPlan plan)
     {
         var unavailable = new HashSet<string>(Paths);
         var required = new List<string>();
@@ -64,6 +65,27 @@ internal sealed partial class PortableUninstall
         if (required.Count != 0)
             throw new Refused("재시도에 필요한 파일을 지울 권한이 없거나 사용 중입니다. 관련 작업을 닫고 다시 계획을 확인하세요. " +
                 string.Join(Environment.NewLine, required));
+        var removing = plan.Entries.Where(entry => entry.Remove && !unavailable.Contains(entry.Path) && entry.Kind != "empty-directory")
+            .Select(entry => entry.Path).ToHashSet(Paths);
+        var emptied = new HashSet<string>(Paths);
+        foreach (var (path, proof) in cleanupIdentities.OrderByDescending(pair => pair.Key.Length))
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(path).All(entry => removing.Contains(entry) || emptied.Contains(entry)))
+                    continue;
+                if (UninstallRegistrations.Overlap(path, Environment.CurrentDirectory) &&
+                    (Paths.Equals(path, Environment.CurrentDirectory) ||
+                     SafePath.IsInside(path, Environment.CurrentDirectory, SafePath.FileSystemComparison)))
+                    throw new IOException("현재 작업 폴더입니다.");
+                PortableUninstallFiles.CheckDirectoryDeletion(path, proof.Identity, proof.MountRoot);
+                emptied.Add(path);
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+            {
+                throw new Refused("이 폴더를 열어 둔 터미널·프로그램을 닫거나 다른 폴더로 이동한 뒤 다시 실행하세요. " + path);
+            }
+        }
         return unavailable;
     }
 
@@ -206,13 +228,26 @@ internal sealed partial class PortableUninstall
                 PortableUninstallFiles.DeleteEmptyDirectory(directory, proof.Identity, proof.MountRoot);
                 if (PortableUninstallFiles.Attributes(directory) is null) removed.Add(directory);
             }
-            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { remaining.Add(directory); }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+            {
+                try
+                {
+                    if (PortableUninstallFiles.DirectoryIdentity(directory, proof.MountRoot) == proof.Identity &&
+                        !Directory.EnumerateFileSystemEntries(directory).Any())
+                        Console.Error.WriteLine("빈 폴더 남음 · 직접 지워도 됩니다 · " + directory);
+                    else Console.Error.WriteLine("변경된 폴더 남김 · " + directory);
+                }
+                catch (Exception checkError) when (PortableUninstallFiles.IsBoundaryError(checkError))
+                { Console.Error.WriteLine("확인할 수 없는 폴더 남김 · " + directory); }
+            }
         }
         var status = remaining.Count == 0 ? "완료" : "일부 남음";
         var result = new Receipt(status, plan.Configuration, plan.Executable, removed.ToArray(), remaining.ToArray(),
             plan.Entries.Where(entry => !entry.Remove || entry.Kind == "empty-directory" && Directory.Exists(entry.Path))
                 .Select(entry => entry.Path).ToArray(), helperDirectory,
-            FindPreservedDiagnosis(plan), CaptureRetained(plan));
+            FindPreservedDiagnosis(plan), CaptureRetained(plan), RecoveryFiles: remaining.Contains(configuration, Paths)
+                ? files.Where(entry => remaining.Contains(entry.Path, Paths)).Select(entry => entry.File).OfType<UninstallFile>().ToArray()
+                : null);
         var receiptSaved = false;
         try
         {
@@ -266,7 +301,15 @@ internal sealed partial class PortableUninstall
         var receiptRoot = AccountReceiptRoot(windowsAccount);
         return ReadReceipts(receiptRoot).Any(receipt => receipt.Status == "일부 남음" &&
             Paths.Equals(receipt.Configuration, configuration) && Paths.Equals(receipt.Executable, executable) &&
-            receipt.Removed.Contains(executable, Paths) && receipt.Remaining.Contains(configuration, Paths));
+            receipt.Removed.Contains(executable, Paths) && receipt.Remaining.Contains(configuration, Paths) &&
+            receipt.RecoveryFiles is { } files && files.Any(file => Paths.Equals(file.Path, configuration)) &&
+            files.All(RecoveryFileUnchanged));
+    }
+
+    private static bool RecoveryFileUnchanged(UninstallFile file)
+    {
+        try { return LogFileCleanup.ReadUninstallFile(file.Path, file.VerifiedSlot, file.MountRoot, file.CurrentOwnerOnly) == file; }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return false; }
     }
 
     internal static bool IsPreservedDiagnosis(string configuration, string digest)
@@ -411,7 +454,7 @@ internal sealed partial class PortableUninstall
             if (!approved.Entries.Any(entry => entry.Remove && Paths.Equals(entry.Path, source)))
                 throw new Refused("인계한 실행 파일을 확인할 수 없습니다.");
             UninstallProcesses.RequireLauncherStopped(approved.Executable);
-            var unavailable = Preflight(approved);
+            var unavailable = execution.Preflight(approved);
             using var locks = execution.AcquireLocks(existingOnly: false);
             execution.CheckBoundConfiguration(approved);
             UninstallProcesses.RequireLauncherStopped(approved.Executable);
@@ -424,20 +467,23 @@ internal sealed partial class PortableUninstall
             {
                 try
                 {
-                    using var input = File.OpenRead(committedReport);
-                    var result = JsonSerializer.Deserialize<Receipt>(input, JsonFiles.Options);
-                    input.Dispose();
-                    if (result?.Status == "진행 중")
-                    {
-                        var reason = error is Refused refusal ? refusal.Message : "인계 뒤 경로 또는 파일 상태를 확인할 수 없습니다.";
-                        WriteReceipt(committedReport, result with { Status = "시작 거부", Reason = reason }, replace: true);
-                    }
+                    RecordWorkerRefusal(committedReport,
+                        error is Refused refusal ? refusal.Message : "인계 뒤 경로 또는 파일 상태를 확인할 수 없습니다.");
                 }
                 catch (Exception receiptError) when (PortableUninstallFiles.IsBoundaryError(receiptError)) { }
                 Console.Error.WriteLine($"제거를 끝내지 못했습니다. 남은 경로와 다시 실행할 설정을 확인하세요. {committedReport}");
             }
             return true;
         }
+    }
+
+    internal static void RecordWorkerRefusal(string report, string reason)
+    {
+        Receipt? result;
+        using (var input = File.OpenRead(report))
+            result = JsonSerializer.Deserialize<Receipt>(input, JsonFiles.Options);
+        if (result is { Status: "진행 중", Removed.Length: 0 })
+            WriteReceipt(report, result with { Status = "시작 거부", Reason = reason }, replace: true);
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]

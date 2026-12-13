@@ -255,6 +255,23 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
         assert symlink.is_symlink() and symlink.resolve() == outside
         assert snapshot_tree([upload, fixtures]) == protected
 
+        enroll("remove-third")
+        active = activate_slot()
+        user_only = plan()
+        assert application.parent in paths(user_only, False)
+        prior_diagnosis = sha256(diagnostic)
+        original_configuration = sha256(config)
+        relocated = root / "new-app-location"
+        command("install-location", "set", str(relocated), "--layout", "simple")
+        assert sha256(config) != original_configuration and sha256(diagnostic) == prior_diagnosis
+        after_change = plan()
+        command("uninstall", "--confirmation", after_change["confirmation"])
+        assert sha256(diagnostic) == prior_diagnosis
+        enroll("remove-fourth")
+        assert any(sha256(path) == prior_diagnosis for path in install.glob("launcher.config.json.previous-*.doctor.json"))
+        assert json.loads(config.read_text(encoding="utf-8"))["security"]["credentialName"] == "remove-fourth"
+        print("PASS retained diagnostic after location change and re-enrollment")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

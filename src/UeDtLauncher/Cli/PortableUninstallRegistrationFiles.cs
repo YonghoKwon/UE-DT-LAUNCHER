@@ -17,7 +17,13 @@ internal sealed partial class PortableUninstall
             var receipt = Path.Combine(root, ".linux-enrollment.json");
             var sha = Path.Combine(root, ".linux-enrollment-launcher.sha256");
             if (PortableUninstallFiles.Attributes(receipt) is null)
-                return binary is null && HasRecoveryReceipt();
+            {
+                if (binary is not null || !HasRecoveryReceipt()) return false;
+                lockPaths.Add(Path.Combine(root, ".linux-enrollment.lock"));
+                lockPaths.Add(Path.Combine(root, ".portable-install.lock"));
+                removableLocks.UnionWith(lockPaths);
+                return true;
+            }
             using var state = UninstallRegistrations.Open(receipt);
             using var document = JsonDocument.Parse(state);
             var body = document.RootElement;
@@ -193,14 +199,17 @@ internal sealed partial class PortableUninstall
 
         var otherProfile = config.ClientProfile == "developer" ? "general" : "developer";
         var otherState = Path.Combine(stateRoot, otherProfile + ".json");
-        var shared = registrations.OtherCount != 0 || registrations.Unknown.Count != 0 ||
-            PortableUninstallFiles.Attributes(otherState).HasValue;
+        var shared = PortableUninstallFiles.Attributes(otherState).HasValue ||
+            (OperatingSystem.IsWindows()
+                ? registrations.SharesWindowsLauncherStorage(executable, windowsAccount ?? WindowsUninstallAccount.Current())
+                : registrations.Unknown.Count != 0 || registrations.OtherCount != 0);
         var slots = new[] { state.Active, state.Previous }.OfType<LauncherUpdateSlot>()
             .Concat(state.Failures?.Select(failure => failure.Slot) ?? []).Distinct();
         var resolved = slots.Any() ? Program.LoadClientConfigAsync(configuration, readOnly: true).GetAwaiter().GetResult() : null;
         foreach (var slot in slots)
         {
             var slotRoot = Path.GetDirectoryName(update.Executable(slot))!;
+            if (PortableUninstallFiles.Attributes(slotRoot) is null) continue;
             if (shared)
             {
                 Keep(slotRoot, "다른 등록 또는 에디션이 사용하는지 확인할 수 없는 런처 슬롯");
@@ -223,6 +232,8 @@ internal sealed partial class PortableUninstall
                 Enumerate(slotRoot, 0, path => Keep(path, Unverified));
                 cleanupDirectories.Add(Path.Combine(root, PortableLauncherUpdate.VersionsDirectory));
             }
+            catch (LauncherUninstallSlotReadException error)
+            { Block(error.Path, "런처 슬롯 파일을 읽을 수 없습니다. 파일을 사용하는 프로그램을 닫고 다시 실행하세요."); }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is CryptographicException)
             { Keep(slotRoot, Unverified); }
         }
@@ -282,9 +293,14 @@ internal sealed partial class PortableUninstall
                 using var document = JsonDocument.Parse(input);
                 var owned = document.RootElement.TryGetProperty("configurationSha256", out var digest) &&
                     string.Equals(digest.GetString(), LogFileCleanup.ReadUninstallFile(configuration).Sha256, StringComparison.OrdinalIgnoreCase);
+                var identity = new UninstallLogIdentity(configuration, pcName ?? config.Security.CredentialName ?? Environment.MachineName);
+                var snapshot = LogFileCleanup.ReadUninstallFile(diagnosis, currentOwnerOnly: true);
+                identity.Read(document.RootElement.GetRawText());
+                owned = !identity.OtherRegistration && (owned || identity.MatchesRegistration);
                 AddLog(diagnosis, support: true, attributable: owned, requireRegistration: true);
-                if (owned && entries.TryGetValue(diagnosis, out var entry) && !entry.Remove)
-                    entries[diagnosis] = entry with { File = LogFileCleanup.ReadUninstallFile(diagnosis) };
+                if (owned && entries.TryGetValue(diagnosis, out var entry) && !entry.Remove &&
+                    snapshot == LogFileCleanup.ReadUninstallFile(diagnosis, currentOwnerOnly: true))
+                    entries[diagnosis] = entry with { File = snapshot };
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(diagnosis, Unverified); }
         }

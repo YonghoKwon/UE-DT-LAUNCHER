@@ -10,8 +10,162 @@ using Xunit;
 
 namespace UeDtLauncher.Tests;
 
+[Collection(ProcessAndStorageCollection.Name)]
 public sealed class PortableUninstallTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PlannedPathsAndActualFileRemovalAreEqual(bool apps, bool logs)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp();
+        var diagnosis = await fixture.AddDiagnosis("fixture-pc");
+        var before = Directory.GetFiles(fixture.Path, "*", SearchOption.AllDirectories).ToHashSet(SafePath.FileSystemComparer);
+        var plan = fixture.Plan(apps, logs);
+        var approved = plan.Entries.Where(entry => entry.Remove && entry.Kind == "file")
+            .Select(entry => entry.Path).ToHashSet(SafePath.FileSystemComparer);
+        Assert.Equal(apps, approved.Contains(app));
+        Assert.Equal(logs, approved.Contains(diagnosis));
+        Assert.Equal(0, fixture.Execute(plan));
+        var after = Directory.GetFiles(fixture.Path, "*", SearchOption.AllDirectories);
+        Assert.Equal(approved.Order(SafePath.FileSystemComparer), before.Except(after, SafePath.FileSystemComparer).Order(SafePath.FileSystemComparer));
+    }
+
+    [Fact]
+    public async Task InstallationWorkingDirectoryRefusesBeforeAnyDeletion()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var plan = fixture.Plan();
+        var before = Snapshot(fixture.Path);
+        var previous = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(fixture.Launcher);
+            var error = Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(plan));
+            Assert.Contains(fixture.Launcher, error.Message);
+            Assert.Contains("터미널", error.Message);
+            Assert.Equal(before, Snapshot(fixture.Path));
+        }
+        finally { Directory.SetCurrentDirectory(previous); }
+        Assert.Equal(0, fixture.Execute(plan));
+        Assert.False(Directory.Exists(fixture.Launcher));
+    }
+
+    [Fact]
+    public async Task UserFilesAloneDoNotPreventSecondRemovalButPartialRecordsDo()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var app = await fixture.AddApp();
+        var userFile = Path.Combine(Path.GetDirectoryName(app)!, "custom.txt");
+        File.WriteAllText(userFile, "user");
+        Assert.Equal(0, fixture.Execute(fixture.Plan(apps: true)));
+        await fixture.Register();
+        var plan = fixture.Plan();
+        Assert.Empty(plan.Blocks);
+        Assert.Contains(plan.Entries, entry => entry.Path == Path.GetDirectoryName(app) && !entry.Remove);
+        var record = Path.Combine(fixture.Metadata, "install-state.json");
+        await JsonFiles.WriteAsync(record, new InstallState());
+        var incomplete = fixture.Plan();
+        Assert.NotEmpty(incomplete.Blocks);
+        File.Delete(record);
+        Assert.Equal(0, fixture.Execute(fixture.Plan()));
+        Assert.Equal("user", File.ReadAllText(userFile));
+    }
+
+    [Fact]
+    public async Task UnfinishedInstallationJournalRefusesWithoutChangingFiles()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        _ = await fixture.AddApp();
+        await JsonFiles.WriteAsync(Path.Combine(fixture.Metadata, "transaction.json"),
+            new { Status = UpdateTransactionStatus.Applying });
+        var snapshot = Snapshot(fixture.Path);
+        var plan = fixture.Plan(apps: true);
+        Assert.NotEmpty(plan.Blocks);
+        Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(plan));
+        Assert.Equal(snapshot, Snapshot(fixture.Path));
+    }
+
+    [Fact]
+    public async Task PostHandoffRefusalLeavesAReasonAndNoRemovedPaths()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        WindowsPortableStorage.EnsurePrivateDirectory(fixture.Account.ReceiptRoot);
+        var report = Path.Combine(fixture.Account.ReceiptRoot, "outcome.json");
+        await JsonFiles.WriteAsync(report, new
+        {
+            Status = "진행 중", fixture.Configuration, fixture.Executable,
+            Removed = Array.Empty<string>(), Remaining = new[] { fixture.Executable }, Kept = Array.Empty<string>()
+        });
+        PortableUninstall.RecordWorkerRefusal(report, "후보 파일이 바뀌었습니다.");
+        using var document = JsonDocument.Parse(File.ReadAllText(report));
+        Assert.Equal("시작 거부", document.RootElement.GetProperty("status").GetString());
+        Assert.Equal("후보 파일이 바뀌었습니다.", document.RootElement.GetProperty("reason").GetString());
+        Assert.Empty(document.RootElement.GetProperty("removed").EnumerateArray());
+        Assert.Equal(fixture.Executable, document.RootElement.GetProperty("remaining")[0].GetString());
+    }
+
+    [Fact]
+    public async Task DifferentRegistrationMatchesOnlyCompleteNameAndPath()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var other = Path.Combine(fixture.Launcher, "other.json");
+        var settings = fixture.Settings();
+        settings.Security.CredentialName = "PC1";
+        await JsonFiles.WriteAsync(other, settings);
+        var catalog = new UninstallRegistrations(fixture.Configuration, fixture.Launcher, fixture.Account);
+        catalog.Discover();
+        Assert.True(catalog.MentionsOtherRegistration("PC1 " + other));
+        Assert.False(catalog.MentionsOtherRegistration("PC10 " + other + ".bak"));
+    }
+
+    [Theory]
+    [InlineData("manifest.json")]
+    [InlineData("manifest.sig")]
+    public async Task UnreadableSlotDocumentRefusesEvenFromTheBase(string lockedDocument)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        await fixture.Register();
+        var key = Path.Combine(fixture.Path, "trust.pem");
+        using (var signing = ECDsa.Create(ECCurve.NamedCurves.nistP256)) File.WriteAllText(key, signing.ExportSubjectPublicKeyInfoPem());
+        var settings = fixture.Settings();
+        settings.Security = LauncherConfigurationTemplates.Distribution(new(ServerUrl: settings.DistributionServerUrl!,
+            DeploymentMode: "portable", CredentialName: "fixture-pc", PublicKeyPath: key)).Security;
+        settings.RequireSignedManifests = true;
+        await JsonFiles.WriteAsync(fixture.Configuration, settings);
+        var listHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("{}"))).ToLowerInvariant();
+        var update = new PortableLauncherUpdate(fixture.Launcher, "windows-x64", "general");
+        var slot = new LauncherUpdateSlot("1.2.2", listHash, settings.DistributionServerUrl!);
+        var folder = Path.GetDirectoryName(update.Executable(slot))!;
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "manifest.json"), "{}");
+        File.WriteAllText(Path.Combine(folder, "manifest.sig"), "not read while locked");
+        update.Save(new LauncherUpdateState(Active: slot));
+        var path = Path.Combine(folder, lockedDocument);
+        var snapshot = Snapshot(fixture.Path);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var plan = fixture.Plan();
+            Assert.Contains(plan.Blocks, block => block.Contains(path, StringComparison.OrdinalIgnoreCase));
+            Assert.Throws<PortableUninstall.Refused>(() => fixture.Execute(plan));
+        }
+        Assert.Equal(snapshot, Snapshot(fixture.Path));
+    }
+
     [Theory]
     [InlineData("general", false)]
     [InlineData("general", true)]
@@ -92,11 +246,17 @@ public sealed class PortableUninstallTests
         registration.ClientProfile = "developer";
         await JsonFiles.WriteAsync(otherConfig, registration);
         var before = new[] { app, key, otherBinary, prepare, otherConfig }.ToDictionary(path => path, Hash);
+        var appTree = Snapshot(fixture.Settings().InstallDir);
+        var stateTree = Snapshot(fixture.Settings().StateRootDir);
+        var otherProfile = Snapshot(Path.GetDirectoryName(otherConfig)!);
         var plan = fixture.Plan(apps: true, logs: true);
         Assert.Empty(plan.Blocks);
         Assert.DoesNotContain(plan.Entries, entry => entry.Remove && before.ContainsKey(entry.Path));
         Assert.Equal(0, fixture.Execute(plan));
         Assert.Equal(before, before.Keys.ToDictionary(path => path, Hash));
+        Assert.Equal(appTree, Snapshot(fixture.Settings().InstallDir));
+        Assert.Equal(stateTree, Snapshot(fixture.Settings().StateRootDir));
+        Assert.Equal(otherProfile, Snapshot(Path.GetDirectoryName(otherConfig)!));
     }
 
     [Fact]
