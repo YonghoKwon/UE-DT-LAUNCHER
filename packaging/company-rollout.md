@@ -12,7 +12,10 @@
 <!-- contents:begin -->
 <!-- contents:end -->
 
-전송 담당자는 승인 채널의 `SHA256SUMS.txt`를 받아 자산 폴더에서 `sha256sum --strict --check SHA256SUMS.txt`를 실행합니다. 모든 파일이 OK일 때 진행합니다. 실패하면 승인 원본에서 다시 받으세요.
+전송 담당자는 승인 채널의 `SHA256SUMS.txt`를 받아 자산 폴더에 둡니다. 해당 폴더의 Bash에서 아래 두 줄 중 하나를 실행하세요. 일부 점검은 목록에서 실제로 대조한 파일이 하나 이상 있어야 `OK`입니다. `다름`이 나오면 진행을 멈추고 목록과 자산을 승인 원본에서 다시 받으세요.
+
+- 전체 자산을 받은 경우 `if sha256sum --strict --check --status SHA256SUMS.txt 2>/dev/null; then printf 'OK\n'; else printf '다름\n'; fi`
+- 일부 자산만 받은 경우 `if sha256sum --strict --check --status --ignore-missing SHA256SUMS.txt 2>/dev/null; then printf 'OK\n'; else printf '다름\n'; fi`
 
 <!-- assets:begin -->
 | 파일 | 바이트 | SHA-256 |
@@ -359,13 +362,14 @@ Linux PC에 로그인해 다음 단계로 진행할 때 아래 안내를 따르�
 **[패키징 서버 · `{{SERVER_ACCOUNT}}`]**
 
 > [!IMPORTANT]
-> Linux PC의 등록 요청을 서버 운영자에게 넘긴 뒤 서버 세션에서 승인합니다.
+> Linux·Windows PC의 등록 요청을 서버 운영자에게 넘긴 뒤 서버 세션에서 승인합니다.
+> **Windows 요청이면 Windows 런처 트랙, Linux 요청이면 Linux 런처 트랙을 DT와 함께 선택하세요.**
 
 {{SERVER_LOGIN}}
 
-요청 출처와 IP/CIDR를 확인하고 `~/uedt-enroll`에 요청을 둡니다. 서버 Bash에서 아래 블록을 단독 실행한 뒤 **14 신규 PC 등록**에서 요청과 승인된 DT 및 런처 트랙을 선택합니다. 공개키 지문과 권한을 확인하고 승인하세요. 이름 충돌 등으로 요청이 거절되면 **14 신규 PC 등록** 화면(또는 단일 `client-enroll --request` 출력)에 표시되는 `UE-DT-ENROLLMENT-REJECTED ...` 한 줄을 복사해 새 PC 이름과 함께 PC 사용자에게 전달하세요.
+요청 출처와 IP/CIDR를 확인하고 `~/uedt-enroll`에 요청을 둡니다. 서버 Bash에서 아래 블록을 단독 실행한 뒤 **14 신규 PC 등록**을 엽니다. **허용 트랙 번호 또는 직접 입력 (쉼표 구분)**에서 승인된 DT를 선택하세요. 콘솔에는 **런처 업데이트 기본 포함 · ue-dt-launcher:prod:stable**이 표시되며 두 OS에 이 권한을 사용합니다. 요청 OS의 런처 권장판은 [1장](#1-패키징-서버-업데이트)에서 확인하세요. **등록 미리보기**에서 공개키 지문과 권한을 확인한 뒤 승인하세요. 이름 충돌 등으로 요청이 거절되면 화면(또는 단일 `client-enroll --request` 출력)의 `UE-DT-ENROLLMENT-REJECTED ...` 한 줄을 새 PC 이름과 함께 PC 사용자에게 전달하세요.
 
-> ⚠️ SSH 접속마다 값 세팅 블록부터. 서버 계정에서는 1장 2단계의 승인 도구를 사용합니다.
+> ⚠️ 새 SSH 접속이면 서버 계정에서 [1장 2단계](#2단계--값-세팅과-서버-도구-준비)의 값 세팅부터 실행하세요.
 
 ```bash
 {{ENROLL_CONSOLE}}
@@ -488,7 +492,9 @@ layout=simple
 
 {{WINDOWS_FTP}}
 
-일반 PC의 권장 설치 위치는 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`입니다. 등록 계정으로 탐색기에서 ZIP의 **모두 압축 풀기**를 열고, 압축을 풀 대상 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 입력한 뒤 풀린 `UeDtLauncher.exe`를 엽니다. D:·E:의 로컬 NTFS 폴더도 위치 검사를 통과하면 사용할 수 있습니다. 실행 전에 ZIP을 선택 확인하려면 반입 폴더의 PowerShell에서 `(Get-FileHash -LiteralPath .\launcher-win-x64.zip -Algorithm SHA256).Hash`를 실행해 `{{WINDOWS_SHA}}`와 비교하세요.
+일반 PC의 권장 설치 위치는 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`입니다. 등록 계정으로 탐색기에서 ZIP의 **모두 압축 풀기**를 열고, 압축을 풀 대상 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 입력한 뒤 풀린 `UeDtLauncher.exe`를 엽니다. D:·E:의 로컬 NTFS 폴더도 위치 검사를 통과하면 사용할 수 있습니다. 실행 전에 ZIP 해시를 확인하려면 반입 폴더의 Windows PowerShell에서 아래 한 줄을 실행하세요. `다름`이면 승인 원본에서 ZIP을 다시 받으세요.
+
+`if ((Get-FileHash -LiteralPath .\launcher-win-x64.zip -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash -eq '{{WINDOWS_SHA}}') { 'OK' } else { '다름' }`
 
 1. 처음 설정 창에서 표시된 위치를 확인합니다. 거부되면 창에 표시된 경로와 권한 안내를 따릅니다. `company-enrollment.json`을 EXE 옆에 두거나 창에서 관리자가 제공한 파일을 선택하고 **등록 계속**을 누릅니다.
 2. 배포 대상과 공개키 SHA-256 지문을 관리자가 알려 준 값과 대조합니다. 배정받은 고유 PC 이름으로 등록 요청을 만들고 **공개 요청 파일 만들기**에서 나온 `.enroll.json` 한 개를 관리자에게 전달합니다. 관리자는 [4장 3단계](#3단계--서버에서-등록-승인)에서 승인합니다. 해당 계정이 같은 후보의 Windows 런처 게시본을 볼 수 있어야 합니다.
@@ -593,7 +599,7 @@ PowerShell 5.1에서 2단계를 실행한 뒤 아래 블록으로 승인 ZIP에�
 - 승인 도구를 실행하기 전에 승인 채널에서 받은 외부 SHA-256을 대조하세요. 일반 Windows 첫 설정의 ZIP 확인 방법은 [6장](#6-런처-windows-처음-세팅)에 있습니다. FTP는 바이너리 모드를 사용하세요. 3D 앱 전송 완료 폴더와 권한은 [8장](#8-3d-앱-패키지-올리기와-등록)에서 확인합니다.
 - 서버와 Linux 런처는 비root 계정으로 실행합니다. 전환할 때는 su - 뒤에 승인 계정명을 지정하고 홈인지 확인하세요. SSH를 다시 열면 해당 값 세팅 블록부터 실행합니다.
 - 다른 사용자가 쓰는 상위 폴더는 런처가 거부할 수 있습니다. 표시된 폴더만 권한을 정비하고 링크와 소유자를 확인하세요.
-- Windows **업데이트 확인**은 반영 결과를 확인하는 기능이며, 해당 PC의 등록 사용자가 런처 실행 파일과 배치 승인 기록을 함께 직접 바꾼 경우까지는 판별하지 못합니다. 관리자가 준비한 런처 폴더를 사용하고 두 파일을 직접 바꾸지 마세요.
+- 일반 PC는 사용자가 압축을 푼 런처 폴더를 사용합니다. 공용 장비는 관리자가 배치한 폴더를 사용합니다. 런처 EXE와 `launcher-base-approval.json`을 함께 바꾸면 **업데이트 확인**에서 판별할 수 없으므로 두 파일을 직접 바꾸지 마세요.
 - 암호·승인·콘솔 입력을 묻는 명령은 한 줄씩 실행하세요. 로그 정리는 표시된 대상과 용량을 확인한 뒤 화면의 질문에 응답합니다.
 - 서버 점검 로그는 결과 줄에 표시된 경로와 ~/uedt-update-logs에서 확인하세요. Linux는 홈의 uedt-linux-update 로그와 확인 결과의 log 경로, Windows는 LocalAppData의 uedt-update 폴더와 확인 결과의 log 경로를 확인합니다. 실패 단계·종료 코드·로그 경로를 기록합니다.
 - 값 블록, 등록 설정, 키·암호와 현장 로그는 승인된 저장소와 전달 경로에서만 공유하세요. 각 장비에서 승인 DT 실행과 실제 화면·스트리밍·장시간 동작을 확인하세요.

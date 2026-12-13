@@ -1,7 +1,10 @@
 [CmdletBinding()]
 param(
     # 이 PC에 맞게 바꿀 값. 저장소 밖의 새 출력 디렉터리와 WSL 배포판 이름을 지정합니다.
-    [Parameter(Mandatory)][ValidatePattern('^1\.[12]\.(0|[1-9][0-9]*)$')][string]$Version,
+    [Parameter(Mandatory)][ValidateScript({
+        $_ -cmatch '\A(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\z' -and
+            [version]$_ -ge [version]'1.1.0'
+    })][string]$Version,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$WslDistribution = 'Ubuntu',
     [string]$Tag,
