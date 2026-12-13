@@ -11,12 +11,12 @@ internal sealed partial class PortableUninstall
 {
     private const string HelperCommand = "--portable-uninstall-worker";
     internal sealed record Handoff(string Configuration, string Executable, UninstallOptions Options, string Confirmation,
-        string Report, bool ShowUi = false);
+        string Report, bool ShowUi = false, string? PcName = null);
     private sealed record RetainedPath(string Path, ulong Device, ulong Inode, uint Kind);
     private sealed record Receipt(string Status, string Configuration, string Executable, string[] Removed, string[] Remaining,
         string[] Kept, string? HelperDirectory, string? DiagnosisSha256, RetainedPath[]? Retained = null, string? Reason = null,
         UninstallFile[]? RecoveryFiles = null, string? HelperSha256 = null);
-    internal sealed record UninstallOutcome(int ExitCode, string Status, string Configuration, string Executable, string PcName,
+    internal sealed record UninstallOutcome(int ExitCode, string Status, string Configuration, string Executable, string? PcName,
         string[] Removed, string[] Remaining, string[] Kept, string? ReportPath, string? HelperDirectory, long? HelperBytes,
         string? Reason);
     internal sealed class Refused(string detail) : IOException(detail);
@@ -459,7 +459,7 @@ internal sealed partial class PortableUninstall
         pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var caller) || caller != child.Id)
             throw new IOException("임시 런처의 연결을 확인하지 못했습니다.");
-        var handoff = new Handoff(plan.Configuration, plan.Executable, plan.Options, plan.Confirmation, report, showUi);
+        var handoff = new Handoff(plan.Configuration, plan.Executable, plan.Options, plan.Confirmation, report, showUi, plan.PcName);
         using var output = new StreamWriter(pipe, leaveOpen: true);
         output.WriteLine(JsonSerializer.Serialize(handoff));
         output.Flush();
@@ -531,7 +531,7 @@ internal sealed partial class PortableUninstall
     [SupportedOSPlatform("windows")]
     private static UninstallOutcome ExecuteWorker(Handoff handoff, Process parent, string source, string directory, string helperSha256)
     {
-        var pcName = Environment.MachineName;
+        var pcName = handoff.PcName;
         long? helperBytes = TryDirectorySize(directory);
         try
         {
@@ -651,7 +651,7 @@ internal sealed partial class PortableUninstall
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { return null; }
     }
 
-    private static UninstallOutcome OutcomeFromReceipt(int exitCode, string pcName, string report, Receipt receipt) =>
+    private static UninstallOutcome OutcomeFromReceipt(int exitCode, string? pcName, string report, Receipt receipt) =>
         new(exitCode, receipt.Status, receipt.Configuration, receipt.Executable, pcName,
             receipt.Removed, receipt.Remaining, receipt.Kept, report, receipt.HelperDirectory,
             TryDirectorySize(receipt.HelperDirectory), receipt.Reason);

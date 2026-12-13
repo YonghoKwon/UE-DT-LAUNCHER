@@ -330,15 +330,23 @@ public sealed class PortableUninstallUiTests
             }
             var copiedCmd = Path.Combine(trickyDir, "uninstall-launcher.cmd");
             File.Copy(scriptSource, copiedCmd);
-            // Verify the script exits 1 cleanly when no EXE exists in trickyDir
+            // Verify the script prints reason + next steps and exits 1 when no EXE exists in trickyDir
             using var missing = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c \"\"{copiedCmd}\"\"")
             {
                 WorkingDirectory = trickyDir,
                 UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 CreateNoWindow = true
             })!;
+            missing.StandardInput.WriteLine();
+            missing.StandardInput.Close();
+            var missingOut = missing.StandardOutput.ReadToEnd();
             Assert.True(missing.WaitForExit(10_000));
             Assert.Equal(1, missing.ExitCode);
+            Assert.Contains("Launcher executable was not found", missingOut);
+            Assert.Contains("Settings - Uninstall", missingOut);
 
             // Now place a tiny test script? `start ""` executes `.exe` files; verify with a dedicated test harness or verify the exact expanded command line!
             var probeCmd = Path.Combine(baseDir, "probe.cmd");
@@ -449,6 +457,64 @@ public sealed class PortableUninstallUiTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public void SummarizeClassifiesAllPortableUninstallReasonsDeterministically()
+    {
+        var entries = new UninstallEntry[]
+        {
+            // Remove entries from 4A
+            new(@"C:\inst\UeDtLauncher.exe", "선택한 설치의 기본 런처", 100, true),
+            new(@"C:\inst\prepare-launcher-folder.ps1", "휴대용 설치 보조 파일", 50, true),
+            new(@"C:\inst\launcher-versions\1.2.2\UeDtLauncher.exe", "서명된 런처 업데이트 슬롯 파일", 100, true),
+            new(@"C:\prof\launcher.config.json", "선택한 등록 설정", 20, true),
+            new(@"C:\prof\enrollment-session.json", "선택한 등록 세션", 20, true),
+            new(@"C:\prof\key.json", "이 등록만 쓰는 장치 키", 20, true),
+            new(@"C:\prof\pub.pem", "이 등록의 서명 공개키 사본", 20, true),
+            new(@"C:\prof\.first-launch-complete.json", "처음 설정 완료 기록", 20, true),
+            new(@"C:\prof\launcher.config.json.enrollment.lock", "제거가 끝난 뒤 정리할 전용 잠금 파일", 0, true) { Kind = "lock" },
+            new(@"C:\prof\logs\launcher.log", "이 등록의 일반 로그", 30, true),
+            new(@"C:\prof\cache\part.bin", "이 등록의 이어받기 캐시", 30, true),
+            new(@"C:\prof\launcher.config.json.doctor.json", "선택한 등록의 확인·지원 로그", 30, true),
+            new(@"C:\Users\u\Desktop\DT Launcher.lnk", "선택한 등록의 바로가기", 10, true),
+            new(@"C:\apps\demo\app.pak", "3D 앱의 manifest 관리 파일", 500, true),
+            new(@"C:\apps\demo\installed-manifest.json", "선택한 3D 앱의 설치 기록", 40, true),
+            new(@"C:\apps\demo\swap.json", "완료된 설치 교체 기록", 10, true),
+            new(@"C:\inst", "정리한 뒤 비어 있으면 폴더 제거", null, true) { Kind = "empty-directory" },
+            // Keep entries from 4A
+            new(@"C:\apps\keep", "3D 앱과 재사용에 필요한 설치 기록을 남깁니다.", 200, false),
+            new(@"C:\apps\keep-meta", "3D 앱 설치·실행 기록", 20, false),
+            new(@"C:\apps\shared", "다른 계정이 쓰거나 앱 폴더 소유를 확인할 수 없습니다.", 200, false),
+            new(@"C:\prof\verify.log", "확인·지원 로그를 기본으로 남깁니다.", 15, false),
+            new(@"C:\prof\diag.doctor.json", "등록 진단 보고서를 기본으로 남깁니다.", 15, false),
+            new(@"C:\inst\user.txt", "이 설치의 소유를 확인할 수 없는 파일 또는 폴더", 5, false)
+        };
+
+        var plan = MakePlan("all-reasons", removeApps: true, removeLogs: true, entries: entries);
+        var summary = PortableUninstallSession.Summarize(plan, null);
+
+        var removeMap = summary.RemoveCategories.ToDictionary(c => c.Label, c => c.Count);
+        Assert.Equal(3, removeMap["런처 파일"]);
+        Assert.Equal(6, removeMap["등록 설정·키"]);
+        Assert.Equal(3, removeMap["로그·임시 파일"]);
+        Assert.Equal(1, removeMap["바로가기"]);
+        Assert.Equal(3, removeMap["3D 앱"]);
+        Assert.Equal(1, removeMap["비어 있으면 지울 폴더"]);
+
+        var keepMap = summary.KeepCategories.ToDictionary(c => c.Label, c => c.Count);
+        Assert.Equal(3, keepMap["3D 앱과 설치 기록"]);
+        Assert.Equal(2, keepMap["확인·지원 로그"]);
+        Assert.Equal(1, keepMap["그 외 남길 파일·폴더"]);
+    }
+
+    [Fact]
+    public void HandoffPreservesApprovedPcNameAndAllowsNullWhenUnknown()
+    {
+        var withPc = new PortableUninstall.Handoff(@"C:\cfg.json", @"C:\UeDtLauncher.exe", new(false, false), "abc", @"C:\r.json", ShowUi: true, PcName: "REGISTERED-PC-99");
+        Assert.Equal("REGISTERED-PC-99", withPc.PcName);
+        var withoutPc = new PortableUninstall.Handoff(@"C:\cfg.json", @"C:\UeDtLauncher.exe", new(false, false), "abc", @"C:\r.json", ShowUi: true);
+        Assert.Null(withoutPc.PcName);
     }
 
     private static void WriteReceipt(string receiptRoot, string id, string status, string helperDir, string executable, string helperSha)

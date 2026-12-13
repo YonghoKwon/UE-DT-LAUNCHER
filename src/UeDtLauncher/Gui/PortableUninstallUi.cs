@@ -681,13 +681,18 @@ internal static class PortableUninstallUi
             serverPanel.Children.Add(Text("서버 등록은 남습니다. 정리가 필요하면 아래 PC 이름을 운영 관리자에게 전달하세요.",
                 LauncherVisualTokens.FontSecondary));
             var pcRow = new WrapPanel { Orientation = Orientation.Horizontal };
-            var pcText = Text($"등록 PC 이름: {outcome.PcName}", LauncherVisualTokens.FontBody, true);
+            var hasPcName = !string.IsNullOrWhiteSpace(outcome.PcName);
+            var pcDisplay = hasPcName ? outcome.PcName! : "확인 불가";
+            var pcText = Identify(Text($"등록 PC 이름: {pcDisplay}", LauncherVisualTokens.FontBody, true),
+                "uninstall-result-pc-name", "등록 PC 이름");
             pcText.VerticalAlignment = VerticalAlignment.Center;
             pcText.Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, LauncherVisualTokens.SpaceXs);
             var copyPc = Identify(ActionButton("PC 이름 복사", scale, fg, surface, border, async (_, _) =>
             {
-                await CopyTextAsync(window.Clipboard, feedback, outcome.PcName, "PC 이름을");
+                if (!hasPcName) return;
+                await CopyTextAsync(window.Clipboard, feedback, outcome.PcName!, "PC 이름을");
             }), "uninstall-result-copy-pc", "PC 이름 복사");
+            copyPc.IsEnabled = hasPcName;
             pcRow.Children.Add(pcText);
             pcRow.Children.Add(copyPc);
             serverPanel.Children.Add(pcRow);
@@ -786,7 +791,7 @@ internal static class PortableUninstallUi
                 catch (Exception error)
                 {
                     outcome = new(Program.UninstallRefused, "시작 거부", launch.Handoff.Configuration, launch.Handoff.Executable,
-                        Environment.MachineName, [], [], [], launch.Handoff.Report, launch.HelperDirectory, launch.HelperBytes,
+                        launch.Handoff.PcName, [], [], [], launch.Handoff.Report, launch.HelperDirectory, launch.HelperBytes,
                         error.Message);
                 }
                 RenderOutcome(outcome);
