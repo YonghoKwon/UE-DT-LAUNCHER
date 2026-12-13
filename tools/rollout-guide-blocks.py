@@ -360,7 +360,7 @@ sys.exit(0 if isinstance(build, dict) and build.get("version") == sys.argv[2]
 
 def linux_installed_apps(version, commit, hashes=None):
     query = active_query(version, hashes)
-    lookup = query + " 2>&1" if hashes is None else "{\n" + query + "  } 2>&1"
+    lookup = query + ' 2>"$query_log"' if hashes is None else "{\n" + query + '  } 2>"$query_log"'
     return r"""(
   uedt_error() {{ printf 'FAIL %s\n' "$4" >&2; }}
 {}
@@ -370,11 +370,13 @@ def linux_installed_apps(version, commit, hashes=None):
 {}UEDT_PATHS
     printf 'FAIL 기본 런처와 설정 파일의 경로·권한을 확인하세요. %s\n' "$launcher" >&2; exit 1
   fi
+  query_log=$(mktemp) || {{ printf 'FAIL 활성 경로 조회에 필요한 임시 파일을 만들 수 없습니다.\n' >&2; exit 1; }}
+  trap 'rm -f -- "$query_log"' EXIT
   if active=$({}); then
     :
   else
     rc=$?
-    if [[ $rc == 8 && $active == launcher-slot-absent ]]; then
+    if [[ $rc == 8 && -z $active && $(<"$query_log") == launcher-slot-absent ]]; then
       active=$launcher
     else
       printf 'FAIL 활성 런처를 확인할 수 없습니다. 3장 업데이트 및 확인을 먼저 마치세요.\n' >&2; exit "$rc"
