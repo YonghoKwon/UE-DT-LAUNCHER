@@ -156,6 +156,73 @@ public sealed class InstalledAppInventoryTests
     }
 
     [Fact]
+    public void AllowsConfiguredRootAndConfigurationParentLinks()
+    {
+        using var fixture = new Fixture();
+        var app = fixture.MarkVersioned("city", "prod", "stable", "2");
+        fixture.Save();
+        var root = Path.Combine(fixture.Root, "apps");
+        var physical = Path.Combine(fixture.Root, "physical");
+        Directory.Move(root, physical);
+        var parentLink = Path.Combine(fixture.Root, "through");
+        try
+        {
+            MakeLink(root, physical);
+            MakeLink(parentLink, fixture.Root);
+
+            var normal = InstalledAppInventory.Read(fixture.ConfigPath);
+            Assert.False(normal.IsIncomplete);
+            var folder = Assert.Single(normal.Folders);
+            Assert.Equal(app, folder.Path);
+            Assert.Equal(13L, folder.Bytes);
+            Assert.True(InstalledAppInventory.CanOpenFolder(folder));
+
+            var viaLink = InstalledAppInventory.Read(Path.Combine(parentLink, Path.GetFileName(fixture.ConfigPath)));
+            Assert.False(viaLink.IsIncomplete);
+            Assert.Equal(13L, Assert.Single(viaLink.Folders).Bytes);
+        }
+        finally
+        {
+            if (Directory.Exists(parentLink)) Directory.Delete(parentLink);
+            if (Directory.Exists(root)) Directory.Delete(root);
+        }
+    }
+
+    [Fact]
+    public void RolledBackUpdateLeavesRestoredInstallAndDoesNotReportFailedFirstInstall()
+    {
+        using var fixture = new Fixture();
+        var app = fixture.MarkVersioned("restored", "prod", "stable", "2");
+        var firstTail = Path.Combine("failed-first", "prod", "stable", "1", fixture.Platform);
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "apps", firstTail));
+        foreach (var tail in new[] { Path.Combine("restored", "prod", "stable", "2", fixture.Platform), firstTail })
+            Fixture.WriteJson(Path.Combine(fixture.Root, "state", tail, "transaction.json"),
+                new UpdateTransactionJournal { Status = UpdateTransactionStatus.RolledBack, NewVersion = "3" });
+        fixture.Save();
+
+        var result = InstalledAppInventory.Read(fixture.ConfigPath);
+        Assert.False(result.IsIncomplete);
+        var item = Assert.Single(result.Folders);
+        Assert.Equal(app, item.Path);
+        Assert.Equal("2", item.Version);
+        Assert.Equal(InstalledAppStatus.Confirmed, item.Status);
+    }
+
+    [Fact]
+    public void TextShowsReadableUnitsAndExactBytesForRowsAndTotals()
+    {
+        const long bytes = 13_207_024_435L;
+        var folder = new InstalledAppFolder("city", "prod", "stable", "2", "app", false,
+            InstalledAppStatus.Confirmed, bytes, [], true);
+        var unverified = folder with { RecordConfirmed = false, Status = InstalledAppStatus.RecordUnverified };
+        var listing = new InstalledAppInventory([folder, unverified], [], true);
+        var expected = $"{DiskSpace.FormatBytes(bytes)} ({bytes:N0} B)";
+        Assert.Equal(expected, InstalledAppText.Size(folder));
+        Assert.Contains(expected, InstalledAppText.Total(listing));
+        Assert.Contains(expected, InstalledAppText.UnverifiedTotal(listing));
+    }
+
+    [Fact]
     public void UnreadableSubdirectoryKeepsKnownBytesAndNamesTheBlockedPath()
     {
         using var fixture = new Fixture();
@@ -313,7 +380,7 @@ public sealed class InstalledAppInventoryTests
                 ManifestSha256 = new string('a', 64)
             });
 
-        private static void WriteJson<T>(string path, T value) =>
+        internal static void WriteJson<T>(string path, T value) =>
             JsonFiles.WriteAsync(Prepare(path), value).GetAwaiter().GetResult();
 
         internal void Write(string path, byte[] bytes) => File.WriteAllBytes(Prepare(path), bytes);

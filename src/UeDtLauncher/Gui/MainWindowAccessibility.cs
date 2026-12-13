@@ -158,6 +158,7 @@ public sealed partial class MainWindow
             IsExpanded = true,
             Content = info
         }), "developer-settings-info", "정보"));
+        if (InstalledAppsSettings(() => dialog!) is { } installedApps) body.Children.Add(installedApps);
         if (OperatingSystem.IsWindows() && InstallLocationSettings(() => dialog!) is { } location)
             body.Children.Add(DialogCard(location));
         body.Children.Add(EnterpriseButton("지원 로그 ZIP 저장","settings-export",(_,_)=>ExportLogsZip(),tracked:false));

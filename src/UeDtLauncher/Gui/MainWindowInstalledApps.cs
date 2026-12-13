@@ -43,6 +43,11 @@ public sealed partial class MainWindow
 {
     private Window? _installedAppsDialog;
 
+    private Button? InstalledAppsSettings(Func<Window> owner) =>
+        OperatingSystem.IsWindows() && !_config.IsManagedDeployment && _configurationError is null
+            ? EnterpriseButton("설치된 3D 앱", "settings-installed-apps", (_, _) => ShowInstalledApps(owner()), tracked: false)
+            : null;
+
     private void ShowInstalledApps(Window owner)
     {
         if (_installedAppsDialog is not null) return;
@@ -118,7 +123,7 @@ public sealed partial class MainWindow
             {
                 var opened = await Task.Run(() =>
                 {
-                    if (!InstalledAppInventory.CanOpenFolder(folder.Path)) return false;
+                    if (!InstalledAppInventory.CanOpenFolder(folder)) return false;
                     using var process = Process.Start(new ProcessStartInfo { FileName = folder.Path, UseShellExecute = true });
                     return true;
                 });

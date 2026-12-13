@@ -8,7 +8,10 @@ public enum InstalledAppStatus { Confirmed, FolderMissing, PartiallyRead, Record
 
 public sealed record InstalledAppFolder(string Project, string? Environment, string? Channel, string? Version,
     string Path, bool Previous, InstalledAppStatus Status, long? Bytes, IReadOnlyList<string> BlockedPaths,
-    bool RecordConfirmed);
+    bool RecordConfirmed)
+{
+    [JsonIgnore] internal string AllowedRoot { get; init; } = Path;
+}
 
 public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Folders, IReadOnlyList<string> BlockedPaths,
     bool Supported, bool SharedFolders = false)
@@ -22,20 +25,23 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
 
     public static InstalledAppInventory Read(string configurationPath, CancellationToken token = default)
     {
-        var config = InventoryReader.ReadFile<LauncherConfig>(Path.GetFullPath(configurationPath), 1024 * 1024)
+        var path = Path.GetFullPath(configurationPath);
+        var config = InventoryReader.ReadFile<LauncherConfig>(path, 1024 * 1024, Path.GetDirectoryName(path)!)
             ?? throw new InvalidDataException("런처 설정을 읽을 수 없습니다.");
         if (config.IsManagedDeployment) return new([], [], false);
         if (!PortableInstallLocations.SupportsPlatform(config.TargetPlatform))
             throw new InvalidDataException("현재 PC의 플랫폼과 같은 런처 설정을 사용하세요.");
-        return new InventoryReader(config, Path.GetFullPath(configurationPath), token).Read();
+        return new InventoryReader(config, path, token).Read();
     }
 
     private sealed class InventoryReader(LauncherConfig config, string configPath, CancellationToken token)
     {
-        private sealed record Candidate(string Path, string Project, string? Environment, string? Channel,
+        private sealed record Candidate(string Path, string AllowedRoot, string Project, string? Environment, string? Channel,
             string? Version, string? Metadata, bool Previous, bool Saved, bool Simple, string? Generation = null);
 
         private readonly Dictionary<string, Candidate> candidates = new(SafePath.FileSystemComparer);
+        private readonly Dictionary<string, string> physicalRoots = new(SafePath.FileSystemComparer);
+        private readonly HashSet<string> physicalFolders = new(SafePath.FileSystemComparer);
         private readonly HashSet<string> blocked = new(SafePath.FileSystemComparer);
 
         private string Platform => config.TargetPlatform;
@@ -67,7 +73,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                     token.ThrowIfCancellationRequested();
                     try
                     {
-                        if (ReadFile<LauncherConfig>(path, 128 * 1024) is not { IsManagedDeployment: false } other ||
+                        if (ReadFile<LauncherConfig>(path, 128 * 1024, Path.GetDirectoryName(configPath)!) is not { IsManagedDeployment: false } other ||
                             !other.HasExplicitClientProfile || other.TargetPlatform != Platform) continue;
                         if (SafePath.FileSystemComparer.Equals(Resolve(other.InstallDir), Resolve(config.InstallDir)) &&
                             SafePath.FileSystemComparer.Equals(Resolve(other.StateRootDir), StateRoot))
@@ -95,14 +101,14 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 {
                     case ["short" or "simple", "track", var project, var environment, var channel, _]
                         when IsTrack(project, environment, channel):
-                        AddSimple(location.InstallDirectory, project, environment, channel, location.Generation, saved: true);
+                        AddSimple(location.InstallDirectory, location.InstallDirectory, project, environment, channel, location.Generation, saved: true);
                         break;
                     case ["simple", var project, _] when IsSegment(project):
-                        AddSimple(location.InstallDirectory, project, null, null, location.Generation, saved: true);
+                        AddSimple(location.InstallDirectory, location.InstallDirectory, project, null, null, location.Generation, saved: true);
                         break;
                     case [var project, var environment, var channel, var version, _]
                         when IsTrack(project, environment, channel) && IsSegment(version):
-                        AddVersioned(location.InstallDirectory, project, environment, channel, version,
+                        AddVersioned(location.InstallDirectory, location.InstallDirectory, project, environment, channel, version,
                             Path.Combine(ReleasePath(StateRoot, project, environment, channel, version), "loc", location.Generation),
                             saved: true);
                         break;
@@ -119,7 +125,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             }
 
             var roots = new[] { versionedRoot, StateRoot, shortRoot }.OfType<string>().Distinct(SafePath.FileSystemComparer);
-            var projects = roots.SelectMany(Directories).Concat(Directories(Path.Combine(StateRoot, "short", "track")))
+            var projects = roots.SelectMany(root => Directories(root, root)).Concat(Directories(Path.Combine(StateRoot, "short", "track"), StateRoot))
                 .Select(Path.GetFileName).OfType<string>()
                 .Where(IsSegment).Distinct(SafePath.FileSystemComparer).ToArray();
             foreach (var project in projects)
@@ -133,7 +139,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 var generation = PortableInstallLocations.PathIdentity($"{folder}\n{StateRoot}\n{config.DistributionServerUrl}");
                 var key = PortableInstallLocations.ShortKey(project, environment, channel, Platform);
                 var stateFolder = Path.Combine(StateRoot, key, "loc", generation);
-                AddSimple(folder, project, environment, channel, generation, saved: HasRuntimeRecord(folder, stateFolder));
+                AddSimple(folder, shortRoot, project, environment, channel, generation, saved: HasRuntimeRecord(folder, stateFolder));
             }
         }
 
@@ -142,7 +148,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var path = Path.Combine(metadata, "runtime-state.json");
             try
             {
-                return Attributes(path).HasValue && RuntimeStore.ReadRecord(path) is { } record &&
+                return Attributes(path, StateRoot).HasValue && RuntimeStore.ReadRecord(path) is { } record &&
                     record.InstallationId == RuntimeStore.InstallationId(new LauncherConfig { InstallDir = folder });
             }
             catch (Exception error) when (IsRecordError(error))
@@ -156,14 +162,14 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
         {
             var appTrack = Path.Combine(root, project, environment, channel);
             var stateTrack = Path.Combine(StateRoot, project, environment, channel);
-            var versions = Directories(appTrack).Concat(Directories(stateTrack)).Select(Path.GetFileName)
+            var versions = Directories(appTrack, root).Concat(Directories(stateTrack, StateRoot)).Select(Path.GetFileName)
                 .OfType<string>().Where(IsSegment).Distinct(SafePath.FileSystemComparer);
             foreach (var version in versions)
             {
                 var path = ReleasePath(root, project, environment, channel, version);
                 var state = ReleasePath(StateRoot, project, environment, channel, version);
                 if (displaced) state = Path.Combine(state, "loc", PortableInstallLocations.PathIdentity(root));
-                AddVersioned(path, project, environment, channel, version, state, saved: false);
+                AddVersioned(path, root, project, environment, channel, version, state, saved: false);
             }
         }
 
@@ -180,22 +186,22 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 var location = PortableInstallLocations.Find(config, PortableInstallLocations.LegacyKey(project, Platform), Platform);
                 var path = location?.InstallDirectory ?? Resolve(configured ?? config.InstallDir);
                 var state = LauncherPaths.For(config, configPath, project, Platform);
-                AddVersioned(path, project, null, null, null, state.RootDir, saved: location is not null);
+                AddVersioned(path, path, project, null, null, null, state.RootDir, saved: location is not null);
             }
         }
 
-        private void AddVersioned(string path, string project, string? environment, string? channel, string? version,
+        private void AddVersioned(string path, string root, string project, string? environment, string? channel, string? version,
             string metadata, bool saved)
         {
             var statePath = Path.Combine(metadata, "install-state.json");
-            var hasRecord = Exists(statePath) || Exists(Path.Combine(metadata, "installed-manifest.json"));
-            if (hasRecord || saved || Exists(path))
-                Add(new(path, project, environment, channel, version, metadata, false, saved, false));
+            var hasRecord = Exists(statePath, StateRoot) || Exists(Path.Combine(metadata, "installed-manifest.json"), StateRoot);
+            if (hasRecord || saved || Exists(path, root))
+                Add(new(path, root, project, environment, channel, version, metadata, false, saved, false));
 
-            foreach (var backup in Directories(Path.Combine(metadata, "backups")).Where(IsBackupDirectory))
+            foreach (var backup in Directories(Path.Combine(metadata, "backups"), StateRoot).Where(IsBackupDirectory))
             {
                 var backupMetadata = Path.Combine(backup, BackupManager.MetaDirName);
-                Add(new(backup, project, environment, channel, null, backupMetadata, true, false, false));
+                Add(new(backup, StateRoot, project, environment, channel, null, backupMetadata, true, false, false));
             }
         }
 
@@ -206,18 +212,20 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 name[..14].All(char.IsAsciiDigit);
         }
 
-        private void AddSimple(string path, string project, string? environment, string? channel, string generation, bool saved)
+        private void AddSimple(string path, string root, string project, string? environment, string? channel, string generation, bool saved)
         {
             var previous = SimpleInstallLayout.PreviousPath(path);
-            if (saved || Exists(path))
-                Add(new(path, project, environment, channel, null, null, false, saved, true, generation));
-            if (Exists(previous))
-                Add(new(previous, project, environment, channel, null, null, true, false, true, generation));
+            var parent = Path.GetDirectoryName(path)!;
+            var previousRoot = SafePath.FileSystemComparer.Equals(root, path) ? parent : root;
+            if (saved || Exists(path, root))
+                Add(new(path, root, project, environment, channel, null, null, false, saved, true, generation));
+            if (Exists(previous, previousRoot))
+                Add(new(previous, previousRoot, project, environment, channel, null, null, true, false, true, generation));
 
             var name = Path.GetFileName(path);
-            foreach (var sibling in Directories(Path.GetDirectoryName(path)!).Where(sibling =>
+            foreach (var sibling in Directories(parent, previousRoot).Where(sibling =>
                 IsPreserved(Path.GetFileName(sibling), name + ".preserved-") || IsPreserved(Path.GetFileName(sibling), name + ".previous-")))
-                Add(new(sibling, project, environment, channel, null, null, true, false, true, generation));
+                Add(new(sibling, previousRoot, project, environment, channel, null, null, true, false, true, generation));
         }
 
         private static bool IsPreserved(string name, string prefix) =>
@@ -226,7 +234,33 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
         private void Add(Candidate candidate)
         {
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path));
-            candidates.TryAdd(path, candidate with { Path = path });
+            if (physicalFolders.Add(PhysicalPath(path, candidate.AllowedRoot)))
+                candidates.TryAdd(path, candidate with { Path = path });
+        }
+
+        private string PhysicalPath(string path, string allowedRoot)
+        {
+            if (!physicalRoots.TryGetValue(allowedRoot, out var physicalRoot))
+            {
+                physicalRoot = allowedRoot;
+                try
+                {
+                    var components = new Stack<string>();
+                    for (var current = new DirectoryInfo(allowedRoot); current.Parent is not null; current = current.Parent)
+                        components.Push(current.Name);
+                    physicalRoot = Path.GetPathRoot(allowedRoot)!;
+                    foreach (var component in components)
+                    {
+                        var child = new DirectoryInfo(Path.Combine(physicalRoot, component));
+                        physicalRoot = child.LinkTarget is not null
+                            ? child.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? child.FullName : child.FullName;
+                    }
+                }
+                catch (Exception error) when (IsFileError(error)) { physicalRoot = allowedRoot; }
+                physicalRoots.Add(allowedRoot, physicalRoot);
+            }
+            return SafePath.FileSystemComparer.Equals(physicalRoot, allowedRoot) ? path
+                : Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(physicalRoot, Path.GetRelativePath(allowedRoot, path))));
         }
 
         private InstalledAppFolder? Inspect(Candidate candidate)
@@ -235,12 +269,13 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var errors = new HashSet<string>(SafePath.FileSystemComparer);
             ReleaseSelection? release = null;
             var metadata = candidate.Simple ? Path.Combine(candidate.Path, SimpleInstallLayout.Metadata) : candidate.Metadata!;
+            var metadataRoot = candidate.Simple ? candidate.AllowedRoot : StateRoot;
             var statePath = Path.Combine(metadata, "install-state.json");
             var recordPath = statePath;
             var recordUnreadable = false;
             try
             {
-                var state = ReadFile<InstallState>(statePath, 64 * 1024);
+                var state = ReadFile<InstallState>(statePath, 64 * 1024, metadataRoot);
                 if (state is not null)
                 {
                     if (state.ManifestSha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit) ||
@@ -253,7 +288,7 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 if (candidate.Simple)
                 {
                     recordPath = Path.Combine(metadata, "identity.json");
-                    if (ReadFile<SimpleInstallLayout.Installation>(recordPath, 8192) is { } marker)
+                    if (ReadFile<SimpleInstallLayout.Installation>(recordPath, 8192, metadataRoot) is { } marker)
                     {
                         if (!Guid.TryParseExact(marker.Stamp, "N", out _) || marker.Generation != candidate.Generation ||
                             marker.Release is null || !DateTimeOffset.TryParse(marker.CreatedAtUtc, out _) ||
@@ -266,9 +301,12 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 else if (!candidate.Previous)
                 {
                     recordPath = Path.Combine(metadata, "transaction.json");
-                    if (ReadFile<UpdateTransactionJournal>(recordPath, 1024 * 1024) is { } journal &&
-                        journal.Status != UpdateTransactionStatus.Committed)
-                        throw new InvalidDataException();
+                    if (ReadFile<UpdateTransactionJournal>(recordPath, 1024 * 1024, metadataRoot) is { } journal)
+                    {
+                        if (journal.Status == UpdateTransactionStatus.RolledBack && release is null) return null;
+                        if (journal.Status is not (UpdateTransactionStatus.Committed or UpdateTransactionStatus.RolledBack))
+                            throw new InvalidDataException();
+                    }
                 }
                 if (release is not null && (!SafePath.FileSystemComparer.Equals(release.ProjectId, candidate.Project) ||
                     release.Platform != Platform || !Matches(candidate.Environment, release.Environment) ||
@@ -290,18 +328,18 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             var measureErrors = new HashSet<string>(SafePath.FileSystemComparer);
             try
             {
-                if (Attributes(candidate.Path) is not { } attributes)
+                if (Attributes(candidate.Path, candidate.AllowedRoot) is not { } attributes)
                     missing = true;
                 else if ((attributes & FileAttributes.Directory) == 0)
                     measureErrors.Add(candidate.Path);
                 else
-                    bytes = Measure(candidate.Path, measureErrors);
+                    bytes = Measure(candidate.Path, candidate.AllowedRoot, measureErrors);
             }
             catch (Exception error) when (IsFileError(error)) { measureErrors.Add(candidate.Path); }
 
             if (missing && release is null && errors.Count == 0 &&
                 (candidate.Simple && candidates.ContainsKey(SimpleInstallLayout.PreviousPath(candidate.Path)) ||
-                 !candidate.Saved && !Exists(Path.Combine(metadata, "installed-manifest.json"))))
+                 !candidate.Saved && !Exists(Path.Combine(metadata, "installed-manifest.json"), metadataRoot)))
                 return null;
             if (bytes == 0 && measureErrors.Count != 0) bytes = null;
             errors.UnionWith(measureErrors);
@@ -310,10 +348,10 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 : release is null ? InstalledAppStatus.RecordUnverified : InstalledAppStatus.Confirmed;
             return new(candidate.Project, release?.Environment ?? candidate.Environment, release?.Channel ?? candidate.Channel,
                 release?.Version ?? (missing && candidate.Saved ? candidate.Version : null), candidate.Path, candidate.Previous, status, bytes,
-                errors.Order(SafePath.FileSystemComparer).ToArray(), release is not null);
+                errors.Order(SafePath.FileSystemComparer).ToArray(), release is not null) { AllowedRoot = candidate.AllowedRoot };
         }
 
-        private long Measure(string root, HashSet<string> errors)
+        private long Measure(string root, string allowedRoot, HashSet<string> errors)
         {
             long bytes = 0;
             var pending = new Stack<string>();
@@ -323,12 +361,12 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    if (Attributes(directory) is not { } kind || (kind & FileAttributes.Directory) == 0)
+                    if (Attributes(directory, allowedRoot) is not { } kind || (kind & FileAttributes.Directory) == 0)
                         throw new IOException();
                     foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
                     {
                         token.ThrowIfCancellationRequested();
-                        if (candidates.ContainsKey(entry.FullName)) continue;
+                        if (physicalFolders.Contains(PhysicalPath(entry.FullName, allowedRoot))) continue;
                         try
                         {
                             var attributes = entry.Attributes;
@@ -346,13 +384,13 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             return bytes;
         }
 
-        private IReadOnlyList<string> Directories(string path)
+        private IReadOnlyList<string> Directories(string path, string allowedRoot)
         {
             token.ThrowIfCancellationRequested();
             var directories = new List<string>();
             try
             {
-                if (Attributes(path) is { } attributes && (attributes & FileAttributes.Directory) != 0)
+                if (Attributes(path, allowedRoot) is { } attributes && (attributes & FileAttributes.Directory) != 0)
                     foreach (var entry in new DirectoryInfo(path).EnumerateDirectories())
                     {
                         token.ThrowIfCancellationRequested();
@@ -368,16 +406,16 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             return directories;
         }
 
-        private bool Exists(string path)
+        private bool Exists(string path, string allowedRoot)
         {
             token.ThrowIfCancellationRequested();
-            try { return Attributes(path).HasValue; }
+            try { return Attributes(path, allowedRoot).HasValue; }
             catch (Exception error) when (IsFileError(error)) { blocked.Add(path); return false; }
         }
 
-        internal static T? ReadFile<T>(string path, int limit) where T : class
+        internal static T? ReadFile<T>(string path, int limit, string allowedRoot) where T : class
         {
-            if (Attributes(path) is not { } kind) return null;
+            if (Attributes(path, allowedRoot) is not { } kind) return null;
             if ((kind & FileAttributes.Directory) != 0) throw new InvalidDataException();
             using var stream = OperatingSystem.IsLinux() ? LinuxFileAccess.OpenRegularRead(path)
                 : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -389,19 +427,22 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             return JsonSerializer.Deserialize<T>(bytes, JsonFiles.Options) ?? throw new InvalidDataException();
         }
 
-        internal static FileAttributes? Attributes(string path)
+        internal static FileAttributes? Attributes(string path, string allowedRoot)
         {
-            // Check ancestors before the final component so even a linked configured root is excluded.
             var parents = new Stack<string>();
-            for (var current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+            for (var current = path; !SafePath.FileSystemComparer.Equals(current, allowedRoot);
+                current = Path.GetDirectoryName(current) ?? throw new IOException())
                 parents.Push(current);
+            parents.Push(allowedRoot);
             FileAttributes attributes = default;
             try
             {
                 while (parents.TryPop(out var current))
                 {
                     attributes = File.GetAttributes(current);
-                    if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
+                    if ((attributes & FileAttributes.ReparsePoint) != 0 &&
+                        !SafePath.FileSystemComparer.Equals(current, allowedRoot))
+                        throw new IOException();
                     if (parents.Count != 0 && (attributes & FileAttributes.Directory) == 0) throw new IOException();
                 }
                 return attributes;
@@ -431,6 +472,6 @@ public sealed record InstalledAppInventory(IReadOnlyList<InstalledAppFolder> Fol
             error is JsonException or InvalidDataException or ArgumentException or InvalidOperationException;
     }
 
-    internal static bool CanOpenFolder(string path) =>
-        InventoryReader.Attributes(path) is { } attributes && (attributes & FileAttributes.Directory) != 0;
+    internal static bool CanOpenFolder(InstalledAppFolder folder) =>
+        InventoryReader.Attributes(folder.Path, folder.AllowedRoot) is { } attributes && (attributes & FileAttributes.Directory) != 0;
 }

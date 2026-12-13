@@ -92,13 +92,15 @@ internal static class InstalledAppText
 
     internal static string Size(InstalledAppFolder folder) => folder.Bytes is not { } bytes
         ? "용량 확인 불가"
-        : $"{(folder.Status == InstalledAppStatus.PartiallyRead ? "확인된 용량 " : "")}{bytes:N0} B";
+        : $"{(folder.Status == InstalledAppStatus.PartiallyRead ? "확인된 용량 " : "")}{FormatSize(bytes)}";
 
     internal static string Total(InstalledAppInventory inventory) =>
         (inventory.IsIncomplete && !inventory.HasConfirmedBytes ? "확인된 용량 합계 없음"
-            : $"{(inventory.IsIncomplete ? "확인된 용량 합계" : "합계")} {inventory.ConfirmedBytes:N0} B") +
+            : $"{(inventory.IsIncomplete ? "확인된 용량 합계" : "합계")} {FormatSize(inventory.ConfirmedBytes)}") +
         (inventory.IncludesPrevious ? " · 이전 버전 보관 포함" : "");
 
     internal static string UnverifiedTotal(InstalledAppInventory inventory) =>
-        $"설치 기록을 확인할 수 없는 폴더의 확인된 용량 {inventory.UnverifiedBytes:N0} B";
+        $"설치 기록을 확인할 수 없는 폴더의 확인된 용량 {FormatSize(inventory.UnverifiedBytes)}";
+
+    private static string FormatSize(long bytes) => $"{DiskSpace.FormatBytes(bytes)} ({bytes:N0} B)";
 }
