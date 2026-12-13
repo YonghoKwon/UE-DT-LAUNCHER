@@ -16,6 +16,7 @@ internal static partial class LauncherUpdateStartup
     private const string FallbackNotice = "런처 새 버전 적용 실패 — 이전 버전 사용 중";
     private const string SlotInventoryFallbackNotice = "런처 새 버전 폴더의 파일 구성이 변경되어 이전 버전을 사용 중입니다.";
     private const string Administrator = "런처 업데이트는 관리자가 진행합니다.";
+    internal const string FirstLaunchPendingNotice = "런처 자체 업데이트 보류 · 처음 설정의 업데이트 확인을 마치세요";
     private static string? _root;
     private static PortableLauncherUpdate? _update;
     private static LauncherConfig? _config;
@@ -38,6 +39,7 @@ internal static partial class LauncherUpdateStartup
     private static bool _applied;
     private static bool _startupCheckStarted;
     private static bool _slotInventoryRejected;
+    private static bool _firstLaunchPending;
     private sealed record TrialProcess(Process Process, NamedPipeServerStream? Channel, LauncherGuiInstance? Receiver) : IDisposable
     {
         public void Dispose()
@@ -63,7 +65,51 @@ internal static partial class LauncherUpdateStartup
 
     internal static bool IsDownloading => Volatile.Read(ref _stageNotice)?.Downloading == true;
     internal static bool Applied => Volatile.Read(ref _applied);
+    internal static bool IsFirstLaunchPending => Volatile.Read(ref _firstLaunchPending);
     internal static LauncherUpdateFolderFailure[] FolderFailures => Volatile.Read(ref _folderFailures);
+
+    internal static void SetFirstLaunchPending(bool pending)
+    {
+        Volatile.Write(ref _firstLaunchPending, pending);
+        if (pending)
+        {
+            if (_update is null) SetStageNotice(new(FirstLaunchPendingNotice));
+        }
+        else if (Volatile.Read(ref _stageNotice)?.Text == FirstLaunchPendingNotice)
+        {
+            Volatile.Write(ref _stageNotice, null);
+            StatusChanged?.Invoke();
+        }
+    }
+
+    internal static void OnFirstLaunchCompleted(string configPath)
+    {
+        SetFirstLaunchPending(false);
+        if (!OperatingSystem.IsWindows() || _managed || _update is not null || string.IsNullOrWhiteSpace(configPath) ||
+            !File.Exists(configPath)) return;
+        try
+        {
+            var root = BaseDirectory;
+            var executable = Environment.ProcessPath;
+            var update = new PortableLauncherUpdate(root, LauncherBuildInfo.Platform, LauncherBuildInfo.Profile);
+            if (executable is null || !string.Equals(Path.GetFileName(executable), update.ExecutableName, StringComparison.Ordinal))
+                return;
+            var config = JsonFiles.ReadAsync<LauncherConfig>(configPath).GetAwaiter().GetResult();
+            LauncherBuildInfo.RequireGuiRegistration(config);
+            if (config.IsManagedDeployment) return;
+            LauncherPaths.ResolveInPlace(config, configPath);
+            LauncherConfigValidator.Validate(config);
+            if (!PortableLauncherUpdate.Eligible(config)) return;
+            using var paths = update.BindProtectedPaths(config, configPath);
+            if (!HoldSession(update)) return;
+            _diagnosticConfigPath = Path.GetFullPath(configPath);
+            _config = config;
+            _update = update;
+            _startupError = null;
+            StatusChanged?.Invoke();
+        }
+        catch (Exception error) when (Expected(error)) { }
+    }
 
     internal static string? Notice()
     {
@@ -160,6 +206,7 @@ internal static partial class LauncherUpdateStartup
                 EnrollmentWizard.IsWindowsUserConfiguration(configPath, _root) && WindowsFirstLaunch.IsPending(configPath))
             {
                 _diagnosticConfigPath = null;
+                SetFirstLaunchPending(true);
                 return false;
             }
             phase = LauncherUpdateReason.ProtectedPath;
@@ -461,6 +508,12 @@ internal static partial class LauncherUpdateStartup
         {
             _startupCheckStarted = true;
             StartupCheckFailed?.Invoke(SlotInventoryFallbackNotice);
+        }
+        if (IsFirstLaunchPending)
+        {
+            SetStageNotice(new(FirstLaunchPendingNotice));
+            if (manual) StartupCheckFailed?.Invoke(FirstLaunchPendingNotice);
+            return;
         }
         if (_managed || _diagnosticConfigPath is null || _staging?.IsCompleted == false) return;
         announceStartupFailure &= !_startupCheckStarted;

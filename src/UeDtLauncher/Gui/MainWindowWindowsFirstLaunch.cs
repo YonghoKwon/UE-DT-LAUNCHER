@@ -158,6 +158,7 @@ public sealed partial class MainWindow
         var continueToCheck = false;
         var check = Identify(PrimaryButton(UpdateCheckLabel, (_, _) =>
         {
+            if (!verified || busy) return;
             continueToCheck = true;
             dialog!.Close();
         }, 40), "first-launch-update-check", UpdateCheckLabel);
@@ -182,15 +183,21 @@ public sealed partial class MainWindow
                     var path = result.Paths.FirstOrDefault(path =>
                         SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Environment.GetFolderPath(folder)));
                     var failure = result.Failures.FirstOrDefault(item => item.Location == location || item.Location == "launcher");
+                    var hasPreserved = result.PreservedPaths.TryGetValue(location, out var preserved);
+                    var hasConflict = result.ConflictPaths.TryGetValue(location, out var conflict);
                     var message = failure?.Code switch
                     {
-                        "shortcut-profile-conflict" => "다른 등록 설정의 기존 바로가기를 보존했습니다.",
+                        "shortcut-fallback-conflict" => "다른 등록의 기존 바로가기가 있고 폴더 이름을 붙인 새 이름도 이미 사용 중이라 만들지 않았습니다. 기존 바로가기를 정리한 뒤 다시 시도하세요.",
+                        "shortcut-profile-conflict" => "다른 등록 설정의 기존 바로가기를 보존했습니다. 기존 바로가기를 확인한 뒤 다시 시도하세요.",
                         "shortcut-conflict" => "기존 바로가기의 대상이나 소유자를 확인할 수 있어야 교체할 수 있습니다. 기존 파일을 보존했습니다.",
                         "shortcut-cleanup-failed" => "바로가기를 만들었습니다. 이전 바로가기 정리를 확인하세요.",
                         not null => "바로가기 경로 또는 쓰기 권한을 확인해 주세요.",
+                        _ when hasPreserved => "다른 등록의 기존 바로가기를 그대로 두고 새 이름으로 만들었습니다.",
                         _ => "바로가기 확인 완료"
                     };
-                    if (path is not null) message += "\n" + path;
+                    if (hasPreserved) message += "\n기존 바로가기 · " + preserved;
+                    if (path is not null) message += (hasPreserved ? "\n새 바로가기 · " : "\n") + path;
+                    if (hasConflict) message += "\n충돌 이름 · " + conflict;
                     if (result.BackupPaths.TryGetValue(location, out var backup) && File.Exists(backup)) message += "\n이전 바로가기 백업 · " + backup;
                     details.Children.Add(Identify(new SelectableTextBlock { Text = label + " · " + message,
                         TextWrapping = Avalonia.Media.TextWrapping.Wrap }, "first-launch-shortcuts-" + location, label + " 바로가기 결과"));
@@ -216,6 +223,8 @@ public sealed partial class MainWindow
         dialog.Closed += (_, _) => dialogLifetime.Cancel();
         dialog.Opened += async (_, _) => await VerifyAsync();
         await dialog.ShowDialog(PresentationWindow);
+        if (WindowsFirstLaunch.IsPending(configPath))
+            LauncherUpdateStartup.SetFirstLaunchPending(true);
         if (continueToCheck && !_windowClosed)
             ShowLauncherUpdateCheck(requireFirstLaunchBase: true);
 
@@ -233,7 +242,7 @@ public sealed partial class MainWindow
                     ? WindowsFirstLaunch.VerifyAsync(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!, configPath, deadline.Token)
                     : Task.CompletedTask);
                 if (dialogLifetime.IsCancellationRequested) return;
-                verified = shortcuts.IsEnabled = true;
+                verified = shortcuts.IsEnabled = check.IsEnabled = true;
                 status.Text = "등록 완료 · 기본 런처 확인 완료";
             }
             catch (Exception error) when (dialogLifetime.IsCancellationRequested && FirstLaunchError(error)) { }

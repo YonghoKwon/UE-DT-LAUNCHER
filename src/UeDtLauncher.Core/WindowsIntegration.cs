@@ -15,6 +15,8 @@ public sealed record LauncherShortcutFailure(string Location, string Code);
 public sealed record LauncherShortcutsResult(IReadOnlyList<string> Paths, IReadOnlyList<LauncherShortcutFailure> Failures)
 {
     public IReadOnlyDictionary<string, string> BackupPaths { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> PreservedPaths { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> ConflictPaths { get; init; } = new Dictionary<string, string>();
 }
 
 public static class WindowsIntegration
@@ -144,37 +146,70 @@ public static class WindowsIntegration
         var paths = new List<string>(2);
         var failures = new List<LauncherShortcutFailure>(2);
         var backups = new Dictionary<string, string>();
-        var locations = new[] { (Folder: desktop, Location: "desktop", Name: "DT Launcher.lnk"),
-            (Folder: programs, Location: "start-menu", Name: label + ".lnk") };
+        var preserved = new Dictionary<string, string>();
+        var conflicts = new Dictionary<string, string>();
+        var targetLinkNames = new Dictionary<string, string>(2);
+        var workingDirectory = Path.GetDirectoryName(configPath)!;
+        var locations = new[] { (Folder: desktop, Location: "desktop", BaseName: "DT Launcher"),
+            (Folder: programs, Location: "start-menu", BaseName: label) };
         using var gate = ShortcutMutex();
         if (!WaitForShortcutMutex(gate, TimeSpan.FromSeconds(5))) return new([], [new("launcher", "shortcuts-busy")]);
         try
         {
             // Discover profile conflicts before creating either link. An unrelated file at
             // one location still permits a partial result at the other location.
-            foreach (var (folder, location, linkName) in locations)
+            foreach (var (folder, location, baseName) in locations)
             {
+                var linkName = baseName + ".lnk";
+                targetLinkNames[location] = linkName;
                 if (string.IsNullOrWhiteSpace(folder)) continue;
                 var path = Path.Combine(folder, linkName);
                 var code = LinkFailure(() =>
                 {
                     LauncherSlotPaths.CheckWrite(folder);
                     _ = LinkFailure(() => CleanInterruptedLinks(folder, executable));
-                    try { _ = ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!); }
+                    try { _ = ReadRegisteredLink(path, executable, arguments, workingDirectory); }
                     catch (ShortcutConflictException) when (replaceVerified)
                     {
                         using var identity = WindowsIdentity.GetCurrent();
                         using var scope = new WindowsPathLease();
                         scope.PinDirectory(folder);
-                        using var file = WindowsPathLease.OpenBoundFile(path);
-                        using var link = new WindowsShellLink(path);
-                        if (!identity.User!.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) throw;
-                        if (link.Description == RegisteredShortcutDescription &&
-                            link.Arguments.StartsWith(ShortcutArgumentPrefix, StringComparison.Ordinal) &&
-                            IsConfigArgument(link.Arguments[ShortcutArgumentPrefix.Length..], link.WorkingDirectory) &&
-                            !SafePath.FileSystemComparer.Equals(link.Arguments, arguments))
-                            throw new ShortcutConflictException("shortcut-profile-conflict");
-                        if (!IsReplaceableLink(link, executable, arguments, legacyArguments, Path.GetDirectoryName(configPath)!)) throw;
+                        bool otherRegistration;
+                        using (var file = WindowsPathLease.OpenBoundFile(path))
+                        using (var link = new WindowsShellLink(path))
+                        {
+                            otherRegistration = IsOtherRegistrationLink(link, arguments, legacyArguments);
+                            if (!otherRegistration)
+                            {
+                                if (!identity.User!.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) throw;
+                                if (!IsReplaceableLink(link, executable, arguments, legacyArguments, workingDirectory)) throw;
+                            }
+                        }
+                        if (otherRegistration)
+                        {
+                            preserved[location] = path;
+                            var fallbackName = DisambiguatedShortcutName(baseName, executable);
+                            var fallbackPath = Path.Combine(folder, fallbackName);
+                            try { _ = ReadRegisteredLink(fallbackPath, executable, arguments, workingDirectory); }
+                            catch (ShortcutConflictException)
+                            {
+                                if (LinkAttributes(fallbackPath) is not { } fallbackAttributes ||
+                                    (fallbackAttributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                                {
+                                    conflicts[location] = fallbackPath;
+                                    throw new ShortcutConflictException("shortcut-fallback-conflict");
+                                }
+                                using var fallbackFile = WindowsPathLease.OpenBoundFile(fallbackPath);
+                                using var fallbackLink = new WindowsShellLink(fallbackPath);
+                                if (!identity.User!.Equals(fallbackFile.GetAccessControl().GetOwner(typeof(SecurityIdentifier))) ||
+                                    !IsReplaceableLink(fallbackLink, executable, arguments, legacyArguments, workingDirectory))
+                                {
+                                    conflicts[location] = fallbackPath;
+                                    throw new ShortcutConflictException("shortcut-fallback-conflict");
+                                }
+                            }
+                            targetLinkNames[location] = fallbackName;
+                        }
                     }
                 });
                 if (code is not null) failures.Add(new(location, code));
@@ -182,7 +217,7 @@ public static class WindowsIntegration
             if (!replaceVerified && failures.Any(failure => failure.Code == "shortcut-profile-conflict"))
                 return new([], failures.AsReadOnly());
 
-            foreach (var (folder, location, linkName) in locations)
+            foreach (var (folder, location, baseName) in locations)
             {
                 if (failures.Any(failure => failure.Location == location)) continue;
                 if (string.IsNullOrWhiteSpace(folder))
@@ -190,12 +225,13 @@ public static class WindowsIntegration
                     failures.Add(new(location, "folder-unavailable"));
                     continue;
                 }
+                var linkName = targetLinkNames[location];
                 var path = Path.Combine(folder, linkName);
                 var writeFailure = LinkFailure(() =>
                 {
                     using var scope = new WindowsPathLease();
                     scope.PinDirectory(folder, create: true);
-                    SaveRegisteredLauncherLink(path, executable!, arguments, Path.GetDirectoryName(configPath)!,
+                    SaveRegisteredLauncherLink(path, executable!, arguments, workingDirectory,
                         replaceVerified ? legacyArguments : null, backup => backups[location] = backup);
                 });
                 if (writeFailure is not null)
@@ -208,7 +244,6 @@ public static class WindowsIntegration
                 var legacyPath = Path.Combine(folder, legacyLinkName);
                 var cleanupFailure = LinkFailure(() =>
                 {
-                    var workingDirectory = Path.GetDirectoryName(configPath)!;
                     RemoveLegacyLink(legacyPath, executable, arguments, legacyArguments, workingDirectory);
                     if (location == "desktop" && linkName != label + ".lnk")
                         RemoveLegacyLink(Path.Combine(folder, label + ".lnk"), executable, arguments, legacyArguments,
@@ -216,39 +251,67 @@ public static class WindowsIntegration
                 });
                 if (cleanupFailure is not null) failures.Add(new(location, "shortcut-cleanup-failed"));
             }
-            return new(paths.AsReadOnly(), failures.AsReadOnly()) { BackupPaths = backups };
+            return new(paths.AsReadOnly(), failures.AsReadOnly())
+            {
+                BackupPaths = backups,
+                PreservedPaths = preserved,
+                ConflictPaths = conflicts
+            };
         }
         finally { gate.ReleaseMutex(); }
     }
 
     private const string ShortcutArgumentPrefix = ShortcutGuiCommand + " --config ";
+    private const string LegacyShortcutArgumentPrefix = "gui --config ";
     private const string RegisteredShortcutDescription = "UE-DT Launcher per-user shortcut";
+
+    internal static string DisambiguatedShortcutName(string baseName, string executable)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(executable)) ?? "";
+        var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+        var invalid = Path.GetInvalidFileNameChars();
+        var sanitized = new string(folderName.Where(c => Array.IndexOf(invalid, c) < 0).ToArray()).Trim().TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(sanitized)) sanitized = "새 설치";
+        return $"{baseName} ({sanitized}).lnk";
+    }
 
     [SupportedOSPlatform("windows")]
     internal static bool WithRegisteredLauncherShortcut(string executable, string configPath, Func<string, bool> use,
-        string? desktop = null, string? programs = null)
+        string? desktop = null, string? programs = null, string? startup = null)
     {
         if (!File.Exists(executable) || !SupportsConfigBoundShortcuts(executable)) return false;
         var label = RegisteredShortcutLabel(Path.GetFileName(executable));
         if (label is null) return false;
         var arguments = ShortcutArgumentPrefix + NativeProcessFamily.QuoteWindows(configPath);
-        var folders = new[] { (desktop ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DT Launcher"),
-            (programs ?? Environment.GetFolderPath(Environment.SpecialFolder.Programs), label) };
+        var startupFolder = startup ?? Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        var folders = new List<(string Directory, string Name)>(4)
+        {
+            (desktop ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DT Launcher"),
+            (programs ?? Environment.GetFolderPath(Environment.SpecialFolder.Programs), label),
+            (startupFolder, "DT Launcher")
+        };
+        if (label != "DT Launcher") folders.Add((startupFolder, label));
+
         foreach (var (directory, name) in folders)
         {
             if (string.IsNullOrEmpty(directory)) continue;
-            var path = Path.Combine(directory, name + ".lnk");
-            if (!File.Exists(path)) continue;
-            var matched = false;
-            using var paths = new WindowsPathLease();
-            var failure = LinkFailure(() =>
+            var candidates = new[] { name + ".lnk", DisambiguatedShortcutName(name, executable) };
+            foreach (var fileName in candidates)
             {
-                paths.PinDirectory(directory);
-                matched = ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!);
-            });
-            if (failure is not null || !matched) continue;
-            using var file = WindowsPathLease.OpenBoundFile(path);
-            if (ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!)) return use(path);
+                var path = Path.Combine(directory, fileName);
+                if (!File.Exists(path)) continue;
+                var matched = false;
+                using var paths = new WindowsPathLease();
+                var failure = LinkFailure(() =>
+                {
+                    paths.PinDirectory(directory);
+                    matched = ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!);
+                });
+                if (failure is not null || !matched) continue;
+                using var file = WindowsPathLease.OpenBoundFile(path);
+                if (ReadRegisteredLink(path, executable, arguments, Path.GetDirectoryName(configPath)!) && use(path))
+                    return true;
+            }
         }
         return false;
     }
@@ -409,6 +472,19 @@ public static class WindowsIntegration
     }
 
     [SupportedOSPlatform("windows")]
+    private static bool IsOtherRegistrationLink(WindowsShellLink link, string arguments, string legacyArguments)
+    {
+        if (link.Description != RegisteredShortcutDescription) return false;
+        if (link.Arguments.StartsWith(ShortcutArgumentPrefix, StringComparison.Ordinal))
+            return IsConfigArgument(link.Arguments[ShortcutArgumentPrefix.Length..], link.WorkingDirectory) &&
+                !SafePath.FileSystemComparer.Equals(link.Arguments, arguments);
+        if (link.Arguments.StartsWith(LegacyShortcutArgumentPrefix, StringComparison.Ordinal))
+            return IsConfigArgument(link.Arguments[LegacyShortcutArgumentPrefix.Length..], link.WorkingDirectory) &&
+                !SafePath.FileSystemComparer.Equals(link.Arguments, legacyArguments);
+        return false;
+    }
+
+    [SupportedOSPlatform("windows")]
     private static bool IsReplaceableLink(WindowsShellLink link, string executable, string arguments, string legacyArguments,
         string workingDirectory)
     {
@@ -419,28 +495,78 @@ public static class WindowsIntegration
             !Path.IsPathFullyQualified(link.TargetPath) ||
             !SafePath.FileSystemComparer.Equals(Path.GetFileName(link.TargetPath), Path.GetFileName(executable)))
             return false;
-        using var oldTarget = WindowsPortableStorage.OpenUpdateRegistration(link.TargetPath);
-        return SupportsConfigBoundShortcuts(link.TargetPath);
+        try
+        {
+            using var oldTarget = WindowsPortableStorage.OpenUpdateRegistration(link.TargetPath);
+            return SupportsConfigBoundShortcuts(link.TargetPath);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool HasIdenticalBackup(string path, SecurityIdentifier owner)
+    {
+        var folder = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return false;
+        string description, targetPath, arguments, workingDirectory;
+        using (var currentFile = WindowsPathLease.OpenBoundFile(path))
+        using (var current = new WindowsShellLink(path))
+        {
+            if (!owner.Equals(currentFile.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return false;
+            description = current.Description;
+            targetPath = current.TargetPath;
+            arguments = current.Arguments;
+            workingDirectory = current.WorkingDirectory;
+        }
+        var prefix = Path.GetFileNameWithoutExtension(path) + " - 이전 ";
+        foreach (var candidate in Directory.EnumerateFiles(folder, prefix + "*.lnk"))
+        {
+            if (LinkAttributes(candidate) is not { } attributes ||
+                (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
+            var matched = false;
+            _ = LinkFailure(() =>
+            {
+                using var file = WindowsPathLease.OpenBoundFile(candidate);
+                if (!owner.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return;
+                using var existing = new WindowsShellLink(candidate);
+                matched = existing.Description == description &&
+                    SafePath.FileSystemComparer.Equals(existing.TargetPath, targetPath) &&
+                    SafePath.FileSystemComparer.Equals(existing.Arguments, arguments) &&
+                    SafePath.FileSystemComparer.Equals(existing.WorkingDirectory, workingDirectory);
+            });
+            if (matched) return true;
+        }
+        return false;
     }
 
     [SupportedOSPlatform("windows")]
     private static void SaveRegisteredLauncherLink(string path, string executable, string arguments,
         string workingDirectory, string? legacyArguments = null, Action<string>? backedUp = null)
     {
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User!;
         string? backup = null;
+        var replaceWithoutNewBackup = false;
         try
         {
             if (ReadRegisteredLink(path, executable, arguments, workingDirectory)) return;
         }
         catch (ShortcutConflictException) when (legacyArguments is not null)
         {
-            backup = Path.Combine(Path.GetDirectoryName(path)!,
-                $"{Path.GetFileNameWithoutExtension(path)} - 이전 {Guid.NewGuid():N}.lnk");
+            if (HasIdenticalBackup(path, owner))
+                replaceWithoutNewBackup = true;
+            else
+                backup = Path.Combine(Path.GetDirectoryName(path)!,
+                    $"{Path.GetFileNameWithoutExtension(path)} - 이전 {Guid.NewGuid():N}.lnk");
         }
 
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, $"{TemporaryShortcutPrefix}{Guid.NewGuid():N}.lnk");
-        using var identity = WindowsIdentity.GetCurrent();
-        var owner = identity.User!;
+        var replacedTemporary = replaceWithoutNewBackup
+            ? Path.Combine(Path.GetDirectoryName(path)!, $"{TemporaryShortcutPrefix}{Guid.NewGuid():N}.lnk")
+            : null;
         try
         {
             using (var shortcut = new WindowsShellLink())
@@ -458,21 +584,27 @@ public static class WindowsIntegration
                     SafePath.FileSystemComparer.Equals(link.WorkingDirectory, workingDirectory),
                     requiredOwner: null, newOwner: owner, file =>
                     {
-                        if (backup is not null)
+                        var displaced = backup ?? replacedTemporary;
+                        if (displaced is not null)
                         {
                             if (!ChangeVerifiedLink(path,
                                     link => IsReplaceableLink(link, executable, arguments, legacyArguments!, workingDirectory),
-                                    owner, null, original => WindowsPathLease.PublishVerifiedFile(original, backup)))
+                                    owner, null, original => WindowsPathLease.PublishVerifiedFile(original, displaced)))
                                 throw new ShortcutConflictException("shortcut-conflict");
-                            backedUp?.Invoke(backup);
+                            if (backup is not null) backedUp?.Invoke(backup);
                         }
                         try { WindowsPathLease.PublishVerifiedFile(file, path); }
-                        catch (IOException) when (backup is not null)
+                        catch (IOException) when (displaced is not null)
                         {
-                            _ = LinkFailure(() => ChangeVerifiedLink(backup,
+                            _ = LinkFailure(() => ChangeVerifiedLink(displaced,
                                 link => IsReplaceableLink(link, executable, arguments, legacyArguments!, workingDirectory),
                                 owner, null, original => WindowsPathLease.PublishVerifiedFile(original, path)));
                             throw;
+                        }
+                        if (replacedTemporary is not null)
+                        {
+                            _ = LinkFailure(() => DeleteVerifiedLink(replacedTemporary, owner,
+                                link => IsReplaceableLink(link, executable, arguments, legacyArguments!, workingDirectory)));
                         }
                     }))
                 throw new IOException("The staged launcher shortcut changed before publication.");
@@ -482,6 +614,9 @@ public static class WindowsIntegration
         finally
         {
             _ = LinkFailure(() => RemoveOwnedTemporaryLink(temporary, executable, owner));
+            if (replacedTemporary is not null)
+                _ = LinkFailure(() => DeleteVerifiedLink(replacedTemporary, owner,
+                    link => IsReplaceableLink(link, executable, arguments, legacyArguments!, workingDirectory)));
         }
 
     }
