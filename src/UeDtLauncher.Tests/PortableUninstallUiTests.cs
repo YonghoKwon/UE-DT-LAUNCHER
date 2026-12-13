@@ -589,100 +589,233 @@ public sealed class PortableUninstallUiTests
     }
 
     [AvaloniaFact]
-    public void SettingsUninstallDialogForwardsExitCallbackAndLiveWorkStateThroughResultRetry()
+    public async Task SettingsUninstallDialogForwardsExitCallbackAndLiveWorkStateThroughResultRetry()
     {
         if (!OperatingSystem.IsWindows()) return;
-        var temp = Path.Combine(Path.GetTempPath(), "uedt-r12-4b-settings-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temp);
-        var cfgPath = Path.Combine(temp, "launcher.config.json");
-        File.WriteAllText(cfgPath, "{}");
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var prefs = new LauncherUiPreferences();
+        var isWorking = false;
+        var settingsExited = false;
+        var attempt = 0;
+        Window? resultWindow = null;
+        Window? retryWindow = null;
+
+        static T FindById<T>(Window w, string id) where T : Control =>
+            w.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetAutomationId(c) == id);
+
+        static T? TryFindById<T>(Window w, string id) where T : Control =>
+            w.GetVisualDescendants().OfType<T>().SingleOrDefault(c => AutomationProperties.GetAutomationId(c) == id);
+
+        static void PumpUntil(Func<bool> condition, int timeoutMs = 10_000)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (!condition() && DateTime.UtcNow < deadline)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(20);
+            }
+        }
+
+        const string workBlockMessage = "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요.";
+        Func<string?> extraBlock = () => isWorking ? workBlockMessage : null;
+        Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome> executor = (plan, _) =>
+        {
+            attempt++;
+            if (attempt == 1)
+                return new(Program.UninstallRefused, "시작 거부", plan.Configuration, plan.Executable,
+                    plan.PcName, [], [], [], null, null, null, "첫 인계 실패");
+            return new(Program.UninstallHandedOff, "진행 중", plan.Configuration, plan.Executable,
+                plan.PcName, [], [], [], null, null, null, null);
+        };
+
+        // readerOverride is null so PortableUninstallUi uses the real ReadSnapshot path with extraBlockProvider
+        var dialog = MainWindow.CreateSettingsUninstallDialog(
+            fixture.Configuration, fixture.Executable, null, prefs,
+            extraBlockProvider: extraBlock,
+            onHandedOff: () => settingsExited = true,
+            readerOverride: null,
+            executorOverride: executor,
+            confirmOverride: (_, _, _, _) => Task.FromResult(true),
+            onResultWindowCreated: w => resultWindow = w,
+            onRetryWindowCreated: w => retryWindow = w,
+            windowsAccount: fixture.Account);
+        dialog.Show();
         try
         {
-            var prefs = new LauncherUiPreferences();
-            var isWorking = false;
-            var settingsExited = false;
-            var attempt = 0;
-            Window? resultWindow = null;
-            Window? retryWindow = null;
+            var removeBtn = FindById<Button>(dialog, "uninstall-confirm");
+            PumpUntil(() => removeBtn.IsEnabled);
+            Assert.True(removeBtn.IsEnabled);
+            removeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => resultWindow is not null);
+            Assert.NotNull(resultWindow);
 
-            static T FindById<T>(Window w, string id) where T : Control =>
-                w.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetAutomationId(c) == id);
+            // Start work before clicking Retry -> Retry window must show the forwarded work block banner and disable remove
+            isWorking = true;
+            var retryBtn = FindById<Button>(resultWindow!, "uninstall-result-retry");
+            retryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => retryWindow is not null);
+            Assert.NotNull(retryWindow);
 
-            static void PumpUntil(Func<bool> condition, int timeoutMs = 5000)
-            {
-                var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-                while (!condition() && DateTime.UtcNow < deadline)
-                {
-                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                    Thread.Sleep(20);
-                }
-            }
+            var retryRemoveBtn = FindById<Button>(retryWindow!, "uninstall-confirm");
+            var recheckBtn = FindById<Button>(retryWindow!, "uninstall-recheck");
+            PumpUntil(() => TryFindById<TextBox>(retryWindow!, "uninstall-blocks")?.Text?.Contains(workBlockMessage, StringComparison.Ordinal) == true);
+            var blocksBox = TryFindById<TextBox>(retryWindow!, "uninstall-blocks");
+            Assert.NotNull(blocksBox);
+            Assert.Contains(workBlockMessage, blocksBox!.Text);
+            Assert.False(retryRemoveBtn.IsEnabled);
 
-            Func<string?> extraBlock = () => isWorking ? "설치 또는 업데이트 작업이 진행 중입니다." : null;
-            Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot> reader = (_, _) =>
-            {
-                var block = extraBlock();
-                return new(new(cfgPath, Path.Combine(temp, "UeDtLauncher.exe"), "SETTINGS-PC", new(false, false),
-                    [new(cfgPath, "선택한 등록 설정", 20, true)],
-                    block is null ? [] : [block], "settings-flow"), null, null);
-            };
-            Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome> executor = (plan, _) =>
-            {
-                attempt++;
-                if (attempt == 1)
-                    return new(Program.UninstallRefused, "시작 거부", plan.Configuration, plan.Executable,
-                        plan.PcName, [], [], [], null, null, null, "첫 인계 실패");
-                return new(Program.UninstallHandedOff, "진행 중", plan.Configuration, plan.Executable,
-                    plan.PcName, [], [], [], null, null, null, null);
-            };
+            // Finish work -> Recheck -> block clears, remove enables, handoff succeeds -> Settings exit callback fires!
+            isWorking = false;
+            recheckBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => retryRemoveBtn.IsEnabled && TryFindById<TextBox>(retryWindow!, "uninstall-blocks") is null);
+            Assert.True(retryRemoveBtn.IsEnabled);
+            Assert.Null(TryFindById<TextBox>(retryWindow!, "uninstall-blocks"));
 
-            var dialog = MainWindow.CreateSettingsUninstallDialog(
-                cfgPath, Path.Combine(temp, "UeDtLauncher.exe"), null, prefs,
-                extraBlockProvider: extraBlock,
-                onHandedOff: () => settingsExited = true,
-                readerOverride: reader,
-                executorOverride: executor,
-                confirmOverride: (_, _, _, _) => Task.FromResult(true),
-                onResultWindowCreated: w => resultWindow = w,
-                onRetryWindowCreated: w => retryWindow = w);
-            dialog.Show();
-            try
-            {
-                var removeBtn = FindById<Button>(dialog, "uninstall-confirm");
-                PumpUntil(() => removeBtn.IsEnabled);
-                removeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                PumpUntil(() => resultWindow is not null);
-
-                // Start work before clicking Retry -> Retry window must see live blocked state via forwarded extraBlockProvider
-                isWorking = true;
-                var retryBtn = FindById<Button>(resultWindow!, "uninstall-result-retry");
-                retryBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                PumpUntil(() => retryWindow is not null);
-
-                var retryRemoveBtn = FindById<Button>(retryWindow!, "uninstall-confirm");
-                var recheckBtn = FindById<Button>(retryWindow!, "uninstall-recheck");
-                PumpUntil(() => recheckBtn.IsEnabled);
-                Assert.False(retryRemoveBtn.IsEnabled);
-
-                // Finish work -> Recheck -> Retry handoff succeeds -> Settings exit callback fires!
-                isWorking = false;
-                recheckBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                PumpUntil(() => retryRemoveBtn.IsEnabled);
-                retryRemoveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                PumpUntil(() => settingsExited);
-                Assert.True(settingsExited);
-            }
-            finally
-            {
-                if (dialog.IsVisible) dialog.Close();
-                if (resultWindow?.IsVisible == true) resultWindow.Close();
-                if (retryWindow?.IsVisible == true) retryWindow.Close();
-            }
+            retryRemoveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => settingsExited);
+            Assert.True(settingsExited);
         }
         finally
         {
-            if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true);
+            if (dialog.IsVisible) dialog.Close();
+            if (resultWindow?.IsVisible == true) resultWindow.Close();
+            if (retryWindow?.IsVisible == true) retryWindow.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task ActiveSlotBootstrapExecutableDoesNotDeadlockOnAvaloniaUiThread()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Assert.NotNull(SynchronizationContext.Current);
+        using var fixture = new PortableUninstallTests.Fixture();
+        await fixture.Register();
+        var slotExe = CreateRecordedActiveSlot(fixture.Launcher, "1.2.2");
+
+        // 1. Direct shared helper call on Avalonia UI thread must not deadlock
+        var resolved = LauncherSlotPaths.BootstrapExecutable(slotExe);
+        Assert.Equal(fixture.Executable, resolved, SafePath.FileSystemComparer);
+
+        // 2. Settings button async opener with real recorded active slot opens within timeout,
+        //    handles owner-close during background resolution, and shows failure message on error.
+        var owner = new Window { Title = "설정" };
+        var button = new Button { Content = "런처 제거..." };
+        var feedback = new TextBlock { IsVisible = false };
+        owner.Show();
+        Window? opened = null;
+        try
+        {
+            opened = await MainWindow.OpenPortableUninstallDialogAsync(
+                owner, button, feedback, fixture.Configuration, slotExe, new LauncherUiPreferences(),
+                () => null, () => { }, windowsAccount: fixture.Account).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.NotNull(opened);
+            Assert.True(button.IsEnabled);
+            Assert.False(feedback.IsVisible);
+
+            // Failure shows error feedback and re-enables button
+            var failed = await MainWindow.OpenPortableUninstallDialogAsync(
+                owner, button, feedback, fixture.Configuration, slotExe, new LauncherUiPreferences(),
+                () => null, () => { },
+                resolveExecutable: _ => throw new IOException("디스크 접근 오류")).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(failed);
+            Assert.True(button.IsEnabled);
+            Assert.True(feedback.IsVisible);
+            Assert.Contains("디스크 접근 오류", feedback.Text);
+
+            // Owner closed while background resolution is running -> returns null safely
+            var gate = new ManualResetEventSlim(false);
+            var pending = MainWindow.OpenPortableUninstallDialogAsync(
+                owner, button, feedback, fixture.Configuration, slotExe, new LauncherUiPreferences(),
+                () => null, () => { },
+                resolveExecutable: _ => { gate.Wait(TimeSpan.FromSeconds(5)); return fixture.Executable; });
+            Assert.False(button.IsEnabled);
+            owner.Close();
+            gate.Set();
+            var cancelledByClose = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(cancelledByClose);
+        }
+        finally
+        {
+            if (opened?.IsVisible == true) opened.Close();
+            if (owner.IsVisible) owner.Close();
+        }
+    }
+
+    private static string CreateRecordedActiveSlot(string launcherRoot, string version)
+    {
+        var commit = new string('a', 40);
+        var fullVersion = $"{version}+{commit}";
+        var buildBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            version,
+            commit,
+            general = fullVersion,
+            developer = fullVersion
+        }, JsonFiles.Options));
+        var exeBytes = new byte[256 * 1024];
+        var devBytes = new byte[256 * 1024];
+        Random.Shared.NextBytes(exeBytes);
+        Random.Shared.NextBytes(devBytes);
+
+        var manifest = new LauncherManifest
+        {
+            AppId = "ue-dt-launcher",
+            Version = version,
+            Platform = "windows-x64",
+            Channel = "stable",
+            EntryPoint = "UeDtLauncher.exe",
+            Files =
+            [
+                new()
+                {
+                    Path = "UeDtLauncher.exe",
+                    Sha256 = Convert.ToHexString(SHA256.HashData(exeBytes)).ToLowerInvariant(),
+                    Size = exeBytes.Length
+                },
+                new()
+                {
+                    Path = "UeDtLauncher.Developer.exe",
+                    Sha256 = Convert.ToHexString(SHA256.HashData(devBytes)).ToLowerInvariant(),
+                    Size = devBytes.Length
+                },
+                new()
+                {
+                    Path = "launcher-build.json",
+                    Sha256 = Convert.ToHexString(SHA256.HashData(buildBytes)).ToLowerInvariant(),
+                    Size = buildBytes.Length
+                }
+            ]
+        };
+        var manifestBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(manifest, JsonFiles.Options));
+        var manifestHash = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
+
+        var slotDir = Path.Combine(launcherRoot, "launcher-versions", $"{version}-{manifestHash}");
+        Directory.CreateDirectory(slotDir);
+        var slotExe = Path.Combine(slotDir, "UeDtLauncher.exe");
+        File.WriteAllBytes(slotExe, exeBytes);
+        File.WriteAllBytes(Path.Combine(slotDir, "UeDtLauncher.Developer.exe"), devBytes);
+        File.WriteAllBytes(Path.Combine(slotDir, "launcher-build.json"), buildBytes);
+        File.WriteAllBytes(Path.Combine(slotDir, "manifest.json"), manifestBytes);
+        File.WriteAllText(Path.Combine(slotDir, "manifest.sig"), "test-signature");
+
+        var stateDir = Path.Combine(launcherRoot, "launcher-update-state");
+        Directory.CreateDirectory(stateDir);
+        var attempt = Guid.NewGuid().ToString("N");
+        var slotObj = new { version, manifestHash, origin = "http://127.0.0.1:1" };
+        File.WriteAllText(Path.Combine(stateDir, "general.json"), JsonSerializer.Serialize(new
+        {
+            schema = 1,
+            active = slotObj,
+            acceptedAttempt = attempt
+        }, JsonFiles.Options));
+        File.WriteAllText(Path.Combine(stateDir, attempt + ".confirmed"), JsonSerializer.Serialize(new
+        {
+            attempt,
+            slot = slotObj,
+            pid = Environment.ProcessId
+        }, JsonFiles.Options));
+        return slotExe;
     }
 
     [Fact]
@@ -767,13 +900,15 @@ public sealed class PortableUninstallUiTests
             File.Copy(scriptSource, copiedCmd);
 
             // 1. Missing EXE prints full quoted path + next steps, keeps stderr empty, and exits 1
-            using (var missing = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c \"\"{copiedCmd}\"\"")
+            // Use /u (UTF-16LE stdout) so Korean directory names are preserved even on English CP437 CI runners.
+            using (var missing = Process.Start(new ProcessStartInfo("cmd.exe", $"/u /d /c \"\"{copiedCmd}\"\"")
             {
                 WorkingDirectory = trickyDir,
                 UseShellExecute = false,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.Unicode,
                 CreateNoWindow = true
             })!)
             {
@@ -994,21 +1129,106 @@ public sealed class PortableUninstallUiTests
         await fixture.Register();
         var layout = await fixture.ConfigureSimpleApp("fixture-pc");
         fixture.InstallSimpleApp(layout, "1.0.0");
-        // Add real doctor log & general log inside profile
+        // Add real doctor log & verify log inside profile
         await fixture.AddDiagnosis("fixture-pc");
         await fixture.AddVerifyLog("fixture-pc");
 
-        var plan = new PortableUninstall(fixture.Configuration, fixture.Executable, new(RemoveApps: true, RemoveSupportLogs: true), fixture.Account)
-            .Read(CancellationToken.None);
-        var apps = InstalledAppInventory.Read(fixture.Configuration, CancellationToken.None);
-        var summary = PortableUninstallSession.Summarize(plan, apps);
-        var removeMap = summary.RemoveCategories.ToDictionary(c => c.Label, c => c.Count);
+        // Add real launcher transfer cache (PortableUninstallRegistrationFiles.cs:259,277)
+        Directory.CreateDirectory(Path.Combine(fixture.Launcher, "launcher-update-state"));
+        var transferDigest = new string('a', 64);
+        var transferDir = Path.Combine(fixture.Launcher, "staging", "launcher", "transfer-windows-x64-general", transferDigest);
+        Directory.CreateDirectory(transferDir);
+        var transferManifest = Path.Combine(transferDir, "manifest.json");
+        File.WriteAllText(transferManifest, "{}");
 
-        Assert.True(removeMap.GetValueOrDefault("런처 파일") >= 1);
-        Assert.True(removeMap.GetValueOrDefault("등록 설정·키") >= 2);
-        Assert.True(removeMap.GetValueOrDefault("로그·임시 파일") >= 2);
-        Assert.True(removeMap.GetValueOrDefault("3D 앱") >= 2);
-        Assert.True(removeMap.GetValueOrDefault("비어 있으면 지울 폴더") >= 1);
+        // Add real 3D app resume cache (.partial + resume.json, PortableUninstall.cs:325-349)
+        // Use a short private state root so the 3x64-hex resume-cache path stays below Windows MAX_PATH (260).
+        var shortRoot = Path.Combine(Path.GetPathRoot(fixture.Path)!, "u" + Guid.NewGuid().ToString("N")[..3]);
+        var shortInfo = Directory.CreateDirectory(shortRoot);
+        var acl = shortInfo.GetAccessControl();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        var currentUser = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+        acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+            currentUser, System.Security.AccessControl.FileSystemRights.FullControl,
+            System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
+            System.Security.AccessControl.PropagationFlags.None,
+            System.Security.AccessControl.AccessControlType.Allow));
+        shortInfo.SetAccessControl(acl);
+        try
+        {
+            var cfg = await JsonFiles.ReadAsync<LauncherConfig>(fixture.Configuration, CancellationToken.None);
+            cfg.ProjectId = "a";
+            cfg.StateRootDir = shortRoot;
+            cfg.InstallDir = Path.Combine(shortRoot, "i");
+            await JsonFiles.WriteAsync(fixture.Configuration, cfg);
+
+            var shortAppDir = Directory.CreateDirectory(Path.Combine(cfg.InstallDir, "a", "prod", "stable", "1.0.0", "windows-x64")).FullName;
+            var shortMeta = Directory.CreateDirectory(Path.Combine(shortRoot, "a", "prod", "stable", "1.0.0", "windows-x64")).FullName;
+            var shortExe = Path.Combine(shortAppDir, "a.exe");
+            File.WriteAllText(shortExe, "app");
+            var shortManifest = new LauncherManifest
+            {
+                AppId = "a", Version = "1.0.0", Platform = "windows-x64", Channel = "stable", EntryPoint = "a.exe",
+                Files = [new() { Path = "a.exe", Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(shortExe))), Size = new FileInfo(shortExe).Length }]
+            };
+            var shortManifestPath = Path.Combine(shortMeta, "installed-manifest.json");
+            await JsonFiles.WriteAsync(shortManifestPath, shortManifest);
+            await JsonFiles.WriteAsync(Path.Combine(shortMeta, "install-state.json"), new InstallState
+            {
+                Version = "1.0.0", Platform = "windows-x64", Channel = "stable", Environment = "prod",
+                ManifestSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(shortManifestPath)))
+            });
+
+            var release = new ReleaseSelection("a", "prod", "stable", "windows-x64", "1.0.0");
+            var owner = RuntimeIdentities.Current().Owner;
+            var resumeDigest = new string('b', 64);
+            var resumeDir = Path.Combine(shortMeta, "resume-cache", "v3",
+                ResumeCache.Digest(owner + "\0" + release.ReleaseId), resumeDigest);
+            Directory.CreateDirectory(resumeDir);
+            var resumeRecord = Path.Combine(resumeDir, "resume.json");
+            File.WriteAllText(resumeRecord, JsonSerializer.Serialize(
+                new ResumeRecord(3, release.ReleaseId, resumeDigest, owner, "", 1024), JsonFiles.Options));
+            var resumePartial = Path.Combine(resumeDir, new string('c', 64) + ".partial");
+            File.WriteAllText(resumePartial, "partial-data");
+
+            // Add real Windows desktop shortcut (PortableUninstall.cs:82)
+            var desktopDir = Path.Combine(fixture.Path, "desktop");
+            Directory.CreateDirectory(desktopDir);
+            var shortcutPath = Path.Combine(desktopDir, "DT Launcher.lnk");
+            using (var link = new WindowsShellLink
+            {
+                TargetPath = fixture.Executable,
+                WorkingDirectory = Path.GetDirectoryName(fixture.Configuration)!,
+                Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(fixture.Configuration),
+                Description = "UE-DT Launcher per-user shortcut"
+            })
+            {
+                link.Save(shortcutPath);
+            }
+
+            var account = fixture.Account with { Desktop = desktopDir };
+            var plan = new PortableUninstall(fixture.Configuration, fixture.Executable, new(RemoveApps: true, RemoveSupportLogs: true), account)
+                .Read(CancellationToken.None);
+            Assert.Contains(plan.Entries, e => e.Remove && SafePath.FileSystemComparer.Equals(e.Path, transferManifest) && e.Reason.Contains("전송 캐시"));
+            Assert.Contains(plan.Entries, e => e.Remove && SafePath.FileSystemComparer.Equals(e.Path, resumePartial) && e.Reason.Contains("이어받기 파일"));
+            Assert.Contains(plan.Entries, e => e.Remove && SafePath.FileSystemComparer.Equals(e.Path, resumeRecord) && e.Reason.Contains("이어받기 기록"));
+            Assert.Contains(plan.Entries, e => e.Remove && SafePath.FileSystemComparer.Equals(e.Path, shortcutPath) && e.Reason.Contains("바로가기"));
+
+            var apps = InstalledAppInventory.Read(fixture.Configuration, CancellationToken.None);
+            var summary = PortableUninstallSession.Summarize(plan, apps);
+            var removeMap = summary.RemoveCategories.ToDictionary(c => c.Label, c => c.Count);
+
+            Assert.True(removeMap.GetValueOrDefault("런처 파일") >= 1);
+            Assert.True(removeMap.GetValueOrDefault("등록 설정·키") >= 2);
+            Assert.True(removeMap.GetValueOrDefault("로그·임시 파일") >= 5); // transfer cache + resume partial + resume record + doctor + verify
+            Assert.Equal(1, removeMap.GetValueOrDefault("바로가기"));
+            Assert.True(removeMap.GetValueOrDefault("3D 앱") >= 2);
+            Assert.True(removeMap.GetValueOrDefault("비어 있으면 지울 폴더") >= 1);
+        }
+        finally
+        {
+            if (Directory.Exists(shortRoot)) Directory.Delete(shortRoot, recursive: true);
+        }
     }
 
     [Fact]

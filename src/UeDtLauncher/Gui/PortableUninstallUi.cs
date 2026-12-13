@@ -66,7 +66,8 @@ internal static class PortableUninstallUi
         Action onHandedOff, Action<PortableUninstall.UninstallOutcome> onCompletedOutcome,
         Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot>? readerOverride = null,
         Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
-        Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null)
+        Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null,
+        WindowsUninstallAccount? windowsAccount = null)
     {
         var scale = preferences.TextScale;
         var dark = LauncherBuildInfo.Edition == LauncherEdition.Developer || preferences.HighContrast;
@@ -74,7 +75,7 @@ internal static class PortableUninstallUi
         var session = new PortableUninstallSession(
             readerOverride ?? ((options, token) =>
                 PortableUninstallSession.ReadSnapshot(configuration, executable, options, token,
-                    runningExecutable: runningExecutable, extraBlockProvider: extraBlockProvider)),
+                    windowsAccount: windowsAccount, runningExecutable: runningExecutable, extraBlockProvider: extraBlockProvider)),
             executorOverride ?? ((plan, token) =>
                 PortableUninstall.StartFromGui(plan, token, currentHelperDirectory: currentHelperDirectory)));
 
@@ -415,6 +416,7 @@ internal static class PortableUninstallUi
         var scrollBody = new StackPanel
         {
             Spacing = LauncherVisualTokens.SpaceMd,
+            Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceMd, 0),
             Children =
             {
                 Text("런처 제거", LauncherVisualTokens.FontSection, true),
@@ -560,7 +562,8 @@ internal static class PortableUninstallUi
         Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
         Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null,
         Action<Window>? onRetryWindowCreated = null,
-        Action<Window>? onResultWindowCreated = null)
+        Action<Window>? onResultWindowCreated = null,
+        WindowsUninstallAccount? windowsAccount = null)
     {
         var scale = preferences.TextScale;
         var dark = LauncherBuildInfo.Edition == LauncherEdition.Developer || preferences.HighContrast;
@@ -624,7 +627,7 @@ internal static class PortableUninstallUi
                 {
                     var nextWindow = CreateResultWindow(null, next, launch: null, preferences,
                         onRetryHandedOff, extraBlockProvider, readerOverride, executorOverride, confirmOverride,
-                        onRetryWindowCreated, onResultWindowCreated);
+                        onRetryWindowCreated, onResultWindowCreated, windowsAccount);
                     onResultWindowCreated?.Invoke(nextWindow);
                     nextWindow.Show();
                 }
@@ -645,7 +648,8 @@ internal static class PortableUninstallUi
                 onCompletedOutcome: ShowNext,
                 readerOverride: readerOverride,
                 executorOverride: executorOverride,
-                confirmOverride: confirmOverride);
+                confirmOverride: confirmOverride,
+                windowsAccount: windowsAccount);
             onRetryWindowCreated?.Invoke(retryWindow);
             if (desktop is not null) desktop.MainWindow = retryWindow;
             retryWindow.Show();
@@ -784,6 +788,7 @@ internal static class PortableUninstallUi
             Content = new StackPanel
             {
                 Spacing = LauncherVisualTokens.SpaceMd,
+                Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceMd, 0),
                 Children = { titleText, progress, body }
             }
         };

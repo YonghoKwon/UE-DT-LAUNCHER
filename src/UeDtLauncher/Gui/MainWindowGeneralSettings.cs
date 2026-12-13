@@ -246,31 +246,80 @@ public sealed partial class MainWindow
         if (!OperatingSystem.IsWindows() || _config.IsManagedDeployment ||
             LauncherUpdateStartup.IsManagedRoot(LauncherUpdateStartup.BaseDirectory))
             return null;
-        var button = EnterpriseButton("런처 제거...", "settings-uninstall", (_, _) => ShowPortableUninstallDialog(owner()), tracked: false);
+        var feedback = Muted("", LauncherVisualTokens.FontCaption);
+        feedback.IsVisible = false;
+        Button? button = null;
+        button = EnterpriseButton("런처 제거...", "settings-uninstall", async (_, _) =>
+        {
+            if (!OperatingSystem.IsWindows() || button is null) return;
+            var dialog = await OpenPortableUninstallDialogAsync(
+                owner(), button, feedback, ConfigPath, Environment.ProcessPath, _preferences,
+                () => _running ? "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요." : null,
+                () =>
+                {
+                    if (owner().IsVisible) owner().Close();
+                    ForceExitForUninstall();
+                },
+                isHostClosed: () => _windowClosed || _exitingFromTray);
+            if (dialog is not null && owner().IsVisible) _ = dialog.ShowDialog(owner());
+        }, tracked: false);
         var card = DialogCard(SettingsPanel(
             Txt("런처 제거", LauncherVisualTokens.FontBody, true),
             Muted("이 PC에 등록된 런처와 관련 파일을 한 번에 제거합니다. 3D 앱과 확인·지원 로그는 기본으로 남깁니다.", LauncherVisualTokens.FontCaption),
-            button));
+            button,
+            feedback));
         card.Margin = new Thickness(0, LauncherVisualTokens.SpaceXl, 0, 0);
         return card;
     }
 
-    private void ShowPortableUninstallDialog(Window owner)
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static async Task<Window?> OpenPortableUninstallDialogAsync(
+        Window owner, Button triggerButton, TextBlock feedback,
+        string configPath, string? running, LauncherUiPreferences preferences,
+        Func<string?> extraBlockProvider, Action onHandedOff,
+        Func<bool>? isHostClosed = null,
+        Func<string?, string>? resolveExecutable = null,
+        Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot>? readerOverride = null,
+        Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
+        Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null,
+        WindowsUninstallAccount? windowsAccount = null)
     {
-        if (!OperatingSystem.IsWindows()) return;
-        var running = Environment.ProcessPath;
-        var executable = running is null
-            ? Path.Combine(LauncherUpdateStartup.BaseDirectory, LauncherBuildInfo.Edition == LauncherEdition.Developer ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.exe")
-            : LauncherSlotPaths.BootstrapExecutable(running);
-        var dialog = CreateSettingsUninstallDialog(
-            ConfigPath, executable, running, _preferences,
-            () => _running ? "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요." : null,
-            () =>
+        if (!triggerButton.IsEnabled) return null;
+        triggerButton.IsEnabled = false;
+        feedback.Text = "설치 정보를 확인하는 중입니다...";
+        feedback.IsVisible = true;
+        try
+        {
+            var resolver = resolveExecutable ?? (path => path is null
+                ? Path.Combine(LauncherUpdateStartup.BaseDirectory,
+                    LauncherBuildInfo.Edition == LauncherEdition.Developer ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.exe")
+                : LauncherSlotPaths.BootstrapExecutable(path));
+            var executable = await Task.Run(() => resolver(running));
+            if (!owner.IsVisible || isHostClosed?.Invoke() == true) return null;
+            feedback.Text = "";
+            feedback.IsVisible = false;
+            return CreateSettingsUninstallDialog(
+                configPath, executable, running, preferences,
+                extraBlockProvider, onHandedOff,
+                readerOverride: readerOverride,
+                executorOverride: executorOverride,
+                confirmOverride: confirmOverride,
+                windowsAccount: windowsAccount);
+        }
+        catch (Exception error)
+        {
+            if (owner.IsVisible && isHostClosed?.Invoke() != true)
             {
-                if (owner.IsVisible) owner.Close();
-                ForceExitForUninstall();
-            });
-        _ = dialog.ShowDialog(owner);
+                feedback.Text = "설치 정보를 확인하지 못했습니다: " + error.Message;
+                feedback.IsVisible = true;
+            }
+            return null;
+        }
+        finally
+        {
+            if (owner.IsVisible && isHostClosed?.Invoke() != true)
+                triggerButton.IsEnabled = true;
+        }
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -280,7 +329,8 @@ public sealed partial class MainWindow
         Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
         Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null,
         Action<Window>? onResultWindowCreated = null,
-        Action<Window>? onRetryWindowCreated = null) =>
+        Action<Window>? onRetryWindowCreated = null,
+        WindowsUninstallAccount? windowsAccount = null) =>
         PortableUninstallUi.CreateConfirmationWindow(
             configPath, executable, running, preferences,
             extraBlockProvider: extraBlockProvider,
@@ -291,13 +341,15 @@ public sealed partial class MainWindow
                 var resultWindow = PortableUninstallUi.CreateResultWindow(null, outcome, launch: null, preferences,
                     onRetryHandedOff: onHandedOff, extraBlockProvider: extraBlockProvider,
                     readerOverride: readerOverride, executorOverride: executorOverride,
-                    confirmOverride: confirmOverride, onRetryWindowCreated: onRetryWindowCreated);
+                    confirmOverride: confirmOverride, onRetryWindowCreated: onRetryWindowCreated,
+                    windowsAccount: windowsAccount);
                 onResultWindowCreated?.Invoke(resultWindow);
                 resultWindow.Show();
             },
             readerOverride: readerOverride,
             executorOverride: executorOverride,
-            confirmOverride: confirmOverride);
+            confirmOverride: confirmOverride,
+            windowsAccount: windowsAccount);
 
     private bool CanCleanFromSettings => !_config.IsManagedDeployment && _configurationError is null &&
         !_running && HasProject && !_readOnlyRecoveryFollowUp &&
