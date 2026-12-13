@@ -359,13 +359,14 @@ internal sealed class PortableUninstallSession(
     private static string ClassifyRemove(UninstallEntry entry)
     {
         var reason = entry.Reason;
+        if (reason.Contains("로그", StringComparison.Ordinal) || reason.Contains("캐시", StringComparison.Ordinal) ||
+            reason.Contains("이어받기", StringComparison.Ordinal) || reason.Contains("임시", StringComparison.Ordinal) ||
+            reason.Contains("진단", StringComparison.Ordinal))
+            return "로그·임시 파일";
         if (reason.Contains("3D 앱", StringComparison.Ordinal) || reason.Contains("설치 교체 기록", StringComparison.Ordinal))
             return "3D 앱";
         if (reason.Contains("바로가기", StringComparison.Ordinal))
             return "바로가기";
-        if (reason.Contains("로그", StringComparison.Ordinal) || reason.Contains("캐시", StringComparison.Ordinal) ||
-            reason.Contains("임시", StringComparison.Ordinal) || reason.Contains("진단", StringComparison.Ordinal))
-            return "로그·임시 파일";
         if (reason.Contains("등록", StringComparison.Ordinal) || reason.Contains("장치 키", StringComparison.Ordinal) ||
             reason.Contains("공개키", StringComparison.Ordinal) || reason.Contains("처음 설정", StringComparison.Ordinal) ||
             reason.Contains("잠금", StringComparison.Ordinal))

@@ -57,9 +57,11 @@ internal sealed partial class PortableUninstall
     internal static string[] CheckExternalLocks(UninstallPlan plan, bool skipSessionLocks)
     {
         var blocked = new List<string>();
-        foreach (var entry in plan.Entries.Where(e => e.Kind == "lock"))
+        var candidates = plan.LockPaths.Length > 0
+            ? plan.LockPaths
+            : plan.Entries.Where(e => e.Kind == "lock").Select(e => e.Path).ToArray();
+        foreach (var path in candidates)
         {
-            var path = entry.Path;
             if (skipSessionLocks && Path.GetFileName(path) is ("general.session.lock" or "developer.session.lock"))
                 continue;
             try
@@ -492,13 +494,20 @@ internal sealed partial class PortableUninstall
             }
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
-        if (File.Exists(helper) && !File.Exists(report))
+        if (File.Exists(helper))
         {
             try
             {
-                var failed = new Receipt("시작 거부", plan.Configuration, plan.Executable, [], [], [],
-                    privateDirectory, null, Reason: "임시 런처 시작 또는 결과 창 준비 실패", HelperSha256: running.Sha256);
-                WriteReceipt(report, failed, replace: false);
+                if (File.Exists(report))
+                {
+                    RecordWorkerRefusal(report, "임시 런처에 확정 신호를 전달하지 못했습니다.");
+                }
+                else
+                {
+                    var failed = new Receipt("시작 거부", plan.Configuration, plan.Executable, [], [], [],
+                        privateDirectory, null, Reason: "임시 런처 시작 또는 결과 창 준비 실패", HelperSha256: running.Sha256);
+                    WriteReceipt(report, failed, replace: false);
+                }
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
         }
@@ -569,7 +578,10 @@ internal sealed partial class PortableUninstall
                     {
                         pipe.WriteByte(1);
                         pipe.Flush();
-                        if (reader.Read() != 1) return false;
+                        using var commitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                        var commitBuf = new byte[1];
+                        if (pipe.ReadAsync(commitBuf, commitTimeout.Token).AsTask().GetAwaiter().GetResult() != 1 || commitBuf[0] != 1)
+                            return false;
                         committed = true;
                         committedReport = handoff.Report;
                         return true;

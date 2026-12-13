@@ -262,19 +262,22 @@ public sealed partial class MainWindow
         var executable = running is null
             ? Path.Combine(LauncherUpdateStartup.BaseDirectory, LauncherBuildInfo.Edition == LauncherEdition.Developer ? "UeDtLauncher.Developer.exe" : "UeDtLauncher.exe")
             : LauncherSlotPaths.BootstrapExecutable(running);
+        Func<string?> extraBlockProvider = () => _running ? "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요." : null;
+        void OnHandedOff()
+        {
+            if (owner.IsVisible) owner.Close();
+            ForceExitForUninstall();
+        }
         var dialog = PortableUninstallUi.CreateConfirmationWindow(
             ConfigPath, executable, running, _preferences,
-            extraBlockProvider: () => _running ? "설치 또는 업데이트 작업이 진행 중입니다. 작업이 끝난 뒤 다시 확인하세요." : null,
+            extraBlockProvider: extraBlockProvider,
             currentHelperDirectory: null,
-            onHandedOff: () =>
-            {
-                if (owner.IsVisible) owner.Close();
-                ForceExitForUninstall();
-            },
+            onHandedOff: OnHandedOff,
             onCompletedOutcome: outcome =>
             {
                 if (!OperatingSystem.IsWindows()) return;
-                var resultWindow = PortableUninstallUi.CreateResultWindow(null, outcome, launch: null, _preferences);
+                var resultWindow = PortableUninstallUi.CreateResultWindow(null, outcome, launch: null, _preferences,
+                    onRetryHandedOff: OnHandedOff, extraBlockProvider: extraBlockProvider);
                 resultWindow.Show();
             });
         _ = dialog.ShowDialog(owner);

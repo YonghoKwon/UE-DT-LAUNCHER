@@ -15,6 +15,7 @@ internal sealed record UninstallEntry(string Path, string Reason, long? Bytes, b
 internal sealed record UninstallPlan(string Configuration, string Executable, string PcName, UninstallOptions Options,
     UninstallEntry[] Entries, string[] Blocks, string Confirmation)
 {
+    [JsonIgnore] internal string[] LockPaths { get; init; } = [];
     public string ServerRegistration => "서버 등록은 남습니다. 등록 PC 이름을 운영 관리자에게 전달하세요.";
     public string? AppNotice => Options.RemoveApps
         ? "다른 위치에 따로 보관한 설정이나 다른 계정이 이 폴더를 쓰는지는 확인할 수 없습니다. 함께 쓰는 폴더라면 선택하지 마세요."
@@ -125,7 +126,7 @@ internal sealed partial class PortableUninstall(string configuration, string exe
         };
         var confirmation = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(recorded, JsonFiles.Options)));
         return new(configuration, executable, pcName ?? config.Security.CredentialName ?? Environment.MachineName,
-            options, sorted, blocks.ToArray(), confirmation);
+            options, sorted, blocks.ToArray(), confirmation) { LockPaths = lockPaths.Order(Paths).ToArray() };
     }
 
     private void ReadApplications(CancellationToken token)

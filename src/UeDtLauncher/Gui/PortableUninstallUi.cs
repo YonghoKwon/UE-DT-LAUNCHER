@@ -65,7 +65,8 @@ internal static class PortableUninstallUi
         LauncherUiPreferences preferences, Func<string?>? extraBlockProvider, string? currentHelperDirectory,
         Action onHandedOff, Action<PortableUninstall.UninstallOutcome> onCompletedOutcome,
         Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot>? readerOverride = null,
-        Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null)
+        Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
+        Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null)
     {
         var scale = preferences.TextScale;
         var dark = LauncherBuildInfo.Edition == LauncherEdition.Developer || preferences.HighContrast;
@@ -179,7 +180,8 @@ internal static class PortableUninstallUi
             {
                 if (!session.CanRemove || session.CurrentPlan is not { } current) return;
                 var summary = PortableUninstallSession.Summarize(current, session.CurrentApps);
-                if (!await ShowSecondConfirmationAsync(window, current, summary, preferences)) return;
+                var askConfirm = confirmOverride ?? ShowSecondConfirmationAsync;
+                if (!await askConfirm(window, current, summary, preferences)) return;
                 var outcome = await session.ConfirmAndExecuteAsync();
                 if (outcome is null) return;
                 if (outcome.ExitCode == Program.UninstallHandedOff)
@@ -552,7 +554,12 @@ internal static class PortableUninstallUi
     }
 
     internal static Window CreateResultWindow(IClassicDesktopStyleApplicationLifetime? desktop,
-        PortableUninstall.UninstallOutcome? initialOutcome, WorkerLaunch? launch, LauncherUiPreferences preferences)
+        PortableUninstall.UninstallOutcome? initialOutcome, WorkerLaunch? launch, LauncherUiPreferences preferences,
+        Action? onRetryHandedOff = null, Func<string?>? extraBlockProvider = null,
+        Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot>? readerOverride = null,
+        Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null,
+        Func<Window, UninstallPlan, UninstallSummary, LauncherUiPreferences, Task<bool>>? confirmOverride = null,
+        Action<Window>? onRetryWindowCreated = null)
     {
         var scale = preferences.TextScale;
         var dark = LauncherBuildInfo.Edition == LauncherEdition.Developer || preferences.HighContrast;
@@ -614,7 +621,8 @@ internal static class PortableUninstallUi
                 if (desktop is not null) ShowResultWindow(desktop, next, preferences);
                 else
                 {
-                    var nextWindow = CreateResultWindow(null, next, launch: null, preferences);
+                    var nextWindow = CreateResultWindow(null, next, launch: null, preferences,
+                        onRetryHandedOff, extraBlockProvider, readerOverride, executorOverride, confirmOverride, onRetryWindowCreated);
                     nextWindow.Show();
                 }
             }
@@ -623,10 +631,19 @@ internal static class PortableUninstallUi
                 currentOutcome.Executable,
                 runningExecutable: null,
                 preferences: preferences,
-                extraBlockProvider: null,
+                extraBlockProvider: extraBlockProvider,
                 currentHelperDirectory: currentOutcome.HelperDirectory,
-                onHandedOff: () => window.Close(),
-                onCompletedOutcome: ShowNext);
+                onHandedOff: () =>
+                {
+                    if (onRetryHandedOff is not null) onRetryHandedOff();
+                    else if (desktop is not null) desktop.Shutdown(Program.UninstallHandedOff);
+                    else if (window.IsVisible) window.Close();
+                },
+                onCompletedOutcome: ShowNext,
+                readerOverride: readerOverride,
+                executorOverride: executorOverride,
+                confirmOverride: confirmOverride);
+            onRetryWindowCreated?.Invoke(retryWindow);
             if (desktop is not null) desktop.MainWindow = retryWindow;
             retryWindow.Show();
             window.Close();

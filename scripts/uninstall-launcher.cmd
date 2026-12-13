@@ -7,7 +7,7 @@ cd /d "%UEDT_WORK%" 2>nul
 if exist "%UEDT_DIR%UeDtLauncher.exe" goto run_general
 if exist "%UEDT_DIR%UeDtLauncher.Developer.exe" goto run_dev
 echo [UE-DT Launcher] Launcher executable was not found in this folder:
-echo   %UEDT_DIR%
+echo   "%UEDT_DIR%"
 echo Run uninstall-launcher.cmd from the launcher install folder, or open Settings - Uninstall in the launcher.
 echo.
 pause
