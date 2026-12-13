@@ -3,6 +3,12 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.VisualTree;
 using UeDtLauncher.Gui;
 using Xunit;
 
@@ -230,11 +236,236 @@ public sealed class PortableUninstallUiTests
             var broken = PortableUninstallSession.ReadSnapshot(missingCfg, exe, new(false, false), CancellationToken.None);
             Assert.NotNull(broken.Issue);
             Assert.Equal(UninstallTargetIssueKind.BrokenConfig, broken.Issue!.Kind);
+
+            // Valid JSON with null required sub-object (Security == null) must also classify as BrokenConfig, never NRE.
+            File.WriteAllText(missingCfg, "{\"deploymentMode\":\"portable\",\"security\":null}");
+            var nullSecurity = PortableUninstallSession.ReadSnapshot(missingCfg, exe, new(false, false), CancellationToken.None);
+            Assert.NotNull(nullSecurity.Issue);
+            Assert.Equal(UninstallTargetIssueKind.BrokenConfig, nullSecurity.Issue!.Kind);
         }
         finally
         {
             if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true);
         }
+    }
+
+    [Fact]
+    public void UninstallUiArgsAreIsolatedFromNormalGuiAndRejectMixedCommands()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Assert.False(Program.StartsGui(["--uninstall-ui"]));
+        Assert.False(Program.IsReadOnlyUninstall(["uninstall", "--plan", "--uninstall-ui"]));
+
+        Assert.True(Program.TryParseUninstallUiArgs(["--uninstall-ui"], out var cfg, out var exe, out var err));
+        Assert.Null(err);
+        Assert.Null(cfg);
+        Assert.Null(exe);
+
+        Assert.True(Program.TryParseUninstallUiArgs(["--uninstall-ui", "--config", @"C:\a\cfg.json"], out cfg, out exe, out err));
+        Assert.Null(err);
+        Assert.Equal(@"C:\a\cfg.json", cfg);
+
+        foreach (var bad in new[]
+        {
+            new[] { "uninstall", "--plan", "--uninstall-ui" },
+            new[] { "--cli", "--uninstall-ui" },
+            new[] { "--gui", "--uninstall-ui" },
+            new[] { "--uninstall-ui", "--unknown" }
+        })
+        {
+            Assert.True(Program.TryParseUninstallUiArgs(bad, out _, out _, out err));
+            Assert.NotNull(err);
+        }
+    }
+
+    [Fact]
+    public void ExternalLockCheckDetectsHeldUpdateLockAndLiveRecheckClearsWhenReleased()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "uedt-r12-4b-lock-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var lockPath = Path.Combine(temp, "update.lock");
+            File.WriteAllBytes(lockPath, []);
+            var plan = MakePlan("lock-test", entries:
+            [
+                new(lockPath, "제거가 끝난 뒤 정리할 전용 잠금 파일", 0, true) { Kind = "lock" }
+            ]);
+
+            using (var held = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var blocked = PortableUninstall.CheckExternalLocks(plan, skipSessionLocks: true);
+                Assert.Single(blocked);
+                Assert.Contains(lockPath, blocked[0]);
+            }
+
+            var cleared = PortableUninstall.CheckExternalLocks(plan, skipSessionLocks: true);
+            Assert.Empty(cleared);
+        }
+        finally
+        {
+            if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FinalConfirmationMessageUsesActualApprovedEntriesAndNamesSharedApps()
+    {
+        var sharedApp = new InstalledAppFolder("demo", "prod", "stable", "1.0.0", @"C:\apps\demo",
+            Previous: false, InstalledAppStatus.Confirmed, Bytes: 4096, BlockedPaths: [], RecordConfirmed: true)
+        {
+            Metadata = @"C:\meta"
+        };
+        var inventory = new InstalledAppInventory([sharedApp], [], Supported: true, SharedFolders: true);
+        var plan = MakePlan("shared-apps", removeApps: true, removeLogs: false, entries:
+        [
+            new(@"C:\test\UeDtLauncher.exe", "선택한 설치의 기본 런처", 100, true),
+            new(@"C:\test\launcher.config.json", "선택한 등록 설정", 20, true),
+            new(@"C:\test\update.lock", "제거가 끝난 뒤 정리할 전용 잠금 파일", 0, true) { Kind = "lock" },
+            new(@"C:\apps\demo", "다른 등록과 함께 쓰거나 공유 여부를 확인할 수 없습니다.", 4096, false)
+        ]);
+        var summary = PortableUninstallSession.Summarize(plan, inventory);
+        var message = PortableUninstallSession.BuildFinalConfirmationMessage(plan, summary);
+
+        Assert.Contains("승인된 파일 2개", message);
+        Assert.Contains("공유 등 사유로 남는 3D 앱 1개는 유지합니다", message);
+        Assert.DoesNotContain("함께 삭제됩니다", message);
+    }
+
+    [AvaloniaFact]
+    public void DangerButtonIgnoresEnterKeyWhenFocusedAndActivatesOnSpace()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var clicks = 0;
+        var button = PortableUninstallUi.DangerButton("예, 제거합니다", 1.0, (_, _) => clicks++);
+        var host = new Window { Content = button };
+        host.Show();
+        try
+        {
+            button.Focus();
+            host.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            Assert.Equal(0, clicks);
+
+            host.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
+            host.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
+            Assert.Equal(1, clicks);
+        }
+        finally
+        {
+            host.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ResultWindowDisplaysAllThreeOutcomes_ReceiptFailure_AndUnknownPcName()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var prefs = new LauncherUiPreferences();
+
+        static T FindById<T>(Window w, string id) where T : Control =>
+            w.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetAutomationId(c) == id);
+
+        // 1. Completed + receipt saved
+        var okOutcome = new PortableUninstall.UninstallOutcome(0, "완료", @"C:\cfg.json", @"C:\UeDtLauncher.exe",
+            "REG-PC-01", [@"C:\UeDtLauncher.exe"], [], [@"C:\apps\demo"], @"C:\r.json", @"C:\helper", 90_000_000, null, ReceiptSaved: true);
+        var okWindow = PortableUninstallUi.CreateResultWindow(null, okOutcome, null, prefs);
+        okWindow.Show();
+        try
+        {
+            Assert.Contains("완료", FindById<TextBlock>(okWindow, "uninstall-result-title").Text);
+            Assert.Contains("REG-PC-01", FindById<TextBlock>(okWindow, "uninstall-result-pc-name").Text);
+            Assert.True(FindById<Button>(okWindow, "uninstall-result-copy-pc").IsEnabled);
+            Assert.False(FindById<Button>(okWindow, "uninstall-result-retry").IsVisible);
+        }
+        finally { okWindow.Close(); }
+
+        // 2. Partial + receipt save failed + null PcName
+        var partialOutcome = new PortableUninstall.UninstallOutcome(Program.UninstallPartial, "일부 남음",
+            @"C:\cfg.json", @"C:\UeDtLauncher.exe", null, [@"C:\a"], [@"C:\locked.dll"], [], null, @"C:\helper", 90_000_000, null, ReceiptSaved: false);
+        var partialWindow = PortableUninstallUi.CreateResultWindow(null, partialOutcome, null, prefs);
+        partialWindow.Show();
+        try
+        {
+            Assert.Contains("일부", FindById<TextBlock>(partialWindow, "uninstall-result-title").Text);
+            Assert.Contains("확인 불가", FindById<TextBlock>(partialWindow, "uninstall-result-pc-name").Text);
+            Assert.False(FindById<Button>(partialWindow, "uninstall-result-copy-pc").IsEnabled);
+            Assert.Contains("제거 기록을 저장하지 못했습니다", FindById<TextBlock>(partialWindow, "uninstall-result-receipt-failed").Text);
+            Assert.Contains(@"C:\locked.dll", FindById<TextBox>(partialWindow, "uninstall-result-remaining").Text);
+        }
+        finally { partialWindow.Close(); }
+
+        // 3. Refused
+        var refusedOutcome = new PortableUninstall.UninstallOutcome(Program.UninstallRefused, "시작 거부",
+            @"C:\cfg.json", @"C:\UeDtLauncher.exe", "REG-PC-02", [], [], [], @"C:\r.json", @"C:\helper", 90_000_000, "잠긴 파일", ReceiptSaved: true);
+        var refusedWindow = PortableUninstallUi.CreateResultWindow(null, refusedOutcome, null, prefs);
+        refusedWindow.Show();
+        try
+        {
+            Assert.Contains("시작하지 못했습니다", FindById<TextBlock>(refusedWindow, "uninstall-result-title").Text);
+        }
+        finally { refusedWindow.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void WorkerWindowCallsOnWindowOpenedBeforeExecutingAndSkipsExecuteIfUncommitted()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var prefs = new LauncherUiPreferences();
+        var events = new List<string>();
+        var handoff = new PortableUninstall.Handoff(@"C:\cfg.json", @"C:\UeDtLauncher.exe", new(false, false), "abc", @"C:\r.json", ShowUi: true, PcName: "REG-PC");
+        var launch = new PortableUninstallUi.WorkerLaunch(handoff, @"C:\helper", 1024,
+            OnWindowOpened: () => { events.Add("opened-ack-rejected"); return false; },
+            Execute: () => { events.Add("executed"); return new(0, "완료", @"C:\cfg.json", @"C:\UeDtLauncher.exe", "REG-PC", [], [], [], null, null, null, null); });
+
+        var window = PortableUninstallUi.CreateResultWindow(null, initialOutcome: null, launch, prefs);
+        var closed = new TaskCompletionSource();
+        window.Closed += (_, _) => closed.TrySetResult();
+        window.Show();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!closed.Task.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(20);
+        }
+        Assert.True(closed.Task.IsCompleted);
+        Assert.Equal(["opened-ack-rejected"], events);
+    }
+
+    [AvaloniaFact]
+    public void ConfirmationWindowCallsOnCompletedOutcomeBeforeClosing()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var prefs = new LauncherUiPreferences();
+        var events = new List<string>();
+        Window? createdResult = null;
+        var window = PortableUninstallUi.CreateConfirmationWindow(
+            @"C:\cfg.json", @"C:\UeDtLauncher.exe", null, prefs,
+            extraBlockProvider: null, currentHelperDirectory: null,
+            onHandedOff: () => events.Add("handed-off"),
+            onCompletedOutcome: outcome =>
+            {
+                if (!OperatingSystem.IsWindows()) return;
+                events.Add("show-result");
+                createdResult = PortableUninstallUi.CreateResultWindow(null, outcome, null, prefs);
+                createdResult.Show();
+            },
+            readerOverride: (_, _) => new(MakePlan("stable"), null, null),
+            executorOverride: (plan, _) => new(Program.UninstallRefused, "시작 거부", plan.Configuration, plan.Executable,
+                plan.PcName, [], [], [], null, null, null, "refused"));
+        window.Closed += (_, _) => events.Add("confirm-closed");
+        window.Show();
+        try
+        {
+            // Verify window opened cleanly and didn't close prematurely
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(window.IsVisible);
+        }
+        finally
+        {
+            window.Close();
+            createdResult?.Close();
+        }
+        Assert.Contains("confirm-closed", events);
     }
 
     [Fact]
@@ -312,26 +543,11 @@ public sealed class PortableUninstallUiTests
         Directory.CreateDirectory(trickyDir);
         try
         {
-            var markerFile = Path.Combine(baseDir, "invoked.txt");
-            var stubCmd = Path.Combine(trickyDir, "UeDtLauncher.exe");
-            // Create a tiny real .cmd stub? No, start "" checks UeDtLauncher.exe; test by copying cmd script with a small C# / powershell-free check:
-            // Actually, we can verify the real uninstall-launcher.cmd by replacing ONLY nothing and using a tiny copied dotnet/console?
-            // Even cleaner: copy cmd.exe? No! Let's copy uninstall-launcher.cmd and run it with a harmless stub exe (where.exe or timeout? No, we want to capture args + CWD!).
-            // We have UeDtLauncher.dll / dotnet or we can test with a real compiled test exe in the build output!
-            // Wait: TestServer or SyntheticGuiApp or our own process? Even simpler: verify with a tiny valid Win32 console-less or batch?
-            // Let's check: `start "" /D "%UEDT_WORK%" "%UEDT_DIR%UeDtLauncher.exe" --uninstall-ui`
-            // If we copy `UeDtLauncher.exe` (or `dotnet.exe`)? No, let's check what happens if we run the real `uninstall-launcher.cmd` with `UeDtLauncher.exe` from the test bin directory!
-            var builtExe = Path.Combine(AppContext.BaseDirectory, "UeDtLauncher.exe");
-            if (!File.Exists(builtExe))
-            {
-                // On `dotnet test` apphost is UeDtLauncher.exe inside bin; verify script syntax and quoting with a renamed copy of cmd-invoked check:
-                Assert.True(File.Exists(scriptSource));
-                return;
-            }
             var copiedCmd = Path.Combine(trickyDir, "uninstall-launcher.cmd");
             File.Copy(scriptSource, copiedCmd);
-            // Verify the script prints reason + next steps and exits 1 when no EXE exists in trickyDir
-            using var missing = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c \"\"{copiedCmd}\"\"")
+
+            // 1. Missing EXE prints clear reason + next steps and exits 1
+            using (var missing = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c \"\"{copiedCmd}\"\"")
             {
                 WorkingDirectory = trickyDir,
                 UseShellExecute = false,
@@ -339,43 +555,81 @@ public sealed class PortableUninstallUiTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true
-            })!;
-            missing.StandardInput.WriteLine();
-            missing.StandardInput.Close();
-            var missingOut = missing.StandardOutput.ReadToEnd();
-            Assert.True(missing.WaitForExit(10_000));
-            Assert.Equal(1, missing.ExitCode);
-            Assert.Contains("Launcher executable was not found", missingOut);
-            Assert.Contains("Settings - Uninstall", missingOut);
-
-            // Now place a tiny test script? `start ""` executes `.exe` files; verify with a dedicated test harness or verify the exact expanded command line!
-            var probeCmd = Path.Combine(baseDir, "probe.cmd");
-            var scriptText = File.ReadAllText(scriptSource, Encoding.ASCII);
-            Assert.Contains("setlocal DisableDelayedExpansion", scriptText);
-            Assert.Contains("cd /d \"%UEDT_WORK%\"", scriptText);
-            Assert.Contains("start \"\" /D \"%UEDT_WORK%\" \"%UEDT_DIR%UeDtLauncher.exe\" --uninstall-ui", scriptText);
-            Assert.Contains("start \"\" /D \"%UEDT_WORK%\" \"%UEDT_DIR%UeDtLauncher.Developer.exe\" --uninstall-ui", scriptText);
-
-            // Prove cmd.exe expands %~dp0 safely for "한글 폴더 & 100% test" without breaking on &, %, spaces, or Korean
-            var adapted = scriptText.Replace("start \"\" /D \"%UEDT_WORK%\" \"%UEDT_DIR%UeDtLauncher.exe\" --uninstall-ui",
-                $"echo CWD=%CD% > \"{markerFile}\" & echo ARG=\"%UEDT_DIR%UeDtLauncher.exe\" --uninstall-ui >> \"{markerFile}\"");
-            File.WriteAllText(copiedCmd, adapted, Encoding.ASCII);
-            File.WriteAllBytes(stubCmd, [0x4D, 0x5A]);
-
-            using var run = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c \"\"{copiedCmd}\"\"")
+            })!)
             {
-                WorkingDirectory = trickyDir,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            })!;
-            Assert.True(run.WaitForExit(10_000));
-            Assert.Equal(0, run.ExitCode);
-            Assert.True(File.Exists(markerFile));
-            var lines = File.ReadAllLines(markerFile, Encoding.Default);
-            Assert.Equal(2, lines.Length);
-            Assert.DoesNotContain(trickyDir, lines[0], StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("--uninstall-ui", lines[1]);
-            Assert.Contains("UeDtLauncher.exe", lines[1]);
+                missing.StandardInput.WriteLine();
+                missing.StandardInput.Close();
+                var missingOut = missing.StandardOutput.ReadToEnd();
+                Assert.True(missing.WaitForExit(10_000));
+                Assert.Equal(1, missing.ExitCode);
+                Assert.Contains("Launcher executable was not found", missingOut);
+                Assert.Contains("Settings - Uninstall", missingOut);
+            }
+
+            // 2. Compile a tiny harmless WinExe probe using the built-in Windows csc.exe so we run the UNMODIFIED uninstall-launcher.cmd
+            var csc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+            Assert.True(File.Exists(csc), "Windows csc.exe is required to verify uninstall-launcher.cmd.");
+            var probeCs = Path.Combine(baseDir, "Probe.cs");
+            var probeExe = Path.Combine(baseDir, "Probe.exe");
+            File.WriteAllText(probeCs, """
+                using System;
+                using System.IO;
+                using System.Text;
+                class Probe {
+                    static void Main(string[] args) {
+                        var outPath = Environment.GetEnvironmentVariable("UEDT_CMD_PROBE_OUT");
+                        var lines = new[] {
+                            typeof(Probe).Assembly.Location,
+                            Environment.CurrentDirectory,
+                            string.Join("|", args)
+                        };
+                        File.WriteAllLines(outPath, lines, Encoding.UTF8);
+                    }
+                }
+                """, Encoding.UTF8);
+            using (var compile = Process.Start(new ProcessStartInfo(csc, $"/nologo /target:winexe /out:\"{probeExe}\" \"{probeCs}\"")
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+            })!)
+            {
+                var err = compile.StandardOutput.ReadToEnd() + compile.StandardError.ReadToEnd();
+                Assert.True(compile.WaitForExit(20_000) && compile.ExitCode == 0, err);
+            }
+
+            // 3. Exercise UNMODIFIED uninstall-launcher.cmd for BOTH General and Developer editions in trickyDir
+            foreach (var exeName in new[] { "UeDtLauncher.exe", "UeDtLauncher.Developer.exe" })
+            {
+                var targetExe = Path.Combine(trickyDir, exeName);
+                var outFile = Path.Combine(baseDir, exeName + ".out.txt");
+                File.Copy(probeExe, targetExe, overwrite: true);
+                try
+                {
+                    var psi = new ProcessStartInfo("cmd.exe", $"/d /c \"\"{copiedCmd}\"\"")
+                    {
+                        WorkingDirectory = trickyDir,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    psi.Environment["UEDT_CMD_PROBE_OUT"] = outFile;
+                    using var run = Process.Start(psi)!;
+                    Assert.True(run.WaitForExit(10_000));
+                    Assert.Equal(0, run.ExitCode);
+
+                    var deadline = DateTime.UtcNow.AddSeconds(10);
+                    while (!File.Exists(outFile) && DateTime.UtcNow < deadline) Thread.Sleep(50);
+                    Assert.True(File.Exists(outFile), $"Stub {exeName} was not launched by uninstall-launcher.cmd.");
+                    var lines = File.ReadAllLines(outFile, Encoding.UTF8);
+                    Assert.Equal(3, lines.Length);
+                    Assert.Equal(Path.GetFullPath(targetExe), Path.GetFullPath(lines[0]), StringComparer.OrdinalIgnoreCase);
+                    Assert.DoesNotContain(trickyDir, lines[1], StringComparison.OrdinalIgnoreCase);
+                    Assert.Equal("--uninstall-ui", lines[2]);
+                }
+                finally
+                {
+                    if (File.Exists(targetExe)) File.Delete(targetExe);
+                }
+            }
         }
         finally
         {

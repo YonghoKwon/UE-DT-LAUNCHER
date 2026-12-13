@@ -171,7 +171,7 @@ internal sealed class PortableUninstallSession(
 
     internal static UninstallPlanSnapshot ReadSnapshot(string configuration, string executable, UninstallOptions options,
         CancellationToken token, WindowsUninstallAccount? windowsAccount = null, string? runningExecutable = null,
-        string? extraBlock = null)
+        Func<string?>? extraBlockProvider = null, bool checkExternalLocks = true)
     {
         var fullConfig = Path.GetFullPath(configuration);
         var fullExecutable = Path.GetFullPath(executable);
@@ -192,12 +192,13 @@ internal sealed class PortableUninstallSession(
         {
             using var input = UninstallRegistrations.Open(fullConfig);
             parsed = JsonSerializer.Deserialize<LauncherConfig>(input, JsonFiles.Options);
-            if (parsed is null) throw new InvalidDataException("설정이 비어 있습니다.");
+            if (parsed is null || parsed.Security is null || string.IsNullOrWhiteSpace(parsed.DeploymentMode))
+                throw new InvalidDataException("설정 필수 항목이 비어 있습니다.");
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is JsonException)
         {
             return new(null, null, new(UninstallTargetIssueKind.BrokenConfig, "등록 설정을 읽을 수 없습니다.",
-                "등록 설정 파일이 손상되었거나 접근할 수 없습니다.",
+                "등록 설정 파일이 손상되었거나 필수 항목이 누락되었습니다.",
                 "설정 파일의 권한과 상태를 확인하거나, 실행 중인 런처를 닫은 뒤 지원 담당자에게 확인을 요청하세요.",
                 fullConfig));
         }
@@ -214,12 +215,47 @@ internal sealed class PortableUninstallSession(
             !plan.Entries.Any(entry => entry.Remove && entry.File?.VerifiedSlot == true &&
                 SafePath.FileSystemComparer.Equals(entry.Path, runningExecutable)))
             blocks.Add(runningExecutable + " · 이 슬롯의 서명 또는 단독 사용을 확인할 수 없습니다.");
-        if (!string.IsNullOrWhiteSpace(extraBlock))
-            blocks.Add(extraBlock);
+        if (extraBlockProvider?.Invoke() is { Length: > 0 } liveBlock)
+            blocks.Add(liveBlock);
+        if (checkExternalLocks)
+        {
+            foreach (var lockBlock in PortableUninstall.CheckExternalLocks(plan, skipSessionLocks: true))
+                if (!blocks.Contains(lockBlock, SafePath.FileSystemComparer)) blocks.Add(lockBlock);
+        }
         if (blocks.Count != plan.Blocks.Length)
             plan = plan with { Blocks = blocks.ToArray() };
 
         return new(plan, apps, null);
+    }
+
+    internal static string BuildFinalConfirmationMessage(UninstallPlan plan, UninstallSummary summary)
+    {
+        var actualFileCount = plan.Entries.Count(entry => entry.Remove && entry.Kind == "file");
+        var removingApps = summary.Apps.Where(app => app.WillRemove).ToArray();
+        var keptSelectedApps = summary.Apps.Where(app => app.KeptEvenWhenSelected).ToArray();
+        var removingSupportLogs = plan.Options.RemoveSupportLogs && plan.Entries.Any(entry =>
+            entry.Remove && entry.Kind == "file" &&
+            (entry.Reason.Contains("확인·지원 로그", StringComparison.Ordinal) ||
+             entry.Reason.Contains("진단", StringComparison.Ordinal)));
+
+        var parts = new List<string> { $"승인된 파일 {actualFileCount}개를 삭제합니다." };
+        if (removingApps.Length > 0)
+            parts.Add($"선택한 3D 앱 {removingApps.Length}개의 관리 파일이 함께 삭제됩니다.");
+        if (keptSelectedApps.Length > 0)
+            parts.Add($"공유 등 사유로 남는 3D 앱 {keptSelectedApps.Length}개는 유지합니다.");
+        else if (plan.Options.RemoveApps && removingApps.Length == 0)
+            parts.Add("삭제 대상인 3D 앱이 없거나 공유 등 사유로 모두 남깁니다.");
+        else if (!plan.Options.RemoveApps)
+            parts.Add("설치된 3D 앱은 남깁니다.");
+
+        if (removingSupportLogs)
+            parts.Add("확인·지원 로그도 함께 삭제합니다.");
+        else if (!plan.Options.RemoveSupportLogs)
+            parts.Add("확인·지원 로그는 남깁니다.");
+        else
+            parts.Add("삭제 대상인 확인·지원 로그가 없거나 공유 등 사유로 남깁니다.");
+
+        return string.Join(" ", parts);
     }
 
     internal static UninstallSummary Summarize(UninstallPlan plan, InstalledAppInventory? apps)

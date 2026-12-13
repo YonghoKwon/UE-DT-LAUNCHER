@@ -107,11 +107,13 @@ def fixture(root, version=VERSION):
         elif name == guide.WINDOWS_PORTABLE:
             with zipfile.ZipFile(root / name, "w") as package:
                 package.writestr("UeDtLauncher.exe", b"synthetic exe")
-                package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+                if tuple(int(part) for part in version.split(".")) >= (1, 2, 2):
+                    package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         else:
             with zipfile.ZipFile(root / name, "w") as package:
                 package.writestr("UeDtLauncher.Developer.exe", b"synthetic developer exe")
-                package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+                if tuple(int(part) for part in version.split(".")) >= (1, 2, 2):
+                    package.writestr("uninstall-launcher.cmd", (files / "uninstall-launcher.cmd").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         (root / (name + ".sha256")).write_bytes(
             "{}  {}\n".format(checksums.digest(root / name), name).encode("ascii"))
     write_json(root / "BUILD-INFO.json", dict(version=version, sourceCommit=COMMIT))
@@ -917,9 +919,24 @@ def check_candidate(base, assets, private_guide):
     names = candidate_tool.verify(root, approved)
     assert names == sorted(path.name for path in assets.iterdir())
     records = guide.read_json((root / "candidate.json").read_bytes())["internal"]
-    assert len(records) == 12
-    assert "launcher-win-x64.zip/uninstall-launcher.cmd" in records
-    assert "launcher-win-x64-developer.zip/uninstall-launcher.cmd" in records
+    assert len(records) == 10
+    assert "launcher-win-x64.zip/uninstall-launcher.cmd" not in records
+    # Verify 1.2.2 candidates require uninstall-launcher.cmd in both Windows ZIPs
+    assets_122 = base / "candidate-122-assets"
+    assets_122.mkdir()
+    fixture(assets_122, "1.2.2")
+    records_122 = candidate_tool.internal_records(assets_122, "1.2.2")
+    assert len(records_122) == 12
+    assert "launcher-win-x64.zip/uninstall-launcher.cmd" in records_122
+    assert "launcher-win-x64-developer.zip/uninstall-launcher.cmd" in records_122
+    with zipfile.ZipFile(assets_122 / guide.WINDOWS_PORTABLE, "w") as missing_cmd:
+        missing_cmd.writestr("UeDtLauncher.exe", b"synthetic exe")
+    try:
+        candidate_tool.internal_records(assets_122, "1.2.2")
+    except ValueError as error:
+        assert "uninstall-launcher.cmd" in str(error), error
+    else:
+        raise AssertionError("1.2.2 candidate accepted Windows ZIP without uninstall-launcher.cmd")
     server = guide.SERVER + "/ue-dt-server-rhel84/server-linux-x64/UeDtLauncher.DistributionServer.dll"
     assert records[server] == {"size": 7, "sha256": hashlib.sha256(b"fixture").hexdigest()}
 

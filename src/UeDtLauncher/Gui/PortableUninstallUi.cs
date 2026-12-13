@@ -16,17 +16,17 @@ namespace UeDtLauncher.Gui;
 internal static class PortableUninstallUi
 {
     internal sealed record WorkerLaunch(PortableUninstall.Handoff Handoff, string HelperDirectory, long HelperBytes,
-        Func<PortableUninstall.UninstallOutcome> Execute);
+        Func<bool> OnWindowOpened, Func<PortableUninstall.UninstallOutcome> Execute);
 
     internal static int RunWorkerWindow(PortableUninstall.Handoff handoff, string helperDirectory, long helperBytes,
-        Func<PortableUninstall.UninstallOutcome> execute)
+        Func<bool> onWindowOpened, Func<PortableUninstall.UninstallOutcome> execute)
     {
         var exitCode = Program.UninstallRefused;
         Program.BuildAvaloniaApp()
             .AfterSetup(builder =>
             {
                 var app = (App)builder.Instance!;
-                app.UninstallWorker = new(handoff, helperDirectory, helperBytes, () =>
+                app.UninstallWorker = new(handoff, helperDirectory, helperBytes, onWindowOpened, () =>
                 {
                     var outcome = execute();
                     exitCode = outcome.ExitCode;
@@ -46,7 +46,7 @@ internal static class PortableUninstallUi
         var config = Path.GetFullPath(Program.GetOptionValue(args, "--config") ?? Program.DefaultUninstallConfig(executable));
         var preferences = LauncherUiPreferences.Load(LauncherUiPreferences.DefaultPath);
         var window = CreateConfirmationWindow(config, executable, running, preferences,
-            extraBlock: null, currentHelperDirectory: null,
+            extraBlockProvider: null, currentHelperDirectory: null,
             onHandedOff: () => desktop.Shutdown(Program.UninstallHandedOff),
             onCompletedOutcome: outcome => ShowResultWindow(desktop, outcome, preferences));
         desktop.MainWindow = window;
@@ -62,7 +62,7 @@ internal static class PortableUninstallUi
     }
 
     internal static Window CreateConfirmationWindow(string configuration, string executable, string? runningExecutable,
-        LauncherUiPreferences preferences, string? extraBlock, string? currentHelperDirectory,
+        LauncherUiPreferences preferences, Func<string?>? extraBlockProvider, string? currentHelperDirectory,
         Action onHandedOff, Action<PortableUninstall.UninstallOutcome> onCompletedOutcome,
         Func<UninstallOptions, CancellationToken, UninstallPlanSnapshot>? readerOverride = null,
         Func<UninstallPlan, CancellationToken, PortableUninstall.UninstallOutcome>? executorOverride = null)
@@ -73,7 +73,7 @@ internal static class PortableUninstallUi
         var session = new PortableUninstallSession(
             readerOverride ?? ((options, token) =>
                 PortableUninstallSession.ReadSnapshot(configuration, executable, options, token,
-                    runningExecutable: runningExecutable, extraBlock: extraBlock)),
+                    runningExecutable: runningExecutable, extraBlockProvider: extraBlockProvider)),
             executorOverride ?? ((plan, token) =>
                 PortableUninstall.StartFromGui(plan, token, currentHelperDirectory: currentHelperDirectory)));
 
@@ -168,23 +168,34 @@ internal static class PortableUninstallUi
 
         var closeButton = Identify(ActionButton("닫기", scale, fg, surface, border, (_, _) => window.Close(), isCancel: true),
             "uninstall-cancel", "닫기");
-        var recheckButton = Identify(ActionButton("다시 확인", scale, fg, surface, border,
-            async (_, _) => await session.RecalculateAsync()), "uninstall-recheck", "다시 확인");
+        var recheckButton = Identify(ActionButton("다시 확인", scale, fg, surface, border, async (_, _) =>
+        {
+            try { await session.RecalculateAsync(); }
+            catch (Exception error) { feedback.Text = "계획 확인 중 오류가 발생했습니다: " + error.Message; }
+        }), "uninstall-recheck", "다시 확인");
         var removeButton = Identify(DangerButton("런처 제거", scale, async (_, _) =>
         {
-            if (!session.CanRemove || session.CurrentPlan is not { } current) return;
-            var summary = PortableUninstallSession.Summarize(current, session.CurrentApps);
-            if (!await ShowSecondConfirmationAsync(window, current, summary, preferences)) return;
-            var outcome = await session.ConfirmAndExecuteAsync();
-            if (outcome is null) return;
-            if (outcome.ExitCode == Program.UninstallHandedOff)
+            try
             {
+                if (!session.CanRemove || session.CurrentPlan is not { } current) return;
+                var summary = PortableUninstallSession.Summarize(current, session.CurrentApps);
+                if (!await ShowSecondConfirmationAsync(window, current, summary, preferences)) return;
+                var outcome = await session.ConfirmAndExecuteAsync();
+                if (outcome is null) return;
+                if (outcome.ExitCode == Program.UninstallHandedOff)
+                {
+                    window.Close();
+                    onHandedOff();
+                    return;
+                }
+                // Show result window and swap MainWindow BEFORE closing the confirmation window.
+                onCompletedOutcome(outcome);
                 window.Close();
-                onHandedOff();
-                return;
             }
-            window.Close();
-            onCompletedOutcome(outcome);
+            catch (Exception error)
+            {
+                feedback.Text = "제거 실행 중 오류가 발생했습니다: " + error.Message;
+            }
         }), "uninstall-confirm", "런처 제거");
         removeButton.IsDefault = false;
         removeButton.IsEnabled = false;
@@ -193,12 +204,14 @@ internal static class PortableUninstallUi
         removeApps.IsCheckedChanged += async (_, _) =>
         {
             if (syncingChecks) return;
-            await session.SetOptionsAsync(removeApps.IsChecked == true, removeSupportLogs.IsChecked == true);
+            try { await session.SetOptionsAsync(removeApps.IsChecked == true, removeSupportLogs.IsChecked == true); }
+            catch (Exception error) { feedback.Text = "계획 계산 중 오류가 발생했습니다: " + error.Message; }
         };
         removeSupportLogs.IsCheckedChanged += async (_, _) =>
         {
             if (syncingChecks) return;
-            await session.SetOptionsAsync(removeApps.IsChecked == true, removeSupportLogs.IsChecked == true);
+            try { await session.SetOptionsAsync(removeApps.IsChecked == true, removeSupportLogs.IsChecked == true); }
+            catch (Exception error) { feedback.Text = "계획 계산 중 오류가 발생했습니다: " + error.Message; }
         };
 
         void RefreshUi()
@@ -449,8 +462,16 @@ internal static class PortableUninstallUi
 
         window.Opened += async (_, _) =>
         {
-            closeButton.Focus();
-            await session.RecalculateAsync();
+            try
+            {
+                closeButton.Focus();
+                await session.RecalculateAsync();
+            }
+            catch (Exception error)
+            {
+                statusText.Text = "제거 계획을 불러오는 중 오류가 발생했습니다.";
+                feedback.Text = error.Message;
+            }
         };
         window.Closing += (_, args) =>
         {
@@ -483,12 +504,7 @@ internal static class PortableUninstallUi
         };
         SizeWindow(dialog, 460, 280);
 
-        var extra = new List<string>();
-        if (plan.Options.RemoveApps) extra.Add("설치된 3D 앱");
-        if (plan.Options.RemoveSupportLogs) extra.Add("확인·지원 로그");
-        var scopeText = extra.Count > 0
-            ? $"런처 파일 {summary.RemoveFileCount}개와 함께 {string.Join(", ", extra)}도 삭제합니다."
-            : $"런처 파일 {summary.RemoveFileCount}개를 삭제합니다. 설치된 3D 앱과 확인·지원 로그는 남깁니다.";
+        var scopeText = PortableUninstallSession.BuildFinalConfirmationMessage(plan, summary);
 
         var cancel = Identify(ActionButton("취소", scale, fg, surface, border, (_, _) => dialog.Close(), isCancel: true),
             "uninstall-final-cancel", "취소");
@@ -593,29 +609,27 @@ internal static class PortableUninstallUi
         var retryButton = Identify(ActionButton("다시 시도", scale, fg, surface, border, (_, _) =>
         {
             if (currentOutcome is null) return;
+            void ShowNext(PortableUninstall.UninstallOutcome next)
+            {
+                if (desktop is not null) ShowResultWindow(desktop, next, preferences);
+                else
+                {
+                    var nextWindow = CreateResultWindow(null, next, launch: null, preferences);
+                    nextWindow.Show();
+                }
+            }
             var retryWindow = CreateConfirmationWindow(
                 currentOutcome.Configuration,
                 currentOutcome.Executable,
                 runningExecutable: null,
                 preferences: preferences,
-                extraBlock: null,
+                extraBlockProvider: null,
                 currentHelperDirectory: currentOutcome.HelperDirectory,
                 onHandedOff: () => window.Close(),
-                onCompletedOutcome: next =>
-                {
-                    if (desktop is not null) ShowResultWindow(desktop, next, preferences);
-                });
-            if (desktop is not null)
-            {
-                desktop.MainWindow = retryWindow;
-                retryWindow.Show();
-                window.Close();
-            }
-            else
-            {
-                retryWindow.Show();
-                window.Close();
-            }
+                onCompletedOutcome: ShowNext);
+            if (desktop is not null) desktop.MainWindow = retryWindow;
+            retryWindow.Show();
+            window.Close();
         }), "uninstall-result-retry", "다시 시도");
         retryButton.IsVisible = false;
 
@@ -669,7 +683,14 @@ internal static class PortableUninstallUi
                 summaryPanel.Children.Add(Text(outcome.Reason ?? "실행 중인 작업이나 경로 상태를 확인한 뒤 다시 시도하세요.",
                     LauncherVisualTokens.FontBody));
             }
-            if (!string.IsNullOrWhiteSpace(outcome.ReportPath))
+            if (!outcome.ReceiptSaved)
+            {
+                summaryPanel.Children.Add(Identify(Text(
+                    "제거 기록을 저장하지 못했습니다. 위 삭제 결과와 별개로 디스크 공간과 기록 폴더 권한을 확인하세요.",
+                    LauncherVisualTokens.FontSecondary, true, LauncherVisualTokens.Brush(LauncherVisualTokens.Warning)),
+                    "uninstall-result-receipt-failed", "제거 기록 저장 실패"));
+            }
+            else if (!string.IsNullOrWhiteSpace(outcome.ReportPath))
             {
                 summaryPanel.Children.Add(Text("제거 기록 파일:", LauncherVisualTokens.FontCaption, false, mutedFg));
                 summaryPanel.Children.Add(ReadOnlyPathBox(outcome.ReportPath, scale, "uninstall-result-report", "제거 기록 경로"));
@@ -786,6 +807,13 @@ internal static class PortableUninstallUi
                 PortableUninstall.UninstallOutcome outcome;
                 try
                 {
+                    var committed = await Task.Run(launch.OnWindowOpened);
+                    if (!committed)
+                    {
+                        running = false;
+                        window.Close();
+                        return;
+                    }
                     outcome = await Task.Run(launch.Execute);
                 }
                 catch (Exception error)
@@ -840,7 +868,7 @@ internal static class PortableUninstallUi
         return button;
     }
 
-    private static Button DangerButton(string label, double scale, EventHandler<Avalonia.Interactivity.RoutedEventArgs> click)
+    internal static Button DangerButton(string label, double scale, EventHandler<Avalonia.Interactivity.RoutedEventArgs> click)
     {
         var button = new Button
         {
@@ -853,6 +881,11 @@ internal static class PortableUninstallUi
             Padding = new Thickness(LauncherVisualTokens.SpaceMd, LauncherVisualTokens.SpaceSm),
             IsDefault = false
         };
+        // Prevent accidental activation via Enter even when focused; Space and pointer clicks still work.
+        button.AddHandler(InputElement.KeyDownEvent, (_, args) =>
+        {
+            if (args.Key is Key.Enter or Key.Return) args.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         button.Click += click;
         return button;
     }

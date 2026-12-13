@@ -59,9 +59,51 @@ public static partial class Program
     {
         if (OperatingSystem.IsWindows() && args.FirstOrDefault()?.Equals("--powershell", StringComparison.OrdinalIgnoreCase) == true)
             args = args[1..];
+        if (Has(args, "--uninstall-ui")) return false;
         var cli = CliArgs(args, Has(args, "--cli"));
         return cli.FirstOrDefault()?.Equals("uninstall", StringComparison.OrdinalIgnoreCase) == true &&
             Has(cli, "--plan") && !Has(args, "--gui");
+    }
+
+    internal static bool TryParseUninstallUiArgs(string[] args, out string? config, out string? launcher, out string? error)
+    {
+        config = null;
+        launcher = null;
+        error = null;
+        if (!Has(args, "--uninstall-ui")) return false;
+        if (!OperatingSystem.IsWindows())
+        {
+            error = "--uninstall-ui는 Windows에서만 사용할 수 있습니다.";
+            return true;
+        }
+        var seenFlag = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var token = args[i];
+            if (token.Equals("--uninstall-ui", StringComparison.OrdinalIgnoreCase))
+            {
+                if (seenFlag) { error = "--uninstall-ui 옵션이 중복되었습니다."; return true; }
+                seenFlag = true;
+            }
+            else if (token.Equals("--config", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                { error = "--config 값을 확인하세요."; return true; }
+                config = args[++i];
+            }
+            else if (token.Equals("--launcher", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                { error = "--launcher 값을 확인하세요."; return true; }
+                launcher = args[++i];
+            }
+            else
+            {
+                error = $"--uninstall-ui는 다른 명령이나 옵션과 함께 사용할 수 없습니다. ({token})";
+                return true;
+            }
+        }
+        return true;
     }
 
     private static int RunEntry(ref string[] args)
@@ -70,6 +112,28 @@ public static partial class Program
             args[0].Equals("--powershell", StringComparison.OrdinalIgnoreCase) &&
             !LauncherUpdateStartup.WantsGui(args[1..]) && args[1] != "runtime-host";
         if (powershell) args = args[1..];
+        if (TryParseUninstallUiArgs(args, out var uninstallUiConfig, out var uninstallUiLauncher, out var uninstallUiError))
+        {
+            if (uninstallUiError is not null)
+            {
+                if (OperatingSystem.IsWindows()) AttachParentConsole();
+                Console.Error.WriteLine(uninstallUiError);
+                return 2;
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                var standaloneArgs = args;
+                return BuildAvaloniaApp()
+                    .AfterSetup(builder =>
+                    {
+                        var app = (App)builder.Instance!;
+                        app.UninstallStandalone = true;
+                        app.UninstallStandaloneArgs = standaloneArgs;
+                    })
+                    .StartWithClassicDesktopLifetime(GuiArgs(args));
+            }
+            return 2;
+        }
         // Attach before delegation so the fixed entry point preserves the caller's redirected streams.
         if (!LauncherUpdateStartup.WantsGui(args))
         {
@@ -167,18 +231,6 @@ public static partial class Program
 
             try
             {
-                if (OperatingSystem.IsWindows() && StartsUninstallGui(args))
-                {
-                    var standaloneArgs = args;
-                    return BuildAvaloniaApp()
-                        .AfterSetup(builder =>
-                        {
-                            var app = (App)builder.Instance!;
-                            app.UninstallStandalone = true;
-                            app.UninstallStandaloneArgs = standaloneArgs;
-                        })
-                        .StartWithClassicDesktopLifetime(GuiArgs(args));
-                }
                 var isTrial = LauncherUpdateStartup.IsTrial;
                 var startup = OperatingSystem.IsWindows() ? DiscoverStartup(args) : null;
                 using var instance = isTrial ? null :
@@ -263,11 +315,8 @@ public static partial class Program
 
     internal static bool StartsGui(string[] args)
         => !(Has(args, "--gui") && Has(args, "--cli")) &&
-           (Has(args, "--gui") || StartsUninstallGui(args) || (!Has(args, "--cli") && (args.Length == 0 ||
+           (Has(args, "--gui") || (!Has(args, "--cli") && (args.Length == 0 ||
                args[0].Equals("gui", StringComparison.OrdinalIgnoreCase) || StartsShortcutGui(args))));
-
-    internal static bool StartsUninstallGui(string[] args) =>
-        OperatingSystem.IsWindows() && !Has(args, "--cli") && Has(args, "--uninstall-ui");
 
     internal static string? GetOptionValue(string[] args, string option) => Get(args, option);
 
