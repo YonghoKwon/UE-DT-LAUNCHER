@@ -424,15 +424,27 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     assert "등록 완료 · 온라인 점검 통과" in run(m1_base + [""], root)
 
     # M2: Rejection recovery via guide block wrapper.
-    # Use "guided-pc" (already registered on server) so server issues a signed canReset=true rejection receipt.
+    # Use a separate XDG_DATA_HOME (second PC) requesting already-registered name "guided-pc" so
+    # it generates a fresh pending key and the server issues a signed canReset=true rejection receipt.
     rej_install = root / "reject-install"
     rej_config = rej_install / "launcher.config.json"
     rej_request = home / "reject-requests"
+    rej_data = root / "reject-data"
+    rej_data.mkdir(mode=0o700)
     rej_base = [*driver, str(upload), str(rej_install), str(rej_config), str(rej_request)]
-    assert "등록 요청을 운영자에게 전달" in run(rej_base + ["guided-pc"], root)
+
+    def run_rej(cmd, expected=0):
+        env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
+                   XDG_DATA_HOME=str(rej_data), PYTHONIOENCODING="ascii:strict")
+        proc = subprocess.run(cmd, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        out = proc.stdout.decode("utf-8") + proc.stderr.decode("utf-8")
+        assert proc.returncode == expected, (proc.returncode, out)
+        return out
+
+    assert "등록 요청을 운영자에게 전달" in run_rej(rej_base + ["guided-pc"])
     rej_enroll, = rej_request.glob("*.enroll.json")
     rej_session = rej_request / "enrollment-session.json"
-    rej_pending, = (home / "data").rglob("enroll-*.keycred")
+    rej_pending, = rej_data.rglob("enroll-*.keycred")
     rej_state = rej_install / ".linux-enrollment.json"
     rej_before = {p: sha256(p) for p in (rej_enroll, rej_session, rej_pending, rej_state)}
     server_reject = run([str(server), "client-enroll", "--request", str(rej_enroll), "--address", "127.0.0.1",
@@ -443,12 +455,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     valid_receipt = receipt_lines[0]
 
     # Empty rejection argument in rejection mode must fail cleanly without changes.
-    assert "거절 결과" in run(rej_base + ["recovered-pc", ""], root, expected=1)
+    assert "거절 결과" in run_rej(rej_base + ["recovered-pc", ""], expected=1)
     assert {p: sha256(p) for p in rej_before} == rej_before
 
     # Invalid signature must fail without changing anything.
     tampered = valid_receipt[:-1] + ("A" if valid_receipt[-1] != "A" else "B")
-    assert run(rej_base + ["recovered-pc", tampered], root, expected=1)
+    assert run_rej(rej_base + ["recovered-pc", tampered], expected=1)
     assert {p: sha256(p) for p in rej_before} == rej_before
 
     # Rejection receipt for a different request must fail without changing anything.
@@ -473,7 +485,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     # Interrupted reset (.verified-reset left behind) recovers cleanly when re-running the same block.
     verified_reset = rej_request / "enrollment-session.json.verified-reset"
     rej_session.rename(verified_reset)
-    recovered_out = run(rej_base + ["recovered-pc", valid_receipt], root)
+    recovered_out = run_rej(rej_base + ["recovered-pc", valid_receipt])
     assert "공개 요청 SHA-256:" in recovered_out, recovered_out
     assert not verified_reset.exists() and not rej_pending.exists()
     assert rej_pending.with_name(rej_pending.name + ".abandoned").exists()
@@ -482,7 +494,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     after_reset = {p: sha256(p) for p in (new_enroll, rej_session, rej_state)}
 
     # Re-running the exact same rejection block after completion (or interruption after prepare) is idempotent.
-    repeat_out = run(rej_base + ["recovered-pc", valid_receipt], root)
+    repeat_out = run_rej(rej_base + ["recovered-pc", valid_receipt])
     assert "공개 요청 SHA-256:" in repeat_out, repeat_out
     assert {p: sha256(p) for p in after_reset} == after_reset
 
@@ -491,8 +503,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                 "--grant", "demo:prod:stable", "--config", str(settings)]
     rec_preview = json.loads(run(rec_args + ["--dry-run"], root))
     run(rec_args + ["--confirm", rec_preview["fingerprint"]], root)
-    assert "등록 완료 · 온라인 점검 통과" in run(rej_base + [""], root)
-    assert list((home / "data").rglob("recovered-pc.keycred"))
+    assert "등록 완료 · 온라인 점검 통과" in run_rej(rej_base + [""])
+    assert list(rej_data.rglob("recovered-pc.keycred"))
 
 
 def test(launcher, old_launcher, root, archive=None, server=None):
