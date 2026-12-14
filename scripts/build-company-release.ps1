@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     # 이 PC에 맞게 바꿀 값. 저장소 밖의 새 출력 디렉터리와 WSL 배포판 이름을 지정합니다.
     [Parameter(Mandatory)][ValidateScript({
@@ -29,8 +29,8 @@ if (!$Tag) { $Tag = "v$Version" }
 if ([bool]$SiteValuesPath -ne [bool]$PrivateOutputDirectory) {
     throw 'SiteValuesPath, PrivateOutputDirectory'
 }
-if ([bool]$SiteValuesPath -ne [bool]$CompanyPreviousServerVersion) {
-    throw 'Supply CompanyPreviousServerVersion with SiteValuesPath.'
+if ($CompanyPreviousServerVersion -and -not $SiteValuesPath) {
+    throw 'CompanyPreviousServerVersion requires SiteValuesPath.'
 }
 if ($SiteValuesPath -and ($SiteValuesPath -notmatch '^[A-Za-z]:[\\/]' -or
     $PrivateOutputDirectory -notmatch '^[A-Za-z]:[\\/]')) { throw 'SiteValuesPath, PrivateOutputDirectory' }
@@ -79,11 +79,6 @@ try {
     New-LauncherPortableArchive (Join-Path $publish 'windows-developer/UeDtLauncher.Developer.exe') $assets Developer | Out-Host
 
     $wslStage = Get-WslPath $staging
-    Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--exec', 'python3', "$wslRepo/tools/build-dt-setup-bundle.py",
-        '--server', "$wslStage/publish/server", '--cli', "$wslStage/publish/cli", '--output', "$wslStage/assets") | Out-Host
-    Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--exec', 'python3', "$wslRepo/tools/package-company-release.py",
-        "$wslStage", $Version, $commit, $sdk) | Out-Host
-
     Invoke-ReleaseTool python @((Join-Path $repo 'tools/package-launcher-update.py'),
         '--general', (Join-Path $publish 'windows/UeDtLauncher.exe'),
         '--developer', (Join-Path $publish 'windows-developer/UeDtLauncher.Developer.exe'),
@@ -98,6 +93,11 @@ try {
         [IO.File]::Move((Join-Path $update "$package.zip"), (Join-Path $assets "$package.zip"))
         [IO.File]::Move((Join-Path $update 'release.json'), (Join-Path $assets "$package.release.json"))
     }
+    Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--exec', 'python3', "$wslRepo/tools/build-dt-setup-bundle.py",
+        '--server', "$wslStage/publish/server", '--cli', "$wslStage/publish/cli", '--output', "$wslStage/assets",
+        '--launcher-dir', "$wslStage/assets", '--version', $Version) | Out-Host
+    Invoke-ReleaseTool wsl.exe @('-d', $WslDistribution, '--exec', 'python3', "$wslRepo/tools/package-company-release.py",
+        "$wslStage", $Version, $commit, $sdk) | Out-Host
 
     # Generate the SBOM before finalizing the manifest so it inventories the payload, not a stale checksum list.
     Remove-Item -LiteralPath (Join-Path $assets 'SHA256SUMS.txt')
@@ -130,8 +130,9 @@ try {
         if (!(Test-Path -LiteralPath $privateParent -PathType Container) -or
             (Test-Path -LiteralPath $privateOutput)) { throw 'PrivateOutputDirectory' }
         $privateStaging = Join-Path $privateParent ('.uedt-private-' + [guid]::NewGuid().ToString('N'))
-        $render += @('--site-values', $SiteValuesPath, '--company-previous-server-version', $CompanyPreviousServerVersion,
+        $render += @('--site-values', $SiteValuesPath,
             '--private-output', $privateOutput, '--private-staging', $privateStaging)
+        if ($CompanyPreviousServerVersion) { $render += @('--company-previous-server-version', $CompanyPreviousServerVersion) }
     }
     Invoke-ReleaseTool python $render | Out-Host
     Invoke-ReleaseTool python @((Join-Path $repo 'tools/write-release-checksums.py'), $assets) | Out-Host

@@ -13,6 +13,7 @@ import re
 import runpy
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -39,6 +40,10 @@ PLATFORMS = ("windows-x64", "linux-x64")
 TRACK = ("ue-dt-launcher", "prod", "stable")
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 SHA = r"[a-f0-9]{64}"
+SUPPORTED_MIN_VERSION = (1, 2, 0)
+LAUNCHER_CHECKSUMS = "launcher-checksums.json"
+ALLOWED_BUNDLE_EXTRAS = frozenset({"SHA256SUMS", CONFIG, "admin-request.txt"})
+ALLOWED_STAGE_EXTRAS = frozenset({"site.json", "previous-release.txt", "archive.tar.gz"})
 STEPS = ("운영 계정과 로그", "업로드 확인과 권한 정리", "현재 서버와 직전 설정",
          "번들 검증과 설치 점검", "이전 경로와 서명 키 백업", "서버 갱신과 확인",
          "두 OS 런처 게시와 승격", "등록 PC 런처 권한", "반영 결과")
@@ -73,6 +78,28 @@ def report_error(stage, code, log=None, reason=None, error=None):
 def require(condition, message):
     if not condition:
         raise UpdateError(message)
+
+
+def parse_version(value):
+    return tuple(int(part) for part in value.split("."))
+
+
+def format_bytes(size):
+    units = ("B", "KB", "MB", "GB", "TB")
+    value = float(size)
+    for unit in units:
+        if value < 1024.0 or unit == units[-1]:
+            return "{:.1f} {}".format(value, unit) if unit != "B" else "{} B".format(int(value))
+        value /= 1024.0
+    return "{} B".format(int(size))
+
+
+def require_tty():
+    try:
+        with open("/dev/tty", "r", encoding="utf-8"):
+            return
+    except OSError:
+        raise UpdateError("대화형 터미널이 필요합니다. SSH 터미널에서 직접 실행하세요.") from None
 
 
 def exists(path):
@@ -307,6 +334,11 @@ class SiteUpdate:
         self.verified_backup = None
         self.granted_clients = set()
         self.started = time.monotonic()
+        self.prior_rolled_back = False
+        self.expected_launchers = None
+        self.cleanup_plan = None
+        self.cleanup_inventory = {}
+        self.rollback_plan = None
 
     def check_account(self):
         require(os.getuid() != 0 and os.getuid() == os.geteuid(), "비root 운영 계정으로 실행하세요.")
@@ -319,10 +351,16 @@ class SiteUpdate:
                     "현재 폴더에 접근할 수 없습니다. 계정 홈에서 실행하세요.")
 
     def preflight(self):
-        require(self.state["completed"] < 6 and not exists(PENDING),
-                "진행 중인 설치 기록이 있습니다. 반영 재개 또는 결과 확인을 실행하세요.")
-        if not exists(self.stage):
-            self.upload_permissions()
+        if self.state.get("rollback_started") and not self.state.get("rolled_back"):
+            raise UpdateError("복구가 끝나지 않은 기록입니다. uedt-server rollback 을 다시 실행해 복구를 완료하세요.")
+        if self.state["completed"] == len(STEPS) and not self.state.get("rollback_started") and not exists(PENDING):
+            raise UpdateError("이미 반영이 완료된 버전입니다. uedt-server verify 로 결과를 확인하세요.")
+        if self.state["completed"] >= 6 or exists(PENDING):
+            raise UpdateError("진행 중인 반영 기록이 있습니다(완료 단계 {}/{}). uedt-server update 로 이어서 진행하세요.".format(
+                self.state["completed"], len(STEPS)))
+        has_stage = exists(self.stage) and not self.prior_rolled_back
+        if not has_stage:
+            self.upload_permissions(fix=False)
             if self.state["completed"] < 3:
                 self.server_before()
         bundle = self.prepare_bundle()
@@ -349,14 +387,32 @@ class SiteUpdate:
     def verify(self):
         require(self.state["completed"] == len(STEPS) and not self.state.get("rollback_started") and
                 not exists(PENDING), "완료한 반영 기록과 설치 상태를 확인하세요.")
-        self.prepare_bundle()
+        if self.args.archive is not None and exists(self.args.archive):
+            self.prepare_bundle()
+        else:
+            require(exists(self.stage), "완료 기록에 필요한 반영 폴더가 없습니다.")
+            self.check_stage()
         self.verify_active(self.state["candidate"])
         self.summarize(completed=True)
         self.command(self.server(Path(self.state["candidate"]) / SERVER, "overview", "--rollout-check",
                                  "--expect", self.args.version, "--active", CURRENT),
                      "서비스, 권장판 또는 등록 PC 권한 확인에 실패했습니다.")
 
+    def archive_rolled_back(self):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        suffix = ".rolled-back-" + stamp + "-" + uuid.uuid4().hex[:6]
+        for folder in (self.logs, self.stage):
+            if exists(folder):
+                archived = folder.with_name(folder.name + suffix)
+                os.rename(str(folder), str(archived))
+                sync_directory(folder.parent)
+                if self.log is not None:
+                    print("이전 복구 기록 보관 · {} → {}".format(folder, archived), file=self.log)
+        self.prior_rolled_back = False
+
     def begin_changes(self):
+        if self.prior_rolled_back and self.args.operation == "apply":
+            self.archive_rolled_back()
         private_directory(self.logs_root, self.log, create=True)
         private_directory(self.logs, self.log, create=True)
         if self.log_dir != self.logs:
@@ -477,13 +533,39 @@ class SiteUpdate:
         finally:
             self.log = None
 
+    def check_other_incomplete_rollbacks(self):
+        if not self.logs_root.is_dir() or self.logs_root.is_symlink():
+            return
+        for entry in sorted(self.logs_root.iterdir(), key=lambda p: p.name):
+            if not re.fullmatch(r"release-" + VERSION, entry.name) or entry.name == "release-" + self.args.version:
+                continue
+            sp = entry / "state.json"
+            if not sp.is_file() or sp.is_symlink():
+                continue
+            try:
+                other = document(sp)
+            except (OSError, ValueError):
+                continue
+            if other.get("rollback_started") and not other.get("rolled_back"):
+                other_ver = other.get("version") or entry.name[len("release-"):]
+                raise UpdateError("이전 버전({})의 복구가 끝나지 않았습니다. 먼저 uedt-server rollback 을 실행해 복구를 완료하세요.".format(
+                    clean(other_ver)))
+
     def initialize(self):
+        is_readonly = self.args.operation in ("preflight", "verify")
         for folder in (self.logs_root, self.logs, self.stages, self.stage, self.stage / BUNDLE,
                        self.home / "uedt-key-backup"):
-            if self.args.site_values is not None and self.args.operation != "apply":
-                safe_path(folder, is_directory=True, private=True, missing_ok=True)
+            if is_readonly:
+                info = safe_path(folder, is_directory=True, allow_shared_write=True, missing_ok=True)
+                if info is not None and stat.S_IMODE(info.st_mode) != 0o700:
+                    msg = "권한 정리 예정({:04o} → 0700) · {}".format(stat.S_IMODE(info.st_mode), clean(str(folder)))
+                    if self.log is not None:
+                        print(msg, file=self.log)
+                    print(msg, flush=True)
             else:
                 private_directory(folder, self.log)
+        if self.args.operation in ("apply", "preflight"):
+            self.check_other_incomplete_rollbacks()
         if exists(self.state_path):
             safe_path(self.state_path)
             self.state = document(self.state_path)
@@ -491,15 +573,29 @@ class SiteUpdate:
                     self.state["operator"] == self.user.pw_name and type(self.state["completed"]) is int and
                     1 <= self.state["completed"] <= len(STEPS),
                     "진행 기록의 버전·해시·운영 계정을 확인하세요.")
-            require(self.args.operation != "apply" or not self.state.get("rollback_started"),
-                    "원복을 시작한 반영 기록입니다. 원복 명령을 확인하세요.")
+            if self.state.get("rolled_back") and self.args.operation in ("apply", "preflight"):
+                require(active_publish() == self.state["previous"] and not exists(PENDING),
+                        "복구 완료 기록과 현재 활성 게시본이 다릅니다.")
+                self.prior_rolled_back = True
+                message = "이전 복구 완료 기록이 있어 새 반영 시 기존 기록을 보관하고 다시 진행합니다."
+                print(message, file=self.log)
+                print(message, flush=True)
+                self.state = {}
+                self.save(version=self.args.version, sha256=self.args.sha256, operator=self.user.pw_name,
+                          completed=1, launchers={})
+                print("uid={} operator={}".format(self.user.pw_uid, self.user.pw_name), file=self.log)
+                return
+            if self.state.get("rollback_started") and not self.state.get("rolled_back"):
+                require(self.args.operation == "rollback",
+                        "복구가 끝나지 않은 기록입니다. uedt-server rollback 을 다시 실행해 복구를 완료하세요.")
+            elif self.args.operation == "apply":
+                require(not self.state.get("rollback_started"),
+                        "원복을 시작한 반영 기록입니다. 원복 명령을 확인하세요.")
             if (self.args.previous_config is not None and self.state["completed"] >= 3 and
                     str(self.args.previous_config) != self.state["previous_config"]):
                 require(self.args.site_values is None and self.state["completed"] == 3 and not exists(self.stage),
                         "진행 기록의 직전 설정과 다릅니다.")
                 self.save(completed=2)
-            if self.args.site_values is not None and "previous_version" in self.state:
-                require(self.state["previous_version"] == self.args.previous_version, "진행 기록의 직전 버전과 다릅니다.")
         else:
             require(self.args.operation in ("apply", "preflight"), "필요한 반영 진행 기록이 없습니다.")
             self.state = {}
@@ -507,17 +603,169 @@ class SiteUpdate:
                       completed=1, launchers={})
         print("uid={} operator={}".format(self.user.pw_uid, self.user.pw_name), file=self.log)
 
+    def inspect_upload_dir(self, fix=False):
+        quoted = shlex.quote(str(self.upload))
+        with pinned_parent(self.upload, fix) as parent:
+            try:
+                fd = os.open(self.upload.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+            except FileNotFoundError:
+                raise UpdateError("업로드 폴더가 없습니다 · 먼저 ~/uedt-upload 폴더를 만들고 파일 6개를 올리세요 · " + quoted) from None
+            except OSError as error:
+                raise UpdateError("업로드 폴더를 열 수 없습니다 · {} · {}".format(quoted, error.strerror)) from None
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise UpdateError("링크 또는 특수 파일입니다 · 원본 폴더로 다시 만드세요 · " + quoted)
+                if info.st_uid != os.getuid():
+                    raise UpdateError("소유자가 다릅니다(현재 UID {}, 필요 {}) · 관리자에게 소유권 변경을 요청하세요 · {}".format(
+                        info.st_uid, self.user.pw_name, quoted))
+                mode = stat.S_IMODE(info.st_mode)
+                if mode & 0o022:
+                    required = mode & ~0o022
+                    if fix:
+                        try:
+                            os.chmod("/proc/self/fd/{}".format(fd), required)
+                        except OSError:
+                            raise UpdateError("업로드 폴더 권한을 정리할 수 없습니다 · chmod go-w -- " + quoted) from None
+                        msg = "권한 정리 {:04o} → {:04o} · {}".format(mode, required, clean(quoted))
+                    else:
+                        msg = "권한 정리 예정({:04o} → {:04o}) · {}".format(mode, required, clean(quoted))
+                    if self.log is not None:
+                        print(msg, file=self.log)
+                    print(msg, flush=True)
+                return info
+            finally:
+                os.close(fd)
+
+    def inspect_regular_upload(self, path, expected_sha=None, fix=False, copy_to=None):
+        quoted = shlex.quote(str(path))
+        try:
+            parent_fd = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            raise UpdateError("파일이 없습니다 · ~/uedt-upload에 올렸는지 확인하세요 · " + quoted) from None
+        except OSError as error:
+            raise UpdateError("상위 폴더를 열 수 없습니다 · {} · {}".format(quoted, error.strerror)) from None
+        try:
+            try:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+            except FileNotFoundError:
+                raise UpdateError("파일이 없습니다 · ~/uedt-upload에 올렸는지 확인하세요 · " + quoted) from None
+            except OSError as error:
+                if error.errno == 40:  # ELOOP
+                    raise UpdateError("링크 또는 특수 파일입니다 · 원본 일반 파일로 다시 올리세요 · " + quoted) from None
+                raise UpdateError("파일을 열 수 없습니다 · {} · {}".format(quoted, error.strerror)) from None
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise UpdateError("링크 또는 특수 파일입니다 · 원본 일반 파일로 다시 올리세요 · " + quoted)
+                if info.st_uid != os.getuid():
+                    raise UpdateError("소유자가 다릅니다(현재 UID {}, 필요 {}) · 관리자에게 소유권 변경을 요청하세요 · {}".format(
+                        info.st_uid, self.user.pw_name, quoted))
+                if info.st_size <= 0:
+                    raise UpdateError("업로드 파일이 비어 있습니다 · " + quoted)
+                hasher = hashlib.sha256()
+                os.lseek(fd, 0, os.SEEK_SET)
+                if copy_to is not None:
+                    with copy_to.open("xb") as target:
+                        while True:
+                            chunk = os.read(fd, 1024 * 1024)
+                            if not chunk:
+                                break
+                            hasher.update(chunk)
+                            target.write(chunk)
+                else:
+                    while True:
+                        chunk = os.read(fd, 1024 * 1024)
+                        if not chunk:
+                            break
+                        hasher.update(chunk)
+                actual_sha = hasher.hexdigest()
+                if expected_sha is not None and actual_sha != expected_sha:
+                    raise UpdateError("파일 내용이 승인본과 다릅니다(예상 {}, 실제 {}) · FTP 바이너리 모드로 다시 올리세요 · {}".format(
+                        expected_sha[:16], actual_sha[:16], quoted))
+                mode = stat.S_IMODE(info.st_mode)
+                if mode & 0o022:
+                    required = mode & ~0o022
+                    if fix:
+                        try:
+                            os.fchmod(fd, required)
+                        except OSError:
+                            raise UpdateError("파일 권한을 정리할 수 없습니다 · chmod go-w -- " + quoted) from None
+                        msg = "권한 정리 {:04o} → {:04o} · {}".format(mode, required, clean(quoted))
+                    else:
+                        msg = "권한 정리 예정({:04o} → {:04o}) · {}".format(mode, required, clean(quoted))
+                    if self.log is not None:
+                        print(msg, file=self.log)
+                    print(msg, flush=True)
+                return info, actual_sha
+            finally:
+                os.close(fd)
+        finally:
+            os.close(parent_fd)
+
+    def resolve_launcher_source(self, platform, name):
+        primary = self.upload / name
+        if exists(primary):
+            return primary, False
+        fallback = INBOX / ("ue-dt-launcher-{}-{}".format(self.args.version, platform)) / name
+        if exists(fallback):
+            return fallback, True
+        raise UpdateError("파일이 없습니다 · ~/uedt-upload에 올렸는지 확인하세요 · " + str(primary))
+
+    def stage_fallback_launcher(self, source, name, expected_sha):
+        target = self.upload / name
+        fd, temp = tempfile.mkstemp(dir=str(self.upload), prefix=".launcher-")
+        os.close(fd)
+        temp_path = Path(temp)
+        temp_path.unlink()
+        try:
+            _, actual_sha = self.inspect_regular_upload(source, expected_sha=expected_sha, fix=False, copy_to=temp_path)
+            os.chmod(str(temp_path), 0o600)
+            os.replace(str(temp_path), str(target))
+            sync_directory(self.upload)
+            msg = "ftp-inbox에서 복사 완료 · {} → {}".format(clean(str(source)), clean(str(target)))
+            if self.log is not None:
+                print(msg, file=self.log)
+            print(msg, flush=True)
+            return actual_sha
+        finally:
+            if exists(temp_path):
+                temp_path.unlink()
+
     def upload_permissions(self, fix=False):
-        safe_path(self.upload, is_directory=True, fix=fix, log=self.log, allow_shared_write=not fix)
-        names = [ARCHIVE, ARCHIVE + ".sha256"]
+        self.inspect_upload_dir(fix=fix)
+        checked = []
+        archive_path = self.upload / ARCHIVE
+        self.inspect_regular_upload(archive_path, expected_sha=self.args.sha256, fix=fix)
+        checked.append(ARCHIVE)
+        sidecar_path = self.upload / (ARCHIVE + ".sha256")
+        if exists(sidecar_path) or self.args.site_values is not None or getattr(self.args, "strict_bundle", False):
+            self.inspect_regular_upload(sidecar_path, fix=fix)
+            checked.append(ARCHIVE + ".sha256")
+        expected = self.expected_launchers or {}
         for platform in PLATFORMS:
-            names.extend(self.source_names(platform))
-        for name in names:
-            path = self.upload / name
-            require(exists(path), "업로드 파일이 없습니다. " + str(path))
-            info = safe_path(path, fix=fix, log=self.log, allow_shared_write=not fix)
-            require(info.st_size > 0, "업로드 파일이 비어 있습니다. " + str(path))
-        print("확인한 파일: " + ", ".join(names), file=self.log)
+            for name in self.source_names(platform):
+                source, from_inbox = self.resolve_launcher_source(platform, name)
+                expected_sha = expected.get(name, {}).get("sha256")
+                if from_inbox:
+                    if fix:
+                        self.stage_fallback_launcher(source, name, expected_sha)
+                    else:
+                        self.inspect_regular_upload(source, expected_sha=expected_sha, fix=False)
+                        msg = "ftp-inbox에서 가져올 예정 · {}".format(clean(str(source)))
+                        if self.log is not None:
+                            print(msg, file=self.log)
+                        print(msg, flush=True)
+                else:
+                    self.inspect_regular_upload(source, expected_sha=expected_sha, fix=fix)
+                checked.append(name)
+        print("확인한 파일: " + ", ".join(checked), file=self.log)
+
+    def published_version(self, publish):
+        build = self.json_command([Path(publish) / LAUNCHER, "--build-info"], "현재 서버 버전을 읽을 수 없습니다.")
+        version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
+        require(re.fullmatch(VERSION, version), "현재 버전 형식을 확인하세요.")
+        return version
 
     def server_before(self):
         previous = active_publish()
@@ -525,14 +773,17 @@ class SiteUpdate:
         safe_path(OPERATOR_STATE)
         installed = document(OPERATOR_STATE)
         require(installed["active"] == previous and not exists(PENDING), "설치 진행 기록과 활성 게시본을 확인하세요.")
-        build = self.json_command([Path(previous) / LAUNCHER, "--build-info"], "직전 버전을 읽을 수 없습니다.")
-        previous_version = build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
-        require(re.fullmatch(VERSION, previous_version), "현재 버전 형식을 확인하세요.")
-        if self.args.site_values is not None:
-            require(previous_version == self.args.previous_version,
-                    "직전 버전이 다릅니다 (현재 서버 {}, 지정 {}). 대상 서버와 반영 승인을 확인한 뒤 "
-                    "1장 2단계 값 세팅 블록의 previous_version을 수정하고 다시 실행하세요.".format(
-                        previous_version, self.args.previous_version))
+        previous_version = self.published_version(previous)
+        prev_tuple = parse_version(previous_version)
+        target_tuple = parse_version(self.args.version)
+        if prev_tuple < SUPPORTED_MIN_VERSION:
+            raise UpdateError("1.2.0 미만 서버(현재 {})는 바로 업데이트할 수 없습니다. 먼저 1.2.0으로 올린 뒤 다시 시도하세요.".format(
+                previous_version))
+        if prev_tuple == target_tuple:
+            raise UpdateError("이미 같은 버전({})이 반영되어 있습니다. 변경 없이 종료합니다.".format(previous_version))
+        if prev_tuple > target_tuple:
+            raise UpdateError("현재 서버({})가 새 번들({})보다 더 높은 버전입니다. 낮추려면 uedt-server rollback 을 실행하세요.".format(
+                previous_version, self.args.version))
         if self.args.previous_config is not None:
             selected = self.args.previous_config
             require(self.matches_previous_config(selected, previous),
@@ -540,41 +791,46 @@ class SiteUpdate:
             candidates = [selected]
         else:
             candidates = []
+            searched = []
             names = []
-            if safe_path(self.stages, is_directory=True, missing_ok=True) is not None:
+            if safe_path(self.stages, is_directory=True, allow_shared_write=True, missing_ok=True) is not None:
                 with directory(self.stages) as opened_stages:
-                    names = sorted(name for name in os.listdir(opened_stages) if name.startswith("release-"))
+                    names = sorted(name for name in os.listdir(opened_stages)
+                                   if name.startswith("release-") and ".rolled-back-" not in name)
             for name in names:
                 folder = self.stages / name
                 old_bundle = folder / BUNDLE
                 conf = old_bundle / CONFIG
+                searched.append(str(conf))
                 try:
-                    if private_directory(folder, self.log) is None or private_directory(old_bundle, self.log) is None:
+                    if (safe_path(folder, is_directory=True, allow_shared_write=True, missing_ok=True) is None or
+                            safe_path(old_bundle, is_directory=True, allow_shared_write=True, missing_ok=True) is None):
                         continue
-                    if self.matches_previous_config(conf, previous, allow_missing=True):
+                    if self.matches_previous_config(conf, previous, allow_missing=True, allow_shared_write=True):
                         candidates.append(conf)
                 except (OSError, UpdateError) as error:
-                    if self.args.site_values is not None:
-                        print("직전 설정 후보 검사 실패: {!r} · {}".format(str(conf), error), file=self.log)
-                        raise UpdateError("직전 설정 후보를 확인할 수 없습니다. 로그를 확인하세요.")
-                    raise UpdateError("직전 설정 후보를 확인할 수 없습니다. {} · {} · "
-                                      "경로를 확인하거나 --previous-config를 지정하세요.".format(conf, error)) from error
+                    print("직전 설정 후보 검사 제외: {!r} · {}".format(str(conf), error), file=self.log)
         for conf in candidates:
             print("설정 후보: " + repr(str(conf)), file=self.log)
         explicit_field = "site-values의 server.previousConfig" if self.args.site_values is not None else "--previous-config"
-        require(len(candidates) == 1,
-                "직전 설정 후보 {}개입니다. 로그를 확인하고 {}를 지정하세요.".format(len(candidates), explicit_field))
+        if len(candidates) == 0:
+            raise UpdateError("직전 설정을 찾지 못했습니다(후보 0개 · 검사: {}). {} 로 company-dt-setup.conf 경로를 지정하세요.".format(
+                ", ".join(searched) if searched else str(self.stages / "release-*"), explicit_field))
+        if len(candidates) > 1:
+            raise UpdateError("직전 설정 후보가 여러 개입니다(후보 {}개: {}). {} 로 하나를 지정하세요.".format(
+                len(candidates), ", ".join(str(c) for c in candidates), explicit_field))
         selected = candidates[0]
-        safe_path(selected)
+        require(self.matches_previous_config(selected, previous),
+                "직전 설정과 같은 폴더의 매니페스트가 활성 게시본과 다릅니다.")
         self.save(previous=previous, previous_version=previous_version,
                   previous_config=str(selected), previous_config_sha=digest(selected))
 
     @staticmethod
-    def matches_previous_config(config, expected, allow_missing=False):
+    def matches_previous_config(config, expected, allow_missing=False, allow_shared_write=False):
         manifest = config.parent / "SHA256SUMS"
-        safe_path(config.parent, is_directory=True)
-        return (safe_path(config, missing_ok=allow_missing) is not None and
-                safe_path(manifest, missing_ok=allow_missing) is not None and
+        safe_path(config.parent, is_directory=True, allow_shared_write=allow_shared_write)
+        return (safe_path(config, missing_ok=allow_missing, allow_shared_write=allow_shared_write) is not None and
+                safe_path(manifest, missing_ok=allow_missing, allow_shared_write=allow_shared_write) is not None and
                 str(VERSIONS / ("release-" + digest(manifest))) == expected)
 
     def recorded_previous_config(self):
@@ -601,36 +857,59 @@ class SiteUpdate:
                 "진행 기록의 직전 설정이 변경됐습니다.")
         return original
 
+    def load_launcher_checksums(self, bundle):
+        path = bundle / LAUNCHER_CHECKSUMS
+        if not exists(path):
+            if getattr(self.args, "strict_bundle", False):
+                raise UpdateError("번들에 런처 체크섬 목록(launcher-checksums.json)이 없습니다.")
+            return None
+        safe_path(path)
+        data = document(path)
+        require(data.get("schemaVersion") == 1 and data.get("version") == self.args.version and
+                isinstance(data.get("files"), dict),
+                "번들 내부 런처 체크섬 형식이 잘못됐습니다.")
+        files = data["files"]
+        expected = {}
+        for platform in PLATFORMS:
+            for name in self.source_names(platform):
+                item = files.get(name)
+                require(isinstance(item, dict) and isinstance(item.get("size"), int) and item["size"] > 0 and
+                        re.fullmatch(SHA, str(item.get("sha256", ""))),
+                        "번들 내부 런처 체크섬 항목이 잘못됐습니다 · " + name)
+                expected[name] = item
+        return expected
+
     def launcher_inputs(self, allow_shared_write=False):
         launchers = {}
+        expected = self.expected_launchers or {}
         for platform in PLATFORMS:
             zip_name, metadata_name = self.source_names(platform)
-            zip_file, metadata = self.upload / zip_name, self.upload / metadata_name
-            length = safe_path(zip_file, allow_shared_write=allow_shared_write).st_size
-            require(safe_path(metadata, allow_shared_write=allow_shared_write).st_size <= 1024 * 1024,
-                    "런처 메타데이터가 너무 큽니다.")
+            zip_file, _ = self.resolve_launcher_source(platform, zip_name)
+            metadata, _ = self.resolve_launcher_source(platform, metadata_name)
+            zip_exp = expected.get(zip_name, {}).get("sha256")
+            meta_exp = expected.get(metadata_name, {}).get("sha256")
+            zip_info, zip_sha = self.inspect_regular_upload(zip_file, expected_sha=zip_exp, fix=False)
+            meta_info, meta_sha = self.inspect_regular_upload(metadata, expected_sha=meta_exp, fix=False)
+            if not allow_shared_write:
+                require(not zip_info.st_mode & 0o022 and not meta_info.st_mode & 0o022,
+                        "공유 쓰기 권한이 있는 런처 파일 · " + str(zip_file))
+            require(meta_info.st_size <= 1024 * 1024, "런처 메타데이터가 너무 큽니다.")
             sidecar = metadata.read_bytes()
+            require(hashlib.sha256(sidecar).hexdigest() == meta_sha,
+                    "런처 메타데이터가 확인 중 변경됐습니다 · " + str(metadata))
             value = json.loads(sidecar.decode("utf-8-sig"))
             release = "/".join(value[key] for key in ("projectId", "environment", "channel", "version", "platform"))
             require(release == self.release_id(platform) and value["packageFile"] == zip_name and
-                    value["packageSize"] == length and value["packageSha256"].lower() == digest(zip_file),
+                    value["packageSize"] == zip_info.st_size and value["packageSha256"].lower() == zip_sha,
                     "런처 ZIP과 메타데이터를 확인하세요. " + platform)
-            launchers[platform] = {"sidecar": hashlib.sha256(sidecar).hexdigest(),
-                                   "zip_sha": value["packageSha256"].lower(), "folder": "site-" + uuid.uuid4().hex}
+            launchers[platform] = {"sidecar": meta_sha, "zip_sha": zip_sha, "folder": "site-" + uuid.uuid4().hex}
         return launchers
 
     def prepare_bundle(self):
         archive = self.args.archive
-        safe_path(archive)
         snapshot = self.preview_bundle.parent / ARCHIVE
-        with pinned_parent(archive, self.args.site_values is not None) as parent:
-            fd = os.open(archive.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-            with os.fdopen(fd, "rb") as source, snapshot.open("xb") as target:
-                info = os.fstat(source.fileno())
-                require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and
-                        not info.st_mode & 0o022, "승인 번들의 소유권과 권한을 확인하세요.")
-                shutil.copyfileobj(source, target)
-        require(digest(snapshot) == self.args.sha256, "Release와 번들 체크섬이 다릅니다.")
+        self.inspect_regular_upload(archive, expected_sha=self.args.sha256, fix=False, copy_to=snapshot)
+        require(digest(snapshot) == self.args.sha256, "파일 내용이 승인본과 다릅니다 · " + str(archive))
         extract(snapshot, self.preview_bundle.parent)
         snapshot.unlink()
         candidate = verify_contents(self.preview_bundle)
@@ -638,7 +917,8 @@ class SiteUpdate:
         build = self.json_command([self.preview_bundle / LAUNCHER, "--build-info"], "새 번들 버전을 읽을 수 없습니다.")
         require(build["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0] == self.args.version,
                 "번들의 버전과 입력한 버전이 다릅니다.")
-        if exists(self.stage):
+        self.expected_launchers = self.load_launcher_checksums(self.preview_bundle)
+        if exists(self.stage) and not self.prior_rolled_back:
             require(candidate == self.state.get("candidate"), "승인 번들과 진행 기록의 후보 게시본이 다릅니다.")
             self.check_stage()
             if self.args.site_values is not None:
@@ -700,9 +980,13 @@ class SiteUpdate:
 
     def check_upload_sidecar(self, allow_shared_write=False):
         path = self.upload / (ARCHIVE + ".sha256")
-        safe_path(path, allow_shared_write=allow_shared_write)
+        if not exists(path) and self.args.site_values is None and not getattr(self.args, "strict_bundle", False):
+            return
+        info, _ = self.inspect_regular_upload(path, fix=False)
+        if not allow_shared_write:
+            require(not info.st_mode & 0o022, "공유 쓰기 권한이 있는 체크섬 파일 · " + str(path))
         require(path.read_text(encoding="ascii").strip().lower() == "{}  {}".format(self.args.sha256, ARCHIVE),
-                "Release와 번들 체크섬이 다릅니다.")
+                "파일 내용이 승인본과 다릅니다 · " + str(path))
 
     def check_stage(self):
         require(stat.S_IMODE(safe_path(self.stage, is_directory=True).st_mode) == 0o700,
@@ -753,9 +1037,14 @@ class SiteUpdate:
         return plan, promotions
 
     def approve(self, plan, promotions):
-        print("서버 {} → {}".format(self.state["previous_version"], self.args.version))
-        print("활성 게시본 {} → {}".format(self.state["previous"], self.state["candidate"]))
-        print("번들 SHA-256 " + self.args.sha256)
+        require_tty()
+        host = clean(socket.gethostname())
+        print("========================================")
+        print("서버 · {}   계정 · {}".format(host, clean(self.user.pw_name)))
+        print("버전 · {} → {}".format(self.state["previous_version"], self.args.version))
+        print("활성 게시본 · {} → {}".format(self.state["previous"], self.state["candidate"]))
+        print("확인 코드 (16자리) · " + self.args.sha256[:16])
+        print("번들 SHA-256 · " + self.args.sha256)
         for platform in PLATFORMS:
             print("{} 권장판 {} → {} · ZIP SHA-256 {}".format(
                 platform, clean(promotions[platform]["recommendedRelease"] or "없음"), self.release_id(platform),
@@ -764,6 +1053,18 @@ class SiteUpdate:
         print("등록 PC 권한 추가 대상 {}대".format(plan["count"]))
         for row in plan["rows"]:
             print("  {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(row["status"]))))
+        self.cleanup_inventory = {}
+        self.cleanup_plan = self.plan_old_folders()
+        removable, skipped = self.cleanup_plan
+        if removable:
+            total = sum(size for _, size in removable)
+            print("확인 성공 뒤 정리할 오래된 폴더 {}개 (총 {})".format(len(removable), format_bytes(total)))
+            for folder, size in removable:
+                print("  삭제 예정 · {} ({})".format(clean(str(folder)), format_bytes(size)))
+        if skipped:
+            for folder, reason in skipped:
+                print("  보존(정리 제외) · {} · {}".format(clean(str(folder)), clean(reason)))
+        print("========================================")
         with open("/dev/tty", "r", encoding="utf-8") as terminal:
             print("이 계획대로 진행할까요? [y/N] ", end="", flush=True)
             require(terminal.readline().strip() in ("y", "Y"), "운영 확인을 취소했습니다.")
@@ -950,8 +1251,30 @@ class SiteUpdate:
         recommended = self.recommended_releases(binary)
         plan = self.pc_plan(binary)
         if completed:
-            require(recommended == self.state["recommended"] and plan["count"] == 0 and
-                    plan["rows"] == self.state["pc_result"], "기록과 현재 런처 권장판 또는 등록 PC 권한이 다릅니다.")
+            require(recommended == self.state["recommended"],
+                    "기록과 현재 런처 권장판이 다릅니다.")
+            recorded = {row["clientId"]: row for row in self.state.get("pc_result", [])}
+            current = {row["clientId"]: row for row in plan["rows"]}
+            for client_id, prev_row in sorted(recorded.items()):
+                prev_status = prev_row.get("status", "")
+                if prev_status in ("폐기됨 · 제외", "관리자 검토 대상 · 권한 추가 제외"):
+                    continue
+                cur_row = current.get(client_id)
+                if cur_row is None or cur_row.get("status") != "이미 있음":
+                    raise UpdateError("반영 때 있던 등록 PC({})의 런처 권한이 없어졌습니다.".format(clean(client_id)))
+            require(plan["count"] == 0, "런처 권한이 빠진 등록 PC가 있습니다.")
+            added = sorted(cid for cid in current if cid not in recorded)
+            if added:
+                msg = "반영 뒤 새로 등록된 PC {}대 확인됨 · {}".format(len(added), ", ".join(clean(c) for c in added))
+                if self.log is not None:
+                    print(msg, file=self.log)
+                print(msg, flush=True)
+            if not current:
+                msg = "주의: 활성 등록 PC가 0대입니다."
+                if self.log is not None:
+                    print(msg, file=self.log)
+                print(msg, flush=True)
+            return
         if plan["count"]:
             self.save(completed=7)
             raise UpdateError("추가 권한이 필요한 PC가 생겼습니다. 다시 미리 보세요.")
@@ -972,24 +1295,30 @@ class SiteUpdate:
                 status = "런처 권한 추가 확인"
             print("등록 PC {} · {}".format(clean(row["clientId"]), clean(rollout_pc_status(status))))
         print("로그 · " + clean(self.logs))
-        print("원복 · python3 -I -B {} rollback --version {} --sha256 {}".format(
-            shlex.quote(str(self.bundle / "update-site.py")), self.args.version, self.args.sha256))
+        print("원복 · ~/bin/uedt-server rollback")
         print("로그 도구 · " + clean(self.home / "bin/uedt-clean-logs"))
+        if exists(self.home / "bin/uedt-server"):
+            print("서버 명령 · " + clean(self.home / "bin/uedt-server"))
+            path_entries = [p.rstrip("/") for p in os.environ.get("PATH", "").split(":") if p]
+            if str(self.home / "bin").rstrip("/") not in path_entries:
+                print('안내: 현재 PATH에 ~/bin 이 없습니다. ~/.bash_profile 에 export PATH="$HOME/bin:$PATH" 를 추가하거나 ~/bin/uedt-server 로 실행하세요.')
         if self.state.get("cleanup_backup"):
             print("기존 로그 도구 백업 · " + clean(self.state["cleanup_backup"]))
         print("암호화한 키 백업은 서버 밖의 승인된 저장소에도 보관하세요.")
         print("키 백업 파일 · " + clean(self.state["key_proof"]["file"]))
 
-    def install_log_cleanup(self):
-        source = self.bundle / "tools/uedt-clean-logs"
+    def install_bin_tool(self, relative_source, name, backup_key):
+        source = self.bundle / relative_source
+        if not exists(source):
+            return
         safe_path(source)
-        destination = self.home / "bin/uedt-clean-logs"
+        destination = self.home / "bin" / name
         safe_path(destination.parent, is_directory=True, create=True)
         original = safe_path(destination, missing_ok=True)
         if original is None or digest(source) != digest(destination) or not original.st_mode & stat.S_IXUSR:
             with pinned_parent(destination, True) as folder:
                 path = Path("/proc/self/fd") / str(folder)
-                temporary = path / (".uedt-clean-logs." + uuid.uuid4().hex)
+                temporary = path / (".{}.".format(name) + uuid.uuid4().hex)
                 try:
                     with temporary.open("xb") as stream, source.open("rb") as approved:
                         shutil.copyfileobj(approved, stream)
@@ -1000,42 +1329,335 @@ class SiteUpdate:
                     require((current is None and original is None) or
                             (current is not None and original is not None and
                              os.path.samestat(current, original) and current.st_ctime_ns == original.st_ctime_ns),
-                            "로그 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요.")
+                            "설치 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요. " + name)
                     if original is not None:
-                        name = "uedt-clean-logs.backup." + uuid.uuid4().hex
+                        backup_name = "{}.backup.{}".format(name, uuid.uuid4().hex)
                         fd = os.open(destination.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
-                        with os.fdopen(fd, "rb") as previous, (path / name).open("xb") as backup:
-                            require(os.path.samestat(os.fstat(previous.fileno()), original), "기존 로그 도구가 바뀌었습니다.")
+                        with os.fdopen(fd, "rb") as previous, (path / backup_name).open("xb") as backup:
+                            require(os.path.samestat(os.fstat(previous.fileno()), original), "기존 도구가 바뀌었습니다.")
                             shutil.copyfileobj(previous, backup)
                             os.fchmod(backup.fileno(), stat.S_IMODE(original.st_mode) & 0o700)
                             backup.flush()
                             os.fsync(backup.fileno())
                         sync_directory(destination.parent)
-                        self.save(cleanup_backup=str(destination.with_name(name)))
+                        self.save(**{backup_key: str(destination.with_name(backup_name))})
                     if original is None:
                         os.link(str(temporary), str(path / destination.name), follow_symlinks=False)
                     else:
                         latest = os.stat(destination.name, dir_fd=folder, follow_symlinks=False)
                         require(os.path.samestat(latest, original) and latest.st_ctime_ns == original.st_ctime_ns,
-                                "로그 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요.")
+                                "설치 도구가 바뀌었습니다. 기존 파일을 확인한 뒤 다시 실행하세요. " + name)
                         os.replace(str(temporary), str(path / destination.name))
                     sync_directory(destination.parent)
                 finally:
                     if exists(temporary):
                         temporary.unlink()
 
+    def install_log_cleanup(self):
+        self.install_bin_tool("tools/uedt-clean-logs", "uedt-clean-logs", "cleanup_backup")
+        self.install_bin_tool("tools/uedt-server", "uedt-server", "server_tool_backup")
+
+    def _verify_cleanable_tree(self, folder, is_release_stage):
+        try:
+            info = folder.lstat()
+        except OSError as error:
+            return False, "폴더 상태를 확인할 수 없음({})".format(error.strerror), 0
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return False, "본인 소유의 일반 폴더가 아님", 0
+        total_bytes = 0
+        site_doc = None
+        if is_release_stage:
+            bundle_dir = folder / BUNDLE
+            try:
+                binfo = bundle_dir.lstat()
+            except OSError:
+                return False, "번들 하위 폴더(ue-dt-server-rhel84)가 없음", 0
+            if not stat.S_ISDIR(binfo.st_mode) or binfo.st_uid != os.getuid():
+                return False, "번들 하위 폴더(ue-dt-server-rhel84)가 본인 소유 일반 폴더가 아님", 0
+            try:
+                children = list(folder.iterdir())
+            except OSError as error:
+                return False, "폴더 내용을 읽을 수 없음({})".format(error.strerror), 0
+            for child in children:
+                try:
+                    cinfo = child.lstat()
+                except OSError as error:
+                    return False, "항목을 확인할 수 없음({})".format(error.strerror), 0
+                if stat.S_ISLNK(cinfo.st_mode) or cinfo.st_uid != os.getuid():
+                    return False, "링크 또는 타인 소유 항목 포함({})".format(child.name), 0
+                if child.name == BUNDLE:
+                    continue
+                if child.name not in ALLOWED_STAGE_EXTRAS or not stat.S_ISREG(cinfo.st_mode) or cinfo.st_nlink != 1:
+                    return False, "알 수 없는 파일 포함({})".format(child.name), 0
+                total_bytes += cinfo.st_size
+            site_path = folder / "site.json"
+            if not site_path.is_file() or site_path.is_symlink():
+                return False, "초기 설정 폴더(site.json 없음)로 출처·설정 변경 여부를 확인할 수 없어 보존", 0
+            try:
+                site_doc = document(site_path)
+            except (OSError, ValueError):
+                return False, "site.json을 읽을 수 없음", 0
+            if not isinstance(site_doc, dict) or not re.fullmatch(SHA, str(site_doc.get("config_sha", ""))):
+                return False, "site.json에 유효한 config_sha가 없음", 0
+            # Cross-check against release state.json if present
+            rel_state_path = self.logs_root / folder.name / "state.json"
+            if rel_state_path.is_file() and not rel_state_path.is_symlink():
+                try:
+                    rel_state = document(rel_state_path)
+                except (OSError, ValueError):
+                    return False, "반영 기록(state.json)을 읽을 수 없음", 0
+                if (rel_state.get("config_sha") != site_doc.get("config_sha") or
+                        rel_state.get("sha256") != site_doc.get("sha256")):
+                    return False, "site.json이 반영 기록(state.json)과 다름", 0
+            prev_txt = folder / "previous-release.txt"
+            if prev_txt.is_file() and not prev_txt.is_symlink():
+                try:
+                    if prev_txt.read_text(encoding="ascii").strip() != site_doc.get("previous"):
+                        return False, "previous-release.txt가 site.json 기록과 다름", 0
+                except (OSError, UnicodeDecodeError):
+                    return False, "previous-release.txt를 읽을 수 없음", 0
+            arc_file = folder / "archive.tar.gz"
+            if arc_file.is_file() and not arc_file.is_symlink():
+                try:
+                    if digest(arc_file) != site_doc.get("sha256"):
+                        return False, "archive.tar.gz 해시가 site.json 기록과 다름", 0
+                except OSError:
+                    return False, "archive.tar.gz를 읽을 수 없음", 0
+            target_dir = bundle_dir
+            allowed_extras = ALLOWED_BUNDLE_EXTRAS
+        else:
+            target_dir = folder
+            allowed_extras = frozenset({"SHA256SUMS"})
+        manifest = target_dir / "SHA256SUMS"
+        try:
+            minfo = manifest.lstat()
+        except OSError:
+            return False, "SHA256SUMS 기록이 없음", 0
+        if not stat.S_ISREG(minfo.st_mode) or minfo.st_uid != os.getuid() or minfo.st_nlink != 1:
+            return False, "SHA256SUMS 소유자 또는 형식이 잘못됨", 0
+        total_bytes += minfo.st_size
+        expected = {}
+        try:
+            for line in manifest.read_text(encoding="ascii").splitlines():
+                match = re.fullmatch("(" + SHA + ")  ([A-Za-z0-9_.+/-]+)", line)
+                if not match:
+                    return False, "SHA256SUMS 형식이 잘못됨", 0
+                sha, rel = match.groups()
+                if rel in expected or any(part in ("", ".", "..") for part in rel.split("/")):
+                    return False, "SHA256SUMS 경로가 잘못됨", 0
+                expected[rel] = sha
+        except (OSError, UnicodeDecodeError):
+            return False, "SHA256SUMS를 읽을 수 없음", 0
+        if not expected:
+            return False, "SHA256SUMS가 비어 있음", 0
+        if is_release_stage:
+            if not ({"update-site.py", "dt-setup.sh", SERVER, LAUNCHER} <= set(expected)):
+                return False, "번들 필수 구성 항목이 SHA256SUMS에 없음", 0
+        else:
+            if "rollout-guide.py" not in expected:
+                return False, "도구 폴더 필수 파일(rollout-guide.py)이 SHA256SUMS에 없음", 0
+        actual_files = set()
+        walk_errors = []
+        for root_str, dirs, files in os.walk(str(target_dir), followlinks=False, onerror=walk_errors.append):
+            root_path = Path(root_str)
+            for name in dirs:
+                p = root_path / name
+                try:
+                    pinfo = p.lstat()
+                except OSError as error:
+                    return False, "하위 폴더를 확인할 수 없음({})".format(error.strerror), 0
+                if not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != os.getuid():
+                    return False, "링크 또는 타인 소유 폴더 포함({})".format(p.relative_to(target_dir)), 0
+            for name in files:
+                p = root_path / name
+                try:
+                    pinfo = p.lstat()
+                except OSError as error:
+                    return False, "파일을 확인할 수 없음({})".format(error.strerror), 0
+                rel = str(p.relative_to(target_dir)).replace("\\", "/")
+                if not stat.S_ISREG(pinfo.st_mode) or pinfo.st_uid != os.getuid() or pinfo.st_nlink != 1:
+                    return False, "링크 또는 타인 소유 파일 포함({})".format(rel), 0
+                if rel != "SHA256SUMS":
+                    total_bytes += pinfo.st_size
+                actual_files.add(rel)
+        if walk_errors:
+            return False, "폴더 내부를 읽을 수 없음({})".format(walk_errors[0].strerror), 0
+        unknown = actual_files - set(expected) - allowed_extras
+        if unknown:
+            return False, "알 수 없는 파일 포함({})".format(", ".join(sorted(unknown)[:3])), 0
+        for rel, sha in expected.items():
+            if rel not in actual_files:
+                return False, "기록된 파일이 빠짐({})".format(rel), 0
+            try:
+                if digest(target_dir / rel) != sha:
+                    return False, "기록과 내용이 다름({})".format(rel), 0
+            except OSError:
+                return False, "파일을 읽을 수 없음({})".format(rel), 0
+        if is_release_stage and CONFIG in actual_files:
+            try:
+                if digest(target_dir / CONFIG) != site_doc["config_sha"]:
+                    return False, "설정이 반영 기록(config_sha)과 다름", 0
+            except OSError:
+                return False, "설정 파일을 읽을 수 없음", 0
+        return True, "", total_bytes
+
+    @staticmethod
+    def cleanup_tree(folder):
+        safe_path(folder, is_directory=True)
+        entries = {}
+
+        def raise_walk_error(error):
+            raise error
+
+        for root, dirs, files in os.walk(str(folder), followlinks=False, onerror=raise_walk_error):
+            for name in dirs:
+                path = Path(root) / name
+                safe_path(path, is_directory=True)
+                entries[path.relative_to(folder).as_posix()] = None
+            for name in files:
+                path = Path(root) / name
+                info = safe_path(path)
+                entries[path.relative_to(folder).as_posix()] = [digest(path), info.st_size]
+        return entries
+
+    def plan_cleanup_folder(self, entry, is_release_stage, removable, skipped):
+        try:
+            inventory = self.cleanup_tree(entry)
+            ok, reason, size = self._verify_cleanable_tree(entry, is_release_stage)
+            if ok:
+                self.cleanup_inventory[str(entry)] = inventory
+                removable.append((entry, size))
+            else:
+                skipped.append((entry, reason))
+        except (OSError, UpdateError) as error:
+            skipped.append((entry, "폴더 내용을 확인할 수 없음 · " + str(error)))
+
+    def plan_old_folders(self):
+        protected_versions = {self.args.version}
+        if self.state.get("previous_version"):
+            protected_versions.add(self.state["previous_version"])
+        protected_releases = {"release-" + v for v in protected_versions}
+        if self.state.get("previous_config"):
+            try:
+                prev_conf = Path(self.state["previous_config"])
+                if prev_conf.parent.parent.parent == self.stages:
+                    rel_name = prev_conf.parent.parent.name
+                    protected_releases.add(rel_name)
+                    if rel_name.startswith("release-"):
+                        protected_versions.add(rel_name[len("release-"):])
+            except Exception:
+                pass
+        removable = []
+        skipped = []
+        # 1. ~/uedt-tools-<ver>-<hash> (protect current and actual rollback target versions)
+        try:
+            home_entries = sorted(self.home.iterdir(), key=lambda p: p.name) if self.home.is_dir() else []
+        except OSError as error:
+            home_entries = []
+            skipped.append((self.home, "홈 폴더를 읽을 수 없음({})".format(error.strerror)))
+        for entry in home_entries:
+            m = re.fullmatch(r"uedt-tools-(" + VERSION + r")-[a-f0-9]+", entry.name)
+            if m and m.group(1) not in protected_versions:
+                self.plan_cleanup_folder(entry, False, removable, skipped)
+        # 2. ~/uedt-bundle/release-<ver> (keep current + rollback target; never touch .rolled-back-*)
+        try:
+            stage_entries = (sorted(self.stages.iterdir(), key=lambda p: p.name)
+                             if self.stages.is_dir() and not self.stages.is_symlink() else [])
+        except OSError as error:
+            stage_entries = []
+            skipped.append((self.stages, "번들 상위 폴더를 읽을 수 없음({})".format(error.strerror)))
+        for entry in stage_entries:
+            if re.fullmatch(r"release-" + VERSION, entry.name) and entry.name not in protected_releases:
+                self.plan_cleanup_folder(entry, True, removable, skipped)
+        return removable, skipped
+
+    def cleanup_old_folders(self):
+        pending = list(self.state.get("cleanup_pending", []))
+        inventories = dict(self.state.get("cleanup_inventory", {}))
+        in_progress = self.state.get("cleanup_in_progress")
+        for raw_path in list(pending):
+            folder = Path(raw_path)
+            try:
+                self.remove_approved_folder(folder, inventories.get(raw_path), in_progress == raw_path)
+            except (OSError, UpdateError) as error:
+                print("  보존됨(정리 제외) · {} · {}".format(clean(raw_path), clean(str(error))), flush=True)
+            pending.remove(raw_path)
+            inventories.pop(raw_path, None)
+            self.save(cleanup_in_progress=None, cleanup_pending=pending, cleanup_inventory=inventories)
+        self.save(cleanup_done=True)
+
+    def remove_approved_folder(self, folder, approved, resume):
+        require((folder.parent == self.home and re.fullmatch(r"uedt-tools-" + VERSION + r"-[a-f0-9]+", folder.name)) or
+                (folder.parent == self.stages and re.fullmatch(r"release-" + VERSION, folder.name)),
+                "정리 대상 경로를 확인할 수 없습니다.")
+        if not exists(folder):
+            return
+        require(isinstance(approved, dict) and approved, "승인 당시 파일 목록이 없습니다.")
+        actual = self.cleanup_tree(folder)
+        require(all(name in approved and value == approved[name] for name, value in actual.items()) and
+                (resume or actual.keys() == approved.keys()), "승인 목록에 없거나 변경된 항목이 있습니다.")
+        self.save(cleanup_in_progress=str(folder))
+        ordered = sorted(actual, key=lambda name: (name.count("/"), name), reverse=True)
+        for name in ordered:
+            path = folder / name
+            # Never recursively delete an entry added after the inventory check.
+            with pinned_parent(path, True) as parent:
+                if actual[name] is None:
+                    os.rmdir(path.name, dir_fd=parent)
+                else:
+                    fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                    try:
+                        info = os.fstat(fd)
+                        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and
+                                [digest(Path("/proc/self/fd") / str(fd)), info.st_size] == actual[name] and
+                                os.path.samestat(info, os.stat(path.name, dir_fd=parent, follow_symlinks=False)),
+                                "삭제 전 파일 내용이 바뀌었습니다.")
+                        os.unlink(path.name, dir_fd=parent)
+                    finally:
+                        os.close(fd)
+        with pinned_parent(folder, True) as parent:
+            os.rmdir(folder.name, dir_fd=parent)
+        size = "남은 용량 미집계" if resume else format_bytes(sum(value[1] for value in actual.values()
+                                                              if value is not None))
+        print("  삭제됨 · {} ({})".format(clean(str(folder)), size), flush=True)
+
+    def finish_verified_update(self):
+        if self.state.get("final_verified") is not True:
+            self.step("결과 확인", self.verify, show=True, progress=False)
+            if not self.approved:
+                self.begin_changes()
+            self.save(final_verified=True)
+        if getattr(self.args, "cleanup_old_folders", False) and not self.state.get("cleanup_done", True):
+            if not self.approved:
+                self.begin_changes()
+            self.cleanup_old_folders()
+
+    def resume_completed_update(self):
+        current = active_publish()
+        version = self.step("현재 서버 버전", lambda: self.published_version(current), show=False, progress=False)
+        require(parse_version(version) <= parse_version(self.args.version),
+                "현재 서버({})가 새 번들({})보다 더 높은 버전입니다. 낮추려면 uedt-server rollback 을 실행하세요.".format(
+                    version, self.args.version))
+        require(current == self.state["candidate"] and version == self.args.version,
+                "현재 활성 게시본 또는 버전이 완료 기록과 다릅니다. uedt-server status 로 확인하세요.")
+        if self.state.get("final_verified") is True and (
+                self.state.get("cleanup_done", True) or not getattr(self.args, "cleanup_old_folders", False)):
+            print("이미 반영됨, 확인은 uedt-server verify", flush=True)
+            return
+        self.finish_verified_update()
+
     def apply(self):
-        if self.state["completed"] < 4 and not exists(self.stage):
+        if (self.state["completed"] == len(STEPS) and not self.state.get("rollback_started") and
+                not exists(PENDING)):
+            self.with_current_publish(self.resume_completed_update)
+            return
+        require_tty()
+        has_stage = exists(self.stage) and not self.prior_rolled_back
+        if self.state["completed"] < 4 and not has_stage:
             self.step(STEPS[1], self.upload_permissions, show=False)
             if self.args.site_values is None or self.state["completed"] < 3:
                 self.step(STEPS[2], self.server_before, show=False)
         bundle = self.step(STEPS[3], self.prepare_bundle, show=False)
-        if self.state["completed"] == 9:
-            self.begin_changes()
-            self.step(AFTER, lambda: self.verify_active(self.state["candidate"]))
-            self.step(STEPS[8], lambda: self.with_current_publish(lambda: self.finish_apply(completed=True)))
-            self.show_summary()
-            return
         # A pending update must be recovered by dt-setup before the live service can be checked.
         if not exists(PENDING):
             self.step(BEFORE, lambda: self.verify_active(
@@ -1043,6 +1665,12 @@ class SiteUpdate:
         plan, promotions = self.step(PREVIEW, lambda: self.preview(bundle), show=False)
         self.step(APPROVAL, lambda: self.approve(plan, promotions), show=False)
         self.begin_changes()
+        if "previous_recommended" not in self.state:
+            self.save(previous_recommended={p: promotions[p]["recommendedRelease"] for p in PLATFORMS})
+        if getattr(self.args, "cleanup_old_folders", False) and "cleanup_pending" not in self.state:
+            removable = (self.cleanup_plan[0] if self.cleanup_plan else [])
+            self.save(cleanup_pending=[str(p) for p, _ in removable], cleanup_inventory=self.cleanup_inventory,
+                      cleanup_done=False, cleanup_in_progress=None)
         if self.state["completed"] < 4:
             self.step(STEPS[1], lambda: self.upload_permissions(fix=True), 2, progress=False)
             self.step(STEPS[2], lambda: self.selection(False), 3, progress=False)
@@ -1058,6 +1686,7 @@ class SiteUpdate:
                 else:
                     self.step(STEPS[index - 1], lambda: self.with_current_publish(operation), index)
         self.show_summary()
+        self.with_current_publish(self.finish_verified_update)
 
     def finish_apply(self, completed=False):
         self.summarize(completed)
@@ -1071,6 +1700,31 @@ class SiteUpdate:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             operation()
 
+    def build_launcher_rollback_plan(self, binary):
+        prev_map = self.state.get("previous_recommended")
+        if prev_map is None:
+            return {"legacy": True, "platforms": {}}
+        platforms = {}
+        for platform in PLATFORMS:
+            prev_rec = prev_map.get(platform)
+            expected_new = self.release_id(platform)
+            cur = self.promotion(binary, platform)
+            cur_rec = cur.get("recommendedRelease")
+            rev = cur.get("revision")
+            if prev_rec is None:
+                platforms[platform] = {"action": "skip", "current": cur_rec, "target": None,
+                                       "reason": "반영 직전 권장판이 없어 그대로 둡니다."}
+            elif cur_rec == prev_rec:
+                platforms[platform] = {"action": "done", "current": cur_rec, "target": prev_rec,
+                                       "reason": "이미 직전 권장판으로 되돌려졌습니다."}
+            elif cur_rec != expected_new:
+                platforms[platform] = {"action": "skip", "current": cur_rec, "target": prev_rec,
+                                       "reason": "반영 뒤 운영자가 권장판을 변경해 그대로 둡니다."}
+            else:
+                platforms[platform] = {"action": "revert", "current": cur_rec, "target": prev_rec,
+                                       "revision": rev, "reason": ""}
+        return {"legacy": False, "platforms": platforms}
+
     def rollback_preflight(self):
         require(self.state.get("update_started"), "서버를 갱신한 진행 기록이 없습니다.")
         self.check_stage()
@@ -1079,6 +1733,75 @@ class SiteUpdate:
         before, candidate = self.state["previous"], self.state["candidate"]
         require(current == candidate or (current == before and self.state.get("rollback_started")),
                 "현재 활성 게시본과 원복 기록을 확인하세요.")
+        binary = Path(current) / SERVER
+        if not exists(binary):
+            binary = self.bundle / SERVER
+        self.rollback_plan = self.build_launcher_rollback_plan(binary)
+
+    def rollback_confirm(self):
+        require_tty()
+        prev_ver = self.state["previous_version"]
+        host = clean(socket.gethostname())
+        print("========================================")
+        print("복구 확인 · 서버 {}   계정 {}".format(host, clean(self.user.pw_name)))
+        if active_publish() == self.state["previous"]:
+            print("서버 {} 복구 완료 · 활성 경로 {}".format(prev_ver, self.state["previous"]))
+        else:
+            print("서버 게시본 · {} → {}".format(self.args.version, prev_ver))
+            print("활성 경로 · {} → {}".format(self.state["candidate"], self.state["previous"]))
+        plan = self.rollback_plan or {"legacy": True, "platforms": {}}
+        if plan["legacy"]:
+            print("런처 권장판 · 이전 권장판 기록이 없어(1.2.2 이하 도구 반영) 서버만 되돌립니다.")
+        else:
+            for platform in PLATFORMS:
+                item = plan["platforms"][platform]
+                if item["action"] == "revert":
+                    print("{} 권장판 · {} → {}".format(platform, clean(item["current"]), clean(item["target"])))
+                elif item["action"] == "done":
+                    print("{} 권장판 · {} (이미 복구됨)".format(platform, clean(item["target"])))
+                else:
+                    print("{} 권장판 · 유지 ({} · {})".format(platform, clean(item["current"] or "없음"), item["reason"]))
+            if any(item["action"] == "revert" for item in plan["platforms"].values()):
+                print("참고: 이미 새 런처({})를 받은 PC는 자동으로 이전 버전으로 내려가지 않고 현재 버전을 유지합니다.".format(self.args.version))
+                print("      아직 받지 않은 PC만 되돌린 권장판을 받습니다.")
+        print("========================================")
+        expected_phrase = "복구 " + prev_ver
+        with open("/dev/tty", "r", encoding="utf-8") as terminal:
+            print("복구를 진행하려면 '{}' 를 입력하세요: ".format(expected_phrase), end="", flush=True)
+            answer = terminal.readline().strip()
+            require(answer == expected_phrase, "복구 확인 문구가 달라 취소했습니다.")
+
+    def rollback_launchers(self, before):
+        binary = Path(before) / SERVER
+        if not exists(binary):
+            binary = self.bundle / SERVER
+        plan = self.build_launcher_rollback_plan(binary)
+        if plan["legacy"]:
+            msg = "이전 런처 권장판 기록이 없어(1.2.2 이하 도구로 반영됨) 서버만 되돌렸습니다. 런처 권장판은 유지됩니다."
+            print(msg, file=self.log)
+            print(msg, flush=True)
+            return
+        done_map = dict(self.state.get("rollback_launchers", {}))
+        for platform in PLATFORMS:
+            item = plan["platforms"][platform]
+            if item["action"] == "revert":
+                target = item["target"]
+                target_version = target.split("/")[3]
+                self.command(self.server(binary, "promote", *self.platform_track(platform),
+                                         "--version", target_version, "--expected-revision", str(item["revision"]),
+                                         "--reason", "서버 복구(" + self.args.version + " → " + self.state["previous_version"] + ")에 따른 런처 권장판 복구"),
+                             "런처 권장판 복구에 실패했습니다. " + platform)
+                require(self.promotion(binary, platform)["recommendedRelease"] == target,
+                        "런처 권장판 복구 결과가 예상과 다릅니다. " + platform)
+                done_map[platform] = target
+                self.save(rollback_launchers=done_map)
+                msg = "{} 권장판 복구 완료 · {}".format(platform, clean(target))
+                print(msg, file=self.log)
+                print(msg, flush=True)
+            else:
+                msg = "{} 권장판 유지 · {} ({})".format(platform, clean(item["current"] or "없음"), item["reason"])
+                print(msg, file=self.log)
+                print(msg, flush=True)
 
     def rollback(self):
         self.rollback_preflight()
@@ -1089,6 +1812,7 @@ class SiteUpdate:
             self.setup("rollback", "서버 원복에 실패했습니다.", "--site-previous", before,
                        "--site-candidate", candidate)
         self.verify_active(before)
+        self.rollback_launchers(before)
         self.save(rolled_back=True)
         print("활성 게시본 · " + before, file=self.log)
 
@@ -1103,12 +1827,18 @@ def main():
     parser.add_argument("--sha256", type=str.lower)
     parser.add_argument("--archive", type=Path, help="승인 SHA-256을 확인한 비공개 번들 사본")
     parser.add_argument("--previous-config", type=Path, help="직전 반영 설정의 절대 경로")
+    parser.add_argument("--confirm-rollback", action="store_true",
+                        help="복구 전 대상 표시 및 확인 문구 입력 요구 (기본 활성화, 호환용)")
+    parser.add_argument("--cleanup-old-folders", action="store_true",
+                        help="반영과 결과 확인 성공 뒤 오래된 폴더 자동 정리")
+    parser.add_argument("--strict-bundle", action="store_true",
+                        help="서버 .sha256 및 번들 내부 launcher-checksums.json을 필수로 요구")
     args = parser.parse_args()
     if args.expect is not None and (args.site_values is None or not re.fullmatch(VERSION, args.expect[0]) or
                                    not re.fullmatch(SHA, args.expect[1])):
         parser.error("--expect에는 값 파일과 승인 버전·해시가 필요합니다.")
-    if args.site_values is not None or args.operation in ("preflight", "verify") or args.version is None:
-        if (args.operation == "rollback" and args.expect is None) or any(
+    if args.site_values is not None or args.version is None:
+        if (args.operation == "rollback" and args.expect is None and args.site_values is not None) or any(
                 x is not None for x in (args.version, args.sha256, args.archive, args.previous_config)):
             parser.error("--site-values와 개별 반영 인수는 함께 지정할 수 없습니다.")
         try:
@@ -1126,10 +1856,11 @@ def main():
         args.sha256 = values["sha256"]
         args.archive = Path(values["archive"])
         args.previous_config = Path(values["previousConfig"]) if "previousConfig" in values else None
-        args.previous_version = values["previousVersion"]
+        args.previous_version = values.get("previousVersion")
         args.account = values["account"]
     if (not re.fullmatch(VERSION, args.version) or len(args.version) > 32 or not re.fullmatch(SHA, args.sha256 or "") or
-            args.operation == "apply" and (args.archive is None or not args.archive.is_absolute()) or
+            args.operation in ("apply", "preflight") and (args.archive is None or not args.archive.is_absolute()) or
+            args.archive is not None and not args.archive.is_absolute() or
             args.previous_config is not None and not args.previous_config.is_absolute()):
         parser.error("버전, 승인 SHA-256 및 절대 경로를 확인하세요.")
     os.umask(0o077)
@@ -1144,18 +1875,30 @@ def main():
                 update.step(STEPS[0], update.initialize, show=not exists(update.state_path))
                 if args.operation == "rollback":
                     update.step("서버 원복 사전 점검", update.rollback_preflight, show=False)
+                    update.step("복구 확인", update.rollback_confirm, show=False, progress=False)
                     update.begin_changes()
                     update.step("서버 원복과 확인", update.rollback)
                     print("[{0}/{0}] 100% · {1:.1f}초 · 원복 완료".format(
                         len(ROLLBACK_PROGRESS), time.monotonic() - update.started), flush=True)
                 else:
                     # The approved archive and diagnostic logs can stay on a noexec /tmp.
-                    # Candidate ELF files and the installer run from the verified operator home.
-                    with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=str(update.home)) as preview:
+                    # For read-only preflight, prefer /tmp when executable so $HOME mtime is untouched.
+                    tmp_noexec = True
+                    try:
+                        tmp_noexec = bool(os.statvfs("/tmp").f_flag & getattr(os, "ST_NOEXEC", 0x800))
+                    except OSError:
+                        pass
+                    preview_base = "/tmp" if (args.operation == "preflight" and not tmp_noexec) else str(update.home)
+                    with tempfile.TemporaryDirectory(prefix=".uedt-site-preview-", dir=preview_base) as preview:
                         preview_path = Path(preview)
                         safe_path(preview_path, is_directory=True)
                         update.preview_bundle = preview_path / BUNDLE
-                        update.apply()
+                        if args.operation == "preflight":
+                            update.step("사전 점검", update.preflight, show=True, progress=False)
+                        elif args.operation == "verify":
+                            update.step("결과 확인", update.verify, show=True, progress=False)
+                        else:
+                            update.apply()
     except (Exception, KeyboardInterrupt) as error:
         path = None
         try:
@@ -1189,6 +1932,7 @@ def run_site_values(args):
                         update.apply()
                 elif args.operation == "rollback":
                     update.step("서버 원복 사전 점검", update.rollback_preflight)
+                    update.step("복구 확인", update.rollback_confirm)
                     update.begin_changes()
                     update.step("서버 원복과 확인", update.rollback)
                 else:

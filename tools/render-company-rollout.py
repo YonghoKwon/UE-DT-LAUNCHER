@@ -43,6 +43,9 @@ PLACEHOLDER = "여기에 입력"
 TEMPLATE_FIELD = re.compile(r"\{\{([A-Z_]+)\}\}")
 SERVER_TOOLS = ("operator-error.sh", "operator_error.py", "rollout-guide.py", "rollout-package.py",
                 "site_values.py", "update-site.py")
+SERVER_UPDATE_TOOL = "tools/uedt-server"
+FIRST_UPDATE_SHA = "@SERVER_BUNDLE_SHA256@"
+PACKAGE_STAGES = ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback")
 PUBLIC_PREVIOUS_SERVER = {"1.2.0": "1.1.7", "1.2.1": "1.2.0"}
 
 
@@ -128,19 +131,36 @@ def server_tool_hashes(path):
     with tarfile.TarFile.gzopen(str(path), "r") as bundle:
         members = {}
         for member in bundle:
-            if member.name in {prefix + name for name in (*SERVER_TOOLS, "SHA256SUMS")}:
+            if member.name in {prefix + name for name in (*SERVER_TOOLS, SERVER_UPDATE_TOOL, "SHA256SUMS")}:
                 require(member.name not in members and member.isfile() and 0 < member.size <= 1024 * 1024,
                         "Invalid server guide tool member: " + member.name)
                 members[member.name] = bundle.extractfile(member).read()
         manifest_bytes = members.get(prefix + "SHA256SUMS", b"")
         manifest = manifest_bytes.decode("ascii").splitlines()
         pinned = {"SHA256SUMS": hashlib.sha256(manifest_bytes).hexdigest()}
-        for name in SERVER_TOOLS:
+        approved_tools = (*SERVER_TOOLS, SERVER_UPDATE_TOOL) if prefix + SERVER_UPDATE_TOOL in members else SERVER_TOOLS
+        for name in approved_tools:
             sha = hashlib.sha256(members.get(prefix + name, b"")).hexdigest()
             require(prefix + name in members and manifest.count(sha + "  " + name) == 1,
                     "Missing or mismatched approved server guide tool: " + name)
             pinned[name] = sha
     return pinned
+
+
+def first_server_update(server_sha, tool_hashes):
+    if SERVER_UPDATE_TOOL not in tool_hashes:
+        return ""
+    template = (REPO / "packaging/linux/dt-setup/first-update-server.sh").read_text(encoding="utf-8")
+    require(re.fullmatch(r"[a-f0-9]{64}", server_sha) and template.count(FIRST_UPDATE_SHA) == 1,
+            "Invalid first server update SHA-256 or template.")
+    return (
+        "**기존 1.2.0 이상 서버에서 짧은 명령으로 처음 반영**\n\n"
+        "패키징 서버의 운영 계정으로 로그인하세요. 서버 번들과 체크섬, 두 OS의 런처 ZIP과 "
+        "release.json까지 6개를 모두 `~/uedt-upload`에 올린 경우 아래 블록으로 반영할 수 있습니다.\n\n"
+        "```bash\n" + template.replace(FIRST_UPDATE_SHA, server_sha).rstrip() + "\n```\n\n"
+        "이 블록으로 반영한 뒤에는 `~/bin/uedt-server verify`로 확인하고, "
+        "복구가 필요하면 `~/bin/uedt-server rollback`을 실행하세요.\n\n"
+    )
 
 
 def check_guide(guide, records):
@@ -266,16 +286,26 @@ def rollout_changes(transfer_root, version, previous):
 
 def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None,
            previous_version=None):
-    previous_version = previous_server_version(
-        PUBLIC_PREVIOUS_SERVER.get(version) if site is None and previous_version is None else previous_version,
-        version, "--company-previous-server-version" if site is not None else "--previous-server-version")
-    if site is not None:
-        configured_previous = site["server"]["previousVersion"]
-        if not re.fullmatch(NUMERIC_VERSION, configured_previous):
-            raise invalid("server.previousVersion")
-        require(configured_previous == previous_version,
-                "site-values의 server.previousVersion ({})을 대상 서버에서 확인한 {}와 대조하세요.".format(
-                    configured_previous, previous_version))
+    default_previous = PUBLIC_PREVIOUS_SERVER.get(version, "1.2.0")
+    if site is None:
+        previous_version = previous_server_version(
+            default_previous if previous_version is None else previous_version,
+            version, "--previous-server-version")
+    else:
+        configured_previous = site["server"].get("previousVersion")
+        if previous_version is None:
+            previous_version = previous_server_version(
+                configured_previous or default_previous,
+                version, "--company-previous-server-version")
+        else:
+            previous_version = previous_server_version(
+                previous_version, version, "--company-previous-server-version")
+            if configured_previous is not None:
+                if not re.fullmatch(NUMERIC_VERSION, configured_previous):
+                    raise invalid("server.previousVersion")
+                require(configured_previous == previous_version,
+                        "site-values의 server.previousVersion ({})을 대상 서버에서 확인한 {}와 대조하세요.".format(
+                            configured_previous, previous_version))
         for section, values in site.items():
             if section == "schemaVersion":
                 continue
@@ -364,6 +394,9 @@ $UedtSetup = @{{
         "EXAMPLE_NOTE": ("등록에 사용한 계정으로 해당 장비의 블록을 실행하세요." if site else
                          "계정·경로는 공개 예시입니다. 값 블록에서 실제 장비의 절대 경로를 지정하세요."),
         "SERVER_INBOX": inbox, "APPROVED_ARCHIVE": escape(approved_archive), "SERVER_SHA": server_sha,
+        "SERVER_UPLOAD_HINT": ("단계별 반영 절차를 따르고 이미 홈에 6개를 올렸다면 홈 파일을 보관하고 "
+                               "런처 4개를 표의 전용 폴더에도 전송하세요." if SERVER_UPDATE_TOOL in tool_hashes else
+                               "이미 홈에 6개를 올렸다면 홈 파일을 보관하고 런처 4개를 표의 전용 폴더에 전송하세요."),
         "SERVER_FTP_HOME": escape("/home/" + server + "/uedt-upload") if site else "~/uedt-upload",
         "TRANSFER_ROOT": transfer_display, "FTP_INBOX_VALUE": shlex.quote(transfer_root),
         "STAGE_LAUNCHERS": server_step("stage-launchers", '"${ftp_inbox:-}" ' + " ".join(update_files)),
@@ -393,7 +426,7 @@ $UedtSetup = @{{
         "LINUX_LAUNCHER": shlex.quote(site["linux"]["launcher"]) if site else '"$install_dir/UeDtLauncher"',
         "PACKAGE_ACCOUNT": shlex.quote(server) if site else '"$(id -un)"',
     }
-    for operation in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
+    for operation in PACKAGE_STAGES:
         substitutions["PACKAGE_" + operation.upper().replace("-", "_")] = package_step(operation)
     linux_setup = {
         "install": ('python3 -I -B "$scratch/rollout-linux-install.py" "$linux_tools" "${upload:-}" "${install_dir:-}" '
@@ -454,6 +487,7 @@ $UedtSetup = @{{
             "$global:LASTEXITCODE = 0 } finally { $file.Dispose() }",
         ))
     template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
+    template = template.replace("{{FIRST_SERVER_UPDATE}}\n", first_server_update(server_sha, tool_hashes))
     guide = format_guide(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template))
     if site is not None and PLACEHOLDER in guide:
         raise invalid("companyRolloutTemplate")

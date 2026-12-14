@@ -236,8 +236,10 @@ def main(legacy, baseline, candidate, tools):
         assert "등록 PC 폐기 완료" in console and rows(candidate)["pc-keep"]["clientRevoked"]
         run(candidate, "client", "revoke", "--client", "pc-limited", answer="pc-limited\n")
         with serving():
-            assert "활성 등록 PC 없음" in run(candidate, *args, ok=False)
-        print("PASS 서비스 중단·활성 등록 0대·유효한 키 없음 차단, 접속 이력 경고, 이미 처리한 등록의 정책 불일치 검출")
+            zero = run(candidate, *args)
+            assert "활성 등록 PC 0대" in zero and "주의" in zero and "활성 등록 PC 0대 | 주의" in report(zero)
+            assert "확인할 수 없는 등록 ID" in run(candidate, *args, "--clients", "pc-keep", ok=False)
+        print("PASS 서비스 중단·유효한 키 없음 차단, 활성 등록 0대 주의 통과, 접속 이력 경고, 이미 처리한 등록의 정책 불일치 검출")
         check_env = tools / "uedt-check-env"
         invalid = subprocess.run(["bash", str(check_env)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert invalid.returncode == 1

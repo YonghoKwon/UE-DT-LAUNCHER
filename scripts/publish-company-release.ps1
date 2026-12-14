@@ -4,7 +4,7 @@
     [Parameter(Mandatory)][string]$Candidate,
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Tag,
-    [Parameter(Mandatory)][string]$PreviousServerVersion,
+    [string]$PreviousServerVersion,
     [Parameter(Mandatory)][string]$ApprovedCommit,
     [Parameter(Mandatory)][string]$ApprovedCandidateSha256,
     [Parameter(Mandatory)][string]$ReleaseTitle,
@@ -140,7 +140,8 @@ if ($LASTEXITCODE -ne 0 -or $commit -cne $ApprovedCommit -or
     $record.sourceCommit -cne $ApprovedCommit -or $record.version -cne $Version) {
     throw '게시용 checkout, 후보 기록, 인수 기록의 전체 SHA와 버전을 확인하세요.'
 }
-$listed = @(python $renderer $public $Version $ApprovedCommit --tag $Tag --previous-server-version $PreviousServerVersion --public-output $public --list-release-assets)
+$prevArgs = if ($PreviousServerVersion) { @('--previous-server-version', $PreviousServerVersion) } else { @() }
+$listed = @(python $renderer $public $Version $ApprovedCommit --tag $Tag @prevArgs --public-output $public --list-release-assets)
 if ($LASTEXITCODE -ne 0 -or !$listed -or (Compare-Object $names $listed -CaseSensitive)) {
     throw "공개 자산이 허용 목록과 다르거나 가이드의 값이 다릅니다. $public"
 }
