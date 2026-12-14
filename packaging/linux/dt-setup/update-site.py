@@ -1686,9 +1686,7 @@ class SiteUpdate:
                 else:
                     self.step(STEPS[index - 1], lambda: self.with_current_publish(operation), index)
         self.show_summary()
-        if getattr(self.args, "cleanup_old_folders", False):
-            self.step("결과 확인", self.verify, show=True, progress=False)
-            self.cleanup_old_folders()
+        self.with_current_publish(self.finish_verified_update)
 
     def finish_apply(self, completed=False):
         self.summarize(completed)

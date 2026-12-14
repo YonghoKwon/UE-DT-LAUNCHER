@@ -398,7 +398,7 @@ class TestR13ServerContracts(unittest.TestCase):
         site.with_current_publish = lambda operation: operation()
         site.json_command = lambda *args: {"version": "1.2.3-unsigned-dev+test"}
         site.begin_changes = lambda: setattr(site, "approved", False)
-        site.step = lambda label, operation, **kwargs: operation()
+        site.step = lambda label, operation, *args, **kwargs: operation()
         return mod, site
 
     @unittest.skipUnless(os.name == "posix", "POSIX update-site checks")
@@ -455,6 +455,25 @@ class TestR13ServerContracts(unittest.TestCase):
                 site.cleanup_old_folders = lambda: self.assertTrue(site.state["final_verified"])
                 site.apply()
             self.assertEqual(checked, ["verify", "verify", "verify"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX update-site checks")
+    def test_fresh_apply_saves_verification_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, site = self.completed_site(Path(tmp))
+            site.state.update(completed=8, previous_recommended={})
+            site.prepare_bundle = lambda: Path(tmp)
+            site.selection = lambda *args: site.state["candidate"]
+            site.verify_active = lambda *args: None
+            site.preview = lambda *args: (None, {})
+            site.approve = lambda *args: None
+            site.finish_apply = lambda: None
+            site.show_summary = lambda: None
+            site.verify = lambda: None
+            observed = []
+            site.cleanup_old_folders = lambda: observed.append(site.state.get("final_verified"))
+            with patch.dict(site.apply.__globals__, {"require_tty": lambda: None, "PENDING": Path(tmp) / "absent"}):
+                site.apply()
+            self.assertEqual(observed, [True])
 
     @unittest.skipUnless(os.name == "posix", "POSIX update-site checks")
     def test_cleanup_resume_preserves_added_or_edited_files(self):
