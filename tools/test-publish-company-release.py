@@ -218,7 +218,7 @@ def build_candidate(base: Path, commit: str, public_only: bool = False):
         (private / guide.guide_name(VERSION, private=True)).write_text(
             short.render_company(public_doc, values), encoding="utf-8", newline="\n")
     (root / "environment.json").write_text(json.dumps({"sourceCommit": commit}), encoding="utf-8")
-    approved_sha = candidate_tool.record_candidate(root, VERSION, commit)
+    approved_sha = candidate_tool.record_candidate(root, VERSION, commit, public_only=public_only)
     names = candidate_tool.verify(root, approved_sha)
     hashes = {name: checksums.digest(public / name) for name in names}
     return root, approved_sha, hashes

@@ -39,7 +39,7 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
     $checkout = 'D:\DT\source-1.2.3-candidate-01'
     $candidate = 'D:\Private\release-1.2.3-candidate-01'
     $wslDistribution = 'Ubuntu'
-    $company = @{}
+    $siteValuesPath = ''
 
     if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7에서 실행하세요.' }
     if ($approvedCommit -cnotmatch '^[a-f0-9]{40}$') { throw '승인된 전체 SHA를 입력하세요.' }
@@ -75,8 +75,17 @@ WSL에 마운트되는 드라이브의 기존 상위 폴더 아래에 새 checko
             wslTools = $wsl
             sbomTool = 'Microsoft.Sbom.DotNetTool 4.1.5'
         } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $candidate 'environment.json') -ErrorAction Stop
+        $company = @{}
+        $recordArgs = @('--public-only')
+        if ($siteValuesPath) {
+            $company = @{
+                SiteValuesPath = $siteValuesPath
+                PrivateOutputDirectory = (Join-Path $candidate 'private')
+            }
+            $recordArgs = @()
+        }
         .\scripts\build-company-release.ps1 -Version $version -Tag $tag -OutputDirectory (Join-Path $candidate 'public') -WslDistribution $wslDistribution @company
-        $candidateSha256 = python tools/company-release-candidate.py record $candidate $version $approvedCommit
+        $candidateSha256 = python tools/company-release-candidate.py record $candidate $version $approvedCommit @recordArgs
         if ($LASTEXITCODE -ne 0) { throw '후보 인벤토리를 만들지 못했습니다.' }
         $candidateSha256
     } finally {
@@ -139,7 +148,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout
 }
 ```
 
-개발자 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$company`에 평면 JSON의 절대 경로를 `SiteValuesPath`로, 저장소 및 공개 출력과 겹치지 않는 새 비공개 출력 폴더를 `PrivateOutputDirectory`로 넣습니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
+개발자 PC에서 공개본과 회사용 문서를 함께 조립할 때는 위 블록의 `$siteValuesPath`에 평면 JSON의 절대 경로만 넣습니다. 블록이 비공개 출력 폴더를 후보 바로 아래 `private`로 고정해 `candidate.json`에 회사 가이드를 함께 기록합니다. `$siteValuesPath`를 비워 두면 `--public-only`로 공개 전용 후보를 기록합니다. 1.2.2 이하 릴리스 재생성에는 해당 버전의 레거시 값 형식과 템플릿을 사용합니다.
 
 ### 후보 인수와 GitHub Release 게시
 

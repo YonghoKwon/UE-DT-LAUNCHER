@@ -1036,14 +1036,30 @@ def check_candidate(base, assets, private_guide):
     pub_public = pub_root / "public"
     shutil.copytree(assets, pub_public)
     write_json(pub_root / "environment.json", {"sourceCommit": COMMIT, "python": sys.version})
-    # Empty private dir, regular file, or extra file must be rejected on record
+    # Company guide placed outside candidate (sibling dir) without --public-only must fail with guidance
+    outside_private = base / "outside-private"
+    outside_private.mkdir()
+    (outside_private / guide.guide_name(VERSION, private=True)).write_text(
+        private_guide, encoding="utf-8", newline="\n")
+    reject("--public-only", candidate_tool.record_candidate, pub_root, VERSION, COMMIT)
+    cli_missing_flag = subprocess.run(
+        [sys.executable, candidate_tool.__file__, "record", str(pub_root), VERSION, COMMIT],
+        capture_output=True, encoding="utf-8")
+    assert cli_missing_flag.returncode == 1 and "--public-only" in cli_missing_flag.stderr, cli_missing_flag
+    # Empty private dir, regular file, extra file, or link must be rejected on record (with or without --public-only)
     (pub_root / "private").mkdir()
     reject("Expected exactly one company guide", candidate_tool.record_candidate, pub_root, VERSION, COMMIT)
+    reject("--public-only", candidate_tool.record_candidate, pub_root, VERSION, COMMIT, True)
+    (pub_root / "private" / guide.guide_name(VERSION, private=True)).write_text(
+        private_guide, encoding="utf-8", newline="\n")
+    reject("--public-only", candidate_tool.record_candidate, pub_root, VERSION, COMMIT, True)
+    (pub_root / "private" / guide.guide_name(VERSION, private=True)).unlink()
     (pub_root / "private" / "other.txt").write_text("x", encoding="utf-8")
     reject("Expected exactly one company guide", candidate_tool.record_candidate, pub_root, VERSION, COMMIT)
     shutil.rmtree(pub_root / "private")
     (pub_root / "private").write_text("not a dir", encoding="utf-8")
     reject("unlinked directory", candidate_tool.record_candidate, pub_root, VERSION, COMMIT)
+    reject("--public-only", candidate_tool.record_candidate, pub_root, VERSION, COMMIT, True)
     (pub_root / "private").unlink()
     link_target = base / "private-link-target"
     link_target.mkdir()
@@ -1053,8 +1069,12 @@ def check_candidate(base, assets, private_guide):
     else:
         os.symlink(link_target, pub_root / "private")
     reject("unlinked directory", candidate_tool.record_candidate, pub_root, VERSION, COMMIT)
+    reject("--public-only", candidate_tool.record_candidate, pub_root, VERSION, COMMIT, True)
     (pub_root / "private").rmdir() if os.name == "nt" else (pub_root / "private").unlink()
-    pub_approved = candidate_tool.record_candidate(pub_root, VERSION, COMMIT)
+    cli_public = subprocess.run(
+        [sys.executable, candidate_tool.__file__, "record", str(pub_root), VERSION, COMMIT, "--public-only"],
+        capture_output=True, encoding="utf-8", check=True)
+    pub_approved = cli_public.stdout.strip()
     pub_doc = guide.read_json((pub_root / "candidate.json").read_bytes())
     assert pub_doc["private"] == {} and pub_doc["publicOnly"] is True, pub_doc
     assert candidate_tool.verify(pub_root, pub_approved) == names
