@@ -277,6 +277,15 @@ def test(launcher, server, root, authority, legacy, developer, mount_control):
                          root, expected=1)
             assert "기존 경로를 보존했습니다" in denied and not config.exists()
             absent.rmdir()
+        request.mkdir(mode=0o700, exist_ok=True)
+        leftover = request / "remove-first@172.20.0.5.enroll.json"
+        leftover.write_text('{"leftover":true}\n', encoding="utf-8")
+        blocked = run([sys.executable, "-I", "-B", str(active_assets / "rollout-linux-install.py"), str(active_assets),
+                       str(active_upload), str(install), str(config), str(request), "remove-second"],
+                      root, expected=1)
+        assert "기존 경로를 보존했습니다" in blocked and str(request) in blocked and leftover.name in blocked, blocked
+        assert leftover.exists() and not config.exists()
+        leftover.unlink()
         enroll("remove-second")
         archived, = install.glob("launcher.config.json.previous-*.doctor.json")
         assert sha256(archived) == preserved_report

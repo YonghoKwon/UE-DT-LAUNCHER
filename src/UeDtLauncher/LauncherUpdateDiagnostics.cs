@@ -72,10 +72,10 @@ internal static class LauncherUpdateDiagnostics
     internal static LauncherUpdateCheck Read(string root, string configPath)
     {
         var primary = ReadOne(fallback: false);
-        var fallback = OperatingSystem.IsWindows() ? ReadOne(fallback: true) : null;
+        var fallback = OperatingSystem.IsWindows() || UseLinuxLocalDataRoot ? ReadOne(fallback: true) : null;
         if (primary?.CheckedUtc is { } primaryTime && !(fallback?.CheckedUtc > primaryTime)) return primary;
         if (fallback?.CheckedUtc is not null) return fallback;
-        return primary ?? fallback ?? new(null, "not-checked", "no-local-record", null);
+        return primary ?? (OperatingSystem.IsWindows() ? fallback : null) ?? new(null, "not-checked", "no-local-record", null);
 
         LauncherUpdateCheck? ReadOne(bool fallback)
         {
@@ -98,6 +98,25 @@ internal static class LauncherUpdateDiagnostics
 
     internal static bool HasReadyPortableRecord(string root, string configPath) =>
         Read(root, configPath) is { CheckedUtc: not null, Result: "ready" or "up-to-date" };
+
+    internal static string[] TryExistingLogPaths(string root, string configPath)
+    {
+        var results = new List<string>(2);
+        TryAdd(fallback: false);
+        if (UseLinuxLocalDataRoot) TryAdd(fallback: true);
+        return results.ToArray();
+
+        void TryAdd(bool fallback)
+        {
+            try
+            {
+                var path = LogPath(root, configPath, create: false, fallback);
+                if (path is not null && File.Exists(path) && !results.Contains(path, SafePath.FileSystemComparer))
+                    results.Add(path);
+            }
+            catch (Exception error) when (LauncherUpdateStartup.Expected(error)) { }
+        }
+    }
 
     internal static async Task<LauncherUpdateCheck> ReadForDoctorAsync(string root, string configPath,
         CancellationToken cancellationToken = default)
@@ -147,17 +166,30 @@ internal static class LauncherUpdateDiagnostics
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
+    private static bool UseLinuxLocalDataRoot =>
+        OperatingSystem.IsLinux() && Environment.GetEnvironmentVariable(LauncherUiPreferences.DirectoryOverride) is null;
+
+    private static string PrimaryDiagnosticsRoot()
+    {
+        if (!UseLinuxLocalDataRoot) return Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!;
+        var dataRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(dataRoot)) throw new IOException("Linux local data directory is unavailable.");
+        return LauncherSlotPaths.Default(Path.Combine(dataRoot, "UE-DT Launcher"));
+    }
+
     private static string? LogPath(string root, string configPath, bool create, bool fallback, LauncherConfig? config = null)
     {
         // Keep early failures diagnosable even when the installation tree is unsafe to write to.
         var owner = RuntimeIdentities.Current().Owner;
-        var directory = fallback
+        var windowsFallback = fallback && OperatingSystem.IsWindows();
+        var directory = windowsFallback
             ? Path.Combine(root, DirectoryName + "-" + Hash(owner))
-            : Path.Combine(Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!, DirectoryName);
+            : Path.Combine(fallback ? Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)! : PrimaryDiagnosticsRoot(), DirectoryName);
         if (create) LauncherSlotPaths.Writable(directory);
         ProtectedCredentialFile.CheckAncestors(directory);
         if (!create && !Directory.Exists(directory)) return null;
-        if (fallback)
+        if (windowsFallback)
         {
             RuntimeDataPolicy.ValidateDirectory(root, owner);
             if (create)
@@ -168,7 +200,12 @@ internal static class LauncherUpdateDiagnostics
             if (create) WindowsPortableStorage.EnsurePrivateDirectory(directory);
         }
         else if (OperatingSystem.IsLinux() && create)
+        {
+            var parent = Path.GetDirectoryName(directory)!;
+            if (!Directory.Exists(parent))
+                Directory.CreateDirectory(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
         RuntimeDataPolicy.ValidateDirectory(directory, owner);
 
         var identity = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + "\0" + Path.GetFullPath(configPath);

@@ -125,12 +125,14 @@ def collect_directory_issues(path, issues, seen_paths, seen_targets, require_wri
                     issues.append(issue)
 
 
-def collect_file_issue(path, issues, seen_paths, allow_root=False):
+def collect_file_issue(path, issues, seen_paths, allow_root=False, ignore_nonregular=False):
     if path in seen_paths or not os.path.lexists(path):
         return
     seen_paths.add(path)
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if ignore_nonregular:
+            return
         raise InstallError("현재 사용자가 소유한 링크 없는 일반 파일이 필요합니다: " + str(path))
     uid = os.geteuid()
     allowed = (0, uid) if allow_root else (uid,)
@@ -293,6 +295,44 @@ def retained_identity(path):
     return item.st_dev, item.st_ino, stat.S_IFMT(item.st_mode)
 
 
+def format_entry_names(entries, limit=5):
+    names = sorted(entry.name for entry in entries)
+    if len(names) <= limit:
+        return ", ".join(names)
+    return "{}, 외 {}개".format(", ".join(names[:limit]), len(names) - limit)
+
+
+def describe_preserved_paths(install, existing, prior_removal, config, request, empty_request):
+    reasons = []
+    empty_request_without_receipt = False
+    if existing and not prior_removal:
+        reasons.append("설치 폴더({})에 기존 항목이 있습니다: {}".format(install, format_entry_names(existing)))
+    if os.path.lexists(config):
+        reasons.append("설정 파일이 이미 있습니다: {}".format(config))
+    if os.path.lexists(request) and not empty_request:
+        if request.is_dir() and not request.is_symlink():
+            try:
+                request_entries = list(request.iterdir())
+            except OSError:
+                reasons.append("등록 요청 폴더를 확인할 수 없습니다: {}".format(request))
+            else:
+                if request_entries:
+                    reasons.append("등록 요청 폴더({})에 파일이 남아 있습니다: {}".format(
+                        request, format_entry_names(request_entries)))
+                else:
+                    empty_request_without_receipt = True
+                    reasons.append("빈 등록 요청 폴더가 이미 있습니다(이전 제거 기록 없음): {}".format(request))
+        else:
+            reasons.append("등록 요청 경로가 이미 있습니다: {}".format(request))
+    lines = ["기존 경로를 보존했습니다."]
+    lines.extend("- " + item for item in reasons)
+    if empty_request_without_receipt:
+        lines.append("이전 제거 기록이 없어 빈 폴더도 보존했습니다. 필요한 자료가 없는지 확인하고 해당 폴더를 직접 지운 뒤 같은 명령을 다시 실행하거나, 새 설치 경로를 지정하세요.")
+    else:
+        lines.append("이전 제거 뒤 남은 파일인지 확인하고 직접 지운 뒤 같은 명령을 다시 실행하거나, 새 설치 경로를 지정하세요.")
+    return "\n".join(lines)
+
+
 def bind_enrollment(install, source, config, request, data_home, name, archive_hash, rejection=None):
     stage = install / STATE
     profile = install / PROFILE
@@ -307,7 +347,8 @@ def bind_enrollment(install, source, config, request, data_home, name, archive_h
         empty_request = prior_removal and request.is_dir() and not request.is_symlink() and not any(request.iterdir())
         if (existing and not prior_removal or os.path.lexists(config) or
                 os.path.lexists(request) and not empty_request):
-            raise InstallError("기존 경로를 보존했습니다. 새 설치 경로인지 확인하세요.")
+            raise InstallError(describe_preserved_paths(
+                install, existing, prior_removal, config, request, empty_request))
         data = read_private(source)
         # Store the original bytes in the same durable receipt as the inputs. A disconnect
         # before publishing the profile copy can then resume without republishing a request.
@@ -555,12 +596,18 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
         collect_directory_issues(folder, issues, seen_paths, seen_targets, require_writable=writable)
     collect_file_issue(upload / PROFILE, issues, seen_paths)
     collect_file_issue(upload / ZIP_ARCHIVE, issues, seen_paths, allow_root=True)
+    resuming = os.path.lexists(install / STATE)
+    request_issues = []
     if request.exists() and stat.S_ISDIR(request.lstat().st_mode) and os.access(str(request), os.R_OK | os.X_OK):
         for entry in sorted(request.iterdir()):
-            collect_file_issue(entry, issues, seen_paths)
+            collect_file_issue(entry, request_issues, seen_paths, ignore_nonregular=not resuming)
     if install.exists() and stat.S_ISDIR(install.lstat().st_mode) and os.access(str(install), os.R_OK | os.X_OK):
         for extra in (install / PROFILE, install / STATE):
             collect_file_issue(extra, issues, seen_paths)
+    # On a fresh install, let bind_enrollment report the preserved request entries
+    # together unless another permission issue already blocks the installation.
+    if issues or resuming:
+        issues.extend(request_issues)
     raise_permission_issues(issues)
     portable["check_destination"](install)
     checksum = (HERE / (archive.name + ".sha256")).read_text(encoding="ascii")

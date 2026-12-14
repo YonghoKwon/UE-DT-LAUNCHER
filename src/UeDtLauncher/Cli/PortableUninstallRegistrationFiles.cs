@@ -99,10 +99,13 @@ internal sealed partial class PortableUninstall
                             AddPendingKey(keyPath + ".abandoned", record);
                         }
                     }
+                    var expectedRequest = EnrollmentWizard.RequestPath(session, record.Bundle);
+                    var expectedRequestDigest = Convert.ToHexString(SHA256.HashData(
+                        JsonSerializer.SerializeToUtf8Bytes(record.Bundle, JsonFiles.Options)));
                     Enumerate(requests, 0, path =>
                     {
-                        if (Path.GetFileName(path) == record.Bundle.ClientId + ".enroll.json")
-                            FileEntry(path, "선택한 등록의 공개 요청 사본", cleanupRoot: requests);
+                        if (Paths.Equals(Path.GetFullPath(path), expectedRequest))
+                            FileEntry(path, "선택한 등록의 공개 요청 사본", digest: expectedRequestDigest, cleanupRoot: requests);
                         else if (!entries.ContainsKey(path)) Keep(path, Unverified, needsLauncherFileReview: true);
                     }, launcherFiles: true);
                     if (OperatingSystem.IsWindows() && PortableUninstallFiles.Attributes(profile).HasValue)
@@ -334,6 +337,14 @@ internal sealed partial class PortableUninstall
                     entries[diagnosis] = entry with { File = snapshot };
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(diagnosis, Unverified); }
+        }
+        foreach (var updateDiagnostic in LauncherUpdateDiagnostics.TryExistingLogPaths(root, configuration))
+        {
+            if (!PortableUninstallFiles.Attributes(updateDiagnostic).HasValue) continue;
+            if (!options.RemoveSupportLogs)
+                Keep(updateDiagnostic, "확인·지원 로그를 기본으로 남깁니다.");
+            else
+                FileEntry(updateDiagnostic, "런처 업데이트 진단 기록", currentOwnerOnly: true, launcherFiles: false);
         }
         foreach (var directory in new[] { logRoot, crashRoot }.Distinct(Paths))
             Enumerate(directory, 0, path =>

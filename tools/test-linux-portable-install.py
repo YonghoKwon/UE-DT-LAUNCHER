@@ -57,8 +57,8 @@ def sha256(path):
 
 def run(command, directory, expected=0, cwd=None):
     home = directory / "home"
-    home.mkdir(exist_ok=True)
-    (home / "data").mkdir(exist_ok=True)
+    home.mkdir(mode=0o700, exist_ok=True)
+    (home / "data").mkdir(mode=0o700, exist_ok=True)
     env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
                XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict")
     proc = subprocess.run(command, cwd=str(cwd or directory), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
@@ -74,7 +74,7 @@ def next_command(output, prefix):
 
 def terminal_failure(command, root, expected=1):
     home = root / "home"
-    home.mkdir(exist_ok=True)
+    home.mkdir(mode=0o700, exist_ok=True)
     # Keep .NET's terminfo keypad escape sequences out of the merged JSON transcript.
     env = dict(os.environ, HOME=str(home), DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(home / "bundle"),
                XDG_DATA_HOME=str(home / "data"), PYTHONIOENCODING="ascii:strict", TERM="dumb")
@@ -656,6 +656,16 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
         assert "chmod u+w -- " + shlex.quote(str(f5_install)) in f5_visible, f5_visible
         assert f5_req_file.read_text(encoding="utf-8") == "{}"
         assert stat.S_IMODE(f5_req_file.lstat().st_mode) == 0o664
+
+        # With only the stale request mode blocking a fresh install, report the preserved file directly.
+        f5_install.chmod(0o700)
+        f5_leftover = run_env([*driver, str(f5_upload), str(f5_install), str(f5_config), str(f5_request), "f5-pc"],
+                              f5_data, expected=1)
+        assert "기존 경로를 보존했습니다" in f5_leftover and str(f5_request) in f5_leftover, f5_leftover
+        assert f5_req_file.name in f5_leftover and "chmod" not in f5_leftover, f5_leftover
+        assert f5_req_file.read_text(encoding="utf-8") == "{}"
+        assert stat.S_IMODE(f5_req_file.lstat().st_mode) == 0o664
+        assert not (f5_install / ".linux-enrollment.json").exists() and not f5_config.exists()
     finally:
         f5_install.chmod(0o700)
         f5_upload.chmod(0o700)
@@ -717,13 +727,13 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
     unrelated_sha = sha256(unrelated_key)
 
     # #1 negative: Both session and .verified-reset missing WITHOUT pendingReset -> MUST refuse!
-    saved_session_bytes = f1_session.read_bytes()
-    f1_session.unlink()
+    saved_session = root / "fix150-saved-session.json"
+    f1_session.rename(saved_session)
     try:
         no_marker_err = run_env(f1_base + ["f1-recovered", f1_receipt], f1_data, expected=1)
         assert "초기화할 기존 등록 세션이 없습니다" in no_marker_err, no_marker_err
     finally:
-        f1_session.write_bytes(saved_session_bytes)
+        saved_session.rename(f1_session)
 
     # Kill the rejection block while its launcher is inside enroll reset.
     f1_kill_install = root / "fix150-kill-install"
@@ -913,14 +923,14 @@ def verify_fix150_regressions(assets, upload, home, root, server, settings):
     assert sha256(v2r_install / NAME) == v2r_bin_before
     # Tampered BASE_HASH with assets2 must fail safely.
     v2r_base_hash = v2r_install / ".linux-enrollment-launcher.sha256"
-    saved_bh = v2r_base_hash.read_bytes()
+    saved_bh = root / "fix150-saved-base.sha256"
+    v2r_base_hash.rename(saved_bh)
     try:
-        v2r_base_hash.unlink()
         missing_bh_err = run_env(
             [*driver2, str(upload), str(v2r_install), str(v2r_config), str(v2r_request), ""], v2r_data, expected=1)
         assert "기본 실행 파일 기록" in missing_bh_err, missing_bh_err
     finally:
-        v2r_base_hash.write_bytes(saved_bh)
+        saved_bh.rename(v2r_base_hash)
 
 
 def test(launcher, old_launcher, root, archive=None, server=None):

@@ -55,7 +55,7 @@ Windows 일반 화면에서 **프로그램 목록을 확인할 수 없습니다.
 | `manifest-url`, `manifest-request`, `manifest-verification`, `download`, `payload-verification` | 배포 URL, 요청 HTTP 상태, 서명, 파일 크기·해시 및 슬롯 검증을 확인합니다. |
 | `storage-limit`, `disk-full`, `storage-inventory`, `slot-publish`, `state-write` | 디스크 여유, 슬롯과 staging의 소유권·권한, 4 GiB 업데이트 저장 한도를 확인합니다. |
 
-상세 기록은 사용자 앱 설정 폴더 아래 `launcher-update-diagnostics`에서 찾을 수 있습니다. Windows 기본 경로는 `%LOCALAPPDATA%\UE-DT Launcher`, Linux 기본 경로는 `${XDG_CONFIG_HOME:-$HOME/.config}/UE-DT Launcher`입니다. 해당 시각의 JSON 기록에는 단계와 예외 유형, 오류 코드가 들어 있습니다. 설치 폴더의 보호 검사에 실패해도 이 경로에서 확인 결과를 찾을 수 있습니다.
+상세 기록은 사용자 앱 데이터 폴더 아래 `launcher-update-diagnostics`에서 찾을 수 있습니다. Windows 기본 경로는 `%LOCALAPPDATA%\UE-DT Launcher`, Linux 기본 경로는 `${XDG_DATA_HOME:-$HOME/.local/share}/UE-DT Launcher`입니다. Linux의 예전 경로(`${XDG_CONFIG_HOME:-$HOME/.config}/UE-DT Launcher`)는 기존 기록 읽기만 지원합니다. 해당 시각의 JSON 기록에는 단계와 예외 유형, 오류 코드가 들어 있습니다. 설치 폴더의 보호 검사에 실패해도 이 경로에서 확인 결과를 찾을 수 있습니다.
 
 ## 설치와 실행 상태
 
