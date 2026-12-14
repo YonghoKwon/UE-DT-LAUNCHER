@@ -1634,7 +1634,7 @@ class SiteUpdate:
 
     def resume_completed_update(self):
         current = active_publish()
-        version = self.published_version(current)
+        version = self.step("현재 서버 버전", lambda: self.published_version(current), show=False, progress=False)
         require(parse_version(version) <= parse_version(self.args.version),
                 "현재 서버({})가 새 번들({})보다 더 높은 버전입니다. 낮추려면 uedt-server rollback 을 실행하세요.".format(
                     version, self.args.version))

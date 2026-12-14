@@ -406,6 +406,16 @@ class TestR13ServerContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             mod, site = self.completed_site(Path(tmp), cleanup_done=True, final_verified=True)
             site.begin_changes = lambda: self.fail("completed update changed the journal")
+            site.step = mod["SiteUpdate"].step.__get__(site)
+            site.log_dir = Path(tmp)
+            site.log = None
+
+            def read_build_info(*args):
+                self.assertIsNotNone(site.log)
+                self.assertFalse(site.log.closed)
+                return {"version": "1.2.3-unsigned-dev+test"}
+
+            site.json_command = read_build_info
             output = StringIO()
             with patch.dict(site.apply.__globals__, {"active_publish": lambda: site.state["candidate"],
                                                     "PENDING": Path(tmp) / "absent"}), redirect_stdout(output):
