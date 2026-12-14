@@ -23,9 +23,14 @@ public static partial class Program
 
         var slotOnly = args.FirstOrDefault() == "--slot-only";
         if (slotOnly) args = args[1..];
-        var result = args is ["--expect", var version, "--commit", var commit, "--config", var configPath]
-            ? await VerifyCurrentUpdateAsync(configPath, version, commit, slotOnly)
-            : new UpdateCheckResult(2);
+        var result = args switch
+        {
+            ["--expect", var version, "--commit", var commit, "--config", var configPath] =>
+                await VerifyCurrentUpdateAsync(configPath, version, commit, slotOnly),
+            ["--config", var configPath] when OperatingSystem.IsLinux() =>
+                await VerifyLinuxPreparationAsync(configPath),
+            _ => new UpdateCheckResult(2)
+        };
         if (OperatingSystem.IsWindows() && _powerShellLineOutput)
         {
             MachineStdout().WriteLine(System.Text.Json.JsonSerializer.Serialize(new
@@ -43,6 +48,24 @@ public static partial class Program
                 : $"FAIL stage={result.Stage} rc={result.ExitCode} log={result.LogPath}");
         }
         return result.ExitCode;
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static async Task<UpdateCheckResult> VerifyLinuxPreparationAsync(string configPath)
+    {
+        var target = Path.Combine(LinuxFileAccess.AccountHome(), "bin", "uedt-linux");
+        try
+        {
+            var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(ReadEmbeddedLinuxCliScript()));
+            if (string.Equals(ReadLinuxCliDigest(target), expected, StringComparison.OrdinalIgnoreCase))
+                return await VerifyCurrentUpdateAsync(Path.GetFullPath(configPath), slotOnly: true);
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
+        {
+            Console.Error.WriteLine(error.Message);
+        }
+        Console.Error.WriteLine($"현재 게시본의 짧은 명령을 확인하지 못했습니다: {target}");
+        return new(4);
     }
 
     internal sealed record UpdateCheckResult(int ExitCode, string Slot = "unverified", string Doctor = "skipped",

@@ -250,28 +250,24 @@ def load_saved_state():
         raise CliError("저장된 uedt-linux 설정이 손상되었습니다: {} · uedt-linux setup으로 다시 지정하세요.".format(path), 4)
     valid = []
     for item in data["installations"]:
-        if isinstance(item, dict) and isinstance(item.get("launcher"), str) and isinstance(item.get("config"), str):
-            entry = {"launcher": item["launcher"], "config": item["config"]}
-            if isinstance(item.get("installDir"), str):
-                entry["installDir"] = item["installDir"]
-            valid.append(entry)
+        if not isinstance(item, dict) or not isinstance(item.get("launcher"), str) or not isinstance(item.get("config"), str):
+            raise CliError("저장된 uedt-linux 등록을 읽을 수 없어 보존했습니다: {}".format(path), 4)
+        valid.append(dict(item))
     active = data.get("active", 0)
     if not isinstance(active, int) or active < 0 or active >= len(valid):
         active = 0
     wrapper_sha = data.get("wrapperSha256")
     if not isinstance(wrapper_sha, str) or not DIGEST_RE.fullmatch(wrapper_sha):
         wrapper_sha = None
-    return {"schema": SCHEMA_VERSION, "active": active, "installations": valid, "wrapperSha256": wrapper_sha}
+    return dict(data, active=active, installations=valid, wrapperSha256=wrapper_sha)
 
 
 def save_state(installations, active_index=0, wrapper_sha256=None):
+    prior = load_saved_state() or {}
     if wrapper_sha256 is None:
-        try:
-            prior = load_saved_state()
-            if prior:
-                wrapper_sha256 = prior.get("wrapperSha256")
-        except CliError:
-            pass
+        wrapper_sha256 = prior.get("wrapperSha256")
+    prior_entries = {(os.path.normpath(item["launcher"]), os.path.normpath(item["config"])): item
+                     for item in prior.get("installations", [])}
     target_key = None
     if installations and 0 <= active_index < len(installations):
         chosen = installations[active_index]
@@ -283,9 +279,12 @@ def save_state(installations, active_index=0, wrapper_sha256=None):
         if key in seen:
             continue
         seen.add(key)
-        entry = {"launcher": key[0], "config": key[1]}
-        if item.get("installDir"):
-            entry["installDir"] = os.path.normpath(item["installDir"])
+        entry = dict(prior_entries.get(key, {}))
+        entry.update(launcher=key[0], config=key[1])
+        if isinstance(item.get("installDir"), str) and item["installDir"]:
+            entry["installDir"] = item["installDir"]
+        if isinstance(entry.get("installDir"), str) and entry["installDir"]:
+            entry["installDir"] = os.path.normpath(entry["installDir"])
         deduped.append(entry)
     new_active = 0
     if target_key is not None:
@@ -293,13 +292,11 @@ def save_state(installations, active_index=0, wrapper_sha256=None):
             if (item["launcher"], item["config"]) == target_key:
                 new_active = idx
                 break
-    payload = {
-        "schema": SCHEMA_VERSION,
-        "active": new_active,
-        "installations": deduped,
-    }
+    payload = dict(prior, schema=SCHEMA_VERSION, active=new_active, installations=deduped)
     if wrapper_sha256:
         payload["wrapperSha256"] = wrapper_sha256
+    else:
+        payload.pop("wrapperSha256", None)
     write_private_json(state_file(), payload)
     return deduped, new_active
 

@@ -499,6 +499,27 @@ def auto_secure_upload_and_data(upload, data_home):
             os.close(up_fd)
 
 
+def install_short_command(launcher, config):
+    try:
+        probe = subprocess.run(
+            [str(launcher), "install-cli", "--help"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        if probe.returncode != 0 or b"install-cli" not in probe.stdout:
+            return
+        result = subprocess.run(
+            [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        output = result.stdout.decode("utf-8", errors="replace").strip()
+        if result.returncode == 0:
+            if output:
+                message(output)
+            return
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or output or "rc={}".format(result.returncode)
+    except subprocess.TimeoutExpired:
+        detail = "{} install-cli 응답을 기다리다 시간이 초과됐습니다.".format(launcher)
+    message("안내 · ~/bin/uedt-linux 설치를 건너뛰었습니다(런처 설치와 등록은 계속됩니다): " + detail, sys.stderr)
+
+
 def setup(archive_dir, upload, install, config, request, name, rejection=None):
     if platform.system() != "Linux" or os.geteuid() == 0:
         raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
@@ -574,21 +595,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
                 return rc
             publish(receipt, portable["file_digest"](launcher, portable["ARCHIVE_LIMIT"]).encode("ascii"))
         if rejection is None:
-            probe = subprocess.run(
-                [str(launcher), "install-cli", "--help"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-            if probe.returncode == 0 and b"install-cli" in probe.stdout:
-                cli_res = subprocess.run(
-                    [str(launcher), "install-cli", "--launcher", str(launcher), "--config", str(config)],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-                cli_out = cli_res.stdout.decode("utf-8", errors="replace").strip()
-                cli_err = cli_res.stderr.decode("utf-8", errors="replace").strip()
-                if cli_res.returncode == 0:
-                    if cli_out:
-                        message(cli_out)
-                else:
-                    detail = cli_err or cli_out or "rc={}".format(cli_res.returncode)
-                    message("안내 · ~/bin/uedt-linux 설치를 건너뛰었습니다(런처 설치와 등록은 계속됩니다): " + detail, sys.stderr)
+            install_short_command(launcher, config)
 
         directory_path(request)
         if request.exists():

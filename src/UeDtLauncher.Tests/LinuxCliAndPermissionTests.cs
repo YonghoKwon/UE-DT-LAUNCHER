@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace UeDtLauncher.Tests;
@@ -22,7 +24,7 @@ public sealed class LinuxCliAndPermissionTests
     }
 
     [Fact]
-    public void LinuxInstallCli_DoesNotOverwriteForeignFile_ButUpdatesManagedFile()
+    public void LinuxInstallCli_PreservesEditedFileAndUpdatesRecordedFile()
     {
         if (!OperatingSystem.IsLinux()) return;
 
@@ -46,8 +48,22 @@ public sealed class LinuxCliAndPermissionTests
             Assert.Equal(4, explicitExit);
             Assert.Equal(foreignContent, File.ReadAllText(target));
 
-            // 2. Older managed script IS safely updated
-            File.WriteAllText(target, "#!/usr/bin/env python3\n# UE-DT-LAUNCHER-CLI-MANAGED\n# old version\n");
+            var oldContent = "#!/usr/bin/env python3\n# UE-DT-LAUNCHER-CLI-MANAGED\n# old version\n";
+            File.WriteAllText(target, oldContent);
+            Assert.Equal(0, Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: true));
+            Assert.Equal(oldContent, File.ReadAllText(target));
+
+            var stateDir = Path.Combine(home, ".uedt-linux");
+            Directory.CreateDirectory(stateDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var stateFile = Path.Combine(stateDir, "install.json");
+            var oldDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(oldContent))).ToLowerInvariant();
+            File.WriteAllText(stateFile, $$"""{"schema":1,"active":0,"installations":[],"wrapperSha256":"{{oldDigest}}"}""");
+            File.SetUnixFileMode(stateFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.AppendAllText(target, "# personal settings\n");
+            Assert.Equal(0, Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: true));
+            Assert.Equal(oldContent + "# personal settings\n", File.ReadAllText(target));
+
+            File.WriteAllText(target, oldContent);
             var updateExit = Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: true);
             Assert.Equal(0, updateExit);
             Assert.Equal(Encoding.UTF8.GetString(Program.ReadEmbeddedLinuxCliScript()), File.ReadAllText(target));
@@ -75,25 +91,28 @@ public sealed class LinuxCliAndPermissionTests
             File.SetUnixFileMode(binDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
             // 5. Corrupted install.json is preserved (never overwritten with empty list)
-            var stateDir = Path.Combine(home, ".uedt-linux");
-            Directory.CreateDirectory(stateDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            var stateFile = Path.Combine(stateDir, "install.json");
-            File.WriteAllText(stateFile, "{corrupt-json");
-            File.SetUnixFileMode(stateFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            Assert.Throws<LogFileCleanup.BoundaryException>(() =>
+            foreach (var damaged in new[] { "{corrupt-json", """{"schema":1,"active":0,"installations":[null]}""" })
             {
-                if (OperatingSystem.IsLinux())
-                    Program.InstallLinuxCli("/tmp/fake/UeDtLauncher", "/tmp/fake/launcher.config.json", homeOverride: home, autoInstall: false);
-            });
-            Assert.Equal("{corrupt-json", File.ReadAllText(stateFile));
+                File.WriteAllText(stateFile, damaged);
+                Assert.Throws<LogFileCleanup.BoundaryException>(() =>
+                {
+                    if (OperatingSystem.IsLinux())
+                        Program.InstallLinuxCli("/tmp/fake/UeDtLauncher", "/tmp/fake/launcher.config.json", homeOverride: home, autoInstall: false);
+                });
+                Assert.Equal(damaged, File.ReadAllText(stateFile));
+                Assert.Equal(Encoding.UTF8.GetString(Program.ReadEmbeddedLinuxCliScript()), File.ReadAllText(target));
+            }
 
             // 6. Auto-install preserves user's chosen active registration index
             File.WriteAllText(stateFile,
-                "{\"schema\":1,\"active\":0,\"installations\":[{\"launcher\":\"/tmp/a/UeDtLauncher\",\"config\":\"/tmp/a/launcher.config.json\"},{\"launcher\":\"/tmp/b/UeDtLauncher\",\"config\":\"/tmp/b/launcher.config.json\"}]}");
+                """{"schema":1,"active":0,"extra":{"enabled":true},"installations":[{"launcher":"/tmp/a/UeDtLauncher","config":"/tmp/a/launcher.config.json"},{"launcher":"/tmp/b/UeDtLauncher","config":"/tmp/b/launcher.config.json","extra":"keep"}]}""");
             File.SetUnixFileMode(stateFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             var autoKeep = Program.InstallLinuxCli("/tmp/b/UeDtLauncher", "/tmp/b/launcher.config.json", homeOverride: home, autoInstall: true);
             Assert.Equal(0, autoKeep);
-            Assert.Contains("\"active\": 0", File.ReadAllText(stateFile));
+            using var saved = JsonDocument.Parse(File.ReadAllText(stateFile));
+            Assert.Equal(0, saved.RootElement.GetProperty("active").GetInt32());
+            Assert.True(saved.RootElement.GetProperty("extra").GetProperty("enabled").GetBoolean());
+            Assert.Equal("keep", saved.RootElement.GetProperty("installations")[1].GetProperty("extra").GetString());
         }
         finally
         {
