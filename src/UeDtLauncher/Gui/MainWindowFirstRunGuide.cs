@@ -7,7 +7,7 @@ public sealed partial class MainWindow
 {
     private async Task ShowFirstRunGuideAsync()
     {
-        if (IsDeveloper || !IsPresentationVisible || _configurationError is not null || CanRunWindowsFirstLaunch ||
+        if (IsDeveloper || !IsPresentationVisible || CanOpenEnrollment || CanRunWindowsFirstLaunch ||
             _windowsFirstLaunchOpen || _launcherUpdateCheck is not null) return;
         try
         {
