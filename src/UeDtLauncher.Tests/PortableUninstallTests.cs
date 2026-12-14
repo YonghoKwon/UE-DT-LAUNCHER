@@ -588,9 +588,14 @@ public sealed class PortableUninstallTests
     [Theory]
     [InlineData("172.20.0.5", "client")]
     [InlineData("172.20.0.5", "key")]
+    [InlineData("172.20.0.5", "pubkey")]
+    [InlineData("172.20.0.5", "created")]
+    [InlineData("172.20.0.5", "observation")]
     [InlineData("172.20.0.5", "corrupt")]
     [InlineData(null, "client")]
     [InlineData(null, "key")]
+    [InlineData(null, "pubkey")]
+    [InlineData(null, "created")]
     [InlineData(null, "corrupt")]
     public async Task EnrollmentRequestFileWithMismatchedOrUnreadableContentIsPreserved(string? observedAddress, string tamper)
     {
@@ -603,9 +608,16 @@ public sealed class PortableUninstallTests
         else
         {
             var bundle = await JsonFiles.ReadAsync<DeviceEnrollmentBundle>(requestPath);
-            var changed = tamper == "client"
-                ? bundle with { ClientId = "other-pc" }
-                : bundle with { KeyId = "other-key-id" };
+            using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var changed = tamper switch
+            {
+                "client" => bundle with { ClientId = "other-pc" },
+                "key" => bundle with { KeyId = "other-key-id" },
+                "pubkey" => bundle with { PublicKeyPem = otherKey.ExportSubjectPublicKeyInfoPem() },
+                "created" => bundle with { CreatedAtUtc = bundle.CreatedAtUtc.AddSeconds(1) },
+                "observation" => bundle with { Observation = bundle.Observation! with { Proof = "tampered-proof" } },
+                _ => throw new ArgumentOutOfRangeException(nameof(tamper))
+            };
             await JsonFiles.WriteAsync(requestPath, changed);
         }
         var originalHash = Hash(requestPath);
@@ -619,6 +631,57 @@ public sealed class PortableUninstallTests
         Assert.True(File.Exists(requestPath));
         Assert.Equal(originalHash, Hash(requestPath));
         Assert.True(Directory.Exists(requests));
+    }
+
+    [Fact]
+    public async Task LauncherUpdateDiagnosticsRemovalRespectsSupportLogsAndReenrollment()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var prefsDir = Directory.CreateDirectory(Path.Combine(fixture.Path, "ui-prefs")).FullName;
+        var previousPrefs = Environment.GetEnvironmentVariable(UeDtLauncher.Gui.LauncherUiPreferences.DirectoryOverride);
+        Environment.SetEnvironmentVariable(UeDtLauncher.Gui.LauncherUiPreferences.DirectoryOverride, prefsDir);
+        try
+        {
+            await fixture.Register();
+            var otherRoot = Directory.CreateDirectory(Path.Combine(fixture.Path, "other-launcher")).FullName;
+            var otherConfig = Path.Combine(fixture.Path, "other-pc.json");
+            LauncherUpdateDiagnostics.Write(fixture.Launcher, fixture.Configuration,
+                LauncherUpdateDiagnostics.Result(LauncherUpdateReason.UpToDate), LauncherUpdateReason.UpToDate, null);
+            LauncherUpdateDiagnostics.Write(otherRoot, otherConfig,
+                LauncherUpdateDiagnostics.Result(LauncherUpdateReason.UpToDate), LauncherUpdateReason.UpToDate, null);
+
+            var ownDiag = LauncherUpdateDiagnostics.TryExistingLogPath(fixture.Launcher, fixture.Configuration);
+            var otherDiag = LauncherUpdateDiagnostics.TryExistingLogPath(otherRoot, otherConfig);
+            Assert.NotNull(ownDiag);
+            Assert.NotNull(otherDiag);
+            Assert.NotEqual(ownDiag, otherDiag);
+            Fixture.SetCurrentOwner(Path.GetDirectoryName(ownDiag!)!, ownDiag!);
+            Fixture.SetCurrentOwner(Path.GetDirectoryName(otherDiag!)!, otherDiag!);
+
+            var keepPlan = fixture.Plan(apps: false, logs: false);
+            Assert.Empty(keepPlan.Blocks);
+            Assert.False(Assert.Single(keepPlan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, ownDiag)).Remove);
+            Assert.DoesNotContain(keepPlan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, otherDiag));
+
+            var removePlan = fixture.Plan(apps: false, logs: true);
+            Assert.Empty(removePlan.Blocks);
+            Assert.True(Assert.Single(removePlan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, ownDiag)).Remove);
+            Assert.DoesNotContain(removePlan.Entries, item => SafePath.FileSystemComparer.Equals(item.Path, otherDiag));
+            Assert.Equal(0, fixture.Execute(removePlan));
+            Assert.False(File.Exists(ownDiag));
+            Assert.True(File.Exists(otherDiag));
+
+            await fixture.Register();
+            var afterReenroll = LauncherUpdateDiagnostics.Read(fixture.Launcher, fixture.Configuration);
+            Assert.Equal("not-checked", afterReenroll.Result);
+            Assert.Equal("no-local-record", afterReenroll.Reason);
+            Assert.Null(afterReenroll.CheckedUtc);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(UeDtLauncher.Gui.LauncherUiPreferences.DirectoryOverride, previousPrefs);
+        }
     }
 
     [Fact]

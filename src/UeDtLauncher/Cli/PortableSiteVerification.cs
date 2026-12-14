@@ -67,6 +67,20 @@ public static partial class Program
         {
             Console.Error.WriteLine(error.Message);
         }
+        var configDirectory = Path.GetDirectoryName(Path.GetFullPath(configPath));
+        if (!string.IsNullOrWhiteSpace(configDirectory))
+        {
+            try
+            {
+                if (LinuxFileAccess.InspectPathIdentity(configDirectory) is { } dirInfo &&
+                    (dirInfo.Uid != LinuxFileAccess.EffectiveUserId || (dirInfo.Mode & 0x612) != 0))
+                {
+                    Console.Error.WriteLine($"설정 폴더({configDirectory})가 공용·공유 권한이거나 이 사용자 전용 폴더로 확인되지 않아 권한을 자동으로 바꾸지 않았습니다.");
+                    Console.Error.WriteLine("런처 업데이트는 완료됐지만 짧은 명령(~/bin/uedt-linux) 설치가 보류되었습니다. 시스템 관리자와 폴더 공유 여부를 확인한 뒤, 사용자 전용 폴더로 설정을 옮기거나 권한을 조정하고 다시 실행하세요.");
+                }
+            }
+            catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { }
+        }
         Console.Error.WriteLine($"현재 게시본의 짧은 명령을 확인하지 못했습니다: {target}");
         return new(4);
     }

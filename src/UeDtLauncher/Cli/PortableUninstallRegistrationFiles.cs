@@ -100,10 +100,12 @@ internal sealed partial class PortableUninstall
                         }
                     }
                     var expectedRequest = EnrollmentWizard.RequestPath(session, record.Bundle);
+                    var expectedRequestDigest = Convert.ToHexString(SHA256.HashData(
+                        JsonSerializer.SerializeToUtf8Bytes(record.Bundle, JsonFiles.Options)));
                     Enumerate(requests, 0, path =>
                     {
                         if (Paths.Equals(Path.GetFullPath(path), expectedRequest))
-                            AddEnrollmentRequest(path, record, requests);
+                            FileEntry(path, "선택한 등록의 공개 요청 사본", digest: expectedRequestDigest, cleanupRoot: requests);
                         else if (!entries.ContainsKey(path)) Keep(path, Unverified, needsLauncherFileReview: true);
                     }, launcherFiles: true);
                     if (OperatingSystem.IsWindows() && PortableUninstallFiles.Attributes(profile).HasValue)
@@ -118,30 +120,6 @@ internal sealed partial class PortableUninstall
         }
         cleanupDirectories[root] = true;
         return true;
-    }
-
-    private void AddEnrollmentRequest(string path, EnrollmentSession record, string requests)
-    {
-        try
-        {
-            if (PortableUninstallFiles.Attributes(path) is null) return;
-            using var input = UninstallRegistrations.Open(path);
-            using var buffer = new MemoryStream();
-            input.CopyTo(buffer);
-            var bytes = buffer.ToArray();
-            var bundle = JsonSerializer.Deserialize<DeviceEnrollmentBundle>(bytes, JsonFiles.Options);
-            if (bundle is null ||
-                !string.Equals(bundle.ClientId, record.Bundle.ClientId, StringComparison.Ordinal) ||
-                !string.Equals(bundle.KeyId, record.Bundle.KeyId, StringComparison.Ordinal))
-            {
-                Keep(path, "등록 세션과 내용이 다른 공개 요청 파일입니다.", bytes.Length, needsLauncherFileReview: true);
-                return;
-            }
-            var digest = Convert.ToHexString(SHA256.HashData(bytes));
-            FileEntry(path, "선택한 등록의 공개 요청 사본", digest: digest, cleanupRoot: requests);
-        }
-        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
-        { Keep(path, Unverified, needsLauncherFileReview: true); }
     }
 
     private void ReadWindowsApproval(string approval)
@@ -359,6 +337,14 @@ internal sealed partial class PortableUninstall
                     entries[diagnosis] = entry with { File = snapshot };
             }
             catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error)) { Keep(diagnosis, Unverified); }
+        }
+        if (LauncherUpdateDiagnostics.TryExistingLogPath(root, configuration) is { } updateDiagnostic &&
+            PortableUninstallFiles.Attributes(updateDiagnostic).HasValue)
+        {
+            if (!options.RemoveSupportLogs)
+                Keep(updateDiagnostic, "확인·지원 로그를 기본으로 남깁니다.");
+            else
+                FileEntry(updateDiagnostic, "런처 업데이트 진단 기록", currentOwnerOnly: true, launcherFiles: false);
         }
         foreach (var directory in new[] { logRoot, crashRoot }.Distinct(Paths))
             Enumerate(directory, 0, path =>

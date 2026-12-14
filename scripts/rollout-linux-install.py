@@ -302,6 +302,7 @@ def format_entry_names(entries, limit=5):
 
 def describe_preserved_paths(install, existing, prior_removal, config, request, empty_request):
     reasons = []
+    empty_request_without_receipt = False
     if existing and not prior_removal:
         reasons.append("설치 폴더({})에 기존 항목이 있습니다: {}".format(install, format_entry_names(existing)))
     if os.path.lexists(config):
@@ -317,12 +318,16 @@ def describe_preserved_paths(install, existing, prior_removal, config, request, 
                     reasons.append("등록 요청 폴더({})에 파일이 남아 있습니다: {}".format(
                         request, format_entry_names(request_entries)))
                 else:
-                    reasons.append("등록 요청 폴더가 이미 있습니다: {}".format(request))
+                    empty_request_without_receipt = True
+                    reasons.append("빈 등록 요청 폴더가 이미 있습니다(이전 제거 기록 없음): {}".format(request))
         else:
             reasons.append("등록 요청 경로가 이미 있습니다: {}".format(request))
     lines = ["기존 경로를 보존했습니다."]
     lines.extend("- " + item for item in reasons)
-    lines.append("이전 제거 뒤 남은 파일인지 확인하고 직접 지운 뒤 같은 명령을 다시 실행하거나, 새 설치 경로를 지정하세요.")
+    if empty_request_without_receipt:
+        lines.append("이전 제거 기록이 없어 빈 폴더도 보존했습니다. 필요한 자료가 없는지 확인하고 해당 폴더를 직접 지운 뒤 같은 명령을 다시 실행하거나, 새 설치 경로를 지정하세요.")
+    else:
+        lines.append("이전 제거 뒤 남은 파일인지 확인하고 직접 지운 뒤 같은 명령을 다시 실행하거나, 새 설치 경로를 지정하세요.")
     return "\n".join(lines)
 
 
@@ -589,7 +594,7 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
         collect_directory_issues(folder, issues, seen_paths, seen_targets, require_writable=writable)
     collect_file_issue(upload / PROFILE, issues, seen_paths)
     collect_file_issue(upload / ZIP_ARCHIVE, issues, seen_paths, allow_root=True)
-    if request.exists() and stat.S_ISDIR(request.lstat().st_mode) and os.access(str(request), os.R_OK | os.X_OK):
+    if os.path.lexists(install / STATE) and request.exists() and stat.S_ISDIR(request.lstat().st_mode) and os.access(str(request), os.R_OK | os.X_OK):
         for entry in sorted(request.iterdir()):
             collect_file_issue(entry, issues, seen_paths)
     if install.exists() and stat.S_ISDIR(install.lstat().st_mode) and os.access(str(install), os.R_OK | os.X_OK):
