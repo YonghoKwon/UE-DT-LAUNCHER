@@ -138,6 +138,7 @@ function checkLayout() {
   const croppedHeight = Math.min(viewport.height - 2, bottom + 14);
   if (overview) svg.style.marginBottom = (croppedHeight - viewport.height) + "px";
   const totalHeight = overview ? document.body.getBoundingClientRect().height : croppedHeight;
-  return {width:Math.ceil(viewport.width), height:Math.ceil(totalHeight),
+  const captureHeight = Math.floor(totalHeight) - Number(overview);
+  return {width:Math.ceil(viewport.width), height:captureHeight,
           smallestTextPx:Number(smallest.toFixed(2)), cut};
 }

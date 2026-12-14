@@ -46,12 +46,12 @@ diagram_names = ("overview", "deploy", "enrollment", "launcher-update", "server-
 diagram_modes = ("light", "dark", "phone", "phone-dark")
 for name in diagram_names:
     assert (diagram_folder / f"{name}.json").is_file(), f"Missing source definition for {name}"
-    html = diagram_folder / f"{name}.html"
-    assert html.is_file() and html.stat().st_size <= 1_500_000, f"Missing or oversized HTML: {name}"
+    assert (diagram_folder / f"{name}-phone.json").is_file(), f"Missing phone definition for {name}"
     for mode in diagram_modes:
         picture = diagram_folder / f"{name}-{mode}.png"
         assert picture.is_file() and picture.stat().st_size <= 300_000, f"Missing or oversized picture: {picture}"
-for name in ("README.md", "NOTICE.md", "ARCHIFY-LICENSE.txt", "ARCHIFY-NOTICE.txt"):
+assert not any(diagram_folder.glob("*.html")), "Keep generated diagram HTML outside the source directory"
+for name in ("README.md", "NOTICE.md", "ARCHIFY-LICENSE.txt", "ARCHIFY-NOTICE.txt", "render.py", "capture.mjs"):
     assert (diagram_folder / name).is_file(), f"Missing diagram documentation: {name}"
 
 files = [root / name for name in sorted(managed)]

@@ -72,7 +72,9 @@ python tools/prepare-company-acceptance.py --platform windows --package C:\Deplo
 python3 tools/prepare-company-acceptance.py --platform rhel8 --package /srv/transfer/Launcher.rpm --next-package /srv/transfer/Launcher-next.rpm --output /srv/transfer/AcceptancePlan
 ```
 
-PC 관리자는 승인된 표준 이미지의 시험 게스트에서 `plan.md`를 순서대로 실행합니다. 입력 해시·서명과 VM 스냅샷을 먼저 대조하세요. 설치·업그레이드·복구마다 서비스 계정, 승인된 credential로 실제 접속, 설정·데이터의 해시와 ACL을 기록합니다. 관리자 승인 후 콘솔에서 재부팅하고 수동 기동 전에 자동 시작을 점검하세요. 제거 후 서비스와 바이너리 제거, 사전에 합의한 데이터 보존을 확인합니다. 어느 단계든 기대 결과와 다르면 적용을 멈추고 비공개 로그와 복구 스냅샷을 확인합니다.
+PC 관리자는 승인된 표준 이미지의 시험 게스트에서 `plan.md`를 순서대로 실행합니다. 입력 해시·서명과 VM 스냅샷을 먼저 대조하세요. 설치·업그레이드·복구마다 서비스 계정, 승인된 credential로 실제 접속, 설정·데이터의 해시와 ACL을 기록합니다.
+
+관리자 승인 후 콘솔에서 재부팅하고 수동 기동 전에 자동 시작을 점검하세요. 제거 후 서비스와 바이너리 제거, 사전에 합의한 데이터 보존을 확인합니다. 어느 단계든 기대 결과와 다르면 적용을 멈추고 비공개 로그와 복구 스냅샷을 확인합니다.
 
 운영 승인은 생성된 계획과 별개로 대상 환경에서 실행한 결과에 근거합니다. 계획 생성이 실패하면 정확한 설치본 이름과 새 출력 경로를 확인하세요.
 

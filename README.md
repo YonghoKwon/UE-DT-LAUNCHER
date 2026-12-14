@@ -29,8 +29,6 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
   <img width="900" src="docs/diagrams/overview-light.png" alt="개발자 PC, 배포 서버와 등록 PC의 권한·서명 연결">
 </picture>
 
-[자세히 보기 · HTML 내려받아 열기](docs/diagrams/overview.html)
-
 개발자는 ZIP과 배포 정보를 올립니다. 서버가 파일을 검사한 뒤 운영자가 게시를 승인합니다. 운영자가 권장 버전을 지정하면 사용자는 등록한 PC에서 설치합니다.
 
 <picture>
@@ -39,8 +37,6 @@ Windows 등록 화면입니다. 합성 프로젝트와 시험용 주소를 사�
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/deploy-dark.png">
   <img width="900" src="docs/diagrams/deploy-light.png" alt="패키지 준비, 서버 반입·검사, 게시, 개발자 검증, 승격과 사용자 설치">
 </picture>
-
-[자세히 보기 · HTML 내려받아 열기](docs/diagrams/deploy.html)
 
 ## 자주 쓰는 명령
 

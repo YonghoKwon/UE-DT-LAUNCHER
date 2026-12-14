@@ -41,7 +41,10 @@ Windows 일반 화면에서 **프로그램 목록을 확인할 수 없습니다.
 
 ## 런처 자동 업데이트
 
-Windows에는 [런처 업데이트 확인 화면](clients/windows.md#런처-업데이트)이 있습니다. Linux는 uedt-linux status로 활성판을 확인합니다. 추가 진단은 같은 실행 계정과 설정으로 `doctor --online --config <설정> --format text`를 실행합니다. 트레이에서 다시 확인한 경우 최근 확인 시각으로 같은 시도를 맞춥니다. 아래 이유와 HTTP 상태가 나오는지 확인합니다.
+- Windows에서는 [런처 업데이트 확인 화면](clients/windows.md#런처-업데이트)을 사용합니다. 트레이에서 다시 확인한 경우 최근 확인 시각으로 같은 시도를 맞춥니다.
+- Linux에서는 `uedt-linux status`로 활성판을 확인합니다. 추가 진단은 같은 실행 계정과 설정으로 `doctor --online --config <설정> --format text`를 실행합니다.
+
+진단에 표시된 이유와 HTTP 상태를 아래 표에서 확인합니다.
 
 | 이유 | 다음 확인 |
 |---|---|
@@ -75,4 +78,8 @@ Windows에는 [런처 업데이트 확인 화면](clients/windows.md#런처-업�
 
 ## 서버와 반입 문제
 
-**서버 운영자 / Linux 서버 Bash**에서 [서버 verify](operations/server.md#번들-설치와-nginx-전환), 콘솔 **2 작업 상세**, **10 디스크 사용량**을 순서대로 확인합니다. HTTP 미인증 Catalog의 정상 상태는 401입니다. 승인 후 추천이 바뀌지 않으면 [별도 승격](operations/release.md#검증-후-승격)을 확인합니다. FTP 접수 실패는 원본 보존 위치와 정확한 ID를 기록한 뒤 [같은 작업 또는 새 폴더](operations/release.md#기본-ftp-반입과-게시)로 진행합니다. 저장소 변경 실패는 [정비 절차](operations/server.md)의 계획과 journal을 확인합니다.
+**서버 운영자 / Linux 서버 Bash**에서 [`verify`](operations/server.md#번들-설치와-nginx-전환), 콘솔 **2 작업 상세**, **10 디스크 사용량**을 순서대로 확인합니다. 미인증 Catalog 요청의 정상 상태는 HTTP `401`입니다.
+
+- 승인 후 권장판이 바뀌지 않으면 [별도 승격](operations/release.md#검증-후-승격)을 확인합니다.
+- FTP 접수에 실패하면 원본 보존 위치와 정확한 ID를 남기고 [접수와 게시 확인](operations/release.md#접수와-게시-확인)으로 이동합니다.
+- 저장소 변경에 실패하면 [정비 절차](operations/server.md)의 계획과 작업 저널을 확인합니다.
