@@ -25,7 +25,7 @@ public static partial class Program
     {
         "run", "service", "rollback", "runtime", "upload", "publish-package", "prepare-package", "generate-manifest", "update-catalog", "release-metadata", "import-install",
         "list", "status", "list-releases", "generate-nginx-acl", "sign-manifest", "generate-signing-key", "sample-config", "publish-release",
-        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "installed-apps", "uninstall", "update-check", "log"
+        "doctor", "diagnostics", "agent", "credential", "enroll", "shortcuts", "operation", "scheduled-check", "install-location", "installed-apps", "uninstall", "update-check", "log", "install-cli"
     };
 
     [STAThread]
@@ -148,6 +148,8 @@ public static partial class Program
         }
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["update-check", .. var updateCheck])
             return RunUpdateCheckAsync(updateCheck).GetAwaiter().GetResult();
+        if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["install-cli", .. var installCliArgs])
+            return RunInstallCli(installCliArgs);
         if (!StartsGui(args) && CliArgs(args, Has(args, "--cli")) is ["log", .. var clean])
             return RunLogCleanupAsync(clean).GetAwaiter().GetResult();
         if (!StartsGui(args) && !Has(args, "--gui") && CliArgs(args, Has(args, "--cli")) is [var uninstall, .. var removalArgs] &&

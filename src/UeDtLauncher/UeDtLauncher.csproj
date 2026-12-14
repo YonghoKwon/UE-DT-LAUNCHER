@@ -20,6 +20,7 @@
     <EmbeddedResource Include="../../scripts/operator-error.ps1" LogicalName="UeDtLauncher.OperatorError.ps1" />
     <EmbeddedResource Include="../../scripts/prepare-launcher-folder.ps1;../../scripts/uedt-update.ps1;../../scripts/uninstall-launcher.cmd;../../scripts/WindowsLauncherFolderAcl.cs"
                       LogicalName="UeDtLauncher.PortableSupport.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../scripts/uedt-linux" LogicalName="UeDtLauncher.LinuxCli.uedt-linux" />
   </ItemGroup>
 
   <ItemGroup>

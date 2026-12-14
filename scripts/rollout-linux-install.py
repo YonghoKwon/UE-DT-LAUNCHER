@@ -248,20 +248,24 @@ def lock_installation(install, create=True, config=None):
 def retained_installation(install, config, existing):
     """A completed local removal can leave app data alongside the next executable."""
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-    for path in home.glob("uedt-uninstall-*.json"):
-        try:
-            result = json.loads(read_private(path, limit=64 * 1024 * 1024))
-            if (not isinstance(result, dict) or result.get("status") != "완료" or
-                    result.get("configuration") != str(config) or result.get("executable") != str(install / portable["LAUNCHER"]) or
-                    result.get("remaining") != [] or not isinstance(result.get("retained"), list)):
-                continue
-            kept = {Path(item["path"]): (item["device"], item["inode"], item["kind"])
-                    for item in result["retained"] if isinstance(item, dict)}
-            reserved = {PROFILE, BASE_HASH, portable["LAUNCHER"], portable["PREVIOUS"]}
-            if all(entry.name not in reserved and kept.get(entry) == retained_identity(entry) for entry in existing):
-                return True
-        except (InstallError, OSError, ValueError, TypeError, KeyError):
+    receipt_dirs = [home / ".uedt-uninstall", home]
+    for receipt_dir in receipt_dirs:
+        if not receipt_dir.is_dir() or receipt_dir.is_symlink():
             continue
+        for path in receipt_dir.glob("uedt-uninstall-*.json"):
+            try:
+                result = json.loads(read_private(path, limit=64 * 1024 * 1024))
+                if (not isinstance(result, dict) or result.get("status") != "완료" or
+                        result.get("configuration") != str(config) or result.get("executable") != str(install / portable["LAUNCHER"]) or
+                        result.get("remaining") != [] or not isinstance(result.get("retained"), list)):
+                    continue
+                kept = {Path(item["path"]): (item["device"], item["inode"], item["kind"])
+                        for item in result["retained"] if isinstance(item, dict)}
+                reserved = {PROFILE, BASE_HASH, portable["LAUNCHER"], portable["PREVIOUS"]}
+                if all(entry.name not in reserved and kept.get(entry) == retained_identity(entry) for entry in existing):
+                    return True
+            except (InstallError, OSError, ValueError, TypeError, KeyError):
+                continue
     return False
 
 
@@ -370,6 +374,59 @@ def awaiting_approval(path, previous):
     return False
 
 
+def auto_secure_owned_dir(path):
+    """Strip group/other write bits from an owned, non-symlink directory (never $HOME or /)."""
+    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    if path in (Path("/"), home) or not os.path.lexists(str(path)):
+        return
+    try:
+        info = path.lstat()
+    except OSError:
+        return
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return
+    if info.st_uid != os.geteuid() or not (info.st_mode & 0o022):
+        return
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        bound = os.fstat(fd)
+        if bound.st_uid != os.geteuid() or not stat.S_ISDIR(bound.st_mode):
+            return
+        old_mode = stat.S_IMODE(bound.st_mode)
+        new_mode = old_mode & ~0o022
+        if new_mode != old_mode:
+            os.fchmod(fd, new_mode)
+            message("권한 정리 · {} ({:04o} → {:04o})".format(path, old_mode, new_mode))
+    finally:
+        os.close(fd)
+
+
+def auto_secure_owned_file(path):
+    """Strip group/other write bits from an owned, single-link, non-symlink regular file."""
+    if not os.path.lexists(str(path)):
+        return
+    try:
+        info = path.lstat()
+    except OSError:
+        return
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return
+    if info.st_uid != os.geteuid() or not (info.st_mode & 0o022):
+        return
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        bound = os.fstat(fd)
+        if bound.st_uid != os.geteuid() or not stat.S_ISREG(bound.st_mode) or bound.st_nlink != 1:
+            return
+        old_mode = stat.S_IMODE(bound.st_mode)
+        new_mode = old_mode & ~0o022
+        if new_mode != old_mode:
+            os.fchmod(fd, new_mode)
+            message("권한 정리 · {} ({:04o} → {:04o})".format(path, old_mode, new_mode))
+    finally:
+        os.close(fd)
+
+
 def setup(archive_dir, upload, install, config, request, name, rejection=None):
     if platform.system() != "Linux" or os.geteuid() == 0:
         raise InstallError("Linux에서 비root 등록 사용자로 실행하세요.")
@@ -395,6 +452,14 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             config.name.endswith((".doctor.json", ".enroll.json")) or
             upload == install or install in upload.parents or upload in install.parents):
         raise InstallError("반입, 설치, 설정과 등록 요청을 위한 별도 경로를 확인하세요.")
+    if rejection is None:
+        home_dir = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+        if data_home.parent == home_dir / ".local":
+            auto_secure_owned_dir(data_home.parent)
+        auto_secure_owned_dir(data_home)
+        auto_secure_owned_dir(upload)
+        auto_secure_owned_file(upload / PROFILE)
+        auto_secure_owned_file(upload / ZIP_ARCHIVE)
     issues = []
     seen_paths = set()
     seen_targets = set()
@@ -442,6 +507,15 @@ def setup(archive_dir, upload, install, config, request, name, rejection=None):
             if rc:
                 return rc
             publish(receipt, portable["file_digest"](launcher, portable["ARCHIVE_LIMIT"]).encode("ascii"))
+        if rejection is None:
+            probe = subprocess.run(
+                [str(launcher), "install-cli", "--help"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            if probe.returncode == 0 and b"install-cli" in probe.stdout:
+                rc = invoke("install-cli", launcher,
+                            ["install-cli", "--launcher", str(launcher), "--config", str(config)])
+                if rc:
+                    return rc
 
         directory_path(request)
         if request.exists():
