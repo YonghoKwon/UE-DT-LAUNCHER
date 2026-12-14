@@ -22,7 +22,7 @@ VALUES = {
     "Linux 계정": ("런처를 쓰는 Linux 사용자", "demo-linux-user", "account"),
     "Linux 런처 폴더": ("Linux 런처가 있는 전체 경로", "/home/demo-linux-user/uedt-launcher", "linuxPath"),
     "Linux 설정 파일": ("등록 설정의 전체 경로", "/home/demo-linux-user/config/pc.json", "linuxConfig"),
-    "Linux 새 PC 이름": ("처음 등록할 Linux PC 이름", "demo-linux-pc", "label"),
+    "Linux 새 PC 이름": ("처음 등록할 Linux PC 이름", "sample-client-01", "pcName"),
     "서버 주소": ("서버의 호스트 이름 또는 IPv4", "updates.example.test", "host"),
     "서버 포트": ("새 서버의 공개 HTTP 포트", "80", "port"),
     "서명 키 이름": ("승인된 공개 키 식별자", "demo-signing-id", "label"),
@@ -36,6 +36,7 @@ HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 RULES = {
     "account": r"[a-z_][a-z0-9_.-]{0,63}",
     "label": r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}",
+    "pcName": r"[A-Za-z0-9][A-Za-z0-9_.-]{0,59}",
     "host": rf"{HOST_LABEL}(?:\.{HOST_LABEL})*",
     "port": r"[1-9][0-9]{0,4}",
     "linuxPath": rf"(?:/{SEGMENT})+",
@@ -44,7 +45,7 @@ RULES = {
     "windowsPath": rf"[A-Za-z]:\\{SEGMENT}(?:\\{SEGMENT})*",
 }
 CHAPTER = re.compile(r"^## (\d+)\. (.+)$", re.M)
-STEP = re.compile(r"^### (.+)$", re.M)
+STEP = re.compile(r"^### (?:▸ )?(.+)$", re.M)
 FENCE = re.compile(r"^ *(\x60{3,}|~{3,})(\w*) *\n(.*?)^ *\1 *$", re.M | re.S)
 ROLE = re.compile(r"^\[장비 · 계정\] \S.*$", re.M)
 RESULT = re.compile(r"^정상 화면 · \S.*$", re.M)
@@ -55,6 +56,17 @@ CHAPTER_TITLES = (
     "짧은 명령 모음", "제거와 복구",
 )
 COMMAND_CHAPTERS = {1, 2, 3, 4, 5, 6, 8}
+REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
+                         5: (0,), 6: (1, 0, 1, 0), 8: (1, 1, 1, 1, 1)}
+HELP_SECTIONS = {"[선택] 패키징 서버 명령": "uedt-server", "[선택] Linux 런처 명령": "uedt-linux"}
+PC_PLACEHOLDERS = {"demo-linux-pc", "example-linux-pc", "your-linux-pc", "your-pc-name", "pc-name"}
+RISK_WARNINGS = {
+    "[제거] Linux": "이 Linux PC에서 런처를 계속 쓸 때",
+    "[제거] Windows": "이 Windows PC에서 런처를 계속 쓸 때",
+    "[복구] 서버와 런처 권장판": "서버 복구를 승인하지 않았으면",
+    "[복구] 3D 앱 권장판": "앱 복구를 승인하지 않았으면",
+}
+RISK_WARNING = re.compile(r"^> \*\*하면 안 되는 때\*\* · (.+)$", re.M)
 HELP_COMMANDS = {
     "uedt-server": {"update", "check", "verify", "status", "rollback", "init", "enroll", "app", "log clean", "help"},
     "uedt-linux": {"update", "status", "disk status", "location", "uninstall", "setup", "log clean",
@@ -64,9 +76,12 @@ HELP_OPTIONS = {
     "uedt-server": {"--code", "--version", "--keep"},
     "uedt-linux": {"--launcher", "--config"},
 }
-DANGEROUS = re.compile(r"\b(?:uninstall|rollback)\b", re.I)
+DANGEROUS = re.compile(
+    r"\b(?:uedt-(?:server|linux)|UeDtLauncher(?:\.exe)?)['\x22]?\s+(?:app\s+)?(?:uninstall|rollback)\b"
+    r"|\buninstall-launcher\.cmd\b", re.I)
 FORBIDDEN = re.compile(
-    r"\b(?:base64|previous[_-]?(?:server[_-]?)?version|ConvertFrom-Json|jq)\b"
+    r"(?<![\w/\\'.-])(?:base64|ConvertFrom-Json|jq)\b(?=[ \t]+[-./'A-Za-z])"
+    r"|\bprevious[_-]?(?:server[_-]?)?version[ \t]*="
     r"|--(?:expect|version)(?:[= \t]+)[\x60'\x22]?1\.2\.[012]\b"
     r"|(?:^|[\s'\x22])[A-Za-z0-9+/]{120,}={0,2}(?=$|[\s'\x22])",
     re.I | re.M,
@@ -100,6 +115,8 @@ def validate_values(values):
         valid = isinstance(value, str) and len(value) <= 253 and re.fullmatch(RULES[rule], value)
         if valid and rule == "port":
             valid = int(value) == 80
+        if valid and rule == "pcName":
+            valid = not value.endswith(".") and value.lower() not in PC_PLACEHOLDERS
         if valid and rule == "host" and re.fullmatch(r"[0-9.]+", value):
             octets = value.split(".")
             valid = len(octets) == 4 and all(
@@ -181,9 +198,10 @@ def add_navigation(text):
                                     "정상 화면 · 각 명령의 마지막 출력은 표에서 확인합니다.\n\n"
                                     "[3장 명령](#commands-3) · [4장 명령](#commands-4) · "
                                     "[5장 화면](#commands-5) · [6장 명령](#commands-6)")
-            if i < len(parts) - 1 and len(parts) >= 4:
-                step = step.rstrip() + "\n\n" + TOC_LINK + "\n\n"
-            sections.append(f'<a id="{anchor}"></a>\n\n' + step)
+            end, *tail = re.split(r"(?=^여기까지 하면 이 장은 끝입니다\.|^#### 이 장에서 쓰는 명령|^\[저장소 README\])",
+                                  step, maxsplit=1, flags=re.M)
+            end = end.replace("### ", "### ▸ ", 1).rstrip()
+            sections.append(f'<a id="{anchor}"></a>\n\n{end}\n\n{TOC_LINK}\n\n' + "".join(tail))
         body = "".join(sections).rstrip()
         if number in COMMAND_CHAPTERS:
             body = body.replace("#### 이 장에서 쓰는 명령", f'<a id="commands-{number}"></a>\n\n#### 이 장에서 쓰는 명령')
@@ -225,31 +243,37 @@ def check_cli_help(program, source, function_name):
             return ast.literal_eval(node)
 
         options = {}
+        results = {}
         documented_commands = {"help"}
         for key, command in zip(commands.keys, commands.values):
             names = ast.literal_eval(key)
             name = " ".join(names)
             documented_commands.add(name if names[0] not in {"init", "app", "location"} else names[0])
             options[name] = [item.strip() for item in read_value(command.args[5]) if item.strip().startswith("--")]
+            results[name] = read_value(command.args[7])
         require(documented_commands == HELP_COMMANDS[program], program + " · 도움말 명령 불일치")
         flags = ast.literal_eval(definitions["HELP_FLAGS"])
         require({"help", "--help", "-h"} <= set(flags), program + " · 도움말 인수 불일치")
         option_sources = [item for items in options.values() for item in items]
         if "REGISTRATION_OPTIONS" in definitions:
-            option_sources.append(ast.literal_eval(definitions["REGISTRATION_OPTIONS"]))
+            registration_options = ast.literal_eval(definitions["REGISTRATION_OPTIONS"])
+            if isinstance(registration_options, str):
+                registration_options = (registration_options,)
+            options["등록 공통"] = [item.strip() for item in registration_options]
+            option_sources.extend(registration_options)
         require(HELP_OPTIONS[program] <= set(re.findall(r"--[a-z][a-z-]*", "\n".join(option_sources))),
                 program + " · 도움말 옵션 불일치")
-        return flags, options
+        return flags, options, results
     output = "\n".join(node.value for node in ast.walk(function)
                        if isinstance(node, ast.Constant) and isinstance(node.value, str))
     require(help_commands(program, output) == HELP_COMMANDS[program], program + " · 도움말 명령 불일치")
     require(set(re.findall(r"--[a-z][a-z-]*", output)) == HELP_OPTIONS[program], program + " · 도움말 옵션 불일치")
-    return ("help", "--help", "-h"), {}
+    return ("help", "--help", "-h"), {}, {}
 
 
 def detailed_help(help_details):
     lines = []
-    for program, (_, commands) in help_details.items():
+    for program, (_, commands, _) in help_details.items():
         if not commands:
             continue
         lines.append(f"**{program} 명령별 옵션**")
@@ -271,7 +295,15 @@ def check_short_guide(text, approved_hashes):
     chapters = list(CHAPTER.finditer(text))
     require([c.groups() for c in chapters] == [(str(i), title) for i, title in enumerate(CHAPTER_TITLES, 1)],
             "장 번호 또는 제목이 다릅니다.")
-    all_blocks = 0
+    intro = text[:chapters[0].start()]
+    intro_blocks = list(FENCE.finditer(intro))
+    require(len(intro_blocks) == 1 and intro_blocks[0][2] == "powershell", "회사 값 변환 명령 블록")
+    conversion, = intro_blocks
+    require(re.fullmatch(
+        r"powershell\.exe -NoProfile -ExecutionPolicy Bypass -File \.\\Convert-CompanyRollout\.ps1 `\n"
+        r"  -Guide \.\\UPDATE-GUIDE-\d+\.\d+\.\d+\.md\n", conversion[3])
+        and RESULT.search(intro, conversion.end()), "회사 값 변환 명령과 정상 화면")
+    all_blocks = 1
     ids = re.findall(r'<a id="([^"]+)"></a>', FENCE.sub("", text))
     require(len(ids) == len(set(ids)), "가이드 앵커 중복")
     explicit_links = set(re.findall(r"\]\(#([a-z][a-z0-9-]*)\)", FENCE.sub("", text)))
@@ -283,12 +315,24 @@ def check_short_guide(text, approved_hashes):
         require(body.lstrip().startswith(nav + "\n") and body.count(nav) == 2,
                 f"{chapter[1]}장 목차 이동 링크")
         require(first_step and ROLE.search(body[:first_step.start()]), f"{chapter[1]}장 장비 · 계정")
+        require(re.search(r"^> \*\*\S.+\*\* · .+$", body[:first_step.start()], re.M),
+                f"{chapter[1]}장 장비 배너")
         if chapter[1] in {"1", "3", "5"}:
             require(not DANGEROUS.search(body), f"{chapter[1]}장 업데이트에 제거 또는 복구 명령")
         finish = re.search(r"^" + re.escape(END) + r"(?:$|\s)", body, re.M)
         require(finish and body.count(END) == 1, f"{chapter[1]}장 끝 표시")
         required = []
+        required_blocks = []
+        risky_steps = set()
         for label, step in split_steps(body):
+            require(step.splitlines().count(TOC_LINK) == 1, f"{label} · 단계 목차 이동 링크")
+            warnings = RISK_WARNING.findall(step)
+            if label in RISK_WARNINGS:
+                risky_steps.add(label)
+                require(len(warnings) == 1 and RISK_WARNING.match(step.lstrip()) and
+                        RISK_WARNINGS[label] in warnings[0], f"{label} · 하면 안 되는 때 경고 위치·내용")
+            else:
+                require(not warnings, f"{label} · 다른 단계의 경고")
             require(ROLE.search(step), f"{label} · 장비 · 계정")
             results = RESULT.findall(step)
             require(results, f"{label} · 정상 화면")
@@ -304,6 +348,8 @@ def check_short_guide(text, approved_hashes):
                 require(chapter[1] == "10" or not label.startswith(("[제거]", "[복구]")),
                         f"{label} · 제거·복구는 10장 전용")
             blocks = list(FENCE.finditer(step))
+            if numbered:
+                required_blocks.append(len(blocks))
             all_blocks += len(blocks)
             require(len(blocks) <= len(results), f"{label} · 명령별 정상 화면")
             for position, block in enumerate(blocks):
@@ -318,20 +364,28 @@ def check_short_guide(text, approved_hashes):
                     require(len(line) <= 100 or exempt, f"{label} · 한 줄 100자")
         require(required == [(i, len(required)) for i in range(1, len(required) + 1)],
                 f"{chapter[1]}장 단계 번호")
+        if chapter[1] == "10":
+            require(risky_steps == set(RISK_WARNINGS) and not RISK_WARNING.search(body[:first_step.start()]),
+                    "10장 단계별 경고 짝")
         needs_commands = int(chapter[1]) in COMMAND_CHAPTERS
         require(bool(required) == needs_commands, f"{chapter[1]}장 필수 단계")
+        require(tuple(required_blocks) == REQUIRED_BLOCK_COUNTS.get(int(chapter[1]), ()),
+                f"{chapter[1]}장 필수 단계 실행 블록")
         if needs_commands:
             command_table = body.split("#### 이 장에서 쓰는 명령\n", 1)
             require(len(command_table) == 2 and command_table[1].count("\n| ") in range(2, 7) and
                     "(#chapter-9)" in command_table[1], f"{chapter[1]}장 명령 표")
         if chapter[1] == "9":
+            sections = []
             for label, section in split_steps(body):
-                program = {"[선택] 패키징 서버 명령": "uedt-server", "[선택] Linux 런처 명령": "uedt-linux"}.get(label)
+                program = HELP_SECTIONS.get(label)
                 if program:
+                    sections.append(program)
                     documented = set(re.findall(r"^\| `([a-z-]+(?: [a-z-]+)?)` \|", section, re.M))
                     require(documented == HELP_COMMANDS[program], program + " · 명령 표 불일치")
                     documented_options = set(re.findall(r"--[a-z][a-z-]*", section)) - {"--user"}
                     require(documented_options == HELP_OPTIONS[program], program + " · 옵션 표 불일치")
+            require(sorted(sections) == sorted(HELP_SECTIONS.values()), "9장 장비별 명령 표")
     require(all_blocks == len(list(FENCE.finditer(text))) and len(FENCE.sub("", text).split("\x60\x60\x60")) == 1,
             "단계 밖 명령 또는 닫히지 않은 블록")
     issues = list(shell_block_errors(text))
@@ -344,7 +398,7 @@ def render(repo, version, tag, commit, records, values=None, help_details=None):
     require(server.count("@SERVER_BUNDLE_SHA256@") == 1, "서버 시작 블록에 확인 코드 위치가 하나 있어야 합니다.")
     server = server.replace("@SERVER_BUNDLE_SHA256@", records["ue-dt-server-rhel84.tar.gz"][1])
     linux = (folder / "company-rollout-first-linux.sh").read_text(encoding="utf-8").rstrip()
-    linux = linux.replace('"$1"', "'/home/demo-linux-user/uedt-launcher'").replace(
+    linux = linux.replace('r=$1', "r='/home/demo-linux-user/uedt-launcher'").replace(
         'c=$2', "c='/home/demo-linux-user/config/pc.json'")
     help_details = help_details or {}
     common_aliases = set.intersection(*(set(item[0]) for item in help_details.values())) if len(help_details) == 2 else set()
@@ -353,13 +407,23 @@ def render(repo, version, tag, commit, records, values=None, help_details=None):
     help_note = f"{alias_text}도 전체 도움말을 엽니다."
     if help_details and all(item[1] for item in help_details.values()):
         help_note += " 명령별 설명은 `uedt-server help <명령>` 또는 `uedt-linux help <명령>`으로 봅니다."
+    linux_results = help_details.get("uedt-linux", ((), {}, {}))[2]
+
+    def last_line(name, fallback):
+        result = linux_results.get(name, fallback)
+        return result if isinstance(result, str) else result[0]
+
     fields = {
         "VERSION": version, "TAG": tag, "COMMIT": commit, "PRIVATE_NOTICE": "",
         "SERVER_BOOT": server, "SERVER_INIT": server.replace(' update --code ', ' init --code '),
         "LINUX_REPAIR": linux, "CODE": records["ue-dt-server-rhel84.tar.gz"][1][:16],
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records["launcher-win-x64.zip"][1],
+        "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
         "VALUE_TABLE": value_table(), "CONTENTS": "",
         "HELP_ALIASES": help_note, "DETAILED_HELP": detailed_help(help_details) or "사용할 수 있는 옵션은 위 장비별 표를 확인합니다.",
+        "LINUX_STATUS_RESULT": last_line("status", "로그 폴더 <경로> 또는 지원 ID: …"),
+        "LINUX_LOCATION_RESULT": last_line("location", "선택한 배포 경로 …"),
+        "LINUX_RUN_RESULT": last_line("run", "OK <시간> 프로그램 시작 확인을 마쳤습니다. log=…"),
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
     template = (folder / "company-rollout.md").read_text(encoding="utf-8")

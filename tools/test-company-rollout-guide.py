@@ -1054,8 +1054,14 @@ def check_first_server_update():
         version = "1.2.3"
         fixture(assets, version, short_update=True)
         records = guide.inventory(assets, version, COMMIT)
+        try:
+            guide.server_tool_hashes(assets / guide.SERVER)
+        except ValueError as error:
+            assert "재조립 번들" in str(error)
+        else:
+            raise AssertionError("Modern server tool was accepted with the legacy bundle contract")
         rendered = guide.render(version, "`fixture`", COMMIT, records,
-                                tool_hashes=guide.server_tool_hashes(assets / guide.SERVER),
+                                tool_hashes=guide.server_tool_hashes(assets / guide.SERVER, short=True),
                                 linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"))
         script = next(block for block in re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
                       if block.startswith("(A=ue-dt-server-rhel84.tar.gz;"))
@@ -1487,7 +1493,8 @@ def short_guide_tests(base):
         ("[장비 · 계정] FTP에서 패키징 서버", "FTP에서 패키징 서버", "장비 · 계정"),
         ("[장비 · 계정] 패키징 서버 · `demo-server-user`\n", "", "장비 · 계정"),
         (normal, "", "정상 화면"),
-        ("~/bin/uedt-server init verify\n", "\n".join(["true"] * 10) + "\n~/bin/uedt-server init verify\n",
+        ("~/bin/uedt-server init verify --version 1.2.3\n",
+         "\n".join(["true"] * 10) + "\n~/bin/uedt-server init verify --version 1.2.3\n",
          "블록 10줄"),
         ("~/bin/uedt-server init verify", "echo " + "x " * 50, "한 줄 100자"),
         ("~/bin/uedt-server init verify", "echo " + "x" * 101, "한 줄 100자"),
@@ -1502,8 +1509,18 @@ def short_guide_tests(base):
         ("## 2. 패키징 서버 처음 설치", "## 2. 패키징 서버 신규", "목차 링크"),
         ("| `disk status` |", "| `not-listed` |", "명령 표 불일치"),
         ("--keep", "--keeps", "옵션 표 불일치"),
+        ("> **하면 안 되는 때** · 운영 책임자가 서버 복구를 승인하지 않았으면 실행하지 마세요.",
+         "> **하면 안 되는 때** · 운영 책임자가 앱 복구를 승인하지 않았으면 실행하지 마세요.", "경고 위치·내용"),
+        ("### [제거] Linux\n\n> **하면 안 되는 때** · 업데이트 중이거나 이 Linux PC에서 런처를 계속 쓸 때는 실행하지 마세요.",
+         "### [제거] Linux", "경고 위치·내용"),
+        (short.TOC_LINK + '\n\n<a id="step-1-2"', '누락\n\n<a id="step-1-2"', "단계 목차 이동 링크"),
+        ("```bash\n~/bin/uedt-server init verify --version 1.2.3\n```\n\n", "", "필수 단계 실행 블록"),
+        ("### [선택] Linux 런처 명령", "### [선택] Linux 명령", "장비별 명령 표"),
     ]
     for before, after, diagnostic in mutations:
+        if before.startswith("### "):
+            before = before.replace("### ", "### ▸ ", 1)
+            after = after.replace("### ", "### ▸ ", 1)
         assert before in public
         damaged = public.replace(before, after, 1)
         if before.startswith("### "):
@@ -1515,6 +1532,16 @@ def short_guide_tests(base):
             assert diagnostic in str(error), (before, diagnostic, str(error))
         else:
             raise AssertionError("Invalid guide passed: " + diagnostic)
+    _, toc, _ = short.marked(public, short.CONTENTS_START, short.CONTENTS_END)
+    unchecked_help = public.replace("### ▸ [선택] Linux 런처 명령", "### ▸ [선택] Linux 명령", 1)
+    unchecked_help = unchecked_help.replace("| `disk status` |", "| `missing` |", 1)
+    unchecked_help = unchecked_help.replace(toc, short.contents(unchecked_help), 1)
+    try:
+        guide.check_guide(unchecked_help, records)
+    except ValueError as error:
+        assert "장비별 명령 표" in str(error), error
+    else:
+        raise AssertionError("Renamed command table bypassed command validation")
     if os.name != "nt":
         for block in short.FENCE.finditer(public):
             if block[2] == "bash":
@@ -1534,9 +1561,9 @@ def short_guide_tests(base):
             assert f'"{label}"' in source and f"**{label}**" in windows, label
 
     values = {name: item[1] for name, item in short.VALUES.items()}
-    values.update({"서버 계정": "testops", "Linux 계정": "testlinux",
-                   "Linux 런처 폴더": "/home/testlinux/런처 폴더",
-                   "Linux 설정 파일": "/home/testlinux/설정 파일.json",
+    values.update({"서버 계정": "rollback", "Linux 계정": "testlinux",
+                   "Linux 런처 폴더": "/home/testlinux/긴 경로/런처 폴더/" + "a" * 34,
+                   "Linux 설정 파일": "/home/testlinux/긴 별도 설정 경로/" + "b" * 35 + ".json",
                    "서버 주소": "192.0.2.55", "서명 키 이름": "test-key",
                    "공용 PC 계정": r"TEST\테스트 사용자", "공용 PC 폴더": r"E:\런처 폴더"})
     private = base / "short-private"
@@ -1553,14 +1580,15 @@ def short_guide_tests(base):
     company = (staging / guide.guide_name("1.2.3", private=True)).read_bytes()
     expected = short.render_company(public, values).encode("utf-8")
     assert company == expected
-    for name in ("서버 계정", "Linux 계정", "서버 주소", "서명 키 이름", "공용 PC 폴더"):
+    assert "su - rollback" in expected.decode("utf-8") and "su - rollback" not in public
+    for name in ("Linux 계정", "서버 주소", "서명 키 이름", "공용 PC 폴더"):
         assert values[name] not in public
     if os.name == "nt":
         check_windows_converter(base, public, values, expected)
     evidence = os.environ.get("UEDT_SHORT_GUIDE_SAMPLE")
     if evidence:
         Path(evidence).write_bytes(public.encode("utf-8"))
-    print(f"PASS: 1.2.3 guide, {len(mutations)} rejected documents, 17 assets, GUI strings and private rendering")
+    print(f"PASS: 1.2.3 guide, {len(mutations) + 1} rejected documents, 17 assets, GUI strings and private rendering")
 
 
 def check_windows_converter(base, public, values, expected):
@@ -1573,13 +1601,14 @@ def check_windows_converter(base, public, values, expected):
     result = store / "COMPANY-UPDATE-1.2.3.md"
     converter = guide.REPO / "tools/Convert-CompanyRollout.ps1"
 
-    def convert(document, answer="", success=True):
-        source.write_text(document, encoding="utf-8", newline="\n")
+    def convert(document, answer="", success=True, filename=None):
+        entry = source if filename is None else source.with_name(filename)
+        entry.write_text(document, encoding="utf-8", newline="\n")
         process = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                                  "-File", str(converter), "-Guide", str(source)],
+                                  "-File", str(converter), "-Guide", str(entry)],
                                  input=answer.encode("ascii"), env=env, capture_output=True, timeout=30)
         assert (process.returncode == 0) == success, process
-        assert source.read_text(encoding="utf-8") == document
+        assert entry.read_text(encoding="utf-8") == document
 
     def filled(candidate):
         _, table, _ = guide.short_rollout_guide.marked(
@@ -1591,10 +1620,14 @@ def check_windows_converter(base, public, values, expected):
     assert not store.exists()
     for key, invalid in (("Linux 런처 폴더", "../bad"), ("서버 주소", "192.0.2.999"),
                          ("서버 포트", "99999"), ("서버 계정", "a;id"),
-                         ("공용 PC 폴더", r"D:\경로$(whoami)"), ("공용 PC 계정", "a|b")):
+                         ("공용 PC 폴더", r"D:\경로$(whoami)"), ("공용 PC 계정", "a|b"),
+                         ("Linux 새 PC 이름", "pc."), ("Linux 새 PC 이름", "x" * 61),
+                         ("Linux 새 PC 이름", "demo-linux-pc")):
         convert(filled(dict(values, **{key: invalid})), success=False)
         assert not store.exists()
-    convert(filled(values).replace("### 1/1 런처 업데이트", "### 1/1 [제거] 런처 업데이트"), success=False)
+    convert(filled(values), success=False, filename="UPDATE-GUIDE-1.2.4.md")
+    assert not store.exists()
+    convert(filled(values).replace("### ▸ 1/1 런처 업데이트", "### ▸ 1/1 [제거] 런처 업데이트"), success=False)
     assert not store.exists()
     convert(filled(values))
     assert result.read_bytes() == expected
@@ -1609,7 +1642,18 @@ def check_windows_converter(base, public, values, expected):
     convert(public, "y\n")
     assert result.read_bytes() == changed
     assert json.loads(saved.read_text(encoding="utf-8")) == replace
-    print("PASS: Windows PowerShell 5.1 converter, 8 invalid inputs, Korean/spaces, decline, replace and reuse")
+    partial = filled({"Linux 계정": "newlinux"})
+    convert(partial, "n\n")
+    assert result.read_bytes() == changed and json.loads(saved.read_text(encoding="utf-8")) == replace
+    convert(partial, "y\n")
+    partial_values = dict(replace, **{"Linux 계정": "newlinux"})
+    assert result.read_bytes() == guide.short_rollout_guide.render_company(public, partial_values).encode("utf-8")
+    old_result = result.with_suffix(".old")
+    result.rename(old_result)
+    result.mkdir()
+    convert(filled(values), "y\n", success=False)
+    assert json.loads(saved.read_text(encoding="utf-8")) == partial_values
+    print("PASS: Windows PowerShell 5.1 converter, version/name rejection, long paths, reuse and save failure")
 
 
 if __name__ == "__main__":

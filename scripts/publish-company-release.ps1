@@ -33,6 +33,16 @@ try {
     throw "Release 본문을 읽을 수 없습니다. UTF-8 Markdown 파일을 확인하세요. $ReleaseNotes"
 }
 if ([string]::IsNullOrWhiteSpace($notes)) { throw "Release 본문 파일이 비었습니다. $ReleaseNotes" }
+if ($notesFile.Name -like 'COMPANY-UPDATE-*' -or $notes.Contains('회사 내부용, 외부에 올리지 마세요')) {
+    throw '회사용 가이드는 Release 본문으로 게시할 수 없습니다.'
+}
+$companyTable = [regex]::Match($notes, '(?s)<!-- company-values:begin -->\s*(.*?)\s*<!-- company-values:end -->')
+if ($companyTable.Success) {
+    $rows = @($companyTable.Groups[1].Value -split '\r?\n' | Select-Object -Skip 2)
+    if ($rows | Where-Object { $_ -match '^\|[^|]+\|[^|]+\|[^|]+\|[ \t]*[^|\s][^|]*\|[ \t]*$' }) {
+        throw '회사 값이 있는 가이드는 Release 본문으로 게시할 수 없습니다.'
+    }
+}
 
 function Get-CandidateLines([string]$body) {
     $body -split '\r?\n' | Where-Object { $_ -like "$markerPrefix*" }
@@ -45,6 +55,7 @@ if ([version]$Version -ge [version]'1.2.3') {
         $notes = $notes.TrimEnd("`r", "`n") + "`n`n[회사 값 변환 파일 (Windows PowerShell)]($converterUrl)"
     }
 }
+$approvedBody = $notes.TrimEnd("`r", "`n") + "`n`n$marker`n"
 
 function Invoke-GitHub {
     $output = & gh @args
@@ -105,6 +116,11 @@ function Assert-TrackedRelease($release, $draft, $releaseId) {
     if (!$release -or $release.id -ne $releaseId -or $release.draft -ne $draft -or
         !$release.prerelease -or $candidateLines.Count -ne 1 -or $candidateLines[0] -cne $marker) {
         throw "태그 $Tag 의 Release 상태 또는 후보 기록이 다릅니다. 소유자에게 확인하세요."
+    }
+    if ([version]$Version -ge [version]'1.2.3' -and
+        ($release.body -replace '\r\n', "`n").TrimEnd("`n") -cne
+        ($approvedBody -replace '\r\n', "`n").TrimEnd("`n")) {
+        throw "태그 $Tag 의 Release 본문 또는 변환 도구 링크가 승인 본문과 다릅니다."
     }
     $remoteTag = Get-RemoteTag
     if ($remoteTag.object.type -cne 'commit' -or $remoteTag.object.sha -cne $ApprovedCommit) {
@@ -169,7 +185,7 @@ if ($Stage -eq 'Draft' -and !$release) {
     if (Get-RemoteTag) { throw "태그 $Tag 가 이미 있습니다. 업로드를 멈췄습니다. 소유자에게 확인하세요." }
     $draftNotes = New-TemporaryFile
     try {
-        [IO.File]::WriteAllText($draftNotes.FullName, ($notes.TrimEnd("`r", "`n") + "`n`n$marker`n"))
+        [IO.File]::WriteAllText($draftNotes.FullName, $approvedBody)
         Invoke-GitHub api --hostname github.com --method POST "repos/$Repository/git/refs" -f "ref=refs/tags/$Tag" -f "sha=$ApprovedCommit" | Out-Null
         Invoke-GitHub release create $Tag --repo $target --draft --prerelease --verify-tag --title $ReleaseTitle --notes-file $draftNotes.FullName | Out-Null
         $createdDraft = $true

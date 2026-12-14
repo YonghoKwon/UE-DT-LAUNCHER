@@ -10,6 +10,10 @@ if ($entry -isnot [IO.FileInfo] -or $entry.Length -gt 1048576 -or
 }
 $version = $Matches.v
 $doc = [IO.File]::ReadAllText($entry.FullName, $utf8).Replace("`r`n", "`n")
+$heading = [regex]::Match($doc, '\A# DT 런처 (\d+\.\d+\.\d+) 반영 가이드\n')
+if (!$heading.Success -or $heading.Groups[1].Value -cne $version) {
+    throw '가이드 제목의 버전과 파일 이름의 버전이 다릅니다.'
+}
 $block = [regex]::Match($doc, '(?s)<!-- company-values:begin -->\n(.*?)\n<!-- company-values:end -->')
 if (!$block.Success -or $doc -notmatch '(?m)^# DT 런처' -or $doc.Contains('**회사 내부용, 외부에 올리지 마세요**')) {
     throw '회사 값 표가 있는 원본 공개 가이드를 지정하세요.'
@@ -36,7 +40,7 @@ $rules = [ordered]@{
     'Linux 계정' = '[a-z_][a-z0-9_.-]{0,63}'
     'Linux 런처 폴더' = "(?:/$segment)+"
     'Linux 설정 파일' = "(?:/$segment)+\.json"
-    'Linux 새 PC 이름' = '[A-Za-z0-9][A-Za-z0-9_.-]{0,63}'
+    'Linux 새 PC 이름' = '[A-Za-z0-9][A-Za-z0-9_.-]{0,59}'
     '서버 주소' = "$hostLabel(?:\.$hostLabel)*"
     '서버 포트' = '80'
     '서명 키 이름' = '[A-Za-z0-9][A-Za-z0-9_.-]{0,63}'
@@ -44,6 +48,7 @@ $rules = [ordered]@{
     '공용 PC 폴더' = "[A-Za-z]:\\$segment(?:\\$segment)*"
 }
 $values = [ordered]@{}
+$reused = @()
 $replacements = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
 $lines = $block.Groups[1].Value.Split("`n")
 $blankLines = [string[]]$lines.Clone()
@@ -62,8 +67,15 @@ for ($index = 2; $index -lt $lines.Count; $index++) {
     $example = $row.Groups[3].Value
     if ($name -cne @($rules.Keys)[$index - 2]) { throw "회사 값 표의 이름을 확인하세요 · $name" }
     $value = $row.Groups[4].Value.Trim()
-    if (!$value) { $value = $saved[$name] }
+    if (!$value) {
+        $value = $saved[$name]
+        $reused += $name
+    }
     if ($value -isnot [string] -or $value.Length -gt 253 -or $value -cnotmatch "\A(?:$($rules[$name]))\z") {
+        throw "회사 값 칸을 확인하세요 · $name"
+    }
+    if ($name -ceq 'Linux 새 PC 이름' -and ($value.EndsWith('.') -or $value -in @(
+        'demo-linux-pc', 'example-linux-pc', 'your-linux-pc', 'your-pc-name', 'pc-name'))) {
         throw "회사 값 칸을 확인하세요 · $name"
     }
     if ($name -ceq '서버 주소' -and $value -match '^[0-9.]+$') {
@@ -116,8 +128,15 @@ foreach ($code in [regex]::Matches($resultBody, '(?ms)^\x60{3}(?:bash|powershell
     }
 }
 
-if (Test-Path -LiteralPath $result) {
-    if ((Read-Host '이전 회사용 가이드를 바꾸려면 y를 입력하세요') -cne 'y') {
+if ($reused.Count -gt 0 -and $reused.Count -lt $values.Count) {
+    Write-Host '직접 넣은 회사 값과 다시 쓸 값을 확인하세요.'
+    foreach ($name in $values.Keys) {
+        $source = if ($name -in $reused) { '저장값 재사용' } else { '새 입력' }
+        Write-Host ("{0} ({1}) · {2}" -f $name, $source, $values[$name])
+    }
+}
+if ((Test-Path -LiteralPath $result) -or ($reused.Count -gt 0 -and $reused.Count -lt $values.Count)) {
+    if ((Read-Host '표시된 값으로 회사용 가이드를 저장하려면 y를 입력하세요') -cne 'y') {
         Write-Host '취소했습니다.'
         return
     }
@@ -140,7 +159,7 @@ function Save-CompanyFile([string]$Destination, [string]$Content) {
         if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
     }
 }
-Save-CompanyFile $savedPath (($values | ConvertTo-Json) + "`n")
 Save-CompanyFile $result $resultBody
+Save-CompanyFile $savedPath (($values | ConvertTo-Json) + "`n")
 Write-Host "다음 버전용 값 저장 위치 · $savedPath"
 Write-Host "회사용 가이드 · $result"

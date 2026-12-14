@@ -132,6 +132,8 @@ def server_tool_hashes(path, short=False, help_details=None):
     with tarfile.TarFile.gzopen(str(path), "r") as bundle:
         members = {}
         for member in bundle:
+            require(short or member.name != prefix + SERVER_UPDATE_TOOL,
+                    "1.2.2 이하 가이드에는 새 uedt-server 도구가 든 재조립 번들을 사용할 수 없습니다.")
             if member.name in {prefix + name for name in (*names, "SHA256SUMS")}:
                 require(member.name not in members and member.isfile() and 0 < member.size <= 1024 * 1024,
                         "Invalid server guide tool member: " + member.name)

@@ -6,14 +6,31 @@
 
 ## 회사 값
 
+**1. 표 채우기**
+
 표의 **회사 값** 칸에 운영자가 확인한 값을 적습니다. 빈 칸은 이전에 저장한 값으로 채웁니다. 비밀번호, 키 암호, 토큰은 입력하지 마세요.
 공용 PC를 쓰지 않으면 두 공용 PC 칸에는 예시 값을 적어도 됩니다. 공용 PC가 여러 대면 이번에 배치할 PC의 계정과 폴더를 지정합니다.
 
 {{VALUE_TABLE}}
 
-[변환 파일](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{{COMMIT}}/tools/Convert-CompanyRollout.ps1)을 열고 **Download raw file**로 받아 가이드와 같은 폴더에 둡니다. 그 폴더의 Windows PowerShell에서 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout.ps1 -Guide .\UPDATE-GUIDE-{{VERSION}}.md`를 실행합니다.
+**2. 변환 파일 받기**
+
+[변환 파일](https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{{COMMIT}}/tools/Convert-CompanyRollout.ps1)을 열고 **Download raw file**로 받아 공개 가이드와 같은 폴더에 둡니다.
+
+**3. 변환 실행**
+
+그 폴더에서 Windows PowerShell을 열고 실행합니다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Convert-CompanyRollout.ps1 `
+  -Guide .\UPDATE-GUIDE-{{VERSION}}.md
+```
 
 정상 화면 · `회사용 가이드 · ...`
+
+**4. 회사용 가이드 열기**
+
+탐색기 주소 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\CompanyRollout`을 입력하고 `COMPANY-UPDATE-{{VERSION}}.md`를 엽니다. 같은 폴더의 `site-values.json`은 다음 버전에서도 쓰는 회사 값입니다. 두 파일을 승인된 사내 위치에 보관합니다.
 
 ## 시작 버전과 바뀐 점
 
@@ -38,17 +55,22 @@
 | `ue-dt-launcher-{{VERSION}}-windows-x64.zip` |
 | `ue-dt-launcher-{{VERSION}}-windows-x64.release.json` |
 
+🟦 패키징 서버 · 🟧 Linux PC · 🟥 Windows PC · 🟩 처음 설치 · 🟫 주의사항·명령 · ⬛ 개발자 패키지 · ⚠️ 제거·복구
+
 ## 목차
 
 기존 장비는 **1 → 3 → 5장**입니다. 새 서버는 **2장**, 새 Linux는 **4장**, 새 Windows는 **6장**입니다. 7장은 주의사항, 8장은 새 3D 앱 등록, 9장은 짧은 명령 모음, 10장은 제거와 복구입니다. 장 안의 번호만 순서대로 실행합니다.
 정상 화면의 `...`에는 실제 경로 등이 들어갑니다. 출력이 다르면 멈추고 오류와 로그 경로를 전달하세요.
-명령의 한 줄 100자 제한에는 도구가 채운 **64자리 확인 값**이 들어간 줄만 예외입니다.
 
 <!-- contents:begin -->
 {{CONTENTS}}
 <!-- contents:end -->
 
 ## 1. 패키징 서버 업데이트
+
+> **🟦 패키징 서버** · 기존 서버와 런처 권장판 갱신
+
+Rocky 격리 시험에서 반영·확인 진행 표시의 경과 시간은 약 14~27초였습니다. 파일 전송 시간은 이 수치에 포함되지 않습니다.
 
 [장비 · 계정] 패키징 서버 · `demo-server-user`
 
@@ -95,6 +117,8 @@
 
 ## 2. 패키징 서버 처음 설치
 
+> **🟩 처음 설치 · 🟦 패키징 서버** · 신규 서버 구성과 연결 점검
+
 [장비 · 계정] 패키징 서버 · `demo-server-user` 및 nginx 관리자
 
 Rocky/RHEL 8.4 x86-64, Python 3, GNU tar, 로컬 XFS의 `/dt`, 사용자 systemd와 linger를 준비합니다.
@@ -124,10 +148,11 @@ b="$HOME/uedt-bundle/release-{{VERSION}}/ue-dt-server-rhel84"
 d="$HOME/bin/uedt-server"
 mkdir -p -m 700 "$HOME/bin" &&
 [[ ! -L $HOME/bin && -O $HOME/bin ]] &&
-cp -n -- "$b/tools/uedt-server" "$d" &&
+[[ ! -L $d && ( ! -e $d || -f $d && -O $d ) ]] &&
+cp -nT -- "$b/tools/uedt-server" "$d" &&
 [[ ! -L $d && -f $d && -O $d ]] &&
 cmp -s -- "$b/tools/uedt-server" "$d" &&
-chmod 700 -- "$d" && "$d" init apply
+chmod 700 -- "$d" && "$d" init apply --version {{VERSION}}
 ```
 
 정상 화면 · `✅ init apply 완료 · 로그 ...`
@@ -147,7 +172,7 @@ chmod 700 -- "$d" && "$d" init apply
 `su - demo-server-user`로 돌아옵니다.
 
 ```bash
-~/bin/uedt-server init verify
+~/bin/uedt-server init verify --version {{VERSION}}
 ```
 
 정상 화면 · `✅ init verify 완료 · 로그 ...`
@@ -173,6 +198,8 @@ chmod 700 -- "$d" && "$d" init apply
 
 ## 3. Linux 런처 업데이트
 
+> **🟧 Linux PC** · 기존 런처 갱신과 온라인 확인
+
 [장비 · 계정] Linux PC · `demo-linux-user`
 
 ### 1/1 런처 업데이트
@@ -180,12 +207,14 @@ chmod 700 -- "$d" && "$d" init apply
 [장비 · 계정] Linux PC Bash · `demo-linux-user`
 
 1장이 끝난 뒤 시작합니다. 다른 계정이면 `su - demo-linux-user`로 바꿉니다. 아래 줄을 함께 붙여넣으세요.
+한 계정에 여러 등록이 있어도 표에 적은 런처와 설정으로 반영합니다. 반영한 등록이 다음 실행의 기본 선택으로 저장될 수 있습니다.
 첫 실행에서 **런처 업데이트 준비됨 — 완전 종료 후 다시 열면 적용**이 나오면 정상입니다. 두 번째 실행에서 새 런처가 적용됩니다.
 
 ```bash
-(cd '/home/demo-linux-user/uedt-launcher' && c='/home/demo-linux-user/config/pc.json' &&
+(cd '/home/demo-linux-user/uedt-launcher' &&
+c='/home/demo-linux-user/config/pc.json' &&
 ./UeDtLauncher run --no-launch --config "$c" && ./UeDtLauncher run --no-launch --config "$c" &&
-~/bin/uedt-linux update)
+~/bin/uedt-linux update --launcher "$PWD/UeDtLauncher" --config "$c")
 ```
 
 정상 화면 · `OK active={{VERSION}} doctor=ok log=...`
@@ -211,7 +240,7 @@ chmod 700 -- "$d" && "$d" init apply
 
 [장비 · 계정] Linux PC Bash · `demo-linux-user`
 
-`uedt-linux update` 한 줄을 실행합니다. 명령을 찾지 못하면 `~/bin/uedt-linux update`를 씁니다. 등록을 골라야 하면 `uedt-linux setup`을 실행합니다.
+등록이 하나면 `uedt-linux update`를 실행합니다. 명령을 찾지 못하면 `~/bin/uedt-linux update`를 씁니다. 등록이 여러 개면 `uedt-linux setup`으로 대상 등록을 확인하거나 위의 `--launcher`와 `--config` 두 옵션을 함께 지정합니다.
 
 정상 화면 · `OK active=... doctor=ok...`
 
@@ -224,6 +253,8 @@ chmod 700 -- "$d" && "$d" init apply
 [9장 짧은 명령 모음](#9-짧은-명령-모음)
 
 ## 4. Linux 런처 처음 설치
+
+> **🟩 처음 설치 · 🟧 Linux PC** · 배치·등록·첫 실행
 
 [장비 · 계정] Linux PC · `demo-linux-user` → 서버 · `demo-server-user` → Linux PC · `demo-linux-user`
 
@@ -246,18 +277,18 @@ x86-64, glibc 2.28 이상, Python 3과 `readelf`가 필요합니다.
 
 [장비 · 계정] Linux PC Bash · `demo-linux-user`
 
-`su - demo-linux-user`로 바꿉니다. `demo-linux-pc`에는 운영자가 배정한 새 이름을 씁니다. 표시된 `.enroll.json`만 서버 운영자에게 전달합니다.
+`su - demo-linux-user`로 바꿉니다. `sample-client-01`에는 운영자가 배정한 새 이름을 씁니다. 표시된 `.enroll.json`만 서버 운영자에게 전달합니다.
 
 ```bash
-(
-cd "$HOME/uedt-upload" && umask 077 || exit
+(cd "$HOME/uedt-upload" && umask 077 || exit
 T=$(mktemp -d "$HOME/.uedt-install.XXXXXXXX") || exit; trap 'rm -rf -- "$T"' EXIT
 Z="$T/approved.zip"; cp -- launcher-linux-x64.zip "$Z" || exit
 printf '%s  %s\n' '{{LINUX_SHA}}' "$Z" | sha256sum -c --strict || exit
 python3 -I -B -m zipfile -e "$Z" "$T" || exit
 i='/home/demo-linux-user/uedt-launcher'
-c='/home/demo-linux-user/config/pc.json'; r="$HOME/uedt-enroll"
-python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-linux-pc'
+c='/home/demo-linux-user/config/pc.json'
+python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" \
+  "$HOME/uedt-enroll" 'sample-client-01'
 )
 ```
 
@@ -295,9 +326,7 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-lin
 ~/bin/uedt-linux run
 ```
 
-`OK ... 프로그램 시작 확인을 마쳤습니다. log=...`에서 실행을 확인합니다.
-
-정상 화면 · `런처 최신 버전 사용 중`
+정상 화면 · `런처 최신 버전 사용 중`. 바로 앞의 `OK ... 프로그램 시작 확인을 마쳤습니다. log=...`에서 앱 실행을 확인합니다.
 
 여기까지 하면 이 장은 끝입니다.
 
@@ -308,6 +337,17 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-lin
 새 PC 이름과 서버가 보낸 서명 거절 문구 전체로 `uedt-linux enroll-retry --name <새-PC-이름> --rejection '<서버-거절-문구>'`를 실행합니다. 새 파일로 3/4부터 진행합니다.
 
 정상 화면 · `운영자에게 새 .enroll.json을 전달하고 승인 후 'uedt-linux enroll-finish'를 실행하세요.`
+
+### [선택] 수동 배포한 Linux 앱 넘겨받기
+
+[장비 · 계정] Linux PC Bash · 런처 등록 계정
+
+3D 앱과 스트리밍을 종료합니다. 설치 대상 바깥에서 실행하고, 예시 경로를 승인된 실제 경로로 바꿉니다.
+`uedt-linux adopt /data/demo-app --layout simple`로 먼저 미리 봅니다. `simple`은 고정 폴더, `versioned`는 버전별 하위 폴더를 사용합니다.
+앱 실행 여부를 확인할 수 없다고 나오면 운영자가 앱과 스트리밍 서비스의 종료를 직접 확인한 뒤 `--confirm-stopped`를 붙여 다시 미리 봅니다.
+기존 파일은 별도 위치에 보관하고 대상이 빈 것을 다시 확인합니다. 빈 폴더임을 확인한 미리보기 명령에 `--apply`를 붙여 적용합니다.
+
+정상 화면 · `OK path=...`와 결과. `uedt-linux location show`로 경로를 확인하고 앱과 스트리밍을 시험합니다.
 
 #### 이 장에서 쓰는 명령
 
@@ -321,13 +361,15 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-lin
 
 ## 5. Windows 런처 업데이트
 
+> **🟥 Windows PC** · 기존 바로가기에서 갱신과 확인
+
 [장비 · 계정] Windows PC · 기존 런처를 사용한 계정
 
 ### 1/1 화면에서 업데이트 확인
 
 [장비 · 계정] Windows PC · 기존 런처를 사용한 계정
 
-1장이 끝나면 기존 런처를 엽니다. **업데이트 확인**을 누릅니다. 알림 영역에 **런처 업데이트 준비됨**이 표시되면 런처를 완전히 닫고 같은 바로가기로 다시 엽니다.
+1장이 끝나면 기존 런처를 엽니다. 알림 영역에서 **새 버전 확인**을 누릅니다. **런처 업데이트 준비됨**이 표시되면 **완전 종료**를 선택하고 같은 바로가기로 다시 엽니다.
 **업데이트 확인**을 다시 누릅니다. 처음 설정 안내가 나오면 그 화면을 먼저 마칩니다. 오류가 나오면 지원 ID를 전달합니다.
 
 정상 화면 · **활성 슬롯 · 검증 통과 ({{VERSION}}+{{COMMIT}})** / **온라인 연결 · 성공**
@@ -344,6 +386,8 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-lin
 
 ## 6. Windows 런처 처음 설치
 
+> **🟩 처음 설치 · 🟥 Windows PC** · 일반 PC와 공용 PC 배치·등록
+
 [장비 · 계정] Windows PC · 실제 사용자 → 서버 · `demo-server-user` → Windows PC · 같은 사용자
 
 일반 PC는 1/4부터 시작합니다. 공용 PC는 아래 **[선택] 공용 PC 준비**에서 배치를 마친 후 2/4를 진행합니다.
@@ -355,11 +399,22 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" "$r" 'demo-lin
 [장비 · 계정] Windows 일반 PC · 실제 사용자
 
 서버 운영자에게 승인된 `launcher-win-x64.zip`과 `company-enrollment.json`을 받습니다. 프로필이 없으면 운영자가 [4장의 프로필 저장 단계](#14-파일-받기)를 사용합니다.
+압축을 풀기 전에 반입 폴더의 PowerShell에서 ZIP의 SHA-256을 대조합니다.
+
+```powershell
+$zipHash = (Get-FileHash -LiteralPath .\launcher-win-x64.zip -Algorithm SHA256).Hash
+if ($zipHash -ieq '{{WINDOWS_SHA}}') { 'OK' } else { '다름' }
+```
+
+정상 화면 · `OK`. `다름`이면 멈추고 승인 ZIP을 다시 받습니다.
+
 ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 칸에 `%LOCALAPPDATA%\UE-DT-Launcher\Windows`를 넣습니다.
 승인된 D:·E:의 로컬 NTFS 사용자 폴더도 쓸 수 있습니다. 경로 오류가 나오면 화면의 경로와 지원 ID를 전달합니다.
 풀린 폴더에 프로필을 넣고 `UeDtLauncher.exe`를 실행합니다.
 
 정상 화면 · **등록 계속**
+
+서명 없는 시험용 EXE를 처음 열 때 Windows 보호 경고가 뜰 수 있습니다. 운영자에게 승인한 파일인지, Windows 정책에 따라 어떻게 실행할지 확인하세요.
 
 ### 2/4 Windows에서 등록 요청 보내기
 
@@ -387,6 +442,7 @@ ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 �
 
 승인 통보 뒤 **전달 후 등록 확인**을 누릅니다. 이미 확인을 시도했다면 **등록 다시 확인**을 누릅니다.
 **등록 완료 · 기본 런처 확인 완료**가 나오면 **바로가기 만들기**를 눌러 결과를 확인합니다.
+같은 등록의 기존 바로가기는 백업 위치가 표시됩니다. 다른 등록의 같은 이름 바로가기는 보존되며 새 링크에 폴더 이름이 붙을 수 있습니다. 바탕 화면과 시작 메뉴에서 표시된 결과를 확인합니다.
 **업데이트 확인**을 눌러 버전 {{VERSION}}을 확인합니다. 기본 런처 확인이 실패하면 지원 ID를 전달하고 **기본 런처 다시 확인**을 누릅니다.
 
 정상 화면 · **신규 설치 · 기본 런처 확인** / **온라인 연결 · 성공**
@@ -399,17 +455,43 @@ ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 �
 
 [장비 · 계정] Windows 공용 PC · 폴더는 관리자 / 배치와 시작은 `DEMO\DemoUser`
 
-관리자가 빈 설치 폴더를 준비하고 실제 사용자에게 쓰기 권한을 줍니다. 해당 사용자로 로그인한 일반 PowerShell에서 ZIP, 프로필, `prepare-launcher-folder.ps1`을 받은 폴더로 이동해 실행합니다. 성공 뒤 2/4로 돌아갑니다.
+관리자와 실제 사용자는 각각 자신의 PowerShell에서 아래 블록을 먼저 실행합니다. 승인 파일 반입 폴더에서 스크립트의 SHA-256을 대조하고 같은 바이트를 메모리에 불러옵니다. 이 방법은 Windows PowerShell에서 인터넷으로 받은 미서명 파일의 직접 실행이 제한되어도 파일 차단 표시나 실행 정책을 바꾸지 않습니다.
+
+```powershell
+$uedtPrep = $null
+$bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'prepare-launcher-folder.ps1'))
+$hasher = [Security.Cryptography.SHA256]::Create()
+try {
+  $actual = [BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-', '')
+} finally { $hasher.Dispose() }
+if ($actual -ine '{{WINDOWS_PREPARE_SHA}}') { throw '승인 준비 스크립트 SHA-256이 다릅니다.' }
+$uedtPrep = [scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF))
+'OK'
+```
+
+정상 화면 · `OK`. SHA-256이 다르다는 오류가 나오면 승인 도구를 다시 받습니다.
+
+관리자 PowerShell에서 승인 도구를 아래 예시처럼 실행해 빈 공용 설치 폴더의 권한을 준비합니다.
+
+```powershell
+$folder = 'D:\Demo Launcher'
+$account = 'DEMO\DemoUser'
+& $uedtPrep -LauncherFolder $folder -RunAsAccount $account
+```
+
+정상 화면 · `✅ 업데이트 폴더 권한 확인 완료 · ...`
+
+관리자 창을 닫고 실제 사용자로 로그인합니다. 그 사용자의 일반 PowerShell에서 ZIP과 프로필이 있는 폴더로 이동해 위의 해시 대조 블록을 다시 실행합니다. `OK`를 확인한 같은 창에서 아래 `-Start` 절차를 진행합니다. 성공 뒤 2/4로 돌아갑니다.
 
 ```powershell
 $folder = 'D:\Demo Launcher'
 $account = 'DEMO\DemoUser'
 $zip = Join-Path $PWD 'launcher-win-x64.zip'
-$profile = Join-Path $PWD 'company-enrollment.json'
+$enrollmentFile = Join-Path $PWD 'company-enrollment.json'
 $sha = '{{WINDOWS_SHA}}'
 $build = '{{VERSION}}+{{COMMIT}}'
-.\prepare-launcher-folder.ps1 -LauncherFolder $folder -RunAsAccount $account `
-  -InstallZip $zip -InstallZipSha256 $sha -ApprovedBuild $build -EnrollmentProfile $profile -Start
+& $uedtPrep -LauncherFolder $folder -RunAsAccount $account -Start `
+  -InstallZip $zip -InstallZipSha256 $sha -ApprovedBuild $build -EnrollmentProfile $enrollmentFile
 ```
 
 정상 화면 · `OK stage=windows-start exe=...`
@@ -433,6 +515,8 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 ## 7. 주의사항
 
+> **🟫 주의사항** · 오류 대응과 지원 정보
+
 [장비 · 계정] 서버 운영자와 런처를 쓰는 실제 사용자
 
 ### [선택] 실행 전에 확인
@@ -448,11 +532,70 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 정상 화면 · 실행할 장에서 지정한 정상 결과
 
+### [선택] 이런 화면이 나오면
+
+[장비 · 계정] 오류가 표시된 장비와 실행한 계정
+
+| 실제 문구 | 뜻 | 할 일 |
+|---|---|---|
+| `서버 번들이 없습니다 · ~/uedt-upload/ue-dt-server-rhel84.tar.gz` | 운영 계정 홈에 번들이 없습니다. | 1장의 폴더와 파일명을 확인하고 승인 파일을 다시 올립니다. |
+| `SHA-256이 다릅니다 · 가이드와 파일을 확인하세요` | 가이드의 확인 값과 서버 번들이 다릅니다. | 승인 채널의 파일과 같은 버전 가이드를 다시 받습니다. |
+| `런처 업데이트 확인 실패 · 업데이트 폴더의 위치 또는 권한 문제` | Linux 런처가 업데이트 폴더를 사용할 수 없습니다. | 3장의 권한 오류 단계에서 경로를 확인한 뒤 선택 블록을 실행합니다. |
+| `다른 작업에서 사용 중인 제거 대상입니다.` | 제거 대상의 사용이 끝나지 않았습니다. | 앱과 런처를 닫고 제거 계획부터 다시 확인합니다. |
+| `승인 대기 중입니다. 서버에서 승인한 뒤 'uedt-linux enroll-finish'를 다시 실행하세요.` | 서버 승인이 아직 반영되지 않았습니다. | 운영자에게 공개 요청 파일을 전달했는지 확인하고 승인 통보 뒤 등록을 마칩니다. |
+| `[failed] server-unavailable: 배포 서버에 연결할 수 없습니다.` | 등록 PC가 배포 서버에 연결하지 못했습니다. | 주소·네트워크·서버 서비스를 확인한 뒤 같은 등록에서 온라인 확인을 다시 실행합니다. |
+| `--output-dir must name a new folder under an existing directory.` | Windows에서 개발자 패키지의 출력 폴더가 이미 있거나 상위 폴더가 없습니다. | 8장의 개발자 명령에서 기존 폴더 아래 새 출력 폴더 이름을 지정합니다. |
+
+정상 화면 · 원인을 해결한 뒤 해당 장의 정상 결과를 확인합니다.
+
+### [선택] 로그와 Windows 지원 확인
+
+[장비 · 계정] 문제가 생긴 장비에서 런처를 쓰던 계정
+
+실패 단계, 종료 코드, 화면의 지원 ID와 로그 경로를 기록합니다. 오류 묶음은 `===== 오류`부터 `===== 끝 =====`까지 복사합니다. 공유 전에 로그에 키·암호·토큰이 없는지 확인하고 승인된 채널을 사용합니다.
+Windows에서 **업데이트 확인**의 버전·활성 슬롯·온라인 상태·지원 ID를 전달합니다. 지원 담당자가 정밀 확인을 요청하면 승인 활성 EXE와 설정의 절대 경로, 승인 버전과 전체 커밋을 각각 `$active`, `$config`, `$version`, `$commit`에 넣고 실행합니다.
+
+```powershell
+& $active update-check --expect $version --commit $commit --config $config
+```
+
+정상 화면 · `OK active=... doctor=ok log=...` 또는 신규 설치의 `OK base=... doctor=ok log=...`
+
+Windows 알림 영역의 **로그 파일 정리**는 목록과 용량을 확인한 뒤 **로그 파일 삭제**로 진행합니다. 서버와 Linux의 정리 방법은 [9장](#9-짧은-명령-모음)을 사용합니다.
+서버는 `~/uedt-update-logs`와 결과에 나온 로그 경로를 확인합니다. Linux·Windows는 확인 화면과 명령 결과의 로그 경로를 사용합니다. Windows portable 런처의 충돌 로그는 기본 실행 파일 옆 `logs`에 있습니다. 실행 파일과 `launcher-base-approval.json`은 직접 교체하지 마세요.
+Windows에서 **설정 → 설치된 3D 앱**을 열면 버전·위치·용량을 볼 수 있습니다. **폴더 열기**로 경로를 확인합니다. 런처 자동 적용은 **설정 → 일반 → 런처 업데이트 자동 적용**에서 관리하며 기본값은 꺼짐입니다.
+
 여기까지 하면 이 장은 끝입니다.
 
 ## 8. 3D 앱 패키지 올리기와 등록
 
+> **⬛ 개발자 패키지 · 🟦 패키징 서버** · 반입물 준비·승인·권장판 지정
+
 [장비 · 계정] 패키징 서버 · `demo-server-user`
+
+### [선택] 개발자 PC에서 반입 파일 만들기
+
+[장비 · 계정] Windows 또는 Linux 개발 PC · Developer 런처를 쓰는 개발자
+
+승인된 `project.json`과 UE 패키징을 마친 폴더 또는 ZIP을 준비합니다. 아래 예시에서 앱 경로와 버전을 실제 값으로 바꾸고 해당 OS의 블록 하나만 실행합니다. `ftp-ready`는 아직 없는 출력 폴더여야 합니다. 큰 ZIP은 검사하거나 만드는 동안 몇 분 동안 화면 출력이 조용할 수 있습니다.
+
+```powershell
+$source = '.\DemoCity\Windows'
+.\UeDtLauncher.Developer.exe prepare-package --project-profile .\project.json `
+  --source $source --version 2.4.0 --output-dir .\ftp-ready | Out-Host
+```
+
+정상 화면 · `전송 완료 후 운영자가 실행할 명령: ...`
+
+```bash
+./UeDtLauncher.Developer prepare-package --project-profile ./project.json \
+  --source ./DemoCity/Linux --version 2.4.0 --output-dir ./ftp-ready
+```
+
+정상 화면 · `전송 완료 후 운영자가 실행할 명령: ...`
+
+`ftp-ready`에 생긴 **`package.zip`과 외부 `release.json`**을 사용합니다. SHA-256은 `release.json`의 `packageSha256`에서 봅니다. 두 파일을 원래 이름으로 바이너리 전송합니다. 완료 폴더의 예는 `/dt/store/ftp-inbox/upload-demo-city-2.4.0-prod-stable-linux-x64`입니다. 실제 전송 위치는 화면의 **FTP로 package.zip과 release.json을 옮길 위치**에서 확인합니다. 다음 절부터 운영 절차를 진행합니다.
+마지막 줄에 `uedt-intake.sh`가 표시되어도 접수는 아래 2/5의 `uedt-server app intake`로 진행합니다. 완료 폴더와 두 파일은 운영 계정 소유이고 다른 계정에 쓰기 권한이 없어야 합니다.
 
 ### 1/5 파일 올리고 준비
 
@@ -470,7 +613,7 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-폴더와 승인된 ZIP의 SHA-256을 대조하고 표시된 확인 문구를 입력합니다.
+폴더와 승인된 ZIP의 SHA-256을 대조하고 `접수 <완료 폴더 이름> <ZIP SHA-256 64자리>`를 입력합니다. 형식 예시는 `접수 upload-demo-city-2.4.0-prod-stable-linux-x64 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`입니다. 마지막 값은 실제 `packageSha256`을 넣습니다.
 
 ```bash
 ~/bin/uedt-server app intake
@@ -482,7 +625,7 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-표시된 접수 작업 ID를 그대로 입력합니다.
+2/5 접수 결과의 작업 ID를 기록합니다. 아래 명령이 표시하는 **접수 작업 ID**와 일치하면 같은 ID를 그대로 입력합니다.
 
 ```bash
 ~/bin/uedt-server app approve
@@ -494,7 +637,7 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-프로젝트와 배포 대상, 앱 버전을 확인하고 승격 확인 문구를 입력합니다.
+승인 다음에 Developer 런처에서 프로젝트와 **대상 버전**을 선택해 설치·실행을 확인합니다. 현재 권장판을 기록하고 프로젝트, OS, 앱 버전을 다시 확인한 뒤 승격 확인 문구를 입력합니다.
 
 ```bash
 ~/bin/uedt-server app promote
@@ -523,6 +666,8 @@ $build = '{{VERSION}}+{{COMMIT}}'
 [9장 짧은 명령 모음](#9-짧은-명령-모음)
 
 ## 9. 짧은 명령 모음
+
+> **🟫 짧은 명령** · 장비별 운영 명령과 도움말
 
 [장비 · 계정] 패키징 서버 · `demo-server-user` / Linux PC · `demo-linux-user` / Windows PC · 실제 사용자
 
@@ -591,13 +736,13 @@ $build = '{{VERSION}}+{{COMMIT}}'
 | 명령 | 언제 쓰고 무엇이 바뀌나요 | 예시 또는 실행 위치 | 정상 마지막 줄 |
 |---|---|---|---|
 | `update` | 런처를 업데이트한 뒤 접속을 확인합니다. 런처를 변경합니다. | [3장](#3-linux-런처-업데이트) | `OK active=... doctor=ok...` |
-| `status` | 등록과 런처 버전, 연결 상태를 조회합니다. | `uedt-linux status` | 온라인 점검 결과 |
+| `status` | 등록과 런처 버전, 연결 상태를 조회합니다. | `uedt-linux status` | `{{LINUX_STATUS_RESULT}}` |
 | `disk status` | 설치된 앱의 위치·버전·용량을 조회합니다. | `uedt-linux disk status` | 앱별 목록과 용량 합계 |
-| `location` | `show`는 조회, `set`은 위치 변경, `adopt`는 수동 설치를 넘겨받습니다. | `uedt-linux location show` | 현재 설치 위치 |
+| `location` | `show`는 조회, `set`은 위치 변경, `adopt`는 수동 설치를 넘겨받습니다. | `uedt-linux location show` | `{{LINUX_LOCATION_RESULT}}` |
 | `setup` | 등록이 여러 개일 때 사용할 런처와 설정을 저장합니다. | `uedt-linux setup`을 실행해 번호 선택 | `저장 완료 · ...` |
 | `enroll-finish` | 서버 승인 뒤 등록을 마칩니다. PC에 설정을 저장합니다. | [4장](#4-linux-런처-처음-설치) | `등록 완료 · 온라인 점검 통과 · ...` |
 | `enroll-retry` | 서명 거절 결과가 있을 때 새 이름으로 요청을 만듭니다. | [4장의 거절 뒤 재시도](#선택-거절된-요청-다시-보내기) | `운영자에게 새 .enroll.json을 전달하고 ...` |
-| `run` | 선택한 3D 앱을 내려받거나 갱신하고 실행합니다. | [4장](#4-linux-런처-처음-설치) | 실행 결과와 로그 경로 |
+| `run` | 선택한 3D 앱을 내려받거나 갱신하고 실행합니다. | [4장](#4-linux-런처-처음-설치) | `{{LINUX_RUN_RESULT}}` |
 | `adopt` | 승인된 수동 설치를 런처 관리로 넘겨받습니다. 설치 기록이 바뀝니다. | `uedt-linux adopt <경로>` | 넘겨받은 설치 위치 |
 | `log clean` | 오래된 런처 로그를 정리합니다. 로그를 삭제합니다. | 정리 정책대로 실행할 때 `uedt-linux log clean` 사용 | 로그 정리 결과 |
 | `help` | 사용할 명령을 조회합니다. | `uedt-linux help` | `uedt-linux help ... 이 도움말 표시` |
@@ -620,35 +765,40 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 ## 10. 제거와 복구
 
+> **⚠️ 제거·복구** · 대상과 승인 여부를 먼저 확인
+
 [장비 · 계정] 각 PC의 등록 계정 또는 패키징 서버 · `demo-server-user`
 
-> **하면 안 되는 때** · 업데이트 중이거나 이 PC에서 런처를 계속 쓸 때는 실행하지 마세요.
-
 ### [제거] Linux
+
+> **하면 안 되는 때** · 업데이트 중이거나 이 Linux PC에서 런처를 계속 쓸 때는 실행하지 마세요.
 
 [장비 · 계정] Linux PC Bash · `demo-linux-user`
 
 `su - demo-linux-user`로 바꿉니다. 런처와 앱을 닫은 뒤 계획을 읽고 실제 제거할 때만 `제거`를 입력합니다. 기본은 3D 앱과 로그를 남깁니다. 서버 등록은 운영자가 따로 확인합니다.
 
 ```bash
-~/bin/uedt-linux uninstall
+(l='/home/demo-linux-user/uedt-launcher/UeDtLauncher'
+c='/home/demo-linux-user/config/pc.json'
+~/bin/uedt-linux uninstall --launcher "$l" --config "$c")
 ```
 
 정상 화면 · `완료 · 제거 기록 ...` 뒤에 마지막 등록이면 `지움 · .../bin/uedt-linux · 마지막 등록 제거 후 짧은 명령 삭제`가 나옵니다. 다른 등록이 남아 있으면 `남김`으로 표시합니다.
 
-> **하면 안 되는 때** · 업데이트 중이거나 런처를 계속 쓸 PC에서는 실행하지 마세요.
-
 ### [제거] Windows
+
+> **하면 안 되는 때** · 업데이트 중이거나 이 Windows PC에서 런처를 계속 쓸 때는 실행하지 마세요.
 
 [장비 · 계정] Windows PC · 처음 등록한 계정
 
 **설정 → 일반 → 런처 제거**에서 계획을 확인해 승인합니다. 기본은 3D 앱과 확인·지원 로그 보존입니다. 서버 등록 정리가 필요하면 결과의 PC 이름을 운영자에게 전달합니다.
+처음부터 1.2.2 이상 ZIP을 풀어 설치한 PC는 런처 폴더의 `uninstall-launcher.cmd`로 같은 화면을 열 수 있습니다. 이 절차는 휴대용 런처에 적용합니다. 결과가 **일부 남음**이면 파일을 쓰는 프로그램을 닫고 **다시 시도**합니다.
 
 정상 화면 · 제거 결과와 남은 항목
 
-> **하면 안 되는 때** · 운영 책임자가 복구를 승인하지 않았으면 실행하지 마세요.
-
 ### [복구] 서버와 런처 권장판
+
+> **하면 안 되는 때** · 운영 책임자가 서버 복구를 승인하지 않았으면 실행하지 마세요.
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
@@ -660,9 +810,9 @@ $build = '{{VERSION}}+{{COMMIT}}'
 
 정상 화면 · `✅ rollback 완료 · 로그 ...`
 
-> **하면 안 되는 때** · 앱 복구를 운영 책임자가 승인하지 않았으면 실행하지 마세요.
-
 ### [복구] 3D 앱 권장판
+
+> **하면 안 되는 때** · 운영 책임자가 앱 복구를 승인하지 않았으면 실행하지 마세요.
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
