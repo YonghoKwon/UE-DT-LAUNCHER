@@ -1445,8 +1445,16 @@ try {
             try:
                 for key in directory_overrides:
                     env[key] = str(cwd)
-                    if not windows and key == "XDG_CONFIG_HOME":
+                    diagnostics = None
+                    if not windows and key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
                         env.pop("UE_DT_UI_PREFERENCES_DIR")
+                        if key == "XDG_CONFIG_HOME":
+                            data = root / "diagnostic-data"
+                            env["XDG_DATA_HOME"] = str(data)
+                        else:
+                            data = portable / "launcher-environment" / "XDG_DATA_HOME"
+                        diagnostics = data / "UE-DT Launcher" / "launcher-update-diagnostics"
+                        assert not list(diagnostics.glob("*.json")), key
                     launched = time.time()
                     start()
                     if windows:
@@ -1459,9 +1467,12 @@ try {
                         close_window(active)
                     if key == "UE_DT_UI_PREFERENCES_DIR":
                         assert any((redirected_preferences / "launcher-update-diagnostics").glob("*.json"))
-                    if not windows and key == "XDG_CONFIG_HOME":
-                        assert any((portable / "launcher-environment" / key / "UE-DT Launcher" /
-                                    "launcher-update-diagnostics").glob("*.json"))
+                    if diagnostics is not None:
+                        records = list(diagnostics.glob("*.json"))
+                        assert len(records) == 1, (key, diagnostics, records)
+                        check = json.loads(records[0].read_text(encoding="utf-8"))["check"]
+                        assert check["result"] == check["reason"] == "up-to-date", (key, check)
+                        assert datetime.fromisoformat(check["checkedUtc"]).timestamp() >= launched, (key, check)
                     assert sorted(path.name for path in cwd.iterdir()) == inventory, key
                     assert hash_files(cwd.iterdir()) == payload_before, key
                     assert state()["active"] == accepted["active"] and build() == candidate["general"], key

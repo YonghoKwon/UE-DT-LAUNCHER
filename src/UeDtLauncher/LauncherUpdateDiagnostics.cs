@@ -169,9 +169,14 @@ internal static class LauncherUpdateDiagnostics
     private static bool UseLinuxLocalDataRoot =>
         OperatingSystem.IsLinux() && Environment.GetEnvironmentVariable(LauncherUiPreferences.DirectoryOverride) is null;
 
-    private static string PrimaryDiagnosticsRoot() => UseLinuxLocalDataRoot
-        ? LauncherSlotPaths.Default(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UE-DT Launcher"))
-        : Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!;
+    private static string PrimaryDiagnosticsRoot()
+    {
+        if (!UseLinuxLocalDataRoot) return Path.GetDirectoryName(LauncherUiPreferences.DefaultPath)!;
+        var dataRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(dataRoot)) throw new IOException("Linux local data directory is unavailable.");
+        return LauncherSlotPaths.Default(Path.Combine(dataRoot, "UE-DT Launcher"));
+    }
 
     private static string? LogPath(string root, string configPath, bool create, bool fallback, LauncherConfig? config = null)
     {
