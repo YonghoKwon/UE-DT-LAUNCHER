@@ -278,7 +278,10 @@ public static partial class Program
             Console.Error.Flush();
         }
         if (result == 0 && OperatingSystem.IsLinux() && StartsClientRun(args))
+        {
             LauncherUpdateStartup.StageAsync(CancellationToken.None).GetAwaiter().GetResult();
+            TryAutoInstallLinuxCliFromRun(args);
+        }
         return result;
     }
 

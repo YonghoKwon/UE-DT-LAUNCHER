@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# UE-DT-LAUNCHER-CLI-MANAGED
 """UE-DT Linux portable launcher short command (uedt-linux)."""
 
 import base64
@@ -127,7 +128,7 @@ def check_dir_ancestors(target_dir, require_leaf_owner=True):
                         item, mode_text, chmod_flag(writable), quoted), 4)
 
 
-def check_regular_file(path, require_exec=False, allow_missing=False):
+def check_regular_file(path, require_exec=False, allow_missing=False, auto_fix_group_write=False):
     target = Path(path)
     if not target.is_absolute() or ".." in target.parts:
         raise CliError("절대 경로가 아닙니다: {}".format(path), 4)
@@ -150,6 +151,20 @@ def check_regular_file(path, require_exec=False, allow_missing=False):
             "현재 계정이 소유하지 않은 파일입니다: {} (현재 {}, 소유자 UID {}) · "
             "관리자에게 소유자와 권한 확인을 요청하세요.".format(target, mode_text, info.st_uid), 4)
     writable = info.st_mode & 0o022
+    if writable and auto_fix_group_write:
+        fd = os.open(str(target), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            bound = os.fstat(fd)
+            if (stat.S_ISREG(bound.st_mode) and bound.st_nlink == 1 and
+                    bound.st_uid == uid and (bound.st_mode & 0o022)):
+                old_m = stat.S_IMODE(bound.st_mode)
+                new_m = old_m & ~0o022
+                os.fchmod(fd, new_m)
+                oprint("권한 정리 · {} ({:04o} → {:04o})".format(target, old_m, new_m))
+                info = os.fstat(fd)
+                writable = info.st_mode & 0o022
+        finally:
+            os.close(fd)
     if writable:
         raise CliError(
             "공유 쓰기 권한이 있는 파일입니다: {} (현재 {}) · chmod {} -- {}".format(
@@ -357,7 +372,7 @@ def discover_candidates(allow_missing_config=False):
     return found
 
 
-def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_config=False, save_if_single=True):
+def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_config=False, save_if_single=True, auto_fix_config_mode=False):
     """Resolve (launcher, config) without asking for manual input when unambiguous."""
     if explicit_launcher or explicit_config:
         if not explicit_launcher or not explicit_config:
@@ -367,7 +382,7 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
         if lp.name not in LAUNCHER_NAMES:
             raise CliError("기본 런처 파일 이름을 확인하세요: {}".format(lp), 2)
         check_regular_file(lp, require_exec=True)
-        check_regular_file(cp, allow_missing=allow_missing_config)
+        check_regular_file(cp, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
         return str(lp), str(cp)
 
     # Check saved state first
@@ -379,7 +394,7 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
         cp = Path(entry["config"])
         if os.path.lexists(str(lp)) and (os.path.lexists(str(cp)) or (allow_missing_config and os.path.lexists(str(lp.parent / ENROLLMENT_STATE)))):
             check_regular_file(lp, require_exec=True)
-            check_regular_file(cp, allow_missing=allow_missing_config)
+            check_regular_file(cp, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
             return str(lp), str(cp)
 
     # Check legacy ~/uedt-linux-values.json next
@@ -391,7 +406,7 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
         if isinstance(lp_s, str) and isinstance(cp_s, str) and lp_s.startswith("/") and cp_s.startswith("/"):
             if os.path.lexists(lp_s) and (os.path.lexists(cp_s) or allow_missing_config):
                 check_regular_file(lp_s, require_exec=True)
-                check_regular_file(cp_s, allow_missing=allow_missing_config)
+                check_regular_file(cp_s, allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
                 if save_if_single:
                     try:
                         save_state([{"launcher": lp_s, "config": cp_s}], 0)
@@ -410,7 +425,7 @@ def resolve_target(explicit_launcher=None, explicit_config=None, allow_missing_c
     if len(candidates) == 1:
         chosen = candidates[0]
         check_regular_file(chosen["launcher"], require_exec=True)
-        check_regular_file(chosen["config"], allow_missing=allow_missing_config)
+        check_regular_file(chosen["config"], allow_missing=allow_missing_config, auto_fix_group_write=auto_fix_config_mode)
         if save_if_single:
             try:
                 save_state([chosen], 0)
@@ -720,7 +735,7 @@ def cmd_update(argv):
     launcher_arg, config_arg, extra = parse_common_flags(argv)
     if extra:
         raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     os.umask(0o077)
     repair_legacy_update_directories(launcher, config)
 
@@ -784,7 +799,7 @@ def cmd_status(argv):
     launcher_arg, config_arg, extra = parse_common_flags(argv)
     if extra:
         raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     base_info = read_build_info(launcher) or {}
     active, is_slot = resolve_active_launcher(launcher, config, require_slot=False)
     active_info = read_build_info(active) if is_slot else base_info
@@ -802,7 +817,7 @@ def cmd_disk_status(argv):
     launcher_arg, config_arg, extra = parse_common_flags(argv)
     if extra:
         raise CliError("알 수 없는 옵션입니다: {}".format(" ".join(extra)), 2)
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not supports_subcommand(active, "installed-apps", "installed-apps"):
         info = read_build_info(active) or {}
@@ -815,7 +830,7 @@ def cmd_disk_status(argv):
 
 def cmd_location(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not rest:
         rest = ["show"]
@@ -827,7 +842,7 @@ def cmd_adopt(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
     if not rest:
         raise CliError("사용법: uedt-linux adopt <절대 경로> [--layout simple|versioned] [--confirm-stopped] [--apply]", 2)
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     res = subprocess.run([active, "install-location", "adopt", *rest, "--config", config])
     return res.returncode
@@ -835,14 +850,14 @@ def cmd_adopt(argv):
 
 def cmd_run(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     res = subprocess.run([launcher, "run", "--config", config, *rest])
     return res.returncode
 
 
 def cmd_log_clean(argv):
     launcher_arg, config_arg, rest = parse_common_flags(argv)
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not supports_subcommand(active, "log", "log clean"):
         raise CliError("현재 런처는 로그 정리를 지원하지 않습니다. 먼저 'uedt-linux update'를 실행하세요.", 1)
@@ -910,7 +925,7 @@ def cmd_uninstall(argv):
         else:
             raise CliError("알 수 없는 옵션입니다: {}".format(tok), 2)
 
-    launcher, config = resolve_target(launcher_arg, config_arg)
+    launcher, config = resolve_target(launcher_arg, config_arg, auto_fix_config_mode=True)
     active, _ = resolve_active_launcher(launcher, config, require_slot=False)
     if not supports_subcommand(active, "uninstall", "uninstall [--plan]"):
         raise CliError("현재 런처는 제거 명령을 지원하지 않습니다. 먼저 'uedt-linux update'를 실행하세요.", 4)

@@ -12,13 +12,51 @@ public sealed class LinuxCliAndPermissionTests
     {
         var bytes = Program.ReadEmbeddedLinuxCliScript();
         var text = Encoding.UTF8.GetString(bytes);
-        Assert.StartsWith("#!/usr/bin/env python3\n", text);
+        Assert.StartsWith("#!/usr/bin/env python3\n# UE-DT-LAUNCHER-CLI-MANAGED\n", text);
         Assert.DoesNotContain("\r\n", text);
         Assert.Contains("def cmd_update", text);
         Assert.Contains("def cmd_disk_status", text);
         Assert.Contains("def cmd_uninstall", text);
         Assert.Contains("def cmd_enroll_finish", text);
         Assert.Contains("def cmd_enroll_retry", text);
+    }
+
+    [Fact]
+    public void LinuxInstallCli_DoesNotOverwriteForeignFile_ButUpdatesManagedFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var home = Path.Combine(Path.GetTempPath(), "uedt-cli-guard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(home, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var binDir = Path.Combine(home, "bin");
+            Directory.CreateDirectory(binDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var target = Path.Combine(binDir, "uedt-linux");
+
+            // 1. Foreign/custom script must NOT be overwritten
+            var foreignContent = "#!/bin/sh\necho custom-user-script\n";
+            File.WriteAllText(target, foreignContent);
+            File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var autoExit = Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: true);
+            Assert.Equal(0, autoExit);
+            Assert.Equal(foreignContent, File.ReadAllText(target));
+
+            var explicitExit = Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: false);
+            Assert.Equal(4, explicitExit);
+            Assert.Equal(foreignContent, File.ReadAllText(target));
+
+            // 2. Older managed script IS safely updated
+            File.WriteAllText(target, "#!/usr/bin/env python3\n# UE-DT-LAUNCHER-CLI-MANAGED\n# old version\n");
+            var updateExit = Program.InstallLinuxCli(null, null, homeOverride: home, autoInstall: true);
+            Assert.Equal(0, updateExit);
+            Assert.Equal(Encoding.UTF8.GetString(Program.ReadEmbeddedLinuxCliScript()), File.ReadAllText(target));
+            AssertPrivateExecFile(target);
+        }
+        finally
+        {
+            if (Directory.Exists(home)) Directory.Delete(home, recursive: true);
+        }
     }
 
     [Fact]
@@ -162,6 +200,13 @@ public sealed class LinuxCliAndPermissionTests
     {
         var mode = (uint)File.GetUnixFileMode(path) & 0x1ff;
         Assert.Equal(0x180u, mode); // 0600
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static void AssertPrivateExecFile(string path)
+    {
+        var mode = (uint)File.GetUnixFileMode(path) & 0x1ff;
+        Assert.Equal(0x1c0u, mode); // 0700
     }
 
     [DllImport("libc", EntryPoint = "umask")]

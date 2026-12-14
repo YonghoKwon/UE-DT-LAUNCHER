@@ -9,6 +9,9 @@ public static partial class Program
 {
     private const string InstallCliUsage = "install-cli [--launcher <기본 런처>] [--config <등록 설정>]";
     private const string EmbeddedLinuxCliResource = "UeDtLauncher.LinuxCli.uedt-linux";
+    private const string ManagedLinuxCliMarker = "# UE-DT-LAUNCHER-CLI-MANAGED";
+    private const string LegacyManagedLinuxCliDocstring = "\"\"\"UE-DT Linux portable launcher short command (uedt-linux).\"\"\"";
+    private const int MaxManagedCliBytes = 256 * 1024;
 
     internal static int RunInstallCli(string[] args)
     {
@@ -37,7 +40,7 @@ public static partial class Program
                         throw new CliArgumentException("install-cli --help에서 사용할 수 있는 옵션을 확인하세요.");
                 }
             }
-            return InstallLinuxCli(Get(args, "--launcher"), Get(args, "--config"));
+            return InstallLinuxCli(Get(args, "--launcher"), Get(args, "--config"), homeOverride: null, autoInstall: false);
         }
         catch (CliArgumentException error)
         {
@@ -61,8 +64,45 @@ public static partial class Program
         }
     }
 
+    internal static void TryAutoInstallLinuxCliFromRun(string[] args)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        try
+        {
+            if (LinuxFileAccess.EffectiveUserId == 0) return;
+            var running = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(running)) return;
+            var slot = LauncherSlotPaths.Find(Path.GetDirectoryName(running)!);
+            if (slot is null || LauncherUpdateStartup.IsManagedRoot(slot.Bootstrap)) return;
+            var configPath = Path.GetFullPath(ClientConfigPath(args));
+            if (!File.Exists(configPath)) return;
+            var configParent = Path.GetDirectoryName(configPath);
+            if (string.IsNullOrWhiteSpace(configParent)) return;
+            _ = LogFileCleanup.UninstallDirectoryIdentity(configParent);
+
+            LauncherConfig? config;
+            using (var stream = LinuxFileAccess.OpenRegular(configPath, write: false, singleLink: true))
+            {
+                var info = LinuxFileAccess.Inspect(stream.SafeFileHandle);
+                if (info.Uid != LinuxFileAccess.EffectiveUserId) return;
+                config = JsonSerializer.Deserialize<LauncherConfig>(stream, JsonFiles.Options);
+            }
+            if (config is null || config.IsManagedDeployment ||
+                !string.Equals(config.DeploymentMode, "portable", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var bootstrapLauncher = Path.Combine(slot.Bootstrap, Path.GetFileName(running));
+            if (!File.Exists(bootstrapLauncher)) return;
+            _ = InstallLinuxCli(bootstrapLauncher, configPath, homeOverride: null, autoInstall: true);
+        }
+        catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error) || error is InvalidOperationException)
+        {
+            Console.Error.WriteLine("안내 · ~/bin/uedt-linux 자동 설치를 건너뛰었습니다: " + error.Message);
+        }
+    }
+
     [SupportedOSPlatform("linux")]
-    private static int InstallLinuxCli(string? launcherArg, string? configArg)
+    internal static int InstallLinuxCli(string? launcherArg, string? configArg, string? homeOverride = null, bool autoInstall = false)
     {
         if (LinuxFileAccess.EffectiveUserId == 0)
         {
@@ -70,41 +110,49 @@ public static partial class Program
             return 1;
         }
         var scriptBytes = ReadEmbeddedLinuxCliScript();
-        var home = LinuxFileAccess.AccountHome();
+        var home = homeOverride ?? LinuxFileAccess.AccountHome();
         var binDir = Path.Combine(home, "bin");
         LogFileCleanup.EnsureLinuxReceiptDirectory(home, binDir);
 
         var target = Path.Combine(binDir, "uedt-linux");
+        var unchanged = false;
         if (PortableUninstallFiles.Attributes(target) is { } attrs)
         {
             if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                 throw new LogFileCleanup.BoundaryException("링크 또는 폴더가 이미 있습니다: " + target);
-            var existingInfo = LinuxFileAccess.InspectPathIdentity(target);
-            if (existingInfo is { } id && id.Uid != LinuxFileAccess.EffectiveUserId)
-                throw new LogFileCleanup.BoundaryException($"현재 계정이 소유하지 않은 파일입니다: {target} (소유자 UID {id.Uid})");
+            var (managed, sameContent) = InspectExistingLinuxCli(target, scriptBytes);
+            if (!managed)
+            {
+                Console.Error.WriteLine($"안내 · {target}는 다른 도구가 만든 파일이므로 덮지 않았습니다.");
+                return autoInstall ? 0 : 4;
+            }
+            unchanged = sameContent;
         }
 
-        var temp = Path.Combine(binDir, ".uedt-linux." + Guid.NewGuid().ToString("N") + ".tmp");
-        try
+        if (!unchanged)
         {
-            var options = new FileStreamOptions
+            var temp = Path.Combine(binDir, ".uedt-linux." + Guid.NewGuid().ToString("N") + ".tmp");
+            try
             {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-            };
-            using (var output = new FileStream(temp, options))
-            {
-                output.Write(scriptBytes);
-                output.Flush(flushToDisk: true);
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                };
+                using (var output = new FileStream(temp, options))
+                {
+                    output.Write(scriptBytes);
+                    output.Flush(flushToDisk: true);
+                }
+                File.Move(temp, target, overwrite: true);
+                RuntimeStatePersistence.FlushLinuxDirectory(binDir);
             }
-            File.Move(temp, target, overwrite: true);
-            RuntimeStatePersistence.FlushLinuxDirectory(binDir);
-        }
-        finally
-        {
-            if (File.Exists(temp)) File.Delete(temp);
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(configArg))
@@ -117,15 +165,41 @@ public static partial class Program
             SaveLinuxCliRegistration(home, resolvedLauncher, resolvedConfig);
         }
 
-        Console.Out.WriteLine($"설치 완료 · {target} ({LauncherBuildInfo.Version})");
+        if (!autoInstall || !unchanged)
+        {
+            Console.Out.WriteLine($"설치 완료 · {target} ({LauncherBuildInfo.Version})");
+        }
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         var pathEntries = pathEnv.Split(':', StringSplitOptions.RemoveEmptyEntries);
         var hasBin = pathEntries.Any(p => string.Equals(Path.GetFullPath(p), Path.GetFullPath(binDir), StringComparison.Ordinal));
-        if (!hasBin)
+        if (!hasBin && (!autoInstall || !unchanged))
         {
             Console.Out.WriteLine($"안내 · PATH에 {binDir}이 없습니다. 바로 실행하려면 다음을 적용하세요: export PATH=\"$HOME/bin:$PATH\"");
         }
         return 0;
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static (bool Managed, bool SameContent) InspectExistingLinuxCli(string target, byte[] expectedBytes)
+    {
+        using var stream = LinuxFileAccess.OpenRegular(target, write: false, singleLink: true);
+        var info = LinuxFileAccess.Inspect(stream.SafeFileHandle);
+        if (info.Uid != LinuxFileAccess.EffectiveUserId)
+            throw new LogFileCleanup.BoundaryException($"현재 계정이 소유하지 않은 파일입니다: {target} (소유자 UID {info.Uid})");
+        if (stream.Length > MaxManagedCliBytes) return (false, false);
+        var buffer = new byte[stream.Length];
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = stream.Read(buffer, read, buffer.Length - read);
+            if (n == 0) break;
+            read += n;
+        }
+        var existing = buffer.AsSpan(0, read);
+        var text = Encoding.UTF8.GetString(existing);
+        var managed = text.Contains(ManagedLinuxCliMarker, StringComparison.Ordinal) ||
+                      text.Contains(LegacyManagedLinuxCliDocstring, StringComparison.Ordinal);
+        return (managed, managed && existing.SequenceEqual(expectedBytes));
     }
 
     internal static byte[] ReadEmbeddedLinuxCliScript()
