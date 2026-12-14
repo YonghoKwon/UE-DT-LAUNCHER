@@ -202,6 +202,31 @@ def processes_for(executable):
             if os.path.normcase(process.info["exe"] or "") == expected]
 
 
+def verify_linux_update_contention(run, launcher, config, version):
+    import fcntl
+
+    wrapper = Path(__file__).resolve().parents[1] / "scripts/uedt-linux"
+    flags = ("--launcher", launcher, "--config", config)
+    update_lock = launcher.parent / "launcher-update-state" / "general.lock"
+    with update_lock.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        overlap = run(sys.executable, wrapper, "update", *flags, expected=5, capture_result=True)
+    message = "다른 런처 업데이트가 진행 중입니다. 끝난 뒤 같은 명령을 다시 실행하세요."
+    assert message in overlap.stderr.splitlines(), overlap.stderr
+    failure_line = overlap.stdout.splitlines()[-1]
+    lock_prefix = "FAIL stage=active rc=5 log="
+    assert failure_line.startswith(lock_prefix), failure_line
+    verification_log = Path(failure_line.removeprefix(lock_prefix)).read_text(encoding="utf-8")
+    assert "런처 갱신을 다른 프로세스가 확인 중입니다." in verification_log
+    retry = run(sys.executable, wrapper, "update", *flags)
+    assert retry.splitlines()[-1].startswith(f"OK active={version} doctor=ok log="), retry
+    status_line = run(sys.executable, wrapper, "status", *flags).splitlines()[-1]
+    guide = (wrapper.parents[1] / "packaging/company-rollout.md").read_text(encoding="utf-8")
+    status_row = next(line for line in guide.splitlines() if line.startswith("| `status` | 등록과"))
+    expected_status = status_row.rsplit("|", 2)[1].strip().strip("`").removesuffix("<경로>")
+    assert expected_status and status_line.startswith(expected_status), (status_line, status_row)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("root", "bootstrap", "package-v2", "server"):
@@ -1298,6 +1323,8 @@ try {
                 verify_windows_tray_crash_cleanup(active)
             check_log = Path(checked.strip().split(" log=", 1)[1])
             assert check_log.is_file() and "update-check rc=0" in check_log.read_text(encoding="utf-8")
+            if not windows:
+                verify_linux_update_contention(run, launcher, config, second)
             wrong = run(active, "update-check", "--expect", second, "--commit", "0" * 40, "--config", config, expected=2)
             assert wrong.strip() == "FAIL stage=input rc=2 log=-"
             bootstrap = root / "same-build-bootstrap"

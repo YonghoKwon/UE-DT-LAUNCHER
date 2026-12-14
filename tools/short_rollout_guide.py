@@ -408,7 +408,9 @@ def check_short_guide(text, approved_hashes):
                     sections.append(program)
                     documented = set(re.findall(r"^\| `([a-z-]+(?: [a-z-]+)?)` \|", section, re.M))
                     require(documented == HELP_COMMANDS[program], program + " · 명령 표 불일치")
-                    documented_options = set(re.findall(r"--[a-z][a-z-]*", section)) - {"--user"}
+                    # The adoption result can quote an option of the suggested mv command.
+                    option_text = re.sub(r"`mv [^`\n]+`", "", section)
+                    documented_options = set(re.findall(r"--[a-z][a-z-]*", option_text)) - {"--user"}
                     require(documented_options == HELP_OPTIONS[program], program + " · 옵션 표 불일치")
             require(sorted(sections) == sorted(HELP_SECTIONS.values()), "9장 장비별 명령 표")
     require(all_blocks == len(list(FENCE.finditer(text))) and len(FENCE.sub("", text).split("\x60\x60\x60")) == 1,
@@ -427,12 +429,6 @@ def render(repo, version, tag, commit, records, values=None, help_details=None):
         'c=$2', "c='/home/demo-linux-user/config/pc.json'")
     require(help_details is not None and set(help_details) == set(HELP_COMMANDS),
             "1.2.3 가이드에는 두 도구의 실제 도움말이 필요합니다.")
-    linux_results = help_details["uedt-linux"][2]
-
-    def last_line(name, fallback):
-        result = linux_results.get(name, fallback)
-        return result if isinstance(result, str) else result[0]
-
     fields = {
         "VERSION": version, "TAG": tag, "COMMIT": commit, "PRIVATE_NOTICE": "",
         "SERVER_BOOT": server, "SERVER_INIT": server.replace(' update --code ', ' init --code '),
@@ -441,9 +437,6 @@ def render(repo, version, tag, commit, records, values=None, help_details=None):
         "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
         "VALUE_TABLE": value_table(), "CONTENTS": "",
         "HELP_ALIASES": help_alias_note(help_details), "DETAILED_HELP": detailed_help(help_details),
-        "LINUX_STATUS_RESULT": last_line("status", "로그 폴더 <경로> 또는 지원 ID: …"),
-        "LINUX_LOCATION_RESULT": last_line("location", "선택한 배포 경로 …"),
-        "LINUX_RUN_RESULT": last_line("run", "OK <시간> 프로그램 시작 확인을 마쳤습니다. log=…"),
         "ASSETS": "\n".join(f"| {name} | {size} | {sha} |" for name, (size, sha) in sorted(records.items())),
     }
     template = (folder / "company-rollout.md").read_text(encoding="utf-8")

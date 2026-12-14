@@ -44,6 +44,16 @@ public static partial class Program
         }
         else
         {
+            if (OperatingSystem.IsLinux() && result.LogPath != "-" && result.ExitCode is >= 3 and <= 6)
+            {
+                Console.Error.WriteLine(result.LinuxFailureMessage ?? (result.ExitCode switch
+                {
+                    3 => "등록 설정을 확인하지 못했습니다. 이 PC의 등록 설정을 확인한 뒤 다시 실행하세요.",
+                    4 => "런처 또는 설정 경로를 확인하지 못했습니다. 로그에서 경로와 폴더 권한을 확인하세요.",
+                    5 => "활성 런처를 확인하지 못했습니다. 로그를 확인하고 기본 런처에서 다시 시작하세요.",
+                    _ => "온라인 점검을 통과하지 못했습니다. 서버 연결과 등록 설정을 확인한 뒤 다시 실행하세요."
+                }));
+            }
             var target = result.Slot == "base" ? "base" : "active";
             MachineStdout().WriteLine(result.ExitCode == 0
                 ? $"OK {target}={result.CheckedVersion ?? "-"} doctor={result.Doctor} log={result.LogPath}"
@@ -86,7 +96,8 @@ public static partial class Program
     }
 
     internal sealed record UpdateCheckResult(int ExitCode, string Slot = "unverified", string Doctor = "skipped",
-        string? CheckedVersion = null, string? NextAction = null, string? SupportId = null, string LogPath = "-")
+        string? CheckedVersion = null, string? NextAction = null, string? SupportId = null, string LogPath = "-",
+        string? LinuxFailureMessage = null)
     {
         internal string Stage => ExitCode switch
         {
@@ -115,6 +126,7 @@ public static partial class Program
         var slotState = "unverified";
         var online = "skipped";
         string? action = null;
+        string? linuxFailureMessage = null;
         try
         {
             var directory = CreateUpdateCheckLogDirectory(id);
@@ -129,12 +141,14 @@ public static partial class Program
                 ? await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log, executable,
                     slotOnly, cancellationToken: cancellationToken,
                     slotStatus: state => slotState = state, doctorStatus: (state, next) => (online, action) = (state, next),
-                    normalizeLegacyRegistration: normalizeLegacyRegistration)
+                    normalizeLegacyRegistration: normalizeLegacyRegistration,
+                    linuxFailureMessage: message => linuxFailureMessage = message)
                 : 5;
             if (slot is null && rc == 5 && slotState != "absent")
                 await log.WriteLineAsync("확인된 활성 슬롯에서 실행하세요.");
             await log.WriteLineAsync($"update-check rc={rc} slot={slotState} doctor={online}");
-            return new(rc, slotState, online, slotState is "verified" or "base" ? version : null, action, id, logPath);
+            return new(rc, slotState, online, slotState is "verified" or "base" ? version : null, action, id, logPath,
+                linuxFailureMessage);
         }
         catch (Exception error) when (LauncherUpdateStartup.Expected(error))
         {
@@ -181,7 +195,8 @@ public static partial class Program
     private static async Task<int> CheckPortableSiteAsync(string bootstrap, string configPath, string version,
         string commit, bool verify, TextWriter diagnostics, string? invokedExecutable = null, bool slotOnly = false,
         CancellationToken cancellationToken = default, Action<string>? slotStatus = null,
-        Action<string, string?>? doctorStatus = null, bool normalizeLegacyRegistration = false)
+        Action<string, string?>? doctorStatus = null, bool normalizeLegacyRegistration = false,
+        Action<string>? linuxFailureMessage = null)
     {
         var stage = 3;
         try
@@ -227,6 +242,7 @@ public static partial class Program
             if (!update.TryLock(out var lease))
             {
                 diagnostics.WriteLine("런처 갱신을 다른 프로세스가 확인 중입니다.");
+                linuxFailureMessage?.Invoke("다른 런처 업데이트가 진행 중입니다. 끝난 뒤 같은 명령을 다시 실행하세요.");
                 return stage;
             }
             using (lease)
