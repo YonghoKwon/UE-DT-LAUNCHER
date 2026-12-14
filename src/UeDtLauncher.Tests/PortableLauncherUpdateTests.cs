@@ -65,6 +65,8 @@ public sealed class PortableLauncherUpdateTests
     [InlineData("1.1.0", "1.1.1", true)]
     [InlineData("1.1.0+0123456789abcdef", "1.1.1", true)]
     [InlineData("1.1.0-unsigned-dev+0123456789abcdef", "1.1.1", false)]
+    [InlineData("1.2.3", "1.2.2", false)]
+    [InlineData("1.2.3+0123456789abcdef", "1.2.2", false)]
     public async Task StageComparesOfficialBuildVersionIgnoringBuildMetadata(string running, string offered, bool stage)
     {
         using var fixture = new Fixture();

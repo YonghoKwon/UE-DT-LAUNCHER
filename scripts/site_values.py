@@ -25,7 +25,7 @@ FIELDS = {
 }
 FIELDS["windowsPc2"] = FIELDS["windows"]
 TRANSFER_FIELDS = {"serverInbox": PurePosixPath, "windowsPc1Zip": PureWindowsPath}
-OPTIONAL_FIELDS = {"server": ("previousConfig",),
+OPTIONAL_FIELDS = {"server": ("previousConfig", "previousVersion"),
                    "windows": ("account",),
                    "windowsPc2": ("account",),
                    "transfer": ("linuxStreamingPath", "linuxStreamingGroup")}

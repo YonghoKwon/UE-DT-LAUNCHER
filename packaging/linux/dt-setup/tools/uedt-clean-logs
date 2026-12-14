@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Compatibility entry point for the installed server's log cleaner."""
+"""Compatibility entry point forwarding to uedt-server log clean."""
 
 import os
 from pathlib import Path
+import pwd
 import runpy
+import stat
 import sys
 
 report = runpy.run_path(str(Path(__file__).resolve().parents[4] / "scripts/operator_error.py"))["report"]
@@ -12,10 +14,29 @@ SERVER = "/dt/publish/dt-current/server-linux-x64/UeDtLauncher.DistributionServe
 CONFIG = "/dt/config/server.json"
 
 
+def installed_uedt_server():
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    candidate = home / "bin/uedt-server"
+    try:
+        info = candidate.lstat()
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and not info.st_mode & 0o022 and info.st_mode & stat.S_IXUSR):
+            return str(candidate)
+    except OSError:
+        pass
+    return None
+
+
 def main():
     if sys.argv[1:] in (["--help"], ["-h"]):
-        print("uedt-clean-logs [--keep N] [--yes] · 서버 점검 기록 보존 안내")
+        print("uedt-clean-logs [--keep N] [--yes] · uedt-server log clean으로 연결합니다.")
         return 0
+    helper = installed_uedt_server()
+    if helper is not None:
+        try:
+            os.execv(helper, [helper, "log", "clean"] + sys.argv[1:])
+        except OSError as error:
+            return report("log-clean", 1, reason="uedt-server를 실행할 수 없습니다.", error=error)
     try:
         os.execv(SERVER, [SERVER, "log", "clean", "--checks-only", "--config", CONFIG] + sys.argv[1:])
     except OSError as error:

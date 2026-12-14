@@ -1079,7 +1079,7 @@ def main():
                          "linuxStreamingGroup": "fixture-stream"}}
         write_json(site, site_values)
         company_inputs = ("--site-values", site, "--private-output", private, "--private-staging", staging)
-        for current in (None, "9.0.0", VERSION):
+        for current in ("9.0.0", VERSION):
             run(*company_inputs, rc=1, diagnostic="--company-previous-server-version", company_version=current)
             assert not output.exists() and not staging.exists()
         stale_site = deepcopy(site_values)
@@ -1095,8 +1095,10 @@ def main():
         output.unlink()
         del stale_site["server"]["previousVersion"]
         write_json(site, stale_site)
-        run(*company_inputs, rc=1, diagnostic="server.previousVersion")
-        assert not output.exists() and not staging.exists()
+        run(*company_inputs, company_version=None)
+        (staging / guide.guide_name(VERSION, private=True)).unlink()
+        staging.rmdir()
+        output.unlink()
         write_json(site, site_values)
         run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
         assert not output.exists() and not staging.exists()

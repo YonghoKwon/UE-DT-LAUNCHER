@@ -266,16 +266,26 @@ def rollout_changes(transfer_root, version, previous):
 
 def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None,
            previous_version=None):
-    previous_version = previous_server_version(
-        PUBLIC_PREVIOUS_SERVER.get(version) if site is None and previous_version is None else previous_version,
-        version, "--company-previous-server-version" if site is not None else "--previous-server-version")
-    if site is not None:
-        configured_previous = site["server"]["previousVersion"]
-        if not re.fullmatch(NUMERIC_VERSION, configured_previous):
-            raise invalid("server.previousVersion")
-        require(configured_previous == previous_version,
-                "site-values의 server.previousVersion ({})을 대상 서버에서 확인한 {}와 대조하세요.".format(
-                    configured_previous, previous_version))
+    default_previous = PUBLIC_PREVIOUS_SERVER.get(version, "1.2.0")
+    if site is None:
+        previous_version = previous_server_version(
+            default_previous if previous_version is None else previous_version,
+            version, "--previous-server-version")
+    else:
+        configured_previous = site["server"].get("previousVersion")
+        if previous_version is None:
+            previous_version = previous_server_version(
+                configured_previous or default_previous,
+                version, "--company-previous-server-version")
+        else:
+            previous_version = previous_server_version(
+                previous_version, version, "--company-previous-server-version")
+            if configured_previous is not None:
+                if not re.fullmatch(NUMERIC_VERSION, configured_previous):
+                    raise invalid("server.previousVersion")
+                require(configured_previous == previous_version,
+                        "site-values의 server.previousVersion ({})을 대상 서버에서 확인한 {}와 대조하세요.".format(
+                            configured_previous, previous_version))
         for section, values in site.items():
             if section == "schemaVersion":
                 continue
