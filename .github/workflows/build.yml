@@ -71,7 +71,9 @@ jobs:
 
       - name: Linux short command contracts
         if: runner.os == 'Linux'
-        run: python tools/test-uedt-linux.py
+        run: |
+          python tools/test-uedt-linux.py
+          python tools/test-uedt-server.py
 
       - name: Linux headless rendering prerequisites
         if: runner.os == 'Linux'

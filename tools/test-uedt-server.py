@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit and contract tests for R13-1 (uedt-server, launcher-checksums, log clean, folder cleanup, site_values)."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from importlib import import_module
 from io import StringIO
@@ -17,6 +17,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import unicodedata
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools"))
@@ -36,6 +37,161 @@ def write_file(path, data):
 
 
 class TestR13ServerContracts(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
+    def test_help_routes_without_dispatch_or_io(self):
+        script = REPO / "packaging/linux/dt-setup/tools/uedt-server"
+        main = runpy.run_path(str(script))["main"]
+        namespace = main.__globals__
+
+        def invoke(*args):
+            out, err = StringIO(), StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                # Keep this entry point check callable against the original CLI.
+                with patch.object(sys, "argv", [str(script), *args]):
+                    rc = main()
+            return rc, out.getvalue(), err.getvalue()
+
+        def assert_fits(out):
+            for line in out.splitlines():
+                width = sum(2 if unicodedata.east_asian_width(char) in "FW" else 1 for char in line)
+                self.assertLessEqual(width, 80, (width, line))
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("help or input error entered an operation")
+
+        expected = (
+            "status", "check", "verify", "init verify", "app status", "app verify", "update",
+            "enroll", "init extract", "init apply", "rollback", "app start", "app intake",
+            "app approve", "app promote", "app rollback", "log clean",
+        )
+        flags = ("help", "--help", "-help", "-h", "-?")
+        with tempfile.TemporaryDirectory(prefix="uedt-server-help-") as tmp:
+            root = Path(tmp)
+            marker = root / "uedt-update-logs" / "release-1.2.2" / "state.json"
+            write_file(marker, b'{"legacy":true}\n')
+
+            def snapshot():
+                return {path.relative_to(root): (path.stat().st_mode, path.stat().st_mtime_ns,
+                                                path.read_bytes() if path.is_file() else None)
+                        for path in root.rglob("*")}
+
+            before = snapshot()
+            with patch("os.umask"):
+                rc, out, err = invoke("update", "--help")
+                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual(out.splitlines()[0], "uedt-server update")
+
+            with patch.dict(namespace, {"operator_home": forbidden, "finish_fail": forbidden}), patch(
+                    "subprocess.run", side_effect=forbidden), patch("subprocess.call", side_effect=forbidden), patch(
+                    "tempfile.mkstemp", side_effect=forbidden), patch("os.umask", side_effect=forbidden):
+                commands = namespace["COMMANDS"]
+                self.assertEqual(set(expected), {" ".join(key) for key in commands})
+                handlers = {getattr(item.handler, "func", item.handler) for item in commands.values()}
+                self.assertEqual(handlers, {value for key, value in namespace.items() if key.startswith("cmd_")})
+                handler_codes = {handler.__code__ for handler in handlers}
+
+                def forbid_dispatch(frame, event, arg):
+                    if event == "call" and frame.f_code in handler_codes:
+                        raise AssertionError("help invoked " + frame.f_code.co_name)
+
+                count = 0
+                sys.setprofile(forbid_dispatch)
+                try:
+                    for uid in (0, 65534):
+                        with patch("os.getuid", return_value=uid), patch("os.geteuid", return_value=uid):
+                            rc, general, err = invoke()
+                            self.assertEqual((rc, err), (0, ""))
+                            self.assertEqual(general.splitlines()[-1], "명령별 설명: uedt-server help <명령>")
+                            assert_fits(general)
+                            listed = {line.lstrip().split("  ", 1)[0].split(" (", 1)[0]
+                                      for line in general.splitlines() if line.startswith("  ")}
+                            self.assertEqual(listed, set(expected))
+                            for flag in flags:
+                                self.assertEqual(invoke(flag), (0, general, ""))
+                            for name in (*expected, "init", "app"):
+                                args = name.split()
+                                title = {"init": "init extract", "app": "app status"}.get(name, name)
+                                detail = invoke("help", *args)
+                                self.assertEqual((detail[0], detail[2]), (0, ""))
+                                lines = detail[1].splitlines()
+                                self.assertEqual(lines[0], "uedt-server " + title)
+                                self.assertIn("정상 결과", lines[-1])
+                                self.assertLessEqual(len(lines), 24)
+                                assert_fits(detail[1])
+                                for flag in flags:
+                                    for pos in range(len(args) + 1):
+                                        self.assertEqual(invoke(*args[:pos], flag, *args[pos:]), detail)
+                                        count += 1
+                            self.assertEqual(invoke("init", "--version", "1.2.3", "-?", "verify"),
+                                             invoke("help", "init", "verify"))
+                            for args, suggestion in ((("updat",), "update"), (("log",), "log clean"),
+                                                     (("log", "cleen"), "log clean"),
+                                                     (("app", "statuz"), "app status"),
+                                                     (("init", "aply"), "init apply")):
+                                code, out, err = invoke(*args)
+                                self.assertEqual((code, out), (2, ""))
+                                self.assertIn("uedt-server " + suggestion, err)
+                                self.assertIn("명령", err)
+                                self.assertNotIn("usage:", err)
+                            for args in (("log", "clean", "--yes"), ("log", "clean", "--keep", "x"),
+                                         ("update", "--previous-config")):
+                                code, out, err = invoke(*args)
+                                self.assertEqual((code, out), (2, ""))
+                                self.assertIn("옵션 이름과 값을 확인하세요", err)
+                                self.assertNotIn("error:", err)
+                finally:
+                    sys.setprofile(None)
+            self.assertEqual(snapshot(), before)
+            print("PASS server help and dispatch agree, {} placements without dispatch or file changes".format(count))
+
+    @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
+    def test_routes_normal_commands_and_keeps_option_order(self):
+        script = REPO / "packaging/linux/dt-setup/tools/uedt-server"
+        main = runpy.run_path(str(script))["main"]
+        commands = main.__globals__["COMMANDS"]
+        calls = []
+
+        def record(key):
+            return lambda args: calls.append((key, args))
+
+        routes = {key: item._replace(handler=record(key)) for key, item in commands.items()}
+        with patch.dict(commands, routes), patch("os.umask"):
+            for key in commands:
+                main(list(key))
+                self.assertEqual(calls[-1][0], key)
+            main(["init"])
+            self.assertEqual(calls[-1][0], ("init", "extract"))
+            main(["app"])
+            self.assertEqual(calls[-1][0], ("app", "status"))
+            main(["init", "--version", "1.2.3", "verify"])
+            self.assertEqual(calls[-1][0], ("init", "verify"))
+            self.assertEqual(calls[-1][1].version, "1.2.3")
+            main(["app", "--project", "demo", "start", "--platform", "windows-x64"])
+            self.assertEqual(calls[-1][0], ("app", "start"))
+            self.assertEqual((calls[-1][1].project, calls[-1][1].platform), ("demo", "windows-x64"))
+
+    @unittest.skipUnless(os.name == "posix", "uedt-server CLI targets Linux")
+    def test_bundled_help_stands_alone_with_ascii_locale(self):
+        builder = import_module("build-dt-setup-bundle")
+        with tempfile.TemporaryDirectory(prefix="uedt-server-bundled-help-") as tmp:
+            root = Path(tmp)
+            stage = root / "stage"
+            builder.normalized_scripts(stage)
+            installed = root / "bin" / "uedt-server"
+            write_file(installed, (stage / "tools" / "uedt-server").read_bytes())
+            installed.chmod(0o700)
+            env = dict(os.environ, HOME=str(root), LC_ALL="C", PYTHONIOENCODING="ascii")
+            before = set(Path("/tmp").glob("uedt-server-error-*.log"))
+            result = subprocess.run([sys.executable, str(installed), "update", "-help"], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(result.stdout.decode("utf-8").splitlines()[0], "uedt-server update")
+            result = subprocess.run([sys.executable, str(installed), "log"], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+            self.assertIn("하위 명령을 지정하세요", result.stderr.decode("utf-8"))
+            self.assertEqual(set(Path("/tmp").glob("uedt-server-error-*.log")), before)
+
     def test_site_values_allows_omitting_or_keeping_previous_version(self):
         sv = import_module("site_values")
         base = {

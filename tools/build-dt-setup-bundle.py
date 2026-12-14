@@ -37,7 +37,7 @@ def normalized_scripts(stage):
             if content.count(fallback) != 1:
                 raise ValueError("Operator error helper placeholder differs in " + name)
             content = content.replace(fallback, error_blocks.bash_helpers().encode("utf-8"))
-        if name in ("tools/uedt-clean-logs", "tools/uedt-server"):
+        if name == "tools/uedt-clean-logs":
             fallback = b'report = runpy.run_path(str(Path(__file__).resolve().parents[4] / "scripts/operator_error.py"))["report"]'
             if content.count(fallback) != 1:
                 raise ValueError("Operator error helper placeholder differs in " + name)
