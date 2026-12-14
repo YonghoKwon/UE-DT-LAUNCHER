@@ -154,7 +154,7 @@ def server_tool_hashes(path, short=False, help_details=None):
 
 
 
-def check_guide(guide, records):
+def check_guide(guide, records, help_details=None):
     tables = TABLE.findall(guide)
     require(len(tables) == 1 and not re.search(r"\{\{[A-Z_]+\}\}", guide), "Invalid guide table or unresolved field.")
     rows = tables[0].splitlines()
@@ -167,6 +167,8 @@ def check_guide(guide, records):
     require(parsed == records, "Guide asset table does not match the release files.")
     if short_rollout_guide.TABLE_START in guide:
         short_rollout_guide.check_short_guide(guide, {sha for _, sha in records.values()})
+        if help_details is not None:
+            short_rollout_guide.verify_detailed_help(guide, help_details)
         require(set(re.findall(r"\]\(#([^\s)]+)\)", guide)) <= anchors(guide),
                 "Guide contains an unresolved chapter link.")
         return
@@ -285,7 +287,7 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup
     if uses_short_guide(version):
         require(previous_version is None, "1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.")
         guide = short_rollout_guide.render(REPO, version, tag, commit, records, site, help_details)
-        check_guide(guide, records)
+        check_guide(guide, records, help_details)
         return guide
     default_previous = PUBLIC_PREVIOUS_SERVER.get(version, "1.2.0")
     if site is None:
@@ -673,7 +675,7 @@ def main():
             require(all((root / name).is_file() and (root / name).resolve(strict=True) == root / name
                         for name in (public_name, SUMS)), "Expected regular guide and checksum files.")
             existing = (root / public_name).read_text(encoding="utf-8")
-            check_guide(existing, records)
+            check_guide(existing, records, help_details)
             # A guide generated before its tag existed keeps the truthful 예정 태그 label.
             allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records,
                                       previous_version=args.previous_server_version, **build_tools))

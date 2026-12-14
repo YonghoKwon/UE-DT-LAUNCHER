@@ -1060,9 +1060,13 @@ def check_first_server_update():
             assert "재조립 번들" in str(error)
         else:
             raise AssertionError("Modern server tool was accepted with the legacy bundle contract")
-        rendered = guide.render(version, "`fixture`", COMMIT, records,
-                                tool_hashes=guide.server_tool_hashes(assets / guide.SERVER, short=True),
-                                linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"))
+        details = {}
+        tool_hashes = guide.server_tool_hashes(assets / guide.SERVER, short=True, help_details=details)
+        details["uedt-linux"] = guide.short_rollout_guide.check_cli_help(
+            "uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(), "cmd_help")
+        rendered = guide.render(version, "`fixture`", COMMIT, records, tool_hashes=tool_hashes,
+                                linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"),
+                                help_details=details)
         script = next(block for block in re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
                       if block.startswith("(A=ue-dt-server-rhel84.tar.gz;"))
         lines = script.splitlines()
@@ -1474,6 +1478,15 @@ def short_guide_tests(base):
     subprocess.run(command, check=True)
     public_path = root / guide.guide_name("1.2.3")
     public = public_path.read_text(encoding="utf-8")
+    help_sources = {
+        "uedt-server": (guide.REPO / "packaging/linux/dt-setup/tools/uedt-server", "print_help"),
+        "uedt-linux": (guide.REPO / "scripts/uedt-linux", "cmd_help"),
+    }
+    details = {name: short.check_cli_help(name, path.read_bytes(), func)
+               for name, (path, func) in help_sources.items()}
+    short.verify_detailed_help(public, details)
+    if os.name != "nt":
+        verify_live_help(help_sources, details)
     checksums.write_manifest(root)
     names = subprocess.check_output([*command, "--list-release-assets"], encoding="utf-8").splitlines()
     assert len(names) == 17 and set(names) == {entry.name for entry in root.iterdir()}
@@ -1499,6 +1512,9 @@ def short_guide_tests(base):
         ("~/bin/uedt-server init verify", "echo " + "x " * 50, "한 줄 100자"),
         ("~/bin/uedt-server init verify", "echo " + "x" * 101, "한 줄 100자"),
         ("~/bin/uedt-server init verify", "base64 -d input", "금지된 묶음"),
+        ("~/bin/uedt-server init verify --version 1.2.3", "base64 < file", "금지된 묶음"),
+        ("~/bin/uedt-server init verify --version 1.2.3", "~/bin/uedt-server \\\n  rollback", "10장 전용"),
+        ("~/bin/uedt-server init verify --version 1.2.3", "~/bin/uedt-server > file rollback", "10장 전용"),
         ("~/bin/uedt-server init verify", "previous_version=1.2.2", "직전 버전 고정 값"),
         ("~/bin/uedt-server init verify", "uedt-server verify --version 1.2.2", "직전 버전 고정 값"),
         ("~/bin/uedt-server init verify", "jq . input.json", "금지된 묶음"),
@@ -1509,6 +1525,7 @@ def short_guide_tests(base):
         ("## 2. 패키징 서버 처음 설치", "## 2. 패키징 서버 신규", "목차 링크"),
         ("| `disk status` |", "| `not-listed` |", "명령 표 불일치"),
         ("--keep", "--keeps", "옵션 표 불일치"),
+        ("--env <환경>  기본 prod", "--environment <환경>  기본 prod", "실제 도움말 명령·옵션"),
         ("> **하면 안 되는 때** · 운영 책임자가 서버 복구를 승인하지 않았으면 실행하지 마세요.",
          "> **하면 안 되는 때** · 운영 책임자가 앱 복구를 승인하지 않았으면 실행하지 마세요.", "경고 위치·내용"),
         ("### [제거] Linux\n\n> **하면 안 되는 때** · 업데이트 중이거나 이 Linux PC에서 런처를 계속 쓸 때는 실행하지 마세요.",
@@ -1527,7 +1544,7 @@ def short_guide_tests(base):
             _, toc, _ = short.marked(damaged, short.CONTENTS_START, short.CONTENTS_END)
             damaged = damaged.replace(toc, short.contents(damaged), 1)
         try:
-            guide.check_guide(damaged, records)
+            guide.check_guide(damaged, records, details)
         except ValueError as error:
             assert diagnostic in str(error), (before, diagnostic, str(error))
         else:
@@ -1585,10 +1602,91 @@ def short_guide_tests(base):
         assert values[name] not in public
     if os.name == "nt":
         check_windows_converter(base, public, values, expected)
+        check_windows_approval_paste(base, root, public)
     evidence = os.environ.get("UEDT_SHORT_GUIDE_SAMPLE")
     if evidence:
         Path(evidence).write_bytes(public.encode("utf-8"))
     print(f"PASS: 1.2.3 guide, {len(mutations) + 1} rejected documents, 17 assets, GUI strings and private rendering")
+
+
+def verify_live_help(sources, details):
+    for program, (source, _) in sources.items():
+        def invoke(*args):
+            return subprocess.check_output([sys.executable, "-B", str(source), *args], encoding="utf-8")
+
+        flags, options, results = details[program]
+        for flag in flags:
+            assert invoke(flag) == invoke("help")
+        for command, success in results.items():
+            argv = command.split()
+            output = invoke("help", *argv)
+            assert output == invoke(*argv, "-help")
+            assert output.splitlines()[0] == f"{program} {command}"
+            actual_options = output.split("\n옵션\n", 1)[1].split("\n\n예시\n", 1)[0].splitlines()
+            expected = [*options.get("등록 공통", []), *options[command]]
+            assert [line.strip() for line in actual_options] == (expected or ["없음"]), (program, command)
+            expected_result = (success,) if isinstance(success, str) else success
+            actual_result = output.split("\n정상 결과 · ", 1)[1].splitlines()
+            assert [line.strip() for line in actual_result] == [line.strip() for line in expected_result]
+
+
+def check_windows_approval_paste(base, assets, public):
+    folder = base / "approval-paste"
+    folder.mkdir()
+    for name in ("prepare-launcher-folder.ps1", "launcher-win-x64.zip"):
+        shutil.copyfile(assets / name, folder / name)
+    blocks = [match[3] for match in guide.short_rollout_guide.FENCE.finditer(public)
+              if match[2] == "powershell"]
+    for key, needle in (("zip", "Get-FileHash -LiteralPath .\\launcher-win-x64.zip"), ("tool", "$uedtPrep = $null"),
+                        ("admin", "& $uedtPrep -LauncherFolder $folder -RunAsAccount $account\n"),
+                        ("start", "-RunAsAccount $account -Start")):
+        block, = [body for body in blocks if needle in body]
+        (folder / (key + ".ps1")).write_text(block, encoding="utf-8-sig")
+    driver = folder / "check.ps1"
+    driver.write_text(r"""
+$ErrorActionPreference = 'Stop'
+function Inspect-Block($name, $statements) {
+    if (!$statements) {
+        try { . ".\$name.ps1" } catch { 'REJECT: ' + $_.Exception.Message }
+    } else {
+        $tokens = $null
+        $errors = $null
+        $content = Get-Content -Raw -LiteralPath "$name.ps1"
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($content, [ref]$tokens, [ref]$errors)
+        if ($errors) { throw "Invalid block: $name" }
+        foreach ($statement in $ast.EndBlock.Statements) {
+            try { . ([scriptblock]::Create($statement.Extent.Text)) } catch { 'REJECT: ' + $_.Exception.Message }
+        }
+    }
+}
+foreach ($statements in $false, $true) {
+    $out = @(. Inspect-Block tool $statements)
+    if ('OK' -cnotin $out -or $uedtPrep -isnot [scriptblock]) { throw 'Expected approved script' }
+    if ('OK' -cnotin @(. Inspect-Block zip $statements)) { throw 'Expected approved ZIP' }
+}
+Move-Item -LiteralPath 'prepare-launcher-folder.ps1' -Destination 'approved.ps1'
+Move-Item -LiteralPath 'launcher-win-x64.zip' -Destination 'approved.zip'
+foreach ($inputKind in 'missing', 'tampered') {
+    if ($inputKind -eq 'tampered') { Set-Content -LiteralPath 'prepare-launcher-folder.ps1' -Value '42' }
+    foreach ($statements in $false, $true) {
+        $uedtPrep = { 'STALE' }
+        $out = @(. Inspect-Block tool $statements)
+        if ($uedtPrep -or $out -ccontains 'OK' -or ($out -join "`n") -notmatch 'REJECT:') {
+            throw 'Tool failure was not closed'
+        }
+        if ('OK' -cin @(. Inspect-Block zip $statements)) { throw 'Missing ZIP reported OK' }
+        foreach ($name in 'admin','start') {
+            $out = @(. Inspect-Block $name $statements)
+            if (($out -join "`n") -notmatch '먼저 준비 도구의 SHA-256을 대조하고 OK를 확인하세요.') {
+                throw "Missing verification guard: $name"
+            }
+        }
+    }
+}
+""", encoding="utf-8-sig")
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+                   cwd=folder, check=True, timeout=30)
+    print("PASS: PowerShell file and statement paste, valid/missing/tampered SHA and guarded execution")
 
 
 def check_windows_converter(base, public, values, expected):

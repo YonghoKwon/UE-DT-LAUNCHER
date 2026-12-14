@@ -228,7 +228,8 @@ c='/home/demo-linux-user/config/pc.json' &&
 **런처 업데이트 확인 실패 · 업데이트 폴더의 위치 또는 권한 문제**가 나오면 아래 선택 블록을 실행합니다.
 이때 마지막 줄이 `/bin/bash: line 2: /home/demo-linux-user/bin/uedt-linux: No such file or directory`일 수 있습니다. 같은 경고나 이 마지막 줄을 보면 이 블록을 실행합니다.
 `stat -c '%a %n' '/home/demo-linux-user/uedt-launcher/staging'`의 결과가 `775 .../staging`이면 이 권한 문제에 해당합니다.
-아래 블록은 설치 폴더 안의 `staging`과 런처 전용 경로 세 곳에서만 그룹·기타 쓰기를 없앱니다. 소유자가 다르거나 링크·별도 마운트이면 멈춥니다. 내부의 다른 자료는 그대로 둡니다.
+아래 블록은 설치 기록에서 런처와 설정을 먼저 대조합니다. 기록에 있는 조합과 다르면 멈춥니다. 기록이 없으면 두 경로가 같은 설치의 것인지 확인하고 맞을 때만 `y`를 입력합니다.
+설치 폴더 안의 `staging`과 런처 전용 경로 세 곳에서만 그룹·기타 쓰기를 없앱니다. 소유자가 다르거나 링크·별도 마운트이면 멈춥니다. 내부의 다른 자료는 그대로 둡니다.
 
 ```bash
 {{LINUX_REPAIR}}
@@ -402,8 +403,8 @@ python3 -I -B "$T/rollout-linux-install.py" "$T" "$PWD" "$i" "$c" \
 압축을 풀기 전에 반입 폴더의 PowerShell에서 ZIP의 SHA-256을 대조합니다.
 
 ```powershell
-$zipHash = (Get-FileHash -LiteralPath .\launcher-win-x64.zip -Algorithm SHA256).Hash
-if ($zipHash -ieq '{{WINDOWS_SHA}}') { 'OK' } else { '다름' }
+if ((Get-FileHash -LiteralPath .\launcher-win-x64.zip -ErrorAction Stop -Algorithm SHA256).Hash -ieq
+    '{{WINDOWS_SHA}}') { 'OK' } else { '다름' }
 ```
 
 정상 화면 · `OK`. `다름`이면 멈추고 승인 ZIP을 다시 받습니다.
@@ -414,7 +415,7 @@ ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 �
 
 정상 화면 · **등록 계속**
 
-서명 없는 시험용 EXE를 처음 열 때 Windows 보호 경고가 뜰 수 있습니다. 운영자에게 승인한 파일인지, Windows 정책에 따라 어떻게 실행할지 확인하세요.
+회사에서 만든 서명 없는 프로그램을 처음 열 때 Windows 보호 경고가 뜰 수 있습니다. 운영자에게 승인한 파일인지, Windows 정책에 따라 어떻게 실행할지 확인하세요.
 
 ### 2/4 Windows에서 등록 요청 보내기
 
@@ -458,15 +459,16 @@ ZIP을 오른쪽 클릭해 **모두 압축 풀기**를 선택합니다. 대상 �
 관리자와 실제 사용자는 각각 자신의 PowerShell에서 아래 블록을 먼저 실행합니다. 승인 파일 반입 폴더에서 스크립트의 SHA-256을 대조하고 같은 바이트를 메모리에 불러옵니다. 이 방법은 Windows PowerShell에서 인터넷으로 받은 미서명 파일의 직접 실행이 제한되어도 파일 차단 표시나 실행 정책을 바꾸지 않습니다.
 
 ```powershell
-$uedtPrep = $null
-$bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'prepare-launcher-folder.ps1'))
-$hasher = [Security.Cryptography.SHA256]::Create()
-try {
-  $actual = [BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-', '')
-} finally { $hasher.Dispose() }
-if ($actual -ine '{{WINDOWS_PREPARE_SHA}}') { throw '승인 준비 스크립트 SHA-256이 다릅니다.' }
-$uedtPrep = [scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF))
-'OK'
+if ($true) {
+  $uedtPrep = $null; $hasher = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'prepare-launcher-folder.ps1'))
+    $actual = [BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-', '')
+  } finally { $hasher.Dispose() }
+  if ($actual -ine '{{WINDOWS_PREPARE_SHA}}') { throw '승인 준비 스크립트 SHA-256이 다릅니다.' }
+  $uedtPrep = [scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF))
+  'OK'
+}
 ```
 
 정상 화면 · `OK`. SHA-256이 다르다는 오류가 나오면 승인 도구를 다시 받습니다.
@@ -476,7 +478,9 @@ $uedtPrep = [scriptblock]::Create([Text.Encoding]::UTF8.GetString($bytes).TrimSt
 ```powershell
 $folder = 'D:\Demo Launcher'
 $account = 'DEMO\DemoUser'
-& $uedtPrep -LauncherFolder $folder -RunAsAccount $account
+if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 대조하고 OK를 확인하세요.' } else {
+  & $uedtPrep -LauncherFolder $folder -RunAsAccount $account
+}
 ```
 
 정상 화면 · `✅ 업데이트 폴더 권한 확인 완료 · ...`
@@ -490,8 +494,10 @@ $zip = Join-Path $PWD 'launcher-win-x64.zip'
 $enrollmentFile = Join-Path $PWD 'company-enrollment.json'
 $sha = '{{WINDOWS_SHA}}'
 $build = '{{VERSION}}+{{COMMIT}}'
-& $uedtPrep -LauncherFolder $folder -RunAsAccount $account -Start `
-  -InstallZip $zip -InstallZipSha256 $sha -ApprovedBuild $build -EnrollmentProfile $enrollmentFile
+if ($uedtPrep -isnot [scriptblock]) { throw '먼저 준비 도구의 SHA-256을 대조하고 OK를 확인하세요.' } else {
+  & $uedtPrep -LauncherFolder $folder -RunAsAccount $account -Start `
+    -InstallZip $zip -InstallZipSha256 $sha -ApprovedBuild $build -EnrollmentProfile $enrollmentFile
+}
 ```
 
 정상 화면 · `OK stage=windows-start exe=...`
@@ -601,7 +607,9 @@ $source = '.\DemoCity\Windows'
 
 [장비 · 계정] 패키징 서버 FTP와 Bash · `demo-server-user`
 
-`/dt/store/ftp-inbox` 아래 앱 전용 완료 폴더에 ZIP과 외부 `.release.json`을 올립니다. `su - demo-server-user`로 바꿔 실행합니다. 프로젝트 ID, 앱 버전, 플랫폼과 FTP 완료 폴더 이름을 입력합니다.
+`/dt/store/ftp-inbox` 아래 앱 전용 완료 폴더에 `package.zip`과 `release.json`을 올립니다. `su - demo-server-user`로 바꾼 뒤 아래 두 명령 중 하나만 실행합니다. 프로젝트 ID, 앱 버전, 플랫폼과 FTP 완료 폴더 이름을 입력합니다.
+
+운영용 Shipping 빌드의 기본 환경과 채널은 `prod/stable`입니다.
 
 ```bash
 ~/bin/uedt-server app start
@@ -609,11 +617,14 @@ $source = '.\DemoCity\Windows'
 
 정상 화면 · `✅ app start 완료 · 로그 ...`
 
+Development 빌드는 `~/bin/uedt-server app start --env dev --channel beta`로 시작합니다. 명령의 환경·채널은 `release.json`의 값과 같아야 접수됩니다. `dev/beta`에 등록하거나 권장판으로 지정해도 `prod/stable`에 자동 배포되지 않습니다.
+
 ### 2/5 접수
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
 폴더와 승인된 ZIP의 SHA-256을 대조하고 `접수 <완료 폴더 이름> <ZIP SHA-256 64자리>`를 입력합니다. 형식 예시는 `접수 upload-demo-city-2.4.0-prod-stable-linux-x64 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`입니다. 마지막 값은 실제 `packageSha256`을 넣습니다.
+접수에 성공하면 FTP 완료 폴더의 원본이 지워질 수 있습니다. 실행하기 전에 개발 PC에 ZIP과 `release.json` 사본이 있는지 확인합니다.
 
 ```bash
 ~/bin/uedt-server app intake
@@ -716,7 +727,7 @@ $source = '.\DemoCity\Windows'
 | `enroll` | PC 승인과 프로필 발급 메뉴를 엽니다. 승인하면 등록을 변경합니다. | [6장](#6-windows-런처-처음-설치) | `✅ enroll 완료` |
 | `app` | 새 3D 앱을 접수·승인·권장판으로 지정합니다. 조회 외에는 게시 상태를 변경합니다. | `uedt-server app status`로 조회. 반영은 [8장](#8-3d-앱-패키지-올리기와-등록) | `✅ app status 완료 · 로그 ...` |
 | `log clean` | 오래된 점검 로그를 목록으로 보여 줍니다. `y`를 누르면 해당 로그를 삭제합니다. | 필요한 경우 `--keep 30`으로 남길 개수를 바꿉니다. | `✅ log clean 완료 · ...` |
-| `help` | 사용할 명령을 조회합니다. | `uedt-server help` | `uedt-server help ... 이 도움말 표시` |
+| `help` | 사용할 명령을 조회합니다. | `uedt-server help` | `명령별 설명: uedt-server help <명령>` |
 | `rollback` | 서버와 런처 권장판을 실제 직전 상태로 복구합니다. | [10장](#10-제거와-복구) | `✅ rollback 완료 · 로그 ...` |
 
 `--code`에는 승인된 서버 번들의 16자리 또는 64자리 확인 값을 넣습니다.
@@ -745,7 +756,7 @@ $source = '.\DemoCity\Windows'
 | `run` | 선택한 3D 앱을 내려받거나 갱신하고 실행합니다. | [4장](#4-linux-런처-처음-설치) | `{{LINUX_RUN_RESULT}}` |
 | `adopt` | 승인된 수동 설치를 런처 관리로 넘겨받습니다. 설치 기록이 바뀝니다. | `uedt-linux adopt <경로>` | 넘겨받은 설치 위치 |
 | `log clean` | 오래된 런처 로그를 정리합니다. 로그를 삭제합니다. | 정리 정책대로 실행할 때 `uedt-linux log clean` 사용 | 로그 정리 결과 |
-| `help` | 사용할 명령을 조회합니다. | `uedt-linux help` | `uedt-linux help ... 이 도움말 표시` |
+| `help` | 사용할 명령을 조회합니다. | `uedt-linux help` | `명령별 설명: uedt-linux help <명령>` |
 | `uninstall` | 계획을 확인하고 제거합니다. 지정한 항목을 삭제합니다. | [10장](#10-제거와-복구) | 결과의 `지움` 또는 `남김` |
 
 `--launcher`와 `--config`는 등록을 이번 명령에서만 지정합니다.
@@ -757,7 +768,9 @@ $source = '.\DemoCity\Windows'
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user` / Linux PC Bash · `demo-linux-user`
 
+<!-- detailed-help:begin -->
 {{DETAILED_HELP}}
+<!-- detailed-help:end -->
 
 정상 화면 · 도움말 끝에 예시와 정상 결과를 확인합니다.
 

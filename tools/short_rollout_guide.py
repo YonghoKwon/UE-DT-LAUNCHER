@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from markdown_anchors import heading_slug
-from markdown_shell_blocks import shell_block_errors
+from markdown_shell_blocks import BASH_LIST_OPERATOR, bash_command_lines, bash_first_command, bash_tokens, shell_block_errors
 
 
 TABLE_START = "<!-- company-values:begin -->\n"
@@ -59,6 +59,7 @@ COMMAND_CHAPTERS = {1, 2, 3, 4, 5, 6, 8}
 REQUIRED_BLOCK_COUNTS = {1: (0, 1), 2: (1, 1, 0, 1), 3: (1,), 4: (1, 1, 1, 2),
                          5: (0,), 6: (1, 0, 1, 0), 8: (1, 1, 1, 1, 1)}
 HELP_SECTIONS = {"[선택] 패키징 서버 명령": "uedt-server", "[선택] Linux 런처 명령": "uedt-linux"}
+LINUX_REPAIR_STEP = "[선택] 권한 오류가 나왔을 때만"
 PC_PLACEHOLDERS = {"demo-linux-pc", "example-linux-pc", "your-linux-pc", "your-pc-name", "pc-name"}
 RISK_WARNINGS = {
     "[제거] Linux": "이 Linux PC에서 런처를 계속 쓸 때",
@@ -219,72 +220,84 @@ def split_steps(chapter):
         yield step[1], chapter[step.end():headers[index + 1].start() if index + 1 < len(headers) else len(chapter)]
 
 
-def help_commands(program, output):
-    return set(re.findall(r"^\s*" + program + r" ([a-z-]+(?: (?:clean|status))?)\b", output, re.M))
-
-
 def check_cli_help(program, source, function_name):
-    """Check the help emitted by the candidate without executing it during Windows assembly."""
+    """Read the same registered commands and options used by the runtime help."""
     syntax = ast.parse(source)
-    function = next((node for node in syntax.body
-                     if isinstance(node, ast.FunctionDef) and node.name == function_name), None)
-    require(function is not None, program + " · 도움말 함수 없음")
+    require(any(isinstance(node, ast.FunctionDef) and node.name == function_name for node in syntax.body),
+            program + " · 도움말 함수 없음")
     definitions = {node.targets[0].id: node.value for node in syntax.body if isinstance(node, ast.Assign)
                    and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)}
-    if "COMMANDS" in definitions:
-        commands = definitions["COMMANDS"]
-        require(isinstance(commands, ast.Dict), program + " · 명령 도움말 정의")
+    commands = definitions.get("COMMANDS")
+    require(isinstance(commands, ast.Dict), program + " · 명령 도움말 정의 없음")
 
-        def read_value(node):
-            if isinstance(node, ast.Name):
-                return read_value(definitions[node.id])
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-                return read_value(node.left) + read_value(node.right)
-            return ast.literal_eval(node)
+    def read_value(node):
+        if isinstance(node, ast.Name):
+            return read_value(definitions[node.id])
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return read_value(node.left) + read_value(node.right)
+        return ast.literal_eval(node)
 
-        options = {}
-        results = {}
-        documented_commands = {"help"}
-        for key, command in zip(commands.keys, commands.values):
-            names = ast.literal_eval(key)
-            name = " ".join(names)
-            documented_commands.add(name if names[0] not in {"init", "app", "location"} else names[0])
-            options[name] = [item.strip() for item in read_value(command.args[5]) if item.strip().startswith("--")]
-            results[name] = read_value(command.args[7])
-        require(documented_commands == HELP_COMMANDS[program], program + " · 도움말 명령 불일치")
-        flags = ast.literal_eval(definitions["HELP_FLAGS"])
-        require({"help", "--help", "-h"} <= set(flags), program + " · 도움말 인수 불일치")
-        option_sources = [item for items in options.values() for item in items]
-        if "REGISTRATION_OPTIONS" in definitions:
-            registration_options = ast.literal_eval(definitions["REGISTRATION_OPTIONS"])
-            if isinstance(registration_options, str):
-                registration_options = (registration_options,)
-            options["등록 공통"] = [item.strip() for item in registration_options]
-            option_sources.extend(registration_options)
-        require(HELP_OPTIONS[program] <= set(re.findall(r"--[a-z][a-z-]*", "\n".join(option_sources))),
-                program + " · 도움말 옵션 불일치")
-        return flags, options, results
-    output = "\n".join(node.value for node in ast.walk(function)
-                       if isinstance(node, ast.Constant) and isinstance(node.value, str))
-    require(help_commands(program, output) == HELP_COMMANDS[program], program + " · 도움말 명령 불일치")
-    require(set(re.findall(r"--[a-z][a-z-]*", output)) == HELP_OPTIONS[program], program + " · 도움말 옵션 불일치")
-    return ("help", "--help", "-h"), {}, {}
+    options = {}
+    results = {}
+    documented_commands = {"help"}
+    for key, command in zip(commands.keys, commands.values):
+        names = ast.literal_eval(key)
+        name = " ".join(names)
+        documented_commands.add(name if names[0] not in {"init", "app", "location"} else names[0])
+        options[name] = [item.strip() for item in read_value(command.args[5])]
+        results[name] = read_value(command.args[7])
+    require(documented_commands == HELP_COMMANDS[program], program + " · 도움말 명령 불일치")
+    flags = ast.literal_eval(definitions["HELP_FLAGS"])
+    require({"help", "--help", "-help", "-h"} <= set(flags), program + " · 도움말 인수 불일치")
+    if "REGISTRATION_OPTIONS" in definitions:
+        options["등록 공통"] = [item.strip() for item in read_value(definitions["REGISTRATION_OPTIONS"])]
+    option_sources = [item for items in options.values() for item in items]
+    require(HELP_OPTIONS[program] <= set(re.findall(r"--[a-z][a-z-]*", "\n".join(option_sources))),
+            program + " · 도움말 옵션 불일치")
+    return flags, options, results
+
+
+def help_alias_note(help_details):
+    aliases = [flag for flag in help_details["uedt-server"][0]
+               if flag != "help" and flag in help_details["uedt-linux"][0]]
+    listed = ", ".join(f"`{flag}`" for flag in aliases)
+    return (f"{listed}로 전체 도움말을 엽니다. "
+            "명령별 설명은 `uedt-server help <명령>` 또는 `uedt-linux help <명령>`으로 봅니다. "
+            "예를 들어 `uedt-server app start -help`와 `uedt-linux location show -help`를 실행합니다.")
 
 
 def detailed_help(help_details):
     lines = []
-    for program, (_, commands, _) in help_details.items():
-        if not commands:
-            continue
-        lines.append(f"**{program} 명령별 옵션**")
-        lines.append("")
-        lines.extend(("| 도움말 대상 | 옵션 |", "|---|---|"))
+    for program, (_, commands, results) in help_details.items():
+        lines.extend((f"**{program} 명령별 옵션과 정상 결과**", "",
+                      "| 도움말 대상 | 옵션 | 정상 결과 |", "|---|---|---|"))
         for command, options in commands.items():
-            if options:
-                descriptions = " · ".join(option.replace("|", r"\|") for option in options)
-                lines.append(f"| `{command}` | {descriptions} |")
+            descriptions = " · ".join("`" + item.replace("|", r"\|") + "`" for item in options)
+            result = results.get(command, "각 명령에 공통 적용")
+            values = (result,) if isinstance(result, str) else result
+            rendered_result = " / ".join(f"`{line.strip()}`" for line in values)
+            lines.append(f"| `{command}` | {descriptions or '없음'} | {rendered_result} |")
         lines.append("")
     return "\n".join(lines).rstrip()
+
+
+def verify_detailed_help(document, help_details):
+    _, actual, _ = marked(document, "<!-- detailed-help:begin -->\n", "\n<!-- detailed-help:end -->")
+    require(actual == detailed_help(help_details), "9장 실제 도움말 명령·옵션·정상 결과 불일치")
+    require(help_alias_note(help_details) in document, "9장 실제 도움말 별칭 불일치")
+
+
+def bash_commands(block):
+    lines = block.replace("\\\n", "").splitlines()
+    for _, line in bash_command_lines(enumerate(lines)):
+        command = []
+        for token in bash_tokens(line):
+            if token.lastgroup == "operator" and token[0] in BASH_LIST_OPERATOR:
+                yield bash_first_command(command)[0]
+                command = []
+            else:
+                command.append(token)
+        yield bash_first_command(command)[0]
 
 
 def check_short_guide(text, approved_hashes):
@@ -353,11 +366,21 @@ def check_short_guide(text, approved_hashes):
             all_blocks += len(blocks)
             require(len(blocks) <= len(results), f"{label} · 명령별 정상 화면")
             for position, block in enumerate(blocks):
-                require(chapter[1] == "10" or not DANGEROUS.search(block[3]), "제거·복구는 10장 전용")
+                source = block[3]
+                if block[2] == "bash":
+                    for command in bash_commands(source):
+                        if not command:
+                            continue
+                        require(command[0].lstrip("(").rsplit("/", 1)[-1] != "base64", "금지된 묶음")
+                        require(chapter[1] == "10" or not DANGEROUS.search(" ".join(command)),
+                                "제거·복구는 10장 전용")
+                require(chapter[1] == "10" or not DANGEROUS.search(source), "제거·복구는 10장 전용")
                 next_block = blocks[position + 1].start() if position + 1 < len(blocks) else len(step)
                 require(RESULT.search(step, block.end(), next_block), f"{label} · 명령 뒤 정상 화면")
-                lines = block[3].splitlines()
-                require(0 < len(lines) <= 10, f"{label} · 블록 10줄")
+                lines = source.splitlines()
+                # Older installations need a read-only pairing check before permission repair.
+                limit = 75 if label == LINUX_REPAIR_STEP and "UEDT_INSTALL_PAIR" in source else 10
+                require(0 < len(lines) <= limit, f"{label} · 블록 {limit}줄")
                 for line in lines:
                     exempt = any(re.search(r"(?<![0-9a-f])" + sha + r"(?![0-9a-f])", line)
                                  for sha in approved_hashes)
@@ -400,14 +423,9 @@ def render(repo, version, tag, commit, records, values=None, help_details=None):
     linux = (folder / "company-rollout-first-linux.sh").read_text(encoding="utf-8").rstrip()
     linux = linux.replace('r=$1', "r='/home/demo-linux-user/uedt-launcher'").replace(
         'c=$2', "c='/home/demo-linux-user/config/pc.json'")
-    help_details = help_details or {}
-    common_aliases = set.intersection(*(set(item[0]) for item in help_details.values())) if len(help_details) == 2 else set()
-    alias_text = ", ".join(f"`{option}`" for option in ("--help", "-h", "-help", "-?") if
-                           option in {"--help", "-h"} or option in common_aliases)
-    help_note = f"{alias_text}도 전체 도움말을 엽니다."
-    if help_details and all(item[1] for item in help_details.values()):
-        help_note += " 명령별 설명은 `uedt-server help <명령>` 또는 `uedt-linux help <명령>`으로 봅니다."
-    linux_results = help_details.get("uedt-linux", ((), {}, {}))[2]
+    require(help_details is not None and set(help_details) == set(HELP_COMMANDS),
+            "1.2.3 가이드에는 두 도구의 실제 도움말이 필요합니다.")
+    linux_results = help_details["uedt-linux"][2]
 
     def last_line(name, fallback):
         result = linux_results.get(name, fallback)
@@ -420,7 +438,7 @@ def render(repo, version, tag, commit, records, values=None, help_details=None):
         "LINUX_SHA": records["launcher-linux-x64.zip"][1], "WINDOWS_SHA": records["launcher-win-x64.zip"][1],
         "WINDOWS_PREPARE_SHA": records["prepare-launcher-folder.ps1"][1],
         "VALUE_TABLE": value_table(), "CONTENTS": "",
-        "HELP_ALIASES": help_note, "DETAILED_HELP": detailed_help(help_details) or "사용할 수 있는 옵션은 위 장비별 표를 확인합니다.",
+        "HELP_ALIASES": help_alias_note(help_details), "DETAILED_HELP": detailed_help(help_details),
         "LINUX_STATUS_RESULT": last_line("status", "로그 폴더 <경로> 또는 지원 ID: …"),
         "LINUX_LOCATION_RESULT": last_line("location", "선택한 배포 경로 …"),
         "LINUX_RUN_RESULT": last_line("run", "OK <시간> 프로그램 시작 확인을 마쳤습니다. log=…"),
