@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
@@ -56,9 +58,9 @@ public static partial class Program
         var target = Path.Combine(LinuxFileAccess.AccountHome(), "bin", "uedt-linux");
         try
         {
-            var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(ReadEmbeddedLinuxCliScript()));
+            var expected = Convert.ToHexString(SHA256.HashData(ReadEmbeddedLinuxCliScript()));
             if (string.Equals(ReadLinuxCliDigest(target), expected, StringComparison.OrdinalIgnoreCase))
-                return await VerifyCurrentUpdateAsync(Path.GetFullPath(configPath));
+                return await VerifyCurrentUpdateAsync(Path.GetFullPath(configPath), normalizeLegacyRegistration: true);
         }
         catch (Exception error) when (PortableUninstallFiles.IsBoundaryError(error))
         {
@@ -78,7 +80,7 @@ public static partial class Program
     }
 
     internal static async Task<UpdateCheckResult> VerifyCurrentUpdateAsync(string configPath, string? version = null, string? commit = null,
-        bool slotOnly = false, CancellationToken cancellationToken = default)
+        bool slotOnly = false, CancellationToken cancellationToken = default, bool normalizeLegacyRegistration = false)
     {
         // The UI has no operator-supplied expectation. Signed slot data and the
         // Windows placement receipt are checked independently by the verifier.
@@ -111,7 +113,8 @@ public static partial class Program
             var rc = slot is not null || windowsBase
                 ? await CheckPortableSiteAsync(bootstrap, configPath, version, commit, true, log, executable,
                     slotOnly, cancellationToken: cancellationToken,
-                    slotStatus: state => slotState = state, doctorStatus: (state, next) => (online, action) = (state, next))
+                    slotStatus: state => slotState = state, doctorStatus: (state, next) => (online, action) = (state, next),
+                    normalizeLegacyRegistration: normalizeLegacyRegistration)
                 : 5;
             if (slot is null && rc == 5 && slotState != "absent")
                 await log.WriteLineAsync("확인된 활성 슬롯에서 실행하세요.");
@@ -163,7 +166,7 @@ public static partial class Program
     private static async Task<int> CheckPortableSiteAsync(string bootstrap, string configPath, string version,
         string commit, bool verify, TextWriter diagnostics, string? invokedExecutable = null, bool slotOnly = false,
         CancellationToken cancellationToken = default, Action<string>? slotStatus = null,
-        Action<string, string?>? doctorStatus = null)
+        Action<string, string?>? doctorStatus = null, bool normalizeLegacyRegistration = false)
     {
         var stage = 3;
         try
@@ -176,7 +179,7 @@ public static partial class Program
             if (invokedExecutable is not null && OperatingSystem.IsLinux())
             {
                 stage = 4;
-                CheckLinuxUpdatePath(bootstrap, configPath);
+                CheckLinuxUpdatePath(bootstrap, configPath, normalizeLegacyRegistration);
                 stage = 3;
             }
             if (OperatingSystem.IsWindows()) stage = 4;
@@ -318,7 +321,7 @@ public static partial class Program
     }
 
     [SupportedOSPlatform("linux")]
-    private static void CheckLinuxUpdatePath(string bootstrap, string configPath)
+    private static void CheckLinuxUpdatePath(string bootstrap, string configPath, bool normalizeLegacyRegistration)
     {
         var owner = RuntimeIdentities.Current().Owner;
         var uid = uint.Parse(owner, CultureInfo.InvariantCulture);
@@ -342,10 +345,23 @@ public static partial class Program
                     throw new UnauthorizedAccessException($"업데이트 폴더의 소유자를 확인하세요 · {entry.FullName}");
             }
             using var stream = LinuxFileAccess.OpenRegularRead(file.FullName);
-            var (identity, links) = LinuxFileAccess.InspectWithLinks(stream.SafeFileHandle);
-            if (links != 1 || (identity.Uid != uid && !(allowRoot && identity.Uid == 0)) ||
-                ((UnixFileMode)identity.Mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            var snapshot = LinuxFileAccess.InspectSnapshot(stream.SafeFileHandle);
+            var identity = snapshot.Identity;
+            if (snapshot.Links != 1 || (identity.Uid != uid && !(allowRoot && identity.Uid == 0)))
                 throw new UnauthorizedAccessException($"설정과 런처 파일의 소유권과 권한을 확인하세요 · {file.FullName}");
+            const uint sharedWrite = (uint)(UnixFileMode.GroupWrite | UnixFileMode.OtherWrite);
+            if ((identity.Mode & sharedWrite) == 0) continue;
+            if (allowRoot || !normalizeLegacyRegistration || snapshot.Size > 1024 * 1024)
+                throw new UnauthorizedAccessException($"설정과 런처 파일의 소유권과 권한을 확인하세요 · {file.FullName}");
+
+            // v1.2.0 enroll finish could leave this registration group-writable under umask 0002.
+            var registration = JsonSerializer.Deserialize<LauncherConfig>(stream, JsonFiles.Options);
+            if (registration is null || !PortableLauncherUpdate.Eligible(registration) ||
+                snapshot != LinuxFileAccess.InspectSnapshot(stream.SafeFileHandle))
+                throw new UnauthorizedAccessException($"기존 portable 등록 설정을 확인하세요 · {file.FullName}");
+            LauncherBuildInfo.RequireClientRegistration(registration);
+            LinuxFileAccess.SetMode(stream.SafeFileHandle, identity.Mode & ~sharedWrite);
+            Console.Out.WriteLine($"등록 설정 쓰기 권한 정리 · {file.FullName}");
         }
     }
 
