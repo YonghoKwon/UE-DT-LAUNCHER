@@ -815,7 +815,7 @@ c='/home/demo-linux-user/config/pc.json'
 
 [장비 · 계정] 패키징 서버 Bash · `demo-server-user`
 
-`su - demo-server-user`로 바꿉니다. 현재와 되돌릴 버전을 대조하고 승인합니다. 이전 런처 권장판 기록이 있으면 서버와 두 OS의 런처 권장판이 함께 돌아갑니다. 기록이 없으면 서버만 되돌리고 두 OS의 런처 권장판은 유지합니다. 이미 새 런처를 받은 PC는 설치된 버전을 계속 사용합니다.
+`su - demo-server-user`로 바꿉니다. 현재와 되돌릴 버전을 대조하고 승인합니다. 서버와 두 OS의 런처 권장판이 함께 돌아갑니다. 이미 새 런처를 받은 PC는 설치된 버전을 계속 사용합니다.
 
 ```bash
 ~/bin/uedt-server rollback
