@@ -1,6 +1,11 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia.Automation;
@@ -8,6 +13,7 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
+using Microsoft.Win32.SafeHandles;
 using UeDtLauncher.Gui;
 using Xunit;
 
@@ -133,21 +139,67 @@ public sealed class PortableInstallLocationTests
         var candidate = fixture.TargetRoot + "-candidate";
         var link = candidate + suffix;
         if (OperatingSystem.IsWindows())
-        {
-            var command = new System.Diagnostics.ProcessStartInfo("cmd.exe",
-                $"/d /c mklink /J \"{link}\" \"{fixture.TargetRoot}\"") { UseShellExecute = false, CreateNoWindow = true };
-            using var process = System.Diagnostics.Process.Start(command)!;
-            Assert.True(process.WaitForExit(5000));
-            Assert.Equal(0, process.ExitCode);
-        }
+            CreateWindowsJunction(link, fixture.TargetRoot);
         else Directory.CreateSymbolicLink(link, fixture.TargetRoot);
         try
         {
+            if (OperatingSystem.IsWindows())
+                Assert.Equal(fixture.TargetRoot, new DirectoryInfo(link).ResolveLinkTarget(returnFinalTarget: false)?.FullName,
+                    SafePath.FileSystemComparer);
             var config = fixture.Destination().ExistingConfiguration;
             Assert.ThrowsAny<IOException>(() => SimpleInstallLayout.ValidateSeparation(config, candidate));
         }
         finally { Directory.Delete(link); }
     }
+
+    [SupportedOSPlatform("windows")]
+    private static void CreateWindowsJunction(string link, string target)
+    {
+        const uint mountPointTag = 0xA0000003;
+        const uint setReparsePoint = 0x000900A4;
+        const uint genericWrite = 0x40000000;
+        const uint openReparsePoint = 0x00200000;
+        const uint backupSemantics = 0x02000000;
+        const int reparseHeaderSize = 8;
+        const int pathBufferOffset = 16;
+
+        var substituteName = Encoding.Unicode.GetBytes(@"\??\" + target);
+        var printName = Encoding.Unicode.GetBytes(target);
+        var printNameOffset = checked((ushort)(substituteName.Length + sizeof(char)));
+        // MountPointReparseBuffer stores two null-terminated names with byte offsets relative to PathBuffer.
+        var buffer = new byte[pathBufferOffset + printNameOffset + printName.Length + sizeof(char)];
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer, mountPointTag);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(4), checked((ushort)(buffer.Length - reparseHeaderSize)));
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(10), checked((ushort)substituteName.Length));
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(12), printNameOffset);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(14), checked((ushort)printName.Length));
+        substituteName.CopyTo(buffer.AsSpan(pathBufferOffset));
+        printName.CopyTo(buffer.AsSpan(pathBufferOffset + printNameOffset));
+
+        Directory.CreateDirectory(link);
+        using var handle = CreateFile(SafePath.ToWindowsExtendedPath(link), genericWrite, FileShare.None, IntPtr.Zero,
+            FileMode.Open, openReparsePoint | backupSemantics, IntPtr.Zero);
+        if (handle.IsInvalid)
+            throw JunctionError("CreateFileW", link, target);
+        if (!DeviceIoControl(handle, setReparsePoint, buffer, (uint)buffer.Length, IntPtr.Zero, 0, out _, IntPtr.Zero))
+            throw JunctionError("FSCTL_SET_REPARSE_POINT", link, target);
+    }
+
+    private static IOException JunctionError(string operation, string link, string target)
+    {
+        var error = new Win32Exception(Marshal.GetLastPInvokeError());
+        return new IOException($"{operation} failed while creating the fixture junction '{link}' to '{target}' " +
+            $"with Win32 error {error.NativeErrorCode} ({error.Message}).", error);
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
+        FileMode mode, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, uint inputSize,
+        IntPtr output, uint outputSize, out uint bytesReturned, IntPtr overlapped);
 
     [Fact]
     public void WriteProbeRespectsTheDirectoryAclAndRemovesItsOwnFile()
