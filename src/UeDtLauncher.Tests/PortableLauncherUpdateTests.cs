@@ -2037,9 +2037,11 @@ public sealed class PortableLauncherUpdateTests
         foreach (var pair in actors.Where(pair => pair.Key != actor))
             await pair.Value.ExitAsync(deadline.Token);
 
-        // Recovery gets a new process-independent store and an OS lease after the cut.
+        // Process exit and release of the file's exclusive share are separate observations on Windows.
         var recovered = new PortableLauncherUpdate(fixture.Root, fixture.PlatformId, "general");
-        Assert.True(recovered.TryLock(out var lease));
+        SingleInstanceLock? lease;
+        while (!recovered.TryLock(out lease))
+            await Task.Delay(TimeSpan.FromMilliseconds(10), deadline.Token);
         LauncherUpdateState restarted;
         using (lease) restarted = recovered.RecoverStartupState();
         var expectedRestart = operation switch

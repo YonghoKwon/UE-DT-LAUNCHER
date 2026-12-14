@@ -106,7 +106,7 @@ public sealed class AuthorityRootAndCacheTests(ITestOutputHelper output)
                 break;
             case "dt-static":
                 Directory.CreateDirectory(Path.Combine(root, "catalogs", "general"));
-                Directory.CreateDirectory(Path.Combine(root, "projects", "m7at10-dt", "prod", "stable", "0.0.1", "linux-x64"));
+                Directory.CreateDirectory(Path.Combine(root, "projects", "demo-dt", "prod", "stable", "0.0.1", "linux-x64"));
                 File.WriteAllText(Path.Combine(root, "catalogs", "general", "catalog.json"), "{}");
                 break;
             case "standalone-lock":

@@ -5,7 +5,7 @@
 #   ./tools/generate-manifest.sh \
 #     --package-dir /srv/ue-dt-updates/projects/ue-dt-simulator/prod/stable/1.0.0/windows-x64/files \
 #     --base-url   https://updates.example.com/projects/ue-dt-simulator/prod/stable/1.0.0/windows-x64/files \
-#     --entry-point Windows/m7at10_dt.exe \
+#     --entry-point Windows/Demo.exe \
 #     --version 1.0.0 \
 #     --platform windows-x64 \
 #     --app-id ue-dt-simulator \
