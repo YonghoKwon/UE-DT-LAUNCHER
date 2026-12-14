@@ -8,7 +8,6 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private bool _usedWindowsFirstLaunch;
     private bool _windowsFirstLaunchOpen;
 
     private sealed record EnrollmentProfileChoice(string FullPath)
@@ -39,7 +38,7 @@ public sealed partial class MainWindow
     private async Task OpenWindowsFirstLaunchAsync()
     {
         if (!OperatingSystem.IsWindows() || _windowsFirstLaunchOpen || !CanRunWindowsFirstLaunch) return;
-        _windowsFirstLaunchOpen = _usedWindowsFirstLaunch = true;
+        _windowsFirstLaunchOpen = true;
         try
         {
             var root = LauncherUpdateStartup.BaseDirectory;
@@ -143,7 +142,8 @@ public sealed partial class MainWindow
         return selected;
     }
 
-    private async Task FinishWindowsFirstLaunchAsync(string configPath)
+    internal async Task FinishWindowsFirstLaunchAsync(string configPath,
+        Func<CancellationToken, Task>? verifyBase = null, string? diagnosticRoot = null)
     {
         if (!OperatingSystem.IsWindows()) return;
         var verified = false;
@@ -244,9 +244,9 @@ public sealed partial class MainWindow
             deadline.CancelAfter(TimeSpan.FromMinutes(2));
             try
             {
-                await Task.Run(() => OperatingSystem.IsWindows()
+                await Task.Run(() => verifyBase?.Invoke(deadline.Token) ?? (OperatingSystem.IsWindows()
                     ? WindowsFirstLaunch.VerifyAsync(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!, configPath, deadline.Token)
-                    : Task.CompletedTask);
+                    : Task.CompletedTask));
                 if (dialogLifetime.IsCancellationRequested) return;
                 verified = shortcuts.IsEnabled = check.IsEnabled = true;
                 status.Text = "등록 완료 · 기본 런처 확인 완료\n[바로가기 만들기]를 누른 뒤 [업데이트 확인]을 눌러 처음 설정을 마치세요.";
@@ -254,10 +254,9 @@ public sealed partial class MainWindow
             catch (Exception error) when (dialogLifetime.IsCancellationRequested && FirstLaunchError(error)) { }
             catch (Exception error) when (FirstLaunchError(error))
             {
-                var id = ReportFirstLaunchFailure("first-launch-base-verification", error);
-                status.Text = error is WindowsFirstLaunchLocationException or WindowsFirstLaunchApprovalMismatchException
-                    ? $"{error.Message}\n지원 ID {id}"
-                    : $"등록 완료 · 기본 런처 확인 대기\n관리자에게 실행 중인 버전의 Windows 런처 게시·열람 권한과 배포 파일을 확인해 달라고 요청하세요. 지원 ID {id}";
+                var id = ReportFirstLaunchFailure("first-launch-base-verification", error, diagnosticRoot);
+                if (OperatingSystem.IsWindows())
+                    status.Text = WindowsFirstLaunch.FormatVerificationFailure(error, id);
                 retry.IsVisible = true;
             }
             finally { busy = verifying = false; }
@@ -267,10 +266,10 @@ public sealed partial class MainWindow
     private static bool FirstLaunchError(Exception error) => LauncherUpdateStartup.Expected(error) ||
         error is System.Security.SecurityException or System.Runtime.InteropServices.COMException;
 
-    private static string ReportFirstLaunchFailure(string stage, Exception error)
+    private static string ReportFirstLaunchFailure(string stage, Exception error, string? diagnosticRoot = null)
     {
         var id = Guid.NewGuid().ToString("N");
-        CrashReporter.Report(error, stage + ":" + id, Program.ShortcutDiagnosticRoot());
+        CrashReporter.Report(error, stage + ":" + id, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
         return id;
     }
 }

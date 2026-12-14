@@ -2,20 +2,24 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
+using System.Runtime.InteropServices;
 
 namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private static string EnrollmentProfilePath => Path.Combine(LauncherUpdateStartup.BaseDirectory, EnrollmentWizard.ProfileFileName);
+    private readonly string _enrollmentProfilePath;
+    internal Action<string>? SelectEnrollmentRequestInExplorerForTest { get; init; }
     internal Action<string>? BindActivationConfiguration { get; set; }
     private bool CanOpenEnrollment => OperatingSystem.IsWindows() && _configurationError is FileNotFoundException &&
-        (CanRunWindowsFirstLaunch || File.Exists(EnrollmentProfilePath));
+        (CanRunWindowsFirstLaunch || File.Exists(_enrollmentProfilePath));
+    private bool RegistrationDeferred => !IsDeveloper && _startupOptions.ConfigSource == LauncherConfigSource.Missing &&
+        CanOpenEnrollment;
     private bool MissingEnrollmentProfile => _configurationError is FileNotFoundException &&
         EnrollmentWizard.IsRegistrationProfileMissing(LauncherUpdateStartup.BaseDirectory, ConfigPath);
 
     private Task OpenEnrollmentAsync() => CanRunWindowsFirstLaunch
-        ? OpenWindowsFirstLaunchAsync() : OpenEnrollmentAsync(EnrollmentProfilePath);
+        ? OpenWindowsFirstLaunchAsync() : OpenEnrollmentAsync(_enrollmentProfilePath);
 
     internal async Task OpenEnrollmentAsync(string profilePath, Func<string, EnrollmentShortcuts>? finishShortcuts = null,
         bool firstLaunch = false)
@@ -48,6 +52,8 @@ public sealed partial class MainWindow
         var rejection = Identify(new Button { Content = rejectionLabel, IsVisible = false }, "enrollment-rejection", rejectionLabel);
         var copyRequest = Identify(SecondaryButton("요청 파일 경로 복사", async (_, _) => await CopyPathAsync(request.Text), 40),
             "enrollment-copy-request-path", "요청 파일 경로 복사");
+        var openRequestFolder = Identify(new Button { Content = "폴더 열기", IsVisible = false },
+            "enrollment-open-request-folder", "공개 요청 파일이 선택된 폴더 열기");
         var report = Identify(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, IsVisible = false },
             "enrollment-report-path", "진단 보고서 경로");
         var copyReport = Identify(SecondaryButton("진단 보고서 경로 복사", async (_, _) => await CopyPathAsync(report.Text), 40),
@@ -59,7 +65,7 @@ public sealed partial class MainWindow
         foreach (var label in steps) label.Margin = new Thickness(0, 0, 18, 0);
         var panel = new StackPanel { Margin = new Thickness(24), Spacing = 12,
             Children = { profileSummary, profileDetails, stepList, stepStatus, nameLabel, name, nameGuidance, prepare, request,
-                copyRequest, publish, finish, rejection, reset, status, report, copyReport, copyFeedback } };
+                openRequestFolder, copyRequest, publish, finish, rejection, reset, status, report, copyReport, copyFeedback } };
         dialog.Content = new ScrollViewer { Content = panel };
         var output = ConfigPath;
         var directory = output + ".enrollment";
@@ -105,6 +111,27 @@ public sealed partial class MainWindow
             }
             catch { copyFeedback.Text = "파일 경로를 복사할 수 없습니다. 표시된 경로를 선택해 복사하세요."; }
         }
+
+        openRequestFolder.Click += async (_, _) =>
+        {
+            if (busy || !OperatingSystem.IsWindows() || request.Text is not { } path) return;
+            openRequestFolder.IsEnabled = false;
+            try
+            {
+                await Task.Run(() =>
+                {
+                    if (SelectEnrollmentRequestInExplorerForTest is { } select) select(path);
+                    else if (OperatingSystem.IsWindows()) WindowsIntegration.SelectFileInExplorer(path);
+                });
+                if (request.Text == path) copyFeedback.Text = "요청 파일이 선택된 폴더를 열었습니다.";
+            }
+            catch (Exception error) when (ExpectedError(error) || error is COMException or System.ComponentModel.Win32Exception)
+            {
+                if (request.Text == path)
+                    copyFeedback.Text = "폴더를 열 수 없습니다. [요청 파일 경로 복사]를 눌러 주세요.";
+            }
+            finally { openRequestFolder.IsEnabled = true; }
+        };
 
         async Task LoadAsync()
         {
@@ -164,6 +191,7 @@ public sealed partial class MainWindow
         void ShowRequest(EnrollmentPreparation result)
         {
             displayedRequest = result;
+            copyFeedback.Text = "";
             name.Text = result.ClientName;
             name.IsReadOnly = true;
             prepare.IsEnabled = prepare.IsVisible = false;
@@ -171,11 +199,12 @@ public sealed partial class MainWindow
             var canDeliver = result.Published && !result.InterruptedReset;
             request.Text = canDeliver ? result.RequestPath : null;
             request.IsVisible = copyRequest.IsVisible = canDeliver;
+            openRequestFolder.IsVisible = canDeliver && OperatingSystem.IsWindows();
             finish.IsEnabled = finish.IsVisible = canDeliver;
             publish.IsVisible = !result.Published && !result.InterruptedReset;
             rejection.IsVisible = result.Published;
             reset.IsVisible = true;
-            ShowStep(2);
+            ShowStep(canDeliver ? 2 : 1);
             status.Text = result.InterruptedReset
                 ? result.Published ? "초기화가 중단됐습니다. 서버 거절 결과를 다시 입력한 뒤 초기화를 마치세요."
                     : "초안 초기화가 중단됐습니다. 요청 다시 만들기를 눌러 마치세요."
@@ -255,7 +284,7 @@ public sealed partial class MainWindow
         };
         reset.Click += async (_, _) =>
         {
-            if (busy || confirmed || displayedRequest is not { } previous) return;
+            if (busy || confirmed || displayedProfile is null || displayedRequest is not { } previous) return;
             if (previous.Published && verifiedRejection is null)
             {
                 status.Text = previous.InterruptedReset ? "초기화를 마치려면 서버 거절 결과를 다시 입력하세요."
@@ -280,7 +309,8 @@ public sealed partial class MainWindow
                 name.Text = request.Text = copyFeedback.Text = "";
                 name.IsReadOnly = false;
                 nameGuidance.IsVisible = true;
-                request.IsVisible = copyRequest.IsVisible = publish.IsVisible = finish.IsVisible = rejection.IsVisible = reset.IsVisible = false;
+                request.IsVisible = copyRequest.IsVisible = openRequestFolder.IsVisible = publish.IsVisible =
+                    finish.IsVisible = rejection.IsVisible = reset.IsVisible = false;
                 prepare.IsVisible = prepare.IsEnabled = true;
                 FinishLabel("전달 후 등록 확인");
                 ShowReport(null);
@@ -290,7 +320,18 @@ public sealed partial class MainWindow
             }
             catch (CliArgumentException error) { status.Text = error.Message; }
             catch (Exception error) when (ExpectedError(error))
-            { status.Text = "이전 요청을 초기화할 수 없습니다. 파일이 열려 있거나 권한 문제가 있는지 확인하세요."; }
+            {
+                status.Text = "이전 요청을 초기화할 수 없습니다. 파일이 열려 있거나 권한 문제가 있는지 확인하세요.";
+                try
+                {
+                    if (await EnrollmentWizard.ReadInterruptedResetAsync(displayedProfile, sessionPath) is { } interrupted)
+                    {
+                        ShowRequest(interrupted);
+                        ShowReport(null);
+                    }
+                }
+                catch (Exception refreshError) when (ExpectedError(refreshError) || refreshError is CliArgumentException) { }
+            }
             finally { busy = false; }
         };
         finish.Click += async (_, _) =>

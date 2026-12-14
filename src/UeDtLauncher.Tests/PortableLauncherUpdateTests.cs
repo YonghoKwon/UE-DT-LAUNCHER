@@ -23,6 +23,7 @@ public sealed class PortableLauncherUpdateTests
     [InlineData(null)]
     [InlineData("no-recommendation")]
     [InlineData("version-not-published")]
+    [InlineData("empty-catalog")]
     [InlineData("commit-mismatch")]
     [InlineData("descriptor-mismatch")]
     [InlineData("manifest-signature")]
@@ -45,6 +46,8 @@ public sealed class PortableLauncherUpdateTests
             new string(scenario == "commit-mismatch" ? 'b' : 'a', 40), deadline.Token, client);
 
         if (scenario == "version-not-published")
+            await Assert.ThrowsAsync<LauncherVersionNotListedException>(Read);
+        else if (scenario == "empty-catalog")
             await Assert.ThrowsAsync<InvalidDataException>(Read);
         else if (scenario is "commit-mismatch" or "descriptor-mismatch" or "manifest-signature")
             await Assert.ThrowsAsync<CryptographicException>(Read);
@@ -55,7 +58,7 @@ public sealed class PortableLauncherUpdateTests
             Assert.Equal(expectedExecutable.Length, executable.Size);
             Assert.Equal(Convert.ToHexString(SHA256.HashData(expectedExecutable)), executable.Sha256);
         }
-        Assert.Equal(scenario is "version-not-published" or "manifest-signature" ? 0 : 1, requests.Count);
+        Assert.Equal(scenario is "version-not-published" or "empty-catalog" or "manifest-signature" ? 0 : 1, requests.Count);
         Assert.True(fixture.Update.HasNoSlotHistory());
     }
 
@@ -2327,7 +2330,7 @@ public sealed class PortableLauncherUpdateTests
                 SchemaVersion = 2, IssuedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-5).ToString("O"),
                 ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(failure == "catalog-expired" ? -1 : 1).ToString("O"),
                 SelectionPolicy = failure == "catalog-policy" ? "unknown-policy" : CatalogRecommendation.ExplicitPolicy, Sequence = 2,
-                Projects = [new DistributionProject
+                Projects = failure == "empty-catalog" ? [] : [new DistributionProject
                 {
                     ProjectId = PortableLauncherUpdate.Project,
                     Releases = [new DistributionRelease

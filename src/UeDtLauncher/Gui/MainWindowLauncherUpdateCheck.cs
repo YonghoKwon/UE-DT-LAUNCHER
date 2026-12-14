@@ -58,15 +58,18 @@ public sealed partial class MainWindow
         } };
         var cancellation = new CancellationTokenSource();
         var finished = false;
+        var showFirstRunGuideAfterClose = false;
         Window? dialog = null;
         var close = Identify(SecondaryButton("닫기", (_, _) => dialog!.Close(), 40), "dialog-cancel", "닫기");
         dialog = AccessibleDialog(UpdateCheckLabel, body, close);
         _launcherUpdateCheck = dialog;
-        dialog.Closed += (_, _) =>
+        dialog.Closed += async (_, _) =>
         {
             if (finished) cancellation.Dispose();
             else cancellation.Cancel();
             _launcherUpdateCheck = null;
+            if (showFirstRunGuideAfterClose && SafePath.FileSystemComparer.Equals(ConfigPath, path))
+                await ShowFirstRunGuideAsync();
         };
         dialog.Opened += async (_, _) =>
         {
@@ -108,6 +111,7 @@ public sealed partial class MainWindow
                         try
                         {
                             WindowsFirstLaunch.Complete(path);
+                            showFirstRunGuideAfterClose = true;
                             await LauncherUpdateStartup.OnFirstLaunchCompletedAsync(
                                 path,
                                 cancellation.Token,

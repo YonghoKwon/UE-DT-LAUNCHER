@@ -107,6 +107,7 @@ public sealed partial class MainWindow
                 window.Height=Math.Min(740,availableHeight-64); _windowMetricsInitialized=true;
             }
             var width=CurrentLayoutWidth(); _layoutBucket=GeneralLayoutBucket(width);
+            var registrationDeferred = RegistrationDeferred;
             var wide=width>=1100; var projects=_viewModel.ProjectsForProfile().ToList();
             var sidebar=wide && (IsDeveloper || (!_hasAuthorizedCatalog && projects.Count>1));
             window.Background=PageBrush;
@@ -127,11 +128,11 @@ public sealed partial class MainWindow
                     args.Handled = true;
                 }
             }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-            root.Children.Add(EnterpriseHeader());
+            root.Children.Add(EnterpriseHeader(registrationDeferred));
             var work=new Grid { ColumnDefinitions=new(sidebar?"248,*":"*"),ColumnSpacing=20 };
             if(sidebar)work.Children.Add(EnterpriseProjectList());
             var content=new StackPanel { Spacing=LauncherVisualTokens.SpaceLg };
-            var showActionBar = (!ShowsProjectCards || _cardOperation) &&
+            var showActionBar = !registrationDeferred && (!ShowsProjectCards || _cardOperation) &&
                 (IsDeveloper || _running || !CatalogFailed && (!_hasAuthorizedCatalog || HasProject));
             if (showActionBar && !ShowsProjectCards && CompactStatusToolbar)
             {
@@ -140,9 +141,9 @@ public sealed partial class MainWindow
                 toolbar.Children[0].Margin = new Thickness(0, 0, LauncherVisualTokens.SpaceSm, 0);
                 content.Children.Add(toolbar);
             }
-            if (CanOpenEnrollment)
+            if (!registrationDeferred && CanOpenEnrollment)
                 content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment", async (_, _) => await OpenEnrollmentAsync(), primary: true));
-            else if (CanRunWindowsFirstLaunch)
+            else if (!registrationDeferred && CanRunWindowsFirstLaunch)
             {
                 var firstLaunchButton = EnterpriseButton("처음 설정 계속", "continue-first-launch",
                     async (_, _) => await OpenWindowsFirstLaunchAsync(), primary: true);
@@ -162,7 +163,7 @@ public sealed partial class MainWindow
                 }
                 else content.Children.Add(firstLaunchButton);
             }
-            if (StartupFailureVisible && (IsDeveloper || !CatalogFailed)) content.Children.Add(StartupFailureCard());
+            if (!registrationDeferred && StartupFailureVisible && (IsDeveloper || !CatalogFailed)) content.Children.Add(StartupFailureCard());
             if (_configurationError is CliArgumentException registration)
             {
                 content.Children.Add(Card(Txt(registration.Message, LauncherVisualTokens.FontBody, false)));
@@ -179,7 +180,14 @@ public sealed partial class MainWindow
                 content.Children.Add(ProjectCardNotice(notice));
             if (HasProjectCards && _showProjectDetails)
                 content.Children.Add(ProjectCardsBack());
-            if (ShowsProjectCards)
+            if (registrationDeferred)
+            {
+                content.Children.Add(Identify(Txt("이 PC 등록이 아직 끝나지 않았습니다", LauncherVisualTokens.FontBody, true),
+                    "unregistered-notice", "이 PC 등록이 아직 끝나지 않았습니다"));
+                content.Children.Add(EnterpriseButton("이 PC 등록", "open-enrollment",
+                    async (_, _) => await OpenEnrollmentAsync(), primary: true, tracked: false));
+            }
+            else if (ShowsProjectCards)
             {
                 content.Children.Add(ProjectCards());
             }
@@ -252,7 +260,7 @@ public sealed partial class MainWindow
             }
             if (IsDeveloper && !HasProject && !_showStartupSkeleton)
                 content.Children.Add(EnterpriseLogs());
-            if (!IsDeveloper && !ShowsProjectCards && !_showStartupSkeleton && (_presentation.ErrorCode is not null ||
+            if (!registrationDeferred && !IsDeveloper && !ShowsProjectCards && !_showStartupSkeleton && (_presentation.ErrorCode is not null ||
                 _viewModel.GeneralState == GeneralLauncherState.RuntimeBlocked && !NormalRuntimeRunning ||
                 (_viewModel.GeneralState == GeneralLauncherState.UpdateAvailable && SelectedInstallationDamaged)))
                 content.Children.Add(GeneralErrorDetails());
@@ -283,7 +291,7 @@ public sealed partial class MainWindow
             _building = false;
         }
     }
-    private Control EnterpriseHeader()
+    private Control EnterpriseHeader(bool registrationDeferred)
     {
         var grid = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = LauncherVisualTokens.SpaceMd, MinHeight = 52 };
         var mark = new Image { Source = _launcherMark ??= LauncherArtwork.Header(), Width = 40, Height = 40,
@@ -300,6 +308,7 @@ public sealed partial class MainWindow
         var name = new WrapPanel { Children = { title, version } };
         grid.Children.Add(At(new StackPanel { Spacing = LauncherVisualTokens.SpaceXs, VerticalAlignment = VerticalAlignment.Center,
             Children = { name, subtitle } }, 1));
+        if (registrationDeferred) return grid;
         _serviceLabel=Identify(Muted(_agentState,LauncherVisualTokens.FontCaption),"service-status","업데이트 서비스 상태");
         var right=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
         if (CurrentLayoutWidth() >= 800) right.Children.Add(_serviceLabel);

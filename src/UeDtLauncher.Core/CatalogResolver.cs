@@ -143,7 +143,7 @@ public static class CatalogResolver
         try { return await SecureHttpClientFactory.ReadBoundedStringAsync(response, maxBytes, linked.Token); }
         catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            throw new CatalogTimeoutException("Catalog 응답 본문을 받는 시간이 초과됐습니다.", error);
+            throw new CatalogTimeoutException("Catalog 응답 본문을 받는 시간이 초과됐습니다.", error, waitingForResponse: true);
         }
     }
 

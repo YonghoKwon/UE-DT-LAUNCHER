@@ -343,7 +343,11 @@ public static class DetachedSignatureVerifier
     }
 }
 
-internal sealed class CatalogTimeoutException(string message, Exception? inner = null) : TimeoutException(message, inner);
+internal sealed class CatalogTimeoutException(string message, Exception? inner = null, bool waitingForResponse = false)
+    : TimeoutException(message, inner)
+{
+    internal bool WaitingForResponse { get; } = waitingForResponse;
+}
 
 public static class CatalogTrustManager
 {

@@ -25,6 +25,43 @@ public static class WindowsIntegration
     internal const string ShortcutGuiCommand = "shortcut-gui";
     private const string ConfigBoundShortcutDescription = "UE-DT Launcher config-bound-shortcuts-v1";
 
+    [SupportedOSPlatform("windows")]
+    internal static void SelectFileInExplorer(string path, Func<IntPtr, int>? selectItem = null)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var folder = PortableMaintenance.ExistingFolder(Path.GetDirectoryName(fullPath)!);
+        using var paths = new WindowsPathLease();
+        paths.PinDirectory(folder);
+        using var file = WindowsPathLease.OpenBoundFile(fullPath);
+
+        Marshal.ThrowExceptionForHR(CoInitializeEx(IntPtr.Zero, 0)); // Thread pool MTA
+        try
+        {
+            Marshal.ThrowExceptionForHR(SHParseDisplayName(fullPath, IntPtr.Zero, out var item, 0, out _));
+            try
+            {
+                // With an absolute item ID and a zero count, Explorer selects the item in its parent.
+                Marshal.ThrowExceptionForHR(selectItem?.Invoke(item) ??
+                    SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0));
+            }
+            finally { Marshal.FreeCoTaskMem(item); }
+        }
+        finally { CoUninitialize(); }
+    }
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoInitializeEx(IntPtr reserved, uint coInit);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern void CoUninitialize();
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHParseDisplayName(string name, IntPtr bindContext, out IntPtr item,
+        uint attributesIn, out uint attributesOut);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHOpenFolderAndSelectItems(IntPtr folder, uint itemCount, IntPtr items, uint flags);
+
     internal static bool SupportsConfigBoundShortcuts(string executable)
     {
         try
