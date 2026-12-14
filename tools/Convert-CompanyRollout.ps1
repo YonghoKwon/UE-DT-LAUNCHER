@@ -1,0 +1,146 @@
+﻿[CmdletBinding()]
+param([Parameter(Mandatory)][string]$Guide)
+
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$entry = Get-Item -LiteralPath $Guide
+if ($entry -isnot [IO.FileInfo] -or $entry.Length -gt 1048576 -or
+    $entry.Name -cnotmatch '\AUPDATE-GUIDE-(?<v>\d+\.\d+\.\d+)\.md\z') {
+    throw '공개 UPDATE-GUIDE 파일을 지정하세요.'
+}
+$version = $Matches.v
+$doc = [IO.File]::ReadAllText($entry.FullName, $utf8).Replace("`r`n", "`n")
+$block = [regex]::Match($doc, '(?s)<!-- company-values:begin -->\n(.*?)\n<!-- company-values:end -->')
+if (!$block.Success -or $doc -notmatch '(?m)^# DT 런처' -or $doc.Contains('**회사 내부용, 외부에 올리지 마세요**')) {
+    throw '회사 값 표가 있는 원본 공개 가이드를 지정하세요.'
+}
+
+$store = Join-Path ([Environment]::GetEnvironmentVariable('LOCALAPPDATA')) 'UE-DT-Launcher\CompanyRollout'
+$savedPath = Join-Path $store 'site-values.json'
+$result = Join-Path $store "COMPANY-UPDATE-$version.md"
+$saved = @{}
+if (Test-Path -LiteralPath $savedPath) {
+    $savedItem = Get-Item -LiteralPath $savedPath
+    if ($savedItem -isnot [IO.FileInfo] -or $savedItem.Length -gt 65536 -or
+        ($savedItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw '저장된 회사 값 파일을 확인하세요.'
+    }
+    $data = [IO.File]::ReadAllText($savedPath, $utf8) | ConvertFrom-Json
+    foreach ($property in $data.PSObject.Properties) { $saved[$property.Name] = $property.Value }
+}
+
+$segment = '[A-Za-z0-9가-힣_().-]+(?: [A-Za-z0-9가-힣_().-]+)*'
+$hostLabel = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+$rules = [ordered]@{
+    '서버 계정' = '[a-z_][a-z0-9_.-]{0,63}'
+    'Linux 계정' = '[a-z_][a-z0-9_.-]{0,63}'
+    'Linux 런처 폴더' = "(?:/$segment)+"
+    'Linux 설정 파일' = "(?:/$segment)+\.json"
+    'Linux 새 PC 이름' = '[A-Za-z0-9][A-Za-z0-9_.-]{0,63}'
+    '서버 주소' = "$hostLabel(?:\.$hostLabel)*"
+    '서버 포트' = '80'
+    '서명 키 이름' = '[A-Za-z0-9][A-Za-z0-9_.-]{0,63}'
+    '공용 PC 계정' = "$segment\\$segment"
+    '공용 PC 폴더' = "[A-Za-z]:\\$segment(?:\\$segment)*"
+}
+$values = [ordered]@{}
+$replacements = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+$lines = $block.Groups[1].Value.Split("`n")
+$blankLines = [string[]]$lines.Clone()
+$header = '| 이름 | 설명 | 기본값 또는 예시 | 회사 값 |'
+if ($lines.Count -ne 2 + $rules.Count -or $lines[0] -cne $header -or $lines[1] -cne '|---|---|---|---|') {
+    throw '회사 값 표의 행과 열을 확인하세요.'
+}
+for ($index = 2; $index -lt $lines.Count; $index++) {
+    $row = [regex]::Match($lines[$index], '^\| ([^|]+) \| ([^|]+) \| ([^|]+) \| (.*?) ?\|$')
+    if (!$row.Success) {
+        $label = $lines[$index].Split('|')[1]
+        throw "회사 값 표의 칸을 확인하세요 · $label"
+    }
+    $name = $row.Groups[1].Value
+    $description = $row.Groups[2].Value
+    $example = $row.Groups[3].Value
+    if ($name -cne @($rules.Keys)[$index - 2]) { throw "회사 값 표의 이름을 확인하세요 · $name" }
+    $value = $row.Groups[4].Value.Trim()
+    if (!$value) { $value = $saved[$name] }
+    if ($value -isnot [string] -or $value.Length -gt 253 -or $value -cnotmatch "\A(?:$($rules[$name]))\z") {
+        throw "회사 값 칸을 확인하세요 · $name"
+    }
+    if ($name -ceq '서버 주소' -and $value -match '^[0-9.]+$') {
+        $octets = @($value.Split('.'))
+        if ($octets.Count -ne 4 -or @($octets | Where-Object {
+            $_ -notmatch '\A(?:0|[1-9][0-9]{0,2})\z' -or [int]$_ -gt 255
+        }).Count) { throw "회사 값 칸을 확인하세요 · $name" }
+    }
+    $parts = @($value -split '[/\\]')
+    if ($name -in 'Linux 런처 폴더', 'Linux 설정 파일', '공용 PC 폴더', '공용 PC 계정') {
+        if ($parts -contains '.' -or $parts -contains '..') { throw "회사 값 칸을 확인하세요 · $name" }
+    }
+    if ($name -ceq '공용 PC 폴더' -and @($parts | Select-Object -Skip 1 | Where-Object {
+        $_.EndsWith('.') -or $_ -match '\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?\z'
+    }).Count) { throw "회사 값 칸을 확인하세요 · $name" }
+    $values[$name] = $value
+    if ($name -cnotin '서버 주소', '서버 포트') { $replacements.Add($example, $value) }
+    $lines[$index] = "| $name | $description | $example | $value |"
+    $blankLines[$index] = "| $name | $description | $example |  |"
+}
+$replacements.Add('http://updates.example.test:80', ('http://{0}:{1}' -f $values['서버 주소'], $values['서버 포트']))
+$parts = @($doc.Substring(0, $block.Index), $doc.Substring($block.Index + $block.Length))
+$fingerprint = [regex]::Match($parts[1], '(?m)^<!-- public-guide-sha256: ([0-9a-f]{64}) -->\n?\z')
+if (!$fingerprint.Success) { throw '공개 가이드의 원본 확인 줄이 없습니다.' }
+$original = $parts[0] + "<!-- company-values:begin -->`n" + ($blankLines -join "`n") +
+    "`n<!-- company-values:end -->" + $parts[1].Substring(0, $fingerprint.Index)
+$sha256 = [Security.Cryptography.SHA256]::Create()
+try {
+    $actual = [BitConverter]::ToString($sha256.ComputeHash($utf8.GetBytes($original))).Replace('-', '').ToLowerInvariant()
+} finally { $sha256.Dispose() }
+if ($actual -cne $fingerprint.Groups[1].Value) {
+    throw '회사 값 칸 이외의 가이드 내용이 달라졌습니다. 승인된 원본에서 다시 시작하세요.'
+}
+$pattern = ($replacements.Keys | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) }) -join '|'
+$before = [regex]::Replace($parts[0], $pattern, { param($match) $replacements[$match.Value] })
+$after = [regex]::Replace($parts[1], $pattern, { param($match) $replacements[$match.Value] })
+$firstBreak = $before.IndexOf("`n")
+$before = $before.Substring(0, $firstBreak) + "`n`n> **회사 내부용, 외부에 올리지 마세요**`n" +
+    $before.Substring($firstBreak + 1).TrimStart("`n")
+$resultBody = $before + "<!-- company-values:begin -->`n" + ($lines -join "`n") + "`n<!-- company-values:end -->" + $after
+$hashes = @([regex]::Matches($doc, '(?m)^\| [A-Za-z0-9._-]+ \| [1-9][0-9]* \| ([a-f0-9]{64}) \|$') |
+    ForEach-Object { $_.Groups[1].Value })
+if (!$hashes.Count) { throw '공개 가이드의 자산 표를 확인하세요.' }
+foreach ($code in [regex]::Matches($resultBody, '(?ms)^\x60{3}(?:bash|powershell)\n(.*?)^\x60{3}$')) {
+    foreach ($line in $code.Groups[1].Value.TrimEnd("`n").Split("`n")) {
+        if ($line.Length -gt 100 -and !@($hashes | Where-Object { $line.Contains($_) }).Count) {
+            $fields = @($values.Keys | Where-Object { $line.Contains($values[$_]) }) -join ', '
+            throw "명령이 100자를 넘습니다. 아래 회사 값 칸의 경로 또는 이름을 확인하세요 · $fields"
+        }
+    }
+}
+
+if (Test-Path -LiteralPath $result) {
+    if ((Read-Host '이전 회사용 가이드를 바꾸려면 y를 입력하세요') -cne 'y') {
+        Write-Host '취소했습니다.'
+        return
+    }
+}
+[void][IO.Directory]::CreateDirectory($store)
+function Save-CompanyFile([string]$Destination, [string]$Content) {
+    $temp = Join-Path $store ('.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $backup = "$temp.previous"
+    try {
+        [IO.File]::WriteAllText($temp, $Content, $utf8)
+        if ([IO.File]::Exists($Destination)) {
+            $existing = Get-Item -LiteralPath $Destination
+            if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '링크 위치에 저장할 수 없습니다.' }
+            [IO.File]::Replace($temp, $Destination, $backup)
+        } else {
+            [IO.File]::Move($temp, $Destination)
+        }
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+        if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
+    }
+}
+Save-CompanyFile $savedPath (($values | ConvertTo-Json) + "`n")
+Save-CompanyFile $result $resultBody
+Write-Host "다음 버전용 값 저장 위치 · $savedPath"
+Write-Host "회사용 가이드 · $result"

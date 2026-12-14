@@ -4,7 +4,7 @@
     [Parameter(Mandatory)][string]$Candidate,
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Tag,
-    [Parameter(Mandatory)][string]$PreviousServerVersion,
+    [string]$PreviousServerVersion,
     [Parameter(Mandatory)][string]$ApprovedCommit,
     [Parameter(Mandatory)][string]$ApprovedCandidateSha256,
     [Parameter(Mandatory)][string]$ReleaseTitle,
@@ -39,6 +39,12 @@ function Get-CandidateLines([string]$body) {
 }
 
 if (Get-CandidateLines $notes) { throw "Release 본문 파일에서 후보 식별 줄을 빼세요. $ReleaseNotes" }
+if ([version]$Version -ge [version]'1.2.3') {
+    $converterUrl = "https://github.com/$Repository/blob/$ApprovedCommit/tools/Convert-CompanyRollout.ps1"
+    if (!$notes.Contains($converterUrl)) {
+        $notes = $notes.TrimEnd("`r", "`n") + "`n`n[회사 값 변환 파일 (Windows PowerShell)]($converterUrl)"
+    }
+}
 
 function Invoke-GitHub {
     $output = & gh @args
@@ -140,7 +146,14 @@ if ($LASTEXITCODE -ne 0 -or $commit -cne $ApprovedCommit -or
     $record.sourceCommit -cne $ApprovedCommit -or $record.version -cne $Version) {
     throw '게시용 checkout, 후보 기록, 인수 기록의 전체 SHA와 버전을 확인하세요.'
 }
-$listed = @(python $renderer $public $Version $ApprovedCommit --tag $Tag --previous-server-version $PreviousServerVersion --public-output $public --list-release-assets)
+$previousArgs = @()
+if ([version]$Version -lt [version]'1.2.3') {
+    if (!$PreviousServerVersion) { throw '이 버전에는 PreviousServerVersion이 필요합니다.' }
+    $previousArgs = @('--previous-server-version', $PreviousServerVersion)
+} elseif ($PreviousServerVersion) {
+    throw '1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.'
+}
+$listed = @(python $renderer $public $Version $ApprovedCommit --tag $Tag @previousArgs --public-output $public --list-release-assets)
 if ($LASTEXITCODE -ne 0 -or !$listed -or (Compare-Object $names $listed -CaseSensitive)) {
     throw "공개 자산이 허용 목록과 다르거나 가이드의 값이 다릅니다. $public"
 }

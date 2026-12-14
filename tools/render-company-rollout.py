@@ -22,6 +22,7 @@ from ci_text import configure_console
 from markdown_anchors import anchors
 from markdown_shell_blocks import shell_block_errors
 from rollout_guide_layout import check_layout, format_guide
+import short_rollout_guide
 
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
@@ -61,7 +62,7 @@ def read_json(value):
 
 
 def linux_commands_summary(server, linux):
-    manual = (REPO / "docs/operations/linux-commands.md").read_text(encoding="utf-8")
+    manual = (REPO / "packaging/company-rollout-legacy-commands.md").read_text(encoding="utf-8")
     start = "<!-- rollout-linux-commands:start -->\n"
     end = "\n<!-- rollout-linux-commands:end -->"
     require(manual.count(start) == manual.count(end) == 1, "Linux command summary markers are missing or duplicated.")
@@ -123,23 +124,26 @@ def inventory(root, version, commit):
     return records
 
 
-def server_tool_hashes(path):
+def server_tool_hashes(path, short=False):
     prefix = SERVER.removesuffix(".tar.gz") + "/"
+    names = (*SERVER_TOOLS, "tools/uedt-server") if short else SERVER_TOOLS
     with tarfile.TarFile.gzopen(str(path), "r") as bundle:
         members = {}
         for member in bundle:
-            if member.name in {prefix + name for name in (*SERVER_TOOLS, "SHA256SUMS")}:
+            if member.name in {prefix + name for name in (*names, "SHA256SUMS")}:
                 require(member.name not in members and member.isfile() and 0 < member.size <= 1024 * 1024,
                         "Invalid server guide tool member: " + member.name)
                 members[member.name] = bundle.extractfile(member).read()
         manifest_bytes = members.get(prefix + "SHA256SUMS", b"")
         manifest = manifest_bytes.decode("ascii").splitlines()
         pinned = {"SHA256SUMS": hashlib.sha256(manifest_bytes).hexdigest()}
-        for name in SERVER_TOOLS:
+        for name in names:
             sha = hashlib.sha256(members.get(prefix + name, b"")).hexdigest()
             require(prefix + name in members and manifest.count(sha + "  " + name) == 1,
                     "Missing or mismatched approved server guide tool: " + name)
             pinned[name] = sha
+        if short:
+            short_rollout_guide.check_cli_help("uedt-server", members[prefix + "tools/uedt-server"], "print_help")
     return pinned
 
 
@@ -154,6 +158,11 @@ def check_guide(guide, records):
         require(match is not None and match[1] not in parsed, "Invalid or duplicate guide asset row.")
         parsed[match[1]] = (int(match[2]), match[3])
     require(parsed == records, "Guide asset table does not match the release files.")
+    if short_rollout_guide.TABLE_START in guide:
+        short_rollout_guide.check_short_guide(guide, {sha for _, sha in records.values()})
+        require(set(re.findall(r"\]\(#([^\s)]+)\)", guide)) <= anchors(guide),
+                "Guide contains an unresolved chapter link.")
+        return
     require(not re.search(r"<\s*여기에 입력\s*>", guide), "Guide contains an unresolved operator input.")
     require(re.findall(r"^## (\d+)\.", guide, re.M) == list("123456789"), "Guide chapter order differs.")
     check_layout(guide)
@@ -266,6 +275,11 @@ def rollout_changes(transfer_root, version, previous):
 
 def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None,
            previous_version=None):
+    if uses_short_guide(version):
+        require(previous_version is None, "1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.")
+        guide = short_rollout_guide.render(REPO, version, tag, commit, records, site)
+        check_guide(guide, records)
+        return guide
     previous_version = previous_server_version(
         PUBLIC_PREVIOUS_SERVER.get(version) if site is None and previous_version is None else previous_version,
         version, "--company-previous-server-version" if site is not None else "--previous-server-version")
@@ -453,7 +467,7 @@ $UedtSetup = @{{
             "{ throw '배치된 실행 파일 해시가 다릅니다.' }; Start-Process -FilePath $exe -ErrorAction Stop; "
             "$global:LASTEXITCODE = 0 } finally { $file.Dispose() }",
         ))
-    template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
+    template = (REPO / "packaging/company-rollout-legacy.md").read_text(encoding="utf-8")
     guide = format_guide(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template))
     if site is not None and PLACEHOLDER in guide:
         raise invalid("companyRolloutTemplate")
@@ -474,6 +488,10 @@ def overlaps(path, boundary):
     return path == boundary or boundary in path.parents or path in boundary.parents
 
 
+def uses_short_guide(version):
+    return tuple(map(int, version.split("."))) >= (1, 2, 3)
+
+
 def private_inputs(input_file, output, staging, public, build_roots, generated):
     if input_file is None and output is None and staging is None:
         return None, None
@@ -487,6 +505,8 @@ def private_inputs(input_file, output, staging, public, build_roots, generated):
         raise invalid("privateOutputDirectory")
     if any(overlaps(staging, boundary) for boundary in (*protected, output)):
         raise invalid("privateStagingDirectory")
+    if uses_short_guide(generated["server"]["version"]):
+        return short_rollout_guide.read_saved_values(input_file, unique_object), staging
     return load_site_values(input_file, ("server", "linux", "windows"), generated), staging
 
 
@@ -608,7 +628,9 @@ def main():
                 "--company-previous-server-version requires --site-values.")
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
-        hashes = server_tool_hashes(root / SERVER)
+        hashes = server_tool_hashes(root / SERVER, short=uses_short_guide(args.version))
+        if uses_short_guide(args.version):
+            short_rollout_guide.check_cli_help("uedt-linux", (REPO / "scripts/uedt-linux").read_bytes(), "cmd_help")
         linux_setup_members = linux_setup_inventory(root / "launcher-linux-x64.zip")
         linux_hashes = linux_update_hashes(root, args.version) if tuple(map(int, args.version.split("."))) >= (1, 2, 0) else None
         generated = {

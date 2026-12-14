@@ -29,7 +29,11 @@ if (!$Tag) { $Tag = "v$Version" }
 if ([bool]$SiteValuesPath -ne [bool]$PrivateOutputDirectory) {
     throw 'SiteValuesPath, PrivateOutputDirectory'
 }
-if ([bool]$SiteValuesPath -ne [bool]$CompanyPreviousServerVersion) {
+$shortGuide = [version]$Version -ge [version]'1.2.3'
+if ($shortGuide -and ($PreviousServerVersion -or $CompanyPreviousServerVersion)) {
+    throw '1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.'
+}
+if (!$shortGuide -and ([bool]$SiteValuesPath -ne [bool]$CompanyPreviousServerVersion)) {
     throw 'Supply CompanyPreviousServerVersion with SiteValuesPath.'
 }
 if ($SiteValuesPath -and ($SiteValuesPath -notmatch '^[A-Za-z]:[\\/]' -or
@@ -130,8 +134,11 @@ try {
         if (!(Test-Path -LiteralPath $privateParent -PathType Container) -or
             (Test-Path -LiteralPath $privateOutput)) { throw 'PrivateOutputDirectory' }
         $privateStaging = Join-Path $privateParent ('.uedt-private-' + [guid]::NewGuid().ToString('N'))
-        $render += @('--site-values', $SiteValuesPath, '--company-previous-server-version', $CompanyPreviousServerVersion,
+        $render += @('--site-values', $SiteValuesPath,
             '--private-output', $privateOutput, '--private-staging', $privateStaging)
+        if ($CompanyPreviousServerVersion) {
+            $render += @('--company-previous-server-version', $CompanyPreviousServerVersion)
+        }
     }
     Invoke-ReleaseTool python $render | Out-Host
     Invoke-ReleaseTool python @((Join-Path $repo 'tools/write-release-checksums.py'), $assets) | Out-Host
