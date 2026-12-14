@@ -958,21 +958,21 @@ def check_rollout_changes():
     assert "| 1.2.2 반영 |" in skipped and "활성 서버가 `1.2.0`" in skipped
 
 
-def check_next_release_version(base, commit, site):
+def check_next_release_version(base, commit):
     version = "1.3.0"
     root = base / "next-release"
     public, private = root / "public", root / "private"
     private.mkdir(parents=True)
     public.mkdir()
-    fixture(public, version)
+    fixture(public, version, short_update=True)
     values = base / "next-site.json"
     staging = base / "next-staging"
-    write_json(values, site)
+    write_json(values, {name: definition[1] for name, definition in guide.short_rollout_guide.VALUES.items()})
     args = [sys.executable, guide.__file__, str(public), version, commit,
-            "--tag", "fixture-next-release", "--previous-server-version", "1.2.1",
+            "--tag", "fixture-next-release",
             "--public-output", str(public)]
     subprocess.run([*args, "--site-values", str(values), "--private-output", str(base / "next-private"),
-                    "--private-staging", str(staging), "--company-previous-server-version", PREVIOUS], check=True)
+                    "--private-staging", str(staging)], check=True)
     name = guide.guide_name(version, private=True)
     shutil.copyfile(staging / name, private / name)
     write_json(root / "environment.json", {})
@@ -1054,15 +1054,25 @@ def check_first_server_update():
         version = "1.2.3"
         fixture(assets, version, short_update=True)
         records = guide.inventory(assets, version, COMMIT)
-        rendered = guide.render(version, "`fixture`", COMMIT, records,
-                                tool_hashes=guide.server_tool_hashes(assets / guide.SERVER),
-                                linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"))
+        try:
+            guide.server_tool_hashes(assets / guide.SERVER)
+        except ValueError as error:
+            assert "재조립 번들" in str(error)
+        else:
+            raise AssertionError("Modern server tool was accepted with the legacy bundle contract")
+        details = {}
+        tool_hashes = guide.server_tool_hashes(assets / guide.SERVER, short=True, help_details=details)
+        details["uedt-linux"] = guide.short_rollout_guide.check_cli_help(
+            "uedt-linux", (guide.REPO / "scripts/uedt-linux").read_bytes(), "cmd_help")
+        rendered = guide.render(version, "`fixture`", COMMIT, records, tool_hashes=tool_hashes,
+                                linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"),
+                                help_details=details)
         script = next(block for block in re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
                       if block.startswith("(A=ue-dt-server-rhel84.tar.gz;"))
         lines = script.splitlines()
         assert len(lines) == 8 and all(len(line) <= 100 for line in lines[1:])
         assert "S=" + records[guide.SERVER][1] + ";" in lines[0]
-        assert guide.FIRST_UPDATE_SHA not in rendered and "UEDT_BUNDLE_SHA256" not in script
+        assert "@SERVER_BUNDLE_SHA256@" not in rendered and "UEDT_BUNDLE_SHA256" not in script
 
 
 def main():
@@ -1272,7 +1282,7 @@ def main():
         assert [path.name for path in staging.iterdir()] == [private_name]
         assert all("여기에 입력" not in document for document in (public, private_guide)) and "fixture-pc2" in private_guide
         checksum = checksums.digest(assets / guide.WINDOWS_PORTABLE)
-        manual = (guide.REPO / "docs/operations/linux-commands.md").read_text(encoding="utf-8")
+        manual = (guide.REPO / "packaging/company-rollout-legacy-commands.md").read_text(encoding="utf-8")
         summary, = re.findall(r"<!-- rollout-linux-commands:start -->\n(.*?)\n<!-- rollout-linux-commands:end -->",
                               manual, re.S)
         manual_url = "https://github.com/YonghoKwon/UE-DT-LAUNCHER/blob/{}/docs/operations/linux-commands.md".format(COMMIT)
@@ -1398,7 +1408,7 @@ def main():
         assert encoded in private_guide and encoded not in public and "$(example)" not in private_guide
         checksums.write_manifest(assets)
         check_candidate(base, assets, private_guide)
-        check_next_release_version(base, COMMIT, site_values)
+        check_next_release_version(base, COMMIT)
         run("--verify-only")
         paired_args = ("--verify-only", "--site-values", site, "--private-output", private, "--private-staging", staging)
         run(*paired_args)
@@ -1455,5 +1465,301 @@ def main():
     print("PASS: public/private guide, quoting, tag gate, asset paths, tampering and missing assets")
 
 
+
+def short_guide_tests(base):
+    short = guide.short_rollout_guide
+    base = base.resolve()
+    root = base / "short-assets"
+    root.mkdir()
+    fixture(root, "1.2.3", short_update=True)
+    records = guide.inventory(root, "1.2.3", COMMIT)
+    command = [sys.executable, "-B", str(guide.REPO / "tools/render-company-rollout.py"),
+               str(root), "1.2.3", COMMIT, "--tag", "v1.2.3", "--public-output", str(root)]
+    subprocess.run(command, check=True)
+    public_path = root / guide.guide_name("1.2.3")
+    public = public_path.read_text(encoding="utf-8")
+    help_sources = {
+        "uedt-server": (guide.REPO / "packaging/linux/dt-setup/tools/uedt-server", "print_help"),
+        "uedt-linux": (guide.REPO / "scripts/uedt-linux", "cmd_help"),
+    }
+    details = {name: short.check_cli_help(name, path.read_bytes(), func)
+               for name, (path, func) in help_sources.items()}
+    short.verify_detailed_help(public, details)
+    if os.name != "nt":
+        verify_live_help(help_sources, details)
+    checksums.write_manifest(root)
+    names = subprocess.check_output([*command, "--list-release-assets"], encoding="utf-8").splitlines()
+    assert len(names) == 17 and set(names) == {entry.name for entry in root.iterdir()}
+
+    run = "./UeDtLauncher run --no-launch"
+    marker = "### 1/1 런처 업데이트"
+    normal = "정상 화면 · `OK active=1.2.3 doctor=ok log=...`"
+    mutations = [
+        (marker, marker + " [선택]", "번호에 제거·복구·선택"),
+        ("### 1/4 번들 준비", "### 1/4 [제거] 번들 준비", "번호에 제거·복구·선택"),
+        ("### 1/4 번들 준비", "### 1/4 [복구] 번들 준비", "번호에 제거·복구·선택"),
+        (run, "~/bin/uedt-linux uninstall", "업데이트에 제거 또는 복구 명령"),
+        (run, "~/bin/uedt-server rollback", "업데이트에 제거 또는 복구 명령"),
+        ("### 2/5 접수", "### 3/5 접수", "단계 번호"),
+        ("### 2/5 접수", "### 2/6 접수", "단계 번호"),
+        (short.END, "", "끝 표시"),
+        ("[장비 · 계정] FTP에서 패키징 서버", "FTP에서 패키징 서버", "장비 · 계정"),
+        ("[장비 · 계정] 패키징 서버 · `demo-server-user`\n", "", "장비 · 계정"),
+        (normal, "", "정상 화면"),
+        ("~/bin/uedt-server init verify --version 1.2.3\n",
+         "\n".join(["true"] * 10) + "\n~/bin/uedt-server init verify --version 1.2.3\n",
+         "블록 10줄"),
+        ("~/bin/uedt-server init verify", "echo " + "x " * 50, "한 줄 100자"),
+        ("~/bin/uedt-server init verify", "echo " + "x" * 101, "한 줄 100자"),
+        ("~/bin/uedt-server init verify", "base64 -d input", "금지된 묶음"),
+        ("~/bin/uedt-server init verify --version 1.2.3", "base64 < file", "금지된 묶음"),
+        ("~/bin/uedt-server init verify --version 1.2.3", "~/bin/uedt-server \\\n  rollback", "10장 전용"),
+        ("~/bin/uedt-server init verify --version 1.2.3", "~/bin/uedt-server > file rollback", "10장 전용"),
+        ("~/bin/uedt-server init verify", "previous_version=1.2.2", "직전 버전 고정 값"),
+        ("~/bin/uedt-server init verify", "uedt-server verify --version 1.2.2", "직전 버전 고정 값"),
+        ("~/bin/uedt-server init verify", "jq . input.json", "금지된 묶음"),
+        ("(#chapter-1)", "(#없는-제목)", "목차 링크"),
+        ('<a id="toc"></a>', '<a id="chapter-1"></a>', "앵커 중복"),
+        ('<a id="step-2-1"></a>', '<a id="missing"></a>', "이동 링크에 앵커 없음"),
+        (short.chapter_navigation(1), "이동 없음", "목차 이동 링크"),
+        ("## 2. 패키징 서버 처음 설치", "## 2. 패키징 서버 신규", "목차 링크"),
+        ("| `disk status` |", "| `not-listed` |", "명령 표 불일치"),
+        ("--keep", "--keeps", "옵션 표 불일치"),
+        ("umask 077; d='staging launcher-update-state launcher-versions staging/launcher'; for p in $d; do",
+         "true\numask 077; d='staging launcher-update-state launcher-versions staging/launcher'; for p in $d; do",
+         "블록 15줄"),
+        ("printf '런처 폴더: %s\\n설정 파일: %s\\n권한을 바꿀 폴더:\\n' \"$r\" \"$c\"",
+         "printf '%s' '" + records[guide.SERVER][1] + " " + "x" * 32 + "'", "한 줄 100자"),
+        ("--env <환경>  기본 prod", "--environment <환경>  기본 prod", "실제 도움말 명령·옵션"),
+        ("> **하면 안 되는 때** · 운영 책임자가 서버 복구를 승인하지 않았으면 실행하지 마세요.",
+         "> **하면 안 되는 때** · 운영 책임자가 앱 복구를 승인하지 않았으면 실행하지 마세요.", "경고 위치·내용"),
+        ("### [제거] Linux\n\n> **하면 안 되는 때** · 업데이트 중이거나 이 Linux PC에서 런처를 계속 쓸 때는 실행하지 마세요.",
+         "### [제거] Linux", "경고 위치·내용"),
+        (short.TOC_LINK + '\n\n<a id="step-1-2"', '누락\n\n<a id="step-1-2"', "단계 목차 이동 링크"),
+        ("```bash\n~/bin/uedt-server init verify --version 1.2.3\n```\n\n", "", "필수 단계 실행 블록"),
+        ("### [선택] Linux 런처 명령", "### [선택] Linux 명령", "장비별 명령 표"),
+    ]
+    for before, after, diagnostic in mutations:
+        if before.startswith("### "):
+            before = before.replace("### ", "### ▸ ", 1)
+            after = after.replace("### ", "### ▸ ", 1)
+        assert before in public
+        damaged = public.replace(before, after, 1)
+        if before.startswith("### "):
+            _, toc, _ = short.marked(damaged, short.CONTENTS_START, short.CONTENTS_END)
+            damaged = damaged.replace(toc, short.contents(damaged), 1)
+        try:
+            guide.check_guide(damaged, records, details)
+        except ValueError as error:
+            assert diagnostic in str(error), (before, diagnostic, str(error))
+        else:
+            raise AssertionError("Invalid guide passed: " + diagnostic)
+    _, toc, _ = short.marked(public, short.CONTENTS_START, short.CONTENTS_END)
+    unchecked_help = public.replace("### ▸ [선택] Linux 런처 명령", "### ▸ [선택] Linux 명령", 1)
+    unchecked_help = unchecked_help.replace("| `disk status` |", "| `missing` |", 1)
+    unchecked_help = unchecked_help.replace(toc, short.contents(unchecked_help), 1)
+    try:
+        guide.check_guide(unchecked_help, records)
+    except ValueError as error:
+        assert "장비별 명령 표" in str(error), error
+    else:
+        raise AssertionError("Renamed command table bypassed command validation")
+    if os.name != "nt":
+        for block in short.FENCE.finditer(public):
+            if block[2] == "bash":
+                subprocess.run(["bash", "-n", "-c", block[3]], check=True)
+
+    gui = guide.REPO / "src/UeDtLauncher/Gui"
+    sources = {
+        "MainWindowWindowsFirstLaunch.cs": ("프로필 파일 선택", "등록 계속", "기본 런처 다시 확인", "바로가기 만들기"),
+        "MainWindowEnrollment.cs": ("등록 요청 만들기", "공개 요청 파일 만들기", "폴더 열기",
+                                    "전달 후 등록 확인", "등록 다시 확인", "서버 거절 결과 입력"),
+        "MainWindowLauncherUpdateCheck.cs": ("업데이트 확인", "신규 설치 · 기본 런처 확인", "온라인 연결 · 성공"),
+    }
+    windows = public.split("## 5.", 1)[1].split("## 7.", 1)[0]
+    for filename, labels in sources.items():
+        source = (gui / filename).read_text(encoding="utf-8")
+        for label in labels:
+            assert f'"{label}"' in source and f"**{label}**" in windows, label
+
+    values = {name: item[1] for name, item in short.VALUES.items()}
+    values.update({"서버 계정": "rollback", "Linux 계정": "testlinux",
+                   "Linux 런처 폴더": "/home/testlinux/긴 경로/런처 폴더/" + "a" * 34,
+                   "Linux 설정 파일": "/home/testlinux/긴 별도 설정 경로/" + "b" * 35 + ".json",
+                   "서버 주소": "192.0.2.55", "서명 키 이름": "test-key",
+                   "공용 PC 계정": r"TEST\테스트 사용자", "공용 PC 폴더": r"E:\런처 폴더"})
+    private = base / "short-private"
+    staging = base / "short-staging"
+    site = base / "short-site.json"
+    write_json(site, values)
+    args = [*command, "--site-values", str(site), "--private-output", str(private), "--private-staging", str(staging)]
+    # Use a fresh output for the same release inputs, excluding the generated guide and checksum.
+    other = base / "build" / "short-private-assets"
+    shutil.copytree(root, other, ignore=shutil.ignore_patterns(public_path.name, guide.SUMS))
+    args[3] = str(other)
+    args[9] = str(other)
+    subprocess.run(args, check=True)
+    company = (staging / guide.guide_name("1.2.3", private=True)).read_bytes()
+    expected = short.render_company(public, values).encode("utf-8")
+    assert company == expected
+    assert "su - rollback" in expected.decode("utf-8") and "su - rollback" not in public
+    for name in ("Linux 계정", "서버 주소", "서명 키 이름", "공용 PC 폴더"):
+        assert values[name] not in public
+    if os.name == "nt":
+        check_windows_converter(base, public, values, expected)
+        check_windows_approval_paste(base, root, public)
+    evidence = os.environ.get("UEDT_SHORT_GUIDE_SAMPLE")
+    if evidence:
+        Path(evidence).write_bytes(public.encode("utf-8"))
+    print(f"PASS: 1.2.3 guide, {len(mutations) + 1} rejected documents, 17 assets, GUI strings and private rendering")
+
+
+def verify_live_help(sources, details):
+    for program, (source, _) in sources.items():
+        def invoke(*args):
+            return subprocess.check_output([sys.executable, "-B", str(source), *args], encoding="utf-8")
+
+        flags, options, results = details[program]
+        for flag in flags:
+            assert invoke(flag) == invoke("help")
+        for command, success in results.items():
+            argv = command.split()
+            output = invoke("help", *argv)
+            assert output == invoke(*argv, "-help")
+            assert output.splitlines()[0] == f"{program} {command}"
+            actual_options = output.split("\n옵션\n", 1)[1].split("\n\n예시\n", 1)[0].splitlines()
+            expected = [*options.get("등록 공통", []), *options[command]]
+            assert [line.strip() for line in actual_options] == (expected or ["없음"]), (program, command)
+            expected_result = (success,) if isinstance(success, str) else success
+            actual_result = output.split("\n정상 결과 · ", 1)[1].splitlines()
+            assert [line.strip() for line in actual_result] == [line.strip() for line in expected_result]
+
+
+def check_windows_approval_paste(base, assets, public):
+    folder = base / "approval-paste"
+    folder.mkdir()
+    for name in ("prepare-launcher-folder.ps1", "launcher-win-x64.zip"):
+        shutil.copyfile(assets / name, folder / name)
+    blocks = [match[3] for match in guide.short_rollout_guide.FENCE.finditer(public)
+              if match[2] == "powershell"]
+    for key, needle in (("zip", "Get-FileHash -LiteralPath .\\launcher-win-x64.zip"), ("tool", "$uedtPrep = $null"),
+                        ("admin", "& $uedtPrep -LauncherFolder $folder -RunAsAccount $account\n"),
+                        ("start", "-RunAsAccount $account -Start")):
+        block, = [body for body in blocks if needle in body]
+        (folder / (key + ".ps1")).write_text(block, encoding="utf-8-sig")
+    driver = folder / "check.ps1"
+    driver.write_text(r"""
+$ErrorActionPreference = 'Stop'
+function Inspect-Block($name, $statements) {
+    if (!$statements) {
+        try { . ".\$name.ps1" } catch { 'REJECT: ' + $_.Exception.Message }
+    } else {
+        $tokens = $null
+        $errors = $null
+        $content = Get-Content -Raw -LiteralPath "$name.ps1"
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($content, [ref]$tokens, [ref]$errors)
+        if ($errors) { throw "Invalid block: $name" }
+        foreach ($statement in $ast.EndBlock.Statements) {
+            try { . ([scriptblock]::Create($statement.Extent.Text)) } catch { 'REJECT: ' + $_.Exception.Message }
+        }
+    }
+}
+foreach ($statements in $false, $true) {
+    $out = @(. Inspect-Block tool $statements)
+    if ('OK' -cnotin $out -or $uedtPrep -isnot [scriptblock]) { throw 'Expected approved script' }
+    if ('OK' -cnotin @(. Inspect-Block zip $statements)) { throw 'Expected approved ZIP' }
+}
+Move-Item -LiteralPath 'prepare-launcher-folder.ps1' -Destination 'approved.ps1'
+Move-Item -LiteralPath 'launcher-win-x64.zip' -Destination 'approved.zip'
+foreach ($inputKind in 'missing', 'tampered') {
+    if ($inputKind -eq 'tampered') { Set-Content -LiteralPath 'prepare-launcher-folder.ps1' -Value '42' }
+    foreach ($statements in $false, $true) {
+        $uedtPrep = { 'STALE' }
+        $out = @(. Inspect-Block tool $statements)
+        if ($uedtPrep -or $out -ccontains 'OK' -or ($out -join "`n") -notmatch 'REJECT:') {
+            throw 'Tool failure was not closed'
+        }
+        if ('OK' -cin @(. Inspect-Block zip $statements)) { throw 'Missing ZIP reported OK' }
+        foreach ($name in 'admin','start') {
+            $out = @(. Inspect-Block $name $statements)
+            if (($out -join "`n") -notmatch '먼저 준비 도구의 SHA-256을 대조하고 OK를 확인하세요.') {
+                throw "Missing verification guard: $name"
+            }
+        }
+    }
+}
+""", encoding="utf-8-sig")
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+                   cwd=folder, check=True, timeout=30)
+    print("PASS: PowerShell file and statement paste, valid/missing/tampered SHA and guarded execution")
+
+
+def check_windows_converter(base, public, values, expected):
+    folder = base / "converter"
+    folder.mkdir()
+    source = folder / "UPDATE-GUIDE-1.2.3.md"
+    env = dict(os.environ, LOCALAPPDATA=str(folder / "local"))
+    store = Path(env["LOCALAPPDATA"]) / "UE-DT-Launcher/CompanyRollout"
+    saved = store / "site-values.json"
+    result = store / "COMPANY-UPDATE-1.2.3.md"
+    converter = guide.REPO / "tools/Convert-CompanyRollout.ps1"
+
+    def convert(document, answer="", success=True, filename=None):
+        entry = source if filename is None else source.with_name(filename)
+        entry.write_text(document, encoding="utf-8", newline="\n")
+        process = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(converter), "-Guide", str(entry)],
+                                 input=answer.encode("ascii"), env=env, capture_output=True, timeout=30)
+        assert (process.returncode == 0) == success, process
+        assert entry.read_text(encoding="utf-8") == document
+
+    def filled(candidate):
+        _, table, _ = guide.short_rollout_guide.marked(
+            public, guide.short_rollout_guide.TABLE_START, guide.short_rollout_guide.TABLE_END)
+        return public.replace(table, guide.short_rollout_guide.value_table(candidate).split("\n", 1)[1]
+                              .rsplit("\n", 1)[0], 1)
+
+    convert(public, success=False)
+    assert not store.exists()
+    for key, invalid in (("Linux 런처 폴더", "../bad"), ("서버 주소", "192.0.2.999"),
+                         ("서버 포트", "99999"), ("서버 계정", "a;id"),
+                         ("공용 PC 폴더", r"D:\경로$(whoami)"), ("공용 PC 계정", "a|b"),
+                         ("Linux 새 PC 이름", "pc."), ("Linux 새 PC 이름", "x" * 61),
+                         ("Linux 새 PC 이름", "demo-linux-pc")):
+        convert(filled(dict(values, **{key: invalid})), success=False)
+        assert not store.exists()
+    convert(filled(values), success=False, filename="UPDATE-GUIDE-1.2.4.md")
+    assert not store.exists()
+    convert(filled(values).replace("### ▸ 1/1 런처 업데이트", "### ▸ 1/1 [제거] 런처 업데이트"), success=False)
+    assert not store.exists()
+    convert(filled(values))
+    assert result.read_bytes() == expected
+    assert json.loads(saved.read_text(encoding="utf-8")) == values
+    replace = dict(values, **{"서버 계정": "new-ops"})
+    convert(filled(replace), "n\n")
+    assert result.read_bytes() == expected
+    assert json.loads(saved.read_text(encoding="utf-8")) == values
+    convert(filled(replace), "y\n")
+    changed = guide.short_rollout_guide.render_company(public, replace).encode("utf-8")
+    assert result.read_bytes() == changed
+    convert(public, "y\n")
+    assert result.read_bytes() == changed
+    assert json.loads(saved.read_text(encoding="utf-8")) == replace
+    partial = filled({"Linux 계정": "newlinux"})
+    convert(partial, "n\n")
+    assert result.read_bytes() == changed and json.loads(saved.read_text(encoding="utf-8")) == replace
+    convert(partial, "y\n")
+    partial_values = dict(replace, **{"Linux 계정": "newlinux"})
+    assert result.read_bytes() == guide.short_rollout_guide.render_company(public, partial_values).encode("utf-8")
+    old_result = result.with_suffix(".old")
+    result.rename(old_result)
+    result.mkdir()
+    convert(filled(values), "y\n", success=False)
+    assert json.loads(saved.read_text(encoding="utf-8")) == partial_values
+    print("PASS: Windows PowerShell 5.1 converter, version/name rejection, long paths, reuse and save failure")
+
+
 if __name__ == "__main__":
     main()
+    with tempfile.TemporaryDirectory() as temporary:
+        short_guide_tests(Path(temporary))

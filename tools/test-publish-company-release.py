@@ -23,9 +23,8 @@ checksums = import_module("write-release-checksums")
 candidate_tool = import_module("company-release-candidate")
 rollout_test = import_module("test-company-rollout-guide")
 
-VERSION = "1.2.2"
-PREVIOUS = "1.2.1"
-TAG = "v1.2.2-test"
+VERSION = "1.2.3"
+TAG = "v1.2.3-test"
 REPOSITORY = "example-org/ue-dt-launcher"
 
 
@@ -148,6 +147,7 @@ FAKE_GH_SCRIPT = textwrap.dedent(
     if len(args) >= 2 and args[0] == "release":
         sub = args[1]
         if sub == "create":
+            state["release"]["body"] = Path(args[args.index("--notes-file") + 1]).read_text(encoding="utf-8")
             state["create_count"] += 1
             state["phase"] = "after_create"
             save()
@@ -195,7 +195,7 @@ def build_candidate(base: Path, commit: str):
     public.mkdir(parents=True)
     private.mkdir(parents=True)
     rollout_test.COMMIT = commit
-    rollout_test.fixture(public, VERSION)
+    rollout_test.fixture(public, VERSION, short_update=True)
     subprocess.run(
         [
             sys.executable,
@@ -205,15 +205,17 @@ def build_candidate(base: Path, commit: str):
             commit,
             "--tag",
             TAG,
-            "--previous-server-version",
-            PREVIOUS,
             "--public-output",
             str(public),
         ],
         check=True,
     )
     checksums.write_manifest(public)
-    shutil.copyfile(public / guide.guide_name(VERSION), private / guide.guide_name(VERSION, private=True))
+    short = guide.short_rollout_guide
+    public_doc = (public / guide.guide_name(VERSION)).read_text(encoding="utf-8")
+    values = {name: item[1] for name, item in short.VALUES.items()}
+    (private / guide.guide_name(VERSION, private=True)).write_text(
+        short.render_company(public_doc, values), encoding="utf-8", newline="\n")
     (root / "environment.json").write_text(json.dumps({"sourceCommit": commit}), encoding="utf-8")
     approved_sha = candidate_tool.record_candidate(root, VERSION, commit)
     names = candidate_tool.verify(root, approved_sha)
@@ -245,19 +247,24 @@ def run_case(pwsh: str, base: Path, candidate: Path, commit: str, approved_sha: 
     case_dir = base / f"case-{mode}"
     case_dir.mkdir(parents=True)
     notes = case_dir / "notes.md"
-    notes.write_text("Synthetic release notes.\n", encoding="utf-8", newline="\n")
+    notes_body = "Synthetic release notes.\n"
+    if mode in {"private_notes", "filled_notes"}:
+        notes_body = (candidate / "private" / guide.guide_name(VERSION, private=True)).read_text(encoding="utf-8")
+        if mode == "filled_notes":
+            notes_body = notes_body.replace(guide.short_rollout_guide.PRIVATE_NOTICE, "")
+    notes.write_text(notes_body, encoding="utf-8", newline="\n")
     download = case_dir / "download"
     state_path = case_dir / "state.json"
     release_body = f"Synthetic release notes.\n\nApproved candidate.json SHA-256: {approved_sha}\n"
     state = {
         "mode": mode,
-        "phase": "initial",
+        "phase": "existing" if mode == "body_changed" else "initial",
         "tag": TAG,
         "commit": commit,
         "repository": REPOSITORY,
         "public_dir": str(candidate / "public"),
         "hashes": hashes,
-        "tag_created": False,
+        "tag_created": mode == "body_changed",
         "create_count": 0,
         "upload_count": 0,
         "edit_count": 0,
@@ -297,8 +304,6 @@ def run_case(pwsh: str, base: Path, candidate: Path, commit: str, approved_sha: 
         VERSION,
         "-Tag",
         TAG,
-        "-PreviousServerVersion",
-        PREVIOUS,
         "-ApprovedCommit",
         commit,
         "-ApprovedCandidateSha256",
@@ -340,6 +345,7 @@ def main():
         assert st["upload_count"] == 1, st
         assert st["edit_count"] == 0, st
         assert st["after_create_list_calls"] == 4, st
+        assert f"https://github.com/{REPOSITORY}/blob/{commit}/tools/Convert-CompanyRollout.ps1" in st["release"]["body"]
         print(f"PASS two_empty_then_ok ({elapsed:.1f}s, list_calls={st['after_create_list_calls']})")
 
         # 2. Upload lag: two partial asset lists + two empty release lists after upload, then success
@@ -393,7 +399,19 @@ def main():
             assert st["assets"][0]["name"] in combined and mismatch in combined, combined
             print(f"PASS {mode} ({elapsed:.1f}s, asset_calls=1, no further calls)")
 
-    print("PASS: all 7 publish-company-release mock retry tests passed.")
+        for mode, diagnostic in (("private_notes", "회사용 가이드"), ("filled_notes", "회사 값이 있는 가이드"),
+                                 ("body_changed", "본문 또는 변환 도구 링크")):
+            res, _, st = run_case(args.pwsh, base, candidate, commit, approved_sha, hashes, mode)
+            assert res.returncode != 0 and diagnostic in res.stderr, res
+            assert (st["create_count"], st["upload_count"], st["edit_count"]) == (0, 0, 0), st
+            if mode != "body_changed":
+                assert not st["calls"], st
+        extra = candidate / "public" / guide.guide_name(VERSION, private=True)
+        shutil.copyfile(candidate / "private" / extra.name, extra)
+        res, _, st = run_case(args.pwsh, base, candidate, commit, approved_sha, hashes, "private_asset")
+        assert res.returncode != 0 and not st["calls"], (res, st)
+
+    print("PASS: 7 publish retries and 4 private content/body guards (1.2.3).")
     return 0
 
 

@@ -29,6 +29,10 @@ if (!$Tag) { $Tag = "v$Version" }
 if ([bool]$SiteValuesPath -ne [bool]$PrivateOutputDirectory) {
     throw 'SiteValuesPath, PrivateOutputDirectory'
 }
+$shortGuide = [version]$Version -ge [version]'1.2.3'
+if ($shortGuide -and ($PreviousServerVersion -or $CompanyPreviousServerVersion)) {
+    throw '1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.'
+}
 if ($CompanyPreviousServerVersion -and -not $SiteValuesPath) {
     throw 'CompanyPreviousServerVersion requires SiteValuesPath.'
 }

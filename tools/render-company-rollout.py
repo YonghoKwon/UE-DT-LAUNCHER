@@ -22,6 +22,7 @@ from ci_text import configure_console
 from markdown_anchors import anchors
 from markdown_shell_blocks import shell_block_errors
 from rollout_guide_layout import check_layout, format_guide
+import short_rollout_guide
 
 configure_console()
 REPO = Path(__file__).resolve().parents[1]
@@ -44,7 +45,6 @@ TEMPLATE_FIELD = re.compile(r"\{\{([A-Z_]+)\}\}")
 SERVER_TOOLS = ("operator-error.sh", "operator_error.py", "rollout-guide.py", "rollout-package.py",
                 "site_values.py", "update-site.py")
 SERVER_UPDATE_TOOL = "tools/uedt-server"
-FIRST_UPDATE_SHA = "@SERVER_BUNDLE_SHA256@"
 PACKAGE_STAGES = ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback")
 PUBLIC_PREVIOUS_SERVER = {"1.2.0": "1.1.7", "1.2.1": "1.2.0"}
 
@@ -64,7 +64,7 @@ def read_json(value):
 
 
 def linux_commands_summary(server, linux):
-    manual = (REPO / "docs/operations/linux-commands.md").read_text(encoding="utf-8")
+    manual = (REPO / "packaging/company-rollout-legacy-commands.md").read_text(encoding="utf-8")
     start = "<!-- rollout-linux-commands:start -->\n"
     end = "\n<!-- rollout-linux-commands:end -->"
     require(manual.count(start) == manual.count(end) == 1, "Linux command summary markers are missing or duplicated.")
@@ -126,44 +126,35 @@ def inventory(root, version, commit):
     return records
 
 
-def server_tool_hashes(path):
+def server_tool_hashes(path, short=False, help_details=None):
     prefix = SERVER.removesuffix(".tar.gz") + "/"
+    names = (*SERVER_TOOLS, SERVER_UPDATE_TOOL) if short else SERVER_TOOLS
     with tarfile.TarFile.gzopen(str(path), "r") as bundle:
         members = {}
         for member in bundle:
-            if member.name in {prefix + name for name in (*SERVER_TOOLS, SERVER_UPDATE_TOOL, "SHA256SUMS")}:
+            require(short or member.name != prefix + SERVER_UPDATE_TOOL,
+                    "1.2.2 이하 가이드에는 새 uedt-server 도구가 든 재조립 번들을 사용할 수 없습니다.")
+            if member.name in {prefix + name for name in (*names, "SHA256SUMS")}:
                 require(member.name not in members and member.isfile() and 0 < member.size <= 1024 * 1024,
                         "Invalid server guide tool member: " + member.name)
                 members[member.name] = bundle.extractfile(member).read()
         manifest_bytes = members.get(prefix + "SHA256SUMS", b"")
         manifest = manifest_bytes.decode("ascii").splitlines()
         pinned = {"SHA256SUMS": hashlib.sha256(manifest_bytes).hexdigest()}
-        approved_tools = (*SERVER_TOOLS, SERVER_UPDATE_TOOL) if prefix + SERVER_UPDATE_TOOL in members else SERVER_TOOLS
-        for name in approved_tools:
+        for name in names:
             sha = hashlib.sha256(members.get(prefix + name, b"")).hexdigest()
             require(prefix + name in members and manifest.count(sha + "  " + name) == 1,
                     "Missing or mismatched approved server guide tool: " + name)
             pinned[name] = sha
+        if short:
+            details = short_rollout_guide.check_cli_help("uedt-server", members[prefix + SERVER_UPDATE_TOOL], "print_help")
+            if help_details is not None:
+                help_details["uedt-server"] = details
     return pinned
 
 
-def first_server_update(server_sha, tool_hashes):
-    if SERVER_UPDATE_TOOL not in tool_hashes:
-        return ""
-    template = (REPO / "packaging/linux/dt-setup/first-update-server.sh").read_text(encoding="utf-8")
-    require(re.fullmatch(r"[a-f0-9]{64}", server_sha) and template.count(FIRST_UPDATE_SHA) == 1,
-            "Invalid first server update SHA-256 or template.")
-    return (
-        "**기존 1.2.0 이상 서버에서 짧은 명령으로 처음 반영**\n\n"
-        "패키징 서버의 운영 계정으로 로그인하세요. 서버 번들과 체크섬, 두 OS의 런처 ZIP과 "
-        "release.json까지 6개를 모두 `~/uedt-upload`에 올린 경우 아래 블록으로 반영할 수 있습니다.\n\n"
-        "```bash\n" + template.replace(FIRST_UPDATE_SHA, server_sha).rstrip() + "\n```\n\n"
-        "이 블록으로 반영한 뒤에는 `~/bin/uedt-server verify`로 확인하고, "
-        "복구가 필요하면 `~/bin/uedt-server rollback`을 실행하세요.\n\n"
-    )
 
-
-def check_guide(guide, records):
+def check_guide(guide, records, help_details=None):
     tables = TABLE.findall(guide)
     require(len(tables) == 1 and not re.search(r"\{\{[A-Z_]+\}\}", guide), "Invalid guide table or unresolved field.")
     rows = tables[0].splitlines()
@@ -174,6 +165,13 @@ def check_guide(guide, records):
         require(match is not None and match[1] not in parsed, "Invalid or duplicate guide asset row.")
         parsed[match[1]] = (int(match[2]), match[3])
     require(parsed == records, "Guide asset table does not match the release files.")
+    if short_rollout_guide.TABLE_START in guide:
+        short_rollout_guide.check_short_guide(guide, {sha for _, sha in records.values()})
+        if help_details is not None:
+            short_rollout_guide.verify_detailed_help(guide, help_details)
+        require(set(re.findall(r"\]\(#([^\s)]+)\)", guide)) <= anchors(guide),
+                "Guide contains an unresolved chapter link.")
+        return
     require(not re.search(r"<\s*여기에 입력\s*>", guide), "Guide contains an unresolved operator input.")
     require(re.findall(r"^## (\d+)\.", guide, re.M) == list("123456789"), "Guide chapter order differs.")
     check_layout(guide)
@@ -285,7 +283,12 @@ def rollout_changes(transfer_root, version, previous):
 
 
 def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup_members, linux_hashes=None,
-           previous_version=None):
+           previous_version=None, help_details=None):
+    if uses_short_guide(version):
+        require(previous_version is None, "1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.")
+        guide = short_rollout_guide.render(REPO, version, tag, commit, records, site, help_details)
+        check_guide(guide, records, help_details)
+        return guide
     default_previous = PUBLIC_PREVIOUS_SERVER.get(version, "1.2.0")
     if site is None:
         previous_version = previous_server_version(
@@ -394,9 +397,6 @@ $UedtSetup = @{{
         "EXAMPLE_NOTE": ("등록에 사용한 계정으로 해당 장비의 블록을 실행하세요." if site else
                          "계정·경로는 공개 예시입니다. 값 블록에서 실제 장비의 절대 경로를 지정하세요."),
         "SERVER_INBOX": inbox, "APPROVED_ARCHIVE": escape(approved_archive), "SERVER_SHA": server_sha,
-        "SERVER_UPLOAD_HINT": ("단계별 반영 절차를 따르고 이미 홈에 6개를 올렸다면 홈 파일을 보관하고 "
-                               "런처 4개를 표의 전용 폴더에도 전송하세요." if SERVER_UPDATE_TOOL in tool_hashes else
-                               "이미 홈에 6개를 올렸다면 홈 파일을 보관하고 런처 4개를 표의 전용 폴더에 전송하세요."),
         "SERVER_FTP_HOME": escape("/home/" + server + "/uedt-upload") if site else "~/uedt-upload",
         "TRANSFER_ROOT": transfer_display, "FTP_INBOX_VALUE": shlex.quote(transfer_root),
         "STAGE_LAUNCHERS": server_step("stage-launchers", '"${ftp_inbox:-}" ' + " ".join(update_files)),
@@ -486,8 +486,7 @@ $UedtSetup = @{{
             "{ throw '배치된 실행 파일 해시가 다릅니다.' }; Start-Process -FilePath $exe -ErrorAction Stop; "
             "$global:LASTEXITCODE = 0 } finally { $file.Dispose() }",
         ))
-    template = (REPO / "packaging/company-rollout.md").read_text(encoding="utf-8")
-    template = template.replace("{{FIRST_SERVER_UPDATE}}\n", first_server_update(server_sha, tool_hashes))
+    template = (REPO / "packaging/company-rollout-legacy.md").read_text(encoding="utf-8")
     guide = format_guide(TEMPLATE_FIELD.sub(lambda m: substitutions[m[1]], template))
     if site is not None and PLACEHOLDER in guide:
         raise invalid("companyRolloutTemplate")
@@ -508,6 +507,10 @@ def overlaps(path, boundary):
     return path == boundary or boundary in path.parents or path in boundary.parents
 
 
+def uses_short_guide(version):
+    return tuple(map(int, version.split("."))) >= (1, 2, 3)
+
+
 def private_inputs(input_file, output, staging, public, build_roots, generated):
     if input_file is None and output is None and staging is None:
         return None, None
@@ -521,6 +524,8 @@ def private_inputs(input_file, output, staging, public, build_roots, generated):
         raise invalid("privateOutputDirectory")
     if any(overlaps(staging, boundary) for boundary in (*protected, output)):
         raise invalid("privateStagingDirectory")
+    if uses_short_guide(generated["server"]["version"]):
+        return short_rollout_guide.read_saved_values(input_file, unique_object), staging
     return load_site_values(input_file, ("server", "linux", "windows"), generated), staging
 
 
@@ -642,7 +647,11 @@ def main():
                 "--company-previous-server-version requires --site-values.")
         label = tag_label(args.tag, args.commit, args.require_tag)
         records = inventory(root, args.version, args.commit)
-        hashes = server_tool_hashes(root / SERVER)
+        help_details = {}
+        hashes = server_tool_hashes(root / SERVER, short=uses_short_guide(args.version), help_details=help_details)
+        if uses_short_guide(args.version):
+            help_details["uedt-linux"] = short_rollout_guide.check_cli_help(
+                "uedt-linux", (REPO / "scripts/uedt-linux").read_bytes(), "cmd_help")
         linux_setup_members = linux_setup_inventory(root / "launcher-linux-x64.zip")
         linux_hashes = linux_update_hashes(root, args.version) if tuple(map(int, args.version.split("."))) >= (1, 2, 0) else None
         generated = {
@@ -654,7 +663,8 @@ def main():
         site, staging = private_inputs(args.site_values, args.private_output, args.private_staging,
                                        args.public_output.resolve(),
                                        (args.assets.absolute().parent.resolve(), root.parent), generated)
-        build_tools = dict(tool_hashes=hashes, linux_hashes=linux_hashes, linux_setup_members=linux_setup_members)
+        build_tools = dict(tool_hashes=hashes, linux_hashes=linux_hashes, linux_setup_members=linux_setup_members,
+                           help_details=help_details)
         public = render(args.version, label, args.commit, records,
                         previous_version=args.previous_server_version, **build_tools)
         private = render(args.version, label, args.commit, records, site,
@@ -665,7 +675,7 @@ def main():
             require(all((root / name).is_file() and (root / name).resolve(strict=True) == root / name
                         for name in (public_name, SUMS)), "Expected regular guide and checksum files.")
             existing = (root / public_name).read_text(encoding="utf-8")
-            check_guide(existing, records)
+            check_guide(existing, records, help_details)
             # A guide generated before its tag existed keeps the truthful 예정 태그 label.
             allowed = (public, render(args.version, "`{}` (예정 태그)".format(args.tag), args.commit, records,
                                       previous_version=args.previous_server_version, **build_tools))

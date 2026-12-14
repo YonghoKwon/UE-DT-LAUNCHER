@@ -66,7 +66,7 @@ files = sorted(root / name for name in managed)
 files += sorted(docs.rglob("*.md"))
 files += sorted((root / "tools").rglob("*.md"))
 files.append(root / "packaging/company-rollout.md")
-rollout_template = files[-1].read_text(encoding="utf-8")
+rollout_template = (root / "packaging/company-rollout-legacy.md").read_text(encoding="utf-8")
 assert rollout_template.count(CONTENTS) == 1
 check_layout(format_guide(rollout_template))
 

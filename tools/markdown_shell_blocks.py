@@ -41,6 +41,12 @@ SUBSHELL_RUN = re.compile(
     r'^\s*"\$launcher" run --no-launch --config "\$config" '
     r'(?:(?:2>&1|2>>"\$log") \| tee -a -- "\$log"|</dev/null >>"\$log" 2>&1)$'
 )
+GUARDED_LINUX_UPDATE = re.compile(
+    r"^\(cd '[^'\n]+' &&\nc='[^'\n]+' &&\n"
+    r'\./UeDtLauncher run --no-launch --config "\$c" && '
+    r'\./UeDtLauncher run --no-launch --config "\$c" &&\n'
+    r'~/bin/uedt-linux update --launcher "\$PWD/UeDtLauncher" --config "\$c"\)$'
+)
 
 
 def bash_tokens(line):
@@ -165,6 +171,9 @@ def check_block(language, lines):
 
     if prompt is bash_prompt:
         lines = list(bash_command_lines(lines))
+        # The closing parenthesis is parsed before the launcher can ask for input.
+        if GUARDED_LINUX_UPDATE.fullmatch("\n".join(line for _, line in lines)):
+            return
     commands = [(number, line) for number, line in lines if line.strip() and not line.lstrip().startswith('#')]
     rollout_subshell = (prompt is bash_prompt and len(commands) > 2
                          and commands[0][1] == '(' and commands[-1][1] == ')')
