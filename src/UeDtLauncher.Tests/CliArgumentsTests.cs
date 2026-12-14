@@ -40,6 +40,9 @@ public class CliArgumentsTests
         Assert.InRange(text.IndexOf("  run [--config", StringComparison.Ordinal), groups[0] + 1, groups[1] - 1);
         Assert.InRange(text.IndexOf("  doctor [--config", StringComparison.Ordinal), groups[1] + 1, groups[2] - 1);
         Assert.Equal(2, text.Split("  run [--config", StringSplitOptions.None).Length);
+        Assert.Contains("upload project-init --output demo.project.json", text);
+        Assert.Contains("upload --profile upload.profile.json --project-profile demo.project.json", text);
+        Assert.Contains("release-metadata --project-profile demo.project.json", text);
         foreach (var command in new[] { "generate-manifest", "update-catalog", "list-releases", "generate-nginx-acl", "sign-manifest", "publish-release", "service" })
             Assert.True(text.IndexOf("  " + command + " ", StringComparison.Ordinal) > legacy);
     }

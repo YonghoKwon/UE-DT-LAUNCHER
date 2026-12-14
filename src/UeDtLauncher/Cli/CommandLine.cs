@@ -191,14 +191,14 @@ public static partial class Program
         output.WriteLine();
         output.WriteLine("패키지·배포");
         output.WriteLine("  upload init --output upload.profile.json [--force]");
-        output.WriteLine("  upload project-init --output ma0t10.project.json [--force]");
+        output.WriteLine("  upload project-init --output demo.project.json [--force]");
         output.WriteLine("  upload check [--profile upload.profile.json] [--server user@host --remote-incoming /dt/store/incoming] [--port 22] [--identity-file path] [--format text|json]");
         output.WriteLine("    접속 프로필 또는 서버와 incoming 경로를 지정하세요. 명령줄 접속 옵션은 프로필 값보다 우선합니다.");
         output.WriteLine("    키 인증 전용(BatchMode): 비밀번호를 묻지 않습니다. 최초 호스트 키 등록은 터미널 ssh로 확인하세요.");
         output.WriteLine("  upload status --upload-id <ID> [--profile upload.profile.json] [--remote-status /dt/store/upload-status] [--wait] [--timeout <초>] [--interval <초>] [--format text|json]");
         output.WriteLine("    읽기 전용 SSH 조회. --wait 기본 제한 1800초, 간격 5초. 종료 0 성공, 1 조회 실패, 2 입력 오류, 3 검사 실패·거절, 4 제한시간 초과.");
         output.WriteLine("  upload --zip package.zip --project-id id --version version --platform windows-x64|linux-x64 --entry-point app [--profile upload.profile.json] [--server user@host --remote-incoming /dt/store/incoming] [--port 22] [--identity-file path] [--upload-id id] [--dry-run]");
-        output.WriteLine("  upload --profile upload.profile.json --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 --notes-file notes.md --dry-run");
+        output.WriteLine("  upload --profile upload.profile.json --project-profile demo.project.json --zip Windows.zip --version 1.4.0 --notes-file notes.md --dry-run");
         output.WriteLine("  publish-package --project-id id --entry-point app --version version --source folder-or-zip [--platform windows-x64|linux-x64] [--config launcher.config.json] [--dry-run]");
         output.WriteLine("  publish-package --project-profile project.json --version version --source folder-or-zip [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm");
         output.WriteLine("  publish-package --resume <saved-work-folder> [--config launcher.config.json]");
@@ -211,7 +211,7 @@ public static partial class Program
         output.WriteLine("  prepare-package --project-profile project.json --version version --source folder-or-zip [--output-dir <new-folder>] [--build shipping|development] [--include-debug-symbols] [--dry-run]");
         output.WriteLine("    이 PC 에 파일만 만듭니다(업로드하지 않음). --dry-run은 미리보기만 출력합니다. 기존 --confirm도 사용할 수 있습니다.");
         output.WriteLine("  release-metadata --zip <zip> --project-id <id> --version <version> --platform <platform> --entry-point <path> [--payload-root <path>] [--output <release.json>]");
-        output.WriteLine("  release-metadata --project-profile ma0t10.project.json --zip Windows.zip --version 1.4.0 [--notes-file notes.md] [--output release.json]");
+        output.WriteLine("  release-metadata --project-profile demo.project.json --zip Windows.zip --version 1.4.0 [--notes-file notes.md] [--output release.json]");
         output.WriteLine("  release-metadata --project-profile project.json --zip package.zip --version version [--build shipping|development] [--include-debug-symbols] --dry-run|--confirm --output-dir <new-folder>");
         output.WriteLine("    Optional metadata: --display-name --environment --channel --executable-paths --hero-path --thumbnail-path");
         output.WriteLine("    Use either --notes <text> or --notes-file <UTF-8 file, up to 64 KiB>.");

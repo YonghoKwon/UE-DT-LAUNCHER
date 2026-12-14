@@ -11,14 +11,14 @@ public class NginxAclGeneratorTests
         {
             Projects = new Dictionary<string, List<string>>
             {
-                ["m7at10-dt"] = new() { "192.0.2.0/24", "198.51.100.7" },
+                ["demo-dt"] = new() { "192.0.2.0/24", "198.51.100.7" },
                 ["ue-dt-simulator"] = new() { "192.168.0.0/16" }
             }
         };
 
         var conf = NginxAclGenerator.Generate(allowlist);
 
-        Assert.Contains("location ~ ^/projects/m7at10-dt/ {", conf);
+        Assert.Contains("location ~ ^/projects/demo-dt/ {", conf);
         Assert.Contains("allow 192.0.2.0/24;", conf);
         Assert.Contains("allow 198.51.100.7;", conf);
         Assert.Contains("location ~ ^/projects/ue-dt-simulator/ {", conf);

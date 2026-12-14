@@ -29,7 +29,7 @@ public class SafePathTests
     [InlineData("file.txt")]
     [InlineData("sub/dir/file.txt")]
     [InlineData("sub\\dir\\file.txt")]
-    [InlineData("Windows/m7at10_dt.exe")]
+    [InlineData("Windows/Demo.exe")]
     public void ResolveInside_AllowsRelativePathsUnderRoot(string relative)
     {
         var root = Path.Combine(Path.GetTempPath(), "safepath-root");
