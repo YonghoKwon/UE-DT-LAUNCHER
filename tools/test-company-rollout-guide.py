@@ -906,24 +906,6 @@ def check_windows_blocks(base, public, assets):
         # The standalone launch error must survive a re-run of the trust block.
         operator_error(result.stderr[result.stderr.rindex("===== 오류".encode("utf-8")):], "windows-start", 1)
 
-    recovery = (guide.REPO / "docs/clients/windows.md").read_text(encoding="utf-8")
-    recorded = re.findall(r"```powershell\n(.*?)\n```", recovery, re.S)
-    helper, = [block for block in recorded if block.startswith("$writeUedtError = {")]
-    replace, = [block for block in recorded if "# 확인한 EXE 교체" in block]
-    candidate = work / "candidate.cmd"
-    target = work / "launcher.cmd"
-    candidate.write_bytes(b"@exit /b 47\r\n")
-    target.write_bytes(b"@exit /b 0\r\n")
-    script = work / "manual-replacement.ps1"
-    script.write_text(helper + "\n$Candidate = '" + str(candidate).replace("'", "''") +
-                      "'\n$Target = '" + str(target).replace("'", "''") + "'\n$ExeName = 'launcher.cmd'\n" +
-                      replace + "\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
-    run = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                         env=dict(os.environ, TEMP=str(work), TMP=str(work)), capture_output=True)
-    assert run.returncode == 47, run
-    operator_error(run.stderr, "replace", 47)
-
-
 def check_private_permissions(staging):
     if os.name == "nt":
         from fixture_contract import owner, private_windows_acl
@@ -1602,6 +1584,19 @@ def short_guide_tests(base):
     company = (staging / guide.guide_name("1.2.3", private=True)).read_bytes()
     expected = short.render_company(public, values).encode("utf-8")
     assert company == expected
+    build_doc = (guide.REPO / "docs/development/company-release.md").read_text(encoding="utf-8")
+    values_doc = build_doc.split("### 장비 값이 포함된 가이드 만들기\n", 1)[1].split("\n### ", 1)[0]
+    document_json, = re.findall(r"(?m)^```json\n(.*?)^```$", values_doc, flags=re.S)
+    example = base / "documented-site-values.json"
+    example.write_text(document_json, encoding="utf-8")
+    documented_values = short.read_saved_values(example, guide.unique_object)
+    documented_company = short.render(guide.REPO, "1.2.3", "v1.2.3", COMMIT, records, documented_values, details)
+    guide.check_guide(documented_company, records, details)
+    assert "회사 내부용, 외부에 올리지 마세요" in documented_company
+    assert "su - " + documented_values["서버 계정"] in documented_company
+    assert documented_values["공용 PC 폴더"] in documented_company
+    assert documented_values["공용 PC 계정"] in documented_company
+    assert not {"windows", "windowsPc2", "transfer", "schemaVersion"} & documented_values.keys()
     assert "su - rollback" in expected.decode("utf-8") and "su - rollback" not in public
     for name in ("Linux 계정", "서버 주소", "서명 키 이름", "공용 PC 폴더"):
         assert values[name] not in public

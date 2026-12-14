@@ -4,13 +4,13 @@ Use a dedicated Windows Docker Desktop measurement window. Prepare the published
 win-x64 and linux-x64 cohorts plus the Linux multi-file server with the [01D
 publish commands](../README.md#준비와-기동). Use a fresh private work directory
 containing those publications in `win`, `linux`, and `server-multi`. The tool
-uses the existing staged m7at10 Windows package through a read-only mount.
+uses the approved, staged Windows package through a read-only mount.
 
 ```powershell
 $bench = 'tools/docker/prod-server/bench'
 $id = 'd02d' + [Guid]::NewGuid().ToString('N').Substring(0,12)
 $args02d = @('--run-id', $id, '--work', $privateRoot, '--evidence', $evidence,
-             '--ue', 'C:\Unreal Projects\m7at10_dt\Windows')
+             '--ue', 'C:\UE-Test\Demo\Windows')
 python -B "$bench/matrix.py" prepare @args02d
 python -B "$bench/matrix.py" measure @args02d
 python -B "$bench/summarize.py" $evidence $summary

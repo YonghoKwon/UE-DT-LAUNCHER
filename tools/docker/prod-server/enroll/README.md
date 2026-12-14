@@ -1,6 +1,6 @@
 # Reproduce PROD-06B locally
 
-For product procedures, see [PC enrollment](../../../../docs/enrollment.md).
+For product procedures, see [PC enrollment](../../../../docs/operations/server.md#등록-프로필과-pc-관리).
 
 ## Cutover address observation and portable enrollment
 
@@ -30,7 +30,7 @@ observed address remains advisory when a local process can reach the backend.
 
 Run in PowerShell from the UE-DT-LAUNCHER repository root. The commands
 publish the selected Git commit, using HEAD by default. Set the source SHA
-explicitly to reproduce the historical cohort recorded in [RESULT.md](RESULT.md).
+explicitly when reproducing a saved cohort. Record the candidate SHA, connection count, and the full fixture results outside the repository.
 Use an exclusive Docker Desktop Linux window and the 01D port bindings. The script checks Windows DNS, the fixed TCP bindings,
 running containers and run ownership before starting the fixture.
 

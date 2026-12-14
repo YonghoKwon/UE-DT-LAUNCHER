@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "PC 등록과 승인",
+    "locale": "ko",
+    "output": "enrollment.html",
+    "viewBox": [
+      980,
+      615
+    ],
+    "column_fit": "spread",
+    "animation": "none",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "entries": {
+        "default": {
+          "label": "사용자 조작"
+        },
+        "emphasis": {
+          "label": "운영자 승인"
+        },
+        "security": {
+          "label": "서명 또는 주소 확인"
+        },
+        "dashed": {
+          "label": "사람이 파일을 전달"
+        },
+        "return": {
+          "label": "확인 결과"
+        }
+      }
+    },
+    "translations": {
+      "viewer.owner.lens": "유형 비교",
+      "viewer.owner.focus": "요소 선택",
+      "viewer.export.reachRequired": "그림을 저장하려면 먼저 관련 연결을 확인하세요.",
+      "viewer.export.direction.upstream": "이 요소로 들어오는 연결",
+      "viewer.export.error.reachState": "관련 연결을 저장하지 못했습니다.",
+      "viewer.guide.inspecting": "구성 요소 확인 중",
+      "viewer.guide.route.hint": "두 요소가 어떻게 연결되는지 확인합니다.",
+      "viewer.guide.map.hint": "전체 그림과 현재 위치를 봅니다.",
+      "viewer.guide.lens": "요소 유형 비교",
+      "viewer.guide.fact.node.one": "구성 요소 {count}개",
+      "viewer.guide.fact.node.other": "구성 요소 {count}개",
+      "viewer.passport.eyebrow": "선택한 요소",
+      "viewer.passport.reach": "관련 연결",
+      "viewer.passport.reach.trace": "관련 연결 보기",
+      "viewer.passport.upstream": "들어오는 연결",
+      "viewer.passport.upstream.trace": "이 요소로 들어오는 연결 보기",
+      "viewer.passport.close": "요소 설명 닫기",
+      "viewer.passport.reach.upstream.one": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.upstream.other": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.noUpstream": "들어오는 요소가 없습니다",
+      "viewer.route.pickTwo": "그림에서 요소 두 개를 선택하세요",
+      "viewer.route.pickOne": "그림에서 요소 하나를 선택하세요",
+      "viewer.route.distinct": "경로를 보려면 서로 다른 요소 두 개를 선택하세요.",
+      "viewer.lens.eyebrow": "요소 유형 비교",
+      "viewer.lens.close": "유형 비교 닫기",
+      "viewer.lens.instruction": "요소의 유형을 두 개까지 골라 관련 연결을 확인합니다.",
+      "viewer.lens.kinds": "요소 유형",
+      "viewer.lens.copy": "유형 비교 링크 복사"
+    }
+  },
+  "participants": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "PC 사용자",
+      "sublabel": "실제 실행 계정"
+    },
+    {
+      "id": "launcher",
+      "type": "frontend",
+      "label": "런처",
+      "sublabel": "PC 키 보관"
+    },
+    {
+      "id": "server",
+      "type": "backend",
+      "label": "배포 서버",
+      "sublabel": "정책·공개키 저장"
+    },
+    {
+      "id": "operator",
+      "type": "external",
+      "label": "운영자",
+      "sublabel": "PC·권한 확인"
+    }
+  ],
+  "messages": [
+    {
+      "id": "profile",
+      "from": "user",
+      "to": "launcher",
+      "y": 165,
+      "label": "1. 등록 프로필 선택",
+      "variant": "default"
+    },
+    {
+      "id": "observe",
+      "from": "launcher",
+      "to": "server",
+      "y": 200,
+      "label": "2. 서버가 보는 주소 확인",
+      "variant": "security"
+    },
+    {
+      "id": "proof",
+      "from": "server",
+      "to": "launcher",
+      "y": 235,
+      "label": "3. 관측 주소·증명 반환",
+      "variant": "return"
+    },
+    {
+      "id": "request",
+      "from": "launcher",
+      "to": "user",
+      "y": 270,
+      "label": "4. 공개 요청 파일 생성",
+      "variant": "return"
+    },
+    {
+      "id": "deliver",
+      "from": "user",
+      "to": "operator",
+      "y": 305,
+      "label": "5. 공개 요청 파일 전달",
+      "variant": "dashed"
+    },
+    {
+      "id": "approve",
+      "from": "operator",
+      "to": "server",
+      "y": 340,
+      "label": "6. PC와 트랙 권한 승인",
+      "variant": "emphasis"
+    },
+    {
+      "id": "finish",
+      "from": "user",
+      "to": "launcher",
+      "y": 375,
+      "label": "7. 전달 후 등록 확인",
+      "variant": "default"
+    },
+    {
+      "id": "catalog",
+      "from": "launcher",
+      "to": "server",
+      "y": 410,
+      "label": "8. PC 키로 목록 조회 서명",
+      "variant": "security"
+    },
+    {
+      "id": "signed",
+      "from": "server",
+      "to": "launcher",
+      "y": 445,
+      "label": "9. 서명된 배포 목록",
+      "variant": "return"
+    },
+    {
+      "id": "confirmed",
+      "from": "launcher",
+      "to": "user",
+      "y": 480,
+      "label": "10. 등록 완료 · 설정 저장",
+      "variant": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "등록 완료",
+      "items": [
+        "운영자가 PC 이름·주소와 접근 트랙을 확인합니다. 런처는 같은 PC와 계정에서 목록을 확인합니다."
+      ]
+    },
+    {
+      "dot": "orange",
+      "title": "거절된 요청",
+      "items": [
+        "운영자가 돌려준 서명 결과를 등록 화면 또는 uedt-linux enroll-retry에 입력하고 새 요청을 만듭니다."
+      ]
+    }
+  ]
+}

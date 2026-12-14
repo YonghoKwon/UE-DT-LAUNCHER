@@ -1,6 +1,6 @@
 # 설정 레퍼런스
 
-설정은 실행 주체와 역할에 맞춰 선택합니다. 일반 운영 입력과 실행 순서는 [등록](../enrollment.md), [관리형](../clients/managed.md), [서버 설치](../operations/server.md)를 따릅니다. 이 문서의 주소와 이름은 문서용 값입니다.
+설정은 실행 주체와 역할에 맞춰 선택합니다. 일반 운영 입력과 실행 순서는 [등록](../operations/server.md#등록-프로필과-pc-관리), [관리형](../clients/managed.md), [서버 설치](../operations/server.md)를 따릅니다. 이 문서의 주소와 이름은 문서용 값입니다.
 
 ## 설정 주체와 탐색
 
@@ -47,7 +47,7 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 
 시간대가 다른 장비의 이벤트는 UTC로 맞춰 확인하세요. 일일 텍스트 로그와 실행 시도 텍스트에는 현지 시각·오프셋과 UTC를 함께 표시합니다. 일일 JSONL을 읽는 자동화는 `timestampUtc`를 사용합니다.
 
-프로젝트별 로컬 `projects[].displayName/heroPath/thumbnailPath/sortOrder/isPinned`은 화면에서 사용합니다. 경로는 화면 설정 파일 기준이며 서버 정보와 릴리스 값이 우선합니다. [표시 설정](../operations/project-appearance.md#로컬-표시-설정)
+프로젝트별 로컬 `projects[].displayName/heroPath/thumbnailPath/sortOrder/isPinned`은 화면에서 사용합니다. 경로는 화면 설정 파일 기준이며 서버 정보와 릴리스 값이 우선합니다. [표시 설정](../operations/server.md#프로젝트-이름과-이미지)
 
 ## 서버 키
 
@@ -58,6 +58,6 @@ GUI는 명시한 `--config`를 우선하고 생략 시 실행 파일 옆 설정�
 | `intakeWorkers` | 기본 1, 허용 1 또는 2. 제한된 스캔 큐와 수동 승인. |
 | `maxApiRequestsPerSecond/maxConcurrentDownloads` | null이 기본. 명시 양수에서만 전체 요청률 또는 파일 동시 전송 한도를 켭니다. |
 | `httpUploads.enabled` | 기본 false. 켠 경우 승인된 프록시·스키마·권한 조합이 필요합니다. [서명 HTTP](../operations/release.md#선택형-서명-http-업로드) |
-| `releaseRetention.maxReleasesPerTrack/archiveDays/projects` | 기본 10개/7일. 프로젝트별 필드 덮어쓰기를 지원하며 0개는 무제한, 0일은 계획을 즉시 만들 수 있는 상태입니다. [수명주기](../operations/maintenance.md#공개-릴리스-보관과-기간-만료) |
+| `releaseRetention.maxReleasesPerTrack/archiveDays/projects` | 기본 10개/7일. 프로젝트별 필드 덮어쓰기를 지원하며 0개는 무제한, 0일은 계획을 즉시 만들 수 있는 상태입니다. [수명주기](../operations/server.md#공개-릴리스-보관과-기간-만료) |
 
 [클라이언트 예시](../../examples/configs) · [설정 생성·확인 명령](cli.md) · [서버 계약](../development/engineering-contracts.md)

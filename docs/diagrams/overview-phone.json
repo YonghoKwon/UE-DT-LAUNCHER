@@ -1,0 +1,491 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "UE-DT Launcher 전체 구성",
+    "locale": "ko",
+    "output": "overview-phone.html",
+    "visual_preset": "blueprint",
+    "quality_profile": "showcase",
+    "animation": "none",
+    "feedback_links": false,
+    "subtitle": "반입부터 등록 PC 설치까지",
+    "viewBox": [
+      450,
+      1315
+    ],
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "사람이 하는 일"
+        },
+        "backend": {
+          "label": "서버 프로그램"
+        },
+        "database": {
+          "label": "저장소"
+        },
+        "cloud": {
+          "label": "요청 전달"
+        },
+        "security": {
+          "label": "서명과 키"
+        },
+        "external": {
+          "label": "등록 PC"
+        }
+      }
+    },
+    "translations": {
+      "viewer.owner.lens": "유형 비교",
+      "viewer.owner.focus": "요소 선택",
+      "viewer.export.reachRequired": "그림을 저장하려면 먼저 관련 연결을 확인하세요.",
+      "viewer.export.direction.upstream": "이 요소로 들어오는 연결",
+      "viewer.export.error.reachState": "관련 연결을 저장하지 못했습니다.",
+      "viewer.guide.inspecting": "구성 요소 확인 중",
+      "viewer.guide.route.hint": "두 요소가 어떻게 연결되는지 확인합니다.",
+      "viewer.guide.map.hint": "전체 그림과 현재 위치를 봅니다.",
+      "viewer.guide.lens": "요소 유형 비교",
+      "viewer.guide.fact.node.one": "구성 요소 {count}개",
+      "viewer.guide.fact.node.other": "구성 요소 {count}개",
+      "viewer.passport.eyebrow": "선택한 요소",
+      "viewer.passport.reach": "관련 연결",
+      "viewer.passport.reach.trace": "관련 연결 보기",
+      "viewer.passport.upstream": "들어오는 연결",
+      "viewer.passport.upstream.trace": "이 요소로 들어오는 연결 보기",
+      "viewer.passport.close": "요소 설명 닫기",
+      "viewer.passport.reach.upstream.one": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.upstream.other": "들어오는 요소 {count}개 보기",
+      "viewer.passport.reach.noUpstream": "들어오는 요소가 없습니다",
+      "viewer.route.pickTwo": "그림에서 요소 두 개를 선택하세요",
+      "viewer.route.pickOne": "그림에서 요소 하나를 선택하세요",
+      "viewer.route.distinct": "경로를 보려면 서로 다른 요소 두 개를 선택하세요.",
+      "viewer.lens.eyebrow": "요소 유형 비교",
+      "viewer.lens.close": "유형 비교 닫기",
+      "viewer.lens.instruction": "요소의 유형을 두 개까지 골라 관련 연결을 확인합니다.",
+      "viewer.lens.kinds": "요소 유형",
+      "viewer.lens.copy": "유형 비교 링크 복사"
+    }
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "components": [
+    {
+      "id": "package",
+      "type": "frontend",
+      "label": "UE 패키지",
+      "sublabel": "ZIP + release.json",
+      "pos": [
+        136,
+        62
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "개발자 PC에서 앱 ZIP과 배포 설명을 만들고 승인된 반입 경로로 전송합니다.",
+      "icon": "briefcase"
+    },
+    {
+      "id": "inbox",
+      "type": "database",
+      "label": "반입 폴더",
+      "sublabel": "incoming",
+      "pos": [
+        36,
+        232
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "서버 운영 계정이 전달받은 파일을 접수용 폴더에 둡니다."
+    },
+    {
+      "id": "intake",
+      "type": "backend",
+      "label": "검사와 접수",
+      "sublabel": "ZIP · 해시 검증",
+      "pos": [
+        256,
+        232
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "서버가 파일 내용, ZIP 안전성과 배포 정보를 검사합니다."
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "배포 저장소",
+      "sublabel": "버전 · 권한 · 권장판",
+      "pos": [
+        256,
+        377
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "공개 버전, 등록 PC 권한과 권장 버전은 서버 저장소의 현재 상태를 따릅니다."
+    },
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "운영자 명령",
+      "sublabel": "uedt-server",
+      "pos": [
+        36,
+        377
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "운영 계정은 PC를 승인하고 앱을 게시·승격하며 서버를 점검합니다.",
+      "icon": "person"
+    },
+    {
+      "id": "key",
+      "type": "security",
+      "label": "서명 키",
+      "sublabel": "서버에 보관",
+      "pos": [
+        36,
+        522
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "서버는 보관 중인 배포 키로 배포 정보를 서명합니다."
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "배포 서버 프로그램",
+      "sublabel": "PC 권한 및 서명 확인",
+      "pos": [
+        256,
+        522
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "등록 PC의 요청 서명과 접근 권한을 확인한 뒤 허용된 응답을 보냅니다."
+    },
+    {
+      "id": "nginx",
+      "type": "cloud",
+      "label": "nginx",
+      "sublabel": "사내 요청 전달",
+      "pos": [
+        256,
+        661
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "PC 요청을 내부 배포 서버에 넘깁니다.",
+      "icon": "messagebus"
+    },
+    {
+      "id": "general",
+      "type": "external",
+      "label": "Windows 일반 PC",
+      "sublabel": "사용자 소유 런처",
+      "pos": [
+        36,
+        915
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "일반 사용자가 압축을 풀고 실제 실행 계정으로 등록합니다."
+    },
+    {
+      "id": "shared",
+      "type": "external",
+      "label": "Windows 공용 PC",
+      "sublabel": "계정마다 등록",
+      "pos": [
+        256,
+        915
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "공용 위치의 런처를 각 사용자가 실제 실행 계정에서 등록합니다."
+    },
+    {
+      "id": "linux",
+      "type": "external",
+      "label": "Linux 스트리밍 서버",
+      "sublabel": "uedt-linux",
+      "pos": [
+        36,
+        1061
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "실행 계정이 런처와 스트리밍 앱을 운영합니다."
+    },
+    {
+      "id": "developer",
+      "type": "external",
+      "label": "개발 확인 PC",
+      "sublabel": "지정 버전 검증",
+      "pos": [
+        256,
+        1061
+      ],
+      "size": [
+        157,
+        58
+      ],
+      "explanation": "개발자는 승인된 트랙에서 검증 대상 버전을 골라 설치합니다."
+    },
+    {
+      "id": "pcs",
+      "type": "external",
+      "icon": "external",
+      "label": "등록 PC 공통",
+      "sublabel": "요청 서명 · 목록과 파일 확인",
+      "explanation": "등록한 네 종류의 PC는 같은 요청·다운로드 방식을 사용합니다. 각 PC가 요청에 서명하고, 권한에 맞는 목록과 파일을 받은 뒤 검증합니다.",
+      "pos": [
+        122,
+        815
+      ],
+      "size": [
+        205,
+        62
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "개발자 PC",
+      "wraps": [
+        "package"
+      ],
+      "pad": 16
+    },
+    {
+      "kind": "region",
+      "label": "배포 서버 · 일반 운영 계정",
+      "wraps": [
+        "inbox",
+        "intake",
+        "store",
+        "cli",
+        "key",
+        "api",
+        "nginx"
+      ],
+      "pad": 18
+    },
+    {
+      "kind": "region",
+      "label": "등록 PC · 권한에 따라 배포",
+      "wraps": [
+        "general",
+        "shared",
+        "linux",
+        "developer",
+        "pcs"
+      ],
+      "pad": 17
+    }
+  ],
+  "connections": [
+    {
+      "from": "package",
+      "to": "inbox",
+      "label": "업로드",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [
+        [
+          214.5,
+          169
+        ],
+        [
+          114.5,
+          169
+        ]
+      ],
+      "labelAt": [
+        166,
+        159
+      ]
+    },
+    {
+      "from": "inbox",
+      "to": "intake",
+      "label": "접수",
+      "variant": "default",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "from": "intake",
+      "to": "store",
+      "label": "검사 완료",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "from": "cli",
+      "to": "api",
+      "label": "승인 · 승격",
+      "variant": "dashed",
+      "fromSide": "right",
+      "toSide": "top",
+      "via": [
+        [
+          224,
+          406
+        ],
+        [
+          224,
+          469
+        ],
+        [
+          334.5,
+          469
+        ]
+      ],
+      "labelAt": [
+        272,
+        462
+      ]
+    },
+    {
+      "from": "key",
+      "to": "api",
+      "label": "목록 서명",
+      "variant": "security",
+      "fromSide": "right",
+      "toSide": "left",
+      "labelAt": [
+        223,
+        577
+      ],
+      "route": "straight"
+    },
+    {
+      "from": "api",
+      "to": "store",
+      "label": "권한 · 버전 조회",
+      "variant": "default",
+      "fromSide": "right",
+      "toSide": "right",
+      "labelAt": [
+        381,
+        454
+      ],
+      "via": [
+        [
+          440,
+          551
+        ],
+        [
+          440,
+          406
+        ]
+      ]
+    },
+    {
+      "from": "nginx",
+      "to": "api",
+      "label": "서명 요청",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelAt": [
+        390,
+        632
+      ]
+    },
+    {
+      "from": "pcs",
+      "to": "nginx",
+      "label": "서명 요청",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "left",
+      "via": [
+        [
+          224.5,
+          690
+        ]
+      ],
+      "labelAt": [
+        164,
+        748
+      ]
+    },
+    {
+      "from": "nginx",
+      "to": "pcs",
+      "label": "서명 목록 · 파일",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "right",
+      "via": [
+        [
+          334.5,
+          781
+        ],
+        [
+          421,
+          781
+        ],
+        [
+          421,
+          846
+        ]
+      ],
+      "labelAt": [
+        375,
+        772
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "회청색 실선 · 자동 처리",
+      "items": [
+        "서버가 접수 파일을 확인하고 nginx가 PC 요청을 전달합니다."
+      ]
+    },
+    {
+      "dot": "orange",
+      "title": "보라색 점선 · 사람이 하는 일",
+      "items": [
+        "개발자가 파일을 올리고 운영자가 PC 등록과 권장 버전을 승인합니다."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "붉은색 점선 · 서명 검증",
+      "items": [
+        "모든 등록 PC는 서명 요청을 보내고 서명된 목록과 파일의 해시를 확인합니다.",
+        "녹색 실선은 서명된 목록과 파일 전달을 나타냅니다."
+      ]
+    }
+  ]
+}
