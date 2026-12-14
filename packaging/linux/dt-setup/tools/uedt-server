@@ -1,0 +1,951 @@
+#!/usr/bin/env python3
+"""Short Korean operator CLI for the UE-DT packaging server (non-root, ~/bin/uedt-server)."""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import runpy
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+report = runpy.run_path(str(Path(__file__).resolve().parents[4] / "scripts/operator_error.py"))["report"]
+
+ARCHIVE = "ue-dt-server-rhel84.tar.gz"
+BUNDLE = "ue-dt-server-rhel84"
+CONFIG = "company-dt-setup.conf"
+BASE = Path("/dt")
+CURRENT = BASE / "publish/dt-current"
+VERSIONS = BASE / "publish/dt-versions"
+SERVER_REL = "server-linux-x64/UeDtLauncher.DistributionServer"
+LAUNCHER_REL = "linux-x64/UeDtLauncher"
+SERVER_BIN = CURRENT / SERVER_REL
+LAUNCHER_BIN = CURRENT / LAUNCHER_REL
+SERVER_CONFIG = BASE / "config/server.json"
+PENDING = BASE / ".dt-setup/pending.json"
+VERSION_RE = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+SHA_RE = r"[a-f0-9]{64}"
+SERVICE = ("systemctl", "--user", "is-active", "ue-dt-distribution.service")
+
+
+class CliError(Exception):
+    def __init__(self, message, rc=1):
+        super().__init__(message)
+        self.rc = rc
+
+
+def operator_home():
+    if os.getuid() == 0 or os.getuid() != os.geteuid():
+        raise CliError("비root 운영 계정으로 실행하세요.")
+    user = pwd.getpwuid(os.getuid())
+    home = Path(user.pw_dir)
+    if not home.is_dir():
+        raise CliError("운영 계정의 홈 폴더를 찾을 수 없습니다 · " + str(home))
+    return user, home
+
+
+def require_tty():
+    try:
+        with open("/dev/tty", "r", encoding="utf-8"):
+            return
+    except OSError:
+        raise CliError("대화형 터미널이 필요합니다. SSH 터미널에서 직접 실행하세요.") from None
+
+
+def prompt_tty(prompt):
+    require_tty()
+    with open("/dev/tty", "r", encoding="utf-8") as terminal:
+        print(prompt, end="", flush=True)
+        return terminal.readline().strip()
+
+
+def digest_file(path):
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def format_bytes(size):
+    units = ("B", "KB", "MB", "GB", "TB")
+    value = float(size)
+    for unit in units:
+        if value < 1024.0 or unit == units[-1]:
+            return "{:.1f} {}".format(value, unit) if unit != "B" else "{} B".format(int(value))
+        value /= 1024.0
+    return "{} B".format(int(size))
+
+
+def normalize_code(value):
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if re.fullmatch(r"[a-f0-9]{16}", cleaned) or re.fullmatch(SHA_RE, cleaned):
+        return cleaned
+    raise CliError("확인 코드는 16자리 또는 64자리 16진수여야 합니다 · 입력: " + value, rc=2)
+
+
+def parse_version(value):
+    return tuple(int(part) for part in value.split("."))
+
+
+def release_dir_sort_key(path):
+    match = re.fullmatch(r"release-(" + VERSION_RE + r")", path.name)
+    if match:
+        return (1, parse_version(match.group(1)), path.name)
+    return (0, (), path.name)
+
+
+def make_log_file(home, prefix):
+    logs_root = home / "uedt-update-logs"
+    logs_root.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    fd, path = tempfile.mkstemp(prefix="{}-{}-".format(prefix, stamp), suffix=".log", dir=str(logs_root))
+    os.fchmod(fd, 0o600)
+    os.close(fd)
+    return Path(path)
+
+
+def finish_ok(command, log_path):
+    print("✅ {} 완료 · 로그 {}".format(command, log_path), flush=True)
+    return 0
+
+
+def finish_fail(command, message, rc=1, log_path=None):
+    if log_path is None:
+        try:
+            fd, temp = tempfile.mkstemp(prefix="uedt-server-error-", suffix=".log", dir="/tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(message + "\n")
+            log_path = temp
+        except OSError:
+            log_path = "기록 불가"
+    print("❌ {} 실패 · {} · 로그 {}".format(command, message, log_path), file=sys.stderr, flush=True)
+    return rc
+
+
+def tmp_is_noexec():
+    try:
+        return bool(os.statvfs("/tmp").f_flag & getattr(os, "ST_NOEXEC", 0x800))
+    except OSError:
+        return True
+
+
+def make_tmp_log_file(prefix):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    fd, path = tempfile.mkstemp(prefix="{}-{}-".format(prefix, stamp), suffix=".log", dir="/tmp")
+    os.fchmod(fd, 0o600)
+    os.close(fd)
+    return Path(path)
+
+
+def safe_copy_upload_archive(user, home, code, work_parent=None):
+    upload = home / "uedt-upload"
+    if not os.path.lexists(str(upload)):
+        raise CliError("업로드 폴더가 없습니다 · 먼저 ~/uedt-upload 폴더를 만들고 파일 6개를 올리세요 · " + str(upload))
+    uinfo = upload.lstat()
+    if not stat.S_ISDIR(uinfo.st_mode):
+        raise CliError("링크 또는 특수 파일입니다 · 원본 폴더로 다시 만드세요 · " + str(upload))
+    if uinfo.st_uid != os.getuid():
+        raise CliError("소유자가 다릅니다(현재 UID {}, 필요 {}) · 관리자에게 소유권 변경을 요청하세요 · {}".format(
+            uinfo.st_uid, user.pw_name, upload))
+
+    archive = upload / ARCHIVE
+    parent_fd = os.open(str(upload), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fd = os.open(ARCHIVE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+        except FileNotFoundError:
+            raise CliError("파일이 없습니다 · ~/uedt-upload에 올렸는지 확인하세요 · " + str(archive)) from None
+        except OSError as error:
+            if error.errno == 40:  # ELOOP
+                raise CliError("링크 또는 특수 파일입니다 · 원본 일반 파일로 다시 올리세요 · " + str(archive)) from None
+            raise CliError("파일을 열 수 없습니다 · {} · {}".format(archive, error.strerror)) from None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise CliError("링크 또는 특수 파일입니다 · 원본 일반 파일로 다시 올리세요 · " + str(archive))
+            if info.st_uid != os.getuid():
+                raise CliError("소유자가 다릅니다(현재 UID {}, 필요 {}) · 관리자에게 소유권 변경을 요청하세요 · {}".format(
+                    info.st_uid, user.pw_name, archive))
+            if info.st_size <= 0:
+                raise CliError("업로드 파일이 비어 있습니다 · " + str(archive))
+            base_dir = str(work_parent if work_parent is not None else home)
+            work_dir = Path(tempfile.mkdtemp(prefix=".uedt-server-work-", dir=base_dir))
+            os.chmod(str(work_dir), 0o700)
+            snapshot = work_dir / ARCHIVE
+            hasher = hashlib.sha256()
+            try:
+                with snapshot.open("xb") as target:
+                    os.fchmod(target.fileno(), 0o600)
+                    while True:
+                        chunk = os.read(fd, 1024 * 1024)
+                        if not chunk:
+                            break
+                        hasher.update(chunk)
+                        target.write(chunk)
+            except BaseException:
+                shutil.rmtree(str(work_dir), ignore_errors=True)
+                raise
+            actual_sha = hasher.hexdigest()
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent_fd)
+
+    if code is None:
+        try:
+            require_tty()
+        except CliError:
+            shutil.rmtree(str(work_dir), ignore_errors=True)
+            raise CliError("터미널이 없어 확인 코드를 입력받을 수 없습니다. --code <16자리 또는 64자리> 를 지정해 다시 실행하세요.") from None
+        print("주의: --code 없이 실행했습니다. 같은 폴더의 .sha256은 전송 손상 확인일 뿐 진위 확인이 아닙니다.", flush=True)
+        entered = prompt_tty("가이드에 적힌 확인 코드 16자리를 입력하세요: ")
+        try:
+            code = normalize_code(entered)
+            if code is None:
+                raise CliError("가이드의 확인 코드를 입력하세요.")
+        except CliError:
+            shutil.rmtree(str(work_dir), ignore_errors=True)
+            raise
+
+    matched = actual_sha == code if len(code) == 64 else actual_sha.startswith(code)
+    if not matched:
+        shutil.rmtree(str(work_dir), ignore_errors=True)
+        raise CliError("확인 코드가 다릅니다 · 가이드의 코드와 업로드 버전을 다시 확인하세요 · {}".format(archive))
+
+    return work_dir, snapshot, actual_sha
+
+
+def extract_and_verify_bundle(snapshot, dest_dir):
+    with tarfile.open(str(snapshot), "r:gz") as tar:
+        members = tar.getmembers()
+        names = set()
+        for item in members:
+            parts = item.name.split("/")
+            if not (parts[0] == BUNDLE and item.name not in names and
+                    all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.+-]+", part) for part in parts) and
+                    (item.isdir() or (item.isfile() and len(parts) > 1))):
+                raise CliError("번들에 안전하지 않은 경로가 있습니다.")
+            names.add(item.name)
+            item.mode = 0o700 if item.isdir() or item.mode & 0o100 else 0o600
+        if hasattr(tarfile, "fully_trusted_filter"):
+            tar.extractall(str(dest_dir), members=members, filter="fully_trusted")
+        else:
+            tar.extractall(str(dest_dir), members=members)
+    bundle = dest_dir / BUNDLE
+    verify_bundle_manifest(bundle)
+    return bundle
+
+
+def verify_bundle_manifest(bundle, allow_extras=frozenset({"SHA256SUMS"})):
+    manifest = bundle / "SHA256SUMS"
+    if not manifest.is_file() or manifest.is_symlink():
+        raise CliError("번들에 SHA256SUMS가 없습니다 · " + str(bundle))
+    entries = set()
+    for line in manifest.read_text(encoding="ascii").splitlines():
+        match = re.fullmatch("(" + SHA_RE + ")  ([A-Za-z0-9_.+/-]+)", line)
+        if not match:
+            raise CliError("번들 SHA256SUMS 형식이 잘못됐습니다.")
+        sha, rel = match.groups()
+        if rel in entries or any(part in ("", ".", "..") for part in rel.split("/")):
+            raise CliError("번들 SHA256SUMS 경로가 잘못됐습니다.")
+        entries.add(rel)
+        target = bundle / rel
+        if not target.is_file() or target.is_symlink() or digest_file(target) != sha:
+            raise CliError("번들 내부 파일 해시가 다릅니다 · " + rel)
+    actual = set()
+    for item in bundle.rglob("*"):
+        if item.is_symlink():
+            raise CliError("번들에 링크 파일이 있습니다 · " + str(item))
+        if item.is_file():
+            actual.add(str(item.relative_to(bundle)).replace("\\", "/"))
+    if actual - allow_extras != entries:
+        raise CliError("번들에 기록되지 않은 파일이 있습니다.")
+
+
+def read_bundle_version(bundle):
+    launcher = bundle / LAUNCHER_REL
+    result = subprocess.run([str(launcher), "--build-info"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        raise CliError("새 번들의 버전을 읽을 수 없습니다.")
+    info = json.loads(result.stdout.decode("utf-8-sig"))
+    version = info["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
+    if not re.fullmatch(VERSION_RE, version):
+        raise CliError("번들 버전 형식이 잘못됐습니다 · " + version)
+    return version
+
+
+def active_server_version():
+    if not LAUNCHER_BIN.is_file():
+        return None
+    result = subprocess.run([str(LAUNCHER_BIN), "--build-info"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        return None
+    info = json.loads(result.stdout.decode("utf-8-sig"))
+    return info["version"].split("+", 1)[0].split("-unsigned-dev", 1)[0]
+
+
+def cmd_update_or_check(args, is_update):
+    user, home = operator_home()
+    op_name = "update" if is_update else "check"
+    code = normalize_code(args.code or args.sha256)
+    if is_update:
+        try:
+            require_tty()
+        except CliError as error:
+            raise CliError(str(error) + " 승인과 키 백업 암호 입력이 필요합니다. "
+                           "확인 코드는 --code <16자리 또는 64자리>로 지정할 수 있습니다.") from None
+    work_parent = None if (is_update or tmp_is_noexec()) else Path("/tmp")
+    work_dir, snapshot, actual_sha = safe_copy_upload_archive(user, home, code, work_parent=work_parent)
+    try:
+        bundle = extract_and_verify_bundle(snapshot, work_dir)
+        version = read_bundle_version(bundle)
+        script = bundle / "update-site.py"
+        cmd = [sys.executable, "-I", "-B", str(script),
+               "apply" if is_update else "preflight",
+               "--version", version, "--sha256", actual_sha, "--archive", str(snapshot), "--strict-bundle"]
+        if args.previous_config:
+            cmd.extend(["--previous-config", str(Path(args.previous_config).resolve())])
+        if is_update:
+            cmd.append("--cleanup-old-folders")
+            rc = subprocess.call(cmd)
+            log_hint = home / "uedt-update-logs" / ("release-" + version)
+            if rc != 0:
+                return finish_fail(op_name, "종료 코드 {}".format(rc), rc=rc, log_path=log_hint if log_hint.exists() else None)
+            return finish_ok(op_name, log_hint if log_hint.exists() else make_tmp_log_file("uedt-server-update"))
+        log_path = make_tmp_log_file("uedt-server-check")
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        log_path.write_bytes(res.stdout)
+        sys.stdout.buffer.write(res.stdout)
+        sys.stdout.buffer.flush()
+        if res.returncode != 0:
+            return finish_fail(op_name, "종료 코드 {}".format(res.returncode), rc=res.returncode, log_path=log_path)
+        return finish_ok(op_name, log_path)
+    finally:
+        shutil.rmtree(str(work_dir), ignore_errors=True)
+
+
+def find_release_state(home, requested_version=None, for_rollback=False):
+    logs_root = home / "uedt-update-logs"
+    if not logs_root.is_dir():
+        raise CliError("반영 기록 폴더가 없습니다 · " + str(logs_root))
+    candidates = []
+    for entry in sorted(logs_root.iterdir(), key=release_dir_sort_key):
+        if not re.fullmatch(r"release-" + VERSION_RE, entry.name):
+            continue
+        state_path = entry / "state.json"
+        if not state_path.is_file() or state_path.is_symlink():
+            continue
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if requested_version and data.get("version") != requested_version:
+            continue
+        candidates.append((entry, data))
+    if not candidates:
+        raise CliError("일치하는 반영 기록(state.json)이 없습니다.")
+    active_target = os.readlink(str(CURRENT)) if os.path.islink(str(CURRENT)) else None
+    if for_rollback:
+        # Prefer in-progress rollback first, then currently active candidate
+        for entry, data in reversed(candidates):
+            if data.get("rollback_started") and not data.get("rolled_back"):
+                return entry, data
+        for entry, data in reversed(candidates):
+            if active_target and data.get("candidate") == active_target and data.get("update_started"):
+                return entry, data
+    else:
+        for entry, data in reversed(candidates):
+            if active_target and data.get("candidate") == active_target and not data.get("rollback_started"):
+                return entry, data
+    return candidates[-1]
+
+
+def cmd_verify(args):
+    _, home = operator_home()
+    log_dir, state = find_release_state(home, requested_version=args.version, for_rollback=False)
+    version = state["version"]
+    sha = state["sha256"]
+    bundle = home / "uedt-bundle" / ("release-" + version) / BUNDLE
+    verify_bundle_manifest(bundle, allow_extras=frozenset({"SHA256SUMS", CONFIG, "admin-request.txt"}))
+    cmd = [sys.executable, "-I", "-B", str(bundle / "update-site.py"),
+           "verify", "--version", version, "--sha256", sha]
+    log_path = make_log_file(home, "verify")
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    log_path.write_bytes(res.stdout)
+    sys.stdout.buffer.write(res.stdout)
+    sys.stdout.buffer.flush()
+    if res.returncode != 0:
+        return finish_fail("verify", "결과 확인 실패(종료 코드 {})".format(res.returncode), rc=res.returncode, log_path=log_path)
+    return finish_ok("verify", log_path)
+
+
+def cmd_rollback(args):
+    _, home = operator_home()
+    require_tty()
+    log_dir, state = find_release_state(home, requested_version=args.version, for_rollback=True)
+    version = state["version"]
+    sha = state["sha256"]
+    bundle = home / "uedt-bundle" / ("release-" + version) / BUNDLE
+    verify_bundle_manifest(bundle, allow_extras=frozenset({"SHA256SUMS", CONFIG, "admin-request.txt"}))
+    script = bundle / "update-site.py"
+    script_text = script.read_text(encoding="utf-8", errors="replace")
+    supports_confirm = "--confirm-rollback" in script_text
+    cmd = [sys.executable, "-I", "-B", str(script), "rollback", "--version", version, "--sha256", sha]
+    if supports_confirm:
+        cmd.append("--confirm-rollback")
+    else:
+        prev_ver = state.get("previous_version", "이전 버전")
+        print("========================================")
+        print("복구 확인 · 서버 {} → {}".format(version, prev_ver))
+        print("런처 권장판 · 이전 권장판 기록이 없어(1.2.2 이하 도구 반영) 서버만 되돌립니다. 런처 권장판은 유지됩니다.")
+        print("========================================")
+        expected = "복구 " + prev_ver
+        if prompt_tty("복구를 진행하려면 '{}' 를 입력하세요: ".format(expected)) != expected:
+            return finish_fail("rollback", "복구 확인 문구가 달라 취소했습니다.", rc=1, log_path=log_dir)
+    rc = subprocess.call(cmd)
+    if rc != 0:
+        return finish_fail("rollback", "복구 실패(종료 코드 {})".format(rc), rc=rc, log_path=log_dir)
+    return finish_ok("rollback", log_dir)
+
+
+def cmd_status(_args):
+    _, home = operator_home()
+    log_path = make_log_file(home, "status")
+    lines = []
+    ver = active_server_version() or "미확인"
+    active_link = os.readlink(str(CURRENT)) if os.path.islink(str(CURRENT)) else "없음"
+    svc = subprocess.run(SERVICE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    svc_text = svc.stdout.decode("utf-8", errors="replace").strip() or "inactive"
+    lines.append("서버 버전 · {} ({})".format(ver, active_link))
+    lines.append("배포 서비스 · {}".format(svc_text))
+
+    overview_ok = True
+    if SERVER_BIN.is_file() and SERVER_CONFIG.is_file():
+        res = subprocess.run([str(SERVER_BIN), "overview", "--format", "json", "--config", str(SERVER_CONFIG)],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if res.returncode == 0:
+            data = json.loads(res.stdout.decode("utf-8-sig"))
+            projects = data.get("projects", {}).get("data") or []
+            recs = {}
+            for proj in projects:
+                if proj.get("projectId") == "ue-dt-launcher":
+                    for tr in proj.get("tracks", []):
+                        recs[tr.get("track", "").split("/")[-1]] = tr.get("recommendedVersion") or "없음"
+            lines.append("런처 권장판 · windows-x64: {} / linux-x64: {}".format(
+                recs.get("windows-x64", "없음"), recs.get("linux-x64", "없음")))
+            clients = data.get("clients", {}).get("data") or []
+            active_cnt = sum(1 for c in clients if not c.get("revoked"))
+            revoked_cnt = sum(1 for c in clients if c.get("revoked"))
+            lines.append("등록 PC · 총 {}대 (활성 {}대, 폐기 {}대)".format(len(clients), active_cnt, revoked_cnt))
+        else:
+            overview_ok = False
+            lines.append("서버 요약 조회 실패 · 종료 코드 {}".format(res.returncode))
+
+        dres = subprocess.run([str(SERVER_BIN), "overview", "--section", "disk", "--format", "json",
+                               "--config", str(SERVER_CONFIG)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if dres.returncode == 0:
+            ddata = json.loads(dres.stdout.decode("utf-8-sig")).get("disk", {}).get("data") or {}
+            cap = ddata.get("capacity") or {}
+            avail = cap.get("availableBytes")
+            total = cap.get("totalBytes")
+            logical = ddata.get("logicalBytes")
+            if avail is not None and total is not None:
+                lines.append("디스크 용량 · 사용 {} / 여유 {} / 전체 {} ({})".format(
+                    format_bytes(logical or 0), format_bytes(avail), format_bytes(total), cap.get("status", "ok")))
+        else:
+            overview_ok = False
+            lines.append("디스크 조회 실패 · 종료 코드 {}".format(dres.returncode))
+    else:
+        overview_ok = False
+        lines.append("배포 서버 실행 파일 또는 설정(/dt/config/server.json)이 없습니다.")
+
+    text = "\n".join(lines) + "\n"
+    log_path.write_text(text, encoding="utf-8")
+    print(text, end="", flush=True)
+    if not overview_ok or svc.returncode != 0:
+        return finish_fail("status", "서비스 또는 서버 상태 확인이 필요합니다.", rc=1, log_path=log_path)
+    return finish_ok("status", log_path)
+
+
+def cmd_init(args):
+    user, home = operator_home()
+    phase = args.phase or "extract"
+    log_path = make_log_file(home, "init-" + phase)
+    if phase == "extract":
+        code = normalize_code(args.code or args.sha256)
+        work_dir, snapshot, actual_sha = safe_copy_upload_archive(user, home, code)
+        try:
+            extracted = extract_and_verify_bundle(snapshot, work_dir)
+            version = read_bundle_version(extracted)
+            stages = home / "uedt-bundle"
+            stages.mkdir(mode=0o700, exist_ok=True)
+            stage = stages / ("release-" + version)
+            if os.path.lexists(str(stage)):
+                raise CliError("이미 같은 버전의 번들 폴더가 있습니다 · " + str(stage))
+            stage.mkdir(mode=0o700)
+            shutil.copytree(str(extracted), str(stage / BUNDLE))
+            conf = stage / BUNDLE / CONFIG
+            shutil.copyfile(str(stage / BUNDLE / "dt-setup.conf.example"), str(conf))
+            os.chmod(str(conf), 0o600)
+            msg = "초기 설정 번들 준비 완료 · {}\n설정 파일을 편집한 뒤 'uedt-server init apply' 를 실행하세요 · {}".format(
+                actual_sha[:16], conf)
+            log_path.write_text(msg + "\n", encoding="utf-8")
+            print(msg, flush=True)
+            return finish_ok("init", log_path)
+        finally:
+            shutil.rmtree(str(work_dir), ignore_errors=True)
+
+    stages = home / "uedt-bundle"
+    if not stages.is_dir():
+        raise CliError("먼저 'uedt-server init --code <코드>' 를 실행하세요.")
+    if args.version:
+        stage = stages / ("release-" + args.version)
+    else:
+        found = sorted((p for p in stages.iterdir() if re.fullmatch(r"release-" + VERSION_RE, p.name)),
+                       key=release_dir_sort_key)
+        if not found:
+            raise CliError("준비된 초기 설정 번들 폴더가 없습니다.")
+        stage = found[-1]
+    bundle = stage / BUNDLE
+    verify_bundle_manifest(bundle, allow_extras=frozenset({"SHA256SUMS", CONFIG, "admin-request.txt"}))
+    ops = ("check", "install", "admin-request") if phase == "apply" else ("verify",)
+    with log_path.open("wb") as log_stream:
+        for op in ops:
+            res = subprocess.run([str(bundle / "dt-setup.sh"), op, "--config", CONFIG],
+                                 cwd=str(bundle), stdout=log_stream, stderr=subprocess.STDOUT)
+            if res.returncode != 0:
+                return finish_fail("init " + phase, "dt-setup.sh {} 실패(종료 코드 {})".format(op, res.returncode),
+                                   rc=res.returncode, log_path=log_path)
+    return finish_ok("init " + phase, log_path)
+
+
+def cmd_enroll(_args):
+    operator_home()
+    require_tty()
+    if not SERVER_BIN.is_file() or not SERVER_CONFIG.is_file():
+        raise CliError("배포 서버 실행 파일 또는 설정(/dt/config/server.json)을 찾을 수 없습니다.")
+    rc = subprocess.call([str(SERVER_BIN), "console", "--config", str(SERVER_CONFIG)])
+    if rc != 0:
+        return finish_fail("enroll", "등록 콘솔이 종료 코드 {}로 끝났습니다.".format(rc), rc=rc)
+    print("✅ enroll 완료", flush=True)
+    return 0
+
+
+def find_rollout_package_script(home):
+    ver = active_server_version()
+    stages = home / "uedt-bundle"
+    candidates = []
+    if ver:
+        candidates.append(stages / ("release-" + ver) / BUNDLE)
+    if stages.is_dir():
+        for entry in sorted(stages.iterdir(), key=release_dir_sort_key, reverse=True):
+            if re.fullmatch(r"release-" + VERSION_RE, entry.name):
+                candidates.append(entry / BUNDLE)
+    for bundle in candidates:
+        script = bundle / "rollout-package.py"
+        if script.is_file() and not script.is_symlink():
+            verify_bundle_manifest(bundle, allow_extras=frozenset({"SHA256SUMS", CONFIG, "admin-request.txt"}))
+            return script
+    raise CliError("검증된 rollout-package.py를 찾을 수 없습니다 · ~/uedt-bundle/release-* 를 확인하세요.")
+
+
+def cmd_app(args):
+    user, home = operator_home()
+    pkg_dir = home / ".uedt-package"
+    session_file = pkg_dir / "current.json"
+    action = args.app_action or "status"
+    log_path = make_log_file(home, "app-" + action)
+
+    if action == "status":
+        if not session_file.is_file():
+            print("진행 중인 3D 앱 등록 세션이 없습니다. 'uedt-server app start' 로 시작하세요.")
+            return finish_ok("app status", log_path)
+        info = json.loads(session_file.read_text(encoding="utf-8"))
+        text = json.dumps(info, ensure_ascii=False, indent=2) + "\n"
+        log_path.write_text(text, encoding="utf-8")
+        print(text, end="", flush=True)
+        return finish_ok("app status", log_path)
+
+    script = find_rollout_package_script(home)
+    if action == "start":
+        pkg_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(str(pkg_dir), 0o700)
+        project = args.project or prompt_tty("프로젝트 ID: ")
+        version = args.version or prompt_tty("앱 버전: ")
+        platform = args.platform or prompt_tty("플랫폼 (linux-x64 또는 windows-x64): ")
+        folder = args.folder or prompt_tty("FTP 완료 폴더 이름: ")
+        env_name = args.env or "prod"
+        channel = args.channel or "stable"
+        run_dir = Path(tempfile.mkdtemp(prefix=".uedt-package.", dir=str(home)))
+        os.chmod(str(run_dir), 0o700)
+        session = {
+            "run": str(run_dir), "shell": "uedt-server", "account": user.pw_name,
+            "root": str(BASE), "project": project, "env": env_name, "channel": channel,
+            "version": version, "platform": platform, "folder": folder, "inbox": str(BASE / "store/ftp-inbox"),
+        }
+        cmd = [sys.executable, "-I", "-B", str(script), "values", "",
+               session["run"], session["shell"], session["account"], session["root"],
+               session["project"], session["env"], session["channel"], session["version"],
+               session["platform"], session["folder"], session["inbox"]]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        log_path.write_bytes(res.stdout)
+        if res.returncode != 0:
+            shutil.rmtree(str(run_dir), ignore_errors=True)
+            return finish_fail("app start", res.stdout.decode("utf-8", errors="replace").strip(),
+                               rc=res.returncode, log_path=log_path)
+        fd, tmp = tempfile.mkstemp(prefix=".current-", dir=str(pkg_dir))
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            json.dump(session, stream, ensure_ascii=False, indent=2)
+        os.replace(tmp, str(session_file))
+        print(res.stdout.decode("utf-8", errors="replace"), end="", flush=True)
+        return finish_ok("app start", log_path)
+
+    if not session_file.is_file():
+        raise CliError("진행 중인 3D 앱 등록 세션이 없습니다. 먼저 'uedt-server app start' 를 실행하세요.")
+    session = json.loads(session_file.read_text(encoding="utf-8"))
+    common = [session["run"], session["shell"], session["account"], session["root"],
+              session["project"], session["env"], session["channel"], session["version"],
+              session["platform"], session["folder"], session["inbox"]]
+
+    def run_pkg(stage, answer=""):
+        res = subprocess.run([sys.executable, "-I", "-B", str(script), stage, answer, *common],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        with log_path.open("ab") as lf:
+            lf.write(res.stdout)
+        out = res.stdout.decode("utf-8", errors="replace")
+        print(out, end="", flush=True)
+        if res.returncode != 0:
+            raise CliError("app {} 실패(종료 코드 {})".format(stage, res.returncode), rc=res.returncode)
+        return out
+
+    if action == "intake":
+        answer = prompt_tty("확인 문구 입력 (접수 {} <ZIP-SHA256>): ".format(session["folder"]))
+        run_pkg("intake", answer)
+    elif action == "approve":
+        state_file = Path(session["run"]) / "state.json"
+        receipt = json.loads(state_file.read_text(encoding="utf-8")).get("receipt") or {}
+        print("접수 작업 ID · " + str(receipt.get("jobId", "미확인")), flush=True)
+        answer = prompt_tty("승인할 작업 ID를 그대로 입력하세요: ")
+        run_pkg("approve", answer)
+    elif action == "promote":
+        run_pkg("preview")
+        release_id = "/".join([session["project"], session["env"], session["channel"], session["version"], session["platform"]])
+        answer = prompt_tty("승격 확인 문구 입력 (승격 {}): ".format(release_id))
+        run_pkg("promote", answer)
+    elif action == "verify":
+        run_pkg("verify")
+    elif action == "rollback":
+        out = run_pkg("rollback-preview")
+        m = re.search(r"^복구 대상:\s*(\S+)", out, re.M)
+        target = m.group(1) if m else "<이전-릴리스ID>"
+        answer = prompt_tty("복구 확인 문구 입력 (복구 {}): ".format(target))
+        run_pkg("rollback", answer)
+    else:
+        raise CliError("알 수 없는 app 하위 명령입니다 · " + action, rc=2)
+    return finish_ok("app " + action, log_path)
+
+
+def _is_owned_regular(path, uid):
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
+        return None
+    return info
+
+
+PY_LOG_ID = r"[a-z0-9_]{8}"
+SHELL_LOG_ID = r"[A-Za-z0-9]{8}"
+LOG_SUFFIX = r"\.log(?:\.share\.log)?"
+LOG_STAMP = r"[0-9]{8}T[0-9]{6}Z"
+CHECK_LOG_HEADERS = {"운영 계정과 로그", "사전 점검", "결과 확인", "preflight", "verify"}
+
+
+def _is_owned_log_dir(path, uid):
+    if not re.fullmatch(r"(?:preflight|verify)-" + PY_LOG_ID, path.name):
+        return None
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+        return None
+    total = 0
+    try:
+        entries = list(path.iterdir())
+    except OSError:
+        return None
+    for child in entries:
+        try:
+            finfo = child.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != uid or finfo.st_nlink != 1:
+            return None
+        if not re.fullmatch(r"(?:step-" + PY_LOG_ID + r"|error)" + LOG_SUFFIX, child.name):
+            return None
+        try:
+            with child.open("rb") as stream:
+                header = stream.readline(256).decode("utf-8").rstrip("\r\n")
+        except (OSError, UnicodeError):
+            return None
+        if child.name.startswith("step-"):
+            if header not in CHECK_LOG_HEADERS:
+                return None
+        elif header != "Traceback (most recent call last):":
+            return None
+        total += finfo.st_size
+    return info, total
+
+
+def collect_cleanable_logs(home, keep, tmp_dir=Path("/tmp")):
+    uid = os.getuid()
+    categories = {
+        "홈 값 세팅·파일 준비 로그": [],
+        "점검·확인 기록 (~/uedt-update-logs)": [],
+        "/tmp 전달용·오류 로그": [],
+        "비정상 종료 기록": [],
+    }
+
+    # 1. Home logs (never touch release-*, uedt-key-backup, uedt-bundle, uedt-upload, .uedt-package)
+    home_patterns = (
+        r"uedt-(?:server-values|stage-launchers|extract|server-setup|server-verify|"
+        r"package-(?:values|intake|approve|preview|promote|verify|rollback-preview|rollback))-" + PY_LOG_ID + LOG_SUFFIX,
+        r"\.uedt-tool-prepare\." + SHELL_LOG_ID + r"(?:\.share)?\.log",
+    )
+    if home.is_dir():
+        for entry in home.iterdir():
+            if any(re.fullmatch(pat, entry.name) for pat in home_patterns):
+                info = _is_owned_regular(entry, uid)
+                if info is not None:
+                    categories["홈 값 세팅·파일 준비 로그"].append((entry, info.st_mtime_ns, info.st_size, False, info))
+
+    # 2. ~/uedt-update-logs (checks/, preflight-*, verify-*, status-*, init-*, app-*, crash-*)
+    logs_root = home / "uedt-update-logs"
+    if logs_root.is_dir() and not logs_root.is_symlink():
+        checks_dir = logs_root / "checks"
+        if checks_dir.is_dir() and not checks_dir.is_symlink():
+            for entry in checks_dir.iterdir():
+                if re.fullmatch(r"uedt-overview\.[0-9]{14}\.[a-f0-9]{32}\.log", entry.name):
+                    info = _is_owned_regular(entry, uid)
+                    if info is not None:
+                        categories["점검·확인 기록 (~/uedt-update-logs)"].append(
+                            (entry, info.st_mtime_ns, info.st_size, False, info))
+        for entry in logs_root.iterdir():
+            # Strictly NEVER touch release-* (including .rolled-back-*)
+            if entry.name.startswith("release-"):
+                continue
+            if re.fullmatch(r"(?:preflight|verify)-" + PY_LOG_ID, entry.name):
+                res = _is_owned_log_dir(entry, uid)
+                if res is not None:
+                    info, size = res
+                    categories["점검·확인 기록 (~/uedt-update-logs)"].append((entry, info.st_mtime_ns, size, True, info))
+            elif re.fullmatch(r"(?:status|verify|init-(?:extract|apply|verify)|"
+                              r"app-(?:start|intake|approve|promote|verify|rollback|status))-"
+                              + LOG_STAMP + "-" + PY_LOG_ID + LOG_SUFFIX, entry.name):
+                info = _is_owned_regular(entry, uid)
+                if info is not None:
+                    categories["점검·확인 기록 (~/uedt-update-logs)"].append(
+                        (entry, info.st_mtime_ns, info.st_size, False, info))
+
+    # 3. /tmp operator-owned share/check/error logs
+    tmp_share_pat = (r"(?:uedt-update-check-" + PY_LOG_ID + LOG_SUFFIX
+                     + r"|uedt-server-(?:check|update)-" + LOG_STAMP + "-" + PY_LOG_ID + LOG_SUFFIX
+                     + r"|uedt-guide(?:-" + PY_LOG_ID + r"|\." + SHELL_LOG_ID + r")\.share\.log)")
+    tmp_crash_pat = (r"(?:uedt-(?:update-error|operator-error|server-error)-" + PY_LOG_ID
+                     + r"|uedt-operator-error\." + SHELL_LOG_ID + ")" + LOG_SUFFIX)
+    if tmp_dir.is_dir():
+        for entry in tmp_dir.iterdir():
+            if re.fullmatch(tmp_share_pat, entry.name):
+                info = _is_owned_regular(entry, uid)
+                if info is not None:
+                    categories["/tmp 전달용·오류 로그"].append((entry, info.st_mtime_ns, info.st_size, False, info))
+            elif re.fullmatch(tmp_crash_pat, entry.name):
+                info = _is_owned_regular(entry, uid)
+                if info is not None:
+                    categories["비정상 종료 기록"].append((entry, info.st_mtime_ns, info.st_size, False, info))
+
+    to_delete = []
+    kept_total = 0
+    for cat, items in categories.items():
+        items.sort(key=lambda item: (item[1], item[0].name), reverse=True)
+        kept_total += min(len(items), keep)
+        for item in items[keep:]:
+            to_delete.append((cat, *item))
+    return to_delete, kept_total
+
+
+def cmd_log_clean(args):
+    _, home = operator_home()
+    if args.keep < 0:
+        raise CliError("--keep 은 0 이상의 정수여야 합니다.", rc=2)
+    if os.path.lexists(str(PENDING)):
+        raise CliError("진행 중인 설치 작업이 있어 로그 정리를 실행할 수 없습니다.")
+    home_fd = os.open(str(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(home_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CliError("진행 중인 서버 작업이 있어 로그 정리를 실행할 수 없습니다. 작업이 끝난 뒤 다시 시도하세요.") from None
+        to_delete, kept_total = collect_cleanable_logs(home, args.keep)
+        if not to_delete:
+            print("정리할 오래된 로그가 없습니다 (종류별 최근 {}개 보존, 현재 보존 {}개).".format(args.keep, kept_total), flush=True)
+            return 0
+        total_size = sum(item[3] for item in to_delete)
+        print("삭제 대상 로그 {}개 (총 {}, 종류별 최근 {}개 보존):".format(len(to_delete), format_bytes(total_size), args.keep))
+        for cat, path, _, size, is_dir, _ in to_delete:
+            kind = "폴더" if is_dir else "파일"
+            print("  [{}] {} ({}, {})".format(cat, path, kind, format_bytes(size)))
+        print("참고: release-* 반영 기록, 키 백업(~/uedt-key-backup), 서버 감사 기록, 진행 중 작업은 지우지 않습니다.")
+        answer = prompt_tty("위 로그를 삭제할까요? [y/N] ")
+        if answer not in ("y", "Y"):
+            print("로그 정리를 취소했습니다.", flush=True)
+            return 0
+        uid = os.getuid()
+        deleted_count = 0
+        deleted_bytes = 0
+        for _, path, _, size, is_dir, orig_info in to_delete:
+            try:
+                cur = path.lstat()
+                if not os.path.samestat(cur, orig_info) or cur.st_uid != uid:
+                    continue
+                if is_dir:
+                    if _is_owned_log_dir(path, uid) is None:
+                        continue
+                    shutil.rmtree(str(path))
+                else:
+                    if not stat.S_ISREG(cur.st_mode) or cur.st_nlink != 1:
+                        continue
+                    path.unlink()
+                deleted_count += 1
+                deleted_bytes += size
+            except OSError:
+                pass
+        print("✅ log clean 완료 · {}개 삭제 ({}) · 최근 {}개 보존".format(
+            deleted_count, format_bytes(deleted_bytes), kept_total), flush=True)
+        return 0
+    finally:
+        os.close(home_fd)
+
+
+def print_help():
+    print("""uedt-server · 패키징 서버 운영 명령 (비root)
+
+사용법:
+  uedt-server update [--code <16자리|64자리>]   ~/uedt-upload 6개 파일 확인·반영·확인·폴더 정리
+  uedt-server check  [--code <16자리|64자리>]   변경 없이 사전 확인만 실행
+  uedt-server verify [--version <버전>]         반영 결과 확인
+  uedt-server status                            서버 버전·서비스·런처 권장판·등록 PC·용량 조회
+  uedt-server rollback [--version <버전>]       서버와 두 OS 런처 권장판을 직전 버전으로 복구
+  uedt-server init [apply|verify] [--code ...]  새 서버 초기 세팅
+  uedt-server enroll                            신규 PC 등록 승인 콘솔 열기
+  uedt-server app <start|intake|approve|promote|verify|rollback|status>  3D 앱 패키지 등록
+  uedt-server log clean [--keep 20]             오래된 점검·준비·오류 로그 정리 (목록 확인 후 y 입력)
+  uedt-server help                              이 도움말 표시""")
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="uedt-server", add_help=False)
+    sub = parser.add_subparsers(dest="command")
+
+    for name in ("update", "check"):
+        p = sub.add_parser(name, add_help=False)
+        p.add_argument("--code")
+        p.add_argument("--sha256")
+        p.add_argument("--previous-config")
+
+    for name in ("verify", "rollback"):
+        p = sub.add_parser(name, add_help=False)
+        p.add_argument("--version")
+
+    sub.add_parser("status", add_help=False)
+
+    p_init = sub.add_parser("init", add_help=False)
+    p_init.add_argument("phase", nargs="?", choices=("extract", "apply", "verify"))
+    p_init.add_argument("--code")
+    p_init.add_argument("--sha256")
+    p_init.add_argument("--version")
+
+    sub.add_parser("enroll", add_help=False)
+
+    p_app = sub.add_parser("app", add_help=False)
+    p_app.add_argument("app_action", nargs="?",
+                       choices=("start", "intake", "approve", "promote", "verify", "rollback", "status"))
+    p_app.add_argument("--project")
+    p_app.add_argument("--version")
+    p_app.add_argument("--platform")
+    p_app.add_argument("--folder")
+    p_app.add_argument("--env")
+    p_app.add_argument("--channel")
+
+    p_log = sub.add_parser("log", add_help=False)
+    log_sub = p_log.add_subparsers(dest="log_action")
+    p_clean = log_sub.add_parser("clean", add_help=False)
+    p_clean.add_argument("--keep", type=int, default=20)
+
+    sub.add_parser("help", add_help=False)
+    return parser
+
+
+def main():
+    os.umask(0o077)
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        return print_help()
+    if len(argv) >= 2 and argv[1] in ("-h", "--help"):
+        return print_help()
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit:
+        return finish_fail("uedt-server", "명령 인수를 확인하세요. 'uedt-server help' 를 참고하세요.", rc=2)
+
+    try:
+        if args.command == "update":
+            return cmd_update_or_check(args, is_update=True)
+        if args.command == "check":
+            return cmd_update_or_check(args, is_update=False)
+        if args.command == "verify":
+            return cmd_verify(args)
+        if args.command == "rollback":
+            return cmd_rollback(args)
+        if args.command == "status":
+            return cmd_status(args)
+        if args.command == "init":
+            return cmd_init(args)
+        if args.command == "enroll":
+            return cmd_enroll(args)
+        if args.command == "app":
+            return cmd_app(args)
+        if args.command == "log":
+            if args.log_action == "clean":
+                return cmd_log_clean(args)
+            return finish_fail("log", "'uedt-server log clean' 으로 실행하세요.", rc=2)
+        return print_help()
+    except CliError as error:
+        return finish_fail(args.command or "uedt-server", str(error), rc=error.rc)
+    except KeyboardInterrupt:
+        return finish_fail(args.command or "uedt-server", "작업을 중단했습니다.", rc=130)
+    except Exception as error:
+        return finish_fail(args.command or "uedt-server", str(error), rc=1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

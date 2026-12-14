@@ -294,8 +294,9 @@ def check_short_guide(text, approved_hashes):
 
 def render(repo, version, tag, commit, records, values=None):
     folder = repo / "packaging"
-    server = (folder / "company-rollout-first-server.sh").read_text(encoding="utf-8").rstrip()
-    server = server.replace('S=$' + '{UEDT_BUNDLE_SHA256:-}', "S=" + records["ue-dt-server-rhel84.tar.gz"][1])
+    server = (folder / "linux/dt-setup/first-update-server.sh").read_text(encoding="utf-8").rstrip()
+    require(server.count("@SERVER_BUNDLE_SHA256@") == 1, "서버 시작 블록에 확인 코드 위치가 하나 있어야 합니다.")
+    server = server.replace("@SERVER_BUNDLE_SHA256@", records["ue-dt-server-rhel84.tar.gz"][1])
     linux = (folder / "company-rollout-first-linux.sh").read_text(encoding="utf-8").rstrip()
     linux = linux.replace('"$1"', "'/home/demo-linux-user/uedt-launcher'").replace(
         'c=$2', "c='/home/demo-linux-user/config/pc.json'")

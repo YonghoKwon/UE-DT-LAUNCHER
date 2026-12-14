@@ -44,6 +44,8 @@ PLACEHOLDER = "여기에 입력"
 TEMPLATE_FIELD = re.compile(r"\{\{([A-Z_]+)\}\}")
 SERVER_TOOLS = ("operator-error.sh", "operator_error.py", "rollout-guide.py", "rollout-package.py",
                 "site_values.py", "update-site.py")
+SERVER_UPDATE_TOOL = "tools/uedt-server"
+PACKAGE_STAGES = ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback")
 PUBLIC_PREVIOUS_SERVER = {"1.2.0": "1.1.7", "1.2.1": "1.2.0"}
 
 
@@ -126,7 +128,7 @@ def inventory(root, version, commit):
 
 def server_tool_hashes(path, short=False):
     prefix = SERVER.removesuffix(".tar.gz") + "/"
-    names = (*SERVER_TOOLS, "tools/uedt-server") if short else SERVER_TOOLS
+    names = (*SERVER_TOOLS, SERVER_UPDATE_TOOL) if short else SERVER_TOOLS
     with tarfile.TarFile.gzopen(str(path), "r") as bundle:
         members = {}
         for member in bundle:
@@ -143,8 +145,9 @@ def server_tool_hashes(path, short=False):
                     "Missing or mismatched approved server guide tool: " + name)
             pinned[name] = sha
         if short:
-            short_rollout_guide.check_cli_help("uedt-server", members[prefix + "tools/uedt-server"], "print_help")
+            short_rollout_guide.check_cli_help("uedt-server", members[prefix + SERVER_UPDATE_TOOL], "print_help")
     return pinned
+
 
 
 def check_guide(guide, records):
@@ -280,16 +283,26 @@ def render(version, tag, commit, records, site=None, *, tool_hashes, linux_setup
         guide = short_rollout_guide.render(REPO, version, tag, commit, records, site)
         check_guide(guide, records)
         return guide
-    previous_version = previous_server_version(
-        PUBLIC_PREVIOUS_SERVER.get(version) if site is None and previous_version is None else previous_version,
-        version, "--company-previous-server-version" if site is not None else "--previous-server-version")
-    if site is not None:
-        configured_previous = site["server"]["previousVersion"]
-        if not re.fullmatch(NUMERIC_VERSION, configured_previous):
-            raise invalid("server.previousVersion")
-        require(configured_previous == previous_version,
-                "site-values의 server.previousVersion ({})을 대상 서버에서 확인한 {}와 대조하세요.".format(
-                    configured_previous, previous_version))
+    default_previous = PUBLIC_PREVIOUS_SERVER.get(version, "1.2.0")
+    if site is None:
+        previous_version = previous_server_version(
+            default_previous if previous_version is None else previous_version,
+            version, "--previous-server-version")
+    else:
+        configured_previous = site["server"].get("previousVersion")
+        if previous_version is None:
+            previous_version = previous_server_version(
+                configured_previous or default_previous,
+                version, "--company-previous-server-version")
+        else:
+            previous_version = previous_server_version(
+                previous_version, version, "--company-previous-server-version")
+            if configured_previous is not None:
+                if not re.fullmatch(NUMERIC_VERSION, configured_previous):
+                    raise invalid("server.previousVersion")
+                require(configured_previous == previous_version,
+                        "site-values의 server.previousVersion ({})을 대상 서버에서 확인한 {}와 대조하세요.".format(
+                            configured_previous, previous_version))
         for section, values in site.items():
             if section == "schemaVersion":
                 continue
@@ -407,7 +420,7 @@ $UedtSetup = @{{
         "LINUX_LAUNCHER": shlex.quote(site["linux"]["launcher"]) if site else '"$install_dir/UeDtLauncher"',
         "PACKAGE_ACCOUNT": shlex.quote(server) if site else '"$(id -un)"',
     }
-    for operation in ("values", "intake", "approve", "preview", "promote", "verify", "rollback-preview", "rollback"):
+    for operation in PACKAGE_STAGES:
         substitutions["PACKAGE_" + operation.upper().replace("-", "_")] = package_step(operation)
     linux_setup = {
         "install": ('python3 -I -B "$scratch/rollout-linux-install.py" "$linux_tools" "${upload:-}" "${install_dir:-}" '

@@ -60,25 +60,21 @@ def package_bash_blocks(package):
     return blocks
 
 
-def fixture_server_bundle(path, short=False):
+def fixture_server_bundle(path, *, short_update=False):
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
         for name in guide.SERVER_TOOLS:
             source = guide.REPO / ("packaging/linux/dt-setup" if name == "update-site.py" else "scripts") / name
             (folder / name).write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+        tools = guide.SERVER_TOOLS
+        if short_update:
+            tool = folder / guide.SERVER_UPDATE_TOOL
+            tool.parent.mkdir()
+            tool.write_bytes((guide.REPO / "packaging/linux/dt-setup" / guide.SERVER_UPDATE_TOOL).read_bytes())
+            tools = (*tools, guide.SERVER_UPDATE_TOOL)
         manifest = folder / "SHA256SUMS"
-        names = guide.SERVER_TOOLS
-        if short:
-            (folder / "tools").mkdir()
-            (folder / "tools/uedt-server").write_text(
-                'def print_help():\n    print("""\n'
-                'uedt-server update --code\nuedt-server check --code\nuedt-server verify --version\n'
-                'uedt-server status\nuedt-server rollback --version\nuedt-server init\n'
-                'uedt-server enroll\nuedt-server app\nuedt-server log clean --keep\nuedt-server help\n'
-                '""")\n', encoding="utf-8", newline="\n")
-            names = (*names, "tools/uedt-server")
         manifest.write_text("".join("{}  {}\n".format(checksums.digest(folder / name), name)
-                                    for name in names), encoding="ascii", newline="\n")
+                                    for name in tools), encoding="ascii", newline="\n")
         with tarfile.TarFile.gzopen(str(path), "w") as bundle:
             for member in folder.iterdir():
                 bundle.add(member, arcname="ue-dt-server-rhel84/" + member.name)
@@ -89,7 +85,7 @@ def fixture_server_bundle(path, short=False):
                 bundle.addfile(member, BytesIO(b"fixture"))
 
 
-def fixture(root, version=VERSION):
+def fixture(root, version=VERSION, *, short_update=False):
     files = guide.REPO / "scripts"
     source = (files / "prepare-launcher-folder.ps1").read_text(encoding="utf-8-sig")
     fallback = r"""    & ([ScriptBlock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'operator-error.ps1') -Raw -Encoding UTF8))) @args"""
@@ -98,7 +94,7 @@ def fixture(root, version=VERSION):
     (root / "prepare-launcher-folder.ps1").write_text(prepare, encoding="utf-8-sig", newline="\n")
     for name in guide.ARCHIVES:
         if name == guide.SERVER:
-            fixture_server_bundle(root / name, short=guide.uses_short_guide(version))
+            fixture_server_bundle(root / name, short_update=short_update)
         elif name == "launcher-linux-x64.zip":
             with zipfile.ZipFile(root / name, "w") as package:
                 tar_bytes = BytesIO()
@@ -231,8 +227,10 @@ def check_server_discovery(base):
     manifest = b"fixture release manifest\n"
     active = str(versions / ("release-" + hashlib.sha256(manifest).hexdigest()))
     write_json(state, {"active": active})
-    update.args = SimpleNamespace(previous_config=None, previous_version="1.1.5", site_values=base / "site.json")
-    update.json_command = lambda *_: {"version": "1.1.5+fixture"}
+    update.args = SimpleNamespace(version="1.2.3", previous_config=None, previous_version="1.1.4",
+                                  site_values=base / "site.json")
+    active_version = ["1.1.5+fixture"]
+    update.json_command = lambda *_: {"version": active_version[0]}
     update.command = lambda *_: None
     saved = {}
     update.save = lambda **fields: saved.update(fields)
@@ -251,7 +249,7 @@ def check_server_discovery(base):
         try:
             update.server_before()
         except module["UpdateError"] as exc:
-            assert "후보 {}개".format(count) in str(exc)
+            assert "후보 {}개".format(count) in str(exc), str(exc)
         else:
             raise AssertionError("Discovery accepted an ambiguous or missing configuration.")
 
@@ -259,20 +257,24 @@ def check_server_discovery(base):
     overrides = {"VERSIONS": versions, "OPERATOR_STATE": state, "PENDING": base / "pending",
                  "active_publish": lambda: active}
     with patch.dict(update.server_before.__func__.__globals__, overrides):
-        update.args.previous_version = "1.1.4"
-        try:
-            update.server_before()
-        except module["UpdateError"] as exc:
-            assert "현재 서버 1.1.5, 지정 1.1.4" in str(exc)
-            assert "1장 2단계 값 세팅 블록의 previous_version" in str(exc)
-            assert not saved
-        else:
-            raise AssertionError("Preflight accepted a stale previous server version")
-        update.args.previous_version = "1.1.5"
+        for bad_ver, expected_msg in (
+            ("1.1.5+fixture", "1.2.0 미만 서버(현재 1.1.5)"),
+            ("1.2.3+fixture", "이미 같은 버전(1.2.3)"),
+            ("1.2.4+fixture", "더 높은 버전"),
+        ):
+            active_version[0] = bad_ver
+            try:
+                update.server_before()
+            except module["UpdateError"] as exc:
+                assert expected_msg in str(exc), str(exc)
+                assert not saved
+            else:
+                raise AssertionError("Preflight accepted unsupported server version: " + bad_ver)
+        active_version[0] = "1.2.0+fixture"
         reject(0)
-        first = make_candidate("release-1.1.5")
+        first = make_candidate("release-1.2.0")
         update.server_before()
-        assert saved["previous_config"] == str(first)
+        assert saved["previous_config"] == str(first) and saved["previous_version"] == "1.2.0"
         second = make_candidate("release-other")
         reject(2)
         assert str(first) in update.log.getvalue() and str(second) in update.log.getvalue()
@@ -962,7 +964,7 @@ def check_next_release_version(base, commit):
     public, private = root / "public", root / "private"
     private.mkdir(parents=True)
     public.mkdir()
-    fixture(public, version)
+    fixture(public, version, short_update=True)
     values = base / "next-site.json"
     staging = base / "next-staging"
     write_json(values, {name: definition[1] for name, definition in guide.short_rollout_guide.VALUES.items()})
@@ -1046,8 +1048,26 @@ def check_candidate(base, assets, private_guide):
         shutil.copyfile(assets / name, public / name)
 
 
+def check_first_server_update():
+    with tempfile.TemporaryDirectory() as temporary:
+        assets = Path(temporary).resolve()
+        version = "1.2.3"
+        fixture(assets, version, short_update=True)
+        records = guide.inventory(assets, version, COMMIT)
+        rendered = guide.render(version, "`fixture`", COMMIT, records,
+                                tool_hashes=guide.server_tool_hashes(assets / guide.SERVER),
+                                linux_setup_members=guide.linux_setup_inventory(assets / "launcher-linux-x64.zip"))
+        script = next(block for block in re.findall(r"```bash\n(.*?)\n```", rendered, re.S)
+                      if block.startswith("(A=ue-dt-server-rhel84.tar.gz;"))
+        lines = script.splitlines()
+        assert len(lines) == 8 and all(len(line) <= 100 for line in lines[1:])
+        assert "S=" + records[guide.SERVER][1] + ";" in lines[0]
+        assert "@SERVER_BUNDLE_SHA256@" not in rendered and "UEDT_BUNDLE_SHA256" not in script
+
+
 def main():
     check_rollout_changes()
+    check_first_server_update()
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
         built = base / "build"
@@ -1089,7 +1109,7 @@ def main():
                          "linuxStreamingGroup": "fixture-stream"}}
         write_json(site, site_values)
         company_inputs = ("--site-values", site, "--private-output", private, "--private-staging", staging)
-        for current in (None, "9.0.0", VERSION):
+        for current in ("9.0.0", VERSION):
             run(*company_inputs, rc=1, diagnostic="--company-previous-server-version", company_version=current)
             assert not output.exists() and not staging.exists()
         stale_site = deepcopy(site_values)
@@ -1105,8 +1125,10 @@ def main():
         output.unlink()
         del stale_site["server"]["previousVersion"]
         write_json(site, stale_site)
-        run(*company_inputs, rc=1, diagnostic="server.previousVersion")
-        assert not output.exists() and not staging.exists()
+        run(*company_inputs, company_version=None)
+        (staging / guide.guide_name(VERSION, private=True)).unlink()
+        staging.rmdir()
+        output.unlink()
         write_json(site, site_values)
         run("--site-values", site, "--private-output", base / "public" / "private", "--private-staging", staging, rc=1)
         assert not output.exists() and not staging.exists()
@@ -1438,7 +1460,7 @@ def short_guide_tests(base):
     short = guide.short_rollout_guide
     root = base / "short-assets"
     root.mkdir()
-    fixture(root, "1.2.3")
+    fixture(root, "1.2.3", short_update=True)
     records = guide.inventory(root, "1.2.3", COMMIT)
     command = [sys.executable, "-B", str(guide.REPO / "tools/render-company-rollout.py"),
                str(root), "1.2.3", COMMIT, "--tag", "v1.2.3", "--public-output", str(root)]

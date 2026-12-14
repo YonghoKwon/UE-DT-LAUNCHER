@@ -52,10 +52,11 @@ internal static partial class ServerOverview
         }
         using var log = new StringWriter();
         var failures = new List<string>();
+        var warnings = new List<string>();
         try
         {
             var settings = await JsonFiles.ReadAsync<DistributionSettings>(configPath);
-            await WriteRolloutReportAsync(settings, expected, ids, options.GetValueOrDefault("--active"), log, failures);
+            await WriteRolloutReportAsync(settings, expected, ids, options.GetValueOrDefault("--active"), log, failures, warnings);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or
             UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
@@ -67,7 +68,9 @@ internal static partial class ServerOverview
         {
             var path = WriteRolloutLog(log.ToString());
             var verdict = failures.Count == 0 ? "✅" : "❌";
-            var reason = failures.Count == 0 ? "" : " · " + string.Join(", ", failures.Distinct(StringComparer.Ordinal));
+            var reason = failures.Count == 0
+                ? (warnings.Count == 0 ? "" : " · 주의: " + string.Join(", ", warnings.Distinct(StringComparer.Ordinal)))
+                : " · " + string.Join(", ", failures.Distinct(StringComparer.Ordinal));
             output.WriteLine($"{verdict} 반영 점검 {expected}{reason} · 로그 {path}");
             return failures.Count == 0 ? 0 : 1;
         }
@@ -85,7 +88,7 @@ internal static partial class ServerOverview
     }
 
     private static async Task WriteRolloutReportAsync(DistributionSettings settings, string expected,
-        string[]? ids, string? active, TextWriter log, List<string> failures)
+        string[]? ids, string? active, TextWriter log, List<string> failures, List<string> warnings)
     {
         var publish = active is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(active));
         var activeTarget = publish is null ? null : ResolveActivePublish(publish);
@@ -125,8 +128,16 @@ internal static partial class ServerOverview
         var selected = ids ?? clients.Values.Where(row => !row.ClientRevoked).Select(row => row.ClientId).ToArray();
         if (selected.Length == 0)
         {
-            log.WriteLine("활성 등록 PC 0대 | 실패");
-            failures.Add("활성 등록 PC 없음");
+            if (ids is not null)
+            {
+                log.WriteLine("지정한 등록 PC 0대 | 실패");
+                failures.Add("확인할 수 없는 등록 ID");
+            }
+            else
+            {
+                log.WriteLine("활성 등록 PC 0대 | 주의 (신규·시험 서버)");
+                warnings.Add("활성 등록 PC 0대");
+            }
         }
         var keys = inventory.Keys.ToLookup(key => key.ClientId, StringComparer.Ordinal);
         var tokens = inventory.Tokens.ToLookup(token => token.Client, StringComparer.Ordinal);

@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory)][ValidateSet('Verify', 'Draft', 'Publish', 'Latest')][string]$Stage,
     [Parameter(Mandatory)][string]$Repository,
     [Parameter(Mandatory)][string]$Candidate,
@@ -148,8 +148,7 @@ if ($LASTEXITCODE -ne 0 -or $commit -cne $ApprovedCommit -or
 }
 $previousArgs = @()
 if ([version]$Version -lt [version]'1.2.3') {
-    if (!$PreviousServerVersion) { throw '이 버전에는 PreviousServerVersion이 필요합니다.' }
-    $previousArgs = @('--previous-server-version', $PreviousServerVersion)
+    if ($PreviousServerVersion) { $previousArgs = @('--previous-server-version', $PreviousServerVersion) }
 } elseif ($PreviousServerVersion) {
     throw '1.2.3 이상은 직전 서버 버전을 입력하지 않습니다.'
 }

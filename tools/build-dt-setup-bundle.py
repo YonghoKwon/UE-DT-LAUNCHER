@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from importlib import import_module
+import json
 import os
 from pathlib import Path
 import re
@@ -26,7 +27,8 @@ def normalized_scripts(stage):
     for name in ("dt-setup.conf.example", "ue-dt-distribution.service",
                  "nginx/uedt-signed-proxy.inc", "nginx/coexist/ue-dt-updates.conf",
                  "nginx/cutover/ue-dt-updates.conf", "tools/uedt-intake.sh", "update-site.py",
-                 "tools/uedt-check-env", "tools/uedt-clean-logs", "tools/uedt-revoke-pc"):
+                 "tools/uedt-check-env", "tools/uedt-clean-logs", "tools/uedt-revoke-pc",
+                 "tools/uedt-server"):
         dest = stage / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         content = (packaging / name).read_bytes().replace(b"\r\n", b"\n")
@@ -35,7 +37,7 @@ def normalized_scripts(stage):
             if content.count(fallback) != 1:
                 raise ValueError("Operator error helper placeholder differs in " + name)
             content = content.replace(fallback, error_blocks.bash_helpers().encode("utf-8"))
-        if name == "tools/uedt-clean-logs":
+        if name in ("tools/uedt-clean-logs", "tools/uedt-server"):
             fallback = b'report = runpy.run_path(str(Path(__file__).resolve().parents[4] / "scripts/operator_error.py"))["report"]'
             if content.count(fallback) != 1:
                 raise ValueError("Operator error helper placeholder differs in " + name)
@@ -113,12 +115,35 @@ def archive_owner(member):
     return member
 
 
+def stage_launcher_checksums(stage, launcher_dir, version):
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})", version):
+        raise ValueError("Invalid launcher version: {}".format(version))
+    files = {}
+    for platform in ("linux-x64", "windows-x64"):
+        prefix = "ue-dt-launcher-{}-{}".format(version, platform)
+        for ext in (".zip", ".release.json"):
+            name = prefix + ext
+            path = launcher_dir / name
+            if not path.is_file() or path.is_symlink() or path.stat().st_size <= 0:
+                raise ValueError("Missing launcher update asset for checksums: {}".format(path))
+            files[name] = {"size": path.stat().st_size, "sha256": sha256(path)}
+    payload = json.dumps({"schemaVersion": 1, "version": version, "files": files},
+                         sort_keys=True, indent=2) + "\n"
+    dest = stage / "launcher-checksums.json"
+    dest.write_text(payload, encoding="utf-8", newline="\n")
+    dest.chmod(0o644)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New or existing output directory")
+    parser.add_argument("--launcher-dir", type=Path, help="Directory with the 4 launcher update files")
+    parser.add_argument("--version", help="Release version for launcher-checksums.json")
     args = parser.parse_args()
+    if bool(args.launcher_dir) != bool(args.version):
+        parser.error("--launcher-dir and --version must be provided together.")
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="dt-setup-bundle-") as temporary:
         root = Path(temporary)
@@ -127,6 +152,8 @@ def main():
         normalized_scripts(stage)
         stage_payload(args.server, stage / "server-linux-x64", "UeDtLauncher.DistributionServer")
         stage_payload(args.cli, stage / "linux-x64", "UeDtLauncher")
+        if args.launcher_dir is not None:
+            stage_launcher_checksums(stage, args.launcher_dir, args.version)
         audit(stage)
         inventory = sorted(path for path in stage.rglob("*") if path.is_file())
         manifest = "".join("{}  {}\n".format(sha256(path), path.relative_to(stage)) for path in inventory)
