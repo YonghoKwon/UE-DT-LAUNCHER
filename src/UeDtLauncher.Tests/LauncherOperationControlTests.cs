@@ -123,7 +123,7 @@ public class LauncherOperationControlTests
     [InlineData(false, true, true)]
     public async Task TrayShowsMeasuredBytesAndOneTerminalResultAfterHiding(bool managed, bool completed, bool shellFailure)
     {
-        using var fixture = new Fixture(managed, false, tray: true);
+        using var fixture = new Fixture(managed, false, tray: true, useInMemoryRuntimeConfig: true);
         var window = fixture.Window;
         using var icon = new TrayIcon();
         var notifications = new List<(string Project, bool Completed)>();
@@ -140,7 +140,8 @@ public class LauncherOperationControlTests
         var operation = Invoke(window, "RunAsync", false, false, null);
         try
         {
-            await fixture.Backend.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var started = fixture.Backend.Started.Task;
+            Assert.Same(started, await Task.WhenAny(started, operation).WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.Equal("synthetic · 설치 중", window.TrayWorkLabel);
             window.Close();
             var progress = fixture.Backend.Progress!;
@@ -459,13 +460,19 @@ public class LauncherOperationControlTests
         public ReleaseSelection Selection=new("demo","prod","stable",OperatingSystem.IsWindows()?"windows-x64":"linux-x64","1.0.0");
         public LauncherConfig Config;public LauncherDashboardViewModel Model;public Backend Backend=new();public MainWindow Window;
         public CatalogSnapshot? TrayCatalog;
-        public Fixture(bool managed,bool developer,bool tray=false,bool keepInTray=true)
+        public Fixture(bool managed,bool developer,bool tray=false,bool keepInTray=true,bool useInMemoryRuntimeConfig=false)
         {
             Directory.CreateDirectory(Root);
             Config=new(){DeploymentMode=managed?"managed-agent":"portable",ProjectId="demo",DistributionServerUrl="https://fixture.invalid",Environment="prod",Channel="stable",TargetPlatform=Selection.Platform,VersionPolicy="exact",RequestedVersion="1.0.0",InstallDir=Path.Combine(Root,"apps"),StateRootDir=Path.Combine(Root,"state"),LogDir=Path.Combine(Root,"logs"),Projects=[new(){ProjectId="demo",DisplayName="synthetic"}]};
-            var path=Path.Combine(Root,"config.json");File.WriteAllText(path,JsonSerializer.Serialize(Config,JsonFiles.Options));
+            var path=Path.Combine(Root,"config.json");
+            var configJson = JsonSerializer.Serialize(Config, JsonFiles.Options);
+            File.WriteAllText(path, configJson);
             Model=new(developer?LauncherEdition.Developer:LauncherEdition.General){Config=Config,GeneralState=GeneralLauncherState.Ready,Catalog=new(){Projects=[new(){ProjectId="demo",DisplayName="synthetic"}],Releases=[new(){ProjectId="demo",Environment="prod",Channel="stable",Platform=Selection.Platform,Version="1.0.0",IsLatest=true}]}};
-            Window=new(new(path,LauncherConfigSource.Explicit,false),Model,new(){HasSeenTrayNotice=tray,KeepInTray=keepInTray},false,Backend,runtimeConfigLoader:_=>LauncherPaths.LoadResolvedAsync(path));
+            // Tray presentation can start from the fixture config without waiting for an unrelated disk read.
+            Window=new(new(path,LauncherConfigSource.Explicit,false),Model,new(){HasSeenTrayNotice=tray,KeepInTray=keepInTray},false,Backend,
+                runtimeConfigLoader: configPath => useInMemoryRuntimeConfig
+                    ? Task.FromResult(JsonSerializer.Deserialize<LauncherConfig>(configJson, JsonFiles.Options)!)
+                    : LauncherPaths.LoadResolvedAsync(configPath));
             if(tray)Window.EnableTray((_,_,_)=>Task.FromResult(TrayCatalog ?? throw new InvalidOperationException("Unexpected tray check")));
         }
         public OperationStatus Record(bool digest)=>new(1,Guid.NewGuid().ToString("N"),"owner","session",Selection,"Cancelled",true,DateTimeOffset.UtcNow.ToString("O"),digest?new string('a',64):null);
