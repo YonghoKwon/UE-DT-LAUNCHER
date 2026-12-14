@@ -162,7 +162,7 @@ internal static class EnrollmentWizard
             {
                 var bundle = Program.CreateEnrollmentBundle(name, key.KeyId, key.PublicKeyPem);
                 var observation = await ObserveAsync(profile.Validate(), bundle.ObservationDigest());
-                await JsonFiles.WriteAsync(sessionPath, new EnrollmentSession(1, LauncherBuildInfo.Platform, profile,
+                await JsonFiles.WritePrivateAsync(sessionPath, new EnrollmentSession(1, LauncherBuildInfo.Platform, profile,
                     bundle with { Observation = observation }) { PendingId = pendingId, Draft = !publishRequest }, overwrite: false);
             }
             catch
@@ -181,7 +181,7 @@ internal static class EnrollmentWizard
             return new(requestPath, sessionPath, session.Bundle.ClientId, session.Bundle.Observation is not null,
                 EnrollmentRejection.RequestDigest(requestBytes), Published: false);
         if (session.Draft)
-            await JsonFiles.WriteAsync(sessionPath, session with { Draft = false });
+            await JsonFiles.WritePrivateAsync(sessionPath, session with { Draft = false });
         try { await PublishUnchangedAsync(requestPath, requestBytes); }
         catch (IOException) when (File.Exists(requestPath))
         {
@@ -433,7 +433,7 @@ internal static class EnrollmentWizard
         var candidate = Path.Combine(directory, ".enroll-" + Guid.NewGuid().ToString("N") + ".json");
         var credential = CredentialName(session, sessionPath);
         config.Security.CredentialName = credential;
-        await JsonFiles.WriteAsync(candidate, config, overwrite: false);
+        await JsonFiles.WritePrivateAsync(candidate, config, overwrite: false);
         DoctorReport doctor;
         try { doctor = await LauncherDoctor.RunAsync(candidate, online: true); }
         finally { File.Delete(candidate); }
@@ -447,7 +447,7 @@ internal static class EnrollmentWizard
         if (currentSession.Profile != profile || RequestDigest(currentSession) != requestSha256)
             throw ChangedRequest();
         if (confirmed && !currentSession.Confirmed)
-            await JsonFiles.WriteAsync(sessionPath, currentSession with { Confirmed = true });
+            await JsonFiles.WritePrivateAsync(sessionPath, currentSession with { Confirmed = true });
         var layout = DeviceCredentials.StorageLayout("portable");
         var publishKey = confirmed && credential != session.Bundle.ClientId;
         if (publishKey) DeviceCredentials.PublishEnrollmentKey(credential, session.Bundle.ClientId, layout);

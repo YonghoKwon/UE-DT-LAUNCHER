@@ -47,7 +47,8 @@ public sealed class OperationRegistry(string root)
     {
         lock(recordGate)
         {
-        var path = PathFor(record.Id); Directory.CreateDirectory(root);
+        var path = PathFor(record.Id);
+        EnsureDirectory(root);
         using var writer = AcquireWriter(path + ".write.lock");
         if (File.Exists(path))
         {
@@ -64,12 +65,28 @@ public sealed class OperationRegistry(string root)
         }
         }
     }
+    private static void EnsureDirectory(string path)
+    {
+        if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(path);
+        else Directory.CreateDirectory(path);
+    }
+
+    private static FileStream OpenLockStream(string path)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None
+        };
+        if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return new FileStream(path, options);
+    }
+
     private static FileStream AcquireWriter(string path)
     {
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
         while (true)
         {
-            try { return new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            try { return OpenLockStream(path); }
             catch (IOException) when (System.Diagnostics.Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5)) { Thread.Sleep(10); }
         }
     }
@@ -159,14 +176,14 @@ public sealed class OperationRegistry(string root)
         {
             var path = PathFor(id);
             if (File.Exists(path) || File.Exists(Archived(id)) || active.Count >= 8) throw new InvalidOperationException("Operation already exists or capacity reached.");
-            Directory.CreateDirectory(root);
+            EnsureDirectory(root);
             using var index=AcquireWriter(SafePath.ResolveInsideChecked(root,"registry-index.lock"));
             if (Directory.Exists(root) && Directory.EnumerateFiles(root, "*.json").Take(RecordLimit).Count() >= RecordLimit)
                 throw new IOException("Operation record limit reached; review and discard old records.");
             selection?.Validate();
             if (command is not ("update" or "repair")) throw new ArgumentException("Unsupported operation kind.");
-            Directory.CreateDirectory(root);
-            var ownership = new FileStream(path + ".active.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            EnsureDirectory(root);
+            var ownership = OpenLockStream(path + ".active.lock");
             try
             {
                 if (File.Exists(path)) throw new InvalidOperationException("Operation already exists.");

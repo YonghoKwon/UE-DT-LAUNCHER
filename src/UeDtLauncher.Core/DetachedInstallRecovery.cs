@@ -19,7 +19,8 @@ internal sealed partial record SimpleInstallLayout
     internal ConcurrentDictionary<string, string> BeginDetachedWork(string work, string attempt,
         ReleaseSelection release, ManifestDocument manifest)
     {
-        Directory.CreateDirectory(work);
+        if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(work);
+        else Directory.CreateDirectory(work);
         var owned = new ConcurrentDictionary<string, string>(SafePath.FileSystemComparer);
         var signature = manifest.SignatureDocument ?? throw new InvalidDataException("설치 준비에 필요한 배포 서명이 없습니다.");
         try
@@ -45,7 +46,12 @@ internal sealed partial record SimpleInstallLayout
         void WriteProof(string name, string content)
         {
             var path = SafePath.ResolveInsideChecked(work, name);
-            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None
+            };
+            if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using var output = new FileStream(path, options);
             output.Write(Encoding.UTF8.GetBytes(content));
             output.Flush(flushToDisk: true);
             owned.TryAdd(name, ResumeCache.Digest(content));

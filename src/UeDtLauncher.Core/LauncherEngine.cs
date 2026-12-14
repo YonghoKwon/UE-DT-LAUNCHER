@@ -333,6 +333,7 @@ public sealed partial class LauncherEngine : IDisposable
             InstallPathLength.Check(destination, preparation: true, fileName: file.Path);
             CreateInstallationDirectory(Path.GetDirectoryName(destination)!);
             File.Move(download, destination, overwrite: false);
+            EnsurePortablePayloadPrivate(destination, file.Executable);
             ownedFiles.Add(file.Path, file.Sha256);
             TryMarkExecutable(destination, file.Executable);
         }
@@ -888,7 +889,10 @@ public sealed partial class LauncherEngine : IDisposable
         };
         if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment)
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        return new FileStream(path, options);
+        var stream = new FileStream(path, options);
+        if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment && existingLength > 0)
+            LinuxFileAccess.SetMode(stream.SafeFileHandle, 0x180);
+        return stream;
     }
 
     internal static string? ValidateResumeResponse(HttpResponseMessage response, long existingLength, long expectedSize,
@@ -912,6 +916,7 @@ public sealed partial class LauncherEngine : IDisposable
         try
         {
             File.Move(sourcePath, targetPath, overwrite: _ownedSimpleWork is null);
+            EnsurePortablePayloadPrivate(targetPath, file.Executable);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -922,8 +927,14 @@ public sealed partial class LauncherEngine : IDisposable
             var ownsCopy = false;
             try
             {
+                var copyOptions = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None
+                };
+                if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment)
+                    copyOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
                 await using (var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                await using (var copy = new FileStream(copyPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await using (var copy = new FileStream(copyPath, copyOptions))
                 {
                     ownsCopy = true;
                     await source.CopyToAsync(copy, token);
@@ -1294,9 +1305,41 @@ public sealed partial class LauncherEngine : IDisposable
         return Path.GetRelativePath(validationRoot, fullPath);
     }
 
-    private static void BackupFile(string source, string backupPath)
+    private void EnsurePortablePayloadPrivate(string path, bool executable)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(backupPath)!);
+        if (!OperatingSystem.IsLinux() || _config.IsManagedDeployment || executable) return;
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    private void BackupFile(string source, string backupPath)
+    {
+        var directory = Path.GetDirectoryName(backupPath)!;
+        if (OperatingSystem.IsLinux() && !_config.IsManagedDeployment)
+        {
+            LinuxFileAccess.CreatePrivateDirectory(directory);
+            var temp = backupPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                };
+                using (var input = File.OpenRead(source))
+                using (var output = new FileStream(temp, options))
+                {
+                    input.CopyTo(output);
+                    output.Flush(flushToDisk: true);
+                }
+                File.Move(temp, backupPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+            return;
+        }
+        Directory.CreateDirectory(directory);
         File.Copy(source, backupPath, overwrite: true);
     }
 

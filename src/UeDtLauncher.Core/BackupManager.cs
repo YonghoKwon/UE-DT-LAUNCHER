@@ -41,7 +41,8 @@ public static class BackupManager
             try
             {
                 if (Directory.Exists(root)) continue;
-                Directory.CreateDirectory(root);
+                if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(root);
+                else Directory.CreateDirectory(root);
                 return root;
             }
             catch (IOException) when (suffix < 99)
@@ -56,12 +57,42 @@ public static class BackupManager
         string installStatePath, CancellationToken cancellationToken = default, bool includeInventoryDigest = false)
     {
         var metaDir = Path.Combine(backupRoot, MetaDirName);
-        Directory.CreateDirectory(metaDir);
+        if (OperatingSystem.IsLinux()) LinuxFileAccess.CreatePrivateDirectory(metaDir);
+        else Directory.CreateDirectory(metaDir);
         var infoPath = Path.Combine(metaDir, InfoFileName);
-        await JsonFiles.WriteAsync(infoPath, info, cancellationToken);
-        if (File.Exists(installedManifestPath)) File.Copy(installedManifestPath, Path.Combine(metaDir, ManifestFileName), overwrite: true);
-        if (File.Exists(installStatePath)) File.Copy(installStatePath, Path.Combine(metaDir, StateFileName), overwrite: true);
+        await JsonFiles.WritePrivateAsync(infoPath, info, cancellationToken);
+        if (File.Exists(installedManifestPath)) CopyPrivateFile(installedManifestPath, Path.Combine(metaDir, ManifestFileName));
+        if (File.Exists(installStatePath)) CopyPrivateFile(installStatePath, Path.Combine(metaDir, StateFileName));
         if (includeInventoryDigest) await WriteRollbackInventoryAsync(metaDir, cancellationToken);
+    }
+
+    private static void CopyPrivateFile(string source, string destination)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            File.Copy(source, destination, overwrite: true);
+            return;
+        }
+        var temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+            };
+            using (var input = File.OpenRead(source))
+            using (var output = new FileStream(temp, options))
+            {
+                input.CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temp, destination, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
     }
 
     private sealed record RollbackInventory(
@@ -74,7 +105,7 @@ public static class BackupManager
         var inventory = new RollbackInventory(await Hashing.Sha256FileAsync(Path.Combine(metadata, InfoFileName), token),
             await OptionalMetadataHashAsync(Path.Combine(metadata, ManifestFileName), token),
             await OptionalMetadataHashAsync(Path.Combine(metadata, StateFileName), token));
-        await JsonFiles.WriteAsync(Path.Combine(metadata, InventoryDigestFileName), inventory, token);
+        await JsonFiles.WritePrivateAsync(Path.Combine(metadata, InventoryDigestFileName), inventory, token);
     }
 
     private static async Task<string?> OptionalMetadataHashAsync(string path, CancellationToken token) =>
