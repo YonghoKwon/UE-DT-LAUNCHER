@@ -1458,6 +1458,7 @@ def main():
 
 def short_guide_tests(base):
     short = guide.short_rollout_guide
+    base = base.resolve()
     root = base / "short-assets"
     root.mkdir()
     fixture(root, "1.2.3", short_update=True)
