@@ -26,6 +26,18 @@ public sealed class RunTimeoutTests
     }
 
     [Fact]
+    public async Task CatalogHeaderDeadlineIdentifiesWaitingForAResponse()
+    {
+        using var user = new CancellationTokenSource();
+        using var http = new HttpClient(new DistributionRequestTimeout(TimeSpan.FromMilliseconds(100), new StalledResponse()));
+        var config = new LauncherConfig { CatalogUrl = "https://example.invalid/catalog" };
+        var error = await Assert.ThrowsAsync<CatalogTimeoutException>(() =>
+            CatalogResolver.DownloadCatalogAsync(config, http, cancellationToken: user.Token));
+        Assert.False(user.IsCancellationRequested);
+        Assert.True(error.WaitingForResponse);
+    }
+
+    [Fact]
     public async Task AgentResponseDeadlineIsNotUserCancellation()
     {
         var endpoint = OperatingSystem.IsWindows() ? "uedt-run-" + Guid.NewGuid().ToString("N") :

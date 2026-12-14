@@ -63,6 +63,99 @@ public sealed class LauncherShortcutTests
     }
 
     [Fact]
+    public void CorruptedOrUnreadableOtherRegistrationConfigPreservesOriginalAndCreatesNamedLinkWithReason()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TempDirectory(privateStorage: true);
+        var desktop = Directory.CreateDirectory(Path.Combine(root.Path, "desktop")).FullName;
+        var programs = Directory.CreateDirectory(Path.Combine(root.Path, "programs")).FullName;
+        var corruptedFolder = Directory.CreateDirectory(Path.Combine(root.Path, "old-corrupted")).FullName;
+        var missingFolder = Directory.CreateDirectory(Path.Combine(root.Path, "old-missing")).FullName;
+        var wrongEditionFolder = Directory.CreateDirectory(Path.Combine(root.Path, "old-wrong-edition")).FullName;
+        var incoming = Directory.CreateDirectory(Path.Combine(root.Path, "new-install")).FullName;
+
+        var oldExe1 = Path.Combine(corruptedFolder, "UeDtLauncher.exe");
+        var oldExe2 = Path.Combine(missingFolder, "UeDtLauncher.exe");
+        var oldExe3 = Path.Combine(wrongEditionFolder, "UeDtLauncher.exe");
+        var newExe = Path.Combine(incoming, "UeDtLauncher.exe");
+        foreach (var exe in new[] { oldExe1, oldExe2, oldExe3, newExe })
+        {
+            File.Copy(ConsoleStreamsTests.Launcher, exe);
+            SetCurrentOwner(exe);
+        }
+
+        var corruptedConfig = Path.Combine(corruptedFolder, "launcher.config.json");
+        var missingConfig = Path.Combine(missingFolder, "launcher.config.json");
+        var wrongEditionConfig = Path.Combine(wrongEditionFolder, "launcher.config.json");
+        var newConfig = Path.Combine(incoming, "launcher.config.json");
+        File.WriteAllText(corruptedConfig, "{not-valid-json");
+        File.WriteAllText(wrongEditionConfig, """{"clientProfile":"developer"}""");
+        File.WriteAllText(newConfig, """{"clientProfile":"general"}""");
+        foreach (var cfg in new[] { corruptedConfig, wrongEditionConfig, newConfig }) SetCurrentOwner(cfg);
+
+        var desktopOriginal = Path.Combine(desktop, "DT Launcher.lnk");
+        var programsOriginal = Path.Combine(programs, "DT Launcher.lnk");
+        WriteProductLink(desktopOriginal, oldExe1, corruptedConfig, corruptedFolder);
+        WriteProductLink(programsOriginal, oldExe2, missingConfig, missingFolder);
+        var desktopBefore = File.ReadAllBytes(desktopOriginal);
+        var programsBefore = File.ReadAllBytes(programsOriginal);
+
+        // 1) Enrollment disambiguation path (disambiguateRegistration: true)
+        var notice = EnrollmentWizard.CompleteWindowsShortcuts(newConfig, diagnosticRoot: root.Path,
+            disambiguateRegistration: true, locations: (newExe, desktop, programs));
+        var desktopFallback = Path.Combine(desktop, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", newExe, desktop));
+        var programsFallback = Path.Combine(programs, WindowsIntegration.DisambiguatedShortcutName("DT Launcher", newExe, programs));
+
+        Assert.NotNull(notice.Notice);
+        Assert.DoesNotContain("shortcut-conflict", notice.Notice);
+        Assert.Contains(desktopOriginal, notice.Notice);
+        Assert.Contains(programsOriginal, notice.Notice);
+        Assert.Contains(desktopFallback, notice.Notice);
+        Assert.Contains(programsFallback, notice.Notice);
+        Assert.Contains("손상", notice.Notice);
+        Assert.Contains("정리", notice.Notice);
+        Assert.Equal(desktopBefore, File.ReadAllBytes(desktopOriginal));
+        Assert.Equal(programsBefore, File.ReadAllBytes(programsOriginal));
+        Assert.True(File.Exists(desktopFallback));
+        Assert.True(File.Exists(programsFallback));
+        Assert.Equal((newExe, "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(newConfig), incoming), ReadShortcut(desktopFallback));
+        Assert.Equal((newExe, "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(newConfig), incoming), ReadShortcut(programsFallback));
+
+        // 2) First-launch replaceVerified path with corrupted + wrong-edition configs
+        var desktop2 = Directory.CreateDirectory(Path.Combine(root.Path, "desktop2")).FullName;
+        var programs2 = Directory.CreateDirectory(Path.Combine(root.Path, "programs2")).FullName;
+        var desktopOriginal2 = Path.Combine(desktop2, "DT Launcher.lnk");
+        var programsOriginal2 = Path.Combine(programs2, "DT Launcher.lnk");
+        WriteProductLink(desktopOriginal2, oldExe1, corruptedConfig, corruptedFolder);
+        WriteProductLink(programsOriginal2, oldExe3, wrongEditionConfig, wrongEditionFolder);
+        var desktop2Before = File.ReadAllBytes(desktopOriginal2);
+        var programs2Before = File.ReadAllBytes(programsOriginal2);
+
+        var result = WindowsIntegration.CreateLauncherShortcuts(newConfig, newExe, desktop2, programs2, replaceVerified: true);
+        Assert.Empty(result.Failures);
+        Assert.Equal(desktopOriginal2, result.PreservedPaths["desktop"]);
+        Assert.Equal(programsOriginal2, result.PreservedPaths["start-menu"]);
+        Assert.Equal(corruptedConfig, result.UnreadableRegistrationPaths["desktop"]);
+        Assert.Equal(wrongEditionConfig, result.UnreadableRegistrationPaths["start-menu"]);
+        Assert.Equal(desktop2Before, File.ReadAllBytes(desktopOriginal2));
+        Assert.Equal(programs2Before, File.ReadAllBytes(programsOriginal2));
+        Assert.Equal(2, result.Paths.Count);
+
+        void WriteProductLink(string path, string target, string cfg, string workDir)
+        {
+            using var link = new WindowsShellLink
+            {
+                TargetPath = target,
+                Arguments = "shortcut-gui --config " + NativeProcessFamily.QuoteWindows(cfg),
+                WorkingDirectory = workDir,
+                Description = "UE-DT Launcher per-user shortcut"
+            };
+            link.Save(path);
+            SetCurrentOwner(path);
+        }
+    }
+
+    [Fact]
     public void FirstLaunchBacksUpOnlyVerifiedSameRegistrationShortcut()
     {
         if (!OperatingSystem.IsWindows()) return;

@@ -5,6 +5,12 @@ using System.Text.RegularExpressions;
 
 namespace UeDtLauncher;
 
+internal sealed class LauncherVersionNotListedException(string version)
+    : IOException("The running launcher version is absent from its authorized track.")
+{
+    public string Version { get; } = version;
+}
+
 internal sealed record LauncherPayloadBuild(string Version, string Commit, string General, string Developer);
 internal sealed record LauncherUpdateSlot(string Version, string ManifestHash, string Origin);
 internal sealed class LauncherUninstallSlotReadException(string path, Exception cause) : IOException(path, cause)
@@ -734,6 +740,9 @@ internal sealed partial class PortableLauncherUpdate(string root, string platfor
         var client = testClient ?? ownedClient!;
         var releases = await ReadLauncherReleasesAsync(config, client, token);
         var matches = releases.Where(release => release.Version == version).Take(2).ToArray();
+        // A signed catalog can omit specific versions under version-scoped grants.
+        if (matches.Length == 0 && releases.Any())
+            throw new LauncherVersionNotListedException(version);
         if (matches.Length != 1)
             throw new InvalidDataException("The running launcher version has no unique published release on its authorized track.");
 

@@ -98,7 +98,7 @@ public sealed partial class MainWindow : Window
         string? preferencesPath = null,
         Func<Task<ManagedAgentResponse>>? agentStatusProbe = null,
         Func<LauncherConfig, bool, Action<string>, Task<PortableMaintenanceResult>>? runPortableMaintenance = null,
-        bool deferServices = false)
+        bool deferServices = false, string? enrollmentProfilePath = null)
     {
         _uiBackend = backend ?? new LauncherUiBackend();
         _runtimeConfigLoader = runtimeConfigLoader ??
@@ -116,6 +116,8 @@ public sealed partial class MainWindow : Window
             validateDisplay: online ? LauncherBuildInfo.RequireGuiRegistration : null));
         _agentStatusProbe = agentStatusProbe ?? (() => new ManagedAgentClient().SendAsync("status", timeout: TimeSpan.FromSeconds(2)));
         _startupOptions = startupOptions;
+        _enrollmentProfilePath = enrollmentProfilePath ??
+            Path.Combine(LauncherUpdateStartup.BaseDirectory, EnrollmentWizard.ProfileFileName);
         _allowAutomaticChecks = startServices && !deferServices;
         _preferencesPath = preferencesPath;
         if (model is not null) _viewModel = model;

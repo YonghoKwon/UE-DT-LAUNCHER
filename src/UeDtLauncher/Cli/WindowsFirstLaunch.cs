@@ -1,3 +1,4 @@
+using System.Net;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -16,6 +17,42 @@ internal sealed class WindowsFirstLaunchApprovalMismatchException(string receipt
 [SupportedOSPlatform("windows")]
 internal static class WindowsFirstLaunch
 {
+    internal static string FormatVerificationFailure(Exception error, string supportId, string? currentVersion = null)
+    {
+        if (error is WindowsFirstLaunchLocationException or WindowsFirstLaunchApprovalMismatchException)
+            return $"{error.Message}\n지원 ID {supportId}";
+
+        var versionLabel = string.IsNullOrWhiteSpace(currentVersion)
+            ? LauncherBuildInfo.Version.Split('+', 2)[0]
+            : currentVersion;
+
+        if (error is CatalogTimeoutException { WaitingForResponse: true } or DistributionResponseHeadersTimeoutException ||
+            error is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError })
+        {
+            return "등록 완료 · 기본 런처 확인 실패\n서버 연결 또는 응답 실패\n" +
+                "할 일 · 사내망 연결을 확인한 뒤 [기본 런처 다시 확인]을 눌러 주세요.\n" +
+                $"관리자에게 전할 말 · 배포 서버 연결과 응답 상태를 확인해 주세요. (지원 ID {supportId})";
+        }
+
+        if (error is HttpRequestException { StatusCode: HttpStatusCode.Forbidden })
+        {
+            return "등록 완료 · 기본 런처 확인 실패\n이 PC의 런처 요청이 거부됐습니다.\n" +
+                "할 일 · 관리자에게 배포 접근 권한 확인을 요청한 뒤 [기본 런처 다시 확인]을 눌러 주세요.\n" +
+                $"관리자에게 전할 말 · 서버가 요청을 거부했습니다. 이 PC의 런처(ue-dt-launcher) 권한과 접근 정책을 확인해 주세요. (지원 ID {supportId})";
+        }
+
+        if (error is LauncherVersionNotListedException notListed)
+        {
+            return "등록 완료 · 기본 런처 확인 실패\n서버 목록에 이 버전이 없음\n" +
+                "할 일 · 사용한 런처 ZIP의 버전을 관리자에게 알려 주세요. 확인을 받으면 [기본 런처 다시 확인]을 눌러 주세요.\n" +
+                $"관리자에게 전할 말 · Windows 런처 {notListed.Version}의 게시 여부와 이 PC의 해당 버전 열람 권한을 확인해 주세요. (지원 ID {supportId})";
+        }
+
+        return "등록 완료 · 기본 런처 확인 실패\n원인 확인 필요\n" +
+            "할 일 · [기본 런처 다시 확인]을 누르고, 계속 실패하면 관리자에게 문의하세요.\n" +
+            $"관리자에게 전할 말 · Windows 런처 {versionLabel}의 확인 실패 기록을 지원 ID {supportId}로 찾아 주세요.";
+    }
+
     private const string ApprovalName = "launcher-base-approval.json";
     private const string RecommendedLocation = @"%LOCALAPPDATA%\UE-DT-Launcher\Windows";
 
@@ -182,7 +219,7 @@ internal static class WindowsFirstLaunch
         return $"기존 기본 런처 승인 기록과 현재 실행 파일이 다릅니다.\n" +
             $"승인 기록 {receiptPath} (기록 버전 {recordedLabel} · 현재 {currentBuild})\n" +
             "기존 승인 기록은 보안상 자동으로 덮어쓰지 않습니다. " +
-            "1.2.1에서 처음 설정을 마치지 못한 채 실행 파일만 바꿨다면, 승인된 1.2.1 ZIP의 UeDtLauncher.exe로 되돌려 처음 설정의 업데이트 확인을 먼저 마치세요. " +
+            "이전 버전에서 처음 설정을 마치지 못한 채 실행 파일만 바꿨다면, 기록된 버전의 승인된 ZIP에 든 UeDtLauncher.exe로 되돌려 처음 설정의 업데이트 확인을 먼저 마치세요. " +
             "그다음부터 런처 자체 업데이트로 새 버전을 받을 수 있습니다.";
     }
 

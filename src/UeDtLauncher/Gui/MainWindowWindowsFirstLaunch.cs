@@ -8,7 +8,6 @@ namespace UeDtLauncher.Gui;
 
 public sealed partial class MainWindow
 {
-    private bool _usedWindowsFirstLaunch;
     private bool _windowsFirstLaunchOpen;
 
     private sealed record EnrollmentProfileChoice(string FullPath)
@@ -39,7 +38,7 @@ public sealed partial class MainWindow
     private async Task OpenWindowsFirstLaunchAsync()
     {
         if (!OperatingSystem.IsWindows() || _windowsFirstLaunchOpen || !CanRunWindowsFirstLaunch) return;
-        _windowsFirstLaunchOpen = _usedWindowsFirstLaunch = true;
+        _windowsFirstLaunchOpen = true;
         try
         {
             var root = LauncherUpdateStartup.BaseDirectory;
@@ -126,9 +125,9 @@ public sealed partial class MainWindow
                 profiles.SelectedIndex = candidates.Length == 1 ? 0 : -1;
                 status.Text = candidates.Length switch
                 {
-                    0 => "위치를 확인했습니다. 관리자에게 등록 프로필을 받아 파일을 선택하세요.",
-                    1 => "위치를 확인했습니다. 승인받은 등록 프로필을 확인하고 계속하세요.",
-                    _ => "위치를 확인했습니다. 관리자가 지정한 등록 프로필을 선택하세요."
+                    0 => "위치를 확인했습니다. 관리자에게 받은 등록 프로필(company-enrollment.json)을 [프로필 파일 선택]으로 고른 뒤 [등록 계속]을 누르세요.",
+                    1 => "위치를 확인했습니다. 승인받은 등록 프로필을 확인하고 [등록 계속]을 누르세요.",
+                    _ => "위치를 확인했습니다. 관리자가 지정한 등록 프로필을 고른 뒤 [등록 계속]을 누르세요."
                 };
             }
             catch (Exception error) when (FirstLaunchError(error))
@@ -143,7 +142,8 @@ public sealed partial class MainWindow
         return selected;
     }
 
-    private async Task FinishWindowsFirstLaunchAsync(string configPath)
+    internal async Task FinishWindowsFirstLaunchAsync(string configPath,
+        Func<CancellationToken, Task>? verifyBase = null, string? diagnosticRoot = null)
     {
         if (!OperatingSystem.IsWindows()) return;
         var verified = false;
@@ -174,28 +174,34 @@ public sealed partial class MainWindow
             {
                 var result = await Task.Run(() => Program.CreateEditionShortcuts(configPath, switchProfile: false, replaceVerified: true));
                 details.Children.Clear();
-                AddShortcutResult("바탕 화면", "desktop", Environment.SpecialFolder.DesktopDirectory);
-                AddShortcutResult("시작 메뉴", "start-menu", Environment.SpecialFolder.Programs);
+                AddShortcutResult("바탕 화면", "desktop");
+                AddShortcutResult("시작 메뉴", "start-menu");
                 check.IsEnabled = true;
+                if (result.Failures.Count == 0)
+                    status.Text = "바로가기 확인 완료 · 이제 [업데이트 확인]을 눌러 처음 설정을 마치세요.";
 
-                void AddShortcutResult(string label, string location, Environment.SpecialFolder folder)
+                void AddShortcutResult(string label, string location)
                 {
-                    var path = result.Paths.FirstOrDefault(path =>
-                        SafePath.FileSystemComparer.Equals(Path.GetDirectoryName(path), Environment.GetFolderPath(folder)));
+                    var path = result.PathsByLocation.GetValueOrDefault(location);
                     var failure = result.Failures.FirstOrDefault(item => item.Location == location || item.Location == "launcher");
                     var hasPreserved = result.PreservedPaths.TryGetValue(location, out var preserved);
                     var hasConflict = result.ConflictPaths.TryGetValue(location, out var conflict);
+                    var hasUnreadable = result.UnreadableRegistrationPaths.ContainsKey(location);
                     var message = failure?.Code switch
                     {
+                        "shortcut-fallback-conflict" when hasUnreadable => "기존 바로가기가 가리키는 등록 설정이 손상됐거나 읽을 수 없고 폴더 이름을 붙인 새 이름도 이미 사용 중이라 만들지 않았습니다. 기존 바로가기와 설정을 확인해 정리한 뒤 다시 시도하세요.",
                         "shortcut-fallback-conflict" => "다른 등록의 기존 바로가기가 있고 폴더 이름을 붙인 새 이름도 이미 사용 중이라 만들지 않았습니다. 기존 바로가기를 정리한 뒤 다시 시도하세요.",
                         "shortcut-profile-conflict" => "다른 등록 설정의 기존 바로가기를 보존했습니다. 기존 바로가기를 확인한 뒤 다시 시도하세요.",
                         "shortcut-conflict" => "기존 바로가기의 대상이나 소유자를 확인할 수 있어야 교체할 수 있습니다. 기존 파일을 보존했습니다.",
-                        "shortcut-cleanup-failed" => "바로가기를 만들었습니다. 이전 바로가기 정리를 확인하세요.",
-                        not null => "바로가기 경로 또는 쓰기 권한을 확인해 주세요.",
-                        _ when hasPreserved => "다른 등록의 기존 바로가기를 그대로 두고 새 이름으로 만들었습니다.",
-                        _ => "바로가기 확인 완료"
+                        "shortcut-cleanup-failed" when path is not null => "바로가기를 만들었습니다. 이전 바로가기 정리를 확인하세요.",
+                        null when path is not null && hasPreserved && hasUnreadable => "기존 등록 설정이 손상됐거나 읽을 수 없어 기존 바로가기를 보존하고 새 이름으로 만들었습니다.",
+                        null when path is not null && hasPreserved => "다른 등록의 기존 바로가기를 그대로 두고 새 이름으로 만들었습니다.",
+                        null when path is not null => "바로가기 확인 완료",
+                        _ => "바로가기 경로 또는 쓰기 권한을 확인한 뒤 [바로가기 만들기]를 다시 눌러 주세요."
                     };
                     if (hasPreserved) message += "\n기존 바로가기 · " + preserved;
+                    if (result.PreservedRegistrationPaths.TryGetValue(location, out var previousConfig))
+                        message += "\n확인할 등록 설정 · " + previousConfig;
                     if (path is not null) message += (hasPreserved ? "\n새 바로가기 · " : "\n") + path;
                     if (hasConflict) message += (failure?.Code == "shortcut-fallback-conflict" ? "\n충돌 이름 · " : "\n경로 · ") + conflict;
                     if (result.BackupPaths.TryGetValue(location, out var backup) && File.Exists(backup)) message += "\n이전 바로가기 백업 · " + backup;
@@ -238,20 +244,19 @@ public sealed partial class MainWindow
             deadline.CancelAfter(TimeSpan.FromMinutes(2));
             try
             {
-                await Task.Run(() => OperatingSystem.IsWindows()
+                await Task.Run(() => verifyBase?.Invoke(deadline.Token) ?? (OperatingSystem.IsWindows()
                     ? WindowsFirstLaunch.VerifyAsync(LauncherUpdateStartup.BaseDirectory, Environment.ProcessPath!, configPath, deadline.Token)
-                    : Task.CompletedTask);
+                    : Task.CompletedTask));
                 if (dialogLifetime.IsCancellationRequested) return;
                 verified = shortcuts.IsEnabled = check.IsEnabled = true;
-                status.Text = "등록 완료 · 기본 런처 확인 완료";
+                status.Text = "등록 완료 · 기본 런처 확인 완료\n[바로가기 만들기]를 누른 뒤 [업데이트 확인]을 눌러 처음 설정을 마치세요.";
             }
             catch (Exception error) when (dialogLifetime.IsCancellationRequested && FirstLaunchError(error)) { }
             catch (Exception error) when (FirstLaunchError(error))
             {
-                var id = ReportFirstLaunchFailure("first-launch-base-verification", error);
-                status.Text = error is WindowsFirstLaunchLocationException or WindowsFirstLaunchApprovalMismatchException
-                    ? $"{error.Message}\n지원 ID {id}"
-                    : $"등록 완료 · 기본 런처 확인 대기\n관리자에게 실행 중인 버전의 Windows 런처 게시·열람 권한과 배포 파일을 확인해 달라고 요청하세요. 지원 ID {id}";
+                var id = ReportFirstLaunchFailure("first-launch-base-verification", error, diagnosticRoot);
+                if (OperatingSystem.IsWindows())
+                    status.Text = WindowsFirstLaunch.FormatVerificationFailure(error, id);
                 retry.IsVisible = true;
             }
             finally { busy = verifying = false; }
@@ -261,10 +266,10 @@ public sealed partial class MainWindow
     private static bool FirstLaunchError(Exception error) => LauncherUpdateStartup.Expected(error) ||
         error is System.Security.SecurityException or System.Runtime.InteropServices.COMException;
 
-    private static string ReportFirstLaunchFailure(string stage, Exception error)
+    private static string ReportFirstLaunchFailure(string stage, Exception error, string? diagnosticRoot = null)
     {
         var id = Guid.NewGuid().ToString("N");
-        CrashReporter.Report(error, stage + ":" + id, Program.ShortcutDiagnosticRoot());
+        CrashReporter.Report(error, stage + ":" + id, diagnosticRoot ?? Program.ShortcutDiagnosticRoot());
         return id;
     }
 }

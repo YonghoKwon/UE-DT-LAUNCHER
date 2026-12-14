@@ -531,10 +531,10 @@ public sealed class WindowsFirstLaunchTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var approvalPath = Path.Combine(root.Path, "launcher-base-approval.json");
 
-        // 1) Version not published -> InvalidDataException, no approval created
+        // 1) Version absent from the authorized catalog -> no approval created
         using (var notPublished = fixture.Client("version-not-published", deadline, version: "1.0.0", generalPayload: exeBytes))
         {
-            await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await Assert.ThrowsAsync<LauncherVersionNotListedException>(async () =>
             {
                 if (OperatingSystem.IsWindows())
                     await WindowsFirstLaunch.VerifyAsync(root.Path, executable, configPath, deadline.Token, notPublished, TestBuild);

@@ -14,15 +14,55 @@ namespace UeDtLauncher;
 public sealed record LauncherShortcutFailure(string Location, string Code);
 public sealed record LauncherShortcutsResult(IReadOnlyList<string> Paths, IReadOnlyList<LauncherShortcutFailure> Failures)
 {
+    internal IReadOnlyDictionary<string, string> PathsByLocation { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> BackupPaths { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> PreservedPaths { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> ConflictPaths { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> UnreadableRegistrationPaths { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> PreservedRegistrationPaths { get; init; } = new Dictionary<string, string>();
 }
 
 public static class WindowsIntegration
 {
     internal const string ShortcutGuiCommand = "shortcut-gui";
     private const string ConfigBoundShortcutDescription = "UE-DT Launcher config-bound-shortcuts-v1";
+
+    [SupportedOSPlatform("windows")]
+    internal static void SelectFileInExplorer(string path, Func<IntPtr, int>? selectItem = null)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var folder = PortableMaintenance.ExistingFolder(Path.GetDirectoryName(fullPath)!);
+        using var paths = new WindowsPathLease();
+        paths.PinDirectory(folder);
+        using var file = WindowsPathLease.OpenBoundFile(fullPath);
+
+        Marshal.ThrowExceptionForHR(CoInitializeEx(IntPtr.Zero, 0)); // Thread pool MTA
+        try
+        {
+            Marshal.ThrowExceptionForHR(SHParseDisplayName(fullPath, IntPtr.Zero, out var item, 0, out _));
+            try
+            {
+                // With an absolute item ID and a zero count, Explorer selects the item in its parent.
+                Marshal.ThrowExceptionForHR(selectItem?.Invoke(item) ??
+                    SHOpenFolderAndSelectItems(item, 0, IntPtr.Zero, 0));
+            }
+            finally { Marshal.FreeCoTaskMem(item); }
+        }
+        finally { CoUninitialize(); }
+    }
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoInitializeEx(IntPtr reserved, uint coInit);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern void CoUninitialize();
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHParseDisplayName(string name, IntPtr bindContext, out IntPtr item,
+        uint attributesIn, out uint attributesOut);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHOpenFolderAndSelectItems(IntPtr folder, uint itemCount, IntPtr items, uint flags);
 
     internal static bool SupportsConfigBoundShortcuts(string executable)
     {
@@ -146,10 +186,13 @@ public static class WindowsIntegration
         var arguments = ShortcutArgumentPrefix + configArgument;
         var legacyArguments = "gui --config " + configArgument;
         var paths = new List<string>(2);
+        var pathsByLocation = new Dictionary<string, string>(2);
         var failures = new List<LauncherShortcutFailure>(2);
         var backups = new Dictionary<string, string>();
         var preserved = new Dictionary<string, string>();
         var conflicts = new Dictionary<string, string>();
+        var unreadableRegistrations = new Dictionary<string, string>();
+        var preservedRegistrations = new Dictionary<string, string>();
         var targetLinkNames = new Dictionary<string, string>(2);
         var workingDirectory = Path.GetDirectoryName(configPath)!;
         var locations = new[] { (Folder: desktop, Location: "desktop", BaseName: "DT Launcher"),
@@ -178,13 +221,17 @@ public static class WindowsIntegration
                         using var scope = new WindowsPathLease();
                         scope.PinDirectory(folder);
                         bool otherRegistration;
+                        OtherRegistrationState otherState = OtherRegistrationState.NotVerified;
+                        string? otherConfigPath = null;
                         using (var file = WindowsPathLease.OpenBoundFile(path))
                         using (var link = new WindowsShellLink(path))
                         {
                             otherRegistration = IsOtherRegistrationLink(link, arguments, legacyArguments);
+                            if (otherRegistration)
+                                otherState = InspectOtherRegistration(link, out otherConfigPath);
                             if (!replaceVerified && (!otherRegistration ||
                                 !identity.User!.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier))) ||
-                                !CanVerifyOtherRegistration(link))) throw;
+                                otherState == OtherRegistrationState.NotVerified)) throw;
                             if (!otherRegistration)
                             {
                                 if (!identity.User!.Equals(file.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) throw;
@@ -194,6 +241,12 @@ public static class WindowsIntegration
                         if (otherRegistration)
                         {
                             preserved[location] = path;
+                            if (otherConfigPath is not null)
+                            {
+                                preservedRegistrations[location] = otherConfigPath;
+                                if (otherState == OtherRegistrationState.UnreadableOrCorruptedConfig)
+                                    unreadableRegistrations[location] = otherConfigPath;
+                            }
                             var fallbackName = DisambiguatedShortcutName(baseName, executable, folder);
                             var fallbackPath = Path.Combine(folder, fallbackName);
                             try { _ = ReadRegisteredLink(fallbackPath, executable, arguments, workingDirectory); }
@@ -248,6 +301,7 @@ public static class WindowsIntegration
                 }
 
                 paths.Add(path);
+                pathsByLocation[location] = path;
                 var legacyPath = Path.Combine(folder, legacyLinkName);
                 var cleanupFailure = LinkFailure(() =>
                 {
@@ -260,9 +314,12 @@ public static class WindowsIntegration
             }
             return new(paths.AsReadOnly(), failures.AsReadOnly())
             {
+                PathsByLocation = pathsByLocation,
                 BackupPaths = backups,
                 PreservedPaths = preserved,
-                ConflictPaths = conflicts
+                ConflictPaths = conflicts,
+                UnreadableRegistrationPaths = unreadableRegistrations,
+                PreservedRegistrationPaths = preservedRegistrations
             };
         }
         finally { gate.ReleaseMutex(); }
@@ -507,36 +564,53 @@ public static class WindowsIntegration
         return false;
     }
 
-    [SupportedOSPlatform("windows")]
-    private static bool CanVerifyOtherRegistration(WindowsShellLink link)
+    private enum OtherRegistrationState
     {
+        NotVerified,
+        Verified,
+        UnreadableOrCorruptedConfig
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static OtherRegistrationState InspectOtherRegistration(WindowsShellLink link, out string? configPath)
+    {
+        configPath = null;
         var target = link.TargetPath;
         if (!Path.IsPathFullyQualified(target) || RegisteredShortcutLabel(Path.GetFileName(target)) is null)
-            return false;
+            return OtherRegistrationState.NotVerified;
         var prefix = link.Arguments.StartsWith(ShortcutArgumentPrefix, StringComparison.Ordinal)
             ? ShortcutArgumentPrefix : LegacyShortcutArgumentPrefix;
         var config = link.Arguments[prefix.Length..].Trim('"');
+        configPath = config;
+        var assemblyName = Path.GetFileNameWithoutExtension(target);
+        try
+        {
+            using var launcher = WindowsPortableStorage.OpenUpdateRegistration(target);
+            if (!SupportsConfigBoundShortcuts(target) ||
+                !string.Equals(FileVersionInfo.GetVersionInfo(target).OriginalFilename, assemblyName + ".dll", StringComparison.Ordinal))
+                return OtherRegistrationState.NotVerified;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidOperationException or FormatException)
+        { return OtherRegistrationState.NotVerified; }
+
         try
         {
             using var registration = WindowsPortableStorage.OpenUpdateRegistration(config);
-            using var launcher = WindowsPortableStorage.OpenUpdateRegistration(target);
-            var assemblyName = Path.GetFileNameWithoutExtension(target);
-            if (!SupportsConfigBoundShortcuts(target) ||
-                !string.Equals(FileVersionInfo.GetVersionInfo(target).OriginalFilename, assemblyName + ".dll", StringComparison.Ordinal) ||
-                registration.Length > 1024 * 1024)
-                return false;
+            if (registration.Length > 1024 * 1024)
+                return OtherRegistrationState.UnreadableOrCorruptedConfig;
             var settings = JsonSerializer.Deserialize<LauncherConfig>(registration, JsonFiles.Options);
             var profile = assemblyName == "UeDtLauncher.Developer" ? "developer" : "general";
             if (settings is null || settings.Security is null || settings.Security.TrustedSigningKeys is null ||
                 settings.Security.TrustedSigningKeys.Any(key => key is null) || settings.Security.AllowedDownloadHosts is null ||
                 settings.TargetPlatform != "windows-x64" || settings.ClientProfile != profile)
-                return false;
+                return OtherRegistrationState.UnreadableOrCorruptedConfig;
             LauncherConfigValidator.Validate(settings);
-            return true;
+            return OtherRegistrationState.Verified;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
             JsonException or InvalidOperationException or FormatException)
-        { return false; }
+        { return OtherRegistrationState.UnreadableOrCorruptedConfig; }
     }
 
     [SupportedOSPlatform("windows")]

@@ -402,6 +402,43 @@ public class ClientPerformanceTests
         Assert.False(File.Exists(fixture.Config.InstallStatePath));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileResponseHeadersDeadlineRetriesUnlessUserCancels(bool cancelByUser)
+    {
+        using var fixture = new Fixture(1);
+        fixture.Config.MaxRetryCount = 2;
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var policy = new DistributionReadRetry();
+        using var handler = new PayloadHandler(fixture.Manifest, fixture.Payloads)
+        {
+            BeforeFirstFileResponse = token =>
+            {
+                if (cancelByUser) cancellation.Cancel();
+                return Task.Delay(Timeout.Infinite, token);
+            }
+        };
+        using var http = new HttpClient(new DistributionReadRetryHandler(policy,
+            new DistributionRequestTimeout(TimeSpan.FromMilliseconds(500), handler)));
+        using var engine = new LauncherEngine(fixture.Config, null, null, false, http, policy);
+
+        if (cancelByUser)
+        {
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => engine.PrepareAsync(cancellation.Token));
+            Assert.IsNotType<DistributionResponseHeadersTimeoutException>(error);
+            Assert.Equal(1, handler.Requests);
+            Assert.False(File.Exists(fixture.Config.InstallStatePath));
+            return;
+        }
+
+        using var prepared = await engine.PrepareAsync(cancellation.Token);
+        await engine.CommitPreparedAsync(prepared, cancellationToken: cancellation.Token);
+        Assert.Equal(2, handler.Requests);
+        Assert.Equal(fixture.Payloads["file0.bin"],
+            await File.ReadAllBytesAsync(Path.Combine(fixture.Config.InstallDir, "file0.bin"), cancellation.Token));
+    }
+
     internal sealed class Fixture : IDisposable
     {
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), "uedt-client-perf", Guid.NewGuid().ToString("N"));
@@ -437,6 +474,7 @@ public class ClientPerformanceTests
         internal int Peak => _peak;
         internal int Requests => _requests;
         internal Action? BeforePayload { get; init; }
+        internal Func<CancellationToken, Task>? BeforeFirstFileResponse { get; init; }
         internal bool InterruptFirst { get; init; }
         internal bool CorruptFirst { get; init; }
         internal bool FailFirst { get; init; }
@@ -452,6 +490,8 @@ public class ClientPerformanceTests
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(manifest, JsonFiles.Options)) };
             var payload = payloads[Path.GetFileName(request.RequestUri.AbsolutePath)];
             var requestNumber = Interlocked.Increment(ref _requests);
+            if (requestNumber == 1 && BeforeFirstFileResponse is { } beforeResponse)
+                await beforeResponse(cancellationToken);
             BeforePayload?.Invoke();
             var active = Interlocked.Increment(ref _active);
             int observed;

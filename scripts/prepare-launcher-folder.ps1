@@ -5,7 +5,8 @@
     [string]$InstallZipSha256,
     [string]$ApprovedBuild,
     [string]$EnrollmentProfile,
-    [switch]$PassThru
+    [switch]$PassThru,
+    [switch]$Start
 )
 
 $setExitCode = $PSCommandPath -and $MyInvocation.InvocationName -ne '.'
@@ -16,6 +17,11 @@ $writeUedtError = {
 if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild) {
     $placement = & {
         $ErrorActionPreference = 'Stop'
+        function Test-LauncherPlacementElevated {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            try { [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+            finally { $identity.Dispose() }
+        }
         function Confirm-LocalPath([string]$Path) {
             $local = $Path.Replace('/', '\')
             if ($local.StartsWith('\\?\')) { $local = $local.Substring(4) }
@@ -31,6 +37,9 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild)
             $full
         }
         try {
+            if ($Start -and (Test-LauncherPlacementElevated)) {
+                throw '관리자 권한으로 실행 중입니다. 일반 PowerShell에서 같은 명령을 다시 실행하거나 -Start 없이 배치하세요.'
+            }
             if (!$LauncherFolder -or !$InstallZip -or !$EnrollmentProfile -or $InstallZipSha256 -notmatch '^[a-fA-F0-9]{64}$') {
                 throw '배치 폴더, 승인 ZIP 경로와 SHA-256, 등록 프로필 경로를 확인하세요.'
             }
@@ -89,7 +98,19 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild)
                 $inputZip.Dispose()
             }
             Write-Host ('OK stage=windows-setup install={0}' -f $LauncherFolder)
-            return [pscustomobject]@{ Folder = $LauncherFolder; Exe = $exe; Sha256 = $exeSha; ZipSha256 = $hash }
+            if ($Start) {
+                $launchCheck = [IO.File]::Open($exe, 'Open', 'Read', 'Read')
+                try {
+                    if ((Get-FileHash -InputStream $launchCheck -Algorithm SHA256 -ErrorAction Stop).Hash -ine $exeSha) {
+                        throw '배치된 실행 파일 해시가 다릅니다.'
+                    }
+                    Start-Process -FilePath $exe -WorkingDirectory $LauncherFolder -ErrorAction Stop
+                } finally {
+                    $launchCheck.Dispose()
+                }
+                Write-Host ('OK stage=windows-start exe={0}' -f $exe)
+            }
+            return [pscustomobject]@{ Folder = $LauncherFolder; Exe = $exe; Sha256 = $exeSha; ZipSha256 = $hash; Started = [bool]$Start }
         } catch {
             & $writeUedtError 'windows-setup' 1 '-' '' $_
             return $null
@@ -103,9 +124,12 @@ if ($InstallZip -or $InstallZipSha256 -or $EnrollmentProfile -or $ApprovedBuild)
 }
 
 $success = & {
-    param([string]$Folder, [string]$Account)
+    param([string]$Folder, [string]$Account, [bool]$StartRequested)
     $ErrorActionPreference = 'Stop'
     try {
+        if ($StartRequested) {
+            throw '관리자 폴더 준비 단계에서는 -Start를 함께 사용할 수 없습니다. 관리자 준비를 마친 뒤 등록할 일반 사용자 계정으로 배치와 시작(-Start)을 실행하세요.'
+        }
         $expiry = [DateTime]::UtcNow.AddSeconds(90).Ticks
         if ([string]::IsNullOrWhiteSpace($Folder) -or [string]::IsNullOrWhiteSpace($Account)) {
             throw 'Use -LauncherFolder and -RunAsAccount.'
@@ -148,7 +172,7 @@ __UE_DT_ACL_SOURCE__
         if (!$delegated) { & $writeUedtError 'prepare-folder' 1 '-' '' $failure }
         return $false
     }
-} $LauncherFolder $RunAsAccount
+} $LauncherFolder $RunAsAccount ([bool]$Start)
 if ($setExitCode) {
     if ($success) { exit 0 }
     exit 1
